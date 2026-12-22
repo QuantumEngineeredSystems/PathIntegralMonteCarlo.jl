@@ -479,28 +479,30 @@ segment of its paths spans more than β, so its image sums are complete.
 end
 
 """
-First and second moments, ⟨Δ + nL⟩ and ⟨(Δ + nL)²⟩, and the virial excess
+First, second and fourth moments, ⟨Δ + nL⟩, ⟨(Δ + nL)²⟩ and ⟨(Δ + nL)⁴⟩, and the virial excess
 ⟨nL (Δ + nL)⟩ over the images n of a minimum-image coordinate difference Δ, weighted by the
-Gaussian exp(-c (Δ + nL)²). They are the mean displacement, squared length and the part of
-the squared length absent from the virial. With no other images they are Δ, Δ² and zero; the
-sum stops once no image changes the weight or any numerator.
+Gaussian exp(-c (Δ + nL)²). They are the mean displacement, squared length, the second moment
+of the squared length (whose variance is the fourth moment less the square of the second, the
+τ derivative of the squared length) and the part of the squared length absent from the virial.
+With no other images they are Δ, Δ², zero and Δ⁴; the sum stops once no image changes the
+weight or any numerator. Returns `(first, second, excess, fourth)`.
 """
 function image_moments(Δ::Float64, L::Float64, c::Float64)
-    images_vanish(abs(Δ), L, c) && return Δ, Δ^2, 0.0
-    weight, first, square, excess = 1.0, Δ, Δ^2, 0.0
+    images_vanish(abs(Δ), L, c) && return Δ, Δ^2, 0.0, Δ^4
+    weight, first, square, excess, fourth = 1.0, Δ, Δ^2, 0.0, Δ^4
     images = first_images(Δ, L, c)
     for n in 1:MAX_IMAGES
         up, down = images.up, images.down
         X₊, X₋ = Δ + n * L, Δ - n * L
         # the excess is summed as nL(Δ + nL) image by image: the difference ⟨X²⟩ - Δ⟨X⟩ of two
         # nearly equal moments loses its digits when the other images are faint
-        sums = (weight, first, square, excess)
-        next = sums .+ (up + down, up * X₊ + down * X₋, up * X₊^2 + down * X₋^2, n * L * (up * X₊ - down * X₋))
+        sums = (weight, first, square, excess, fourth)
+        next = sums .+ (up + down, up * X₊ + down * X₋, up * X₊^2 + down * X₋^2, n * L * (up * X₊ - down * X₋), up * X₊^4 + down * X₋^4)
         next == sums && break
-        weight, first, square, excess = next
+        weight, first, square, excess, fourth = next
         images = next_images(images)
     end
-    return first / weight, square / weight, excess / weight
+    return first / weight, square / weight, excess / weight, fourth / weight
 end
 
 """
@@ -509,20 +511,24 @@ time t, with the images n of every coordinate weighted by exp(-(Δₐ + nL)²/4�
 
 - `square = Σₐ ⟨(Δₐ + nL)²⟩`, the mean squared length of the link (thermodynamic energy);
 - `excess = Σₐ ⟨nL (Δₐ + nL)⟩ = Σₐ [⟨(Δₐ + nL)²⟩ - Δₐ ⟨Δₐ + nL⟩]`, the part of it that the
-  virial of the link, Δ·∇ of its action, does not contain (virial energy).
+  virial of the link, Δ·∇ of its action, does not contain (virial energy);
+- `spread = Σₐ Var((Δₐ + nL)²)`, the variance of the squared length, which is 4λt² times
+  the τ derivative of `square` (specific heat).
 
-They are the squared minimum-image distance and zero when no other image contributes.
+`square` and `excess` are the squared minimum-image distance and zero when no other image
+contributes.
 """
 function link_image_moments(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64, λ::Float64, t::Float64)
     c = 1 / (4 * λ * t)
-    square, excess = 0.0, 0.0
+    square, excess, spread = 0.0, 0.0, 0.0
     @inbounds for d in eachindex(x, y) # bounds: eachindex checks that x and y share their axes
         Δ = min_image(x[d] - y[d], L)
-        _, second, image_excess = image_moments(Δ, L, c)
+        _, second, image_excess, fourth = image_moments(Δ, L, c)
         square += second
         excess += image_excess
+        spread += fourth - second^2
     end
-    return square, excess
+    return square, excess, spread
 end
 
 """
