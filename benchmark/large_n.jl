@@ -63,7 +63,7 @@ function main(args)
         emit(workload, N, "therm_chunk_$(c)_s_per_sweep", t / chunk)
         Ec = ThermodynamicEnergy(s)
         try
-            measure!(s, moves, (Ec,); steps = 4k, every = max(1, k ÷ 4))
+            measure!(s, moves, (Ec,); steps = k, every = max(1, k ÷ 4))
             emit(workload, N, "therm_chunk_$(c)_energy_per_particle", estimate(Ec).mean / N)
         catch err
             err isa ArgumentError || rethrow()
@@ -94,13 +94,17 @@ function main(args)
     emit(workload, N, "sweep_s_all", join(round.(ts; sigdigits = 5), ","))
     emit(workload, N, "step_us", 1.0e6 * median(ts) / k)
 
-    # one move alone: the cost per attempt of each move on the same configuration
+    # one move alone: the cost per attempt of each move on the same configuration, over about
+    # `budget` seconds per sample
+    budget = parse(Float64, get(kv, "move_budget", "20"))
     for (i, m) in enumerate(moves)
         one = (m,)
-        measure!(s, one, (); steps = 100)
-        n = max(1000, k ÷ 20)
+        measure!(s, one, (); steps = 20)
+        probe = timed(() -> measure!(s, one, (); steps = 50)) / 50
+        n = clamp(round(Int, budget / probe), 50, max(1000, k ÷ 20))
         t = [timed(() -> measure!(s, one, (); steps = n)) for _ in 1:3]
         emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_us_per_attempt", 1.0e6 * median(t) / n)
+        emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_attempts_per_sample", n)
     end
 
     # the standard observables: seconds per call on the thermalised configuration
@@ -108,17 +112,17 @@ function main(args)
     if workload == "helium"
         push!(observables, ("CentroidVirialEnergy", CentroidVirialEnergy(s)))
     end
+    obs_repeats = parse(Int, get(kv, "obs_repeats", "5"))
     for (name, o) in observables
         observe!(o, s)
-        t = [timed(() -> observe!(o, s)) for _ in 1:5]
+        t = [timed(() -> observe!(o, s)) for _ in 1:obs_repeats]
         emit(workload, N, "observable_$(name)_s_per_call", median(t))
     end
 
     # a short measurement as a sanity check of the thermalisation
     Em, cyc = ThermodynamicEnergy(s), PermutationCycles(s)
     W = WindingSuperfluidFraction(s)
-    every = sampling_interval(s)
-    t = timed(() -> measure!(s, moves, (Em, cyc, W); steps = 10 * every * 8, every))
+    t = timed(() -> measure!(s, moves, (Em, cyc, W); steps = 2k, every = max(1, k ÷ 16)))
     emit(workload, N, "measure_with_observables_s", t)
     e = estimate(Em)
     emit(workload, N, "energy_per_particle", e.mean / N)
