@@ -61,6 +61,55 @@ end
     end
 end
 
+# Counts of the bead pairs per distance bin and the sum of their squared minimum-image
+# distances over all pairs, from the positions alone.
+function brute_pair_histogram(s, rmax, nbins)
+    r, L = positions(s), s.L
+    counts, total = zeros(Int, nbins), 0.0
+    Δ = rmax / nbins
+    for j in 1:nslices(s), p in 1:(nparticles(s) - 1), q in (p + 1):nparticles(s)
+        rr = 0.0
+        for d in axes(r, 1)
+            dx = r[d, j, p] - r[d, j, q]
+            dx -= L * round(dx / L)
+            rr += dx^2
+        end
+        total += rr
+        i = floor(Int, sqrt(rr) / Δ) + 1
+        i <= nbins && (counts[i] += 1)
+    end
+    return counts, total
+end
+
+@testset "PairDistance histogram through the CellList equals the scan over all pairs in 1D, 2D, and 3D" begin
+    # The cell path serves the first case of 2D and 3D and the middle case of 2D; the cases
+    # with rmax close to L / 2, where the neighbourhood covers the grid, and every 1D case
+    # (no finite-range interaction has a cell list in 1D) run the scan.
+    cases = (
+        (1, 64, 10, 1.0, 40.0, 4.0, PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.15); rmax = 0.8, ngrid = 24), 1, 0.1, 0.5)),
+        (1, 64, 10, 1.0, 40.0, 19.9, PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.15); rmax = 0.8, ngrid = 24), 1, 0.1, 0.5)),
+        (2, 256, 8, 1.0, 64.0, 10.0, PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(2.0; rmax = 1.0, ngrid = 24), 2, 0.125, 0.5)),
+        (2, 64, 10, 1.0, 32.0, 3.5, PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(2.0; rmax = 1.0, ngrid = 24), 2, 0.1, 0.5)),
+        (2, 64, 10, 1.0, 32.0, 15.9, PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(2.0; rmax = 1.0, ngrid = 24), 2, 0.1, 0.5)),
+        (3, 128, 8, 0.5, 24.0, 2.5, PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 3, 0.5 / 8, 0.5)),
+        (3, 128, 8, 0.5, 24.0, 11.9, PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 3, 0.5 / 8, 0.5)),
+    )
+    nbins = 25
+    for (dim, N, M, β, L, rmax, U) in cases
+        s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 950 + dim, cache_pairs = false)
+        thermalise!(s, (Displace(1.0), Reshape(4)); steps = 2_000)
+        g = PairDistance(s; nbins, rmax)
+        for _ in 1:3
+            PathIntegralMonteCarlo.observe!(g, s)
+        end
+        counts, total = brute_pair_histogram(s, rmax, nbins)
+        d = distribution(g)
+        # the density is counts / (Δ Σ counts) up to the rounding of Σ 1/Δ
+        @test d.mean .* (rmax / nbins) .* sum(counts) ≈ counts rtol = 1.0e-12
+        @test estimate(g).mean ≈ total / (M * N * (N - 1) / 2) rtol = 1.0e-10
+    end
+end
+
 @testset "PairCorrelation g(r) = 1 for uniform uncorrelated gas in 1D, 2D, and 3D" begin
     # Free distinguishable particles (no Permute) in a periodic box have uniform uncorrelated
     # pair distances, so g(r) = 1 identically in every bin r < L / 2.
@@ -75,6 +124,16 @@ end
         for i in 2:length(d.mean)
             @test abs(d.mean[i] - 1.0) <= 3.5 * d.error[i]
         end
+    end
+end
+
+@testset "PairDistance zero allocations under CellList and on the scan" begin
+    U = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.5; rmax = 1.0, ngrid = 24), 2, 0.1, 0.5)
+    s = System(NoPotential(), U; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 931, cache_pairs = false)
+    for rmax in (3.0, 16.0)
+        g = PairDistance(s; nbins = 40, rmax)
+        PathIntegralMonteCarlo.observe!(g, s)
+        @test (@allocated PathIntegralMonteCarlo.observe!(g, s)) == 0
     end
 end
 
