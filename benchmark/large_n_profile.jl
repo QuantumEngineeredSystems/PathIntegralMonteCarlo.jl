@@ -14,8 +14,21 @@ include(joinpath(@__DIR__, "large_n_common.jl"))
 
 const SRC = dirname(pathof(PathIntegralMonteCarlo))
 
+# Third table, `by_move`: the inclusive share of every function within the samples of one move
+# (`attempt!(Displace)` and so on), as a percentage of all samples.
+# `attempt!` is one method per move: name the move so that its share reads off the table.
+function frame_name(f)
+    f.func === :attempt! || return string(f.func)
+    li = f.linfo
+    li isa Core.CodeInstance && (li = li.def)
+    if li isa Core.MethodInstance && li.specTypes isa DataType && length(li.specTypes.parameters) >= 2
+        return string("attempt!(", nameof(li.specTypes.parameters[2]), ")")
+    end
+    return "attempt!"
+end
+
 function aggregate(data, lidict)
-    inclusive, self = Dict{String, Int}(), Dict{String, Int}()
+    inclusive, self, by_move = Dict{String, Int}(), Dict{String, Int}(), Dict{String, Int}()
     total = 0
     sample = UInt[]
     flush_sample() = begin
@@ -32,10 +45,16 @@ function aggregate(data, lidict)
             package_frames = filter(f -> startswith(string(f.file), SRC), frames)
             isempty(package_frames) && (package_frames = frames)
             leaf = first(package_frames)
-            self_key = string(leaf.func, '\t', basename(string(leaf.file)), ':', leaf.line)
+            self_key = string(frame_name(leaf), '\t', basename(string(leaf.file)), ':', leaf.line)
             self[self_key] = get(self, self_key, 0) + 1
-            for k in unique(string(f.func, '\t', basename(string(f.file))) for f in package_frames)
+            move = "none"
+            for f in package_frames
+                name = frame_name(f)
+                startswith(name, "attempt!(") && (move = name; break)
+            end
+            for k in unique(string(frame_name(f), '\t', basename(string(f.file))) for f in package_frames)
                 inclusive[k] = get(inclusive, k, 0) + 1
+                by_move[string(move, '\t', k)] = get(by_move, string(move, '\t', k), 0) + 1
             end
         end
         empty!(sample)
@@ -48,7 +67,7 @@ function aggregate(data, lidict)
         end
     end
     flush_sample()
-    return inclusive, self, total
+    return inclusive, self, by_move, total
 end
 
 function main(args)
@@ -84,10 +103,10 @@ function main(args)
     Profile.@profile measure!(s, moves, (); steps = n)
     data = Profile.fetch(; include_meta = false)
     lidict = Profile.getdict(data)
-    inclusive, self, total = aggregate(data, lidict)
+    inclusive, self, by_move, total = aggregate(data, lidict)
     emit(workload, N, "profile_samples", total)
-    for (kind, d) in (("inclusive", inclusive), ("self", self))
-        for (key, c) in sort!(collect(d); by = last, rev = true)[1:min(60, length(d))]
+    for (kind, d) in (("inclusive", inclusive), ("self", self), ("by_move", by_move))
+        for (key, c) in sort!(collect(d); by = last, rev = true)[1:min(kind == "by_move" ? 200 : 60, length(d))]
             println("profile\t", workload, "\t", N, "\t", kind, "\t", round(100c / total; digits = 2), "\t", key)
         end
     end
