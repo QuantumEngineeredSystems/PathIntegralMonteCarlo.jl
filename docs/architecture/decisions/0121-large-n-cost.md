@@ -19,7 +19,7 @@ ADR 0096 chose `cache_pairs = false` above 2 MiB and a worldline-centre `CellLis
 
 **Thermalisation.** 40 sweeps (contact, every N; He-4 at N ≤ 1024), 16 sweeps (He-4 at N = 2048 and 4096) and 8 sweeps (He-4 at N = 8192), in chunks with an energy check after each. A run of 2000 sweeps at N = 256 and of 400 sweeps at N = 1024 (He-4) times the same: 1.13 s and 7.7 s per sweep against 1.40 s and 6.6 s, with the same cycle statistics (mean cycle length seen by a particle 3.4 against 5.3 and 6.4 against 2.8), so the cost does not depend on how long the random start was relaxed. In every run the winding estimate is zero and the mean cycle length seen by a particle is 3 to 6 (longest cycle 62 at N = 1024), so these chains do not carry the long cycles of a superfluid; a `Displace` of a long cycle is therefore not measured here.
 
-**Hardware.** Cluster `scc`, SGE queue `scc`, `-l cputype=haswell`: Intel Xeon E5-2680 v3 at 2.50 GHz (24 cores per node; the nodes are shared with other users' jobs), Julia 1.13.5, `JULIA_CPU_TARGET="generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1)"`, `JULIA_NUM_THREADS=1`, two slots requested per job, no precompilation on the compute nodes (`grep -c Rejecting` = 0 in the probe). All numbers below are from this CPU. The same job repeated on another node of the type differs by 10 to 30 % (contact N = 8192: 54.9, 43.3 and 48.5 s per sweep; He-4 N = 4096: 62.9 and 68.8 s; the three repeats inside one job agree to 1 to 3 % for N ≥ 1024), so the slope uncertainties below include that spread only through the fit residuals. Exclusive nodes were requested for a second round and never started; the scatter above is the only measure of node noise.
+**Hardware.** Cluster `scc`, SGE queue `scc`, `-l cputype=haswell`: Intel Xeon E5-2680 v3 at 2.50 GHz (24 cores per node; the nodes are shared with other users' jobs), Julia 1.13.5, `JULIA_CPU_TARGET="generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1)"`, `JULIA_NUM_THREADS=1`, two slots requested per job, no precompilation on the compute nodes (`grep -c Rejecting` = 0 in the probe). All numbers below are from this CPU. The same job repeated on another node of the type differs by 10 to 30 % (contact N = 8192: 54.9, 43.3 and 48.5 s per sweep; He-4 N = 4096: 62.9 and 68.8 s; He-4 N = 8192: 224.5 and 313.5 s; the three repeats inside one job agree to 1 to 3 % for N ≥ 1024), so the slope uncertainties below include that spread only through the fit residuals. Exclusive nodes were requested for a second round and never started; the scatter above is the only measure of node noise.
 
 **Scripts** (public API only): `benchmark/large_n.jl` (sweep time, time per move, observables, memory), `benchmark/large_n_profile.jl` (sampling profile with the samples of each move separated), `benchmark/large_n_common.jl`. The profile attributes each sample to the innermost frame of the package. Three further scripts used internals or patched them and are kept in the appendix as descriptions: a neighbourhood diagnostic, a cache-layout microbenchmark and a timing prototype of the proposed changes.
 
@@ -38,21 +38,21 @@ ADR 0096 chose `cache_pairs = false` above 2 MiB and a worldline-centre `CellLis
 | | 1024 | 66 560 | 6.60 (6.49 to 6.77) | 99.2 | 5.03 |
 | | 2048 | 133 120 | 18.5 (18.45 to 18.58) | 138.8 | 9.18 |
 | | 4096 | 266 240 | 62.9 (62.6 to 63.4) | 236 | 17.5 |
-| | 8192 | 532 480 | 224.5 (223.4 to 227.7) | 422 | 34.0 |
+| | 8192 | 532 480 | 224.5 (223.4 to 227.7); 313.5 in a second job | 422; 589 | 34.0 |
 
 The peak resident set of the process is 541 to 575 MiB at every N and in both workloads: the Julia runtime and the table, independent of N. With `cache_pairs = false` the memory criterion of Q1 (under 1 GB at N = 8192, M = 64) is met by 34 MiB of state and 0.57 GB at peak; the dense cache of ADR 0096 would be 69 GB.
 
 ### Cost slope per sweep
 
-OLS of ln(time per sweep) on ln N through the five medians, with the standard error of the slope; "local" is the slope between neighbouring N.
+OLS of ln(time per sweep) on ln N through the medians of the first job at each N (both He-4 jobs at N = 8192 enter as separate points), with the standard error of the slope; "local" is the slope between neighbouring N.
 
 | fit | contact | He-4 |
 |---|---|---|
-| N = 256 to 8192 | 1.69 ± 0.09 | 1.46 ± 0.10 |
-| N = 1024 to 8192 | 1.88 ± 0.09 | 1.70 ± 0.06 |
-| N = 2048 to 8192 | 2.00 ± 0.11 | 1.80 ± 0.02 |
-| local slopes, 256 to 8192 | 1.44, 1.64, 1.82, 2.19 | 1.12, 1.48, 1.77, 1.84 |
-| all repeats as separate points | 1.70 ± 0.05 | 1.47 ± 0.09 |
+| N = 256 to 8192 | 1.69 ± 0.09 | 1.54 ± 0.11 |
+| N = 1024 to 8192 | 1.88 ± 0.09 | 1.80 ± 0.10 |
+| N = 2048 to 8192 | 2.00 ± 0.11 | 1.94 ± 0.16 |
+| local slopes, 256 to 8192 | 1.44, 1.64, 1.82, 2.19 | 1.12, 1.48, 1.77, 1.84 to 2.32 |
+| all repeats as separate points | 1.70 ± 0.05 | 1.54 ± 0.10 |
 
 The slope rises with N toward 2 in both workloads: the cost per attempt grows without bound, and Q1's criterion of 1.1 is far from met (the contact gas reproduces the trend of ADR 0096, 24 k steps/s at 4096, here 7.2 k on a slower core). A cut at 7 Å costs 1.6, 1.2 and 1.5 times as much at N = 1024, 4096 and 8192 (10.8, 75.3 and 343 s per sweep).
 
@@ -145,17 +145,17 @@ To measure the sweeps that Q1 aims at before writing Q1, `Permute` was replaced 
 | 1024 | 1.09 | 0.584 | 6.60 | 5.71 | 4.58 | 4.62 |
 | 2048 | 3.41 | 1.74 | 18.5 | 12.7 | 12.3 | |
 | 4096 | 12.0 | 2.63 | 62.9 | 35.5 | 24.0 | 27.7 |
-| 8192 | 54.9 | 5.83 | 224.5 | 68.9 | 67.3 | 57.9 |
-| slope, 256 to 8192 | 1.69 ± 0.09 | 1.19 ± 0.08 | 1.46 ± 0.10 | 1.25 ± 0.03 | 1.26 ± 0.07 (1024 to 8192) | 1.23 ± 0.06 (1024 to 8192) |
-| last local slope | 2.19 | 1.15 | 1.84 | 0.96 | 1.49 | 1.07 |
+| 8192 | 54.9 | 5.83 | 224.5 and 313.5 | 68.9 | 67.3 | 57.9 |
+| slope, 256 to 8192 | 1.69 ± 0.09 | 1.19 ± 0.08 | 1.54 ± 0.11 | 1.25 ± 0.03 | 1.26 ± 0.07 (1024 to 8192) | 1.23 ± 0.06 (1024 to 8192) |
+| last local slope | 2.19 | 1.15 | 1.84 to 2.32 | 0.96 | 1.49 | 1.07 |
 
-Truncating `Permute` gives 9.4 times at contact N = 8192 and 3.3 times for He-4. For He-4 it leaves the linear scans of `mark_within!`, `slice_squared_distances!` and of the candidate collection (the cell path is off), which are about 40 % of the sweep at N = 4096 in profile A (`mark_within!` 18 %, the truncated `Permute` 40 %, most of it its candidate scan: `squared_distance` and `min_image` are 21 % of the samples as innermost frames); dropping the 25 % rule (B) removes them and gains 1.5 times at N = 4096 and 1.25 times at N = 1024, but at N = 8192 the cell path is already taken at times and B equals A. With the cells on, neighbour visits are 47 % of the He-4 sweep at N = 8192 (`fold_neighbor_cells`: `mark_within_cells!` 22 %, `visit_swap_cell!` 21 %), because a query of reach 3 to 4 visits 343 to 729 cells of 5 Å for 130 listed worldlines. A fixed padding (C) gains at most 15 %, within the node scatter, so the growth of `max_radius` is not the limiting term. What remains after A to C is a growth of the cost per attempt by about 2 between N = 256 and 8192 (contact 17 to 34 µs, He-4 58 to 109 to 129 µs), concentrated in `Reshape` (48 to 80 µs) and `Displace` (1.25 to 1.9 ms) of He-4, whose near lists have the same length at every N. The layout measurement above is the only candidate it identified (the factor 1.7 to 1.9 per streamed element has the right size); no experiment isolated it, since the layout cannot be changed outside `src/`.
+Truncating `Permute` gives 9.4 times at contact N = 8192 and 3.3 to 4.5 times for He-4 (against the two baseline jobs). For He-4 it leaves the linear scans of `mark_within!`, `slice_squared_distances!` and of the candidate collection (the cell path is off), which are about 40 % of the sweep at N = 4096 in profile A (`mark_within!` 18 %, the truncated `Permute` 40 %, most of it its candidate scan: `squared_distance` and `min_image` are 21 % of the samples as innermost frames); dropping the 25 % rule (B) removes them and gains 1.5 times at N = 4096 and 1.25 times at N = 1024, but at N = 8192 the cell path is already taken at times and B equals A. With the cells on, neighbour visits are 47 % of the He-4 sweep at N = 8192 (`fold_neighbor_cells`: `mark_within_cells!` 22 %, `visit_swap_cell!` 21 %), because a query of reach 3 to 4 visits 343 to 729 cells of 5 Å for 130 listed worldlines. A fixed padding (C) gains at most 15 %, within the node scatter, so the growth of `max_radius` is not the limiting term. What remains after A to C is a growth of the cost per attempt by about 2 between N = 256 and 8192 (contact 17 to 34 µs, He-4 58 to 109 to 129 µs), concentrated in `Reshape` (48 to 80 µs) and `Displace` (1.25 to 1.9 ms) of He-4, whose near lists have the same length at every N. The layout measurement above is the only candidate it identified (the factor 1.7 to 1.9 per streamed element has the right size); no experiment isolated it, since the layout cannot be changed outside `src/`.
 
 ### Ranked O(N) terms at N = 8192 (He-4, with the contact gas in brackets)
 
 | # | term | where | share of the sweep | own scaling | removal |
 |---:|---|---|---:|---|---|
-| 1 | permutation weights: 4 passes over all N particles per attempt | `attempt!(::Permute)` | 74 % (82 %) | N¹ | truncated `Permute` with Σ/Σ′ (prototype A: 3.3× He-4, 9.4× contact) |
+| 1 | permutation weights: 4 passes over all N particles per attempt | `attempt!(::Permute)` | 74 % (82 %) | N¹ | truncated `Permute` with Σ/Σ′ (prototype A: 3.3 to 4.5× He-4, 9.4× contact) |
 | 2 | linear scan of centres behind the 25 % rule: `mark_within!`, `slice_squared_distances!`, the `Swap`-style candidate scan | `pruning.jl` | 7 % at 8192, 9 % at 4096, about 40 % at 4096 once 1 is gone | N^0.9 | drop the rule (prototype B: 1.25 to 1.5× at N = 1024 to 4096) |
 | 3 | cache and memory layout of the per-attempt work | `Displace`, `Reshape`, `Permute` bodies | the residual growth by about 2 of the cost per attempt | N^0.2 to 0.3 per attempt | unmeasured; test a cell-ordered storage |
 | 4 | `PairDistance` (all pairs) | `observables.jl` | 390 % of the time between samples, 113 % (contact) | N² | cell histogram, global mean by subsampling |
@@ -167,7 +167,7 @@ The audit of the issue is thus confirmed for `Permute` (1) and for the bound sca
 
 ## Decision
 
-1. **Truncate `Permute` (term 1).** The weights run over C = {k : d_torus(x₁, E_k) ≤ R} with R = 6σ, σ² = 2λ m τ (m links of the window), found through the cell list as `collect_swap_candidates!` does for `Swap`. The acceptance keeps the form of ADR 0100 and the present code, min(1, Σ/Σ′ · exp(…)), with Σ over C in the old and Σ′ over C′ = {k : d_torus(x₁, E′_k) ≤ R} in the new configuration, and rejects when d_torus(x₁, E₁) > R, which is the condition that n₂ is in C′ (in the new configuration the chain n₂ ends where the chain n₁ ended). The truncation changes the proposal only, so it is exact whatever R; R only sets the acceptance. It must come with a stationarity test with `Permute` dominating the chain against an exact finite-M result, and its derivation in `docs/derivations.md`, as the rules of AGENTS.md require. The measured gain at N = 8192 is a factor 3.3 (He-4) and 9.4 (contact gas) on the sweep, and the slope between 4096 and 8192 drops from 1.8 to 2.2 to 1.0 to 1.15.
+1. **Truncate `Permute` (term 1).** The weights run over C = {k : d_torus(x₁, E_k) ≤ R} with R = 6σ, σ² = 2λ m τ (m links of the window), found through the cell list as `collect_swap_candidates!` does for `Swap`. The acceptance keeps the form of ADR 0100 and the present code, min(1, Σ/Σ′ · exp(…)), with Σ over C in the old and Σ′ over C′ = {k : d_torus(x₁, E′_k) ≤ R} in the new configuration, and rejects when d_torus(x₁, E₁) > R, which is the condition that n₂ is in C′ (in the new configuration the chain n₂ ends where the chain n₁ ended). The truncation changes the proposal only, so it is exact whatever R; R only sets the acceptance. It must come with a stationarity test with `Permute` dominating the chain against an exact finite-M result, and its derivation in `docs/derivations.md`, as the rules of AGENTS.md require. The measured gain at N = 8192 is a factor 3.3 to 4.5 (He-4) and 9.4 (contact gas) on the sweep, and the slope between 4096 and 8192 drops from 1.8 to 2.3 to 1.0 to 1.15.
 
 2. **Drop the 25 % rule of the cell predicate (term 2), keep the worldline-centre `CellList` of ADR 0096 as the neighbourhood.** The query takes the cell path whenever 2k + 1 < ncells, and the scan below that. Prototype B gains a factor 1.25 to 1.5 at N = 1024 to 4096 for He-4. The list stays a list of worldline centres padded by the radius: a per-bead (per-slice) grid is not adopted, because the largest gain an ideal neighbourhood could bring is bounded by the time spent on listed worldlines that turn out to be out of range, which the profile puts at 10 to 15 % (`indexed_slice_pair_link_geometry!` and the rejected part of the pair loops), plus the 47 % of the neighbour visits, and it would add a cell update to every accepted bead write at every N, which ADR 0043 and ADR 0096 rejected for the same reason. A fixed padding with an outlier list instead of `max_radius` is not adopted: prototype C is within the scatter of B.
 
@@ -196,22 +196,22 @@ The audit of the issue is thus confirmed for `Permute` (1) and for the bound sca
 
 ### Cost of the He-4 λ-point run (Y1)
 
-Core-hours per 10⁴ sweeps of one chain at T = 2.17 K, M = 64, shifted-force cut at 5 Å, on the CPU above (sweep = 65 N attempts; one core-hour is 3600 s on one core). "Now" is the baseline; "after Q1" is the prototype B or C at N ≤ 8192 (the faster of the two where both exist) and for N = 16384 an extrapolation with the fitted slope; the baseline at N = 16384 is extrapolated with the last local slope 1.84.
+Core-hours per 10⁴ sweeps of one chain at T = 2.17 K, M = 64, shifted-force cut at 5 Å, on the CPU above (sweep = 65 N attempts; one core-hour is 3600 s on one core). "Now" is the baseline; "after Q1" is the prototype B or C at N ≤ 8192 (the faster of the two where both exist) and for N = 16384 an extrapolation with the fitted slope; the baseline at N = 8192 is the mean 269 s of the two jobs and at N = 16384 it is extrapolated with the slope 1.9 of the fit from 2048.
 
 | N | s per sweep now | core-h per 10⁴ sweeps now | s per sweep after Q1 (prototype) | core-h per 10⁴ sweeps after Q1 |
 |---:|---:|---:|---:|---:|
 | 1024 | 6.6 | 18 | 4.6 | 13 |
 | 2048 | 18.5 | 51 | 12.3 | 34 |
 | 4096 | 62.9 | 175 | 24.0 | 67 |
-| 8192 | 224.5 | 624 | 57.9 | 161 |
-| 16384 (extrapolated) | 800 | 2220 | 140 | 390 |
-| sum of the five sizes | | 3090 | | 663 |
+| 8192 | 269 | 747 | 57.9 | 161 |
+| 16384 (extrapolated) | 1000 | 2780 | 140 | 390 |
+| sum of the five sizes | | 3770 | | 663 |
 
-The number of sweeps is not measured here (no autocorrelation time of the superfluid density was measured, and the chains above have no winding), so the estimate is a rate, not a total: a finite-size scan over these five sizes and eight temperatures costs 2.5 × 10⁴ core-hours per 10⁴ sweeps per point now and 5.3 × 10³ after Q1; at 2 × 10⁴ sweeps per point it is 5 × 10⁴ core-hours now and 1.1 × 10⁴ after Q1, inside the 10⁴ to 10⁵ range of the roadmap, with the lower end reached only after Q1. The same estimate on a newer core scales with its speed, which was not measured. Two things can move it: a run that reaches the superfluid long-cycle regime (a `Displace` of a long cycle moves every member, not measured), and a tail cut larger than 5 Å (7 Å costs 1.2 to 1.6 times as much now).
+The number of sweeps is not measured here (no autocorrelation time of the superfluid density was measured, and the chains above have no winding), so the estimate is a rate, not a total: a finite-size scan over these five sizes and eight temperatures costs 3.0 × 10⁴ core-hours per 10⁴ sweeps per point now and 5.3 × 10³ after Q1; at 2 × 10⁴ sweeps per point it is 6 × 10⁴ core-hours now and 1.1 × 10⁴ after Q1, inside the 10⁴ to 10⁵ range of the roadmap, with the lower end reached only after Q1. The same estimate on a newer core scales with its speed, which was not measured. Two things can move it: a run that reaches the superfluid long-cycle regime (a `Displace` of a long cycle moves every member, not measured), and a tail cut larger than 5 Å (7 Å costs 1.2 to 1.6 times as much now).
 
 ## Appendix: reproducing
 
-- `julia --project=. benchmark/large_n.jl <contact|helium> <N> [therm=] [sweeps=] [repeats=] [rmax=] [cutoff=sf|hard] [chunks=] [drift=] [obs_repeats=] [move_budget=]` prints the sweep, move and observable timings of the tables. The baseline used `therm=40 sweeps=3 repeats=5` (N ≤ 1024) and `therm=16 sweeps=2 repeats=3 obs_repeats=3` (N ≥ 2048); the He-4 run at N = 8192 used `therm=8 chunks=1 drift=0 sweeps=2 repeats=3 obs_repeats=1 move_budget=2`.
+- `julia --project=. benchmark/large_n.jl <contact|helium> <N> [therm=] [sweeps=] [repeats=] [rmax=] [cutoff=sf|hard] [chunks=] [drift=] [obs_repeats=] [move_budget=]` prints the sweep, move and observable timings of the tables. The baseline used `therm=40 sweeps=3 repeats=5` for the contact gas at every N, `therm=40 sweeps=3 repeats=5` for He-4 at N ≤ 1024 and `therm=16 sweeps=2 repeats=3 obs_repeats=3` for He-4 at N ≥ 2048 (the 313.5 s job at N = 8192); the 224.5 s job at N = 8192, whose per-move and observable timings are tabulated, used `therm=8 chunks=1 drift=0 sweeps=2 repeats=3 obs_repeats=1 move_budget=2`. The repeats at N = 4096 and 8192 of the contact gas used `therm=16 sweeps=2 repeats=3`.
 - `julia --project=. benchmark/large_n_profile.jl <workload> <N> therm=12 seconds=60|300` prints the three profile tables (inclusive, self, and inclusive within each move).
 - Neighbourhood diagnostic: builds the system as above and calls `cells_active`, `mark_within!`, `recompute_max_radius!`, `refresh_bounds!` and the weight loop of `Permute` through the module's internals, with the cell predicate evaluated as in `pruning.jl`.
 - Layout microbenchmark: one pass of squared distances over slice j of an array (dim, M, N) against (dim, N, M), 2000 repetitions, eight slices.
