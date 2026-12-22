@@ -55,6 +55,28 @@ Implemented together with `has_hessian(V) = true` to enable virial estimators un
 """
 function pair_potential_second_derivative end
 
+"""
+    pair_potential_extent(V::AbstractPairPotential) -> Float64
+
+The separation above which `V` is zero by construction, not by its formula: the last point of a
+table. `Inf` (the default) for a potential defined at every separation. `CutoffMode.ShiftedForce`
+needs the potential and its derivative to vanish at the extent when the cutoff lies beyond it,
+since the shift is then taken where `V` has already been set to zero and the cut potential would
+jump at the extent.
+"""
+pair_potential_extent(::AbstractPairPotential) = Inf
+
+# Throw unless the shifted-force potential of `V` cut at `rmax` is continuous: with `rmax` beyond
+# the extent of `V`, V and V′ must be zero at the extent.
+function check_shifted_force_support(V::AbstractPairPotential, rmax::Float64)
+    extent = pair_potential_extent(V)
+    rmax <= extent && return nothing
+    v, dv = pair_potential(V, extent), pair_potential_derivative(V, extent)
+    (v == 0 && dv == 0) ||
+        throw(ArgumentError("CutoffMode.ShiftedForce with rmax = $rmax beyond the end $extent of the table of the pair potential, where V = $v and V′ = $dv: the cut potential would jump at the end of the table; use rmax of at most $extent or a table that vanishes there"))
+    return nothing
+end
+
 has_gradient(::AbstractPairPotential) = false
 has_hessian(::AbstractPairPotential) = false
 
@@ -395,6 +417,7 @@ end
 end
 
 has_gradient(::TabulatedPairPotential) = true
+pair_potential_extent(V::TabulatedPairPotential) = V.rmax
 has_hessian(::TabulatedPairPotential) = true
 core_radius(V::TabulatedPairPotential) = V.core
 
@@ -600,6 +623,7 @@ function PairPotentialInteraction(
         has_gradient(V) || throw(
             ArgumentError("CutoffMode.ShiftedForce needs the radial derivative of the pair potential: implement PathIntegralMonteCarlo.pair_potential_derivative and declare PathIntegralMonteCarlo.has_gradient(V) = true"),
         )
+        check_shifted_force_support(V, rmax_f)
         v_rmax = pair_potential(V, rmax_f)
         dv_rmax = pair_potential_derivative(V, rmax_f)
         isfinite(v_rmax) && isfinite(dv_rmax) || throw(
@@ -649,6 +673,7 @@ struct PrimitivePairInteraction{P <: AbstractPairPotential} <: AbstractInteracti
             has_gradient(V) || throw(
                 ArgumentError("CutoffMode.ShiftedForce needs the radial derivative of the pair potential: implement PathIntegralMonteCarlo.pair_potential_derivative and declare PathIntegralMonteCarlo.has_gradient(V) = true"),
             )
+            check_shifted_force_support(V, rmax)
             v_rmax = pair_potential(V, rmax)
             dv_rmax = pair_potential_derivative(V, rmax)
             isfinite(v_rmax) && isfinite(dv_rmax) || throw(
