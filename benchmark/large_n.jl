@@ -1,7 +1,7 @@
 # Large-N cost of one chain at fixed density, single thread, public API only.
 #
 #   julia --project=. benchmark/large_n.jl <workload> <N> [therm=40] [sweeps=3] [repeats=5] [rmax=5.0] [cutoff=sf|hard]
-#   [chunks=8] [drift=1] [obs_repeats=5] [move_budget=20]
+#   [chunks=8] [drift=1] [obs_repeats=5] [move_budget=20] [pd_rmax=5.0]
 #
 # Workloads:
 # - contact: the 2D contact gas of benchmark/scaling.jl, M = 20, β = 2, density 1/4, canonical moves.
@@ -91,7 +91,8 @@ function main(args)
     end
 
     # the standard observables: seconds per call on the thermalised configuration
-    observables = Any[("ThermodynamicEnergy", ThermodynamicEnergy(s)), ("PairDistance", PairDistance(s)), ("PermutationCycles", PermutationCycles(s)), ("WindingSuperfluidFraction", WindingSuperfluidFraction(s))]
+    pd_rmax = parse(Float64, get(kv, "pd_rmax", "5.0"))
+    observables = Any[("ThermodynamicEnergy", ThermodynamicEnergy(s)), ("PairDistance", PairDistance(s)), ("PairDistance_rmax$(pd_rmax)", PairDistance(s; rmax = pd_rmax)), ("PermutationCycles", PermutationCycles(s)), ("WindingSuperfluidFraction", WindingSuperfluidFraction(s))]
     if workload == "helium"
         push!(observables, ("CentroidVirialEnergy", CentroidVirialEnergy(s)))
     end
