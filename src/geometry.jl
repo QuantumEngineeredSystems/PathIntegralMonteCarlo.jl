@@ -120,6 +120,47 @@ function matrix_squared_distances!(
 end
 
 """
+Sum of the squared minimum-image distances over the pairs p < q of the columns 1..n of `x`,
+exactly (up to rounding) and in O(dim n log n): the squared minimum-image distance is a sum
+over axes, and on one axis the sorted coordinates in [-L/2, L/2] give a pair at distance d
+the value d² when d ≤ L/2 and (d - L)² beyond, so the sums over the partners follow from
+running sums of the coordinates and their squares (ADR 0123). `buf` holds at least n entries
+and is overwritten.
+"""
+function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, L::Float64, dim::Int)
+    checkbounds(buf, 1:n)
+    checkbounds(x, 1:dim, 1:n)
+    invL, halfL = inv(L), L / 2
+    y = view(buf, 1:n)
+    total = 0.0
+    for d in 1:dim
+        @inbounds for p in 1:n # bounds: checked above
+            y[p] = min_image_inv(x[d, p], L, invL)
+        end
+        sort!(y; alg = QuickSort)
+        # the partners p < q at distance at most L/2 are lo:(q - 1), the others 1:(lo - 1)
+        lo = 1
+        s1w = s2w = s1f = s2f = 0.0
+        @inbounds for q in 1:n # bounds: q ∈ 1:n, lo ∈ 1:q, and y has n entries
+            yq = y[q]
+            while lo < q && yq - y[lo] > halfL
+                yl = y[lo]
+                s1w -= yl
+                s2w -= yl * yl
+                s1f += yl
+                s2f += yl * yl
+                lo += 1
+            end
+            u = yq - L
+            total += (q - lo) * yq * yq - 2 * yq * s1w + s2w + (lo - 1) * u * u - 2 * u * s1f + s2f
+            s1w += yq
+            s2w += yq * yq
+        end
+    end
+    return total
+end
+
+"""
 Squared minimum-image distances `out[j] = |a[:, j, ca] - b[:, j, cb]|²` for `j in 1:M`.
 Specialised on `dim ∈ 1:3` for auto-vectorisation across `j`.
 """
