@@ -43,7 +43,9 @@ gradient is that of the total potential energy: every time slice carries
 exp(-τ (τ²λ/12) Σ_p |F_p|²) with the total force F_p = ∇V(x_p) + Σ_{q≠p} ∇U(x_p - x_q), the
 energy estimator takes (τ²λ/4) Σ_p |F_p|², and the position observables read the beads at
 x_p + (τ²λ/6) F_p. The interaction implements [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient)
-and declares [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient). The force on one particle depends on
+and declares [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient); an anisotropic interaction
+([`is_anisotropic`](@ref PathIntegralMonteCarlo.is_anisotropic)) has no such function of the distance and is
+refused. The force on one particle depends on
 every other particle of its slice, so a move evaluates the term for each slice it changes at
 a cost of N² pair gradients, against N pair actions for a link. [`VirialEnergy`](@ref) is
 not defined for this combination.
@@ -73,6 +75,8 @@ approximation ([`HarmonicInteraction`](@ref)), slice `j` carries
 c_j (Σ_p V(x_p) + Σ_{p<q} U(x_p - x_q)) + d_j τ²λ Σ_p |F_p|² with the total force
 F_p = ∇V(x_p) + Σ_{q≠p} ∇U(x_p - x_q); the interaction implements
 [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) and declares [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient).
+An anisotropic interaction ([`is_anisotropic`](@ref PathIntegralMonteCarlo.is_anisotropic)) is refused, as for
+[`TakahashiImada`](@ref).
 
 All moves (canonical, worm and grand-canonical) and all observables are defined under `Chin`.
 [`VirialEnergy`](@ref) needs [`hessian!`](@ref PathIntegralMonteCarlo.hessian!) (and

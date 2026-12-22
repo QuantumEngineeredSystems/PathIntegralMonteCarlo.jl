@@ -196,7 +196,7 @@ function check_observable(e::CentroidVirialEnergy, s::System)
     Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)
     s.L >= Lmin || throw(ArgumentError("the box side L = $(s.L) is too small for the centroid virial estimator at τ = $(s.τ): L must be at least $(PAIR_PROPAGATOR_BOX)√(2λτ) = $Lmin"))
     has_gradient(s.potential) || throw(ArgumentError("the centroid virial estimator needs the gradient of the potential (has_gradient is false)"))
-    !interacting(s.interaction) || has_gradient(s.interaction) || has_vector_gradient(s.interaction) || has_pair_action_gradients(s.interaction) ||
+    !interacting(s.interaction) || has_centroid_virial_gradient(s.interaction) ||
         throw(ArgumentError("the centroid virial estimator needs a smooth primitive pair potential with pair_gradient (has_gradient is false), an anisotropic interaction with pair_value_and_gradient_vec (has_vector_gradient is false), or an exact pair propagator with pair_action_gradients (has_pair_action_gradients is false)"))
     check_virial_boundary(s.interaction)
     check_virial(s.action, s.potential, s.interaction)
