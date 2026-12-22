@@ -1,6 +1,7 @@
 # Large-N cost of one chain at fixed density, single thread, public API only.
 #
 #   julia --project=. benchmark/large_n.jl <workload> <N> [therm=40] [sweeps=3] [repeats=5] [rmax=5.0] [cutoff=sf|hard]
+#   [chunks=8] [drift=1] [obs_repeats=5] [move_budget=20]
 #
 # Workloads:
 # - contact: the 2D contact gas of benchmark/scaling.jl, M = 20, β = 2, density 1/4, canonical moves.
@@ -37,10 +38,12 @@ function main(args)
 
     # compile, then thermalise in chunks, each followed by a short energy measurement as a drift check
     thermalise!(s, moves; steps = 2)
-    chunk = max(1, therm ÷ 8)
-    for c in 1:8
+    nchunks, drift = parse(Int, get(kv, "chunks", "8")), get(kv, "drift", "1") == "1"
+    chunk = max(1, therm ÷ nchunks)
+    for c in 1:nchunks
         t = timed(() -> thermalise!(s, moves; steps = chunk * k))
         emit(workload, N, "therm_chunk_$(c)_s_per_sweep", t / chunk)
+        drift || continue
         Ec = ThermodynamicEnergy(s)
         try
             measure!(s, moves, (Ec,); steps = k, every = max(1, k ÷ 4))
