@@ -70,11 +70,12 @@ PathIntegralMonteCarlo.bead_term_vec(U::UserAnisotropicPair, dx::Float64, dy::Fl
 PathIntegralMonteCarlo.bead_pair_action(::UserAnisotropicPair, g, g′, τ) = -τ / 2 * (g + g′)
 PathIntegralMonteCarlo.bead_pair_action_derivative(::UserAnisotropicPair, g, g′, τ) = -(g + g′) / 2
 
-@testset "An anisotropic interaction is refused by the actions with pair forces" begin
+@testset "An anisotropic interaction is refused where pair forces of the distance are needed" begin
     build(action) = System(HarmonicTrap(1.0), UserAnisotropicPair(1.0); N = 2, M = 8, β = 2.0, L = 12.0, dim = 3, seed = 1, initial_extent = 2.0, action)
     s = build(Primitive())
     measure!(s, canonical_moves(s), (); steps = 200)
     @test check_invariants(s)
+    @test_throws "anisotropic interaction with pair_value_and_gradient_vec" CentroidVirialEnergy(s)
     @test_throws "anisotropic interaction does not define" build(TakahashiImada())
     @test_throws "anisotropic interaction does not define" build(Chin())
 end

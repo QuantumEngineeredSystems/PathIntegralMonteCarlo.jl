@@ -121,6 +121,11 @@ enabling [`CentroidVirialEnergy`](@ref). Default `false`.
 """
 has_vector_gradient(::AbstractInteraction) = false
 
+# The pair gradient the centroid virial estimator reads: `pair_value_and_gradient_vec` for an
+# anisotropic interaction, and `pair_gradient` or `pair_action_gradients` of the distance otherwise.
+has_centroid_virial_gradient(U::AbstractInteraction) =
+    is_anisotropic(U) ? has_vector_gradient(U) : has_gradient(U) || has_pair_action_gradients(U)
+
 """
     pair_value_and_gradient_vec(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) -> NTuple{4, Float64}
 
@@ -1396,8 +1401,7 @@ has_linear_parameter_derivative(S::ScaledInteraction) = interacting(S.interactio
 @inline derivative_interaction(S::ScaledInteraction) = (S.interaction, 1.0)
 has_pair_action_mixed_derivative(S::ScaledInteraction) = interacting(S.interaction)
 has_pair_virial_parameter_derivative(S::ScaledInteraction) = has_virial(S.interaction)
-has_centroid_virial_parameter_derivative(S::ScaledInteraction) =
-    has_gradient(S.interaction) || has_vector_gradient(S.interaction) || has_pair_action_gradients(S.interaction)
+has_centroid_virial_parameter_derivative(S::ScaledInteraction) = has_centroid_virial_gradient(S.interaction)
 interaction_self_energy_parameter_derivative(S::ScaledInteraction) = interaction_self_energy(S.interaction)
 interaction_range(S::ScaledInteraction) = interaction_range(S.interaction)
 potential_range(S::ScaledInteraction) = potential_range(S.interaction)

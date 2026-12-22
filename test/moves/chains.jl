@@ -1,7 +1,8 @@
 # Chains side by side (docs/derivations.md §24, ADR 0087): the counter-based streams, the executor
 # KernelEx on the host loop, independence of the storage layout, resumption, and the energy of a
-# batch against the exact finite-M value with shared and with own choices.
-using PathIntegralMonteCarlo, Test, Random
+# batch against the exact finite-M value with shared and with own choices, and the Chin energy
+# of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
+using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
 using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
@@ -122,6 +123,20 @@ end
     obs_ti = (ThermodynamicEnergy(st), VirialEnergy(st))
     measure!(rt, obs_ti; steps = 200, every = 10, executor = host_ex)
     @test all(o -> sample_count(o) == 4 * 20, obs_ti)
+end
+
+# The workgroup kernel (lanes_per_chain > 1) evaluates the link pair-action derivative itself;
+# under Chin it carries the slice weights, so the energy agrees with the host loop to rounding.
+@testset "Chin energy with a pair potential: workgroup kernel equals the host loop" begin
+    build() = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 4, β = 1.0, L = 14.0, dim = 2, action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
+    energies = map((KernelEx(HostLoop(); layout = ChainLast()), KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4))) do executor
+        s = build()
+        r = Replicas(s, (Displace(0.8), Reshape(3)); count = 2, executor)
+        E = ThermodynamicEnergy(s)
+        measure!(r, (E,); steps = 20, every = 5, executor)
+        estimate(E).mean
+    end
+    @test isapprox(energies[1], energies[2]; rtol = 1.0e-12)
 end
 
 @testset "lanes_per_chain argument validation" begin
