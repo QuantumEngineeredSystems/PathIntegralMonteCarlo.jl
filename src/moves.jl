@@ -1415,7 +1415,7 @@ function tune!(move::Reshape, s::System)
 end
 
 """
-    Permute(slices; weight = 1)
+    Permute(slices; weight = 1, cutoff = 6)
 
 Permutation move. Choose particle n₁ and slice j₀ uniformly; with m = slices links
 (at most M-1) and Eₖ the bead `m` slices further along particle k's chain, pick n₂ with
@@ -1424,16 +1424,29 @@ and Σ(n₁) = Σₖ w(n₁, k). Both windows are regrown as free bridges onto e
 points and the permutation is exchanged. Detailed balance then requires the acceptance
 min(1, Σ(n₁)/Σ′(n₁) · exp(-τ ΔΣV + ΔΣ ln ρ_pair)), with Σ′ evaluated in the new configuration.
 Choosing n₂ = n₁ is a rejected attempt. Not tuned.
+
+The sums run over the partners k whose end bead Eₖ lies within R = `cutoff` · √(2λmτ) of
+x_{n₁}(j₀), on the torus: the weights are evaluated for the partners found and not for all N
+particles. The exchange leaves that set unchanged, and an attempt with E_{n₁} beyond R is
+rejected, since its reverse could not be proposed. The move is exact for every `cutoff`, which
+must be positive and finite (an `ArgumentError` otherwise); a smaller one finds fewer partners
+and at the default the dropped ρ₀(x_{n₁}, Eₖ; mτ) are below e⁻¹⁸ of its maximum (docs/derivations.md §6.1).
 """
 struct Permute{S <: MoveStats} <: AbstractMove
     slices::Int
     weight::Float64
+    cutoff::Float64
     stats::S
 end
 
-function Permute(slices::Integer; weight::Real = 1.0)
+function partner_cutoff_factor(cutoff::Real)
+    isfinite(cutoff) && cutoff > 0 || throw(ArgumentError("the partner cutoff must be positive and finite, in units of √(2λmτ), got $cutoff"))
+    return Float64(cutoff)
+end
+
+function Permute(slices::Integer; weight::Real = 1.0, cutoff::Real = DEFAULT_PARTNER_CUTOFF)
     slices >= 2 || throw(ArgumentError("a permutation window needs at least two links, got $slices"))
-    return Permute(Int(slices), selection_weight(weight), MoveStats())
+    return Permute(Int(slices), selection_weight(weight), partner_cutoff_factor(cutoff), MoveStats())
 end
 
 move_size(m::Permute) = m.slices
@@ -1457,23 +1470,21 @@ function attempt!(move::Permute, s::System)
     t = m * s.τ
     x1, E1 = view(s.r, :, j0, n1), chain_end(s, n1, jm)
 
-    # forward weights and n₂
-    for k in 1:nparticles(s)
-        w.logweights[k] = free_log_propagator(s, x1, chain_end(s, k, jm), t) +
-            free_log_propagator(s, view(s.r, :, j0, k), E1, t)
-    end
-    maxw, total = normalise_weights!(w.logweights, nparticles(s))
-    n2 = draw_categorical(rng, w.logweights, nparticles(s), total)
+    # the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or
+    # the reverse move could not choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1)
+    R_partner = partner_cutoff(s, t, move.cutoff)
+    squared_distance(x1, E1, s.L) <= R_partner * R_partner || return false
+    ncand = collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
+    ncand == 0 && return false
+    maxw, total = normalise_weights!(w.logweights, ncand)
+    n2 = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
     n2 == n1 && return false
     logΣ = maxw + log(total)
 
-    # Σ′(n₁): in the new configuration chains n₁ and n₂ end at each other's old end points
+    # Σ′(n₁): the exchange leaves the set of partners unchanged
     E2 = chain_end(s, n2, jm)
-    for k in 1:nparticles(s)
-        Ek = k == n1 ? E2 : (k == n2 ? E1 : chain_end(s, k, jm))
-        w.logweights[k] = free_log_propagator(s, x1, Ek, t) + free_log_propagator(s, view(s.r, :, j0, k), E2, t)
-    end
-    maxw′, total′ = normalise_weights!(w.logweights, nparticles(s))
+    permute_reverse_weights!(s, x1, E1, E2, n1, n2, j0, jm, t, ncand)
+    maxw′, total′ = normalise_weights!(w.logweights, ncand)
     logΣ′ = maxw′ + log(total′)
 
     oldA, oldB = gather_chain!(w.old_a, s, n1, j0, m), gather_chain!(w.old_b, s, n2, j0, m)
@@ -2270,7 +2281,7 @@ function recede_tail!(s::System, k::Int)
 end
 
 """
-    Swap(slices; weight = 1)
+    Swap(slices; weight = 1, cutoff = 6)
 
 Reconnects the worm's head to another worldline. With m = slices links (at most M-1) and
 αₖ the bead m links after the bead of particle k on the head's slice, choose k ≠ head with
@@ -2278,16 +2289,21 @@ probability χₖ/Σ, χₖ = ρ₀(head, αₖ; mτ), Σ = Σₖ χₖ. The pat
 removed and a free bridge from the head to α is grown in its place; δ becomes the head. The
 acceptance is min(1, Σ/Σ′ · exp(-τ ΔΣV + ΔΣ ln ρ_pair)), with Σ′ = Σₖ ρ₀(δ, α′ₖ; mτ) over k ≠ δ
 in the new configuration. Acts in the G sector only; needs N ≥ 2. Not tuned.
+
+The sums run over the k whose αₖ lies within R = `cutoff` · √(2λmτ) of the head (of δ for
+Σ′), on the torus, and an attempt whose reverse could not choose the old head is rejected. The move is exact for every `cutoff`, which must be positive and
+finite (an `ArgumentError` otherwise; docs/derivations.md §12.3).
 """
 struct Swap{S <: MoveStats} <: AbstractMove
     slices::Int
     weight::Float64
+    cutoff::Float64
     stats::S
 end
 
-function Swap(slices::Integer; weight::Real = 1.0)
+function Swap(slices::Integer; weight::Real = 1.0, cutoff::Real = DEFAULT_PARTNER_CUTOFF)
     slices >= 1 || throw(ArgumentError("a swap needs at least one link, got $slices"))
-    return Swap(Int(slices), selection_weight(weight), MoveStats())
+    return Swap(Int(slices), selection_weight(weight), partner_cutoff_factor(cutoff), MoveStats())
 end
 
 move_size(m::Swap) = m.slices
@@ -2302,40 +2318,24 @@ function attempt!(move::Swap, s::System)
     jm, t = j + m, m * s.τ
     xh = view(s.r, :, j, p)
 
-    R_swap = swap_cutoff(s, t)
-    if swap_uses_cutoff(s, R_swap)
-        ncand = collect_swap_candidates!(s, xh, jm, t, R_swap, p, 0, 0)
-        ncand == 0 && return false
-        maxw, total = normalise_weights!(w.logweights, ncand)
-        idx = draw_categorical(rng, w.logweights, ncand, total)
-        d = @inbounds w.near[idx] # bounds: idx ∈ 1:ncand ⊆ 1:capacity
-        logΣ = maxw + log(total)
+    # every particle other than the head's has a present path from slice j to its α (§12.3);
+    # the candidates are those whose α lies within R of the head
+    R_partner = partner_cutoff(s, t, move.cutoff)
+    ncand = collect_partner_candidates!(s, xh, jm, t, R_partner, p, 0, 0)
+    ncand == 0 && return false
+    maxw, total = normalise_weights!(w.logweights, ncand)
+    d = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
+    logΣ = maxw + log(total)
 
-        xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
-        squared_distance(xδ, Eα, s.L) <= R_swap * R_swap || return false
+    # the reverse chooses the old head, whose chain ends on α_d in the new configuration
+    xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
+    squared_distance(xδ, Eα, s.L) <= R_partner * R_partner || return false
 
-        # Σ′ around the new head δ: p ∈ C_{X′} is verified above and placed at slot 1
-        @inbounds w.logweights[1] = free_log_propagator(s, xδ, Eα, t) # bounds: capacity ≥ N ≥ 2
-        ncand′ = collect_swap_candidates!(s, xδ, jm, t, R_swap, d, p, 1)
-        maxw′, total′ = normalise_weights!(w.logweights, ncand′)
-        logΣ′ = maxw′ + log(total′)
-    else
-        # every particle other than the head's has a present path from slice j to its α (§12)
-        for k in 1:nparticles(s)
-            w.logweights[k] = k == p ? -Inf : free_log_propagator(s, xh, chain_end(s, k, jm), t)
-        end
-        maxw, total = normalise_weights!(w.logweights, nparticles(s))
-        d = draw_categorical(rng, w.logweights, nparticles(s), total, p)
-        logΣ = maxw + log(total)
-
-        # Σ′ around the new head δ: α′ₖ = αₖ except that the old head now ends at α_d
-        xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
-        for k in 1:nparticles(s)
-            w.logweights[k] = k == d ? -Inf : free_log_propagator(s, xδ, k == p ? Eα : chain_end(s, k, jm), t)
-        end
-        maxw′, total′ = normalise_weights!(w.logweights, nparticles(s))
-        logΣ′ = maxw′ + log(total′)
-    end
+    # Σ′ around the new head δ, with the old head in slot 1
+    @inbounds w.logweights[1] = free_log_propagator(s, xδ, Eα, t) # bounds: capacity ≥ N ≥ 2
+    ncand′ = collect_partner_candidates!(s, xδ, jm, t, R_partner, d, p, 1)
+    maxw′, total′ = normalise_weights!(w.logweights, ncand′)
+    logΣ′ = maxw′ + log(total′)
 
     old = gather_chain!(w.old_a, s, d, j, m)
     new = propose_bridge!(s, w.bridge_a, xh, view(old, :, m + 1), m)

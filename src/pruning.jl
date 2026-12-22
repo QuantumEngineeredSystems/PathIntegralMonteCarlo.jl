@@ -274,36 +274,24 @@ function collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, k::Int)
 end
 
 # ---------------------------------------------------------------------------------------------
-# Cell-list-guided candidate selection for Swap (ADR 0100).
+# Partner selection of Swap and Permute within a cutoff (ADR 0100, ADR 0122).
 
-# Cutoff radius in units of σ = √(2λt) for Swap partner selection when the cell list is active:
+# Default cutoff radius in units of σ = √(2λt) for the partner selection of Swap and Permute:
 # at 6σ the free propagator exp(-r²/(4λt)) = exp(-18) ≈ 1.5e-8.
-const SWAP_CUTOFF_SIGMA = 6.0
+const DEFAULT_PARTNER_CUTOFF = 6.0
 
-@inline swap_cutoff(s::System, t::Float64) = SWAP_CUTOFF_SIGMA * sqrt(2 * s.λ * t)
+@inline partner_cutoff(s::System, t::Float64, cutoff::Float64) = cutoff * sqrt(2 * s.λ * t)
 
-# Static predicate (independent of particle positions and max_radius) deciding whether Swap
-# restricts its partner set to d_torus(origin, α_k) ≤ R_swap. Because it depends only on static
-# grid and move parameters, forward and reverse configurations always agree on the candidate
-# set definition, preserving exact detailed balance.
-function swap_uses_cutoff(s::System, R_swap::Float64)
-    cells_active(s) || return false
-    cl = s.cells
-    k_min = floor(Int, R_swap * cl.inv_cell) + 1
-    span_min = 2 * k_min + 1
-    return span_min < cl.ncells && 4 * span_min^s.dim <= length(cl.head)
-end
-
-@inline function visit_swap_cell!(
+@inline function visit_partner_cell!(
         s::System, idx::Int, origin::AbstractVector{Float64}, slice_α::Int, wrap_slice::Bool,
         t::Float64, R_sq::Float64, skip1::Int, skip2::Int, n::Int,
     )
     cl = s.cells
-    near = s.work.near
+    partner = s.work.cycle
     logw = s.work.logweights
     # bounds: idx ∈ 1:ncells^dim (from wrap_cell), every particle q in the cell list lies in
     # 1:N ⊆ 1:capacity, slice_α ∈ 1:M, and each present particle appears in at most one cell so
-    # n ≤ N (with n0 = 0 skipping 1 particle, or n0 = 1 skipping 2 particles)
+    # n ≤ N (with n0 = 0 skipping at most 1 particle, or n0 = 1 skipping 2 particles)
     @inbounds begin
         q = cl.head[idx]
         while q != 0
@@ -312,7 +300,7 @@ end
                 xα = view(s.r, :, slice_α, q)
                 if squared_distance(origin, xα, s.L) <= R_sq
                     n += 1
-                    near[n] = k
+                    partner[n] = k
                     logw[n] = free_log_propagator(s, origin, xα, t)
                 end
             end
@@ -323,47 +311,91 @@ end
 end
 
 """
-Collect into `s.work.near[(n0 + 1):n]` and `s.work.logweights[(n0 + 1):n]` every particle
-`k ∉ {skip1, skip2}` whose bead `α_k = chain_end(s, k, jm)` lies within torus distance `R_swap`
-of `origin`, returning the new count `n`. Uses the linked cell list when the conservative
-neighborhood covers at most 25% of the grid, and falls back to a filtered scan over `1:N`
-producing the exact same candidate set otherwise.
+Collect into `s.work.cycle[(n0 + 1):n]` and `s.work.logweights[(n0 + 1):n]` every particle
+`k ∉ {skip1, skip2}` whose bead `α_k = chain_end(s, k, jm)` lies within torus distance `R_partner`
+of `origin`, returning the new count `n`. The set is defined by `squared_distance` alone, so it
+is the same whichever way it is found: through the linked cell list when the cells are active
+and the conservative neighborhood covers at most 25% of the grid, and by a scan of the slice
+otherwise, in which a vectorised pass with a relative slack of 1e-9 selects the beads that
+`squared_distance` then decides.
 """
-function collect_swap_candidates!(
-        s::System, origin::AbstractVector{Float64}, jm::Int, t::Float64, R_swap::Float64,
+function collect_partner_candidates!(
+        s::System, origin::AbstractVector{Float64}, jm::Int, t::Float64, R_partner::Float64,
         skip1::Int, skip2::Int, n0::Int,
     )
     wrap_slice = jm > s.M
     slice_α = wrap_slice ? jm - s.M : jm
-    R_sq = R_swap * R_swap
-    cl = s.cells
-    nc, inv_c = cl.ncells, cl.inv_cell
+    R_sq = R_partner * R_partner
     checkbounds(origin, 1:s.dim)
     checkbounds(s.r, :, slice_α, :)
-    D = R_swap * (1 + 1.0e-9) + cl.max_radius[]
-    k = D * inv_c < nc / 2 ? floor(Int, D * inv_c * (1 + 1.0e-9)) + 1 : nc
-    span = 2k + 1
-    if span < nc && 4 * span^s.dim <= length(cl.head)
-        return fold_neighbor_cells(s, origin, k, n0) do acc, idx, _
-            visit_swap_cell!(s, idx, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, acc)
-        end
-    end
-    n = n0
-    near = s.work.near
-    logw = s.work.logweights
-    # bounds: q ∈ 1:N ⊆ 1:capacity, slice_α checked above, and n ≤ N
-    @inbounds for q in 1:nparticles(s)
-        cand = wrap_slice ? s.prev[q] : q
-        if cand != skip1 && cand != skip2
-            xα = view(s.r, :, slice_α, q)
-            if squared_distance(origin, xα, s.L) <= R_sq
-                n += 1
-                near[n] = cand
-                logw[n] = free_log_propagator(s, origin, xα, t)
+    if cells_active(s)
+        cl = s.cells
+        nc, inv_c = cl.ncells, cl.inv_cell
+        D = R_partner * (1 + 1.0e-9) + cl.max_radius[]
+        k = D * inv_c < nc / 2 ? floor(Int, D * inv_c * (1 + 1.0e-9)) + 1 : nc
+        span = 2k + 1
+        if span < nc && 4 * span^s.dim <= length(cl.head)
+            return fold_neighbor_cells(s, origin, k, n0) do acc, idx, _
+                visit_partner_cell!(s, idx, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, acc)
             end
         end
     end
+    N = nparticles(s)
+    n = n0
+    partner, logw, rr = s.work.cycle, s.work.logweights, s.work.pair_rr
+    slice_squared_distances!(rr, origin, s.r, slice_α, s.L, N, s.dim)
+    R_slack = R_sq * (1 + 1.0e-9)
+    # bounds: q ∈ 1:N ⊆ 1:capacity with rr filled over 1:N, slice_α checked above, and n ≤ N
+    @inbounds for q in 1:N
+        rr[q] <= R_slack || continue
+        cand = wrap_slice ? s.prev[q] : q
+        (cand == skip1 || cand == skip2) && continue
+        xα = view(s.r, :, slice_α, q)
+        squared_distance(origin, xα, s.L) <= R_sq || continue
+        n += 1
+        partner[n] = cand
+        logw[n] = free_log_propagator(s, origin, xα, t)
+    end
     return n
+end
+
+"""
+The partners of `Permute` around the bead `x1` of particle n₁ (ADR 0122, docs/derivations.md
+§6.1): every particle k whose end bead `E_k = chain_end(s, k, jm)` lies within `R_partner` of
+`x1`, in `s.work.cycle[1:n]`, with ln w(n₁, k) = ln ρ₀(x1, E_k; t) + ln ρ₀(x_k(j0), E1; t) in
+`s.work.logweights[1:n]`. Returns `n`.
+"""
+function collect_permute_candidates!(
+        s::System, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, j0::Int, jm::Int,
+        t::Float64, R_partner::Float64,
+    )
+    checkbounds(s.r, :, j0, :)
+    n = collect_partner_candidates!(s, x1, jm, t, R_partner, 0, 0, 0)
+    partner, logw = s.work.cycle, s.work.logweights
+    # bounds: the call above wrote partner[1:n] and logw[1:n] with labels in 1:N ⊆ 1:capacity, and
+    # j0 is checked at entry
+    @inbounds for i in 1:n
+        logw[i] += free_log_propagator(s, view(s.r, :, j0, partner[i]), E1, t)
+    end
+    return n
+end
+
+"""
+The weights of the reverse `Permute` over the same partners `s.work.cycle[1:n]`: after the
+exchange the chain n₁ ends at `E2` and the chain n₂ at `E1`, so that
+ln w′(n₁, k) = ln ρ₀(x1, E′_k; t) + ln ρ₀(x_k(j0), E2; t) goes to `s.work.logweights[1:n]`.
+"""
+function permute_reverse_weights!(
+        s::System, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, E2::AbstractVector{Float64},
+        n1::Int, n2::Int, j0::Int, jm::Int, t::Float64, n::Int,
+    )
+    partner, logw = s.work.cycle, s.work.logweights
+    for i in 1:n
+        k = partner[i]
+        Ek = k == n1 ? E2 : (k == n2 ? E1 : chain_end(s, k, jm))
+        logw[i] = free_log_propagator(s, x1, Ek, t) + free_log_propagator(s, view(s.r, :, j0, k), E2, t)
+    end
+    return nothing
 end
 
 """

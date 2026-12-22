@@ -139,6 +139,24 @@ end
     @test isapprox(energies[1], energies[2]; rtol = 1.0e-12)
 end
 
+# The partners of Permute within its cutoff (docs/derivations.md §6.1) on the workgroup kernel:
+# lane 1 collects them and the lanes reduce the sums, so the chain is that of the host loop. A
+# contact gas in a box of ten cells per side finds them through the cells; the chain at the
+# default cutoff is another one, which shows that the restricted set is in use.
+@testset "Permute partners within a cutoff: workgroup kernel equals the host loop" begin
+    function energy(executor, cutoff)
+        s = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 64, M = 8, β = 1.0, L = 16.0, seed = 209, cache_pairs = false)
+        r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff)); count = 2, executor)
+        E = ThermodynamicEnergy(s)
+        measure!(r, (E,); steps = 400, every = 10, executor)
+        return estimate(E).mean
+    end
+    host = KernelEx(HostLoop(); layout = ChainLast())
+    lanes = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
+    @test isapprox(energy(host, 1.5), energy(lanes, 1.5); rtol = 1.0e-12)
+    @test energy(host, 1.5) != energy(host, 6.0)
+end
+
 @testset "lanes_per_chain argument validation" begin
     for bad in (0, -1, 3, 5, 12, 128)
         @test_throws ArgumentError KernelEx(HostLoop(); lanes_per_chain = bad)

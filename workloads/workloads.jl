@@ -376,6 +376,15 @@ function ewald_dipolar_N4_M8(; seed::Integer = 1234)
     return s, moves, (ThermodynamicEnergy(s), PermutationCycles(s))
 end
 
+# A homogeneous two-dimensional contact gas in a box of 32 cells per side: no pair cache, near
+# lists from the cells, and the partners of Permute within their cutoff found through the cells
+# (docs/derivations.md §6.1), which needs their neighbourhood to stay a small part of the grid.
+function contact_box_N256_M20(; seed::Integer = 1234)
+    U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    s = System(NoPotential(), U; N = 256, M = 20, β = 2.0, L = 48.0, seed)
+    return s, (Displace(1.0), Reshape(5), Permute(5)), (ThermodynamicEnergy(s), PermutationCycles(s))
+end
+
 # Every interaction the package exports, in each dimension where its pair action takes its own
 # branch: the trim trace prepares one per prepared type and covers it pairwise with the other
 # factors of a system (test/trim/public_calls.jl),
@@ -410,7 +419,7 @@ const WORKLOADS = (;
     grand_canonical_lattice_N2_M8, lieb_liniger_N4_M16, tonks_N4_M16, hard_rods_N4_M16, calogero_N4_M16, inverse_square_N3_M8,
     helium_N4_M20, helium_primitive_N64_M50, hard_spheres_N8_M12, ring_lattice_N20_M40, grand_canonical_contact_N4_M10,
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
-    scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_dipolar_N4_M8,
+    scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_dipolar_N4_M8, contact_box_N256_M20,
 )
 
 """A workload after `steps` thermalisation steps."""
