@@ -13,7 +13,6 @@
 # Every result is one line `result<TAB>workload<TAB>N<TAB>key<TAB>value`.
 using PathIntegralMonteCarlo
 using PathIntegralMonteCarlo: observe!
-using Statistics: median
 
 const BETA_HE = 1 / 2.17
 
@@ -32,6 +31,8 @@ end
 sweep_steps(s) = round(Int, nparticles(s) * (1 + 2 * max(1.0, nslices(s) / 2)))
 
 emit(workload, N, key, value) = (println("result\t", workload, "\t", N, "\t", key, "\t", value); flush(stdout))
+
+median(x) = (y = sort(x); n = length(y); isodd(n) ? y[(n + 1) ÷ 2] : (y[n ÷ 2] + y[n ÷ 2 + 1]) / 2)
 
 timed(f) = (t = time_ns(); f(); (time_ns() - t) / 1.0e9)
 
