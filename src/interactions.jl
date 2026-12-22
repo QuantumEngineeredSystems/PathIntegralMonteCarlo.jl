@@ -1096,6 +1096,7 @@ end
 
 has_virial(::LiebLinigerInteraction) = true
 has_pair_action_virial(::LiebLinigerInteraction) = true
+has_pair_action_gradients(::LiebLinigerInteraction) = true
 has_parameter_derivative(::LiebLinigerInteraction) = true
 has_pair_action_mixed_derivative(::LiebLinigerInteraction) = true
 has_pair_virial_parameter_derivative(::LiebLinigerInteraction) = true
@@ -1188,6 +1189,25 @@ function pair_action_derivative(U::LiebLinigerInteraction, rr, rr′, dd, τ, λ
     dP = w / (2σ) * (h′ - 4u * h)        # ∂P/∂σ
     dF = E * (dP - a / σ * Q)            # ∂F/∂σ, with ∂E/∂σ = E a/σ
     return 2λ * dF / F                   # ∂σ/∂τ = 2λ
+end
+
+# u = ln F with F = 1 - E Q, so ∂u = (E/F)(Q ∂a + 2w h ∂z) for either end, by ∂E = -E ∂a and
+# ∂Q = w q′ ∂z = -2w h ∂z. With z = w + (|x| + |x′|)/(2√σ), ∂z/∂x = sgn(x)/(2√σ); a link that
+# stays on one side has a = |x||x′|/σ and ∂a/∂x = x′/σ, and a crossing link has a = 0
+# (docs/derivations.md §18). In the form ∇ᵣ u = A r + C r′ of `pair_action_gradients`:
+# A = E w h/(F √σ |x|), B the same in |x′|, and C = E Q/(F σ) when the link stays on one side.
+function pair_action_gradients(U::LiebLinigerInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    s = sqrt(σ)
+    a = rod_exponent(0.0, rr, rr′, dd, σ)
+    r, r′ = sqrt(rr), sqrt(rr′)
+    w = U.g / (4λ) * s
+    u = (r + r′) / (2s)
+    q, h, _ = reflection_terms(w + u)
+    E = exp(-a)
+    F = -expm1(-a) + E * (h + u * q)
+    EwhF = E * w * h / (F * s)
+    return EwhF / r, EwhF / r′, a > 0 ? E * w * q / (F * σ) : 0.0
 end
 
 # Under a uniform scale of the endpoints, the exact propagator's dimensionless variables
