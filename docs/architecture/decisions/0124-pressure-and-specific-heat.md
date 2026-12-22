@@ -40,12 +40,34 @@ nonlinear estimate from fluctuations, whose error bar must include autocorrelati
    links. The potential second derivative is $\tau\lambda|F|^2/2$ (`TakahashiImada`) or
    $6 d_j\tau\lambda|F|^2$ (`Chin`); a primitive pair potential is linear in $\tau$ and adds
    nothing. Supported: traps and periodic boxes, canonical ensemble, no interaction or a primitive
-   pair potential.
+   pair potential (not an anisotropic Ewald interaction).
 
 4. **Refusals at construction with an `ArgumentError`.** Pressure: external potentials (their
    volume derivative depends on how they scale), exact pair propagators and hard cores,
    anisotropic Ewald interactions, primitive potentials cut with a jump, the grand-canonical
-   ensemble. Specific heat: exact pair propagators and the grand-canonical ensemble.
+   ensemble. Specific heat: exact pair propagators, anisotropic Ewald interactions (accepted by
+   the bead-term test but not validated against anything exact), and the grand-canonical
+   ensemble.
+
+5. **Continuity of the cut potential is enforced at the interaction.** `has_gradient` says that
+   `pair_gradient` exists, not that the cut potential is continuous. A `TabulatedPairPotential`
+   is zero above its last point, so `PrimitivePairInteraction(table; rmax)` with
+   `CutoffMode.ShiftedForce` and `rmax` beyond the table, where the table is nonzero, shifts at a
+   point where the potential has already been set to zero and the cut potential jumps at the
+   end of the table. A new trait `pair_potential_extent` (public; `Inf` by default, the last
+   table point for a table) and a check in the constructors of `PrimitivePairInteraction` and
+   `PairPotentialInteraction` refuse that case unless `V` and `V′` vanish at the extent. Every
+   consumer is then correct, including `Pressure` and the force term of `TakahashiImada` and
+   `Chin`, whose gradient would carry the same moving discontinuity. The actions themselves
+   accepted such a table silently before; that is fixed here at the source, not in `Pressure`.
+
+6. **No guard in `delta_method`.** The refusal of a zero denominator mean moved from
+   `delta_method` into `ratio_terms` (the function a ratio passes) and `compressibility_terms`,
+   so that the energy series of `SpecificHeat`, which is not a denominator, may have mean zero.
+
+7. **One implementation of the link sums.** `link_sums` (sum of squared minimum-image links,
+   their reach, and an optional per-bead sum taken in the same loop) serves `thermodynamic_energy`, `Pressure` and `SpecificHeat`; the image sums
+   `image_moments`/`link_image_sums` carry the fourth moment that the specific heat needs.
 
 ## Measured
 
@@ -63,6 +85,11 @@ Every test compares with an exact finite-$M$ value; the pull is (estimate - exac
 | $P$, `Primitive` | 2 bosons, same | -0.40267 | -0.40666 ± 0.00239 | -1.67 |
 | $P$, `TakahashiImada` | 2 bosons, same | -0.44088 | -0.43747 ± 0.00253 | 1.35 |
 | $P$, `Chin` | 2 bosons, same | -0.44135 | -0.43708 ± 0.00270 | 1.58 |
+| $P$, `Chin` | 2 bosons, ring, $\kappa = 3$, $\beta = 4$, $L = 2.5$ | -0.35816 | -0.35885 ± 0.00213 | -0.33 |
+| $C$, `TakahashiImada` | 2 bosons, 1D trap, no interaction, $\beta = 4$, $M = 4$ | 0.4076 | 0.4655 ± 0.0382 | 1.52 |
+| $C$, `Chin` | same | 0.3405 | 0.3605 ± 0.0380 | 0.53 |
+
+Mutation checks: removing the slice weight $c_j$ from the pair scaling moves the $\beta = 4$ Chin pressure to a pull of -12.2 (it was -2.6 at $\beta = 2$, which passed); setting the per-bead force curvature of `TakahashiImada` and `Chin` to zero moves the two trap heat capacities to pulls of 23.7 and 27.4 (the interacting cases never reach that code, since coupled forces go through the force sum).
 
 The pair settings are chosen so that the force term separates the actions: the exact pressures
 of `Primitive` and `TakahashiImada` differ by 0.038, 15 standard errors, and the exact heat

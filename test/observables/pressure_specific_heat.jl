@@ -28,6 +28,9 @@ pressure_from(lnz, β, L, d; h = 0.01) = (lnz(L + h) - lnz(L - h)) / 2h / (β * 
     contact = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 1)
     @test_throws ArgumentError Pressure(contact)
     @test_throws ArgumentError SpecificHeat(contact)
+    ewald = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    @test_throws ArgumentError Pressure(ewald)
+    @test_throws ArgumentError SpecificHeat(ewald)
     # a primitive pair potential cut off with a jump has no pair gradient: its volume derivative has a boundary term
     cut = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, L = 8.0, dim = 3, λ = 6.0596, seed = 1)
     @test_throws ArgumentError Pressure(cut)
@@ -57,16 +60,21 @@ end
     @test agrees(estimate(e), first(trapped_bosons(β, M, d, N)))
 end
 
-@testset "SpecificHeat: interacting bosons, $name" for (name, action, energy, seed) in (
-        ("Takahashi-Imada", TakahashiImada(), (b, M, d, κ) -> ti_energy_2(b, M, d; κ, bosons = true), 12),
-        ("Chin", Chin(; α = 0.25), (b, M, d, κ) -> chin_energy_2(b, M, d, 0.25; κ, bosons = true), 13),
+# κ = 0 has no pair potential, so the force term is that of the trap and goes through the
+# per-bead curvature, which at β = 4 shifts C by 20 standard errors; κ > 0 couples the forces and goes through the force sum of the slices
+@testset "SpecificHeat: bosons in a trap, $name, κ = $κ" for (name, action, energy, κ, β, seed) in (
+        ("Takahashi-Imada", TakahashiImada(), (b, M, d, κ) -> ti_energy_2(b, M, d; κ, bosons = true), 2.0, 2.0, 12),
+        ("Chin", Chin(; α = 0.25), (b, M, d, κ) -> chin_energy_2(b, M, d, 0.25; κ, bosons = true), 2.0, 2.0, 13),
+        ("Takahashi-Imada", TakahashiImada(), (b, M, d, κ) -> ti_energy_2(b, M, d; κ, bosons = true), 0.0, 4.0, 15),
+        ("Chin", Chin(; α = 0.25), (b, M, d, κ) -> chin_energy_2(b, M, d, 0.25; κ, bosons = true), 0.0, 4.0, 16),
     )
-    M, β, d, κ = 4, 2.0, 1, 2.0
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 40.0, dim = d, action, seed, initial_extent = 2.0)
+    M, d = 4, 1
+    interaction = κ == 0 ? NoInteraction() : HarmonicInteraction(κ)
+    s = System(HarmonicTrap(1.0), interaction; N = 2, M, β, L = 40.0, dim = d, action, seed, initial_extent = 2.0)
     c, = sample!(s, (Displace(0.5), Reshape(4), Permute(2)), (SpecificHeat(s),); steps = 200_000)
     exact = heat_capacity(b -> energy(b, M, d, κ), β, M)
     est = estimate(c)
-    @info "specific heat, $name" exact est pull = (est.mean - exact) / est.error
+    @info "specific heat, $name, κ = $κ" exact est pull = (est.mean - exact) / est.error
     @test agrees(est, exact)
 end
 
@@ -93,13 +101,15 @@ end
     @test agrees(est, exact)
 end
 
-@testset "Pressure: harmonic pair on a ring, $name" for (name, action, bosons, seed) in (
-        ("Primitive, distinguishable", Primitive(), false, 31),
-        ("Primitive, bosons", Primitive(), true, 32),
-        ("Takahashi-Imada, bosons", TakahashiImada(), true, 33),
-        ("Chin, bosons", Chin(; α = 0.25), true, 34),
+# The Chin case at β = 4 has slice weights c_j that change the pressure by many standard errors
+@testset "Pressure: harmonic pair on a ring, $name" for (name, action, bosons, seed, β, κ, L) in (
+        ("Primitive, distinguishable", Primitive(), false, 31, 2.0, 3.0, 2.0),
+        ("Primitive, bosons", Primitive(), true, 32, 2.0, 3.0, 2.0),
+        ("Takahashi-Imada, bosons", TakahashiImada(), true, 33, 2.0, 3.0, 2.0),
+        ("Chin, bosons", Chin(; α = 0.25), true, 34, 2.0, 3.0, 2.0),
+        ("Chin, bosons, β = 4", Chin(; α = 0.25), true, 35, 4.0, 3.0, 2.5),
     )
-    M, β, L, λ, κ = 4, 2.0, 2.0, 0.5, 3.0
+    M, λ = 4, 0.5
     τ = β / M
     c(j) = action isa Chin ? first(PathIntegralMonteCarlo.slice_weights(action, j)) : 1.0
     f(j) = action isa Chin ? last(PathIntegralMonteCarlo.slice_weights(action, j)) : action isa TakahashiImada ? 1 / 12 : 0.0
@@ -113,4 +123,17 @@ end
     est = estimate(p)
     @info "pressure, harmonic pair on a ring, $name" exact est pull = (est.mean - exact) / est.error
     @test agrees(est, exact)
+end
+
+@testset "Pressure: a table that ends below the cutoff is refused" begin
+    r = collect(0.0:0.05:0.6)
+    V = TabulatedPairPotential(r, [3.0 * x^2 / 2 for x in r])
+    # the shifted-force cut potential would jump at the end of the table
+    @test_throws ArgumentError PrimitivePairInteraction(V; rmax = 0.9, cutoff = CutoffMode.ShiftedForce)
+    @test_throws ArgumentError PairPotentialInteraction(V; rmax = 0.9, cutoff = CutoffMode.ShiftedForce)
+    # a table that vanishes (with its derivative) at its end is continuous for any cutoff beyond it
+    Vz = TabulatedPairPotential(r, zeros(length(r)))
+    @test PrimitivePairInteraction(Vz; rmax = 0.9, cutoff = CutoffMode.ShiftedForce) isa PrimitivePairInteraction
+    # at the end of the table the cut is continuous
+    @test PrimitivePairInteraction(V; rmax = 0.6, cutoff = CutoffMode.ShiftedForce) isa PrimitivePairInteraction
 end
