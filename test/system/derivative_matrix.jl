@@ -127,7 +127,25 @@ function typical_system(spec, pot, action, ensemble, L)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 400)
     to_sector!(s, moves, Sector.Z)
+    # A pair with a coordinate difference within the step of the scaling of the check (DERIVATIVE_STEP of L/2) from the
+    # face of the box changes its minimum image inside the stencil, and the weight of an interaction without range has a
+    # kink there: the finite difference then differentiates the kink, not the estimator. Draw on until none is near.
+    for _ in 1:200
+        near_face(s, L) || break
+        thermalise!(s, moves; steps = 20)
+        to_sector!(s, moves, Sector.Z)
+    end
     return s, moves
+end
+
+function near_face(s, L)
+    r = positions(s)
+    for p in 1:nparticles(s), q in (p + 1):nparticles(s), j in 1:nslices(s), a in axes(r, 1)
+        d = abs(r[a, j, p] - r[a, j, q])
+        d -= L * round(d / L)
+        abs(L / 2 - abs(d)) < 4 * DERIVATIVE_STEP * L / 2 && return true
+    end
+    return false
 end
 
 # The system with its parameter θ of `direction` replaced, holding the configuration of `s`.
