@@ -568,6 +568,35 @@ segment of its paths spans more than β, so its image sums are complete.
 end
 
 """
+Largest minimum-image coordinate difference below which the other images can be left out of a
+Gaussian exp(-c x²): the `|Δ|` for which `images_vanish(|Δ|, L, c)` turns false. It is negative
+when even a vanishing difference has an image that weighs, which is a box of less than
+√(2 IMAGES_VANISH / c) = 8.9 widths of a link.
+"""
+@inline vanish_radius(L::Float64, c::Float64) = (L - IMAGES_VANISH / (c * L)) / 2
+
+# Above this c L² the images of a link beyond n = ±1 weigh less than 2⁻⁵³ of its total, since their weight relative to
+# the nearest image is at most exp(-2 c L²).
+const NEAREST_IMAGES = 20.0
+
+"""
+Mean and variance of the unwrapped link `Δ + nL` over the images n of a minimum-image coordinate
+difference Δ, weighted by exp(-c (Δ + nL)²). Where `c L² ≥ 20` only n = -1, 0, 1 weigh and the
+moments are closed forms of the two weights of n = ±1.
+"""
+@inline function image_link(Δ::Float64, L::Float64, c::Float64)
+    if c * L^2 >= NEAREST_IMAGES
+        w₊ = exp(-c * (L^2 + 2L * Δ))
+        w₋ = exp(-c * (L^2 - 2L * Δ))
+        Z = 1 + w₊ + w₋
+        μ = (w₊ - w₋) / Z
+        return Δ + L * μ, L^2 * ((w₊ + w₋) / Z - μ^2)
+    end
+    m, second, _ = image_moments(Δ, L, c)
+    return m, max(second - m * m, 0.0)
+end
+
+"""
 First and second moments, ⟨Δ + nL⟩ and ⟨(Δ + nL)²⟩, and the virial excess
 ⟨nL (Δ + nL)⟩ over the images n of a minimum-image coordinate difference Δ, weighted by the
 Gaussian exp(-c (Δ + nL)²). They are the mean displacement, squared length and the part of

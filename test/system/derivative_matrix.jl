@@ -184,21 +184,6 @@ function winding(s, L)
     return total ./ L
 end
 
-# The largest weight that the periodic images add to a link, relative to its minimum image: ln of the image sum
-# minus ln of the minimum-image Gaussian, over the links of the configuration. The centroid virial leaves the
-# images out (docs/derivations.md §9.1), so it equals the derivative of the weight only where this vanishes.
-function image_excess(s, L, λ)
-    x, next, τ, worst = positions(s), permutation(s), timestep(s), 0.0
-    for p in 1:nparticles(s), j in 1:nslices(s)
-        q, k = j < nslices(s) ? (p, j + 1) : (next[p], 1)
-        a, b = x[:, j, p], x[:, k, q]
-        Δ = b .- a
-        bare = -sum(abs2, Δ .- L .* round.(Δ ./ L)) / (4 * λ * τ)
-        worst = max(worst, torus_log_propagator(a, b, L, λ, τ) - bare)
-    end
-    return worst
-end
-
 # the longest link, in boxes
 function longest_link(s, L)
     x, next, best = positions(s), permutation(s), 0.0
@@ -453,8 +438,7 @@ function check_worm_constant!(cell, s, set, spec, pot, w)
 end
 
 # One configuration of the cell in the Z sector, then in G. `arrange` gives the configuration.
-function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true)
-    L = box_side(spec, pot)
+function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true, L = box_side(spec, pot), estimators_only = false)
     set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical)
     s, moves = try
         arrange(spec, pot, action, ensemble, L)
@@ -464,9 +448,10 @@ function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_syste
     record!(cell, "System", "pass")
     LAYOUTS[cell] = (
         n = nparticles(s), cycles = cycle_count(s), separation = smallest_separation(s, L), longest = longest_link(s, L),
-        winding = maximum(abs, winding(s, L)), images = image_excess(s, L, spec.λ), spec = spec, L = L,
+        winding = maximum(abs, winding(s, L)), spec = spec, L = L,
     )
     check_estimators!(cell, s, set, spec, pot)
+    estimators_only && return nothing
     check_parameters!(cell, s, set, spec, pot, action, ensemble; N)
     excluded = any(x -> x[1] == spec.name && x[2] == "log_weight_ratio", EXCLUSIONS)
     excluded || check_weight_ratio!(cell, s, set, spec, pot, "Z")
@@ -565,6 +550,34 @@ function winding_system(spec, pot, action, ensemble, L)
     return t, canonical_moves(t)
 end
 
+# The cells at the smallest boxes, where the periodic images of the links weigh: a thermalised configuration with an
+# exchange cycle (the first seed that gives one) in a box of `width` link widths √(2λτ). The two cells of pair
+# propagators and primitive pair potentials sit at the smallest box that a pair propagator admits, 8√(2λτ); the
+# free and the harmonic cell are below it, where the centroid virial is exact all the same. Only the estimators are
+# compared, the centroid virial at the contract of `centroid_reference`.
+const SMALLEST_BOX_CELLS = (
+    (name = "NoInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
+    (name = "HarmonicInteraction", action = "TakahashiImada", ensemble = "Canonical", width = 6.0),
+    (name = "PrimitivePairInteraction", action = "TakahashiImada", ensemble = "GrandCanonical", width = 8.0),
+    (name = "PairPotentialInteraction", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
+)
+
+function exchange_system(spec, pot, action, ensemble, L)
+    for seed in 17:200
+        s = build(spec, pot, action, ensemble, L; seed)
+        moves = worm_moves(s)
+        try
+            thermalise!(s, moves; steps = 400)
+            to_sector!(s, moves, Sector.Z)
+        catch err
+            err isa ArgumentError || rethrow(err)
+            continue
+        end
+        2 <= nparticles(s) <= 4 && cycle_count(s) < nparticles(s) && return s, moves
+    end
+    throw(ArgumentError("no arrangement: no seed gives an exchange cycle for $(spec.name) at L = $L"))
+end
+
 refusal_reason(outcome) = for (prefix, reason) in REFUSALS
     startswith(outcome, "refused: " * prefix) && return reason
 end
@@ -603,6 +616,13 @@ end
     let spec = IMAGE_SPEC, pot = POTENTIALS[1]
         check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
     end
+    for cell in SMALLEST_BOX_CELLS
+        base = only(filter(x -> x.name == cell.name, MATRIX_INTERACTIONS))
+        spec = merge(base, (name = cell.name * " (smallest box)",))
+        L = cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
+        action, ensemble = Dict(ACTIONS)[cell.action], Dict(ENSEMBLES)[cell.ensemble]
+        check_cell!((spec.name, POTENTIALS[1].name, cell.action, cell.ensemble), spec, POTENTIALS[1], action, ensemble; arrange = exchange_system, swap = false, L, estimators_only = true)
+    end
     refusals = Dict{String, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)
         if outcome == "pass"
@@ -626,12 +646,11 @@ end
     # the arrangement of every live cell: pairs in range, a hard core nearly in contact, a cycle longer than one
     for (cell, lay) in LAYOUTS
         startswith(cell[1], "NoInteraction (winding)") && continue
+        endswith(cell[1], "(smallest box)") && (@test lay.cycles < lay.n; continue)
         @test lay.n >= 2
         get(lay.spec, :exchange, true) && !full && @test lay.cycles < lay.n
         @test lay.separation < min(lay.spec.reach, lay.L / 2)
         @test lay.separation <= lay.spec.contact
-        # the premise of the centroid virial: no link has an image that weighs
-        @test lay.images < 1.0e-9
     end
     # the images are non-negligible and the winding is not zero in the cell that is made for them
     for (cell, lay) in LAYOUTS
