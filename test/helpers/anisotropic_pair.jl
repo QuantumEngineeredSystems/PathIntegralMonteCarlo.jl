@@ -20,6 +20,19 @@
 using LinearAlgebra: Diagonal
 using PathIntegralMonteCarlo: interaction_self_energy, pair_value_and_gradient_vec
 
+# A user anisotropic pair potential κ (dx² + 2dy² + 3dz²)/2 with the vector gradient of the force term.
+struct AnisotropicPair <: PathIntegralMonteCarlo.AbstractInteraction
+    κ::Float64
+end
+PathIntegralMonteCarlo.is_anisotropic(::AnisotropicPair) = true
+PathIntegralMonteCarlo.has_bead_terms(::AnisotropicPair) = true
+PathIntegralMonteCarlo.has_vector_gradient(::AnisotropicPair) = true
+PathIntegralMonteCarlo.bead_term_vec(U::AnisotropicPair, dx::Float64, dy::Float64, dz::Float64) = U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2
+PathIntegralMonteCarlo.pair_value_and_gradient_vec(U::AnisotropicPair, dx::Float64, dy::Float64, dz::Float64) =
+    (U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2, U.κ * dx, 2U.κ * dy, 3U.κ * dz)
+PathIntegralMonteCarlo.bead_pair_action(::AnisotropicPair, g, g′, τ) = -τ / 2 * (g + g′)
+PathIntegralMonteCarlo.bead_pair_action_derivative(::AnisotropicPair, g, g′, τ) = -(g + g′) / 2
+
 """The weights (c_j, d_j) of the potential term c V + d τ²λ|F|² of bead `j` of each action."""
 primitive_weights(j) = (1.0, 0.0)
 takahashi_imada_weights(j) = (1.0, 1 / 12)
@@ -48,6 +61,33 @@ function ring_trace(D, K, M; exchange::Bool)
     end
     exchange || return sum(Q[i, i] for i in 1:n)
     return sum(Q[i, n + 1 - i] for i in 1:n)    # the grid is symmetric, so -x_i is x_{n+1-i}
+end
+
+# The trace of ring_trace for the three-dimensional kernel K = k1 ⊗ k1 ⊗ k1, applied one axis at a time to
+# blocks of unit vectors: n⁷ operations in place of the n⁹ of the dense product. `D(j)` is an n × n × n array.
+function ring_trace_separable(D, k1, M; exchange::Bool, block = 256)
+    n = size(k1, 1)
+    N3 = n^3
+    Dj = [D(j) for j in 1:M]
+    total = 0.0
+    for c0 in 1:block:N3
+        cols = c0:min(c0 + block - 1, N3)
+        Y = zeros(n, n, n, length(cols))
+        for (m, c) in enumerate(cols)
+            Y[c + (m - 1) * N3] = 1.0
+        end
+        for j in M:-1:1
+            Y = reshape(k1 * reshape(Y, n, :), n, n, n, :)
+            Y = permutedims(reshape(k1 * reshape(permutedims(Y, (2, 1, 3, 4)), n, :), n, n, n, :), (2, 1, 3, 4))
+            Y = permutedims(reshape(k1 * reshape(permutedims(Y, (3, 2, 1, 4)), n, :), n, n, n, :), (3, 2, 1, 4))
+            Y .*= Dj[j]
+        end
+        for (m, c) in enumerate(cols)
+            # the grid is symmetric, so -x is the point N3 + 1 - c
+            total += Y[(exchange ? N3 + 1 - c : c) + (m - 1) * N3]
+        end
+    end
+    return total
 end
 
 # ln Z of one coordinate: the bead potential is q_j x² with q_j = c_j A + d_j τ² λ B.
@@ -106,22 +146,21 @@ action of a code that forgot it.
 """
 function pair_potential_reference(weights, U, β, M, L; k = 1.0, λ = 0.5, n = 12, X = 5.0, bosons::Bool, pair_force::Bool = true)
     x = grid_points(n, X)
-    points = [(a, b, c) for c in x, b in x, a in x]        # the first coordinate runs fastest
     wrap(r) = r - L * round(r / L)
-    sep(p) = (wrap(p[1]), wrap(p[2]), wrap(p[3]))
-    values = map(points) do p
-        v, gx, gy, gz = pair_value_and_gradient_vec(U, sep(p)...)
+    potential, force = zeros(n, n, n), zeros(n, n, n)
+    for i3 in 1:n, i2 in 1:n, i1 in 1:n
+        p = (x[i1], x[i2], x[i3])
+        v, gx, gy, gz = pair_value_and_gradient_vec(U, wrap(p[1]), wrap(p[2]), wrap(p[3]))
         pair_force || ((gx, gy, gz) = (0.0, 0.0, 0.0))
         r2 = p[1]^2 + p[2]^2 + p[3]^2
         # V(x₁) + V(x₂) - k R², the pair potential and the two self-energies, and the relative part of |F|²
-        (k * r2 / 4 + v + 2 * interaction_self_energy(U), k^2 * r2 / 2 + 2 * (gx^2 + gy^2 + gz^2) + 2k * (gx * p[1] + gy * p[2] + gz * p[3]))
+        potential[i1, i2, i3] = k * r2 / 4 + v + 2 * interaction_self_energy(U)
+        force[i1, i2, i3] = k^2 * r2 / 2 + 2 * (gx^2 + gy^2 + gz^2) + 2k * (gx * p[1] + gy * p[2] + gz * p[3])
     end
-    potential, force = vec(first.(values)), vec(last.(values))
     function lnz(τ, exchange)
         k1 = link_kernel(x, 2λ, τ)
-        K = kron(k1, kron(k1, k1))
         D(j) = (w = weights(j); exp.(-τ .* (w[1] .* potential .+ w[2] * τ^2 * λ .* force)))
-        relative = log(ring_trace(D, K, M; exchange))
+        relative = log(ring_trace_separable(D, k1, M; exchange))
         centre = 3 * quadratic_chain_lnz(weights, k, 2k^2, λ, λ / 2, τ, M; exchange = false)
         return relative + centre
     end

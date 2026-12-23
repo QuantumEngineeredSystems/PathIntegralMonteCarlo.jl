@@ -983,8 +983,8 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         # the force on q from p is the pair gradient at x_q - x_p, the separation at its minimum image
         xq = view(xs, :, q)
         Δo, Δn = Separation(xq, xp, L), Separation(xq, x, L)
-        ho = was ? pair_gradient_vec(U, Δo, squared_norm(Δo)) : ScalarGradient(0.0)
-        hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : ScalarGradient(0.0)
+        ho = was ? pair_gradient_vec(U, Δo, squared_norm(Δo)) : zero_gradient(U)
+        hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
             Fold = F[d, q]
             fn = gradient_component(hn, Δn, d)

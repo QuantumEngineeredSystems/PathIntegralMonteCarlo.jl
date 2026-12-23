@@ -2603,7 +2603,8 @@ when one bead moves (F_q′ = F_q + ∇U(x_q - x_p′) - ∇U(x_q - x_p)) and th
 of the parameter derivatives of §33 (∂_θ F_p = Σ_q ∂_θ ∇U(r_pq), with
 Σ_p F_p·∂_θ F_p = Σ_{p<q} (F_p - F_q)·∂_θ ∇U(r_pq)) are built from it. The factor of a
 move, the thermodynamic energy (τ²λ/4) Σ_p |F_p|² per slice (TakahashiImada), the weights
-(c_j, d_j) of Chin and the shifted beads of the position estimators are unchanged. A periodic
+(c_j, d_j) of Chin and the shifted beads of the position estimators are unchanged. The expressions use that U is even, U(-Δ) = U(Δ): the force on q from p is -∇U(x_p - x_q) and also
+∇U(x_q - x_p) only then, and the update of a moved bead takes the second form. A periodic
 Ewald interaction is a periodic function of the separation, so its gradient is periodic and
 the minimum image only selects the representative. The gradient of the dipolar interaction
 with a hard core jumps at the core, where the weight is zero, and its force term is not
@@ -2613,9 +2614,15 @@ refuse it.
 The force term is non-negative, exp(-τ (τ²λ/12) Σ_p |F_p|²) ≤ 1, so it bounds a pair
 potential whose primitive weight has no bound: the attractive channel -2D/r³ of aligned
 dipoles gives exp(2τD/r³), not integrable at r → 0, while |F|² ~ 36D²/r⁸ makes the weight of
-the fourth-order action vanish faster than the potential grows. Under Chin with α = 0 the odd
-slices carry no force term (d = 0), so the attractive channel stays unbounded on them and
-the dipolar interaction needs α > 0.
+the fourth-order action vanish faster than the potential grows. A slice bounds the channel only
+if it carries the force term. Under TakahashiImada every slice does (d = 1/12). Under Chin the
+odd slices carry d = 2α/9 and the even ones d = 2(1 - α)/9, so d = 0 on the odd slices at
+α = 0 and on the even ones at α = 1: a pair that collapses on a slice without the term has the
+primitive weight exp(τ c_j 2D/r³) and the partition function diverges (measured: N = 2, D = 1,
+axis z, M = 4, β = 2, α = 0 gives r ~ 1e-4 and E ~ -1e11, while α = 0.5 gives E ≈ 4.09). An
+interaction declares such a channel with `has_unbounded_attraction`, and `Chin` refuses it for
+α = 0 and α = 1 at construction, so the condition is 0 < α < 1 at both ends. The primitive
+action carries no force term at all and has the same divergence for such an interaction.
 
 *What the vector gradient does not give.* The virial estimators of §9 and §9.1 need
 r_pq·∇∇U(r_pq)(F_p - F_q) in Q_j, the Hessian tensor of U acting on a vector. For an

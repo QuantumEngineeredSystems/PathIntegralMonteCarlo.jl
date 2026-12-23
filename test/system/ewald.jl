@@ -236,10 +236,26 @@ end
     s_dip = System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, seed = 1)
     @test_throws ArgumentError CentroidVirialEnergy(s_dip)
     # the fourth-order actions take the force from the vector gradient, which the hard core of the
-    # dipolar interaction does not have
-    @test_throws "has_vector_gradient" System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action = TakahashiImada(), seed = 1)
-    @test_throws "has_vector_gradient" System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action = Chin(), seed = 1)
-    for action in (TakahashiImada(), Chin()), U in (EwaldCoulombInteraction(1.0; tol = 1.0e-8), EwaldDipolarInteraction(0.5; tol = 1.0e-8))
+    # dipolar interaction does not have: the refusal names the core
+    for action in (TakahashiImada(), Chin(; α = 0.3))
+        @test_throws "hard core" System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
+        @test_throws "hard core" System(NoPotential(), ScaledInteraction(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 0.5); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
+    end
+    # Chin refuses the dipolar attraction (-2D/r³, not bounded without the force term) at an α for which a slice
+    # has no force term, at both ends, and accepts it for 0 < α < 1; TakahashiImada has the term on every slice
+    dipolar = EwaldDipolarInteraction(0.5; tol = 1.0e-8)
+    build(U, action) = System(NoPotential(), U; N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
+    for U in (dipolar, ScaledInteraction(dipolar, 0.7)), α in (0.0, 1.0)
+        @test_throws "has_unbounded_attraction" build(U, Chin(; α))
+    end
+    for U in (dipolar, ScaledInteraction(dipolar, 0.7))
+        @test check_invariants(build(U, Chin(; α = 0.3)))
+        @test check_invariants(build(U, TakahashiImada()))
+    end
+    # a repulsive interaction is bounded by its own sign, and a scale of zero removes the interaction
+    @test check_invariants(build(EwaldCoulombInteraction(1.0; tol = 1.0e-8), Chin()))
+    @test check_invariants(build(ScaledInteraction(dipolar, 0.0), Chin()))
+    for action in (TakahashiImada(), Chin(; α = 0.3)), U in (EwaldCoulombInteraction(1.0; tol = 1.0e-8), EwaldDipolarInteraction(0.5; tol = 1.0e-8))
         s = System(NoPotential(), U; N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
         @test check_invariants(s)
     end

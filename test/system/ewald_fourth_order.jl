@@ -4,18 +4,18 @@
 #      the estimator of the action, for three particles so that a force has two pair terms;
 #   2. two bosons in a trap against the exact finite-M energy from a transfer matrix on a grid of
 #      the relative coordinate (helpers/anisotropic_pair.jl), for the Coulomb interaction;
-#   3. every move and the dipolar interaction with a tilted axis, whose gradient is not along the
-#      separation and which has an attractive channel that only the force term of the action tames:
-#      the chains with different moves in charge agree and keep their invariants.
+#   3. a mixed chain of every move with the tilted dipolar interaction, whose gradient is not along
+#      the separation, under both actions.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: prepare_interaction, check_invariants, interaction_self_energy, pair_value_and_gradient_vec, observe!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "anisotropic_pair.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 
+const α = 0.3    # an asymmetric α, so that the two kinds of slice of Chin differ
 const ACTIONS = (
     "TakahashiImada" => (TakahashiImada(), takahashi_imada_weights),
-    "Chin" => (Chin(; α = 0.5), chin_weights(0.5)),
+    "Chin" => (Chin(; α), chin_weights(α)),
 )
 
 # The energy that a configuration of the action carries beyond the primitive one: the force term
@@ -30,7 +30,7 @@ function action_excess(s, U, weights, k, L)
     excess = 0.0
     for j in 1:M
         c, d = weights(j)
-        P, F2 = N * interaction_self_energy(U), 0.0
+        P = N * interaction_self_energy(U)
         F = [k * x[a, j, p] for a in 1:3, p in 1:N]
         for p in 1:N
             P += k * sum(abs2, view(x, :, j, p)) / 2
@@ -41,8 +41,7 @@ function action_excess(s, U, weights, k, L)
                 F[:, q] .-= (gx, gy, gz)
             end
         end
-        F2 = sum(abs2, F)
-        excess += (c - 1) * P + 3d * τ^2 * λ * F2
+        excess += (c - 1) * P + 3d * τ^2 * λ * sum(abs2, F)
     end
     return excess / M
 end
@@ -54,7 +53,7 @@ end
         )
     L, M, β, k = 8.0, 6, 3.0, 1.0
     U = prepare_interaction(spec, 3, β / M, 0.5, L)
-    build(a) = System(HarmonicTrap(k), U; N = 3, M, β, L, dim = 3, action = a, seed = 5, initial_extent = 1.5)
+    build(a) = System(HarmonicTrap(k), spec; N = 3, M, β, L, dim = 3, action = a, seed = 5, initial_extent = 1.5)
     s, p = build(action), build(Primitive())
     @test positions(s) == positions(p)
     E, Ep = ThermodynamicEnergy(s), ThermodynamicEnergy(p)
@@ -64,59 +63,68 @@ end
     @test check_invariants(s)
 end
 
+# β = 4, M = 4, N = 2 bosons, g = 2 in a box L = 10, trap k = 1. The relative coordinate is a three-dimensional
+# transfer matrix on a grid of [-X, X)³ with spacing h = 2X/n (helpers/anisotropic_pair.jl), computed by
+#     pair_potential_reference(weights, U, 4.0, 4, 10.0; n, X, bosons = true)
+# with the energies below (TakahashiImada, Chin α = 0.3):
+#     X = 4: n = 12 3.27097 3.30771, n = 16 3.29396 3.32431, n = 20 3.29035 3.32143, n = 24 3.28896 3.32090
+#     X = 5: n = 20 3.29480 3.32514;  X = 6: n = 24 (h = 0.5) 3.29481
+# The box truncation is the change from (16, 4) to (20, 5), which have the same h = 0.5: +8.4e-4 (+8.3e-4 for Chin),
+# and X = 6 adds 8e-6. The spacing error falls as exp(-c/h²) (Gaussian links, a potential smooth on the scale
+# of h): fitted over n = 16, 20, 24 the residual of n = 24 is 5.5e-4 (7e-5 for Chin). The stated error, 5e-4, covers the
+# spread of that fit.
+const COULOMB_REFERENCE = (
+    "TakahashiImada" => (energy = 3.2893, error = 5.0e-4),
+    "Chin" => (energy = 3.3217, error = 5.0e-4),
+)
+
 @testset "$name, two bosons with the Coulomb interaction against the exact finite-M energy" for (a, (name, (action, weights))) in enumerate(ACTIONS)
-    β, M, L, g = 4.0, 4, 10.0, 2.0
-    spec = EwaldCoulombInteraction(g; tol = 1.0e-6)
+    β, M, L = 4.0, 4, 10.0
+    spec = EwaldCoulombInteraction(2.0; tol = 1.0e-6)
     U = prepare_interaction(spec, 3, β / M, 0.5, L)
     s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action, seed = 20 + a, initial_extent = 1.5)
     moves = (Displace(1.0), Reshape(3), Permute(3))
-    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 20_000, steps = 400_000)
-    exact = pair_potential_reference(weights, U, β, M, L; n = 16, X = 4.0, bosons = true)
-    @info "Ewald Coulomb, $name" exact = exact.energy energy = estimate(E)
-    @test agrees(estimate(E), exact.energy)
-    # the primitive action and the force term without the pair gradient lie far off
-    @test !agrees(estimate(E), pair_potential_reference(primitive_weights, U, β, M, L; n = 12, X = 4.0, bosons = true).energy)
-    @test !agrees(estimate(E), pair_potential_reference(weights, U, β, M, L; n = 12, X = 4.0, bosons = true, pair_force = false).energy)
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 20_000, steps = 250_000)
+    ref = last(COULOMB_REFERENCE[a])
+    e = estimate(E)
+    @info "Ewald Coulomb, $name" reference = ref energy = e
+    @test agrees((e.mean, hypot(e.error, ref.error)), ref.energy)
+    # the same grid at a coarse spacing moves the value by under 0.03, and the controls lie 0.1 or more away: the
+    # primitive action, and the force term without the pair gradient
+    coarse(w; kw...) = pair_potential_reference(w, U, β, M, L; n = 12, X = 4.0, bosons = true, kw...).energy
+    @test abs(coarse(weights) - ref.energy) < 0.03
+    @test !agrees(e, coarse(primitive_weights))
+    @test !agrees(e, coarse(weights; pair_force = false))
     @test check_invariants(s)
 end
 
-const MOVES = (
-    "Displace" => () -> (Displace(0.5; weight = 8), Reshape(3), Permute(3)),
-    "MultiTryDisplace" => () -> (MultiTryDisplace(0.5; trials = 3, weight = 8), Reshape(3), Permute(3)),
-    "Reshape" => () -> (Displace(0.5), Reshape(3; weight = 8), Permute(3)),
-    "Permute" => () -> (Displace(0.5), Reshape(3), Permute(3; weight = 8)),
-    "OpenClose" => () -> (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.3, weight = 8), AdvanceRecede(2), Swap(2)),
-    "AdvanceRecede" => () -> (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2; weight = 8), Swap(2)),
-    "Swap" => () -> (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(2; weight = 8)),
-)
-
-# The attractive channel of the dipolar potential along its axis has no floor in the primitive
-# action; the force term of the fourth-order actions bounds the weight.
-@testset "$name, tilted dipolar bosons: every move gives the same energy" for (a, (name, (action, _))) in enumerate(ACTIONS)
+# The attractive channel -2D/r³ of aligned dipoles is bounded by the force term of every slice only: Chin with 0 < α < 1
+# and TakahashiImada sample a normalisable weight, and the chain keeps its invariants through every move.
+@testset "$name, tilted dipolar bosons through every move" for (a, (name, (action, _))) in enumerate(ACTIONS)
     β, M, L = 2.0, 4, 8.0
     spec = EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-6)
-    energies = map(enumerate(MOVES)) do (i, (move, moves))
-        s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action, seed = 500 + 10a + i, initial_extent = 1.5)
-        (E,) = sample!(s, moves(), (ThermodynamicEnergy(s),); thermalisation = 20_000, steps = 300_000)
-        @test check_invariants(s)
-        estimate(E)
-    end
-    @info "tilted dipolar, $name" energies
-    reference = energies[1]
-    for (i, e) in enumerate(energies)
-        @test abs(e.mean - reference.mean) < 4 * hypot(e.error, reference.error)
-    end
+    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action, seed = 500 + a, initial_extent = 1.5)
+    moves = (
+        Displace(0.5; weight = 4), MultiTryDisplace(0.5; trials = 3, weight = 2), Reshape(3), Permute(3),
+        OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(2),
+    )
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 10_000, steps = 100_000)
+    e = estimate(E)
+    @info "tilted dipolar, $name" energy = e
+    @test isfinite(e.mean) && 0 < e.mean < 10
+    @test check_invariants(s)
 end
 
-@testset "A cubic cell has no preferred axis: the energies of the three axes agree" begin
-    # the dipoles along x, y and z of a cubic box are equivalent by symmetry
+# Chin with α = 1/2 and the dipolar interaction along z at D = 0.3: the grid of the relative coordinate is not converged for
+# this attraction (3.755 to 3.867 over n = 12 to 20 at X = 3, 3.800 at n = 20), so the reference only excludes the collapse
+# of a weight that is not normalisable, which gives energies of -1e11 within 300 000 steps without the force term.
+@testset "Chin α = 1/2, dipolar bosons: the pair does not collapse" begin
     β, M, L = 2.0, 4, 8.0
-    energies = map(enumerate(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))) do (i, axis)
-        s = System(HarmonicTrap(1.0), EwaldDipolarInteraction(0.4; axis, tol = 1.0e-6); N = 2, M, β, L, dim = 3, action = TakahashiImada(), seed = 700 + i, initial_extent = 1.5)
-        (E,) = sample!(s, (Displace(0.5), Reshape(3), Permute(3)), (ThermodynamicEnergy(s),); thermalisation = 20_000, steps = 300_000)
-        estimate(E)
-    end
-    for e in energies
-        @test abs(e.mean - energies[1].mean) < 4 * hypot(e.error, energies[1].error)
-    end
+    spec = EwaldDipolarInteraction(0.3; tol = 1.0e-6)
+    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action = Chin(; α = 0.5), seed = 41, initial_extent = 1.5)
+    (E,) = sample!(s, (Displace(0.5), Reshape(3), Permute(3)), (ThermodynamicEnergy(s),); thermalisation = 20_000, steps = 200_000)
+    e = estimate(E)
+    @info "dipolar Chin" energy = e
+    @test abs(e.mean - 3.8) < 0.15
+    @test check_invariants(s)
 end

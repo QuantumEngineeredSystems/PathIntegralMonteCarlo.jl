@@ -147,10 +147,7 @@ function coupled_interaction_force_dot(s::System, j::Int)
         @inbounds begin
             Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), L)
             h = pair_gradient_vec_parameter_derivative(s.interaction, Δv, squared_norm(Δv))
-            for d in 1:dim
-                acc += gradient_component(h, Δv, d) * (F[d, p] - F[d, q])
-            end
-            acc
+            acc + gradient_force_difference(h, Δv, F, p, q, dim)
         end
     end
     return 2.0 * total
@@ -274,6 +271,8 @@ function check_parameter_support(s::System, parameter::Parameter.T)
         has_parameter_derivative(s.potential) || throw(ArgumentError("potential $(typeof(s.potential)) does not implement has_parameter_derivative"))
     else # Parameter.Interaction
         has_parameter_derivative(s.interaction) || throw(ArgumentError("interaction $(typeof(s.interaction)) does not implement has_parameter_derivative"))
+        coupled_forces(s) && is_anisotropic(s.interaction) && !has_vector_gradient_parameter_derivative(s.interaction) &&
+            throw(ArgumentError("the derivative of the total force of $(typeof(s.action).name.name) needs the derivative of the vector pair gradient: implement PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative and declare PathIntegralMonteCarlo.has_vector_gradient_parameter_derivative(U) = true for $(typeof(s.interaction))"))
         if s.interaction isa ScaledInteraction && s.interaction.scale == 0.0 && core_radius(s.interaction.interaction) > 0.0
             throw(ArgumentError("Parameter.Interaction on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
         end

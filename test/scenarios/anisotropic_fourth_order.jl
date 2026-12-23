@@ -11,18 +11,6 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "anisotropic_pair.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 
-struct AnisotropicPair <: PathIntegralMonteCarlo.AbstractInteraction
-    κ::Float64
-end
-PathIntegralMonteCarlo.is_anisotropic(::AnisotropicPair) = true
-PathIntegralMonteCarlo.has_bead_terms(::AnisotropicPair) = true
-PathIntegralMonteCarlo.has_vector_gradient(::AnisotropicPair) = true
-PathIntegralMonteCarlo.bead_term_vec(U::AnisotropicPair, dx::Float64, dy::Float64, dz::Float64) = U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2
-PathIntegralMonteCarlo.pair_value_and_gradient_vec(U::AnisotropicPair, dx::Float64, dy::Float64, dz::Float64) =
-    (U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2, U.κ * dx, 2U.κ * dy, 3U.κ * dz)
-PathIntegralMonteCarlo.bead_pair_action(::AnisotropicPair, g, g′, τ) = -τ / 2 * (g + g′)
-PathIntegralMonteCarlo.bead_pair_action_derivative(::AnisotropicPair, g, g′, τ) = -(g + g′) / 2
-
 const β, M, κ = 2.0, 4, 1.5
 const curvatures = κ .* (1.0, 2.0, 3.0)
 const α = 0.3
@@ -80,9 +68,10 @@ const SETS = (
     @test PathIntegralMonteCarlo.check_invariants(s)
 end
 
-# One or two particles: the grand-canonical ensemble restricted to N ≤ 2 has P(N) ∝ e^{βμN} Z_N.
+# One or two particles: the grand-canonical ensemble restricted to N ≤ 2 has P(N) ∝ e^{βμN} Z_N, at a
+# chemical potential for which P(2) ≈ 0.3.
 @testset "$aname, grand canonical, capacity two" for (a, (aname, (action, weights))) in enumerate(ACTIONS)
-    μ = 1.2
+    μ = 3.5
     s = System(
         HarmonicTrap(1.0), AnisotropicPair(κ); N = 1, M, β, L = 40.0, dim = 3, action, seed = 300 + a, initial_extent = 2.0,
         ensemble = GrandCanonical(μ; capacity = 2),
@@ -90,8 +79,10 @@ end
     moves = (Displace(1.0), Reshape(3), OpenClose(2; weight = 6), AdvanceRecede(2), Swap(3))
     one = trapped_particle_reference(weights, β, M, 3)
     two = quadratic_pair_reference(weights, β, M, curvatures; bosons = true)
-    w = [1.0, exp(β * μ) * exp(one.lnz), exp(2β * μ) * exp(two.lnz)]
+    # Z_2 = (Z_distinguishable + Z_exchange)/2 for two bosons (docs/derivations.md §12.8), which `two.lnz` sums
+    w = [1.0, exp(β * μ) * exp(one.lnz), exp(2β * μ) * exp(two.lnz) / 2]
     P = w ./ sum(w)
+    @test P[3] > 0.25    # the two-particle sector carries real weight, so a factor in it is detected
     exact_N, exact_E = sum((0:2) .* P), P[2] * one.energy + P[3] * two.energy
     N, E = ParticleNumber(s), ThermodynamicEnergy(s)
     sample!(s, moves, (N, E); thermalisation = 50_000, steps = 2_000_000)

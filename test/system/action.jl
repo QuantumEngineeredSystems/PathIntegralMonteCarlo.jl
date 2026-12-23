@@ -81,6 +81,26 @@ PathIntegralMonteCarlo.pair_value_and_gradient_vec(U::UserAnisotropicGradientPai
 PathIntegralMonteCarlo.bead_pair_action(::UserAnisotropicGradientPair, g, g′, τ) = -τ / 2 * (g + g′)
 PathIntegralMonteCarlo.bead_pair_action_derivative(::UserAnisotropicGradientPair, g, g′, τ) = -(g + g′) / 2
 
+# The same pair potential with one further declaration each: a radial Hessian, an odd term, and a parameter derivative.
+for T in (:UserAnisotropicHessianPair, :UserOddPair, :UserParameterPair)
+    odd = T === :UserOddPair ? 0.1 : 0.0
+    @eval begin
+        struct $T <: PathIntegralMonteCarlo.AbstractInteraction
+            κ::Float64
+        end
+        PathIntegralMonteCarlo.is_anisotropic(::$T) = true
+        PathIntegralMonteCarlo.has_bead_terms(::$T) = true
+        PathIntegralMonteCarlo.has_vector_gradient(::$T) = true
+        PathIntegralMonteCarlo.bead_term_vec(U::$T, dx::Float64, dy::Float64, dz::Float64) = U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2 + $odd * dx
+        PathIntegralMonteCarlo.pair_value_and_gradient_vec(U::$T, dx::Float64, dy::Float64, dz::Float64) =
+            (U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2 + $odd * dx, U.κ * dx + $odd, 2U.κ * dy, 3U.κ * dz)
+        PathIntegralMonteCarlo.bead_pair_action(::$T, g, g′, τ) = -τ / 2 * (g + g′)
+        PathIntegralMonteCarlo.bead_pair_action_derivative(::$T, g, g′, τ) = -(g + g′) / 2
+    end
+end
+PathIntegralMonteCarlo.has_hessian(::UserAnisotropicHessianPair) = true
+PathIntegralMonteCarlo.has_parameter_derivative(::UserParameterPair) = true
+
 @testset "An anisotropic interaction is refused where its vector gradient is needed" begin
     build(U, action) = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, L = 12.0, dim = 3, seed = 1, initial_extent = 2.0, action)
     s = build(UserAnisotropicPair(1.0), Primitive())
@@ -97,6 +117,21 @@ PathIntegralMonteCarlo.bead_pair_action_derivative(::UserAnisotropicGradientPair
         # a vector gradient does not give
         @test_throws ArgumentError CentroidVirialEnergy(g)
         @test_throws ArgumentError VirialEnergy(g)
+    end
+    # a user type that declares the radial Hessian is not trusted for the tensor: the virial estimators
+    # under a fourth-order action refuse an anisotropic interaction whatever it declares
+    for action in (TakahashiImada(), Chin())
+        h = build(UserAnisotropicHessianPair(1.0), action)
+        @test_throws (action isa Chin ? ArgumentError : "Hessian tensor") CentroidVirialEnergy(h)
+        @test_throws "Hessian tensor" VirialEnergy(h)
+    end
+    # the force term assumes an even pair potential
+    @test_throws "even pair potential" build(UserOddPair(1.0), TakahashiImada())
+    @test_throws "even pair potential" build(UserOddPair(1.0), Chin())
+    # the derivative of the total force needs the derivative of the vector gradient, which the type must declare
+    for action in (TakahashiImada(), Chin())
+        g = build(UserParameterPair(1.0), action)
+        @test_throws "pair_value_and_gradient_vec_parameter_derivative" FreeEnergyDerivative(g; parameter = Parameter.Interaction)
     end
 end
 
