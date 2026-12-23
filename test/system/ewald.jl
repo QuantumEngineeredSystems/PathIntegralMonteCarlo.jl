@@ -232,8 +232,15 @@ end
         @test_throws ArgumentError PathIntegralMonteCarlo.pair_action_derivative(Ua, 0.25, 0.36, 0.01, 0.1, 0.5)
     end
 
-    # CentroidVirialEnergy rejects dipolar Ewald with hard core; TakahashiImada rejects anisotropic Ewald.
+    # CentroidVirialEnergy rejects dipolar Ewald with hard core; the fourth-order actions need the vector gradient.
     s_dip = System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, seed = 1)
     @test_throws ArgumentError CentroidVirialEnergy(s_dip)
-    @test_throws ArgumentError System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action = TakahashiImada(), seed = 1)
+    # the fourth-order actions take the force from the vector gradient, which the hard core of the
+    # dipolar interaction does not have
+    @test_throws "has_vector_gradient" System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action = TakahashiImada(), seed = 1)
+    @test_throws "has_vector_gradient" System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action = Chin(), seed = 1)
+    for action in (TakahashiImada(), Chin()), U in (EwaldCoulombInteraction(1.0; tol = 1.0e-8), EwaldDipolarInteraction(0.5; tol = 1.0e-8))
+        s = System(NoPotential(), U; N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
+        @test check_invariants(s)
+    end
 end

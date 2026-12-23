@@ -58,26 +58,46 @@ PathIntegralMonteCarlo.pair_gradient(U::UserPairGradient, rr) = U.κ
 end
 
 # An anisotropic pair potential κ (dx² + 2dy² + 3dz²)/2 with the bead terms the interface asks
-# for, declaring a gradient. The total force of the higher-order actions is taken from
-# `pair_gradient(U, rr)`, a function of the distance alone, which this interaction does not have.
+# for. The total force of the higher-order actions needs its vector gradient, which a second
+# type declares: the first is refused under them, the second is built and samples.
 struct UserAnisotropicPair <: PathIntegralMonteCarlo.AbstractInteraction
     κ::Float64
 end
 PathIntegralMonteCarlo.is_anisotropic(::UserAnisotropicPair) = true
 PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropicPair) = true
-PathIntegralMonteCarlo.has_gradient(::UserAnisotropicPair) = true
 PathIntegralMonteCarlo.bead_term_vec(U::UserAnisotropicPair, dx::Float64, dy::Float64, dz::Float64) = U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2
 PathIntegralMonteCarlo.bead_pair_action(::UserAnisotropicPair, g, g′, τ) = -τ / 2 * (g + g′)
 PathIntegralMonteCarlo.bead_pair_action_derivative(::UserAnisotropicPair, g, g′, τ) = -(g + g′) / 2
 
-@testset "An anisotropic interaction is refused where pair forces of the distance are needed" begin
-    build(action) = System(HarmonicTrap(1.0), UserAnisotropicPair(1.0); N = 2, M = 8, β = 2.0, L = 12.0, dim = 3, seed = 1, initial_extent = 2.0, action)
-    s = build(Primitive())
+struct UserAnisotropicGradientPair <: PathIntegralMonteCarlo.AbstractInteraction
+    κ::Float64
+end
+PathIntegralMonteCarlo.is_anisotropic(::UserAnisotropicGradientPair) = true
+PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropicGradientPair) = true
+PathIntegralMonteCarlo.has_vector_gradient(::UserAnisotropicGradientPair) = true
+PathIntegralMonteCarlo.bead_term_vec(U::UserAnisotropicGradientPair, dx::Float64, dy::Float64, dz::Float64) = U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2
+PathIntegralMonteCarlo.pair_value_and_gradient_vec(U::UserAnisotropicGradientPair, dx::Float64, dy::Float64, dz::Float64) =
+    (U.κ * (dx^2 + 2dy^2 + 3dz^2) / 2, U.κ * dx, 2U.κ * dy, 3U.κ * dz)
+PathIntegralMonteCarlo.bead_pair_action(::UserAnisotropicGradientPair, g, g′, τ) = -τ / 2 * (g + g′)
+PathIntegralMonteCarlo.bead_pair_action_derivative(::UserAnisotropicGradientPair, g, g′, τ) = -(g + g′) / 2
+
+@testset "An anisotropic interaction is refused where its vector gradient is needed" begin
+    build(U, action) = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, L = 12.0, dim = 3, seed = 1, initial_extent = 2.0, action)
+    s = build(UserAnisotropicPair(1.0), Primitive())
     measure!(s, canonical_moves(s), (); steps = 200)
     @test check_invariants(s)
     @test_throws "anisotropic interaction with pair_value_and_gradient_vec" CentroidVirialEnergy(s)
-    @test_throws "anisotropic interaction does not define" build(TakahashiImada())
-    @test_throws "anisotropic interaction does not define" build(Chin())
+    @test_throws "has_vector_gradient" build(UserAnisotropicPair(1.0), TakahashiImada())
+    @test_throws "has_vector_gradient" build(UserAnisotropicPair(1.0), Chin())
+    for action in (TakahashiImada(), Chin())
+        g = build(UserAnisotropicGradientPair(1.0), action)
+        measure!(g, canonical_moves(g), (ThermodynamicEnergy(g),); steps = 200)
+        @test check_invariants(g)
+        # the force term needs the Hessian of the pair potential for the virial estimators, which
+        # a vector gradient does not give
+        @test_throws ArgumentError CentroidVirialEnergy(g)
+        @test_throws ArgumentError VirialEnergy(g)
+    end
 end
 
 # A confining user potential with the value and the virial only, then with the gradient.
