@@ -1114,7 +1114,7 @@ function ec_find_partner(
 
     # the decision of this search, at the moment of the query (the moves of a chain can spill a
     # worldline from its cell): the slab window along the move, or the scan
-    k_perp = cell_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9); kind = QueryKind.Slab)
+    k_perp = cell_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9); kind = QueryKind.Slab, horizon = s_best)
     slabs = k_perp > 0
     m_start = 0
     m_end = 0

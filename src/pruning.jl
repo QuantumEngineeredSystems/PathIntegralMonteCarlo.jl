@@ -102,7 +102,7 @@ const SLOT_COST = 2.0
 const CELL_COST = 2.0
 
 """
-    cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; kind = QueryKind.Near) -> Int
+    cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; kind = QueryKind.Near, horizon = Inf) -> Int
 
 The half-width, in cells, of the window of cells that a query at `point` (`s.dim` entries) of reach
 `reach` visits, or `0` when the query takes the scan over all worldlines: the cells are not ready
@@ -110,8 +110,8 @@ The half-width, in cells, of the window of cells that a query at `point` (`s.dim
 The reach is the distance from the point to a bead that can matter, without the bound of the
 worldline. A window wider than the grid is the whole axis, each cell once. Every call is counted in
 [`query_paths`](@ref) under `kind`, which also selects the shape of the window: `QueryKind.Slab` is the
-directed window of the event chain, a slab of `nc` cells along the axis of the move by the transverse
-window, and the cost of a slot of `QueryKind.Partner` is that of a candidate that reads the bead of
+directed window of the event chain, the slabs along the axis of the move up to `horizon` ahead of
+`point` (the whole axis by default) by the transverse window, and the cost of a slot of `QueryKind.Partner` is that of a candidate that reads the bead of
 its slice.
 
 The decision is made per query from the structure alone, in units of one worldline of the scan: a cell
@@ -121,20 +121,23 @@ compact worldlines is rejected by its own bound before its slots are read), so a
 non-uniform system counts as it is (the count is skipped when four times the mean occupancy is still
 cheaper than the scan, and for the slab, which uses the mean). The constants are calibrated on He-4 and
 affect only the speed: `cell_path = CellPath.Cells` or `CellPath.Scan` of [`System`](@ref) pins either
-path and every query returns the same set.
+path and every query returns the same set. `horizon` is read by the slab only.
 
 A cell at offset `off` cells from the cell of `point` is at least `(off - 1)` cell widths `w` away
 from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead within
 `D = reach + max_radius` of `point`: `(off - 1) w ≥ k w > D` for `off > k`.
 """
-@inline function cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; kind::QueryKind.T = QueryKind.Near)
+@inline function cell_window(
+        s::System, point::AbstractVector{<:Real}, reach::Real;
+        kind::QueryKind.T = QueryKind.Near, horizon::Real = Inf,
+    )
     length(point) == s.dim || throw(ArgumentError("the point must have one entry per dimension"))
-    k = window_choice(s, point, Float64(reach), kind)
+    k = window_choice(s, point, Float64(reach), kind, Float64(horizon))
     count_queries!(s.cells, kind, Int(k > 0), Int(k == 0))
     return k
 end
 
-@inline function window_choice(s::System, point::AbstractVector{<:Real}, reach::Float64, kind::QueryKind.T)
+@inline function window_choice(s::System, point::AbstractVector{<:Real}, reach::Float64, kind::QueryKind.T, horizon::Float64)
     cl = s.cells
     cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
     nc, N = cl.ncells, nparticles(s)
@@ -145,7 +148,10 @@ end
     box(kk) = min(2kk + 1, nc)^s.dim
     mean_occ = N / length(cl.occupancy)
     if kind == QueryKind.Slab
-        cells = nc * min(2k + 1, nc)^(s.dim - 1)
+        # the walk ends at the first slab beyond the horizon of the search: k slabs behind, one at the point,
+        # and the slabs up to `horizon + D` ahead
+        slabs = min(nc, k + 2 + floor(Int, min((horizon + D) * cl.inv_cell, nc)))
+        cells = slabs * min(2k + 1, nc)^(s.dim - 1)
         return CELL_COST * cells + slot_cost * cells * mean_occ < N ? k : 0
     end
     k0 = floor(Int, min(reach * cl.inv_cell * (1 + 1.0e-9), nc)) + 1

@@ -1259,7 +1259,7 @@ function pair_histogram_uses_cells(rmax::Float64, s::System)
     for p in 1:(n - 1)
         # bounds: p ∈ 1:n ⊆ 1:capacity
         reach = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p])
-        ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs) > 0
+        ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs, Inf) > 0
     end
     uses = 2 * ncells >= n - 1
     # the sweep by slice answers all n - 1 queries by the scan; the sweep by worldline counts its own
