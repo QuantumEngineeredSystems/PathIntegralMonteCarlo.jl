@@ -2370,7 +2370,7 @@ end
     end
 end
 
-function commit!(::AdvanceRecede, s::System, plan::Plan{WormStepData})
+@inline function commit!(::AdvanceRecede, s::System, plan::Plan{WormStepData})
     (; update, p, j, p0, j0, k, g) = plan.data
     if update == WormStep.AdvanceHead
         commit_advance_worm!(s, p, j, k, g)
