@@ -33,3 +33,20 @@ report("pair_action(table, one link)", P.pair_action, (typeof(U), Float64, Float
 report("interpolate_link(table, one in-range link)", P.interpolate_link, (A3, typeof(U), Float64, Float64, Float64, Float64, Float64))
 report("cubic_stencil", P.cubic_stencil, (Float64, Int))
 report("mark_within!(cell path)", P.mark_within!, (typeof(s), V, Float64))
+
+# time of the vectorisable kernels on this machine and code target (ns per call, minimum of 7 batches)
+function ns_per_call(f, n)
+    best = Inf
+    for _ in 1:7
+        t = time_ns()
+        for _ in 1:n
+            f()
+        end
+        best = min(best, (time_ns() - t) / n)
+    end
+    return best
+end
+a, b = rand(3, 64, 4) .* 30, rand(3, 64, 4) .* 30
+sx, sy, sz, rr = zeros(64), zeros(64), zeros(64), zeros(64)
+println("result\ttiming\tworldline_separations!(M=64, dim 3)\tns=", ns_per_call(() -> P.worldline_separations!(sx, sy, sz, rr, a, 1, b, 2, 36.0, 64, 3), 20000))
+println("result\ttiming\tjulia_cpu_target\t", get(ENV, "JULIA_CPU_TARGET", "default"), "\tcpu=", Sys.CPU_NAME)
