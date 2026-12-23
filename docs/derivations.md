@@ -4349,3 +4349,70 @@ tabulated alongside $R$ and $\partial R / \partial \sigma$. On a link with $F = 
 $$\frac{\partial u}{\partial \ln a} = \frac{R_a E}{F}, \qquad \frac{\partial^2 u}{\partial \tau \partial \ln a} = 2\lambda \frac{F_{a\sigma} F - F_a F_\sigma}{F^2},$$
 with $F_a = R_a E$, $F_\sigma = (R_\sigma + R\,\mathrm{gap}/(4\sigma^2)) E$, and $F_{a\sigma} = (R_{a\sigma} + R_a\,\mathrm{gap}/(4\sigma^2)) E$.
 The 2D Tan contact follows from $\partial F / \partial(\ln a) = (\lambda / (2\pi)) \mathcal{C}_{2\text{D}}$.
+
+## 34. The weight as a function of its parameters (`log_weight`)
+
+`log_weight(s; τ, scale, scale_cell, about, V, U, μ, sector_weight)` evaluates, from the
+definitions of §1, §12, §17 and §23 and without any cache, the logarithm of the weight that the
+chain samples. For a configuration with `n` stored worldlines, the present links $\ell$ (all of them in
+the Z sector) and the present beads $b$,
+
+$$\ln W = \sum_{\ell} \Big[-\tfrac d2 \ln(4\pi\lambda\tau) + \ln\rho_T^{\ell}\Big] - \tau \sum_{b} \big[c_j (V + v_{\text{self}}) + d_j \tau^2\lambda |\nabla V|^2\big]
+ - \sum_{j} d_j \tau^3 \lambda \sum_p |F_{p}|^2 + \sum_{j,\,p<q} u_{pq,j} + \beta\mu n + \ln C ,$$
+
+where $\ln\rho_T^{\ell}$ is the image-summed torus link without its normalisation (`torus_log_propagator`),
+$(c_j, d_j)$ the slice weights of the action ((1, 0), (1, 1/12) or `slice_weights`), the
+squared-gradient term of the bead exists only where the forces are not coupled and the force term
+of the slice only where they are (`coupled_forces`), $u_{pq,j}$ the pair action of the pair of links on slice $j$
+(with the slice weights $c_j$, $c_{j+1}$ on its two ends for Chin with a pair potential, §23),
+$\beta = M\tau$, and $\ln C = \ln w - \tfrac d2\ln(4\pi\lambda\bar m\tau) - \ln(nM\bar m)$ in the G sector
+(§12) and zero in the Z sector. Every term is a function of $\tau$, of the lengths and of the parameters
+of $V$, $U$ and $\mu$, so that each estimator of the package that is a derivative of the free energy is
+a derivative of this one function. The function is the definition against which the incremental
+formulas are tested; it shares with them only the primitives that define the physics.
+
+**Derivatives and estimators.** Let $\partial_\tau$ act at fixed bead count $M$ (hence on
+$\beta = M\tau$), and let $\partial_s$ and $\partial_{s,L}$ be the derivatives at $s = 1$ of
+$\ln W$ with every length multiplied by $s$, the cell fixed and scaled along. The chemical-potential term
+is left out of $\partial_\tau$, which is that of fixed fugacity. Per configuration of the Z sector:
+
+- `ThermodynamicEnergy` (§8): $E_{\text{th}} = -\frac1M \partial_\tau \ln W$. This is the definition of §8.
+- `VirialEnergy` (§9): $E_{\text{vir}} = -\frac1M\big[\partial_\tau \ln W + \frac{1}{2\tau}(\partial_s \ln W + dNM)\big]$, with the scaling about the origin
+  of every bead. The kinetic part obeys $\tau\partial_\tau \ln W_{\text{kin}} = -\tfrac12 \partial_s \ln W_{\text{kin}} - \tfrac d2 NM$, since the
+  links depend on $\Delta^2/\tau$ and the normalisation on $\tau^{-d/2}$, and the image sum depends on $s\Delta$ and $L$ in the same way. Hence
+  $E_{\text{th}} - E_{\text{vir}} = \frac{1}{2\tau M}(\partial_s\ln W + dNM)$ holds for every configuration, with the excess
+  $X_a$ of §9 contained in it.
+  That this difference has zero mean is the integration by parts of §9 ($\int \partial_s [s^{dNM} W(sX)] = 0$),
+  which needs the density to vanish at the faces of the box, and is a statement about averages only.
+- `CentroidVirialEnergy`, `window = 0` (§9.1): the same with the centroid flow $R_k \to R_k + (s-1)\delta R_k$ in place of the
+  scaling, whose divergence is $d(NM - K)$ with $K$ the number of permutation cycles:
+  $E_{\text{cvir}} = -\frac1M\big[\partial_\tau \ln W + \frac{1}{2\tau}(\partial_{\text{centroid}} \ln W + d(NM - K))\big]$ per configuration, and the zero mean of the bracket
+  is the integration by parts of §9.1, valid in a periodic box without further condition.
+  The windowed variants are other flows and are not covered.
+- `FreeEnergyDerivative` (§33): $\partial_\theta S = -\partial_\theta \ln W$ per configuration for the three members of `Parameter`
+  ($\partial_\mu \ln W = \beta n$).
+- `ParameterDerivative` (§33): the sample $\partial_\theta A$ is the derivative of the sample $A(X; \theta)$ at fixed $X$, checked against a difference of the
+  estimator evaluated under $\theta \pm h$ on the same configuration (`copy_configuration!`). The covariance
+  term $-A\,\partial_\theta S$ of the estimator is the previous item and an identity of expectation values only.
+- An estimator that is a derivative with respect to the cell (the pressure, $\partial_{s,L}\ln W$ with the cell scaled along, `scale_cell`) or of second order
+  (the specific heat) adds a row to the table `ESTIMATORS` of `test/helpers/derivative_check.jl`.
+
+What is checked per configuration is therefore the algebraic identity between the sample and the derivative, and what is not is
+every statement that two samples have the same mean: those are the exact finite-$M$ stationarity tests.
+
+**Tolerance.** A central difference of step $h$ (5·10⁻³ of the parameter) has the rounding error $\varepsilon|\ln W|/h$ and, after one Richardson step,
+the truncation error $h^4|f^{(5)}|/30$, both below $10^{-9}$ of the largest term of the comparison for $|\ln W| \lesssim 10^3$;
+the tolerance is $10^{-6}$ of that term. A tabulated interaction adds the error of its table to the difference, and a larger discrepancy is then a defect of the
+estimator or the table, not of the tolerance. The derivative of the contact action with respect to $\ln a$ (§33) is of this kind:
+it differentiates the exact pair propagator, while the sampled weight is its table, whose radial nodes start at the core radius
+$a = e^{\ln a}$ and move with the parameter, so that the interpolants of the tables at $\ln a \pm h$ differ from the interpolant of
+the derivative table by $O(\Delta r^2)$. The check compares that parameter at $5\cdot10^{-3}$ of the largest term (at $n_{\text{grid}} = 8$; the
+unit test of §33 states $2\cdot10^{-4}$ at 200 nodes), which is a bias of the estimator against the sampled weight and not a property of the check.
+
+**The open sector.** In the G sector `log_weight` carries $\ln C$, whose $\tau$ dependence $-\tfrac d2\ln\tau$ the incremental `log_weight_ratio`
+leaves out: $\ln W(\tau') - \ln W(\tau) = $ `log_weight_ratio` $- \tfrac d2 \ln(\tau'/\tau)$ there, and equal in the Z sector. A tabulated pair propagator
+holds one $\tau$, so the ratio at another $\tau$ does not apply to it (`prepare_interaction` refuses it, which is how `anneal!` and `Tempering` exclude it), and the check leaves it out.
+The swap ratio of `Tempering` (§21), `log_weight_difference`, equals $\ln W_a(X_b) + \ln W_b(X_a) - \ln W_a(X_a) - \ln W_b(X_b)$ for replicas that differ in $\beta$, in the parameters and in $\mu$.
+The moves other than the swap do not expose the ratio that they evaluate, which is why they are not checked against $\ln W$ here (ADR 0130).
+
+**Validated by** `test/system/derivative_matrix.jl`.
