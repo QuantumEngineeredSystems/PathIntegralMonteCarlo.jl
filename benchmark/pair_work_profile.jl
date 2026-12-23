@@ -107,6 +107,14 @@ function install_counters(s)
                 Main.bump!("queries")
                 Main.bump!("near_listed", s.work.nnear[])
                 Main.bump!("scan_queries", cells_ready(s) ? 0.0 : 1.0)
+                cl = s.cells
+                D = R + interaction_range(s.interaction) * (1 + 1.0e-9) + cl.max_radius[]
+                k = floor(Int, D * cl.inv_cell * (1 + 1.0e-9)) + 1
+                span = 2k + 1
+                # the condition of mark_within! for reading cells instead of scanning every worldline
+                took = cells_ready(s) && D * cl.inv_cell < cl.ncells / 2 && span < cl.ncells && 4 * span^s.dim <= length(cl.occupancy)
+                Main.bump!("cell_path_queries", took ? 1.0 : 0.0)
+                Main.bump!("reach_in_cells_sum", D * cl.inv_cell)
             end
             return r
         end
@@ -161,6 +169,8 @@ function main(args)
             thermalise!(s, moves; steps = k)
         end
     end
+    cl = s.cells
+    emit(workload, N, "cells", "ncells_per_axis=$(cl.ncells) cell_size=$(1 / cl.inv_cell) slots=$(P.cell_slots(cl)) max_radius=$(cl.max_radius[]) interaction_range=$(P.interaction_range(s.interaction)) L=$(s.L)")
     emit(workload, N, "cpu", Sys.CPU_NAME * " " * first(Sys.cpu_info()).model)
     emit(workload, N, "spilled", P.spilled_worldlines(s))
     for (i, m) in enumerate(moves)
