@@ -291,7 +291,8 @@ release!(::AbstractMove, ::System, ::Plan) = nothing
 
 One Metropolis attempt of `move` on `s`: [`propose!`](@ref), then one uniform of the generator
 of `s` decides (none for an attempt the move refuses), then [`accept!`](@ref) or
-[`reject!`](@ref). Returns whether the proposal was accepted. The decision and the finishing of
+[`reject!`](@ref). Returns whether the proposal was accepted, on the leading lane of `ctx` (the
+other lanes get `false`). The decision and the finishing of
 the proposal run on one lane ([`once`](@ref)). The lifted [`EventChainDisplace`](@ref) has its
 own method.
 """
@@ -1590,7 +1591,7 @@ function propose!(move::Reshape, s::System, ctx::Lanes)
     w = s.work
     # one lane draws and stages everything that is serial: the window, its bridge and potential,
     # and the particles that the pair sum visits
-    (present, m, p0, j0), (logratio,) = once(ctx, ((0, 0, 0, 0), (0.0,))) do
+    (present, m, p0, j0), (logratio,) = share(ctx, once(ctx, ((0, 0, 0, 0), (0.0,))) do
         choice_rng = choice_stream(s)
         links = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
         particle = rand(choice_rng, 1:nparticles(s))
@@ -1608,7 +1609,7 @@ function propose!(move::Reshape, s::System, ctx::Lanes)
         else
             ((0, links, particle, slice), (0.0,))
         end
-    end
+    end)
     present == 1 || return refused(ctx, s, WindowData(p0, j0, m))
     pairs = interacting(s.interaction) ? window_pair_change(ctx, s, p0, j0, m) : 0.0
     return Plan(ctx, s, WindowData(p0, j0, m), logratio + pairs)
@@ -1623,29 +1624,32 @@ function window_pair_change(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
     new = w.bridge_a
     cached, open = pair_cached(s), worm_open(s)
     near, trial = w.near, w.pair_trial
-    return lane_sum(ctx, m, w.nnear[]) do i, k
-        q = near[k]
+    return lane_sum(ctx, m, w.nnear[]) do i
         p, j = chain_bead(s, p0, j0 + i - 1)
-        if q == p || (open && !link_present(s, q, j))
-            cached && (trial[q, i, 1] = 0.0)
-            return 0.0
+        a, a′ = view(new, :, i), view(new, :, i + 1)
+        p′, _ = successor(s, p, j)
+        return function (k)
+            q = near[k]
+            if q == p || (open && !link_present(s, q, j))
+                cached && (trial[q, i, 1] = 0.0)
+                return 0.0
+            end
+            q′, j′ = successor(s, q, j)
+            b, b′ = view(s.r, :, j, q), view(s.r, :, j′, q′)
+            u = if has_bead_terms(s.interaction)
+                slice_bead_pair_action(s, w.bead_terms[q, i, 1], w.bead_terms[q′, i + 1, 1], j)
+            else
+                pair_link(s, a, a′, b, b′, j)
+            end
+            u == -Inf && return -Inf
+            cached && (trial[q, i, 1] = u)
+            u_old = if cached
+                s.pairs[q, p, j]
+            else
+                pair_link(s, view(s.r, :, j, p), view(s.r, :, j′, p′), b, b′, j)
+            end
+            return u - u_old
         end
-        q′, j′ = successor(s, q, j)
-        b, b′ = view(s.r, :, j, q), view(s.r, :, j′, q′)
-        u = if has_bead_terms(s.interaction)
-            slice_bead_pair_action(s, w.bead_terms[q, i, 1], w.bead_terms[q′, i + 1, 1], j)
-        else
-            pair_link(s, view(new, :, i), view(new, :, i + 1), b, b′, j)
-        end
-        u == -Inf && return -Inf
-        cached && (trial[q, i, 1] = u)
-        u_old = if cached
-            s.pairs[q, p, j]
-        else
-            p′, _ = successor(s, p, j)
-            pair_link(s, view(s.r, :, j, p), view(s.r, :, j′, p′), b, b′, j)
-        end
-        return u - u_old
     end
 end
 

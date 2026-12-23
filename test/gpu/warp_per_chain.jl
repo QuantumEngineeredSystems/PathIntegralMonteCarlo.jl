@@ -129,6 +129,10 @@ end
             () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 12, β = 2.0, L = 16.0, seed = 83, initial_extent = 2.0),
             s -> (Displace(1.0), Reshape(4), OpenClose(6; sector_weight = 0.2), AdvanceRecede(3), Swap(4)),
         ),
+        (   # more terms in the pair sum of a window than a workgroup splits
+            () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 24, M = 12, β = 1.0, L = 20.0, seed = 84, initial_extent = 2.0, cache_pairs = true),
+            s -> (Displace(0.8), Reshape(10)),
+        ),
     )
     for (build, moves_of) in cases, lanes in (1, 4)
         ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = lanes)

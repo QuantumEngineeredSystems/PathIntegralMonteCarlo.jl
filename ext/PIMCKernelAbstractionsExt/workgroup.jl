@@ -169,13 +169,21 @@ end
     return ntuple(i -> @inbounds(wg.fscratch[1 + i]), Val(NF))
 end
 
-# The lane primitives of src/lanes.jl for the lanes of a workgroup. The calls are reached by
-# every lane in the same order, so every barrier is unconditional.
+# The lane primitives of src/lanes.jl for the lanes of a workgroup (ADR 0136). Lane 1 is the
+# leading lane. A workgroup of one lane is `Solo`: no primitive has a barrier.
+#
+# `SPLIT_TERMS` is the number of terms of a sum from which the lanes split it. Below it lane 1
+# adds the sum alone, in the same order, with no barrier. It is the cost of the barriers of a
+# split sum against the cost of the terms on the CPU backend of KernelAbstractions; a device
+# backend has another cost and carries its own value.
+const SPLIT_TERMS = 32
+@inline split_terms(::WorkgroupScratch) = SPLIT_TERMS
+
 @inline function PathIntegralMonteCarlo.lane_for(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
     for i in wg.lane:W:n
         @inline f(i)
     end
-    @synchronize()
+    W > 1 && @synchronize()
     return nothing
 end
 
@@ -192,7 +200,7 @@ end
             t += @inline(f(idx))
             t == -Inf && break
         end
-        # bounds: v ∈ 1:V ≤ MAX_LANES = length(smem)
+        # bounds: v ∈ 1:V ≤ MAX_LANES, and smem has 2 * MAX_LANES entries
         @inbounds smem[v] = t
     end
     k = V >> 1
@@ -217,14 +225,24 @@ end
     return res
 end
 
-@inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch, n::Int) where {F}
+# The half of `smem` that the leading lane uses for a sum it adds alone, apart from the half that
+# `lane_reduce` uses, so that the other lanes may run ahead into a split sum.
+@inline serial_partials(wg::WorkgroupScratch) = view(wg.smem, (PathIntegralMonteCarlo.MAX_LANES + 1):(2 * PathIntegralMonteCarlo.MAX_LANES))
+
+@inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
     n < 1 && return 0.0
+    if W == 1 || n < split_terms(wg)
+        return (W == 1 || wg.lane == 1) ? PathIntegralMonteCarlo.ordered_sum(f, serial_partials(wg), n) : 0.0
+    end
     return lane_reduce(f, wg, n)
 end
 
-@inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch, m::Int, n::Int) where {F}
+@inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch{W}, m::Int, n::Int) where {F, W}
     (m < 1 || n < 1) && return 0.0
-    return lane_reduce(idx -> @inline(f((idx - 1) ÷ n + 1, (idx - 1) % n + 1)), wg, m * n)
+    if W == 1 || m * n < split_terms(wg)
+        return (W == 1 || wg.lane == 1) ? PathIntegralMonteCarlo.ordered_sum(f, serial_partials(wg), m, n) : 0.0
+    end
+    return lane_reduce(idx -> @inline(@inline(f((idx - 1) ÷ n + 1))((idx - 1) % n + 1)), wg, m * n)
 end
 
 @inline broadcast_value(wg::WorkgroupScratch, v::Int) = lane_broadcast(wg, v)
@@ -234,19 +252,18 @@ end
 @inline broadcast_value(wg::WorkgroupScratch, v::NTuple{N, Float64}) where {N} = lane_broadcast(wg, v)
 @inline broadcast_value(wg::WorkgroupScratch, v::Tuple{NTuple{NI, Int}, NTuple{NF, Float64}}) where {NI, NF} = lane_broadcast(wg, v[1], v[2])
 
-# `f` runs on lane 1; the barrier after the broadcast keeps the next broadcast from overwriting
-# a slot that a slow lane has not read yet.
-@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch, init::T) where {F, T}
-    r = broadcast_value(wg, wg.lane == 1 ? (@inline f())::T : init)
-    @synchronize()
-    return r
+@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch{W}, init::T) where {F, W, T}
+    return (W == 1 || wg.lane == 1) ? (@inline f())::T : init
 end
-@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch) where {F}
-    wg.lane == 1 && @inline f()
-    @synchronize()
+@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch{W}) where {F, W}
+    (W == 1 || wg.lane == 1) && @inline f()
     return nothing
 end
 
+@inline PathIntegralMonteCarlo.share(::WorkgroupScratch{1}, value) = value
+@inline PathIntegralMonteCarlo.share(wg::WorkgroupScratch, value) = broadcast_value(wg, value)
+
+@inline PathIntegralMonteCarlo.barrier(::WorkgroupScratch{1}) = nothing
 @inline PathIntegralMonteCarlo.barrier(::WorkgroupScratch) = @synchronize()
 
 # Workgroup log-sum-exp over `lw[1:n]` given per-lane `local_max` (or scanning `lw[1:n]` first).
@@ -1533,8 +1550,9 @@ end
 end
 
 # A move written against the lane primitives runs as it is, with the workgroup as its context.
-@inline function step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch)
+@inline function step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
     PathIntegralMonteCarlo.step!(move, s, tune, wg)
+    W > 1 && @synchronize()
     return nothing
 end
 
@@ -1559,7 +1577,7 @@ end
 @kernel function move_workgroup_kernel!(b, cumulative, steps::Int, tune::Bool, ::Val{W}, ::Val{MTR}, ::Val{EC}) where {W, MTR, EC}
     c = @index(Group, Linear)
     lane = @index(Local, Linear)
-    smem = @localmem Float64 (PathIntegralMonteCarlo.MAX_LANES,)   # holds the partial sums of `lane_sum`
+    smem = @localmem Float64 (2 * PathIntegralMonteCarlo.MAX_LANES,)   # holds the partial sums of `lane_sum`: a half for a split sum, a half for the leading lane
     imem = @localmem Int (EC ? W : 1,)
     iscratch = @localmem Int (8,)
     fscratch = @localmem Float64 (4,)

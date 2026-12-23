@@ -56,15 +56,23 @@ The sum of `f(i)` over `i` in `1:n`, or of `f(i, k)` over `i` in `1:m`, `k` in `
 order `(i - 1) * n + k`, the same on every context: term `t` of `T` goes to the partial sum
 `mod1(t, V)` with `V = lane_count(T)` (the power of two that holds `T / 4` terms, at most 64),
 added in increasing `t`, and the `V` partial sums are combined by halving: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. The result is bit-identical
-for `Solo` and a workgroup of any width up to 64, and every lane gets it. A term of `-Inf`
+for `Solo` and a workgroup of any width up to 64. The leading lane always gets it; the other lanes
+get it only from a sum that the workgroup splits, so pass it to [`share`](@ref) when they need it.
+A workgroup splits a sum only from the number of terms at which that is faster than the leading
+lane adding it alone, the order being the same. A term of `-Inf`
 makes the sum `-Inf` and may end the evaluation of the other terms, so `f` must not write what
 the move needs after a `-Inf` sum; `f` is evaluated by lanes in parallel and must not write
 what another term reads.
 """
-function lane_sum(f::F, ctx::Solo, n::Int) where {F}
+@inline lane_sum(f::F, ctx::Solo, n::Int) where {F} = ordered_sum(f, ctx.partials, n)
+@inline lane_sum(f::F, ctx::Solo, m::Int, n::Int) where {F} = ordered_sum(f, ctx.partials, m, n)
+
+# The sum in the fixed order, on one thread, with `q` (at least `lane_count(T)` floats) for the
+# partial sums: `Solo` calls it, and so does the leading lane of a workgroup for a sum too short
+# to split.
+function ordered_sum(f::F, q::AbstractVector{Float64}, n::Int) where {F}
     n < 1 && return 0.0
     V = lane_count(n)
-    q = ctx.partials
     checkbounds(q, 1:V)
     # bounds: the check above, v ∈ 1:V and v + k ≤ V
     @inbounds begin
@@ -88,10 +96,9 @@ function lane_sum(f::F, ctx::Solo, n::Int) where {F}
     end
 end
 
-function lane_sum(f::F, ctx::Solo, m::Int, n::Int) where {F}
+function ordered_sum(f::F, q::AbstractVector{Float64}, m::Int, n::Int) where {F}
     (m < 1 || n < 1) && return 0.0
     V = lane_count(m * n)
-    q = ctx.partials
     checkbounds(q, 1:V)
     # bounds: the check above, v ∈ 1:V and v + h ≤ V
     @inbounds begin
@@ -99,12 +106,15 @@ function lane_sum(f::F, ctx::Solo, m::Int, n::Int) where {F}
             q[v] = 0.0
         end
         t = 0
-        for i in 1:m, k in 1:n
-            v = (t & (V - 1)) + 1
-            t += 1
-            x = q[v] + @inline(f(i, k))
-            x == -Inf && return -Inf
-            q[v] = x
+        for i in 1:m
+            g = @inline f(i)
+            for k in 1:n
+                v = (t & (V - 1)) + 1
+                t += 1
+                x = q[v] + @inline(g(k))
+                x == -Inf && return -Inf
+                q[v] = x
+            end
         end
         h = V >> 1
         while h >= 1
@@ -121,17 +131,29 @@ end
     once(f, ctx, init)
     once(f, ctx)
 
-Run `f()` on one lane, for what only one lane may do: draw from a stream, write a configuration.
-The other lanes wait. `once(f, ctx, init)` returns the value of `f()` to every lane: `init` is
-a value of the type that `f` returns, `Int`, `Float64`, `Bool`, an `NTuple` of `Int` or of
-`Float64`, or a tuple of one of each, which the other lanes use as a placeholder. `once(f, ctx)`
-returns `nothing`. Whatever `f` writes is visible to every lane afterwards.
+Run `f()` on the leading lane, for what only one lane may do: draw from a stream, write a
+configuration. The other lanes skip it, and nothing waits: consecutive `once` sections and the
+short [`lane_sum`](@ref)s between them are one single-lane region without a barrier. The first
+form returns the value of `f()` on the leading lane and `init` on the others, a value of the
+type that `f` returns (`Int`, `Float64`, `Bool`, an `NTuple` of `Int` or of `Float64`, or a tuple
+of one of each); the other returns `nothing`. What `f` wrote is seen by the other lanes after
+[`share`](@ref) or [`barrier`](@ref).
 """
 @inline once(f::F, ::Solo, ::T) where {F, T} = (@inline f())::T
 @inline function once(f::F, ::Solo) where {F}
     @inline f()
     return nothing
 end
+
+"""
+    share(ctx, value)
+
+Return the `value` that the leading lane holds to every lane, and make what the leading lane
+wrote visible to all: one barrier. The other lanes pass a placeholder of the same type, such as
+the `init` of [`once`](@ref). A second `share` needs a barrier of any kind between it and the
+first, which the end of a step provides.
+"""
+@inline share(::Solo, value) = value
 
 """
     barrier(ctx)
