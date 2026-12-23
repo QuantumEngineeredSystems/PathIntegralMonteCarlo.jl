@@ -114,7 +114,7 @@ end
 """
     log_ratios(move::AbstractMove, s::System, plan::Plan) -> (; target, proposal)
 
-The two parts of the log acceptance ratio of the proposal that `propose!(move, s)` returned, with
+The two parts of the log acceptance ratio of the proposal that `propose!(move, s, ctx)` returned, with
 `s` untouched since: `target` is the log ratio of the finite-`M` weight of the configuration after the
 proposal to that before it, and
 `proposal` the log of the ratio of the probabilities that the reverse and the forward proposals

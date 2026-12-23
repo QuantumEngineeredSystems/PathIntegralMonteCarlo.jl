@@ -54,7 +54,7 @@ end
             sector(s) == target || continue
             before = snapshot(s)
             # reject: the configuration and every cache are as they were
-            plan = propose!(move, s)
+            plan = propose!(move, s, Solo())
             @test plan isa Plan
             ratios = log_ratios(move, s, plan)
             @test (isnan(ratios.target) && isnan(ratios.proposal)) || !isnan(ratios.target + ratios.proposal)
@@ -64,7 +64,7 @@ end
             # accept: what the driver makes of an accepted attempt from the same generator state
             s1, s2 = deepcopy(s), deepcopy(s)
             decision = attempt!(move, s2, Solo())
-            plan = propose!(move, s1)
+            plan = propose!(move, s1, Solo())
             decision ? accept!(move, s1, plan) : reject!(move, s1, plan)
             @test snapshot(s1) == snapshot(s2)
             @test check_invariants(s1) && check_invariants(s2)

@@ -52,7 +52,7 @@ of each body. `OpenClose` and `AdvanceRecede` in the grand canonical ensemble dr
 
 A Metropolis move is three functions and one datum, and one generic function decides.
 
-- `propose!(move, s)` draws from the generator of `s`, stages the proposal in its scratch and
+- `propose!(move, s, ctx)` draws from the generator of `s`, stages the proposal in its scratch and
   returns a `Plan{D}`: `possible::Bool`, `logratio::Float64`, and an isbits `data::D` that is the
   move's own type (`CycleData`, `MultiTryData`, `WindowData`, `ExchangeData`, `SwapData`,
   `OpenCloseData`, `WormStepData`). A move with several updates (`OpenClose`, `AdvanceRecede`)

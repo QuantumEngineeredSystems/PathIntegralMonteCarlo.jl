@@ -157,7 +157,7 @@ end
 # The move protocol (docs/architecture/decisions/0134-move-protocol.md). A Metropolis move is
 # three functions, and the driver `attempt!` is the one body that every move shares:
 #
-#   propose!(move, s)          draws the proposal, stages it in the scratch of `s` and returns
+#   propose!(move, s, ctx)     draws the proposal, stages it in the scratch of `s` and returns
 #                              a `Plan`; nothing of `s` that is configuration or cache changes
 #   commit!(move, s, plan)     writes the staged proposal into the configuration and its caches
 #   release!(move, s, plan)    frees the scratch that `propose!` claimed (a collected cycle),
@@ -197,9 +197,9 @@ Plan(data, logratio::Float64) = Plan(true, logratio, data)
 refused(data) = Plan(false, 0.0, data)
 
 """
-    propose!(move::AbstractMove, s::System) -> Plan
+    propose!(move::AbstractMove, s::System, ctx::Solo) -> Plan
 
-Propose `move` on `s` without deciding it: draw from the generator of `s`, stage the proposal in
+Propose `move` on `s` in the execution context `ctx` without deciding it: draw from the generator of `s`, stage the proposal in
 its scratch and return the [`Plan`](@ref) with the log acceptance ratio that
 [`metropolis`](@ref) takes. The configuration and its caches stay as they were, so the proposal
 is finished by exactly one of [`accept!`](@ref) and [`reject!`](@ref), which a test can force.
@@ -210,7 +210,7 @@ function propose! end
     accept!(move::AbstractMove, s::System, plan::Plan)
 
 Make the proposal staged by `propose!` the configuration of `s`: write it, update the caches that
-the move keeps and release the scratch. The `plan` must be the one `propose!(move, s)` returned,
+the move keeps and release the scratch. The `plan` must be the one `propose!(move, s, ctx)` returned,
 and `s` untouched since.
 """
 @inline function accept!(move::AbstractMove, s::System, plan::Plan)
@@ -241,8 +241,8 @@ of `s` decides (none for an attempt the move refuses), then [`accept!`](@ref) or
 [`reject!`](@ref). Returns whether the proposal was accepted. The lifted
 [`EventChainDisplace`](@ref) has its own method.
 """
-@inline function attempt!(move::AbstractMove, s::System, ::Solo)
-    plan = propose!(move, s)
+@inline function attempt!(move::AbstractMove, s::System, ctx::Solo)
+    plan = propose!(move, s, ctx)
     if !plan.possible
         # nothing was staged in the force cache, and no uniform is drawn
         release!(move, s, plan)
@@ -1057,7 +1057,7 @@ struct CycleData
     ncycle::Int
 end
 
-function propose!(move::Displace, s::System)
+function propose!(move::Displace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(CycleData(0))   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
     p = rand(choice_stream(s), 1:nparticles(s))
@@ -1411,7 +1411,7 @@ end
 
 release!(::MultiTryDisplace, s::System, plan::Plan{MultiTryData}) = clear_cycle!(s.work, plan.data.ncycle)
 
-function propose!(move::MultiTryDisplace, s::System)
+function propose!(move::MultiTryDisplace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(MultiTryData(0, 0.0))
     rng, w = s.rng, s.work
     p = rand(choice_stream(s), 1:nparticles(s))
@@ -1525,7 +1525,7 @@ struct WindowData
     m::Int
 end
 
-function propose!(move::Reshape, s::System)
+function propose!(move::Reshape, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
     w = s.work
     choice_rng = choice_stream(s)
@@ -1628,7 +1628,7 @@ struct ExchangeData
     log_partners::Float64
 end
 
-function propose!(move::Permute, s::System)
+function propose!(move::Permute, s::System, ::Solo)
     nparticles(s) >= 2 || return refused(ExchangeData(0, 0, 0, 0, 0.0))
     rng, w = s.rng, s.work
     m = clamp(move.slices, 2, s.M - 1)
@@ -2025,9 +2025,9 @@ struct OpenCloseData
     mbar::Int
 end
 
-@inline propose!(move::OpenClose, s::System) = propose!(move, s, s.ensemble)
+@inline propose!(move::OpenClose, s::System, ctx::Solo) = propose!(move, s, ctx, s.ensemble)
 
-@inline function propose!(move::OpenClose, s::System, ::Canonical)
+@inline function propose!(move::OpenClose, s::System, ::Solo, ::Canonical)
     if worm_open(s)
         return propose_close!(move, s)
     end
@@ -2036,7 +2036,7 @@ end
 
 # Grand canonical: open or insert in Z, close or remove in G, each with probability 1/2, so
 # the selection of either pair cancels (docs/derivations.md §12.8).
-@inline function propose!(move::OpenClose, s::System, ensemble::GrandCanonical)
+@inline function propose!(move::OpenClose, s::System, ::Solo, ensemble::GrandCanonical)
     worldline = rand(s.rng, Bool)
     if worm_open(s)
         return worldline ? propose_remove!(move, s, ensemble) : propose_close!(move, s)
@@ -2277,9 +2277,9 @@ end
 
 WormStepData(update::WormStep.T) = WormStepData(update, 0, 0, 0, 0, 0, 0)
 
-@inline propose!(move::AdvanceRecede, s::System) = propose!(move, s, s.ensemble)
+@inline propose!(move::AdvanceRecede, s::System, ctx::Solo) = propose!(move, s, ctx, s.ensemble)
 
-@inline function propose!(move::AdvanceRecede, s::System, ::Canonical)
+@inline function propose!(move::AdvanceRecede, s::System, ::Solo, ::Canonical)
     rng = s.rng
     K = min(move.slices, worm_state(s).limit - 1)
     K >= 1 || return refused(WormStepData(WormStep.AdvanceHead))   # a worm of one link can neither grow nor shrink
@@ -2289,7 +2289,7 @@ end
 
 # Grand canonical: the step is k ∈ 1..K or a whole worldline, each with probability
 # 1/(K + 1), which K depends on through m̄ only (docs/derivations.md §12.10).
-@inline function propose!(move::AdvanceRecede, s::System, ensemble::GrandCanonical)
+@inline function propose!(move::AdvanceRecede, s::System, ::Solo, ensemble::GrandCanonical)
     rng = s.rng
     K = min(move.slices, worm_state(s).limit - 1)
     at_head, advance = rand(rng, Bool), rand(rng, Bool)
@@ -2524,7 +2524,7 @@ struct SwapData
     log_partners::Float64   # ln Σ - ln Σ′
 end
 
-function propose!(move::Swap, s::System)
+function propose!(move::Swap, s::System, ::Solo)
     nparticles(s) >= 2 || return refused(SwapData(0, 0, 0, 0, 0, 0.0))
     rng, w = s.rng, s.work
     m = clamp(move.slices, 1, s.M - 1)
