@@ -390,7 +390,7 @@ function fit_cost(s, props, nb)
                 for _ in 1:5
                     t0 = time_ns()
                     for _ in 1:4
-                        P.displace_links_compact!(s, s.r, c, q, p, q, 0.0, KB0, Val(s.dim))
+                        compact_dim(s, c, q, p, KB0)
                     end
                     t = min(t, (time_ns() - t0) / 4)
                 end
@@ -406,10 +406,15 @@ end
 
 # ---- part E: the pair part of one attempt over T tasks ----------------------------------------------
 
+compact_dim(s, c, q, p, kb) =
+    s.dim == 3 ? P.displace_links_compact!(s, s.r, c, q, p, q, 0.0, kb, Val(3)) :
+    s.dim == 2 ? P.displace_links_compact!(s, s.r, c, q, p, q, 0.0, kb, Val(2)) :
+    P.displace_links_compact!(s, s.r, c, q, p, q, 0.0, kb, Val(1))
+
 function item_total(s, c, c′, q, p, kb)
     w = s.work
     M = s.M
-    t = P.displace_links_compact!(s, s.r, c, q, p, q, 0.0, kb, Val(3))
+    t = compact_dim(s, c, q, p, kb)
     p′, q′ = s.next[p], s.next[q]
     u = P.pair_link(s, view(w.moved_cycle, :, M, c), view(w.moved_cycle, :, 1, c′), view(s.r, :, M, q), view(s.r, :, 1, q′), M)
     uo = P.pair_link(s, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), M)
