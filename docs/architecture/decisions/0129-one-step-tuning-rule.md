@@ -103,7 +103,7 @@ re-recorded in their own commit for this reason.
 
 ## What the larger steps did to the tests
 
-Larger steps change every tuned chain, and the full suite then failed in five fixed-seed
+Larger steps change every tuned chain, and the full suite then failed in six fixed-seed
 comparisons. Each was run over at least 8 seeds at both windows, and none shows a bias
 or a pull that differs between the windows: the tonks gas has K = 0.9856 ± 0.0088 (40 to 60 %)
 and 0.9949 ± 0.0105 (20 to 30 %) against 0.9869 over 24 chains each, the energy and exchange
