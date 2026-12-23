@@ -97,6 +97,7 @@ const REFUSALS = (
     ("a rotation needs at least two dimensions", "physical: the rotational superfluid fraction needs two axes"),
     ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: the centroid virial of a tabulated contact propagator has no interaction derivative"),
+    ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
     ("the box side L", "physical: the centroid virial leaves the images of the links out, which a box under 8√(2λτ) does not allow"),
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("the centroid virial estimator is not supported for the Chin action", "debt: no centroid flow under Chin (#323 item 2)"),
@@ -271,7 +272,7 @@ function arranged_system(spec, pot, action, ensemble, L)
         lay_side_by_side!(s, spec.offset, get(spec, :core, 0.0))
         return copy_configuration!(build(spec, pot, action, ensemble, L), s), moves
     end
-    error("no configuration with two to four particles for $(spec.name)")
+    throw(ArgumentError("no arrangement: no seed gives two to four particles for $(spec.name) in this cell"))
 end
 
 # One typical configuration of the cell, in the Z sector, as the thermalisation leaves it.
