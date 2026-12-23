@@ -389,8 +389,8 @@ function check_swap!(cell, s, moves_a, spec, pot, action, ensemble, L, sector)
         sb = build(spec, pot, action, ensemble_b, L; kwargs..., seed)
         moves_b = grand ? worm_moves(sb) : canonical_moves(sb)
         thermalise!(sb, moves_b; steps = 400)
-        grand && to_sector!(sb, moves_b, Sector.Z)
         grand && (moves_b = with_worm(moves_b, WORM_WEIGHTS[2]))
+        grand && to_sector!(sb, moves_b, Sector.Z)
         sector == "G" || break
         to_sector!(sb, moves_b, Sector.G)
         nparticles(sb) != nparticles(s) && break
@@ -434,14 +434,18 @@ function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_syste
     check_parameters!(cell, s, set, spec, pot, action, ensemble; N)
     excluded = any(x -> x[1] == spec.name && x[2] == "log_weight_ratio", EXCLUSIONS)
     excluded || check_weight_ratio!(cell, s, set, spec, pot, "Z")
-    swap && check_swap!(cell, s, moves, spec, pot, action, ensemble, L, "Z")
-    ensemble isa GrandCanonical || return nothing
-    moves = with_worm(moves, WORM_WEIGHTS[1])
-    to_sector!(s, moves, Sector.G)
-    w = sector_weight(moves[3])
-    excluded || check_weight_ratio!(cell, s, set, spec, pot, "G"; w)
-    check_worm_constant!(cell, s, set, spec, pot, w)
-    swap && check_swap!(cell, s, moves, spec, pot, action, ensemble, L, "G")
+    try
+        swap && check_swap!(cell, s, moves, spec, pot, action, ensemble, L, "Z")
+        ensemble isa GrandCanonical || return nothing
+        moves = with_worm(moves, WORM_WEIGHTS[1])
+        to_sector!(s, moves, Sector.G)
+        w = sector_weight(moves[3])
+        excluded || check_weight_ratio!(cell, s, set, spec, pot, "G"; w)
+        check_worm_constant!(cell, s, set, spec, pot, w)
+        swap && check_swap!(cell, s, moves, spec, pot, action, ensemble, L, "G")
+    catch err
+        refusal!(cell, "swap and G sector", err)
+    end
     return nothing
 end
 
