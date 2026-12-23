@@ -41,8 +41,7 @@ exact for N = 2 and has a three-body error for N > 2.
 5. A time-step ladder is part of the problem whenever the action is not exact: the table is
    run at several M and `mode=summary` fits E(τ) = E∞ + a τ² with its χ² and the pull of E∞.
    A single-M row is a comparison at that M, not a claim of agreement with the continuum or of
-   a bias below its error. The claim of the table is the fit over its ladder, and the committed
-   local rows contain no complete ladder, so they make no such claim.
+   a bias below its error. The claim of the table is the fit over its ladder.
 6. The ADR of a problem states the unit mapping, how each exact value was cross-checked, and
    the findings about the package.
 
@@ -104,28 +103,28 @@ fixes τ ≤ 1/16.
 against 0.017 at 10⁶ steps). The thermodynamic error grows with M, the centroid-virial one does
 not. It needed `pair_action_gradients` for `LiebLinigerInteraction` (finding 1).
 
-*Time step, N = 4, γ = 10, β = 2, L = 4* (`results/lieb_liniger_trotter.tsv`, mixed canonical
-and worm chains, two to four per M, exact 4.33445). Pooled energy by M: 8: 4.1980 ± 0.0050;
-12: 4.2730 ± 0.0062; 16: 4.3066 ± 0.0062; 24: 4.3312 ± 0.0077; 32: 4.3152 ± 0.0082;
-48: 4.2898 ± 0.021; 64: 4.3366 ± 0.022.
-- Measured at τ = 1/16 (M = 32): -0.019 ± 0.008 against exact. The fit below gives -0.0086
-  there, which is fitted, not measured.
-- Fit E∞ + a τ² with E∞ free: E∞ = 4.3354 ± 0.0045 (pull +0.2), a = -2.19, χ² = 9.1 for 5 dof;
-  with E∞ fixed at the exact value χ² = 9.1 for 6 dof. Linear in τ is excluded (χ² = 27.5 for 5
-  dof, E∞ 6.7 σ off), as is τ³ with E∞ free (E∞ 3.6 σ off). The τ² law is supported by this one
-  case; it is not derived, and the three-body error of the pair product has not been shown to
-  be O(τ²) in general.
+*Time step, N = 4, γ = 10, β = 2, L = 4* (`results/lieb_liniger_trotter.tsv`, canonical
+moves, four chains of 64·10⁶ steps per M, exact 4.33445). Pooled energy by M: 8: 4.1919 ± 0.0012;
+12: 4.2714 ± 0.0013; 16: 4.2980 ± 0.0014; 24: 4.3206 ± 0.0016; 32: 4.3232 ± 0.0018;
+48: 4.3317 ± 0.0020; 64: 4.3319 ± 0.0022.
+- Measured at τ = 1/16 (M = 32): -0.0112 ± 0.0018 against exact, 6 errors. A single M of the
+  usual size is therefore biased at this accuracy, and the ladder is part of the problem.
+- Fit E∞ + a τ² with E∞ free: E∞ = 4.33445 ± 0.00085 (pull 0.0), a = -2.28, χ² = 4.1 for 5 dof.
+  The other powers are excluded: linear in τ has χ² = 359 with E∞ 30 σ off, τ³ has χ² = 164
+  with E∞ 17 σ off, τ⁴ has χ² = 430. The τ² law is measured for this case to 2·10⁻⁴ of E; it
+  is not derived, and the three-body error of the pair product has not been shown to be
+  O(τ²) in general.
 - The bias is not the images neglected on the ring: their weight e^{-L²/(8σ)} would fall by
   3·10⁻⁴ per halving of τ, the measured bias by about 3.4.
 - At τ = 1/4 (M = 8, same β and N, one worm chain of 8·10⁶ steps each): γ = 1 gives
   1.2591 ± 0.0035 against 1.2662 (-0.0071); γ = 0.1 gives 0.3556 ± 0.0030 against 0.3560.
 
-*The table, local rows* (`results/lieb_liniger_table.tsv`, worm moves, 3 to 6 million steps,
-single chains, errors by blocking): 16 comparisons with pulls between -1.95 and +1.94 and
-Σ pull² = 17.4 for 16. They are single-M comparisons, each at the accuracy of its error (0.2 %
-to 0.8 % of E, larger than the fitted bias of N = 4, γ = 10 at M = 32); they test the sampler
-and the exact value, not the continuum. The ladders of N = 4 (M = 128) and N = 8 (M = 64, 128)
-are the cluster's.
+*The table* (`results/lieb_liniger_table.tsv`, worm moves, two chains per case, pooled errors
+0.06 % to 2 % of E). The four cases of N = 2, where the action is exact, have pulls
++1.3, +1.4, +1.5 and -0.2. The eight ladders of N = 4 and 8 extrapolate with E∞ + a τ² to
+pulls between -1.5 and +0.4, with Σ pull² = 10.4 over the 12 comparisons. Single values of M
+are biased where the ladder says so: at γ = 10, M = 32 lies 2.2 errors (N = 4) and 3.4 errors
+(N = 8) below the exact energy, M = 64 lies 0.9 and 2.2 below, and M = 128 agrees.
 
 ## Findings about the package
 
@@ -182,6 +181,6 @@ are the cluster's.
 - The next reference problems (3D hard spheres, He-4, hard rods) add the same files and a
   README row; none changes the layout.
 - The cluster runs the table (one array task per `case`, `out=` per task, then `mode=summary`
-  pools them) and the τ ladder; a rerun replaces the local rows of results/.
+  pools them) and the τ ladder; a rerun replaces the rows of results/.
 - `CentroidVirialEnergy` is the energy estimator of the table; its variance does not grow with M.
 - Any reference or application with a repulsive core in one dimension on a ring uses `worm_moves`.
