@@ -303,7 +303,7 @@ end
     @test_throws ArgumentError ParameterDerivative(s_pair, Density(s_pair); parameter = Parameter.Interaction)
 
     s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, action = Chin(; α = 0.2), seed = 1, initial_extent = 2.0)
-    @test_throws ArgumentError ParameterDerivative(s_chin, RotationalSuperfluidFraction(s_chin; rmax = 4.0); parameter = Parameter.Interaction)
+    @test ParameterDerivative(s_chin, RotationalSuperfluidFraction(s_chin; rmax = 4.0); parameter = Parameter.Interaction) isa ParameterDerivative
 end
 
 @testset "Exact finite-M PIMC parameter derivatives" begin
@@ -623,12 +623,10 @@ end
     s_trap_1d = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 1, seed = 432, initial_extent = 2.0)
     s_trap_n1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 1, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 433, initial_extent = 2.0)
     s_trap_m6 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, seed = 434, initial_extent = 2.0)
-    s_trap_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, action = Chin(; α = 0.2), seed = 435, initial_extent = 2.0)
     s_free_2d = System(NoPotential(), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 436)
     @test_throws ArgumentError measure!(s_free_2d, canonical_moves(s_free_2d), (ParameterDerivative(s_a, VirialEnergy(s_a); parameter = Parameter.Interaction),); steps = 10)
     @test_throws ArgumentError measure!(s_a, moves_a, (ParameterDerivative(s_free_2d, WindingSuperfluidFraction(s_free_2d); parameter = Parameter.Interaction),); steps = 10)
     @test_throws ArgumentError measure!(s_trap_m6, canonical_moves(s_trap_m6), (dE_cv,); steps = 10)
-    @test_throws ArgumentError measure!(s_trap_chin, canonical_moves(s_trap_chin), (dE_cv,); steps = 10)
     @test_throws ArgumentError measure!(s_trap_n1, canonical_moves(s_trap_n1), (dpd,); steps = 10)
     @test_throws ArgumentError measure!(s_trap_1d, canonical_moves(s_trap_1d), (ParameterDerivative(s_a, RotationalSuperfluidFraction(s_a; rmax = 4.0); parameter = Parameter.Potential),); steps = 10)
 
