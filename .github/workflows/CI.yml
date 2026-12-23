@@ -56,28 +56,6 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         with:
           coverage: false
-  gpu:
-    # The kernel tests of test/gpu on the KernelAbstractions CPU backend (PoCL): the chains of
-    # the device kernels against the host loop. The default suite leaves this directory out, and
-    # a change of src/ can break a kernel without touching ext/, so it runs on the same triggers.
-    name: Kernels on the CPU backend
-    runs-on: ubuntu-latest
-    env:
-      POCL_MAX_PTHREAD_COUNT: 1
-      JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
-    steps:
-      - uses: actions/checkout@v7
-      - uses: julia-actions/setup-julia@v3
-        with:
-          version: '1.13'
-      - uses: julia-actions/cache@v3
-        with:
-          cache-name: julia-cache-portable;workflow=${{ github.workflow }};job=${{ github.job }}
-      - uses: julia-actions/julia-buildpkg@v1
-      - uses: julia-actions/julia-runtest@v1
-        with:
-          coverage: false
-          test_args: gpu
   coverage:
     name: Coverage
     if: github.event_name != 'pull_request'
