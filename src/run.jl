@@ -80,6 +80,7 @@ end
 
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
     for step in 1:steps
+        maintain_cells!(s)
         select_and_step!(moves, cumulative, uniform(s.choices), s, tune)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end

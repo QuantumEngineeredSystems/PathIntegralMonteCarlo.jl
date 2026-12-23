@@ -1053,7 +1053,7 @@ pair_event_distance(
 ) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, rng, scale)
 
 # ---------------------------------------------------------------------------------------------
-# CellList slab traversal along ray (α, dir) with early termination
+# Cell list slab traversal along ray (α, dir) with early termination
 
 # Collect all non-incycle, transversely-compatible particles in slab `m` into `w.near[1:n_slab]`.
 # Separating cell traversal from `pair_event_distance` keeps GPU/SPIR-V loop nesting shallow
@@ -1064,6 +1064,7 @@ function ec_collect_slab!(
     )
     cl = s.cells
     nc = cl.ncells
+    slots, occ, lab = cell_slots(cl), cl.occupancy, cl.label   # in locals, so that the stores to near do not force reloads
     w = s.work
     near = w.near
     n_slab = 0
@@ -1082,13 +1083,13 @@ function ec_collect_slab!(
             wz = wrap_cell(cz0 + dz, nc)
             wx + nc * (wy + nc * wz) + 1
         end
-        q = cl.head[idx]
-        while q != 0
+        base = (idx - 1) * slots
+        for g in (base + 1):(base + occ[idx])
+            q = lab[g]
             if !w.incycle[q] && !transverse_apart(s, p, q, α, jc, invL)
                 n_slab += 1
                 near[n_slab] = q
             end
-            q = cl.next[q]
         end
     end
     return n_slab
@@ -1249,7 +1250,7 @@ function attempt!(move::EventChainDisplace, s::System)
 
     active_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
     ctx = ec_context(s.interaction)
-    use_cells = cells_active(s)
+    use_cells = cells_ready(s)
     ℓ_rem = move.chain_length
     ℓ_tol = 1.0e-14 * move.chain_length
     halfL = 0.5 * s.L

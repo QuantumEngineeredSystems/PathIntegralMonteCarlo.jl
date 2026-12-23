@@ -1,4 +1,4 @@
-# Read-only pair-pruning queries over worldline bounds and the linked cell list.
+# Read-only pair-pruning queries over worldline bounds and the cell list.
 # Worldline bounds (`refresh_bounds!`), `apart`, and `CellList` state mutations and invariants
 # are owned by `system.jl`.
 
@@ -56,14 +56,14 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
         s.work.nnear[] = 0
         return nothing
     end
-    if cells_active(s)
+    if cells_ready(s)
         cl = s.cells
         nc = cl.ncells
         D = R + interaction_range(s.interaction) * (1 + 1.0e-9) + cl.max_radius[]
         if D * cl.inv_cell < nc / 2
             k = floor(Int, D * cl.inv_cell * (1 + 1.0e-9)) + 1
             span = 2k + 1
-            if span < nc && 4 * span^s.dim <= length(cl.head)
+            if span < nc && 4 * span^s.dim <= length(cl.occupancy)
                 return mark_within_cells!(s, centre, R, k)
             end
         end
@@ -83,6 +83,9 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
     return nothing
 end
 
+"""The particles listed by the last [`mark_within!`](@ref) of `s`, in ascending order."""
+near_particles(s::System) = view(s.work.near, 1:s.work.nnear[])
+
 # ---------------------------------------------------------------------------------------------
 # Read-only cell-list queries over worldline centre beads (1 to 3 dimensions).
 
@@ -100,57 +103,62 @@ end
     return nothing
 end
 
+# The arrays a cell visit reads and the near list it appends to, taken from the system once per
+# query: read through `s` in every visit, the compiler reloads them after each store to `near`.
+@inline cell_arrays(s::System) = (s.work.near, s.cells.occupancy, s.cells.label, s.cells.centre, s.cells.radius)
+
 @inline function visit_cell!(
-        s::System, idx::Int, centre::AbstractVector{Float64}, R::Float64, jc::Int, invL::Float64, n::Int, ::Val{D},
+        (near, occ, lab, cen, rad), idx::Int, centre::AbstractVector{Float64}, R::Float64, thr::Float64,
+        slots::Int, L::Float64, invL::Float64, n::Int, ::Val{D},
     ) where {D}
-    cl = s.cells
-    near = s.work.near
-    L = s.L
-    # bounds: idx ∈ 1:ncells^dim (from wrap_cell), every particle q in the cell list lies in
-    # 1:N ⊆ 1:capacity, centre has D entries, and each present particle appears in at most one cell so n ≤ N
+    # bounds: idx ∈ 1:ncells^dim (from wrap_cell), the slots (idx - 1) * slots + 1:occ[idx] are in
+    # the slot arrays, centre has D entries, and each present particle is in at most one slot so
+    # n ≤ N and the append at n + 1 ≤ N + 1 = length(near)
     @inbounds begin
-        q = cl.head[idx]
+        base = (idx - 1) * slots
         if D == 3
             cx, cy, cz = centre[1], centre[2], centre[3]
-            while q != 0
-                dx = min_image_inv(cx - s.r[1, jc, q], L, invL)
-                dy = min_image_inv(cy - s.r[2, jc, q], L, invL)
-                dz = min_image_inv(cz - s.r[3, jc, q], L, invL)
-                gap = sqrt((dx * dx + dy * dy) + dz * dz) - R - s.radius[q]
-                if !beyond_range(s, gap)
-                    n += 1
-                    near[n] = q
-                end
-                q = cl.next[q]
+            for g in (base + 1):(base + occ[idx])
+                dx = min_image_inv(cx - cen[3g - 2], L, invL)
+                dy = min_image_inv(cy - cen[3g - 1], L, invL)
+                dz = min_image_inv(cz - cen[3g], L, invL)
+                gap = sqrt((dx * dx + dy * dy) + dz * dz) - R - rad[g]
+                near[n + 1] = lab[g]
+                n += !(gap > thr)
             end
         elseif D == 2
             cx, cy = centre[1], centre[2]
-            while q != 0
-                dx = min_image_inv(cx - s.r[1, jc, q], L, invL)
-                dy = min_image_inv(cy - s.r[2, jc, q], L, invL)
-                gap = sqrt(dx * dx + dy * dy) - R - s.radius[q]
-                if !beyond_range(s, gap)
-                    n += 1
-                    near[n] = q
-                end
-                q = cl.next[q]
+            for g in (base + 1):(base + occ[idx])
+                dx = min_image_inv(cx - cen[2g - 1], L, invL)
+                dy = min_image_inv(cy - cen[2g], L, invL)
+                gap = sqrt(dx * dx + dy * dy) - R - rad[g]
+                near[n + 1] = lab[g]
+                n += !(gap > thr)
             end
         else
             cx = centre[1]
-            while q != 0
-                dx = min_image_inv(cx - s.r[1, jc, q], L, invL)
-                gap = abs(dx) - R - s.radius[q]
-                if !beyond_range(s, gap)
-                    n += 1
-                    near[n] = q
-                end
-                q = cl.next[q]
+            for g in (base + 1):(base + occ[idx])
+                dx = min_image_inv(cx - cen[g], L, invL)
+                gap = abs(dx) - R - rad[g]
+                near[n + 1] = lab[g]
+                n += !(gap > thr)
             end
         end
     end
     return n
 end
 
+# The cell coordinates cx0 - k to cx0 + k on a ring of nc cells, as two runs of consecutive
+# coordinates (a, b) and (c, d), the second empty when the first does not wrap. Needs 2k + 1 < nc.
+@inline function x_runs(cx0::Int, k::Int, nc::Int)
+    lo, hi = cx0 - k, cx0 + k
+    lo < 0 && return (0, hi, lo + nc, nc - 1)
+    hi >= nc && return (lo, nc - 1, 0, hi - nc)
+    return (lo, hi, 1, 0)
+end
+
+# Fold `f(acc, idx, Val(dim))` over the cells within `k` cells of the cell of `centre` in every
+# direction, row by row along x so that the cells of a run are consecutive in memory.
 @inline function fold_neighbor_cells(
         f::F, s::System, centre::AbstractVector{Float64}, k::Int, init,
     ) where {F}
@@ -159,21 +167,27 @@ end
     acc = init
     checkbounds(centre, 1:s.dim)
     # bounds: centre has s.dim entries by checkbounds above, s.dim ∈ 1:3 when cells_active(s),
-    # and wrap_cell keeps every cell coordinate in 0:(nc - 1) since 2k + 1 < nc
+    # and the cell coordinates stay in 0:(nc - 1) since 2k + 1 < nc
     @inbounds if s.dim == 1
         cx0 = cell_coord(centre[1], halfL, inv_c, nc)
-        for dx in -k:k
-            wx = wrap_cell(cx0 + dx, nc)
+        a, b, c, d = x_runs(cx0, k, nc)
+        for wx in a:b
+            acc = f(acc, wx + 1, Val(1))
+        end
+        for wx in c:d
             acc = f(acc, wx + 1, Val(1))
         end
     elseif s.dim == 2
         cx0 = cell_coord(centre[1], halfL, inv_c, nc)
         cy0 = cell_coord(centre[2], halfL, inv_c, nc)
+        a, b, c, d = x_runs(cx0, k, nc)
         for dy in -k:k
             wy = wrap_cell(cy0 + dy, nc)
             base = nc * wy + 1
-            for dx in -k:k
-                wx = wrap_cell(cx0 + dx, nc)
+            for wx in a:b
+                acc = f(acc, wx + base, Val(2))
+            end
+            for wx in c:d
                 acc = f(acc, wx + base, Val(2))
             end
         end
@@ -181,13 +195,16 @@ end
         cx0 = cell_coord(centre[1], halfL, inv_c, nc)
         cy0 = cell_coord(centre[2], halfL, inv_c, nc)
         cz0 = cell_coord(centre[3], halfL, inv_c, nc)
+        a, b, c, d = x_runs(cx0, k, nc)
         for dz in -k:k
             wz = wrap_cell(cz0 + dz, nc)
             for dy in -k:k
                 wy = wrap_cell(cy0 + dy, nc)
                 base = nc * (wy + nc * wz) + 1
-                for dx in -k:k
-                    wx = wrap_cell(cx0 + dx, nc)
+                for wx in a:b
+                    acc = f(acc, wx + base, Val(3))
+                end
+                for wx in c:d
                     acc = f(acc, wx + base, Val(3))
                 end
             end
@@ -197,9 +214,10 @@ end
 end
 
 function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, k::Int)
-    jc, invL = centre_slice(s), inv(s.L)
+    slots, L, thr, arrays = cell_slots(s.cells), s.L, range_threshold(s), cell_arrays(s)
+    invL = inv(L)
     n = fold_neighbor_cells(s, centre, k, 0) do acc, idx, valD
-        visit_cell!(s, idx, centre, R, jc, invL, acc, valD)
+        visit_cell!(arrays, idx, centre, R, thr, slots, L, invL, acc, valD)
     end
     n > 1 && insertion_sort!(s.work.near, n)
     s.work.nnear[] = n
@@ -207,53 +225,38 @@ function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float
 end
 
 @inline function visit_pair_cell!(
-        s::System, idx::Int, p::Int, centre::AbstractVector{Float64}, R_pad::Float64, jc::Int, invL::Float64, n::Int, ::Val{D},
+        (near, occ, lab, cen, rad), idx::Int, p::Int, centre::AbstractVector{Float64}, R_pad::Float64,
+        slots::Int, L::Float64, invL::Float64, n::Int, ::Val{D},
     ) where {D}
-    cl = s.cells
-    near = s.work.near
-    L = s.L
-    # bounds: idx ∈ 1:ncells^dim (from wrap_cell), every particle q in the cell list lies in
-    # 1:N ⊆ 1:capacity, centre has D entries, and each present particle appears in at most one cell so n ≤ N
+    # bounds: as in visit_cell!
     @inbounds begin
-        q = cl.head[idx]
+        base = (idx - 1) * slots
         if D == 3
             cx, cy, cz = centre[1], centre[2], centre[3]
-            while q != 0
-                if q > p
-                    dx = min_image_inv(cx - s.r[1, jc, q], L, invL)
-                    dy = min_image_inv(cy - s.r[2, jc, q], L, invL)
-                    dz = min_image_inv(cz - s.r[3, jc, q], L, invL)
-                    if sqrt((dx * dx + dy * dy) + dz * dz) <= R_pad + s.radius[q]
-                        n += 1
-                        near[n] = q
-                    end
-                end
-                q = cl.next[q]
+            for g in (base + 1):(base + occ[idx])
+                q = lab[g]
+                dx = min_image_inv(cx - cen[3g - 2], L, invL)
+                dy = min_image_inv(cy - cen[3g - 1], L, invL)
+                dz = min_image_inv(cz - cen[3g], L, invL)
+                near[n + 1] = q
+                n += (q > p) & (sqrt((dx * dx + dy * dy) + dz * dz) <= R_pad + rad[g])
             end
         elseif D == 2
             cx, cy = centre[1], centre[2]
-            while q != 0
-                if q > p
-                    dx = min_image_inv(cx - s.r[1, jc, q], L, invL)
-                    dy = min_image_inv(cy - s.r[2, jc, q], L, invL)
-                    if sqrt(dx * dx + dy * dy) <= R_pad + s.radius[q]
-                        n += 1
-                        near[n] = q
-                    end
-                end
-                q = cl.next[q]
+            for g in (base + 1):(base + occ[idx])
+                q = lab[g]
+                dx = min_image_inv(cx - cen[2g - 1], L, invL)
+                dy = min_image_inv(cy - cen[2g], L, invL)
+                near[n + 1] = q
+                n += (q > p) & (sqrt(dx * dx + dy * dy) <= R_pad + rad[g])
             end
         else
             cx = centre[1]
-            while q != 0
-                if q > p
-                    dx = min_image_inv(cx - s.r[1, jc, q], L, invL)
-                    if abs(dx) <= R_pad + s.radius[q]
-                        n += 1
-                        near[n] = q
-                    end
-                end
-                q = cl.next[q]
+            for g in (base + 1):(base + occ[idx])
+                q = lab[g]
+                dx = min_image_inv(cx - cen[g], L, invL)
+                near[n + 1] = q
+                n += (q > p) & (abs(dx) <= R_pad + rad[g])
             end
         end
     end
@@ -265,11 +268,12 @@ Collect into `s.work.near[1:n]` every particle `q > p` whose worldline can have 
 torus distance `rmax` of a bead of particle `p` on any slice, returning `n`.
 """
 function collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, k::Int)
-    jc, invL = centre_slice(s), inv(s.L)
-    centre = view(s.r, :, jc, p)
+    slots, L, arrays = cell_slots(s.cells), s.L, cell_arrays(s)
+    invL = inv(L)
+    centre = view(s.r, :, centre_slice(s), p)
     R_pad = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p]) # bounds: p ∈ 1:N
     return fold_neighbor_cells(s, centre, k, 0) do acc, idx, valD
-        visit_pair_cell!(s, idx, p, centre, R_pad, jc, invL, acc, valD)
+        visit_pair_cell!(arrays, idx, p, centre, R_pad, slots, L, invL, acc, valD)
     end
 end
 
@@ -282,30 +286,68 @@ const DEFAULT_PARTNER_CUTOFF = 6.0
 
 @inline partner_cutoff(s::System, t::Float64, cutoff::Float64) = cutoff * sqrt(2 * s.λ * t)
 
+# First stage of the partner query over one cell: append to `near`, branch-free, the particles
+# whose bead on slice `α` is within the slack radius `R_slack` of `origin` by a minimum-image
+# distance; the second stage decides them by `squared_distance`.
 @inline function visit_partner_cell!(
-        s::System, idx::Int, origin::AbstractVector{Float64}, slice_α::Int, wrap_slice::Bool,
-        t::Float64, R_sq::Float64, skip1::Int, skip2::Int, n::Int,
-    )
-    cl = s.cells
-    partner = s.work.cycle
-    logw = s.work.logweights
-    # bounds: idx ∈ 1:ncells^dim (from wrap_cell), every particle q in the cell list lies in
-    # 1:N ⊆ 1:capacity, slice_α ∈ 1:M, and each present particle appears in at most one cell so
-    # n ≤ N (with n0 = 0 skipping at most 1 particle, or n0 = 1 skipping 2 particles)
+        (near, occ, lab, r), idx::Int, origin::AbstractVector{Float64}, α::Int, R_slack::Float64,
+        slots::Int, L::Float64, invL::Float64, n::Int, ::Val{D},
+    ) where {D}
+    # bounds: idx ∈ 1:ncells^dim (from wrap_cell), the slots (idx - 1) * slots + 1:occ[idx] hold
+    # particles in 1:N ⊆ 1:capacity, α ∈ 1:M, origin has D entries, and each present particle is
+    # in at most one slot so n ≤ N and the append at n + 1 ≤ N + 1 = length(near)
     @inbounds begin
-        q = cl.head[idx]
-        while q != 0
-            k = wrap_slice ? s.prev[q] : q
-            if k != skip1 && k != skip2
-                xα = view(s.r, :, slice_α, q)
-                if squared_distance(origin, xα, s.L) <= R_sq
-                    n += 1
-                    partner[n] = k
-                    logw[n] = free_log_propagator(s, origin, xα, t)
-                end
+        base = (idx - 1) * slots
+        if D == 3
+            ox, oy, oz = origin[1], origin[2], origin[3]
+            for g in (base + 1):(base + occ[idx])
+                q = lab[g]
+                dx = min_image_inv(ox - r[1, α, q], L, invL)
+                dy = min_image_inv(oy - r[2, α, q], L, invL)
+                dz = min_image_inv(oz - r[3, α, q], L, invL)
+                near[n + 1] = q
+                n += (dx * dx + dy * dy) + dz * dz <= R_slack
             end
-            q = cl.next[q]
+        elseif D == 2
+            ox, oy = origin[1], origin[2]
+            for g in (base + 1):(base + occ[idx])
+                q = lab[g]
+                dx = min_image_inv(ox - r[1, α, q], L, invL)
+                dy = min_image_inv(oy - r[2, α, q], L, invL)
+                near[n + 1] = q
+                n += dx * dx + dy * dy <= R_slack
+            end
+        else
+            ox = origin[1]
+            for g in (base + 1):(base + occ[idx])
+                q = lab[g]
+                dx = min_image_inv(ox - r[1, α, q], L, invL)
+                near[n + 1] = q
+                n += dx * dx <= R_slack
+            end
         end
+    end
+    return n
+end
+
+# Second stage: decide the candidates `s.work.near[1:ncand]` by `squared_distance` and append the
+# partners and their weights after the first `n0` entries of `s.work.cycle` and `s.work.logweights`.
+function decide_partners!(
+        s::System, origin::AbstractVector{Float64}, slice_α::Int, wrap_slice::Bool, t::Float64, R_sq::Float64,
+        skip1::Int, skip2::Int, ncand::Int, n0::Int,
+    )
+    near, partner, logw = s.work.near, s.work.cycle, s.work.logweights
+    n = n0
+    # bounds: near[1:ncand] holds particles of 1:N ⊆ 1:capacity, slice_α ∈ 1:M, and n ≤ N
+    @inbounds for i in 1:ncand
+        q = near[i]
+        k = wrap_slice ? s.prev[q] : q
+        (k == skip1 || k == skip2) && continue
+        xα = view(s.r, :, slice_α, q)
+        squared_distance(origin, xα, s.L) <= R_sq || continue
+        n += 1
+        partner[n] = k
+        logw[n] = free_log_propagator(s, origin, xα, t)
     end
     return n
 end
@@ -314,10 +356,11 @@ end
 Collect into `s.work.cycle[(n0 + 1):n]` and `s.work.logweights[(n0 + 1):n]` every particle
 `k ∉ {skip1, skip2}` whose bead `α_k = chain_end(s, k, jm)` lies within torus distance `R_partner`
 of `origin`, returning the new count `n`. The set is defined by `squared_distance` alone, so it
-is the same whichever way it is found: through the linked cell list when the cells are active
+is the same whichever way it is found: through the cell list when the cells are ready
 and the conservative neighborhood covers at most 25% of the grid, and by a scan of the slice
-otherwise, in which a vectorised pass with a relative slack of 1e-9 selects the beads that
-`squared_distance` then decides.
+otherwise. Both select the beads within a relative slack of 1e-9 in a first pass, which
+`squared_distance` then decides; the cell path uses `s.work.near` for the candidates of the first
+pass, so a move lists its near particles after its partners.
 """
 function collect_partner_candidates!(
         s::System, origin::AbstractVector{Float64}, jm::Int, t::Float64, R_partner::Float64,
@@ -328,16 +371,21 @@ function collect_partner_candidates!(
     R_sq = R_partner * R_partner
     checkbounds(origin, 1:s.dim)
     checkbounds(s.r, :, slice_α, :)
-    if cells_active(s)
+    if cells_ready(s)
         cl = s.cells
         nc, inv_c = cl.ncells, cl.inv_cell
         D = R_partner * (1 + 1.0e-9) + cl.max_radius[]
         k = D * inv_c < nc / 2 ? floor(Int, D * inv_c * (1 + 1.0e-9)) + 1 : nc
         span = 2k + 1
-        if span < nc && 4 * span^s.dim <= length(cl.head)
-            return fold_neighbor_cells(s, origin, k, n0) do acc, idx, _
-                visit_partner_cell!(s, idx, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, acc)
+        if span < nc && 4 * span^s.dim <= length(cl.occupancy)
+            # `near` holds the candidates of the first stage: a move marks its near list after its
+            # partners, so nothing reads it in between
+            slots, L = cell_slots(cl), s.L
+            invL, slack, arrays = inv(L), R_sq * (1 + 1.0e-9), (s.work.near, cl.occupancy, cl.label, s.r)
+            ncand = fold_neighbor_cells(s, origin, k, 0) do acc, idx, valD
+                visit_partner_cell!(arrays, idx, origin, slice_α, slack, slots, L, invL, acc, valD)
             end
+            return decide_partners!(s, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, ncand, n0)
         end
     end
     N = nparticles(s)
@@ -358,6 +406,9 @@ function collect_partner_candidates!(
     end
     return n
 end
+
+"""The first `n` particles found by the last [`collect_partner_candidates!`](@ref) of `s`, in the order found."""
+partner_particles(s::System, n::Int) = view(s.work.cycle, 1:n)
 
 """
 The partners of `Permute` around the bead `x1` of particle n₁ (ADR 0122, docs/derivations.md
@@ -400,7 +451,7 @@ end
 
 """
 Fold `f(acc, p, q)` over all unordered particle pairs `1 ≤ p < q ≤ nparticles(s)` whose
-worldlines may interact, using the linked cell list when active and `apart` pruning otherwise.
+worldlines may interact, using the cell list when ready and `apart` pruning otherwise.
 """
 @inline function fold_interacting_pairs(f::F, s::System, init) where {F}
     interacting(s.interaction) || return init

@@ -1216,7 +1216,7 @@ Radial distribution function g(r) over minimum-image pair distances r < `rmax` (
 g(rᵢ) = (2 L^d / V_shell(i)) ⟨nᵢ⟩ / ⟨N(N - 1)⟩, where nᵢ is the number of unordered pairs
 per slice in radial shell i of width Δ = rmax / nbins and volume V_shell(i). Under the
 [`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)∇V(x). When the system's
-linked cell list is active under the [`Primitive`](@ref) action and the search neighborhood
+cell list is ready under the [`Primitive`](@ref) action and the search neighborhood
 for `rmax` covers at most half of the grid, pairs are collected through the cell list, in
 O(N) per slice, with bit-identical histogram counts to the O(N²) scan. `distribution(g)` returns bin centres and
 g(r) with its error. The system must be able to hold two particles.
@@ -1248,13 +1248,13 @@ end
 # half of the grid (the cell path breaks even with the scan at about 80 %, ADR 0123).
 @inline function pair_histogram_uses_cells(rmax::Float64, s::System)
     n = nparticles(s)
-    (n >= 2 && cells_active(s) && s.action isa Primitive) || return false
+    (n >= 2 && cells_ready(s) && s.action isa Primitive) || return false
     cl = s.cells
     nc = cl.ncells
     D_max = rmax * (1 + 1.0e-9) + 2.0 * cl.max_radius[]
     k_max = floor(Int, D_max * cl.inv_cell * (1 + 1.0e-9)) + 1
     span = 2 * k_max + 1
-    return span < nc && 2 * span^s.dim <= length(cl.head)
+    return span < nc && 2 * span^s.dim <= length(cl.occupancy)
 end
 
 # Fold `f(acc, rr, w)` over the pairs p < q of the beads `x` of one slice, in the order of p

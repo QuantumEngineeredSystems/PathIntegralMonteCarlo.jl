@@ -305,16 +305,23 @@ end
 function batched(cl::CellList, layout::ChainLayout, R::Int)
     return CellList(
         cl.ncells, cl.inv_cell,
-        batched(layout, zero(cl.head), R),
-        batched(layout, zero(cl.prev), R),
-        batched(layout, zero(cl.next), R),
+        batched(layout, zero(cl.occupancy), R),
+        batched(layout, zero(cl.label), R),
+        batched(layout, zero(cl.centre), R),
+        batched(layout, zero(cl.radius), R),
         batched(layout, zero(cl.cell), R),
+        batched(layout, zero(cl.slot), R),
         batched(layout, cl.max_radius, R),
+        batched(layout, cl.slots, R),
+        batched(layout, cl.spilled, R),
     )
 end
 @inline function chain_view(cl::CellList, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return CellList(cl.ncells, cl.inv_cell, v(cl.head), v(cl.prev), v(cl.next), v(cl.cell), v(cl.max_radius))
+    return CellList(
+        cl.ncells, cl.inv_cell, v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell), v(cl.slot),
+        v(cl.max_radius), v(cl.slots), v(cl.spilled),
+    )
 end
 
 batched(c::MoveStats, layout::ChainLayout, R::Int) = MoveStats(batched(layout, zero(c.counts), R))
