@@ -4427,7 +4427,7 @@ The 2D Tan contact follows from $\partial F / \partial(\ln a) = (\lambda / (2\pi
 
 ## 34. The weight as a function of its parameters (`log_weight`)
 
-`log_weight(s; τ, scale, scale_cell, about, V, U, μ, sector_weight)` evaluates, from the
+`log_weight(s; τ, scale, scale_cell, about, V, U, μ, sector_weight, largest_gap)` evaluates, from the
 definitions of §1, §12, §17 and §23 and without any cache, the logarithm of the weight that the
 chain samples. For a configuration with `n` stored worldlines, the present links $\ell$ (all of them in
 the Z sector) and the present beads $b$,
@@ -4441,7 +4441,10 @@ squared-gradient term of the bead exists only where the forces are not coupled a
 of the slice only where they are (`coupled_forces`), $u_{pq,j}$ the pair action of the pair of links on slice $j$
 (with the slice weights $c_j$, $c_{j+1}$ on its two ends for Chin with a pair potential, §23),
 $\beta = M\tau$, and $\ln C = \ln w - \tfrac d2\ln(4\pi\lambda\bar m\tau) - \ln(nM\bar m)$ in the G sector
-(§12) and zero in the Z sector. Every term is a function of $\tau$, of the lengths and of the parameters
+(§12) and zero in the Z sector. The system holds $\bar m$ (the largest gap the worm was opened with, `largest_gap`) and not the sector weight
+$w$, which belongs to the `OpenClose` that opened it: with a worm open the caller gives `sector_weight` and the oracle throws without it.
+The weight is that of unlabelled worldlines, without the $1/n!$ (§12.8), and has the factors that depend on the parameters
+(the link normalisation, $\beta\mu n$, $\ln C$) and no others. Every term is a function of $\tau$, of the lengths and of the parameters
 of $V$, $U$ and $\mu$, so that each estimator of the package that is a derivative of the free energy is
 a derivative of this one function. The function is the definition against which the incremental
 formulas are tested; it shares with them only the primitives that define the physics.
@@ -4453,10 +4456,14 @@ is left out of $\partial_\tau$, which is that of fixed fugacity. Per configurati
 
 - `ThermodynamicEnergy` (§8): $E_{\text{th}} = -\frac1M \partial_\tau \ln W$. This is the definition of §8.
 - `VirialEnergy` (§9): $E_{\text{vir}} = -\frac1M\big[\partial_\tau \ln W + \frac{1}{2\tau}(\partial_s \ln W + dNM)\big]$, with the scaling about the origin
-  of every bead. The kinetic part obeys $\tau\partial_\tau \ln W_{\text{kin}} = -\tfrac12 \partial_s \ln W_{\text{kin}} - \tfrac d2 NM$, since the
-  links depend on $\Delta^2/\tau$ and the normalisation on $\tau^{-d/2}$, and the image sum depends on $s\Delta$ and $L$ in the same way. Hence
+  of every bead, the cell fixed. At fixed cell a bead is moved to $s\mathbf r$ and a link or a pair is the minimum image, in the cell, of
+the difference of two scaled positions: a link across a face is not scaled by $s$ (in a box of 6 the link from 2.9 to $-2.9$ is 0.2 long and is 0.142 at $s = 1.01$).
+The kinetic part obeys $\tau\partial_\tau \ln W_{\text{kin}} = -\tfrac12 \partial_s \ln W_{\text{kin}} - \tfrac d2 NM$ for the Gaussian
+  links, which depend on $\Delta^2/\tau$, and the normalisation on $\tau^{-d/2}$. The image sum does not obey it at fixed cell, since it depends on $s\Delta$ and $L$,
+  and the identity with the estimator holds because `virial_energy` subtracts the excess of the image sum (the $X_a$ of §9), which the derivative of the
+  oracle contains. Hence
   $E_{\text{th}} - E_{\text{vir}} = \frac{1}{2\tau M}(\partial_s\ln W + dNM)$ holds for every configuration, with the excess
-  $X_a$ of §9 contained in it.
+  $X_a$ of §9 contained in it, for a configuration whose links stay away from the faces (a confining potential and the box size that the estimator requires).
   That this difference has zero mean is the integration by parts of §9 ($\int \partial_s [s^{dNM} W(sX)] = 0$),
   which needs the density to vanish at the faces of the box, and is a statement about averages only.
 - `CentroidVirialEnergy`, `window = 0` (§9.1): the same with the centroid flow $R_k \to R_k + (s-1)\delta R_k$ in place of the
@@ -4481,13 +4488,34 @@ the tolerance is $10^{-6}$ of that term. A tabulated interaction adds the error 
 estimator or the table, not of the tolerance. The derivative of the contact action with respect to $\ln a$ (§33) is of this kind:
 it differentiates the exact pair propagator, while the sampled weight is its table, whose radial nodes start at the core radius
 $a = e^{\ln a}$ and move with the parameter, so that the interpolants of the tables at $\ln a \pm h$ differ from the interpolant of
-the derivative table by $O(\Delta r^2)$. The check compares that parameter at $5\cdot10^{-3}$ of the largest term (at $n_{\text{grid}} = 8$; the
-unit test of §33 states $2\cdot10^{-4}$ at 200 nodes), which is a bias of the estimator against the sampled weight and not a property of the check.
+the derivative table. The discrepancy is the error of the table, and what is measured is this: $2\cdot10^{-3}$ of the largest term at $n_{\text{grid}} = 8$ and $r_{\max} = 1.5$,
+$5\cdot10^{-5}$ to $3\cdot10^{-4}$ at $n_{\text{grid}} = 16$ and $r_{\max} = 2.5$ (the contact cells of the matrix, by configuration); the unit test of §33 states $2\cdot10^{-4}$ at 200 nodes. The check compares the one row that carries it, the free-energy derivative
+with respect to $\ln a$, at $10^{-3}$ of the largest term; every other row of the contact cells (the `ParameterDerivative` rows included) is compared at $10^{-6}$. It is a bias of the estimator against the sampled weight and not a property of the check (issue 330).
+
+**Configurations.** A configuration drawn by the moves is not enough: a dilute one has no pair inside the range of the interaction and the pair terms are
+compared at zero. Each cell of the matrix therefore arranges its configuration: two to four worldlines, a cycle longer than one where the moves reach one, and the worldlines laid side by
+side at a distance inside the range of the interaction (nearly in contact for a hard core, 0.65 for rods of $2a = 0.6$; rods on a ring have no exchange cycle that the moves reach). The test asserts these properties for every live cell.
+A separate cell holds one worldline winding once round a box of 1.5, where the image sum of a link is a percent of the link and the winding is not zero, so that
+the image terms of the thermodynamic estimator and of the oracle are compared at their size.
+
+**Known deviations**, tested with `@test_broken` so that a fix is a failure to be removed from the list: (i) `CentroidVirialEnergy` of `PrimitivePairInteraction` on a configuration with an
+exchange cycle differs from the centroid derivative of $\ln W$ by $10^{-8}$ (Primitive) to $10^{-6}$ (Takahashi-Imada) of the largest term on a three-particle cycle with pairs in range,
+and by $4\cdot10^{-2}$ in one grand canonical cell (-541.08 against -569.03, largest term 641.03); the flow of the oracle agrees with an independent one (the flowed positions
+passed to `log_weight`) to $10^{-11}$, so the estimator is the one that differs. (ii) The centroid virial neglects the images of the links, so that at the smallest box that the package admits ($L = 8\sqrt{2\lambda\tau}$)
+it differs from the derivative by $7\cdot10^{-4}$ of the largest term (3.0 against 2.99933, largest term 22.6; `PrimitivePair`, no potential, Takahashi-Imada, grand canonical, $L = 9$); the cells
+of the matrix use $L = 12$.
+(iii) `ThermodynamicEnergy` of the inverse-square interaction differs from the $\tau$ derivative of $\ln W$ by $5\cdot10^{-6}$ of the energy on a configuration whose exchange link passes through another worldline
+(a weight of $e^{-67}$, never sampled); the pair-action derivative agrees with a difference of the pair action to $10^{-10}$ on links of sampled length, and the cause on this link was not investigated. The arranged
+configurations keep the links of a cycle off the other worldlines, so this is not tested.
 
 **The open sector.** In the G sector `log_weight` carries $\ln C$, whose $\tau$ dependence $-\tfrac d2\ln\tau$ the incremental `log_weight_ratio`
 leaves out: $\ln W(\tau') - \ln W(\tau) = $ `log_weight_ratio` $- \tfrac d2 \ln(\tau'/\tau)$ there, and equal in the Z sector. A tabulated pair propagator
 holds one $\tau$, so the ratio at another $\tau$ does not apply to it (`prepare_interaction` refuses it, which is how `anneal!` and `Tempering` exclude it), and the check leaves it out.
-The swap ratio of `Tempering` (§21), `log_weight_difference`, equals $\ln W_a(X_b) + \ln W_b(X_a) - \ln W_a(X_a) - \ln W_b(X_b)$ for replicas that differ in $\beta$, in the parameters and in $\mu$.
+The swap ratio of `Tempering` (§21), `log_weight_difference`, equals $\ln W_a(X_b) + \ln W_b(X_a) - \ln W_a(X_a) - \ln W_b(X_b)$ for replicas that differ in $\beta$, in the parameters and in $\mu$,
+in the Z sector and, with two open worms of different $n$ and $w$, in the G sector, where it checks the present links and beads of the open configurations under both Hamiltonians.
+The worm constant cancels in the swap and in a change of $\tau$ except for $-\tfrac d2\ln\tau$ (which the ratio check includes), since $C$ is a product of a factor of $n$ and factors of $w$, $\bar m$ and $\tau$:
+a direct test of the oracle varies $w$ and $\bar m$ at one configuration, and the factor $1/(nM\bar m)$ and the absolute form of $C$ are not checked by anything but the acceptance of the insert and remove moves (the move protocol of ADR 0130, a named gap).
+The estimators are compared in the Z sector only: the package measures observables of closed configurations there, and in the G sector the derivatives of $\ln W$ are not estimators.
 The moves other than the swap do not expose the ratio that they evaluate, which is why they are not checked against $\ln W$ here (ADR 0130).
 
 **Validated by** `test/system/derivative_matrix.jl`.
