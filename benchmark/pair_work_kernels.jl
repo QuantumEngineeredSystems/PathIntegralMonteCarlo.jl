@@ -401,7 +401,7 @@ function fit_cost(s, props, nb)
     end
     X = [ones(length(xs)) xs]
     coef = X \ ys
-    return coef[1], coef[2], length(xs), sum(xs) / length(xs)
+    return coef[1], coef[2], length(xs), sum(xs) / length(xs), count(==(0), xs) / length(xs), count(<=(2), xs) / length(xs), sum(ys) / length(ys)
 end
 
 # ---- part E: the pair part of one attempt over T tasks ----------------------------------------------
@@ -598,11 +598,14 @@ function main(args)
     fr = [0.5, 0.6, 0.7, 0.8, 0.9]; sb = [2, 4, 8]
     MODE[] = 0
     da = Base.invokelatest(da_statistics, s, props[1:nd], nb, fr, sb)
-    a, b, nfit, mean_act = Base.invokelatest(fit_cost, s, props[1:min(nd, 30)], nb)
+    a, b, nfit, mean_act, f0, f2, tmean = Base.invokelatest(fit_cost, s, props[1:min(nd, 30)], nb)
     emit(workload, N, "compact_cost_ns_per_neighbour_fixed", a)
     emit(workload, N, "compact_cost_ns_per_listed_link", b)
     emit(workload, N, "compact_cost_fit_neighbours", nfit)
     emit(workload, N, "compact_listed_links_per_neighbour_mean", mean_act)
+    emit(workload, N, "compact_neighbours_with_no_listed_link_fraction", f0)
+    emit(workload, N, "compact_neighbours_with_at_most_2_listed_links_fraction", f2)
+    emit(workload, N, "compact_ns_per_neighbour_mean", tmean)
     emit(workload, N, "da_mean_neighbours_per_proposal", sum(da.nnb) / nd)
     emit(workload, N, "da_mean_active_link_ends_per_proposal", sum(da.nall) / nd)
     nbt = sum(da.nnb); nl = sum(da.nall)

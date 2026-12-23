@@ -84,22 +84,33 @@ function main(args)
         end
     end
     emit(workload, N, "proc_$tag", "host=$(gethostname()) cpu=$(Sys.CPU_NAME) pid=$(getpid()) thp=$(strip(read("/sys/kernel/mm/transparent_hugepage/enabled", String))) steps=$(move_size(moves[1]))")
+    cl = s.cells
+    nb = [length(P.near_worldlines(s, s.r[:, P.centre_slice(s), p]; radius = s.radius[p])) for p in 1:max(1, nparticles(s) ÷ 64):nparticles(s)]
+    emit(
+        workload, N, "cells_$tag", "ncells_per_axis=$(cl.ncells) slots=$(P.cell_slots(cl)) occupancy_max=$(maximum(cl.occupancy)) occupancy_mean=$(round(sum(cl.occupancy) / length(cl.occupancy); digits = 3)) " *
+            "spilled=$(P.spilled_worldlines(s)) near_per_worldline_mean=$(round(sum(nb) / length(nb); digits = 2)) acceptance=$(join(round.([acceptance_rate(m) for m in moves]; digits = 4), ","))",
+    )
     stream = rand(8 * 2^20)  # 64 MiB
-    yard_compute(10^6); yard_stream(stream, 1)
+    l3 = rand(3 * 2^19)      # 12 MiB: about the working set of the beads of N = 8192 (12.6 MiB), the cache share of one core of a busy node
+    caches = join([strip(read("/sys/devices/system/cpu/cpu0/cache/index$(i)/size", String)) for i in 0:3 if isfile("/sys/devices/system/cpu/cpu0/cache/index$(i)/size")], ",")
+    emit(workload, N, "caches_cpu0_$tag", caches)
+    yard_compute(10^6); yard_stream(stream, 1); yard_stream(l3, 1)
     n = max(1, round(Int, frac * k))
     for c in 1:chunks
         y1c = timed(() -> yard_compute(2 * 10^7))
         y1s = timed(() -> yard_stream(stream, 3))
+        y1l = timed(() -> yard_stream(l3, 40))
         p0 = proc_stat()
         acc0 = [P.attempts(m) for m in moves]
         t = timed(() -> measure!(s, moves, (); steps = n))
         p1 = proc_stat()
         y2c = timed(() -> yard_compute(2 * 10^7))
         y2s = timed(() -> yard_stream(stream, 3))
+        y2l = timed(() -> yard_stream(l3, 40))
         emit(
             workload, N, "chunk_$(tag)_$c",
             "t=$(round(t; digits = 3)) us_per_step=$(round(1.0e6 * t / n; digits = 2)) spilled=$(P.spilled_worldlines(s)) ready=$(P.cells_ready(s)) " *
-                "yard_compute_ms=$(round(1000 * (y1c + y2c) / 2; digits = 2)) yard_stream_ms=$(round(1000 * (y1s + y2s) / 2; digits = 2)) " *
+                "yard_compute_ms=$(round(1000 * (y1c + y2c) / 2; digits = 2)) yard_stream_ms=$(round(1000 * (y1s + y2s) / 2; digits = 2)) yard_l3_ms=$(round(1000 * (y1l + y2l) / 2; digits = 2)) " *
                 "cpu=$(p1.cpu) mhz=$(p1.mhz) minflt=$(p1.minflt - p0.minflt) majflt=$(p1.majflt - p0.majflt) vcsw=$(p1.vcsw - p0.vcsw) nvcsw=$(p1.nvcsw - p0.nvcsw) load=$(p1.load) " *
                 "att=$(join([P.attempts(m) - a for (m, a) in zip(moves, acc0)], ","))",
         )
