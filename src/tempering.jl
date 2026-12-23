@@ -49,13 +49,19 @@ ensemble_μ(e::GrandCanonical) = chemical_potential(e)
 # Exact action evaluation for cross-replica swaps (docs/derivations.md §21).
 # Core finite-M weight terms live in `system.jl`; tempering adds grand-canonical μ and worm weights.
 
-# Exact log acceptance ratio ln[π_a(X_b) π_b(X_a) / (π_a(X_a) π_b(X_b))] for swapping
-# configurations between replicas `a` and `b` (docs/derivations.md §21).
-# At fixed β and M (same τ, so the free-particle kinetic action K and propagator
-# normalisation cancel identically), this reduces to
-#     ln A = -[(U_a(X_b) + U_b(X_a)) - (U_a(X_a) + U_b(X_b))],
-# where U_k is the full external-potential, pair-action and (for coupled TakahashiImada)
-# total-force action of replica k (Zhao & Todo, Phys. Rev. E 113, 065304 (2026)).
+"""
+    log_weight_difference(s_a::System, moves_a::Tuple, s_b::System, moves_b::Tuple) -> Float64
+
+The log acceptance ratio ln[π_a(X_b) π_b(X_a) / (π_a(X_a) π_b(X_b))] of swapping the
+configurations of two replicas (docs/derivations.md §21), with `moves_a` and `moves_b` the
+move tuples of the replicas (the sector weight and the largest gap of their [`OpenClose`](@ref)
+enter where a worm is open). With the same τ the kinetic action and the propagator
+normalisation cancel, leaving ln A = -[(U_a(X_b) + U_b(X_a)) - (U_a(X_a) + U_b(X_b))] with U_k the
+external-potential, pair-action and (for coupled forces) total-force action of replica k
+(Zhao & Todo, Phys. Rev. E 113, 065304 (2026)); the other terms are added where the replicas
+differ. It equals the difference of [`log_weight`](@ref) of the four configuration and Hamiltonian
+pairs, which is how it is checked.
+"""
 function log_weight_difference(s_a::System, m_a::Tuple, s_b::System, m_b::Tuple)
     Δ = (s_a.β * ensemble_μ(s_a.ensemble) - s_b.β * ensemble_μ(s_b.ensemble)) *
         (nparticles(s_b) - nparticles(s_a))

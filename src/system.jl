@@ -2109,8 +2109,15 @@ function copy_system!(dst::System, src::System)
     return dst
 end
 
-# Copy the physical configuration (`r`, `next`, particle count and worm) into `dst` and refresh all
-# caches. The sampling interval is tuned per system and stays with `dst`.
+"""
+    copy_configuration!(dst::System, src::System) -> dst
+
+Copy the configuration of `src` (positions, permutation, particle number and worm) into `dst`
+and rebuild every cache of `dst` under its own Hamiltonian. The two systems may differ in
+potential, interaction, action or parameters but not in dimension, bead count or capacity.
+This is how the same configuration is evaluated at another parameter θ. The sampling interval
+is tuned per system and stays with `dst`.
+"""
 function copy_configuration!(dst::System, src::System)
     copyto!(dst.r, src.r)
     copyto!(dst.next, src.next)
@@ -2412,10 +2419,18 @@ function pair_action_swap_delta(s_a::System, s_b::System)
     return u_ab + u_b_on_a - cached_pair_action_sum(s_a) - cached_pair_action_sum(s_b)
 end
 
-# Exact finite-M importance log-weight ratio ln[W_M(X; τ_new) / W_M(X; s.τ)] at fixed
-# configuration for Primitive, TakahashiImada, and Chin actions. GPU-safe positional form;
-# avoids constructing a temporary `System`, fuses kinetic and uncached pair-action loops to
-# one geometry pass per pair, and reuses `s`'s cached potentials, pairs, and force sums.
+"""
+    log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true) -> Float64
+
+The importance log-weight ratio ln[W(X; τ_new) / W(X; τ)] of the configuration X of `s` at
+fixed bead count, for [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref), from
+the caches of `s`: the incremental form of `log_weight(s; τ = τ_new) - log_weight(s)`
+([`log_weight`](@ref)), which it is checked against. It excludes the τ dependence of the
+worm constant of an open worm, and with `include_norm = false` the normalisation of the links.
+The pair action is evaluated at `τ_new` by the interaction of `s`, which is prepared for the
+τ of `s`: a tabulated pair propagator does not apply at another τ. GPU-safe positional form:
+it fuses the kinetic and uncached pair-action loops into one geometry pass per pair.
+"""
 function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
     τ_old = s.τ
     τ_new == τ_old && return 0.0
