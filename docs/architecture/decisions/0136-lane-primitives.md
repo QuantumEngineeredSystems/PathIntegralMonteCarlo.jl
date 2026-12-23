@@ -1,7 +1,7 @@
 # 0136. Lane primitives: one move body for the host and the lanes of a workgroup
 
 Date: 2026-12-23
-Status: Accepted
+Status: Proposed (primitives accepted; the Reshape port misses the kernel timing gate)
 Related: ADR 0103, ADR 0106, ADR 0128, ADR 0134, issue 322 (steps 3 to 5), issue 326
 
 ## Context
@@ -49,8 +49,8 @@ broadcasts only the values it returns).
 
 ### The fixed order of `lane_sum`
 
-For `T` terms let `V = 1` for `T ≤ 1` and otherwise the smallest power of two at least `T`,
-capped at 64. Term `t` is added to the partial sum `mod1(t, V)`, in increasing `t`, starting from
+For `T` terms let `V = 1` for `T ≤ 4` and otherwise the smallest power of two that holds `T/4`
+terms, capped at 64, so that a partial sum adds up to four terms in a row. Term `t` is added to the partial sum `mod1(t, V)`, in increasing `t`, starting from
 `0.0`. The `V` partial sums are then halved: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. A
 term of `-Inf` makes the sum `-Inf`; a lane or the host may then stop evaluating terms, which does
 not change the value.
@@ -65,14 +65,17 @@ no division on the host, a running term counter does the indexing.
 
 Why this order and not another:
 
-- It does not depend on `W`. The order of a per-lane strided sum (`l:W:n`, then the cross-lane
+- It does not depend on `W`, and its cost in a workgroup is `log2(W) + 2` barriers whatever `T`
+  is: the halving levels `k ≥ W` pair partial sums of one lane. Four terms per partial sum keep
+  `V` small; with `V` near `T` a sum of 20 terms cost a barrier-heavy kernel several times the
+  copy it replaces on the CPU backend, where a barrier splits the kernel loop. The order of a per-lane strided sum (`l:W:n`, then the cross-lane
   tree) is that of the kernel today and changes with `W`, so a chain would differ between
   `lanes_per_chain` of 2 and 4 and from the host.
-- It has no serial chain on the host. For `T ≤ 64` the sum is a pairwise tree, for more terms 64
+- It has a short serial chain on the host: four terms per partial sum up to `T = 256`, then 64
   independent chains. Measured on one core with a cheap term (`BenchmarkTools`, minimum, local
-  desktop, indicative): serial against `lane_sum` for 4, 16, 64, 100, 300, 1000 terms is 3.0 against
-  8.5, 6.8 against 21, 31 against 43, 54 against 54, 183 against 119 and 640 against 346 ns. The
-  cost is 5 to 15 ns per reduction for a short sum and a gain for a long one. A tree with
+  desktop, indicative): serial against `lane_sum` for 4, 16, 64, 100, 300, 1000 terms is 3.0 against 7.0, 6.8 against
+  15, 31 against 35, 54 against 49, 183 against 114 and 640 against 329 ns. The cost is 4 to 8 ns
+  per reduction for a short sum and a gain for a long one. A tree with
   `V` capped at 16 or 8 costs the same on the host and leaves the lanes of a wide workgroup
   idle.
 - The partial sums sit in a plain vector (`lane_partials` on the host, local memory in a
@@ -81,11 +84,10 @@ Why this order and not another:
 
 The order depends on the position of a term, not on the particle it belongs to. A sum over a
 pruned partner list adds the same non-zero terms in other positions than the sum over the full
-list, so the two will differ in the last bit where they agreed before (`mark_within!` documents
-that bit-identity). When a move is ported its log acceptance ratio changes by units in the last
-place, and an acceptance test flips with probability of that order per attempt, so chains are
-expected to stay the same in practice; the port has to show it by comparing energies over seeds,
-and the golden records are re-recorded only if they move.
+list, so the two differ in the last bit where they agreed before (`mark_within!` documents that
+bit-identity). The log acceptance ratio of a ported move changes by units in the last place, and
+an acceptance test flips with probability of that order per attempt. The golden records of the
+Reshape port did not move.
 
 ## Alternatives not adopted
 
@@ -100,6 +102,37 @@ and the golden records are re-recorded only if they move.
 - **`lane_for` as an iterator or a macro**: a closure argument is plain Julia and compiles to the
   loop.
 
+## What is ported and what blocks the rest
+
+`Reshape` is ported (`propose!(::Reshape, s, ::Lanes)`, one `once` for the draws and the staged
+window, one `lane_sum` over (link, partner), the shared `attempt!`); its `attempt_wg!` copy of 54
+lines is deleted, and the host and the workgroup take the same chain bit for bit
+(`test/gpu/warp_per_chain.jl`). Its cost is on the host a loss of the batched geometry: the copy
+evaluates the pair terms of a window in batches (`slice_pair_link_geometry!`), the primitive
+evaluates one (link, partner) term per call.
+
+Measured on the cluster (paired median of 12 alternations, branch over base, sweep time):
+the host is within 3 % on all four workloads (full sweep 0.97 to 1.01; `Reshape` alone 0.96 to
+1.05, 2.0 on the grand-canonical system where an attempt is 12 ns). The kernel on the CPU backend
+is not: with `lanes_per_chain` 4 the full sweep is 1.066 on worm, 1.048 on grand canonical, 1.025
+on contact and 1.024 on helium, `Reshape` alone 1.21 on worm; with one lane contact is 1.040. The
+port therefore misses the 3 % gate on the kernel; the remaining cost is the barriers of `once`
+and `lane_sum`, which the kernel copy does not have, and the per-term geometry on the host.
+
+The other moves are not ported. What each needs that the primitives do not give yet, read from
+the code and not measured:
+
+- `Displace`: the per-bead sums run over batched worldline geometry (`worldline_squared_distances!`,
+  `displace_pair_cached!`) and a threaded `logratio` accumulator; per-term evaluation costs more
+  than for `Reshape`, whose window is short.
+- `OpenClose`, `AdvanceRecede`: the serial partner-list append and the `@goto evaluated` that
+  leaves the evaluation early.
+- `Swap`, `Permute`: the log-sum-exp over partners (`lane_logsumexp`, not written) and the early
+  breaks over candidate links.
+- `MultiTryDisplace`: the reservoir selection (`lane_argmin`, not written) and shared scratch
+  (`w.point`, `pair_rr`) that parallel lanes would overwrite.
+- `collect_partner_candidates!`: a running count that compacts the list in order; it is serial.
+
 ## Consequences
 
 - `lane_sum`, `lane_for`, `once` and `barrier` exist on the host and in a workgroup, with the
@@ -107,7 +140,4 @@ and the golden records are re-recorded only if they move.
 - `attempt!`, `step!` and `select_and_step!` take any `Lanes`, so a move written against the
   primitives runs on the host as it is and in a workgroup through `step!`.
 - The moves follow one at a time, each commit deleting the `attempt_wg!` copy of the move it
-  ports. `lane_logsumexp` (the log-sum-exp reduction for the partner sums of `Permute` and
-  `Swap`, with the same halving order over the maximum and the sum of exponentials) and
-  `lane_argmin` (the reservoir selection of `MultiTryDisplace`, ties to the lowest index) are
-  added with the first move that calls them.
+  ports; `lane_logsumexp` and `lane_argmin` are added with the first move that calls them.
