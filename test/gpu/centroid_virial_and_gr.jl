@@ -12,12 +12,15 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     ka1_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1)
     ka4_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
 
-    # 1. Periodic 2D OpticalLattice (Primitive and TakahashiImada)
-    for action in (Primitive(), TakahashiImada())
-        V_lat = OpticalLattice(2.0, lattice_angles(1))
-        s_h = System(V_lat; N = 4, M = 8, β = 1.0, L = 8.0, dim = 2, action, seed = 201, cache_pairs = false)
-        s_1 = System(V_lat; N = 4, M = 8, β = 1.0, L = 8.0, dim = 2, action, seed = 201, cache_pairs = false)
-        s_w = System(V_lat; N = 4, M = 8, β = 1.0, L = 8.0, dim = 2, action, seed = 201, cache_pairs = false)
+    # 1. Periodic 2D OpticalLattice (Primitive and TakahashiImada), in a large box and in a box of eight link widths,
+    # where the images of the links weigh and the estimator takes the mean over them, full cycle and window 2
+    for (V_lat, M, β, L) in (
+            (OpticalLattice(2.0, lattice_angles(1)), 8, 1.0, 8.0),
+            (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 3, 0.75, 4.0),
+        ), action in (Primitive(), TakahashiImada())
+        s_h = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
+        s_1 = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
+        s_w = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
         m_lat() = (Displace(0.8), Reshape(4), Permute(4))
         r_h = Replicas(s_h, m_lat(); count = 4, executor = host_ex)
         r_1 = Replicas(s_1, m_lat(); count = 4, executor = ka1_ex)
@@ -25,15 +28,17 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
         thermalise!(r_h; steps = 200, executor = host_ex)
         thermalise!(r_1; steps = 200, executor = ka1_ex)
         thermalise!(r_w; steps = 200, executor = ka4_ex)
-        o_h = (ThermodynamicEnergy(s_h), CentroidVirialEnergy(s_h))
-        o_1 = (ThermodynamicEnergy(s_1), CentroidVirialEnergy(s_1))
-        o_w = (ThermodynamicEnergy(s_w), CentroidVirialEnergy(s_w))
+        o_h = (ThermodynamicEnergy(s_h), CentroidVirialEnergy(s_h), CentroidVirialEnergy(s_h; window = 2))
+        o_1 = (ThermodynamicEnergy(s_1), CentroidVirialEnergy(s_1), CentroidVirialEnergy(s_1; window = 2))
+        o_w = (ThermodynamicEnergy(s_w), CentroidVirialEnergy(s_w), CentroidVirialEnergy(s_w; window = 2))
         measure!(r_h, o_h; steps = 200, every = 10, executor = host_ex)
         measure!(r_1, o_1; steps = 200, every = 10, executor = ka1_ex)
         measure!(r_w, o_w; steps = 200, every = 10, executor = ka4_ex)
-        @test isapprox(estimate(o_h[2]).mean, estimate(o_1[2]).mean; rtol = 1.0e-12)
-        @test isapprox(estimate(o_h[2]).mean, estimate(o_w[2]).mean; rtol = 1.0e-12)
-        @test isapprox(estimate(o_1[2]).mean, estimate(o_w[2]).mean; rtol = 1.0e-12)
+        for k in (2, 3)
+            @test isapprox(estimate(o_h[k]).mean, estimate(o_1[k]).mean; rtol = 1.0e-12)
+            @test isapprox(estimate(o_h[k]).mean, estimate(o_w[k]).mean; rtol = 1.0e-12)
+            @test isapprox(estimate(o_1[k]).mean, estimate(o_w[k]).mean; rtol = 1.0e-12)
+        end
         action isa Primitive && @test check_invariants(r_w)
     end
 

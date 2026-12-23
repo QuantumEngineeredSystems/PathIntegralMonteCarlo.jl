@@ -52,8 +52,8 @@ const ENSEMBLES = (
 )
 
 # One representative per prepared interaction type, as in the coverage matrix (the box of the two helium
-# interactions is 12 and not 9: at L = 8√(2λτ) the images of a link weigh e⁻⁸ of it, and the centroid virial then averages over them,
-# which `test/observables/centroid_virial.jl` tests by enumeration). `make` builds the interaction from the
+# interactions is 12 and not 9, where the images of a link weigh e⁻⁸ of it: the cells at the smallest boxes are
+# `SMALLEST_BOX_CELLS`). `make` builds the interaction from the
 # parameter θ of `Parameter.Interaction` (`θ0` its value here), `nothing` where the type has none. `offset` is the
 # distance at which the arranged worldlines lie side by side, `reach` the distance within which a pair
 # acts and `contact` the distance that counts as near contact of a hard core (`Inf` without one). Impenetrable
@@ -98,7 +98,7 @@ const REFUSALS = (
     ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: the centroid virial of a tabulated contact propagator has no interaction derivative"),
     ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
-    ("the box side L", "physical: the centroid virial leaves the images of the links out, which a box under 8√(2λτ) does not allow"),
+    ("the box side L", "physical: a pair propagator needs a box of 8√(2λτ), where the images of its pair links weigh below e⁻⁸"),
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("the centroid virial estimator is not supported for the Chin action", "debt: no centroid flow under Chin (#323 item 2)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "debt: the centroid flow of a pair propagator or a hard core without pair_action_gradients"),
@@ -216,8 +216,9 @@ end
 # slice to the first slice of the next particle of a cycle is the difference of the two end beads of the bridge
 # plus the distance of the particles. Without the closure the end beads of a thermalised worldline are a few
 # link lengths apart, and that link is longer than any thermal one (up to 0.54 L in the helium cells), so that its
-# periodic images weigh in and the centroid virial, which leaves them out (docs/derivations.md §9.1), differs
-# from the weight by the images and not by anything of the interaction.
+# periodic images weigh in and the pair terms of its links differ by the convention of the relative displacement
+# (docs/derivations.md §9.1) more than by the interaction. The cells at the smallest boxes (`SMALLEST_BOX_CELLS`) take
+# the images as they come.
 function closed_bridge(w, L)
     d, M = size(w)
     b = copy(w)

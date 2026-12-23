@@ -3,7 +3,7 @@
 # Takahashi-Imada fourth-order action, grand-canonical ensemble, variance reduction
 # at large M, and replica pooling.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential, observable_sample_and_derivative, potential_and_gradient!, copy_configuration!
+using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential, observable_sample_and_derivative, potential_and_gradient!, hessian!, copy_configuration!
 using Random: Random, randn!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -22,9 +22,9 @@ PathIntegralMonteCarlo.pair_potential(::NoGradPairPotential, r::Float64) = exp(-
     lat = System(V; N = 2, M = 16, β = 1.0, L = 4.0, seed = 1)
     @test CentroidVirialEnergy(lat) isa CentroidVirialEnergy
 
-    # Too-small box where single-link periodic images carry weight throws.
+    # A box of a few link widths is admitted: the estimator takes the mean over the images of the links.
     coarse = System(NoPotential(); N = 2, M = 4, β = 0.5, L = 2.0, dim = 2, seed = 1)
-    @test_throws ArgumentError CentroidVirialEnergy(coarse)
+    @test CentroidVirialEnergy(coarse) isa CentroidVirialEnergy
 
     # Interactions without pair_gradient/pair_action_gradients or with a boundary discontinuity at rmax throw.
     contact_cut = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, seed = 1, initial_extent = 2.0)
@@ -239,83 +239,164 @@ end
 
 # The centroid virial is the conditional expectation, given the positions on the torus, of its form in the unwrapped
 # links (docs/derivations.md §9.1): the images of a link are independent given the positions, the estimator is linear
-# in the unwrapped links except for the squared winding, so it takes the mean link and adds the variance of the images to
-# the squared winding. Checked by summing over the images n ∈ {-1, 0, 1}^(d M) of the links of a path with links of
-# 0.45 L, where the images weigh as much as the link itself.
-function unwrapped_energy(V, links, x, L, λ, β, window)
-    d, M = size(links)
+# in the unwrapped links except for the squared winding, so it takes the mean link and adds the variance of the images
+# to the squared winding. Checked against the sum over the images n ∈ {-1, 0, 1} of every link coordinate whose images
+# weigh (more than e⁻²⁷·⁶ of the link) of the estimator written from the derivation in the unwrapped links, with the
+# weight of the links as the only weight of the images, for paths with links of 0.45 L and 0.475 L.
+mi(x, L) = x - L * round(x / L)
+
+# the beads of the cycle of `p0` in the order of its links
+function cycle_beads(next, M, p0)
+    beads, p = Tuple{Int, Int}[], p0
+    while true
+        append!(beads, ((p, j) for j in 1:M))
+        p = next[p]
+        p == p0 && break
+    end
+    return beads
+end
+
+# f(y) of the derivation for the links `links[c][a, k]` of the cycles `cycles[c]`, window 0 (the full cycle) or W
+function unwrapped_energy(s_data, cycles, links, window)
+    (; x, V, κ, action, L, λ, β) = s_data
+    d, M, N = size(x)
     τ = β / M
-    R = [zeros(d) for _ in 1:(2M + 1)]
-    for k in 1:(2M)
-        R[k + 1] = R[k] + links[:, (k - 1) % M + 1]
-    end
-    g = zeros(d)
-    if window == 0
-        W = sum(links; dims = 2)[:, 1]
-        u = [R[k] - R[1] - (k - 1) / M * W for k in 1:M]
-        ubar = sum(u) / M
-        e = d / (2β) - sum(abs2, W) / (4λ * β^2)
-        for j in 1:M
-            v = potential_and_gradient!(g, V, x[:, j])
-            e += (v + sum((u[j] - ubar) .* g) / 2) / M
+    δR = zeros(d, M, N)
+    e = 0.0
+    for (c, beads) in enumerate(cycles)
+        LC = length(beads)
+        R = zeros(d, 2LC + 1)
+        for k in 1:(2LC), a in 1:d
+            R[a, k + 1] = R[a, k] + links[c][a, (k - 1) % LC + 1]
         end
-        return e
+        if window == 0
+            WL = R[:, LC + 1]
+            e += d / (2β) - sum(abs2, WL) / (4λ * β^2 * (LC ÷ M))
+            u = [R[a, k] - (k - 1) / LC * WL[a] for a in 1:d, k in 1:LC]
+            u .-= sum(u; dims = 2) ./ LC
+            for k in 1:LC
+                δR[:, beads[k][2], beads[k][1]] = u[:, k]
+            end
+        else
+            e += d * (LC ÷ M) / (2 * window * τ)
+            for k in 1:LC
+                e -= sum((R[:, k + window] .- R[:, k]) .* (R[:, k + 1] .- R[:, k])) / (4λ * window * τ^2 * M)
+                δR[:, beads[k][2], beads[k][1]] = R[:, k] .- sum(R[:, k + m] for m in 0:(window - 1)) ./ window
+            end
+        end
     end
-    # window W: d/(2Wτ) - Σ_j (R_{j+W} - R_j)·(R_{j+1} - R_j) / (4λWτ²M)
-    e = d / (2 * window * τ)
-    for j in 1:M
-        e -= sum((R[j + window] - R[j]) .* (R[j + 1] - R[j])) / (4λ * window * τ^2 * M)
+    g, H = zeros(d), zeros(d, d)
+    pot = 0.0
+    for p in 1:N, j in 1:M
+        v = potential_and_gradient!(g, V, x[:, j, p])
+        pot += v + sum(δR[:, j, p] .* g) / 2
+        if action isa TakahashiImada
+            hessian!(H, V, x[:, j, p])
+            pot += τ^2 * λ / 4 * sum(abs2, g) + τ^2 * λ / 12 * sum(δR[:, j, p] .* (H * g))
+        end
     end
-    return e
+    if κ != 0
+        for p in 1:N, q in (p + 1):N, j in 1:M
+            r = [mi(x[a, j, p] - x[a, j, q], L) for a in 1:d]
+            pot += κ * sum(abs2, r) / 2 + κ * sum((δR[:, j, p] .- δR[:, j, q]) .* r) / 2
+        end
+    end
+    return e + pot / M
+end
+
+# The weighted mean of `unwrapped_energy` over the images of the links
+function enumerated_energy(x, next; V, κ, action, L, λ, β, window)
+    d, M, N = size(x)
+    s_data = (; x, V, κ, action, L, λ, β)
+    c = 1 / (4λ * β / M)
+    cycles, seen = Vector{Vector{Tuple{Int, Int}}}(), falses(N)
+    for p0 in 1:N
+        seen[p0] && continue
+        beads = cycle_beads(next, M, p0)
+        seen[first.(beads)] .= true
+        push!(cycles, beads)
+    end
+    minimum_links = [zeros(d, length(b)) for b in cycles]
+    for (cy, beads) in enumerate(cycles), k in eachindex(beads), a in 1:d
+        (p, j), (q, i) = beads[k], beads[k % length(beads) + 1]
+        minimum_links[cy][a, k] = mi(x[a, i, q] - x[a, j, p], L)
+    end
+    active = [(cy, a, k) for cy in eachindex(cycles) for k in eachindex(cycles[cy]) for a in 1:d if c * L * (L - 2abs(minimum_links[cy][a, k])) < 27.6]
+    n = fill(-1, length(active))
+    total, norm = 0.0, 0.0
+    while true
+        links = [copy(l) for l in minimum_links]
+        for (i, (cy, a, k)) in enumerate(active)
+            links[cy][a, k] += n[i] * L
+        end
+        w = exp(-c * sum(l -> sum(abs2, l), links))
+        total += w * unwrapped_energy(s_data, cycles, links, window)
+        norm += w
+        i = 1
+        while i <= length(active) && n[i] == 1
+            n[i] = -1
+            i += 1
+        end
+        i > length(active) && break
+        n[i] += 1
+    end
+    return total / norm, length(active)
 end
 
 @testset "CentroidVirialEnergy: the mean over the images of the links, by enumeration" begin
-    M, β, λ, d = 3, 0.75, 0.5, 2
-    τ = β / M
-    L = 4.0
-    @test L ≈ 8 * sqrt(2λ * τ)
-    V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    x = [0.0 1.8 0.9; 0.0 0.3 -0.7]       # the first link is 0.45 L long
-    for window in (0, 2)
-        s = System(window == 0 ? V : NoPotential(); N = 1, M, β, L, λ, dim = d, seed = 1)
-        copy_configuration!(s, reshape(x, d, M, 1), [1])
+    λ, β, M = 0.5, 0.75, 3
+    L = 8 * sqrt(2λ * β / M)
+    lattice = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
+    # d = 2: two particles in an exchange cycle, links of 0.45 L (x of bead 2 of particle 1) and 0.475 L (y of the exchange link)
+    x2 = zeros(2, M, 2)
+    x2[:, 1, 1] = [0.1, 0.2]; x2[:, 2, 1] = [1.9, 0.5]; x2[:, 3, 1] = [1.6, -0.1]
+    x2[:, 1, 2] = [1.2, 0.3]; x2[:, 2, 2] = [0.6, -0.6]; x2[:, 3, 2] = [0.4, -1.7]
+    @test mi(x2[2, 1, 1] - x2[2, 3, 2], L) ≈ 1.9
+    # d = 1: a cycle of three particles
+    x3 = zeros(1, M, 3)
+    x3[1, :, 1] = [0.0, 1.9, 1.2]; x3[1, :, 2] = [0.8, -0.5, 1.4]; x3[1, :, 3] = [-1.7, 0.3, 0.9]
+    cases = (
+        ("exchange, lattice", x2, [2, 1], lattice, 0.0, Primitive(), 0),
+        ("exchange, lattice and pair", x2, [2, 1], lattice, 0.7, Primitive(), 0),
+        ("exchange, pair", x2, [2, 1], NoPotential(), 0.7, Primitive(), 0),
+        ("two cycles, lattice and pair", x2, [1, 2], lattice, 0.7, Primitive(), 0),
+        ("exchange, lattice, TakahashiImada", x2, [2, 1], lattice, 0.0, TakahashiImada(), 0),
+        ("exchange, lattice and pair, window 1", x2, [2, 1], lattice, 0.7, Primitive(), 1),
+        ("exchange, lattice and pair, window 2", x2, [2, 1], lattice, 0.7, Primitive(), 2),
+        ("exchange, lattice and pair, window 3", x2, [2, 1], lattice, 0.7, Primitive(), 3),
+        ("3-cycle, pair", x3, [2, 3, 1], NoPotential(), 0.7, Primitive(), 0),
+        ("3-cycle, pair, window 2", x3, [2, 3, 1], NoPotential(), 0.7, Primitive(), 2),
+    )
+    for (name, x, next, V, κ, action, window) in cases
+        d, _, N = size(x)
+        s = System(V, κ == 0 ? NoInteraction() : HarmonicInteraction(κ); N, M, β, L, λ, dim = d, action, seed = 1)
+        copy_configuration!(s, x, next)
         sample = first(observable_sample_and_derivative(CentroidVirialEnergy(s; window), s, Parameter.ChemicalPotential))
-        W = window == 0 ? V : NoPotential()
-        total, norm = 0.0, 0.0
-        for n in Iterators.product(ntuple(_ -> -1:1, d * M)...)
-            links = zeros(d, M)
-            weight = 1.0
-            for j in 1:M, a in 1:d
-                Δ = x[a, j % M + 1] - x[a, j]
-                Δ -= L * round(Δ / L)
-                links[a, j] = Δ + n[(j - 1) * d + a] * L
-                weight *= exp(-links[a, j]^2 / (4λ * τ))
-            end
-            total += weight * unwrapped_energy(W, links, x, L, λ, β, window)
-            norm += weight
+        reference, weighing = enumerated_energy(x, next; V, κ, action, L, λ, β, window)
+        @testset "$name" begin
+            @test weighing >= 8
+            @test sample ≈ reference rtol = 1.0e-9 atol = 1.0e-9
         end
-        @test sample ≈ total / norm rtol = 1.0e-10
     end
 end
 
-# Free bosons at the smallest box, L = 8√(2λτ), where a link longer than L/2 happens and a minimum-image winding
-# is wrong: with the winding of the unwrapped path the energy of a free particle is d/(2β) - |W L|²/(4λβ²) exactly
-# at every M. The positions are drawn i.i.d. from the covering space (a winding W with its Gaussian weight, a Brownian
-# bridge round it, wrapped), so that the paired difference of the estimator and of that value has no autocorrelation: it
-# has zero mean for the estimator that takes the mean over the images, and +1.1·10⁻³ (ten errors of this test) for the
-# one that takes the minimum-image winding.
-function covering_space_difference(n; M = 10, β = 0.5, λ = 6.0596, d = 3)
+# Free particle, i.i.d. paths of the covering space: a winding W per coordinate with the weight exp(-W²L²/4λβ) and a Brownian
+# bridge round it. With the true winding the energy of a free particle is d/(2β) - |W L|²/(4λβ²) at every M, so the paired
+# difference of the estimator and of that value has no autocorrelation and zero mean for the estimator that takes the mean
+# over the images; with the minimum-image winding it is +1.1·10⁻³ at a box of eight link widths √(2λτ), ten errors of
+# the first test below.
+function covering_space_difference(n, width; M = 10, β = 0.5, λ = 6.0596, d = 3)
     τ = β / M
     σ2 = 2 * λ * τ
-    L = 8 * sqrt(σ2)
+    L = width * sqrt(σ2)
     rng = Random.Xoshiro(7)
     s = System(NoPotential(); N = 1, M, β, L, λ, dim = d, seed = 1)
     e = CentroidVirialEnergy(s)
-    windings = -6:6
+    windings = -12:12
     cw = cumsum([exp(-(W * L)^2 / (4λ * β)) for W in windings])
     cw ./= cw[end]
     c = L^2 / (4λ * β^2)
-    r, z = parent(positions(s)), zeros(M)   # a free particle has no cache that depends on the positions
+    r, z, next = zeros(d, M, 1), zeros(M), [1]
     paired = PathIntegralMonteCarlo.BinningAccumulator()
     for _ in 1:n
         w2 = 0.0
@@ -331,13 +412,14 @@ function covering_space_difference(n; M = 10, β = 0.5, λ = 6.0596, d = 3)
                 pos += W * L / M + z[j]
             end
         end
+        copy_configuration!(s, r, next)
         push!(paired, first(observable_sample_and_derivative(e, s, Parameter.ChemicalPotential)) - (d / (2β) - c * w2))
     end
     return estimate(paired)
 end
 
-@testset "CentroidVirialEnergy: free particle at the smallest box, i.i.d. paths with winding" begin
-    est = covering_space_difference(12_000_000)
+@testset "CentroidVirialEnergy: free particle in a box of $width link widths, i.i.d. paths with winding" for (width, n, error) in ((8.0, 12_000_000, 1.0e-4), (5.0, 4_000_000, 1.5e-3), (3.0, 4_000_000, 5.0e-3))
+    est = covering_space_difference(n, width)
     @test abs(est.mean) < 4 * est.error
-    @test est.error < 1.0e-4
+    @test est.error < error
 end

@@ -155,7 +155,8 @@ function centroid_reference(D, s)
             shift[:, j, p] = u[:, k]
         end
     end
-    kinetic_log(t, τ′) = sum(
+    # the normalisation (4πλτ)^(-d/2) of every link, which `torus_log_propagator` leaves out
+    kinetic_log(t, τ′) = -n * M * (d / 2) * log(4π * λ * τ′) + sum(
         torus_log_propagator(view(positions(t), :, j, p), view(positions(t), :, j < M ? j + 1 : 1, j < M ? p : permutation(t)[p]), L, λ, τ′)
             for p in 1:nparticles(t), j in 1:M
     )
@@ -164,7 +165,7 @@ function centroid_reference(D, s)
     work = deepcopy(s)
     dτ = richardson(τ′ -> interaction(s, τ′), τ, DERIVATIVE_STEP * τ)
     dflow = richardson(1.0, SCALE_STEP) do σ
-        positions(moved) .= x0 .+ (σ - 1) .* shift
+        parent(positions(moved))[:, :, 1:n] .= x0 .+ (σ - 1) .* shift
         copy_configuration!(work, moved)
         return interaction(work, τ)
     end
