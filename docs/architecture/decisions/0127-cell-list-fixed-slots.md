@@ -62,30 +62,51 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    that may grow the arrays is outside the proof. `spilled_worldlines(s)` reports what the list
    does not hold, so that the performance cliff of a crowded configuration is visible, and a
    pinned list stays on the scan while it is positive.
-4. **Order.** The near list is sorted ascending as before (insertion sort of the cell
-   queries), so every chain that does not read the order of candidates is bit-identical. The
-   partner candidates of `Permute` and `Swap` through the cells come in slot order (rows of cells
-   along x, slots in order of arrival) instead of last-inserted-first, and the pair histogram and
-   the event-chain slabs visit candidates in that order: chains that draw a partner or an event
-   from the candidate list change (the event chain draws one random number per candidate event),
-   and the golden record of `contact_box_N256_M20` is recorded again. The distribution of the
+4. **Order.** The near list and the partner candidates are sorted ascending (a shell sort in
+   place), so a chain does not depend on whether a query took the cells or the scan, and every
+   chain that does not read the order of candidates is bit-identical to the linked list. The
+   partners of `Permute` and `Swap` in the old cell path came in last-inserted-first order; the
+   golden record of `contact_box_N256_M20` is recorded again (twice: slot order in the first
+   version, ascending order in the final one), and the grand-canonical golden is unchanged. The
+   event-chain slabs and the pair histogram visit candidates in slot order. The distribution of the
    partner is that of the weights and is unchanged, shown by `test/moves/cell_path_stationarity.jl`:
    `Permute` and `Swap` dominating a system of 49 ideal bosons on a torus whose grid is wide enough
-   for the partner queries to read cells (verified by counting the second-stage calls: 1.6 × 10⁵),
-   against the exact energy of the ideal Bose gas. The two-trapped-boson cases of
-   `detailed_balance_permute` have the cells inactive and do not cover the cell path.
+   for the partner queries to read cells, against the exact energy of the ideal Bose gas. The
+   two-trapped-boson cases of `detailed_balance_permute` have the cells inactive and do not cover
+   the cell path.
 5. **Queries.** The arrays a cell visit reads are taken from the system once per query and passed
    as arguments: read through `s` in every visit the compiler reloads them after each store to
    the near list (a factor 3 in the near query). The near and the pair queries append branch-free
-   (`near[n + 1] = label; n += keep`), which needs one spare entry, `near` has `N + 1` entries. A
-   cell whose nearest point is farther than the reach plus the largest bound of that cell is not
-   read (issue #325 item 2): the visited box is still set by the global largest bound, but a
-   worldline that is far outside the reach is not a candidate. The partner query tests the
-   centre and the bound of a slot, which are contiguous, before it reads the bead of the slice
-   (`r[:, α, q]`, one cache line per candidate), and decides the survivors by `squared_distance`
-   in a second pass over `near`, which a move marks only after its partners.
-6. **Public surface.** `near_worldlines(s, centre; radius)` and `partner_candidates(s, origin;
-   slice, time, radius, skip)` return new vectors, check their arguments at entry and
+   (`near[n + 1] = label; n += keep`), which needs one spare entry, `near` has `N + 1` entries.
+   **Window.** `cell_window(s, point, reach; slot_cost)` is the one place that decides, per query,
+   between the cells and the scan: a window of `k = ⌊(reach + max_radius) / w⌋ + 1` cells, clipped to
+   the grid (a window wider than an axis is the whole axis, each cell once, the minimum-image distance
+   test doing the rest), is read when its cost is below that of the scan. In units of one worldline
+   of the scan (3 ns): a cell test costs 2 (8 ns measured), a slot read costs 2 for the near
+   queries and 6 for the partner query (which reads the bead of the slice, one cache line per
+   candidate, and sorts the survivors; He-4 at N = 1024 and 2048 lost below 6), and the slots are
+   counted in the window of the reach alone, from the occupancy, so that the dense core of a trap
+   counts as it is (the Gaussian trap with the mean occupancy chose cells where the scan was 3 times
+   faster). The count is skipped when four times the mean occupancy is still cheaper than the scan.
+   **Per-cell bound.** A cell is read when its nearest point is within `reach + cell_radius[idx]`
+   of the point, `cell_radius` the largest bound among the worldlines stored in it (issue #325
+   item 2): a cell of compact worldlines is rejected without reading its slots, so one extended
+   worldline no longer decides for every query. The partner query tests the centre and the bound of a
+   slot, which are contiguous, before it reads the bead of the slice (`r[:, α, q]`), decides the
+   survivors by `squared_distance` in a second pass over `near`, which a move marks only after its
+   partners, and lists the candidates in ascending label order as the scan does, so the chain does
+   not depend on the path taken.
+   **Superset.** The result is the set of the scan, whatever the bounds: a worldline `w` in cell `c`
+   has a bead within `ρ_w ≤ cell_radius[c] ≤ max_radius` of its centre, so a bead of `w` within
+   `reach` of the point has its centre within `reach + cell_radius[c]` of it; a cell at offset
+   `off` from the cell of the point is at least `(off - 1)` widths away, and `(off - 1) w ≥ k w >
+   reach + max_radius` for `off > k` (and the cell test uses its own bound with a pad of 10⁻⁹ cell
+   widths for the rounding of the cell borders). `test/system/cell_list_slots.jl` checks the sets
+   against brute force on grids of 5 to 6 cells per axis with windows wider than the grid, one
+   extended worldline among compact ones, and spilled worldlines (pinned slots); it fails when the
+   per-cell bound is left out of the reach.
+6. **Public surface.** `cell_window`, `near_worldlines(s, centre; radius)` and `partner_candidates(s, origin;
+   slice, time, radius, skip)`: the last two return new vectors, check their arguments at entry and
    do not alias the buffers of a system; `cells_ready` and `spilled_worldlines` report the state.
    The internal `mark_within!` and `collect_partner_candidates!` write the scratch of the system
    (`near`, `cycle`, `logweights`: a move lists its near particles after its partners), and
@@ -107,33 +128,48 @@ sweeps=2 repeats=5`, two alternations of five repeats each (10 sweeps per cell).
 | He-4 | 1024 | 4.281 / 4.383 / 4.498 | 4.295 / 4.367 / 4.492 | 1.00 |
 | He-4 | 2048 | 9.905 / 10.103 / 10.289 | 9.905 / 10.050 / 10.267 | 0.99 |
 
-Final commit (per-cell worldline bound and slot-centre prefilter), larger N, one job per row,
-base and branch alternating (base, branch, branch, base), one core, `therm=6 chunks=2 sweeps=1
-repeats=3`, seconds per sweep (median of the repeats of both alternations); cluster tags
-`sw_<workload>_<N>_1223162445` to `1223162451`, He-4 at 4096 `he4096_1223161432_2239271`:
+Final tip (commit `4cbd413e`), larger N, one job per row, base (`origin/general-01-permute-generator`),
+the previous tip (`66be525f`, the all-or-nothing gate) and the final tip alternating three times,
+one core, `therm=4 chunks=2 sweeps=1 repeats=2`, the move sizes of the base run fixed for all three
+(`sizes=`: the tuned sizes differ between versions whose chains differ). Seconds per sweep, the
+median over the three passes of the minimum of the two repeats (every repeat is in the cluster log);
+cluster tags `wz_<workload>_<N>_1223223115` to `1223223125`:
 
-| workload | N | base | branch | ratio |
-|---|---|---|---|---|
-| contact | 1024 | 0.512 | 0.440 | 0.86 |
-| contact | 2048 | 1.228 | 1.056 | 0.86 |
-| contact | 4096 | 1.743 | 1.373 | 0.79 |
-| contact | 8192 | 4.13 to 4.41 | 3.14 to 4.83 | about 0.9, the repeats of one process differ by 30 % on that node |
-| He-4 | 1024 | 2.85 | 2.85 | 1.00 |
-| He-4 | 2048 | 6.1 | 6.1 | 1.00 |
-| He-4 | 4096 (previous commit, branch, base) | 24.9 / 24.9 / 24.9 | | 1.00 |
-| He-4 | 8192 | 71.5 to 79.2 | 53.6 to 61.2 | 0.75 to 0.8, one job on one node |
+| workload | N | base | previous tip | final tip | final / base |
+|---|---|---|---|---|---|
+| contact | 1024 | 0.578 | 0.455 | 0.485 | 0.84 |
+| contact | 2048 | 1.254 | 1.002 | 0.945 | 0.75 |
+| contact | 4096 | 2.099 | 1.597 | 1.620 | 0.77 |
+| contact | 8192 | 3.838 | 2.839 | 2.961 | 0.77 |
+| He-4 | 1024 | 3.956 | 3.927 | 3.968 | 1.00 |
+| He-4 | 2048 | 6.377 | 6.441 | 6.261 | 0.98 |
+| He-4 | 4096 | 15.97 | 16.01 | 13.00 | 0.81 |
+| He-4 | 8192 | 36.27 | 27.87 | 26.68 | 0.74 |
+| Gaussian trap | 4096 | 3.553 | 3.236 | 3.072 | 0.86 |
 
-He-4 at N ≤ 4096 does not gain, with or without the per-cell bound: base, previous commit and
-final commit agree to 1 % (step 95.1 / 94.4 / 94.9 µs; `Displace` 1640 µs, `Reshape` 66 µs,
-`Permute` 70 µs per attempt). The model assumed that the queries are a third of the sweep. They are
-not: the pair action of the 100 to 200 kept neighbours of a `Displace` (1.6 ms per attempt) and the
-bead reads of the kept candidates dominate, and the queries that the layout speeds up cost 5 to 40 µs
-per attempt. The earlier 47 → 52 µs for `Permute` at 4096 is not reproduced in one job (70.8 base,
-70.6 branch). The gain appears when the cells carry more than a few worldlines per cell, at
-N = 8192.
+Per attempt (µs, median of the passes, `Displace` / `Reshape` / `Permute`): He-4 4096 base
+1126 / 43.9 / 43.3, final 1103 / 28.0 / 37.7; He-4 8192 base 1162 / 45.3 / 56.3, final 1028 / 28.4 /
+38.7; Gaussian trap 4096 base 700 / 24.4 / 6.7, final 607 / 22.0 / 3.0.
 
-The sweep of He-4 does not change: the pair action of the kept neighbours dominates, and at
-N ≤ 2048 a cell holds 0.5 to 1 worldline with 7 to 10 cells per axis. The queries alone
+Share of the queries that read the cells (sampled on the thermalised configuration; `cell_window`
+> 0), `Displace` / `Reshape` / `Permute`. Before (all-or-nothing gate `4 span^dim ≤ ncells^dim`, with
+the global bound in the reach; measured by the profile of the pair work, job `cellpath_1223182030_2505961`):
+He-4 at N = 4096 0 / 0 / 0 %, at N = 8192 70 / 100 / 55 %. After: He-4 at N = 8192 and 4096
+100 / 100 / 100 %, N = 2048 39 / 81 / 0 % (the partner scan is cheaper there), N = 1024 0 / 0 / 0 %
+(a grid of 7 cells per axis, the window is the grid); contact gas 100 % (79 % `Displace` at N = 1024);
+Gaussian trap 0 / 100 / 100 % (a `Displace` step of 13 covers the dense core and the scan is
+cheaper).
+
+The gain of He-4 appears where the cell path is taken: at N = 4096 the previous tip scanned all
+queries (0 %) and gained nothing; the final tip reads the cells and `Reshape` is 36 % and
+`Permute` 13 % faster per attempt, the sweep 19 %. `Displace` is dominated by the pair action of the
+kept neighbours (1.1 ms per attempt) and does not change. At N ≤ 2048 the grid has 7 to 9 cells per
+axis and the cost model sends most queries to the scan, which is as fast as before (He-4 1024: 1.00).
+Contact is up to 6 % slower than the previous tip (the per-query decision and the sorted partner
+list cost 1 to 2 µs per `Permute` attempt) and 16 to 25 % faster than base. The earlier statement
+that He-4 does not gain for lack of query time was wrong: the queries never used the cells.
+
+The queries alone
 (desktop core pinned, three alternations, minimum, `Reshape` and `Displace` queries and the
 `Permute` partner query on a thermalised state):
 
@@ -144,10 +180,9 @@ N ≤ 2048 a cell holds 0.5 to 1 worldline with 7 to 10 cells per axis. The quer
 | He-4, base → fixed slots | 1024 | 5.95 → 6.13 | 7.69 → 7.99 | 3.82 → 3.78 |
 | He-4, base → fixed slots | 8192 | 29.1 → 13.8 | 39.2 → 40.1 | 77.2 → 45.6 |
 
-The per-cell bound of issue #325 item 2 is in this change; the query timings above predate it. Small systems (cells
+The per-cell bound of issue #325 item 2 is in this change; the query timings above predate it, and the small-system comparison of the final tip is below. Small systems (cells
 inactive or two to four slots per cell; `Moves` and `Sweeps` categories of `benchmark/run.jl`,
-two alternations in one job): the ratio of minima is 0.89 to 1.12 over 40 benchmarks with a
-median of 0.95; the three at 1.07 or above are `AdvanceRecede/worm_contact_N4_M12`, `Displace/worm_N4_M16` and
+three alternations in one job, final tip, `smallz_1223223127_2879372`): the ratio of minima is 0.971 to 1.035 over 40 benchmarks with a median of 1.001 (`AdvanceRecede/worm_contact_N4_M12` 1.035, `Swap/worm_contact_N4_M12` 1.031); in the first version, two alternations: 0.89 to 1.12, median 0.95; the three at 1.07 or above are `AdvanceRecede/worm_contact_N4_M12`, `Displace/worm_N4_M16` and
 `AdvanceRecede/worm_N4_M16`. The first has the cells active (`refresh_bounds!` patches the slot
 centre and the bound of every write; 1.12 in this run, 1.017 in a later one); the other two have
 them inactive and the difference is the noise of the job.
