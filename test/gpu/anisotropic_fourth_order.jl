@@ -1,4 +1,4 @@
-# The fourth-order action with an anisotropic interaction (docs/derivations.md §17, ADR 0129):
+# The fourth-order action with an anisotropic interaction (docs/derivations.md §17, ADR 0135):
 # the host loop and the kernels, with one lane and with a workgroup per chain, take the same
 # decisions, so their energies agree, and the invariants of every chain hold. One case: the
 # first compilation of a kernel with the Ewald interaction takes minutes.

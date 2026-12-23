@@ -1,4 +1,4 @@
-# The fourth-order actions with the Ewald interactions (docs/derivations.md §17 and §30, ADR 0129).
+# The fourth-order actions with the Ewald interactions (docs/derivations.md §17 and §30, ADR 0135).
 # Public API only. Three checks:
 #   1. the energy of one configuration, from the public pair gradient and the trap alone, against
 #      the estimator of the action, for three particles so that a force has two pair terms;

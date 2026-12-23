@@ -2590,7 +2590,7 @@ evaluated afresh, so the change of Σ|F|² costs 2N pair gradients and one evalu
 changed as stale and the next read of one recomputes it from the positions, so that the cache
 never differs, bit for bit, from the value recomputed from the positions.
 
-**Anisotropic pair potentials (ADR 0129).** Nothing in the derivation above uses that ∇U(r)
+**Anisotropic pair potentials (ADR 0135).** Nothing in the derivation above uses that ∇U(r)
 lies along r. The force on particle p is F_p = ∂𝒱_j/∂x_p for the total potential energy
 𝒱_j of slice j, and for a pair potential U(x_p - x_q) of the separation its part is the vector
 gradient ∇U(r_pq) with r_pq = x_p - x_q: the force on p from q is ∇U(r_pq) and that on q is
