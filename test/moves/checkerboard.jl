@@ -31,6 +31,15 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     r_ti = Replicas(s_ti, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
     @test_throws ArgumentError thermalise!(r_ti; steps = 2, executor = ex)
 
+    # A move the checkerboard would not run is rejected, and so is a tuple that disagrees with
+    # the executor on whether permutations are sampled
+    s_ok = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+    for moves in ((Displace(0.5), Reshape(2), MultiTryDisplace(0.5; trials = 2)), (Displace(0.5), Reshape(2), Permute(2)))
+        @test_throws ArgumentError thermalise!(Replicas(s_ok, moves; count = 1, executor = ex); steps = 2, executor = ex)
+    end
+    bosons = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2)
+    @test_throws ArgumentError thermalise!(Replicas(s_ok, (Displace(0.5), Reshape(2)); count = 1, executor = bosons); steps = 2, executor = bosons)
+
     # GrandCanonical is rejected
     s_gc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(0.0; capacity = 12), seed = 3, cache_pairs = false)
     r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex)

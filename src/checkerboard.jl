@@ -143,6 +143,7 @@ function check_checkerboard(r::Replicas, observables::Tuple, executor::Checkerbo
     s.ensemble isa Canonical || throw(ArgumentError("CheckerboardEx requires the Canonical ensemble"))
     sector(s) == Sector.Z || throw(ArgumentError("CheckerboardEx requires closed worldlines in Sector.Z"))
     s.action isa Primitive || throw(ArgumentError("CheckerboardEx requires the Primitive action"))
+    foreach(moves -> check_checkerboard_moves(moves, executor), r.moves)
     1 <= s.dim <= 3 || throw(ArgumentError("CheckerboardEx requires 1 <= dim <= 3, got $(s.dim)"))
     if s.M == 1
         executor.permute_sweeps == 0 ||
@@ -161,6 +162,21 @@ function check_checkerboard(r::Replicas, observables::Tuple, executor::Checkerbo
     all(is_batchable_observable, observables) ||
         throw(ArgumentError("CheckerboardEx does not support this observable"))
     check_gpu_observables(observables, executor.backend)
+    return nothing
+end
+
+# The checkerboard runs its own passes: bead updates, whole-worldline displacements and pair
+# permutations, in the numbers its executor states, and reads from the move tuple only the step
+# of `Displace`. A move of another kind would be accepted and not run, and permutations decide
+# between bosons and distinguishable particles, so the tuple must hold the canonical moves only
+# and name `Permute` exactly when permutation passes run.
+function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
+    all(m -> m isa Displace || m isa Reshape || m isa Permute, moves) || throw(
+        ArgumentError("CheckerboardEx runs bead, worldline and permutation passes only: the moves must be Displace, Reshape and Permute, got $(map(m -> nameof(typeof(m)), moves))"),
+    )
+    any(m -> m isa Permute, moves) == (executor.permute_sweeps > 0) || throw(
+        ArgumentError("CheckerboardEx runs permute_sweeps = $(executor.permute_sweeps) permutation passes: the moves must contain Permute exactly when that number is positive"),
+    )
     return nothing
 end
 
