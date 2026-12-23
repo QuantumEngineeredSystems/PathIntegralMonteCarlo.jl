@@ -1586,32 +1586,43 @@ struct WindowData
     m::Int
 end
 
-function propose!(move::Reshape, s::System, ::Solo)
-    nparticles(s) >= 1 || return refused(s, WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
+function propose!(move::Reshape, s::System, ctx::Lanes)
+    nparticles(s) >= 1 || return refused(ctx, s, WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
     w = s.work
-    choice_rng = choice_stream(s)
-    m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
-    p0 = rand(choice_rng, 1:nparticles(s))
-    j0 = rand(choice_rng, 1:s.M)
-    window_present(s, p0, j0, m) || return refused(s, WindowData(p0, j0, m))
-    old, new = w.old_a, w.bridge_a
-    gather_chain!(old, s, p0, j0, m)
-    propose_bridge!(s, new, view(old, :, 1), view(old, :, m + 1), m)
-
-    logratio = interior_potential_change!(w.pot_a, s, new, p0, j0, m) + force_change_placed(s, new, p0, j0, 2:m)
-    if interacting(s.interaction)
-        centre = view(old, :, 1)
-        mark_near!(s, centre, m, new, old)
-        bead_terms!(s, new, j0, m, 1)
-        for i in 1:m
+    # the leading lane draws and stages what is serial: the window, its bridge, its potential and
+    # the particles that the pair sum visits
+    (present, m, p0, j0), (logratio,) = share(ctx, once(ctx, ((0, 0, 0, 0), (0.0,))) do
+        choice_rng = choice_stream(s)
+        links = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
+        particle = rand(choice_rng, 1:nparticles(s))
+        slice = rand(choice_rng, 1:s.M)
+        if window_present(s, particle, slice, links)
+            old, new = w.old_a, w.bridge_a
+            gather_chain!(old, s, particle, slice, links)
+            propose_bridge!(s, new, view(old, :, 1), view(old, :, links + 1), links)
+            lr = interior_potential_change!(w.pot_a, s, new, particle, slice, links) + force_change_placed(s, new, particle, slice, 2:links)
+            if interacting(s.interaction)
+                mark_near!(s, view(old, :, 1), links, new, old)
+                bead_terms!(s, new, slice, links, 1)
+            end
+            ((1, links, particle, slice), (lr,))
+        else
+            ((0, links, particle, slice), (0.0,))
+        end
+    end)
+    present == 1 || return refused(ctx, s, WindowData(p0, j0, m))
+    # a term is a link against all its partners, in the one batched loop of `pair_sum_trial!`,
+    # which writes the scratch of the system: the leading lane adds the links in the order of
+    # `lane_sum`
+    pairs = once(ctx, 0.0) do
+        interacting(s.interaction) || return 0.0
+        new = w.bridge_a
+        return lane_sum(Solo(s), m) do i
             p, j = chain_bead(s, p0, j0 + i - 1)
-            logratio += pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) -
-                cached_pair_sum(s, p, j, 0)
-            logratio == -Inf && break   # weight zero: the remaining links cannot change it
+            return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) - cached_pair_sum(s, p, j, 0)
         end
     end
-
-    return Plan(s, WindowData(p0, j0, m), logratio)
+    return Plan(ctx, s, WindowData(p0, j0, m), logratio + pairs)
 end
 
 function commit!(::Reshape, s::System, plan::Plan{WindowData})
