@@ -1,0 +1,4 @@
+result	helium	2048	recorded_Displace	near=6000 partner=0 size=0.12808587115687997
+result	helium	2048	recorded_Reshape	near=2048 partner=0 size=10
+result	helium	2048	recorded_Permute	near=127 partner=2048 size=16
+result	helium	2048	written	/tmp/claude-1000/s/834766298980/scratchpad/states/helium_2048.q

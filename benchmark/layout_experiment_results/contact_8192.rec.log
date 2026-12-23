@@ -1,0 +1,4 @@
+result	contact	8192	recorded_Displace	near=30695 partner=0 size=6.5
+result	contact	8192	recorded_Reshape	near=8192 partner=0 size=19
+result	contact	8192	recorded_Permute	near=3001 partner=8192 size=5
+result	contact	8192	written	/tmp/claude-1000/s/834766298980/scratchpad/states/contact_8192.q

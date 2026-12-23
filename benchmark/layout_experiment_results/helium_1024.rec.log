@@ -1,0 +1,3 @@
+result	helium	1024	recorded_Displace	near=2532 partner=0 size=1
+result	helium	1024	recorded_Reshape	near=1024 partner=0 size=1
+result	helium	1024	recorded_Permute	near=69 partner=1024 size=1
