@@ -1250,7 +1250,10 @@ end
 # its queries; inside the worldline sweep a worldline whose decision is the scan lists all later ones.
 function pair_histogram_uses_cells(rmax::Float64, s::System)
     n = nparticles(s)
-    (n >= 2 && cells_ready(s) && s.action isa Primitive) || return false
+    if !(n >= 2 && cells_ready(s) && s.action isa Primitive)
+        count_queries!(s.cells, QueryKind.Pairs, 0, max(n - 1, 0))
+        return false
+    end
     jc = centre_slice(s)
     ncells = 0
     for p in 1:(n - 1)

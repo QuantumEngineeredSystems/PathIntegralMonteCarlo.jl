@@ -102,15 +102,39 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    per call from its per-worldline decisions. `query_paths(s)` reports, per kind, how many queries the
    cells and the scan answered since `reset_query_paths!(s)` (one increment per query; the allocation
    gate and the timings include it), so that a silent fallback to the scan is visible.
+   **One decision function, two granularities.** The near list, the partner candidates and the event
+   chain slab decide per query. The pair histogram decides per sweep, from the same function: it is
+   one loop over all worldlines in one of two orders, by worldline (each lists its candidates, from
+   the cells or, when its own decision is the scan, all later ones) or by slice (one contiguous
+   pass over all beads of a slice, the fast scan), and the two orders cannot be mixed inside a call
+   because the slice order visits every worldline once per slice. The sweep therefore takes the
+   worldline order when most of the decisions at the centre beads take the cells; the per-worldline
+   decisions are counted in `query_paths` and the unmixed part is the loop order, not a second
+   cost model.
    **Constants.** The cost of a cell test and of a slot read (2 and 2 in units of one scan element of
    about 3 ns; 8 ns and 7 ns measured) and of a partner slot (6: the candidate reads the bead of the
    slice) are calibrated on He-4 at N = 1024 to 8192 on the nodes of the cluster, and on the
    Gaussian trap. They decide only which path answers: `System(...; cell_path = CellPath.Cells)` pins
    the cells whenever they are ready, `CellPath.Scan` never reads them, and
-   `test/moves/cell_path_pinned.jl` makes the same chain bit for bit with `Auto`, `Cells` and `Scan` (near
-   lists and partners are sorted ascending), the same pair-correlation as a brute-force count on each,
-   and runs the event chain, whose candidate order differs between the slabs and the scan so that
-   only its statistics and the hard cores can be compared, on each.
+   `test/moves/cell_path_pinned.jl` makes the same chain bit for bit with `Auto`, `Cells` and `Scan` for
+   the moves (near lists and partners are sorted ascending), for the event chain (below), the same
+   pair correlation as a brute-force count on each path with room and with spills, on a grid where
+   one worldline is much more extended than the rest.
+   **Event chain.** The first event along the ray is the minimum over the candidates `q` of
+   `s_q = inf{s : E_pq(s) ≥ ΔE_q}` with independent budgets `ΔE_q ~ Exp(1)`; the lifted kernel keeps its
+   global balance whatever the order of the candidates, as long as the order does not depend on the
+   budgets. The candidates are visited in ascending label order on the scan and on the slabs: the slabs
+   up to the slab beyond the horizon of the search are collected and sorted (a shell sort), so the
+   chain is a function of the seed and the state and not of the path that a speed decision took. The
+   candidates the slab walk leaves out are beyond the horizon along the ray and draw nothing. A keyed
+   draw per candidate (as the checkerboard does) was not adopted: which budget a bead takes depends
+   on the horizon (`s_best` shrinks as events are found and the interactions skip beads before they
+   draw), so a keyed stream would not make the chain independent of the order. The early termination
+   of the walk at the current best event is replaced by the termination at the initial horizon.
+   **The counter.** `query_paths` increments one `Int` in the cell list per query, inside `cell_window`;
+   the workgroup kernels call the queries on their first lane only, because they write the shared near
+   list, so each count has one writer. The counts of a `Chains` batch live in its own arrays and are not
+   copied back: the accessor reports the queries of the host.
    **Per-cell bound.** A cell is read when its nearest point is within `reach + cell_radius[idx]`
    of the point, `cell_radius` the largest bound among the worldlines stored in it (issue #325
    item 2): a cell of compact worldlines is rejected without reading its slots, so one extended

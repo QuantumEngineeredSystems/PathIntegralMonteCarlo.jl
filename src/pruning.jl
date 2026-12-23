@@ -177,10 +177,12 @@ end
 
 How the neighbour queries of `s` were answered since the last [`reset_query_paths!`](@ref): for each
 kind of [`QueryKind`](@ref PathIntegralMonteCarlo.QueryKind) (`near`, `partner`, `slab`, `pairs`) the
-number answered by the `cells` and by the `scan`. A system without a cell list counts every query as a
-scan. The counts are those of the calling thread (a chain of a [`Chains`](@ref) batch counts its own
-queries, lanes of a workgroup kernel included), so a low share of `cells` says that the queries of a
-run did not use the cell list, which the answer does not show.
+number answered by the `cells` and by the `scan`. A system without a cell list, and a pair sweep that the
+cells cannot serve, count every query as a scan. The counts are those of the host: the queries of
+one system run on one thread (and, in a workgroup kernel, on its first lane, which also writes the
+shared near list), so each count has one writer and is exact; the copy of a [`Chains`](@ref) batch counts
+in its own storage, which is not copied back to the replicas. A low share of `cells` says that the
+queries of a run did not use the cell list, which the answer does not show.
 """
 function query_paths(s::System)
     p = s.cells.paths

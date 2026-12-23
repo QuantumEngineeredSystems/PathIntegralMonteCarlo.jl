@@ -1055,19 +1055,19 @@ pair_event_distance(
 # ---------------------------------------------------------------------------------------------
 # Cell list slab traversal along ray (α, dir) with early termination
 
-# Collect all non-incycle, transversely-compatible particles in slab `m` into `w.near[1:n_slab]`.
+# Append all non-incycle, transversely-compatible particles in slab `m` to `w.near[1:n_slab]` and return
+# the new length.
 # Separating cell traversal from `pair_event_distance` keeps GPU/SPIR-V loop nesting shallow
 # and avoids register spilling of cell indices across the event solver.
 function ec_collect_slab!(
         s::System, p::Int, α::Int, d_α::Int, cx0::Int, cy0::Int, cz0::Int,
-        k_perp::Int, jc::Int, invL::Float64,
+        k_perp::Int, jc::Int, invL::Float64, n_slab::Int,
     )
     cl = s.cells
     nc = cl.ncells
     slots, occ, lab = cell_slots(cl), cl.occupancy, cl.label   # in locals, so that the stores to near do not force reloads
     w = s.work
     near = w.near
-    n_slab = 0
     # the slab is one cell wide along α and the transverse window wide on the other axes, clipped to
     # the grid: a window wider than an axis is the whole axis, each cell once
     xlo, xhi = α == 1 ? (cx0 + d_α, cx0 + d_α) : axis_span(cx0, k_perp, nc)
@@ -1138,28 +1138,37 @@ function ec_find_partner(
         m_end = nc - 1 - k_perp
     end
 
+    # The first event along the ray is the minimum over the candidates q of s_q = inf{s : E_pq(s) ≥ ΔE_q}
+    # with independent budgets ΔE_q ~ Exp(1), and the lifted kernel keeps its global balance whatever the
+    # order in which the candidates are visited, as long as that order does not depend on the budgets.
+    # The candidates are visited in ascending label order on both paths, so that the draws of their
+    # events, and with them the chain, are a function of the state and the seed and not of the path
+    # that the cost decision took. The slabs are collected up to the slab whose nearest point is
+    # beyond the horizon `s_best` of the search (what the walk ended with before), then sorted; the
+    # candidates they leave out are beyond that horizon along the ray and draw nothing.
     N = nparticles(s)
-    for m in m_start:m_end
-        if slabs
+    n_cand = N
+    if slabs
+        n_cand = 0
+        for m in m_start:m_end
             if m > k_perp + 1
                 s_min = (m - 1) * w_cell - D_perp
                 s_min >= s_best && break
             end
-            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, jc, invL)
-        else
-            n_cand = N
+            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, jc, invL, n_cand)
         end
-        @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
-            q = slabs ? near[k] : k
-            if !slabs
-                w.incycle[q] && continue
-                is_pruned && transverse_apart(s, p, q, α, jc, invL) && continue
-            end
-            s_ev = pair_event_distance(U, s, p, q, α, dir, s_best, rng, 1.0, ctx)
-            if s_ev < s_best
-                s_best = s_ev
-                winner = q
-            end
+        n_cand > 1 && sort_labels!(near, n_cand)
+    end
+    @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
+        q = slabs ? near[k] : k
+        if !slabs
+            w.incycle[q] && continue
+            is_pruned && transverse_apart(s, p, q, α, jc, invL) && continue
+        end
+        s_ev = pair_event_distance(U, s, p, q, α, dir, s_best, rng, 1.0, ctx)
+        if s_ev < s_best
+            s_best = s_ev
+            winner = q
         end
     end
     return s_best, winner
