@@ -820,7 +820,7 @@ this reduces directly to the `VirialEnergy` link term
 
       dN/(2τ) - (1/(2β)) Σ_k ∇_{R_k} · δR_k^{(W)} = dN/(2Wτ).
 
-  With link vectors `v_k = R_{k+1} - R_k` (minimum-image links, valid for `L ≥ 8√(2λτ)`),
+  With link vectors `v_k = R_{k+1} - R_k` (minimum-image links where no image weighs, the mean links over the images where one does, §9.1),
   the difference along the cycle is `δR_{k+1}^{(W)} - δR_k^{(W)} = v_k - (R_{k+W} - R_k)/W`.
   Integrating the kinetic action `S_kin = Σ_k |v_k|²/(4λτ)` by parts cancels the `O(1/τ)`
   thermodynamic kinetic sum `Σ_k |v_k|²` identically and yields
