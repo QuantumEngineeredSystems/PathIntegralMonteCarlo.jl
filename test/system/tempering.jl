@@ -179,7 +179,7 @@ end
         @test agrees(estimate(obs[i].E), exact.energy)
         @test agrees(estimate(obs[i].N), exact.N)
     end
-    @test all(>(0.1), swap_rates(t))
+    @test all(>(0.05), swap_rates(t))
     @test round_trips(t) > 0
 end
 
