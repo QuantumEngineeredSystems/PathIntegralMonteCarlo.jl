@@ -75,7 +75,37 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
 
 ## Measured
 
-MEASUREMENTS
+One core, same node, base and branch alternating in one job, the contact gas of `benchmark/large_n.jl`
+with a fixed `Displace` step of 6.5 and bulk He-4 (M = 64, Aziz table), `therm=12 chunks=4 drift=0
+sweeps=2 repeats=5`, two alternations of five repeats each (10 sweeps per cell).
+
+| workload | N | base, seconds per sweep, min / median / max | fixed slots | median ratio |
+|---|---|---|---|---|
+| contact | 256 | 0.102 / 0.107 / 0.115 | 0.098 / 0.103 / 0.115 | 0.96 |
+| contact | 1024 | 0.627 / 0.647 / 0.664 | 0.475 / 0.487 / 0.515 | 0.75 |
+| contact | 2048 | 1.357 / 1.393 / 1.440 | 1.055 / 1.082 / 1.115 | 0.78 |
+| He-4 | 256 | 0.877 / 0.927 / 0.948 | 0.877 / 0.925 / 0.935 | 1.00 |
+| He-4 | 1024 | 4.281 / 4.383 / 4.498 | 4.295 / 4.367 / 4.492 | 1.00 |
+| He-4 | 2048 | 9.905 / 10.103 / 10.289 | 9.905 / 10.050 / 10.267 | 0.99 |
+
+The sweep of He-4 does not change: the pair action of the kept neighbours dominates, and at
+N ≤ 2048 a cell holds 0.5 to 1 worldline with 7 to 10 cells per axis. The queries alone
+(desktop core pinned, three alternations, minimum, `Reshape` and `Displace` queries and the
+`Permute` partner query on a thermalised state):
+
+| workload | N | near, `Reshape` µs | near, `Displace` µs | partner µs |
+|---|---|---|---|---|
+| contact, base → fixed slots | 1024 | 3.99 → 2.57 | 13.6 → 6.47 | 5.55 → 2.86 |
+| contact, base → fixed slots | 8192 | 3.05 → 1.86 | 9.64 → 4.79 | 4.91 → 2.13 |
+| He-4, base → fixed slots | 1024 | 5.95 → 6.13 | 7.69 → 7.99 | 3.82 → 3.78 |
+| He-4, base → fixed slots | 8192 | 29.1 → 13.8 | 39.2 → 40.1 | 77.2 → 45.6 |
+
+The `Displace` query of He-4 is the pad by the global worldline radius: the cells visited number
+the same, and the per-cell bound of issue #325 item 2 is what reduces it. Small systems (cells
+inactive or two to four slots per cell; `Moves` and `Sweeps` categories of `benchmark/run.jl`,
+two alternations in one job): the ratio of minima is 0.89 to 1.12 over 40 benchmarks with a
+median of 0.95; the three at 1.07 or above (`AdvanceRecede/worm_contact_N4_M12`,
+`Displace/worm_N4_M16`, `AdvanceRecede/worm_N4_M16`) run no cell code.
 
 ## Not adopted
 
