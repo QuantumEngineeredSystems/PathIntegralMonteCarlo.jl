@@ -3,7 +3,7 @@
 # Takahashi-Imada fourth-order action, grand-canonical ensemble, variance reduction
 # at large M, and replica pooling.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential
+using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential, observable_sample_and_derivative
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "replicas.jl"))
@@ -210,4 +210,28 @@ end
     measure!(s_sparse, m_sparse, (e_sparse,); steps = 5_000)
     @test estimate(e_cached).mean ≈ estimate(e_sparse).mean rtol = 1.0e-12
     @test estimate(e_cached).error ≈ estimate(e_sparse).error rtol = 1.0e-12
+end
+
+# The centroid virial and the thermodynamic energy are two estimators of one energy at fixed M, so their
+# per-sample difference has zero mean (docs/derivations.md §9.1, §34); it is sampled on the same chain, which
+# makes its error far smaller than that of either energy. Helium with the cutoff at 2.5 Å, inside the range of
+# the potential's minimum, so that the pairs cross it often: the pair term of the estimator is then exercised
+# at the cutoff and on both sides of it.
+@testset "CentroidVirialEnergy minus ThermodynamicEnergy: paired difference at the cutoff of bulk He-4" begin
+    N, n_dens, β, λ, M = 8, 0.02198, 0.5, 6.0596, 10
+    L = (N / n_dens)^(1 / 3)
+    U = PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
+    s = System(NoPotential(), U; N, M, β, L, dim = 3, λ, seed = 130)
+    moves = canonical_moves(s)
+    thermalise!(s, moves; steps = 10_000)
+    cycles, et, ec = PermutationCycles(s), ThermodynamicEnergy(s), CentroidVirialEnergy(s)
+    sample(o) = first(observable_sample_and_derivative(o, s, Parameter.ChemicalPotential))
+    paired = PathIntegralMonteCarlo.BinningAccumulator()
+    for _ in 1:500_000
+        measure!(s, moves, (cycles,); steps = 10, every = 10)
+        push!(paired, sample(ec) - sample(et))
+    end
+    d = estimate(paired)
+    @test d.effective_samples >= 200
+    @test abs(d.mean) < 4 * d.error
 end
