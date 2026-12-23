@@ -589,6 +589,8 @@ const SMALLEST_BOX_CELLS = (
     (name = "HarmonicInteraction", action = "TakahashiImada", ensemble = "Canonical", width = 6.0),
     (name = "PrimitivePairInteraction", action = "TakahashiImada", ensemble = "GrandCanonical", width = 8.0),
     (name = "PairPotentialInteraction", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
+    (name = "HarmonicInteraction", action = "Chin", ensemble = "Canonical", width = 6.0),
+    (name = "PrimitivePairInteraction", action = "Chin", ensemble = "GrandCanonical", width = 8.0),
 )
 
 function exchange_system(spec, pot, action, ensemble, L)
