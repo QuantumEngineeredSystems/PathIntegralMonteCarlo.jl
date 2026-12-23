@@ -78,6 +78,7 @@ end
 is_exact_propagator(::InverseSquarePropagator) = true
 has_virial(::InverseSquarePropagator) = true
 has_pair_action_virial(::InverseSquarePropagator) = true
+has_pair_action_gradients(::InverseSquarePropagator) = true
 # g/r² is homogeneous of degree -2: a dilation of the link endpoints by a leaves the action a
 # function of τ/a², so the scaling and the τ derivative cancel and the link virial vanishes
 # (ADR 0072).
@@ -319,6 +320,60 @@ function inverse_square_ratio(U::InverseSquarePropagator, γ::Float64, rr, rr′
     A = sqrt(2π * z)
     dF = derivative ? A * (scaled_besseli(ν + 1, z) + ((ν + 0.5) / z - 1) * I) : 0.0
     return A * I, dF
+end
+
+# ρ/ρ₀, ∂(ρ/ρ₀)/∂z at fixed c and ∂(ρ/ρ₀)/∂c at fixed z of a link, for the gradients of the action
+# (docs/derivations.md §19.1). The c derivative of A e^{z(1 - c)} Σ_ℓ w_ℓ Q_ℓ(c) Ĩ_νℓ(z) is
+# A e^{z(1 - c)} (Σ_ℓ w_ℓ Q′_ℓ(c) Ĩ_νℓ(z) - z Σ_ℓ w_ℓ Q_ℓ(c) Ĩ_νℓ(z)); Q′_ℓ follows the recurrences of Q_ℓ
+# differentiated. In one dimension the ratio does not depend on c.
+function inverse_square_ratio_gradient(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    γ = U.g / (2λ)
+    z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
+    z > 0 || return 0.0, 0.0, 0.0
+    if U.dim == 1
+        F, dF = inverse_square_ratio(U, γ, rr, rr′, dd, τ, λ, true)
+        return F, dF, 0.0
+    end
+    dim = U.dim
+    μ = dim == 2 ? 0.0 : 0.5
+    c = clamp(1 - spread / z, -1.0, 1.0)
+    S, dS, Sc, magnitude = 0.0, 0.0, 0.0, 0.0
+    Q, Qprev, Qd, Qdprev = 1.0, 0.0, 0.0, 0.0   # Q_ℓ, Q_{ℓ-1}, Q′_ℓ and Q′_{ℓ-1}
+    ℓ = 0
+    while true
+        ν = sqrt((ℓ + μ)^2 + γ)
+        I, slope = scaled_besseli_slope(ν, z)
+        w = dim == 2 ? (ℓ == 0 ? 1.0 : 2.0) : 2ℓ + 1.0
+        S += w * Q * I
+        dS += w * Q * (slope / z + (1 - (μ + 0.5) / z - c) * I)
+        Sc += w * Qd * I
+        magnitude += w * I
+        ℓ + μ >= sqrt(z) && w * I <= 1.0e-17 * magnitude && break
+        if dim == 2
+            Qnext = ℓ == 0 ? c : 2c * Q - Qprev
+            Qdnext = ℓ == 0 ? 1.0 : 2Q + 2c * Qd - Qdprev
+        else
+            Qnext = ((2ℓ + 1) * c * Q - ℓ * Qprev) / (ℓ + 1)
+            Qdnext = ((2ℓ + 1) * (Q + c * Qd) - ℓ * Qdprev) / (ℓ + 1)
+        end
+        Q, Qprev, Qd, Qdprev = Qnext, Q, Qdnext, Qd
+        ℓ += 1
+    end
+    A = (dim == 2 ? 1.0 : sqrt(π / (2z))) * exp(spread)
+    return A * S, A * dS, A * (Sc - z * S)
+end
+
+# ∇ᵣu = A r + C r′ and ∇ᵣ′u = B r′ + C r with A = (z u_z - c u_c)/rr, B = (z u_z - c u_c)/rr′ and
+# C = u_c/√(rr rr′), u_z and u_c the logarithmic derivatives of ρ/ρ₀ in z at fixed c and in c at fixed z
+# (docs/derivations.md §19.1). 0 where the ratio is held at 1 (the action is constant there) or the link has zero weight.
+function pair_action_gradients(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    F, dF, dcF = inverse_square_ratio_gradient(U, rr, rr′, dd, τ, λ)
+    0 < F < 1 || return 0.0, 0.0, 0.0
+    z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
+    c = clamp(1 - spread / z, -1.0, 1.0)
+    uz, uc = dF / F, dcF / F
+    s = z * uz - c * uc
+    return s / rr, s / rr′, uc / sqrt(rr * rr′)
 end
 
 # The repulsion holds ρ/ρ₀ in [0, 1] (Feynman-Kac): a ratio rounded above 1 is 1, and one

@@ -2914,6 +2914,20 @@ hard-core bosons against the Bose-Fermi mapping) and `test/scenarios/hard_rods_r
 rods exact at every M, four against the twisted mapping). Those files state the pair-product
 error of their many-body comparisons.
 
+### 18.1 Pair gradients of the hard-rod link
+
+For $u = \ln(1 - e^{-b})$ with $b = (|x| - a)(|x'| - a)/\sigma$ on a link with both ends outside the core on one side of contact, $\partial_b u = 1/(e^b - 1) =: 1/E$ and
+$\partial_x b = \mathrm{sgn}(x)(|x'| - a)/\sigma$, so $\partial_x u = \mathrm{sgn}(x)(|x'| - a)/(\sigma E)$. Since $x' = \mathrm{sgn}(x)|x'|$ on that side,
+$$A = -\frac{a}{\sigma E |x|}, \qquad B = -\frac{a}{\sigma E |x'|}, \qquad C = \frac{1}{\sigma E},$$
+reproduce $\nabla u$ in the form of §19.1 (the split between $A$ and $C$ is not unique in one dimension and the centroid virial uses the contraction alone). $A = B = 0$ at $a = 0$.
+The weight $1 - e^{-b}$ is continuous and vanishes on the boundary of its support, so the integration by parts of §9.1 has no boundary term. Near the boundary
+$\nabla u \sim 1/b$ while the weight is $\sim b$, so the estimator has a logarithmically divergent variance, the same as the link term of `VirialEnergy` (`pair_action_virial` is $\propto 1/E$).
+
+**Boundary terms where the weight jumps.** A truncated weight, $e^{-\tau V}\Theta(r - r_c)$ with $V(r_c)$ finite (the hard core of `EwaldDipolarInteraction` at `rcore > 0`) or the table of a pair
+propagator cut at `rmax` with $\rho/\rho_0 \neq 1$ there (`ContactPropagator` at a small `rmax`), jumps across a surface, and the integration by parts of §9.1 acquires the surface term
+$\oint W\,(\delta\mathbf R\cdot\hat n)\,dS$ of the beads on that surface. It is the density of pairs at the surface times the jump of the weight, an expectation that is not a function of the
+configuration with finite probability, so no sample of the estimator carries it. These cells stay refused as physical.
+
 ## 19. Inverse-square pair propagator (`InverseSquareInteraction`)
 
 **Partial waves.** Two particles with kinetic scale λ interacting by V(r) = g/r², g > 0,
@@ -3040,6 +3054,24 @@ formula). Hence Zℓ = t^{M(νℓ + 1)}/(1 - t^{2M}), the identity weighs Σ deg
 the trap's, and it is part of the reference. In one dimension N Calogero particles in the trap
 have E = ω(N/2 + α N(N - 1)/2 + Σⱼ j nⱼ) (the excitations of N free bosons with quanta jω,
 j = 1..N); for N > 2 the pair product is not exact at finite τ.
+
+### 19.1 Pair gradients of the link (`pair_action_gradients`)
+
+The centroid virial (§9.1) reads, for a link of the relative coordinate from $\mathbf r$ to $\mathbf r'$ with $rr = |\mathbf r|^2$,
+$rr' = |\mathbf r'|^2$ and $dd = |\mathbf r - \mathbf r'|^2$, the coefficients $(A, B, C)$ of
+$\nabla_{\mathbf r} u = A\mathbf r + C\mathbf r'$ and $\nabla_{\mathbf r'} u = B\mathbf r' + C\mathbf r$. For $u(z, c)$ with $z = \sqrt{rr\,rr'}/(2\sigma)$ and
+$c = (rr + rr' - dd)/(2\sqrt{rr\,rr'})$ the chain rule gives
+$$\partial_{rr} z = \frac{z}{2 rr}, \quad \partial_{rr} c = \frac{1}{2\sqrt{rr\,rr'}} - \frac{c}{2 rr}, \quad \partial_{dd} c = -\frac{1}{2\sqrt{rr\,rr'}},$$
+and with $A = 2(\partial_{rr} u + \partial_{dd} u)$, $B = 2(\partial_{rr'} u + \partial_{dd} u)$, $C = -2\partial_{dd} u$,
+$$A = \frac{z\,u_z - c\,u_c}{rr}, \qquad B = \frac{z\,u_z - c\,u_c}{rr'}, \qquad C = \frac{u_c}{\sqrt{rr\,rr'}},$$
+with $u_z$ at fixed $c$ and $u_c$ at fixed $z$. For the inverse-square propagator $F = \rho/\rho_0 = \mathcal A\, e^{z(1 - c)} \sum_\ell w_\ell Q_\ell(c)\,\tilde I_{\nu_\ell}(z)$ (§19), so
+$u_z = \partial_z F/F$ is the derivative of `pair_action_derivative` and
+$$u_c = \frac{\partial_c F}{F} = -z + \frac{\sum_\ell w_\ell Q'_\ell(c)\tilde I_{\nu_\ell}(z)}{\sum_\ell w_\ell Q_\ell(c)\tilde I_{\nu_\ell}(z)},$$
+where $Q'_\ell$ follows the recurrences of the Chebyshev and Legendre polynomials differentiated, $T'_{m+1} = 2T_m + 2cT'_m - T'_{m-1}$ and
+$(\ell + 1) P'_{\ell+1} = (2\ell + 1)(P_\ell + c P'_\ell) - \ell P'_{\ell-1}$. In one dimension $u$ depends on $z$ alone ($c = \pm 1$), so $u_c = 0$ and $A = z u_z/rr$, $B = z u_z/rr'$, $C = 0$.
+Where $F \geq 1$ the action is held at $0$ and its gradient is $0$ (as `pair_action`).
+
+The weight vanishes at contact for every $g > 0$ and is continuous, so the integration by parts of §9.1 has no boundary term.
 
 **Validated by** `test/system/inverse_square.jl` (Ĩ_ν against the 512-bit power series across
 every region boundary and at the extremes of z and ν; the partial waves ℓ ≤ 2 of the pair
@@ -4172,6 +4204,15 @@ between `canonical_moves` and `worm_moves` (hard-core dipolar); and exact analyt
 occupancy $\langle N \rangle$ and energy $\langle E \rangle$ for $N \in \{0, 1\}$.
 
 ---
+
+### 30.4 Virial of the periodic sum (`VirialEnergy`)
+
+`VirialEnergy` (§9) scales every bead about the origin at fixed cell, $\mathbf r_{p,j} \to (1 + \epsilon)\mathbf r_{p,j}$. In a confining trap whose cloud stays away from the box faces the
+minimum-image separation of a pair is the plain difference, scaled by $1 + \epsilon$, and the pair term of the periodic sum $V_{\text{per}}(\mathbf r)$ changes at first order by
+$\epsilon\,\mathbf r\cdot\nabla V_{\text{per}}(\mathbf r)$. The cell, the cutoff $r_{\text{cut}}$ of the real-space sum, the reciprocal vectors, the self-energy $v_{\text{self}}(L)$ and the
+neutralising background depend on $L$ alone and do not change. With the vector gradient $\nabla V_{\text{per}}$ of §30.1 and §30.2 the pair term of the virial is
+$$V_{\text{per}}(\mathbf r) + \tfrac12\,\mathbf r\cdot\nabla V_{\text{per}}(\mathbf r),$$
+the same bead term as the centroid virial with $\delta\mathbf R_{p} - \delta\mathbf R_q$ replaced by $\mathbf r_{pq}$ (§9.1), weighted by $c_j$ under `Chin`. For `EwaldDipolarInteraction` with `rcore > 0` the weight jumps at the core and the surface term of §18.1 applies, so `has_virial` is false there.
 
 ## 31. Density imaginary-time correlation function (`DensityITCF`)
 

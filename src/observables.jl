@@ -526,6 +526,15 @@ function add_pair_virials(s::System, p::Int, q::Int, total::Float64)
             )
             total += pair_action_virial(U, rr, rr′, dd, s.τ, s.λ)
         end
+    elseif is_anisotropic(U)
+        # V + r·∇V/2 of the periodic sum at the minimum-image separation (docs/derivations.md §30.4)
+        @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+            rx = min_image(s.r[1, j, p] - s.r[1, j, q], s.L)
+            ry = min_image(s.r[2, j, p] - s.r[2, j, q], s.L)
+            rz = min_image(s.r[3, j, p] - s.r[3, j, q], s.L)
+            u, gx, gy, gz = pair_value_and_gradient_vec(U, rx, ry, rz)
+            total += slice_position_weight(s, j) * (u + 0.5 * (rx * gx + ry * gy + rz * gz))
+        end
     else
         # bounds: p, q ∈ 1:N and j ∈ 1:s.M under the System shape invariant
         @inbounds for j in 1:s.M
