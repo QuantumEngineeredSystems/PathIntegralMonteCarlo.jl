@@ -105,9 +105,11 @@ end
     ka32_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 32)
 
     # 1. 2D ContactInteraction + active CellList (Canonical and GrandCanonical worm)
+    # the grand canonical case measures 600 steps: the worm is open for most attempts, and a
+    # histogram of one or two closed samples has no error to compare
     for (ens, make_moves, nbins, therm_steps, meas_steps) in (
             (Canonical(), s -> (Displace(0.8), Reshape(4), Permute(4)), 60, 100, 80),
-            (GrandCanonical(0.5; capacity = 24), s -> worm_moves(s), 40, 60, 60),
+            (GrandCanonical(0.5; capacity = 24), s -> worm_moves(s), 40, 200, 600),
         )
         s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 205, cache_pairs = false)
         s_1 = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 205, cache_pairs = false)
