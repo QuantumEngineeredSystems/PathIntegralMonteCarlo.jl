@@ -302,25 +302,25 @@ end
 # is wrong: with the winding of the unwrapped path the energy of a free particle is d/(2β) - |W L|²/(4λβ²) exactly
 # at every M. The positions are drawn i.i.d. from the covering space (a winding W with its Gaussian weight, a Brownian
 # bridge round it, wrapped), so that the paired difference of the estimator and of that value has no autocorrelation: it
-# has zero mean for the estimator that takes the mean over the images, and +1.1·10⁻³ (four errors of this test) for the
+# has zero mean for the estimator that takes the mean over the images, and +1.1·10⁻³ (ten errors of this test) for the
 # one that takes the minimum-image winding.
-@testset "CentroidVirialEnergy: free particle at the smallest box, i.i.d. paths with winding" begin
-    M, β, λ, d = 10, 0.5, 6.0596, 3
+function covering_space_difference(n; M = 10, β = 0.5, λ = 6.0596, d = 3)
     τ = β / M
     σ2 = 2 * λ * τ
     L = 8 * sqrt(σ2)
     rng = Random.Xoshiro(7)
     s = System(NoPotential(); N = 1, M, β, L, λ, dim = d, seed = 1)
     e = CentroidVirialEnergy(s)
-    weights = [exp(-(W * L)^2 / (4λ * β)) for W in -6:6]
-    cw = cumsum(weights ./ sum(weights))
+    windings = -6:6
+    cw = cumsum([exp(-(W * L)^2 / (4λ * β)) for W in windings])
+    cw ./= cw[end]
     c = L^2 / (4λ * β^2)
     r, z = parent(positions(s)), zeros(M)   # a free particle has no cache that depends on the positions
     paired = PathIntegralMonteCarlo.BinningAccumulator()
-    for _ in 1:800_000
+    for _ in 1:n
         w2 = 0.0
         for a in 1:d
-            W = (-6:6)[searchsortedfirst(cw, rand(rng))]
+            W = windings[searchsortedfirst(cw, rand(rng))]
             w2 += W^2
             randn!(rng, z)
             z .*= sqrt(σ2)
@@ -333,7 +333,11 @@ end
         end
         push!(paired, first(observable_sample_and_derivative(e, s, Parameter.ChemicalPotential)) - (d / (2β) - c * w2))
     end
-    est = estimate(paired)
+    return estimate(paired)
+end
+
+@testset "CentroidVirialEnergy: free particle at the smallest box, i.i.d. paths with winding" begin
+    est = covering_space_difference(12_000_000)
     @test abs(est.mean) < 4 * est.error
-    @test est.error < 3.0e-4
+    @test est.error < 1.0e-4
 end
