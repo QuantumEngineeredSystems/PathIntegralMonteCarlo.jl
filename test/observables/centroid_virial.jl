@@ -3,7 +3,8 @@
 # Takahashi-Imada fourth-order action, grand-canonical ensemble, variance reduction
 # at large M, and replica pooling.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential, observable_sample_and_derivative
+using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential, observable_sample_and_derivative, potential_and_gradient!, copy_configuration!
+using Random: Random, randn!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "replicas.jl"))
@@ -234,4 +235,105 @@ end
     d = estimate(paired)
     @test d.effective_samples >= 200
     @test abs(d.mean) < 4 * d.error
+end
+
+# The centroid virial is the conditional expectation, given the positions on the torus, of its form in the unwrapped
+# links (docs/derivations.md §9.1): the images of a link are independent given the positions, the estimator is linear
+# in the unwrapped links except for the squared winding, so it takes the mean link and adds the variance of the images to
+# the squared winding. Checked by summing over the images n ∈ {-1, 0, 1}^(d M) of the links of a path with links of
+# 0.45 L, where the images weigh as much as the link itself.
+function unwrapped_energy(V, links, x, L, λ, β, window)
+    d, M = size(links)
+    τ = β / M
+    R = [zeros(d) for _ in 1:(2M + 1)]
+    for k in 1:(2M)
+        R[k + 1] = R[k] + links[:, (k - 1) % M + 1]
+    end
+    g = zeros(d)
+    if window == 0
+        W = sum(links; dims = 2)[:, 1]
+        u = [R[k] - R[1] - (k - 1) / M * W for k in 1:M]
+        ubar = sum(u) / M
+        e = d / (2β) - sum(abs2, W) / (4λ * β^2)
+        for j in 1:M
+            v = potential_and_gradient!(g, V, x[:, j])
+            e += (v + sum((u[j] - ubar) .* g) / 2) / M
+        end
+        return e
+    end
+    # window W: d/(2Wτ) - Σ_j (R_{j+W} - R_j)·(R_{j+1} - R_j) / (4λWτ²M)
+    e = d / (2 * window * τ)
+    for j in 1:M
+        e -= sum((R[j + window] - R[j]) .* (R[j + 1] - R[j])) / (4λ * window * τ^2 * M)
+    end
+    return e
+end
+
+@testset "CentroidVirialEnergy: the mean over the images of the links, by enumeration" begin
+    M, β, λ, d = 3, 0.75, 0.5, 2
+    τ = β / M
+    L = 4.0
+    @test L ≈ 8 * sqrt(2λ * τ)
+    V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
+    x = [0.0 1.8 0.9; 0.0 0.3 -0.7]       # the first link is 0.45 L long
+    for window in (0, 2)
+        s = System(window == 0 ? V : NoPotential(); N = 1, M, β, L, λ, dim = d, seed = 1)
+        copy_configuration!(s, reshape(x, d, M, 1), [1])
+        sample = first(observable_sample_and_derivative(CentroidVirialEnergy(s; window), s, Parameter.ChemicalPotential))
+        W = window == 0 ? V : NoPotential()
+        total, norm = 0.0, 0.0
+        for n in Iterators.product(ntuple(_ -> -1:1, d * M)...)
+            links = zeros(d, M)
+            weight = 1.0
+            for j in 1:M, a in 1:d
+                Δ = x[a, j % M + 1] - x[a, j]
+                Δ -= L * round(Δ / L)
+                links[a, j] = Δ + n[(j - 1) * d + a] * L
+                weight *= exp(-links[a, j]^2 / (4λ * τ))
+            end
+            total += weight * unwrapped_energy(W, links, x, L, λ, β, window)
+            norm += weight
+        end
+        @test sample ≈ total / norm rtol = 1.0e-10
+    end
+end
+
+# Free bosons at the smallest box, L = 8√(2λτ), where a link longer than L/2 happens and a minimum-image winding
+# is wrong: with the winding of the unwrapped path the energy of a free particle is d/(2β) - |W L|²/(4λβ²) exactly
+# at every M. The positions are drawn i.i.d. from the covering space (a winding W with its Gaussian weight, a Brownian
+# bridge round it, wrapped), so that the paired difference of the estimator and of that value has no autocorrelation: it
+# has zero mean for the estimator that takes the mean over the images, and +1.1·10⁻³ (four errors of this test) for the
+# one that takes the minimum-image winding.
+@testset "CentroidVirialEnergy: free particle at the smallest box, i.i.d. paths with winding" begin
+    M, β, λ, d = 10, 0.5, 6.0596, 3
+    τ = β / M
+    σ2 = 2 * λ * τ
+    L = 8 * sqrt(σ2)
+    rng = Random.Xoshiro(7)
+    s = System(NoPotential(); N = 1, M, β, L, λ, dim = d, seed = 1)
+    e = CentroidVirialEnergy(s)
+    weights = [exp(-(W * L)^2 / (4λ * β)) for W in -6:6]
+    cw = cumsum(weights ./ sum(weights))
+    c = L^2 / (4λ * β^2)
+    r, z = parent(positions(s)), zeros(M)   # a free particle has no cache that depends on the positions
+    paired = PathIntegralMonteCarlo.BinningAccumulator()
+    for _ in 1:800_000
+        w2 = 0.0
+        for a in 1:d
+            W = (-6:6)[searchsortedfirst(cw, rand(rng))]
+            w2 += W^2
+            randn!(rng, z)
+            z .*= sqrt(σ2)
+            z .-= sum(z) / M
+            pos = rand(rng) * L
+            for j in 1:M
+                r[a, j, 1] = pos
+                pos += W * L / M + z[j]
+            end
+        end
+        push!(paired, first(observable_sample_and_derivative(e, s, Parameter.ChemicalPotential)) - (d / (2β) - c * w2))
+    end
+    est = estimate(paired)
+    @test abs(est.mean) < 4 * est.error
+    @test est.error < 3.0e-4
 end

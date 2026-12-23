@@ -117,14 +117,14 @@ Because the kinetic energy cancels without scaling coordinates across the box bo
 in periodic systems ([`NoPotential`](@ref), [`OpticalLattice`](@ref)) as well as in traps,
 without requiring confinement or a large cloud margin.
 
-The estimator is the derivative of the sampled weight with the periodic images of the links left out
-(docs/derivations.md §9.1): on a configuration in which a link has an image that weighs, its sample differs from the
-centroid derivative of [`log_weight`](@ref)`(s; about = Centre.Centroids)` by a term that vanishes with the weight of
-the images and does not depend on the interaction. That term is no bias of the mean: for free bosons at the smallest
-admitted box, `L = 8√(2λτ)`, the estimate is within 0.3 % of the exact energy, where the term itself is 2 to 11 % of it.
+Where a link has a periodic image that weighs (a link near half the box, which the admitted box `L ≥ 8√(2λτ)`
+makes rare), the estimator takes the mean over the images: given the positions on the torus the images of the links are
+independent, and the estimator is linear in the unwrapped links except for the squared winding, to which it adds the
+variance of the images (docs/derivations.md §9.1). The minimum-image winding instead has a bias of order exp(-L²/16λτ):
++1.0·10⁻³ for one free particle at `L = 8√(2λτ)`, 0.07 % of the energy. Where no image weighs the two coincide bit for bit.
 
 Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the box side satisfies
-`L ≥ 8√(2λτ)` (so single-link periodic images have negligible weight), the external
+`L ≥ 8√(2λτ)` (so the images of a typical link have negligible weight), the external
 potential implements its gradient ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), and the
 interaction is either absent, a smooth primitive pair potential implementing
 [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), or

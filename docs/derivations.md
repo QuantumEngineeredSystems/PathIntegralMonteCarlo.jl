@@ -692,26 +692,34 @@ where for a radial pair potential `U(r)` with `g_1 = U'(r)/r = pair_gradient` an
 `g_2 = U''(r) = pair_hessian`,
 `DeltaR . H_U(r) DeltaF = g_1 (DeltaR . DeltaF) + (g_2 - g_1) (DeltaR . r)(DeltaF . r) / r^2`.
 
-**Links that another image can take.** The sampled weight carries the image sum of every link,
-`rho_T(Delta) = sum_n exp(-|Delta + n L|^2 / 4 lambda tau)`, whereas the unwrapping above and the kinetic
-term of the estimator use the minimum-image link `Delta_m` alone. Under the centroid flow the unwrapped link
-becomes `Delta_m + (s - 1) a_m` with `a_m = Delta_m - W_C L / L_C`, and with `<.>_m` the average over the
-images of the link with their weights,
+**Links that another image can take.** The change of variables above integrates over unconstrained links `Delta_m` in `R^d` with the single Gaussian
+`g(Delta_m) = exp(-|Delta_m|^2 / 4 lambda tau)` of each link, the periodic positions `r_k = R_k mod L` entering only through the periodic
+potential and interaction. The energy per unwrapped path `y`,
 
-    d/dtau ln rho_T = <|Delta_m + n L|^2>_m / (4 lambda tau^2) + (normalisation),
-    d/ds   ln rho_T = -<(Delta_m + n L) . a_m>_m / (2 lambda tau).
+    f(y) = d K / (2 beta) - sum_C |W_C L|^2 / (4 lambda beta^2 l_C) + (1/M) sum [V + deltaR . grad V / 2 + ...] ,
 
-The estimator contains the term of `n = 0` of both. Per configuration it therefore differs from the
-derivative of `ln W` (the reference `E_ref` of §34) by
+with `W_C L = sum_m Delta_m` over the cycle, is a function of the links `Delta_m = Delta_m^min + n_m L` that the integration by parts above
+makes of zero excess over the energy: `<f(y)> = E` exactly. The weight on the torus is the sum over the images, `rho_T(Delta) = sum_n g(Delta + n L)`,
+so a stored configuration `x` is the wrapped image of a path `y` that it does not determine: `y` has the links `Delta_m^min + n_m L`, with the `n_m` independent
+of each other given `x` and distributed by `g(Delta_m^min + n L)`. Three estimators follow, which differ in what they do with the `n_m`.
 
-    E_ref - E = -(1 / 4 lambda tau^2 M) sum_m [ L <n>_m . (Delta_m + W_C L / L_C) + L^2 <|n|^2>_m ] ,
+1. *Minimum-image winding* (`n_m = 0`, what the estimator did until issue 333): `f(y^min)` is `f(y)` when no link of `y` is longer than `L/2` and misassigns the winding when one is.
+   For one free particle `E = d/(2 beta) - <|W|^2> L^2 / (4 lambda beta^2)` with `W` the true winding, so the bias is `(L^2 / 4 lambda beta^2) <|W|^2 - |W^min|^2>`, computed by sampling `y` from the covering space
+   (a winding with its Gaussian weight, a Brownian bridge round it). A path with a link beyond `L/2` mostly has its winding reduced by the wrapping, so the bias is positive:
+   at `L = 8 sqrt(2 lambda tau)` and `d = 3`, `+1.02e-3 +- 0.06e-3` (`M = 10`, `E = 1.55`), `+0.80e-3 +- 0.05e-3` (`M = 20`), `+0.11e-3 +- 0.02e-3` at `9 sqrt(2 lambda tau)` and `+0.01e-3 +- 0.01e-3` at `10 sqrt(2 lambda tau)`. It falls as `exp(-L^2 / 16 lambda tau)`.
+2. *Conditional expectation* (`CentroidVirialEnergy` now): `f` is linear in the links, through `deltaR_k` and the winding drift, except for `|W_C L|^2`, so `<f(y) | x>` is `f` at the mean links
+   `Delta_m^min + L <n_m>`, with the variance of the images added to the squared winding:
 
-where the sum runs over all links. This is independent of the interaction, and it vanishes with the weight of the other images of each link,
-`<n>_m ~ exp(-(L^2 - 2 L |Delta_m|) / 4 lambda tau)` per component. It reproduces the one deviation that the check
-keeps (the smallest box of issue 333: `-6.684e-4`, predicted `-6.684e-4`). Its expectation is the bias of the
-estimator in a box: only links with a component within a few `sqrt(2 lambda tau)` of `L / 2` contribute, which
-`L >= 8 sqrt(2 lambda tau)` makes rare, not impossible (§34 gives the sampled size). A configuration that the
-check arranges, and not one that the chain draws, can hold such a link in any number, which is why the check asserts that it does not.
+       <|W_C L|^2 | x> = |sum_m (Delta_m^min + L <n_m>)|^2 + L^2 sum_m Var(n_m) .
+
+   The moments are those of `image_moments`, per coordinate, and vanish with the weight of the other images, where the estimator is the one of the first item, bit for bit.
+   The windowed variant is bilinear in the links, `(R_{j+W} - R_j) . (R_{j+1} - R_j)`, in which the link `j+1` is the first link of the window, so its mean adds the variance of that one link. This is unbiased wherever `<f(y)> = E` is, because
+   `<<f(y) | x>> = <f(y)>`.
+3. *Derivative of the weight* (`E_ref` of §34, the centroid flow of the image-summed weight): the flow `y -> y + (s - 1) deltaR(y^min)` is discontinuous where a link reaches `L/2`, so the integration by parts has a boundary term
+   and `<E_ref> != E`. For one free particle `<E_ref - f(y^min)>` is `-0.047` at `L = 8 sqrt(2 lambda tau)` (`N = 1`), so `E_ref` is not an unbiased energy there. This is what the per-configuration check of §34 compares against where images do not weigh; there `E_ref = f(y^min) = <f(y) | x>`.
+
+Verification, free bosons at `L = 8 sqrt(2 lambda tau)`, `d = 3`, `M = 10`, the paired difference of the package's estimator and of `d/(2 beta) - c |W|^2` with the true winding of the same path
+(zero mean in item 2 by construction, `+1.0e-3` in item 1): see §34.
 
 **Shifted-force cutoff for primitive pair potentials (`CutoffMode.ShiftedForce`).**
 The virial and centroid virial derivations integrate by parts on `exp(-tau U(r))`. A hard
@@ -4450,11 +4458,12 @@ the image terms of the thermodynamic estimator and of the oracle are compared at
 Two things were mixed. In every cell the deviation was the same with the interaction replaced by none (the deviation with the interaction removed equals the total to $10^{-8}$ of the largest term, in the eight helium cells that admit the estimator, and the remaining pair part is $10^{-8}$ to $10^{-5}$ of it):
 it was the images of the links, which the arranged configurations held in number (links of $0.45$ to $0.55\,L$, 5 to 6.5 Å in a box of 12, from the end beads of the copied worldline), and not a term of the pair action, of its cutoff (a shifted-force potential is $C^1$, so its scale derivative has no surface term at $r_{\max}$ and the virial of
 `PrimitivePairInteraction` agrees with the independent evaluation of the flowed pair terms to $10^{-9}$), of the images of the pair separations, or of a tail correction. What remained of the pair part was the finite-difference error at the kink of the second derivative described under Tolerance. Both are removed from the check (closed bridges, a small scale step), and no estimator changed.
-(ii) Issue 333: at the smallest box that the package admits, $L = 8\sqrt{2\lambda\tau}$, a typical configuration can hold a link whose images weigh (1.3·10⁻⁵ of it in the cell of the matrix, $L = 9$, $\sqrt{2\lambda\tau} = 1.005$, one particle). The centroid virial leaves them out, and its sample differs from the centroid derivative of $\ln W$ by
-the term of §9.1, $E_{\text{ref}} - E = -\frac{1}{4\lambda\tau^2 M}\sum_m [L\langle n\rangle_m\cdot(\Delta_m + W_C L/L_C) + L^2\langle|n|^2\rangle_m]$ ($-6.684\cdot10^{-4}$ measured and predicted, 3.0 against 2.99933). The check tests this contract in two cells at the smallest box (`SMALLEST_BOX_CELLS`): the sample equals the derivative less this term to $10^{-6}$ of the largest term. That the omission is not a bias of the mean is sampled, not proved:
-for free bosons, whose energy is exact at every $M$, at $L = 8\sqrt{2\lambda\tau}$ the centroid virial minus the exact energy is $+0.0002 \pm 0.0008$ ($N = 1$, $E = 1.55$), $+0.0016 \pm 0.0015$ ($N = 2$) and $+0.0032 \pm 0.0013$ ($N = 4$, $E = 2.10$, $+2.5\sigma$, and $+0.0017 \pm 0.0009$ at $M = 20$; the term itself is $-0.047$, $-0.105$ and $-0.229$), at most $0.3\,\%$ of the energy and positive in every case, and with the term of the images added the derivative of $\ln W$ itself would be off by $2$ to $11\,\%$.
-This is consistent with the following reading, which the data support and which is not proved here: §9.1 integrates over unconstrained links $y_k$ with the weight of $n = 0$ alone, which is what the estimator evaluates, whereas the derivative of the image-summed weight is taken along a flow that the minimum-image unwrapping makes discontinuous where a link reaches $L/2$,
-so that its mean carries a boundary term. Adding the image terms to the estimator would then make it equal to that derivative per configuration and give it that mean, and the estimator keeps its form.
+(ii) Issue 333: the centroid virial took the winding of a cycle from the minimum-image links. Per configuration that is `f(y^min)`, and it differs from the centroid derivative of $\ln W$ by
+$E_{\text{ref}} - f(y^{\min}) = -\frac{1}{4\lambda\tau^2 M}\sum_m [L\langle n\rangle_m\cdot(\Delta_m + W_C L/L_C) + L^2\langle|n|^2\rangle_m]$ (measured and predicted $-6.684\cdot10^{-4}$ in the cell of the issue, $L = 9$, $\sqrt{2\lambda\tau} = 1.005$), which is the images of the links.
+That is a difference from the derivative of the weight, which is not an unbiased energy there (§9.1, item 3), and it is not what matters. What matters is the mean: with the minimum-image winding the estimator had a bias of $+1.02\cdot10^{-3}\pm0.06\cdot10^{-3}$ for one free particle at $L = 8\sqrt{2\lambda\tau}$,
+$M = 10$ (0.07 % of $E$), by exact sampling of the covering space, and the chain data at $N = 1, 2, 4$ agreed in sign and size (§9.1, item 1). The estimator now takes the conditional expectation over the images (item 2), and nothing else changed where the images vanish.
+The check tests it by enumeration over the images of a path with a link of $0.45\,L$ (`test/observables/centroid_virial.jl`: the sample equals the sum over $n\in\{-1,0,1\}^{dM}$ of the weighted unwrapped energy, to $10^{-10}$, for the full estimator with a periodic potential and for the windowed one),
+and statistically by i.i.d. covering-space sampling. The per-configuration comparison with the derivative of $\ln W$ is therefore made only where no link has an image that weighs (`image_excess`, asserted for every arranged cell); it should not be made against the derivative restricted to a winding sector, which is not a flow of the estimator either.
 **Known and not tested.** (iii) `ThermodynamicEnergy` of the inverse-square interaction differs from the $\tau$ derivative of $\ln W$ by $5\cdot10^{-6}$ of the energy on a configuration whose exchange link passes through another worldline
 (a weight of $e^{-67}$, never sampled); the pair-action derivative agrees with a difference of the pair action to $10^{-10}$ on links of sampled length, and the cause on this link was not investigated. The arranged
 configurations keep the links of a cycle off the other worldlines, so this is not tested.
