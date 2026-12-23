@@ -175,15 +175,6 @@ end
 # calls the same bodies without the check, which its own control flow makes true.
 
 """
-    Solo
-
-The execution context of a move run by one thread on the whole of its system: the host. It is
-threaded through `step!`, `select_and_step!`, `attempt!` and `propose!` so that the lanes of a
-workgroup can take its place.
-"""
-struct Solo end
-
-"""
     Plan
 
 What [`propose!`](@ref) returns: whether the proposal is possible ([`is_possible`](@ref)), its log
@@ -233,7 +224,7 @@ function log_acceptance(plan::Plan)
 end
 
 """
-    propose!(move::AbstractMove, s::System, ctx::Solo) -> Plan
+    propose!(move::AbstractMove, s::System, ctx::Lanes) -> Plan
 
 Propose `move` on `s` in the execution context `ctx` without deciding it: draw from the
 generator of `s`, stage the proposal in its scratch and return the [`Plan`](@ref) with the log
@@ -297,18 +288,23 @@ end
 release!(::AbstractMove, ::System, ::Plan) = nothing
 
 """
-    attempt!(move::AbstractMove, s::System, ctx::Solo) -> Bool
+    attempt!(move::AbstractMove, s::System, ctx::Lanes) -> Bool
 
 One Metropolis attempt of `move` on `s`: [`propose!`](@ref), then one uniform of the generator
 of `s` decides (none for an attempt the move refuses), then [`accept!`](@ref) or
-[`reject!`](@ref). Returns whether the proposal was accepted. The lifted
-[`EventChainDisplace`](@ref) has its own method.
+[`reject!`](@ref). Returns whether the proposal was accepted. The decision and the finishing of
+the proposal run on one lane ([`once`](@ref)). The lifted [`EventChainDisplace`](@ref) has its
+own method.
 """
-@inline function attempt!(move::AbstractMove, s::System, ctx::Solo)
+@inline function attempt!(move::AbstractMove, s::System, ctx::Lanes)
     plan = propose!(move, s, ctx)
     plan.possible || return false   # nothing is staged, and no uniform is drawn
-    accepted = metropolis(s.rng, plan.logratio)
-    accepted ? accept_staged!(move, s, plan) : reject_staged!(move, s, plan)
+    accepted = once(ctx, false) do
+        metropolis(s.rng, plan.logratio)
+    end
+    once(ctx) do
+        accepted ? accept_staged!(move, s, plan) : reject_staged!(move, s, plan)
+    end
     return accepted
 end
 
