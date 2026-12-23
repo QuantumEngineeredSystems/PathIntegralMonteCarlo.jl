@@ -3637,6 +3637,22 @@ against exact finite-M references; 2- and 3-boson `HarmonicInteraction` (canonic
 `GrandCanonical`) against exact finite-M references; ring-trap P(G) and `GreensFunction` (with
 end regrowth), and free-torus `CondensateFraction`, `OneBodyDensityMatrix` and `RegionDensityMatrix`.
 
+### 23.1 Centroid virial energy under the three actions
+
+For any action whose potential term is $\tau\sum_j [c_j V + d_j\tau^2\lambda(\ldots)]$ with the slice weights $(c_j, d_j)$ of `action_slice_weights` ($(1, 0)$ for `Primitive`, $(1, 1/12)$ for
+`TakahashiImada`, $(2/3, 2\alpha/9)$ on odd and $(4/3, 2(1 - \alpha)/9)$ on even slices for `Chin`), the centroid flow $R_k \to R_k + \epsilon\,\delta R_k$ of §9.1 has a divergence and a kinetic derivative that
+do not depend on the action, so the identity
+$$E_{\mathrm{cvir}} = -\frac1M\Big[\partial_\tau \ln W + \frac{\partial_\epsilon \ln W + J}{2\tau}\Big], \qquad J = d(NM - K),$$
+holds per configuration, and only the potential and force terms of $\partial_\tau\ln W$ and $\partial_\epsilon \ln W$ differ. With $g = \nabla V$, $H$ the Hessian of $V$ and $G = |g|^2$,
+$$\partial_\tau(\tau U_j) = c_j V + 3 d_j\tau^2\lambda G, \qquad \partial_\epsilon(\tau U_j) = \tau\big[c_j\,\delta R\cdot g + 2 d_j\tau^2\lambda\,g\cdot H\,\delta R\big],$$
+so the bead term of the estimator is
+$$c_j V + \tfrac{c_j}{2}\,\delta R\cdot g + d_j\tau^2\lambda\,(3G + \delta R\cdot H g).$$
+With coupled pair forces the bead holds $c_j(V + \delta R\cdot g/2)$ and the slice carries $\tau^2\lambda\,d_j\,[3\sum_p|F_p|^2 + Q_j]$, $Q_j = \sum_p \delta R_p\cdot\partial_\epsilon F_p$ as in §9.1, and a pair bead term is weighted by $c_j$ as
+in `VirialEnergy`; the link of an exact propagator carries no weight. $\sum_j c_j = M$ for even $M$, so the constant self-energy enters as $N M v_{\mathrm{self}}$. This is the form of the virial bead
+term of §23 with the bead position replaced by $\delta R$. The three actions are three sets of $(c_j, d_j)$ of one formula (`centroid_virial_potential`, `centroid_force_virial`), and the same holds for the window of ADR 0117,
+where only the displacement $\delta R^{(W)}$ and the kinetic term differ. The coupling derivatives of the estimator follow the same weights (§33). Validated by the exact finite-$M$ energy of the trapped harmonic pair under `Chin`
+(§23, transfer matrix) at full cycle and at windows $1$, $3$ and $M$, and by the per-configuration identity above against $\partial_\tau$ and $\partial_\epsilon$ of `log_weight` in the derivative matrix (§34).
+
 ## 24. Chains side by side (`Chains`)
 
 A `Chains` batch runs R chains of one setup at once, on CPU threads or one GPU work-item per

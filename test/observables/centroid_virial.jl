@@ -110,6 +110,21 @@ end
     @test abs(ec_ti.mean - et_ti.mean) < 4 * hypot(ec_ti.error, et_ti.error)
 end
 
+@testset "CentroidVirialEnergy under Chin: two weight sets of one formula, α = $α" for α in (0.0, 0.3)
+    # Two bosons with HarmonicInteraction (coupled pair forces) against the exact finite-M energy of the Chin action
+    β, M, κ = 3.0, 6, 1.5
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed = 2391, initial_extent = 2.0)
+    Et, Ec = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s)); thermalisation = 30_000, steps = 800_000)
+    exact = chin_energy_2(β, M, 2, α; κ, bosons = true)
+    @info "Chin centroid virial, pair in a trap" α exact Et = estimate(Et) Ec = estimate(Ec)
+    @test agrees(estimate(Et), exact)
+    @test agrees(estimate(Ec), exact)
+    # Two ideal bosons in the trap (the bead term alone, no coupled forces)
+    s0 = System(HarmonicTrap(1.0); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed = 2392, initial_extent = 2.0)
+    E0, = sample!(s0, canonical_moves(s0), (CentroidVirialEnergy(s0),); thermalisation = 30_000, steps = 600_000)
+    @test agrees(estimate(E0), chin_energy_2bosons(β, M, 2, α))
+end
+
 @testset "CentroidVirialEnergy: periodic optical lattice (Primitive and TakahashiImada) and variance reduction" begin
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
     # Primitive at M = 64: VirialEnergy is unavailable, CentroidVirialEnergy cuts error dramatically.

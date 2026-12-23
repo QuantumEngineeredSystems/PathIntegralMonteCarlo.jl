@@ -117,11 +117,6 @@ function sum_pair_link_derivatives(s::System, mixed::Bool)
     end
 end
 
-# Weight (c_j, d_j) of slice j for the potential and force terms of any action.
-@inline action_slice_weights(::Primitive, ::Int) = (1.0, 0.0)
-@inline action_slice_weights(::TakahashiImada, ::Int) = (1.0, 1 / 12)
-@inline action_slice_weights(a::Chin, j::Int) = slice_weights(a, j)
-
 # Coupled-force term Σ_j d_j (2 Σ_p F_{p,j} ⋅ ∂_θ F_{p,j}) on slice j for Parameter.Potential.
 function coupled_potential_force_dot(s::System, j::Int)
     load_forces!(s, j)
@@ -684,14 +679,15 @@ function add_centroid_pair_virial_derivatives(s::System, delta::AbstractArray{Fl
         total += factor * acc
     else
         @inbounds for j in 1:M # bounds: delta checked above; s.r by System shape invariant
-            total += centroid_pair_virial_bead_derivative(U, s.r, delta, p, q, j, dim, L, invL, τ, λ)
+            total += slice_position_weight(s, j) * centroid_pair_virial_bead_derivative(U, s.r, delta, p, q, j, dim, L, invL, τ, λ)
         end
     end
     return total
 end
 
 # Explicit derivative ∂_θ E_cvir, assuming `delta` holds the current configuration's centroid
-# displacements populated by `centroid_virial_energy`.
+# displacements populated by `centroid_virial_energy`. The slice weights (c_j, d_j) of the action
+# are the only place that the action enters (docs/derivations.md §23.1).
 function centroid_virial_energy_parameter_derivative(delta::AbstractArray{Float64, 3}, s::System, parameter::Parameter.T)
     parameter == Parameter.ChemicalPotential && return 0.0
     n, M, dim = nparticles(s), s.M, s.dim
@@ -699,60 +695,42 @@ function centroid_virial_energy_parameter_derivative(delta::AbstractArray{Float6
     checkbounds(delta, 1:dim, 1:M, 1:n)
     total = 0.0
     if parameter == Parameter.Potential
-        if s.action isa Primitive
-            dg = s.work.gradient
-            @inbounds for j in 1:M, p in 1:n # bounds: delta checked above; s.r, dg by System shape invariant
-                dv = potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
+        dg = s.work.gradient
+        dF = s.work.slice
+        g = view(dF, :, 1)   # the gradient itself, where the bead term needs it (not with coupled forces)
+        H = s.work.hessian
+        @inbounds for j in 1:M # bounds: delta checked above; s arrays by System shape invariant
+            c, d = action_slice_weights(s.action, j)
+            for p in 1:n
+                x = view(s.r, :, j, p)
+                dv = potential_and_gradient_parameter_derivative!(dg, s.potential, x)
                 dR_dg = 0.0
                 for a in 1:dim
                     dR_dg += delta[a, j, p] * dg[a]
+                    coupled_forces(s) && (dF[a, p] = dg[a])
                 end
-                total += dv + 0.5 * dR_dg
-            end
-            return total / M
-        end
-        # TakahashiImada (Chin is rejected at CentroidVirialEnergy construction)
-        if coupled_forces(s)
-            dg = s.work.gradient
-            dF = s.work.slice
-            c_ti = s.τ^2 * s.λ / 12
-            @inbounds for j in 1:M # bounds: delta checked above; s arrays by System shape invariant
-                for p in 1:n
-                    dv = potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
-                    dR_dg = 0.0
+                total += c * (dv + 0.5 * dR_dg)
+                if d != 0.0 && !coupled_forces(s)
+                    potential_and_gradient!(g, s.potential, x)
+                    hessian!(H, s.potential, x)
+                    Gdot, dR_Hdg, dR_dHg = 0.0, 0.0, 0.0
                     for a in 1:dim
-                        dR_dg += delta[a, j, p] * dg[a]
-                        dF[a, p] = dg[a]
+                        Gdot += g[a] * dg[a]
+                        for b in 1:dim
+                            dR_Hdg += delta[a, j, p] * H[a, b] * dg[b]
+                        end
                     end
-                    total += dv + 0.5 * dR_dg
+                    hessian_parameter_derivative!(H, s.potential, x)
+                    for a in 1:dim, b in 1:dim
+                        dR_dHg += delta[a, j, p] * H[a, b] * g[b]
+                    end
+                    total += d * s.τ^2 * s.λ * (6.0 * Gdot + dR_Hdg + dR_dHg)
                 end
+            end
+            if d != 0.0 && coupled_forces(s)
                 load_forces!(s, j)
-                total += c_ti * centroid_coupled_slice_derivative(s, delta, dF, j, true)
+                total += d * s.τ^2 * s.λ * centroid_coupled_slice_derivative(s, delta, dF, j, true)
             end
-            return total / M
-        end
-        g = s.work.gradient
-        dg = view(s.work.slice, :, 1)
-        H = s.work.hessian
-        c_ti = s.τ^2 * s.λ / 12
-        @inbounds for j in 1:M, p in 1:n # bounds: delta checked above; s arrays by System shape invariant
-            x = view(s.r, :, j, p)
-            dv = potential_and_gradient_parameter_derivative!(dg, s.potential, x)
-            potential_and_gradient!(g, s.potential, x)
-            hessian!(H, s.potential, x)
-            Gdot, dR_dg, dR_Hdg, dR_dHg = 0.0, 0.0, 0.0, 0.0
-            for a in 1:dim
-                Gdot += g[a] * dg[a]
-                dR_dg += delta[a, j, p] * dg[a]
-                for b in 1:dim
-                    dR_Hdg += delta[a, j, p] * H[a, b] * dg[b]
-                end
-            end
-            hessian_parameter_derivative!(H, s.potential, x)
-            for a in 1:dim, b in 1:dim
-                dR_dHg += delta[a, j, p] * H[a, b] * g[b]
-            end
-            total += dv + 6.0 * c_ti * Gdot + 0.5 * dR_dg + c_ti * (dR_Hdg + dR_dHg)
         end
         return total / M
     end
@@ -762,11 +740,12 @@ function centroid_virial_energy_parameter_derivative(delta::AbstractArray{Float6
     end
     if coupled_forces(s)
         dF = s.work.slice
-        c_ti = s.τ^2 * s.λ / 12
         for j in 1:M
+            _, d = action_slice_weights(s.action, j)
+            d == 0.0 && continue
             load_forces!(s, j)
             fill_interaction_force_derivative!(dF, s, j)
-            total += c_ti * centroid_coupled_slice_derivative(s, delta, dF, j, false)
+            total += d * s.τ^2 * s.λ * centroid_coupled_slice_derivative(s, delta, dF, j, false)
         end
     end
     return total / M

@@ -66,7 +66,6 @@ const REFUSALS = (
     ("a rotation needs at least two dimensions", "physical: the rotational superfluid fraction needs two axes"),
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("ContactPropagator has a discontinuity", "physical: the table cut at rmax = 1.5 of the matrix jumps, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it"),
-    ("the centroid virial estimator is not supported for the Chin action", "debt: no centroid flow under Chin (#323 item 2)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "LiebLinigerInteraction: debt, its gradients are on b7-lieb-liniger-reference; EwaldDipolarInteraction with rcore > 0: physical, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: HardRodInteraction and InverseSquarePropagator have no derivative of their pair gradients with respect to the parameter (#323 item 2)"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
