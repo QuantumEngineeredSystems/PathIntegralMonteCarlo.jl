@@ -3,7 +3,7 @@
 # move acts in, a proposal that is rejected leaves the system as it was, and a proposal that is
 # accepted is what the driver `attempt!` makes of an accepted attempt from the same generator.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: Solo, Plan, attempt!, propose!, accept!, reject!, check_invariants, worm_state, is_applicable
+using PathIntegralMonteCarlo: Solo, Plan, attempt!, propose!, accept!, reject!, log_ratios, check_invariants, worm_state, is_applicable
 
 # helium in the primitive approximation of the Aziz potential: bead terms
 const BEAD_TERM = PrimitivePairInteraction(AzizPotential(); rmax = 3.5)
@@ -56,6 +56,8 @@ end
             # reject: the configuration and every cache are as they were
             plan = propose!(move, s)
             @test plan isa Plan
+            ratios = log_ratios(move, s, plan)
+            @test (isnan(ratios.target) && isnan(ratios.proposal)) || !isnan(ratios.target + ratios.proposal)
             reject!(move, s, plan)
             @test snapshot(s) == before
             @test check_invariants(s)

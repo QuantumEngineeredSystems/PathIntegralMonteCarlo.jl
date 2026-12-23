@@ -1606,16 +1606,18 @@ function chain_end(s::System, k::Int, jm::Int)
     return view(s.r, :, j, p)
 end
 
-# the two chains of an exchange: `m` links from slice `j0` of particles `n1` and `n2`
+# the two chains of an exchange: `m` links from slice `j0` of particles `n1` and `n2`, and
+# ln Σ(n₁) - ln Σ′(n₁), the part of the log ratio that the choice of the partner contributes
 struct ExchangeData
     n1::Int
     n2::Int
     j0::Int
     m::Int
+    log_partners::Float64
 end
 
 function propose!(move::Permute, s::System)
-    nparticles(s) >= 2 || return refused(ExchangeData(0, 0, 0, 0))
+    nparticles(s) >= 2 || return refused(ExchangeData(0, 0, 0, 0, 0.0))
     rng, w = s.rng, s.work
     m = clamp(move.slices, 2, s.M - 1)
     choice_rng = choice_stream(s)
@@ -1628,12 +1630,12 @@ function propose!(move::Permute, s::System)
     # the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or
     # the reverse move could not choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1)
     R_partner = partner_cutoff(s, t, move.cutoff)
-    squared_distance(x1, E1, s.L) <= R_partner * R_partner || return refused(ExchangeData(n1, 0, j0, m))
+    squared_distance(x1, E1, s.L) <= R_partner * R_partner || return refused(ExchangeData(n1, 0, j0, m, 0.0))
     ncand = collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
-    ncand == 0 && return refused(ExchangeData(n1, 0, j0, m))
+    ncand == 0 && return refused(ExchangeData(n1, 0, j0, m, 0.0))
     maxw, total = normalise_weights!(w.logweights, ncand)
     n2 = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
-    n2 == n1 && return refused(ExchangeData(n1, n2, j0, m))
+    n2 == n1 && return refused(ExchangeData(n1, n2, j0, m, 0.0))
     logΣ = maxw + log(total)
 
     # Σ′(n₁): the exchange leaves the set of partners unchanged
@@ -1668,7 +1670,7 @@ function propose!(move::Permute, s::System)
         end
     end
 
-    return Plan(ExchangeData(n1, n2, j0, m), logratio)
+    return Plan(ExchangeData(n1, n2, j0, m, logΣ - logΣ′), logratio)
 end
 
 commit!(::Permute, s::System, plan::Plan{ExchangeData}) = commit_permute!(s, plan.data.n1, plan.data.n2, plan.data.j0, plan.data.m)
@@ -2507,10 +2509,11 @@ struct SwapData
     j::Int
     m::Int
     g::Int
+    log_partners::Float64   # ln Σ - ln Σ′
 end
 
 function propose!(move::Swap, s::System)
-    nparticles(s) >= 2 || return refused(SwapData(0, 0, 0, 0, 0))
+    nparticles(s) >= 2 || return refused(SwapData(0, 0, 0, 0, 0, 0.0))
     rng, w = s.rng, s.work
     m = clamp(move.slices, 1, s.M - 1)
     p, j, g = worm_state(s)
@@ -2521,14 +2524,14 @@ function propose!(move::Swap, s::System)
     # the candidates are those whose α lies within R of the head
     R_partner = partner_cutoff(s, t, move.cutoff)
     ncand = collect_partner_candidates!(s, xh, jm, t, R_partner, p, 0, 0)
-    ncand == 0 && return refused(SwapData(p, 0, j, m, g))
+    ncand == 0 && return refused(SwapData(p, 0, j, m, g, 0.0))
     maxw, total = normalise_weights!(w.logweights, ncand)
     d = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
     logΣ = maxw + log(total)
 
     # the reverse chooses the old head, whose chain ends on α_d in the new configuration
     xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
-    squared_distance(xδ, Eα, s.L) <= R_partner * R_partner || return refused(SwapData(p, d, j, m, g))
+    squared_distance(xδ, Eα, s.L) <= R_partner * R_partner || return refused(SwapData(p, d, j, m, g, 0.0))
 
     # Σ′ around the new head δ, with the old head in slot 1
     @inbounds w.logweights[1] = free_log_propagator(s, xδ, Eα, t) # bounds: capacity ≥ N ≥ 2
@@ -2552,7 +2555,7 @@ function propose!(move::Swap, s::System)
         end
     end
 
-    return Plan(SwapData(p, d, j, m, g), logratio)
+    return Plan(SwapData(p, d, j, m, g, logΣ - logΣ′), logratio)
 end
 
 commit!(::Swap, s::System, plan::Plan{SwapData}) = commit_swap!(s, plan.data.p, plan.data.d, plan.data.j, plan.data.m, plan.data.g)
