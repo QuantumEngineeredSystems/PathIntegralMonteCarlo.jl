@@ -173,28 +173,37 @@ end
 # every lane in the same order, so every barrier is unconditional.
 @inline function PathIntegralMonteCarlo.lane_for(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
     for i in wg.lane:W:n
-        f(i)
+        @inline f(i)
     end
     @synchronize()
     return nothing
 end
 
-# Lane `l` of the `W` evaluates the partial sums `v ≡ l (mod W)` into `smem[v]`, then the lanes
-# halve the `V` partial sums as `Solo` does, so the result is bit-identical to it.
+# Lane `l` of the `W` evaluates the partial sums `v ≡ l (mod W)` into `smem[v]` and halves them
+# as `Solo` does. The halving levels `k ≥ W` pair `v` with `v + k ≡ v (mod W)`, entries of the
+# same lane, so they need no barrier; the levels `k < W` cross lanes. The result is bit-identical
+# to `Solo`, with `log2(W) + 2` barriers whatever the number of terms.
 @inline function lane_reduce(f::F, wg::WorkgroupScratch{W}, total::Int) where {F, W}
     V = PathIntegralMonteCarlo.lane_count(total)
     smem = wg.smem
     for v in wg.lane:W:V
         t = 0.0
         for idx in v:V:total
-            t += f(idx)
+            t += @inline(f(idx))
             t == -Inf && break
         end
         # bounds: v ∈ 1:V ≤ MAX_LANES = length(smem)
         @inbounds smem[v] = t
     end
-    @synchronize()
     k = V >> 1
+    while k >= W
+        for v in wg.lane:W:k
+            # bounds: v + k ≤ V ≤ MAX_LANES
+            @inbounds smem[v] += smem[v + k]
+        end
+        k >>= 1
+    end
+    @synchronize()
     while k >= 1
         for v in wg.lane:W:k
             # bounds: v + k ≤ V ≤ MAX_LANES
@@ -215,7 +224,7 @@ end
 
 @inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch, m::Int, n::Int) where {F}
     (m < 1 || n < 1) && return 0.0
-    return lane_reduce(idx -> f((idx - 1) ÷ n + 1, (idx - 1) % n + 1), wg, m * n)
+    return lane_reduce(idx -> @inline(f((idx - 1) ÷ n + 1, (idx - 1) % n + 1)), wg, m * n)
 end
 
 @inline broadcast_value(wg::WorkgroupScratch, v::Int) = lane_broadcast(wg, v)
@@ -228,12 +237,12 @@ end
 # `f` runs on lane 1; the barrier after the broadcast keeps the next broadcast from overwriting
 # a slot that a slow lane has not read yet.
 @inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch, init::T) where {F, T}
-    r = broadcast_value(wg, wg.lane == 1 ? f()::T : init)
+    r = broadcast_value(wg, wg.lane == 1 ? (@inline f())::T : init)
     @synchronize()
     return r
 end
 @inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch) where {F}
-    wg.lane == 1 && f()
+    wg.lane == 1 && @inline f()
     @synchronize()
     return nothing
 end
@@ -1526,7 +1535,6 @@ end
 # A move written against the lane primitives runs as it is, with the workgroup as its context.
 @inline function step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch)
     PathIntegralMonteCarlo.step!(move, s, tune, wg)
-    @synchronize()
     return nothing
 end
 

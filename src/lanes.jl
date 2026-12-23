@@ -29,9 +29,10 @@ Solo(s::System) = Solo(s.work.lane_partials)
 # largest `lanes_per_chain` of a workgroup.
 const MAX_LANES = 64
 
-# The partial sums of a reduction over `n ≥ 1` terms: the power of two that holds `n` terms, at
-# most MAX_LANES. Term `i` belongs to partial sum `mod1(i, lane_count(n))`.
-@inline lane_count(n::Int) = n <= 1 ? 1 : min(MAX_LANES, 1 << (64 - leading_zeros(n - 1)))
+# The number of partial sums of a reduction over `n` terms: the power of two that holds `n / 4`
+# terms at least, at most MAX_LANES, so that a partial sum adds up to four terms in a row before
+# the halving; 1 for `n ≤ 4`. Term `i` belongs to the partial sum `mod1(i, lane_count(n))`.
+@inline lane_count(n::Int) = n <= 4 ? 1 : min(MAX_LANES, 1 << (64 - leading_zeros(cld(n, 4) - 1)))
 
 """
     lane_for(f, ctx, n)
@@ -53,8 +54,8 @@ end
 
 The sum of `f(i)` over `i` in `1:n`, or of `f(i, k)` over `i` in `1:m`, `k` in `1:n` in the
 order `(i - 1) * n + k`, the same on every context: term `t` of `T` goes to the partial sum
-`mod1(t, V)` with `V = lane_count(T)`, added in increasing `t`, and the `V` partial sums are
-combined by halving: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. The result is bit-identical
+`mod1(t, V)` with `V = lane_count(T)` (the power of two that holds `T / 4` terms, at most 64),
+added in increasing `t`, and the `V` partial sums are combined by halving: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. The result is bit-identical
 for `Solo` and a workgroup of any width up to 64, and every lane gets it. A term of `-Inf`
 makes the sum `-Inf` and may end the evaluation of the other terms, so `f` must not write what
 the move needs after a `-Inf` sum; `f` is evaluated by lanes in parallel and must not write

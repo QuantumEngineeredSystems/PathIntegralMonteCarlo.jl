@@ -2,12 +2,13 @@ using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: Solo, lane_for, lane_sum, once, barrier
 
 # The order of `lane_sum` written out from its definition (docs/architecture/decisions/0136-lane-primitives.md):
-# term t of T goes to partial sum mod1(t, V), V the power of two that holds T terms, at most 64,
-# added in increasing t; the V partial sums are halved: q[v] += q[v + k] for k = V/2, ..., 1.
+# term t of T goes to partial sum mod1(t, V), V = 1 for T ≤ 4 and otherwise the power of two that
+# holds T/4 terms, at most 64, added in increasing t; the V partial sums are halved:
+# q[v] += q[v + k] for k = V/2, ..., 1.
 function ordered_sum(terms::Vector{Float64})
     T = length(terms)
     T == 0 && return 0.0
-    V = min(64, nextpow(2, T))
+    V = T <= 4 ? 1 : min(64, nextpow(2, cld(T, 4)))
     q = zeros(V)
     for t in 1:T
         v = mod1(t, V)
@@ -28,7 +29,7 @@ end
     ctx = Solo(s)
     # terms of very different size, so that another order of the additions changes the bits
     term(t) = sinpi(0.37t) * 10.0^(3 * (t % 5) - 6) + cospi(0.11t)
-    for n in (0, 1, 2, 3, 5, 8, 17, 63, 64, 65, 100, 1000)
+    for n in (0, 1, 2, 3, 4, 5, 8, 9, 17, 63, 64, 65, 100, 256, 257, 1000)
         terms = [term(t) for t in 1:n]
         @test lane_sum(t -> terms[t], ctx, n) === ordered_sum(terms)
         for m in (1, 3, 8)

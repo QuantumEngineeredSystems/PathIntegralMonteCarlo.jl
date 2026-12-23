@@ -298,13 +298,11 @@ own method.
 @inline function attempt!(move::AbstractMove, s::System, ctx::Lanes)
     plan = propose!(move, s, ctx)
     plan.possible || return false   # nothing is staged, and no uniform is drawn
-    accepted = once(ctx, false) do
-        metropolis(s.rng, plan.logratio)
-    end
-    once(ctx) do
+    return once(ctx, false) do
+        accepted = metropolis(s.rng, plan.logratio)
         accepted ? accept_staged!(move, s, plan) : reject_staged!(move, s, plan)
+        accepted
     end
-    return accepted
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1588,33 +1586,41 @@ struct WindowData
 end
 
 function propose!(move::Reshape, s::System, ctx::Lanes)
-    nparticles(s) >= 1 || return refused(ctx, s, WindowData(0, 0, 0))
+    nparticles(s) >= 1 || return refused(ctx, s, WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
     w = s.work
-    m, p0, j0 = once(ctx, (0, 0, 0)) do
+    # one lane draws and stages everything that is serial: the window, its bridge and potential,
+    # and the particles that the pair sum visits
+    (present, m, p0, j0), (logratio,) = once(ctx, ((0, 0, 0, 0), (0.0,))) do
         choice_rng = choice_stream(s)
         links = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
         particle = rand(choice_rng, 1:nparticles(s))
         slice = rand(choice_rng, 1:s.M)
-        (links, particle, slice)
+        if window_present(s, particle, slice, links)
+            old, new = w.old_a, w.bridge_a
+            gather_chain!(old, s, particle, slice, links)
+            propose_bridge!(s, new, view(old, :, 1), view(old, :, links + 1), links)
+            lr = interior_potential_change!(w.pot_a, s, new, particle, slice, links) + force_change_placed(s, new, particle, slice, 2:links)
+            if interacting(s.interaction)
+                mark_near!(s, view(old, :, 1), links, new, old)
+                bead_terms!(s, new, slice, links, 1)
+            end
+            ((1, links, particle, slice), (lr,))
+        else
+            ((0, links, particle, slice), (0.0,))
+        end
     end
-    window_present(s, p0, j0, m) || return refused(ctx, s, WindowData(p0, j0, m))
-    old, new = w.old_a, w.bridge_a
-    logratio = once(ctx, 0.0) do
-        gather_chain!(old, s, p0, j0, m)
-        propose_bridge!(s, new, view(old, :, 1), view(old, :, m + 1), m)
-        interior_potential_change!(w.pot_a, s, new, p0, j0, m) + force_change_placed(s, new, p0, j0, 2:m)
-    end
+    present == 1 || return refused(ctx, s, WindowData(p0, j0, m))
     pairs = interacting(s.interaction) ? window_pair_change(ctx, s, p0, j0, m) : 0.0
     return Plan(ctx, s, WindowData(p0, j0, m), logratio + pairs)
 end
 
+# The pair action that the reshaped window `bridge_a` adds to the one of the window `old_a`, over
+# the particles that `mark_near!` listed near the two: the sum over links i and listed particles
+# k of the new term minus the old one, in the order of `lane_sum`. The new link writes layer 1 of
+# `pair_trial`, a listed particle that is skipped gets zero there.
 function window_pair_change(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
     w = s.work
-    old, new = w.old_a, w.bridge_a
-    once(ctx) do
-        mark_near!(s, view(old, :, 1), m, new, old)
-        bead_terms!(s, new, j0, m, 1)
-    end
+    new = w.bridge_a
     cached, open = pair_cached(s), worm_open(s)
     near, trial = w.near, w.pair_trial
     return lane_sum(ctx, m, w.nnear[]) do i, k
