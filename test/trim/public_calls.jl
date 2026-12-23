@@ -360,7 +360,7 @@ for (specified, dim, U) in specified_cases
     if PathIntegralMonteCarlo.has_parameter_derivative(U)
         PathIntegralMonteCarlo.pair_action_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
         PathIntegralMonteCarlo.has_pair_action_mixed_derivative(U) && PathIntegralMonteCarlo.pair_action_mixed_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
-        PathIntegralMonteCarlo.pair_gradient_parameter_derivative(U, 0.5)
+        has_gradient(U) && PathIntegralMonteCarlo.pair_gradient_parameter_derivative(U, 0.5)
         PathIntegralMonteCarlo.interaction_self_energy_parameter_derivative(U)
     end
     interaction_range(U), is_exact_propagator(U)
