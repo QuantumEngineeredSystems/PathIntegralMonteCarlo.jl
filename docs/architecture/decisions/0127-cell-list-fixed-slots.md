@@ -45,8 +45,8 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    count instead, and a positive count pins it, which bounds the memory of the list). A worldline
    that finds its cell full is not stored: it is counted in `spilled`, `slot[p]` is 0, and
    `cells_ready(s)` is false. **Every query decides cells or scan at the moment it runs**
-   (`mark_within!`, `collect_partner_candidates!`, `pair_histogram_uses_cells`, and
-   `ec_find_partner` once per partner search, so that the spill of a worldline moved by a chain
+   (`mark_within!`, `collect_partner_candidates!`, the pair sweep, and
+   `ec_find_partner` once per partner search, all through `cell_window`, so that the spill of a worldline moved by a chain
    is seen by the next search; an earlier version read the flag once per attempt and missed the
    spilled worldlines, a bias that the test of `test/moves/cell_list_spill.jl` catches). The two
    paths return the same sets, so nothing is truncated and nothing throws in a query or a write.
@@ -88,6 +88,29 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    counted in the window of the reach alone, from the occupancy, so that the dense core of a trap
    counts as it is (the Gaussian trap with the mean occupancy chose cells where the scan was 3 times
    faster). The count is skipped when four times the mean occupancy is still cheaper than the scan.
+   **One entry point.** The four kinds of query take their decision from `cell_window` and from no other
+   place: the near list of a move, the partner candidates, the event-chain slab walk and the pair
+   histogram. The slab is a directed window (`QueryKind.Slab`: the transverse window by `nc` cells
+   along the move, each cell once even when the window is wider than the grid, `ec_collect_slab!`
+   spanning the clipped axes; the decision uses the mean occupancy, which is the whole window of a
+   system without an external potential, the only one the event chain accepts). The histogram is a
+   sweep over all worldlines in one of two loop orders (by worldline, which lists the candidates of
+   each, or by slice over all pairs), which is the one thing that does not fit a per-query
+   decision: the sweep takes the worldline order when most of the decisions at the centre beads take
+   the cells, and inside it a worldline whose decision is the scan lists all later ones. The smallest
+   shared piece is therefore the decision function; the loop order of the histogram is decided once
+   per call from its per-worldline decisions. `query_paths(s)` reports, per kind, how many queries the
+   cells and the scan answered since `reset_query_paths!(s)` (one increment per query; the allocation
+   gate and the timings include it), so that a silent fallback to the scan is visible.
+   **Constants.** The cost of a cell test and of a slot read (2 and 2 in units of one scan element of
+   about 3 ns; 8 ns and 7 ns measured) and of a partner slot (6: the candidate reads the bead of the
+   slice) are calibrated on He-4 at N = 1024 to 8192 on the nodes of the cluster, and on the
+   Gaussian trap. They decide only which path answers: `System(...; cell_path = CellPath.Cells)` pins
+   the cells whenever they are ready, `CellPath.Scan` never reads them, and
+   `test/moves/cell_path_pinned.jl` makes the same chain bit for bit with `Auto`, `Cells` and `Scan` (near
+   lists and partners are sorted ascending), the same pair-correlation as a brute-force count on each,
+   and runs the event chain, whose candidate order differs between the slabs and the scan so that
+   only its statistics and the hard cores can be compared, on each.
    **Per-cell bound.** A cell is read when its nearest point is within `reach + cell_radius[idx]`
    of the point, `cell_radius` the largest bound among the worldlines stored in it (issue #325
    item 2): a cell of compact worldlines is rejected without reading its slots, so one extended

@@ -14,36 +14,19 @@
 # Every result is one line `result<TAB>workload<TAB>N<TAB>key<TAB>value`.
 using PathIntegralMonteCarlo
 using PathIntegralMonteCarlo: observe!
-using Random: Random
 
 include(joinpath(@__DIR__, "large_n_common.jl"))
 
-# The queries a sweep makes, sampled on the current configuration: the near query of `Displace`
-# (reach: the step plus the worldline bound), of `Reshape` (the radius of the window) and the partner
-# query of `Permute` (the cutoff radius), and the share of each that the cells answer.
-function cell_path_fractions(s, moves, workload, N)
-    PIMC = PathIntegralMonteCarlo
-    rng = Random.Xoshiro(7)
-    nq = 2000
-    m = PIMC.default_window(s)
-    jc = PIMC.centre_slice(s)
-    ps = rand(rng, 1:N, nq)
-    range = PIMC.interaction_range(s.interaction) * (1 + 1.0e-9)
-    disp = move_size(first(moves))
-    t_part = m * s.τ
-    Rp = 6 * sqrt(2 * s.λ * t_part)
-    fd = fr = fp = 0
-    for p in ps
-        j0 = rand(rng, 1:(s.M - m))
-        c = view(s.r, :, jc, p)
-        fr += PIMC.cell_window(s, c, PIMC.window_radius(s, view(s.r, :, jc, p), m, view(s.r, :, j0:(j0 + m), p)) + range) > 0
-        fd += PIMC.cell_window(s, c, nextfloat(s.radius[p] + disp) + range) > 0
-        fp += PIMC.cell_window(s, view(s.r, :, j0, p), Rp * (1 + 1.0e-9); slot_cost = PIMC.PARTNER_SLOT_COST) > 0
+# The share of the neighbour queries since the last reset that the cell list answered, per kind
+# (`query_paths`); the base version has no counters.
+const HAS_PATHS = isdefined(PathIntegralMonteCarlo, :query_paths)
+reset_paths!(s) = HAS_PATHS && PathIntegralMonteCarlo.reset_query_paths!(s)
+function emit_paths(workload, N, label, s)
+    HAS_PATHS || return nothing
+    for (kind, c) in pairs(PathIntegralMonteCarlo.query_paths(s))
+        n = c.cells + c.scan
+        n > 0 && emit(workload, N, "cell_fraction_$(label)_$(kind)", c.cells / n)
     end
-    emit(workload, N, "cells_per_axis", s.cells.ncells)
-    emit(workload, N, "cell_path_fraction_Displace", fd / nq)
-    emit(workload, N, "cell_path_fraction_Reshape", fr / nq)
-    emit(workload, N, "cell_path_fraction_Permute", fp / nq)
     return nothing
 end
 
@@ -112,18 +95,14 @@ function main(args)
     end
 
     # wall time per sweep, moves only
+    reset_paths!(s)
     ts = [timed(() -> measure!(s, moves, (); steps = sweeps * k)) / sweeps for _ in 1:repeats]
+    emit_paths(workload, N, "sweep", s)
     emit(workload, N, "sweep_s_median", median(ts))
     emit(workload, N, "sweep_s_min", minimum(ts))
     emit(workload, N, "sweep_s_max", maximum(ts))
     emit(workload, N, "sweep_s_all", join(round.(ts; sigdigits = 5), ","))
     emit(workload, N, "step_us", 1.0e6 * median(ts) / k)
-
-    # the fraction of the queries of each move that read the cells (`cell_window` > 0) on this
-    # configuration; the base version has no `cell_window`, and the cells there answer by the old gate
-    if isdefined(PathIntegralMonteCarlo, :cell_window)
-        cell_path_fractions(s, moves, workload, N)
-    end
 
     # one move alone: the cost per attempt of each move on the same configuration, over about
     # `budget` seconds per sample
@@ -133,21 +112,38 @@ function main(args)
         measure!(s, one, (); steps = 20)
         probe = timed(() -> measure!(s, one, (); steps = 50)) / 50
         n = clamp(round(Int, budget / probe), 50, max(1000, k ÷ 20))
+        reset_paths!(s)
         t = [timed(() -> measure!(s, one, (); steps = n)) for _ in 1:3]
+        emit_paths(workload, N, "move_$(i)_$(nameof(typeof(m)))", s)
         emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_us_per_attempt", 1.0e6 * median(t) / n)
         emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_attempts_per_sample", n)
     end
 
+    # the event chain alone, with a chain of `ec` length (its own cell queries are the slabs)
+    if haskey(kv, "ec")
+        one = (EventChainDisplace(parse(Float64, kv["ec"])),)
+        measure!(s, one, (); steps = 20)
+        probe = timed(() -> measure!(s, one, (); steps = 50)) / 50
+        n = clamp(round(Int, budget / probe), 50, max(1000, k ÷ 20))
+        reset_paths!(s)
+        t = [timed(() -> measure!(s, one, (); steps = n)) for _ in 1:3]
+        emit(workload, N, "move_EventChainDisplace_us_per_attempt", 1.0e6 * median(t) / n)
+        emit_paths(workload, N, "move_EventChainDisplace", s)
+    end
+
     # the standard observables: seconds per call on the thermalised configuration
     pd_rmax = parse(Float64, get(kv, "pd_rmax", "5.0"))
-    observables = Any[("ThermodynamicEnergy", ThermodynamicEnergy(s)), ("PairDistance", PairDistance(s)), ("PairDistance_rmax$(pd_rmax)", PairDistance(s; rmax = pd_rmax)), ("PermutationCycles", PermutationCycles(s)), ("WindingSuperfluidFraction", WindingSuperfluidFraction(s))]
+    observables = Any[("ThermodynamicEnergy", ThermodynamicEnergy(s)), ("PairDistance", PairDistance(s)), ("PairDistance_rmax$(pd_rmax)", PairDistance(s; rmax = pd_rmax)), ("PairCorrelation_rmax$(pd_rmax)", PairCorrelation(s; rmax = pd_rmax)), ("PermutationCycles", PermutationCycles(s)), ("WindingSuperfluidFraction", WindingSuperfluidFraction(s))]
     if workload == "helium"
         push!(observables, ("CentroidVirialEnergy", CentroidVirialEnergy(s)))
     end
     obs_repeats = parse(Int, get(kv, "obs_repeats", "5"))
     for (name, o) in observables
         observe!(o, s)
+        reset_paths!(s)
         t = [timed(() -> observe!(o, s)) for _ in 1:obs_repeats]
+        name == "PairDistance_rmax$(pd_rmax)" && emit_paths(workload, N, "PairDistance", s)
+        name == "PairCorrelation_rmax$(pd_rmax)" && emit_paths(workload, N, "PairCorrelation", s)
         emit(workload, N, "observable_$(name)_s_per_call", median(t))
     end
 

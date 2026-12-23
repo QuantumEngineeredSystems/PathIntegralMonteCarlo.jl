@@ -1060,7 +1060,7 @@ pair_event_distance(
 # and avoids register spilling of cell indices across the event solver.
 function ec_collect_slab!(
         s::System, p::Int, α::Int, d_α::Int, cx0::Int, cy0::Int, cz0::Int,
-        k1::Int, k2::Int, jc::Int, invL::Float64,
+        k_perp::Int, jc::Int, invL::Float64,
     )
     cl = s.cells
     nc = cl.ncells
@@ -1068,20 +1068,19 @@ function ec_collect_slab!(
     w = s.work
     near = w.near
     n_slab = 0
-    @inbounds for d2 in -k2:k2, d1 in -k1:k1 # bounds: cell indices wrapped to 1:nc^dim, q ∈ 1:N ≤ length(near)
-        dx = α == 1 ? d_α : d1
-        dy = α == 2 ? d_α : (α == 1 ? d1 : d2)
-        dz = α == 3 ? d_α : d2
-        wx = wrap_cell(cx0 + dx, nc)
+    # the slab is one cell wide along α and the transverse window wide on the other axes, clipped to
+    # the grid: a window wider than an axis is the whole axis, each cell once
+    xlo, xhi = α == 1 ? (cx0 + d_α, cx0 + d_α) : axis_span(cx0, k_perp, nc)
+    ylo, yhi = s.dim < 2 ? (0, 0) : (α == 2 ? (cy0 + d_α, cy0 + d_α) : axis_span(cy0, k_perp, nc))
+    zlo, zhi = s.dim < 3 ? (0, 0) : (α == 3 ? (cz0 + d_α, cz0 + d_α) : axis_span(cz0, k_perp, nc))
+    @inbounds for uz in zlo:zhi, uy in ylo:yhi, ux in xlo:xhi # bounds: cell indices wrapped to 1:nc^dim, q ∈ 1:N ≤ length(near)
+        wx = wrap_cell(ux, nc)
         idx = if s.dim == 1
             wx + 1
         elseif s.dim == 2
-            wy = wrap_cell(cy0 + dy, nc)
-            wx + nc * wy + 1
+            wx + nc * wrap_cell(uy, nc) + 1
         else
-            wy = wrap_cell(cy0 + dy, nc)
-            wz = wrap_cell(cz0 + dz, nc)
-            wx + nc * (wy + nc * wz) + 1
+            wx + nc * (wrap_cell(uy, nc) + nc * wrap_cell(uz, nc)) + 1
         end
         base = (idx - 1) * slots
         for g in (base + 1):(base + occ[idx])
@@ -1104,7 +1103,6 @@ function ec_find_partner(
         s::System, p::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
         ctx::Tuple{Float64, Float64},
     )
-    use_cells = cells_ready(s)
     cl = s.cells
     w = s.work
     U = s.interaction
@@ -1114,35 +1112,30 @@ function ec_find_partner(
     jc = centre_slice(s)
     invL = inv(s.L)
 
-    slabs = false
+    # the decision of this search, at the moment of the query (the moves of a chain can spill a
+    # worldline from its cell): the slab window along the move, or the scan
+    k_perp = cell_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9); kind = QueryKind.Slab)
+    slabs = k_perp > 0
     m_start = 0
     m_end = 0
-    k_perp = 0
     w_cell = 0.0
     D_perp = 0.0
     step_sign = dir > 0.0 ? 1 : -1
     cx0, cy0, cz0 = 0, 0, 0
-    k1, k2 = 0, 0
 
-    if use_cells
+    if slabs
         nc = cl.ncells
         inv_c = cl.inv_cell
         D_perp = s.radius[p] + interaction_range(U) * (1 + 1.0e-9) + cl.max_radius[]
-        k_perp = floor(Int, D_perp * inv_c * (1 + 1.0e-9)) + 1
-        if 2 * k_perp + 1 < nc
-            slabs = true
-            w_cell = s.L / nc
-            halfL = 0.5 * s.L
-            @inbounds begin # bounds: s.dim ∈ 1:3 when cells_active(s), jc ∈ 1:M, p ∈ 1:N
-                cx0 = cell_coord(s.r[1, jc, p], halfL, inv_c, nc)
-                cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], halfL, inv_c, nc) : 0
-                cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], halfL, inv_c, nc) : 0
-            end
-            m_start = -k_perp
-            m_end = nc - 1 - k_perp
-            k1 = s.dim >= 2 ? k_perp : 0
-            k2 = s.dim == 3 ? k_perp : 0
+        w_cell = s.L / nc
+        halfL = 0.5 * s.L
+        @inbounds begin # bounds: s.dim ∈ 1:3 when cells_active(s), jc ∈ 1:M, p ∈ 1:N
+            cx0 = cell_coord(s.r[1, jc, p], halfL, inv_c, nc)
+            cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], halfL, inv_c, nc) : 0
+            cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], halfL, inv_c, nc) : 0
         end
+        m_start = -k_perp
+        m_end = nc - 1 - k_perp
     end
 
     N = nparticles(s)
@@ -1152,7 +1145,7 @@ function ec_find_partner(
                 s_min = (m - 1) * w_cell - D_perp
                 s_min >= s_best && break
             end
-            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k1, k2, jc, invL)
+            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, jc, invL)
         else
             n_cand = N
         end

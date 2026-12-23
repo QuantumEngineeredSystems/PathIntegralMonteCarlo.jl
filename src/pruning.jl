@@ -56,7 +56,7 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
         s.work.nnear[] = 0
         return nothing
     end
-    k = cell_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9))
+    k = cell_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9); kind = QueryKind.Near)
     k > 0 && return mark_within_cells!(s, centre, R, k)
     jc = centre_slice(s)
     rr_buf = s.work.pair_rr
@@ -95,40 +95,64 @@ end
 # ---------------------------------------------------------------------------------------------
 # Read-only cell-list queries over worldline centre beads (1 to 3 dimensions).
 
+# One slot of the near, slab and pair queries costs this many worldlines of the scan (one scan element
+# is about 3 ns: a slot read is 7 ns measured), a cell test as much. The constants decide only which
+# path answers a query, never the answer: `CellPath.Cells` and `CellPath.Scan` pin either.
+const SLOT_COST = 2.0
+const CELL_COST = 2.0
+
 """
-    cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; slot_cost::Real = 2.0) -> Int
+    cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; kind = QueryKind.Near) -> Int
 
 The half-width, in cells, of the window of cells that a query at `point` (`s.dim` entries) of reach
 `reach` visits, or `0` when the query takes the scan over all worldlines: the cells are not ready
-(`cells_ready`), or the scan is cheaper. The reach is the distance from the point to a bead that can
-matter, without the bound of the worldline. A window wider than the grid is the whole axis, each cell
-once.
+([`cells_ready`](@ref)), the system pins the scan (`cell_path = CellPath.Scan`), or the scan is cheaper.
+The reach is the distance from the point to a bead that can matter, without the bound of the
+worldline. A window wider than the grid is the whole axis, each cell once. Every call is counted in
+[`query_paths`](@ref) under `kind`, which also selects the shape of the window: `QueryKind.Slab` is the
+directed window of the event chain, a slab of `nc` cells along the axis of the move by the transverse
+window, and the cost of a slot of `QueryKind.Partner` is that of a candidate that reads the bead of
+its slice.
 
-The decision is made per query from the structure alone, in units of one worldline of the scan
-(about 3 ns): a cell test costs 2 (8 ns measured: the cell offsets and the bound test), a slot read
-costs `slot_cost`, 2 by default. The cells are the window of the global
+The decision is made per query from the structure alone, in units of one worldline of the scan: a cell
+test costs 2, a slot read 2 (6 for a partner candidate). The cells are the window of the global
 largest worldline bound; the slots are those counted in the window of the reach alone (a cell of
 compact worldlines is rejected by its own bound before its slots are read), so a dense core of a
-non-uniform system counts as it is (the count is skipped when four times the mean occupancy is
-still cheaper than the scan).
+non-uniform system counts as it is (the count is skipped when four times the mean occupancy is still
+cheaper than the scan, and for the slab, which uses the mean). The constants are calibrated on He-4 and
+affect only the speed: `cell_path = CellPath.Cells` or `CellPath.Scan` of [`System`](@ref) pins either
+path and every query returns the same set.
 
 A cell at offset `off` cells from the cell of `point` is at least `(off - 1)` cell widths `w` away
 from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead within
 `D = reach + max_radius` of `point`: `(off - 1) w ≥ k w > D` for `off > k`.
 """
-@inline function cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; slot_cost::Real = 2.0)
+@inline function cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; kind::QueryKind.T = QueryKind.Near)
     length(point) == s.dim || throw(ArgumentError("the point must have one entry per dimension"))
-    cells_ready(s) && reach >= 0 || return 0
+    k = window_choice(s, point, Float64(reach), kind)
+    count_queries!(s.cells, kind, Int(k > 0), Int(k == 0))
+    return k
+end
+
+@inline function window_choice(s::System, point::AbstractVector{<:Real}, reach::Float64, kind::QueryKind.T)
     cl = s.cells
+    cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
     nc, N = cl.ncells, nparticles(s)
-    D = Float64(reach) + cl.max_radius[]
+    D = reach + cl.max_radius[]
     k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
-    k0 = floor(Int, min(Float64(reach) * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
+    cl.path == CellPath.Cells && return k
+    slot_cost = kind == QueryKind.Partner ? PARTNER_SLOT_COST : SLOT_COST
     box(kk) = min(2kk + 1, nc)^s.dim
-    cost_cells = 2.0 * box(k)
+    mean_occ = N / length(cl.occupancy)
+    if kind == QueryKind.Slab
+        cells = nc * min(2k + 1, nc)^(s.dim - 1)
+        return CELL_COST * cells + slot_cost * cells * mean_occ < N ? k : 0
+    end
+    k0 = floor(Int, min(reach * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
+    cost_cells = CELL_COST * box(k)
     # the mean occupancy first: it rules out the scans that no density contrast can save, and accepts
     # the windows that stay cheaper than the scan at four times the mean, without touching the grid
-    mean_cost = cost_cells + slot_cost * box(k0) * (N / length(cl.occupancy))
+    mean_cost = cost_cells + slot_cost * box(k0) * mean_occ
     mean_cost < N || return 0
     cost_cells + 4 * (mean_cost - cost_cells) < N && return k
     occ = cl.occupancy
@@ -136,6 +160,45 @@ from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worl
         acc + @inbounds(occ[idx]) # bounds: idx ∈ 1:ncells^dim from fold_neighbor_cells
     end
     return cost_cells + slot_cost * slots < N ? k : 0
+end
+
+# Add `cells` and `scan` answered queries of `kind` to the counts.
+@inline function count_queries!(cl::CellList, kind::QueryKind.T, cells::Int, scan::Int)
+    # bounds: paths has 2 entries per kind (see cell_window)
+    @inbounds begin
+        cl.paths[2 * Int(kind) + 1] += scan
+        cl.paths[2 * Int(kind) + 2] += cells
+    end
+    return nothing
+end
+
+"""
+    query_paths(s::System) -> NamedTuple
+
+How the neighbour queries of `s` were answered since the last [`reset_query_paths!`](@ref): for each
+kind of [`QueryKind`](@ref PathIntegralMonteCarlo.QueryKind) (`near`, `partner`, `slab`, `pairs`) the
+number answered by the `cells` and by the `scan`. A system without a cell list counts every query as a
+scan. The counts are those of the calling thread (a chain of a [`Chains`](@ref) batch counts its own
+queries, lanes of a workgroup kernel included), so a low share of `cells` says that the queries of a
+run did not use the cell list, which the answer does not show.
+"""
+function query_paths(s::System)
+    p = s.cells.paths
+    pair(kind) = (; cells = p[2 * Int(kind) + 2], scan = p[2 * Int(kind) + 1])
+    return (;
+        near = pair(QueryKind.Near), partner = pair(QueryKind.Partner),
+        slab = pair(QueryKind.Slab), pairs = pair(QueryKind.Pairs),
+    )
+end
+
+"""
+    reset_query_paths!(s::System)
+
+Set the counts of [`query_paths`](@ref) to zero.
+"""
+function reset_query_paths!(s::System)
+    fill!(s.cells.paths, 0)
+    return nothing
 end
 
 # Ciura's gaps of the shell sort, which ends with the insertion sort (gap 1).
@@ -487,7 +550,7 @@ function collect_partner_candidates!(
     (0 <= skip1 <= N && 0 <= skip2 <= N && 0 <= n0) || throw(ArgumentError("skips must lie in 0:N and n0 must not be negative"))
     nmax = n0 + N - (skip1 != 0) - (skip2 != 0 && skip2 != skip1)
     nmax <= min(length(s.work.cycle), length(s.work.logweights)) || throw(ArgumentError("the partners do not fit the buffers"))
-    k = cell_window(s, origin, R_partner * (1 + 1.0e-9); slot_cost = PARTNER_SLOT_COST)
+    k = cell_window(s, origin, R_partner * (1 + 1.0e-9); kind = QueryKind.Partner)
     if k > 0
         # `near` holds the candidates of the first stage: a move marks its near list after its
         # partners, so nothing reads it in between

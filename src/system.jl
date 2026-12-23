@@ -11,6 +11,25 @@ const PAIR_CACHE_MAX_BYTES = 2_097_152
 const MAX_CELLS = 65_536
 
 """
+    CellPath
+
+How the queries of a [`System`](@ref) choose between the cell list and the scan over all worldlines:
+`Auto` decides each query by its cost ([`cell_window`](@ref PathIntegralMonteCarlo.cell_window)),
+`Cells` reads the cells whenever they are ready, and `Scan` never reads them. The answer of a query is
+the same in all three; only the time differs, which is what a test uses to pin either path.
+"""
+@enumx CellPath Auto Cells Scan
+
+"""
+    QueryKind
+
+The kinds of query counted by [`query_paths`](@ref): the near list of a move (`Near`), the partner
+candidates of `Permute` and `Swap` (`Partner`), the partner search of `EventChainDisplace` (`Slab`),
+and the worldline-pair sweep of `PairDistance` and `PairCorrelation` (`Pairs`).
+"""
+@enumx QueryKind Near Partner Slab Pairs
+
+"""
 Periodic cell list over worldline centre beads for short-range interactions (`pruned(s)` in 1
 to 3 dimensions), owned by one [`System`](@ref). Empty (`ncells == 0`) when pruning is
 inactive, `dim > 3`, or fewer than four cells fit per axis.
@@ -42,6 +61,8 @@ struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     max_radius::R          # 0-d cell (Ref(0.0) or view): exact maximum of s.radius[1:N]
     spilled::O             # 0-d cell (Ref(0) or view): worldlines whose cell was full, not stored
     pinned::Bool           # the slots were set by the user and `fit_cells!` does not change them
+    paths::Z               # 2 * length(QueryKind): queries answered by the scan and by the cells, per kind
+    path::CellPath.T       # the choice of path of the queries
 end
 
 # Slots per cell for `n` worldlines in `ncells^dim` cells: four standard deviations of a Poisson
@@ -55,10 +76,10 @@ end
 grown_slots(need::Int) = need + need ÷ 2 + 1
 
 function empty_cells()
-    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), false)
+    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
 end
 
-function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int)
+function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int, path::CellPath.T)
     (!is_pruned || !(1 <= dim <= 3) || n < 1) && return empty_cells()
     cell_width = max(rcut, sqrt(2 * λ * β))
     max_by_count = floor(Int, min(MAX_CELLS, 4 * n)^(1 / dim))
@@ -68,7 +89,7 @@ function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, 
     nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
         ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
-        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), slots > 0,
+        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
     )
 end
 
@@ -300,7 +321,7 @@ struct NoProbe end
 
 """
     System(potential, interaction = NoInteraction(); N, β, M or τ, L, dim = 2, λ = 0.5,
-           action = Primitive(), ensemble = Canonical(), seed, initial_extent, cache_pairs, cell_slots = 0)
+           action = Primitive(), ensemble = Canonical(), seed, initial_extent, cache_pairs, cell_slots = 0, cell_path = CellPath.Auto)
 
 `N` bosons, each a closed imaginary-time worldline of `M` beads at inverse temperature `β`,
 in the periodic box [-L/2, L/2)^dim of side `L`. `λ = ħ²/2m` sets the kinetic scale, and
@@ -334,7 +355,9 @@ confine. `cell_slots` sets the room of each cell of the neighbour cell list (fin
 three dimensions): `0` plans it from the mean occupancy and lets `thermalise!`, `measure!` and
 `to_sector!` give the cells room when one fills (ADR 0127); a positive count pins it, which bounds the
 memory of the list. A cell that fills beyond its slots is not an error either way: the queries scan
-while `spilled_worldlines` is positive, and answer exactly the same.
+while `spilled_worldlines` is positive, and answer exactly the same. `cell_path` ([`CellPath`](@ref
+PathIntegralMonteCarlo.CellPath)) pins the choice between cells and scan of every query, which a
+test uses to compare the two; `query_paths` reports how the queries were answered.
 A compact start matters for a trap in a large
 box: particles placed on opposite sides are close through the periodic boundary, and a pair
 potential that grows with distance can hold them there. For two particles in
@@ -468,7 +491,7 @@ function System(
         seed::Integer = rand(RandomDevice(), UInt64),
         initial_extent::Real = min(L / 2, 3 * cloud_size(potential, Float64(λ), Float64(β))),
         cache_pairs::Bool = default_cache_pairs(interaction, ensemble, N, β, M, τ),
-        cell_slots::Integer = 0,
+        cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
     cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
     check_particle_number(ensemble, N)
@@ -504,7 +527,7 @@ function System(
         zeros(dim, beads, n), zeros(beads, n), zeros(n), cached ? zeros(n, n, beads) : zeros(0, 0, 0), collect(1:n), collect(1:n),
         IntegerState(Int(N), sweep_steps(Int(N), beads)), seed_words(Int128(seed)), rng, rng, BinningAccumulator(), Workspace(Int(dim), beads, n, cached, has_bead_terms(U), coupled_forces(action, U)),
         ForceCache(Int(dim), beads, n, coupled_forces(action, U)),
-        CellList(Int(dim), Float64(L), n, is_pruned, interaction_range(U), Float64(λ), Float64(β), Int(cell_slots)),
+        CellList(Int(dim), Float64(L), n, is_pruned, interaction_range(U), Float64(λ), Float64(β), Int(cell_slots), cell_path),
     )
     initialise_paths!(s, Float64(initial_extent))
     return s
@@ -555,7 +578,7 @@ function reseeded(s::System, β::Float64, seed::Int128)
         s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
         duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), duplicate(s.state),
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
-        CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0),
+        CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
     )
     refresh_caches!(copy_s)
     return copy_s
