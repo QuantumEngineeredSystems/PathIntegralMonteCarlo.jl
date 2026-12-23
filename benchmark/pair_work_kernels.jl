@@ -166,6 +166,21 @@ skip_term(U::Union{P.PairPotentialPropagator, P.ContactPropagator}, rr::Float64,
     (rr > U.grid.rmax2 || rr′ > U.grid.rmax2) && !(rr < U.grid.a2 || rr′ < U.grid.a2)
 skip_term(U, rr::Float64, rr′::Float64) = false
 
+# MODE & 16: `mark_within!` reads cells whenever the visited box is narrower than the grid (`span < ncells`),
+# without the condition 4 span^dim <= ncells^dim that sends a wide query to the scan of all worldlines
+function patch_query!()
+    src = read(joinpath(SRC, "pruning.jl"), String)
+    for name in ("mark_within!", "collect_partner_candidates!")
+        a = findfirst("function $name(", src)
+        b = findnext("\nend\n", src, first(a))
+        text = src[first(a):last(b)]
+        old = "span < nc && 4 * span^s.dim <= length(cl.occupancy)"
+        occursin(old, text) || error("condition not found in $name")
+        Core.eval(P, Meta.parse(replace(text, old => "span < nc && (Main.MODE[] & 16 != 0 || 4 * span^s.dim <= length(cl.occupancy))")))
+    end
+    return nothing
+end
+
 function patch_scalar_loops!()
     src = read(joinpath(SRC, "moves.jl"), String)
     for name in ("pair_sum_trial!", "cached_pair_sum")
@@ -577,9 +592,10 @@ function main(args)
 
     # ---- part B2: end-to-end per move, MODE 0 against MODE 5 (compact Displace and the skip in Reshape and Permute)
     Base.invokelatest(patch_scalar_loops!)
+    Base.invokelatest(patch_query!)
     for (mi, m) in enumerate(moves)
         name = string(nameof(typeof(m)))
-        for (label, mode) in (("0", 0), ("5", 5), ("13", 13), ("0b", 0), ("5b", 5), ("13b", 13))
+        for (label, mode) in (("0", 0), ("5", 5), ("13", 13), ("21", 21), ("0b", 0), ("5b", 5), ("13b", 13), ("21b", 21))
             restore()
             MODE[] = mode
             Base.invokelatest(measure!, s, (m,), (); steps = 20)
