@@ -21,6 +21,7 @@ const P = PathIntegralMonteCarlo
 include(joinpath(@__DIR__, "large_n_common.jl"))
 
 const MODE = Ref(0)
+const SRC = dirname(pathof(PathIntegralMonteCarlo))
 
 # ---- the replaced methods (He-4 class: exact table propagator, dim 3; others fall through to MODE 0) ----
 
@@ -118,7 +119,9 @@ const KB0 = KB()
         sxn, syn, szn, rrn, sxo, syo, szo, rro = kb.v
         idx = kb.idx
         worldline_separations!(sxn, syn, szn, rrn, w.moved_cycle, c, b, cb, L, M, D)
-        worldline_separations!(sxo, syo, szo, rro, s.r, p, s.r, q, L, M, D)
+        skip_old = Main.MODE[] & 8 != 0  # timing only: the old side is free, as if cached (the chain is then another one)
+        skip_old || worldline_separations!(sxo, syo, szo, rro, s.r, p, s.r, q, L, M, D)
+        skip_old && fill!(rro, Inf)
         R2, a2 = g.rmax2, g.a2
         nact = 0
         @inbounds for j in 1:(M - 1) # bounds: BUFS and IDX have 512 ≥ M entries (checked by the caller)
@@ -133,6 +136,10 @@ const KB0 = KB()
             rr, rr′, dd = worldline_link_geometry(U, sxn, syn, szn, rrn, w.moved_cycle, c, b, cb, j, L, Val(D))
             u = slice_pair_action(s, rr, rr′, dd, j)
             u == -Inf && return -Inf
+            if skip_old
+                logratio += u
+                continue
+            end
             rr, rr′, dd = worldline_link_geometry(U, sxo, syo, szo, rro, s.r, p, s.r, q, j, L, Val(D))
             u_old = slice_pair_action(s, rr, rr′, dd, j)
             logratio += u - u_old
@@ -149,6 +156,29 @@ const KB0 = KB()
         end
         return displace_links_reference!(s, b, c, cb, p, q, open, logratio, Val(D))
     end
+end
+
+
+# ---- Reshape and Permute: the same skip of exact zeros in the scalar loops of `pair_sum_trial!` and
+# `cached_pair_sum`, patched into a copy of the package source text (MODE & 4) -------------------------
+
+skip_term(U::Union{P.PairPotentialPropagator, P.ContactPropagator}, rr::Float64, rr′::Float64) =
+    (rr > U.grid.rmax2 || rr′ > U.grid.rmax2) && !(rr < U.grid.a2 || rr′ < U.grid.a2)
+skip_term(U, rr::Float64, rr′::Float64) = false
+
+function patch_scalar_loops!()
+    src = read(joinpath(SRC, "moves.jl"), String)
+    for name in ("pair_sum_trial!", "cached_pair_sum")
+        a = findfirst("function $name(", src)
+        b = findnext("\nend\n", src, first(a))
+        text = src[first(a):last(b)]
+        anchor = "                rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]\n"
+        occursin(anchor, text) || error("anchor not found in $name")
+        text = replace(text, anchor => anchor * "                Main.MODE[] & 4 != 0 && !" * (name == "pair_sum_trial!" ? "cached" : "false") * " && Main.skip_term(U, rr, rr′) && continue\n")
+        name == "cached_pair_sum" && (text = replace(text, "    total = 0.0\n" => "    Main.MODE[] & 8 != 0 && return 0.0\n    total = 0.0\n"; count = 1))
+        Core.eval(P, Meta.parse(text))
+    end
+    return nothing
 end
 
 # ---- proposals ---------------------------------------------------------------------------------
@@ -537,6 +567,23 @@ function main(args)
         t = Base.invokelatest(() -> timed(() -> measure!(s, (moves[1],), (); steps = attempts)))
         emit(workload, N, "displace_attempt_mode$(label)_us", 1.0e6 * t / attempts)
         emit(workload, N, "displace_attempt_mode$(label)_checksum", sum(s.r))
+    end
+    MODE[] = 0
+
+    # ---- part B2: end-to-end per move, MODE 0 against MODE 5 (compact Displace and the skip in Reshape and Permute)
+    Base.invokelatest(patch_scalar_loops!)
+    for (mi, m) in enumerate(moves)
+        name = string(nameof(typeof(m)))
+        for (label, mode) in (("0", 0), ("5", 5), ("13", 13), ("0b", 0), ("5b", 5), ("13b", 13))
+            restore()
+            MODE[] = mode
+            Base.invokelatest(measure!, s, (m,), (); steps = 20)
+            restore()
+            na = name == "Displace" ? attempts : 5attempts
+            t = Base.invokelatest(() -> timed(() -> measure!(s, (m,), (); steps = na)))
+            emit(workload, N, "e2e_$(name)_mode$(label)_us_per_attempt", 1.0e6 * t / na)
+            emit(workload, N, "e2e_$(name)_mode$(label)_checksum", sum(s.r))
+        end
     end
     MODE[] = 0
 
