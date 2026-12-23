@@ -62,11 +62,15 @@ end
 # A cell stream and a stream with a counter cell run the same draws: with the counter below 2^32
 # the words of the block of the latter are (n, 0, stream_lo, stream_hi), those of the former
 # (counter, c1, sweep, c3).
-@testset "a CellStream draws what a PhiloxStream draws" begin
-    key = 0x00000000deadbeef
-    label = 0x0000000700000005
-    p = PhiloxStream(key, label, Ref(UInt64(0)))
+function twin_streams()
+    ctr = Ref(UInt64(0))
+    p = PhiloxStream(0x00000000deadbeef, 0x0000000700000005, ctr)
     c = CellStream((0xdeadbeef, 0x00000000), 0x00000000, 0x00000005, 0x00000007, 0x00000000)
+    return p, ctr, c
+end
+
+@testset "a CellStream draws what a PhiloxStream draws" begin
+    p, ctr, c = twin_streams()
     @test isbitstype(typeof(c))
     for _ in 1:2000
         u, c = draw_uniform(c)
@@ -78,7 +82,37 @@ end
         a, c = draw_metropolis(c, -0.4)
         @test a == metropolis(p, -0.4)
     end
-    @test c.counter == p.counter[]
+    # the streams stand at the same block
+    @test first(draw_uniform(c)) == uniform(p)
+
+    # the wedge and the tail of the ziggurat, reached on both streams: a normal that takes more
+    # than one block was rejected in the wedge or the tail, and one beyond ZIG_R is a tail deviate
+    p, ctr, c = twin_streams()
+    ndraw, nblocks_extra, ntail = 200_000, 0, 0
+    for _ in 1:ndraw
+        before = ctr[]
+        zp = normal(p)
+        nblocks_extra += Int(ctr[] - before) - 1
+        z, c = draw_normal(c)
+        @test z == zp
+        ntail += abs(z) > 3.6541528853610092
+    end
+    @test nblocks_extra > 1000
+    @test ntail > 30
+    @test first(draw_uniform(c)) == uniform(p)
+end
+
+# A stream that is a value must not be dropped: a draw through a function that returns only the
+# value would repeat itself, so those functions do not exist for it.
+@testset "a CellStream has no draw that drops its successor" begin
+    c = CellStream((0x01, 0x02), 0x03, 0x04, 0x05, 0x00)
+    @test_throws MethodError uniform(c)
+    @test_throws MethodError normal(c)
+    @test_throws MethodError metropolis(c, -0.5)
+    @test_throws MethodError rand(c)
+    @test_throws MethodError randn(c)
+    @test_throws MethodError rand(c, UInt64)
+    @test !(c isa AbstractRNG)
 end
 
 @testset "uniform and normal are rand and randn of a standard-library generator" begin

@@ -25,10 +25,9 @@ the checkerboard also runs inside KernelAbstractions kernels, where a `Ref` is n
 ## Decision
 
 Every draw is written once, on a single primitive, `draw_block(stream) -> (block, stream′)`,
-for the abstract type `CounterStream`. `draw_uniform`, `draw_normal`, `draw_image` and
-`draw_metropolis` return the value and the stream after the draw, and are generic over
-`CounterStream` (and, for the uniform and the image, over any `AbstractRNG`, which advances in
-place and is returned as it is).
+defined for `PhiloxStream` and `CellStream`. `draw_uniform`, `draw_normal`, `draw_image` and
+`draw_metropolis` return the value and the stream after the draw (for the uniform, the image and
+the acceptance, any `AbstractRNG` is also accepted: it advances in place and is returned as it is).
 
 - `PhiloxStream` (mutable counter cell) implements `draw_block` by advancing its cell and
   returning itself. `uniform`, `normal` and `rand` are the first component of the shared draws.
@@ -41,11 +40,19 @@ place and is returned as it is).
   and `deo_swap_pair!` call it, so the rule and its one draw exist once.
 
 `cb_philox_block`, `cb_philox_uniform`, `cb_philox_normal`, `cb_draw_image` and `cb_metropolis`
-are deleted. `next_block!` is replaced by `draw_block`. The new names are `public`.
+are deleted. The new names are `public`.
 
 The swap of the GPU tempering now accepts with `u < exp(Δ)` instead of `log(u) < Δ`. The two
 differ only for a uniform within the last bits of the acceptance probability; the number of draws
 (one per attempt) is unchanged.
+
+A stream that is a value must not be dropped. `CellStream` is therefore not an `AbstractRNG`,
+and the functions that return only the value (`uniform`, `normal`, `metropolis`, `rand`,
+`randn`, `next_block!`) exist for the stream that advances in place only; a call that would
+discard the successor of a `CellStream`, and so repeat the same draw, is a `MethodError`
+(tested). `draw_uniform` and `draw_normal` are one method per stream type over a shared
+function, since a type cannot be both an `AbstractRNG` and the subtype of a common
+supertype.
 
 ## Alternatives not adopted
 
@@ -56,6 +63,8 @@ differ only for a uniform within the last bits of the acceptance probability; th
 - **A stream that is mutable on the host and a value on the device, behind two interfaces.** Two
   interfaces are two implementations. One functional interface serves both: a mutable stream
   returns itself.
+- **`CellStream <: AbstractRNG`, with the value-dropping functions defined generically.** It
+  compiles and silently returns the same draw on every call; the type system must forbid it.
 - **A macro that generates the threaded versions.** It hides one definition behind a code
   generator; the functional form is plain Julia and needs none.
 
