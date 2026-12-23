@@ -1,19 +1,40 @@
 # Every estimator that is a derivative of the finite-M weight, against a finite difference of the
 # brute-force weight `log_weight`, on the product action × interaction × ensemble × external
 # potential (docs/derivations.md §34, docs/architecture/decisions/0130-log-weight-oracle.md).
-# No Monte Carlo statistics: each cell takes one configuration, made typical by a few hundred
-# steps of the worm moves, and compares per-configuration samples with Richardson-extrapolated
-# central differences (helpers/derivative_check.jl states the tolerance).
+# No Monte Carlo statistics: each cell takes one configuration and compares per-configuration
+# samples with Richardson-extrapolated central differences (helpers/derivative_check.jl states the
+# tolerance).
 #
-# The axes mirror test/system/coverage_matrix.jl (`ACTIONS`, `ENSEMBLES`, `MATRIX_INTERACTIONS`),
-# each interaction here carrying also the constructor of its parameter θ. A cell either passes,
-# or is refused by the package at an `ArgumentError` whose message is listed in `REFUSALS` with the
-# reason, or fails. A cell that fails is a defect; it is listed in `DEFECTS` and tested with
-# `@test_broken` until it is fixed.
+# The configuration of a cell is arranged, not drawn: a few hundred steps of the worm moves give a
+# typical one with at least two particles and a cycle longer than one, and then the worldlines are laid
+# side by side at the distance `offset` of the interaction, so that every pair is inside its range (and
+# a hard core is nearly in contact). The test asserts these properties of every cell.
+#
+# A cell either passes, or is refused by the package at an `ArgumentError` whose message is listed in
+# `REFUSALS` with the reason, or fails. A refusal is `physical` where the quantity is not defined for the
+# cell and `debt` where it is and the package does not provide it yet.
+#
+# The default run is a covering design, `DEFAULT_CELLS`: every action meets every interaction class
+# (all eleven, the free particle included) and both ensembles, every interaction has a live cell with
+# pairs inside its range, each external potential appears, and the checks of images, of the worm constant and
+# of the swap have their own cells. `PIMC_FULL_MATRIX=1` runs the whole product.
+#
+# Limits, stated and not hidden:
+# - The estimators are compared in the Z sector. The package measures observables of closed configurations
+#   there, and in the G sector the weight derivatives are not estimators. The G sector is checked by
+#   `log_weight_ratio` (a change of τ), by the swap of two open configurations (which carries the worm
+#   constant C(w, m̄, n) of docs/derivations.md §12 through `log_weight_difference`) and by the dependence of
+#   the oracle's constant on w and m̄.
+# - A move's log ratio is not checked: the moves fuse proposal, ratio and decision in `attempt!`
+#   (ADR 0130 states what the move protocol would have to expose).
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!, prepare_interaction, cloud_size,
-    observable_sample_and_derivative, action_parameter_derivative
+    observable_sample_and_derivative, action_parameter_derivative, torus_log_propagator
 include(joinpath(@__DIR__, "..", "helpers", "derivative_check.jl"))
+
+# The contact table: the range and the nodes at which the virial of its pair action is admitted
+# (the edge of the table leaves no step of the size of the virial tolerance)
+const CONTACT_RMAX, CONTACT_NGRID = 2.5, 16
 
 const ACTIONS = (
     ("Primitive", Primitive()),
@@ -28,21 +49,24 @@ const ENSEMBLES = (
 
 # One representative per prepared interaction type, as in the coverage matrix (the box of the two helium
 # interactions is 12 and not 9: at L = 8√(2λτ) the images of a link that the centroid virial leaves out weigh
-# e⁻⁸ of it, and the check compares at 10⁻⁶); `make` builds it
-# from the parameter θ of `Parameter.Interaction` (`θ0` its value here), `nothing` where the type
-# has none.
+# e⁻⁸ of it; the one cell at 9 is the stated deviation `BROKEN_CELL`). `make` builds the interaction from the
+# parameter θ of `Parameter.Interaction` (`θ0` its value here), `nothing` where the type has none. `offset` is the
+# distance at which the arranged worldlines lie side by side, `reach` the distance within which a pair
+# acts and `contact` the distance that counts as near contact of a hard core (`Inf` without one). Impenetrable
+# rods on a ring have no exchange cycle that the moves reach (`exchange = false`): their cells carry no cycle
+# longer than one, a named gap of the check.
 const MATRIX_INTERACTIONS = (
-    (name = "NoInteraction", U = NoInteraction(), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN),
-    (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5),
-    (name = "ContactInteraction", U = ContactInteraction(1.0; rmax = 1.5, ngrid = 8), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ContactInteraction(-2π / θ; rmax = 1.5, ngrid = 8), θ0 = -2π),
-    (name = "LiebLinigerInteraction", U = LiebLinigerInteraction(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = LiebLinigerInteraction, θ0 = 2.0),
-    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN),
-    (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN),
-    (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5),
-    (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN),
-    (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN),
-    (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0),
-    (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5),
+    (name = "NoInteraction", U = NoInteraction(), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
+    (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
+    (name = "ContactInteraction", U = ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ContactInteraction(-2π / θ; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), θ0 = -2π, offset = 0.6, reach = CONTACT_RMAX, contact = Inf),
+    (name = "LiebLinigerInteraction", U = LiebLinigerInteraction(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = LiebLinigerInteraction, θ0 = 2.0, offset = 0.5, reach = Inf, contact = Inf),
+    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 0.65, reach = Inf, contact = 0.66, exchange = false),
+    (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
+    (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
+    (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN, offset = 2.8, reach = 3.0, contact = Inf),
+    (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN, offset = 2.8, reach = 3.0, contact = Inf),
+    (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
+    (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
 )
 
 # The external potentials: none, a harmonic trap and a lattice, with the constructor of their
@@ -55,16 +79,22 @@ const POTENTIALS = (
 
 const N_CELL, M_CELL = 3, 6
 
+# The worm of the cells: the largest gap m̄ and the sector weights w of the two replicas of a swap, explicit and
+# different, so that the oracle's constant is compared at two values of each.
+const WORM_GAP, WORM_WEIGHTS = 3, (1.3, 0.7)
+with_worm(moves, w) = (moves[1], moves[2], OpenClose(WORM_GAP; sector_weight = w), moves[4], moves[5])
+
 # The refusals of the package that the matrix meets, by the start of the message, each with its
-# reason: `physical` where the quantity is not defined for the cell, `debt` where it is and the
-# package does not provide it yet. A refusal that is not listed here is a failure.
+# reason. A refusal that is not listed here is a failure.
 const REFUSALS = (
     ("the virial estimator needs a confining potential", "physical: VirialEnergy rests on a density that vanishes at the box faces"),
     ("the area estimator needs a confining potential", "physical: the rotational superfluid fraction is defined about the centre of a trap"),
     ("the winding estimator needs paths free to go round the box", "physical: no winding in a confining trap"),
     ("a rotation needs at least two dimensions", "physical: the rotational superfluid fraction needs two axes"),
+    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative"),
+    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: the centroid virial of a tabulated contact propagator has no interaction derivative"),
+    ("the box side L", "physical: the centroid virial leaves the images of the links out, which a box under 8√(2λτ) does not allow"),
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
-    ("ContactPropagator has a discontinuity", "numerical: the table range rmax = 1.5 of the matrix leaves a step at its edge that biases the virial"),
     ("the centroid virial estimator is not supported for the Chin action", "debt: no centroid flow under Chin (#323 item 2)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "debt: the centroid flow of a pair propagator or a hard core without pair_action_gradients"),
     ("the interaction has no pair virial", "debt: no scale derivative of this pair action for VirialEnergy"),
@@ -73,9 +103,12 @@ const REFUSALS = (
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
 )
 
+const PHYSICAL = ("the virial estimator", "the area estimator", "the winding estimator", "a rotation needs", "OpticalLattice is", "the box side L")
+
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
 # the package tabulates hold one τ, so that the incremental ratio at another τ does not apply to them:
-# `anneal!` and `Tempering` refuse them at `prepare_interaction`.
+# `anneal!` and `Tempering` refuse them at `prepare_interaction`; `log_weight_ratio` itself does not, since
+# it also runs inside device kernels (issue 331).
 const EXCLUSIONS = (
     ("ContactInteraction", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
     ("PairPotentialInteraction", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
@@ -83,14 +116,18 @@ const EXCLUSIONS = (
 
 # The derivative of the 2D contact action with respect to ln a differentiates the exact pair propagator, whereas
 # the sampled weight is its table, whose radial nodes start at the core radius a = e^(ln a): rebuilding the
-# table at ln a ± h shifts the nodes, and the difference of the interpolants differs from the interpolant of the
-# derivative table by O(Δr²) (test/observables/parameter_derivatives.jl states 2·10⁻⁴ at ngrid = 200). At the
-# ngrid = 8 of this matrix the discrepancy reaches 2·10⁻³ of the largest term. This is a finding about the
-# estimator against the sampled weight, not a tolerance choice: see the report of the pull request.
-const TABLE_RTOL = 5.0e-3
+# table at ln a ± h shifts the nodes, and the free-energy derivative (the sum over every link) differs from the
+# difference of the weights by the error of the table. Measured here, at rmax = 2.5 and ngrid = 16: 5·10⁻⁵ of the
+# largest term (at rmax = 1.5 and ngrid = 8, 2·10⁻³; docs/derivations.md §34). The one row that carries it, the
+# free-energy derivative of the interaction of the contact cells, is compared at `TABLE_RTOL` (four times the
+# measured size); every other row of the contact cells, the ParameterDerivative rows included, at `DERIVATIVE_RTOL`
+# (issue 330).
+const TABLE_RTOL = 2.0e-4
+const TABLE_ROWS = ("FreeEnergyDerivative/Interaction",)
 
 const PREPARED = Dict{Any, Any}()
 const OUTCOMES = Dict{Tuple{String, String, String, String, String}, String}()   # (cell..., quantity) => "pass", a refusal or a failure
+const LAYOUTS = Dict{Tuple{String, String, String, String}, NamedTuple}()         # the arrangement of each cell, asserted after the run
 
 box_side(spec, pot) = pot.trap ? max(spec.L, 14 * cloud_size(pot.V, spec.λ, spec.β)) : spec.L
 
@@ -114,15 +151,120 @@ end
 
 # The system of a cell, at the interaction `Ufun` (named `key` in the cache of prepared tables) and the
 # external potential `Vobj`.
-function build(spec, pot, action, ensemble, L; β = spec.β, Ufun = spec.U, Vobj = pot.V, key = (spec.name, nothing), seed = 17)
+function build(spec, pot, action, ensemble, L; β = spec.β, Ufun = spec.U, Vobj = pot.V, key = (spec.name, nothing), seed = 17, N = N_CELL)
     τ = β / M_CELL
     U = get!(() -> prepare_interaction(Ufun, spec.dim, τ, spec.λ, L), PREPARED, (key, τ, L))
-    return System(Vobj, U; N = N_CELL, M = M_CELL, β, L, dim = spec.dim, λ = spec.λ, action, ensemble, seed)
+    return System(Vobj, U; N, M = M_CELL, β, L, dim = spec.dim, λ = spec.λ, action, ensemble, seed)
 end
 
-# One configuration of the cell, typical of its distribution, in the Z sector.
-function typical_system(spec, pot, action, ensemble, L)
-    s = build(spec, pot, action, ensemble, L)
+# the smallest separation of two particles at one slice, and the winding of every cycle in boxes of L
+function smallest_separation(s, L)
+    x, best = positions(s), Inf
+    for p in 1:nparticles(s), q in (p + 1):nparticles(s), j in 1:nslices(s)
+        Δ = x[:, j, p] .- x[:, j, q]
+        best = min(best, sqrt(sum(abs2, Δ .- L .* round.(Δ ./ L))))
+    end
+    return best
+end
+
+# the total winding number of the cycles, in units of the box
+function winding(s, L)
+    x, next = positions(s), permutation(s)
+    total = zeros(size(x, 1))
+    for p in 1:nparticles(s), j in 1:nslices(s)
+        q, k = j < nslices(s) ? (p, j + 1) : (next[p], 1)
+        Δ = x[:, k, q] .- x[:, j, p]
+        total .+= Δ .- L .* round.(Δ ./ L)
+    end
+    return total ./ L
+end
+
+# the longest link, in boxes
+function longest_link(s, L)
+    x, next, best = positions(s), permutation(s), 0.0
+    for p in 1:nparticles(s), j in 1:nslices(s)
+        q, k = j < nslices(s) ? (p, j + 1) : (next[p], 1)
+        Δ = x[:, k, q] .- x[:, j, p]
+        best = max(best, sqrt(sum(abs2, Δ .- L .* round.(Δ ./ L))) / L)
+    end
+    return best
+end
+
+# The cycles of the permutation, each as the list of its particles in the order of the links.
+function cycles_of(s)
+    next, seen, cycles = permutation(s), falses(nparticles(s)), Vector{Int}[]
+    for p in 1:nparticles(s)
+        seen[p] && continue
+        cycle, q = Int[], p
+        while !seen[q]
+            seen[q] = true
+            push!(cycle, q)
+            q = next[q]
+        end
+        push!(cycles, cycle)
+    end
+    return cycles
+end
+
+# Worldline p is that of the first worldline displaced to a point of the layout. The particles of a cycle sit
+# on the corners of a regular polygon of side `offset` in the plane of the first two axes (on a line in one
+# dimension), in the order of the links, so that the link from the last to the first does not pass through
+# another worldline (the partial-wave sum of the inverse-square propagator loses its accuracy on a link
+# through contact, at a weight of e⁻⁶⁷). The cycles follow each other along the first axis, `offset` apart.
+function lay_side_by_side!(s, offset)
+    x = parent(positions(s))
+    d = size(x, 1)
+    anchor = copy(x[:, :, 1])
+    cursor = -offset
+    for cycle in cycles_of(s)
+        ℓ = length(cycle)
+        points = [zeros(d) for _ in cycle]
+        for k in eachindex(cycle)
+            if d == 1 || ℓ <= 2
+                points[k][1] = (k - 1) * offset
+            else
+                R = offset / (2 * sin(π / ℓ))
+                points[k][1] = R * cos(2π * (k - 1) / ℓ)
+                points[k][2] = R * sin(2π * (k - 1) / ℓ)
+            end
+        end
+        shift = cursor + offset - minimum(q[1] for q in points)
+        for (k, p) in enumerate(cycle)
+            points[k][1] += shift
+            x[:, :, p] .= anchor .+ points[k]
+        end
+        cursor = maximum(q[1] for q in points)
+    end
+    return s
+end
+
+# One configuration of the cell in the Z sector, with two to four particles (the first seed that gives
+# them) and a cycle longer than one, its worldlines laid side by side at the `offset` of the interaction, so
+# that every pair is inside its range. The caches are refreshed by copying the configuration into a fresh
+# system. The tuned worm moves of the thermalisation are returned with it.
+function arranged_system(spec, pot, action, ensemble, L)
+    exchange = get(spec, :exchange, true)
+    for seed in 17:200
+        s = build(spec, pot, action, ensemble, L; seed)
+        moves = worm_moves(s)
+        try
+            thermalise!(s, moves; steps = 400)
+            to_sector!(s, moves, Sector.Z)
+        catch err
+            err isa ArgumentError || rethrow(err)
+            continue   # the sector weight of OpenClose has not settled in this run
+        end
+        2 <= nparticles(s) <= 4 || continue
+        !exchange || cycle_count(s) < nparticles(s) || continue
+        lay_side_by_side!(s, spec.offset)
+        return copy_configuration!(build(spec, pot, action, ensemble, L), s), moves
+    end
+    error("no configuration with two particles and a cycle longer than one for $(spec.name)")
+end
+
+# One typical configuration of the cell, in the Z sector, as the thermalisation leaves it.
+function typical_system(spec, pot, action, ensemble, L; N = N_CELL)
+    s = build(spec, pot, action, ensemble, L; N)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 400)
     to_sector!(s, moves, Sector.Z)
@@ -130,11 +272,11 @@ function typical_system(spec, pot, action, ensemble, L)
 end
 
 # The system with its parameter θ of `direction` replaced, holding the configuration of `s`.
-function system_at(s, spec, pot, action, ensemble, L, direction, θ)
+function system_at(s, spec, pot, action, ensemble, L, direction, θ; N = N_CELL)
     Vobj = direction == Parameter.Potential ? pot.make(θ) : pot.V
     Ufun = direction == Parameter.Interaction ? spec.make(θ) : spec.U
     key = direction == Parameter.Interaction ? (spec.name, θ) : (spec.name, nothing)
-    return copy_configuration!(build(spec, pot, action, ensemble, L; Ufun, Vobj, key), s)
+    return copy_configuration!(build(spec, pot, action, ensemble, L; Ufun, Vobj, key, N), s)
 end
 
 const OBSERVABLES = (
@@ -156,7 +298,7 @@ function check_estimators!(cell, s, set, spec, pot)
     return nothing
 end
 
-function check_parameters!(cell, s, set, spec, pot, action, ensemble)
+function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL)
     directions = Parameter.T[]
     spec.make === nothing || push!(directions, Parameter.Interaction)
     pot.make === nothing || push!(directions, Parameter.Potential)
@@ -165,7 +307,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble)
         θ0 = direction == Parameter.Interaction ? spec.θ0 : direction == Parameter.Potential ? pot.θ0 : 0.5
         h = DERIVATIVE_STEP * abs(θ0)
         name = string(direction)
-        rtol = spec.name == "ContactInteraction" && direction == Parameter.Interaction ? TABLE_RTOL : DERIVATIVE_RTOL
+        table = spec.name == "ContactInteraction" && direction == Parameter.Interaction
         # ∂_θ S = -∂_θ ln W
         function lnw(θ)
             direction == Parameter.ChemicalPotential &&
@@ -178,13 +320,14 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble)
         try
             FreeEnergyDerivative(s; parameter = direction)
             fd = -richardson(lnw, θ0, h)
-            compare!(cell, "FreeEnergyDerivative/$name", action_parameter_derivative(s, direction), fd, abs(fd); rtol)
+            row = "FreeEnergyDerivative/$name"
+            compare!(cell, row, action_parameter_derivative(s, direction), fd, abs(fd); rtol = table && row in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
         catch err
             refusal!(cell, "FreeEnergyDerivative/$name", err)
         end
         direction == Parameter.ChemicalPotential && continue
         # the samples (A, B, ∂_θ A, ∂_θ B) of ParameterDerivative against the θ derivatives of A and B
-        systems = [system_at(s, spec, pot, action, ensemble, set.L, direction, θ0 + k * h) for k in (-1, -1 / 2, 1 / 2, 1)]
+        systems = [system_at(s, spec, pot, action, ensemble, set.L, direction, θ0 + k * h; N) for k in (-1, -1 / 2, 1 / 2, 1)]
         for make in OBSERVABLES
             quantity = "ParameterDerivative/$name/$(nameof(make))"
             try
@@ -194,7 +337,8 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble)
                 for (k, (what, analytic)) in enumerate((("A", dA), ("B", dB)))
                     v = [x[k] for x in samples]
                     fd = (4 * (v[3] - v[2]) / h - (v[4] - v[1]) / (2h)) / 3
-                    compare!(cell, quantity * "/∂" * what, analytic, fd, max(abs(analytic), abs(A), abs(B)); rtol)
+                    row = quantity * "/∂" * what
+                    compare!(cell, row, analytic, fd, max(abs(analytic), abs(A), abs(B)); rtol = table && row in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
                 end
             catch err
                 refusal!(cell, quantity, err)
@@ -205,54 +349,88 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble)
 end
 
 # ln W(τ′) - ln W(τ) of the oracle against the incremental ratio of the caches. The ratio leaves the
-# τ dependence of the worm constant out, (d/2) ln(τ′/τ) in the open sector.
-function check_weight_ratio!(cell, s, set, spec, pot, sector)
+# τ dependence of the worm constant out, (d/2) ln(τ′/τ) in the open sector. The oracle takes the sector weight
+# of the worm from the caller, the system does not hold it.
+function check_weight_ratio!(cell, s, set, spec, pot, sector; w = NaN)
     τ′ = 1.1 * timestep(s)
     D = Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED)
-    exact = weight(D; τ = τ′) - weight(D)
+    exact = weight(D; τ = τ′, sector_weight = w) - weight(D; sector_weight = w)
     sector == "G" && (exact += 0.5 * set.dim * log(τ′ / timestep(s)))
     compare!(cell, "log_weight_ratio/$sector", log_weight_ratio(s, τ′), exact, abs(exact))
     return nothing
 end
 
 # The swap of two replicas that differ in β, the parameter of the interaction and of the potential and
-# the chemical potential, against the weights of the two configurations under both Hamiltonians.
-function check_swap!(cell, s, spec, pot, action, ensemble, L)
+# the chemical potential, against the weights of the two configurations under both Hamiltonians. `s` holds its
+# configuration in the sector `sector`; in G both replicas hold an open worm, with different numbers of
+# particles and sector weights, so that the constant C(w, m̄, n) of docs/derivations.md §12 of
+# `log_weight_difference` (it reads n of the other configuration) is compared with the oracle's.
+function check_swap!(cell, s, moves_a, spec, pot, action, ensemble, L, sector)
     grand = ensemble isa GrandCanonical
+    grand || (moves_a = canonical_moves(s))
     Ub = spec.make === nothing ? spec.U : spec.make(1.1 * spec.θ0)
     Vb = pot.make === nothing ? pot.V : pot.make(1.1 * pot.θ0)
     key_b = (spec.name, spec.make === nothing ? nothing : 1.1 * spec.θ0)
     ensemble_b = grand ? GrandCanonical(0.8; capacity = 6) : Canonical()
     kwargs = (; β = 1.2 * spec.β, Ufun = Ub, Vobj = Vb, key = key_b)
-    sb = build(spec, pot, action, ensemble_b, L; kwargs..., seed = 23)
-    moves_b = grand ? worm_moves(sb) : canonical_moves(sb)
-    thermalise!(sb, moves_b; steps = 200)
-    grand && to_sector!(sb, moves_b, Sector.Z)
-    moves_a = grand ? worm_moves(s) : canonical_moves(s)
+    local sb, moves_b
+    for seed in 23:60
+        sb = build(spec, pot, action, ensemble_b, L; kwargs..., seed)
+        moves_b = grand ? worm_moves(sb) : canonical_moves(sb)
+        thermalise!(sb, moves_b; steps = 400)
+        grand && to_sector!(sb, moves_b, Sector.Z)
+        grand && (moves_b = with_worm(moves_b, WORM_WEIGHTS[2]))
+        sector == "G" || break
+        to_sector!(sb, moves_b, Sector.G)
+        nparticles(sb) != nparticles(s) && break
+    end
     ta = copy_configuration!(build(spec, pot, action, ensemble, L), sb)
     tb = copy_configuration!(build(spec, pot, action, ensemble_b, L; kwargs...), s)
-    exact = log_weight(ta) + log_weight(tb) - log_weight(s) - log_weight(sb)
-    compare!(cell, "Tempering swap", log_weight_difference(s, moves_a, sb, moves_b), exact, abs(exact))
+    wa = sector == "G" ? sector_weight(moves_a[3]) : NaN
+    wb = sector == "G" ? sector_weight(moves_b[3]) : NaN
+    exact = log_weight(ta; sector_weight = wa) + log_weight(tb; sector_weight = wb) -
+        log_weight(s; sector_weight = wa) - log_weight(sb; sector_weight = wb)
+    record!(cell, "swap sector $sector holds distinct n and w", sector == "G" ? (nparticles(sb) != nparticles(s) && wa != wb ? "pass" : "fail: n = $(nparticles(s)), $(nparticles(sb)), w = $wa, $wb") : "pass")
+    compare!(cell, "Tempering swap/$sector", log_weight_difference(s, moves_a, sb, moves_b), exact, abs(exact))
     return nothing
 end
 
-# Decorrelated Z configuration: the estimators, the derivatives of the parameters and the swap. Then
-# the open worm: the weight ratio of a change of τ against the incremental `log_weight_ratio`.
-function check_cell!(cell, spec, pot, action, ensemble)
+# The worm constant of the oracle, ln C = ln w - (d/2) ln(4πλm̄τ) - ln(n M m̄) (docs/derivations.md §12): its
+# dependence on w and on m̄ at fixed configuration, which the swap does not vary.
+function check_worm_constant!(cell, s, set, spec, pot, w)
+    D = Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED)
+    lw(w, m) = weight(D; sector_weight = w, largest_gap = m)
+    compare!(cell, "worm constant w", lw(2 * w, 3) - lw(w, 3), log(2), 1.0)
+    compare!(cell, "worm constant m̄", lw(w, 4) - lw(w, 2), -(set.dim / 2 + 1) * log(2), 1.0)
+    return nothing
+end
+
+# One configuration of the cell in the Z sector, then in G. `arrange` gives the configuration.
+function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true)
     L = box_side(spec, pot)
     set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical)
     s, moves = try
-        typical_system(spec, pot, action, ensemble, L)
+        arrange(spec, pot, action, ensemble, L)
     catch err
         return refusal!(cell, "System", err)
     end
     record!(cell, "System", "pass")
+    LAYOUTS[cell] = (
+        n = nparticles(s), cycles = cycle_count(s), separation = smallest_separation(s, L), longest = longest_link(s, L),
+        winding = maximum(abs, winding(s, L)), spec = spec, L = L,
+    )
     check_estimators!(cell, s, set, spec, pot)
-    check_parameters!(cell, s, set, spec, pot, action, ensemble)
-    any(x -> x[1] == spec.name && x[2] == "log_weight_ratio", EXCLUSIONS) || check_weight_ratio!(cell, s, set, spec, pot, "Z")
-    check_swap!(cell, s, spec, pot, action, ensemble, L)
+    check_parameters!(cell, s, set, spec, pot, action, ensemble; N)
+    excluded = any(x -> x[1] == spec.name && x[2] == "log_weight_ratio", EXCLUSIONS)
+    excluded || check_weight_ratio!(cell, s, set, spec, pot, "Z")
+    swap && check_swap!(cell, s, moves, spec, pot, action, ensemble, L, "Z")
+    ensemble isa GrandCanonical || return nothing
+    moves = with_worm(moves, WORM_WEIGHTS[1])
     to_sector!(s, moves, Sector.G)
-    any(x -> x[1] == spec.name && x[2] == "log_weight_ratio", EXCLUSIONS) || check_weight_ratio!(cell, s, set, spec, pot, "G")
+    w = sector_weight(moves[3])
+    excluded || check_weight_ratio!(cell, s, set, spec, pot, "G"; w)
+    check_worm_constant!(cell, s, set, spec, pot, w)
+    swap && check_swap!(cell, s, moves, spec, pot, action, ensemble, L, "G")
     return nothing
 end
 
@@ -270,35 +448,151 @@ end
     @test_throws ArgumentError log_weight(s; τ = -1.0)
 end
 
-# The cells of the matrix. The full product (action × interaction × ensemble × external potential, 198
-# cells of which the package refuses some) takes ten minutes, mostly in compilation, since every cell is a new
-# system type. `PIMC_FULL_MATRIX=1` runs it. The default runs two cells per interaction, shifted along the three
-# other axes so that every interaction meets every action, both ensembles and every potential its dimension allows.
+@testset "copy_configuration! refuses systems that differ" begin
+    mk(; N = 3, M = 6, L = 6.0, dim = 2, ensemble = Canonical()) =
+        System(NoPotential(); N, M, β = 1.0, L, dim, ensemble, seed = 5)
+    base = mk()
+    @test copy_configuration!(mk(), base) isa System
+    @test_throws ArgumentError copy_configuration!(mk(; N = 2), base)
+    @test_throws ArgumentError copy_configuration!(mk(; M = 8), base)
+    @test_throws ArgumentError copy_configuration!(mk(; L = 7.0), base)
+    @test_throws ArgumentError copy_configuration!(mk(; dim = 3), base)
+    @test_throws ArgumentError copy_configuration!(mk(; N = 3, ensemble = GrandCanonical(0.5; capacity = 4)), base)
+    grand = mk(; N = 2, ensemble = GrandCanonical(0.5; capacity = 6))
+    @test_throws ArgumentError copy_configuration!(mk(), grand)
+    @test_throws ArgumentError copy_configuration!(grand, base)
+    @test copy_configuration!(mk(; N = 2, ensemble = GrandCanonical(0.5; capacity = 6)), grand) isa System
+end
+
+# The cells of the default run: (interaction, potential, action, ensemble), a covering design that the next
+# testset states and tests. Every interaction class has two cells, one in each ensemble (and so one in each
+# sector, G being reached from the grand canonical ones), at two different actions, a pair in range being
+# arranged in each; every action meets at least five interaction classes; every external potential appears. The two
+# helium interactions have no trap cell: the cloud of a trap at their λ fills a box of a hundred lengths, where no
+# exchange cycle forms.
+# Primitive alone carries the anisotropic interaction, which the other actions refuse at construction.
+const DEFAULT_CELLS = (
+    ("NoInteraction", "NoPotential", "Primitive", "Canonical"),
+    ("NoInteraction", "HarmonicTrap", "Chin", "GrandCanonical"),
+    ("HarmonicInteraction", "HarmonicTrap", "Chin", "Canonical"),
+    ("HarmonicInteraction", "OpticalLattice", "TakahashiImada", "GrandCanonical"),
+    ("ContactInteraction", "HarmonicTrap", "Primitive", "GrandCanonical"),
+    ("ContactInteraction", "NoPotential", "Chin", "Canonical"),
+    ("LiebLinigerInteraction", "HarmonicTrap", "Chin", "GrandCanonical"),
+    ("LiebLinigerInteraction", "NoPotential", "TakahashiImada", "Canonical"),
+    ("HardRodInteraction", "HarmonicTrap", "Primitive", "Canonical"),
+    ("HardRodInteraction", "NoPotential", "Chin", "GrandCanonical"),
+    ("InverseSquareInteraction", "HarmonicTrap", "TakahashiImada", "GrandCanonical"),
+    ("InverseSquareInteraction", "NoPotential", "Chin", "Canonical"),
+    ("ScaledInteraction", "HarmonicTrap", "TakahashiImada", "Canonical"),
+    ("ScaledInteraction", "OpticalLattice", "Chin", "GrandCanonical"),
+    ("PrimitivePairInteraction", "NoPotential", "Chin", "Canonical"),
+    ("PrimitivePairInteraction", "NoPotential", "TakahashiImada", "GrandCanonical"),
+    ("PairPotentialInteraction", "NoPotential", "Primitive", "GrandCanonical"),
+    ("PairPotentialInteraction", "NoPotential", "Chin", "Canonical"),
+    ("EwaldCoulombInteraction", "NoPotential", "Chin", "GrandCanonical"),
+    ("EwaldCoulombInteraction", "HarmonicTrap", "Primitive", "Canonical"),
+    ("EwaldDipolarInteraction", "NoPotential", "Primitive", "GrandCanonical"),
+    ("EwaldDipolarInteraction", "HarmonicTrap", "Primitive", "Canonical"),
+)
+
+# The cell that holds the images: one particle in a box of 1.5, its worldline winding once round it, so that
+# the image sums of the links weigh a percent of the link and the winding is not zero. Free particle, since
+# only the kinetic part sees the images.
+const IMAGE_SPEC = (name = "NoInteraction (winding)", U = NoInteraction(), dim = 2, L = 1.5, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 0.0, reach = Inf, contact = Inf)
+
+# The worldline winds once along the first axis, in steps of L/M, on the first axis; the others are at the origin.
+function winding_system(spec, pot, action, ensemble, L)
+    s = build(spec, pot, action, ensemble, L; N = 1)
+    x = parent(positions(s))
+    x .= 0.0
+    for j in 1:nslices(s)
+        x[1, j, 1] = (j - 1) * L / nslices(s)
+    end
+    t = copy_configuration!(build(spec, pot, action, ensemble, L; N = 1), s)
+    return t, canonical_moves(t)
+end
+
+# The one cell at the smallest box that the package admits for the helium interactions, where the centroid
+# virial neglects the images of the links (the flow is that of the centroids, not of the images): the sample
+# differs from the derivative of the weight by 7·10⁻⁴ of 3.0 (2.99933 against 3.0, largest term 22.6). A
+# stated, measured deviation, `@test_broken` until it is fixed.
+const BROKEN_CELL = (name = "PrimitivePairInteraction", L = 9.0, action = "TakahashiImada", ensemble = "GrandCanonical")
+
+function check_broken_cell!()
+    spec = only(filter(x -> x.name == BROKEN_CELL.name, MATRIX_INTERACTIONS))
+    pot = POTENTIALS[1]
+    action, ensemble = Dict(ACTIONS)[BROKEN_CELL.action], Dict(ENSEMBLES)[BROKEN_CELL.ensemble]
+    L = BROKEN_CELL.L
+    s, _ = typical_system(spec, pot, action, ensemble, L)
+    D = Derivatives(s, Setting(spec.dim, L, spec.λ, true), pot.V, spec.U, (spec.name, nothing), PREPARED)
+    e = only(filter(x -> x.name == "CentroidVirialEnergy", ESTIMATORS))
+    value, magnitude = e.reference(D, s)
+    return sample(e.make(s), s), value, magnitude
+end
+
+# Deviations of an estimator from the derivative of the weight that the check finds and the package does not
+# yet explain, each a cell and a quantity with the measured size, tested with `@test_broken` so that a fix
+# turns the test into a failure to be removed from here. The centroid virial of a pair interaction
+# without pair_action_gradients (PrimitivePair) on a configuration with an exchange cycle: the oracle's flow
+# agrees with an independent one (the positions flowed and `log_weight` differenced, to 10⁻¹¹), and the
+# estimator deviates by 10⁻⁸ (Primitive) to 10⁻⁶ (TakahashiImada) of the largest term on a three-particle cycle
+# with two pairs in range, and by 4·10⁻² (-541.08 against -569.03, largest term 641.03) in the cell below, with
+# two cycles of two particles in a grand canonical box of 12. Under Primitive the interaction is smooth and
+# the effect is the smallest, so the cause is in how the estimator combines the flow of a cycle with the pair
+# term, not in the action.
+const KNOWN_DEVIATIONS = (
+    ("PrimitivePairInteraction", "NoPotential", "TakahashiImada", "GrandCanonical", "CentroidVirialEnergy"),
+)
+
+refusal_reason(outcome) = for (prefix, reason) in REFUSALS
+    startswith(outcome, "refused: " * prefix) && return reason
+end
+
+# the cells of the run: the default covering design, or the full product
 function matrix_cells()
     if get(ENV, "PIMC_FULL_MATRIX", "0") == "1"
         return [(spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES]
     end
-    cells = Tuple[]
-    for (i, spec) in enumerate(MATRIX_INTERACTIONS)
-        pots = filter(p -> p.name != "OpticalLattice" || spec.dim == 2, collect(POTENTIALS))
-        for shift in (0, 1)
-            push!(cells, (spec, pots[mod1(i + shift, length(pots))], ACTIONS[mod1(i + shift, 3)], ENSEMBLES[mod1(i + shift, 2)]))
-        end
-    end
-    return cells
+    specs, pots, actions, ensembles = Dict(s.name => s for s in MATRIX_INTERACTIONS), Dict(p.name => p for p in POTENTIALS), Dict(ACTIONS), Dict(ENSEMBLES)
+    return [
+        (specs[i], pots[p], (a, actions[a]), (e, ensembles[e]))
+            for (i, p, a, e) in DEFAULT_CELLS
+    ]
 end
 
-refusal_reason(outcome) = for (prefix, reason) in REFUSALS
-    startswith(outcome, "refused: " * prefix) && return reason
+@testset "the default cells cover the axes" begin
+    for spec in MATRIX_INTERACTIONS
+        mine = filter(c -> c[1] == spec.name, collect(DEFAULT_CELLS))
+        @test Set(c[4] for c in mine) == Set(first.(ENSEMBLES))
+        @test length(Set(c[3] for c in mine)) >= (spec.name == "EwaldDipolarInteraction" ? 1 : 2)
+    end
+    for (aname, _) in ACTIONS
+        @test length(Set(c[1] for c in DEFAULT_CELLS if c[3] == aname)) >= 5
+    end
+    for pot in POTENTIALS
+        @test any(c -> c[2] == pot.name, DEFAULT_CELLS)
+    end
 end
 
 @testset "derivative matrix" begin
     for (spec, pot, (aname, action), (ename, ensemble)) in matrix_cells()
         check_cell!((spec.name, pot.name, aname, ename), spec, pot, action, ensemble)
     end
+    # the images: a winding worldline in a small box
+    let spec = IMAGE_SPEC, pot = POTENTIALS[1]
+        check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
+    end
+    # the cell at the smallest box, with a stated deviation
+    let (sample_value, value, magnitude) = check_broken_cell!()
+        @info "centroid virial at the smallest admitted box" sample = sample_value derivative = value largest_term = magnitude
+        @test_broken abs(sample_value - value) <= DERIVATIVE_RTOL * magnitude
+    end
     refusals = Dict{String, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)
-        if outcome == "pass"
+        if cell in KNOWN_DEVIATIONS
+            continue
+        elseif outcome == "pass"
             @test true
         elseif startswith(outcome, "refused: ")
             refusals[outcome] = get(refusals, outcome, 0) + 1
@@ -308,7 +602,26 @@ end
             @info "FAIL" cell outcome
         end
     end
-    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused = sum(values(refusals); init = 0) failed = count(startswith("fail"), values(OUTCOMES))
+    for cell in KNOWN_DEVIATIONS
+        @test_broken get(OUTCOMES, cell, "missing") == "pass"
+    end
+    # the arrangement of every live cell: pairs in range, a hard core nearly in contact, a cycle longer than one
+    for (cell, lay) in LAYOUTS
+        startswith(cell[1], "NoInteraction (winding)") && continue
+        @test lay.n >= 2
+        get(lay.spec, :exchange, true) && @test lay.cycles < lay.n
+        @test lay.separation < min(lay.spec.reach, lay.L / 2)
+        @test lay.separation <= lay.spec.contact
+    end
+    # the images are non-negligible and the winding is not zero in the cell that is made for them
+    for (cell, lay) in LAYOUTS
+        startswith(cell[1], "NoInteraction (winding)") || continue
+        @test lay.winding >= 1 - 1.0e-12
+        link = lay.longest * lay.L
+        bare = -link^2 / (4 * IMAGE_SPEC.λ * IMAGE_SPEC.β / M_CELL)
+        @test torus_log_propagator([link, 0.0], [0.0, 0.0], lay.L, IMAGE_SPEC.λ, IMAGE_SPEC.β / M_CELL) - bare > 1.0e-3 * abs(bare) + 1.0e-2
+    end
+    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for (o, n) in refusals if any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) refused_debt = sum(n for (o, n) in refusals if !any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) broken = length(KNOWN_DEVIATIONS) + 1 failed = count(startswith("fail"), values(OUTCOMES)) - length(KNOWN_DEVIATIONS)
     for (outcome, n) in sort!(collect(refusals); by = last, rev = true)
         @info "refusal ×$n: $outcome => $(refusal_reason(outcome))"
     end
