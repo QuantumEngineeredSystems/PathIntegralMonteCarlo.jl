@@ -198,7 +198,7 @@ Derivative ∂_θ of [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient
 potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`.
 """
 pair_gradient_parameter_derivative(U::AbstractInteraction, rr) =
-    has_strength_parameter(U) ? pair_gradient_parameter_derivative(strength_family(U), rr) : 0.0
+    has_strength_parameter(U) && has_gradient(U) ? pair_gradient_parameter_derivative(strength_family(U), rr) : 0.0
 
 """
     interaction_self_energy_parameter_derivative(U::AbstractInteraction) -> Float64
@@ -210,17 +210,17 @@ interaction_self_energy_parameter_derivative(U::AbstractInteraction) =
     has_strength_parameter(U) ? interaction_self_energy_parameter_derivative(strength_family(U)) : 0.0
 
 pair_hessian_parameter_derivative(U::AbstractInteraction, rr) =
-    has_strength_parameter(U) ? pair_hessian_parameter_derivative(strength_family(U), rr) : 0.0
+    has_strength_parameter(U) && has_hessian(U) ? pair_hessian_parameter_derivative(strength_family(U), rr) : 0.0
 has_pair_virial_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_pair_virial_parameter_derivative(strength_family(U))
 pair_virial_parameter_derivative(U::AbstractInteraction, rr) =
-    has_strength_parameter(U) ? pair_virial_parameter_derivative(strength_family(U), rr) : 0.0
+    has_strength_parameter(U) && !has_pair_action_virial(U) ? pair_virial_parameter_derivative(strength_family(U), rr) : 0.0
 pair_action_virial_parameter_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) =
-    has_strength_parameter(U) ? pair_action_virial_parameter_derivative(strength_family(U), rr, rr′, dd, τ, λ) : 0.0
+    has_strength_parameter(U) && has_pair_action_virial(U) ? pair_action_virial_parameter_derivative(strength_family(U), rr, rr′, dd, τ, λ) : 0.0
 has_centroid_virial_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_centroid_virial_parameter_derivative(strength_family(U))
 pair_value_and_gradient_parameter_derivative(U::AbstractInteraction, rr, τ, λ) =
-    has_strength_parameter(U) ? pair_value_and_gradient_parameter_derivative(strength_family(U), rr, τ, λ) : (0.0, 0.0)
+    has_strength_parameter(U) && has_gradient(U) ? pair_value_and_gradient_parameter_derivative(strength_family(U), rr, τ, λ) : (0.0, 0.0)
 pair_value_and_gradient_vec_parameter_derivative(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) =
-    has_strength_parameter(U) ? pair_value_and_gradient_vec_parameter_derivative(strength_family(U), dx, dy, dz) : (0.0, 0.0, 0.0, 0.0)
+    has_strength_parameter(U) && has_vector_gradient(U) ? pair_value_and_gradient_vec_parameter_derivative(strength_family(U), dx, dy, dz) : (0.0, 0.0, 0.0, 0.0)
 has_linear_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_linear_parameter_derivative(strength_family(U))
 # the base interaction and the factor with ∂_θ of the pair action of `U` equal to the factor times the pair action of the base
 derivative_interaction(U::AbstractInteraction) = (U, 1.0)
