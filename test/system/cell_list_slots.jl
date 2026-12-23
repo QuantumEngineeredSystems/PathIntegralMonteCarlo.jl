@@ -5,7 +5,7 @@
 # and the host gives the cells room at the entry of the next `thermalise!`.
 using PathIntegralMonteCarlo, Test
 import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, interaction_range, potential_range, has_virial
-using PathIntegralMonteCarlo: ChainFirst, HostLoop, prepare_interaction, interaction_range, near_worldlines, partner_candidates,
+using PathIntegralMonteCarlo: ChainFirst, HostLoop, prepare_interaction, interaction_range, near_worldlines, partner_candidates, cell_window,
     cells_ready, spilled_worldlines, check_invariants
 
 # A zero-valued interaction of finite range: the cell list in one dimension, where no pair action
@@ -167,4 +167,41 @@ end
     @test spilled_worldlines(s) > 0
     @test !cells_ready(s)
     check_queries(s, U, 24.0, 8, 1.0; radii = (0.3, 1.2))
+end
+
+# Windows of the cell queries that are wider than the grid, grids of 4 and 5 cells per axis, and
+# worldlines of very different extent (the bound is per cell): the sets stay those of the scan, each
+# worldline once. `cell_window` tells which path a query took (0 is the scan).
+@testset "Cell-list queries with windows wider than the grid in $(dim)D" for (dim, interaction, N, L, M, β) in (
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 60, 4.2, 12, 1.0),
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 80, 5.5, 12, 1.0),
+        (3, PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 150, 4.4, 12, 1.0),
+    )
+    U = prepare_interaction(interaction, dim, β / M, 0.5)
+    s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false)
+    @test cells_ready(s)
+    moves = (Displace(0.8; weight = 2), Reshape(6), Permute(3))
+    thermalise!(s, moves; steps = 600)
+    X, jc = positions(s), (M + 1) ÷ 2
+    rad = [maximum(j -> torus_gap(X[:, j, q], X[:, jc, q], L), 1:M) for q in 1:N]
+    @test maximum(rad) > 2 * sort(rad)[N ÷ 2] # one extended worldline among compact ones
+    paths = Set{Bool}()
+    ks = Int[]
+    for p in 1:N, R in (0.0, 0.5, 1.5, 3.0)
+        centre = X[:, jc, p]
+        k = cell_window(s, R + interaction_range(U) * (1 + 1.0e-9))
+        push!(paths, k > 0)
+        k > 0 && push!(ks, k)
+        got = near_worldlines(s, centre; radius = R)
+        @test got == brute_near(s, U, L, centre, R)
+        @test allunique(got)
+    end
+    @test paths == Set([true, false])
+    @test maximum(ks; init = 0) >= 2 # a window of 2k + 1 ≥ 5 cells covers the grid
+    check_queries(s, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
+    # the same with spilled worldlines: pinned slots
+    s2 = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 12, cache_pairs = false, cell_slots = 2)
+    thermalise!(s2, moves; steps = 300)
+    @test spilled_worldlines(s2) > 0
+    check_queries(s2, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
 end

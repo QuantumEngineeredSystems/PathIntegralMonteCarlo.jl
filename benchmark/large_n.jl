@@ -14,8 +14,37 @@
 # Every result is one line `result<TAB>workload<TAB>N<TAB>key<TAB>value`.
 using PathIntegralMonteCarlo
 using PathIntegralMonteCarlo: observe!
+using Random: Random
 
 include(joinpath(@__DIR__, "large_n_common.jl"))
+
+# The queries a sweep makes, sampled on the current configuration: the near query of `Displace`
+# (reach: the step plus the worldline bound), of `Reshape` (the radius of the window) and the partner
+# query of `Permute` (the cutoff radius), and the share of each that the cells answer.
+function cell_path_fractions(s, moves, workload, N)
+    PIMC = PathIntegralMonteCarlo
+    rng = Random.Xoshiro(7)
+    nq = 2000
+    m = PIMC.default_window(s)
+    jc = PIMC.centre_slice(s)
+    ps = rand(rng, 1:N, nq)
+    range = PIMC.interaction_range(s.interaction) * (1 + 1.0e-9)
+    disp = move_size(first(moves))
+    t_part = m * s.τ
+    Rp = 6 * sqrt(2 * s.λ * t_part)
+    fd = fr = fp = 0
+    for p in ps
+        j0 = rand(rng, 1:(s.M - m))
+        fr += PIMC.cell_window(s, PIMC.window_radius(s, view(s.r, :, jc, p), m, view(s.r, :, j0:(j0 + m), p)) + range) > 0
+        fd += PIMC.cell_window(s, nextfloat(s.radius[p] + disp) + range) > 0
+        fp += PIMC.cell_window(s, Rp * (1 + 1.0e-9)) > 0
+    end
+    emit(workload, N, "cells_per_axis", s.cells.ncells)
+    emit(workload, N, "cell_path_fraction_Displace", fd / nq)
+    emit(workload, N, "cell_path_fraction_Reshape", fr / nq)
+    emit(workload, N, "cell_path_fraction_Permute", fp / nq)
+    return nothing
+end
 
 function main(args)
     workload, N = args[1], parse(Int, args[2])
@@ -81,6 +110,12 @@ function main(args)
     emit(workload, N, "sweep_s_max", maximum(ts))
     emit(workload, N, "sweep_s_all", join(round.(ts; sigdigits = 5), ","))
     emit(workload, N, "step_us", 1.0e6 * median(ts) / k)
+
+    # the fraction of the queries of each move that read the cells (`cell_window` > 0) on this
+    # configuration; the base version has no `cell_window`, and the cells there answer by the old gate
+    if isdefined(PathIntegralMonteCarlo, :cell_window)
+        cell_path_fractions(s, moves, workload, N)
+    end
 
     # one move alone: the cost per attempt of each move on the same configuration, over about
     # `budget` seconds per sample
