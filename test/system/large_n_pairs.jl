@@ -151,10 +151,10 @@ end
     @test PathIntegralMonteCarlo.check_invariants(s)
     @test isfinite(first(estimate(energy)))
 
-    # N = 8192, M = 64: dense pairs + pair_trial would take ~69 GB; uncached takes < 64 MB (the cell list holds room for four times its planned occupancy).
+    # N = 8192, M = 64: dense pairs + pair_trial would take ~69 GB; uncached takes < 60 MB.
     U64 = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.0; rmax = 1.0, ngrid = 16), 2, 1.0 / 64, 0.5)
     bytes_8k = @allocated s8k = System(NoPotential(), U64; N = 8192, M = 64, β = 1.0, L = 180.0, dim = 2, λ = 0.5, seed = 302)
-    @test bytes_8k < 64_000_000
+    @test bytes_8k < 60_000_000
     @test nparticles(s8k) == 8192
     @test nslices(s8k) == 64
 

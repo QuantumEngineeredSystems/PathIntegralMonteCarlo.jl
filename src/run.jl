@@ -80,7 +80,6 @@ end
 
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
     for step in 1:steps
-        maintain_cells!(s)
         select_and_step!(moves, cumulative, uniform(s.choices), s, tune)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
@@ -133,9 +132,15 @@ as it was.
 function thermalise!(s::System, moves::Tuple; steps::Integer)
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     cumulative = check_thermalise(s, moves)
+    fit_cells!(s)
     resume_all!(moves)
-    probed = Int(steps) ÷ 2
-    sweep!(s, moves, cumulative, Int(steps) - probed, (), typemax(Int), true)
+    return thermalise_sweeps!(s, moves, cumulative, Int(steps))
+end
+
+# The steps of `thermalise!` after its entry, which allocate nothing (test/quality/allocations.jl).
+function thermalise_sweeps!(s::System, moves::Tuple, cumulative::Tuple, steps::Int)
+    probed = steps ÷ 2
+    sweep!(s, moves, cumulative, steps - probed, (), typemax(Int), true)
     sweep_length = sweep_steps(nparticles(s), s.M)
     probe = ThermodynamicEnergy(empty!(s.probe))
     sweep!(s, moves, cumulative, probed, (probe,), 4sweep_length, true)
@@ -276,6 +281,7 @@ function measure!(s::System, moves::Tuple, observables::Tuple; steps::Integer, e
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     cumulative = check_measure(s, moves, observables)
+    fit_cells!(s)
     return sweep!(s, moves, cumulative, Int(steps), observables, Int(every), false)
 end
 measure!(s::System, moves::Tuple, observables::NamedTuple; steps::Integer, every::Integer = sampling_interval(s)) =
@@ -359,6 +365,7 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
     cumulative = cumulative_weights(moves)
     any(m -> m isa OpenClose, moves) || throw(ArgumentError("only OpenClose changes the sector, and the moves hold none"))
     check_tuned_all(moves)
+    fit_cells!(s)
     for _ in 1:Int(max_steps)
         select_and_step!(moves, cumulative, uniform(s.choices), s, false)
         sector(s) == target && return nothing

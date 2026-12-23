@@ -1095,14 +1095,16 @@ function ec_collect_slab!(
     return n_slab
 end
 
-# Scan partner particles for active cycle member `p`: when `use_cells` is active and the
-# transverse window is narrower than the box, traverse `CellList` slabs along (α, dir) with
+# Scan partner particles for active cycle member `p`: when the cell list is ready (decided here,
+# at the moment of the query, since the moves of a chain can spill a worldline from its cell)
+# and the transverse window is narrower than the box, traverse `CellList` slabs along (α, dir) with
 # early termination; otherwise scan 1:N directly. A single `pair_event_distance` call site
 # keeps GPU/SPIR-V/PoCL kernel IR compact.
 function ec_find_partner(
         s::System, p::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
-        ctx::Tuple{Float64, Float64}, use_cells::Bool,
+        ctx::Tuple{Float64, Float64},
     )
+    use_cells = cells_ready(s)
     cl = s.cells
     w = s.work
     U = s.interaction
@@ -1250,7 +1252,6 @@ function attempt!(move::EventChainDisplace, s::System)
 
     active_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
     ctx = ec_context(s.interaction)
-    use_cells = cells_ready(s)
     ℓ_rem = move.chain_length
     ℓ_tol = 1.0e-14 * move.chain_length
     halfL = 0.5 * s.L
@@ -1265,7 +1266,7 @@ function attempt!(move::EventChainDisplace, s::System)
         winner = 0
         @inbounds for c in 1:ncycle # bounds: 1 ≤ c ≤ ncycle ≤ N
             p = w.cycle[c]
-            s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, ctx, use_cells)
+            s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, ctx)
         end
 
         ec_advance_cycle!(s, ncycle, α, dir * s_best)

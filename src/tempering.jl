@@ -298,6 +298,7 @@ function sweep_from!(
         s::System, moves::Tuple, cumulative::Tuple, offset::Int, chunk::Int,
         observables::Tuple, every::Int, tune::Bool,
     )
+    fit_cells!(s)
     for step in (offset + 1):(offset + chunk)
         select_and_step!(moves, cumulative, rand(s.rng), s, tune)
         step % every == 0 && observe_all!(observables, s, sector(s))
@@ -315,7 +316,7 @@ function run_tempering_thermalise_local!(t::Tempering, steps::Int, swap_every::I
     while done < steps
         chunk = min(swap_every, steps - done)
         foreach_replica(
-            i -> sweep!(t.systems[i], t.moves[i], cumulatives[i], chunk, (), typemax(Int), true),
+            i -> (fit_cells!(t.systems[i]); sweep!(t.systems[i], t.moves[i], cumulatives[i], chunk, (), typemax(Int), true)),
             executor, K,
         )
         done += chunk

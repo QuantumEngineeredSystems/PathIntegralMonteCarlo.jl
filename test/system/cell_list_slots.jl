@@ -2,11 +2,11 @@
 # brute-force scan over all worldlines, for random and for clustered configurations in one, two
 # and three dimensions, canonical and grand canonical after inserts and removes. A clustered start
 # fills cells beyond their slots: the queries then scan (`cells_ready` is false) and stay exact,
-# and the host rebuilds the cells with room in the next `thermalise!`.
+# and the host gives the cells room at the entry of the next `thermalise!`.
 using PathIntegralMonteCarlo, Test
 import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, interaction_range, potential_range, has_virial
-using PathIntegralMonteCarlo: ChainFirst, HostLoop, prepare_interaction, interaction_range, mark_within!, near_particles,
-    collect_partner_candidates!, partner_particles, cells_ready, check_invariants
+using PathIntegralMonteCarlo: ChainFirst, HostLoop, prepare_interaction, interaction_range, near_worldlines, partner_candidates,
+    cells_ready, spilled_worldlines, check_invariants
 
 # A zero-valued interaction of finite range: the cell list in one dimension, where no pair action
 # of the package has a finite range, and the neighbour sets do not depend on the action.
@@ -61,15 +61,16 @@ function check_queries(s, U, L, M, β; radii)
     X = positions(s)
     for p in 1:N, R in radii
         centre = X[:, jc, p]
-        mark_within!(s, centre, R)
-        @test collect(near_particles(s)) == brute_near(s, U, L, centre, R)
+        @test near_worldlines(s, centre; radius = R) == brute_near(s, U, L, centre, R)
     end
     t = 2 * β / M
     Rp = 4 * sqrt(2 * 0.5 * t)
     for p in 1:N, jm in (jc, M + 2), (skip1, skip2) in ((0, 0), (p, mod1(p + 1, N)))
         origin = X[:, jc, p]
-        n = collect_partner_candidates!(s, origin, jm, t, Rp, skip1, skip2, 0)
-        @test sort(collect(partner_particles(s, n))) == brute_partners(s, L, origin, jm, Rp, skip1, skip2)
+        skip = skip1 == 0 ? () : (skip1, skip2)
+        found = partner_candidates(s, origin; slice = jm, time = t, radius = Rp, skip)
+        @test sort(found.labels) == brute_partners(s, L, origin, jm, Rp, skip1, skip2)
+        @test length(found.logweights) == length(found.labels)
     end
     return nothing
 end
@@ -95,10 +96,12 @@ scenarios = (
     @testset "clustered configuration fills cells beyond their slots" begin
         s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 6, cache_pairs = false, initial_extent = extent)
         @test !cells_ready(s)
+        @test spilled_worldlines(s) > 0
         @test check_invariants(s)
         check_queries(s, U, L, M, β; radii)
-        # the scan answers exactly while the cells wait, and the next sweep gives them room
+        # the scan answers exactly while the cells wait, and the next call gives them room
         thermalise!(s, moves; steps = 5)
+        @test spilled_worldlines(s) == 0
         @test cells_ready(s)
         @test check_invariants(s)
         check_queries(s, U, L, M, β; radii)
@@ -129,12 +132,39 @@ end
     @test length(counts) > 1
 end
 
-@testset "A batch whose cells cannot grow stays exact when a cell overflows" begin
+@testset "The queries check their arguments" begin
     U = prepare_interaction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 2, 1.0 / 8, 0.5)
-    s = System(NoPotential(), U; N = 48, M = 8, β = 1.0, L = 24.0, dim = 2, λ = 0.5, seed = 9, cache_pairs = false, initial_extent = 1.5)
+    s = System(NoPotential(), U; N = 48, M = 8, β = 1.0, L = 24.0, dim = 2, λ = 0.5, seed = 9, cache_pairs = false)
+    @test_throws ArgumentError near_worldlines(s, [0.0, 0.0, 0.0])
+    @test_throws ArgumentError near_worldlines(s, [0.0, 0.0]; radius = -1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0]; slice = 1, time = 0.1, radius = 1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 17, time = 0.1, radius = 1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.0, radius = 1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.1, radius = 1.0, skip = (1, 2, 3))
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.1, radius = 1.0, skip = (49,))
+    # every worldline within reach of a huge radius, and no particle twice, with the skips left out
+    found = partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.1, radius = 100.0, skip = (3, 3))
+    @test sort(found.labels) == setdiff(1:48, 3)
+    @test_throws ArgumentError System(NoPotential(), U; N = 4, M = 8, β = 1.0, L = 24.0, cell_slots = -1)
+end
+
+@testset "A batch whose chains cannot grow their cells stays exact when a cell overflows" begin
+    U = prepare_interaction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 2, 1.0 / 8, 0.5)
+    # pinned slots, so that the chains of the batch and the replicas spill cells during the call
+    s = System(NoPotential(), U; N = 48, M = 8, β = 1.0, L = 24.0, dim = 2, λ = 0.5, seed = 9, cache_pairs = false, cell_slots = 2)
     moves = (Displace(0.8; weight = 2), Reshape(3), Permute(3))
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     r = Replicas(s, moves; count = 4, executor = ex)
     thermalise!(r; steps = 600, executor = ex)
     @test check_invariants(r)
+end
+
+@testset "A pinned cell list does not grow; the queries stay exact" begin
+    U = prepare_interaction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 2, 1.0 / 8, 0.5)
+    s = System(NoPotential(), U; N = 48, M = 8, β = 1.0, L = 24.0, dim = 2, λ = 0.5, seed = 6, cache_pairs = false, cell_slots = 2, initial_extent = 1.5)
+    moves = (Displace(0.8; weight = 2), Reshape(3), Permute(3))
+    thermalise!(s, moves; steps = 200)
+    @test spilled_worldlines(s) > 0
+    @test !cells_ready(s)
+    check_queries(s, U, 24.0, 8, 1.0; radii = (0.3, 1.2))
 end

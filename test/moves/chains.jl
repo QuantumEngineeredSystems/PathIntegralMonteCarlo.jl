@@ -173,6 +173,29 @@ end
     @test energy(host, 1.5) != energy(host, 6.0)
 end
 
+# A cell that is full spills its worldline, and the queries scan (ADR 0127): the chains of the
+# batch cannot grow their cells, so they scan for the rest of the call, on the host loop and on
+# the workgroup kernel alike. A start crowded into few cells spills the replicas, which the batch
+# is built without. The two executors make the same chain through the spill and the next call.
+@testset "Spilled cells: the workgroup kernel equals the host loop" begin
+    function energy(executor, build)
+        s = build()
+        r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff = 1.5)); count = 2, executor)
+        E = ThermodynamicEnergy(s)
+        measure!(r, (E,); steps = 300, every = 10, executor)
+        measure!(r, (E,); steps = 300, every = 10, executor)
+        return estimate(E).mean
+    end
+    host = KernelEx(HostLoop(); layout = ChainLast())
+    lanes = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
+    U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    pinned() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 211, cache_pairs = false, cell_slots = 1)
+    crowded() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 212, cache_pairs = false, initial_extent = 2.5)
+    for build in (pinned, crowded)
+        @test isapprox(energy(host, build), energy(lanes, build); rtol = 1.0e-12)
+    end
+end
+
 @testset "lanes_per_chain argument validation" begin
     for bad in (0, -1, 3, 5, 12, 128)
         @test_throws ArgumentError KernelEx(HostLoop(); lanes_per_chain = bad)

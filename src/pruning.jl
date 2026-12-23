@@ -83,8 +83,24 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
     return nothing
 end
 
-"""The particles listed by the last [`mark_within!`](@ref) of `s`, in ascending order."""
-near_particles(s::System) = view(s.work.near, 1:s.work.nnear[])
+"""
+    near_worldlines(s::System, centre::AbstractVector{<:Real}; radius::Real = 0.0)
+
+The labels, in ascending order, of the worldlines that may interact with a window of beads
+within distance `radius` of `centre`, which has `s.dim` entries: those whose bound-padded
+range reaches `radius`. Every pair action between such a window and a worldline outside the list
+is an exact zero. It reads the cell list when it is ready and scans otherwise, with the same
+answer (see [`cells_ready`](@ref)); every worldline is listed when pair pruning is off. The
+result is a new vector, not a view of the buffers of `s`. Throws an `ArgumentError` for a
+`centre` of the wrong length or a negative `radius`.
+"""
+function near_worldlines(s::System, centre::AbstractVector{<:Real}, ; radius::Real = 0.0)
+    length(centre) == s.dim || throw(ArgumentError("centre has $(length(centre)) entries, the system has dimension $(s.dim)"))
+    radius >= 0 || throw(ArgumentError("radius must be non-negative, got $radius"))
+    x = Float64.(centre)
+    pruned(s) ? mark_within!(s, x, Float64(radius)) : mark_all!(s)
+    return s.work.near[1:s.work.nnear[]]
+end
 
 # ---------------------------------------------------------------------------------------------
 # Read-only cell-list queries over worldline centre beads (1 to 3 dimensions).
@@ -338,7 +354,7 @@ function decide_partners!(
     )
     near, partner, logw = s.work.near, s.work.cycle, s.work.logweights
     n = n0
-    # bounds: near[1:ncand] holds particles of 1:N ⊆ 1:capacity, slice_α ∈ 1:M, and n ≤ N
+    # bounds: near[1:ncand] holds particles of 1:N ⊆ 1:capacity, slice_α ∈ 1:M, and n ≤ n0 + N - skips ≤ length(cycle), checked at the entry of collect_partner_candidates!
     @inbounds for i in 1:ncand
         q = near[i]
         k = wrap_slice ? s.prev[q] : q
@@ -371,6 +387,11 @@ function collect_partner_candidates!(
     R_sq = R_partner * R_partner
     checkbounds(origin, 1:s.dim)
     checkbounds(s.r, :, slice_α, :)
+    N = nparticles(s)
+    # at most N - (distinct skips) particles are listed after the first n0 entries
+    (0 <= skip1 <= N && 0 <= skip2 <= N && 0 <= n0) || throw(ArgumentError("skips must lie in 0:N and n0 must not be negative"))
+    nmax = n0 + N - (skip1 != 0) - (skip2 != 0 && skip2 != skip1)
+    nmax <= min(length(s.work.cycle), length(s.work.logweights)) || throw(ArgumentError("the partners do not fit the buffers"))
     if cells_ready(s)
         cl = s.cells
         nc, inv_c = cl.ncells, cl.inv_cell
@@ -388,12 +409,11 @@ function collect_partner_candidates!(
             return decide_partners!(s, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, ncand, n0)
         end
     end
-    N = nparticles(s)
     n = n0
     partner, logw, rr = s.work.cycle, s.work.logweights, s.work.pair_rr
     slice_squared_distances!(rr, origin, s.r, slice_α, s.L, N, s.dim)
     R_slack = R_sq * (1 + 1.0e-9)
-    # bounds: q ∈ 1:N ⊆ 1:capacity with rr filled over 1:N, slice_α checked above, and n ≤ N
+    # bounds: q ∈ 1:N ⊆ 1:capacity with rr filled over 1:N, slice_α checked above, and n ≤ nmax ≤ length(cycle) checked above
     @inbounds for q in 1:N
         rr[q] <= R_slack || continue
         cand = wrap_slice ? s.prev[q] : q
@@ -407,8 +427,33 @@ function collect_partner_candidates!(
     return n
 end
 
-"""The first `n` particles found by the last [`collect_partner_candidates!`](@ref) of `s`, in the order found."""
-partner_particles(s::System, n::Int) = view(s.work.cycle, 1:n)
+"""
+    partner_candidates(s::System, origin::AbstractVector{<:Real}; slice::Integer, time::Real, radius::Real, skip = ())
+
+The particles `k ∉ skip` whose bead at `slice` lies within torus distance `radius` of `origin`
+(`s.dim` entries), as `(; labels, logweights)` in the order found: `logweights[i]` is the log
+free propagator of duration `time` from `origin` to that bead. `slice ∈ 1:s.M` reads the beads of
+the slice itself and `slice ∈ (s.M + 1):(2 * s.M)` those of the predecessor chain
+(`slice - s.M`), as the partners of `Permute` and `Swap` are chosen. `skip` holds up to two
+labels. The set is the same whether it is found through the cell list or by the scan (see
+[`cells_ready`](@ref)); the order is not specified. The result is new vectors, not views of the
+buffers of `s`. Throws an `ArgumentError` for an `origin` of the wrong length, a `slice`
+outside `1:(2 * s.M)`, a negative `radius`, a `time` that is not positive, or a `skip` of
+more than two labels outside `1:nparticles(s)`.
+"""
+function partner_candidates(
+        s::System, origin::AbstractVector{<:Real}; slice::Integer, time::Real, radius::Real, skip = (),
+    )
+    length(origin) == s.dim || throw(ArgumentError("origin has $(length(origin)) entries, the system has dimension $(s.dim)"))
+    1 <= slice <= 2 * s.M || throw(ArgumentError("slice must lie in 1:$(2 * s.M), got $slice"))
+    radius >= 0 || throw(ArgumentError("radius must be non-negative, got $radius"))
+    time > 0 || throw(ArgumentError("time must be positive, got $time"))
+    length(skip) <= 2 || throw(ArgumentError("skip holds at most two labels, got $(length(skip))"))
+    all(k -> 1 <= k <= nparticles(s), skip) || throw(ArgumentError("skip must hold labels in 1:$(nparticles(s)), got $skip"))
+    skips = (get(skip, 1, 0), get(skip, 2, 0))
+    n = collect_partner_candidates!(s, Float64.(origin), Int(slice), Float64(time), Float64(radius), skips[1], skips[2], 0)
+    return (; labels = s.work.cycle[1:n], logweights = s.work.logweights[1:n])
+end
 
 """
 The partners of `Permute` around the bead `x1` of particle n₁ (ADR 0122, docs/derivations.md

@@ -15,71 +15,64 @@ Periodic cell list over worldline centre beads for short-range interactions (`pr
 to 3 dimensions), owned by one [`System`](@ref). Empty (`ncells == 0`) when pruning is
 inactive, `dim > 3`, or fewer than four cells fit per axis.
 
-Every cell owns the same number of slots, `slots[]`. Slot k of cell `idx` sits at position
-`(idx - 1) * slots[] + k`, and the slots `1:occupancy[idx]` hold the label, the centre bead
-(`dim` consecutive entries of `centre`) and the worldline bound of the worldlines in that cell,
-so a query reads contiguous memory. A worldline that changes cell is swap-removed and appended,
-and its centre and bound are patched in place on every write, both in O(1).
+Every cell owns the same number of slots, `length(label) ÷ length(occupancy)`. Slot k of cell
+`idx` sits at position `(idx - 1) * slots + k`, and the slots `1:occupancy[idx]` hold the label,
+the centre bead (`dim` consecutive entries of `centre`) and the worldline bound of the
+worldlines in that cell, so a query reads contiguous memory. A worldline that changes cell is
+swap-removed and appended, and its centre and bound are patched in place on every write, both
+in O(1).
 
-The arrays are allocated for `max_cell_slots` slots per cell, four times the initial `slots[]`,
-and only the first `slots[]` of every cell are in use, so that a rebuild can give the cells more
-room without allocating. A cell that is full when a worldline enters it does not truncate: the
-worldline is counted in `spilled` and the queries of `cells_ready` fall back to the exact scan
-until `maintain_cells!` rebuilds with room for the fullest cell, or for good when even
-`max_cell_slots` do not suffice. The array types are parameters so that a chain of a batch holds
-views into the batch's storage, and a batch holds batched device or host arrays.
+A cell that is full when a worldline enters it does not truncate: the worldline is counted in
+`spilled`, `cells_ready` is false, and every query takes the exact scan, so every answer stays
+exact at the moment it is given. `fit_cells!` gives the cells room for the fullest one, and is
+called where a run begins and between its chunks, never inside a step. The array types are
+parameters so that a chain of a batch holds views into the batch's storage; a view cannot grow,
+and a batch is built with the slots of its fullest replica.
 """
 struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     ncells::Int            # cells per axis (0 when inactive)
     inv_cell::Float64      # ncells / L (0.0 when inactive)
     occupancy::Z           # ncells^dim: worldlines stored in each cell
-    label::Z               # ncells^dim * max_cell_slots: the worldline in each slot
-    centre::F              # dim * ncells^dim * max_cell_slots: centre bead of the worldline in each slot
-    radius::F              # ncells^dim * max_cell_slots: worldline bound of the worldline in each slot
+    label::Z               # ncells^dim * slots: the worldline in each slot
+    centre::F              # dim * ncells^dim * slots: centre bead of the worldline in each slot
+    radius::F              # ncells^dim * slots: worldline bound of the worldline in each slot
     cell::Z                # capacity: 1-based linear cell index of particle p, 0 if absent
     slot::Z                # capacity: slot position of p within its cell, 0 if absent or spilled
     max_radius::R          # 0-d cell (Ref(0.0) or view): exact maximum of s.radius[1:N]
-    slots::O               # 0-d cell (Ref(0) or view): slots in use per cell
     spilled::O             # 0-d cell (Ref(0) or view): worldlines whose cell was full, not stored
+    pinned::Bool           # the slots were set by the user and `fit_cells!` does not change them
 end
 
-# Slots per cell for `n` worldlines in `ncells^dim` cells: the mean occupancy plus five standard
-# deviations of a Poisson count and three more, in multiples of 4.
+# Slots per cell for `n` worldlines in `ncells^dim` cells: four standard deviations of a Poisson
+# count above the mean, and two more.
 function default_slots(n::Int, cells::Int)
     mean = n / cells
-    return 4 * cld(ceil(Int, mean + 5 * sqrt(mean) + 3), 4)
+    return ceil(Int, mean + 4 * sqrt(mean)) + 2
 end
 
-# The slots after a rebuild that found `need` worldlines in one cell: half again, in multiples of 4.
-grown_slots(need::Int) = 4 * cld(need + need ÷ 2 + 1, 4)
-
-# Room allocated per cell, in units of the initial slots.
-const SLOT_HEADROOM = 4
+# The slots after a rebuild that found `need` worldlines in one cell: half again.
+grown_slots(need::Int) = need + need ÷ 2 + 1
 
 function empty_cells()
-    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), Ref(0))
+    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), false)
 end
 
-function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64)
+function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int)
     (!is_pruned || !(1 <= dim <= 3) || n < 1) && return empty_cells()
     cell_width = max(rcut, sqrt(2 * λ * β))
     max_by_count = floor(Int, min(MAX_CELLS, 4 * n)^(1 / dim))
     ncells = min(floor(Int, L / cell_width), max_by_count)
     ncells < 4 && return empty_cells()
     cells = ncells^dim
-    slots = default_slots(n, cells)
-    nslots = cells * SLOT_HEADROOM * slots
+    nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
         ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots),
-        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(slots), Ref(0),
+        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), slots > 0,
     )
 end
 
-"""Slots per cell of `cl` in use."""
-@inline cell_slots(cl::CellList) = cl.slots[]
-
-"""Slots per cell that the arrays of `cl` have room for."""
-@inline max_cell_slots(cl::CellList) = length(cl.label) ÷ length(cl.occupancy)
+"""Slots per cell of `cl`."""
+@inline cell_slots(cl::CellList) = length(cl.label) ÷ length(cl.occupancy)
 
 """
 Scratch buffers owned by one [`System`](@ref); never shared between systems or tasks. N in
@@ -306,7 +299,7 @@ struct NoProbe end
 
 """
     System(potential, interaction = NoInteraction(); N, β, M or τ, L, dim = 2, λ = 0.5,
-           action = Primitive(), ensemble = Canonical(), seed, initial_extent, cache_pairs)
+           action = Primitive(), ensemble = Canonical(), seed, initial_extent, cache_pairs, cell_slots = 0)
 
 `N` bosons, each a closed imaginary-time worldline of `M` beads at inverse temperature `β`,
 in the periodic box [-L/2, L/2)^dim of side `L`. `λ = ħ²/2m` sets the kinetic scale, and
@@ -336,7 +329,12 @@ pair link of zero weight, such as ordered worldlines closer than a finite core, 
 `ArgumentError`. By
 default `initial_extent` is three thermal cloud sizes of the potential
 ([`cloud_size`](@ref PathIntegralMonteCarlo.cloud_size)) and the whole box for a potential that does not
-confine. A compact start matters for a trap in a large
+confine. `cell_slots` sets the room of each cell of the neighbour cell list (finite-range interactions in one to
+three dimensions): `0` plans it from the mean occupancy and lets `thermalise!`, `measure!` and
+`to_sector!` give the cells room when one fills (ADR 0127); a positive count pins it, which bounds the
+memory of the list. A cell that fills beyond its slots is not an error either way: the queries scan
+while `spilled_worldlines` is positive, and answer exactly the same.
+A compact start matters for a trap in a large
 box: particles placed on opposite sides are close through the periodic boundary, and a pair
 potential that grows with distance can hold them there. For two particles in
 `HarmonicTrap(k)` with `HarmonicInteraction(κ)` this is a local minimum of the potential energy
@@ -469,7 +467,9 @@ function System(
         seed::Integer = rand(RandomDevice(), UInt64),
         initial_extent::Real = min(L / 2, 3 * cloud_size(potential, Float64(λ), Float64(β))),
         cache_pairs::Bool = default_cache_pairs(interaction, ensemble, N, β, M, τ),
+        cell_slots::Integer = 0,
     )
+    cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
     check_particle_number(ensemble, N)
     0 < β < Inf && 0 < L < Inf && 0 < λ < Inf || throw(ArgumentError("β, L and λ must be positive and finite"))
     beads = bead_count(β, M, τ)
@@ -503,7 +503,7 @@ function System(
         zeros(dim, beads, n), zeros(beads, n), zeros(n), cached ? zeros(n, n, beads) : zeros(0, 0, 0), collect(1:n), collect(1:n),
         IntegerState(Int(N), sweep_steps(Int(N), beads)), seed_words(Int128(seed)), rng, rng, BinningAccumulator(), Workspace(Int(dim), beads, n, cached, has_bead_terms(U), coupled_forces(action, U)),
         ForceCache(Int(dim), beads, n, coupled_forces(action, U)),
-        CellList(Int(dim), Float64(L), n, is_pruned, interaction_range(U), Float64(λ), Float64(β)),
+        CellList(Int(dim), Float64(L), n, is_pruned, interaction_range(U), Float64(λ), Float64(β), Int(cell_slots)),
     )
     initialise_paths!(s, Float64(initial_extent))
     return s
@@ -554,7 +554,7 @@ function reseeded(s::System, β::Float64, seed::Int128)
         s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
         duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), duplicate(s.state),
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
-        CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β),
+        CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0),
     )
     refresh_caches!(copy_s)
     return copy_s
@@ -2001,7 +2001,7 @@ function check_cells_invariants(s::System)
         (cl.cell[p] == 0 && cl.slot[p] == 0) || error("unused particle slot $p has a stale cell entry")
     end
     for idx in eachindex(cl.occupancy)
-        0 <= cl.occupancy[idx] <= slots <= max_cell_slots(cl) || error("cell $idx holds $(cl.occupancy[idx]) worldlines in $slots slots")
+        0 <= cl.occupancy[idx] <= slots || error("cell $idx holds $(cl.occupancy[idx]) worldlines in $slots slots")
         stored += cl.occupancy[idx]
     end
     cl.spilled[] == spilled || error("cell list counts $(cl.spilled[]) spilled worldlines, expected $spilled")
@@ -2027,12 +2027,22 @@ function refresh_potential!(s::System)
     return nothing
 end
 
+cells_growable(cl::CellList{<:Vector{Int}, <:Vector{Float64}}) = !cl.pinned
+cells_growable(::CellList) = false
+
+function grow_cells!(cl::CellList{<:Vector{Int}, <:Vector{Float64}}, dim::Int, slots::Int)
+    nslots = length(cl.occupancy) * slots
+    resize!(cl.label, nslots)
+    resize!(cl.centre, dim * nslots)
+    resize!(cl.radius, nslots)
+    return nothing
+end
+
 """
 Rebuild the cell list from the centre beads and bounds in `s.r` and `s.radius`, with the
-worldlines of every cell in ascending label order. It first counts the occupancy of each cell
-and takes room for the fullest (`grown_slots`, at most `max_cell_slots`) when the slots in use
-do not suffice, so that no worldline is spilled unless even that is too little. It allocates
-nothing.
+worldlines of every cell in ascending label order. A list whose arrays can grow (a system's, not
+a chain's view of a batch) first counts the occupancy of each cell and takes room for the
+fullest (`grown_slots`) when the slots do not suffice, so that no worldline is spilled.
 """
 function rebuild_cells!(s::System)
     cl = s.cells
@@ -2042,15 +2052,17 @@ function rebuild_cells!(s::System)
     fill!(cl.cell, 0)
     fill!(cl.slot, 0)
     cl.spilled[] = 0
-    need = 0
-    @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity, and cell_index ∈ 1:ncells^dim
-        idx = cell_index(s, view(s.r, :, jc, p))
-        c = cl.occupancy[idx] + 1
-        cl.occupancy[idx] = c
-        need = max(need, c)
+    if cells_growable(cl)
+        need = 0
+        @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity, and cell_index ∈ 1:ncells^dim
+            idx = cell_index(s, view(s.r, :, jc, p))
+            c = cl.occupancy[idx] + 1
+            cl.occupancy[idx] = c
+            need = max(need, c)
+        end
+        fill!(cl.occupancy, 0)
+        need > cell_slots(cl) && grow_cells!(cl, s.dim, grown_slots(need))
     end
-    fill!(cl.occupancy, 0)
-    need > cell_slots(cl) && (cl.slots[] = min(grown_slots(need), max_cell_slots(cl)))
     max_r = 0.0
     @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity
         max_r = max(max_r, s.radius[p])
@@ -2060,12 +2072,32 @@ function rebuild_cells!(s::System)
     return nothing
 end
 
-# A system whose cells overflowed since the last rebuild, and that has room to give them, rebuilds them.
-@inline function maintain_cells!(s::System)
+"""
+    fit_cells!(s::System)
+
+Give the cell list of `s` room for the fullest cell when a worldline was spilled since the last
+fit, and place every worldline again. It does nothing when no worldline is spilled and for a
+chain of a batch, whose arrays cannot grow. It allocates when it grows the arrays, so it is
+called where a run begins and between its chunks (`thermalise!`, `measure!`, `to_sector!`, the
+chunks of tempering and of the executors) and never inside a step; the queries are exact
+meanwhile, through the scan.
+"""
+function fit_cells!(s::System)
     cl = s.cells
-    cl.spilled[] != 0 && cl.slots[] < max_cell_slots(cl) && rebuild_cells!(s)
+    cl.spilled[] != 0 && cells_growable(cl) && rebuild_cells!(s)
     return nothing
 end
+
+"""
+    spilled_worldlines(s::System)
+
+The number of worldlines that the cell list of `s` does not hold because their cell was full.
+While it is positive the neighbour queries scan all worldlines instead of reading cells, which
+gives the same answers at a cost that grows with the number of worldlines; the next
+`thermalise!`, `measure!` or `to_sector!` gives the cells room again. It is zero when pair
+pruning has no cell list.
+"""
+spilled_worldlines(s::System) = s.cells.spilled[]
 
 function refresh_bounds_and_cells!(s::System)
     pruned(s) || return nothing
@@ -2191,7 +2223,7 @@ function copy_system!(dst::System, src::System)
     copyto!(dst.prev, src.prev)
     copy_state!(dst.state, src.state)
     if cells_active(dst)
-        if cells_active(src) && dst.cells.ncells == src.cells.ncells && max_cell_slots(dst.cells) == max_cell_slots(src.cells)
+        if cells_active(src) && dst.cells.ncells == src.cells.ncells && length(dst.cells.label) == length(src.cells.label)
             copyto!(dst.cells.occupancy, src.cells.occupancy)
             copyto!(dst.cells.label, src.cells.label)
             copyto!(dst.cells.centre, src.cells.centre)
@@ -2199,7 +2231,6 @@ function copy_system!(dst::System, src::System)
             copyto!(dst.cells.cell, src.cells.cell)
             copyto!(dst.cells.slot, src.cells.slot)
             dst.cells.max_radius[] = src.cells.max_radius[]
-            dst.cells.slots[] = src.cells.slots[]
             dst.cells.spilled[] = src.cells.spilled[]
         else
             rebuild_cells!(dst)
@@ -2258,7 +2289,7 @@ function swap_configurations!(
 
     if pruned(s_a) && pruned(s_b)
         swap_arrays!(s_a.radius, s_b.radius)
-        if cells_active(s_a) && cells_active(s_b) && s_a.cells.ncells == s_b.cells.ncells && max_cell_slots(s_a.cells) == max_cell_slots(s_b.cells)
+        if cells_active(s_a) && cells_active(s_b) && s_a.cells.ncells == s_b.cells.ncells && length(s_a.cells.label) == length(s_b.cells.label)
             swap_arrays!(s_a.cells.occupancy, s_b.cells.occupancy)
             swap_arrays!(s_a.cells.label, s_b.cells.label)
             swap_arrays!(s_a.cells.centre, s_b.cells.centre)
@@ -2266,7 +2297,6 @@ function swap_configurations!(
             swap_arrays!(s_a.cells.cell, s_b.cells.cell)
             swap_arrays!(s_a.cells.slot, s_b.cells.slot)
             s_a.cells.max_radius[], s_b.cells.max_radius[] = s_b.cells.max_radius[], s_a.cells.max_radius[]
-            s_a.cells.slots[], s_b.cells.slots[] = s_b.cells.slots[], s_a.cells.slots[]
             s_a.cells.spilled[], s_b.cells.spilled[] = s_b.cells.spilled[], s_a.cells.spilled[]
         else
             cells_active(s_a) && rebuild_cells!(s_a)

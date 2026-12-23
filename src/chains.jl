@@ -163,6 +163,7 @@ to_host(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 function build_chains(
         systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::Tuple, executor::KernelEx, β, τ,
     )
+    foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     s = first(systems)
     R, layout, n = length(systems), executor.layout, capacity(s)
     setup = (; s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble)
@@ -176,7 +177,7 @@ function build_chains(
     coupled = coupled_forces(s)
     work = map(a -> batched(layout, a, R), fields(Workspace(s.dim, s.M, n, pair_cached(s), has_bead_terms(s.interaction), coupled)))
     forces = map(a -> batched(layout, a, R), fields(ForceCache(s.dim, s.M, n, coupled)))
-    cells = batched(s.cells, layout, R)
+    cells = batched(argmax(x -> length(x.cells.label), systems).cells, layout, R) # the slots of the fullest replica
     counters = (rng = zeros(UInt64, R), choices = zeros(UInt64, R))
     batched_moves = map(m -> batched(m, layout, R), first(moves))
     b = Chains(
@@ -312,15 +313,14 @@ function batched(cl::CellList, layout::ChainLayout, R::Int)
         batched(layout, zero(cl.cell), R),
         batched(layout, zero(cl.slot), R),
         batched(layout, cl.max_radius, R),
-        batched(layout, cl.slots, R),
-        batched(layout, cl.spilled, R),
+        batched(layout, cl.spilled, R), cl.pinned,
     )
 end
 @inline function chain_view(cl::CellList, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
     return CellList(
         cl.ncells, cl.inv_cell, v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell), v(cl.slot),
-        v(cl.max_radius), v(cl.slots), v(cl.spilled),
+        v(cl.max_radius), v(cl.spilled), cl.pinned,
     )
 end
 
