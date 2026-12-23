@@ -1,4 +1,4 @@
-# 0131: The centroid virial takes the mean over the images of the links
+# 0138: The centroid virial takes the mean over the images of the links
 
 Status: accepted
 
