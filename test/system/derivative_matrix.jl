@@ -252,11 +252,11 @@ end
 
 # One configuration of the cell in the Z sector, with two to four particles (the first seed that gives
 # them) and a cycle longer than one, its worldlines laid side by side at the `offset` of the interaction, so
-# that every pair is inside its range. The caches are refreshed by copying the configuration into a fresh
+# that every pair is inside its range. Where no seed gives a cycle (exchange is rare in a dilute box or a wide trap)
+# a configuration without one is taken, and the default run asserts that its cells have one. The caches are refreshed by copying the configuration into a fresh
 # system. The tuned worm moves of the thermalisation are returned with it.
 function arranged_system(spec, pot, action, ensemble, L)
-    exchange = get(spec, :exchange, true)
-    for seed in 17:200
+    for want_cycle in (get(spec, :exchange, true), false), seed in 17:200
         s = build(spec, pot, action, ensemble, L; seed)
         moves = worm_moves(s)
         try
@@ -267,11 +267,11 @@ function arranged_system(spec, pot, action, ensemble, L)
             continue   # the sector weight of OpenClose has not settled in this run
         end
         2 <= nparticles(s) <= 4 || continue
-        !exchange || cycle_count(s) < nparticles(s) || continue
+        !want_cycle || cycle_count(s) < nparticles(s) || continue
         lay_side_by_side!(s, spec.offset, get(spec, :core, 0.0))
         return copy_configuration!(build(spec, pot, action, ensemble, L), s), moves
     end
-    error("no configuration with two particles and a cycle longer than one for $(spec.name)")
+    error("no configuration with two to four particles for $(spec.name)")
 end
 
 # One typical configuration of the cell, in the Z sector, as the thermalisation leaves it.
@@ -623,11 +623,13 @@ end
             @test haskey(LAYOUTS, (spec.name, pot.name, aname, ename))
         end
     end
+    full = get(ENV, "PIMC_FULL_MATRIX", "0") == "1"
+    full && @info "cells of the full run without an exchange cycle" count(l -> get(l.spec, :exchange, true) && l.cycles == l.n, values(LAYOUTS))
     # the arrangement of every live cell: pairs in range, a hard core nearly in contact, a cycle longer than one
     for (cell, lay) in LAYOUTS
         startswith(cell[1], "NoInteraction (winding)") && continue
         @test lay.n >= 2
-        get(lay.spec, :exchange, true) && @test lay.cycles < lay.n
+        get(lay.spec, :exchange, true) && !full && @test lay.cycles < lay.n
         @test lay.separation < min(lay.spec.reach, lay.L / 2)
         @test lay.separation <= lay.spec.contact
     end
