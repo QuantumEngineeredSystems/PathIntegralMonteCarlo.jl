@@ -1,0 +1,99 @@
+== scc115 slots=2 sha=183c57e8b1d767a5ae8774d3cd1d21b3d148d11c Wed Dec 23 18:12:35 CET 2026
+== F=$HOME/pimc-runs/e2/states/helium_8192.state; julia -t1 --project=benchmark benchmark/pair_work_bimodal.jl helium 8192 state=$F chunks=0 therm=8; for t in a b c d e f; do julia -t1 --project=benchmark benchmark/pair_work_bimodal.jl helium 8192 state=$F chunks=10 frac=0.05 tag=$t; done
+result	helium	8192	therm_sweep_1_s	54.242385042
+result	helium	8192	therm_sweep_2_s	52.853323344
+result	helium	8192	therm_sweep_3_s	50.73580187
+result	helium	8192	therm_sweep_4_s	49.461392184
+result	helium	8192	therm_sweep_5_s	50.387876409
+result	helium	8192	therm_sweep_6_s	48.84034551
+result	helium	8192	therm_sweep_7_s	49.28057717
+result	helium	8192	therm_sweep_8_s	48.588485759
+result	helium	8192	proc_a	host=scc115 cpu=haswell pid=2817806 thp=[always] madvise never steps=0.12742242252978658
+result	helium	8192	cells_a	ncells_per_axis=14 slots=12 occupancy_max=7 occupancy_mean=2.985 spilled=0 near_per_worldline_mean=132.81 acceptance=0.489,0.7033,0.0121
+result	helium	8192	caches_cpu0_a	32K,32K,256K,30720K
+result	helium	8192	peak_rss_MiB_a	698.0234375
+result	helium	8192	proc_a	host=scc115 cpu=haswell pid=2818382 thp=[always] madvise never steps=0.12742242252978658
+result	helium	8192	cells_a	ncells_per_axis=14 slots=12 occupancy_max=7 occupancy_mean=2.985 spilled=0 near_per_worldline_mean=132.81 acceptance=0.489,0.7033,0.0121
+result	helium	8192	caches_cpu0_a	32K,32K,256K,30720K
+result	helium	8192	chunk_a_1	t=2.212 us_per_step=83.1 spilled=0 ready=true yard_compute_ms=415.32 yard_stream_ms=22.07 yard_l3_ms=25.91 cpu=3 mhz=2800.033 minflt=26 majflt=0 vcsw=0 nvcsw=2 load=12.20 att=435,13056,13133
+result	helium	8192	chunk_a_2	t=2.31 us_per_step=86.77 spilled=0 ready=true yard_compute_ms=416.11 yard_stream_ms=22.08 yard_l3_ms=25.88 cpu=3 mhz=2800.024 minflt=0 majflt=0 vcsw=0 nvcsw=4 load=12.20 att=397,13100,13127
+result	helium	8192	chunk_a_3	t=2.291 us_per_step=86.06 spilled=0 ready=true yard_compute_ms=414.94 yard_stream_ms=26.49 yard_l3_ms=27.08 cpu=3 mhz=2800.046 minflt=88 majflt=0 vcsw=0 nvcsw=5 load=11.71 att=427,13059,13138
+result	helium	8192	chunk_a_4	t=2.253 us_per_step=84.62 spilled=0 ready=true yard_compute_ms=415.47 yard_stream_ms=22.48 yard_l3_ms=27.23 cpu=3 mhz=2799.862 minflt=2 majflt=0 vcsw=0 nvcsw=7 load=11.49 att=416,13107,13101
+result	helium	8192	chunk_a_5	t=2.237 us_per_step=84.02 spilled=0 ready=true yard_compute_ms=415.38 yard_stream_ms=22.16 yard_l3_ms=27.17 cpu=27 mhz=2800.885 minflt=1 majflt=0 vcsw=0 nvcsw=5 load=11.49 att=406,13197,13021
+result	helium	8192	chunk_a_6	t=2.201 us_per_step=82.66 spilled=0 ready=true yard_compute_ms=415.45 yard_stream_ms=22.25 yard_l3_ms=28.16 cpu=27 mhz=2800.038 minflt=14 majflt=0 vcsw=0 nvcsw=2 load=11.77 att=418,13083,13123
+result	helium	8192	chunk_a_7	t=2.205 us_per_step=82.84 spilled=0 ready=true yard_compute_ms=415.41 yard_stream_ms=22.37 yard_l3_ms=27.91 cpu=27 mhz=2800.091 minflt=6 majflt=0 vcsw=0 nvcsw=2 load=12.35 att=409,13079,13136
+result	helium	8192	chunk_a_8	t=2.28 us_per_step=85.64 spilled=0 ready=true yard_compute_ms=415.44 yard_stream_ms=22.4 yard_l3_ms=27.62 cpu=27 mhz=2800.029 minflt=4 majflt=0 vcsw=0 nvcsw=3 load=12.35 att=411,13068,13145
+result	helium	8192	chunk_a_9	t=2.266 us_per_step=85.1 spilled=0 ready=true yard_compute_ms=415.65 yard_stream_ms=22.75 yard_l3_ms=26.03 cpu=3 mhz=2800.015 minflt=10 majflt=0 vcsw=0 nvcsw=2 load=11.84 att=423,12929,13272
+result	helium	8192	chunk_a_10	t=2.262 us_per_step=84.98 spilled=0 ready=true yard_compute_ms=415.54 yard_stream_ms=22.14 yard_l3_ms=25.96 cpu=3 mhz=2800.022 minflt=5 majflt=0 vcsw=0 nvcsw=2 load=11.84 att=406,13108,13110
+result	helium	8192	peak_rss_MiB_a	683.12890625
+result	helium	8192	proc_b	host=scc115 cpu=haswell pid=2818471 thp=[always] madvise never steps=0.12742242252978658
+result	helium	8192	cells_b	ncells_per_axis=14 slots=12 occupancy_max=7 occupancy_mean=2.985 spilled=0 near_per_worldline_mean=132.81 acceptance=0.489,0.7033,0.0121
+result	helium	8192	caches_cpu0_b	32K,32K,256K,30720K
+result	helium	8192	chunk_b_1	t=2.241 us_per_step=84.16 spilled=0 ready=true yard_compute_ms=415.53 yard_stream_ms=22.37 yard_l3_ms=27.57 cpu=3 mhz=2800.019 minflt=27 majflt=0 vcsw=0 nvcsw=2 load=11.94 att=435,13056,13133
+result	helium	8192	chunk_b_2	t=2.279 us_per_step=85.61 spilled=0 ready=true yard_compute_ms=415.37 yard_stream_ms=22.03 yard_l3_ms=25.89 cpu=3 mhz=2800.021 minflt=38 majflt=0 vcsw=0 nvcsw=2 load=11.47 att=397,13100,13127
+result	helium	8192	chunk_b_3	t=2.255 us_per_step=84.68 spilled=0 ready=true yard_compute_ms=415.35 yard_stream_ms=25.25 yard_l3_ms=42.1 cpu=3 mhz=2800.019 minflt=4 majflt=0 vcsw=0 nvcsw=5 load=11.83 att=427,13059,13138
+result	helium	8192	chunk_b_4	t=2.29 us_per_step=86.01 spilled=0 ready=true yard_compute_ms=415.89 yard_stream_ms=26.89 yard_l3_ms=27.44 cpu=3 mhz=2800.024 minflt=2696 majflt=0 vcsw=0 nvcsw=3 load=11.83 att=416,13107,13101
+result	helium	8192	chunk_b_5	t=2.248 us_per_step=84.43 spilled=0 ready=true yard_compute_ms=415.74 yard_stream_ms=22.63 yard_l3_ms=27.49 cpu=3 mhz=2800.02 minflt=120 majflt=0 vcsw=0 nvcsw=3 load=12.16 att=406,13197,13021
+result	helium	8192	chunk_b_6	t=2.211 us_per_step=83.03 spilled=0 ready=true yard_compute_ms=415.73 yard_stream_ms=22.26 yard_l3_ms=26.38 cpu=3 mhz=2799.822 minflt=35 majflt=0 vcsw=0 nvcsw=4 load=12.39 att=418,13083,13123
+result	helium	8192	chunk_b_7	t=2.215 us_per_step=83.19 spilled=0 ready=true yard_compute_ms=415.68 yard_stream_ms=22.36 yard_l3_ms=26.2 cpu=3 mhz=2800.026 minflt=13 majflt=0 vcsw=0 nvcsw=2 load=12.39 att=409,13079,13136
+result	helium	8192	chunk_b_8	t=2.272 us_per_step=85.33 spilled=0 ready=true yard_compute_ms=415.55 yard_stream_ms=22.08 yard_l3_ms=26.01 cpu=3 mhz=2800.05 minflt=15 majflt=0 vcsw=0 nvcsw=3 load=12.60 att=411,13068,13145
+result	helium	8192	chunk_b_9	t=2.239 us_per_step=84.11 spilled=0 ready=true yard_compute_ms=416.0 yard_stream_ms=27.01 yard_l3_ms=27.11 cpu=3 mhz=2800.028 minflt=17 majflt=0 vcsw=0 nvcsw=5 load=12.60 att=423,12929,13272
+result	helium	8192	chunk_b_10	t=2.242 us_per_step=84.19 spilled=0 ready=true yard_compute_ms=415.73 yard_stream_ms=22.45 yard_l3_ms=26.03 cpu=3 mhz=2800.019 minflt=12 majflt=0 vcsw=0 nvcsw=2 load=12.79 att=406,13108,13110
+result	helium	8192	peak_rss_MiB_b	703.2109375
+result	helium	8192	proc_c	host=scc115 cpu=haswell pid=2818550 thp=[always] madvise never steps=0.12742242252978658
+result	helium	8192	cells_c	ncells_per_axis=14 slots=12 occupancy_max=7 occupancy_mean=2.985 spilled=0 near_per_worldline_mean=132.81 acceptance=0.489,0.7033,0.0121
+result	helium	8192	caches_cpu0_c	32K,32K,256K,30720K
+result	helium	8192	chunk_c_1	t=2.26 us_per_step=84.88 spilled=0 ready=true yard_compute_ms=415.83 yard_stream_ms=22.6 yard_l3_ms=27.88 cpu=3 mhz=2800.015 minflt=3 majflt=0 vcsw=0 nvcsw=3 load=12.67 att=435,13056,13133
+result	helium	8192	chunk_c_2	t=2.31 us_per_step=86.77 spilled=0 ready=true yard_compute_ms=415.59 yard_stream_ms=27.82 yard_l3_ms=31.05 cpu=3 mhz=2800.012 minflt=77 majflt=0 vcsw=0 nvcsw=29 load=12.37 att=397,13100,13127
+result	helium	8192	chunk_c_3	t=2.279 us_per_step=85.58 spilled=0 ready=true yard_compute_ms=415.79 yard_stream_ms=22.25 yard_l3_ms=26.09 cpu=3 mhz=2800.02 minflt=27 majflt=0 vcsw=0 nvcsw=3 load=12.37 att=427,13059,13138
+result	helium	8192	chunk_c_4	t=2.275 us_per_step=85.46 spilled=0 ready=true yard_compute_ms=416.33 yard_stream_ms=27.78 yard_l3_ms=29.04 cpu=3 mhz=2800.022 minflt=3 majflt=0 vcsw=0 nvcsw=9 load=12.58 att=416,13107,13101
+result	helium	8192	chunk_c_5	t=2.237 us_per_step=84.03 spilled=0 ready=true yard_compute_ms=415.72 yard_stream_ms=22.37 yard_l3_ms=27.37 cpu=27 mhz=2800.026 minflt=3 majflt=0 vcsw=0 nvcsw=11 load=12.78 att=406,13197,13021
+result	helium	8192	chunk_c_6	t=2.194 us_per_step=82.41 spilled=0 ready=true yard_compute_ms=415.53 yard_stream_ms=22.5 yard_l3_ms=28.78 cpu=3 mhz=2800.02 minflt=7 majflt=0 vcsw=0 nvcsw=3 load=12.78 att=418,13083,13123
+result	helium	8192	chunk_c_7	t=2.19 us_per_step=82.24 spilled=0 ready=true yard_compute_ms=415.56 yard_stream_ms=22.38 yard_l3_ms=27.75 cpu=3 mhz=2800.018 minflt=4 majflt=0 vcsw=0 nvcsw=3 load=13.03 att=409,13079,13136
+result	helium	8192	chunk_c_8	t=2.24 us_per_step=84.15 spilled=0 ready=true yard_compute_ms=415.42 yard_stream_ms=22.36 yard_l3_ms=27.53 cpu=3 mhz=2800.154 minflt=4 majflt=0 vcsw=0 nvcsw=3 load=12.55 att=411,13068,13145
+result	helium	8192	chunk_c_9	t=2.197 us_per_step=82.52 spilled=0 ready=true yard_compute_ms=415.68 yard_stream_ms=27.84 yard_l3_ms=27.75 cpu=27 mhz=2800.032 minflt=3 majflt=0 vcsw=0 nvcsw=8 load=12.55 att=423,12929,13272
+result	helium	8192	chunk_c_10	t=2.217 us_per_step=83.27 spilled=0 ready=true yard_compute_ms=416.43 yard_stream_ms=25.62 yard_l3_ms=26.83 cpu=27 mhz=2800.074 minflt=11 majflt=0 vcsw=0 nvcsw=4 load=12.11 att=406,13108,13110
+result	helium	8192	peak_rss_MiB_c	766.59375
+result	helium	8192	proc_d	host=scc115 cpu=haswell pid=2819243 thp=[always] madvise never steps=0.12742242252978658
+result	helium	8192	cells_d	ncells_per_axis=14 slots=12 occupancy_max=7 occupancy_mean=2.985 spilled=0 near_per_worldline_mean=132.81 acceptance=0.489,0.7033,0.0121
+result	helium	8192	caches_cpu0_d	32K,32K,256K,30720K
+result	helium	8192	chunk_d_1	t=2.28 us_per_step=85.62 spilled=0 ready=true yard_compute_ms=415.84 yard_stream_ms=23.75 yard_l3_ms=26.58 cpu=27 mhz=2800.028 minflt=82 majflt=0 vcsw=0 nvcsw=16 load=12.69 att=435,13056,13133
+result	helium	8192	chunk_d_2	t=2.3 us_per_step=86.38 spilled=0 ready=true yard_compute_ms=415.99 yard_stream_ms=26.59 yard_l3_ms=27.33 cpu=27 mhz=2800.021 minflt=11 majflt=0 vcsw=0 nvcsw=17 load=12.69 att=397,13100,13127
+result	helium	8192	chunk_d_3	t=2.322 us_per_step=87.2 spilled=0 ready=true yard_compute_ms=416.37 yard_stream_ms=25.53 yard_l3_ms=26.98 cpu=3 mhz=2800.013 minflt=3059 majflt=0 vcsw=0 nvcsw=1 load=12.71 att=427,13059,13138
+result	helium	8192	chunk_d_4	t=2.355 us_per_step=88.47 spilled=0 ready=true yard_compute_ms=415.46 yard_stream_ms=22.81 yard_l3_ms=26.17 cpu=3 mhz=2800.017 minflt=170 majflt=0 vcsw=0 nvcsw=1 load=12.34 att=416,13107,13101
+result	helium	8192	chunk_d_5	t=2.279 us_per_step=85.59 spilled=0 ready=true yard_compute_ms=415.66 yard_stream_ms=22.36 yard_l3_ms=27.31 cpu=3 mhz=2799.884 minflt=18 majflt=0 vcsw=0 nvcsw=5 load=12.34 att=406,13197,13021
+result	helium	8192	chunk_d_6	t=2.243 us_per_step=84.23 spilled=0 ready=true yard_compute_ms=415.71 yard_stream_ms=22.3 yard_l3_ms=26.12 cpu=3 mhz=2800.0 minflt=17 majflt=0 vcsw=0 nvcsw=2 load=12.63 att=418,13083,13123
+result	helium	8192	chunk_d_7	t=2.247 us_per_step=84.38 spilled=0 ready=true yard_compute_ms=415.6 yard_stream_ms=22.35 yard_l3_ms=26.28 cpu=27 mhz=2800.116 minflt=13 majflt=0 vcsw=0 nvcsw=2 load=12.90 att=409,13079,13136
+result	helium	8192	chunk_d_8	t=2.313 us_per_step=86.87 spilled=0 ready=true yard_compute_ms=415.41 yard_stream_ms=22.3 yard_l3_ms=26.08 cpu=27 mhz=2800.032 minflt=21 majflt=0 vcsw=0 nvcsw=4 load=12.90 att=411,13068,13145
+result	helium	8192	chunk_d_9	t=2.237 us_per_step=84.01 spilled=0 ready=true yard_compute_ms=415.38 yard_stream_ms=22.28 yard_l3_ms=26.09 cpu=27 mhz=2800.071 minflt=26 majflt=0 vcsw=0 nvcsw=3 load=12.43 att=423,12929,13272
+result	helium	8192	chunk_d_10	t=2.269 us_per_step=85.21 spilled=0 ready=true yard_compute_ms=415.86 yard_stream_ms=32.14 yard_l3_ms=29.18 cpu=27 mhz=2800.036 minflt=3078 majflt=0 vcsw=0 nvcsw=3 load=12.43 att=406,13108,13110
+result	helium	8192	peak_rss_MiB_d	688.95703125
+result	helium	8192	proc_e	host=scc115 cpu=haswell pid=2819335 thp=[always] madvise never steps=0.12742242252978658
+result	helium	8192	cells_e	ncells_per_axis=14 slots=12 occupancy_max=7 occupancy_mean=2.985 spilled=0 near_per_worldline_mean=132.81 acceptance=0.489,0.7033,0.0121
+result	helium	8192	caches_cpu0_e	32K,32K,256K,30720K
+result	helium	8192	chunk_e_1	t=2.259 us_per_step=84.85 spilled=0 ready=true yard_compute_ms=415.69 yard_stream_ms=22.49 yard_l3_ms=27.45 cpu=3 mhz=2800.019 minflt=84 majflt=0 vcsw=0 nvcsw=2 load=13.46 att=435,13056,13133
+result	helium	8192	chunk_e_2	t=2.272 us_per_step=85.32 spilled=0 ready=true yard_compute_ms=415.47 yard_stream_ms=22.33 yard_l3_ms=26.05 cpu=3 mhz=2799.981 minflt=26 majflt=0 vcsw=0 nvcsw=2 load=12.94 att=397,13100,13127
+result	helium	8192	chunk_e_3	t=2.273 us_per_step=85.37 spilled=0 ready=true yard_compute_ms=415.62 yard_stream_ms=24.46 yard_l3_ms=26.32 cpu=3 mhz=2800.022 minflt=2 majflt=0 vcsw=0 nvcsw=3 load=12.46 att=427,13059,13138
+result	helium	8192	chunk_e_4	t=2.255 us_per_step=84.69 spilled=0 ready=true yard_compute_ms=416.3 yard_stream_ms=32.89 yard_l3_ms=29.06 cpu=3 mhz=2800.015 minflt=4 majflt=0 vcsw=0 nvcsw=3 load=12.46 att=416,13107,13101
+result	helium	8192	chunk_e_5	t=2.271 us_per_step=85.3 spilled=0 ready=true yard_compute_ms=416.51 yard_stream_ms=24.16 yard_l3_ms=26.47 cpu=3 mhz=2800.017 minflt=6 majflt=0 vcsw=0 nvcsw=3 load=12.03 att=406,13197,13021
+result	helium	8192	chunk_e_6	t=2.207 us_per_step=82.89 spilled=0 ready=true yard_compute_ms=415.65 yard_stream_ms=22.38 yard_l3_ms=26.42 cpu=3 mhz=2800.005 minflt=2 majflt=0 vcsw=0 nvcsw=3 load=12.34 att=418,13083,13123
+result	helium	8192	chunk_e_7	t=2.2 us_per_step=82.63 spilled=0 ready=true yard_compute_ms=415.58 yard_stream_ms=22.45 yard_l3_ms=27.54 cpu=27 mhz=2799.525 minflt=3 majflt=0 vcsw=0 nvcsw=1 load=12.34 att=409,13079,13136
+result	helium	8192	chunk_e_8	t=2.288 us_per_step=85.92 spilled=0 ready=true yard_compute_ms=415.46 yard_stream_ms=22.25 yard_l3_ms=25.96 cpu=3 mhz=2800.018 minflt=9 majflt=0 vcsw=0 nvcsw=3 load=12.64 att=411,13068,13145
+result	helium	8192	chunk_e_9	t=2.202 us_per_step=82.73 spilled=0 ready=true yard_compute_ms=415.43 yard_stream_ms=22.29 yard_l3_ms=26.04 cpu=3 mhz=2800.016 minflt=0 majflt=0 vcsw=0 nvcsw=2 load=12.64 att=423,12929,13272
+result	helium	8192	chunk_e_10	t=2.2 us_per_step=82.63 spilled=0 ready=true yard_compute_ms=415.51 yard_stream_ms=22.32 yard_l3_ms=26.05 cpu=3 mhz=2800.03 minflt=1 majflt=0 vcsw=0 nvcsw=3 load=12.19 att=406,13108,13110
+result	helium	8192	peak_rss_MiB_e	690.58203125
+result	helium	8192	proc_f	host=scc115 cpu=haswell pid=2819427 thp=[always] madvise never steps=0.12742242252978658
+result	helium	8192	cells_f	ncells_per_axis=14 slots=12 occupancy_max=7 occupancy_mean=2.985 spilled=0 near_per_worldline_mean=132.81 acceptance=0.489,0.7033,0.0121
+result	helium	8192	caches_cpu0_f	32K,32K,256K,30720K
+result	helium	8192	chunk_f_1	t=2.259 us_per_step=84.86 spilled=0 ready=true yard_compute_ms=415.62 yard_stream_ms=22.0 yard_l3_ms=28.46 cpu=4 mhz=2800.019 minflt=20 majflt=0 vcsw=0 nvcsw=3 load=13.54 att=435,13056,13133
+result	helium	8192	chunk_f_2	t=2.287 us_per_step=85.9 spilled=0 ready=true yard_compute_ms=415.54 yard_stream_ms=21.83 yard_l3_ms=25.27 cpu=4 mhz=2800.032 minflt=0 majflt=0 vcsw=0 nvcsw=7 load=13.54 att=397,13100,13127
+result	helium	8192	chunk_f_3	t=2.226 us_per_step=83.6 spilled=0 ready=true yard_compute_ms=415.42 yard_stream_ms=21.83 yard_l3_ms=25.27 cpu=4 mhz=2800.02 minflt=100 majflt=0 vcsw=0 nvcsw=13 load=13.02 att=427,13059,13138
+result	helium	8192	chunk_f_4	t=2.213 us_per_step=83.12 spilled=0 ready=true yard_compute_ms=415.75 yard_stream_ms=22.3 yard_l3_ms=27.46 cpu=4 mhz=2800.024 minflt=24 majflt=0 vcsw=0 nvcsw=15 load=12.61 att=416,13107,13101
+result	helium	8192	chunk_f_5	t=2.226 us_per_step=83.62 spilled=0 ready=true yard_compute_ms=415.85 yard_stream_ms=21.97 yard_l3_ms=25.81 cpu=4 mhz=2800.019 minflt=14 majflt=0 vcsw=0 nvcsw=9 load=12.61 att=406,13197,13021
+result	helium	8192	chunk_f_6	t=2.176 us_per_step=81.72 spilled=0 ready=true yard_compute_ms=415.93 yard_stream_ms=21.91 yard_l3_ms=25.55 cpu=4 mhz=2799.744 minflt=3 majflt=0 vcsw=0 nvcsw=12 load=12.32 att=418,13083,13123
+result	helium	8192	chunk_f_7	t=2.205 us_per_step=82.83 spilled=0 ready=true yard_compute_ms=415.88 yard_stream_ms=21.76 yard_l3_ms=26.29 cpu=4 mhz=2800.011 minflt=5 majflt=0 vcsw=0 nvcsw=12 load=12.62 att=409,13079,13136
+result	helium	8192	chunk_f_8	t=2.285 us_per_step=85.83 spilled=0 ready=true yard_compute_ms=415.76 yard_stream_ms=21.92 yard_l3_ms=26.41 cpu=28 mhz=2800.022 minflt=3 majflt=0 vcsw=0 nvcsw=10 load=12.62 att=411,13068,13145
+result	helium	8192	chunk_f_9	t=2.241 us_per_step=84.16 spilled=0 ready=true yard_compute_ms=415.66 yard_stream_ms=21.94 yard_l3_ms=27.47 cpu=28 mhz=2800.069 minflt=6 majflt=0 vcsw=0 nvcsw=3 load=12.89 att=423,12929,13272
+result	helium	8192	chunk_f_10	t=2.163 us_per_step=81.24 spilled=0 ready=true yard_compute_ms=415.48 yard_stream_ms=21.8 yard_l3_ms=25.28 cpu=28 mhz=2800.012 minflt=13 majflt=0 vcsw=0 nvcsw=2 load=12.42 att=406,13108,13110
+result	helium	8192	peak_rss_MiB_f	684.40625
+== exit 0 Wed Dec 23 18:26:44 CET 2026

@@ -1,0 +1,217 @@
+== scc140 slots=2 sha=f817b4f064221f9d95b18bd0ce30d0bbf0007c62 Wed Dec 23 18:06:38 CET 2026
+== julia -t1 --project=benchmark benchmark/pair_work_profile.jl gauss_trap 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/gauss_trap_4096.state therm=8 seconds=45 count_attempts=3000
+result	gauss_trap	4096	therm_sweep_1_s	1.578646598
+result	gauss_trap	4096	therm_sweep_2_s	3.149927552
+result	gauss_trap	4096	therm_sweep_3_s	4.16483115
+result	gauss_trap	4096	therm_sweep_4_s	3.523612916
+result	gauss_trap	4096	therm_sweep_5_s	4.601985727
+result	gauss_trap	4096	therm_sweep_6_s	5.034253065
+result	gauss_trap	4096	therm_sweep_7_s	5.107934145
+result	gauss_trap	4096	therm_sweep_8_s	5.649753521
+result	gauss_trap	4096	state_written	/home/user/orjan.ameye/pimc-runs/e2/states/gauss_trap_4096.state
+result	gauss_trap	4096	cpu	broadwell Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+result	gauss_trap	4096	spilled	0
+result	gauss_trap	4096	move_Displace_size	10.778862070658095
+result	gauss_trap	4096	move_Displace_weight	1.0
+result	gauss_trap	4096	move_Reshape_size	23
+result	gauss_trap	4096	move_Reshape_weight	12.0
+result	gauss_trap	4096	move_Permute_size	6
+result	gauss_trap	4096	move_Permute_weight	12.0
+result	gauss_trap	4096	time	Displace	us_per_attempt	946.5863458641373
+result	gauss_trap	4096	profile	Displace	samples	48032
+result	gauss_trap	4096	profile	Displace	category	geometry	34.6
+result	gauss_trap	4096	profile	Displace	category	rest	28.73
+result	gauss_trap	4096	profile	Displace	category	potential	27.5
+result	gauss_trap	4096	profile	Displace	category	query	9.09
+result	gauss_trap	4096	profile	Displace	category	proposal	0.04
+result	gauss_trap	4096	profile	Displace	category	state_write	0.03
+result	gauss_trap	4096	profile	Displace	category	cache	0.0
+result	gauss_trap	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:749	9.54
+result	gauss_trap	4096	profile	Displace	self	pair_action	pair_potentials.jl:1301	9.37
+result	gauss_trap	4096	profile	Displace	self	min_image_inv	geometry.jl:39	6.1
+result	gauss_trap	4096	profile	Displace	self	worldline_separations!	geometry.jl:273	5.68
+result	gauss_trap	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:741	4.43
+result	gauss_trap	4096	profile	Displace	self	pair_action	pair_potentials.jl:0	4.18
+result	gauss_trap	4096	profile	Displace	self	worldline_link_geometry	interactions.jl:494	3.65
+result	gauss_trap	4096	profile	Displace	self	slice_pair_action_at	system.jl:754	3.41
+result	gauss_trap	4096	profile	Displace	self	worldline_link_geometry	pair_potentials.jl:0	3.4
+result	gauss_trap	4096	profile	Displace	self	inside_core	interactions.jl:713	2.69
+result	gauss_trap	4096	profile	Displace	self	insertion_sort!	pruning.jl:113	2.47
+result	gauss_trap	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:0	2.1
+result	gauss_trap	4096	profile	Displace	self	min_image	geometry.jl:28	2.0
+result	gauss_trap	4096	profile	Displace	self	pair_action	pair_potentials.jl:1305	1.7
+result	gauss_trap	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	interactions.jl:0	1.56
+result	gauss_trap	4096	profile	Displace	self	interaction_range	pair_potentials.jl:0	1.53
+result	gauss_trap	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:740	1.5
+result	gauss_trap	4096	profile	Displace	self	beyond_table	interactions.jl:714	1.49
+result	gauss_trap	4096	profile	Displace	self	worldline_separations!	geometry.jl:274	1.4
+result	gauss_trap	4096	profile	Displace	self	insertion_sort!	pruning.jl:0	1.38
+result	gauss_trap	4096	profile	Displace	self	pair_action	pair_potentials.jl:1303	1.37
+result	gauss_trap	4096	profile	Displace	self	slice_squared_distances!	geometry.jl:61	1.36
+result	gauss_trap	4096	profile	Displace	self	interpolate_link	pair_potentials.jl:1292	1.28
+result	gauss_trap	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:743	1.04
+result	gauss_trap	4096	profile	Displace	self	squared_distance	geometry.jl:34	0.98
+result	gauss_trap	4096	profile	Displace	inclusive	sweep!	100.0
+result	gauss_trap	4096	profile	Displace	inclusive	measure!	100.0
+result	gauss_trap	4096	profile	Displace	inclusive	#measure!#181	100.0
+result	gauss_trap	4096	profile	Displace	inclusive	step!	100.0
+result	gauss_trap	4096	profile	Displace	inclusive	select_and_step!	100.0
+result	gauss_trap	4096	profile	Displace	inclusive	attempt!	99.75
+result	gauss_trap	4096	profile	Displace	inclusive	displace_pair_uncached!	86.57
+result	gauss_trap	4096	profile	Displace	inclusive	displace_worldline_links_uncached!	79.59
+result	gauss_trap	4096	profile	Displace	inclusive	displace_worldline_links_uncached_dim!	78.11
+result	gauss_trap	4096	profile	Displace	inclusive	slice_pair_action	27.5
+result	gauss_trap	4096	profile	Displace	inclusive	slice_pair_action_at	27.5
+result	gauss_trap	4096	profile	Displace	inclusive	pair_action	24.09
+result	gauss_trap	4096	profile	Displace	inclusive	worldline_separations!	18.36
+result	gauss_trap	4096	profile	Displace	inclusive	mark_within!	9.65
+result	gauss_trap	4096	profile	Displace	inclusive	worldline_link_geometry	9.09
+result	gauss_trap	4096	profile	Displace	inclusive	min_image_inv	6.1
+result	gauss_trap	4096	profile	Displace	inclusive	mark_within_cells!	6.0
+result	gauss_trap	4096	profile	Displace	inclusive	pair_link	5.57
+result	gauss_trap	4096	profile	Displace	inclusive	insertion_sort!	4.44
+result	gauss_trap	4096	profile	Displace	inclusive	link_geometry	4.25
+result	gauss_trap	4096	profile	Displace	inclusive	interpolate_link	2.85
+result	gauss_trap	4096	profile	Displace	inclusive	inside_core	2.69
+result	gauss_trap	4096	profile	Displace	inclusive	apart	2.34
+result	gauss_trap	4096	profile	Displace	inclusive	min_image	2.0
+result	gauss_trap	4096	profile	Displace	inclusive	interaction_range	1.89
+result	gauss_trap	4096	time	Reshape	us_per_attempt	62.96762778289139
+result	gauss_trap	4096	profile	Reshape	samples	58384
+result	gauss_trap	4096	profile	Reshape	category	potential	33.89
+result	gauss_trap	4096	profile	Reshape	category	query	29.95
+result	gauss_trap	4096	profile	Reshape	category	geometry	21.64
+result	gauss_trap	4096	profile	Reshape	category	rest	12.6
+result	gauss_trap	4096	profile	Reshape	category	proposal	1.12
+result	gauss_trap	4096	profile	Reshape	category	state_write	0.71
+result	gauss_trap	4096	profile	Reshape	category	cache	0.09
+result	gauss_trap	4096	profile	Reshape	self	slice_squared_distances!	geometry.jl:61	13.66
+result	gauss_trap	4096	profile	Reshape	self	interpolate_link	pair_potentials.jl:1292	10.84
+result	gauss_trap	4096	profile	Reshape	self	min_image_inv	geometry.jl:39	7.46
+result	gauss_trap	4096	profile	Reshape	self	mark_within!	pruning.jl:77	4.0
+result	gauss_trap	4096	profile	Reshape	self	cubic_stencil	pair_potentials.jl:1264	3.76
+result	gauss_trap	4096	profile	Reshape	self	mark_within!	pruning.jl:78	3.45
+result	gauss_trap	4096	profile	Reshape	self	cubic_stencil	pair_potentials.jl:1262	2.9
+result	gauss_trap	4096	profile	Reshape	self	pair_action	pair_potentials.jl:1301	2.78
+result	gauss_trap	4096	profile	Reshape	self	range_threshold	system.jl:1831	2.68
+result	gauss_trap	4096	profile	Reshape	self	macro expansion	geometry.jl:393	2.65
+result	gauss_trap	4096	profile	Reshape	self	interpolate_link	pair_potentials.jl:1290	2.32
+result	gauss_trap	4096	profile	Reshape	self	joint_link	interactions.jl:544	2.28
+result	gauss_trap	4096	profile	Reshape	self	pair_action	pair_potentials.jl:1305	2.01
+result	gauss_trap	4096	profile	Reshape	self	slice_squared_distances!	geometry.jl:60	1.88
+result	gauss_trap	4096	profile	Reshape	self	macro expansion	geometry.jl:399	1.56
+result	gauss_trap	4096	profile	Reshape	self	mark_within!	pruning.jl:81	1.48
+result	gauss_trap	4096	profile	Reshape	self	macro expansion	geometry.jl:390	1.39
+result	gauss_trap	4096	profile	Reshape	self	joint_link	interactions.jl:545	1.2
+result	gauss_trap	4096	profile	Reshape	self	interpolate_link	pair_potentials.jl:1282	1.17
+result	gauss_trap	4096	profile	Reshape	self	pair_action	pair_potentials.jl:1308	1.1
+result	gauss_trap	4096	profile	Reshape	self	pair_sum_trial!	interactions.jl:0	0.96
+result	gauss_trap	4096	profile	Reshape	self	cached_pair_sum	moves.jl:327	0.94
+result	gauss_trap	4096	profile	Reshape	self	macro expansion	geometry.jl:400	0.93
+result	gauss_trap	4096	profile	Reshape	self	pair_action	pair_potentials.jl:0	0.9
+result	gauss_trap	4096	profile	Reshape	self	pair_sum_trial!	moves.jl:256	0.89
+result	gauss_trap	4096	profile	Reshape	inclusive	sweep!	100.0
+result	gauss_trap	4096	profile	Reshape	inclusive	measure!	100.0
+result	gauss_trap	4096	profile	Reshape	inclusive	#measure!#181	100.0
+result	gauss_trap	4096	profile	Reshape	inclusive	step!	99.99
+result	gauss_trap	4096	profile	Reshape	inclusive	select_and_step!	99.99
+result	gauss_trap	4096	profile	Reshape	inclusive	attempt!	99.96
+result	gauss_trap	4096	profile	Reshape	inclusive	slice_pair_action	33.54
+result	gauss_trap	4096	profile	Reshape	inclusive	slice_pair_action_at	33.54
+result	gauss_trap	4096	profile	Reshape	inclusive	pair_sum_trial!	33.16
+result	gauss_trap	4096	profile	Reshape	inclusive	mark_near!	33.04
+result	gauss_trap	4096	profile	Reshape	inclusive	pair_action	32.73
+result	gauss_trap	4096	profile	Reshape	inclusive	mark_within!	32.5
+result	gauss_trap	4096	profile	Reshape	inclusive	cached_pair_sum	30.04
+result	gauss_trap	4096	profile	Reshape	inclusive	interpolate_link	24.38
+result	gauss_trap	4096	profile	Reshape	inclusive	slice_squared_distances!	18.17
+result	gauss_trap	4096	profile	Reshape	inclusive	indexed_slice_pair_link_geometry!	12.79
+result	gauss_trap	4096	profile	Reshape	inclusive	macro expansion	11.5
+result	gauss_trap	4096	profile	Reshape	inclusive	cubic_stencil	7.94
+result	gauss_trap	4096	profile	Reshape	inclusive	min_image_inv	7.46
+result	gauss_trap	4096	profile	Reshape	inclusive	angle_stencil	4.39
+result	gauss_trap	4096	profile	Reshape	inclusive	joint_link	3.83
+result	gauss_trap	4096	profile	Reshape	inclusive	pair_link	2.97
+result	gauss_trap	4096	profile	Reshape	inclusive	beyond_range	2.71
+result	gauss_trap	4096	profile	Reshape	inclusive	range_threshold	2.7
+result	gauss_trap	4096	profile	Reshape	inclusive	mark_within_cells!	2.29
+result	gauss_trap	4096	time	Permute	us_per_attempt	25.17120615614559
+result	gauss_trap	4096	profile	Permute	samples	104546
+result	gauss_trap	4096	profile	Permute	category	query	74.71
+result	gauss_trap	4096	profile	Permute	category	geometry	15.34
+result	gauss_trap	4096	profile	Permute	category	potential	5.56
+result	gauss_trap	4096	profile	Permute	category	rest	3.13
+result	gauss_trap	4096	profile	Permute	category	proposal	1.15
+result	gauss_trap	4096	profile	Permute	category	state_write	0.09
+result	gauss_trap	4096	profile	Permute	category	cache	0.0
+result	gauss_trap	4096	profile	Permute	self	slice_squared_distances!	geometry.jl:61	48.33
+result	gauss_trap	4096	profile	Permute	self	min_image_inv	geometry.jl:39	12.51
+result	gauss_trap	4096	profile	Permute	self	collect_partner_candidates!	pruning.jl:463	7.45
+result	gauss_trap	4096	profile	Permute	self	collect_partner_candidates!	pruning.jl:455	7.25
+result	gauss_trap	4096	profile	Permute	self	slice_squared_distances!	geometry.jl:60	7.01
+result	gauss_trap	4096	profile	Permute	self	interpolate_link	pair_potentials.jl:1292	1.98
+result	gauss_trap	4096	profile	Permute	self	cubic_stencil	pair_potentials.jl:1264	0.61
+result	gauss_trap	4096	profile	Permute	self	mark_within!	pruning.jl:77	0.51
+result	gauss_trap	4096	profile	Permute	self	cubic_stencil	pair_potentials.jl:1262	0.46
+result	gauss_trap	4096	profile	Permute	self	macro expansion	geometry.jl:393	0.45
+result	gauss_trap	4096	profile	Permute	self	collect_partner_candidates!	pruning.jl:0	0.45
+result	gauss_trap	4096	profile	Permute	self	mark_within!	pruning.jl:78	0.4
+result	gauss_trap	4096	profile	Permute	self	pair_action	pair_potentials.jl:1301	0.37
+result	gauss_trap	4096	profile	Permute	self	interpolate_link	pair_potentials.jl:1290	0.36
+result	gauss_trap	4096	profile	Permute	self	joint_link	interactions.jl:544	0.36
+result	gauss_trap	4096	profile	Permute	self	range_threshold	system.jl:1831	0.35
+result	gauss_trap	4096	profile	Permute	self	pair_action	pair_potentials.jl:1305	0.35
+result	gauss_trap	4096	profile	Permute	self	normalise_weights!	moves.jl:464	0.31
+result	gauss_trap	4096	profile	Permute	self	min_image	geometry.jl:28	0.31
+result	gauss_trap	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:351	0.29
+result	gauss_trap	4096	profile	Permute	self	squared_distance	geometry.jl:34	0.28
+result	gauss_trap	4096	profile	Permute	self	macro expansion	geometry.jl:399	0.27
+result	gauss_trap	4096	profile	Permute	self	#collect_partner_candidates!##0	pruning.jl:444	0.26
+result	gauss_trap	4096	profile	Permute	self	torus_log_propagator	geometry.jl:563	0.26
+result	gauss_trap	4096	profile	Permute	self	images_vanish	geometry.jl:499	0.26
+result	gauss_trap	4096	profile	Permute	inclusive	sweep!	100.0
+result	gauss_trap	4096	profile	Permute	inclusive	measure!	100.0
+result	gauss_trap	4096	profile	Permute	inclusive	#measure!#181	100.0
+result	gauss_trap	4096	profile	Permute	inclusive	step!	99.99
+result	gauss_trap	4096	profile	Permute	inclusive	select_and_step!	99.99
+result	gauss_trap	4096	profile	Permute	inclusive	attempt!	99.82
+result	gauss_trap	4096	profile	Permute	inclusive	collect_permute_candidates!	83.71
+result	gauss_trap	4096	profile	Permute	inclusive	collect_partner_candidates!	82.93
+result	gauss_trap	4096	profile	Permute	inclusive	slice_squared_distances!	66.92
+result	gauss_trap	4096	profile	Permute	inclusive	min_image_inv	12.51
+result	gauss_trap	4096	profile	Permute	inclusive	slice_pair_action	5.48
+result	gauss_trap	4096	profile	Permute	inclusive	slice_pair_action_at	5.48
+result	gauss_trap	4096	profile	Permute	inclusive	pair_action	5.37
+result	gauss_trap	4096	profile	Permute	inclusive	pair_sum_trial!	5.12
+result	gauss_trap	4096	profile	Permute	inclusive	cached_pair_sum	4.49
+result	gauss_trap	4096	profile	Permute	inclusive	mark_near!	4.12
+result	gauss_trap	4096	profile	Permute	inclusive	interpolate_link	4.1
+result	gauss_trap	4096	profile	Permute	inclusive	mark_within!	4.04
+result	gauss_trap	4096	profile	Permute	inclusive	fold_neighbor_cells	2.19
+result	gauss_trap	4096	profile	Permute	inclusive	indexed_slice_pair_link_geometry!	2.01
+result	gauss_trap	4096	profile	Permute	inclusive	macro expansion	1.82
+result	gauss_trap	4096	profile	Permute	inclusive	#collect_partner_candidates!##0	1.68
+result	gauss_trap	4096	profile	Permute	inclusive	visit_partner_cell!	1.39
+result	gauss_trap	4096	profile	Permute	inclusive	cubic_stencil	1.27
+result	gauss_trap	4096	profile	Permute	inclusive	free_log_propagator	0.9
+result	gauss_trap	4096	count	Displace	displace_neighbours_evaluated	1266.8
+result	gauss_trap	4096	count	Displace	near_listed	1268.0
+result	gauss_trap	4096	count	Displace	pair_action_beyond	60475.0
+result	gauss_trap	4096	count	Displace	pair_action_table	330.88
+result	gauss_trap	4096	count	Displace	queries	1.0883
+result	gauss_trap	4096	count	Displace	scan_queries	0.0
+result	gauss_trap	4096	count	Reshape	near_listed	28.283
+result	gauss_trap	4096	count	Reshape	pair_action_beyond	534.81
+result	gauss_trap	4096	count	Reshape	pair_action_table	181.14
+result	gauss_trap	4096	count	Reshape	pair_sum_trial_calls	12.553
+result	gauss_trap	4096	count	Reshape	pair_sum_trial_terms	370.53
+result	gauss_trap	4096	count	Reshape	queries	1.0
+result	gauss_trap	4096	count	Reshape	scan_queries	0.0
+result	gauss_trap	4096	count	Permute	near_listed	2.143
+result	gauss_trap	4096	count	Permute	pair_action_beyond	37.767
+result	gauss_trap	4096	count	Permute	pair_action_table	12.081
+result	gauss_trap	4096	count	Permute	pair_sum_trial_calls	0.528
+result	gauss_trap	4096	count	Permute	pair_sum_trial_terms	25.716
+result	gauss_trap	4096	count	Permute	queries	0.044
+result	gauss_trap	4096	count	Permute	scan_queries	0.0
+== exit 0 Wed Dec 23 18:14:57 CET 2026

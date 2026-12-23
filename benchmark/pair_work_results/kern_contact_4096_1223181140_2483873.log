@@ -1,0 +1,130 @@
+== scc186 slots=2 sha=183c57e8b1d767a5ae8774d3cd1d21b3d148d11c Wed Dec 23 18:21:00 CET 2026
+== [ -f /home/user/orjan.ameye/pimc-runs/e2/states/k_contact_4096.state ] || julia -t1 --project=benchmark benchmark/pair_work_profile.jl contact 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_contact_4096.state therm=8 moves=none count_attempts=1; julia -t1 --project=benchmark benchmark/pair_work_kernels.jl contact 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_contact_4096.state nprop=150 reps=5 attempts=2000 parts=ABCD; julia -t2 --project=benchmark benchmark/pair_work_kernels.jl contact 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_contact_4096.state nprop=100 reps=5 parts=E
+result	contact	4096	therm_sweep_1_s	1.326392336
+result	contact	4096	therm_sweep_2_s	3.830382818
+result	contact	4096	therm_sweep_3_s	3.690562022
+result	contact	4096	therm_sweep_4_s	3.551970777
+result	contact	4096	therm_sweep_5_s	4.158954685
+result	contact	4096	therm_sweep_6_s	3.441096455
+result	contact	4096	therm_sweep_7_s	3.401830466
+result	contact	4096	therm_sweep_8_s	2.431819066
+result	contact	4096	state_written	/home/user/orjan.ameye/pimc-runs/e2/states/k_contact_4096.state
+result	contact	4096	cpu	cascadelake Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz
+result	contact	4096	spilled	0
+result	contact	4096	move_Displace_size	11.80301933755537
+result	contact	4096	move_Displace_weight	1.0
+result	contact	4096	move_Reshape_size	19
+result	contact	4096	move_Reshape_weight	10.0
+result	contact	4096	move_Permute_size	5
+result	contact	4096	move_Permute_weight	10.0
+result	contact	4096	displace_step	11.80301933755537
+result	contact	4096	cycle_length_mean	3.6333333333333333
+result	contact	4096	listed_by_query_per_member	163.28440366972478
+result	contact	4096	kept_after_apart_per_member	155.37431192660551
+result	contact	4096	us_query	46.07484666666666
+result	contact	4096	pairpart_mode0_us_per_proposal_incl_query_and_load	327.79778
+result	contact	4096	pairpart_mode0_max_rel_dev	0.0
+result	contact	4096	pairpart_mode0_bit_identical	true
+result	contact	4096	pairpart_mode1_us_per_proposal_incl_query_and_load	205.0276
+result	contact	4096	pairpart_mode1_max_rel_dev	0.0
+result	contact	4096	pairpart_mode1_bit_identical	true
+result	contact	4096	pairpart_mode2_us_per_proposal_incl_query_and_load	326.78084666666666
+result	contact	4096	pairpart_mode2_max_rel_dev	0.0
+result	contact	4096	pairpart_mode2_bit_identical	true
+result	contact	4096	pairpart_mode3_us_per_proposal_incl_query_and_load	204.85258
+result	contact	4096	pairpart_mode3_max_rel_dev	0.0
+result	contact	4096	pairpart_mode3_bit_identical	true
+result	contact	4096	pairpart_reference_us_net_of_query_and_load	281.13461333333333
+result	contact	4096	displace_attempt_mode0_us	344.7275895
+result	contact	4096	displace_attempt_mode0_checksum	95388.48643788003
+result	contact	4096	displace_attempt_mode1_us	216.7927885
+result	contact	4096	displace_attempt_mode1_checksum	95388.48643788003
+result	contact	4096	displace_attempt_mode0b_us	343.24281350000007
+result	contact	4096	displace_attempt_mode0b_checksum	95388.48643788003
+result	contact	4096	displace_attempt_mode1b_us	222.88010999999997
+result	contact	4096	displace_attempt_mode1b_checksum	95388.48643788003
+result	contact	4096	e2e_Displace_mode0_us_per_attempt	345.9734545
+result	contact	4096	e2e_Displace_mode0_checksum	95388.48643788003
+result	contact	4096	e2e_Displace_mode5_us_per_attempt	216.925755
+result	contact	4096	e2e_Displace_mode5_checksum	95388.48643788003
+result	contact	4096	e2e_Displace_mode13_us_per_attempt	197.129466
+result	contact	4096	e2e_Displace_mode13_checksum	85743.5552703247
+result	contact	4096	e2e_Displace_mode0b_us_per_attempt	342.94996900000007
+result	contact	4096	e2e_Displace_mode0b_checksum	95388.48643788003
+result	contact	4096	e2e_Displace_mode5b_us_per_attempt	223.49791399999998
+result	contact	4096	e2e_Displace_mode5b_checksum	95388.48643788003
+result	contact	4096	e2e_Displace_mode13b_us_per_attempt	200.4812115
+result	contact	4096	e2e_Displace_mode13b_checksum	85743.5552703247
+result	contact	4096	e2e_Reshape_mode0_us_per_attempt	15.774400999999997
+result	contact	4096	e2e_Reshape_mode0_checksum	69848.76641263608
+result	contact	4096	e2e_Reshape_mode5_us_per_attempt	14.309821900000001
+result	contact	4096	e2e_Reshape_mode5_checksum	69848.76641263608
+result	contact	4096	e2e_Reshape_mode13_us_per_attempt	9.0527945
+result	contact	4096	e2e_Reshape_mode13_checksum	72278.87774889085
+result	contact	4096	e2e_Reshape_mode0b_us_per_attempt	15.771179499999999
+result	contact	4096	e2e_Reshape_mode0b_checksum	69848.76641263608
+result	contact	4096	e2e_Reshape_mode5b_us_per_attempt	14.428423800000001
+result	contact	4096	e2e_Reshape_mode5b_checksum	69848.76641263608
+result	contact	4096	e2e_Reshape_mode13b_us_per_attempt	9.005594199999999
+result	contact	4096	e2e_Reshape_mode13b_checksum	72278.87774889085
+result	contact	4096	e2e_Permute_mode0_us_per_attempt	9.9630341
+result	contact	4096	e2e_Permute_mode0_checksum	88417.38539081432
+result	contact	4096	e2e_Permute_mode5_us_per_attempt	9.2216243
+result	contact	4096	e2e_Permute_mode5_checksum	88417.38539081432
+result	contact	4096	e2e_Permute_mode13_us_per_attempt	7.472246000000001
+result	contact	4096	e2e_Permute_mode13_checksum	91902.38990701745
+result	contact	4096	e2e_Permute_mode0b_us_per_attempt	9.6441263
+result	contact	4096	e2e_Permute_mode0b_checksum	88417.38539081432
+result	contact	4096	e2e_Permute_mode5b_us_per_attempt	9.1790203
+result	contact	4096	e2e_Permute_mode5b_checksum	88417.38539081432
+result	contact	4096	e2e_Permute_mode13b_us_per_attempt	7.541813
+result	contact	4096	e2e_Permute_mode13b_checksum	91902.38990701745
+result	contact	4096	compact_cost_ns_per_neighbour_fixed	164.91876355310418
+result	contact	4096	compact_cost_ns_per_listed_link	67.18208718654412
+result	contact	4096	compact_cost_fit_neighbours	17844
+result	contact	4096	compact_listed_links_per_neighbour_mean	0.23985653440932525
+result	contact	4096	compact_neighbours_with_no_listed_link_fraction	0.9582492714637973
+result	contact	4096	compact_neighbours_with_at_most_2_listed_links_fraction	0.9714750056041246
+result	contact	4096	compact_ns_per_neighbour_mean	181.0328261600538
+result	contact	4096	da_mean_neighbours_per_proposal	544.88
+result	contact	4096	da_mean_active_link_ends_per_proposal	147.57
+result	contact	4096	da_radius_0.5	acc_full=0.4642 acc_da=0.4503 stage1_pass=0.4803 stage1_link_share=0.1787
+result	contact	4096	da_radius_0.5_cost_relative_to_compact_per_attempt	0.9575873184886248
+result	contact	4096	da_radius_0.5_efficiency_relative_to_compact	1.0130184952106578
+result	contact	4096	da_radius_0.6	acc_full=0.4642 acc_da=0.4542 stage1_pass=0.4708 stage1_link_share=0.282
+result	contact	4096	da_radius_0.6_cost_relative_to_compact_per_attempt	0.9622465332749146
+result	contact	4096	da_radius_0.6_efficiency_relative_to_compact	1.0166391276557696
+result	contact	4096	da_radius_0.7	acc_full=0.4642 acc_da=0.4558 stage1_pass=0.4634 stage1_link_share=0.4172
+result	contact	4096	da_radius_0.7_cost_relative_to_compact_per_attempt	0.9689213775103982
+result	contact	4096	da_radius_0.7_efficiency_relative_to_compact	1.0132186118681294
+result	contact	4096	da_radius_0.8	acc_full=0.4642 acc_da=0.4622 stage1_pass=0.4629 stage1_link_share=0.5774
+result	contact	4096	da_radius_0.8_cost_relative_to_compact_per_attempt	0.9774487002285959
+result	contact	4096	da_radius_0.8_efficiency_relative_to_compact	1.0184764854013142
+result	contact	4096	da_radius_0.9	acc_full=0.4642 acc_da=0.4642 stage1_pass=0.4643 stage1_link_share=0.7693
+result	contact	4096	da_radius_0.9_cost_relative_to_compact_per_attempt	0.9877221896434438
+result	contact	4096	da_radius_0.9_efficiency_relative_to_compact	1.0123044233210232
+result	contact	4096	da_slices_2	acc_full=0.4642 acc_da=0.4293 stage1_pass=0.462 stage1_link_share=0.5
+result	contact	4096	da_slices_2_cost_relative_to_compact_per_attempt	0.9732710813179881
+result	contact	4096	da_slices_2_efficiency_relative_to_compact	0.9501071084406091
+result	contact	4096	da_slices_4	acc_full=0.4642 acc_da=0.3347 stage1_pass=0.4557 stage1_link_share=0.25
+result	contact	4096	da_slices_4_cost_relative_to_compact_per_attempt	0.9594395525679239
+result	contact	4096	da_slices_4_efficiency_relative_to_compact	0.751409073440879
+result	contact	4096	da_slices_8	acc_full=0.4642 acc_da=0.3473 stage1_pass=0.5774 stage1_link_share=0.125
+result	contact	4096	da_slices_8_cost_relative_to_compact_per_attempt	0.9632591504496001
+result	contact	4096	da_slices_8_efficiency_relative_to_compact	0.776731112732665
+result	contact	4096	links_total_per_proposal	22360.15
+result	contact	4096	links_in_table_fraction	0.006434438051623088
+result	contact	4096	links_in_table_negligible_at_0.001_fraction	0.6609904430929626
+result	contact	4096	links_in_table_negligible_at_1.0e-6_fraction	0.32302345786272807
+result	contact	4096	links_in_table_negligible_at_1.0e-9_fraction	0.24500434404865334
+result	contact	4096	links_in_table_negligible_at_1.0e-12_fraction	0.2380538662033015
+result	contact	4096	neighbours_needed_for_0.999999999999_of_magnitude_mean	20.15
+result	contact	4096	neighbours_needed_for_0.999999999_of_magnitude_mean	20.1
+result	contact	4096	neighbours_needed_for_0.999999_of_magnitude_mean	17.75
+result	contact	4096	neighbours_needed_for_0.999_of_magnitude_mean	11.25
+result	contact	4096	neighbours_per_proposal_mean	588.425
+result	contact	4096	displace_step	11.80301933755537
+result	contact	4096	threads_1_us_per_proposal_pair_part_compact	126.80153999999997
+result	contact	4096	threads_2_us_per_proposal_pair_part_compact	72.55835000000003
+result	contact	4096	nthreads	2
+== exit 0 Wed Dec 23 18:22:41 CET 2026

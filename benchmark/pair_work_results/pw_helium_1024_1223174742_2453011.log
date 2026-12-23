@@ -1,0 +1,216 @@
+== scc139 slots=2 sha=f817b4f064221f9d95b18bd0ce30d0bbf0007c62 Wed Dec 23 18:07:57 CET 2026
+== julia -t1 --project=benchmark benchmark/pair_work_profile.jl helium 1024 state=/home/user/orjan.ameye/pimc-runs/e2/states/helium_1024.state therm=8 seconds=45 count_attempts=3000
+result	helium	1024	therm_sweep_1_s	5.487829212
+result	helium	1024	therm_sweep_2_s	4.700608903
+result	helium	1024	therm_sweep_3_s	4.724392785
+result	helium	1024	therm_sweep_4_s	4.617089751
+result	helium	1024	therm_sweep_5_s	4.465360859
+result	helium	1024	therm_sweep_6_s	4.44850592
+result	helium	1024	therm_sweep_7_s	4.334021385
+result	helium	1024	therm_sweep_8_s	4.479206406
+result	helium	1024	state_written	/home/user/orjan.ameye/pimc-runs/e2/states/helium_1024.state
+result	helium	1024	cpu	broadwell Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+result	helium	1024	spilled	0
+result	helium	1024	move_Displace_size	0.12244260711660784
+result	helium	1024	move_Displace_weight	1.0
+result	helium	1024	move_Reshape_size	9
+result	helium	1024	move_Reshape_weight	32.0
+result	helium	1024	move_Permute_size	16
+result	helium	1024	move_Permute_weight	32.0
+result	helium	1024	time	Displace	us_per_attempt	1183.158345745577
+result	helium	1024	profile	Displace	samples	43209
+result	helium	1024	profile	Displace	category	potential	51.68
+result	helium	1024	profile	Displace	category	geometry	31.65
+result	helium	1024	profile	Displace	category	rest	14.42
+result	helium	1024	profile	Displace	category	query	1.99
+result	helium	1024	profile	Displace	category	proposal	0.21
+result	helium	1024	profile	Displace	category	state_write	0.05
+result	helium	1024	profile	Displace	category	cache	0.0
+result	helium	1024	profile	Displace	self	interpolate_link	pair_potentials.jl:1292	10.77
+result	helium	1024	profile	Displace	self	worldline_separations!	geometry.jl:274	10.14
+result	helium	1024	profile	Displace	self	pair_action	pair_potentials.jl:1301	7.42
+result	helium	1024	profile	Displace	self	cubic_stencil	pair_potentials.jl:1264	5.11
+result	helium	1024	profile	Displace	self	inside_core	interactions.jl:713	4.51
+result	helium	1024	profile	Displace	self	pair_action	pair_potentials.jl:0	3.8
+result	helium	1024	profile	Displace	self	cubic_stencil	pair_potentials.jl:1262	3.78
+result	helium	1024	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:749	3.49
+result	helium	1024	profile	Displace	self	pair_action	pair_potentials.jl:1305	3.33
+result	helium	1024	profile	Displace	self	min_image_inv	geometry.jl:39	3.27
+result	helium	1024	profile	Displace	self	interpolate_link	pair_potentials.jl:1290	2.9
+result	helium	1024	profile	Displace	self	worldline_link_geometry	interactions.jl:494	2.19
+result	helium	1024	profile	Displace	self	worldline_separations!	geometry.jl:273	2.06
+result	helium	1024	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:0	2.03
+result	helium	1024	profile	Displace	self	slice_pair_action_at	system.jl:754	1.81
+result	helium	1024	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:741	1.8
+result	helium	1024	profile	Displace	self	worldline_link_geometry	pair_potentials.jl:0	1.78
+result	helium	1024	profile	Displace	self	displace_worldline_links_uncached_dim!	interactions.jl:0	1.39
+result	helium	1024	profile	Displace	self	beyond_table	interactions.jl:714	1.29
+result	helium	1024	profile	Displace	self	pair_action	pair_potentials.jl:1303	1.21
+result	helium	1024	profile	Displace	self	joint_link	interactions.jl:544	1.07
+result	helium	1024	profile	Displace	self	interaction_range	pair_potentials.jl:0	1.03
+result	helium	1024	profile	Displace	self	worldline_separations!	geometry.jl:267	0.96
+result	helium	1024	profile	Displace	self	cubic_stencil	pair_potentials.jl:1261	0.9
+result	helium	1024	profile	Displace	self	pair_action	pair_potentials.jl:1308	0.88
+result	helium	1024	profile	Displace	inclusive	sweep!	100.0
+result	helium	1024	profile	Displace	inclusive	measure!	100.0
+result	helium	1024	profile	Displace	inclusive	#measure!#181	100.0
+result	helium	1024	profile	Displace	inclusive	step!	100.0
+result	helium	1024	profile	Displace	inclusive	select_and_step!	100.0
+result	helium	1024	profile	Displace	inclusive	attempt!	99.95
+result	helium	1024	profile	Displace	inclusive	displace_pair_uncached!	95.82
+result	helium	1024	profile	Displace	inclusive	displace_worldline_links_uncached!	92.85
+result	helium	1024	profile	Displace	inclusive	displace_worldline_links_uncached_dim!	92.1
+result	helium	1024	profile	Displace	inclusive	slice_pair_action	51.68
+result	helium	1024	profile	Displace	inclusive	slice_pair_action_at	51.68
+result	helium	1024	profile	Displace	inclusive	pair_action	49.87
+result	helium	1024	profile	Displace	inclusive	interpolate_link	27.26
+result	helium	1024	profile	Displace	inclusive	worldline_separations!	19.68
+result	helium	1024	profile	Displace	inclusive	cubic_stencil	10.58
+result	helium	1024	profile	Displace	inclusive	worldline_link_geometry	9.2
+result	helium	1024	profile	Displace	inclusive	angle_stencil	5.82
+result	helium	1024	profile	Displace	inclusive	inside_core	4.51
+result	helium	1024	profile	Displace	inclusive	min_image_inv	3.27
+result	helium	1024	profile	Displace	inclusive	joint_link	2.58
+result	helium	1024	profile	Displace	inclusive	pair_link	2.46
+result	helium	1024	profile	Displace	inclusive	mark_within!	2.09
+result	helium	1024	profile	Displace	inclusive	interaction_range	1.7
+result	helium	1024	profile	Displace	inclusive	link_geometry	1.53
+result	helium	1024	profile	Displace	inclusive	beyond_table	1.29
+result	helium	1024	time	Reshape	us_per_attempt	50.007665400750554
+result	helium	1024	profile	Reshape	samples	39553
+result	helium	1024	profile	Reshape	category	potential	35.26
+result	helium	1024	profile	Reshape	category	geometry	32.0
+result	helium	1024	profile	Reshape	category	rest	16.09
+result	helium	1024	profile	Reshape	category	query	14.68
+result	helium	1024	profile	Reshape	category	proposal	1.15
+result	helium	1024	profile	Reshape	category	state_write	0.74
+result	helium	1024	profile	Reshape	category	cache	0.08
+result	helium	1024	profile	Reshape	self	interpolate_link	pair_potentials.jl:1292	10.78
+result	helium	1024	profile	Reshape	self	min_image_inv	geometry.jl:39	9.11
+result	helium	1024	profile	Reshape	self	macro expansion	geometry.jl:393	7.3
+result	helium	1024	profile	Reshape	self	slice_squared_distances!	geometry.jl:61	6.41
+result	helium	1024	profile	Reshape	self	pair_action	pair_potentials.jl:1301	3.88
+result	helium	1024	profile	Reshape	self	cubic_stencil	pair_potentials.jl:1264	3.59
+result	helium	1024	profile	Reshape	self	macro expansion	geometry.jl:399	2.93
+result	helium	1024	profile	Reshape	self	macro expansion	geometry.jl:390	2.84
+result	helium	1024	profile	Reshape	self	cubic_stencil	pair_potentials.jl:1262	2.57
+result	helium	1024	profile	Reshape	self	interpolate_link	pair_potentials.jl:1290	2.24
+result	helium	1024	profile	Reshape	self	pair_action	pair_potentials.jl:1305	2.14
+result	helium	1024	profile	Reshape	self	mark_within!	pruning.jl:77	2.12
+result	helium	1024	profile	Reshape	self	joint_link	interactions.jl:544	1.89
+result	helium	1024	profile	Reshape	self	macro expansion	geometry.jl:400	1.63
+result	helium	1024	profile	Reshape	self	pair_action	pair_potentials.jl:0	1.57
+result	helium	1024	profile	Reshape	self	inside_core	interactions.jl:713	1.33
+result	helium	1024	profile	Reshape	self	pair_sum_trial!	moves.jl:260	1.28
+result	helium	1024	profile	Reshape	self	cached_pair_sum	moves.jl:328	1.27
+result	helium	1024	profile	Reshape	self	pair_sum_trial!	moves.jl:256	1.22
+result	helium	1024	profile	Reshape	self	pair_sum_trial!	moves.jl:261	1.19
+result	helium	1024	profile	Reshape	self	cached_pair_sum	moves.jl:327	1.19
+result	helium	1024	profile	Reshape	self	mark_within!	pruning.jl:78	1.16
+result	helium	1024	profile	Reshape	self	pair_sum_trial!	interactions.jl:0	1.14
+result	helium	1024	profile	Reshape	self	range_threshold	system.jl:1831	1.12
+result	helium	1024	profile	Reshape	self	joint_link	interactions.jl:545	1.08
+result	helium	1024	profile	Reshape	inclusive	sweep!	100.0
+result	helium	1024	profile	Reshape	inclusive	measure!	100.0
+result	helium	1024	profile	Reshape	inclusive	#measure!#181	100.0
+result	helium	1024	profile	Reshape	inclusive	step!	99.99
+result	helium	1024	profile	Reshape	inclusive	select_and_step!	99.99
+result	helium	1024	profile	Reshape	inclusive	attempt!	99.97
+result	helium	1024	profile	Reshape	inclusive	pair_sum_trial!	42.75
+result	helium	1024	profile	Reshape	inclusive	cached_pair_sum	37.1
+result	helium	1024	profile	Reshape	inclusive	slice_pair_action	35.0
+result	helium	1024	profile	Reshape	inclusive	slice_pair_action_at	35.0
+result	helium	1024	profile	Reshape	inclusive	pair_action	33.96
+result	helium	1024	profile	Reshape	inclusive	indexed_slice_pair_link_geometry!	25.04
+result	helium	1024	profile	Reshape	inclusive	macro expansion	23.56
+result	helium	1024	profile	Reshape	inclusive	interpolate_link	23.02
+result	helium	1024	profile	Reshape	inclusive	mark_near!	15.37
+result	helium	1024	profile	Reshape	inclusive	mark_within!	14.97
+result	helium	1024	profile	Reshape	inclusive	min_image_inv	9.11
+result	helium	1024	profile	Reshape	inclusive	slice_squared_distances!	8.87
+result	helium	1024	profile	Reshape	inclusive	cubic_stencil	7.38
+result	helium	1024	profile	Reshape	inclusive	angle_stencil	4.16
+result	helium	1024	profile	Reshape	inclusive	joint_link	3.66
+result	helium	1024	profile	Reshape	inclusive	write_chain!	2.33
+result	helium	1024	profile	Reshape	inclusive	refresh_bounds!	2.11
+result	helium	1024	profile	Reshape	inclusive	max_distance	1.94
+result	helium	1024	profile	Reshape	inclusive	worldline_bound	1.64
+result	helium	1024	time	Permute	us_per_attempt	25.49816760611861
+result	helium	1024	profile	Permute	samples	40291
+result	helium	1024	profile	Permute	category	geometry	33.2
+result	helium	1024	profile	Permute	category	query	25.88
+result	helium	1024	profile	Permute	category	potential	21.33
+result	helium	1024	profile	Permute	category	rest	14.68
+result	helium	1024	profile	Permute	category	proposal	4.91
+result	helium	1024	profile	Permute	category	state_write	0.0
+result	helium	1024	profile	Permute	self	slice_squared_distances!	geometry.jl:61	16.85
+result	helium	1024	profile	Permute	self	min_image_inv	geometry.jl:39	11.7
+result	helium	1024	profile	Permute	self	interpolate_link	pair_potentials.jl:1292	4.86
+result	helium	1024	profile	Permute	self	macro expansion	geometry.jl:393	4.48
+result	helium	1024	profile	Permute	self	macro expansion	geometry.jl:399	4.08
+result	helium	1024	profile	Permute	self	pair_action	pair_potentials.jl:1301	3.34
+result	helium	1024	profile	Permute	self	slice_squared_distances!	geometry.jl:60	2.6
+result	helium	1024	profile	Permute	self	macro expansion	geometry.jl:390	2.04
+result	helium	1024	profile	Permute	self	min_image	geometry.jl:28	2.03
+result	helium	1024	profile	Permute	self	cubic_stencil	pair_potentials.jl:1264	1.88
+result	helium	1024	profile	Permute	self	squared_distance	geometry.jl:34	1.84
+result	helium	1024	profile	Permute	self	collect_partner_candidates!	pruning.jl:463	1.83
+result	helium	1024	profile	Permute	self	macro expansion	geometry.jl:400	1.76
+result	helium	1024	profile	Permute	self	torus_log_propagator	geometry.jl:563	1.69
+result	helium	1024	profile	Permute	self	collect_partner_candidates!	pruning.jl:455	1.63
+result	helium	1024	profile	Permute	self	pair_action	pair_potentials.jl:0	1.62
+result	helium	1024	profile	Permute	self	pair_action	pair_potentials.jl:1305	1.54
+result	helium	1024	profile	Permute	self	cubic_stencil	pair_potentials.jl:1262	1.38
+result	helium	1024	profile	Permute	self	images_vanish	geometry.jl:499	1.36
+result	helium	1024	profile	Permute	self	normalise_weights!	moves.jl:464	1.33
+result	helium	1024	profile	Permute	self	joint_link	interactions.jl:544	1.13
+result	helium	1024	profile	Permute	self	interpolate_link	pair_potentials.jl:1290	1.12
+result	helium	1024	profile	Permute	self	cached_pair_sum	moves.jl:328	1.11
+result	helium	1024	profile	Permute	self	pair_sum_trial!	moves.jl:260	1.08
+result	helium	1024	profile	Permute	self	slice_pair_action_at	system.jl:754	1.05
+result	helium	1024	profile	Permute	inclusive	sweep!	100.0
+result	helium	1024	profile	Permute	inclusive	measure!	100.0
+result	helium	1024	profile	Permute	inclusive	#measure!#181	100.0
+result	helium	1024	profile	Permute	inclusive	step!	100.0
+result	helium	1024	profile	Permute	inclusive	select_and_step!	100.0
+result	helium	1024	profile	Permute	inclusive	attempt!	99.93
+result	helium	1024	profile	Permute	inclusive	collect_permute_candidates!	36.18
+result	helium	1024	profile	Permute	inclusive	collect_partner_candidates!	32.43
+result	helium	1024	profile	Permute	inclusive	pair_sum_trial!	29.75
+result	helium	1024	profile	Permute	inclusive	cached_pair_sum	27.56
+result	helium	1024	profile	Permute	inclusive	slice_squared_distances!	23.24
+result	helium	1024	profile	Permute	inclusive	indexed_slice_pair_link_geometry!	22.51
+result	helium	1024	profile	Permute	inclusive	macro expansion	21.54
+result	helium	1024	profile	Permute	inclusive	slice_pair_action	21.23
+result	helium	1024	profile	Permute	inclusive	slice_pair_action_at	21.23
+result	helium	1024	profile	Permute	inclusive	pair_action	20.18
+result	helium	1024	profile	Permute	inclusive	min_image_inv	11.7
+result	helium	1024	profile	Permute	inclusive	interpolate_link	11.15
+result	helium	1024	profile	Permute	inclusive	free_log_propagator	5.43
+result	helium	1024	profile	Permute	inclusive	torus_log_propagator	5.4
+result	helium	1024	profile	Permute	inclusive	cubic_stencil	3.95
+result	helium	1024	profile	Permute	inclusive	squared_distance	3.14
+result	helium	1024	profile	Permute	inclusive	angle_stencil	2.28
+result	helium	1024	profile	Permute	inclusive	min_image	2.03
+result	helium	1024	profile	Permute	inclusive	joint_link	1.95
+result	helium	1024	count	Displace	displace_neighbours_evaluated	400.43
+result	helium	1024	count	Displace	near_listed	413.54
+result	helium	1024	count	Displace	pair_action_beyond	47733.0
+result	helium	1024	count	Displace	pair_action_table	3522.2
+result	helium	1024	count	Displace	queries	3.14
+result	helium	1024	count	Displace	scan_queries	0.0
+result	helium	1024	count	Reshape	near_listed	67.875
+result	helium	1024	count	Reshape	pair_action_beyond	657.82
+result	helium	1024	count	Reshape	pair_action_table	108.66
+result	helium	1024	count	Reshape	pair_sum_trial_calls	5.531
+result	helium	1024	count	Reshape	pair_sum_trial_terms	388.77
+result	helium	1024	count	Reshape	queries	1.0
+result	helium	1024	count	Reshape	scan_queries	0.0
+result	helium	1024	count	Permute	near_listed	5.9867
+result	helium	1024	count	Permute	pair_action_beyond	356.87
+result	helium	1024	count	Permute	pair_action_table	22.568
+result	helium	1024	count	Permute	pair_sum_trial_calls	1.2373
+result	helium	1024	count	Permute	pair_sum_trial_terms	191.57
+result	helium	1024	count	Permute	queries	0.038667
+result	helium	1024	count	Permute	scan_queries	0.0
+== exit 0 Wed Dec 23 18:13:47 CET 2026

@@ -1,0 +1,14 @@
+== scc181 slots=1 sha=e2d0ff2f474e86a80625b1b09cb2d4998ead9a14 Wed Dec 23 18:33:04 CET 2026
+== julia -t1 --project=benchmark benchmark/pair_work_vectorisation.jl; JULIA_CPU_TARGET=native julia -t1 --project=benchmark benchmark/pair_work_vectorisation.jl | tail -2
+result	worldline_separations!(dim 3, across the M beads of one worldline)	lines=1381	ymm=129	packed_pd=47	scalar_sd=28	gathers=12	cond_branches=70	calls=6
+result	slice_squared_distances!(dim 3, across particles)	lines=720	ymm=95	packed_pd=59	scalar_sd=51	gathers=6	cond_branches=43	calls=5
+result	indexed_slice_pair_link_geometry!(dim 3, exact, across listed particles)	lines=585	ymm=0	packed_pd=58	scalar_sd=77	gathers=0	cond_branches=32	calls=7
+result	pair_action(table, one link)	lines=592	ymm=0	packed_pd=11	scalar_sd=104	gathers=0	cond_branches=29	calls=15
+result	interpolate_link(table, one in-range link)	lines=524	ymm=0	packed_pd=11	scalar_sd=99	gathers=0	cond_branches=19	calls=11
+result	cubic_stencil	lines=158	ymm=0	packed_pd=4	scalar_sd=10	gathers=0	cond_branches=2	calls=3
+result	mark_within!(cell path)	lines=306	ymm=0	packed_pd=0	scalar_sd=15	gathers=0	cond_branches=19	calls=7
+result	timing	worldline_separations!(M=64, dim 3)	ns=1163.88865
+result	timing	julia_cpu_target	generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1)	cpu=cascadelake
+result	timing	worldline_separations!(M=64, dim 3)	ns=1158.79655
+result	timing	julia_cpu_target	native	cpu=cascadelake
+== exit 0 Wed Dec 23 18:33:37 CET 2026

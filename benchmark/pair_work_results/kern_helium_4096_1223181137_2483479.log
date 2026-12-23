@@ -1,0 +1,130 @@
+== scc123 slots=2 sha=183c57e8b1d767a5ae8774d3cd1d21b3d148d11c Wed Dec 23 18:18:58 CET 2026
+== [ -f /home/user/orjan.ameye/pimc-runs/e2/states/k_helium_4096.state ] || julia -t1 --project=benchmark benchmark/pair_work_profile.jl helium 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_helium_4096.state therm=8 moves=none count_attempts=1; julia -t1 --project=benchmark benchmark/pair_work_kernels.jl helium 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_helium_4096.state nprop=150 reps=5 attempts=2000 parts=ABCD; julia -t2 --project=benchmark benchmark/pair_work_kernels.jl helium 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_helium_4096.state nprop=100 reps=5 parts=E
+result	helium	4096	therm_sweep_1_s	29.37198534
+result	helium	4096	therm_sweep_2_s	27.441343647
+result	helium	4096	therm_sweep_3_s	27.223176989
+result	helium	4096	therm_sweep_4_s	27.415958824
+result	helium	4096	therm_sweep_5_s	27.260658915
+result	helium	4096	therm_sweep_6_s	26.98375101
+result	helium	4096	therm_sweep_7_s	27.178957069
+result	helium	4096	therm_sweep_8_s	26.39269256
+result	helium	4096	state_written	/home/user/orjan.ameye/pimc-runs/e2/states/k_helium_4096.state
+result	helium	4096	cpu	haswell Intel(R) Xeon(R) CPU E5-2680 v3 @ 2.50GHz
+result	helium	4096	spilled	0
+result	helium	4096	move_Displace_size	0.1268050124453112
+result	helium	4096	move_Displace_weight	1.0
+result	helium	4096	move_Reshape_size	8
+result	helium	4096	move_Reshape_weight	32.0
+result	helium	4096	move_Permute_size	16
+result	helium	4096	move_Permute_weight	32.0
+result	helium	4096	displace_step	0.1268050124453112
+result	helium	4096	cycle_length_mean	3.0866666666666664
+result	helium	4096	listed_by_query_per_member	146.5572354211663
+result	helium	4096	kept_after_apart_per_member	139.3196544276458
+result	helium	4096	us_query	141.63219999999998
+result	helium	4096	pairpart_mode0_us_per_proposal_incl_query_and_load	2011.97398
+result	helium	4096	pairpart_mode0_max_rel_dev	0.0
+result	helium	4096	pairpart_mode0_bit_identical	true
+result	helium	4096	pairpart_mode1_us_per_proposal_incl_query_and_load	1092.9508
+result	helium	4096	pairpart_mode1_max_rel_dev	0.0
+result	helium	4096	pairpart_mode1_bit_identical	true
+result	helium	4096	pairpart_mode2_us_per_proposal_incl_query_and_load	1852.3977066666669
+result	helium	4096	pairpart_mode2_max_rel_dev	7.797412340256495e-14
+result	helium	4096	pairpart_mode2_bit_identical	false
+result	helium	4096	pairpart_mode3_us_per_proposal_incl_query_and_load	965.34426
+result	helium	4096	pairpart_mode3_max_rel_dev	7.797412340256495e-14
+result	helium	4096	pairpart_mode3_bit_identical	false
+result	helium	4096	pairpart_reference_us_net_of_query_and_load	1866.4222466666668
+result	helium	4096	displace_attempt_mode0_us	2388.6412585
+result	helium	4096	displace_attempt_mode0_checksum	-32114.638092735433
+result	helium	4096	displace_attempt_mode1_us	1354.803701
+result	helium	4096	displace_attempt_mode1_checksum	-32114.638092735433
+result	helium	4096	displace_attempt_mode0b_us	2392.833716
+result	helium	4096	displace_attempt_mode0b_checksum	-32114.638092735433
+result	helium	4096	displace_attempt_mode1b_us	1352.795057
+result	helium	4096	displace_attempt_mode1b_checksum	-32114.638092735433
+result	helium	4096	e2e_Displace_mode0_us_per_attempt	2398.9199835
+result	helium	4096	e2e_Displace_mode0_checksum	-32114.638092735433
+result	helium	4096	e2e_Displace_mode5_us_per_attempt	1351.4779925
+result	helium	4096	e2e_Displace_mode5_checksum	-32114.638092735433
+result	helium	4096	e2e_Displace_mode13_us_per_attempt	905.8076710000001
+result	helium	4096	e2e_Displace_mode13_checksum	-28477.69331750861
+result	helium	4096	e2e_Displace_mode0b_us_per_attempt	2396.6879080000003
+result	helium	4096	e2e_Displace_mode0b_checksum	-32114.638092735433
+result	helium	4096	e2e_Displace_mode5b_us_per_attempt	1357.3727925
+result	helium	4096	e2e_Displace_mode5b_checksum	-32114.638092735433
+result	helium	4096	e2e_Displace_mode13b_us_per_attempt	904.8992850000001
+result	helium	4096	e2e_Displace_mode13b_checksum	-28477.69331750861
+result	helium	4096	e2e_Reshape_mode0_us_per_attempt	100.27963580000001
+result	helium	4096	e2e_Reshape_mode0_checksum	-30818.97469768251
+result	helium	4096	e2e_Reshape_mode5_us_per_attempt	89.86311239999999
+result	helium	4096	e2e_Reshape_mode5_checksum	-30818.97469768251
+result	helium	4096	e2e_Reshape_mode13_us_per_attempt	69.66597960000001
+result	helium	4096	e2e_Reshape_mode13_checksum	-30787.36516039633
+result	helium	4096	e2e_Reshape_mode0b_us_per_attempt	100.19081130000001
+result	helium	4096	e2e_Reshape_mode0b_checksum	-30818.97469768251
+result	helium	4096	e2e_Reshape_mode5b_us_per_attempt	90.8538416
+result	helium	4096	e2e_Reshape_mode5b_checksum	-30818.97469768251
+result	helium	4096	e2e_Reshape_mode13b_us_per_attempt	69.8558769
+result	helium	4096	e2e_Reshape_mode13b_checksum	-30787.36516039633
+result	helium	4096	e2e_Permute_mode0_us_per_attempt	89.9851333
+result	helium	4096	e2e_Permute_mode0_checksum	-29867.28095038756
+result	helium	4096	e2e_Permute_mode5_us_per_attempt	75.78629980000001
+result	helium	4096	e2e_Permute_mode5_checksum	-29867.28095038756
+result	helium	4096	e2e_Permute_mode13_us_per_attempt	56.1256709
+result	helium	4096	e2e_Permute_mode13_checksum	-29939.780812260207
+result	helium	4096	e2e_Permute_mode0b_us_per_attempt	89.9955606
+result	helium	4096	e2e_Permute_mode0b_checksum	-29867.28095038756
+result	helium	4096	e2e_Permute_mode5b_us_per_attempt	75.8109092
+result	helium	4096	e2e_Permute_mode5b_checksum	-29867.28095038756
+result	helium	4096	e2e_Permute_mode13b_us_per_attempt	56.2513205
+result	helium	4096	e2e_Permute_mode13b_checksum	-29939.780812260207
+result	helium	4096	compact_cost_ns_per_neighbour_fixed	830.3289799887106
+result	helium	4096	compact_cost_ns_per_listed_link	346.9815808469148
+result	helium	4096	compact_cost_fit_neighbours	9397
+result	helium	4096	compact_listed_links_per_neighbour_mean	4.056826646802171
+result	helium	4096	compact_neighbours_with_no_listed_link_fraction	0.82281579227413
+result	helium	4096	compact_neighbours_with_at_most_2_listed_links_fraction	0.8473981057784399
+result	helium	4096	compact_ns_per_neighbour_mean	2237.9731031180163
+result	helium	4096	da_mean_neighbours_per_proposal	415.32
+result	helium	4096	da_mean_active_link_ends_per_proposal	2946.93
+result	helium	4096	da_radius_0.5	acc_full=0.5122 acc_da=0.425 stage1_pass=0.6453 stage1_link_share=0.003
+result	helium	4096	da_radius_0.5_cost_relative_to_compact_per_attempt	0.735523534964701
+result	helium	4096	da_radius_0.5_efficiency_relative_to_compact	1.1281786038918897
+result	helium	4096	da_radius_0.6	acc_full=0.5122 acc_da=0.4645 stage1_pass=0.5132 stage1_link_share=0.0669
+result	helium	4096	da_radius_0.6_cost_relative_to_compact_per_attempt	0.6602834593746043
+result	helium	4096	da_radius_0.6_efficiency_relative_to_compact	1.373514092261083
+result	helium	4096	da_radius_0.7	acc_full=0.5122 acc_da=0.479 stage1_pass=0.5047 stage1_link_share=0.238
+result	helium	4096	da_radius_0.7_cost_relative_to_compact_per_attempt	0.7177606700100101
+result	helium	4096	da_radius_0.7_efficiency_relative_to_compact	1.3029023494215286
+result	helium	4096	da_radius_0.8	acc_full=0.5122 acc_da=0.488 stage1_pass=0.5109 stage1_link_share=0.4561
+result	helium	4096	da_radius_0.8_cost_relative_to_compact_per_attempt	0.8011006754661466
+result	helium	4096	da_radius_0.8_efficiency_relative_to_compact	1.189316911215805
+result	helium	4096	da_radius_0.9	acc_full=0.5122 acc_da=0.5101 stage1_pass=0.5127 stage1_link_share=0.7023
+result	helium	4096	da_radius_0.9_cost_relative_to_compact_per_attempt	0.8915017396207366
+result	helium	4096	da_radius_0.9_efficiency_relative_to_compact	1.1171391463435676
+result	helium	4096	da_slices_2	acc_full=0.5122 acc_da=0.4908 stage1_pass=0.5137 stage1_link_share=0.5
+result	helium	4096	da_slices_2_cost_relative_to_compact_per_attempt	0.818169245913132
+result	helium	4096	da_slices_2_efficiency_relative_to_compact	1.1711422685039437
+result	helium	4096	da_slices_4	acc_full=0.5122 acc_da=0.3843 stage1_pass=0.4961 stage1_link_share=0.25
+result	helium	4096	da_slices_4_cost_relative_to_compact_per_attempt	0.7173893922234515
+result	helium	4096	da_slices_4_efficiency_relative_to_compact	1.0458020313594512
+result	helium	4096	da_slices_8	acc_full=0.5122 acc_da=0.3176 stage1_pass=0.5111 stage1_link_share=0.125
+result	helium	4096	da_slices_8_cost_relative_to_compact_per_attempt	0.6801177811322081
+result	helium	4096	da_slices_8_efficiency_relative_to_compact	0.9118027836795175
+result	helium	4096	links_total_per_proposal	42351.75
+result	helium	4096	links_in_table_fraction	0.05886120408247593
+result	helium	4096	links_in_table_negligible_at_0.001_fraction	0.20045128616557187
+result	helium	4096	links_in_table_negligible_at_1.0e-6_fraction	0.05691219976934263
+result	helium	4096	links_in_table_negligible_at_1.0e-9_fraction	0.008283608283608284
+result	helium	4096	links_in_table_negligible_at_1.0e-12_fraction	0.0004914004914004914
+result	helium	4096	neighbours_needed_for_0.999999999999_of_magnitude_mean	57.2
+result	helium	4096	neighbours_needed_for_0.999999999_of_magnitude_mean	55.85
+result	helium	4096	neighbours_needed_for_0.999999_of_magnitude_mean	51.8
+result	helium	4096	neighbours_needed_for_0.999_of_magnitude_mean	40.225
+result	helium	4096	neighbours_per_proposal_mean	336.125
+result	helium	4096	displace_step	0.1268050124453112
+result	helium	4096	threads_1_us_per_proposal_pair_part_compact	886.9207200000003
+result	helium	4096	threads_2_us_per_proposal_pair_part_compact	482.53468999999996
+result	helium	4096	nthreads	2
+== exit 0 Wed Dec 23 18:25:05 CET 2026

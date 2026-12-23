@@ -1,0 +1,217 @@
+== scc133 slots=2 sha=f817b4f064221f9d95b18bd0ce30d0bbf0007c62 Wed Dec 23 18:06:56 CET 2026
+== julia -t1 --project=benchmark benchmark/pair_work_profile.jl contact 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/contact_4096.state therm=8 seconds=45 count_attempts=3000
+result	contact	4096	therm_sweep_1_s	1.706757058
+result	contact	4096	therm_sweep_2_s	4.496219729
+result	contact	4096	therm_sweep_3_s	4.719471478
+result	contact	4096	therm_sweep_4_s	4.702400138
+result	contact	4096	therm_sweep_5_s	5.150519974
+result	contact	4096	therm_sweep_6_s	4.31022812
+result	contact	4096	therm_sweep_7_s	4.076612358
+result	contact	4096	therm_sweep_8_s	3.315834789
+result	contact	4096	state_written	/home/user/orjan.ameye/pimc-runs/e2/states/contact_4096.state
+result	contact	4096	cpu	broadwell Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+result	contact	4096	spilled	0
+result	contact	4096	move_Displace_size	11.80301933755537
+result	contact	4096	move_Displace_weight	1.0
+result	contact	4096	move_Reshape_size	19
+result	contact	4096	move_Reshape_weight	10.0
+result	contact	4096	move_Permute_size	5
+result	contact	4096	move_Permute_weight	10.0
+result	contact	4096	time	Displace	us_per_attempt	420.32869159125636
+result	contact	4096	profile	Displace	samples	42977
+result	contact	4096	profile	Displace	category	geometry	35.38
+result	contact	4096	profile	Displace	category	rest	28.47
+result	contact	4096	profile	Displace	category	potential	23.08
+result	contact	4096	profile	Displace	category	query	12.81
+result	contact	4096	profile	Displace	category	proposal	0.17
+result	contact	4096	profile	Displace	category	state_write	0.08
+result	contact	4096	profile	Displace	category	cache	0.0
+result	contact	4096	profile	Displace	self	min_image_inv	geometry.jl:39	8.66
+result	contact	4096	profile	Displace	self	pair_action	interactions.jl:957	8.33
+result	contact	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:749	7.75
+result	contact	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:741	4.54
+result	contact	4096	profile	Displace	self	worldline_separations!	geometry.jl:281	4.43
+result	contact	4096	profile	Displace	self	slice_pair_action_at	system.jl:754	3.97
+result	contact	4096	profile	Displace	self	pair_action	interactions.jl:0	3.02
+result	contact	4096	profile	Displace	self	inside_core	interactions.jl:713	2.57
+result	contact	4096	profile	Displace	self	worldline_link_geometry	interactions.jl:494	2.55
+result	contact	4096	profile	Displace	self	squared_distance	geometry.jl:34	2.36
+result	contact	4096	profile	Displace	self	insertion_sort!	pruning.jl:113	2.03
+result	contact	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:743	1.88
+result	contact	4096	profile	Displace	self	min_image	geometry.jl:28	1.87
+result	contact	4096	profile	Displace	self	worldline_separations!	geometry.jl:282	1.75
+result	contact	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:738	1.71
+result	contact	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:0	1.47
+result	contact	4096	profile	Displace	self	beyond_table	interactions.jl:714	1.34
+result	contact	4096	profile	Displace	self	link_geometry	interactions.jl:461	1.28
+result	contact	4096	profile	Displace	self	displace_worldline_links_uncached_dim!	moves.jl:740	1.19
+result	contact	4096	profile	Displace	self	insertion_sort!	pruning.jl:0	1.12
+result	contact	4096	profile	Displace	self	fold_neighbor_cells	pruning.jl:219	1.1
+result	contact	4096	profile	Displace	self	worldline_separations!	geometry.jl:280	1.1
+result	contact	4096	profile	Displace	self	visit_cell!	pruning.jl:136	1.1
+result	contact	4096	profile	Displace	self	worldline_separations!	geometry.jl:277	1.03
+result	contact	4096	profile	Displace	self	pair_action	interactions.jl:958	1.01
+result	contact	4096	profile	Displace	inclusive	sweep!	100.0
+result	contact	4096	profile	Displace	inclusive	measure!	100.0
+result	contact	4096	profile	Displace	inclusive	#measure!#181	100.0
+result	contact	4096	profile	Displace	inclusive	step!	100.0
+result	contact	4096	profile	Displace	inclusive	select_and_step!	100.0
+result	contact	4096	profile	Displace	inclusive	attempt!	99.61
+result	contact	4096	profile	Displace	inclusive	displace_pair_uncached!	78.44
+result	contact	4096	profile	Displace	inclusive	displace_worldline_links_uncached!	70.59
+result	contact	4096	profile	Displace	inclusive	displace_worldline_links_uncached_dim!	69.48
+result	contact	4096	profile	Displace	inclusive	slice_pair_action	23.08
+result	contact	4096	profile	Displace	inclusive	slice_pair_action_at	23.08
+result	contact	4096	profile	Displace	inclusive	worldline_separations!	19.75
+result	contact	4096	profile	Displace	inclusive	pair_action	19.11
+result	contact	4096	profile	Displace	inclusive	mark_within!	15.36
+result	contact	4096	profile	Displace	inclusive	mark_within_cells!	14.35
+result	contact	4096	profile	Displace	inclusive	fold_neighbor_cells	9.76
+result	contact	4096	profile	Displace	inclusive	min_image_inv	8.66
+result	contact	4096	profile	Displace	inclusive	#mark_within_cells!##0	7.95
+result	contact	4096	profile	Displace	inclusive	visit_cell!	7.18
+result	contact	4096	profile	Displace	inclusive	pair_link	6.19
+result	contact	4096	profile	Displace	inclusive	link_geometry	5.05
+result	contact	4096	profile	Displace	inclusive	insertion_sort!	4.51
+result	contact	4096	profile	Displace	inclusive	worldline_link_geometry	4.09
+result	contact	4096	profile	Displace	inclusive	apart	3.9
+result	contact	4096	profile	Displace	inclusive	torus_distance	3.11
+result	contact	4096	time	Reshape	us_per_attempt	15.717478365000321
+result	contact	4096	profile	Reshape	samples	31305
+result	contact	4096	profile	Reshape	category	geometry	32.71
+result	contact	4096	profile	Reshape	category	rest	23.45
+result	contact	4096	profile	Reshape	category	potential	22.11
+result	contact	4096	profile	Reshape	category	query	17.07
+result	contact	4096	profile	Reshape	category	proposal	2.56
+result	contact	4096	profile	Reshape	category	state_write	2.06
+result	contact	4096	profile	Reshape	category	cache	0.04
+result	contact	4096	profile	Reshape	self	min_image_inv	geometry.jl:39	10.64
+result	contact	4096	profile	Reshape	self	pair_action	interactions.jl:957	4.78
+result	contact	4096	profile	Reshape	self	macro expansion	geometry.jl:435	4.58
+result	contact	4096	profile	Reshape	self	pair_action	interactions.jl:964	3.08
+result	contact	4096	profile	Reshape	self	pair_action	interactions.jl:963	2.37
+result	contact	4096	profile	Reshape	self	macro expansion	geometry.jl:436	2.23
+result	contact	4096	profile	Reshape	self	fold_neighbor_cells	pruning.jl:219	2.21
+result	contact	4096	profile	Reshape	self	pair_sum_trial!	interactions.jl:0	1.91
+result	contact	4096	profile	Reshape	self	visit_cell!	pruning.jl:136	1.85
+result	contact	4096	profile	Reshape	self	interpolate_table	interactions.jl:953	1.81
+result	contact	4096	profile	Reshape	self	pair_action	interactions.jl:0	1.71
+result	contact	4096	profile	Reshape	self	macro expansion	geometry.jl:431	1.64
+result	contact	4096	profile	Reshape	self	cached_pair_sum	moves.jl:327	1.55
+result	contact	4096	profile	Reshape	self	link_geometry	interactions.jl:461	1.54
+result	contact	4096	profile	Reshape	self	pair_sum_trial!	moves.jl:267	1.54
+result	contact	4096	profile	Reshape	self	pair_sum_trial!	moves.jl:256	1.5
+result	contact	4096	profile	Reshape	self	#mark_within_cells!##0	pruning.jl:257	1.44
+result	contact	4096	profile	Reshape	self	slice_pair_action_at	system.jl:754	1.42
+result	contact	4096	profile	Reshape	self	macro expansion	geometry.jl:437	1.37
+result	contact	4096	profile	Reshape	self	visit_cell!	pruning.jl:154	1.37
+result	contact	4096	profile	Reshape	self	pair_sum_trial!	moves.jl:261	1.27
+result	contact	4096	profile	Reshape	self	inside_core	interactions.jl:713	1.27
+result	contact	4096	profile	Reshape	self	macro expansion	geometry.jl:429	1.26
+result	contact	4096	profile	Reshape	self	pair_sum_trial!	moves.jl:260	1.26
+result	contact	4096	profile	Reshape	self	joint_link	interactions.jl:544	1.23
+result	contact	4096	profile	Reshape	inclusive	sweep!	100.0
+result	contact	4096	profile	Reshape	inclusive	measure!	100.0
+result	contact	4096	profile	Reshape	inclusive	#measure!#181	100.0
+result	contact	4096	profile	Reshape	inclusive	step!	99.98
+result	contact	4096	profile	Reshape	inclusive	select_and_step!	99.98
+result	contact	4096	profile	Reshape	inclusive	attempt!	99.91
+result	contact	4096	profile	Reshape	inclusive	pair_sum_trial!	39.85
+result	contact	4096	profile	Reshape	inclusive	cached_pair_sum	30.28
+result	contact	4096	profile	Reshape	inclusive	indexed_slice_pair_link_geometry!	21.81
+result	contact	4096	profile	Reshape	inclusive	slice_pair_action	20.92
+result	contact	4096	profile	Reshape	inclusive	slice_pair_action_at	20.92
+result	contact	4096	profile	Reshape	inclusive	mark_near!	19.9
+result	contact	4096	profile	Reshape	inclusive	pair_action	19.5
+result	contact	4096	profile	Reshape	inclusive	macro expansion	19.02
+result	contact	4096	profile	Reshape	inclusive	mark_within!	18.67
+result	contact	4096	profile	Reshape	inclusive	mark_within_cells!	17.67
+result	contact	4096	profile	Reshape	inclusive	fold_neighbor_cells	15.98
+result	contact	4096	profile	Reshape	inclusive	#mark_within_cells!##0	12.17
+result	contact	4096	profile	Reshape	inclusive	visit_cell!	10.73
+result	contact	4096	profile	Reshape	inclusive	min_image_inv	10.64
+result	contact	4096	profile	Reshape	inclusive	pair_link	4.3
+result	contact	4096	profile	Reshape	inclusive	write_chain!	3.4
+result	contact	4096	profile	Reshape	inclusive	link_geometry	3.16
+result	contact	4096	profile	Reshape	inclusive	refresh_bounds!	2.7
+result	contact	4096	profile	Reshape	inclusive	max_distance	2.49
+result	contact	4096	time	Permute	us_per_attempt	11.094868857840027
+result	contact	4096	profile	Permute	samples	31770
+result	contact	4096	profile	Permute	category	query	45.58
+result	contact	4096	profile	Permute	category	geometry	20.23
+result	contact	4096	profile	Permute	category	rest	14.68
+result	contact	4096	profile	Permute	category	potential	10.17
+result	contact	4096	profile	Permute	category	proposal	7.51
+result	contact	4096	profile	Permute	category	state_write	1.8
+result	contact	4096	profile	Permute	category	cache	0.03
+result	contact	4096	profile	Permute	self	min_image_inv	geometry.jl:39	9.21
+result	contact	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:368	6.47
+result	contact	4096	profile	Permute	self	fold_neighbor_cells	pruning.jl:219	4.18
+result	contact	4096	profile	Permute	self	slice_squared_distances!	geometry.jl:68	3.92
+result	contact	4096	profile	Permute	self	#collect_partner_candidates!##0	pruning.jl:444	3.76
+result	contact	4096	profile	Permute	self	torus_log_propagator	geometry.jl:563	3.55
+result	contact	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:364	3.0
+result	contact	4096	profile	Permute	self	pair_action	interactions.jl:957	2.01
+result	contact	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:343	1.96
+result	contact	4096	profile	Permute	self	min_image	geometry.jl:28	1.95
+result	contact	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:342	1.85
+result	contact	4096	profile	Permute	self	axis_gap	pruning.jl:183	1.68
+result	contact	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:341	1.6
+result	contact	4096	profile	Permute	self	normalise_weights!	moves.jl:464	1.59
+result	contact	4096	profile	Permute	self	pair_action	interactions.jl:964	1.48
+result	contact	4096	profile	Permute	self	squared_distance	geometry.jl:34	1.34
+result	contact	4096	profile	Permute	self	slice_squared_distances!	geometry.jl:67	1.28
+result	contact	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:361	1.26
+result	contact	4096	profile	Permute	self	images_vanish	geometry.jl:499	1.25
+result	contact	4096	profile	Permute	self	visit_partner_cell!	pruning.jl:366	1.19
+result	contact	4096	profile	Permute	self	pair_action	interactions.jl:963	1.06
+result	contact	4096	profile	Permute	self	interpolate_table	interactions.jl:953	1.05
+result	contact	4096	profile	Permute	self	max_distance	geometry.jl:704	0.88
+result	contact	4096	profile	Permute	self	macro expansion	geometry.jl:436	0.86
+result	contact	4096	profile	Permute	self	collect_partner_candidates!	pruning.jl:463	0.81
+result	contact	4096	profile	Permute	inclusive	sweep!	100.0
+result	contact	4096	profile	Permute	inclusive	measure!	100.0
+result	contact	4096	profile	Permute	inclusive	#measure!#181	100.0
+result	contact	4096	profile	Permute	inclusive	step!	99.97
+result	contact	4096	profile	Permute	inclusive	select_and_step!	99.97
+result	contact	4096	profile	Permute	inclusive	attempt!	99.91
+result	contact	4096	profile	Permute	inclusive	collect_permute_candidates!	48.4
+result	contact	4096	profile	Permute	inclusive	collect_partner_candidates!	43.41
+result	contact	4096	profile	Permute	inclusive	fold_neighbor_cells	38.78
+result	contact	4096	profile	Permute	inclusive	#collect_partner_candidates!##0	28.01
+result	contact	4096	profile	Permute	inclusive	visit_partner_cell!	23.64
+result	contact	4096	profile	Permute	inclusive	pair_sum_trial!	14.23
+result	contact	4096	profile	Permute	inclusive	cached_pair_sum	12.75
+result	contact	4096	profile	Permute	inclusive	mark_near!	9.76
+result	contact	4096	profile	Permute	inclusive	slice_pair_action	9.52
+result	contact	4096	profile	Permute	inclusive	slice_pair_action_at	9.52
+result	contact	4096	profile	Permute	inclusive	min_image_inv	9.21
+result	contact	4096	profile	Permute	inclusive	mark_within!	9.12
+result	contact	4096	profile	Permute	inclusive	pair_action	8.93
+result	contact	4096	profile	Permute	inclusive	indexed_slice_pair_link_geometry!	7.69
+result	contact	4096	profile	Permute	inclusive	free_log_propagator	6.7
+result	contact	4096	profile	Permute	inclusive	torus_log_propagator	6.64
+result	contact	4096	profile	Permute	inclusive	macro expansion	6.5
+result	contact	4096	profile	Permute	inclusive	slice_squared_distances!	6.48
+result	contact	4096	profile	Permute	inclusive	mark_within_cells!	5.97
+result	contact	4096	count	Displace	displace_neighbours_evaluated	542.64
+result	contact	4096	count	Displace	near_listed	560.6
+result	contact	4096	count	Displace	pair_action_beyond	21493.0
+result	contact	4096	count	Displace	pair_action_table	212.26
+result	contact	4096	count	Displace	queries	3.4623
+result	contact	4096	count	Displace	scan_queries	0.0
+result	contact	4096	count	Reshape	near_listed	18.012
+result	contact	4096	count	Reshape	pair_action_beyond	360.44
+result	contact	4096	count	Reshape	pair_action_table	30.986
+result	contact	4096	count	Reshape	pair_sum_trial_calls	10.658
+result	contact	4096	count	Reshape	pair_sum_trial_terms	206.37
+result	contact	4096	count	Reshape	queries	1.0
+result	contact	4096	count	Reshape	scan_queries	0.0
+result	contact	4096	count	Permute	near_listed	6.9423
+result	contact	4096	count	Permute	pair_action_beyond	117.22
+result	contact	4096	count	Permute	pair_action_table	10.86
+result	contact	4096	count	Permute	pair_sum_trial_calls	3.59
+result	contact	4096	count	Permute	pair_sum_trial_terms	69.423
+result	contact	4096	count	Permute	queries	0.359
+result	contact	4096	count	Permute	scan_queries	0.0
+== exit 0 Wed Dec 23 18:11:52 CET 2026

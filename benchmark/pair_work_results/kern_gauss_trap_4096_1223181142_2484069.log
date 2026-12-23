@@ -1,0 +1,130 @@
+== scc186 slots=2 sha=183c57e8b1d767a5ae8774d3cd1d21b3d148d11c Wed Dec 23 18:20:31 CET 2026
+== [ -f /home/user/orjan.ameye/pimc-runs/e2/states/k_gauss_trap_4096.state ] || julia -t1 --project=benchmark benchmark/pair_work_profile.jl gauss_trap 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_gauss_trap_4096.state therm=8 moves=none count_attempts=1; julia -t1 --project=benchmark benchmark/pair_work_kernels.jl gauss_trap 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_gauss_trap_4096.state nprop=150 reps=5 attempts=2000 parts=ABCD; julia -t2 --project=benchmark benchmark/pair_work_kernels.jl gauss_trap 4096 state=/home/user/orjan.ameye/pimc-runs/e2/states/k_gauss_trap_4096.state nprop=100 reps=5 parts=E
+result	gauss_trap	4096	therm_sweep_1_s	1.272628172
+result	gauss_trap	4096	therm_sweep_2_s	2.587532854
+result	gauss_trap	4096	therm_sweep_3_s	3.860802291
+result	gauss_trap	4096	therm_sweep_4_s	3.066567446
+result	gauss_trap	4096	therm_sweep_5_s	3.760892435
+result	gauss_trap	4096	therm_sweep_6_s	3.928268935
+result	gauss_trap	4096	therm_sweep_7_s	4.378368268
+result	gauss_trap	4096	therm_sweep_8_s	4.757792557
+result	gauss_trap	4096	state_written	/home/user/orjan.ameye/pimc-runs/e2/states/k_gauss_trap_4096.state
+result	gauss_trap	4096	cpu	cascadelake Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz
+result	gauss_trap	4096	spilled	0
+result	gauss_trap	4096	move_Displace_size	10.778862070658095
+result	gauss_trap	4096	move_Displace_weight	1.0
+result	gauss_trap	4096	move_Reshape_size	23
+result	gauss_trap	4096	move_Reshape_weight	12.0
+result	gauss_trap	4096	move_Permute_size	6
+result	gauss_trap	4096	move_Permute_weight	12.0
+result	gauss_trap	4096	displace_step	10.778862070658095
+result	gauss_trap	4096	cycle_length_mean	1.0533333333333332
+result	gauss_trap	4096	listed_by_query_per_member	778.867088607595
+result	gauss_trap	4096	kept_after_apart_per_member	777.7658227848101
+result	gauss_trap	4096	us_query	91.14581333333334
+result	gauss_trap	4096	pairpart_mode0_us_per_proposal_incl_query_and_load	1032.7179066666665
+result	gauss_trap	4096	pairpart_mode0_max_rel_dev	0.0
+result	gauss_trap	4096	pairpart_mode0_bit_identical	true
+result	gauss_trap	4096	pairpart_mode1_us_per_proposal_incl_query_and_load	446.74270666666666
+result	gauss_trap	4096	pairpart_mode1_max_rel_dev	0.0
+result	gauss_trap	4096	pairpart_mode1_bit_identical	true
+result	gauss_trap	4096	pairpart_mode2_us_per_proposal_incl_query_and_load	1008.8408066666667
+result	gauss_trap	4096	pairpart_mode2_max_rel_dev	1.7435248034561894e-15
+result	gauss_trap	4096	pairpart_mode2_bit_identical	false
+result	gauss_trap	4096	pairpart_mode3_us_per_proposal_incl_query_and_load	434.37593999999996
+result	gauss_trap	4096	pairpart_mode3_max_rel_dev	1.7435248034561894e-15
+result	gauss_trap	4096	pairpart_mode3_bit_identical	false
+result	gauss_trap	4096	pairpart_reference_us_net_of_query_and_load	941.2860733333332
+result	gauss_trap	4096	displace_attempt_mode0_us	1143.4957765
+result	gauss_trap	4096	displace_attempt_mode0_checksum	4676.169677133645
+result	gauss_trap	4096	displace_attempt_mode1_us	501.52263750000003
+result	gauss_trap	4096	displace_attempt_mode1_checksum	4676.169677133645
+result	gauss_trap	4096	displace_attempt_mode0b_us	1139.9199964999998
+result	gauss_trap	4096	displace_attempt_mode0b_checksum	4676.169677133645
+result	gauss_trap	4096	displace_attempt_mode1b_us	501.5649335
+result	gauss_trap	4096	displace_attempt_mode1b_checksum	4676.169677133645
+result	gauss_trap	4096	e2e_Displace_mode0_us_per_attempt	1135.239497
+result	gauss_trap	4096	e2e_Displace_mode0_checksum	4676.169677133645
+result	gauss_trap	4096	e2e_Displace_mode5_us_per_attempt	504.314318
+result	gauss_trap	4096	e2e_Displace_mode5_checksum	4676.169677133645
+result	gauss_trap	4096	e2e_Displace_mode13_us_per_attempt	430.73671949999994
+result	gauss_trap	4096	e2e_Displace_mode13_checksum	4752.60242103663
+result	gauss_trap	4096	e2e_Displace_mode0b_us_per_attempt	1141.2908390000002
+result	gauss_trap	4096	e2e_Displace_mode0b_checksum	4676.169677133645
+result	gauss_trap	4096	e2e_Displace_mode5b_us_per_attempt	508.05759500000005
+result	gauss_trap	4096	e2e_Displace_mode5b_checksum	4676.169677133645
+result	gauss_trap	4096	e2e_Displace_mode13b_us_per_attempt	432.1140565
+result	gauss_trap	4096	e2e_Displace_mode13b_checksum	4752.60242103663
+result	gauss_trap	4096	e2e_Reshape_mode0_us_per_attempt	38.313469100000006
+result	gauss_trap	4096	e2e_Reshape_mode0_checksum	12344.296822774984
+result	gauss_trap	4096	e2e_Reshape_mode5_us_per_attempt	34.0632325
+result	gauss_trap	4096	e2e_Reshape_mode5_checksum	12344.296822774984
+result	gauss_trap	4096	e2e_Reshape_mode13_us_per_attempt	20.1886437
+result	gauss_trap	4096	e2e_Reshape_mode13_checksum	12376.014601415201
+result	gauss_trap	4096	e2e_Reshape_mode0b_us_per_attempt	38.0944473
+result	gauss_trap	4096	e2e_Reshape_mode0b_checksum	12344.296822774984
+result	gauss_trap	4096	e2e_Reshape_mode5b_us_per_attempt	33.5871408
+result	gauss_trap	4096	e2e_Reshape_mode5b_checksum	12344.296822774984
+result	gauss_trap	4096	e2e_Reshape_mode13b_us_per_attempt	19.9332305
+result	gauss_trap	4096	e2e_Reshape_mode13b_checksum	12376.014601415201
+result	gauss_trap	4096	e2e_Permute_mode0_us_per_attempt	4.1408631
+result	gauss_trap	4096	e2e_Permute_mode0_checksum	12152.755350386331
+result	gauss_trap	4096	e2e_Permute_mode5_us_per_attempt	3.8025259
+result	gauss_trap	4096	e2e_Permute_mode5_checksum	12152.755350386331
+result	gauss_trap	4096	e2e_Permute_mode13_us_per_attempt	3.1770561
+result	gauss_trap	4096	e2e_Permute_mode13_checksum	12156.961276572138
+result	gauss_trap	4096	e2e_Permute_mode0b_us_per_attempt	3.9776936999999997
+result	gauss_trap	4096	e2e_Permute_mode0b_checksum	12152.755350386331
+result	gauss_trap	4096	e2e_Permute_mode5b_us_per_attempt	3.7809512
+result	gauss_trap	4096	e2e_Permute_mode5b_checksum	12152.755350386331
+result	gauss_trap	4096	e2e_Permute_mode13b_us_per_attempt	3.5262199
+result	gauss_trap	4096	e2e_Permute_mode13b_checksum	12156.961276572138
+result	gauss_trap	4096	compact_cost_ns_per_neighbour_fixed	254.37080477579886
+result	gauss_trap	4096	compact_cost_ns_per_listed_link	156.41081607179663
+result	gauss_trap	4096	compact_cost_fit_neighbours	26114
+result	gauss_trap	4096	compact_listed_links_per_neighbour_mean	0.27563758903270275
+result	gauss_trap	4096	compact_neighbours_with_no_listed_link_fraction	0.98184881672666
+result	gauss_trap	4096	compact_neighbours_with_at_most_2_listed_links_fraction	0.9838783794133416
+result	gauss_trap	4096	compact_ns_per_neighbour_mean	297.48350501646627
+result	gauss_trap	4096	da_mean_neighbours_per_proposal	813.98
+result	gauss_trap	4096	da_mean_active_link_ends_per_proposal	218.67
+result	gauss_trap	4096	da_radius_0.5	acc_full=0.9343 acc_da=0.9296 stage1_pass=0.9397 stage1_link_share=0.1091
+result	gauss_trap	4096	da_radius_0.5_cost_relative_to_compact_per_attempt	0.9923803552500319
+result	gauss_trap	4096	da_radius_0.5_efficiency_relative_to_compact	1.0026039855369038
+result	gauss_trap	4096	da_radius_0.6	acc_full=0.9343 acc_da=0.9302 stage1_pass=0.9357 stage1_link_share=0.2014
+result	gauss_trap	4096	da_radius_0.6_cost_relative_to_compact_per_attempt	0.9927198294274313
+result	gauss_trap	4096	da_radius_0.6_efficiency_relative_to_compact	1.003002347888618
+result	gauss_trap	4096	da_radius_0.7	acc_full=0.9343 acc_da=0.9322 stage1_pass=0.9342 stage1_link_share=0.3305
+result	gauss_trap	4096	da_radius_0.7_cost_relative_to_compact_per_attempt	0.9937566399703814
+result	gauss_trap	4096	da_radius_0.7_efficiency_relative_to_compact	1.0040406407075204
+result	gauss_trap	4096	da_radius_0.8	acc_full=0.9343 acc_da=0.9335 stage1_pass=0.9343 stage1_link_share=0.5152
+result	gauss_trap	4096	da_radius_0.8_cost_relative_to_compact_per_attempt	0.995481225747207
+result	gauss_trap	4096	da_radius_0.8_efficiency_relative_to_compact	1.003762105660807
+result	gauss_trap	4096	da_radius_0.9	acc_full=0.9343 acc_da=0.9341 stage1_pass=0.9343 stage1_link_share=0.7406
+result	gauss_trap	4096	da_radius_0.9_cost_relative_to_compact_per_attempt	0.9975828036390954
+result	gauss_trap	4096	da_radius_0.9_efficiency_relative_to_compact	1.0022219036015567
+result	gauss_trap	4096	da_slices_2	acc_full=0.9343 acc_da=0.934 stage1_pass=0.9343 stage1_link_share=0.5
+result	gauss_trap	4096	da_slices_2_cost_relative_to_compact_per_attempt	0.9953411730682296
+result	gauss_trap	4096	da_slices_2_efficiency_relative_to_compact	1.0044462807120003
+result	gauss_trap	4096	da_slices_4	acc_full=0.9343 acc_da=0.9311 stage1_pass=0.9344 stage1_link_share=0.25
+result	gauss_trap	4096	da_slices_4_cost_relative_to_compact_per_attempt	0.9930266007436237
+result	gauss_trap	4096	da_slices_4_efficiency_relative_to_compact	1.0036150156398664
+result	gauss_trap	4096	da_slices_8	acc_full=0.9343 acc_da=0.9256 stage1_pass=0.9339 stage1_link_share=0.125
+result	gauss_trap	4096	da_slices_8_cost_relative_to_compact_per_attempt	0.9918003756335909
+result	gauss_trap	4096	da_slices_8_efficiency_relative_to_compact	0.9989075893329489
+result	gauss_trap	4096	links_total_per_proposal	43567.75
+result	gauss_trap	4096	links_in_table_fraction	0.005894268122636583
+result	gauss_trap	4096	links_in_table_negligible_at_0.001_fraction	0.09832554517133957
+result	gauss_trap	4096	links_in_table_negligible_at_1.0e-6_fraction	0.00019470404984423675
+result	gauss_trap	4096	links_in_table_negligible_at_1.0e-9_fraction	0.0
+result	gauss_trap	4096	links_in_table_negligible_at_1.0e-12_fraction	0.0
+result	gauss_trap	4096	neighbours_needed_for_0.999999999999_of_magnitude_mean	18.05
+result	gauss_trap	4096	neighbours_needed_for_0.999999999_of_magnitude_mean	18.05
+result	gauss_trap	4096	neighbours_needed_for_0.999999_of_magnitude_mean	18.05
+result	gauss_trap	4096	neighbours_needed_for_0.999_of_magnitude_mean	14.05
+result	gauss_trap	4096	neighbours_per_proposal_mean	947.125
+result	gauss_trap	4096	displace_step	10.778862070658095
+result	gauss_trap	4096	threads_1_us_per_proposal_pair_part_compact	308.1842500000001
+result	gauss_trap	4096	threads_2_us_per_proposal_pair_part_compact	169.42924
+result	gauss_trap	4096	nthreads	2
+== exit 0 Wed Dec 23 18:22:36 CET 2026
