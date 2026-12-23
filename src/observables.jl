@@ -2642,7 +2642,7 @@ function DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); nma
 end
 
 function check_observable(o::DensityITCF, s::System)
-    s.action isa Chin && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags"))
+    s.action isa Chin && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags: the weighted average over the first slice is fourth order at even lags only (docs/architecture/decisions/0133-one-formula-for-the-centroid-virial.md)"))
     o.M == s.M && o.τ == s.τ && o.L == s.L && size(o.vectors, 1) == s.dim &&
         npoints(o.profile) == length(o.multiplicity) * (s.M ÷ 2 + 1) ||
         throw(ArgumentError("DensityITCF was built for a different bead count, time step, box or dimension"))

@@ -22,9 +22,15 @@ branch for `Chin` would have repeated a formula that the weights already express
 ## Not adopted
 
 - **A `Chin` branch beside the `TakahashiImada` one.** Two copies of one formula that must stay aligned.
-- **`DensityITCF` under `Chin`** (still refused; derivation does not close). F(q, kτ) is the average of ⟨ρ_q(j) ρ_{-q}(j + k)⟩ over j. Under `Chin` the pair (j, j + k) of slices has a distribution that depends on the parities of j and k, and the bead
-  that carries the density at fourth order is the shifted bead of `observed_slice`. The single-slice density is correct at fourth order only in the c_j-weighted average over slices. For the two-point function neither
-  the weights c_j c_{j+k}, nor c_j alone, nor the uniform average is shown to be the fourth-order estimator, and the exact finite-M correlator is a function of (parity of j, k) that no one average reproduces; the reference of the existing tests is the
-  lag-k average of a time-translation-invariant correlator. The derivation needs the operator form of the Chin step with an insertion at an interior slice; it is not available here and the check would only test a choice.
+- **`DensityITCF` under `Chin`** (still refused: the derivation does not close for odd lags). F(q, kτ) is the average of ⟨ρ_q(j) ρ_{-q}(j + k)⟩ over j. The exact finite-M correlator of the
+  beads (shifted as `observed_slice` shifts them) is the Gaussian covariance of one harmonic mode, the inverse of the action matrix (kinetic Laplacian/(2λτ) plus diag(τ c_j + 2τ³λ d_j)), compared with the
+  continuum ⟨x(t)x(0)⟩ = cosh(ω(β/2 - t))/(2ω sinh(βω/2)) at β = 2, ω = 1, λ = 1/2, M = 8 to 64 at fixed t:
+  - Even lags (t = β/4, k = M/4, and k = M/2): the average Σ_j c_j ρ̃_j ρ̃_{j+k}/M, with the weight c_j on one slice of the pair and the shifted beads, is fourth order for every α tested (0, 0.3, 1): at α = 0.3 and k = M/4 the
+    error is 3.5·10⁻⁵, 2.3·10⁻⁶, 1.4·10⁻⁷, 9.0·10⁻⁹ for M = 8, 16, 32, 64 (ratio 16). The uniform average with the shifted beads is second order for α ≠ 0 (1.5·10⁻³, 3.8·10⁻⁴, 9.4·10⁻⁵, 2.3·10⁻⁵),
+    as is the weight c_j c_{j+k} (-1.1·10⁻³ to -1.9·10⁻⁵) and the unshifted beads (4.9·10⁻³ to 7.8·10⁻⁵). The errors of the pairs with odd and with even first slice are at α = 0.3 and M = 8 +5.9·10⁻³ and -2.9·10⁻³ (ratio -2), which the weights (2/3, 4/3) cancel.
+  - Odd lags: the error of the pairs (odd, even) and (even, odd) is the same, and proportional to α (α = 0.3, k = 1: 1.7·10⁻³, 4.7·10⁻⁴, 1.2·10⁻⁴, 3.1·10⁻⁵ for M = 8 to 64, second order; α = 1: 5.6·10⁻³ to 1.0·10⁻⁴), so no weighting of
+    the two parities removes it, and the weights c_j on the first slice, c_{j+k} on the second and the uniform average give the same number. At α = 0 it is fourth order (3.0·10⁻⁷ to 1.5·10⁻⁹ from M = 16 to 64).
+  A fourth-order estimator for all lags needs a different density operator at the interior slices of the pair than the single-slice shift, which was not derived. An estimator exact at even lags only would be a silent restriction of F(q, kτ) in the
+  histogram of `DensityITCF` (all lags are filled); it is refused until an odd-lag construction exists.
 - **The area estimator parameter derivative under `Chin`** (`derivatives.jl`, `RotationalSuperfluidFraction`; still refused). The derivative needs the parameter derivatives of the shifted beads x̃_j in the area, i.e. of F_j and of the moment arm, which
   the winding and PairDistance estimators have, but the area estimator under `Chin` is the product of two such sums over alternating weights; it was not derived.
