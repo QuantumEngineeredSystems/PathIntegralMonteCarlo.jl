@@ -42,7 +42,7 @@ independent of each other: `Solo` runs them in order, a workgroup gives lane `l`
 """
 @inline function lane_for(f::F, ::Solo, n::Int) where {F}
     for i in 1:n
-        f(i)
+        @inline f(i)
     end
     return nothing
 end
@@ -72,7 +72,7 @@ function lane_sum(f::F, ctx::Solo, n::Int) where {F}
         end
         for i in 1:n
             v = ((i - 1) & (V - 1)) + 1
-            t = q[v] + f(i)
+            t = q[v] + @inline(f(i))
             t == -Inf && return -Inf
             q[v] = t
         end
@@ -101,7 +101,7 @@ function lane_sum(f::F, ctx::Solo, m::Int, n::Int) where {F}
         for i in 1:m, k in 1:n
             v = (t & (V - 1)) + 1
             t += 1
-            x = q[v] + f(i, k)
+            x = q[v] + @inline(f(i, k))
             x == -Inf && return -Inf
             q[v] = x
         end
@@ -126,9 +126,9 @@ a value of the type that `f` returns, `Int`, `Float64`, `Bool`, an `NTuple` of `
 `Float64`, or a tuple of one of each, which the other lanes use as a placeholder. `once(f, ctx)`
 returns `nothing`. Whatever `f` writes is visible to every lane afterwards.
 """
-@inline once(f::F, ::Solo, ::T) where {F, T} = f()::T
+@inline once(f::F, ::Solo, ::T) where {F, T} = (@inline f())::T
 @inline function once(f::F, ::Solo) where {F}
-    f()
+    @inline f()
     return nothing
 end
 

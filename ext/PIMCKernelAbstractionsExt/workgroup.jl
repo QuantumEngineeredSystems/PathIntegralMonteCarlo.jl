@@ -1329,7 +1329,7 @@ function attempt_wg!(move::MultiTryDisplace, s, tune::Bool, wg::WorkgroupScratch
     # Fallback for coupled forces (Takahashi-Imada) or dim > 3: exact serial on lane 1.
     if PathIntegralMonteCarlo.coupled_forces(s) || !(s.action isa PathIntegralMonteCarlo.Primitive) || s.dim > 3
         if lane == 1
-            accepted = PathIntegralMonteCarlo.attempt!(move, s, PathIntegralMonteCarlo.Solo())
+            accepted = PathIntegralMonteCarlo.attempt!(move, s, PathIntegralMonteCarlo.Solo(s))
             PathIntegralMonteCarlo.record!(move.stats, accepted)
             tune && PathIntegralMonteCarlo.tune!(move, s)
         end
