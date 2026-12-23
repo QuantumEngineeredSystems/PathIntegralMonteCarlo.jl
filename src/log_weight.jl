@@ -16,9 +16,6 @@ The point about which [`log_weight`](@ref) scales the lengths of a configuration
 """
 @enumx Centre Origin Centroids
 
-ensemble_chemical_potential(::Canonical) = 0.0
-ensemble_chemical_potential(e::GrandCanonical) = chemical_potential(e)
-
 # The cycle of `p0` as a list of particles, and the unwrapped positions R_k of its L_C = l M beads
 # along the chain (k = 0 is slice 1 of p0), with the winding vector W of the closed cycle.
 function unwrapped_cycle(s::System, p0::Int)
@@ -68,15 +65,16 @@ end
 
 """
     log_weight(s::System; τ = timestep(s), scale = 1.0, scale_cell = false, about = Centre.Origin,
-        V = s.potential, U = s.interaction, μ = chemical potential of s, sector_weight = 1.0) -> Float64
+        V = s.potential, U = s.interaction, μ = chemical potential of s, sector_weight, largest_gap = the worm's) -> Float64
 
 The natural logarithm of the sampled finite-`M` weight of the current configuration of `s`,
 evaluated from the definitions in one O(N² M) pass: it reads the positions and the permutation
 and no cache of `s`, and shares with the moves and estimators only the functions that define the
-physics ([`potential`](@ref PathIntegralMonteCarlo.potential), [`pair_action`](@ref PathIntegralMonteCarlo.pair_action),
-[`torus_log_propagator`](@ref PathIntegralMonteCarlo.torus_log_propagator) and the like). It is the weight that
-[`thermalise!`](@ref) samples, with every constant that does not depend on the configuration but
-does on the parameters, so that its derivatives are those of the free energy:
+physics (docs/architecture/decisions/0130-log-weight-oracle.md lists them). It is the weight that
+[`thermalise!`](@ref) samples, with the factors that depend on the parameters (the link
+normalisation, βμN, the worm constant) though not on the configuration, so that its derivatives
+are those of the free energy; a factor of neither (a constant of the sector weight beyond `w`)
+is not in it:
 
     ln W = Σ_{present links} [-(d/2) ln(4πλτ) + ln ρ_T-link] - τ Σ_{present beads} (action term)
            + Σ_{slices j, pairs p<q of present links} (pair action) - Σ_j (force term of slice j)
@@ -87,8 +85,9 @@ with the links on the torus of side `L` (image sum included), the action term of
 interaction included), the pair action of every pair of links on one slice (with the slice
 weights of [`Chin`](@ref) where the forces are coupled), the squared total forces of the slices where they are coupled,
 βμN in the [`GrandCanonical`](@ref) ensemble (β = Mτ) and, with a worm open, the constant
-C = w (4πλm̄τ)^(-d/2) / (N M m̄) of docs/derivations.md §12, with `w = sector_weight` and
-m̄ the largest gap the worm was opened with. The weight is that of a configuration of unlabelled
+C = w (4πλm̄τ)^(-d/2) / (N M m̄) of docs/derivations.md §12. The system holds m̄ (`largest_gap`, the
+worm's by default) and not `w`, which belongs to the [`OpenClose`](@ref) that opened it: with a worm open
+`sector_weight` is required, and an `ArgumentError` says so. The weight is that of a configuration of unlabelled
 worldlines, without the 1/n! of the labelled one (docs/derivations.md §12.8). A configuration of
 zero weight gives `-Inf`.
 
@@ -100,10 +99,14 @@ derivatives that the estimators carry are checked:
   `ContactPropagator`) for a τ other than that of `s`; it is prepared here
   ([`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction)), which throws an `ArgumentError` for a
   table of another τ.
-- `scale` and `about`: every length of the configuration is multiplied by `scale` about
-  [`Centre`](@ref) `about`, and with `scale_cell` the side of the box too. The external potential and the
-  interaction are the functions of `s`, evaluated at the scaled positions, so with the cell scaled
-  along the derivative at 1 is that of the weight with respect to the volume (`Centre.Origin` only).
+- `scale` and `about`: every bead position is multiplied by `scale` about [`Centre`](@ref) `about`,
+  and with `scale_cell` the side of the box too. The external potential and the interaction are the functions
+  of `s`, evaluated at the scaled positions, and a link or a pair is the minimum image in the cell of the
+  difference of two scaled positions. With the cell scaled along every length is multiplied by `scale`. With
+  the cell fixed it is the position that is, so a link or a pair across a face is not (a link from 2.9 to -2.9 in a
+  box of 6 is 0.2 long, and 0.142 at `scale = 1.01`): the flow of [`VirialEnergy`](@ref) is that of beads
+  away from the faces, which a confining trap and its box size guarantee. The derivative at 1 with the cell
+  scaled along is that of the weight with respect to the volume (`Centre.Origin` only).
 - `V`, `U`, `μ`: another external potential, interaction (a parameter θ of
   [`Parameter`](@ref) changed) or chemical potential. A canonical system has no `μ`.
 
@@ -112,7 +115,7 @@ Not hot-path code: it allocates. Throws an `ArgumentError` for a non-positive `�
 function log_weight(
         s::System; τ::Real = s.τ, scale::Real = 1.0, scale_cell::Bool = false, about::Centre.T = Centre.Origin,
         V::AbstractPotential = s.potential, U::AbstractInteraction = s.interaction,
-        μ::Real = ensemble_chemical_potential(s.ensemble), sector_weight::Real = 1.0,
+        μ::Real = ensemble_μ(s.ensemble), sector_weight::Real = NaN, largest_gap::Integer = worm_state(s).limit,
     )
     0 < τ < Inf && 0 < scale < Inf || throw(ArgumentError("τ and scale must be positive and finite, got τ = $τ, scale = $scale"))
     scale_cell && about != Centre.Origin && throw(ArgumentError("a scaled cell goes with Centre.Origin"))
@@ -120,7 +123,9 @@ function log_weight(
     L = scale_cell ? Float64(scale) * s.L : s.L
     Up = prepare_interaction(U, s.dim, Float64(τ), s.λ, L)
     x = scaled_positions(s, Float64(scale), about)
-    return configuration_log_weight(s, x, V, Up, Float64(τ), L, Float64(μ), Float64(sector_weight))
+    worm_open(s) && !isfinite(sector_weight) &&
+        throw(ArgumentError("a worm is open: give the sector weight w of the OpenClose that holds it (sector_weight(move)), which the system does not store"))
+    return configuration_log_weight(s, x, V, Up, Float64(τ), L, Float64(μ), Float64(sector_weight), Int(largest_gap))
 end
 
 # Whether the link leaving bead j of particle p is present and whether the bead is, from the worm
@@ -140,7 +145,7 @@ end
 
 function configuration_log_weight(
         s::System, x::Array{Float64, 3}, V::AbstractPotential, U::AbstractInteraction,
-        τ::Float64, L::Float64, μ::Float64, sector_weight::Float64,
+        τ::Float64, L::Float64, μ::Float64, sector_weight::Float64, mbar::Int,
     )
     n, M, dim, λ = nparticles(s), s.M, s.dim, s.λ
     link, bead = present_beads_and_links(s)
@@ -206,8 +211,7 @@ function configuration_log_weight(
                     b′ = view(x, :, j′, q′)
                     g1 = bead_term_vec(U, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
                     g2 = bead_term_vec(U, min_image(a′[1] - b′[1], L), min_image(a′[2] - b′[2], L), min_image(a′[3] - b′[3], L))
-                    coupled && s.action isa Chin ? 0.5 * (c1 * bead_pair_action(U, g1, g1, τ) + c2 * bead_pair_action(U, g2, g2, τ)) :
-                        bead_pair_action(U, g1, g2, τ)
+                    bead_pair_action(U, g1, g2, τ)
                 else
                     rr, rr′, dd = link_geometry(
                         U, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
@@ -223,7 +227,6 @@ function configuration_log_weight(
     logw += M * τ * μ * n
     gap = worm_gap(s)
     if gap > 0
-        mbar = worm_state(s).limit
         logw += log(sector_weight) - 0.5 * dim * log(4π * λ * mbar * τ) - log(n * M * mbar)
     end
     return logw
