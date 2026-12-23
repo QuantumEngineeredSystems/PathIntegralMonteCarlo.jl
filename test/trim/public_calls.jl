@@ -9,7 +9,7 @@
 # where the test suite takes minutes. A new public feature enters through a workload
 # (workloads/workloads.jl), `INTERACTIONS` or a call below.
 using PathIntegralMonteCarlo
-using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable, propose!, accept!, reject!, log_ratios
 using PathIntegralMonteCarlo: potential, virial, potential_and_gradient!, hessian!, has_gradient, has_hessian, is_confining, is_rotation_invariant, cloud_size,
     check_dimension, periods, is_inversion_symmetric
 using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, has_hessian, is_exact_propagator,
@@ -46,6 +46,15 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
     end
     measure!(s, moves, observables; steps, every = 5)
     measure!(s, moves, (); steps = 10)
+    # the move protocol: every Metropolis move in the current sector, rejected and accepted by force
+    for move in moves
+        move isa EventChainDisplace && continue
+        is_applicable(move, sector(s)) || continue
+        plan = propose!(move, s)
+        log_ratios(move, s, plan)
+        reject!(move, s, plan)
+        accept!(move, s, propose!(move, s))
+    end
     # the rule reads the move counters, which exist whatever the samples of the observables
     until && measure!(s, moves, observables, Until(o -> attempts(first(moves)) > 0; chunk = 100, min_steps = 100); steps = 300, every = 5)
     for o in observables
