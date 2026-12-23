@@ -793,6 +793,19 @@ function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, 
     return total
 end
 
+# One coordinate of the link from `from` to `to` as the centroid virial needs it: the mean and the variance of the
+# unwrapped link Δ + nL over the images n that the weight of the link gives it (docs/derivations.md §9.1), and whether
+# another image had weight. Given the positions on the torus the images of different links are independent, and the
+# estimator is linear in the unwrapped links except for the squared winding, so its conditional expectation takes the
+# mean link in place of the minimum-image one and adds the variance to the squared winding. Where the images vanish
+# the mean is the minimum-image link and the variance is zero.
+@inline function unwrapped_link(to::Float64, from::Float64, L::Float64, c::Float64)
+    Δ = min_image(to - from, L)
+    images_vanish(abs(Δ), L, c) && return Δ, 0.0, false
+    m, second, _ = image_moments(Δ, L, c)
+    return m, max(second - m * m, 0.0), true
+end
+
 # Single-pass O(N M) windowed centroid deviations δR_{p,j}^{(W)} = R_{p,j} - (1/W) Σ_{m=0}^{W-1} R_{p,j+m}
 # and kinetic term dN/(2Wτ) - Σ_{p,j} (R_{p,j+W} - R_{p,j})·(R_{p,j+1} - R_{p,j})/(4λWτ²M)
 # for a fixed window 1 ≤ W ≤ M along permutation cycles.
@@ -808,6 +821,7 @@ function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
     @inbounds for p in 1:n
         visited[p] = false
     end
+    c = 1 / (4 * λ * τ)
     t2_sum = 0.0
     @inbounds for p0 in 1:n
         visited[p0] && continue
@@ -825,20 +839,23 @@ function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
             for _ in 1:W
                 win_sum += u_head
                 ph′, jh′ = successor(s, ph, jh)
-                u_head += min_image(s.r[d, jh′, ph′] - s.r[d, jh, ph], L)
+                m, _, _ = unwrapped_link(s.r[d, jh′, ph′], s.r[d, jh, ph], L, c)
+                u_head += m
                 ph, jh = ph′, jh′
             end
             pt, jt = p0, 1
             while true
                 pt′, jt′ = successor(s, pt, jt)
-                v1 = min_image(s.r[d, jt′, pt′] - s.r[d, jt, pt], L)
+                v1, var1, _ = unwrapped_link(s.r[d, jt′, pt′], s.r[d, jt, pt], L, c)
                 vW = u_head - u_tail
-                t2_sum += vW * v1
+                # the window starts with this link, so the mean of vW v1 adds the variance of v1
+                t2_sum += vW * v1 + var1
                 delta[d, jt, pt] = u_tail - win_sum * invW
                 win_sum += u_head - u_tail
                 u_tail += v1
                 ph′, jh′ = successor(s, ph, jh)
-                u_head += min_image(s.r[d, jh′, ph′] - s.r[d, jh, ph], L)
+                m, _, _ = unwrapped_link(s.r[d, jh′, ph′], s.r[d, jh, ph], L, c)
+                u_head += m
                 pt, jt = pt′, jt′
                 ph, jh = ph′, jh′
                 pt == p0 && jt == 1 && break
@@ -865,6 +882,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
         visited[p] = false
     end
     kinetic = 0.0
+    c = 1 / (4 * s.λ * s.τ)
     @inbounds for p0 in 1:n
         visited[p0] && continue
         for d in 1:dim
@@ -872,6 +890,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
         end
         p = p0
         l = 0
+        spread, imaged = 0.0, false
         while true
             visited[p] = true
             l += 1
@@ -881,18 +900,24 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
                 end
                 p′, j′ = successor(s, p, j)
                 for d in 1:dim
-                    pos[d] += min_image(s.r[d, j′, p′] - s.r[d, j, p], L)
+                    m, v, im = unwrapped_link(s.r[d, j′, p′], s.r[d, j, p], L, c)
+                    pos[d] += m
+                    spread += v
+                    imaged |= im
                 end
             end
             p = s.next[p]
             p == p0 && break
         end
-        # Snap total unwrapped displacement to an exact integer multiple of L to avoid drift.
-        w2 = 0.0
+        # The total unwrapped displacement W_C L. Without images it is an integer multiple of L, snapped to
+        # remove the drift of the sum. With images the links are means over them and the squared winding has
+        # the variance of the images added: ⟨|W_C L|²⟩ = |Σ mean links|² + Σ variances.
+        w2 = spread
         for d in 1:dim
-            wl = L * round(pos[d] / L)
-            pos[d] = wl
-            w2 += wl^2
+            if !imaged
+                pos[d] = L * round(pos[d] / L)
+            end
+            w2 += pos[d]^2
             mean_u[d] = 0.0
         end
         kinetic += dim / (2 * β) - w2 / (4 * λ * β^2 * l)
