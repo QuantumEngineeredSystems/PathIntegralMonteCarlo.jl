@@ -97,6 +97,13 @@ function main(args)
     if haskey(kv, "step")
         moves = (Displace(parse(Float64, kv["step"])), Base.tail(moves)...)
     end
+    # `sizes` replaces the tuned sizes (`Displace` step, `Reshape` and `Permute` window) by fixed ones:
+    # the tuned sizes differ between versions whose chains differ, and the times per attempt do not compare
+    if haskey(kv, "sizes")
+        a, b, c = split(kv["sizes"], ',')
+        weight = PathIntegralMonteCarlo.local_weight(s)
+        moves = (Displace(parse(Float64, a)), Reshape(parse(Int, b); weight), Permute(parse(Int, c); weight))
+    end
     emit(workload, N, "sampling_interval", sampling_interval(s))
     for (i, m) in enumerate(moves)
         emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_acceptance", acceptance_rate(m))
