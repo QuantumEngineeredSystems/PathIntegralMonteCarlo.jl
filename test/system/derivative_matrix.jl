@@ -36,11 +36,11 @@ const MATRIX_INTERACTIONS = (
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5),
     (name = "ContactInteraction", U = ContactInteraction(1.0; rmax = 1.5, ngrid = 8), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ContactInteraction(-2π / θ; rmax = 1.5, ngrid = 8), θ0 = -2π),
     (name = "LiebLinigerInteraction", U = LiebLinigerInteraction(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = LiebLinigerInteraction, θ0 = 2.0),
-    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN),
-    (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN),
+    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = HardRodInteraction, θ0 = 0.3),
+    (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5),
-    (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN),
-    (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN),
+    (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0),
+    (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5),
 )
@@ -59,6 +59,7 @@ const N_CELL, M_CELL = 3, 6
 # reason: `physical` where the quantity is not defined for the cell, `debt` where it is and the
 # package does not provide it yet. A refusal that is not listed here is a failure.
 const REFUSALS = (
+    ("the system has no interaction, so Parameter.Interaction has no parameter", "physical: NoInteraction has no parameter to differentiate"),
     ("the virial estimator needs a confining potential", "physical: VirialEnergy rests on a density that vanishes at the box faces"),
     ("the area estimator needs a confining potential", "physical: the rotational superfluid fraction is defined about the centre of a trap"),
     ("the winding estimator needs paths free to go round the box", "physical: no winding in a confining trap"),
@@ -158,7 +159,17 @@ end
 
 function check_parameters!(cell, s, set, spec, pot, action, ensemble)
     directions = Parameter.T[]
-    spec.make === nothing || push!(directions, Parameter.Interaction)
+    if spec.make === nothing
+        # an interaction without a parameter must say so at construction
+        try
+            FreeEnergyDerivative(s; parameter = Parameter.Interaction)
+            record!(cell, "FreeEnergyDerivative/Interaction", "fail: no parameter, yet the derivative was accepted")
+        catch err
+            refusal!(cell, "FreeEnergyDerivative/Interaction", err)
+        end
+    else
+        push!(directions, Parameter.Interaction)
+    end
     pot.make === nothing || push!(directions, Parameter.Potential)
     ensemble isa GrandCanonical && push!(directions, Parameter.ChemicalPotential)
     for direction in directions

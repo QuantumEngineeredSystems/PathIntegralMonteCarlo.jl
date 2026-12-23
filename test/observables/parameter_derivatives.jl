@@ -3,7 +3,7 @@
 using PathIntegralMonteCarlo, Test
 using LinearAlgebra: tr
 using PathIntegralMonteCarlo:
-    has_parameter_derivative, potential_parameter_derivative,
+    has_parameter_derivative, InverseSquarePropagator, potential_parameter_derivative,
     potential_and_gradient_parameter_derivative!, hessian!, hessian_parameter_derivative!,
     pair_action, pair_action_derivative, pair_action_parameter_derivative,
     has_pair_action_mixed_derivative, pair_action_mixed_derivative,
@@ -146,7 +146,32 @@ end
     @test isapprox(pair_action_mixed_derivative(S, 0.3, 0.5, 0.04, 0.1, 0.5), pair_action_derivative(HarmonicInteraction(2.0), 0.3, 0.5, 0.04, 0.1, 0.5); rtol = 1.0e-14)
 
     @test !has_parameter_derivative(NoInteraction())
-    @test !has_parameter_derivative(HardRodInteraction(0.2))
+
+    # the rod length and the inverse-square coupling, the closed form and the stencil
+    h = 1.0e-5
+    rod(a) = HardRodInteraction(a)
+    @test has_parameter_derivative(rod(0.2)) && has_pair_action_mixed_derivative(rod(0.2))
+    @test isapprox(
+        pair_action_parameter_derivative(rod(0.2), 1.1, 0.9, 0.06, 0.1, 0.5),
+        (pair_action(rod(0.2 + h), 1.1, 0.9, 0.06, 0.1, 0.5) - pair_action(rod(0.2 - h), 1.1, 0.9, 0.06, 0.1, 0.5)) / 2h; rtol = 1.0e-7,
+    )
+    @test isapprox(
+        pair_action_mixed_derivative(rod(0.2), 1.1, 0.9, 0.06, 0.1, 0.5),
+        (pair_action_derivative(rod(0.2 + h), 1.1, 0.9, 0.06, 0.1, 0.5) - pair_action_derivative(rod(0.2 - h), 1.1, 0.9, 0.06, 0.1, 0.5)) / 2h; rtol = 1.0e-7,
+    )
+    isq(g, dim) = InverseSquarePropagator(g, dim)
+    for dim in 1:3
+        args = (1.3, 0.8, 0.5, 0.2, 0.5)
+        @test has_parameter_derivative(isq(1.0, dim)) && has_pair_action_mixed_derivative(isq(1.0, dim))
+        @test isapprox(
+            pair_action_parameter_derivative(isq(1.0, dim), args...),
+            (pair_action(isq(1.0 + h, dim), args...) - pair_action(isq(1.0 - h, dim), args...)) / 2h; rtol = 1.0e-7,
+        )
+        @test isapprox(
+            pair_action_mixed_derivative(isq(1.0, dim), args...),
+            (pair_action_derivative(isq(1.0 + h, dim), args...) - pair_action_derivative(isq(1.0 - h, dim), args...)) / 2h; rtol = 1.0e-7,
+        )
+    end
 end
 
 @testset "Unit checks: Virial, CentroidVirial, and Ewald explicit derivatives vs finite differences" begin
