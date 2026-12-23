@@ -70,6 +70,25 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     @test check_invariants(r_he_w)
 end
 
+# A rigid displacement of a cycle whose pairs lie out of range has a log-ratio that is zero in
+# exact arithmetic and rounding noise in floating point, of a sign that the exp and log1p of the
+# device change. `metropolis` draws its uniform in either case, so that the two executors keep
+# the same draws; seed 106 is one where the sign differed at step 943 of the third chain.
+@testset "Grand-canonical worm: HostLoop and one lane draw the same chain at a log-ratio of rounding noise" begin
+    host_ex = KernelEx(HostLoop(); layout = ChainLast())
+    ka1_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1)
+    function run_chain(ex)
+        s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(0.5; capacity = 24), seed = 106, cache_pairs = false)
+        m = worm_moves(s)
+        r = Replicas(s, m; count = 4, executor = ex)
+        thermalise!(r; steps = 2_000, executor = ex)
+        o = (ThermodynamicEnergy(s), ParticleNumber(s))
+        measure!(r, o; steps = 1_000, every = 10, executor = ex)
+        return estimate(o[1]).mean, estimate(o[2]).mean
+    end
+    @test run_chain(host_ex) == run_chain(ka1_ex)
+end
+
 @testset "Workgroup-per-chain worm: exact finite-M energy, N, and CondensateFraction" begin
     ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
 
