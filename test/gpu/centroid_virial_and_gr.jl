@@ -12,12 +12,17 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     ka1_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1)
     ka4_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
 
-    # 1. Periodic 2D OpticalLattice (Primitive and TakahashiImada), in a large box and in a box of eight link widths,
-    # where the images of the links weigh and the estimator takes the mean over them, full cycle and window 2
-    for (V_lat, M, β, L) in (
-            (OpticalLattice(2.0, lattice_angles(1)), 8, 1.0, 8.0),
-            (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 3, 0.75, 4.0),
-        ), action in (Primitive(), TakahashiImada())
+    # 1. Periodic 2D OpticalLattice (Primitive, TakahashiImada and Chin), in a large box and in a box of eight link widths,
+    # where the images of the links weigh and the estimator takes the mean over them, full cycle and window 2. Chin
+    # takes an even bead count: the small box of M = 4 and β = 1 has the same link width as M = 3 and β = 0.75.
+    for (V_lat, M, β, L, action) in (
+            (OpticalLattice(2.0, lattice_angles(1)), 8, 1.0, 8.0, Primitive()),
+            (OpticalLattice(2.0, lattice_angles(1)), 8, 1.0, 8.0, TakahashiImada()),
+            (OpticalLattice(2.0, lattice_angles(1)), 8, 1.0, 8.0, Chin()),
+            (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 3, 0.75, 4.0, Primitive()),
+            (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 3, 0.75, 4.0, TakahashiImada()),
+            (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 4, 1.0, 4.0, Chin()),
+        )
         s_h = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
         s_1 = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
         s_w = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
