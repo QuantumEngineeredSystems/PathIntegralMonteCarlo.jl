@@ -10,8 +10,9 @@ time in the G sector, during thermalisation; during measurement they are frozen.
 The set of moves is closed: `Displace`, `Reshape`, `Permute` and the worm moves
 `OpenClose`, `AdvanceRecede` and `Swap` share the system's scratch buffers and their detailed
 balance is tested against exact results, so `AbstractMove` is not an extension point: the
-functions that propose, accept and tune a move are internal. It is public so that a user can
-name it in a signature. A move instance holds mutable counters and its tuned size, so it
+functions that tune a move are internal, and [`propose!`](@ref), [`accept!`](@ref) and
+[`reject!`](@ref) are public to check a move, not to implement one. It is public so that a user
+can name it in a signature. A move instance holds mutable counters and its tuned size, so it
 belongs to one chain; give every system its own moves ([`canonical_moves`](@ref),
 [`worm_moves`](@ref)).
 """
@@ -236,7 +237,12 @@ release!(::AbstractMove, ::System, ::Plan) = nothing
 # else does. Returns the decision for `record!`.
 @inline function attempt!(move::AbstractMove, s::System, ::Solo)
     plan = propose!(move, s)
-    accepted = plan.possible && metropolis(s.rng, plan.logratio)
+    if !plan.possible
+        # nothing was staged in the force cache, and no uniform is drawn
+        release!(move, s, plan)
+        return false
+    end
+    accepted = metropolis(s.rng, plan.logratio)
     accepted ? accept!(move, s, plan) : reject!(move, s, plan)
     return accepted
 end
@@ -2013,9 +2019,9 @@ struct OpenCloseData
     mbar::Int
 end
 
-propose!(move::OpenClose, s::System) = propose!(move, s, s.ensemble)
+@inline propose!(move::OpenClose, s::System) = propose!(move, s, s.ensemble)
 
-function propose!(move::OpenClose, s::System, ::Canonical)
+@inline function propose!(move::OpenClose, s::System, ::Canonical)
     if worm_open(s)
         return propose_close!(move, s)
     end
@@ -2024,7 +2030,7 @@ end
 
 # Grand canonical: open or insert in Z, close or remove in G, each with probability 1/2, so
 # the selection of either pair cancels (docs/derivations.md §12.8).
-function propose!(move::OpenClose, s::System, ensemble::GrandCanonical)
+@inline function propose!(move::OpenClose, s::System, ensemble::GrandCanonical)
     worldline = rand(s.rng, Bool)
     if worm_open(s)
         return worldline ? propose_remove!(move, s, ensemble) : propose_close!(move, s)
@@ -2265,9 +2271,9 @@ end
 
 WormStepData(update::WormStep.T) = WormStepData(update, 0, 0, 0, 0, 0, 0)
 
-propose!(move::AdvanceRecede, s::System) = propose!(move, s, s.ensemble)
+@inline propose!(move::AdvanceRecede, s::System) = propose!(move, s, s.ensemble)
 
-function propose!(move::AdvanceRecede, s::System, ::Canonical)
+@inline function propose!(move::AdvanceRecede, s::System, ::Canonical)
     rng = s.rng
     K = min(move.slices, worm_state(s).limit - 1)
     K >= 1 || return refused(WormStepData(WormStep.AdvanceHead))   # a worm of one link can neither grow nor shrink
@@ -2277,7 +2283,7 @@ end
 
 # Grand canonical: the step is k ∈ 1..K or a whole worldline, each with probability
 # 1/(K + 1), which K depends on through m̄ only (docs/derivations.md §12.10).
-function propose!(move::AdvanceRecede, s::System, ensemble::GrandCanonical)
+@inline function propose!(move::AdvanceRecede, s::System, ensemble::GrandCanonical)
     rng = s.rng
     K = min(move.slices, worm_state(s).limit - 1)
     at_head, advance = rand(rng, Bool), rand(rng, Bool)
@@ -2286,7 +2292,7 @@ function propose!(move::AdvanceRecede, s::System, ensemble::GrandCanonical)
     return advance ? advance_worldline!(s, ensemble, at_head) : recede_worldline!(s, ensemble, at_head)
 end
 
-function step_worm!(s::System, at_head::Bool, advance::Bool, k::Int)
+@inline function step_worm!(s::System, at_head::Bool, advance::Bool, k::Int)
     if at_head
         return advance ? advance_worm!(s, k) : recede_worm!(s, k)
     else
