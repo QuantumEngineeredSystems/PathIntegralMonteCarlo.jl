@@ -102,7 +102,7 @@ function main(args)
         push!(observables, ("CentroidVirialEnergy", CentroidVirialEnergy(s)))
     end
     obs_repeats = parse(Int, get(kv, "obs_repeats", "5"))
-    for (name, o) in observables
+    for (name, o) in (obs_repeats > 0 ? observables : ())
         observe!(o, s)
         t = [timed(() -> observe!(o, s)) for _ in 1:obs_repeats]
         emit(workload, N, "observable_$(name)_s_per_call", median(t))
