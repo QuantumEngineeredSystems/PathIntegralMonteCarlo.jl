@@ -1113,7 +1113,7 @@ struct CycleData
     ncycle::Int
 end
 
-function propose!(move::Displace, s::System, ::Solo)
+@inline function propose!(move::Displace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(s, CycleData(0))   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
     p = rand(choice_stream(s), 1:nparticles(s))
