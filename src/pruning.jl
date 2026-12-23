@@ -56,7 +56,7 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
         s.work.nnear[] = 0
         return nothing
     end
-    k = cell_window(s, R + interaction_range(s.interaction) * (1 + 1.0e-9))
+    k = cell_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9))
     k > 0 && return mark_within_cells!(s, centre, R, k)
     jc = centre_slice(s)
     rr_buf = s.work.pair_rr
@@ -96,22 +96,27 @@ end
 # Read-only cell-list queries over worldline centre beads (1 to 3 dimensions).
 
 """
-    cell_window(s::System, reach::Real) -> Int
+    cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; slot_cost::Real = 2.0) -> Int
 
-The half-width, in cells, of the window of cells that a query of reach `reach` visits, or `0` when
-the query takes the scan over all worldlines: the cells are not ready (`cells_ready`), or the scan is
-cheaper. The reach is the distance from the query point to a bead that can matter, without the
-bound of the worldline. A window wider than the grid is the whole axis, each cell once. The
-decision is made per query, from the structure alone: the cost model counts a cell test as a quarter
-of a slot read and a slot read as one worldline of the scan, the window cells for the box of the global
-largest worldline bound, and the occupied slots for the box of the reach alone (a cell of compact
-worldlines is rejected by its own bound before its slots are read).
+The half-width, in cells, of the window of cells that a query at `point` (`s.dim` entries) of reach
+`reach` visits, or `0` when the query takes the scan over all worldlines: the cells are not ready
+(`cells_ready`), or the scan is cheaper. The reach is the distance from the point to a bead that can
+matter, without the bound of the worldline. A window wider than the grid is the whole axis, each cell
+once.
 
-A cell at offset `off` cells from the cell of the query point is at least `(off - 1)` cell widths
-`w` away from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead
-within `D = reach + max_radius` of the point: `(off - 1) w ≥ k w > D` for `off > k`.
+The decision is made per query from the structure alone, in units of one worldline of the scan
+(about 3 ns): a cell test costs 2 (8 ns measured: the cell offsets and the bound test), a slot read
+costs `slot_cost`, 2 by default. The cells are the window of the global
+largest worldline bound; the slots are those counted in the window of the reach alone (a cell of
+compact worldlines is rejected by its own bound before its slots are read), so a dense core of a
+non-uniform system counts as it is.
+
+A cell at offset `off` cells from the cell of `point` is at least `(off - 1)` cell widths `w` away
+from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead within
+`D = reach + max_radius` of `point`: `(off - 1) w ≥ k w > D` for `off > k`.
 """
-@inline function cell_window(s::System, reach::Real)
+@inline function cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; slot_cost::Real = 2.0)
+    length(point) == s.dim || throw(ArgumentError("the point must have one entry per dimension"))
     cells_ready(s) && reach >= 0 || return 0
     cl = s.cells
     nc, N = cl.ncells, nparticles(s)
@@ -119,20 +124,35 @@ within `D = reach + max_radius` of the point: `(off - 1) w ≥ k w > D` for `off
     k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     k0 = floor(Int, min(Float64(reach) * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     box(kk) = min(2kk + 1, nc)^s.dim
-    cost = 0.25 * box(k) + box(k0) * (N / length(cl.occupancy))
-    return cost < N ? k : 0
+    cost_cells = 2.0 * box(k)
+    # the mean occupancy first, which rules out most scans without touching the grid
+    cost_cells + slot_cost * box(k0) * (N / length(cl.occupancy)) < N || return 0
+    occ = cl.occupancy
+    slots = fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
+        acc + @inbounds(occ[idx]) # bounds: idx ∈ 1:ncells^dim from fold_neighbor_cells
+    end
+    return cost_cells + slot_cost * slots < N ? k : 0
 end
 
-@inline function insertion_sort!(a::AbstractVector{Int}, n::Int)
+# Ciura's gaps of the shell sort, which ends with the insertion sort (gap 1).
+const SORT_GAPS = (701, 301, 132, 57, 23, 10, 4, 1)
+
+# Sort a[1:n] ascending in place, without allocation: a shell sort, which is the insertion sort of
+# a short list and grows as n^1.3 where the insertion sort grows as n² (a near list of a few
+# hundred worldlines). The result is the same sorted list of distinct labels, whatever the method.
+@inline function sort_labels!(a::AbstractVector{Int}, n::Int)
     checkbounds(a, 1:n)
-    @inbounds for i in 2:n # bounds: checkbounds above
-        key = a[i]
-        j = i - 1
-        while j >= 1 && a[j] > key
-            a[j + 1] = a[j]
-            j -= 1
+    for gap in SORT_GAPS
+        gap < n || gap == 1 || continue
+        @inbounds for i in (gap + 1):n # bounds: checkbounds above, and i - gap ≥ 1
+            key = a[i]
+            j = i
+            while j > gap && a[j - gap] > key
+                a[j] = a[j - gap]
+                j -= gap
+            end
+            a[j] = key
         end
-        a[j + 1] = key
     end
     return nothing
 end
@@ -286,7 +306,7 @@ function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float
     n = fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
         visit_cell!(arrays, idx, dmin2, centre, R, thr, pad, slots, L, invL, acc, valD)
     end
-    n > 1 && insertion_sort!(s.work.near, n)
+    n > 1 && sort_labels!(s.work.near, n)
     s.work.nnear[] = n
     return nothing
 end
@@ -352,6 +372,11 @@ end
 # Default cutoff radius in units of σ = √(2λt) for the partner selection of Swap and Permute:
 # at 6σ the free propagator exp(-r²/(4λt)) = exp(-18) ≈ 1.5e-8.
 const DEFAULT_PARTNER_CUTOFF = 6.0
+
+# One slot of the partner query costs this many worldlines of its scan: the candidate reads the bead of
+# the slice (a cache line of its own) and the survivors are sorted, where the scan is one contiguous
+# sweep of the slice (He-4, N = 1024 and 2048: the cells lose below about 6).
+const PARTNER_SLOT_COST = 6.0
 
 @inline partner_cutoff(s::System, t::Float64, cutoff::Float64) = cutoff * sqrt(2 * s.λ * t)
 
@@ -458,7 +483,7 @@ function collect_partner_candidates!(
     (0 <= skip1 <= N && 0 <= skip2 <= N && 0 <= n0) || throw(ArgumentError("skips must lie in 0:N and n0 must not be negative"))
     nmax = n0 + N - (skip1 != 0) - (skip2 != 0 && skip2 != skip1)
     nmax <= min(length(s.work.cycle), length(s.work.logweights)) || throw(ArgumentError("the partners do not fit the buffers"))
-    k = cell_window(s, R_partner * (1 + 1.0e-9))
+    k = cell_window(s, origin, R_partner * (1 + 1.0e-9); slot_cost = PARTNER_SLOT_COST)
     if k > 0
         # `near` holds the candidates of the first stage: a move marks its near list after its
         # partners, so nothing reads it in between
@@ -471,7 +496,7 @@ function collect_partner_candidates!(
         end
         # the candidates in ascending label order, as the scan lists them: the partners, and the chain
         # that draws one, do not depend on which path the cost decision took
-        ncand > 1 && insertion_sort!(s.work.near, ncand)
+        ncand > 1 && sort_labels!(s.work.near, ncand)
         return decide_partners!(s, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, ncand, n0)
     end
     n = n0

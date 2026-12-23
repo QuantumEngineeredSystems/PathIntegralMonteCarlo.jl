@@ -172,10 +172,11 @@ end
 # Windows of the cell queries that are wider than the grid, grids of 4 and 5 cells per axis, and
 # worldlines of very different extent (the bound is per cell): the sets stay those of the scan, each
 # worldline once. `cell_window` tells which path a query took (0 is the scan).
-@testset "Cell-list queries with windows wider than the grid in $(dim)D" for (dim, interaction, N, L, M, β) in (
-        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 60, 4.2, 12, 1.0),
-        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 80, 5.5, 12, 1.0),
-        (3, PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 150, 4.4, 12, 1.0),
+@testset "Cell-list queries with windows wider than the grid in $(dim)D, $(L) box" for (dim, interaction, N, L, M, β, cells_expected) in (
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 100, 4.2, 12, 1.0, false), # 4 cells per axis: the scan is cheaper
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 400, 5.5, 12, 1.0, true),
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 500, 6.3, 12, 1.0, true),
+        (3, PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 700, 5.3, 12, 1.0, true),
     )
     U = prepare_interaction(interaction, dim, β / M, 0.5)
     s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false)
@@ -189,15 +190,17 @@ end
     ks = Int[]
     for p in 1:N, R in (0.0, 0.5, 1.5, 3.0)
         centre = X[:, jc, p]
-        k = cell_window(s, R + interaction_range(U) * (1 + 1.0e-9))
+        k = cell_window(s, centre, R + interaction_range(U) * (1 + 1.0e-9))
         push!(paths, k > 0)
         k > 0 && push!(ks, k)
         got = near_worldlines(s, centre; radius = R)
         @test got == brute_near(s, U, L, centre, R)
         @test allunique(got)
     end
-    @test paths == Set([true, false])
-    @test maximum(ks; init = 0) >= 2 # a window of 2k + 1 ≥ 5 cells covers the grid
+    if cells_expected
+        @test true in paths
+        @test maximum(ks; init = 0) >= 2 # a window of 2k + 1 ≥ 5 cells covers the grid
+    end
     check_queries(s, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
     # the same with spilled worldlines: pinned slots
     s2 = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 12, cache_pairs = false, cell_slots = 2)

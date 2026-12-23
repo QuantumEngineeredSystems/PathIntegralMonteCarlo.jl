@@ -35,9 +35,10 @@ function cell_path_fractions(s, moves, workload, N)
     fd = fr = fp = 0
     for p in ps
         j0 = rand(rng, 1:(s.M - m))
-        fr += PIMC.cell_window(s, PIMC.window_radius(s, view(s.r, :, jc, p), m, view(s.r, :, j0:(j0 + m), p)) + range) > 0
-        fd += PIMC.cell_window(s, nextfloat(s.radius[p] + disp) + range) > 0
-        fp += PIMC.cell_window(s, Rp * (1 + 1.0e-9)) > 0
+        c = view(s.r, :, jc, p)
+        fr += PIMC.cell_window(s, c, PIMC.window_radius(s, view(s.r, :, jc, p), m, view(s.r, :, j0:(j0 + m), p)) + range) > 0
+        fd += PIMC.cell_window(s, c, nextfloat(s.radius[p] + disp) + range) > 0
+        fp += PIMC.cell_window(s, view(s.r, :, j0, p), Rp * (1 + 1.0e-9); slot_cost = PIMC.PARTNER_SLOT_COST) > 0
     end
     emit(workload, N, "cells_per_axis", s.cells.ncells)
     emit(workload, N, "cell_path_fraction_Displace", fd / nq)
