@@ -44,8 +44,10 @@ exp(-τ (τ²λ/12) Σ_p |F_p|²) with the total force F_p = ∇V(x_p) + Σ_{q�
 energy estimator takes (τ²λ/4) Σ_p |F_p|², and the position observables read the beads at
 x_p + (τ²λ/6) F_p. The interaction implements [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient)
 and declares [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient); an anisotropic interaction
-([`is_anisotropic`](@ref PathIntegralMonteCarlo.is_anisotropic)) has no such function of the distance and is
-refused. The force on one particle depends on
+([`is_anisotropic`](@ref PathIntegralMonteCarlo.is_anisotropic)) implements
+[`pair_value_and_gradient_vec`](@ref PathIntegralMonteCarlo.pair_value_and_gradient_vec) and declares
+[`has_vector_gradient`](@ref PathIntegralMonteCarlo.has_vector_gradient), and its force need not point along the
+separation: both enter through [`pair_gradient_vec`](@ref PathIntegralMonteCarlo.pair_gradient_vec). The force on one particle depends on
 every other particle of its slice, so a move evaluates the term for each slice it changes at
 a cost of N² pair gradients, against N pair actions for a link. [`VirialEnergy`](@ref) is
 not defined for this combination.
@@ -74,9 +76,8 @@ corrected, as for [`TakahashiImada`](@ref). With a pair potential in the primiti
 approximation ([`HarmonicInteraction`](@ref)), slice `j` carries
 c_j (Σ_p V(x_p) + Σ_{p<q} U(x_p - x_q)) + d_j τ²λ Σ_p |F_p|² with the total force
 F_p = ∇V(x_p) + Σ_{q≠p} ∇U(x_p - x_q); the interaction implements
-[`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) and declares [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient).
-An anisotropic interaction ([`is_anisotropic`](@ref PathIntegralMonteCarlo.is_anisotropic)) is refused, as for
-[`TakahashiImada`](@ref).
+[`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) and declares [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient);
+an anisotropic interaction provides the vector gradient instead, as for [`TakahashiImada`](@ref).
 
 All moves (canonical, worm and grand-canonical) and all observables are defined under `Chin`.
 [`VirialEnergy`](@ref) needs [`hessian!`](@ref PathIntegralMonteCarlo.hessian!) (and
@@ -108,14 +109,12 @@ check_action(::Primitive, ::AbstractPotential, ::AbstractInteraction, ::Int, _) 
 function check_action(::Chin, V::AbstractPotential, U::AbstractInteraction, M::Int, _)
     iseven(M) || throw(ArgumentError("Chin alternates its slices and needs an even bead count M, got $M"))
     has_gradient(V) || throw(ArgumentError("Chin needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"))
-    is_anisotropic(U) && throw(ArgumentError("Chin takes the pair forces from PathIntegralMonteCarlo.pair_gradient(U, rr), which an anisotropic interaction does not define"))
-    is_exact_propagator(U) || has_gradient(U) || throw(ArgumentError("Chin needs an interaction whose pair action is the exact two-body propagator (PathIntegralMonteCarlo.is_exact_propagator) or a pair potential with its gradient (PathIntegralMonteCarlo.pair_gradient and PathIntegralMonteCarlo.has_gradient(U) = true)"))
+    is_exact_propagator(U) || has_force_gradient(U) || throw(ArgumentError("Chin needs an interaction whose pair action is the exact two-body propagator (PathIntegralMonteCarlo.is_exact_propagator) or a pair potential with its gradient (PathIntegralMonteCarlo.pair_gradient and PathIntegralMonteCarlo.has_gradient(U) = true, or PathIntegralMonteCarlo.pair_value_and_gradient_vec and PathIntegralMonteCarlo.has_vector_gradient(U) = true for an anisotropic one)"))
     return nothing
 end
 function check_action(::TakahashiImada, V::AbstractPotential, U::AbstractInteraction, ::Int, _)
     has_gradient(V) || throw(ArgumentError("TakahashiImada needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"))
-    is_anisotropic(U) && throw(ArgumentError("TakahashiImada takes the pair forces from PathIntegralMonteCarlo.pair_gradient(U, rr), which an anisotropic interaction does not define"))
-    is_exact_propagator(U) || has_gradient(U) || throw(ArgumentError("TakahashiImada needs an interaction whose pair action is the exact two-body propagator (PathIntegralMonteCarlo.is_exact_propagator) or a pair potential with its gradient (PathIntegralMonteCarlo.pair_gradient and PathIntegralMonteCarlo.has_gradient(U) = true)"))
+    is_exact_propagator(U) || has_force_gradient(U) || throw(ArgumentError("TakahashiImada needs an interaction whose pair action is the exact two-body propagator (PathIntegralMonteCarlo.is_exact_propagator) or a pair potential with its gradient (PathIntegralMonteCarlo.pair_gradient and PathIntegralMonteCarlo.has_gradient(U) = true, or PathIntegralMonteCarlo.pair_value_and_gradient_vec and PathIntegralMonteCarlo.has_vector_gradient(U) = true for an anisotropic one)"))
     return nothing
 end
 

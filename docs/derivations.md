@@ -2590,6 +2590,51 @@ evaluated afresh, so the change of Σ|F|² costs 2N pair gradients and one evalu
 changed as stale and the next read of one recomputes it from the positions, so that the cache
 never differs, bit for bit, from the value recomputed from the positions.
 
+**Anisotropic pair potentials (ADR 0129).** Nothing in the derivation above uses that ∇U(r)
+lies along r. The force on particle p is F_p = ∂𝒱_j/∂x_p for the total potential energy
+𝒱_j of slice j, and for a pair potential U(x_p - x_q) of the separation its part is the vector
+gradient ∇U(r_pq) with r_pq = x_p - x_q: the force on p from q is ∇U(r_pq) and that on q is
+-∇U(r_pq), as the gradient of a function of the difference. For an isotropic U the gradient
+is U′(r) r/r, written `pair_gradient(U, rr)` r with `pair_gradient = U′(r)/r`; for an
+anisotropic U (the Ewald interactions of §30 and any `is_anisotropic` interaction) it is the
+vector (∂_x U, ∂_y U, ∂_z U) of `pair_value_and_gradient_vec`. One function,
+`pair_gradient_vec(U, Δ, rr)`, returns it for both, and the forces of a slice, their update
+when one bead moves (F_q′ = F_q + ∇U(x_q - x_p′) - ∇U(x_q - x_p)) and the derivative ∂_θ F_p
+of the parameter derivatives of §33 (∂_θ F_p = Σ_q ∂_θ ∇U(r_pq), with
+Σ_p F_p·∂_θ F_p = Σ_{p<q} (F_p - F_q)·∂_θ ∇U(r_pq)) are built from it. The factor of a
+move, the thermodynamic energy (τ²λ/4) Σ_p |F_p|² per slice (TakahashiImada), the weights
+(c_j, d_j) of Chin and the shifted beads of the position estimators are unchanged. A periodic
+Ewald interaction is a periodic function of the separation, so its gradient is periodic and
+the minimum image only selects the representative. The gradient of the dipolar interaction
+with a hard core jumps at the core, where the weight is zero, and its force term is not
+defined there, so `has_vector_gradient` is false for `rcore > 0` and the fourth-order actions
+refuse it.
+
+The force term is non-negative, exp(-τ (τ²λ/12) Σ_p |F_p|²) ≤ 1, so it bounds a pair
+potential whose primitive weight has no bound: the attractive channel -2D/r³ of aligned
+dipoles gives exp(2τD/r³), not integrable at r → 0, while |F|² ~ 36D²/r⁸ makes the weight of
+the fourth-order action vanish faster than the potential grows. Under Chin with α = 0 the odd
+slices carry no force term (d = 0), so the attractive channel stays unbounded on them and
+the dipolar interaction needs α > 0.
+
+*What the vector gradient does not give.* The virial estimators of §9 and §9.1 need
+r_pq·∇∇U(r_pq)(F_p - F_q) in Q_j, the Hessian tensor of U acting on a vector. For an
+isotropic U this is U″(r) r·(F_p - F_q), the scalar `pair_hessian`; for an anisotropic U it is
+the tensor, which no interaction provides, so `VirialEnergy` and `CentroidVirialEnergy` under
+the fourth-order actions are refused for an anisotropic interaction.
+
+*Exact reference.* The pair potential U(r) = Σ_a κ_a r_a²/2 has the non-radial gradient
+(κ_a r_a). With V = k|x|²/2, R = (x₁ + x₂)/2 and r = x₁ - x₂, V(x₁) + V(x₂) = k R² + k r²/4 and
+
+    |F₁|² + |F₂|² = 2k²R² + k²r²/2 + 2|∇U(r)|² + 2k ∇U(r)·r,
+
+so each axis is two independent chains, one for R (kinetic scale λ/2) and one for r (kinetic
+scale 2λ), with the bead potential c_j A x² + d_j τ²λ B x², A_R = k, B_R = 2k², A_r = k/4 + κ_a/2
+and B_r = 2(k/2 + κ_a)². The exchange of two bosons closes the chain of r onto -r and leaves
+R alone. For a pair potential that is not quadratic the chain of r is one three-dimensional
+transfer matrix on a grid. The energy is -(1/M) ∂_τ ln Z_M at fixed M
+(`test/helpers/anisotropic_pair.jl`).
+
 **Chin action.** A genuine fourth-order factorisation (Chin and Chen 2002; Sakkos,
 Casulleras and Boronat 2009) splits one step into three kinetic links of lengths t₁τ, t₁τ,
 2t₀τ with potential weights v₁, v₂, v₁ and commutator terms in the potential, with

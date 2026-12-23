@@ -183,6 +183,20 @@ potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`.
 """
 pair_gradient_parameter_derivative(::AbstractInteraction, rr) = 0.0
 
+# The derivative ∂_θ of `pair_gradient_vec`, from `pair_gradient_parameter_derivative` of an
+# isotropic interaction and from `pair_value_and_gradient_vec_parameter_derivative` of an
+# anisotropic one.
+@inline pair_gradient_vec_parameter_derivative(U::AbstractInteraction, Δ::AbstractVector{Float64}, rr::Float64) =
+    pair_gradient_vec_parameter_derivative(U, Δ, rr, Val(is_anisotropic(U)))
+@inline pair_gradient_vec_parameter_derivative(U::AbstractInteraction, ::AbstractVector{Float64}, rr::Float64, ::Val{false}) =
+    ScalarGradient(pair_gradient_parameter_derivative(U, rr))
+@inline function pair_gradient_vec_parameter_derivative(U::AbstractInteraction, Δ::AbstractVector{Float64}, ::Float64, ::Val{true})
+    checkbounds(Δ, 1:3)
+    # bounds: the check above
+    _, gx, gy, gz = @inbounds pair_value_and_gradient_vec_parameter_derivative(U, Δ[1], Δ[2], Δ[3])
+    return VectorGradient(gx, gy, gz)
+end
+
 """
     interaction_self_energy_parameter_derivative(U::AbstractInteraction) -> Float64
 
@@ -269,6 +283,54 @@ force on every particle from it. Implemented together with `has_gradient(U) = tr
 interaction whose `pair_action` is the primitive approximation -τ/2 (U(r) + U(r′)).
 """
 function pair_gradient end
+
+"""
+    PairGradient
+
+The gradient ∇U of a pair potential at one separation, as [`pair_gradient_vec`](@ref
+PathIntegralMonteCarlo.pair_gradient_vec) returns it: `ScalarGradient(u)` for an isotropic
+interaction, whose gradient `u Δ` lies along the separation `Δ`, and
+`VectorGradient(x, y, z)` for an anisotropic one. `gradient_component(g, Δ, d)` is its
+component `d` along the axes. The two types keep the force loops of the actions free of a
+vector buffer, and of a branch on the kind of interaction.
+"""
+abstract type PairGradient end
+struct ScalarGradient <: PairGradient
+    u::Float64
+end
+struct VectorGradient <: PairGradient
+    x::Float64
+    y::Float64
+    z::Float64
+end
+
+Base.@propagate_inbounds gradient_component(g::ScalarGradient, Δ::AbstractVector{Float64}, d::Int) = g.u * Δ[d]
+@inline gradient_component(g::VectorGradient, ::AbstractVector{Float64}, d::Int) = d == 1 ? g.x : d == 2 ? g.y : g.z
+
+"""
+    pair_gradient_vec(U::AbstractInteraction, Δ, rr) -> PairGradient
+
+The gradient ∇U(Δ) of the pair potential at the minimum-image separation `Δ`, with
+`rr = Δ·Δ`. This is the one gradient that the total force of the [`TakahashiImada`](@ref) and
+[`Chin`](@ref) actions is built from, so that an interaction needs no other function for
+them. An isotropic interaction provides it from [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient), as
+`pair_gradient(U, rr) Δ`, in any dimension. An anisotropic interaction
+([`is_anisotropic`](@ref PathIntegralMonteCarlo.is_anisotropic), `dim = 3`) provides it from
+[`pair_value_and_gradient_vec`](@ref PathIntegralMonteCarlo.pair_value_and_gradient_vec), whose gradient need not
+point along `Δ`. The force on the first particle of a pair is the gradient and that on the
+second is its negative. Not to be extended: implement `pair_gradient` or
+`pair_value_and_gradient_vec`.
+"""
+@inline pair_gradient_vec(U::AbstractInteraction, Δ::AbstractVector{Float64}, rr::Float64) =
+    pair_gradient_vec(U, Δ, rr, Val(is_anisotropic(U)))
+@inline pair_gradient_vec(U::AbstractInteraction, ::AbstractVector{Float64}, rr::Float64, ::Val{false}) =
+    ScalarGradient(pair_gradient(U, rr))
+@inline function pair_gradient_vec(U::AbstractInteraction, Δ::AbstractVector{Float64}, ::Float64, ::Val{true})
+    checkbounds(Δ, 1:3)
+    # bounds: the check above
+    _, gx, gy, gz = @inbounds pair_value_and_gradient_vec(U, Δ[1], Δ[2], Δ[3])
+    return VectorGradient(gx, gy, gz)
+end
 
 """
     pair_hessian(U::AbstractInteraction, rr) -> Float64
@@ -383,6 +445,16 @@ as the [`TakahashiImada`](@ref) action requires of an interaction that is not an
 [`is_exact_propagator`](@ref PathIntegralMonteCarlo.is_exact_propagator). Default `false`.
 """
 has_gradient(::AbstractInteraction) = false
+
+"""
+    has_force_gradient(U::AbstractInteraction) -> Bool
+
+Whether `U` provides [`pair_gradient_vec`](@ref PathIntegralMonteCarlo.pair_gradient_vec), as the
+[`TakahashiImada`](@ref) and [`Chin`](@ref) actions require of an interaction that is not an
+[`is_exact_propagator`](@ref PathIntegralMonteCarlo.is_exact_propagator): `has_gradient(U)` for an isotropic
+interaction and `has_vector_gradient(U)` for an anisotropic one.
+"""
+has_force_gradient(U::AbstractInteraction) = is_anisotropic(U) ? has_vector_gradient(U) : has_gradient(U)
 
 """
     has_hessian(U::AbstractInteraction) -> Bool
