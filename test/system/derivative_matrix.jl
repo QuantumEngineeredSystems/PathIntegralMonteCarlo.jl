@@ -644,6 +644,7 @@ end
         if cell in KNOWN_DEVIATIONS
             continue
         elseif startswith(outcome, "fail") && helium_virial(cell)
+            @info "BROKEN" cell outcome
             @test_broken outcome == "pass"
         elseif outcome == "pass"
             @test true
