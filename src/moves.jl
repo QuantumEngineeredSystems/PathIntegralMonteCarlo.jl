@@ -133,7 +133,7 @@ The acceptance test of [`metropolis`](@ref) and the generator after its one draw
 implementation of the rule: the moves of a system, the workgroup kernels, the tempering swaps and
 the cells of a checkerboard all accept through it.
 """
-@inline function draw_metropolis(rng::AbstractRNG, logratio::Float64)
+@inline function draw_metropolis(rng, logratio::Float64)
     u, rng = draw_uniform(rng)
     return logratio >= 0 || u < exp(logratio), rng
 end
