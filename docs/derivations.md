@@ -721,7 +721,10 @@ of each other given `x` and distributed by `g(Delta_m^min + n L)`. Three estimat
 
 For exact pair propagators the pair weight of a link reads the relative displacement of the two particles at their minimum-image links (`relative_displacement`), which jumps by `L` where a link of a particle in range of
 another reaches `L/2`. The weight is then discontinuous in `y` there, and the integration by parts has a boundary term, suppressed like the weight of a link at `L/2` (`exp(-L^2/16 lambda tau)` per coordinate) times the fraction of pairs in range. The box of
-a system with a pair propagator is at least `8 sqrt(2 lambda tau)` (`System`), and `PROPAGATOR_RESULT`.
+a system with a pair propagator is at least `8 sqrt(2 lambda tau)` (`System`). The size of that boundary term is measured, not derived: the centroid virial minus the thermodynamic energy on the same chain
+(the thermodynamic estimator differentiates the weight at fixed positions, so it has no such term) for a two-dimensional soft Gaussian core as `PairPotentialInteraction` with shifted force, `M = 8`, `beta = 1`, `L = 8 sqrt(2 lambda tau)`,
+over 24 independent chains each: `(+0.28 +- 0.84)e-4` of the energy at `N = 2` (`5.3e9` samples), `(-0.06 +- 1.3)e-4` at `N = 4` (`1.8e9` samples), consistent with zero and below a quarter of the `7e-4` that the minimum-image winding costs a free particle at that box
+(item 1); the same for the primitive form of the pair potential at five link widths, `N = 3`, `(+0.14 +- 0.78)e-4`. A bias of the pair propagator from this boundary term above `3e-4` of the energy is excluded at two standard errors in these cells.
 
 **Shifted-force cutoff for primitive pair potentials (`CutoffMode.ShiftedForce`).**
 The virial and centroid virial derivations integrate by parts on `exp(-tau U(r))`. A hard

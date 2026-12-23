@@ -121,8 +121,9 @@ A link of the stored path has a periodic image that weighs when it is near half 
 torus the images of the links are independent, and the estimator is linear in the unwrapped links except for the squared
 winding. It therefore takes the mean over the images: each link at its mean and the variance of the images added to the
 squared winding (docs/derivations.md §9.1). This is exact in a box of any size for the external potential and the
-primitive pair potentials; exact pair propagators already need `L ≥ 8√(2λτ)` of the [`System`](@ref). Where no image
-weighs, the minimum-image unwrapping is used, at its cost.
+primitive pair potentials. Exact pair propagators need `L ≥ 8√(2λτ)` of the [`System`](@ref); their pair weight is
+discontinuous at a link of half the box, which leaves a boundary term that is below `3·10⁻⁴` of the energy at that box
+(docs/derivations.md §9.1). Where no image weighs, the minimum-image unwrapping is used, at its cost.
 
 Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the external
 potential implements its gradient ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), and the
