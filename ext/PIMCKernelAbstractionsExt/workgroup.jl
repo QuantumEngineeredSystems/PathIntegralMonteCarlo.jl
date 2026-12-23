@@ -520,60 +520,6 @@ end
     return wg_window_pairs!(s, window, p0, j0, m, skip_self, false, wg)
 end
 
-function attempt_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
-    lane = wg.lane
-    N = PathIntegralMonteCarlo.nparticles(s)
-    if N < 1
-        if lane == 1
-            PathIntegralMonteCarlo.record!(move.stats, false)
-            tune && PathIntegralMonteCarlo.tune!(move, s)
-        end
-        return nothing
-    end
-    w = s.work
-    m = 0
-    p0 = 0
-    j0 = 0
-    ok = 0
-    lr = 0.0
-    if lane == 1
-        choice_rng = PathIntegralMonteCarlo.choice_stream(s)
-        m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
-        p0 = rand(choice_rng, 1:N)
-        j0 = rand(choice_rng, 1:s.M)
-        ok = PathIntegralMonteCarlo.window_present(s, p0, j0, m) ? 1 : 0
-        if ok == 1
-            old, new = w.old_a, w.bridge_a
-            PathIntegralMonteCarlo.gather_chain!(old, s, p0, j0, m)
-            PathIntegralMonteCarlo.propose_bridge!(s, new, view(old, :, 1), view(old, :, m + 1), m)
-            lr = PathIntegralMonteCarlo.interior_potential_change!(w.pot_a, s, new, p0, j0, m) +
-                PathIntegralMonteCarlo.force_change_placed(s, new, p0, j0, 2:m)
-            if PathIntegralMonteCarlo.interacting(s.interaction)
-                PathIntegralMonteCarlo.mark_near!(s, view(old, :, 1), m, new, old)
-            end
-        else
-            PathIntegralMonteCarlo.record!(move.stats, false)
-            tune && PathIntegralMonteCarlo.tune!(move, s)
-        end
-    end
-    (m, p0, j0, ok), (logratio,) = lane_broadcast(wg, (m, p0, j0, ok), (lr,))
-    ok == 1 || return nothing
-
-    logratio += wg_window_pair_delta!(s, w.bridge_a, p0, j0, m, wg)
-
-    if lane == 1
-        accepted = PathIntegralMonteCarlo.metropolis(s.rng, logratio)
-        if accepted
-            PathIntegralMonteCarlo.write_chain!(s, w.bridge_a, w.pot_a, p0, j0, m)
-            PathIntegralMonteCarlo.commit_pairs!(s, p0, j0, m, 1, 0, 0, 1)
-        end
-        PathIntegralMonteCarlo.finish_force_proposal!(s, accepted)
-        PathIntegralMonteCarlo.record!(move.stats, accepted)
-        tune && PathIntegralMonteCarlo.tune!(move, s)
-    end
-    return nothing
-end
-
 function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
     lane = wg.lane
     N = PathIntegralMonteCarlo.nparticles(s)
@@ -1573,6 +1519,13 @@ end
     if PathIntegralMonteCarlo.is_applicable(move, PathIntegralMonteCarlo.sector(s))
         attempt_wg!(move, s, tune, wg)
     end
+    @synchronize()
+    return nothing
+end
+
+# A move written against the lane primitives runs as it is, with the workgroup as its context.
+@inline function step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch)
+    PathIntegralMonteCarlo.step!(move, s, tune, wg)
     @synchronize()
     return nothing
 end

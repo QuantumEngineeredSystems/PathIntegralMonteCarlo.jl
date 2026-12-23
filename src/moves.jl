@@ -192,17 +192,16 @@ struct Plan{D}
     stamp::Int
 end
 
-# Every plan takes the next number of the proposals of its system.
-@inline function Plan(s::System, data, logratio::Float64)
+@inline function next_stamp(::Solo, s::System)
     stamp = s.work.proposals[] + 1
     s.work.proposals[] = stamp
-    return Plan(true, logratio, data, stamp)
+    return stamp
 end
-@inline function refused(s::System, data)
-    stamp = s.work.proposals[] + 1
-    s.work.proposals[] = stamp
-    return Plan(false, 0.0, data, stamp)
-end
+@inline next_stamp(::Lanes, ::System) = 0
+@inline Plan(ctx::Lanes, s::System, data, logratio::Float64) = Plan(true, logratio, data, next_stamp(ctx, s))
+@inline refused(ctx::Lanes, s::System, data) = Plan(false, 0.0, data, next_stamp(ctx, s))
+@inline Plan(s::System, data, logratio::Float64) = Plan(Solo(s), s, data, logratio)
+@inline refused(s::System, data) = refused(Solo(s), s, data)
 
 """
     is_possible(plan::Plan) -> Bool
@@ -1588,32 +1587,60 @@ struct WindowData
     m::Int
 end
 
-function propose!(move::Reshape, s::System, ::Solo)
-    nparticles(s) >= 1 || return refused(s, WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
+function propose!(move::Reshape, s::System, ctx::Lanes)
+    nparticles(s) >= 1 || return refused(ctx, s, WindowData(0, 0, 0))
     w = s.work
-    choice_rng = choice_stream(s)
-    m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
-    p0 = rand(choice_rng, 1:nparticles(s))
-    j0 = rand(choice_rng, 1:s.M)
-    window_present(s, p0, j0, m) || return refused(s, WindowData(p0, j0, m))
-    old, new = w.old_a, w.bridge_a
-    gather_chain!(old, s, p0, j0, m)
-    propose_bridge!(s, new, view(old, :, 1), view(old, :, m + 1), m)
-
-    logratio = interior_potential_change!(w.pot_a, s, new, p0, j0, m) + force_change_placed(s, new, p0, j0, 2:m)
-    if interacting(s.interaction)
-        centre = view(old, :, 1)
-        mark_near!(s, centre, m, new, old)
-        bead_terms!(s, new, j0, m, 1)
-        for i in 1:m
-            p, j = chain_bead(s, p0, j0 + i - 1)
-            logratio += pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) -
-                cached_pair_sum(s, p, j, 0)
-            logratio == -Inf && break   # weight zero: the remaining links cannot change it
-        end
+    m, p0, j0 = once(ctx, (0, 0, 0)) do
+        choice_rng = choice_stream(s)
+        links = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
+        particle = rand(choice_rng, 1:nparticles(s))
+        slice = rand(choice_rng, 1:s.M)
+        (links, particle, slice)
     end
+    window_present(s, p0, j0, m) || return refused(ctx, s, WindowData(p0, j0, m))
+    old, new = w.old_a, w.bridge_a
+    logratio = once(ctx, 0.0) do
+        gather_chain!(old, s, p0, j0, m)
+        propose_bridge!(s, new, view(old, :, 1), view(old, :, m + 1), m)
+        interior_potential_change!(w.pot_a, s, new, p0, j0, m) + force_change_placed(s, new, p0, j0, 2:m)
+    end
+    pairs = interacting(s.interaction) ? window_pair_change(ctx, s, p0, j0, m) : 0.0
+    return Plan(ctx, s, WindowData(p0, j0, m), logratio + pairs)
+end
 
-    return Plan(s, WindowData(p0, j0, m), logratio)
+function window_pair_change(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
+    w = s.work
+    old, new = w.old_a, w.bridge_a
+    once(ctx) do
+        mark_near!(s, view(old, :, 1), m, new, old)
+        bead_terms!(s, new, j0, m, 1)
+    end
+    cached, open = pair_cached(s), worm_open(s)
+    near, trial = w.near, w.pair_trial
+    return lane_sum(ctx, m, w.nnear[]) do i, k
+        q = near[k]
+        p, j = chain_bead(s, p0, j0 + i - 1)
+        if q == p || (open && !link_present(s, q, j))
+            cached && (trial[q, i, 1] = 0.0)
+            return 0.0
+        end
+        q′, j′ = successor(s, q, j)
+        b, b′ = view(s.r, :, j, q), view(s.r, :, j′, q′)
+        u = if has_bead_terms(s.interaction)
+            slice_bead_pair_action(s, w.bead_terms[q, i, 1], w.bead_terms[q′, i + 1, 1], j)
+        else
+            pair_link(s, view(new, :, i), view(new, :, i + 1), b, b′, j)
+        end
+        u == -Inf && return -Inf
+        cached && (trial[q, i, 1] = u)
+        u_old = if cached
+            s.pairs[q, p, j]
+        else
+            p′, _ = successor(s, p, j)
+            pair_link(s, view(s.r, :, j, p), view(s.r, :, j′, p′), b, b′, j)
+        end
+        return u - u_old
+    end
 end
 
 function commit!(::Reshape, s::System, plan::Plan{WindowData})
