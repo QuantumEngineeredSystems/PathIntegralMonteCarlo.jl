@@ -27,7 +27,7 @@ const β, L, μ, λ, M, capacity, wmax = 1.7, 3.0, 4.5, 0.5, 34, 10, 6
     @test abs(π * sqrt(sum(exact.pW .* exact.W .^ 2) * variance) - 1) > 0.1
 end
 
-# Eight chains of 1.5·10⁶ steps. The pulls of K are over the spread of the chains; the mean
+# Sixteen chains of 6.6·10⁵ steps. The pulls of K are over the spread of the chains; the mean
 # error of `luttinger_parameter` is compared with that spread, which a naive error of 3·10⁵
 # independent samples would not match: the effective sample size of N is about 3·10⁴.
 @testset "Tonks gas on a ring: K from the zero modes, M = $M" begin
@@ -35,7 +35,7 @@ end
     a = discrete_gaussian_fit(exact.N, exact.pN; shifted = true).a
     b = discrete_gaussian_fit(exact.W, exact.pW; shifted = false).a
     reference = π / (2 * sqrt(a * b))
-    rows = replicas(1:6) do seed
+    rows = replicas(1:16) do seed
         s = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
         n, w = ParticleNumber(s), WindingNumber(s; wmax)
         sample!(s, worm_moves(s), (n, w); thermalisation = 60_000, steps = 600_000)
@@ -53,7 +53,10 @@ end
     @test vanishes(rows[:, 1:1], reference)
     @test 0.5 < mean[2] / (error[1] * sqrt(size(rows, 1))) < 2
     # the moment form of the same runs is about 0.84 (0.8395 ± 0.001 over the cluster chains),
-    # tens of standard errors from the fit
+    # tens of standard errors from the fit. One chain has the spread 0.05 (48 chains at both tuning
+    # windows: 0.841 ± 0.007), so the mean of 16 is 11.6 standard errors from the fit, and the
+    # comparison at 6 fails with probability below 10⁻⁵ (bootstrap of the 48 chains: none in 2·10⁵
+    # draws); the six chains it had before were 7.0 away and failed in 24 % of the draws.
     @test !vanishes(rows[:, 3:3], reference; nσ = 6)
     @test !vanishes(rows[:, 3:3], 1.0; nσ = 6)
 end

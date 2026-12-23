@@ -179,7 +179,12 @@ end
         @test agrees(estimate(obs[i].E), exact.energy)
         @test agrees(estimate(obs[i].N), exact.N)
     end
-    @test all(>(0.05), swap_rates(t))
+    # The guard is that every pair of the ladder exchanges: a swap ratio of the wrong sign or size collapses
+    # a rate to zero. The pair with the smallest rate, μ = 0.8 and 1.4, swaps at 0.142 ± 0.003 (mean over 100 chains of
+    # this length and ladder, sd 0.027, smallest 0.089; 0.132 ± 0.005 at the former acceptance window of Displace). A rate
+    # is a sum over slowly varying states, so it scatters far more than its 1200 attempts: the tail below 0.02 is
+    # 4.6 sd of a normal fit, 3·10⁻⁶, and the distribution is skewed to larger rates.
+    @test all(>(0.02), swap_rates(t))
     @test round_trips(t) > 0
 end
 

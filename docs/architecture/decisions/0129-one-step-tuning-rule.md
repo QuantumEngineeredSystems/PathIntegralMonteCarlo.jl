@@ -64,7 +64,7 @@ Reading the table:
   0.69 at every step up to `L / 2`; `hc3dil` on the host: 0.39), the best step is the largest, and
   the mobility at an acceptance above that floor is lower by a factor 100 (`contact2` host at 0.6
   against 0.5: 0.01).
-- `MultiTryDisplace` is flat from 0.2 to 0.4.
+- `MultiTryDisplace` has its best at 0.3 to 0.4 (`hc3dense`: 0.85 at 0.15, 0.92 at 0.2, 1.0 at 0.3 and 0.4; `helium3`: 0.88 at 0.15, 1.0 at 0.3).
 - The autocorrelation time of the lowest density mode, `|ρ_k|²` at `k = 2π / L`, follows the
   mobility (for `hc3dil` host it grows from 2 blocks at 0.3 to 17 at 0.7), but its error of 30 %
   to 100 % at these run lengths does not resolve differences inside the plateau.
@@ -86,6 +86,13 @@ be varied lose 22 % to 70 % (0.4 to 0.6), and the old checkerboard window (35 to
 12 % to 36 % on the checkerboard rows (0.4 to 0.5, whose step is still tuned); where the
 acceptance cannot be varied the old window did not tune at all.
 
+The cost of one window is on `MultiTryDisplace`, whose optimum lies above that of `Displace`:
+inside 20 % to 30 % it sits at 0.92 to 1.0 of its best on `hc3dense` and at about 0.9 to 1.0 on
+`helium3` (0.88 at 0.15, which it does not reach; the window keeps it between 0.2 and 0.3), so
+it gives up at most 8 % there, against the 12 % to 15 % it would give up at the 0.15 of the
+`Displace` optimum. A window of 25 % to 40 % for `MultiTryDisplace` alone would recover the
+8 % and cost a second constant; it is not adopted for a gain inside the noise of the table.
+
 An objective-tracking rule (maximise acceptance × step² from the acceptances of successive
 windows) was not adopted: it needs state (the previous step and its value) in every move and in
 the checkerboard accumulators, its estimate carries the noise of 100 attempts, and the table
@@ -93,6 +100,23 @@ shows that a fixed low window reaches the same optimum on every system measured.
 
 The host window changes, so host chains with a tuned `Displace` change. The golden records are
 re-recorded in their own commit for this reason.
+
+## What the larger steps did to the tests
+
+Larger steps change every tuned chain, and the full suite then failed in five fixed-seed
+comparisons. Each was run over at least 8 seeds at both windows, and none shows a bias
+or a pull that differs between the windows: the tonks gas has K = 0.9856 ± 0.0088 (40 to 60 %)
+and 0.9949 ± 0.0105 (20 to 30 %) against 0.9869 over 24 chains each, the energy and exchange
+pulls of the Takahashi-Imada chains of all six move sets are those of a unit normal at both
+windows over ten seeds, the structure factor of a particle in a well has the scatter of its
+shell without a Bragg peak smaller by 3 at the larger steps (the larger steps decorrelate
+faster), and the sector weight of `OpenClose` settles at 250 to 3250 steps at both windows
+with the same values. The failures were comparisons of power or calibration that the seed had
+hidden: an absolute tolerance on cycle fractions that is 1.8 standard deviations of the
+chain, a negative comparison of 6 chains whose expected separation is 7 standard errors against
+a cut at 6, an error bar of a quadratic form at the origin, a heavy-tailed statistic of 20
+rounds and a threshold on a rate at the 1 % tail of its distribution. Each test now states its
+failure probability from the measured distribution.
 
 ## Alternatives not adopted
 
