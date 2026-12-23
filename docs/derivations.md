@@ -4399,6 +4399,15 @@ energy, Madelung self-energy, and vector gradient scale linearly in $g$ or $D$ a
 and hard-core radius $r_{\text{core}}$ (the allowed domain $|r| \ge r_{\text{core}}$ does not move
 with $D$, so no boundary term enters $\partial_D S$).
 
+### Rotational superfluid fraction under `Chin`
+
+The estimator of §15 and §23 under `Chin` reads the shifted beads $\tilde x_{p,j} = x_{p,j} + s_j F_{p,j}$, $s_j = (2 d_j/c_j)\tau^2\lambda$, in the radii of its numerator and denominator,
+$$N = \frac{1}{4\lambda M}\sum |\Delta|^2 + \frac{1}{2\lambda M}\sum_{p,j}\big(c_j\tilde r^2_{p,j} - r^2_{p,j}\big) + \frac{A^2}{\lambda^2\beta}, \qquad D = \frac{1}{2\lambda M}\sum_{p,j} c_j\tilde r^2_{p,j},$$
+with $\tilde r^2$ the planar radius of $\tilde x$. The links $\Delta$, the area $A$ and the bare radii $r$ do not depend on $\theta$, and $\partial_\theta \tilde x_{p,j} = s_j\partial_\theta F_{p,j}$, so
+$$\partial_\theta N = \partial_\theta D = \frac{1}{\lambda M}\sum_{p,j} c_j s_j\,\tilde x_{p,j}\cdot\partial_\theta F_{p,j}$$
+over the two planar components, with $\partial_\theta F = \nabla\partial_\theta V$ for `Parameter.Potential` (the pair forces do not depend on the potential) and the derivative of the pair forces for `Parameter.Interaction` (zero for an exact propagator,
+whose force is $\nabla V$). The chemical potential does not enter.
+
 ### Strength, rod length and inverse-square coupling
 
 An interaction with no coupling of its own has the strength $\alpha$ as its parameter: the weight of

@@ -69,7 +69,6 @@ const REFUSALS = (
     ("the centroid virial estimator needs a smooth primitive pair potential", "LiebLinigerInteraction: debt, its gradients are on b7-lieb-liniger-reference; EwaldDipolarInteraction with rcore > 0: physical, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: HardRodInteraction and InverseSquarePropagator have no derivative of their pair gradients with respect to the parameter (#323 item 2)"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
-    ("ParameterDerivative of RotationalSuperfluidFraction under Chin", "debt: the area estimator under Chin has no parameter derivative"),
     ("TakahashiImada takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
 )

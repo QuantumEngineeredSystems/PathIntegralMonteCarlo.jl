@@ -1,4 +1,4 @@
-# 0133. The centroid virial reads the slice weights of the action; the ITCF under Chin stays refused
+# 0133. The centroid virial and the area derivative read the slice weights of the action; the ITCF under Chin stays refused
 
 Date: 2026-12-23
 Status: Accepted
@@ -32,5 +32,5 @@ branch for `Chin` would have repeated a formula that the weights already express
     the two parities removes it, and the weights c_j on the first slice, c_{j+k} on the second and the uniform average give the same number. At α = 0 it is fourth order (3.0·10⁻⁷ to 1.5·10⁻⁹ from M = 16 to 64).
   A fourth-order estimator for all lags needs a different density operator at the interior slices of the pair than the single-slice shift, which was not derived. An estimator exact at even lags only would be a silent restriction of F(q, kτ) in the
   histogram of `DensityITCF` (all lags are filled); it is refused until an odd-lag construction exists.
-- **The area estimator parameter derivative under `Chin`** (`derivatives.jl`, `RotationalSuperfluidFraction`; still refused). The derivative needs the parameter derivatives of the shifted beads x̃_j in the area, i.e. of F_j and of the moment arm, which
-  the winding and PairDistance estimators have, but the area estimator under `Chin` is the product of two such sums over alternating weights; it was not derived.
+- **A separate area derivative per action.** The area estimator under `Chin` depends on θ through the shifted beads alone; its derivative is the weighted sum of x̃·∂_θ F over the planar components
+  (derivations §33), read from `action_slice_weights`, and replaces the refusal. No branch for `TakahashiImada`, whose estimator does not shift.

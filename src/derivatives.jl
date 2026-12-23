@@ -394,11 +394,6 @@ function check_observable_derivative_support(::CentroidVirialEnergy, s::System, 
     end
     return nothing
 end
-function check_observable_derivative_support(::RotationalSuperfluidFraction, s::System, parameter::Parameter.T)
-    s.action isa Chin && parameter != Parameter.ChemicalPotential &&
-        throw(ArgumentError("ParameterDerivative of RotationalSuperfluidFraction under Chin is supported only for Parameter.ChemicalPotential"))
-    return nothing
-end
 function check_observable_derivative_support(obs, ::System, ::Parameter.T)
     has_observable_derivative(obs) ||
         throw(ArgumentError("ParameterDerivative does not support observable $(typeof(obs)); implement PathIntegralMonteCarlo.has_observable_derivative and PathIntegralMonteCarlo.observable_sample_and_derivative"))
@@ -865,9 +860,40 @@ function observable_sample_and_derivative(::WindingSuperfluidFraction, s::System
     return (s.L^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s), 0.0, 0.0)
 end
 
-function observable_sample_and_derivative(::RotationalSuperfluidFraction, s::System, ::Parameter.T)
+# Under Chin the area estimator reads the shifted beads x̃_{p,j} = x_{p,j} + s_j F_{p,j}, s_j = (2 d_j / c_j) τ²λ, in the
+# radii r̃² of its numerator (Σ_j c_j r̃²/(2λM) - Σ r²/(2λM)) and of its denominator (Σ_j c_j r̃²/(2λM)); the area and the links
+# do not depend on θ. Both samples therefore have the derivative
+# ∂_θ Σ_{p,j} c_j r̃²/(2λM) = Σ_{p,j} c_j s_j x̃_{p,j}·∂_θ F_{p,j}/(λM), the first two components of x̃ and ∂_θ F (docs/derivations.md §33).
+function rotational_shifted_derivative(s::System, parameter::Parameter.T)
+    n, M = nparticles(s), s.M
+    total = 0.0
+    dg = s.work.gradient
+    dF = s.work.trial
+    for j in 1:M
+        c, d = action_slice_weights(s.action, j)
+        d == 0.0 && continue
+        shift = (2d / c) * s.τ^2 * s.λ
+        x̃ = observed_slice(s, j)
+        if parameter == Parameter.Potential
+            @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity and the first two of dim ≥ 2 coordinates, checked by the estimator
+                potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
+                total += c * shift * (x̃[1, p] * dg[1] + x̃[2, p] * dg[2])
+            end
+        elseif coupled_forces(s) # an exact propagator leaves F = ∇V independent of the interaction
+            fill_interaction_force_derivative!(dF, s, j)
+            @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity and the first two of dim ≥ 2 coordinates, checked by the estimator
+                total += c * shift * (x̃[1, p] * dF[1, p] + x̃[2, p] * dF[2, p])
+            end
+        end
+    end
+    return total / (s.λ * M)
+end
+
+function observable_sample_and_derivative(::RotationalSuperfluidFraction, s::System, parameter::Parameter.T)
     num, den, _ = rotational_superfluid_sample(s)
-    return (num, den, 0.0, 0.0)
+    (s.action isa Chin && parameter != Parameter.ChemicalPotential) || return (num, den, 0.0, 0.0)
+    d = rotational_shifted_derivative(s, parameter)
+    return (num, den, d, d)
 end
 
 """
