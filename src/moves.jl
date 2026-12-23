@@ -1423,7 +1423,9 @@ probability w(n₁, n₂)/Σ(n₁), where w(n₁, k) = ρ₀(x_{n₁}(j₀), E�
 and Σ(n₁) = Σₖ w(n₁, k). Both windows are regrown as free bridges onto each other's end
 points and the permutation is exchanged. Detailed balance then requires the acceptance
 min(1, Σ(n₁)/Σ′(n₁) · exp(-τ ΔΣV + ΔΣ ln ρ_pair)), with Σ′ evaluated in the new configuration.
-Choosing n₂ = n₁ is a rejected attempt. Not tuned.
+Choosing n₂ = n₁ is a rejected attempt. Not tuned. In one dimension with a repulsive core a
+two-particle exchange makes worldlines cross, so this move alone does not reach the winding
+sectors of a ring ([`canonical_moves`](@ref)).
 """
 struct Permute{S <: MoveStats} <: AbstractMove
     slices::Int
@@ -2398,6 +2400,14 @@ A fresh set of the canonical moves with sizes and weights taken from `s`: a disp
 one thermal wavelength √(2λβ), windows of a quarter of the worldline, and max(1, M/2)
 attempts of each window move per displacement. [`thermalise!`](@ref) tunes the sizes of `Displace` and
 `Reshape` from there.
+
+The set is not ergodic in one dimension with a repulsive core. [`Permute`](@ref) exchanges two
+particles, and in one dimension every permutation between the identity and the cyclic one has
+worldlines that cross, which a hard core (and, with its weight falling with the coupling, a strong
+δ) forbids. On a ring the chain then never leaves the winding sector it starts in, W = 0, from
+N = 3 on, and its energy is that of that sector, above the canonical one by 0.250 for
+three hard-core bosons at ρ = 1, β = 2, λ = 1/2. [`worm_moves`](@ref) reach the winding
+sectors; use them there (docs/architecture/decisions/0125-reference-problems.md).
 
 The set is exact but, on a lattice whose wells are deep against the temperature, not ergodic
 in practice. It leaves the exact distribution stationary (tested against exact finite-M

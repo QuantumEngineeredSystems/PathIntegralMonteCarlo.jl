@@ -66,6 +66,11 @@ end
         check_fd_gradients(U_l, [0.43], [0.31], 0.05, 0.5)
         check_fd_gradients(U_l, [-0.2], [-0.45], 0.05, 0.5)
         check_fd_gradients(U_l, [0.3], [-0.2], 0.05, 0.5)   # crossing
+        # a bead exactly at contact: finite coefficients, the mean of the one-sided gradients, continuous in the other end
+        A0, B0, C0 = pair_action_gradients(U_l, 0.0, 0.36, 0.36, 0.05, 0.5)
+        @test all(isfinite, (A0, B0, C0)) && A0 == 0
+        _, B1, C1 = pair_action_gradients(U_l, 1.0e-16, 0.36, 0.36 - 2 * 0.6 * 1.0e-8 + 1.0e-16, 0.05, 0.5)
+        @test B0 ≈ B1 rtol = 1.0e-6
     end
 
     # 3D Aziz PairPotentialPropagator (ShiftedForce)

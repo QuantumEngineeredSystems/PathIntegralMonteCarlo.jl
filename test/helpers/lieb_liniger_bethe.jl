@@ -25,6 +25,7 @@ length `L` at coupling `c` (H_LL = -Σ∂² + 2c Σδ), by damped Newton iterati
 function until the Bethe equations hold to 10⁻¹³ (relative to 2π max|Iⱼ|).
 """
 function bethe_rapidities(I::AbstractVector{<:Real}, L, c)
+    c > 0 || throw(ArgumentError("the Bethe equations are for a repulsive coupling c > 0 (c = Inf is allowed), got $c"))
     k = 2π .* collect(Float64, I) ./ L
     isinf(c) && return k
     N = length(k)
@@ -74,22 +75,32 @@ ground_quantum_numbers(N) = collect(range(-(N - 1) / 2, (N - 1) / 2; length = N)
 Exact ground-state energy of `N` bosons on a ring of length `L` with H = -λ Σ ∂² + g Σ δ,
 the units of `System` with `LiebLinigerInteraction(g)`; `g = Inf` is the hard core.
 """
-ring_gas_ground_energy(N, L, g; λ = 0.5) = λ * bethe_energy(ground_quantum_numbers(N), L, g / (2λ))
+function ring_gas_ground_energy(N, L, g; λ = 0.5)
+    check_repulsive(g)
+    return λ * bethe_energy(ground_quantum_numbers(N), L, g / (2λ))
+end
+
+check_repulsive(g) = g > 0 || throw(ArgumentError("the reference is for a repulsive contact interaction g > 0 (g = Inf is the hard core), got $g"))
 
 """
-    ring_gas_levels(N, L, g, Emax; λ = 0.5) -> Vector{NamedTuple}
+    ring_gas_levels(N, L, g, Emax; λ = 0.5, twist = 0.0) -> Vector{NamedTuple}
 
 Every state of the gas with energy at most `Emax` (in the units of H), as `(; E, momentum, I)`.
 No state is missed: the rapidity of Bethe state j lies within (N - 1)/2 of 2πIⱼ/L in units of 2π/L
 (each of the N - 1 phases shifts it by less than π), so E ≥ (2π/L)² Σ max(0, |Iⱼ| - (N - 1)/2)²
 λ, and the quantum numbers are enumerated while that bound is below `Emax`.
+
+A `twist` θ adds a phase e^{iθ} to the boundary condition of every particle, which shifts the
+quantum numbers to Iⱼ + θ/(2π); the bound holds unchanged. The winding sectors follow from it
+(`ring_gas_sectors`).
 """
-function ring_gas_levels(N, L, g, Emax; λ = 0.5)
+function ring_gas_levels(N, L, g, Emax; λ = 0.5, twist = 0.0)
+    check_repulsive(g)
     c = g / (2λ)
     half = (N - 1) / 2
-    offset = iseven(N) ? 0.5 : 0.0
+    offset = (iseven(N) ? 0.5 : 0.0) + twist / 2π
     cut = sqrt(Emax / λ) * L / (2π)          # bound on the excess |Iⱼ| - half
-    reach = floor(Int, half + cut + 1)
+    reach = floor(Int, half + cut + 2)
     levels = @NamedTuple{E::Float64, momentum::Float64, I::Vector{Float64}}[]
     current = zeros(N)
     excess(I) = max(0.0, abs(I) - half)^2
@@ -124,6 +135,7 @@ error of Z by e^{-window} times the number of states above the window per unit w
 default `window = 40` is converged to far below 10⁻¹² (test/scenarios/lieb_liniger_reference.jl).
 """
 function ring_gas(N, β, L, g; λ = 0.5, window = 40.0)
+    check_repulsive(g)
     E0 = ring_gas_ground_energy(N, L, g; λ)
     levels = ring_gas_levels(N, L, g, E0 + window / β; λ)
     Es = sort!([l.E for l in levels])
@@ -157,4 +169,30 @@ function tonks_gas_energy(N, β, L; λ = 0.5)
         h = big"1e-8"
         Float64(-(lnZ(big(β) + h) - lnZ(big(β) - h)) / (2h))
     end
+end
+
+"""
+    ring_gas_sectors(N, β, L, g; λ = 0.5, window = 40.0, points = 16, wmax = 6) -> (; windings, probability, energy, confined, w2, full)
+
+Exact winding sectors of the canonical ensemble of `ring_gas`. W = Σᵢ wᵢ is the total winding
+of the worldlines round the ring (the `WindingNumber` of the package, for one coordinate). Twisting every particle's boundary condition by θ gives
+Z(θ) = Σ_W e^{iθW} Z_W, so Z_W and the sum S_W = Σ E e^{-βE} restricted to sector W are the
+Fourier coefficients of Z(θ) and S(θ) over `points` values θ = 2πk/points (the aliasing of
+W mod `points` is below the weight of W = points - wmax relative, negligible for `points = 16`).
+`probability[W]` = Z_W/Z, `energy[W]` = S_W/Z_W is the canonical energy of the chain confined to
+sector W, `confined` = `energy[0]`, the energy of a chain that never winds, `w2` = ⟨W²⟩, and `full` the energy of the whole ensemble, which equals that of `ring_gas`.
+"""
+function ring_gas_sectors(N, β, L, g; λ = 0.5, window = 40.0, points = 16, wmax = 6)
+    E0 = ring_gas_ground_energy(N, L, g; λ)
+    Z, S = zeros(points), zeros(points)
+    for k in 0:(points - 1)
+        Es = [l.E for l in ring_gas_levels(N, L, g, E0 + window / β; λ, twist = 2π * k / points)]
+        w = exp.(-β .* (Es .- E0))
+        Z[k + 1], S[k + 1] = sum(w), sum(w .* Es)
+    end
+    fourier(F, W) = real(sum(F[k + 1] * cis(-2π * k * W / points) for k in 0:(points - 1))) / points
+    windings = -wmax:wmax
+    ZW = [fourier(Z, W) for W in windings]
+    SW = [fourier(S, W) for W in windings]
+    return (; windings, probability = ZW ./ Z[1], energy = SW ./ ZW, confined = SW[wmax + 1] / ZW[wmax + 1], w2 = sum(W^2 * z for (W, z) in zip(windings, ZW)) / Z[1], full = S[1] / Z[1])
 end

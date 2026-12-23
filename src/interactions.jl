@@ -1083,8 +1083,14 @@ fast: the energy of two hard-core bosons on a ring at four beads is low by 1.1·
 itself at L = 8√σ and by 20 % at L = 4√σ. At L ≥ 12√σ the terms are below 2·10⁻⁸.
 
 The interaction has no finite range (a crossing link carries a correction at any length),
-so pairs are not pruned. Both [`ThermodynamicEnergy`](@ref) and [`VirialEnergy`](@ref) are
-supported (via [`pair_action_virial`](@ref PathIntegralMonteCarlo.pair_action_virial)).
+so pairs are not pruned. [`ThermodynamicEnergy`](@ref), [`VirialEnergy`](@ref) (in a confining
+potential, via [`pair_action_virial`](@ref PathIntegralMonteCarlo.pair_action_virial)) and
+[`CentroidVirialEnergy`](@ref) (via [`pair_action_gradients`](@ref PathIntegralMonteCarlo.pair_action_gradients),
+also on a ring, with a variance that does not grow with M) are supported.
+
+On a ring, [`canonical_moves`](@ref) cannot change the winding number once the core is
+repulsive enough: in one dimension every permutation but the identity and the N-cycle has
+crossing worldlines. Use [`worm_moves`](@ref) there.
 """
 struct LiebLinigerInteraction <: AbstractInteraction
     g::Float64
@@ -1207,7 +1213,8 @@ function pair_action_gradients(U::LiebLinigerInteraction, rr, rr′, dd, τ, λ)
     E = exp(-a)
     F = -expm1(-a) + E * (h + u * q)
     EwhF = E * w * h / (F * s)
-    return EwhF / r, EwhF / r′, a > 0 ? E * w * q / (F * σ) : 0.0
+    # A r → ±EwhF as r → 0±: the gradient jumps at contact, and A = 0 there is its mean, which keeps A r finite
+    return r > 0 ? EwhF / r : 0.0, r′ > 0 ? EwhF / r′ : 0.0, a > 0 ? E * w * q / (F * σ) : 0.0
 end
 
 # Under a uniform scale of the endpoints, the exact propagator's dimensionless variables
