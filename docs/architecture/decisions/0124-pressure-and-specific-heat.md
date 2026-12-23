@@ -54,9 +54,8 @@ nonlinear estimate from fluctuations, whose error bar must include autocorrelati
    is zero above its last point, so `PrimitivePairInteraction(table; rmax)` with
    `CutoffMode.ShiftedForce` and `rmax` beyond the table, where the table is nonzero, shifts at a
    point where the potential has already been set to zero and the cut potential jumps at the
-   end of the table. A new trait `pair_potential_extent` (public; `Inf` by default, the last
-   table point for a table) and a check in the constructors of `PrimitivePairInteraction` and
-   `PairPotentialInteraction` refuse that case unless `V` and `V′` vanish at the extent. Every
+   end of the table. A check `check_shifted_force_support` in the constructors of `PrimitivePairInteraction` and
+   `PairPotentialInteraction`, dispatched on the potential type (a no-op except for a table), refuses that case unless `V` and `V′` vanish at the extent. Every
    consumer is then correct, including `Pressure` and the force term of `TakahashiImada` and
    `Chin`, whose gradient would carry the same moving discontinuity. The actions themselves
    accepted such a table silently before; that is fixed here at the source, not in `Pressure`.

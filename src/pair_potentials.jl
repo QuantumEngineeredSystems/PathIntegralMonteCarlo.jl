@@ -56,26 +56,12 @@ Implemented together with `has_hessian(V) = true` to enable virial estimators un
 function pair_potential_second_derivative end
 
 """
-    pair_potential_extent(V::AbstractPairPotential) -> Float64
-
-The separation above which `V` is zero by construction, not by its formula: the last point of a
-table. `Inf` (the default) for a potential defined at every separation. `CutoffMode.ShiftedForce`
-needs the potential and its derivative to vanish at the extent when the cutoff lies beyond it,
-since the shift is then taken where `V` has already been set to zero and the cut potential would
-jump at the extent.
+Throw unless the shifted-force cut of `V` at `rmax` is continuous. A potential defined at every
+separation always is; a table is zero above its last point, so with `rmax` beyond it the shift
+is taken where `V` has already been set to zero and the cut potential jumps at the end of the
+table unless `V` and `V′` vanish there.
 """
-pair_potential_extent(::AbstractPairPotential) = Inf
-
-# Throw unless the shifted-force potential of `V` cut at `rmax` is continuous: with `rmax` beyond
-# the extent of `V`, V and V′ must be zero at the extent.
-function check_shifted_force_support(V::AbstractPairPotential, rmax::Float64)
-    extent = pair_potential_extent(V)
-    rmax <= extent && return nothing
-    v, dv = pair_potential(V, extent), pair_potential_derivative(V, extent)
-    (v == 0 && dv == 0) ||
-        throw(ArgumentError("CutoffMode.ShiftedForce with rmax = $rmax beyond the end $extent of the table of the pair potential, where V = $v and V′ = $dv: the cut potential would jump at the end of the table; use rmax of at most $extent or a table that vanishes there"))
-    return nothing
-end
+check_shifted_force_support(::AbstractPairPotential, ::Float64) = nothing
 
 has_gradient(::AbstractPairPotential) = false
 has_hessian(::AbstractPairPotential) = false
@@ -417,7 +403,13 @@ end
 end
 
 has_gradient(::TabulatedPairPotential) = true
-pair_potential_extent(V::TabulatedPairPotential) = V.rmax
+function check_shifted_force_support(V::TabulatedPairPotential, rmax::Float64)
+    rmax <= V.rmax && return nothing
+    v, dv = pair_potential(V, V.rmax), pair_potential_derivative(V, V.rmax)
+    (v == 0 && dv == 0) ||
+        throw(ArgumentError("CutoffMode.ShiftedForce with rmax = $rmax beyond the end $(V.rmax) of the table, where V = $v and V′ = $dv: the cut potential would jump there; use rmax up to the end of the table or a table that vanishes there"))
+    return nothing
+end
 has_hessian(::TabulatedPairPotential) = true
 core_radius(V::TabulatedPairPotential) = V.core
 
