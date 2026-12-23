@@ -233,8 +233,14 @@ end
 
 release!(::AbstractMove, ::System, ::Plan) = nothing
 
-# The one body of a Metropolis attempt: one uniform of the generator of `s` decides, and nothing
-# else does. Returns the decision for `record!`.
+"""
+    attempt!(move::AbstractMove, s::System, ctx::Solo) -> Bool
+
+One Metropolis attempt of `move` on `s`: [`propose!`](@ref), then one uniform of the generator
+of `s` decides (none for an attempt the move refuses), then [`accept!`](@ref) or
+[`reject!`](@ref). Returns whether the proposal was accepted. The lifted
+[`EventChainDisplace`](@ref) has its own method.
+"""
 @inline function attempt!(move::AbstractMove, s::System, ::Solo)
     plan = propose!(move, s)
     if !plan.possible
