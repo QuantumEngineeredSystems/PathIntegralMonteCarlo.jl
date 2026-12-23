@@ -101,6 +101,20 @@ function window_rate!(c::MoveStats)
     return rate
 end
 
+"""
+    tuned_step(step, rate, step_min, step_max) -> Float64
+
+The step of a displacement after a tuning window of acceptance `rate`: shrunk by 10 % below
+40 % acceptance, grown by 10 % above 60 %, and kept within [`step_min`, `step_max`]. The
+single rule by which `Displace`, `MultiTryDisplace` and the cells of a checkerboard tune their
+step, during thermalisation only.
+"""
+@inline function tuned_step(step::Float64, rate::Float64, step_min::Float64, step_max::Float64)
+    rate < 0.4 && (step *= 0.9)
+    rate > 0.6 && (step *= 1.1)
+    return clamp(step, step_min, step_max)
+end
+
 window_full(c::MoveStats) = @inbounds(c.counts[WINDOW_ATTEMPTED]) >= TUNE_EVERY   # bounds: see record!
 
 # The stream of the choices that do not depend on the configuration (which particle, slice and
@@ -1048,10 +1062,7 @@ end
 function tune!(move::Displace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    step = move.step[]
-    rate < 0.4 && (step *= 0.9)
-    rate > 0.6 && (step *= 1.1)
-    move.step[] = clamp(step, 1.0e-3 * (s.L / 2), s.L / 2)
+    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * (s.L / 2), s.L / 2)
     return nothing
 end
 
@@ -1337,10 +1348,7 @@ end
 function tune!(move::MultiTryDisplace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    step = move.step[]
-    rate < 0.4 && (step *= 0.9)
-    rate > 0.6 && (step *= 1.1)
-    move.step[] = clamp(step, 1.0e-3 * (s.L / 2), s.L / 2)
+    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * (s.L / 2), s.L / 2)
     return nothing
 end
 

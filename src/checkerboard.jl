@@ -12,16 +12,6 @@
 const CB_MAX_CELLS = 65_536
 const CB_TUNE_WINDOW = 64
 
-@inline function cb_tune_step(step::Float64, attempted::Int, accepted::Int, step_min::Float64, step_max::Float64)
-    rate = accepted / attempted
-    if rate < 0.35
-        step *= 0.9
-    elseif rate > 0.55
-        step *= 1.1
-    end
-    return clamp(step, step_min, step_max)
-end
-
 """
     CheckerboardEx(
         backend = HostLoop();
@@ -1292,7 +1282,7 @@ function cb_tune_step_host!(cb::CheckerboardState, ncells_active::Int, step_min:
         total_att = cb.wl_attempted[c] + att
         total_acc = cb.wl_accepted[c] + acc
         if total_att >= CB_TUNE_WINDOW
-            cb.step[c] = cb_tune_step(cb.step[c], total_att, total_acc, step_min, step_max)
+            cb.step[c] = tuned_step(cb.step[c], total_acc / total_att, step_min, step_max)
             cb.wl_attempted[c] = 0
             cb.wl_accepted[c] = 0
         else

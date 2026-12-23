@@ -207,7 +207,7 @@ end
             total_att = cb.wl_attempted[c] + att
             total_acc = cb.wl_accepted[c] + acc
             if total_att >= PathIntegralMonteCarlo.CB_TUNE_WINDOW
-                cb.step[c] = PathIntegralMonteCarlo.cb_tune_step(cb.step[c], total_att, total_acc, step_min, step_max)
+                cb.step[c] = PathIntegralMonteCarlo.tuned_step(cb.step[c], total_acc / total_att, step_min, step_max)
                 cb.wl_attempted[c] = 0
                 cb.wl_accepted[c] = 0
             else
