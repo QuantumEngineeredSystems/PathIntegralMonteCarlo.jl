@@ -62,18 +62,15 @@ end
 @inline split64(x::UInt64) = (x % UInt32, (x >> 32) % UInt32)
 @inline join64(lo::UInt32, hi::UInt32) = UInt64(lo) | UInt64(hi) << 32
 
-"""
-    CounterStream <: AbstractRNG
-
-A source of Philox4x32-10 blocks that is a pure function of its position. Everything that turns
-blocks into numbers is written once, on [`draw_block`](@ref): [`draw_uniform`](@ref),
-[`draw_normal`](@ref), [`draw_image`](@ref) and [`draw_metropolis`](@ref). Each returns the value
-and the stream after the draw. A [`PhiloxStream`](@ref) advances a counter cell in place and
-returns itself; a [`CellStream`](@ref) is an immutable value and returns its successor, so it
-runs in a GPU kernel, where no mutable cell is allowed. Both produce the same numbers from the
-same words.
-"""
-abstract type CounterStream <: AbstractRNG end
+# Everything that turns Philox blocks into numbers is written once, on `draw_block`:
+# `draw_uniform`, `draw_normal`, `draw_image` and `draw_metropolis`. Each returns the value and
+# the stream after the draw. A `PhiloxStream` advances a counter cell in place and returns
+# itself; a `CellStream` is an immutable value and returns its successor, so it runs in a GPU
+# kernel, where no mutable cell is allowed. Both produce the same numbers from the same words.
+#
+# The functions that drop the stream (`uniform`, `normal`, `metropolis`, `rand`, `next_block!`)
+# exist for the stream that advances in place only. A `CellStream` is not an `AbstractRNG`, so a
+# call that would drop its successor, and with it repeat the same draw, is a `MethodError`.
 
 """
     PhiloxStream(key, stream, counter)
@@ -96,7 +93,7 @@ The integers, uniforms and fast-path normal deviates are bit-identical on every 
 wedge or tail normal deviate passes through `exp` or `log`, which a GPU evaluates with its
 own library: those rare deviates can differ in the last bits across devices.
 """
-struct PhiloxStream{C} <: CounterStream
+struct PhiloxStream{C} <: AbstractRNG
     key::UInt64
     stream::UInt64
     counter::C
@@ -111,9 +108,11 @@ An immutable stream of Philox4x32-10 blocks: block `n` is `philox4x32((n, c1, sw
 with the 32-bit words `c1`, `sweep` and `c3` labelling the stream, the 32-bit `counter` giving
 `n` and the `key` two 32-bit words. A draw returns the stream with the counter advanced, so a
 cell of a checkerboard keeps its stream in registers, with no mutable cell and no memory
-traffic, on a CPU or a GPU.
+traffic, on a CPU or a GPU. It is deliberately not an `AbstractRNG`: `uniform`, `normal`,
+`metropolis` and `rand` would drop the advanced stream and repeat the draw, so only the
+`draw_*` functions, which return it, accept a `CellStream`.
 """
-struct CellStream <: CounterStream
+struct CellStream
     key::NTuple{2, UInt32}
     c1::UInt32
     sweep::UInt32
@@ -125,7 +124,7 @@ end
     draw_block(stream) -> (block, stream′)
 
 The next Philox4x32-10 block of `stream` and the stream after it. The one primitive from which
-every draw of a [`CounterStream`](@ref) is made.
+every draw of a [`PhiloxStream`](@ref) or a [`CellStream`](@ref) is made.
 """
 @inline function draw_block(r::PhiloxStream)
     n = r.counter[]
@@ -134,6 +133,9 @@ every draw of a [`CounterStream`](@ref) is made.
     slo, shi = split64(r.stream)
     return philox4x32((lo, hi, slo, shi), split64(r.key)), r
 end
+
+# The block of a stream that advances in place, for the code that has no use for the stream.
+@inline next_block!(r::PhiloxStream) = first(draw_block(r))
 
 @inline function draw_block(s::CellStream)
     block = philox4x32((s.counter, s.c1, s.sweep, s.c3), s.key)
@@ -148,11 +150,14 @@ end
     draw_uniform(stream) -> (u, stream′)
 
 A uniform deviate in [0, 1) and the stream after it: the top 52 bits of the first two words of a
-block of a [`CounterStream`](@ref), and `(uniform(rng), rng)` for any other generator.
+block of a [`PhiloxStream`](@ref) or a [`CellStream`](@ref), and `(uniform(rng), rng)` for any
+other generator.
 """
 @inline draw_uniform(rng::AbstractRNG) = (uniform(rng), rng)
+@inline draw_uniform(r::PhiloxStream) = block_uniform(r)
+@inline draw_uniform(s::CellStream) = block_uniform(s)
 
-@inline function draw_uniform(s::CounterStream)
+@inline function block_uniform(s)
     b, s = draw_block(s)
     return unit_interval(join64(b[1], b[2])), s
 end
@@ -192,7 +197,7 @@ end
 
 const ZIG_K, ZIG_W, ZIG_F = ziggurat_tables()
 
-@inline function normal_tail(s::CounterStream, sign::Float64)
+@inline function normal_tail(s, sign::Float64)
     while true
         b, s = draw_block(s)
         x = -log(1.0 - unit_interval(join64(b[1], b[2]))) / ZIG_R
@@ -211,7 +216,7 @@ end
 # The wedge and tail of the ziggurat, entered with the block that the fast path refused and
 # drawing further blocks until one is accepted. Kept apart from the fast path, which a loop
 # around both slows by a fifth.
-@inline function normal_slow(s::CounterStream, b::NTuple{4, UInt32}, idx::Int, sign::Float64, mag::UInt64)
+@inline function normal_slow(s, b::NTuple{4, UInt32}, idx::Int, sign::Float64, mag::UInt64)
     while true
         idx == 1 && return normal_tail(s, sign)
         # bounds: idx ∈ 2:256 on 256-element tuples ZIG_W, ZIG_F
@@ -232,12 +237,15 @@ end
 end
 
 """
-    draw_normal(stream::CounterStream) -> (z, stream′)
+    draw_normal(stream) -> (z, stream′)
 
 A standard normal deviate by the ziggurat described at [`PhiloxStream`](@ref) and the stream
 after it.
 """
-@inline function draw_normal(s::CounterStream)
+@inline draw_normal(r::PhiloxStream) = block_normal(r)
+@inline draw_normal(s::CellStream) = block_normal(s)
+
+@inline function block_normal(s)
     b, s = draw_block(s)
     idx, sign, mag = zig_decode(b)
     # bounds: idx ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W
@@ -249,8 +257,9 @@ end
 
 @inline normal(r::PhiloxStream) = first(draw_normal(r))
 
-Base.rand(r::PhiloxStream, ::Random.SamplerType{UInt64}) = (b = first(draw_block(r)); join64(b[1], b[2]))
-Base.rand(r::PhiloxStream, ::Random.SamplerType{Bool}) = (b = first(draw_block(r)); isodd(b[1]))
+
+Base.rand(r::PhiloxStream, ::Random.SamplerType{UInt64}) = (b = next_block!(r); join64(b[1], b[2]))
+Base.rand(r::PhiloxStream, ::Random.SamplerType{Bool}) = (b = next_block!(r); isodd(b[1]))
 Base.rand(r::PhiloxStream, ::Random.SamplerType{Float64}) = uniform(r)
 Base.rand(r::PhiloxStream, ::Type{Float64}) = uniform(r)
 Base.rand(r::PhiloxStream) = uniform(r)

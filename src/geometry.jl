@@ -732,7 +732,7 @@ advances in place, the successor of a [`CellStream`](@ref). When the other image
 change 1 + w (see `image_weight`) they could never be drawn either, and 0 is returned
 without consuming a random number.
 """
-@inline function draw_image(rng::AbstractRNG, Δ::Float64, L::Float64, c::Float64)
+@inline function draw_image(rng, Δ::Float64, L::Float64, c::Float64)
     others = image_weight(Δ, L, c)
     others == 0.0 && return 0, rng
     u0, rng = draw_uniform(rng)
