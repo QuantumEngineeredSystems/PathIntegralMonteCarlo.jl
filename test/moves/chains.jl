@@ -105,7 +105,7 @@ end
 # A stream that is a value must not be dropped: a draw through a function that returns only the
 # value would repeat itself, so those functions do not exist for it.
 @testset "a CellStream has no draw that drops its successor" begin
-    c = CellStream((0x1, 0x2), 0x3, 0x4, 0x5, 0x0)
+    c = CellStream((0x01, 0x02), 0x03, 0x04, 0x05, 0x00)
     @test_throws MethodError uniform(c)
     @test_throws MethodError normal(c)
     @test_throws MethodError metropolis(c, -0.5)
