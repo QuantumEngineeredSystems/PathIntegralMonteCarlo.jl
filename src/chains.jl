@@ -310,6 +310,7 @@ function batched(cl::CellList, layout::ChainLayout, R::Int)
         batched(layout, zero(cl.label), R),
         batched(layout, zero(cl.centre), R),
         batched(layout, zero(cl.radius), R),
+        batched(layout, zero(cl.cell_radius), R),
         batched(layout, zero(cl.cell), R),
         batched(layout, zero(cl.slot), R),
         batched(layout, cl.max_radius, R),
@@ -319,7 +320,7 @@ end
 @inline function chain_view(cl::CellList, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
     return CellList(
-        cl.ncells, cl.inv_cell, v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell), v(cl.slot),
+        cl.ncells, cl.inv_cell, v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell_radius), v(cl.cell), v(cl.slot),
         v(cl.max_radius), v(cl.spilled), cl.pinned,
     )
 end

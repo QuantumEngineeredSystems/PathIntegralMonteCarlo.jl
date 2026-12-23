@@ -36,6 +36,7 @@ struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     label::Z               # ncells^dim * slots: the worldline in each slot
     centre::F              # dim * ncells^dim * slots: centre bead of the worldline in each slot
     radius::F              # ncells^dim * slots: worldline bound of the worldline in each slot
+    cell_radius::F         # ncells^dim: largest bound among the worldlines stored in each cell, 0 when empty
     cell::Z                # capacity: 1-based linear cell index of particle p, 0 if absent
     slot::Z                # capacity: slot position of p within its cell, 0 if absent or spilled
     max_radius::R          # 0-d cell (Ref(0.0) or view): exact maximum of s.radius[1:N]
@@ -54,7 +55,7 @@ end
 grown_slots(need::Int) = need + need ÷ 2 + 1
 
 function empty_cells()
-    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), false)
+    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), false)
 end
 
 function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int)
@@ -66,7 +67,7 @@ function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, 
     cells = ncells^dim
     nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
-        ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots),
+        ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
         zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), slots > 0,
     )
 end
@@ -1887,10 +1888,25 @@ end
             g = (idx - 1) * slots + k
             cl.label[g] = p
             cl.radius[g] = s.radius[p]
+            cl.cell_radius[idx] = max(cl.cell_radius[idx], s.radius[p])
             for d in 1:s.dim
                 cl.centre[(g - 1) * s.dim + d] = s.r[d, jc, p]
             end
         end
+    end
+    return nothing
+end
+
+# The largest bound among the worldlines stored in cell idx.
+@inline function refresh_cell_radius!(cl::CellList, idx::Int)
+    # bounds: idx ∈ 1:ncells^dim and the slots (idx - 1) * slots + 1:occupancy[idx] are in the arrays
+    @inbounds begin
+        base = (idx - 1) * cell_slots(cl)
+        m = 0.0
+        for g in (base + 1):(base + cl.occupancy[idx])
+            m = max(m, cl.radius[g])
+        end
+        cl.cell_radius[idx] = m
     end
     return nothing
 end
@@ -1919,6 +1935,7 @@ end
                 cl.slot[q] = k
             end
             cl.occupancy[idx] = n - 1
+            refresh_cell_radius!(cl, idx)
         end
         cl.cell[p] = 0
         cl.slot[p] = 0
@@ -1939,6 +1956,7 @@ function cell_update!(s::System, p::Int)
             for d in 1:s.dim
                 cl.centre[(g - 1) * s.dim + d] = s.r[d, jc, p]
             end
+            refresh_cell_radius!(cl, new_idx)
         end
         return nothing
     end
@@ -2002,6 +2020,9 @@ function check_cells_invariants(s::System)
     end
     for idx in eachindex(cl.occupancy)
         0 <= cl.occupancy[idx] <= slots || error("cell $idx holds $(cl.occupancy[idx]) worldlines in $slots slots")
+        base = (idx - 1) * slots
+        cl.cell_radius[idx] === maximum(view(cl.radius, (base + 1):(base + cl.occupancy[idx])); init = 0.0) ||
+            error("cell $idx holds a stale largest worldline bound")
         stored += cl.occupancy[idx]
     end
     cl.spilled[] == spilled || error("cell list counts $(cl.spilled[]) spilled worldlines, expected $spilled")
@@ -2049,6 +2070,7 @@ function rebuild_cells!(s::System)
     n = nparticles(s)
     jc = centre_slice(s)
     fill!(cl.occupancy, 0)
+    fill!(cl.cell_radius, 0.0)
     fill!(cl.cell, 0)
     fill!(cl.slot, 0)
     cl.spilled[] = 0
@@ -2228,6 +2250,7 @@ function copy_system!(dst::System, src::System)
             copyto!(dst.cells.label, src.cells.label)
             copyto!(dst.cells.centre, src.cells.centre)
             copyto!(dst.cells.radius, src.cells.radius)
+            copyto!(dst.cells.cell_radius, src.cells.cell_radius)
             copyto!(dst.cells.cell, src.cells.cell)
             copyto!(dst.cells.slot, src.cells.slot)
             dst.cells.max_radius[] = src.cells.max_radius[]
@@ -2294,6 +2317,7 @@ function swap_configurations!(
             swap_arrays!(s_a.cells.label, s_b.cells.label)
             swap_arrays!(s_a.cells.centre, s_b.cells.centre)
             swap_arrays!(s_a.cells.radius, s_b.cells.radius)
+            swap_arrays!(s_a.cells.cell_radius, s_b.cells.cell_radius)
             swap_arrays!(s_a.cells.cell, s_b.cells.cell)
             swap_arrays!(s_a.cells.slot, s_b.cells.slot)
             s_a.cells.max_radius[], s_b.cells.max_radius[] = s_b.cells.max_radius[], s_a.cells.max_radius[]
