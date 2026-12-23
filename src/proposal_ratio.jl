@@ -43,12 +43,16 @@ function log_proposal_ratio end
 # a rigid displacement is symmetric in its draw
 log_proposal_ratio(::Displace, ::System, ::Plan{CycleData}) = 0.0
 
-# The multiple-try ratio has no proposal ratio of one draw: the weight of the chosen trial is
-# the target side, the rest is what the other trials and the reference points contribute.
+# Multiple-try Metropolis with symmetric box proposals. The chosen trial y has the weight w(y) of
+# the target. It is selected among the K forward trials y_k with probability w(y)/Σ_k w(y_k), and
+# the reverse move selects x among the K - 1 reference points x_m* and x itself, whose weight is 1
+# in the units of the forward weights, with probability 1/Σ_m w(x_m*). The proposal ratio is the
+# quotient of these two selection probabilities, ln Σ_k w(y_k) - ln w(y) - ln Σ_m w(x_m*), and
+# with the target ln w(y) the sum is ln Σ_k w(y_k) - ln Σ_m w(x_m*), the ratio the move uses.
 function log_proposal_ratio(::MultiTryDisplace, s::System, plan::Plan{MultiTryData})
     chosen = view(s.work.old_a, :, 1)
     lw = eval_multitry_displace_trial(s, plan.data.ncycle, chosen, false, chosen, 0.0, plan.data.step)
-    return plan.logratio - lw
+    return plan.data.log_sum_y - lw - plan.data.log_sum_x
 end
 
 # A window regrown as a bridge between its ends: the bridge densities are the kinetic weights of
@@ -114,19 +118,19 @@ end
 """
     log_ratios(move::AbstractMove, s::System, plan::Plan) -> (; target, proposal)
 
-The two parts of the log acceptance ratio of the proposal that `propose!(move, s, ctx)` returned, with
-`s` untouched since: `target` is the log ratio of the finite-`M` weight of the configuration after the
-proposal to that before it, and
-`proposal` the log of the ratio of the probabilities that the reverse and the forward proposals
-are drawn: the selection of the site, window, partner or worm step, and the densities of the
-bridges and walks that the move draws, which the move itself leaves out where they cancel
-the kinetic weight of the links. Their sum is the log acceptance ratio of the move. For a
-[`MultiTryDisplace`](@ref) `target` is the weight ratio of the chosen trial and `proposal`
-the rest, which the other trials and the reference points contribute. Both are `NaN` for a
-proposal that the move refused. Evaluated from the definitions, not on the path of a chain.
+The two parts of the log acceptance ratio of the proposal that `propose!(move, s, ctx)` returned,
+with `s` untouched since: `target` is the log ratio of the finite-`M` weight of the configuration
+after the proposal to that before it, and `proposal` the log of the ratio of the probabilities
+that the reverse and the forward proposals are drawn: the selection of the site, window,
+partner or worm step, and the densities of the bridges and walks that the move draws, which the
+move itself leaves out where they cancel the kinetic weight of the links. Their sum is
+[`log_acceptance`](@ref). For a [`MultiTryDisplace`](@ref) `target` is the weight ratio of the
+chosen trial and `proposal` the ratio of the selection probabilities of the forward and the
+reverse move. Throws an `ArgumentError` for a plan that is not possible or not current, as
+[`accept!`](@ref) does. Evaluated from the definitions, not on the path of a chain.
 """
 function log_ratios(move::AbstractMove, s::System, plan::Plan)
-    plan.possible || return (target = NaN, proposal = NaN)
+    check_plan(s, plan)
     proposal = log_proposal_ratio(move, s, plan)
     return (target = plan.logratio - proposal, proposal)
 end

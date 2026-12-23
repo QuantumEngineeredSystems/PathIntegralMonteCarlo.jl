@@ -166,66 +166,126 @@ end
 # `accept!` is `commit!`, the finishing of the staged force cache and `release!`; `reject!` is
 # the force cache's discard and `release!`. The configuration is untouched until `commit!`, so
 # there is nothing to restore. The acceptance uniform is drawn by the driver, after `propose!`
-# and only for a plan that is possible, so a move's early refusals precede it as they did
-# when each move drew it itself.
+# and only for a plan that is possible. A refused plan claims no scratch.
+#
+# The public `accept!` and `reject!` check that the plan is possible and current; the driver
+# calls the same bodies without the check, which its own control flow makes true.
 
 """
     Solo
 
 The execution context of a move run by one thread on the whole of its system: the host. It is
-threaded through `step!`, `select_and_step!` and `attempt!` so that the lanes of a workgroup
-can take its place.
+threaded through `step!`, `select_and_step!`, `attempt!` and `propose!` so that the lanes of a
+workgroup can take its place.
 """
 struct Solo end
 
 """
     Plan
 
-What [`propose!`](@ref) returns: `possible`, false for an attempt that the move refuses before
-it has a proposal (no particle to move, an empty candidate set, a proposal whose reverse could
-not be reached), the log acceptance ratio `logratio` that the driver compares with a uniform,
-and the isbits `data` that `commit!` and `release!` need, whose type is the move's. A refused
-attempt is a rejection that draws no acceptance uniform.
+What [`propose!`](@ref) returns: whether the proposal is possible ([`is_possible`](@ref)), its log
+acceptance ratio ([`log_acceptance`](@ref)) that the driver compares with a uniform, the isbits
+`data` that `commit!` and `release!` need, whose type is the move's, and the `stamp` that ties
+the plan to the proposal of its system that is current. A plan is not possible for an attempt
+that the move refuses before it has a proposal (no particle to move, an empty candidate set, a
+proposal whose reverse could not be reached); a refused attempt is a rejection that draws no
+acceptance uniform and stages nothing.
 """
 struct Plan{D}
     possible::Bool
     logratio::Float64
     data::D
+    stamp::Int
 end
 
-Plan(data, logratio::Float64) = Plan(true, logratio, data)
-refused(data) = Plan(false, 0.0, data)
+# Every plan takes the next number of the proposals of its system.
+@inline function Plan(s::System, data, logratio::Float64)
+    stamp = s.work.proposals[] + 1
+    s.work.proposals[] = stamp
+    return Plan(true, logratio, data, stamp)
+end
+@inline function refused(s::System, data)
+    stamp = s.work.proposals[] + 1
+    s.work.proposals[] = stamp
+    return Plan(false, 0.0, data, stamp)
+end
+
+"""
+    is_possible(plan::Plan) -> Bool
+
+Whether the move had a proposal to stage. Only a possible plan is finished by
+[`accept!`](@ref) or [`reject!`](@ref) and has [`log_ratios`](@ref).
+"""
+is_possible(plan::Plan) = plan.possible
+
+"""
+    log_acceptance(plan::Plan) -> Float64
+
+The log acceptance ratio of a possible plan, the sum of the two parts of
+[`log_ratios`](@ref), which the Metropolis test compares with a uniform.
+"""
+function log_acceptance(plan::Plan)
+    plan.possible || throw(ArgumentError("a refused plan has no acceptance ratio"))
+    return plan.logratio
+end
 
 """
     propose!(move::AbstractMove, s::System, ctx::Solo) -> Plan
 
-Propose `move` on `s` in the execution context `ctx` without deciding it: draw from the generator of `s`, stage the proposal in
-its scratch and return the [`Plan`](@ref) with the log acceptance ratio that
-[`metropolis`](@ref) takes. The configuration and its caches stay as they were, so the proposal
-is finished by exactly one of [`accept!`](@ref) and [`reject!`](@ref), which a test can force.
+Propose `move` on `s` in the execution context `ctx` without deciding it: draw from the
+generator of `s`, stage the proposal in its scratch and return the [`Plan`](@ref) with the log
+acceptance ratio that [`metropolis`](@ref) takes. The configuration and its caches stay as they
+were, so the proposal is finished by exactly one of [`accept!`](@ref) and [`reject!`](@ref),
+which a test can force. Between `propose!` and that call nothing may touch `s`: no other
+`propose!`, no move, no change of the configuration. Only [`log_ratios`](@ref) and the accessors
+of the plan may be called.
 """
 function propose! end
+
+# the plan must be possible and the last one that `propose!` returned for `s`, not finished
+function check_plan(s::System, plan::Plan)
+    plan.possible || throw(ArgumentError("the plan is refused: there is no proposal to finish"))
+    plan.stamp == s.work.proposals[] ||
+        throw(ArgumentError("the plan is stale: it was finished, or `propose!` has run again since"))
+    return nothing
+end
 
 """
     accept!(move::AbstractMove, s::System, plan::Plan)
 
 Make the proposal staged by `propose!` the configuration of `s`: write it, update the caches that
-the move keeps and release the scratch. The `plan` must be the one `propose!(move, s, ctx)` returned,
-and `s` untouched since.
+the move keeps and release the scratch. The `plan` must be possible and the last one that
+`propose!(move, s, ctx)` returned for `s`, unfinished, with `s` untouched since; otherwise it
+throws an `ArgumentError` and leaves `s` as it is. The `plan` is spent afterwards.
 """
-@inline function accept!(move::AbstractMove, s::System, plan::Plan)
-    commit!(move, s, plan)
-    finish_force_proposal!(s, true)
-    release!(move, s, plan)
+function accept!(move::AbstractMove, s::System, plan::Plan)
+    check_plan(s, plan)
+    accept_staged!(move, s, plan)
+    s.work.proposals[] += 1
     return nothing
 end
 
 """
     reject!(move::AbstractMove, s::System, plan::Plan)
 
-Discard the proposal staged by `propose!`, leaving `s` as it was before it, caches included.
+Discard the proposal staged by `propose!`, leaving `s` as it was before it, caches included. The
+`plan` is subject to the conditions of [`accept!`](@ref) and spent afterwards.
 """
-@inline function reject!(move::AbstractMove, s::System, plan::Plan)
+function reject!(move::AbstractMove, s::System, plan::Plan)
+    check_plan(s, plan)
+    reject_staged!(move, s, plan)
+    s.work.proposals[] += 1
+    return nothing
+end
+
+@inline function accept_staged!(move::AbstractMove, s::System, plan::Plan)
+    commit!(move, s, plan)
+    finish_force_proposal!(s, true)
+    release!(move, s, plan)
+    return nothing
+end
+
+@inline function reject_staged!(move::AbstractMove, s::System, plan::Plan)
     finish_force_proposal!(s, false)
     release!(move, s, plan)
     return nothing
@@ -243,13 +303,9 @@ of `s` decides (none for an attempt the move refuses), then [`accept!`](@ref) or
 """
 @inline function attempt!(move::AbstractMove, s::System, ctx::Solo)
     plan = propose!(move, s, ctx)
-    if !plan.possible
-        # nothing was staged in the force cache, and no uniform is drawn
-        release!(move, s, plan)
-        return false
-    end
+    plan.possible || return false   # nothing is staged, and no uniform is drawn
     accepted = metropolis(s.rng, plan.logratio)
-    accepted ? accept!(move, s, plan) : reject!(move, s, plan)
+    accepted ? accept_staged!(move, s, plan) : reject_staged!(move, s, plan)
     return accepted
 end
 
@@ -1058,7 +1114,7 @@ struct CycleData
 end
 
 function propose!(move::Displace, s::System, ::Solo)
-    nparticles(s) >= 1 || return refused(CycleData(0))   # an empty grand-canonical system has nothing to move
+    nparticles(s) >= 1 || return refused(s, CycleData(0))   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
     p = rand(choice_stream(s), 1:nparticles(s))
     ncycle = collect_cycle!(w, s, p, true)
@@ -1149,7 +1205,7 @@ function propose!(move::Displace, s::System, ::Solo)
     end
 
     @label evaluated
-    return Plan(CycleData(ncycle), logratio)
+    return Plan(s, CycleData(ncycle), logratio)
 end
 
 function commit!(::Displace, s::System, plan::Plan{CycleData})
@@ -1323,6 +1379,8 @@ end
 struct MultiTryData
     ncycle::Int
     step::Float64
+    log_sum_y::Float64
+    log_sum_x::Float64
 end
 
 commit!(::MultiTryDisplace, s::System, plan::Plan{MultiTryData}) =
@@ -1406,13 +1464,16 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
         move_worldline!(s, p, view(w.moved_cycle, :, :, c), view(w.pot_cycle, :, c))
         commit_worldline_pairs!(s, p, c)
     end
+    # the workgroup kernel commits through here, so the force cache is finished here as well
+    # (a second finish by `accept!` finds nothing proposed)
+    finish_force_proposal!(s, true)
     return nothing
 end
 
 release!(::MultiTryDisplace, s::System, plan::Plan{MultiTryData}) = clear_cycle!(s.work, plan.data.ncycle)
 
 function propose!(move::MultiTryDisplace, s::System, ::Solo)
-    nparticles(s) >= 1 || return refused(MultiTryData(0, 0.0))
+    nparticles(s) >= 1 || return refused(s, MultiTryData(0, 0.0, -Inf, 0.0))
     rng, w = s.rng, s.work
     p = rand(choice_stream(s), 1:nparticles(s))
     ncycle = collect_cycle!(w, s, p, true)
@@ -1438,7 +1499,10 @@ function propose!(move::MultiTryDisplace, s::System, ::Solo)
             end
         end
     end
-    log_sum_y == -Inf && return refused(MultiTryData(ncycle, step))
+    if log_sum_y == -Inf
+        clear_cycle!(w, ncycle)   # a refused plan has nothing to release
+        return refused(s, MultiTryData(ncycle, step, -Inf, 0.0))
+    end
 
     # Step 2: draw K - 1 reference points x_m* = wrap(y_j + δ_m*, L) around y_j, plus x_K* = x (lw = 0).
     δ_chosen = sqrt(sum_abs2(chosen))
@@ -1452,7 +1516,7 @@ function propose!(move::MultiTryDisplace, s::System, ::Solo)
     end
 
     # Step 3: y_j is accepted with probability min(1, Σ w(y_k) / Σ w(x_m*)).
-    return Plan(MultiTryData(ncycle, step), log_sum_y - log_sum_x)
+    return Plan(s, MultiTryData(ncycle, step, log_sum_y, log_sum_x), log_sum_y - log_sum_x)
 end
 
 function tune!(move::MultiTryDisplace, s::System)
@@ -1526,13 +1590,13 @@ struct WindowData
 end
 
 function propose!(move::Reshape, s::System, ::Solo)
-    nparticles(s) >= 1 || return refused(WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
+    nparticles(s) >= 1 || return refused(s, WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
     w = s.work
     choice_rng = choice_stream(s)
     m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
     p0 = rand(choice_rng, 1:nparticles(s))
     j0 = rand(choice_rng, 1:s.M)
-    window_present(s, p0, j0, m) || return refused(WindowData(p0, j0, m))
+    window_present(s, p0, j0, m) || return refused(s, WindowData(p0, j0, m))
     old, new = w.old_a, w.bridge_a
     gather_chain!(old, s, p0, j0, m)
     propose_bridge!(s, new, view(old, :, 1), view(old, :, m + 1), m)
@@ -1550,7 +1614,7 @@ function propose!(move::Reshape, s::System, ::Solo)
         end
     end
 
-    return Plan(WindowData(p0, j0, m), logratio)
+    return Plan(s, WindowData(p0, j0, m), logratio)
 end
 
 function commit!(::Reshape, s::System, plan::Plan{WindowData})
@@ -1629,7 +1693,7 @@ struct ExchangeData
 end
 
 function propose!(move::Permute, s::System, ::Solo)
-    nparticles(s) >= 2 || return refused(ExchangeData(0, 0, 0, 0, 0.0))
+    nparticles(s) >= 2 || return refused(s, ExchangeData(0, 0, 0, 0, 0.0))
     rng, w = s.rng, s.work
     m = clamp(move.slices, 2, s.M - 1)
     choice_rng = choice_stream(s)
@@ -1642,12 +1706,12 @@ function propose!(move::Permute, s::System, ::Solo)
     # the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or
     # the reverse move could not choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1)
     R_partner = partner_cutoff(s, t, move.cutoff)
-    squared_distance(x1, E1, s.L) <= R_partner * R_partner || return refused(ExchangeData(n1, 0, j0, m, 0.0))
+    squared_distance(x1, E1, s.L) <= R_partner * R_partner || return refused(s, ExchangeData(n1, 0, j0, m, 0.0))
     ncand = collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
-    ncand == 0 && return refused(ExchangeData(n1, 0, j0, m, 0.0))
+    ncand == 0 && return refused(s, ExchangeData(n1, 0, j0, m, 0.0))
     maxw, total = normalise_weights!(w.logweights, ncand)
     n2 = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
-    n2 == n1 && return refused(ExchangeData(n1, n2, j0, m, 0.0))
+    n2 == n1 && return refused(s, ExchangeData(n1, n2, j0, m, 0.0))
     logΣ = maxw + log(total)
 
     # Σ′(n₁): the exchange leaves the set of partners unchanged
@@ -1682,7 +1746,7 @@ function propose!(move::Permute, s::System, ::Solo)
         end
     end
 
-    return Plan(ExchangeData(n1, n2, j0, m, logΣ - logΣ′), logratio)
+    return Plan(s, ExchangeData(n1, n2, j0, m, logΣ - logΣ′), logratio)
 end
 
 commit!(::Permute, s::System, plan::Plan{ExchangeData}) = commit_permute!(s, plan.data.n1, plan.data.n2, plan.data.j0, plan.data.m)
@@ -2064,7 +2128,7 @@ function commit!(::OpenClose, s::System, plan::Plan{OpenCloseData})
 end
 
 @inline function propose_open!(move::OpenClose, s::System)
-    nparticles(s) >= 1 || return refused(OpenCloseData(OpenCloseUpdate.Open, 0, 0, 0, 0))   # an empty grand-canonical system has no bead to open at
+    nparticles(s) >= 1 || return refused(s, OpenCloseData(OpenCloseUpdate.Open, 0, 0, 0, 0))   # an empty grand-canonical system has no bead to open at
     mbar = largest_gap(move, s)
     rng, w = s.rng, s.work
     p = rand(rng, 1:nparticles(s))
@@ -2075,7 +2139,7 @@ end
     # inverse of the close ratio: removed beads and links leave the weight
     logratio = -log_close_weight(s, move, mbar, g, logρ) + s.τ * cached_potential(s, p, j, 2:g) -
         cached_window_action(s, p, j, g) + force_change_removed(s, p, j, 2:g)
-    return Plan(OpenCloseData(OpenCloseUpdate.Open, p, j, g, mbar), logratio)
+    return Plan(s, OpenCloseData(OpenCloseUpdate.Open, p, j, g, mbar), logratio)
 end
 
 # The open worm owns its largest gap m̄, which also enters C; g ≤ m̄ holds by construction.
@@ -2087,7 +2151,7 @@ end
     logρ = free_log_propagator(s, view(new, :, 1), view(new, :, g + 1), g * s.τ)
     logratio = log_close_weight(s, move, mbar, g, logρ) + new_potential!(w.pot_a, s, new, j, 2:g) +
         window_pair_action(s, new, p, j, g) + force_change_placed(s, new, p, j, 2:g)
-    return Plan(OpenCloseData(OpenCloseUpdate.Close, p, j, g, mbar), logratio)
+    return Plan(s, OpenCloseData(OpenCloseUpdate.Close, p, j, g, mbar), logratio)
 end
 
 """
@@ -2176,7 +2240,7 @@ end
 #     A = min(1, e^{βμ} C(N + 1) M m̄ / q(x) · e^{-τ ΣV_new + Σu_new}),
 # which for the uniform q = L^{-d} carries L^d.
 @inline function propose_insert!(move::OpenClose, s::System, ensemble::GrandCanonical)
-    nparticles(s) < capacity(s) || return refused(OpenCloseData(OpenCloseUpdate.Insert, 0, 0, 0, 0))   # the sampled ensemble ends at the capacity
+    nparticles(s) < capacity(s) || return refused(s, OpenCloseData(OpenCloseUpdate.Insert, 0, 0, 0, 0))   # the sampled ensemble ends at the capacity
     mbar = largest_gap(move, s)
     rng, w = s.rng, s.work
     jt = rand(rng, 1:s.M)
@@ -2188,7 +2252,7 @@ end
     free_walk!(rng, walk, s.L, s.τ, s.λ)
     logratio = log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s) + 1, q, tail) + new_potential!(w.pot_a, s, w.bridge_a, jt, 1:(links + 1)) +
         new_worldline_pair_action(s, w.bridge_a, jt, links) + force_change_inserted(s, w.bridge_a, jt, 1:(links + 1))
-    return Plan(OpenCloseData(OpenCloseUpdate.Insert, 0, jt, g, mbar), logratio)
+    return Plan(s, OpenCloseData(OpenCloseUpdate.Insert, 0, jt, g, mbar), logratio)
 end
 
 @inline function commit_insert_worm!(s::System, jt::Int, links::Int, g::Int, mbar::Int)
@@ -2206,14 +2270,14 @@ end
 #     A = min(1, q(x) e^{τ ΣV_removed - Σu_removed} / (e^{βμ} C(N + 1) M m̄)).
 @inline function propose_remove!(move::OpenClose, s::System, ensemble::GrandCanonical)
     p, j, g, mbar = worm_state(s)
-    s.next[p] == p || return refused(OpenCloseData(OpenCloseUpdate.Remove, p, j, g, mbar))   # the open worldline spans other particles
+    s.next[p] == p || return refused(s, OpenCloseData(OpenCloseUpdate.Remove, p, j, g, mbar))   # the open worldline spans other particles
     links = s.M - g
     jt = mod1(j + g, s.M)
     tail = view(s.r, :, jt, p)
     logratio = -log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s), tail_density(s.potential, s), tail) +
         s.τ * cached_potential(s, p, jt, 1:(links + 1)) -
         cached_window_action(s, p, jt, links) + force_change_removed(s, p, jt, 1:s.M)
-    return Plan(OpenCloseData(OpenCloseUpdate.Remove, p, j, g, mbar), logratio)
+    return Plan(s, OpenCloseData(OpenCloseUpdate.Remove, p, j, g, mbar), logratio)
 end
 
 """
@@ -2282,7 +2346,7 @@ WormStepData(update::WormStep.T) = WormStepData(update, 0, 0, 0, 0, 0, 0)
 @inline function propose!(move::AdvanceRecede, s::System, ::Solo, ::Canonical)
     rng = s.rng
     K = min(move.slices, worm_state(s).limit - 1)
-    K >= 1 || return refused(WormStepData(WormStep.AdvanceHead))   # a worm of one link can neither grow nor shrink
+    K >= 1 || return refused(s, WormStepData(WormStep.AdvanceHead))   # a worm of one link can neither grow nor shrink
     at_head, advance = rand(rng, Bool), rand(rng, Bool)
     return step_worm!(s, at_head, advance, rand(rng, 1:K))
 end
@@ -2350,7 +2414,7 @@ end
 # at its capacity is refused.
 @inline function advance_worldline!(s::System, ensemble::GrandCanonical, at_head::Bool)
     n = nparticles(s)
-    n < capacity(s) || return refused(WormStepData(at_head ? WormStep.AdvanceHeadWorldline : WormStep.AdvanceTailWorldline))   # the sampled ensemble ends at the capacity
+    n < capacity(s) || return refused(s, WormStepData(at_head ? WormStep.AdvanceHeadWorldline : WormStep.AdvanceTailWorldline))   # the sampled ensemble ends at the capacity
     M, w = s.M, s.work
     a, σ = worldline_start(s, at_head)
     # in chain order: the head and the M new beads after it, or the M new beads and the old tail
@@ -2367,7 +2431,7 @@ end
     logratio = s.β * chemical_potential(ensemble) + log(n / (n + 1)) + new_potential!(w.pot_a, s, w.bridge_a, j0, new) +
         new_worldline_pair_action(s, w.bridge_a, mod1(j0, M), M) + force_change_inserted(s, w.bridge_a, j0, new)
     update = at_head ? WormStep.AdvanceHeadWorldline : WormStep.AdvanceTailWorldline
-    return Plan(WormStepData(update, a, σ, 0, 0, 0, 0), logratio)
+    return Plan(s, WormStepData(update, a, σ, 0, 0, 0, 0), logratio)
 end
 
 @inline function commit_advance_worldline!(s::System, a::Int, σ::Int, at_head::Bool)
@@ -2391,7 +2455,7 @@ end
 @inline function recede_worldline!(s::System, ensemble::GrandCanonical, at_head::Bool)
     p = worm_state(s).head
     update = at_head ? WormStep.RecedeHeadWorldline : WormStep.RecedeTailWorldline
-    s.next[p] == p && return refused(WormStepData(update))
+    s.next[p] == p && return refused(s, WormStepData(update))
     n = nparticles(s)
     if at_head
         # the new head is M links before the old one, on the same slice of the predecessor
@@ -2402,7 +2466,7 @@ end
     p0, j0 = chain_bead(s, a, at_head ? σ - 1 : σ)   # first removed link
     logratio = -s.β * chemical_potential(ensemble) + log(n / (n - 1)) + s.τ * cached_potential(s, a, σ, 1:s.M) -
         cached_window_action(s, p0, j0, s.M) + force_change_removed(s, a, σ, 1:s.M)
-    return Plan(WormStepData(update, a, σ, 0, 0, 0, 0), logratio)
+    return Plan(s, WormStepData(update, a, σ, 0, 0, 0, 0), logratio)
 end
 
 @inline function commit_recede_worldline!(s::System, a::Int, σ::Int, at_head::Bool)
@@ -2413,7 +2477,7 @@ end
 
 @inline function advance_worm!(s::System, k::Int)
     p, j, g = worm_state(s)
-    k < g || return refused(WormStepData(WormStep.AdvanceHead))
+    k < g || return refused(s, WormStepData(WormStep.AdvanceHead))
     w = s.work
     walk = view(w.bridge_a, :, 1:(k + 1))
     for d in 1:s.dim
@@ -2422,7 +2486,7 @@ end
     free_walk!(s.rng, walk, s.L, s.τ, s.λ)
     logratio = new_potential!(w.pot_a, s, w.bridge_a, j, 2:(k + 1)) + window_pair_action(s, w.bridge_a, p, j, k) +
         force_change_placed(s, w.bridge_a, p, j, 2:(k + 1))
-    return Plan(WormStepData(WormStep.AdvanceHead, p, j, 0, 0, k, g), logratio)
+    return Plan(s, WormStepData(WormStep.AdvanceHead, p, j, 0, 0, k, g), logratio)
 end
 
 @inline function commit_advance_worm!(s::System, p::Int, j::Int, k::Int, g::Int)
@@ -2436,19 +2500,19 @@ end
 
 @inline function recede_worm!(s::System, k::Int)
     p, j, g = worm_state(s)
-    g + k <= worm_state(s).limit || return refused(WormStepData(WormStep.RecedeHead))
+    g + k <= worm_state(s).limit || return refused(s, WormStepData(WormStep.RecedeHead))
     # new head: k beads back along the chain, on the predecessor of p past slice 1
     p′, j′ = j > k ? (p, j - k) : (predecessor(s, p), j - k + s.M)
     logratio = s.τ * cached_potential(s, p′, j′, 2:(k + 1)) - cached_window_action(s, p′, j′, k) +
         force_change_removed(s, p′, j′, 2:(k + 1))
-    return Plan(WormStepData(WormStep.RecedeHead, p′, j′, 0, 0, k, g), logratio)
+    return Plan(s, WormStepData(WormStep.RecedeHead, p′, j′, 0, 0, k, g), logratio)
 end
 
 # The tail grows backwards in imaginary time: the k absent beads before it are filled by a
 # free walk that starts at the tail, and the head stays where it is.
 @inline function advance_tail!(s::System, k::Int)
     p, j, g = worm_state(s)
-    k < g || return refused(WormStepData(WormStep.AdvanceTail))
+    k < g || return refused(s, WormStepData(WormStep.AdvanceTail))
     w = s.work
     walk = view(w.old_a, :, 1:(k + 1))
     pt, jt = chain_bead(s, p, j + g)
@@ -2463,7 +2527,7 @@ end
     p0, j0 = chain_bead(s, p, j + g - k)
     logratio = new_potential!(w.pot_a, s, w.bridge_a, j0, 1:k) + window_pair_action(s, w.bridge_a, p0, j0, k) +
         force_change_placed(s, w.bridge_a, p0, j0, 1:k)
-    return Plan(WormStepData(WormStep.AdvanceTail, p, j, p0, j0, k, g), logratio)
+    return Plan(s, WormStepData(WormStep.AdvanceTail, p, j, p0, j0, k, g), logratio)
 end
 
 @inline function commit_advance_tail!(s::System, p::Int, j::Int, p0::Int, j0::Int, k::Int, g::Int)
@@ -2476,11 +2540,11 @@ end
 
 @inline function recede_tail!(s::System, k::Int)
     p, j, g = worm_state(s)
-    g + k <= worm_state(s).limit || return refused(WormStepData(WormStep.RecedeTail))
+    g + k <= worm_state(s).limit || return refused(s, WormStepData(WormStep.RecedeTail))
     pt, jt = chain_bead(s, p, j + g)   # the tail and the k - 1 beads after it leave
     logratio = s.τ * cached_potential(s, pt, jt, 1:k) - cached_window_action(s, pt, jt, k) +
         force_change_removed(s, pt, jt, 1:k)
-    return Plan(WormStepData(WormStep.RecedeTail, p, j, pt, jt, k, g), logratio)
+    return Plan(s, WormStepData(WormStep.RecedeTail, p, j, pt, jt, k, g), logratio)
 end
 
 """
@@ -2525,7 +2589,7 @@ struct SwapData
 end
 
 function propose!(move::Swap, s::System, ::Solo)
-    nparticles(s) >= 2 || return refused(SwapData(0, 0, 0, 0, 0, 0.0))
+    nparticles(s) >= 2 || return refused(s, SwapData(0, 0, 0, 0, 0, 0.0))
     rng, w = s.rng, s.work
     m = clamp(move.slices, 1, s.M - 1)
     p, j, g = worm_state(s)
@@ -2536,14 +2600,14 @@ function propose!(move::Swap, s::System, ::Solo)
     # the candidates are those whose α lies within R of the head
     R_partner = partner_cutoff(s, t, move.cutoff)
     ncand = collect_partner_candidates!(s, xh, jm, t, R_partner, p, 0, 0)
-    ncand == 0 && return refused(SwapData(p, 0, j, m, g, 0.0))
+    ncand == 0 && return refused(s, SwapData(p, 0, j, m, g, 0.0))
     maxw, total = normalise_weights!(w.logweights, ncand)
     d = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
     logΣ = maxw + log(total)
 
     # the reverse chooses the old head, whose chain ends on α_d in the new configuration
     xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
-    squared_distance(xδ, Eα, s.L) <= R_partner * R_partner || return refused(SwapData(p, d, j, m, g, 0.0))
+    squared_distance(xδ, Eα, s.L) <= R_partner * R_partner || return refused(s, SwapData(p, d, j, m, g, 0.0))
 
     # Σ′ around the new head δ, with the old head in slot 1
     @inbounds w.logweights[1] = free_log_propagator(s, xδ, Eα, t) # bounds: capacity ≥ N ≥ 2
@@ -2567,7 +2631,7 @@ function propose!(move::Swap, s::System, ::Solo)
         end
     end
 
-    return Plan(SwapData(p, d, j, m, g, logΣ - logΣ′), logratio)
+    return Plan(s, SwapData(p, d, j, m, g, logΣ - logΣ′), logratio)
 end
 
 commit!(::Swap, s::System, plan::Plan{SwapData}) = commit_swap!(s, plan.data.p, plan.data.d, plan.data.j, plan.data.m, plan.data.g)
