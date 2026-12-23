@@ -103,11 +103,18 @@ end
 
 window_full(c::MoveStats) = @inbounds(c.counts[WINDOW_ATTEMPTED]) >= TUNE_EVERY   # bounds: see record!
 
-# The uniform is drawn whether or not it is needed: a log-ratio that is zero in exact arithmetic,
-# such as that of a rigid displacement of a cycle whose pairs are all out of range, comes out
-# as rounding noise of either sign, and the sign depends on the exp, log1p and fused
-# multiply-adds of the device. A draw that the sign decides would shift every later draw of the
-# chain between executors, which then no longer take the same decisions.
+"""
+    metropolis(rng, logratio) -> Bool
+
+Accept with probability min(1, exp(`logratio`)), on exactly one uniform of `rng` whatever
+`logratio` is; a NaN is rejected.
+
+The uniform is drawn whether or not it is needed: a log-ratio that is zero in exact
+arithmetic, such as that of a rigid displacement of a cycle whose pairs are all out of range,
+comes out as rounding noise of either sign, and the sign depends on the exp, log1p and fused
+multiply-adds of the device. A draw that the sign decides would shift every later draw of the
+chain between executors, which then no longer take the same decisions.
+"""
 @inline function metropolis(rng::AbstractRNG, logratio::Float64)
     u = uniform(rng)
     return logratio >= 0 || u < exp(logratio)

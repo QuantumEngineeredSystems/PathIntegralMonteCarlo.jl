@@ -3,8 +3,24 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal, metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
+
+# A log-ratio that is zero in exact arithmetic comes out as rounding noise of either sign, and
+# the sign differs between the host and a device (4.0e-18 against -2.4e-17 on the step that
+# parted two executors). The stream after the test must not depend on it.
+@testset "The acceptance test takes one uniform whatever the log-ratio" begin
+    for logratio in (4.0e-18, -2.4e-17, 0.0, 1.0, -1.0, Inf, -Inf, NaN)
+        a, b = Xoshiro(7), Xoshiro(7)
+        metropolis(a, logratio)
+        uniform(b)
+        @test uniform(a) == uniform(b)
+    end
+    @test metropolis(Xoshiro(7), Inf) && metropolis(Xoshiro(7), 4.0e-18)
+    @test !metropolis(Xoshiro(7), -Inf) && !metropolis(Xoshiro(7), NaN)
+    u = uniform(Xoshiro(7))
+    @test metropolis(Xoshiro(7), log(u) + 1.0e-9) && !metropolis(Xoshiro(7), log(u) - 1.0e-9)
+end
 
 @testset "Philox4x32-10 known-answer vectors of Random123" begin
     z = 0x00000000

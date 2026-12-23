@@ -424,13 +424,15 @@ end
     end
 
     # 1. 2D ideal bosons: exact finite-M F(q, τ) with bosonic bunching F(q != 0, 0) > 1
+    # 32 000 steps: the cycle structure decorrelates over thousands of steps, and a run of 4 000
+    # does not resolve that time, so its error bars come out too small by a factor up to 3
     N2, M2, β2, L2, λ2 = 4, 8, 2.0, 4.0, 0.5
     ex2 = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 2, permute_slices = 2)
     s2 = System(NoPotential(), NoInteraction(); N = N2, M = M2, β = β2, L = L2, λ = λ2, dim = 2, seed = 701, cache_pairs = false)
     r2 = Replicas(s2, (Displace(0.5), Reshape(3), Permute(3)); count = 8, executor = ex2)
     thermalise!(r2; steps = 600, executor = ex2)
     F2 = DensityITCF(s2; nmax = 2)
-    measure!(r2, (F2,); steps = 4_000, every = 4, executor = ex2)
+    measure!(r2, (F2,); steps = 32_000, every = 4, executor = ex2)
     res2 = distribution(F2)
     exact2 = cb_exact_shells(2, 2, res2.axis[2], N2, β2, L2, λ2)
     @test all(≈(Float64(N2); atol = 1.0e-12), res2.mean[1, :])
@@ -446,7 +448,7 @@ end
     r3 = Replicas(s3, (Displace(0.4), Reshape(2), Permute(2)); count = 8, executor = ex3)
     thermalise!(r3; steps = 600, executor = ex3)
     F3 = DensityITCF(s3; nmax = 1)
-    measure!(r3, (F3,); steps = 4_000, every = 4, executor = ex3)
+    measure!(r3, (F3,); steps = 32_000, every = 4, executor = ex3)
     res3 = distribution(F3)
     exact3 = cb_exact_shells(3, 1, res3.axis[2], N3, β3, L3, λ3)
     @test all(≈(Float64(N3); atol = 1.0e-12), res3.mean[1, :])

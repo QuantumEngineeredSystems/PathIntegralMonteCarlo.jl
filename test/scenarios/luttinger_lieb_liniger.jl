@@ -35,7 +35,7 @@ include(joinpath(@__DIR__, "..", "helpers", "luttinger.jl"))
     @test isapprox(weak.K, π / sqrt(0.01 - 0.01^1.5 / (2π)); rtol = 1.0e-5)
 end
 
-# Eight chains of 6·10⁵ steps at γ = 4, L = 6, β = 5, M = 50 (τ = 0.1).
+# Twelve chains of 1.5·10⁵ steps at γ = 4, L = 6, β = 5, M = 50 (τ = 0.1).
 # Time-step convergence measured on the cluster (4 seeds × 3·10⁷ steps per M):
 #   M =  25 (τ = 0.20): K = 1.9489 ± 0.0064 against K_Bethe(γ_eff) = 1.9113 (+1.97 %)
 #   M =  50 (τ = 0.10): K = 1.9130 ± 0.0050 against K_Bethe(γ_eff) = 1.9065 (+0.34 %, 1.3σ)
