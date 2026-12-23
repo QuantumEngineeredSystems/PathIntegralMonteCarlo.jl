@@ -36,11 +36,13 @@ end
 
 """
 The derivatives of `ln W` of the configuration of `s` under the external potential `V` and the
-interaction `U` as the user gave it (not prepared), each computed on first use:
-`D("τ")` at fixed M, `D("scale")` of the lengths about the origin with the cell fixed,
-`D("cell")` with the cell scaled along and `D("centroid")` of the centroid flow. The chemical
-potential term is left out, so that the τ derivative is that of the energy.
+interaction `U` as the user gave it (not prepared), each computed on first use and named by a
+[`Flow`](@ref): `D(TimeStep)` at fixed M, `D(Scaling)` of the bead positions about the origin with the cell
+fixed and `D(CentroidScaling)` of the centroid flow. The chemical potential term is left out, so that
+the τ derivative is that of the energy.
 """
+@enum Flow TimeStep Scaling CentroidScaling
+
 struct Derivatives{S <: System, P, I}
     s::S
     set::Setting
@@ -48,24 +50,22 @@ struct Derivatives{S <: System, P, I}
     U::I
     key::Any                                   # names U in the cache of prepared interactions
     prepared::Dict{Any, Any}                   # (key, τ, L) => the interaction prepared there
-    memo::Dict{String, Float64}
+    memo::Dict{Flow, Float64}
 end
-Derivatives(s::System, set::Setting, V, U, key, prepared) = Derivatives(s, set, V, U, key, prepared, Dict{String, Float64}())
+Derivatives(s::System, set::Setting, V, U, key, prepared) = Derivatives(s, set, V, U, key, prepared, Dict{Flow, Float64}())
 
 # the interaction prepared at τ and L once, so that the tables of one τ are shared by every cell
-function weight(D::Derivatives; τ = timestep(D.s), scale = 1.0, scale_cell = false, about = Centre.Origin, μ = 0.0)
+function weight(D::Derivatives; τ = timestep(D.s), scale = 1.0, scale_cell = false, about = Centre.Origin, μ = 0.0, sector_weight = NaN, largest_gap = nothing)
     L = scale_cell ? scale * D.set.L : D.set.L
     U = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L), D.prepared, (D.key, Float64(τ), L))
-    return log_weight(D.s; τ, scale, scale_cell, about, V = D.V, U, μ = D.set.grand ? μ : 0.0)
+    return log_weight(D.s; τ, scale, scale_cell, about, V = D.V, U, μ = D.set.grand ? μ : 0.0, sector_weight, (largest_gap === nothing ? (;) : (; largest_gap))...)
 end
 
-function (D::Derivatives)(name::String)
-    return get!(D.memo, name) do
-        name == "τ" && return richardson(t -> weight(D; τ = t), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
-        name == "scale" && return richardson(x -> weight(D; scale = x), 1.0, DERIVATIVE_STEP)
-        name == "cell" && return richardson(x -> weight(D; scale = x, scale_cell = true), 1.0, DERIVATIVE_STEP)
-        name == "centroid" && return richardson(x -> weight(D; scale = x, about = Centre.Centroids), 1.0, DERIVATIVE_STEP)
-        error("no derivative named $name")
+function (D::Derivatives)(flow::Flow)
+    return get!(D.memo, flow) do
+        flow == TimeStep && return richardson(t -> weight(D; τ = t), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
+        flow == Scaling && return richardson(x -> weight(D; scale = x), 1.0, DERIVATIVE_STEP)
+        return richardson(x -> weight(D; scale = x, about = Centre.Centroids), 1.0, DERIVATIVE_STEP)
     end
 end
 
@@ -106,13 +106,13 @@ tolerance). Another estimator (the pressure, the specific heat) is a row.
 const ESTIMATORS = (
     (
         name = "ThermodynamicEnergy", make = s -> ThermodynamicEnergy(s),
-        reference = (D, s) -> (-D("τ") / nslices(s), abs(D("τ")) / nslices(s)),
+        reference = (D, s) -> (-D(TimeStep) / nslices(s), abs(D(TimeStep)) / nslices(s)),
     ),
     (
         name = "VirialEnergy", make = s -> VirialEnergy(s),
         reference = function (D, s)
             n, M, τ, d = nparticles(s), nslices(s), timestep(s), D.set.dim
-            terms = (D("τ") / M, (D("scale") + d * n * M) / (2τ * M))
+            terms = (D(TimeStep) / M, (D(Scaling) + d * n * M) / (2τ * M))
             return (-sum(terms), sum(abs, terms) + d * n / (2τ))
         end,
     ),
@@ -120,11 +120,8 @@ const ESTIMATORS = (
         name = "CentroidVirialEnergy", make = s -> CentroidVirialEnergy(s),
         reference = function (D, s)
             n, M, τ, d = nparticles(s), nslices(s), timestep(s), D.set.dim
-            terms = (D("τ") / M, (D("centroid") + d * (n * M - cycle_count(s))) / (2τ * M))
+            terms = (D(TimeStep) / M, (D(CentroidScaling) + d * (n * M - cycle_count(s))) / (2τ * M))
             return (-sum(terms), sum(abs, terms) + d * n / (2τ))
         end,
     ),
 )
-
-# Whether `a` and `b` agree to the tolerance of a comparison whose largest term is `magnitude`.
-agrees_to(a, b, magnitude) = abs(a - b) <= DERIVATIVE_RTOL * max(magnitude, abs(a), abs(b), 1.0e-3)
