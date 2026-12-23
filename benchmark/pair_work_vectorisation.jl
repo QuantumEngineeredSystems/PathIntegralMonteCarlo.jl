@@ -50,3 +50,28 @@ a, b = rand(3, 64, 4) .* 30, rand(3, 64, 4) .* 30
 sx, sy, sz, rr = zeros(64), zeros(64), zeros(64), zeros(64)
 println("result\ttiming\tworldline_separations!(M=64, dim 3)\tns=", ns_per_call(() -> P.worldline_separations!(sx, sy, sz, rr, a, 1, b, 2, 36.0, 64, 3), 20000))
 println("result\ttiming\tjulia_cpu_target\t", get(ENV, "JULIA_CPU_TARGET", "default"), "\tcpu=", Sys.CPU_NAME)
+
+# Candidate layout of the same work: the 3 × M block of one worldline is contiguous, so the minimum-image difference
+# of all 3M coordinates is one elementwise pass without a stride-3 load, and the squared norms are summed afterwards
+# from the buffer (L1). Same arithmetic per coordinate as `worldline_separations!`, so the values are equal.
+function flat_separations!(d::Vector{Float64}, rr::Vector{Float64}, a::Array{Float64, 3}, ca::Int, b::Array{Float64, 3}, cb::Int, L::Float64, M::Int)
+    checkbounds(d, 1:(3M)); checkbounds(rr, 1:M); checkbounds(a, 1:3, 1:M, ca); checkbounds(b, 1:3, 1:M, cb)
+    invL = inv(L)
+    oa, ob = 3M * (ca - 1), 3M * (cb - 1)
+    af, bf = vec(a), vec(b)
+    @inbounds @simd for k in 1:(3M) # bounds: checked above
+        d[k] = P.min_image_inv(af[oa + k] - bf[ob + k], L, invL)
+    end
+    @inbounds for j in 1:M # bounds: d has 3M entries
+        x, y, z = d[3j - 2], d[3j - 1], d[3j]
+        rr[j] = (x * x + y * y) + z * z
+    end
+    return nothing
+end
+d = zeros(192); rr2 = zeros(64)
+flat_separations!(d, rr2, a, 1, b, 2, 36.0, 64)
+P.worldline_separations!(sx, sy, sz, rr, a, 1, b, 2, 36.0, 64, 3)
+println("result\ttiming\tflat_separations! equals the package values\t", rr2 == rr)
+println("result\ttiming\tflat_separations!(M=64, dim 3)\tns=", ns_per_call(() -> flat_separations!(d, rr2, a, 1, b, 2, 36.0, 64), 20000))
+io = IOBuffer(); code_native(io, flat_separations!, (V, V, A3, Int, A3, Int, Float64, Int); debuginfo = :none)
+n = String(take!(io)); println("result\ttiming\tflat_separations! native\tymm=", count("ymm", n), " zmm=", count("zmm", n), " gathers=", count("vgather", n))
