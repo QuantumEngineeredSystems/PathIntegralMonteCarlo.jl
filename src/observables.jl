@@ -121,7 +121,7 @@ The estimator is the derivative of the sampled weight with the periodic images o
 (docs/derivations.md §9.1): on a configuration in which a link has an image that weighs, its sample differs from the
 centroid derivative of [`log_weight`](@ref)`(s; about = Centre.Centroids)` by a term that vanishes with the weight of
 the images and does not depend on the interaction. That term is no bias of the mean: for free bosons at the smallest
-admitted box, `L = 8√(2λτ)`, the estimate is within 0.2 % of the exact energy, where the term itself is 2 to 11 % of it.
+admitted box, `L = 8√(2λτ)`, the estimate is within 0.3 % of the exact energy, where the term itself is 2 to 11 % of it.
 
 Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the box side satisfies
 `L ≥ 8√(2λτ)` (so single-link periodic images have negligible weight), the external
