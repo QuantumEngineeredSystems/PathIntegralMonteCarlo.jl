@@ -469,6 +469,9 @@ function collect_partner_candidates!(
         ncand = fold_neighbor_cells(s, origin, k, 0) do acc, idx, dmin2, valD
             visit_partner_cell!(arrays, idx, dmin2, origin, slice_α, slack, sqrt(slack), pad, slots, L, invL, acc, valD)
         end
+        # the candidates in ascending label order, as the scan lists them: the partners, and the chain
+        # that draws one, do not depend on which path the cost decision took
+        ncand > 1 && insertion_sort!(s.work.near, ncand)
         return decide_partners!(s, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, ncand, n0)
     end
     n = n0
