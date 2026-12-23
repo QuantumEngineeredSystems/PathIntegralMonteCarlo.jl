@@ -1,7 +1,7 @@
 # Large-N cost of one chain at fixed density, single thread, public API only.
 #
 #   julia --project=. benchmark/large_n.jl <workload> <N> [therm=40] [sweeps=3] [repeats=5] [rmax=5.0] [cutoff=sf|hard]
-#   [chunks=8] [drift=1] [obs_repeats=5] [move_budget=20] [pd_rmax=5.0]
+#   [chunks=8] [drift=1] [obs_repeats=5] [move_budget=20] [pd_rmax=5.0] [step=<fixed Displace step>]
 #
 # Workloads:
 # - contact: the 2D contact gas of benchmark/scaling.jl, M = 20, β = 2, density 1/4, canonical moves.
@@ -62,6 +62,11 @@ function main(args)
             thermalise!(s, moves; steps = chunk * k)
             emit(workload, N, "extra_therm_sweeps", chunk)
         end
+    end
+    # `step` replaces the tuned `Displace` by one of that fixed step: the tuned step wanders with the
+    # configuration and the sweeps timed with it do not compare
+    if haskey(kv, "step")
+        moves = (Displace(parse(Float64, kv["step"])), Base.tail(moves)...)
     end
     emit(workload, N, "sampling_interval", sampling_interval(s))
     for (i, m) in enumerate(moves)
