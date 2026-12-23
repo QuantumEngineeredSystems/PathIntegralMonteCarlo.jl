@@ -53,7 +53,7 @@ const ENSEMBLES = (
 
 # One representative per prepared interaction type, as in the coverage matrix (the box of the two helium
 # interactions is 12 and not 9: at L = 8√(2λτ) the images of a link that the centroid virial leaves out weigh
-# e⁻⁸ of it; the one cell at 9 is the stated deviation `BROKEN_CELL`). `make` builds the interaction from the
+# e⁻⁸ of it; the one cell at 9 is the stated deviation `BROKEN_CELL`, a typical configuration where the images of the links weigh). `make` builds the interaction from the
 # parameter θ of `Parameter.Interaction` (`θ0` its value here), `nothing` where the type has none. `offset` is the
 # distance at which the arranged worldlines lie side by side, `reach` the distance within which a pair
 # acts and `contact` the distance that counts as near contact of a hard core (`Inf` without one). Impenetrable
@@ -184,6 +184,21 @@ function winding(s, L)
     return total ./ L
 end
 
+# The largest weight that the periodic images add to a link, relative to its minimum image: ln of the image sum
+# minus ln of the minimum-image Gaussian, over the links of the configuration. The centroid virial leaves the
+# images out (docs/derivations.md §9.1), so it equals the derivative of the weight only where this vanishes.
+function image_excess(s, L, λ)
+    x, next, τ, worst = positions(s), permutation(s), timestep(s), 0.0
+    for p in 1:nparticles(s), j in 1:nslices(s)
+        q, k = j < nslices(s) ? (p, j + 1) : (next[p], 1)
+        a, b = x[:, j, p], x[:, k, q]
+        Δ = b .- a
+        bare = -sum(abs2, Δ .- L .* round.(Δ ./ L)) / (4 * λ * τ)
+        worst = max(worst, torus_log_propagator(a, b, L, λ, τ) - bare)
+    end
+    return worst
+end
+
 # the longest link, in boxes
 function longest_link(s, L)
     x, next, best = positions(s), permutation(s), 0.0
@@ -211,6 +226,26 @@ function cycles_of(s)
     return cycles
 end
 
+# The first worldline as a bridge that returns to its start: its beads unwrapped along the minimum-image links,
+# then the net displacement removed linearly. The worldlines are copies of it, and a copy's link from the last
+# slice to the first slice of the next particle of a cycle is the difference of the two end beads of the bridge
+# plus the distance of the particles. Without the closure the end beads of a thermalised worldline are a few
+# link lengths apart, and that link is longer than any thermal one (up to 0.54 L in the helium cells), so that its
+# periodic images weigh in and the centroid virial, which leaves them out (docs/derivations.md §9.1), differs
+# from the weight by the images and not by anything of the interaction.
+function closed_bridge(w, L)
+    d, M = size(w)
+    b = copy(w)
+    for j in 2:M, a in 1:d
+        Δ = w[a, j] - w[a, j - 1]
+        b[a, j] = b[a, j - 1] + Δ - L * round(Δ / L)
+    end
+    for j in 1:M, a in 1:d
+        b[a, j] -= (j - 1) / (M - 1) * (b[a, M] - b[a, 1])
+    end
+    return b
+end
+
 # Worldline p is that of the first worldline displaced to a point of the layout. The particles of a cycle sit
 # on the corners of a regular polygon of side `offset` in the plane of the first two axes (on a line in one
 # dimension), in the order of the links, so that the link from the last to the first does not pass through
@@ -221,7 +256,7 @@ function lay_side_by_side!(s, offset, core)
     x = parent(positions(s))
     amplitude = 0.05 * (offset - core)
     d = size(x, 1)
-    anchor = copy(x[:, :, 1])
+    anchor = closed_bridge(x[:, :, 1], s.L)
     cursor = -offset
     for cycle in cycles_of(s)
         ℓ = length(cycle)
@@ -429,7 +464,7 @@ function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_syste
     record!(cell, "System", "pass")
     LAYOUTS[cell] = (
         n = nparticles(s), cycles = cycle_count(s), separation = smallest_separation(s, L), longest = longest_link(s, L),
-        winding = maximum(abs, winding(s, L)), spec = spec, L = L,
+        winding = maximum(abs, winding(s, L)), images = image_excess(s, L, spec.λ), spec = spec, L = L,
     )
     check_estimators!(cell, s, set, spec, pot)
     check_parameters!(cell, s, set, spec, pot, action, ensemble; N)
@@ -548,26 +583,6 @@ function check_broken_cell!()
     return sample(e.make(s), s), value, magnitude
 end
 
-# Deviations of an estimator from the derivative of the weight that the check finds and the package does not
-# yet explain, each a cell and a quantity with the measured size, tested with `@test_broken` so that a fix
-# turns the test into a failure to be removed from here. The centroid virial of a pair interaction
-# without pair_action_gradients (PrimitivePair) on a configuration with an exchange cycle: the oracle's flow
-# agrees with an independent one (the positions flowed and `log_weight` differenced, to 10⁻¹¹), and the
-# estimator deviates by 10⁻⁸ (Primitive) to 10⁻⁶ (TakahashiImada) of the largest term on a three-particle cycle
-# with two pairs in range, and by 4·10⁻² (-541.08 against -569.03, largest term 641.03) in the cell below, with
-# two cycles of two particles in a grand canonical box of 12. Under Primitive the interaction is smooth and
-# the effect is the smallest, so the cause is in how the estimator combines the flow of a cycle with the pair
-# term, not in the action.
-const KNOWN_DEVIATIONS = (
-    ("PrimitivePairInteraction", "NoPotential", "TakahashiImada", "GrandCanonical", "CentroidVirialEnergy"),
-)
-
-# The full product shows the same kind of deviation in the virial and the centroid virial of the two helium interactions,
-# wherever a pair is in range (the default cells' pairs are too, but only the exact cell above fails there): from 10⁻⁴
-# to 5·10⁻² of the largest term (for instance PrimitivePair, no potential, Primitive, grand canonical: 1.94 against
-# -2.86, largest term 80.5). These outcomes are `@test_broken`, and a pass in them is an ordinary pass.
-helium_virial(cell) = cell[1] in ("PrimitivePairInteraction", "PairPotentialInteraction") && cell[5] in ("VirialEnergy", "CentroidVirialEnergy")
-
 refusal_reason(outcome) = for (prefix, reason) in REFUSALS
     startswith(outcome, "refused: " * prefix) && return reason
 end
@@ -613,11 +628,7 @@ end
     end
     refusals = Dict{String, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)
-        if cell in KNOWN_DEVIATIONS
-            continue
-        elseif startswith(outcome, "fail") && helium_virial(cell)
-            @test_broken outcome == "pass"
-        elseif outcome == "pass"
+        if outcome == "pass"
             @test true
         elseif startswith(outcome, "refused: ")
             refusals[outcome] = get(refusals, outcome, 0) + 1
@@ -626,9 +637,6 @@ end
             @test outcome == "pass"
             @info "FAIL" cell outcome
         end
-    end
-    for cell in KNOWN_DEVIATIONS
-        @test_broken get(OUTCOMES, cell, "missing") == "pass"
     end
     # every cell of the default run is live: the package builds it and the arrangement exists
     if get(ENV, "PIMC_FULL_MATRIX", "0") != "1"
@@ -645,6 +653,8 @@ end
         get(lay.spec, :exchange, true) && !full && @test lay.cycles < lay.n
         @test lay.separation < min(lay.spec.reach, lay.L / 2)
         @test lay.separation <= lay.spec.contact
+        # the premise of the centroid virial: no link has an image that weighs
+        @test lay.images < 1.0e-9
     end
     # the images are non-negligible and the winding is not zero in the cell that is made for them
     for (cell, lay) in LAYOUTS
@@ -654,7 +664,7 @@ end
         bare = -link^2 / (4 * IMAGE_SPEC.λ * IMAGE_SPEC.β / M_CELL)
         @test torus_log_propagator([link, 0.0], [0.0, 0.0], lay.L, IMAGE_SPEC.λ, IMAGE_SPEC.β / M_CELL) - bare > 1.0e-3 * abs(bare) + 1.0e-2
     end
-    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for (o, n) in refusals if any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) refused_debt = sum(n for (o, n) in refusals if !any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) broken = count(p -> startswith(p.second, "fail") && (helium_virial(p.first) || p.first in KNOWN_DEVIATIONS), OUTCOMES) + 1 failed = count(p -> startswith(p.second, "fail") && !helium_virial(p.first) && !(p.first in KNOWN_DEVIATIONS), OUTCOMES)
+    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for (o, n) in refusals if any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) refused_debt = sum(n for (o, n) in refusals if !any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) broken = 1 failed = count(p -> startswith(p.second, "fail"), OUTCOMES)
     for (outcome, n) in sort!(collect(refusals); by = last, rev = true)
         @info "refusal ×$n: $outcome => $(refusal_reason(outcome))"
     end

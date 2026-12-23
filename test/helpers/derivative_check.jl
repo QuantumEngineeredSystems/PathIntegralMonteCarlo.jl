@@ -10,11 +10,19 @@
 # term, three orders under the tolerance. A tabulated interaction adds the error of its own table, so a
 # failure of the check at a tabulated interaction is a finding about the table and not about the
 # tolerance.
+#
+# The scale flows take a smaller step, `SCALE_STEP`. A cut-off interaction, even the shifted-force one whose
+# potential and force vanish continuously at `rmax`, has a second derivative that jumps there, so the weight
+# is C¹ and not smoother in the scale wherever a pair separation crosses `rmax` within the stencil
+# (|Δr| ≈ h r): the central difference then errs by about h times the jump, not h⁴, which is 3·10⁻⁵ to 6·10⁻⁵ of
+# the largest term at h = 5·10⁻³ in the helium cells. At h = 2·10⁻⁵ it is below 10⁻⁷ of it, and the rounding
+# error ε |ln W| / h stays below 10⁻⁸ in absolute value.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, Centre, copy_configuration!, observable_sample_and_derivative,
     action_parameter_derivative, prepare_interaction
 
 const DERIVATIVE_STEP = 5.0e-3
+const SCALE_STEP = 2.0e-5
 const DERIVATIVE_RTOL = 1.0e-6
 
 # Central difference of step h and h/2, combined to remove the h² term.
@@ -64,8 +72,8 @@ end
 function (D::Derivatives)(flow::Flow)
     return get!(D.memo, flow) do
         flow == TimeStep && return richardson(t -> weight(D; τ = t), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
-        flow == Scaling && return richardson(x -> weight(D; scale = x), 1.0, DERIVATIVE_STEP)
-        return richardson(x -> weight(D; scale = x, about = Centre.Centroids), 1.0, DERIVATIVE_STEP)
+        flow == Scaling && return richardson(x -> weight(D; scale = x), 1.0, SCALE_STEP)
+        return richardson(x -> weight(D; scale = x, about = Centre.Centroids), 1.0, SCALE_STEP)
     end
 end
 
