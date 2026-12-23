@@ -117,8 +117,15 @@ Because the kinetic energy cancels without scaling coordinates across the box bo
 in periodic systems ([`NoPotential`](@ref), [`OpticalLattice`](@ref)) as well as in traps,
 without requiring confinement or a large cloud margin.
 
-Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the box side satisfies
-`L ≥ 8√(2λτ)` (so single-link periodic images have negligible weight), the external
+A link of the stored path has a periodic image that weighs when it is near half the box. Given the positions on the
+torus the images of the links are independent, and the estimator is linear in the unwrapped links except for the squared
+winding. It therefore takes the mean over the images: each link at its mean and the variance of the images added to the
+squared winding (docs/derivations.md §9.1). This is exact in a box of any size for the external potential and the
+primitive pair potentials. Exact pair propagators need `L ≥ 8√(2λτ)` of the [`System`](@ref); their pair weight is
+discontinuous at a link of half the box, which leaves a boundary term that is below `3·10⁻⁴` of the energy at that box
+(docs/derivations.md §9.1). Where no image weighs, the minimum-image unwrapping is used, at its cost.
+
+Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the external
 potential implements its gradient ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), and the
 interaction is either absent, a smooth primitive pair potential implementing
 [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), or
@@ -137,6 +144,7 @@ struct CentroidVirialEnergy{A <: BinningAccumulator, B <: AbstractArray{Bool}, F
     delta::F3
     pos::F1
     mean_u::F1
+    links::F1
     window::Int
 end
 
@@ -149,6 +157,7 @@ function CentroidVirialEnergy(s::System; window::Integer = 0)
         zeros(s.dim, s.M, cap),
         zeros(s.dim),
         zeros(s.dim),
+        zeros(2 * s.M),
         w,
     )
     check_observable(e, s)
@@ -191,10 +200,8 @@ function check_observable(e::CentroidVirialEnergy, s::System)
     (e.window == 0 || 1 <= e.window <= s.M) ||
         throw(ArgumentError("CentroidVirialEnergy window must be 0 (full cycle) or in 1:$(s.M), got $(e.window)"))
     size(e.delta, 1) == s.dim && size(e.delta, 2) == s.M && size(e.delta, 3) >= capacity(s) &&
-        length(e.visited) >= capacity(s) && length(e.pos) == s.dim && length(e.mean_u) == s.dim ||
+        length(e.visited) >= capacity(s) && length(e.pos) == s.dim && length(e.mean_u) == s.dim && length(e.links) == 2 * s.M ||
         throw(ArgumentError("CentroidVirialEnergy was built for a different dimension, bead count or capacity"))
-    Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)
-    s.L >= Lmin || throw(ArgumentError("the box side L = $(s.L) is too small for the centroid virial estimator at τ = $(s.τ): L must be at least $(PAIR_PROPAGATOR_BOX)√(2λτ) = $Lmin"))
     has_gradient(s.potential) || throw(ArgumentError("the centroid virial estimator needs the gradient of the potential (has_gradient is false)"))
     !interacting(s.interaction) || has_centroid_virial_gradient(s.interaction) ||
         throw(ArgumentError("the centroid virial estimator needs a smooth primitive pair potential with pair_gradient (has_gradient is false), an anisotropic interaction with pair_value_and_gradient_vec (has_vector_gradient is false), or an exact pair propagator with pair_action_gradients (has_pair_action_gradients is false)"))
@@ -796,12 +803,47 @@ function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, 
     return total
 end
 
+# One coordinate of the link from bead (p, j) to its successor (p′, j′) as the centroid virial needs it: the mean and
+# the variance of the unwrapped link Δ + nL over the images n that the weight of the link gives it
+# (docs/derivations.md §9.1). Given the positions on the torus the images of different links are independent, and the
+# estimator is linear in the unwrapped links except for the squared winding, so its conditional expectation takes the
+# mean link in place of the minimum-image one and adds the variance to the squared winding. A link shorter than `g.radius`
+# has no image that weighs: its mean is the minimum-image link and its variance zero. With `Val(false)` every link is
+# taken at its minimum image, which is exact when the longest of them is shorter than `g.radius`.
+Base.@propagate_inbounds link_mean_variance(::Val{false}, r, d::Int, p′::Int, j′::Int, p::Int, j::Int, g::LinkImages) =
+    (min_image(r[d, j′, p′] - r[d, j, p], g.L), 0.0)
+Base.@propagate_inbounds function link_mean_variance(::Val{true}, r, d::Int, p′::Int, j′::Int, p::Int, j::Int, g::LinkImages)
+    Δ = min_image(r[d, j′, p′] - r[d, j, p], g.L)
+    abs(Δ) < g.radius && return Δ, 0.0
+    return image_link(g, Δ)
+end
+
+# the longest minimum-image link of the pass that takes every link at its minimum image
+@inline note_reach(::Val{false}, reach::Float64, m::Float64) = ifelse(abs(m) > reach, abs(m), reach)
+@inline note_reach(::Val{true}, reach::Float64, m::Float64) = reach
+
+# the variance of the pass that takes every link at its minimum image is zero
+@inline add_variance(::Val{false}, total::Float64, v::Float64) = total
+@inline add_variance(::Val{true}, total::Float64, v::Float64) = total + v
+@inline hold_variance!(::Val{false}, ring, i::Int, v::Float64) = nothing
+@inline hold_variance!(::Val{true}, ring, i::Int, v::Float64) = (ring[i] = v; nothing)
+
 # Single-pass O(N M) windowed centroid deviations δR_{p,j}^{(W)} = R_{p,j} - (1/W) Σ_{m=0}^{W-1} R_{p,j+m}
 # and kinetic term dN/(2Wτ) - Σ_{p,j} (R_{p,j+W} - R_{p,j})·(R_{p,j+1} - R_{p,j})/(4λWτ²M)
-# for a fixed window 1 ≤ W ≤ M along permutation cycles.
+# for a fixed window 1 ≤ W ≤ M along permutation cycles. Every link is taken at its minimum image when no link is
+# long enough for another image to weigh, and at its mean over the images otherwise (`link_mean_variance`).
 function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
+    g = LinkImages(s.L, 1 / (4 * s.λ * s.τ))
+    if typical_links_vanish(g)
+        kinetic, reach = window_kinetic!(e, s, W, Val(false), g)
+        reach < g.radius && return kinetic
+    end
+    return first(window_kinetic!(e, s, W, Val(true), g))
+end
+
+function window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int, mode, g::LinkImages)
     n = nparticles(s)
-    n == 0 && return 0.0
+    n == 0 && return 0.0, 0.0
     dim, M, L, λ, τ = s.dim, s.M, s.L, s.λ, s.τ
     visited, delta = e.visited, e.delta
     checkbounds(delta, 1:dim, 1:M, 1:n)
@@ -811,7 +853,10 @@ function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
     @inbounds for p in 1:n
         visited[p] = false
     end
+    ring = e.links
+    checkbounds(ring, 1:(2 * M))
     t2_sum = 0.0
+    reach = 0.0
     @inbounds for p0 in 1:n
         visited[p0] && continue
         p = p0
@@ -825,38 +870,61 @@ function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
             u_head = 0.0
             win_sum = 0.0
             ph, jh = p0, 1
-            for _ in 1:W
+            # The first W links, held until the tail reaches them. The head link of every later step is held
+            # in the slot of the link that the tail has just used, so each link is evaluated once, bar the W
+            # that the head meets again as it wraps round the cycle.
+            for k in 1:W
                 win_sum += u_head
                 ph′, jh′ = successor(s, ph, jh)
-                u_head += min_image(s.r[d, jh′, ph′] - s.r[d, jh, ph], L)
+                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, g)
+                reach = note_reach(mode, reach, m)
+                ring[k] = m
+                hold_variance!(mode, ring, M + k, v)
+                u_head += m
                 ph, jh = ph′, jh′
             end
             pt, jt = p0, 1
+            slot = 1
             while true
                 pt′, jt′ = successor(s, pt, jt)
-                v1 = min_image(s.r[d, jt′, pt′] - s.r[d, jt, pt], L)
+                v1, var1 = ring[slot], ring[M + slot]
                 vW = u_head - u_tail
-                t2_sum += vW * v1
+                # the window starts with this link, so the mean of vW v1 adds the variance of v1
+                t2_sum = add_variance(mode, t2_sum + vW * v1, var1)
                 delta[d, jt, pt] = u_tail - win_sum * invW
                 win_sum += u_head - u_tail
                 u_tail += v1
                 ph′, jh′ = successor(s, ph, jh)
-                u_head += min_image(s.r[d, jh′, ph′] - s.r[d, jh, ph], L)
+                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, g)
+                reach = note_reach(mode, reach, m)
+                ring[slot] = m
+                hold_variance!(mode, ring, M + slot, v)
+                u_head += m
+                slot = slot == W ? 1 : slot + 1
                 pt, jt = pt′, jt′
                 ph, jh = ph′, jh′
                 pt == p0 && jt == 1 && break
             end
         end
     end
-    return dim * n / (2 * W * τ) - t2_sum / (4 * λ * W * τ^2 * M)
+    return dim * n / (2 * W * τ) - t2_sum / (4 * λ * W * τ^2 * M), reach
 end
 
 # Unwrap every permutation cycle of `s`, fill `e.delta` with the centroid deviations
 # δR_{p,j} = u_{p,j} - ū_C (or δR_{p,j}^{(W)} when e.window > 0), and return the kinetic term.
 function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
     e.window > 0 && return centroid_window_kinetic!(e, s, e.window)
+    g = LinkImages(s.L, 1 / (4 * s.λ * s.τ))
+    if typical_links_vanish(g)
+        kinetic, reach = cycle_kinetic!(e, s, Val(false), g)
+        reach < g.radius && return kinetic
+    end
+    return first(cycle_kinetic!(e, s, Val(true), g))
+end
+
+function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, g::LinkImages)
     n = nparticles(s)
-    n == 0 && return 0.0
+    n == 0 && return 0.0, 0.0
     dim, M, L, β, λ = s.dim, s.M, s.L, s.β, s.λ
     visited, delta, pos, mean_u = e.visited, e.delta, e.pos, e.mean_u
     checkbounds(delta, 1:dim, 1:M, 1:n)
@@ -868,6 +936,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
         visited[p] = false
     end
     kinetic = 0.0
+    reach = 0.0
     @inbounds for p0 in 1:n
         visited[p0] && continue
         for d in 1:dim
@@ -875,6 +944,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
         end
         p = p0
         l = 0
+        spread = 0.0
         while true
             visited[p] = true
             l += 1
@@ -884,18 +954,24 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
                 end
                 p′, j′ = successor(s, p, j)
                 for d in 1:dim
-                    pos[d] += min_image(s.r[d, j′, p′] - s.r[d, j, p], L)
+                    m, v = link_mean_variance(mode, s.r, d, p′, j′, p, j, g)
+                    pos[d] += m
+                    spread = add_variance(mode, spread, v)
+                    reach = note_reach(mode, reach, m)
                 end
             end
             p = s.next[p]
             p == p0 && break
         end
-        # Snap total unwrapped displacement to an exact integer multiple of L to avoid drift.
-        w2 = 0.0
+        # The total unwrapped displacement W_C L. Without images it is an integer multiple of L, snapped to
+        # remove the drift of the sum. With images the links are means over them and the squared winding has
+        # the variance of the images added: ⟨|W_C L|²⟩ = |Σ mean links|² + Σ variances.
+        w2 = spread
         for d in 1:dim
-            wl = L * round(pos[d] / L)
-            pos[d] = wl
-            w2 += wl^2
+            if spread == 0.0
+                pos[d] = L * round(pos[d] / L)
+            end
+            w2 += pos[d]^2
             mean_u[d] = 0.0
         end
         kinetic += dim / (2 * β) - w2 / (4 * λ * β^2 * l)
@@ -932,7 +1008,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
             p == p0 && break
         end
     end
-    return kinetic
+    return kinetic, reach
 end
 
 function centroid_virial_energy(e::CentroidVirialEnergy, s::System)
