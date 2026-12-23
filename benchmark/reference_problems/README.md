@@ -24,7 +24,7 @@ julia --project=test benchmark/reference_problems/lieb_liniger.jl mode=summary f
 ```
 
 `mode=table` lists the 28 cases (N = 2, 4, 8, γ = 0.1 to 100, a ladder M = 32, 64, 128 for N > 2),
-`mode=trotter` the τ ladder of N = 4, γ = 10. Output columns:
+`mode=trotter` the τ ladder of N = 4, γ = 10, `mode=winding` the winding sectors at γ = 100, `mode=exact` the exact values. Output columns:
 `N γ g L β M steps seed energy error n_eff exact ground pull moves`. The error includes
 the autocorrelation (`estimate`); `mode=summary` pools chains of one case and fits
 E(τ) = E∞ + a τ² over the ladder.

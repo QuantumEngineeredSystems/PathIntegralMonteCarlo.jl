@@ -14,6 +14,7 @@ include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "luttinger.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger_bethe.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger_ed.jl"))
 
 @testset "Units: g, λ and c" begin
     # First-order perturbation theory in g, in the units of `System`: ⟨H⟩ = g N(N - 1)/(2L) for
@@ -31,6 +32,13 @@ include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger_bethe.jl"))
     @test ring_gas_ground_energy(5, 4.0, 3.0; λ = 1.0) ≈ 2 * ring_gas_ground_energy(5, 4.0, 1.5; λ = 0.5) rtol = 1.0e-13
     # the package's own kinetic scale: two particles at g = 0, the free ground state energy 0
     @test ring_gas_ground_energy(2, 3.0, 1.0e-12) < 1.0e-11
+    # the reference is for a repulsive interaction: an attractive or vanishing g is refused where it enters
+    for g in (0.0, -1.0)
+        @test_throws ArgumentError ring_gas_ground_energy(3, 3.0, g)
+        @test_throws ArgumentError ring_gas(3, 2.0, 3.0, g)
+        @test_throws ArgumentError ring_gas_sectors(3, 2.0, 3.0, g)
+        @test_throws ArgumentError bethe_rapidities([-1.0, 0.0, 1.0], 3.0, g)
+    end
 end
 
 @testset "Ground state: Tonks-Girardeau, thermodynamic limit, two bodies" begin
@@ -44,7 +52,9 @@ end
     # finite-N error is O(1/N²), removed by Richardson extrapolation from N = 100 and 200.
     for γ in (0.1, 1.0, 10.0, 100.0)
         f(N) = ring_gas_ground_energy(N, Float64(N), 2 * 0.5 * γ; λ = 0.5) / N / 0.5
-        @test (4f(200) - f(100)) / 3 ≈ lieb_liniger_bethe(γ).e rtol = 1.0e-6
+        e = lieb_liniger_bethe(γ).e
+        @test (4f(200) - f(100)) / 3 ≈ e rtol = 1.0e-6
+        @test (f(100) - e) / (f(200) - e) ≈ 4 rtol = 0.01
     end
     # two bodies: the relative-momentum equation of `ring_pair`, an independent solver, in energy and in Z
     for (g, β, L, λ) in ((2.0, 1.0, 4.0, 0.5), (0.3, 2.0, 5.0, 0.5), (5.0, 1.5, 3.0, 0.5), (2.0, 1.0, 4.0, 1.0))
@@ -65,6 +75,34 @@ end
     # the thermal correction is not negligible at the β of the table, and goes to zero at large β
     @test ring_gas(4, 2.0, 4.0, 1.0).energy - ring_gas_ground_energy(4, 4.0, 1.0) > 0.05
     @test ring_gas(4, 30.0, 4.0, 1.0).energy ≈ ring_gas_ground_energy(4, 4.0, 1.0) rtol = 1.0e-9
+end
+
+# N = 3 at finite coupling against a method that shares nothing with the Bethe equations: exact
+# diagonalisation in a plane-wave basis, extrapolated in its cutoff (the error of a contact
+# interaction is a/n + b/n², and 1.4·10⁻⁶ and 1.6·10⁻⁵ remain at nmax = 10, g = 1 and 10).
+@testset "Three bosons: Bethe ansatz against plane-wave diagonalisation" for g in (1.0, 10.0)
+    @test plane_wave_extrapolated(3, 2.0, 3.0, g, 10) ≈ ring_gas(3, 2.0, 3.0, g).energy rtol = 5.0e-5
+end
+
+# The winding sectors from the twisted Bethe equations (θ added to every Iⱼ, Fourier transform over θ).
+@testset "Winding sectors of the exact ensemble" begin
+    for (N, g) in ((3, Inf), (3, 100.0), (6, 100.0))
+        r = ring_gas_sectors(N, 2.0, Float64(N), g)
+        @test r.full ≈ ring_gas(N, 2.0, Float64(N), g).energy rtol = 1.0e-12
+        @test sum(r.probability) ≈ 1 atol = 1.0e-8
+        @test r.probability ≈ reverse(r.probability)
+        @test r.w2 ≈ sum(W^2 * p for (W, p) in zip(r.windings, r.probability)) rtol = 1.0e-12
+        @test r.confined > r.full   # the sector W = 0 alone is hotter
+    end
+    # the numbers of ADR 0125: N = 6, γ = 100, β = 2
+    r = ring_gas_sectors(6, 2.0, 6.0, 100.0)
+    @test r.probability[r.windings .== 1][1] ≈ 0.15351 atol = 2.0e-5
+    @test r.w2 ≈ 0.32062 atol = 2.0e-5
+    @test r.confined ≈ 9.48674 atol = 2.0e-5
+    @test r.full ≈ 9.2439 atol = 2.0e-5
+    # free fermions on a ring have the same sectors at g = Inf and at g = 10⁴ to the accuracy of c⁻¹
+    t = ring_gas_sectors(3, 2.0, 3.0, 1.0e4)
+    @test t.w2 ≈ ring_gas_sectors(3, 2.0, 3.0, Inf).w2 rtol = 1.0e-3
 end
 
 # One chain at density N/L = 1 and λ = 1/2 (γ = g), measured with the centroid virial energy,
@@ -89,16 +127,25 @@ end
     @test !agrees(E, ring_gas(N, β, Float64(N), g / 2).energy)
 end
 
-# Three or more bosons: the pair-product action has a three-body error of order τ², which is
-# 2·10⁻³ of E at τ = 1/16, N = 4, γ = 10 and far below the error here; ADR 0125 and
-# benchmark/reference_problems/lieb_liniger.jl measure it. The worm moves are used because
-# canonical_moves do not reach the cyclic-permutation sector of strongly coupled bosons
-# on a ring for N ≥ 6 (ADR 0125).
-@testset "Strongly coupled bosons on a ring, worm moves: N = $N, γ = $g" for (N, g, seed, steps) in ((3, 10.0, 72, 1_000_000), (6, 100.0, 73, 3_000_000))
-    β, M = 2.0, 32
-    E, T = reference_chain(N, g, β, M, worm_moves, seed; steps)
-    exact = ring_gas(N, β, Float64(N), g).energy
-    @info "Lieb-Liniger reference, N = $N, γ = $g" exact E T
-    @test agrees(E, exact)
-    @test agrees(T, exact)
+# Three hard-core bosons on a ring, ρ = 1, β = 1, M = 16 (τ = 1/16). In one dimension every
+# permutation but the identity and the cyclic one has crossing worldlines, of zero weight at a
+# hard core, so `canonical_moves` never leave the winding sector W = 0 and sample its energy,
+# which lies above the canonical one by 0.49; `worm_moves` sample all sectors (ADR 0125).
+# The pair-product three-body error at τ = 1/16 is far below the errors here.
+@testset "Winding sectors: three hard-core bosons, $name moves" for (name, build, seed) in (("canonical", canonical_moves, 74), ("worm", worm_moves, 75))
+    β, M, L = 1.0, 16, 3.0
+    exact = ring_gas_sectors(3, β, L, Inf)
+    s = System(NoPotential(), HardRodInteraction(0); N = 3, M, β, L, λ = 0.5, dim = 1, seed)
+    E, W = ThermodynamicEnergy(s), WindingNumber(s)
+    sample!(s, build(s), (E, W); steps = 1_000_000)
+    @info "three hard-core bosons, $name moves" exact.full exact.confined exact.w2 estimate(E) estimate(W)
+    if name == "canonical"
+        @test estimate(W).mean < 1.0e-6                       # never winds
+        @test agrees(estimate(E), exact.confined)            # the energy of the sector W = 0
+        @test !agrees(estimate(E), exact.full)
+    else
+        @test agrees(estimate(W), exact.w2)
+        @test agrees(estimate(E), exact.full)
+        @test !agrees(estimate(E), exact.confined)
+    end
 end
