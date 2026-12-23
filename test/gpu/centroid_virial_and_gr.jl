@@ -15,9 +15,9 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     # 1. Periodic 2D OpticalLattice (Primitive and TakahashiImada), in a large box and in a box of eight link widths,
     # where the images of the links weigh and the estimator takes the mean over them, full cycle and window 2
     for (V_lat, M, β, L) in (
-            (OpticalLattice(2.0, lattice_angles(1)), 8, 1.0, 8.0),
-            (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 3, 0.75, 4.0),
-        ), action in (Primitive(), TakahashiImada())
+                (OpticalLattice(2.0, lattice_angles(1)), 8, 1.0, 8.0),
+                (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 3, 0.75, 4.0),
+            ), action in (Primitive(), TakahashiImada())
         s_h = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
         s_1 = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
         s_w = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
