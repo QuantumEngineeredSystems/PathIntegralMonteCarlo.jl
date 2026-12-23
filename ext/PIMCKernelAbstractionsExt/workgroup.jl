@@ -170,81 +170,9 @@ end
 end
 
 # The lane primitives of src/lanes.jl for the lanes of a workgroup (ADR 0136). Lane 1 is the
-# leading lane. A workgroup of one lane is `Solo`: no primitive has a barrier.
-#
-# `SPLIT_TERMS` is the number of terms of a sum from which the lanes split it. Below it lane 1
-# adds the sum alone, in the same order, with no barrier. It is the cost of the barriers of a
-# split sum against the cost of the terms on the CPU backend of KernelAbstractions (ADR 0136,
-# measured); a device backend has another cost and carries its own value, not measured yet.
-const SPLIT_TERMS = 128
-@inline split_terms(::WorkgroupScratch) = SPLIT_TERMS
-
-@inline function PathIntegralMonteCarlo.lane_for(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
-    for i in wg.lane:W:n
-        @inline f(i)
-    end
-    W > 1 && @synchronize()
-    return nothing
-end
-
-# Lane `l` of the `W` evaluates the partial sums `v ≡ l (mod W)` into `smem[v]` and halves them
-# as `Solo` does. The halving levels `k ≥ W` pair `v` with `v + k ≡ v (mod W)`, entries of the
-# same lane, so they need no barrier; the levels `k < W` cross lanes. The result is bit-identical
-# to `Solo`, with `log2(W) + 2` barriers whatever the number of terms.
-@inline function lane_reduce(f::F, wg::WorkgroupScratch{W}, total::Int) where {F, W}
-    V = PathIntegralMonteCarlo.lane_count(total)
-    smem = wg.smem
-    for v in wg.lane:W:V
-        t = 0.0
-        for idx in v:V:total
-            t += @inline(f(idx))
-            t == -Inf && break
-        end
-        # bounds: v ∈ 1:V ≤ MAX_LANES, and smem has 2 * MAX_LANES entries
-        @inbounds smem[v] = t
-    end
-    k = V >> 1
-    while k >= W
-        for v in wg.lane:W:k
-            # bounds: v + k ≤ V ≤ MAX_LANES
-            @inbounds smem[v] += smem[v + k]
-        end
-        k >>= 1
-    end
-    @synchronize()
-    while k >= 1
-        for v in wg.lane:W:k
-            # bounds: v + k ≤ V ≤ MAX_LANES
-            @inbounds smem[v] += smem[v + k]
-        end
-        @synchronize()
-        k >>= 1
-    end
-    @inbounds res = smem[1] # bounds: V ≥ 1
-    @synchronize()
-    return res
-end
-
-# The half of `smem` that the leading lane uses for a sum it adds alone, apart from the half that
-# `lane_reduce` uses, so that the other lanes may run ahead into a split sum.
-@inline serial_partials(wg::WorkgroupScratch) = view(wg.smem, (PathIntegralMonteCarlo.MAX_LANES + 1):(2 * PathIntegralMonteCarlo.MAX_LANES))
-
-@inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
-    n < 1 && return 0.0
-    if W == 1 || n < split_terms(wg)
-        return (W == 1 || wg.lane == 1) ? PathIntegralMonteCarlo.ordered_sum(f, serial_partials(wg), n) : 0.0
-    end
-    return lane_reduce(f, wg, n)
-end
-
-@inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch{W}, m::Int, n::Int) where {F, W}
-    (m < 1 || n < 1) && return 0.0
-    if W == 1 || m * n < split_terms(wg)
-        return (W == 1 || wg.lane == 1) ? PathIntegralMonteCarlo.ordered_sum(f, serial_partials(wg), m, n) : 0.0
-    end
-    return lane_reduce(idx -> @inline(@inline(f((idx - 1) ÷ n + 1))((idx - 1) % n + 1)), wg, m * n)
-end
-
+# leading lane: it runs what a move does in a `once`, including its sums (through `Solo`, which
+# the lane builds from its system), and the other lanes wait at the next `share` or barrier. A
+# workgroup of one lane is `Solo`: no primitive has a barrier.
 @inline broadcast_value(wg::WorkgroupScratch, v::Int) = lane_broadcast(wg, v)
 @inline broadcast_value(wg::WorkgroupScratch, v::Float64) = lane_broadcast(wg, v)
 @inline broadcast_value(wg::WorkgroupScratch, v::Bool) = lane_broadcast(wg, v)
@@ -296,192 +224,6 @@ end
     return wg_logsumexp(wg, lw, n, local_max, write_exp)
 end
 
-function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
-    lane = wg.lane
-    N = PathIntegralMonteCarlo.nparticles(s)
-    if N < 1
-        if lane == 1
-            PathIntegralMonteCarlo.record!(move.stats, false)
-            tune && PathIntegralMonteCarlo.tune!(move, s)
-        end
-        return nothing
-    end
-    w = s.work
-    M = s.M
-    ncycle = 0
-    lr = 0.0
-    δ = 0.0
-    if lane == 1
-        p = rand(PathIntegralMonteCarlo.choice_stream(s), 1:N)
-        ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, p, true)
-        for d in 1:s.dim
-            # bounds: d ∈ 1:s.dim on w.shift
-            @inbounds w.shift[d] = move.step[] * (2 * PathIntegralMonteCarlo.uniform(s.rng) - 1)
-        end
-        # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, d ∈ 1:s.dim on System arrays
-        @inbounds for c in 1:ncycle, j in 1:M
-            pc = w.cycle[c]
-            for d in 1:s.dim
-                x = PathIntegralMonteCarlo.wrap(s.r[d, j, pc] + w.shift[d], s.L)
-                w.point[d] = x
-                w.moved_cycle[d, j, c] = x
-            end
-            v = PathIntegralMonteCarlo.bead_potential(s, w.point, j)
-            w.pot_cycle[j, c] = v
-            PathIntegralMonteCarlo.bead_present(s, pc, j) && (lr -= s.τ * (v - s.pot[j, pc]))
-        end
-        lr += PathIntegralMonteCarlo.force_change_shifted(s, ncycle)
-        δ = sqrt(PathIntegralMonteCarlo.sum_abs2(w.shift))
-    end
-    (ncycle,), (logratio, δ) = lane_broadcast(wg, (ncycle,), (lr, δ))
-
-    if PathIntegralMonteCarlo.interacting(s.interaction)
-        cached = PathIntegralMonteCarlo.pair_cached(s)
-        use_cells = PathIntegralMonteCarlo.cells_active(s)
-        jc = PathIntegralMonteCarlo.centre_slice(s)
-        local_sum = 0.0
-        for c in 1:ncycle
-            # bounds: c ∈ 1:ncycle ≤ N
-            @inbounds p = w.cycle[c]
-            c′ = c == ncycle ? 1 : c + 1
-            if cached
-                if lane == 1
-                    if use_cells
-                        PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
-                        n_raw = w.nnear[]
-                    else
-                        n_raw = N
-                    end
-                    # bounds: each partner q ∉ cycle is added at most once, so npartners[c] ≤ N - 1
-                    @inbounds begin
-                        w.npartners[c] = 0
-                        for k in 1:n_raw
-                            q = use_cells ? w.near[k] : k
-                            (w.incycle[q] || PathIntegralMonteCarlo.apart(s, p, q, δ)) && continue
-                            w.npartners[c] += 1
-                            w.partners[w.npartners[c], c] = q
-                        end
-                    end
-                end
-                @synchronize()
-                @inbounds n_cand = w.npartners[c] # bounds: c ∈ 1:ncycle ≤ N
-            elseif use_cells
-                c > 1 && @synchronize()
-                if lane == 1
-                    PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
-                end
-                @synchronize()
-                n_cand = w.nnear[]
-            else
-                n_cand = N
-            end
-            if local_sum != -Inf
-                total_items = n_cand * M
-                # bounds: k ∈ 1:n_cand, j ∈ 1:M, q ∈ 1:N
-                @inbounds for idx in lane:W:total_items
-                    k = (idx - 1) ÷ M + 1
-                    j = idx - (k - 1) * M
-                    q = cached ? w.partners[k, c] : (use_cells ? w.near[k] : k)
-                    !cached && (w.incycle[q] || PathIntegralMonteCarlo.apart(s, p, q, δ)) && continue
-                    if !(PathIntegralMonteCarlo.link_present(s, p, j) && PathIntegralMonteCarlo.link_present(s, q, j))
-                        cached && (w.pair_trial[q, j, c] = 0.0)
-                        continue
-                    end
-                    j′, cj′ = j < M ? (j + 1, c) : (1, c′)
-                    q′, _ = PathIntegralMonteCarlo.successor(s, q, j)
-                    a, a′ = view(w.moved_cycle, :, j, c), view(w.moved_cycle, :, j′, cj′)
-                    b, b′ = view(s.r, :, j, q), view(s.r, :, j′, q′)
-                    u = PathIntegralMonteCarlo.pair_link(s, a, a′, b, b′, j)
-                    if u == -Inf
-                        local_sum = -Inf
-                        break
-                    end
-                    cached && (w.pair_trial[q, j, c] = u)
-                    u_old = if cached
-                        s.pairs[q, p, j]
-                    else
-                        p′, _ = PathIntegralMonteCarlo.successor(s, p, j)
-                        PathIntegralMonteCarlo.pair_link(s, view(s.r, :, j, p), view(s.r, :, j′, p′), b, b′, j)
-                    end
-                    local_sum += u - u_old
-                end
-            end
-        end
-
-        if ncycle > 1
-            cached && @synchronize()
-            ε = PathIntegralMonteCarlo.shift_rounding(s, move.step[])
-            # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M
-            @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
-                p, q = w.cycle[c], w.cycle[e]
-                PathIntegralMonteCarlo.apart(s, p, q, ε) && continue
-                c′, e′ = c + 1, e == ncycle ? 1 : e + 1
-                if cached && lane == 1
-                    w.npartners[c] += 1
-                    w.partners[w.npartners[c], c] = q
-                    w.npartners[e] += 1
-                    w.partners[w.npartners[e], e] = p
-                end
-                if local_sum != -Inf
-                    for j in lane:W:M
-                        if !(PathIntegralMonteCarlo.link_present(s, p, j) && PathIntegralMonteCarlo.link_present(s, q, j))
-                            if cached
-                                w.pair_trial[q, j, c] = 0.0
-                                w.pair_trial[p, j, e] = 0.0
-                            end
-                            continue
-                        end
-                        j′, cj′, ej′ = j < M ? (j + 1, c, e) : (1, c′, e′)
-                        u = PathIntegralMonteCarlo.pair_link(
-                            s, view(w.moved_cycle, :, j, c), view(w.moved_cycle, :, j′, cj′),
-                            view(w.moved_cycle, :, j, e), view(w.moved_cycle, :, j′, ej′), j,
-                        )
-                        if u == -Inf
-                            local_sum = -Inf
-                            break
-                        end
-                        if cached
-                            w.pair_trial[q, j, c] = u
-                            w.pair_trial[p, j, e] = u
-                            u_old = s.pairs[q, p, j]
-                        else
-                            p′, _ = PathIntegralMonteCarlo.successor(s, p, j)
-                            q′, _ = PathIntegralMonteCarlo.successor(s, q, j)
-                            u_old = PathIntegralMonteCarlo.pair_link(
-                                s, view(s.r, :, j, p), view(s.r, :, j′, p′),
-                                view(s.r, :, j, q), view(s.r, :, j′, q′), j,
-                            )
-                        end
-                        local_sum += u - u_old
-                    end
-                end
-            end
-        end
-        logratio += wg_sum(wg, local_sum)
-    end
-
-    if lane == 1
-        accepted = PathIntegralMonteCarlo.metropolis(s.rng, logratio)
-        if accepted
-            # bounds: c ∈ 1:ncycle ≤ N
-            @inbounds for c in 1:ncycle
-                pc = w.cycle[c]
-                PathIntegralMonteCarlo.move_worldline!(s, pc, view(w.moved_cycle, :, :, c), view(w.pot_cycle, :, c))
-                PathIntegralMonteCarlo.commit_worldline_pairs!(s, pc, c)
-            end
-        end
-        PathIntegralMonteCarlo.finish_force_proposal!(s, accepted)
-        PathIntegralMonteCarlo.clear_cycle!(w, ncycle)
-        PathIntegralMonteCarlo.record!(move.stats, accepted)
-        tune && PathIntegralMonteCarlo.tune!(move, s)
-    end
-    return nothing
-end
-
-# Parallel pair action (or action change when `subtract_old` is true) of `m` proposed links in
-# `window[:, 1:(m+1)]` against `w.near[1:w.nnear[]]`, writing layer 1 of `pair_trial` when
-# `pair_cached(s)` holds. When `skip_self` is true, link `i` sits on `(p, j) = chain_bead(s, p0, j0 + i - 1)`
-# and skips `p`; when false (new worldline), link `i` sits on `mod1(j0 + i - 1, M)` and skips none.
 @inline function wg_window_pairs!(
         s, window::AbstractMatrix{Float64}, p0::Int, j0::Int, m::Int,
         skip_self::Bool, subtract_old::Bool, wg::WorkgroupScratch{W},
@@ -1550,11 +1292,13 @@ end
 end
 
 # A move written against the lane primitives runs as it is, with the workgroup as its context.
-@inline function step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
+@inline function step_lanes!(move, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
     PathIntegralMonteCarlo.step!(move, s, tune, wg)
     W > 1 && @synchronize()
     return nothing
 end
+@inline step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
+@inline step_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
 
 @inline select_and_step_wg!(::Tuple{}, ::Tuple{}, ::Float64, s, ::Bool, ::WorkgroupScratch) = nothing
 @inline function select_and_step_wg!(moves::Tuple, cumulative::Tuple, u::Float64, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
@@ -1577,7 +1321,7 @@ end
 @kernel function move_workgroup_kernel!(b, cumulative, steps::Int, tune::Bool, ::Val{W}, ::Val{MTR}, ::Val{EC}) where {W, MTR, EC}
     c = @index(Group, Linear)
     lane = @index(Local, Linear)
-    smem = @localmem Float64 (2 * PathIntegralMonteCarlo.MAX_LANES,)   # holds the partial sums of `lane_sum`: a half for a split sum, a half for the leading lane
+    smem = @localmem Float64 (W,)
     imem = @localmem Int (EC ? W : 1,)
     iscratch = @localmem Int (8,)
     fscratch = @localmem Float64 (4,)
