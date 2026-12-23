@@ -109,7 +109,8 @@ The decision is made per query from the structure alone, in units of one worldli
 costs `slot_cost`, 2 by default. The cells are the window of the global
 largest worldline bound; the slots are those counted in the window of the reach alone (a cell of
 compact worldlines is rejected by its own bound before its slots are read), so a dense core of a
-non-uniform system counts as it is.
+non-uniform system counts as it is (the count is skipped when four times the mean occupancy is
+still cheaper than the scan).
 
 A cell at offset `off` cells from the cell of `point` is at least `(off - 1)` cell widths `w` away
 from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead within
@@ -125,8 +126,11 @@ from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worl
     k0 = floor(Int, min(Float64(reach) * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     box(kk) = min(2kk + 1, nc)^s.dim
     cost_cells = 2.0 * box(k)
-    # the mean occupancy first, which rules out most scans without touching the grid
-    cost_cells + slot_cost * box(k0) * (N / length(cl.occupancy)) < N || return 0
+    # the mean occupancy first: it rules out the scans that no density contrast can save, and accepts
+    # the windows that stay cheaper than the scan at four times the mean, without touching the grid
+    mean_cost = cost_cells + slot_cost * box(k0) * (N / length(cl.occupancy))
+    mean_cost < N || return 0
+    cost_cells + 4 * (mean_cost - cost_cells) < N && return k
     occ = cl.occupancy
     slots = fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
         acc + @inbounds(occ[idx]) # bounds: idx ∈ 1:ncells^dim from fold_neighbor_cells
