@@ -22,9 +22,13 @@
 # Limits, stated and not hidden:
 # - The estimators are compared in the Z sector. The package measures observables of closed configurations
 #   there, and in the G sector the weight derivatives are not estimators. The G sector is checked by
-#   `log_weight_ratio` (a change of τ), by the swap of two open configurations (which carries the worm
-#   constant C(w, m̄, n) of docs/derivations.md §12 through `log_weight_difference`) and by the dependence of
-#   the oracle's constant on w and m̄.
+#   `log_weight_ratio` (a change of τ, which includes the τ dependence -(d/2) ln τ of the worm constant), by the
+#   swap of two open configurations (their present links and beads under both Hamiltonians) and by the dependence
+#   of the oracle's constant on w and m̄ at one configuration.
+# - NAMED GAP: the factor 1/(n M m̄) of the worm constant C(w, m̄, n) of docs/derivations.md §12, and its
+#   absolute form, are not checked. C is a product of a factor of the configuration's n and of factors of
+#   (w, m̄, τ), so it cancels in a swap (every configuration appears under both Hamiltonians) and in a
+#   change of τ; only the acceptance of the insert and remove moves sees it, which is the move protocol of ADR 0130.
 # - A move's log ratio is not checked: the moves fuse proposal, ratio and decision in `attempt!`
 #   (ADR 0130 states what the move protocol would have to expose).
 using PathIntegralMonteCarlo, Test
@@ -60,7 +64,7 @@ const MATRIX_INTERACTIONS = (
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ContactInteraction", U = ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ContactInteraction(-2π / θ; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), θ0 = -2π, offset = 0.6, reach = CONTACT_RMAX, contact = Inf),
     (name = "LiebLinigerInteraction", U = LiebLinigerInteraction(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = LiebLinigerInteraction, θ0 = 2.0, offset = 0.5, reach = Inf, contact = Inf),
-    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 0.65, reach = Inf, contact = 0.66, exchange = false),
+    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 0.65, reach = Inf, contact = 0.66, exchange = false, core = 0.6),
     (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN, offset = 2.8, reach = 3.0, contact = Inf),
@@ -117,12 +121,12 @@ const EXCLUSIONS = (
 # The derivative of the 2D contact action with respect to ln a differentiates the exact pair propagator, whereas
 # the sampled weight is its table, whose radial nodes start at the core radius a = e^(ln a): rebuilding the
 # table at ln a ± h shifts the nodes, and the free-energy derivative (the sum over every link) differs from the
-# difference of the weights by the error of the table. Measured here, at rmax = 2.5 and ngrid = 16: 5·10⁻⁵ of the
+# difference of the weights by the error of the table. Measured here, at rmax = 2.5 and ngrid = 16: 5·10⁻⁵ to 3·10⁻⁴ of the
 # largest term (at rmax = 1.5 and ngrid = 8, 2·10⁻³; docs/derivations.md §34). The one row that carries it, the
-# free-energy derivative of the interaction of the contact cells, is compared at `TABLE_RTOL` (four times the
-# measured size); every other row of the contact cells, the ParameterDerivative rows included, at `DERIVATIVE_RTOL`
+# free-energy derivative of the interaction of the contact cells, is compared at `TABLE_RTOL` (three times the
+# largest measured size); every other row of the contact cells, the ParameterDerivative rows included, at `DERIVATIVE_RTOL`
 # (issue 330).
-const TABLE_RTOL = 2.0e-4
+const TABLE_RTOL = 1.0e-3
 const TABLE_ROWS = ("FreeEnergyDerivative/Interaction",)
 
 const PREPARED = Dict{Any, Any}()
@@ -210,9 +214,11 @@ end
 # on the corners of a regular polygon of side `offset` in the plane of the first two axes (on a line in one
 # dimension), in the order of the links, so that the link from the last to the first does not pass through
 # another worldline (the partial-wave sum of the inverse-square propagator loses its accuracy on a link
-# through contact, at a weight of e⁻⁶⁷). The cycles follow each other along the first axis, `offset` apart.
-function lay_side_by_side!(s, offset)
+# through contact, at a weight of e⁻⁶⁷). The cycles follow each other along the first axis, `offset` apart. The
+# worldlines are then displaced by a smooth amount of 5% of the room that `offset` leaves beyond the `core` of a hard core.
+function lay_side_by_side!(s, offset, core)
     x = parent(positions(s))
+    amplitude = 0.05 * (offset - core)
     d = size(x, 1)
     anchor = copy(x[:, :, 1])
     cursor = -offset
@@ -232,6 +238,12 @@ function lay_side_by_side!(s, offset)
         for (k, p) in enumerate(cycle)
             points[k][1] += shift
             x[:, :, p] .= anchor .+ points[k]
+            # a smooth displacement that differs from slice to slice and from particle to particle, so that the
+            # separation of a pair changes along the worldline: with rigid copies it is the same at every
+            # slice and the slice weights of the action multiply a constant (their sum is M)
+            for j in 1:size(x, 2), a in 1:d
+                x[a, j, p] += amplitude * sin(2π * (j - 1) / size(x, 2) + 1.7 * p + 2.3 * a)
+            end
         end
         cursor = maximum(q[1] for q in points)
     end
@@ -256,7 +268,7 @@ function arranged_system(spec, pot, action, ensemble, L)
         end
         2 <= nparticles(s) <= 4 || continue
         !exchange || cycle_count(s) < nparticles(s) || continue
-        lay_side_by_side!(s, spec.offset)
+        lay_side_by_side!(s, spec.offset, get(spec, :core, 0.0))
         return copy_configuration!(build(spec, pot, action, ensemble, L), s), moves
     end
     error("no configuration with two particles and a cycle longer than one for $(spec.name)")
@@ -363,8 +375,7 @@ end
 # The swap of two replicas that differ in β, the parameter of the interaction and of the potential and
 # the chemical potential, against the weights of the two configurations under both Hamiltonians. `s` holds its
 # configuration in the sector `sector`; in G both replicas hold an open worm, with different numbers of
-# particles and sector weights, so that the constant C(w, m̄, n) of docs/derivations.md §12 of
-# `log_weight_difference` (it reads n of the other configuration) is compared with the oracle's.
+# particles and different sector weights. The worm constant cancels in the difference (see the named gap above).
 function check_swap!(cell, s, moves_a, spec, pot, action, ensemble, L, sector)
     grand = ensemble isa GrandCanonical
     grand || (moves_a = canonical_moves(s))
@@ -390,13 +401,13 @@ function check_swap!(cell, s, moves_a, spec, pot, action, ensemble, L, sector)
     wb = sector == "G" ? sector_weight(moves_b[3]) : NaN
     exact = log_weight(ta; sector_weight = wa) + log_weight(tb; sector_weight = wb) -
         log_weight(s; sector_weight = wa) - log_weight(sb; sector_weight = wb)
-    record!(cell, "swap sector $sector holds distinct n and w", sector == "G" ? (nparticles(sb) != nparticles(s) && wa != wb ? "pass" : "fail: n = $(nparticles(s)), $(nparticles(sb)), w = $wa, $wb") : "pass")
+    record!(cell, "swap sector $sector holds distinct n", sector == "G" && nparticles(sb) == nparticles(s) ? "fail: n = $(nparticles(s)) in both" : "pass")
     compare!(cell, "Tempering swap/$sector", log_weight_difference(s, moves_a, sb, moves_b), exact, abs(exact))
     return nothing
 end
 
 # The worm constant of the oracle, ln C = ln w - (d/2) ln(4πλm̄τ) - ln(n M m̄) (docs/derivations.md §12): its
-# dependence on w and on m̄ at fixed configuration, which the swap does not vary.
+# dependence on w and on m̄ at fixed configuration, against the formula; τ is varied by `log_weight_ratio` and n not at all.
 function check_worm_constant!(cell, s, set, spec, pot, w)
     D = Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED)
     lw(w, m) = weight(D; sector_weight = w, largest_gap = m)
@@ -470,7 +481,8 @@ end
 # arranged in each; every action meets at least five interaction classes; every external potential appears. The two
 # helium interactions have no trap cell: the cloud of a trap at their λ fills a box of a hundred lengths, where no
 # exchange cycle forms.
-# Primitive alone carries the anisotropic interaction, which the other actions refuse at construction.
+# Primitive alone carries the two Ewald interactions, which the other actions refuse at construction (they take their
+# pair forces from a gradient that an anisotropic interaction does not define).
 const DEFAULT_CELLS = (
     ("NoInteraction", "NoPotential", "Primitive", "Canonical"),
     ("NoInteraction", "HarmonicTrap", "Chin", "GrandCanonical"),
@@ -490,7 +502,7 @@ const DEFAULT_CELLS = (
     ("PrimitivePairInteraction", "NoPotential", "TakahashiImada", "GrandCanonical"),
     ("PairPotentialInteraction", "NoPotential", "Primitive", "GrandCanonical"),
     ("PairPotentialInteraction", "NoPotential", "Chin", "Canonical"),
-    ("EwaldCoulombInteraction", "NoPotential", "Chin", "GrandCanonical"),
+    ("EwaldCoulombInteraction", "NoPotential", "Primitive", "GrandCanonical"),
     ("EwaldCoulombInteraction", "HarmonicTrap", "Primitive", "Canonical"),
     ("EwaldDipolarInteraction", "NoPotential", "Primitive", "GrandCanonical"),
     ("EwaldDipolarInteraction", "HarmonicTrap", "Primitive", "Canonical"),
@@ -565,7 +577,7 @@ end
     for spec in MATRIX_INTERACTIONS
         mine = filter(c -> c[1] == spec.name, collect(DEFAULT_CELLS))
         @test Set(c[4] for c in mine) == Set(first.(ENSEMBLES))
-        @test length(Set(c[3] for c in mine)) >= (spec.name == "EwaldDipolarInteraction" ? 1 : 2)
+        @test length(Set(c[3] for c in mine)) >= (startswith(spec.name, "Ewald") ? 1 : 2)
     end
     for (aname, _) in ACTIONS
         @test length(Set(c[1] for c in DEFAULT_CELLS if c[3] == aname)) >= 5
@@ -604,6 +616,12 @@ end
     end
     for cell in KNOWN_DEVIATIONS
         @test_broken get(OUTCOMES, cell, "missing") == "pass"
+    end
+    # every cell of the default run is live: the package builds it and the arrangement exists
+    if get(ENV, "PIMC_FULL_MATRIX", "0") != "1"
+        for (spec, pot, (aname, _), (ename, _)) in matrix_cells()
+            @test haskey(LAYOUTS, (spec.name, pot.name, aname, ename))
+        end
     end
     # the arrangement of every live cell: pairs in range, a hard core nearly in contact, a cycle longer than one
     for (cell, lay) in LAYOUTS

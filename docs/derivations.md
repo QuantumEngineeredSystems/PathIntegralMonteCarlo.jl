@@ -4414,8 +4414,8 @@ estimator or the table, not of the tolerance. The derivative of the contact acti
 it differentiates the exact pair propagator, while the sampled weight is its table, whose radial nodes start at the core radius
 $a = e^{\ln a}$ and move with the parameter, so that the interpolants of the tables at $\ln a \pm h$ differ from the interpolant of
 the derivative table. The discrepancy is the error of the table, and what is measured is this: $2\cdot10^{-3}$ of the largest term at $n_{\text{grid}} = 8$ and $r_{\max} = 1.5$,
-$5\cdot10^{-5}$ at $n_{\text{grid}} = 16$ and $r_{\max} = 2.5$ (the contact cells of the matrix); the unit test of §33 states $2\cdot10^{-4}$ at 200 nodes. The check compares the one row that carries it, the free-energy derivative
-with respect to $\ln a$, at $2\cdot10^{-4}$ of the largest term; every other row of the contact cells (the `ParameterDerivative` rows included) is compared at $10^{-6}$. It is a bias of the estimator against the sampled weight and not a property of the check (issue 330).
+$5\cdot10^{-5}$ to $3\cdot10^{-4}$ at $n_{\text{grid}} = 16$ and $r_{\max} = 2.5$ (the contact cells of the matrix, by configuration); the unit test of §33 states $2\cdot10^{-4}$ at 200 nodes. The check compares the one row that carries it, the free-energy derivative
+with respect to $\ln a$, at $10^{-3}$ of the largest term; every other row of the contact cells (the `ParameterDerivative` rows included) is compared at $10^{-6}$. It is a bias of the estimator against the sampled weight and not a property of the check (issue 330).
 
 **Configurations.** A configuration drawn by the moves is not enough: a dilute one has no pair inside the range of the interaction and the pair terms are
 compared at zero. Each cell of the matrix therefore arranges its configuration: two to four worldlines, a cycle longer than one where the moves reach one, and the worldlines laid side by
@@ -4437,8 +4437,9 @@ configurations keep the links of a cycle off the other worldlines, so this is no
 leaves out: $\ln W(\tau') - \ln W(\tau) = $ `log_weight_ratio` $- \tfrac d2 \ln(\tau'/\tau)$ there, and equal in the Z sector. A tabulated pair propagator
 holds one $\tau$, so the ratio at another $\tau$ does not apply to it (`prepare_interaction` refuses it, which is how `anneal!` and `Tempering` exclude it), and the check leaves it out.
 The swap ratio of `Tempering` (§21), `log_weight_difference`, equals $\ln W_a(X_b) + \ln W_b(X_a) - \ln W_a(X_a) - \ln W_b(X_b)$ for replicas that differ in $\beta$, in the parameters and in $\mu$,
-in the Z sector and, with two open worms with different $n$ and $w$, in the G sector, where `log_weight_difference` evaluates $\ln C$ from the constants of the moves (`log_sector_constant`, with $n$ of the other configuration):
-that comparison fixes the dependence of $\ln C$ on $n$, $w$ and $\bar m$ against an independent implementation, and a direct test of the oracle's $\ln C$ varies $w$ and $\bar m$ at one configuration.
+in the Z sector and, with two open worms of different $n$ and $w$, in the G sector, where it checks the present links and beads of the open configurations under both Hamiltonians.
+The worm constant cancels in the swap and in a change of $\tau$ except for $-\tfrac d2\ln\tau$ (which the ratio check includes), since $C$ is a product of a factor of $n$ and factors of $w$, $\bar m$ and $\tau$:
+a direct test of the oracle varies $w$ and $\bar m$ at one configuration, and the factor $1/(nM\bar m)$ and the absolute form of $C$ are not checked by anything but the acceptance of the insert and remove moves (the move protocol of ADR 0130, a named gap).
 The estimators are compared in the Z sector only: the package measures observables of closed configurations there, and in the G sector the derivatives of $\ln W$ are not estimators.
 The moves other than the swap do not expose the ratio that they evaluate, which is why they are not checked against $\ln W$ here (ADR 0130).
 

@@ -77,6 +77,11 @@ The scaling keyword has one contract: every bead position is multiplied by `scal
 the minimum image of the difference of two scaled positions and is not scaled by `scale`; the derivative at 1 is then that of a flow of beads away from the faces, which is the flow of
 `VirialEnergy` (§34).
 
+What the check does not see, stated so that it stays visible: the entries of the action tables (above), the values of the shared physics
+functions (above), the factor 1/(n M m̄) and the absolute form of the worm constant C (it is a product of a factor of n and factors of w, m̄ and τ, so it cancels in a swap and in a change of τ, and
+only the acceptance of the insert and remove moves sees it: part of the move protocol below), a link that passes through another worldline at a weight of e⁻⁶⁷, and the
+estimators in the G sector (the package measures observables of closed configurations in Z).
+
 The oracle is the definition: where an incremental formula and `log_weight` differ, the
 incremental formula is wrong until the definition in §1 to §23 is shown to differ from `log_weight`.
 
