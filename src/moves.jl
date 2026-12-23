@@ -1057,7 +1057,7 @@ struct CycleData
     ncycle::Int
 end
 
-function propose!(move::Displace, s::System, ::Solo)
+@inline function propose!(move::Displace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(CycleData(0))   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
     p = rand(choice_stream(s), 1:nparticles(s))
@@ -1152,7 +1152,7 @@ function propose!(move::Displace, s::System, ::Solo)
     return Plan(CycleData(ncycle), logratio)
 end
 
-function commit!(::Displace, s::System, plan::Plan{CycleData})
+@inline function commit!(::Displace, s::System, plan::Plan{CycleData})
     w = s.work
     # bounds: the cycle was collected by propose! (ncycle ≤ N particles of 1:N in w.cycle), and
     # commit_worldline_pairs! reads the partner columns that it filled
@@ -1164,7 +1164,7 @@ function commit!(::Displace, s::System, plan::Plan{CycleData})
     return nothing
 end
 
-release!(::Displace, s::System, plan::Plan{CycleData}) = clear_cycle!(s.work, plan.data.ncycle)
+@inline release!(::Displace, s::System, plan::Plan{CycleData}) = clear_cycle!(s.work, plan.data.ncycle)
 
 function tune!(move::Displace, s::System)
     window_full(move.stats) || return nothing
