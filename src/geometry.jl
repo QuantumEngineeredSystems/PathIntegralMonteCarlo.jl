@@ -581,6 +581,11 @@ struct LinkImages
 end
 LinkImages(L::Float64, c::Float64) = LinkImages(L, c, (L - IMAGES_VANISH / (c * L)) / 2, exp(-2 * c * L^2))
 
+# Whether the links of a configuration are typically shorter than `radius`: a coordinate of a thermal link has the
+# standard deviation 1/√(2c), and one beyond five of them (6·10⁻⁷) is rare enough that a pass which takes every link at
+# its minimum image is worth trying first.
+@inline typical_links_vanish(g::LinkImages) = g.radius > 5 / sqrt(2 * g.c)
+
 # Above this c L² the images of a link beyond n = ±1 weigh less than 2⁻⁵³ of its total, since their weight relative to
 # the nearest image is at most exp(-2 c L²).
 const NEAREST_IMAGES = 20.0

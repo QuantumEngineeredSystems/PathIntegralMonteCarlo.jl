@@ -824,7 +824,7 @@ end
 # long enough for another image to weigh, and at its mean over the images otherwise (`link_mean_variance`).
 function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
     g = LinkImages(s.L, 1 / (4 * s.λ * s.τ))
-    if g.radius > 0
+    if typical_links_vanish(g)
         kinetic, reach = window_kinetic!(e, s, W, Val(false), g)
         reach < g.radius && return kinetic
     end
@@ -905,7 +905,7 @@ end
 function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
     e.window > 0 && return centroid_window_kinetic!(e, s, e.window)
     g = LinkImages(s.L, 1 / (4 * s.λ * s.τ))
-    if g.radius > 0
+    if typical_links_vanish(g)
         kinetic, reach = cycle_kinetic!(e, s, Val(false), g)
         reach < g.radius && return kinetic
     end
