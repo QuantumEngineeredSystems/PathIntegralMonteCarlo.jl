@@ -1411,7 +1411,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
     while ℓ_rem > ℓ_tol
         if lane == 1
             ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, active_rep, true)
-            blk = PathIntegralMonteCarlo.next_block!(s.rng)
+            blk = first(PathIntegralMonteCarlo.draw_block(s.rng))
             # bounds: iscratch has 8 entries (slot 5 disjoint from outer 1:4); u64scratch has 2 entries when EC is active
             @inbounds begin
                 wg.iscratch[5] = ncycle

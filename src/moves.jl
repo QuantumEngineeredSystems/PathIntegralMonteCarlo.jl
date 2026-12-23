@@ -120,10 +120,22 @@ arithmetic, such as that of a rigid displacement of a cycle whose pairs are all 
 comes out as rounding noise of either sign, and the sign depends on the exp, log1p and fused
 multiply-adds of the device. A draw that the sign decides would shift every later draw of the
 chain between executors, which then no longer take the same decisions.
+
+[`draw_metropolis`](@ref) is the same rule for a stream that is a value, and returns the stream
+after the draw; `metropolis` is its answer for a generator that advances in place.
 """
-@inline function metropolis(rng::AbstractRNG, logratio::Float64)
-    u = uniform(rng)
-    return logratio >= 0 || u < exp(logratio)
+@inline metropolis(rng::AbstractRNG, logratio::Float64) = first(draw_metropolis(rng, logratio))
+
+"""
+    draw_metropolis(rng, logratio) -> (accepted, rng′)
+
+The acceptance test of [`metropolis`](@ref) and the generator after its one draw. The single
+implementation of the rule: the moves of a system, the workgroup kernels, the tempering swaps and
+the cells of a checkerboard all accept through it.
+"""
+@inline function draw_metropolis(rng::AbstractRNG, logratio::Float64)
+    u, rng = draw_uniform(rng)
+    return logratio >= 0 || u < exp(logratio), rng
 end
 
 # ---------------------------------------------------------------------------------------------

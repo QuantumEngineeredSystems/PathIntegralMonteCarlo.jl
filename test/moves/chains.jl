@@ -3,7 +3,8 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal, metropolis
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis
+using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 # A log-ratio that is zero in exact arithmetic comes out as rounding noise of either sign, and
@@ -56,6 +57,28 @@ end
     ntail = count(y -> abs(y) > 3.6541528853610092, x)
     @test 20 <= ntail <= 100
     @test all(i -> 1 <= rand(r, 1:3) <= 3, 1:100)
+end
+
+# A cell stream and a stream with a counter cell run the same draws: with the counter below 2^32
+# the words of the block of the latter are (n, 0, stream_lo, stream_hi), those of the former
+# (counter, c1, sweep, c3).
+@testset "a CellStream draws what a PhiloxStream draws" begin
+    key = 0x00000000deadbeef
+    label = 0x0000000700000005
+    p = PhiloxStream(key, label, Ref(UInt64(0)))
+    c = CellStream((0xdeadbeef, 0x00000000), 0x00000000, 0x00000005, 0x00000007, 0x00000000)
+    @test isbitstype(typeof(c))
+    for _ in 1:2000
+        u, c = draw_uniform(c)
+        @test u == uniform(p)
+        z, c = draw_normal(c)
+        @test z == normal(p)
+        k, c = draw_image(c, 0.3, 4.0, 0.9)
+        @test k == first(draw_image(p, 0.3, 4.0, 0.9))
+        a, c = draw_metropolis(c, -0.4)
+        @test a == metropolis(p, -0.4)
+    end
+    @test c.counter == p.counter[]
 end
 
 @testset "uniform and normal are rand and randn of a standard-library generator" begin

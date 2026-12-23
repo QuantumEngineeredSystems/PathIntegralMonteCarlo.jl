@@ -315,79 +315,12 @@ end
 Base.@propagate_inbounds @inline cb_load_shift(shifts, c::Int) = (shifts[1, c], shifts[2, c], shifts[3, c])
 
 # ---------------------------------------------------------------------------------------------
-# Pure-register counter-based Philox4x32-10 draws keyed by (stream.key, c1, stream.sweep, c3, ctr).
-# Zero mutable cells or global memory counter traffic; bit-identical across CPU and GPU.
+# A cell draws from the immutable counter stream keyed by (stream.key, c1, stream.sweep, c3):
+# in registers, with no mutable cell or memory traffic, and bit-identical across CPU and GPU. The
+# draws are those of `src/random.jl`, shared with the moves of a system.
 
-@inline function cb_philox_block(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32)
-    return philox4x32((ctr, c1, UInt32(stream.sweep), c3), stream.key), ctr + UInt32(1)
-end
-
-# The acceptance test of `metropolis` on the counter stream of a cell: the uniform is drawn
-# whatever the log-ratio, so that the counter of the next draw does not depend on the sign of
-# a log-ratio of rounding noise, which differs between the host and a device.
-@inline function cb_metropolis(stream, c1, c3, ctr, logratio::Float64)
-    u, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-    return logratio >= 0.0 || u < exp(logratio), ctr
-end
-
-@inline function cb_philox_uniform(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32)
-    b, ctr = cb_philox_block(stream, c1, c3, ctr)
-    return unit_interval(join64(b[1], b[2])), ctr
-end
-
-@inline function cb_philox_normal_tail(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32, sign::Float64)
-    while true
-        b, ctr = cb_philox_block(stream, c1, c3, ctr)
-        x = -log(1.0 - unit_interval(join64(b[1], b[2]))) / ZIG_R
-        y = -log(1.0 - unit_interval(join64(b[3], b[4])))
-        2.0 * y >= x * x && return sign * (ZIG_R + x), ctr
-    end
-    return 0.0, ctr
-end
-
-@inline function cb_philox_normal(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32)
-    while true
-        b, ctr = cb_philox_block(stream, c1, c3, ctr)
-        u = join64(b[1], b[2])
-        idx = Int(u & 0xff) + 1
-        sign = ifelse((u & 0x0100) == 0, 1.0, -1.0)
-        mag = u >> 9
-        # bounds: idx ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W, ZIG_F
-        @inbounds if mag < ZIG_K[idx]
-            return sign * (Float64(mag) * ZIG_W[idx]), ctr
-        end
-        idx == 1 && return cb_philox_normal_tail(stream, c1, c3, ctr, sign)
-        # bounds: idx ∈ 2:256 on 256-element tuples ZIG_W, ZIG_F
-        @inbounds begin
-            x = Float64(mag) * ZIG_W[idx]
-            u2 = unit_interval(join64(b[3], b[4]))
-            flo, fhi = ZIG_F[idx - 1], ZIG_F[idx]
-            flo + u2 * (fhi - flo) < exp(-0.5 * x * x) && return sign * x, ctr
-        end
-    end
-    return 0.0, ctr
-end
-
-@inline function cb_draw_image(
-        Δ::Float64, L::Float64, c::Float64,
-        stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32,
-    )
-    others = image_weight(Δ, L, c)
-    others == 0.0 && return 0, ctr
-    u0, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-    u = u0 * (1.0 + others)
-    u <= 1.0 && return 0, ctr
-    acc = 1.0
-    images = first_images(Δ, L, c)
-    for n in 1:MAX_IMAGES
-        acc += images.up
-        u <= acc && return n, ctr
-        acc += images.down
-        u <= acc && return -n, ctr
-        images = next_images(images)
-    end
-    return 0, ctr
-end
+@inline CellStream(stream::SweepStream, c1::UInt32, c3::UInt32) =
+    CellStream(stream.key, c1, UInt32(stream.sweep), c3, UInt32(0))
 
 # ---------------------------------------------------------------------------------------------
 # Shifted periodic checkerboard cell geometry.
@@ -615,9 +548,7 @@ end
     j_next = j == M ? 1 : j + 1
     c_img = 1.0 / (8.0 * λ * τ)
     σ = sqrt(λ * τ)
-    c1 = UInt32(cell_linear) | (UInt32(j) << 17)
-    c3 = UInt32(c)
-    ctr = UInt32(0)
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(j) << 17), UInt32(c))
     attempted = 0
     accepted = 0
     # bounds: p ∈ 1:N, j/j_prev/j_next ∈ 1:M, next[p, j, c] ∈ 0:N
@@ -630,34 +561,34 @@ end
         b = cb_load_vec(r, j_next, p_next, Val(D))
         if M >= 2
             Δ1 = min_image(b.x1 - a.x1, L)
-            k1, ctr = cb_draw_image(Δ1, L, c_img, stream, c1, c3, ctr)
-            z1, ctr = cb_philox_normal(stream, c1, c3, ctr)
+            k1, cs = draw_image(cs, Δ1, L, c_img)
+            z1, cs = draw_normal(cs)
             nx1 = wrap(a.x1 + 0.5 * (Δ1 + L * k1) + σ * z1, L)
             nx2 = 0.0
             nx3 = 0.0
             if D >= 2
                 Δ2 = min_image(b.x2 - a.x2, L)
-                k2, ctr = cb_draw_image(Δ2, L, c_img, stream, c1, c3, ctr)
-                z2, ctr = cb_philox_normal(stream, c1, c3, ctr)
+                k2, cs = draw_image(cs, Δ2, L, c_img)
+                z2, cs = draw_normal(cs)
                 nx2 = wrap(a.x2 + 0.5 * (Δ2 + L * k2) + σ * z2, L)
             end
             if D == 3
                 Δ3 = min_image(b.x3 - a.x3, L)
-                k3, ctr = cb_draw_image(Δ3, L, c_img, stream, c1, c3, ctr)
-                z3, ctr = cb_philox_normal(stream, c1, c3, ctr)
+                k3, cs = draw_image(cs, Δ3, L, c_img)
+                z3, cs = draw_normal(cs)
                 nx3 = wrap(a.x3 + 0.5 * (Δ3 + L * k3) + σ * z3, L)
             end
         else
-            u1, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+            u1, cs = draw_uniform(cs)
             nx1 = wrap(x_old.x1 + step * (2.0 * u1 - 1.0), L)
             nx2 = 0.0
             nx3 = 0.0
             if D >= 2
-                u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+                u2, cs = draw_uniform(cs)
                 nx2 = wrap(x_old.x2 + step * (2.0 * u2 - 1.0), L)
             end
             if D == 3
-                u3, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+                u3, cs = draw_uniform(cs)
                 nx3 = wrap(x_old.x3 + step * (2.0 * u3 - 1.0), L)
             end
         end
@@ -667,7 +598,7 @@ end
             v_new = bead_potential(s, x_new, j)
             logratio = -τ * (v_new - s.pot[j, p])
             logratio += cb_bead_pair_delta(s, head, next, j, c, p, x_old, x_new, a, b, cell, grid)
-            acc, ctr = cb_metropolis(stream, c1, c3, ctr, logratio)
+            acc, cs = draw_metropolis(cs, logratio)
             if acc
                 accepted += 1
                 cb_store_vec!(r, j, p, x_new, Val(D))
@@ -786,25 +717,23 @@ end
     τ = s.τ
     r = s.r
     jc = centre_slice(s)
-    c1 = UInt32(cell_linear) | (UInt32(pass_idx) << 17)
-    c3 = UInt32(c) | (UInt32(1) << 28)
-    ctr = UInt32(0)
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(1) << 28))
     attempted = 0
     accepted = 0
     # bounds: p ∈ 1:N, j ∈ 1:M, wl_next[p, c] ∈ 0:N
     @inbounds while p != 0
         if s.next[p] == p
             attempted += 1
-            u1, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+            u1, cs = draw_uniform(cs)
             δ1 = step * (2.0 * u1 - 1.0)
             δ2 = 0.0
             δ3 = 0.0
             if D >= 2
-                u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+                u2, cs = draw_uniform(cs)
                 δ2 = step * (2.0 * u2 - 1.0)
             end
             if D == 3
-                u3, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+                u3, cs = draw_uniform(cs)
                 δ3 = step * (2.0 * u3 - 1.0)
             end
             xc_old = cb_load_vec(r, jc, p, Val(D))
@@ -826,7 +755,7 @@ end
                     logratio -= τ * (bead_potential(s, pj_new, j) - s.pot[j, p])
                 end
                 logratio += cb_wl_pair_delta(s, wl_head, wl_next, c, p, δ, xc_old, xc_new, cell, grid)
-                acc, ctr = cb_metropolis(stream, c1, c3, ctr, logratio)
+                acc, cs = draw_metropolis(cs, logratio)
                 if acc
                     accepted += 1
                     for j in 1:M
@@ -905,7 +834,7 @@ end
         perm_buf, slot_offset::Int, cell_in_col::Int, c::Int,
         s::System, a::RegVec3, b::RegVec3, m::Int,
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
-        stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32,
+        cs::CellStream,
     ) where {D}
     L = s.L
     halfL = 0.5 * L
@@ -915,14 +844,14 @@ end
     λ = s.λ
     c_img = 1.0 / (4.0 * λ * τ * m)
     Δ1 = min_image(b.x1 - a.x1, L)
-    k1, ctr = cb_draw_image(Δ1, L, c_img, stream, c1, c3, ctr)
+    k1, cs = draw_image(cs, Δ1, L, c_img)
     end1 = a.x1 + Δ1 + L * k1
     cur1 = a.x1
     end2 = 0.0
     cur2 = 0.0
     if D >= 2
         Δ2 = min_image(b.x2 - a.x2, L)
-        k2, ctr = cb_draw_image(Δ2, L, c_img, stream, c1, c3, ctr)
+        k2, cs = draw_image(cs, Δ2, L, c_img)
         end2 = a.x2 + Δ2 + L * k2
         cur2 = a.x2
     end
@@ -930,7 +859,7 @@ end
     cur3 = 0.0
     if D == 3
         Δ3 = min_image(b.x3 - a.x3, L)
-        k3, ctr = cb_draw_image(Δ3, L, c_img, stream, c1, c3, ctr)
+        k3, cs = draw_image(cs, Δ3, L, c_img)
         end3 = a.x3 + Δ3 + L * k3
         cur3 = a.x3
     end
@@ -939,30 +868,30 @@ end
         K = m - i + 1
         α = (K - 1) / K
         σ = sqrt(2.0 * λ * τ * α)
-        z1, ctr = cb_philox_normal(stream, c1, c3, ctr)
+        z1, cs = draw_normal(cs)
         cur1 = α * cur1 + (1.0 - α) * end1 + σ * z1
         w1 = wrap(cur1, L)
-        cb_cell_coord(w1, ξ[1], halfL, L, inv_cell, nc) == cell.cx || return false, ctr
+        cb_cell_coord(w1, ξ[1], halfL, L, inv_cell, nc) == cell.cx || return false, cs
         w2 = 0.0
         if D >= 2
-            z2, ctr = cb_philox_normal(stream, c1, c3, ctr)
+            z2, cs = draw_normal(cs)
             cur2 = α * cur2 + (1.0 - α) * end2 + σ * z2
             w2 = wrap(cur2, L)
-            cb_cell_coord(w2, ξ[2], halfL, L, inv_cell, nc) == cell.cy || return false, ctr
+            cb_cell_coord(w2, ξ[2], halfL, L, inv_cell, nc) == cell.cy || return false, cs
         end
         w3 = 0.0
         if D == 3
-            z3, ctr = cb_philox_normal(stream, c1, c3, ctr)
+            z3, cs = draw_normal(cs)
             cur3 = α * cur3 + (1.0 - α) * end3 + σ * z3
             w3 = wrap(cur3, L)
-            cb_cell_coord(w3, ξ[3], halfL, L, inv_cell, nc) == cell.cz || return false, ctr
+            cb_cell_coord(w3, ξ[3], halfL, L, inv_cell, nc) == cell.cz || return false, cs
         end
         col_idx = slot_offset + i
         perm_buf[1, col_idx, cell_in_col, c] = w1
         perm_buf[2, col_idx, cell_in_col, c] = w2
         perm_buf[3, col_idx, cell_in_col, c] = w3
     end
-    return true, ctr
+    return true, cs
 end
 
 @inline function cb_permute_pair_delta(
@@ -1129,14 +1058,12 @@ end
     τ = s.τ
     t = m * τ
     m1 = m - 1
-    c1 = UInt32(cell_linear) | (UInt32(pass_idx) << 17)
-    c3 = UInt32(c) | (UInt32(3) << 28)
-    ctr = UInt32(0)
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(3) << 28))
     # bounds: p, q, p_next, q_next ∈ 1:N, j ∈ j0:M ⊆ 1:M, perm_buf/perm_pot sized for m1
     @inbounds for _ in 1:k
-        u1, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+        u1, cs = draw_uniform(cs)
         i1 = clamp(floor(Int, u1 * k) + 1, 1, k)
-        u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+        u2, cs = draw_uniform(cs)
         i2 = clamp(floor(Int, u2 * (k - 1)) + 1, 1, k - 1)
         i2 >= i1 && (i2 += 1)
         p = 0
@@ -1160,14 +1087,14 @@ end
         bq = cb_load_vec(r, 1, q_next, Val(D))
         in_cell = true
         if m >= 2
-            in_cell, ctr = cb_propose_perm_bridge!(
+            in_cell, cs = cb_propose_perm_bridge!(
                 perm_buf, 0, cell_in_col, c, s, ap, bq, m,
-                cell, grid, ξ, stream, c1, c3, ctr,
+                cell, grid, ξ, cs,
             )
             if in_cell
-                in_cell, ctr = cb_propose_perm_bridge!(
+                in_cell, cs = cb_propose_perm_bridge!(
                     perm_buf, m1, cell_in_col, c, s, aq, bp, m,
-                    cell, grid, ξ, stream, c1, c3, ctr,
+                    cell, grid, ξ, cs,
                 )
             end
         end
@@ -1190,7 +1117,7 @@ end
                 s, head, next, perm_buf, cell_in_col, c, p, q, bp, bq, j0, m,
                 cell, grid,
             )
-            acc, ctr = cb_metropolis(stream, c1, c3, ctr, logratio)
+            acc, cs = draw_metropolis(cs, logratio)
             if acc
                 s.next[p] = q_next
                 s.next[q] = p_next
@@ -1481,11 +1408,10 @@ end
 end
 
 @inline function cb_shift_vec(stream::SweepStream, pass_tag::Int, c::Int, L::Float64)
-    c1 = UInt32(pass_tag)
-    c3 = UInt32(c) | (UInt32(2) << 28)
-    u1, ctr = cb_philox_uniform(stream, c1, c3, UInt32(0))
-    u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-    u3, _ = cb_philox_uniform(stream, c1, c3, ctr)
+    cs = CellStream(stream, UInt32(pass_tag), UInt32(c) | (UInt32(2) << 28))
+    u1, cs = draw_uniform(cs)
+    u2, cs = draw_uniform(cs)
+    u3, _ = draw_uniform(cs)
     return (u1 * L, u2 * L, u3 * L)
 end
 
