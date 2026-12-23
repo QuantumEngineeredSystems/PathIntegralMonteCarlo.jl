@@ -72,7 +72,7 @@ A Metropolis move is three functions and one datum, and one generic function dec
   `reject!` is `finish_force_proposal!(s, false)` and `release!`.
 - `attempt!(move, s, ::Solo)` is the one body: `propose!`, `metropolis(s.rng, plan.logratio)` for
   a possible plan, `accept!` or `reject!`. `step!` keeps the applicability check, `record!` and the
-  tuning hook, and takes the context `Solo()`, which `select_and_step!` and `attempt!` thread
+  tuning hook, and takes the context `Solo()`, which `select_and_step!`, `attempt!` and `propose!` thread
   through, so that the lanes of a workgroup can take its place. `Solo` is a singleton: it costs
   nothing. The workgroup kernels keep their own code and call `attempt!(move, s, Solo())` for
   their serial fallbacks. `EventChainDisplace` is a lifted kernel that cannot be split into a
