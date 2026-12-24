@@ -91,15 +91,16 @@ const U_HC2 = prepare_interaction(
 # The event chain reads the slabs of the grid or scans, and each path is a valid chain with its own
 # draws (the budgets come from one sequential stream, so the chain depends on the path: issue #348).
 # On each pinned path the statistics of the chain equal those of a Displace chain, which is the
-# exact finite-M distribution; the pinned paths answer the slab queries as pinned, with room and with
-# spilled worldlines (which scan).
+# exact finite-M distribution, in the pair distance (the energy and the cycle lengths of this system
+# have autocorrelation times that the error estimate does not see); the pinned paths answer the slab
+# queries as pinned, with room and with spilled worldlines (which scan).
 @testset "The event chain on the pinned path $(path) is stationary, with $(cell_slots == 0 ? "room" : "spills")" for path in (CellPath.Cells, CellPath.Scan), cell_slots in (0, 3)
     Uec = prepare_interaction(
         PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
         2, 2.0 / 8, 0.5,
     )
     make(seed; kw...) = System(NoPotential(), Uec; dim = 2, N = 24, M = 8, β = 2.0, L = 7.5, seed, cache_pairs = false, kw...)
-    observables(s) = (E = ThermodynamicEnergy(s), R = PairDistance(s))
+    observables(s) = (R = PairDistance(s),)
     s_ref = make(101)
     m_ref = (Displace(0.8; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
     thermalise!(s_ref, m_ref; steps = 2_000)
