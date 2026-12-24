@@ -46,6 +46,15 @@ the leading lane of its context, `once(ctx, 0.0) do lane_sum(Solo(s), n) do i â€
 """
 function lane_sum(f::F, ctx::Solo, n::Int) where {F}
     n < 1 && return 0.0
+    if n <= 4
+        # one partial sum, the terms added in order
+        total = 0.0
+        for i in 1:n
+            total += @inline f(i)
+            total == -Inf && return -Inf
+        end
+        return total
+    end
     V = lane_count(n)
     q = ctx.partials
     checkbounds(q, 1:V)
