@@ -223,28 +223,44 @@ Contact is up to 6 % slower than the previous tip (the per-query decision and th
 list cost 1 to 2 µs per `Permute` attempt) and 16 to 25 % faster than base. The earlier statement
 that He-4 does not gain for lack of query time was wrong: the queries never used the cells.
 
-Event chain and pair histogram (final tip `990b7e2c`, base against tip alternating in each job, three
+Event chain and pair histogram (tip `456380c7`, base against tip alternating in each job, three
 passes, median, fixed move sizes; `EventChainDisplace` with chain length 2, `PairCorrelation` with
-`rmax` 5; the share of the cells is `query_paths` of the thermalised system):
+`rmax` 5; the share of the cells is `query_paths` of the thermalised system; jobs `ee_*`):
 
-| workload | N | event chain µs per attempt, base → tip | slab cells | `PairCorrelation` s per call, base → tip | pair cells |
+| workload | N | event chain µs per attempt, base → tip (median of the three pass ratios) | slab cells | `PairCorrelation` s per call, base → tip | pair cells |
 |---|---|---|---|---|---|
-| contact | 1024 | 864 → 917 | 100 % | 0.0167 → 0.0106 | 100 % |
-| contact | 2048 | 846 → 798 | 100 % | 0.0341 → 0.0209 | 100 % |
-| contact | 4096 | 518 → 614 | 100 % | 0.0516 → 0.0341 | 100 % |
-| contact | 8192 | 552 → 614 | 100 % | 0.1045 → 0.0680 | 100 % |
-| He-4 | 1024 | 71.3 ms → 73.5 ms | 0 % | 0.095 → 0.0975 | 0 % |
-| He-4 | 2048 | 92.1 ms → 91.1 ms | 0 % | 0.389 → 0.392 | 0 % |
-| He-4 | 4096 | 107.5 ms → 110.9 ms | 41 % | 2.00 → 0.130 | 100 % |
-| He-4 | 8192 | 108.4 ms → 104.4 ms | 100 % | 0.396 → 0.269 | 100 % |
+| contact | 1024 | 811 → 818 (1.01) | 100 % | 0.0153 → 0.0097 | 100 % |
+| contact | 2048 | 929 → 904 (0.97) | 100 % | 0.0353 → 0.0220 | 100 % |
+| contact | 4096 | 844 → 908 (1.09) | 100 % | 0.0695 → 0.0451 | 100 % |
+| contact | 8192 | 874 → 954 (1.09) | 100 % | 0.1366 → 0.0874 | 100 % |
+| He-4 | 1024 | 100.9 → 106.2 ms (1.01) | 0 % | 0.163 → 0.162 | 0 % |
+| He-4 | 2048 | 132.9 → 128.8 ms (0.97) | 0 % | 0.716 → 0.711 | 0 % |
+| He-4 | 4096 | 156.4 → 153.2 ms (1.04) | 41 % | 2.88 → 0.141 | 100 % |
+| He-4 | 8192 | 90.6 → 98.4 ms (0.99) | 100 % | 0.358 → 0.252 | 100 % |
 
-(Table of the tip `990b7e2c`, which sorted the candidates; superseded by the nearest-first walk below.)
-The pair histogram is 35 to 40 % faster at contact and 16 times faster at He-4 N = 4096 (the scan
+The slab walk is the one of base (nearest slab first, the shrinking horizon, the early stop) and the
+per-attempt time is dominated by the event solvers of the candidates (89 % of the samples of a
+profile at contact N = 4096 are in `pair_event_distance`), which this change does not touch. The
+three-pass ratios scatter by ±10 % from one pass to the next on the nodes of the cluster, and
+contact N = 4096 and 8192 read 1.09 in them; a repeat of contact N = 4096 with six alternations in one
+job (`eq_4096_1224033908_3284699`) gives pass ratios 0.997, 0.934, 1.032, 1.107, 0.959, 1.041, a
+median of 0.996 and a ratio of minima of 1.033. The gate of 3 % is therefore met on the median of
+that repeat and not resolved by three passes; He-4 N = 4096 (1.04 in three passes) was
+not repeated. Contact N = 8192, alternated in one job and cut after two pairs
+(`eq_8192_1224033909_3284790`): 0.929 and 0.884.
+The pair histogram is 35 to 40 % faster at contact and 20 times faster at He-4 N = 4096 (the scan
 was the all-pairs sweep).
+
+Sweep at N = 4096, seconds per sweep, base → tip (three passes, minimum of two repeats, median; jobs `es_*`):
+contact 2.61 → 2.13 (0.82), He-4 13.3 → 11.0 (0.83), Gaussian trap 2.98 → 2.55 (0.86).
 
 The counter (`query_paths`): small-system benchmark (40 `Moves` and `Sweeps` cases, three alternations,
 one job, ratio of minima, `smallk_1223235355_2962777`): with the counter against the same tree without
-it 1.004 median (0.993 to 1.034); the counted tree against base 0.997 median (0.949 to 1.048).
+it 1.004 median (0.993 to 1.034); the counted tree against base 0.997 median (0.949 to 1.048). On the
+final tip (`esmall_1224022458_3205337`) the counter costs 1.002 median (0.974 to 1.052); the counted
+tree against base is 1.002 median, and the one case at 1.26 (`AdvanceRecede/worm_contact_N4_M12`) is
+a single fast base sample (207 µs against 273 and 277 in the other passes, and 260 to 295 for the
+tree without the counter).
 
 The queries alone
 (desktop core pinned, three alternations, minimum, `Reshape` and `Displace` queries and the
