@@ -1,14 +1,14 @@
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: Solo, lane_sum, once, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
+using PathIntegralMonteCarlo: Solo, lane_sum, once, share, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
 
 # The order of `lane_sum` written out from its definition (docs/architecture/decisions/0136-lane-primitives.md):
-# term t of T goes to partial sum mod1(t, V), V = 1 for T ≤ 4 and otherwise the power of two that
-# holds T/4 terms, at most 64, added in increasing t; the V partial sums are halved:
+# term t of T goes to partial sum mod1(t, V), V the power of two that holds T terms, at most 64,
+# added in increasing t; the V partial sums are halved:
 # q[v] += q[v + k] for k = V/2, ..., 1.
 function ordered_sum(terms::Vector{Float64})
     T = length(terms)
     T == 0 && return 0.0
-    V = T <= 4 ? 1 : min(64, nextpow(2, cld(T, 4)))
+    V = min(64, nextpow(2, T))
     q = zeros(V)
     for t in 1:T
         v = mod1(t, V)
@@ -38,6 +38,7 @@ end
         end
     end
 
+    @test share(ctx, ((1, 2), (0.5,))) === ((1, 2), (0.5,))
     @test once(() -> 3, ctx, 0) === 3
     @test once(() -> (1, 2.5), ctx, (0, 0.0)) === (1, 2.5)
     @test once(() -> lane_sum(t -> 0.5t, ctx, 5), ctx, 0.0) === lane_sum(t -> 0.5t, ctx, 5)

@@ -3,7 +3,7 @@
 # 1-thread-per-chain `KernelEx` across cached/uncached pairs, dense/pruned+CellList
 # interactions, TakahashiImada forces, and exact finite-M energy.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants, in_workgroup, lane_sum, once, share
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "lanes_per_chain argument validation" begin
@@ -147,5 +147,57 @@ end
             @test permutation(r_h[c]) == permutation(r_w[c])
         end
         @test check_invariants(r_w)
+    end
+end
+
+# The sum of `lane_sum` in a workgroup has the bits of the order that it is defined by, for every
+# number of lanes: term t of T goes to the partial sum mod1(t, V), V the power of two that holds T
+# terms, at most 64, added in increasing t, and the partial sums are halved. A sum that a lane
+# adds in blocks of its own, or in reverse, changes the last bits of terms of mixed size.
+function ordered_sum(terms::Vector{Float64})
+    T = length(terms)
+    T == 0 && return 0.0
+    V = min(64, nextpow(2, T))
+    q = zeros(V)
+    for t in 1:T
+        q[mod1(t, V)] += terms[t]
+    end
+    k = V ÷ 2
+    while k >= 1
+        for v in 1:k
+            q[v] += q[v + k]
+        end
+        k ÷= 2
+    end
+    return q[1]
+end
+
+# terms of mixed size and sign from correctly rounded operations only, so that the device and the
+# host evaluate them to the same bits
+lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((0.37t + 0.1) / (t % 7 + 1.5), 9 * (t % 5) - 20)
+
+@testset "lane_sum in a workgroup: the order is that of the host for every number of lanes" begin
+    ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
+    for lanes in (2, 4, 8, 16), n in (1, 2, 3, 5, 8, 9, 17, 64, 65, 100, 257)
+        @test in_workgroup(ctx -> lane_sum(lane_term, ctx, n), ex; lanes) === ordered_sum([lane_term(t) for t in 1:n])
+    end
+    for lanes in (2, 4), hit in (1, 6, 9)
+        @test in_workgroup(ctx -> lane_sum(t -> t == hit ? -Inf : lane_term(t), ctx, 9), ex; lanes) == -Inf
+    end
+    # `share` gives the lanes that are not leading the value that the leading lane staged, and a
+    # second sum follows the first without the buffer of the partial sums being read and written
+    # at once
+    for lanes in (2, 8)
+        value = in_workgroup(ex; lanes) do ctx
+            staged = once(ctx, ((0,), (0.0,))) do
+                ((7,), (0.25,))
+            end
+            (k,), (x,) = share(ctx, staged)
+            head = lane_sum(t -> t * x + k, ctx, 6)
+            tail = lane_sum(t -> lane_term(t) + x, ctx, 40)
+            return head + 0.5 * tail
+        end
+        expected = ordered_sum([t * 0.25 + 7 for t in 1:6]) + 0.5 * ordered_sum([lane_term(t) + 0.25 for t in 1:40])
+        @test value === expected
     end
 end

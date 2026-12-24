@@ -171,9 +171,9 @@ end
 end
 
 # The lane primitives of src/lanes.jl for the lanes of a workgroup (ADR 0136). Lane 1 is the
-# leading lane: it runs what a move does in a `once`, including its sums, and the other lanes
-# wait at the barrier that begins the next step. A workgroup has at least two lanes: one lane
-# is the kernel of a chain (`launch_moves!` with `Val(1)`), whose context is `Solo`.
+# leading lane: it runs what a move does in a `once`, and the lanes add the terms of a `lane_sum`
+# among them. A workgroup has at least two lanes: one lane is the kernel of a chain
+# (`launch_moves!` with `Val(1)`), whose context is `Solo`.
 @inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch, init::T) where {F, T}
     return wg.lane == 1 ? (@inline f())::T : init
 end
@@ -182,11 +182,37 @@ end
     return nothing
 end
 
-# The leading lane adds a sum through the host method on the partial sums of the workgroup, out of
-# line: inlined into the kernel it slows four lanes on helium (ADR 0136). Every lane that called it
-# would race on `wg.partials`: only the leading lane, inside `once`, may.
-@noinline PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch, n::Int) where {F} =
-    PathIntegralMonteCarlo.lane_sum(f, PathIntegralMonteCarlo.Solo(wg.partials), n)
+# One barrier: the values of the leading lane go through `iscratch` and `fscratch`, whose slot 1 is
+# the draw of the move selection. The sizes are those of the buffers: at most 7 integers and 3
+# floats, a larger tuple is a `MethodError`.
+@inline function PathIntegralMonteCarlo.share(
+        wg::WorkgroupScratch, value::Tuple{NTuple{NI, Int}, NTuple{NF, Float64}},
+    ) where {NI, NF}
+    return lane_broadcast(wg, value[1], value[2])
+end
+
+# The partial sum `v` belongs to the lane `mod1(v, W)`, which adds its terms `v, v + V, …` in order
+# (a `-Inf` ends it); the leading lane combines them after the barrier, in the order of the host.
+# Every lane writes its own entries of `wg.partials` only, and the first barrier of the next sum
+# follows the reads of the leading lane, so the buffer is free again.
+@inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
+    n < 1 && return 0.0
+    V = PathIntegralMonteCarlo.lane_count(n)
+    q = wg.partials
+    @synchronize()
+    # bounds: v ∈ 1:V and V ≤ MAX_PARTIALS = length(q)
+    @inbounds for v in wg.lane:W:V
+        total = 0.0
+        for i in v:V:n
+            total += @inline f(i)
+            total == -Inf && break
+        end
+        q[v] = total
+    end
+    @synchronize()
+    wg.lane == 1 || return 0.0
+    return PathIntegralMonteCarlo.halve_partials!(q, V)
+end
 
 # Workgroup log-sum-exp over `lw[1:n]` given per-lane `local_max` (or scanning `lw[1:n]` first).
 # When `write_exp` is true, overwrites `lw[1:n]` in place with `exp(lw[i] - maxw)` for sampling.
@@ -1497,20 +1523,33 @@ end
 @inline has_event_chain_move(moves::Tuple) =
     first(moves) isa EventChainDisplace ? Val(true) : has_event_chain_move(Base.tail(moves))
 
+# The `@localmem` buffers of a workgroup of `W` lanes and the `WorkgroupScratch` over them: `@localmem`
+# must stand in the body of the kernel, so every kernel that runs moves or lane primitives takes
+# its workgroup from here. `MTR` and `EC` size the buffers of `MultiTryDisplace` and
+# `EventChainDisplace`.
+macro workgroup_scratch(W, MTR, EC)
+    return esc(
+        quote
+            lane = @index(Local, Linear)
+            smem = @localmem Float64 ($W,)
+            imem = @localmem Int ($EC ? $W : 1,)
+            iscratch = @localmem Int (8,)
+            fscratch = @localmem Float64 (4,)
+            trial_shifts = @localmem Float64 ($MTR ? 3 : 1, $MTR ? $W : 1)
+            trial_u = @localmem Float64 ($MTR ? $W : 1,)
+            trial_lw = @localmem Float64 ($MTR ? $W : 1,)
+            lane_ctr = @localmem UInt64 ($EC ? $W : 1,)
+            u64scratch = @localmem UInt64 ($EC ? 2 : 1,)
+            partials = @localmem Float64 (PathIntegralMonteCarlo.MAX_PARTIALS,)
+            WorkgroupScratch(Val($W), lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch, partials)
+        end
+    )
+end
+
 @kernel function move_workgroup_kernel!(b, cumulative, steps::Int, tune::Bool, ::Val{W}, ::Val{MTR}, ::Val{EC}) where {W, MTR, EC}
     c = @index(Group, Linear)
-    lane = @index(Local, Linear)
-    smem = @localmem Float64 (W,)
-    imem = @localmem Int (EC ? W : 1,)
-    iscratch = @localmem Int (8,)
-    fscratch = @localmem Float64 (4,)
-    trial_shifts = @localmem Float64 (MTR ? 3 : 1, MTR ? W : 1)
-    trial_u = @localmem Float64 (MTR ? W : 1,)
-    trial_lw = @localmem Float64 (MTR ? W : 1,)
-    lane_ctr = @localmem UInt64 (EC ? W : 1,)
-    u64scratch = @localmem UInt64 (EC ? 2 : 1,)
-    partials = @localmem Float64 (PathIntegralMonteCarlo.MAX_PARTIALS,)
-    wg = WorkgroupScratch(Val(W), lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch, partials)
+    wg = @workgroup_scratch(W, MTR, EC)
+    lane = wg.lane
     s = PathIntegralMonteCarlo.chain(b, c)
     moves = PathIntegralMonteCarlo.chain_moves(b, c)
     for _ in 1:steps
@@ -1864,3 +1903,23 @@ function launch_wg_observable!(backend, b_state, obs::PairCorrelation, n::Int, :
     return nothing
 end
 launch_wg_observable!(backend, b_state, obs, n::Int, ::Val{W}) where {W} = (observe_kernel!(backend)(b_state, obs; ndrange = n); nothing)
+
+# One workgroup runs `f` on every lane and the leading lane stores the value: the entry point of
+# `in_workgroup`.
+@kernel function in_workgroup_kernel!(out, f::F, ::Val{W}) where {F, W}
+    wg = @workgroup_scratch(W, false, false)
+    value = f(wg)
+    if wg.lane == 1
+        @inbounds out[1] = value # bounds: out has one entry
+    end
+end
+
+function PathIntegralMonteCarlo.in_workgroup(f::F, ex::KernelEx{<:Backend}; lanes::Integer = ex.lanes_per_chain) where {F}
+    W = Int(lanes)
+    2 <= W <= 64 && ispow2(W) || throw(ArgumentError("a workgroup has a power of two of lanes in 2..64, got $W"))
+    backend = ex.backend
+    out = allocate(backend, Float64, 1)
+    in_workgroup_kernel!(backend, W)(out, f, Val(W); ndrange = W)
+    synchronize(backend)
+    return Array(out)[1]
+end
