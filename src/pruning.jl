@@ -119,9 +119,11 @@ test costs 2, a slot read 2 (6 for a partner candidate). The cells are the windo
 largest worldline bound; the slots are those counted in the window of the reach alone (a cell of
 compact worldlines is rejected by its own bound before its slots are read), so a dense core of a
 non-uniform system counts as it is (the count is skipped when four times the mean occupancy is still
-cheaper than the scan, and for the slab, which uses the mean). The constants are calibrated on He-4 and
-affect only the speed: `cell_path = CellPath.Cells` or `CellPath.Scan` of [`System`](@ref) pins either
-path and every query returns the same set. `horizon` is read by the slab only.
+cheaper than the scan). The slab of the event chain takes the cells whenever they are ready and the
+system has more worldlines than a window of three cells per axis holds: its walk stops at the first slab
+beyond the shrinking horizon of the search, which a cost count cannot know. The constants are calibrated on
+He-4 and affect only the speed: `cell_path = CellPath.Cells` or `CellPath.Scan` of [`System`](@ref) pins
+either path and every query returns the same set. `horizon` is read by the slab walk only.
 
 A cell at offset `off` cells from the cell of `point` is at least `(off - 1)` cell widths `w` away
 from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead within
@@ -157,16 +159,15 @@ end
     D = reach + cl.max_radius[]
     k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     cl.path == CellPath.Cells && return k
+    # the slab walk takes the cells whenever they are ready: it stops at the first slab beyond the shrinking
+    # horizon of the search, which is far nearer than the initial horizon that a cost count can use, and the
+    # scan hands the event solver every transversely close worldline of the box (He-4 at N = 4096: the
+    # cost count took the cells for 55 % of the searches and the event chain was 1.05 times slower than
+    # base, the cells alone 1.02 and the scan 1.13)
+    kind == QueryKind.Slab && return k
     slot_cost = kind == QueryKind.Partner ? PARTNER_SLOT_COST : SLOT_COST
     box(kk) = min(2kk + 1, nc)^s.dim
     mean_occ = N / length(cl.occupancy)
-    if kind == QueryKind.Slab
-        # the walk ends at the first slab beyond the horizon of the search: k slabs behind, one at the point,
-        # and the slabs up to `horizon + D` ahead
-        slabs = min(nc, k + 2 + floor(Int, min((horizon + D) * cl.inv_cell, nc)))
-        cells = slabs * min(2k + 1, nc)^(s.dim - 1)
-        return CELL_COST * cells + slot_cost * cells * mean_occ < N ? k : 0
-    end
     k0 = floor(Int, min(reach * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     cost_cells = CELL_COST * box(k)
     # the mean occupancy first: it rules out the scans that no density contrast can save, and accepts
