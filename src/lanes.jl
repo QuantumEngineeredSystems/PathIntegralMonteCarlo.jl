@@ -34,23 +34,26 @@ const MAX_LANES = 64
 @inline lane_count(n::Int) = n <= 4 ? 1 : min(MAX_LANES, 1 << (64 - leading_zeros(cld(n, 4) - 1)))
 
 """
-    lane_sum(f, ctx::Solo, n) -> Float64
+    lane_sum(f, ctx::Solo, n, x) -> Float64
 
-The sum of `f(i)` over `i` in `1:n` in one fixed order, so that a sum has the same bits wherever
+The sum of `f(i, x)` over `i` in `1:n` in one fixed order, so that a sum has the same bits wherever
 it is added: term `t` of `T` goes to the partial sum `mod1(t, V)` with `V = lane_count(T)` (the
 power of two that holds `T / 4` terms, at most 64), added in increasing `t`, and the `V` partial
 sums are combined by halving: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. A term of `-Inf`
 makes the sum `-Inf` and ends the evaluation of the other terms, so `f` must not write what the
 move needs after a `-Inf` sum. A move whose terms write the scratch of its system sums them on
-the leading lane of its context, `once(ctx, 0.0) do lane_sum(Solo(s), n) do i … end end`.
+the leading lane of its context, `once(ctx, 0.0) do lane_sum(Solo(s), n, s) do i, s … end end`.
+A large `x` such as the system is passed to `f` and not captured by it: a closure that captures
+it holds a copy of it, which the host builds and registers with the garbage collector at every
+call that is not inlined.
 """
-function lane_sum(f::F, ctx::Solo, n::Int) where {F}
+function lane_sum(f::F, ctx::Solo, n::Int, x::X) where {F, X}
     n < 1 && return 0.0
     if n <= 4
         # one partial sum, the terms added in order
         total = 0.0
         for i in 1:n
-            total += @inline f(i)
+            total += @inline f(i, x)
             total == -Inf && return -Inf
         end
         return total
@@ -65,7 +68,7 @@ function lane_sum(f::F, ctx::Solo, n::Int) where {F}
         end
         for i in 1:n
             v = ((i - 1) & (V - 1)) + 1
-            t = q[v] + @inline(f(i))
+            t = q[v] + @inline(f(i, x))
             t == -Inf && return -Inf
             q[v] = t
         end
