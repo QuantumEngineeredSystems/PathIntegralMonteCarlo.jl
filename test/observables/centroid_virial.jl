@@ -3,7 +3,7 @@
 # Takahashi-Imada fourth-order action, grand-canonical ensemble, variance reduction
 # at large M, and replica pooling.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential, observable_sample_and_derivative, potential_and_gradient!, hessian!, copy_configuration!
+using PathIntegralMonteCarlo: observe!, AbstractPairPotential, pair_potential, observable_sample_and_derivative, potential_and_gradient!, hessian!, copy_configuration!, LinkImages, image_link
 using Random: Random, randn!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -392,6 +392,56 @@ end
             @test weighing >= 8
             @test sample ≈ reference rtol = 1.0e-9 atol = 1.0e-9
         end
+    end
+end
+
+# Mean and variance of the unwrapped link over the images, against the sum over |n| ≤ 30 in 400 bits, where the weights of
+# the images underflow in double precision for c L² beyond 745 and the two nearest ones for a link near L/2; a variance below
+# 10⁻²⁰⁰ is a weight in the subnormal range and is taken as zero.
+@testset "image_link: mean and variance of a link over its images, c L² from 1 to 2000" begin
+    function image_sum(Δ, L, c)
+        setprecision(BigFloat, 400) do
+            X = [BigFloat(Δ) + n * BigFloat(L) for n in -30:30]
+            w = [exp(-BigFloat(c) * x^2) for x in X]
+            m = sum(w .* X) / sum(w)
+            return Float64(m), Float64(sum(w .* (X .- m) .^ 2) / sum(w))
+        end
+    end
+    L = 1.7
+    for cL² in (1.0, 2.0, 5.0, 10.0, 19.0, 19.99, 20.0, 21.0, 40.0, 100.0, 380.0, 400.0, 745.0, 1000.0, 2000.0), f in -0.5:0.01:0.5
+        c, Δ = cL² / L^2, f * L
+        m, v = image_link(LinkImages(L, c), Δ)
+        mean, variance = image_sum(Δ, L, c)
+        @test isfinite(m) && isfinite(v)
+        @test m ≈ mean rtol = 1.0e-11 atol = 1.0e-13 * L
+        @test v ≈ variance rtol = 1.0e-8 atol = 1.0e-200
+    end
+end
+
+# A box of 20 link widths: the pass that takes every link at its minimum image runs first (the radius of the links that
+# have no other image is 0.4 L), and it is kept for links of 0.38 L and dropped for a link of 0.47 L, whose second image
+# weighs exp(-c L² 0.06) = 6·10⁻⁶ of the first.
+@testset "CentroidVirialEnergy: minimum-image pass and its fallback in a box of 20 link widths, $name" for (name, f) in (("links at 0.38 L", 0.38), ("a link at 0.47 L", 0.47))
+    λ, β, M = 0.5, 0.75, 3
+    L = 20 * sqrt(2λ * β / M)
+    lattice = OpticalLattice(L, lattice_angles(1); scale = 0.5)
+    x1 = zeros(2, M, 1) # one particle: links f L, f L, then the rest of the loop
+    x1[1, :, 1] = [0.1, 0.1 + f * L, 0.1 + 2f * L]; x1[2, :, 1] = [0.2, -0.3, 0.4]
+    x2 = zeros(2, M, 2) # two particles, an exchange cycle of six links and two cycles of three
+    x2[1, :, 1] = [0.3, 0.3 + f * L, 0.3 + 2f * L]; x2[2, :, 1] = [0.2, 0.5, -0.1]
+    x2[1, :, 2] = [-1.1, 0.4, 1.9]; x2[2, :, 2] = [0.6, f * L - 0.3, -0.7]
+    cases = (
+        ("one particle", x1, [1], lattice, 0.0),
+        ("exchange, lattice and pair", x2, [2, 1], lattice, 0.7),
+        ("two cycles, lattice and pair", x2, [1, 2], lattice, 0.7),
+    )
+    for (case, x, next, V, κ) in cases, window in (0, 1, 3, M)
+        d, _, N = size(x)
+        s = System(V, κ == 0 ? NoInteraction() : HarmonicInteraction(κ); N, M, β, L, λ, dim = d, action = Primitive(), seed = 1)
+        copy_configuration!(s, x, next)
+        sample = first(observable_sample_and_derivative(CentroidVirialEnergy(s; window), s, Parameter.ChemicalPotential))
+        reference, _ = enumerated_energy(x, next; V, κ, action = Primitive(), L, λ, β, window)
+        @test sample ≈ reference rtol = 1.0e-9 atol = 1.0e-9
     end
 end
 
