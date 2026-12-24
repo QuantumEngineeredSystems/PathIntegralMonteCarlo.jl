@@ -597,7 +597,8 @@ end
 # exchange cycle (the first seed that gives one) in a box of `width` link widths √(2λτ). The two cells of pair
 # propagators and primitive pair potentials sit at the smallest box that a pair propagator admits, 8√(2λτ); the
 # free and the harmonic cell are below it, where the centroid virial is exact all the same. Only the estimators are
-# compared, the centroid virial at the contract of `centroid_reference`.
+# compared, the centroid virial at the contract of `centroid_reference`. The last cell has no interaction and an optical
+# lattice, a box of two periods (about 4.9 link widths), where the forces of Chin come from the lattice alone.
 const SMALLEST_BOX_CELLS = (
     (name = "NoInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
     (name = "HarmonicInteraction", action = "TakahashiImada", ensemble = "Canonical", width = 6.0),
@@ -605,6 +606,7 @@ const SMALLEST_BOX_CELLS = (
     (name = "PairPotentialInteraction", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
     (name = "HarmonicInteraction", action = "Chin", ensemble = "Canonical", width = 6.0),
     (name = "PrimitivePairInteraction", action = "Chin", ensemble = "GrandCanonical", width = 8.0),
+    (name = "NoInteraction", action = "Chin", ensemble = "Canonical", L = 2.0, potential = "OpticalLattice"),
 )
 
 function exchange_system(spec, pot, action, ensemble, L)
@@ -664,9 +666,10 @@ end
     for cell in SMALLEST_BOX_CELLS
         base = only(filter(x -> x.name == cell.name, MATRIX_INTERACTIONS))
         spec = merge(base, (name = cell.name * " (smallest box)",))
-        L = cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
+        L = haskey(cell, :L) ? cell.L : cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
         action, ensemble = Dict(ACTIONS)[cell.action], Dict(ENSEMBLES)[cell.ensemble]
-        check_cell!((spec.name, POTENTIALS[1].name, cell.action, cell.ensemble), spec, POTENTIALS[1], action, ensemble; arrange = exchange_system, swap = false, L, estimators_only = true)
+        pot = get(cell, :potential, POTENTIALS[1].name) |> n -> only(filter(p -> p.name == n, POTENTIALS))
+        check_cell!((spec.name, pot.name, cell.action, cell.ensemble), spec, pot, action, ensemble; arrange = exchange_system, swap = false, L, estimators_only = true)
     end
     refusals = Dict{Tuple{String, String}, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)
