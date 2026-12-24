@@ -184,10 +184,11 @@ end
 
 # One barrier: the values of the leading lane go through `iscratch` and `fscratch`, whose slot 1 is
 # the draw of the move selection. The sizes are those of the buffers: at most 7 integers and 3
-# floats, a larger tuple is a `MethodError`.
+# floats, which the compiler checks (`NI` and `NF` are types, so the test is a constant).
 @inline function PathIntegralMonteCarlo.share(
         wg::WorkgroupScratch, value::Tuple{NTuple{NI, Int}, NTuple{NF, Float64}},
     ) where {NI, NF}
+    NI <= 7 && NF <= 3 || throw(ArgumentError("share holds at most 7 integers and 3 floats"))
     return lane_broadcast(wg, value[1], value[2])
 end
 
