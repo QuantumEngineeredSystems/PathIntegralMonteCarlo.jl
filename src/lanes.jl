@@ -47,7 +47,7 @@ A large `x` such as the system is passed to `f` and not captured by it: a closur
 it holds a copy of it, which the host builds and registers with the garbage collector at every
 call that is not inlined.
 """
-function lane_sum(f::F, ctx::Solo, n::Int, x::X) where {F, X}
+@inline function lane_sum(f::F, ctx::Solo, n::Int, x::X) where {F, X}
     n < 1 && return 0.0
     if n <= 4
         # one partial sum, the terms added in order
