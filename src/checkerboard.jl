@@ -57,6 +57,14 @@ whole-worldline `Displace` checkerboard passes, and optional checkerboard-parall
 Requires the [`Canonical`](@ref) ensemble in `Sector.Z`, the [`Primitive`](@ref) action,
 `1 <= dim <= 3`, and a finite-range interaction (or [`NoInteraction`](@ref)). Throws an
 `ArgumentError` if any precondition is violated.
+
+The move tuple of every replica must hold exactly the moves the executor runs: a
+[`Displace`](@ref), a [`Reshape`](@ref), and a [`Permute`](@ref) exactly when
+`permute_sweeps > 0`. The step of `Displace` is the initial step of the bead and worldline
+updates and is tuned during thermalisation. The executor does not yet read the level of
+`Reshape`, the weights of the moves or the number of links of `Permute`: the bead update is
+the single-bead one, and the permutation window is `permute_slices`. Any other move, a missing
+move, or `Permute` against `permute_sweeps` is an `ArgumentError`.
 """
 struct CheckerboardEx{B, L <: ChainLayout} <: AbstractExecutor
     backend::B
@@ -165,17 +173,21 @@ function check_checkerboard(r::Replicas, observables::Tuple, executor::Checkerbo
     return nothing
 end
 
-# The checkerboard runs its own passes: bead updates, whole-worldline displacements and pair
-# permutations, in the numbers its executor states, and reads from the move tuple only the step
-# of `Displace`. A move of another kind would be accepted and not run, and permutations decide
-# between bosons and distinguishable particles, so the tuple must hold the canonical moves only
-# and name `Permute` exactly when permutation passes run.
+# The checkerboard runs its own passes (bead updates, whole-worldline displacements and pair
+# permutations, in the numbers its executor states) instead of the moves of the tuple. It reads
+# from the tuple the step of `Displace`, as the initial step of the bead and worldline updates,
+# and writes the tuned step back. It does not read the level of `Reshape`, the move weights or
+# the number of links of `Permute`. A move of another kind would be accepted and not run, and
+# permutations decide between bosons and distinguishable particles, so the tuple must hold
+# `Displace` and `Reshape`, and `Permute` exactly when permutation passes run, and nothing else.
 function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
     all(m -> m isa Displace || m isa Reshape || m isa Permute, moves) || throw(
-        ArgumentError("CheckerboardEx runs bead, worldline and permutation passes only: the moves must be Displace, Reshape and Permute, got $(map(m -> nameof(typeof(m)), moves))"),
+        ArgumentError("CheckerboardEx accepts only Displace, Reshape and Permute moves, got $(map(m -> nameof(typeof(m)), moves))"),
     )
+    any(m -> m isa Displace, moves) || throw(ArgumentError("CheckerboardEx requires a Displace move in the move tuple"))
+    any(m -> m isa Reshape, moves) || throw(ArgumentError("CheckerboardEx requires a Reshape move in the move tuple"))
     any(m -> m isa Permute, moves) == (executor.permute_sweeps > 0) || throw(
-        ArgumentError("CheckerboardEx runs permute_sweeps = $(executor.permute_sweeps) permutation passes: the moves must contain Permute exactly when that number is positive"),
+        ArgumentError("CheckerboardEx requires a Permute move exactly when permute_sweeps > 0, got permute_sweeps = $(executor.permute_sweeps)"),
     )
     return nothing
 end
