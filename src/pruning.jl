@@ -151,6 +151,9 @@ end
     cl = s.cells
     cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
     nc, N = cl.ncells, nparticles(s)
+    # the smallest window is three cells per axis (nc ≥ 4), which costs CELL_COST each: no more worldlines than
+    # that are scanned at once
+    cl.path != CellPath.Cells && N <= CELL_COST * 3^s.dim && return 0
     D = reach + cl.max_radius[]
     k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     cl.path == CellPath.Cells && return k
