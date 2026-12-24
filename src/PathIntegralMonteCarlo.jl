@@ -55,6 +55,7 @@ public AbstractPairPotential, pair_potential, pair_potential_derivative, pair_po
 public slice_weights, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
 public has_parameter_derivative, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative
 public uniform, normal, metropolis, PhiloxStream, philox4x32
+public LinkImages, image_link
 public log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!
 public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains
 
