@@ -223,9 +223,10 @@ function check_force_continuity(s::System)
     U = s.interaction
     coupled_forces(s.action, U) && interacting(U) || return nothing
     pair_cutoff(U) < s.L / 2 && return nothing
-    s.L >= PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ) ||
-        throw(ArgumentError("the centroid virial estimator under $(nameof(typeof(s.action))) needs L ≥ $PAIR_PROPAGATOR_BOX√(2λτ) = $(PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)) for an interaction that does not vanish before L/2 (its cutoff is $(pair_cutoff(U)), L/2 = $(s.L / 2)): the squared force jumps where a pair separation crosses half the box, which leaves a boundary term (docs/derivations.md §9.1)"))
-    return nothing
+    Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)
+    s.L >= Lmin && return nothing
+    action = s.action isa TakahashiImada ? "TakahashiImada" : "Chin"
+    throw(ArgumentError("the centroid virial estimator under " * action * " needs L ≥ 8√(2λτ) = $Lmin for an interaction that does not vanish before L/2 (its cutoff is $(pair_cutoff(U)), L/2 = $(s.L / 2)): the squared force jumps where a pair separation crosses half the box, which leaves a boundary term (docs/derivations.md §9.1)"))
 end
 
 observe!(e::VirialEnergy, s::System) = (push!(e.acc, virial_energy(s)); nothing)
