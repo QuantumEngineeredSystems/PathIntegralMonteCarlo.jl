@@ -1,5 +1,5 @@
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: Solo, lane_sum, once, share, barrier
+using PathIntegralMonteCarlo: Solo, lane_sum, once, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
 
 # The order of `lane_sum` written out from its definition (docs/architecture/decisions/0136-lane-primitives.md):
 # term t of T goes to partial sum mod1(t, V), V = 1 for T ≤ 4 and otherwise the power of two that
@@ -38,13 +38,47 @@ end
         end
     end
 
-    @test once(() -> 3, ctx, 0) === 3
-    @test once(() -> (1, 2.5), ctx, (0, 0.0)) === (1, 2.5)
+    # `once` hands the function the context of the leading lane, on which the host sums
+    @test once(_ -> 3, ctx, 0) === 3
+    @test once(_ -> (1, 2.5), ctx, (0, 0.0)) === (1, 2.5)
+    @test once(lead -> lane_sum(t -> 0.5t, lead, 5), ctx, 0.0) === lane_sum(t -> 0.5t, ctx, 5)
     done = Ref(0)
-    @test once(ctx) do
+    @test once(ctx) do _
         done[] += 1
     end === nothing
     @test done[] == 1
-    @test share(ctx, (1, 2.5)) === (1, 2.5)
-    @test barrier(ctx) === nothing
+end
+
+# The log acceptance of a window of `Reshape` is the change of the interaction between the
+# beads, which the leading lane adds over the links of the window: a term more or fewer than
+# the window has changes it. The weight is written out from the positions alone, with the pair
+# potential of helium in the primitive approximation, U(r) per pair of beads of a slice.
+function bead_pair_weight(s, U, L)
+    x = positions(s)
+    total = 0.0
+    for j in 1:nslices(s), p in 1:nparticles(s), q in (p + 1):nparticles(s)
+        r2 = sum(a -> (d = x[a, j, p] - x[a, j, q]; d -= L * round(d / L); d^2), axes(x, 1))
+        total += U(sqrt(r2))
+    end
+    return -timestep(s) * total
+end
+
+@testset "Reshape log acceptance is the brute-force change of the pair weight" begin
+    rmax, L = 3.5, 7.2
+    U(r) = r <= rmax ? pair_potential(AzizPotential(), r) : 0.0
+    s = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax); N = 8, M = 8, β = 0.5, L, dim = 3, λ = 6.0596, seed = 11)
+    thermalise!(s, (Displace(0.3), Reshape(4)); steps = 200)
+    move = Reshape(6)
+    checked = 0
+    for _ in 1:200
+        before = bead_pair_weight(s, U, L)
+        plan = propose!(move, s, Solo(s))
+        is_possible(plan) || continue
+        lr = log_acceptance(plan)
+        isfinite(lr) || (reject!(move, s, plan); continue)
+        accept!(move, s, plan)
+        @test lr ≈ bead_pair_weight(s, U, L) - before atol = 1.0e-8 rtol = 1.0e-8
+        checked += 1
+    end
+    @test checked > 50
 end

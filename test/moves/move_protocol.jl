@@ -140,7 +140,7 @@ end
     move = Displace(2.0)
     found = false
     for _ in 1:200
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
         is_possible(plan) || continue
         if log_acceptance(plan) == -Inf
             before = snapshot(s)

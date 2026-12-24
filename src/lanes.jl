@@ -1,14 +1,14 @@
 # Lane primitives (docs/architecture/decisions/0136-lane-primitives.md). A move is written once
 # against these calls, and its context decides whether they run on one thread (`Solo`) or in a
 # workgroup, whose leading lane does what only one lane may do (the KernelAbstractions
-# extension). The calls of a context must be reached by every lane of it in the same order.
+# extension).
 
 """
     Lanes
 
-The execution context of a move: how its single-lane sections and barriers run. [`Solo`](@ref)
-is the host, the workgroup of the KernelAbstractions extension has a leading lane. The
-primitives are [`once`](@ref), [`share`](@ref), [`barrier`](@ref) and [`lane_sum`](@ref).
+The execution context of a move: how its single-lane sections run. [`Solo`](@ref) is the host,
+the workgroup of the KernelAbstractions extension has a leading lane. The primitives are
+[`once`](@ref) and [`lane_sum`](@ref).
 """
 abstract type Lanes end
 
@@ -16,22 +16,23 @@ abstract type Lanes end
     Solo(s::System)
 
 The context of a move run by one thread on the whole of its system: the host. It borrows the
-`lane_partials` of the scratch of `s` for [`lane_sum`](@ref); the workgroup of the KernelAbstractions
-extension builds one on its own partial-sum buffer to sum. It is threaded through `step!`, `select_and_step!`,
-`attempt!` and `propose!`.
+`lane_partials` of the scratch of `s` for [`lane_sum`](@ref). It is threaded through `step!`,
+`select_and_step!`, `attempt!` and `propose!`, and it is its own leading lane: [`once`](@ref)
+hands it to its function.
 """
 struct Solo{V <: AbstractVector{Float64}} <: Lanes
     partials::V
 end
 Solo(s::System) = Solo(s.work.lane_partials)
 
-# The length of `Workspace.lane_partials`: the most partial sums of `lane_sum`.
-const MAX_LANES = 64
+# The length of `Workspace.lane_partials`: the most partial sums of `lane_sum`. It caps the
+# number of partial sums and has no relation to the number of lanes of a workgroup.
+const MAX_PARTIALS = 64
 
 # The number of partial sums of a reduction over `n` terms: the power of two that holds `n / 4`
-# terms at least, at most MAX_LANES, so that a partial sum adds up to four terms in a row before
+# terms at least, at most MAX_PARTIALS, so that a partial sum adds up to four terms in a row before
 # the halving; 1 for `n ≤ 4`. Term `i` belongs to the partial sum `mod1(i, lane_count(n))`.
-@inline lane_count(n::Int) = n <= 4 ? 1 : min(MAX_LANES, 1 << (64 - leading_zeros(cld(n, 4) - 1)))
+@inline lane_count(n::Int) = n <= 4 ? 1 : min(MAX_PARTIALS, 1 << (64 - leading_zeros(cld(n, 4) - 1)))
 
 """
     lane_sum(f, ctx, n) -> Float64
@@ -42,8 +43,11 @@ power of two that holds `T / 4` terms, at most 64), added in increasing `t`, and
 sums are combined by halving: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. A term of `-Inf`
 makes the sum `-Inf` and ends the evaluation of the other terms, so `f` must not write what the
 move needs after a `-Inf` sum. A move whose terms write the scratch of its system sums them on
-the leading lane of its context, `once(ctx, 0.0) do lane_sum(ctx, n) do i … end end`. The host inlines
-it; the workgroup keeps it out of line, since inlined into the kernel it slows four lanes.
+the leading lane of its context, `once(ctx, 0.0) do lead lane_sum(lead, n) do i … end end`.
+
+The workgroup has a method only for the context that [`once`](@ref) hands to its function, so a
+call by every lane, which would race on the partial sums, is a `MethodError`. The host inlines
+the sum; the workgroup keeps it out of line, since inlined into the kernel it slows four lanes.
 """
 @inline function lane_sum(f::F, ctx::Solo, n::Int) where {F}
     n < 1 && return 0.0
@@ -85,32 +89,17 @@ end
     once(f, ctx, init)
     once(f, ctx)
 
-Run `f()` on the leading lane, for what only one lane may do: draw from a stream, write a
-configuration. The other lanes skip it, and nothing waits: consecutive `once` sections are one
-single-lane region without a barrier. The first form returns the value of `f()` on the leading
-lane and `init` on the others, a value of the type that `f` returns (`Int`, `Float64`, `Bool`,
-an `NTuple` of `Int` or of `Float64`, or a tuple of one of each); the other returns `nothing`.
-What `f` wrote is seen by the other lanes after [`share`](@ref) or [`barrier`](@ref).
+Run `f(lead)` on the leading lane, for what only one lane may do: draw from a stream, write a
+configuration. `lead` is the context of that lane, the one that [`lane_sum`](@ref) takes inside
+the section. The other lanes skip it, and nothing waits: consecutive `once` sections are one
+single-lane region without a barrier. The first form returns the value of `f(lead)` on the
+leading lane and `init` on the others, a value of the type that `f` returns (`Int`, `Float64`,
+`Bool`, an `NTuple` of `Int` or of `Float64`, or a tuple of one of each); the other returns
+`nothing`. A value is known to the leading lane only, and what `f` wrote is seen by the other
+lanes after the next barrier of the kernel, which every step begins with.
 """
-@inline once(f::F, ::Solo, ::T) where {F, T} = (@inline f())::T
-@inline function once(f::F, ::Solo) where {F}
-    @inline f()
+@inline once(f::F, ctx::Solo, ::T) where {F, T} = (@inline f(ctx))::T
+@inline function once(f::F, ctx::Solo) where {F}
+    @inline f(ctx)
     return nothing
 end
-
-"""
-    share(ctx, value)
-
-Return the `value` that the leading lane holds to every lane, and make what the leading lane
-wrote visible to all: one barrier. The other lanes pass a placeholder of the same type, such as
-the `init` of [`once`](@ref). A second `share` needs a barrier of any kind between it and the
-first, which the end of a step provides.
-"""
-@inline share(::Solo, value) = value
-
-"""
-    barrier(ctx)
-
-Return when every lane of `ctx` has reached it, and make what the lanes wrote visible to all.
-"""
-@inline barrier(::Solo) = nothing

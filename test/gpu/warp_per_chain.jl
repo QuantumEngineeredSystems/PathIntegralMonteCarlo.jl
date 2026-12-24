@@ -113,8 +113,9 @@ end
 
 # Reshape runs as the one body of the host in the lanes of a workgroup (the lane primitives of
 # docs/architecture/decisions/0136-lane-primitives.md), whose sums add in one order for every
-# width: the chains agree to the bit, not only in their energies.
-@testset "Reshape: host, one lane and four lanes take the same chain" begin
+# width, one lane being the per-chain kernel on the host context: the chains agree to the bit,
+# not only in their energies.
+@testset "Reshape: host, one, two and four lanes take the same chain" begin
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     cases = (
         (
@@ -129,12 +130,12 @@ end
             () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 12, β = 2.0, L = 16.0, seed = 83, initial_extent = 2.0),
             s -> (Displace(1.0), Reshape(4), OpenClose(6; sector_weight = 0.2), AdvanceRecede(3), Swap(4)),
         ),
-        (   # more terms in the pair sum of a window than a workgroup splits
+        (   # windows of up to 10 links: above 4 terms the sum of a window uses 2 and 4 partial sums
             () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 24, M = 12, β = 1.0, L = 20.0, seed = 84, initial_extent = 2.0, cache_pairs = true),
             s -> (Displace(0.8), Reshape(10)),
         ),
     )
-    for (build, moves_of) in cases, lanes in (1, 4)
+    for (build, moves_of) in cases, lanes in (1, 2, 4)
         ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = lanes)
         s_h, s_w = build(), build()
         r_h = Replicas(s_h, moves_of(s_h); count = 4, executor = host_ex)
@@ -142,8 +143,8 @@ end
         thermalise!(r_h; steps = 300, executor = host_ex)
         thermalise!(r_w; steps = 300, executor = ex)
         for c in 1:4
-            @test positions(r_h.systems[c]) == positions(r_w.systems[c])
-            @test permutation(r_h.systems[c]) == permutation(r_w.systems[c])
+            @test positions(r_h[c]) == positions(r_w[c])
+            @test permutation(r_h[c]) == permutation(r_w[c])
         end
         @test check_invariants(r_w)
     end

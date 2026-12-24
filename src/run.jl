@@ -4,7 +4,7 @@
 @inline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Lanes)
     is_applicable(move, sector(s)) || return nothing
     accepted = attempt!(move, s, ctx)
-    once(ctx) do
+    once(ctx) do _
         record!(move.stats, accepted)
         tune && tune!(move, s)
     end

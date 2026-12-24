@@ -171,34 +171,29 @@ end
 end
 
 # The lane primitives of src/lanes.jl for the lanes of a workgroup (ADR 0136). Lane 1 is the
-# leading lane: it runs what a move does in a `once`, including its sums (through `Solo`, which
-# the lane builds from its system), and the other lanes wait at the next `share` or barrier. A
-# workgroup of one lane is `Solo`: no primitive has a barrier.
-@inline broadcast_value(wg::WorkgroupScratch, v::Int) = lane_broadcast(wg, v)
-@inline broadcast_value(wg::WorkgroupScratch, v::Float64) = lane_broadcast(wg, v)
-@inline broadcast_value(wg::WorkgroupScratch, v::Bool) = lane_broadcast(wg, v)
-@inline broadcast_value(wg::WorkgroupScratch, v::NTuple{N, Int}) where {N} = lane_broadcast(wg, v)
-@inline broadcast_value(wg::WorkgroupScratch, v::NTuple{N, Float64}) where {N} = lane_broadcast(wg, v)
-@inline broadcast_value(wg::WorkgroupScratch, v::Tuple{NTuple{NI, Int}, NTuple{NF, Float64}}) where {NI, NF} = lane_broadcast(wg, v[1], v[2])
-
-@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch{W}, init::T) where {F, W, T}
-    return (W == 1 || wg.lane == 1) ? (@inline f())::T : init
+# leading lane: it runs what a move does in a `once`, including its sums, and the other lanes
+# wait at the barrier that begins the next step. A workgroup has at least two lanes: one lane
+# is the kernel of a chain (`launch_moves!` with `Val(1)`), whose context is `Solo`.
+#
+# `once` hands its function the `Leader`, the only context that `lane_sum` has a method for on a
+# workgroup: the sum adds into the `partials` that the workgroup shares, so a call by every lane
+# would race, and a call outside `once` does not compile.
+struct Leader{PA} <: PathIntegralMonteCarlo.Lanes
+    partials::PA
 end
-@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch{W}) where {F, W}
-    (W == 1 || wg.lane == 1) && @inline f()
+
+@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch, init::T) where {F, T}
+    return wg.lane == 1 ? (@inline f(Leader(wg.partials)))::T : init
+end
+@inline function PathIntegralMonteCarlo.once(f::F, wg::WorkgroupScratch) where {F}
+    wg.lane == 1 && @inline f(Leader(wg.partials))
     return nothing
 end
 
 # The leading lane adds a sum through the host method on the partial sums of the workgroup, out of
 # line: inlined into the kernel it slows four lanes on helium (ADR 0136).
-@noinline PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch, n::Int) where {F} =
-    PathIntegralMonteCarlo.lane_sum(f, PathIntegralMonteCarlo.Solo(wg.partials), n)
-
-@inline PathIntegralMonteCarlo.share(::WorkgroupScratch{1}, value) = value
-@inline PathIntegralMonteCarlo.share(wg::WorkgroupScratch, value) = broadcast_value(wg, value)
-
-@inline PathIntegralMonteCarlo.barrier(::WorkgroupScratch{1}) = nothing
-@inline PathIntegralMonteCarlo.barrier(::WorkgroupScratch) = @synchronize()
+@noinline PathIntegralMonteCarlo.lane_sum(f::F, lead::Leader, n::Int) where {F} =
+    PathIntegralMonteCarlo.lane_sum(f, PathIntegralMonteCarlo.Solo(lead.partials), n)
 
 # Workgroup log-sum-exp over `lw[1:n]` given per-lane `local_max` (or scanning `lw[1:n]` first).
 # When `write_exp` is true, overwrites `lw[1:n]` in place with `exp(lw[i] - maxw)` for sampling.
@@ -1521,7 +1516,7 @@ end
     trial_lw = @localmem Float64 (MTR ? W : 1,)
     lane_ctr = @localmem UInt64 (EC ? W : 1,)
     u64scratch = @localmem UInt64 (EC ? 2 : 1,)
-    partials = @localmem Float64 (PathIntegralMonteCarlo.MAX_LANES,)
+    partials = @localmem Float64 (PathIntegralMonteCarlo.MAX_PARTIALS,)
     wg = WorkgroupScratch(Val(W), lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch, partials)
     s = PathIntegralMonteCarlo.chain(b, c)
     moves = PathIntegralMonteCarlo.chain_moves(b, c)
