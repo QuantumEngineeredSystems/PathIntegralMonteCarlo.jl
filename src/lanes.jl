@@ -16,8 +16,8 @@ abstract type Lanes end
     Solo(s::System)
 
 The context of a move run by one thread on the whole of its system: the host. It borrows the
-`lane_partials` of the scratch of `s` for [`lane_sum`](@ref); the workgroup of the KernelAbstractions
-extension builds one on its own partial-sum buffer to sum. It is threaded through `step!`, `select_and_step!`,
+`lane_partials` of the scratch of `s` for [`lane_sum`](@ref), so the leading lane of a workgroup
+builds it from its own system to sum. It is threaded through `step!`, `select_and_step!`,
 `attempt!` and `propose!`.
 """
 struct Solo{V <: AbstractVector{Float64}} <: Lanes
