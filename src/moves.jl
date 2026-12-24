@@ -456,12 +456,28 @@ function pair_sum_trial!(
             return total
         end
     end
-    for k in 1:n
-        u = pair_item_trial!(s, a, a′, j, skip1, skip2, i, slot, k)
+    # bounds: the checks above; the near list holds particles of 1:N (mark_near!), and q′ ∈ 1:N
+    @inbounds for k in 1:n
+        q = near[k]
+        if q == skip1 || q == skip2 || (open && !link_present(s, q, j))
+            cached && (trial[q, i, slot] = 0.0)
+            continue
+        end
+        u = link_item_action(s, a, a′, j, q, i, slot)
         u == -Inf && return -Inf
+        cached && (trial[q, i, slot] = u)
         total += u
     end
     return total
+end
+
+# the action of link `i` of trial layer `slot` against the particle `q` (not skipped, link present)
+@inline function link_item_action(s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, q::Int, i::Int, slot::Int)
+    q′, j′ = successor(s, q, j)
+    if has_bead_terms(s.interaction)
+        return slice_bead_pair_action(s, s.work.bead_terms[q, i, slot], s.work.bead_terms[q′, i + 1, slot], j)
+    end
+    return pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
 end
 
 """
@@ -488,12 +504,7 @@ function pair_item_trial!(
             cached && (trial[q, i, slot] = 0.0)
             return 0.0
         end
-        q′, j′ = successor(s, q, j)
-        u = if has_bead_terms(s.interaction)
-            slice_bead_pair_action(s, s.work.bead_terms[q, i, slot], s.work.bead_terms[q′, i + 1, slot], j)
-        else
-            pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
-        end
+        u = link_item_action(s, a, a′, j, q, i, slot)
         cached && (trial[q, i, slot] = u)
         return u
     end
