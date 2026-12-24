@@ -179,7 +179,10 @@ pair_action_mixed_derivative(::AbstractInteraction, rr, rr′, dd, τ, λ) = 0.0
     pair_gradient_parameter_derivative(U::AbstractInteraction, rr) -> Float64
 
 Derivative ∂_θ of [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient)`(U, rr)` for a primitive pair
-potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`.
+potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`, for a gradient that does
+not depend on the parameter. For a [`ScaledInteraction`](@ref) the parameter is the scale and the
+derivative is the gradient of the inner interaction, so an inner interaction without a gradient
+(`has_gradient` false) throws an `ArgumentError`.
 """
 pair_gradient_parameter_derivative(::AbstractInteraction, rr) = 0.0
 

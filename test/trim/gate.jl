@@ -1,22 +1,26 @@
 # `make trim`: record the public calls of public_calls.jl and compile them with --trim=safe.
 # TrimTrace keeps the calls recorded before an error of the script and only warns, so any
-# warning of its recording step fails the gate: a script that dies part-way would otherwise
-# check a smaller surface and pass.
+# warning of its recording step fails the gate before the compile: a script that dies part-way
+# would otherwise check a smaller surface and pass.
 using TrimTrace, PathIntegralMonteCarlo
 using Logging: Logging, Warn, with_logger
 using Test: TestLogger
 
 recording = TestLogger(min_level = Warn)
-result = with_logger(recording) do
-    record_and_check(
-        PathIntegralMonteCarlo;
-        allow = isfile("test/trim-allow.txt") ? "test/trim-allow.txt" : String[],
-        test_file = "test/trim/public_calls.jl",
-        workdir = mkpath("build/trimtrace"),
-    )
+signatures = with_logger(recording) do
+    record(PathIntegralMonteCarlo; test_file = "test/trim/public_calls.jl")
 end
+if !isempty(recording.logs)
+    for entry in recording.logs
+        println(stderr, "TrimTrace warning: ", entry.message)
+    end
+    println(stderr, "make trim failed: the recording of test/trim/public_calls.jl did not complete, nothing was compiled")
+    exit(1)
+end
+result = check(
+    PathIntegralMonteCarlo, signatures;
+    allow = isfile("test/trim-allow.txt") ? "test/trim-allow.txt" : String[],
+    workdir = mkpath("build/trimtrace"),
+)
 display(result)
-for entry in recording.logs
-    println(stderr, "TrimTrace warning: ", entry.message)
-end
-passed(result) && isempty(recording.logs) || exit(1)
+passed(result) || exit(1)
