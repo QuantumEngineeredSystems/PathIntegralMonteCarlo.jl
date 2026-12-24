@@ -866,6 +866,7 @@ end
 # ∂_θ Σ_{p,j} c_j r̃²/(2λM) = Σ_{p,j} c_j s_j x̃_{p,j}·∂_θ F_{p,j}/(λM), the first two components of x̃ and ∂_θ F (docs/derivations.md §33).
 function rotational_shifted_derivative(s::System, parameter::Parameter.T)
     n, M = nparticles(s), s.M
+    checkbounds(s.r, 1:2, :, :)
     total = 0.0
     dg = s.work.gradient
     dF = s.work.trial
@@ -875,13 +876,13 @@ function rotational_shifted_derivative(s::System, parameter::Parameter.T)
         shift = (2d / c) * s.τ^2 * s.λ
         x̃ = observed_slice(s, j)
         if parameter == Parameter.Potential
-            @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity and the first two of dim ≥ 2 coordinates, checked by the estimator
+            @inbounds for p in 1:n # bounds: coordinates 1:2 of the System arrays checked at entry (`checkbounds(s.r, 1:2, :, :)`); p ∈ 1:n = 1:N under the System shape invariant
                 potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
                 total += c * shift * (x̃[1, p] * dg[1] + x̃[2, p] * dg[2])
             end
         elseif coupled_forces(s) # an exact propagator leaves F = ∇V independent of the interaction
             fill_interaction_force_derivative!(dF, s, j)
-            @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity and the first two of dim ≥ 2 coordinates, checked by the estimator
+            @inbounds for p in 1:n # bounds: coordinates 1:2 of the System arrays checked at entry (`checkbounds(s.r, 1:2, :, :)`); p ∈ 1:n = 1:N under the System shape invariant
                 total += c * shift * (x̃[1, p] * dF[1, p] + x̃[2, p] * dF[2, p])
             end
         end
