@@ -3,8 +3,9 @@
 # the workload, parameter `R=<chains> W=<lanes> layout=<first|last>` (and `host` for one core).
 # One TSV row per parameter on stdout: category, scenario, parameter, steps/s over all
 # chains, ns per step and chain, chains/s (chains that complete 1000 steps in a second).
-# The rate is the slope between a run of n and of 4n steps, so the transfer of the batch to
-# and from the device and the first call cancel.
+# The rate is the slope between a run of n and of 4n steps, with n such that the steps take at
+# least `tmin` seconds beyond the fixed cost of a call, so the transfer of the batch to and from
+# the device and the first call cancel.
 #
 #   julia --project=<env with CUDA, KernelAbstractions, Adapt> benchmark/device.jl \
 #       backend=cuda workloads=contact,gc,helium,worm R=256,4096 W=1,4,32 layout=last reps=3
@@ -22,7 +23,7 @@ const SCENARIOS = (
 )
 
 function options(args)
-    opts = Dict("backend" => "host", "workloads" => "contact,gc,helium,worm", "R" => "256", "W" => "1", "layout" => "last", "reps" => "3", "tmin" => "0.3", "therm" => "300")
+    opts = Dict("backend" => "host", "workloads" => "contact,gc,helium,worm", "R" => "256", "W" => "1", "layout" => "last", "reps" => "3", "tmin" => "1.0", "therm" => "300")
     for a in args
         k, v = split(a, "="; limit = 2)
         haskey(opts, k) || throw(ArgumentError("unknown option $k"))
@@ -47,8 +48,9 @@ function rate(build, ex, R, tmin, reps, therm)
     o = (ThermodynamicEnergy(s),)
     run(n) = timed(() -> measure!(r, o; steps = n, every = n, executor = ex))
     run(8)                                   # compile
+    fixed = minimum(run(1) for _ in 1:3)     # transfer of the batch, launch, observation
     n = 16
-    while run(4n) - run(n) < tmin && n < 2^22   # grow n until the slope is not the fixed cost
+    while run(n) - fixed < tmin && n < 2^22  # grow n until the steps are most of the time
         n *= 2
     end
     rates = Float64[]
