@@ -1,7 +1,7 @@
 # 0136. Lane primitives: one move body for the host and the workgroup
 
 Date: 2026-12-23
-Status: Accepted (`Reshape` ported; the other moves are not)
+Status: Proposed (`Reshape` ported, with a residual cost at one lane and on the host that misses the 3 % gate; the other moves are not ported)
 Related: ADR 0103, ADR 0106, ADR 0128, ADR 0134, issue 322 (steps 3 to 5), issue 326
 
 ## Context
@@ -97,6 +97,18 @@ lines is deleted. Barriers per attempt at four lanes, interacting system: the co
 port 9, this one 2 (the `share` of the draws, the end of the step); one lane 0. Host and
 workgroup take the same chain bit for bit at 1, 2 and 4 lanes (`test/gpu/warp_per_chain.jl`, seven
 systems including a window above 128 terms).
+
+Measured on the cluster, paired median branch over base, 12 and 16 alternations (`x1kern_1224000157_2973795`,
+`x1host_1224000200_2973997` at the first form of this port; `c1kern_1224050643_3350265`,
+`c1host_1224050643_3350468`, `c2kern_1224061038_3448895`, `c2host_1224061039_3449090` at the tip).
+At four lanes `Reshape` alone is faster than the copy on worm (0.85) and contact (0.86) and
+helium is 1.04 to 1.09; the full sweep is within 3 % there except grand canonical (1.02 to 1.04).
+At one lane and on the host, which run the same code, the residual is a fixed cost per attempt of
+the `once` closures and the tuple they return: `Reshape` alone helium 1.03 to 1.08, worm 1.03 to
+1.06 (host), full sweep grand canonical 1.06 to 1.08 at one lane (its attempts are mostly
+refused and cost 10 ns), helium 1.03. These rows miss the gate and are the open item of this
+change; the numbers vary by a few per cent between nodes of the cluster, which the base and the
+branch of one job share.
 
 `Displace` was ported on the same pattern (the staged cycle and the sum over its members on the
 leading lane, one member against its partners per term, `attempt_wg!` of 185 lines deleted; branch
