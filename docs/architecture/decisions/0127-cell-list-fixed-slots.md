@@ -53,13 +53,16 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    Growth is not part of a step. `fit_cells!(s)` counts the fullest cell, takes room for half
    again and places every worldline; it does nothing when nothing is spilled. It is called where
    a run begins and between its chunks, through the one function on every path: `thermalise!`,
-   `measure!` (and between the chunks of `Until`), `to_sector!`, the chunks of local tempering,
+   `measure!` (once per call, not between the chunks of `Until`), `to_sector!`, the chunks of local tempering,
    the sweeps of the Carlo and MPI extensions, and the construction of a `Chains` batch (which
    takes the slots of its fullest replica, since the arrays of a chain are views that cannot
    grow). `sweep!` itself never rebuilds, so a host system and the chains of a batch, on the
    host loop or the workgroup kernel, see the same cells for the whole of a call and make the
-   same chain. The allocation gate proves `sweep!` and the steps of `thermalise!`; the entry
-   that may grow the arrays is outside the proof. `spilled_worldlines(s)` reports what the list
+   same chain. The entries check their arguments and fit the cells, then call the loop: the allocation
+   gate proves the loops, `measure_sweeps!` (every move alone, the full set, and the `Until` stopping
+   rule) and `thermalise_sweeps!`, as it proved `measure!` and the `Until` entry on base; the checks and the
+   fit that may grow the arrays are boundary work outside the proof, and a spill during an `Until` call
+   scans until the next call. `spilled_worldlines(s)` reports what the list
    does not hold, so that the performance cliff of a crowded configuration is visible, and a
    pinned list stays on the scan while it is positive.
 4. **Order.** The near list and the partner candidates are sorted ascending (a shell sort in
@@ -96,11 +99,12 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    place: the near list of a move, the partner candidates, the event-chain slab walk and the pair
    histogram. The slab is a directed window (`QueryKind.Slab`: the transverse window by `nc` cells
    along the move, each cell once even when the window is wider than the grid, `ec_collect_slab!`
-   spanning the clipped axes; the decision uses the mean occupancy, which is the whole window of a
-   system without an external potential, the only one the event chain accepts, and counts the slabs
-   up to the horizon of the search `s_best`, which the walk now reaches before it stops: counted
-   over the whole axis the model sent contact N = 1024 and 2048 to the scan, which was 1.6 and 2.2
-   times slower per attempt than the slabs) The histogram is a
+   spanning the clipped axes; the slab takes the cells whenever they are ready and the
+   system has more worldlines than the smallest window holds, with no cost count: the walk stops at the first
+   slab beyond the shrinking horizon `s_best`, which no count at the start can know. A count over the whole
+   axis sent contact N = 1024 and 2048 to the scan, 1.6 and 2.2 times slower per attempt than the slabs, and
+   a count up to the initial horizon took the cells for 55 % of the He-4 N = 4096 searches, a mix that was
+   slower than either pure path, see the timings) The histogram is a
    sweep over all worldlines in one of two loop orders (by worldline, which lists the candidates of
    each, or by slice over all pairs), which is the one thing that does not fit a per-query
    decision: the sweep takes the worldline order when most of the decisions at the centre beads take
@@ -176,8 +180,8 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    the box is wrapped once at the entry (the inner loops take points in the box and do not pay);
    `cells_ready` and `spilled_worldlines` report the state. `slab_candidates` is the slab analogue
    of `partner_candidates`: the worldlines of the slabs along the move, a superset of the scan.
-   `sweep!`, `thermalise_sweeps!` and `cumulative_weights` are `public` so that the allocation gate proves
-   the steady state through public names.
+   `measure_sweeps!` and `thermalise_sweeps!` are `public` so that the allocation gate proves the loops
+   after the entries through public names.
    The internal `mark_within!` and `collect_partner_candidates!` write the scratch of the system
    (`near`, `cycle`, `logweights`: a move lists its near particles after its partners), and
    `collect_partner_candidates!` checks its skips and the room in the buffers at entry, so that its
@@ -288,12 +292,31 @@ is about 0.5 % and the rest of the 1 to 2 % is not attributed. Two changes short
 window of the grid can be cheaper than the particles; a write that leaves the centre bead and the bound as they were
 stores nothing); the cell list of four particles on a grid of four cells per axis is maintained, as it was by
 the linked list, and the cost per attempt is about 8 ns. The decision of the pair histogram reads at most 64
-worldlines. Event chain and pair correlation, base against tip, three passes (`hp2_contact_4096_1224115711_3742870`,
-`hp_contact_2048_1224101947_3645110`, `hp2_helium_4096_1224115712_3743074`): event chain per attempt, median pass ratio,
-contact 2048 1.02, contact 4096 1.04 (and 1.04 on the previous commit, `hp_contact_4096_1224101948_3645419`), He-4 4096
-1.08 (1.03 on the previous commit; 41 % of the slabs read the cells), the passes scattering by 5 to 10 %, so the event
-chain is not within 1 % of base at these sizes in these jobs; `PairCorrelation` per call (rmax 5) contact 2048 0.75,
-contact 4096 0.62, He-4 4096 0.05.
+worldlines. `PairCorrelation` per call (rmax 5, `hp2_contact_4096_1224115711_3742870`, `hp_contact_2048_1224101947_3645110`,
+`hp2_helium_4096_1224115712_3743074`): contact 2048 0.75, contact 4096 0.62, He-4 4096 0.05.
+
+Event chain per attempt at the final tip (`ca9ebe7e`), tip against base. In each pass one state is thermalised once by
+base and both read it back (`read_state!`), so both time the same configuration; the order alternates; the table gives
+the geometric mean of the pass ratios with its standard error over the passes (each pass the median of three
+repetitions). Base is 873 µs per attempt (contact 4096), 806 (contact 8192), 113 ms (He-4 2048), 105 ms (1024), 134 ms
+(8192), 129 ms (4096).
+
+| workload | N | passes | tip / base | tags |
+|---|---|---|---|---|
+| contact | 4096 | 8 | 0.992 ± 0.009 | `ec2_contact_4096_1224141345_3874736` |
+| contact | 8192 | 8 | 1.022 ± 0.014 | `ec2_contact_8192_1224141346_3875346` |
+| He-4 | 1024 | 8 | 1.035 ± 0.024 | `ec2_helium_1024_1224141343_3874346` |
+| He-4 | 2048 | 8 | 1.006 ± 0.011 | `ec2_helium_2048_1224141342_3874151` |
+| He-4 | 4096 | 8 | 1.034 ± 0.028 | `ec2_helium_4096_1224141342_3873949` |
+| He-4 | 4096 | 10 | 0.995 ± 0.012 | `ec3_helium_4096_1224143924_3900019` |
+| He-4 | 8192 | 8 | 1.000 ± 0.023 | `ec2_helium_8192_1224141344_3874540` |
+
+He-4 4096 pooled over the 18 passes of the two jobs: 1.012 ± 0.014 (median 0.994). Every entry is within two standard
+errors of 1. At the commit before (`40855d22`, cost count for the slab; `ecp_contact_1224133401_3833359`,
+`ecp_helium_1224133402_3833585`, ten passes each) contact 4096 was 1.012 ± 0.010 and He-4 4096 1.026 ± 0.019 with the
+slabs on the cells in 64 % of the searches; pinned, the same He-4 passes gave cells 1.014 ± 0.020 and scan 1.129 ± 0.021
+(contact 4096: cells 1.008 ± 0.011, scan 2.816 ± 0.037). The cost count thus never beat the pure cells path on either
+workload, which is why the slab no longer counts.
 
 The queries alone
 (desktop core pinned, three alternations, minimum, `Reshape` and `Displace` queries and the
