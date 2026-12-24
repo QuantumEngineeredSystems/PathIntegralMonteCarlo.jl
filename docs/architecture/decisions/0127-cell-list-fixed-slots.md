@@ -290,8 +290,10 @@ stores nothing); the cell list of four particles on a grid of four cells per axi
 the linked list, and the cost per attempt is about 8 ns. The decision of the pair histogram reads at most 64
 worldlines. Event chain and pair correlation, base against tip, three passes (`hp2_contact_4096_1224115711_3742870`,
 `hp_contact_2048_1224101947_3645110`, `hp2_helium_4096_1224115712_3743074`): event chain per attempt, median pass ratio,
-contact 2048 1.02, contact 4096 1.04, He-4 4096 1.03 (the passes scatter by 5 to 10 %); `PairCorrelation` per call
-(rmax 5) contact 2048 0.75, contact 4096 0.62, He-4 4096 0.05.
+contact 2048 1.02, contact 4096 1.04 (and 1.04 on the previous commit, `hp_contact_4096_1224101948_3645419`), He-4 4096
+1.08 (1.03 on the previous commit; 41 % of the slabs read the cells), the passes scattering by 5 to 10 %, so the event
+chain is not within 1 % of base at these sizes in these jobs; `PairCorrelation` per call (rmax 5) contact 2048 0.75,
+contact 4096 0.62, He-4 4096 0.05.
 
 The queries alone
 (desktop core pinned, three alternations, minimum, `Reshape` and `Displace` queries and the
