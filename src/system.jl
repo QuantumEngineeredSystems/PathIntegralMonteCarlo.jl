@@ -1980,16 +1980,20 @@ function cell_update!(s::System, p::Int)
         k = cl.slot[p]
         if k != 0
             g = (new_idx - 1) * cell_slots(cl) + k
-            old = cl.radius[g]
-            cl.radius[g] = s.radius[p]
+            # a write of other beads leaves the centre bead and the bound as they were: store what changed
             for d in 1:s.dim
-                cl.centre[(g - 1) * s.dim + d] = s.r[d, jc, p]
+                c = s.r[d, jc, p]
+                cl.centre[(g - 1) * s.dim + d] !== c && (cl.centre[(g - 1) * s.dim + d] = c)
             end
-            # the bound of the cell rises with the worldline, and falls only when it held the bound
-            if s.radius[p] >= old
-                cl.cell_radius[new_idx] = max(cl.cell_radius[new_idx], s.radius[p])
-            elseif old >= cl.cell_radius[new_idx]
-                refresh_cell_radius!(cl, new_idx)
+            old, r = cl.radius[g], s.radius[p]
+            if r !== old
+                cl.radius[g] = r
+                # the bound of the cell rises with the worldline, and falls only when it held the bound
+                if r >= old
+                    cl.cell_radius[new_idx] = max(cl.cell_radius[new_idx], r)
+                elseif old >= cl.cell_radius[new_idx]
+                    refresh_cell_radius!(cl, new_idx)
+                end
             end
         end
         return nothing
