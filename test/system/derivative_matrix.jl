@@ -103,6 +103,7 @@ const REFUSALS = (
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: no interaction derivative of the centroid virial for the contact table (#330) and no derivative of the pair gradients of HardRodInteraction and InverseSquarePropagator with respect to the parameter (#344)"),
     ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
     ("the box side L", "physical: a pair propagator needs a box of 8√(2λτ), where the images of its pair links weigh below e⁻⁸"),
+    ("the centroid virial estimator under", "physical: the squared force jumps where a pair separation crosses L/2 for an interaction that does not vanish before it, and the boundary term is negligible only from 8√(2λτ)"),
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("ContactPropagator has a discontinuity", "physical: the table cut at rmax = 1.5 of the matrix jumps, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "LiebLinigerInteraction", "debt: the gradients of LiebLinigerInteraction are on b7-lieb-liniger-reference (#344)"),
@@ -594,18 +595,21 @@ function winding_system(spec, pot, action, ensemble, L)
 end
 
 # The cells at the smallest boxes, where the periodic images of the links weigh: a thermalised configuration with an
-# exchange cycle (the first seed that gives one) in a box of `width` link widths √(2λτ). The two cells of pair
-# propagators and primitive pair potentials sit at the smallest box that a pair propagator admits, 8√(2λτ); the
-# free and the harmonic cell are below it, where the centroid virial is exact all the same. Only the estimators are
-# compared, the centroid virial at the contract of `centroid_reference`. The last cell has no interaction and an optical
-# lattice, a box of two periods (about 4.9 link widths), where the forces of Chin come from the lattice alone.
+# exchange cycle (the first seed that gives one) in a box of `width` link widths √(2λτ). The primitive pair potential
+# under the primitive action sits at the smallest box that a pair propagator admits, 8√(2λτ); the free cell and the
+# primitive harmonic cell are below it, where the centroid virial is exact all the same, and the primitive pair
+# potential under the total-force action at six link widths, above the range of 3 of its pair potential. The harmonic
+# interaction under the total-force action at six link widths is refused, which its cell records.
+# Only the estimators are compared, the centroid virial at the contract of `centroid_reference`. The last cell has no interaction
+# and an optical lattice, a box of two periods (about 4.9 link widths), where the forces of Chin come from the lattice alone.
 const SMALLEST_BOX_CELLS = (
     (name = "NoInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
+    (name = "HarmonicInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
     (name = "HarmonicInteraction", action = "TakahashiImada", ensemble = "Canonical", width = 6.0),
-    (name = "PrimitivePairInteraction", action = "TakahashiImada", ensemble = "GrandCanonical", width = 8.0),
+    (name = "PrimitivePairInteraction", action = "TakahashiImada", ensemble = "GrandCanonical", width = 6.0),
     (name = "PairPotentialInteraction", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
     (name = "HarmonicInteraction", action = "Chin", ensemble = "Canonical", width = 6.0),
-    (name = "PrimitivePairInteraction", action = "Chin", ensemble = "GrandCanonical", width = 8.0),
+    (name = "PrimitivePairInteraction", action = "Chin", ensemble = "GrandCanonical", width = 6.0),
     (name = "NoInteraction", action = "Chin", ensemble = "Canonical", L = 2.0, potential = "OpticalLattice"),
 )
 

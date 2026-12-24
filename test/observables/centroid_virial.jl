@@ -26,6 +26,25 @@ PathIntegralMonteCarlo.pair_potential(::NoGradPairPotential, r::Float64) = exp(-
     coarse = System(NoPotential(); N = 2, M = 4, β = 0.5, L = 2.0, dim = 2, seed = 1)
     @test CentroidVirialEnergy(coarse) isa CentroidVirialEnergy
 
+    # Coupled pair forces need the pair potential to vanish before L/2, or a box of eight link widths: the squared force
+    # jumps where a pair separation crosses half the box (docs/derivations.md §9.1).
+    harmonic(L; action) = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 3, β = 2.0, L, dim = 2, action, seed = 1)
+    @test CentroidVirialEnergy(harmonic(4.0; action = Primitive())) isa CentroidVirialEnergy
+    @test CentroidVirialEnergy(harmonic(8 * sqrt(2 * 0.5 * 2.0 / 3) * (1 + 1.0e-9); action = TakahashiImada())) isa CentroidVirialEnergy
+    err = try
+        CentroidVirialEnergy(harmonic(4.0; action = TakahashiImada()))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("the squared force jumps where a pair separation crosses half the box", err.msg)
+    @test occursin("needs L ≥ 8√(2λτ)", err.msg)
+    short = PrimitivePairInteraction(AzizPotential(); rmax = 2.9, cutoff = CutoffMode.ShiftedForce)
+    λ_he, τ_he = 6.0596, 0.5 / 6
+    @test CentroidVirialEnergy(System(NoPotential(), short; N = 2, M = 6, β = 0.5, L = 6 * sqrt(2 * λ_he * τ_he), dim = 3, λ = λ_he, action = TakahashiImada(), seed = 1)) isa CentroidVirialEnergy
+    @test_throws ArgumentError CentroidVirialEnergy(System(NoPotential(), short; N = 2, M = 6, β = 0.5, L = 5.0, dim = 3, λ = λ_he, action = TakahashiImada(), seed = 1))
+
     # Interactions without pair_gradient/pair_action_gradients or with a boundary discontinuity at rmax throw.
     contact_cut = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError CentroidVirialEnergy(contact_cut)

@@ -124,14 +124,14 @@ A link of the stored path has a periodic image that weighs when it is near half 
 torus the images of the links are independent, and the estimator is linear in the unwrapped links except for the squared
 winding. It therefore takes the mean over the images: each link at its mean and the variance of the images added to the
 squared winding (docs/derivations.md §9.1). This is exact in a box of any size for the external potential and for a
-primitive pair potential with the [`Primitive`](@ref) action. Under an action with coupled pair forces
-([`TakahashiImada`](@ref)) it needs the pair potential to vanish continuously at `rmax < L/2`: otherwise the squared
-total force on a particle jumps where a pair separation crosses `L/2` (`N ≥ 3`), which leaves a boundary term. It is
-`3·10⁻³` of the energy for a [`HarmonicInteraction`](@ref) at `N = 3` in a box of four link widths and below `4·10⁻⁵`
-at eight link widths and `κ = 2`, and is not refused, because it depends on the weight of a pair at `L/2`. Exact
-pair propagators need `L ≥ 8√(2λτ)` of the [`System`](@ref); their pair weight is discontinuous at a link of half the
-box, which leaves a boundary term bounded by measurement, not shown to vanish, below `3·10⁻⁴` of the energy at that
-box (docs/derivations.md §9.1). Where no image weighs, the minimum-image unwrapping is used, at its cost.
+primitive pair potential with the [`Primitive`](@ref) action, of any range. Under an action with coupled pair forces
+([`TakahashiImada`](@ref)) it is exact where the pair potential vanishes continuously at a cutoff below `L/2`
+(`pair_cutoff`, as for a shifted-force [`PrimitivePairInteraction`](@ref)), and is otherwise admitted from `L ≥ 8√(2λτ)`
+only: the squared total force on a particle jumps where a pair separation crosses `L/2`, which leaves a boundary term of
+`+3·10⁻³` of the energy for a [`HarmonicInteraction`](@ref) at `N = 3` in four link widths and below `4·10⁻⁵` at eight
+(`ArgumentError` below, whatever `N`). Exact pair propagators need `L ≥ 8√(2λτ)` of the [`System`](@ref); their pair weight is
+discontinuous at a link of half the box, which leaves a boundary term that is bounded by measurement, not shown to
+vanish, below `3·10⁻⁴` of the energy at that box (docs/derivations.md §9.1). Where no image weighs, the minimum-image unwrapping is used, at its cost.
 
 Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the external
 potential implements its gradient ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), and the
@@ -214,7 +214,21 @@ function check_observable(e::CentroidVirialEnergy, s::System)
         throw(ArgumentError("the centroid virial estimator needs a smooth primitive pair potential with pair_gradient (has_gradient is false), an anisotropic interaction with pair_value_and_gradient_vec (has_vector_gradient is false), or an exact pair propagator with pair_action_gradients (has_pair_action_gradients is false)"))
     check_virial_boundary(s.interaction)
     check_virial(s.action, s.potential, s.interaction)
+    check_force_continuity(s)
     return nothing
+end
+
+# Under coupled pair forces the squared total force on a particle jumps where a pair separation crosses L/2 unless the
+# pair potential has vanished by then, and the integration by parts of the centroid virial has a boundary term (§9.1).
+# Its weight is that of a pair at L/2, which only a box of PAIR_PROPAGATOR_BOX link widths makes negligible.
+function check_force_continuity(s::System)
+    U = s.interaction
+    coupled_forces(s.action, U) && interacting(U) || return nothing
+    pair_cutoff(U) < s.L / 2 && return nothing
+    Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)
+    s.L >= Lmin && return nothing
+    action = s.action isa TakahashiImada ? "TakahashiImada" : "Chin"
+    throw(ArgumentError("the centroid virial estimator under " * action * " needs L ≥ 8√(2λτ) = $Lmin for an interaction that does not vanish before L/2 (its cutoff is $(pair_cutoff(U)), L/2 = $(s.L / 2)): the squared force jumps where a pair separation crosses half the box, which leaves a boundary term (docs/derivations.md §9.1)"))
 end
 
 observe!(e::VirialEnergy, s::System) = (push!(e.acc, virial_energy(s)); nothing)
