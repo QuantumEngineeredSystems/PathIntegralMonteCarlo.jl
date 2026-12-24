@@ -278,6 +278,21 @@ tree against base is 1.002 median, and the one case at 1.26 (`AdvanceRecede/worm
 a single fast base sample (207 µs against 273 and 277 in the other passes, and 260 to 295 for the
 tree without the counter).
 
+Small systems and the event chain at the final tip (`5aa9305b`; base and tip alternating in one job, minimum over
+five alternations of the 40 `Moves` and `Sweeps` benchmarks, `hs_small2_1224115710_3742675`): ratio of minima
+0.977 to 1.026, median 0.999; the slowest are `AdvanceRecede/worm_contact_N4_M12` 1.026, `Swap/worm_contact_N4_M12`
+1.016 and `AdvanceRecede/helium_N4_M20` 1.016. The three worm moves of `worm_contact_N4_M12` alone, six
+alternations (`hw_worm2_1224115649_3738541`): AdvanceRecede 1.021, Swap 1.019, OpenClose 1.011 (base 401, 1886, 1013 µs per
+1000 attempts); without the counter in `query_window` 1.015, 1.020, 1.010 (`hw_abl_1224121635_3757205`), so the counter
+is about 0.5 % and the rest of the 1 to 2 % is not attributed. Two changes shortened it (a scan answers at once when no
+window of the grid can be cheaper than the particles; a write that leaves the centre bead and the bound as they were
+stores nothing); the cell list of four particles on a grid of four cells per axis is maintained, as it was by
+the linked list, and the cost per attempt is about 8 ns. The decision of the pair histogram reads at most 64
+worldlines. Event chain and pair correlation, base against tip, three passes (`hp2_contact_4096_1224115711_3742870`,
+`hp_contact_2048_1224101947_3645110`, `hp2_helium_4096_1224115712_3743074`): event chain per attempt, median pass ratio,
+contact 2048 1.02, contact 4096 1.04, He-4 4096 1.03 (the passes scatter by 5 to 10 %); `PairCorrelation` per call
+(rmax 5) contact 2048 0.75, contact 4096 0.62, He-4 4096 0.05.
+
 The queries alone
 (desktop core pinned, three alternations, minimum, `Reshape` and `Displace` queries and the
 `Permute` partner query on a thermalised state):
