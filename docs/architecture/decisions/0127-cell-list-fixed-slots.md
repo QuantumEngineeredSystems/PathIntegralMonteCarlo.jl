@@ -120,20 +120,24 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    Gaussian trap. They decide only which path answers: `System(...; cell_path = CellPath.Cells)` pins
    the cells whenever they are ready, `CellPath.Scan` never reads them, and
    `test/moves/cell_path_pinned.jl` makes the same chain bit for bit with `Auto`, `Cells` and `Scan` for
-   the moves (near lists and partners are sorted ascending), for the event chain (below), the same
+   the moves (near lists and partners are sorted ascending; not the event chain, below), the same
    pair correlation as a brute-force count on each path with room and with spills, on a grid where
    one worldline is much more extended than the rest.
    **Event chain.** The first event along the ray is the minimum over the candidates `q` of
    `s_q = inf{s : E_pq(s) ≥ ΔE_q}` with independent budgets `ΔE_q ~ Exp(1)`; the lifted kernel keeps its
    global balance whatever the order of the candidates, as long as the order does not depend on the
-   budgets. The candidates are visited in ascending label order on the scan and on the slabs: the slabs
-   up to the slab beyond the horizon of the search are collected and sorted (a shell sort), so the
-   chain is a function of the seed and the state and not of the path that a speed decision took. The
-   candidates the slab walk leaves out are beyond the horizon along the ray and draw nothing. A keyed
-   draw per candidate (as the checkerboard does) was not adopted: which budget a bead takes depends
-   on the horizon (`s_best` shrinks as events are found and the interactions skip beads before they
-   draw), so a keyed stream would not make the chain independent of the order. The early termination
-   of the walk at the current best event is replaced by the termination at the initial horizon.
+   budgets. The slab walk goes nearest slab first with the shrinking horizon `s_best` and stops at the
+   first slab beyond it, as on base; the scan visits `1:N`. Each path is a valid chain, but the budgets
+   come from one sequential stream, so the chain **depends on the path** that the cost decision took,
+   as it does on base (where the scan and the slabs also differ): `CellPath.Cells`, `Scan` and `Auto`
+   make different event chains and the same statistics. `moves/cell_path_pinned` tests the stationarity
+   of the event chain on each pinned path, with room and with spills, against the exact finite-M
+   reference. Budgets keyed by candidate make the chain path independent (the walk may then keep its
+   early stop in any order); that, and the bit-for-bit comparison over the three paths as its acceptance
+   test, belongs to issue #348. A sort of the collected candidates (tried on the way) makes the chain
+   path independent at 6 to 19 % at contact N ≥ 1024 and was not adopted. The slab decision counts
+   the slabs up to the horizon. A window wider than the grid reaches round the axis of the move more
+   than once, so the slab coordinate along it is reduced with `mod`.
    **The counter.** `query_paths` increments one `Int` in the cell list per query, inside `cell_window`;
    the workgroup kernels call the queries on their first lane only, because they write the shared near
    list, so each count has one writer. The counts of a `Chains` batch live in its own arrays and are not
@@ -234,11 +238,7 @@ passes, median, fixed move sizes; `EventChainDisplace` with chain length 2, `Pai
 | He-4 | 4096 | 107.5 ms → 110.9 ms | 41 % | 2.00 → 0.130 | 100 % |
 | He-4 | 8192 | 108.4 ms → 104.4 ms | 100 % | 0.396 → 0.269 | 100 % |
 
-The event chain visits the candidates in ascending label order on both paths, which loses the shrinking
-horizon of the slab walk: it costs 6 to 19 % per attempt at contact N ≥ 1024 over base (the chain is
-the same on every path; the previous tip, which walked the slabs with the shrinking horizon, was
-the path-dependent chain). Before the horizon entered the cost, the slab decision at contact N = 1024
-and 2048 took the scan (0 % slabs) and the attempt was 1352 and 1180 µs against 821 and 530 of base.
+(Table of the tip `990b7e2c`, which sorted the candidates; superseded by the nearest-first walk below.)
 The pair histogram is 35 to 40 % faster at contact and 16 times faster at He-4 N = 4096 (the scan
 was the all-pairs sweep).
 

@@ -1,8 +1,8 @@
 # The path of a query (cells or scan) changes the time and never the answer (ADR 0127). Systems that
 # pin `CellPath.Cells`, `CellPath.Scan` or decide by cost (`CellPath.Auto`) make the same chain bit
-# for bit when the moves read the near lists and the partners, their pair histograms equal a
-# brute-force count, and an event chain that reads the cell slabs (the window of the transverse
-# cells, clipped to the grid) keeps hard cores apart and the statistics of a reference chain.
+# for bit when the moves read the near lists and the partners, and their pair histograms equal a
+# brute-force count. The event chain is the exception: each path is a valid chain with its own draws
+# (issue #348), and each pinned path has the statistics of a reference chain.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: CellPath, query_paths, reset_query_paths!, observe!, prepare_interaction, spilled_worldlines
 
@@ -88,50 +88,36 @@ const U_HC2 = prepare_interaction(
     2, 0.25, 0.5,
 )
 
-function closest_pair(s, L)
-    X = positions(s)
-    d2 = Inf
-    for j in axes(X, 2), q in 2:nparticles(s), p in 1:(q - 1)
-        d2 = min(d2, torus_gap(view(X, :, j, p), view(X, :, j, q), L)^2)
-    end
-    return sqrt(d2)
-end
-
-# The event chain reads the slabs of the grid (5 cells per axis, a transverse window that covers it) or
-# scans: the chain is the same bit for bit, and hard cores are never overlapped. The pinned slots spill
-# worldlines (the queries then scan), and the extended worldline sets the window by the global bound.
-@testset "The event chain makes the same chain on every path, with $(cell_slots == 0 ? "room" : "spills")" for cell_slots in (0, 3)
+# The event chain reads the slabs of the grid or scans, and each path is a valid chain with its own
+# draws (the budgets come from one sequential stream, so the chain depends on the path: issue #348).
+# On each pinned path the statistics of the chain equal those of a Displace chain, which is the
+# exact finite-M distribution; the pinned paths answer the slab queries as pinned, with room and with
+# spilled worldlines (which scan).
+@testset "The event chain on the pinned path $(path) is stationary, with $(cell_slots == 0 ? "room" : "spills")" for path in (CellPath.Cells, CellPath.Scan), cell_slots in (0, 3)
     Uec = prepare_interaction(
         PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
         2, 2.0 / 8, 0.5,
     )
-    L = 7.5
-    runs = map(PATHS) do path
-        s = System(NoPotential(), Uec; dim = 2, N = 24, M = 8, β = 2.0, L, seed = 402, cache_pairs = false, cell_slots, cell_path = path)
-        moves = (EventChainDisplace(2.25; weight = 8), Reshape(3; weight = 2))
-        thermalise!(s, moves; steps = 400)
-        reset_query_paths!(s)
-        closest = Inf
-        extended = 0.0
-        for _ in 1:150
-            measure!(s, moves, (); steps = 10)
-            closest = min(closest, closest_pair(s, L))
-            X = positions(s)
-            rad = [maximum(j -> torus_gap(X[:, j, q], X[:, 4, q], L), 1:8) for q in 1:24]
-            extended = max(extended, maximum(rad) / sort(rad)[12])
-        end
-        (s, closest, extended)
-    end
-    (auto, ca, ea), (cells, cc, ec), (scan, cs, es) = runs
-    @test min(ca, cc, cs) >= 0.3
-    @test positions(cells) == positions(scan) == positions(auto)
-    @test permutation(cells) == permutation(scan) == permutation(auto)
-    @test max(ea, ec, es) > 1.5 # one extended worldline among compact ones at some point of the run
-    qc, qs = query_paths(cells).slab, query_paths(scan).slab
-    @test qs.cells == 0 && qs.scan > 0
-    if cell_slots == 0
-        @test qc.cells > 0 && qc.scan == 0
-    else
-        @test spilled_worldlines(cells) > 0 || qc.scan > 0 # the spilled worldlines send the slab walk to the scan
+    make(seed; kw...) = System(NoPotential(), Uec; dim = 2, N = 24, M = 8, β = 2.0, L = 7.5, seed, cache_pairs = false, kw...)
+    observables(s) = (E = ThermodynamicEnergy(s), R = PairDistance(s))
+    s_ref = make(101)
+    m_ref = (Displace(0.8; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
+    thermalise!(s_ref, m_ref; steps = 2_000)
+    o_ref = observables(s_ref)
+    measure!(s_ref, m_ref, o_ref; steps = 12_000, every = 10)
+
+    s = make(202; cell_slots, cell_path = path)
+    m = (EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
+    thermalise!(s, m; steps = 2_000)
+    reset_query_paths!(s)
+    o = observables(s)
+    measure!(s, m, o; steps = 12_000, every = 10)
+    q = query_paths(s).slab
+    @test q.cells + q.scan > 0
+    path == CellPath.Scan && @test q.cells == 0
+    path == CellPath.Cells && cell_slots == 0 && @test q.cells > 0 && q.scan == 0
+    for k in keys(o_ref)
+        er, ee = estimate(o_ref[k]), estimate(o[k])
+        @test abs(er.mean - ee.mean) / hypot(er.error, ee.error) < 3.5
     end
 end

@@ -1068,11 +1068,12 @@ function ec_collect_slab!(
     slots, occ, lab = cell_slots(cl), cl.occupancy, cl.label   # in locals, so that the stores to near do not force reloads
     w = s.work
     near = w.near
-    # the slab is one cell wide along α and the transverse window wide on the other axes, clipped to
+    # the slab is one cell wide along α (a window wider than the grid reaches round it more than once, so
+    # its coordinate is reduced with `mod`) and the transverse window wide on the other axes, clipped to
     # the grid: a window wider than an axis is the whole axis, each cell once
-    xlo, xhi = α == 1 ? (cx0 + d_α, cx0 + d_α) : axis_span(cx0, k_perp, nc)
-    ylo, yhi = s.dim < 2 ? (0, 0) : (α == 2 ? (cy0 + d_α, cy0 + d_α) : axis_span(cy0, k_perp, nc))
-    zlo, zhi = s.dim < 3 ? (0, 0) : (α == 3 ? (cz0 + d_α, cz0 + d_α) : axis_span(cz0, k_perp, nc))
+    xlo, xhi = α == 1 ? (mod(cx0 + d_α, nc), mod(cx0 + d_α, nc)) : axis_span(cx0, k_perp, nc)
+    ylo, yhi = s.dim < 2 ? (0, 0) : (α == 2 ? (mod(cy0 + d_α, nc), mod(cy0 + d_α, nc)) : axis_span(cy0, k_perp, nc))
+    zlo, zhi = s.dim < 3 ? (0, 0) : (α == 3 ? (mod(cz0 + d_α, nc), mod(cz0 + d_α, nc)) : axis_span(cz0, k_perp, nc))
     @inbounds for uz in zlo:zhi, uy in ylo:yhi, ux in xlo:xhi # bounds: cell indices wrapped to 1:nc^dim, q ∈ 1:N ≤ length(near)
         wx = wrap_cell(ux, nc)
         idx = if s.dim == 1
@@ -1138,37 +1139,32 @@ function ec_find_partner(
         m_end = nc - 1 - k_perp
     end
 
-    # The first event along the ray is the minimum over the candidates q of s_q = inf{s : E_pq(s) ≥ ΔE_q}
-    # with independent budgets ΔE_q ~ Exp(1), and the lifted kernel keeps its global balance whatever the
-    # order in which the candidates are visited, as long as that order does not depend on the budgets.
-    # The candidates are visited in ascending label order on both paths, so that the draws of their
-    # events, and with them the chain, are a function of the state and the seed and not of the path
-    # that the cost decision took. The slabs are collected up to the slab whose nearest point is
-    # beyond the horizon `s_best` of the search (what the walk ended with before), then sorted; the
-    # candidates they leave out are beyond that horizon along the ray and draw nothing.
+    # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at the
+    # first slab whose nearest point is beyond it; the scan visits 1:N. Each path is a valid chain, since
+    # the first event is the minimum over the candidates of inf{s : E_pq(s) ≥ ΔE_q} with independent
+    # Exp(1) budgets, whatever the order, but the budgets come from one sequential stream, so the chain
+    # depends on the path that the cost decision took (issue #348).
     N = nparticles(s)
-    n_cand = N
-    if slabs
-        n_cand = 0
-        for m in m_start:m_end
+    for m in m_start:m_end
+        n_cand = N
+        if slabs
             if m > k_perp + 1
                 s_min = (m - 1) * w_cell - D_perp
                 s_min >= s_best && break
             end
-            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, jc, invL, n_cand)
+            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, jc, invL, 0)
         end
-        n_cand > 1 && sort_labels!(near, n_cand)
-    end
-    @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
-        q = slabs ? near[k] : k
-        if !slabs
-            w.incycle[q] && continue
-            is_pruned && transverse_apart(s, p, q, α, jc, invL) && continue
-        end
-        s_ev = pair_event_distance(U, s, p, q, α, dir, s_best, rng, 1.0, ctx)
-        if s_ev < s_best
-            s_best = s_ev
-            winner = q
+        @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
+            q = slabs ? near[k] : k
+            if !slabs
+                w.incycle[q] && continue
+                is_pruned && transverse_apart(s, p, q, α, jc, invL) && continue
+            end
+            s_ev = pair_event_distance(U, s, p, q, α, dir, s_best, rng, 1.0, ctx)
+            if s_ev < s_best
+                s_best = s_ev
+                winner = q
+            end
         end
     end
     return s_best, winner
