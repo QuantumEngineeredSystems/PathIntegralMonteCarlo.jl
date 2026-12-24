@@ -3,7 +3,7 @@
 # potential and interaction, each move alone, each observable, and a full sweep with
 # observables, for every workload. Throw branches (argument validation) are exempt.
 using PathIntegralMonteCarlo, StrictMode, StrictModeTest, Test
-using PathIntegralMonteCarlo: cumulative_weights, sweep!, thermalise_sweeps!, observe!, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
+using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
@@ -47,9 +47,9 @@ end
         # sector does not change what it covers
         to_sector!(s, moves, lone_sector(moves[i]))
         alone = (moves[i],)
-        # `measure!` first calls `fit_cells!`, which allocates when the cell list gets room; the proof
-        # covers the steps that follow
-        @test (@test_noalloc sweep!(s, alone, cumulative_weights(alone), 100, (), typemax(Int), false); true)
+        # the entry `measure!` checks and gives the cell list room (`fit_cells!` allocates when it grows); the
+        # proof covers the loop after it, as `measure!` did on base
+        @test (@test_noalloc measure_sweeps!(s, alone, (), 100, 10); true)
     end
     for m in measurements
         @test (@test_noalloc sample_count(m); true)
@@ -57,12 +57,11 @@ end
     end
     # sampled every ten steps, so that the stopping rule below has its samples whatever the
     # sampling interval of a workload of this size
-    cumulative = cumulative_weights(moves)
-    @test (@test_noalloc sweep!(s, moves, cumulative, 100, measurements, 10, false); true)
+    @test (@test_noalloc measure_sweeps!(s, moves, measurements, 100, 10); true)
     # the stopping rule with a closure over its condition, read between chunks; a worm that
     # stays open through a chunk leaves fewer than the two samples an estimate needs
     target = 1.0e-3
     done = observables -> sample_count(first(observables)) >= 2 && estimate(first(observables)).error < target
-    @test (@test_noalloc done(measurements); true)
-    @test (@test_noalloc thermalise_sweeps!(s, moves, cumulative, 100); true)
+    @test (@test_noalloc measure_sweeps!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100), 300, 10); true)
+    @test (@test_noalloc thermalise_sweeps!(s, moves, 100); true)
 end
