@@ -312,7 +312,8 @@ the rule holds. This is the loop that `test/quality/allocations.jl` proves alloc
 assumes: `measure!` validates `moves` and `observables` against `s` (the moves, the observables, the sector
 and that every move is tuned) and gives the cell list room (`fit_cells!`, which allocates when the grid
 grows, once per call and not between the chunks of an [`Until`](@ref), which scan until the next call if a
-worldline spills meanwhile). Call this only with arguments that `measure!` accepts and after the fit;
+worldline spills meanwhile). Call this only with arguments that `measure!` accepts (`every ≥ 1` among them: `every = 0`
+is a `DivideError`) and after the fit;
 otherwise the result is undefined (for example [`EventChainDisplace`](@ref) in an external potential samples
 a wrong distribution). It throws an `ArgumentError` only for `moves` that are empty or hold more than one
 [`OpenClose`](@ref). Returns `nothing`.

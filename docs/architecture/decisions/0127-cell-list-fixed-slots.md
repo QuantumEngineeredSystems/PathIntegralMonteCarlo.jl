@@ -101,7 +101,7 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    histogram. The slab is a directed window (`QueryKind.Slab`: the transverse window by `nc` cells
    along the move, each cell once even when the window is wider than the grid, `ec_collect_slab!`
    spanning the clipped axes; the slab takes the cells whenever they are ready and the
-   system has more worldlines than the smallest window holds, with no cost count: the walk stops at the first
+   system has more than `CELL_COST * 3^dim` worldlines, with no cost count: the walk stops at the first
    slab beyond the shrinking horizon `s_best`, which no count at the start can know. A count over the whole
    axis sent contact N = 1024 and 2048 to the scan, 1.6 and 2.2 times slower per attempt than the slabs, and
    a count up to the initial horizon took the cells for 55 % of the He-4 N = 4096 searches, a mix that was
@@ -139,7 +139,7 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    enumeration over the periodic images (`brute_slab`, which the cells mutants that drop wrapped
    worldlines fail), and those of the cells contain those of the scan (the walk lists every worldline in the
    slabs up to the horizon, not only those within it). `Auto` is asserted to take the slab on the cells when
-   they are ready and the system has more worldlines than the smallest window holds, and on the scan below.
+   they are ready and the system has more than `CELL_COST * 3^dim` worldlines, and on the scan with fewer.
    A non-finite point throws an `ArgumentError` at the three public queries on every path.
    **Event chain.** The first event along the ray is the minimum over the candidates `q` of
    `s_q = inf{s : E_pq(s) ≥ ΔE_q}` with independent budgets `ΔE_q ~ Exp(1)`; the lifted kernel keeps its
@@ -156,8 +156,8 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    slab candidates. The exact interacting case, where the slab queries decide the result, is issue #356. Budgets keyed by candidate make the chain path independent (the walk may then keep its
    early stop in any order); that, and the bit-for-bit comparison over the three paths as its acceptance
    test, belongs to issue #348. A sort of the collected candidates (tried on the way) makes the chain
-   path independent at 6 to 19 % at contact N ≥ 1024 and was not adopted. The slab decision counts
-   the slabs up to the horizon. A window wider than the grid reaches round the axis of the move more
+   path independent at 6 to 19 % at contact N ≥ 1024 and was not adopted. The slab decision is the cells whenever
+   they are ready (decision 5, above). A window wider than the grid reaches round the axis of the move more
    than once, so the slab coordinate along it is reduced with `mod`.
    **The counter.** `query_paths` increments one `Int` in the cell list per query, inside `query_window`;
    the workgroup kernels call the queries on their first lane only, because they write the shared near

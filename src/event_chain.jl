@@ -1066,7 +1066,6 @@ function ec_collect_slab!(
     cl = s.cells
     nc = cl.ncells
     jc = centre_slice(s)
-    1 <= p <= nparticles(s) || return 0
     n_slab = 0
     cx0, cy0, cz0 = mod(cx0, nc), mod(cy0, nc), mod(cz0, nc)
     slots, occ, lab = cell_slots(cl), cl.occupancy, cl.label   # in locals, so that the stores to near do not force reloads
@@ -1088,11 +1087,9 @@ function ec_collect_slab!(
             wx + nc * (wrap_cell(uy, nc) + nc * wrap_cell(uz, nc)) + 1
         end
         base = (idx - 1) * slots
-        n_here = occ[idx] # checked: it fails, in every build mode, for a cell outside the grid
-        # bounds: idx ∈ 1:nc^dim by the check above, so the slots base + 1:base + n_here ⊆ 1:length(lab) (n_here
-        # ≤ slots, shapes the constructor fixes) and hold labels in 1:N; p ≤ N is checked at entry, and each
-        # worldline is in one cell, so n_slab ≤ N ≤ length(near)
-        @inbounds for g in (base + 1):(base + n_here)
+        # every read below is a checked one (the build decides whether bounds checks are on): a cell outside
+        # the grid, a slot outside the labels and a full `near` fail instead of reading beyond the arrays
+        for g in (base + 1):(base + occ[idx])
             q = lab[g]
             if !w.incycle[q] && !transverse_apart(s, p, q, α, jc, invL)
                 n_slab += 1
@@ -1102,6 +1099,10 @@ function ec_collect_slab!(
     end
     return n_slab
 end
+
+# The slabs of the walk along the ray, in the order of visit: from `k_perp` behind to the last one before the
+# walk returns to it round the grid of `nc` cells; one cell wide each, so every cell of the axis once.
+@inline slab_range(k_perp::Int, nc::Int) = (-k_perp):(nc - 1 - k_perp)
 
 # Whether the walk along the ray stops before slab `m`: the nearest point of a slab beyond the first
 # k + 1 is at least `(m - 1) w - D` ahead, which is not before the horizon.
@@ -1139,8 +1140,7 @@ function ec_find_partner(
     # worldline from its cell): the slab window along the move, or the scan
     k_perp = query_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9), QueryKind.Slab)
     slabs = k_perp > 0
-    m_start = 0
-    m_end = 0
+    ms = 0:0
     w_cell = 0.0
     D_perp = 0.0
     step_sign = dir > 0.0 ? 1 : -1
@@ -1148,8 +1148,7 @@ function ec_find_partner(
 
     if slabs
         cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, p, jc, s.radius[p] + interaction_range(U) * (1 + 1.0e-9))
-        m_start = -k_perp
-        m_end = cl.ncells - 1 - k_perp
+        ms = slab_range(k_perp, cl.ncells)
     end
 
     # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at the
@@ -1158,7 +1157,7 @@ function ec_find_partner(
     # Exp(1) budgets, whatever the order, but the budgets come from one sequential stream, so the chain
     # depends on the path that the cost decision took (issue #348).
     N = nparticles(s)
-    for m in m_start:m_end
+    for m in ms
         n_cand = N
         if slabs
             slab_beyond(m, k_perp, w_cell, D_perp, s_best) && break
@@ -1209,7 +1208,7 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
     out = Int[]
     if k_perp > 0
         cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, Int(p), jc, reach)
-        for m in (-k_perp):(s.cells.ncells - 1 - k_perp)
+        for m in slab_range(k_perp, s.cells.ncells)
             slab_beyond(m, k_perp, w_cell, D_perp, h) && break
             n = ec_collect_slab!(s, Int(p), α, sgn * m, cx0, cy0, cz0, k_perp, invL)
             append!(out, view(w.near, 1:n))

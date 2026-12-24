@@ -119,7 +119,7 @@ largest worldline bound; the slots are those counted in the window of the reach 
 compact worldlines is rejected by its own bound before its slots are read), so a dense core of a
 non-uniform system counts as it is (the count is skipped when four times the mean occupancy is still
 cheaper than the scan). A `QueryKind.Slab` query takes the cells whenever they are ready and the
-system has more worldlines than a window of three cells per axis holds: the walk of the event chain stops at
+system has more than `CELL_COST * 3^dim` worldlines (with no more, every query scans): the walk of the event chain stops at
 the first slab beyond the shrinking horizon of the search, which a cost count at the start cannot know. The
 constants are calibrated on He-4 and affect only the speed: `cell_path = CellPath.Cells` or
 `CellPath.Scan` of [`System`](@ref) pins either path and every query returns the same set.
@@ -156,8 +156,8 @@ end
     cl = s.cells
     cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
     nc, N = cl.ncells, nparticles(s)
-    # the smallest window is three cells per axis (nc ≥ 4), which costs CELL_COST each: no more worldlines than
-    # that are scanned at once
+    # a window of three cells per axis (the smallest, nc ≥ 4) costs CELL_COST each, 3^dim of them: with no more
+    # worldlines than that the scan is at least as cheap
     cl.path != CellPath.Cells && N <= CELL_COST * 3^s.dim && return 0
     D = reach + cl.max_radius[]
     k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1

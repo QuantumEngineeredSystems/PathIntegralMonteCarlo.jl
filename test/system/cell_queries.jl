@@ -28,10 +28,16 @@ end
 # The worldlines an event chain move of the cycle of `p` along `axis` can meet, by enumeration over
 # the periodic images (independent of the queries): outside the cycle of `p`, not transversely apart, and
 # with an image of the centre bead ahead of `p` by at most `horizon` plus the slack, or behind by at most the slack.
-function brute_slab(s, range, L, p, axis, direction, horizon)
+function worldline_bounds(s, L)
+    X = positions(s)
+    jc = (size(X, 2) + 1) ÷ 2
+    return [maximum(j -> torus_distance(X[:, j, q], X[:, jc, q], L), axes(X, 2)) for q in axes(X, 3)]
+end
+
+function brute_slab(s, range, L, p, axis, direction, horizon; bounds = worldline_bounds(s, L))
     X, perm = positions(s), collect(permutation(s))
     jc = (size(X, 2) + 1) ÷ 2
-    bound(q) = maximum(j -> torus_distance(X[:, j, q], X[:, jc, q], L), axes(X, 2))
+    bound(q) = bounds[q]
     incycle = Set([p])
     q = perm[p]
     while q != p
@@ -70,6 +76,19 @@ function check_slabs(cells, scan, auto, dim, N, L, range)
         @test issubset(b, a)
         @test p ∉ a
         @test issubset(ref, slab_candidates(auto, p; axis, direction, horizon))
+    end
+    # horizons at the edge of the reach of one worldline: the walk must not stop before its slab
+    X, bounds = positions(cells), worldline_bounds(cells, L)
+    jc = (size(X, 2) + 1) ÷ 2
+    for p in 1:N, axis in 1:dim, direction in (-1, 1), q in 1:max(1, N ÷ 10):N
+        q == p && continue
+        δ = X[axis, jc, q] - X[axis, jc, p]
+        x0 = direction * (δ - L * round(δ / L))
+        horizon = x0 - (bounds[p] + bounds[q] + range) * (1 + 1.0e-9) + 1.0e-7
+        0 <= horizon <= L / 2 || continue
+        ref = brute_slab(cells, range, L, p, axis, direction, horizon; bounds)
+        @test issubset(ref, slab_candidates(cells, p; axis, direction, horizon))
+        @test issubset(ref, slab_candidates(scan, p; axis, direction, horizon))
     end
     return nothing
 end
@@ -129,7 +148,7 @@ end
         @test cell_window(scan, x, 0.8) == 0
     end
     check_slabs(cells, scan, auto, dim, N, L, 1.5)
-    # the slab decision of `Auto`: the cells whenever they are ready (here more worldlines than the smallest window holds)
+    # the slab decision of `Auto`: the cells whenever they are ready (here more than `CELL_COST * 3^dim` worldlines)
     reset_query_paths!(auto)
     slab_candidates(auto, 1; axis = 1, direction = 1, horizon = 0.3)
     qa = query_paths(auto).slab
@@ -153,7 +172,7 @@ end
     end
 end
 
-@testset "the slab of Auto scans when the smallest window holds all worldlines" begin
+@testset "the slab of Auto scans with no more than CELL_COST * 3^dim worldlines" begin
     s = build(2, 6, 7.5, 8, 2.0, 0, CellPath.Auto)
     @test cells_ready(s) && nparticles(s) <= 2 * 3^2
     reset_query_paths!(s)
