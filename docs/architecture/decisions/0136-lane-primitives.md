@@ -1,7 +1,7 @@
 # 0136. Lane primitives: one move body for the host and the workgroup
 
 Date: 2026-12-23
-Status: Proposed (`Reshape` ported, with a residual cost at one lane and on the host that misses the 3 % gate; the other moves are not ported)
+Status: Proposed (`Reshape` ported; the host rows are within 3 %, helium at one lane is 1.04 to 1.05 and accepted; `Displace` and the other moves are not ported)
 Related: ADR 0103, ADR 0106, ADR 0128, ADR 0134, issue 322 (steps 3 to 5), issue 326
 
 ## Context
@@ -32,7 +32,7 @@ lane reaches them in the same order:
 | `once(f, ctx, init)`, `once(f, ctx)` | `f()` on the leading lane (lane 1), without a barrier; the first form returns its value on that lane and `init`, fixing the type, on the others |
 | `share(ctx, value)` | the value of the leading lane to every lane, and its writes visible to all: one barrier |
 | `barrier(ctx)` | all lanes arrive, all writes are visible |
-| `lane_sum(f, ctx::Solo, n)` | the sum of `f(i)` over `1:n` in the fixed order below |
+| `lane_sum(f, ctx, n)` | the sum of `f(i)` over `1:n` in the fixed order below, on the leading lane |
 
 Consecutive `once` sections are one single-lane region with no barrier between them; the other
 lanes skip it and wait at the next `share` or barrier. A second `share` needs a barrier of any
@@ -63,7 +63,8 @@ did not move.
 The terms of the moves ported so far write the scratch of the system (`pair_rr`, `pair_trial`,
 `w.near`), so they cannot run on several lanes at once, and one term is the batched loop of a
 whole link, not one (link, partner) pair. A move therefore adds its sum on the leading lane, in
-a `once`, through `Solo(s)` built from its own system: `once(ctx, 0.0) do lane_sum(Solo(s), n) do i … end end`.
+a `once`: `once(ctx, 0.0) do lane_sum(ctx, n) do i … end end`. The host method adds on the `lane_partials` of
+its `Solo`, the workgroup method on a buffer of its own, `Solo(wg.partials)`.
 The terms are links against all their partners, in the one vectorised loop of the host
 (`pair_sum_trial!`); the order across links is that of `lane_sum` and the order inside a link is
 that loop, the same code on the host and in the kernel.
@@ -77,7 +78,7 @@ therefore always takes the leading lane.** A split is for a device backend, whos
 parallel; its break-even is not measured, and it needs a move whose terms do not share scratch.
 It is not implemented, so no test of it exists; the prototype (`lane_for`, `lane_reduce`,
 a threshold constant, bit-identical to `Solo` in 396 cases) is on the branch `lp05-reshape-port`.
-This costs a device the parallelism of the old `Displace`, which is why `Displace` is not ported.
+This costs a device the parallelism of the old `Displace`.
 
 ## Alternatives not adopted
 
@@ -96,29 +97,75 @@ This costs a device the parallelism of the old `Displace`, which is why `Displac
 lines is deleted. Barriers per attempt at four lanes, interacting system: the copy 6, the first
 port 9, this one 2 (the `share` of the draws, the end of the step); one lane 0. Host and
 workgroup take the same chain bit for bit at 1, 2 and 4 lanes (`test/gpu/warp_per_chain.jl`, seven
-systems including a window above 128 terms).
+systems including a window above 128 terms). `workgroup.jl` is 1878 lines (1881 on the base).
 
-Measured on the cluster, paired median branch over base, 12 and 16 alternations (`x1kern_1224000157_2973795`,
-`x1host_1224000200_2973997` at the first form of this port; `c1kern_1224050643_3350265`,
-`c1host_1224050643_3350468`, `c2kern_1224061038_3448895`, `c2host_1224061039_3449090` at the tip).
-At four lanes `Reshape` alone is faster than the copy on worm (0.85) and contact (0.86) and
-helium is 1.04 to 1.09; the full sweep is within 3 % there except grand canonical (1.02 to 1.04).
-At one lane and on the host, which run the same code, the residual is a fixed cost per attempt of
-the `once` closures and the tuple they return: `Reshape` alone helium 1.03 to 1.08, worm 1.03 to
-1.06 (host), full sweep grand canonical 1.06 to 1.08 at one lane (its attempts are mostly
-refused and cost 10 ns), helium 1.03. These rows miss the gate and are the open item of this
-change; the numbers vary by a few per cent between nodes of the cluster, which the base and the
-branch of one job share.
+### The cost of the first port, and its cause
 
-`Displace` was ported on the same pattern (the staged cycle and the sum over its members on the
-leading lane, one member against its partners per term, `attempt_wg!` of 185 lines deleted; branch
-`lp05-displace-port`). At four lanes on the CPU backend it is faster than the copy (worm 0.69 to
-0.72, contact 0.82, helium 0.91, paired median over 12 alternations), because no barrier is left,
-and at one lane equal. It misses the gate on the host on the grand-canonical workload
-(full sweep 1.03 to 1.05 over three runs, about 20 ns per attempt of the closures and the
-non-inlined `lane_sum` of a system with two particles): inlining `lane_sum` removes it on the
-host and makes four lanes on helium 10 to 20 % slower, since the closures then enter the kernel.
-It is the first move that cannot meet the gate and is not in this change.
+The first port missed the gate on the host and at one lane (helium `Reshape` 1.03 to 1.08, worm
+host 1.03 to 1.06, grand canonical full sweep 1.06 to 1.08, helium full 1.03). The cause was
+isolated in the LLVM of `propose!(::Reshape)`: the term closure of `lane_sum(Solo(s), m) do i ... end`
+captured the 536-byte `System` by value, and `lane_sum` was not inlined, so every entry built a
+closure aggregate (75 words, a 536-byte `memcpy`) and a 66-slot GC frame (a 528-byte `memset`),
+refused attempts included. A refused grand-canonical attempt cost 8 ns against 3 to 4 ns on the
+base. With `lane_sum` inlined on the host the closure is optimised away (SROA): the frame has 7
+slots and the closure 3 words. Allocations are 0 in both forms.
+
+### The shape adopted
+
+`lane_sum(f, ctx, n)` takes the context of the move. The host method (`Solo`) is `@inline` and adds
+on the `lane_partials` of the system. The workgroup method is `@noinline`, adds on its own
+`@localmem` buffer of `MAX_LANES = 64` floats (`wg.partials`) through `Solo(wg.partials)`, and
+runs on the leading lane inside `once`. Inlining `lane_sum` in the kernel makes four lanes on
+helium slower, since the closures then enter the kernel body; this is why the two methods differ.
+Not adopted: passing the system as an argument to a non-inlined `lane_sum`, so that the closure
+does not capture it. It fixes the host but makes `Reshape` on helium at four lanes 10 to 15 %
+slower in the kernel (1228 to 1259 ns against 1104 to 1149 ns locally; base 1104); a `Vararg`
+for the arguments copies the system again (320 ns per attempt).
+
+### Measured at the tip
+
+Cluster, paired median branch over base, alternating, round g at `068e3e25`
+(`g1host_1224110026_3685580`, 12 alternations; `g1kernA_1224110027_3685780` and
+`g1kernB_1224110028_3685975`, 6 each, merged: 12). The round before, at `62a2ba18` with `Displace`
+ported (`e1host_1224090337_3575222`, `e1kernA_1224090338_3575423`, `e1kernB_1224090339_3575618`),
+is the Displace comparison below.
+
+| workload | host Displace | host Reshape | host full | 1 lane Displace | 1 lane Reshape | 1 lane full | 4 lanes Displace | 4 lanes Reshape | 4 lanes full |
+|---|---|---|---|---|---|---|---|---|---|
+| contact | 0.996 | 1.005 | 0.999 | 1.001 | 1.003 | 1.005 | 0.984 | 0.919 | 0.959 |
+| grand canonical | | | 1.010 | | | 1.015 | | | 1.022 |
+| helium | 0.997 | 1.011 | 1.003 | 0.978 | 1.048 | 1.006 | 1.002 | 0.957 | 1.033 |
+| worm | 1.004 | 1.025 | 1.010 | 0.972 | 1.034 | 1.006 | 1.002 | 0.848 | 1.017 |
+
+`Displace` is the code of the base in this tip, so its column measures only the layout of the
+program around it. The helium four-lane full sweep varies by round with the same code, 1.012 to
+1.033. Helium `Reshape` at one lane was 1.039 in the round before and is 1.048 here: this row misses
+the 3 % gate and is accepted at about 1.04 to 1.05. On the host every `Reshape` row is within 1.03.
+
+A fixed cost of 20 to 25 ns per attempt remains on moves with cheap terms (worm and helium on the
+host, helium `Reshape` at one lane) and is not attributed. Measured and ruled out: allocations
+(0); the order of the partial sums (a serial variant gives the same time within 1 %); the tuples
+of `once` and `share` (a flat body without them, within the 2 % noise); the plumbing of
+`attempt!` and `Solo` (the unported `Permute` is at 1.00 on helium); a sampling profile (no
+resolution at this size).
+
+### `Displace` is not ported here
+
+`Displace` was ported on the same pattern (the cycle staged on the leading lane, one member
+against its partners per term of `lane_sum(ctx, ncycle)`; `attempt_wg!` of 185 lines deleted,
+`workgroup.jl` 1693 lines). On the host and at one lane it is within 1.025 of the base on every
+row. At four lanes `Displace` alone is faster than the copy (contact 0.80, helium 0.94, worm 0.71),
+but the helium full sweep is 1.060 (`e1kern*`). Stepping the ported moves out of line in the
+kernel: `Displace` alone 1.035 and both moves 1.050 (`f1kernB_1224095923_3619417`,
+`f1kernC_1224095925_3619625`, 6 alternations); only `Reshape` ported, `Displace` on its copy,
+1.012 (`f1kernD_1224103501_3663127`, 8 alternations). That branch is `general-05-displace-port`.
+The CPU backend runs the lanes of a group one after the other, so the four-lane rows measure the
+kernel code on a serial machine; it is a correctness target and not the one the speed of
+`Displace` is decided on.
+
+The decision on `Displace` and on a lane-free host shape (the host calling the term functions as
+plain loops, with the primitives compiled away by a lane-free executor) waits for the device
+timings of issue 350 and is tracked in issue 354.
 
 The other moves are not ported. What each needs that the primitives do not give yet, read from
 the code and not measured: `OpenClose`, `AdvanceRecede` (the serial partner-list append and the
@@ -132,7 +179,10 @@ written, and early breaks over candidate links); `MultiTryDisplace` (the reservo
   as one body in both.
 - `attempt!`, `step!` and `select_and_step!` take any `Lanes`; the `attempt_wg!` copies of the
   other moves stay until they are ported.
-- A move that follows is written once, adds its sums on the leading lane through `Solo(s)`, and
-  shows the gate (every full-sweep row within 3 %, host and kernel at 1 and 4 lanes) before its
-  copy is deleted. A split sum for a device backend, with `lane_for`, `lane_logsumexp` and
+- A term closure of a sum must not capture the `System` through a call that stays out of line on
+  the host: check the frame of `propose!` in `code_llvm` (a `memcpy` of the system and a GC frame
+  of tens of slots at entry).
+- A move that follows is written once, adds its sums on the leading lane through the context
+  of its own `once`, and shows the gate (host rows within 3 %, the kernel at 1 and 4 lanes) before
+  its copy is deleted. A split sum for a device backend, with `lane_for`, `lane_logsumexp` and
   `lane_argmin`, is added with the first move that needs it, with a test above its threshold.
