@@ -135,6 +135,27 @@ function possible_plan!(move, s)
     return plan
 end
 
+@testset "accept! of a proposal of weight zero throws and leaves the plan to reject!" begin
+    s = System(NoPotential(), HardRodInteraction(0.8); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed = 7)
+    move = Displace(2.0)
+    found = false
+    for _ in 1:200
+        plan = propose!(move, s, Solo())
+        is_possible(plan) || continue
+        if log_acceptance(plan) == -Inf
+            before = snapshot(s)
+            @test_throws "weight zero" accept!(move, s, plan)
+            reject!(move, s, plan)
+            @test snapshot(s) == before
+            found = true
+            break
+        end
+        reject!(move, s, plan)
+    end
+    @test found
+    @test check_invariants(s)
+end
+
 @testset "accept! and reject! of a plan that is stale or spent throw" begin
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, initial_extent = 2.0, seed = 7)
     thermalise!(s, (Displace(1.0), Reshape(4)); steps = 50)
