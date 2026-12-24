@@ -727,10 +727,29 @@ over 24 independent chains each: `(+0.28 +- 0.84)e-4` of the energy at `N = 2` (
 (item 1); the same for the primitive form of the pair potential at five link widths, `N = 3`, `(+0.14 +- 0.78)e-4`. A bias of the pair propagator from this boundary term above `3e-4` of the energy is excluded at two standard errors in these cells.
 The boundary term is bounded by these measurements and not shown to vanish: it is below `3e-4` of the energy in the cells above, and nothing is claimed beyond them.
 
-A primitive pair potential that does not vanish before `L/2` has the same discontinuity under an action with coupled pair forces (`TakahashiImada`; `Chin` is refused): the squared total force `|F_p|^2` on a particle jumps where a pair separation crosses `L/2` and the number of particles is three or more
-(for two the force on one is minus the force on the other, and `|F_p|^2` is continuous). For `HarmonicInteraction`, which has no range, with `TakahashiImada`, `M = 3`, `beta = 2`, `lambda = 1/2`, 12 to 16 chains each, the centroid virial minus the thermodynamic energy on the same chain is
-`(+3.29 +- 0.02)e-3` of the energy at `N = 3`, `kappa = 1`, `L = 4` link widths; `(+0.80 +- 0.05)e-3` at `kappa = 0.3`, `L = 4`; `(+1.10 +- 0.03)e-3` at `kappa = 0.3`, `L = 6`. At eight link widths and `kappa = 2` it is consistent with zero: `(-0.9 +- 1.5)e-5` (`N = 2`), `(-0.8 +- 1.6)e-5` (`N = 3`), `(-0.6 +- 1.9)e-5` (`N = 4`), and `(+2.1 +- 1.7)e-5` for `Primitive` at `N = 4`.
-No estimator refuses this case, since whether the weight at a separation of `L/2` is negligible depends on the system: a trap in a box of `L = 200` is exact. The estimator is unbiased for an interaction that vanishes continuously at `rmax < L/2` and for `Primitive`; otherwise `ThermodynamicEnergy` is the check.
+A primitive pair potential that does not vanish before `L/2` has the same discontinuity under an action with coupled pair forces (`TakahashiImada`, and `Chin` where the estimator admits it): the squared total force `|F_p|^2` on a particle jumps where a pair separation crosses `L/2`.
+The boundary term is measured, for `HarmonicInteraction` (no cutoff) with `TakahashiImada`, `M = 3`, `beta = 2`, `lambda = 1/2`, as the centroid virial minus the thermodynamic energy on the same chain (12 to 16 chains each), in units of the energy:
+
+| action, `N`, `kappa`, box in link widths | centroid virial minus thermodynamic energy |
+|---|---|
+| `TakahashiImada`, 3, 1, 4 | `(+3.29 +- 0.02)e-3` |
+| `TakahashiImada`, 3, 0.3, 4 | `(+0.80 +- 0.05)e-3` |
+| `TakahashiImada`, 3, 0.3, 6 | `(+1.10 +- 0.03)e-3` |
+| `TakahashiImada`, 2, 2, 8 | `(-0.9 +- 1.5)e-5` |
+| `TakahashiImada`, 3, 2, 8 | `(-0.8 +- 1.6)e-5` |
+| `TakahashiImada`, 4, 2, 8 | `(-0.6 +- 1.9)e-5` |
+| `TakahashiImada`, 2, 1, 4 | `(-0.3 +- 2.8)e-5` |
+| `TakahashiImada`, 2, 0.3, 4 | `(-6 +- 6)e-5` |
+| `Primitive`, 4, 2, 8 | `(+2.1 +- 1.7)e-5` |
+| `Primitive`, 3, 1, 4 | `(+2.3 +- 2.1)e-5` |
+| `Primitive`, 4, 1, 4 | `(+2.8 +- 2.0)e-5` |
+| `Primitive`, 3, 0.3, 4 | `(+2.6 +- 4.2)e-5` |
+| `Primitive`, 4, 0.3, 4 | `(+6.2 +- 4.0)e-5` |
+
+Hence the estimator is exact, by the derivation, for `Primitive` with any primitive pair potential (the pair weight at the minimum image is continuous, its gradient jumps, and the centroid flow of a primitive action has no `|F|^2` term; measured below `1.5e-4` at four link widths), and for coupled pair forces with a pair potential that vanishes continuously below `L/2` (no pair crosses `L/2` in range).
+In the remaining case, a periodic box with coupled pair forces and an interaction that does not vanish before `L/2`, the package admits `L >= 8 sqrt(2 lambda tau)`, where the measured difference is below `4e-5`, and refuses below it, whatever `N`.
+(`N = 2` is clean at four link widths, as `|F_p|^2` is continuous there when the force on one particle is minus the force on the other; the grand canonical ensemble makes `N` a runtime value, so the rule does not use it.)
+A trap in a box of `L = 200` is admitted all the same, being far above eight link widths.
 
 **Shifted-force cutoff for primitive pair potentials (`CutoffMode.ShiftedForce`).**
 The virial and centroid virial derivations integrate by parts on `exp(-tau U(r))`. A hard
