@@ -221,20 +221,21 @@ resolution at this size).
 
 ### Measured after the review
 
-`Reshape` against the base `c5865815`, with the head before the review (`068e3e25`: `share`) and
-after it at `c3e5b809` (`share` removed, the `Leader` form, later reverted to the unenforced form:
-the code that differs from the tip is the argument that `once` passes), paired medians over 8
-alternations in one job of the cluster (`timing_1224135947_3863863`, order rotated, one process per
-round and mode, steps 2000, best of 5). Host rows only decide here:
+Host, at the tip `3630c078` (`share` removed, `lane_sum` documented), against the base `c5865815`
+and the head before the review (`068e3e25`), paired medians over 8 alternations in one job of the
+cluster (`timing4_1224161226_3996733`, order rotated, one process per round, steps 2000, best of 5):
 
-| | host Reshape | host full |
-|---|---|---|
-| helium, before | 1.010 | 1.004 |
-| helium, after | 1.009 | 1.001 |
-| worm, before | 1.018 | 1.003 |
-| worm, after | 1.016 | 1.006 |
+| workload | Reshape, tip / base | Reshape, before / base | full, tip / base | full, before / base |
+|---|---|---|---|---|
+| contact | 1.004 | 1.005 | 1.002 | 1.003 |
+| grand canonical | | | 1.009 | 1.009 |
+| helium | 1.010 | 1.008 | 1.005 | 1.006 |
+| worm | 1.015 | 1.014 | 1.006 | 1.015 |
 
-The host is unchanged by the review (after over before 0.998 to 1.006). On the CPU backend, the
+Every host row is within 1.03. An earlier job (`timing_1224135947_3863863`, at `c3e5b809`, the
+type-enforced form) gave the same host rows within 1.018.
+
+On the CPU backend, the
 one-lane `Reshape` is 1.03 of the base in `timing3_1224154636_3961866` (the same code, 7 to 8
 alternations, against `c5865815`, which equals the earlier base `f8ee806d` within 1.002) and 1.13 to
 1.14 in `timing_1224135947_3863863`; the in-job ratios differ by node and the cause is not
