@@ -144,7 +144,7 @@ lines is deleted. Barriers per attempt at four lanes, interacting system: the co
 port 9, this one 0 of its own (only the broadcast of the move draw that every step begins with);
 one lane 0. Host and workgroup take the same chain bit for bit at 1, 2 and 4 lanes
 (`test/gpu/warp_per_chain.jl`: four systems, the last with windows of up to 10 links, whose sums use
-2 and 4 partial sums; one lane is the per-chain kernel on `Solo`). `workgroup.jl` is 1873 lines (1881 on the base).
+2 and 4 partial sums; one lane is the per-chain kernel on `Solo`). `workgroup.jl` is 1866 lines (1881 on the base).
 
 ### What the tests see
 
