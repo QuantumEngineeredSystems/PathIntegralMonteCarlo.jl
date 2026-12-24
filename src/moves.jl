@@ -511,23 +511,22 @@ function pair_item_trial!(
 end
 
 """
-The sum, in the order of the near list, of the items that `pair_item_trial!` stored for link `i`
-of layer `slot`: the sum of `pair_sum_trial!` of the same link, to the bit, when the pairs are
-cached. A stored `-Inf` makes it `-Inf`.
+The change of the pair action of link `i` of trial layer 1 against the `k`-th particle of the near
+list, for cached pairs: the stored `pair_trial[q, i, 1]` of `pair_item_trial!` or `pair_sum_trial!`
+less the cached `pairs[q, p, j]` of the bead `(p, j)` that the link leaves. Zero for the particle
+`p` itself and for a link that is absent; `-Inf` for a stored `-Inf`.
 """
-function stored_pair_sum(s::System, i::Int, slot::Int)
+function stored_pair_change(s::System, p::Int, j::Int, i::Int, k::Int)
     near, trial = s.work.near, s.work.pair_trial
-    n = s.work.nnear[]
-    checkbounds(near, 1:n)
-    checkbounds(trial, :, i, slot)
-    total = 0.0
+    checkbounds(near, k)
+    checkbounds(trial, :, i, 1)
+    checkbounds(s.pairs, :, p, j)
+    q = @inbounds near[k] # bounds: the check above
+    (q == p || !link_present(s, q, j)) && return 0.0
     # bounds: the checks above, and the near list holds particles of 1:N (mark_near!)
-    @inbounds for k in 1:n
-        u = trial[near[k], i, slot]
-        u == -Inf && return -Inf
-        total += u
-    end
-    return total
+    u = @inbounds trial[q, i, 1]
+    u == -Inf && return -Inf
+    return u - @inbounds(s.pairs[q, p, j])
 end
 
 """
@@ -1645,20 +1644,30 @@ struct WindowData
     m::Int
 end
 
-# the change of the pair action of the bridge of a window of `m` links, one link per term
+# The change of the pair action of the bridge of a window of `m` links. With cached pairs a term
+# is a pair of a link and a partner, `new - old`, which is read from the actions that
+# `pair_sum_trial!` or the items of the lanes stored in `pair_trial`; without a cache a term is a
+# link against all its partners.
 function reshape_pairs(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
     new = s.work.bridge_a
-    if itemwise(ctx) && pair_cached(s)
-        # the lanes evaluate the pairs of all links one by one, and each link adds its stored actions
+    if pair_cached(s)
         n = s.work.nnear[]
-        lane_for(ctx, m * n) do t
+        if itemwise(ctx)
+            lane_for(ctx, m * n) do t
+                i = (t - 1) ÷ n + 1
+                p, j = chain_bead(s, p0, j0 + i - 1)
+                pair_item_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, t - (i - 1) * n)
+            end
+        else
+            for i in 1:m
+                p, j = chain_bead(s, p0, j0 + i - 1)
+                pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) == -Inf && return -Inf
+            end
+        end
+        return lane_sum(ctx, m * n) do t
             i = (t - 1) ÷ n + 1
             p, j = chain_bead(s, p0, j0 + i - 1)
-            pair_item_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, t - (i - 1) * n)
-        end
-        return lane_sum(ctx, m) do i
-            p, j = chain_bead(s, p0, j0 + i - 1)
-            return stored_pair_sum(s, i, 1) - cached_pair_sum(s, p, j, 0, false)
+            return stored_pair_change(s, p, j, i, t - (i - 1) * n)
         end
     end
     return lane_sum(ctx, m) do i
