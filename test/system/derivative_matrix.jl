@@ -559,6 +559,7 @@ const DEFAULT_CELLS = (
     ("InverseSquareInteraction", "NoPotential", "Chin", "Canonical"),
     ("InverseSquareInteraction (3D)", "HarmonicTrap", "Primitive", "Canonical"),
     ("InverseSquareInteraction (3D)", "NoPotential", "TakahashiImada", "Canonical"),
+    ("InverseSquareInteraction (3D)", "HarmonicTrap", "TakahashiImada", "GrandCanonical"),
     ("ScaledInteraction", "HarmonicTrap", "TakahashiImada", "Canonical"),
     ("ScaledInteraction", "OpticalLattice", "Chin", "GrandCanonical"),
     ("PrimitivePairInteraction", "NoPotential", "Chin", "Canonical"),
