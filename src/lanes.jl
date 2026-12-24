@@ -17,8 +17,7 @@ abstract type Lanes end
 
 The context of a move run by one thread on the whole of its system: the host. It borrows the
 `lane_partials` of the scratch of `s` for [`lane_sum`](@ref). It is threaded through `step!`,
-`select_and_step!`, `attempt!` and `propose!`, and it is its own leading lane: [`once`](@ref)
-hands it to its function.
+`select_and_step!`, `attempt!` and `propose!`.
 """
 struct Solo{V <: AbstractVector{Float64}} <: Lanes
     partials::V
@@ -43,11 +42,12 @@ power of two that holds `T / 4` terms, at most 64), added in increasing `t`, and
 sums are combined by halving: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. A term of `-Inf`
 makes the sum `-Inf` and ends the evaluation of the other terms, so `f` must not write what the
 move needs after a `-Inf` sum. A move whose terms write the scratch of its system sums them on
-the leading lane of its context, `once(ctx, 0.0) do lead lane_sum(lead, n) do i … end end`.
+the leading lane of its context, `once(ctx, 0.0) do lane_sum(ctx, n) do i … end end`.
 
-The workgroup has a method only for the context that [`once`](@ref) hands to its function, so a
-call by every lane, which would race on the partial sums, is a `MethodError`. The host inlines
-the sum; the workgroup keeps it out of line, since inlined into the kernel it slows four lanes.
+On a workgroup the sum adds into the partial sums that the lanes share, so it must be called by
+the leading lane only, inside [`once`](@ref); a call by every lane races. Nothing checks this. The
+host inlines the sum; the workgroup keeps it out of line, since inlined into the kernel it
+slows four lanes.
 """
 @inline function lane_sum(f::F, ctx::Solo, n::Int) where {F}
     n < 1 && return 0.0
@@ -89,17 +89,16 @@ end
     once(f, ctx, init)
     once(f, ctx)
 
-Run `f(lead)` on the leading lane, for what only one lane may do: draw from a stream, write a
-configuration. `lead` is the context of that lane, the one that [`lane_sum`](@ref) takes inside
-the section. The other lanes skip it, and nothing waits: consecutive `once` sections are one
-single-lane region without a barrier. The first form returns the value of `f(lead)` on the
-leading lane and `init` on the others, a value of the type that `f` returns (`Int`, `Float64`,
-`Bool`, an `NTuple` of `Int` or of `Float64`, or a tuple of one of each); the other returns
-`nothing`. A value is known to the leading lane only, and what `f` wrote is seen by the other
-lanes after the next barrier of the kernel, which every step begins with.
+Run `f()` on the leading lane, for what only one lane may do: draw from a stream, write a
+configuration. The other lanes skip it, and nothing waits: consecutive `once` sections are one
+single-lane region without a barrier. The first form returns the value of `f()` on the leading
+lane and `init` on the others, a value of the type that `f` returns (`Int`, `Float64`, `Bool`, an
+`NTuple` of `Int` or of `Float64`, or a tuple of one of each); the other returns `nothing`. A
+value is known to the leading lane only, and what `f` wrote is seen by the other lanes after the
+next barrier of the kernel, which every step begins with.
 """
-@inline once(f::F, ctx::Solo, ::T) where {F, T} = (@inline f(ctx))::T
-@inline function once(f::F, ctx::Solo) where {F}
-    @inline f(ctx)
+@inline once(f::F, ::Solo, ::T) where {F, T} = (@inline f())::T
+@inline function once(f::F, ::Solo) where {F}
+    @inline f()
     return nothing
 end

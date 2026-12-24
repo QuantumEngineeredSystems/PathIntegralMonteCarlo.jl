@@ -1,8 +1,28 @@
 # 0136. Lane primitives: one move body for the host and the workgroup
 
 Date: 2026-12-23
-Status: Proposed (`Reshape` ported; the host rows are within 3 %, helium at one lane is 1.04 to 1.05 and accepted; `Displace` and the other moves are not ported)
+Status: On hold. Proposed (`Reshape` ported; the host rows are within 3 %, helium at one lane is 1.04 to 1.05 and accepted; `Displace` and the other moves are not ported; what is concurrent about the lanes has run only serially, on the CPU backend, and waits for the device runs of issue 350)
 Related: ADR 0103, ADR 0106, ADR 0128, ADR 0134, issue 322 (steps 3 to 5), issue 326
+
+## Status: on hold
+
+Correct and neutral on the host, slower on the device at more than one lane; the lane design is to
+be revised on device measurements. First timings on a GPU (issue 350, draft PR 357, jobs 1718044,
+1718045, 1718163, 1718180), the rate of the head over the base `general-04-move-protocol`, below 1 is
+slower, 2048 chains, paired:
+
+| device | lanes | contact | grand canonical | helium | worm |
+|---|---|---|---|---|---|
+| L40S | 1 | 0.95 to 0.99 | 0.95 to 0.99 | 0.95 to 0.99 | 0.95 to 0.99 |
+| L40S | 4 | 0.87 | 0.39 | 0.85 | 0.36 |
+| L40S | 32 | 0.70 | 0.34 | 0.71 | 0.30 |
+| 2080 Ti | 4 | 0.91 | 0.80 | 0.88 | 0.75 |
+
+The leading-lane form, in which one lane adds every sum and the other lanes wait, loses on the device
+that the executor exists for. The CPU backend runs the lanes of a group one after the other, so its
+four-lane numbers below measure the code on a serial machine and decide nothing. What the code
+below does and what the tests see are stated for the code as it is; the design of the lanes (a split
+sum over the lanes among them) is reworked after the device numbers.
 
 ## Context
 
@@ -24,25 +44,50 @@ than 3 % slower, on the host and in the kernel at one and at four lanes).
 A context is a value of a subtype of `Lanes`: `Solo(s)` is the host, the workgroup of the
 KernelAbstractions extension (`WorkgroupScratch`) the other. `step!`, `select_and_step!`,
 `attempt!` and `propose!` take it. `Solo` borrows `Workspace.lane_partials` (64 floats of the
-system) for sums, which amends ADR 0134 (it was a singleton). Four calls are `public`, and every
-lane reaches them in the same order:
+system) for sums, which amends ADR 0134 (it was a singleton). Two calls are `public`:
 
 | Call | Meaning |
 |---|---|
 | `once(f, ctx, init)`, `once(f, ctx)` | `f()` on the leading lane (lane 1), without a barrier; the first form returns its value on that lane and `init`, fixing the type, on the others |
-| `share(ctx, value)` | the value of the leading lane to every lane, and its writes visible to all: one barrier |
-| `barrier(ctx)` | all lanes arrive, all writes are visible |
-| `lane_sum(f, ctx, n)` | the sum of `f(i)` over `1:n` in the fixed order below, on the leading lane |
+| `lane_sum(f, ctx, n)` | the sum of `f(i)` over `1:n` in the fixed order below |
 
-Consecutive `once` sections are one single-lane region with no barrier between them; the other
-lanes skip it and wait at the next `share` or barrier. A second `share` needs a barrier of any
-kind between it and the first (the slots are reused), which the end of a step provides. One
-lane is `Solo`: with `lanes_per_chain = 1` the chain kernel runs the host code, and the
-workgroup primitives of one lane have no barrier.
+Consecutive `once` sections are one single-lane region with no barrier between them. The other
+lanes skip it and wait at the next barrier, the broadcast of the move draw that begins every step
+of the workgroup kernel; what the leading lane wrote is visible to them after it. A value of
+`once` is known to the leading lane only: the other lanes hold `init`, and the plan that a lane
+other than the leading one returns from `propose!` is a placeholder (`refused`), which
+`attempt!` turns into `false`. A kernel plan has stamp 0 (`next_stamp` of a workgroup), so the
+check of `check_plan` is that of the host only: a known property of the lane contexts, not
+changed here.
+
+On a workgroup `lane_sum` adds into the `partials` that the lanes share, so only the leading lane,
+inside `once`, may call it; a call by every lane races on a device. Nothing enforces it: type
+enforcement (a leader context that `once` hands to its function, the only one with a `lane_sum`
+method) was built, costs nothing on the host or at one lane and at four lanes on the CPU backend
+(leader over the unenforced form 0.994 to 1.003 on `Reshape` at four lanes, 1.002 and 1.000 at one, `timing2_1224144847_3907338`), and is not adopted, since a
+split of the sums over the lanes is expected to return and would call `lane_sum` from every lane.
+The contract is in the docstring of `lane_sum`.
+
+One lane is not a workgroup: `launch_moves!` with `lanes_per_chain = 1` runs the ordinary
+per-chain kernel (`move_kernel!`, `Val(1)`), whose context is `Solo`. A workgroup has at least two
+lanes, and the workgroup methods have no one-lane branch.
 
 `attempt!` and `step!` are generic in the context. The acceptance draw and the finishing of the
 proposal are one `once`, so the draws stay on one lane and take the same order as on the host
 (ADR 0128). `attempt!` returns the acceptance on the leading lane.
+
+### `share` and `barrier` are not adopted
+
+The first port had `share(ctx, value)` (the value of the leading lane to every lane, one barrier)
+and `barrier(ctx)`. In `Reshape` the other lanes use nothing of what the leading lane drew or
+staged: after the one `share`, they skipped every `once` and returned a plan that `attempt!`
+ignores. A mutant in which `share` returned the value of the own lane passed every test, and the
+call cost a barrier per attempt at more than one lane. `Reshape` therefore has no `share`, and with
+no caller `share`, `barrier` and the `broadcast_value` methods are deleted: an interface with no
+caller is speculative. `share` also accepted any tuple while the scratch holds 4 floats and 8
+integers, so its bound rested on the call sites. A move that needs a broadcast brings it back with
+its own bounds argument (the `Displace` port, issue 354); the sizes of the scratch would then be
+methods, so that a larger tuple is a `MethodError` at compile time.
 
 ### The fixed order of `lane_sum`
 
@@ -51,7 +96,8 @@ terms, capped at 64. Term `t` is added to the partial sum `mod1(t, V)`, in incre
 `0.0`; the `V` partial sums are halved, `q[v] += q[v + k]` for `k = V/2, …, 1`. A term of `-Inf`
 makes the sum `-Inf` and ends the evaluation. Up to four terms the sum is the plain running sum.
 Written once, the order is that of every context, so a sum has the same bits wherever it runs
-(`test/moves/lane_primitives.jl` checks it against an independent reference).
+(`test/moves/lane_primitives.jl` checks the host sum against an independent reference, bit for bit,
+for 0 to 1000 terms).
 
 The order depends on the position of a term, not on the particle it belongs to, so a sum over a
 pruned partner list differs from the sum over the full list in the last bit where they agreed
@@ -95,9 +141,32 @@ This costs a device the parallelism of the old `Displace`.
 
 `Reshape` is written once (`propose!(::Reshape, s, ::Lanes)`); its `attempt_wg!` copy of 54
 lines is deleted. Barriers per attempt at four lanes, interacting system: the copy 6, the first
-port 9, this one 2 (the `share` of the draws, the end of the step); one lane 0. Host and
-workgroup take the same chain bit for bit at 1, 2 and 4 lanes (`test/gpu/warp_per_chain.jl`, seven
-systems including a window above 128 terms). `workgroup.jl` is 1878 lines (1881 on the base).
+port 9, this one 0 of its own (only the broadcast of the move draw that every step begins with);
+one lane 0. Host and workgroup take the same chain bit for bit at 1, 2 and 4 lanes
+(`test/gpu/warp_per_chain.jl`: four systems, the last with windows of up to 10 links, whose sums use
+2 and 4 partial sums; one lane is the per-chain kernel on `Solo`). `workgroup.jl` is 1873 lines (1881 on the base).
+
+### What the tests see
+
+- The order of `lane_sum` on the host: `test/moves/lane_primitives.jl` against `ordered_sum`, for
+  0 to 1000 terms (up to 64 partial sums) of mixed magnitude, bit for bit; a term of `-Inf` at the
+  first and the last place.
+- The term count of a `Reshape` window: the same file compares the log acceptance of 50 or more
+  windows of helium in the primitive approximation with the change of the brute-force pair weight
+  (a sum over `m - 1` links fails it).
+- The order of the workgroup sum is not tested. The workgroup method adds through the host method on
+  its partial sums (`Solo(wg.partials)`), so it has the order of the host by construction, but
+  a change of it (a reversed sum) is invisible to every public test: positions and permutations
+  do not see a difference in the last bit of a log acceptance, and the public surface has no way to
+  run user code in a workgroup context (moves are a closed set; `WorkgroupScratch` exists only
+  inside `move_workgroup_kernel!`). A test needs a public entry that evaluates a function in the
+  context of a workgroup; it is not added here.
+- Parity of the chain: host, one, two and four lanes agree to the bit (`test/gpu/warp_per_chain.jl`).
+  Lane count one is the per-chain kernel on the host context.
+- Everything concurrent about the lanes has run only serially: the CPU backend runs the work items
+  of a group one after the other on one thread. A race on the partial sums, a missing barrier or a
+  wrong visibility of the writes of the leading lane cannot show there. The device runs of issue 350
+  decide it.
 
 ### The cost of the first port, and its cause
 
@@ -114,8 +183,9 @@ slots and the closure 3 words. Allocations are 0 in both forms.
 
 `lane_sum(f, ctx, n)` takes the context of the move. The host method (`Solo`) is `@inline` and adds
 on the `lane_partials` of the system. The workgroup method is `@noinline`, adds on its own
-`@localmem` buffer of `MAX_LANES = 64` floats (`wg.partials`) through `Solo(wg.partials)`, and
-runs on the leading lane inside `once`. Inlining `lane_sum` in the kernel makes four lanes on
+`@localmem` buffer of `MAX_PARTIALS = 64` floats (`wg.partials`, a cap on the number of partial
+sums that has no relation to the number of lanes) through `Solo(wg.partials)`, and runs on the
+leading lane inside `once`. Inlining `lane_sum` in the kernel makes four lanes on
 helium slower, since the closures then enter the kernel body; this is why the two methods differ.
 Not adopted: passing the system as an argument to a non-inlined `lane_sum`, so that the closure
 does not capture it. It fixes the host but makes `Reshape` on helium at four lanes 10 to 15 %
@@ -149,6 +219,30 @@ of `once` and `share` (a flat body without them, within the 2 % noise); the plum
 `attempt!` and `Solo` (the unported `Permute` is at 1.00 on helium); a sampling profile (no
 resolution at this size).
 
+### Measured after the review
+
+`Reshape` against the base `c5865815`, with the head before the review (`068e3e25`: `share`) and
+after it at `c3e5b809` (`share` removed, the `Leader` form, later reverted to the unenforced form:
+the code that differs from the tip is the argument that `once` passes), paired medians over 8
+alternations in one job of the cluster (`timing_1224135947_3863863`, order rotated, one process per
+round and mode, steps 2000, best of 5). Host rows only decide here:
+
+| | host Reshape | host full |
+|---|---|---|
+| helium, before | 1.010 | 1.004 |
+| helium, after | 1.009 | 1.001 |
+| worm, before | 1.018 | 1.003 |
+| worm, after | 1.016 | 1.006 |
+
+The host is unchanged by the review (after over before 0.998 to 1.006). On the CPU backend, the
+one-lane `Reshape` is 1.03 of the base in `timing3_1224154636_3961866` (the same code, 7 to 8
+alternations, against `c5865815`, which equals the earlier base `f8ee806d` within 1.002) and 1.13 to
+1.14 in `timing_1224135947_3863863`; the in-job ratios differ by node and the cause is not
+attributed. The one-lane kernel is the per-chain kernel on `Solo`. The four-lane numbers of these jobs
+(`Reshape` 0.83 to 0.99 of the base, helium full sweep 1.07) are on a serial backend and are not
+used. Removing the barrier of `share` was within noise on that backend (`timing2_1224144847_3907338`,
+helium 1.028, worm 0.966 at four lanes); on a device it removes a barrier per attempt.
+
 ### `Displace` is not ported here
 
 `Displace` was ported on the same pattern (the cycle staged on the leading lane, one member
@@ -175,8 +269,8 @@ written, and early breaks over candidate links); `MultiTryDisplace` (the reservo
 
 ## Consequences
 
-- `once`, `share`, `barrier` and `lane_sum` exist on the host and in a workgroup; `Reshape` runs
-  as one body in both.
+- `once` and `lane_sum` exist on the host and in a workgroup; `Reshape` runs as one body in both.
+  `Plan(s, ...)` and `refused(s, ...)` are gone: every move builds its plan with the context.
 - `attempt!`, `step!` and `select_and_step!` take any `Lanes`; the `attempt_wg!` copies of the
   other moves stay until they are ported.
 - A term closure of a sum must not capture the `System` through a call that stays out of line on

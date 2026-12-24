@@ -304,7 +304,7 @@ own method.
 @inline function attempt!(move::AbstractMove, s::System, ctx::Lanes)
     plan = propose!(move, s, ctx)
     plan.possible || return false   # nothing is staged, and no uniform is drawn
-    return once(ctx, false) do _
+    return once(ctx, false) do
         accepted = metropolis(s.rng, plan.logratio)
         accepted ? accept_staged!(move, s, plan) : reject_staged!(move, s, plan)
         accepted
@@ -1596,7 +1596,7 @@ function propose!(move::Reshape, s::System, ctx::Lanes)
     w = s.work
     # the leading lane draws and stages what is serial: the window, its bridge, its potential and
     # the particles that the pair sum visits
-    (present, m, p0, j0), (logratio,) = once(ctx, ((0, 0, 0, 0), (0.0,))) do _
+    (present, m, p0, j0), (logratio,) = once(ctx, ((0, 0, 0, 0), (0.0,))) do
         choice_rng = choice_stream(s)
         links = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
         particle = rand(choice_rng, 1:nparticles(s))
@@ -1619,10 +1619,10 @@ function propose!(move::Reshape, s::System, ctx::Lanes)
     # a term is a link against all its partners, in the one batched loop of `pair_sum_trial!`,
     # which writes the scratch of the system: the leading lane adds the links in the order of
     # `lane_sum`
-    pairs = once(ctx, 0.0) do lead
+    pairs = once(ctx, 0.0) do
         interacting(s.interaction) || return 0.0
         new = w.bridge_a
-        return lane_sum(lead, m) do i
+        return lane_sum(ctx, m) do i
             p, j = chain_bead(s, p0, j0 + i - 1)
             return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) - cached_pair_sum(s, p, j, 0)
         end
