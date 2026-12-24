@@ -93,7 +93,10 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    histogram. The slab is a directed window (`QueryKind.Slab`: the transverse window by `nc` cells
    along the move, each cell once even when the window is wider than the grid, `ec_collect_slab!`
    spanning the clipped axes; the decision uses the mean occupancy, which is the whole window of a
-   system without an external potential, the only one the event chain accepts). The histogram is a
+   system without an external potential, the only one the event chain accepts, and counts the slabs
+   up to the horizon of the search `s_best`, which the walk now reaches before it stops: counted
+   over the whole axis the model sent contact N = 1024 and 2048 to the scan, which was 1.6 and 2.2
+   times slower per attempt than the slabs) The histogram is a
    sweep over all worldlines in one of two loop orders (by worldline, which lists the candidates of
    each, or by slice over all pairs), which is the one thing that does not fit a per-query
    decision: the sweep takes the worldline order when most of the decisions at the centre beads take
@@ -215,6 +218,33 @@ axis and the cost model sends most queries to the scan, which is as fast as befo
 Contact is up to 6 % slower than the previous tip (the per-query decision and the sorted partner
 list cost 1 to 2 µs per `Permute` attempt) and 16 to 25 % faster than base. The earlier statement
 that He-4 does not gain for lack of query time was wrong: the queries never used the cells.
+
+Event chain and pair histogram (final tip `990b7e2c`, base against tip alternating in each job, three
+passes, median, fixed move sizes; `EventChainDisplace` with chain length 2, `PairCorrelation` with
+`rmax` 5; the share of the cells is `query_paths` of the thermalised system):
+
+| workload | N | event chain µs per attempt, base → tip | slab cells | `PairCorrelation` s per call, base → tip | pair cells |
+|---|---|---|---|---|---|
+| contact | 1024 | 864 → 917 | 100 % | 0.0167 → 0.0106 | 100 % |
+| contact | 2048 | 846 → 798 | 100 % | 0.0341 → 0.0209 | 100 % |
+| contact | 4096 | 518 → 614 | 100 % | 0.0516 → 0.0341 | 100 % |
+| contact | 8192 | 552 → 614 | 100 % | 0.1045 → 0.0680 | 100 % |
+| He-4 | 1024 | 71.3 ms → 73.5 ms | 0 % | 0.095 → 0.0975 | 0 % |
+| He-4 | 2048 | 92.1 ms → 91.1 ms | 0 % | 0.389 → 0.392 | 0 % |
+| He-4 | 4096 | 107.5 ms → 110.9 ms | 41 % | 2.00 → 0.130 | 100 % |
+| He-4 | 8192 | 108.4 ms → 104.4 ms | 100 % | 0.396 → 0.269 | 100 % |
+
+The event chain visits the candidates in ascending label order on both paths, which loses the shrinking
+horizon of the slab walk: it costs 6 to 19 % per attempt at contact N ≥ 1024 over base (the chain is
+the same on every path; the previous tip, which walked the slabs with the shrinking horizon, was
+the path-dependent chain). Before the horizon entered the cost, the slab decision at contact N = 1024
+and 2048 took the scan (0 % slabs) and the attempt was 1352 and 1180 µs against 821 and 530 of base.
+The pair histogram is 35 to 40 % faster at contact and 16 times faster at He-4 N = 4096 (the scan
+was the all-pairs sweep).
+
+The counter (`query_paths`): small-system benchmark (40 `Moves` and `Sweeps` cases, three alternations,
+one job, ratio of minima, `smallk_1223235355_2962777`): with the counter against the same tree without
+it 1.004 median (0.993 to 1.034); the counted tree against base 0.997 median (0.949 to 1.048).
 
 The queries alone
 (desktop core pinned, three alternations, minimum, `Reshape` and `Displace` queries and the
