@@ -123,10 +123,15 @@ without requiring confinement or a large cloud margin.
 A link of the stored path has a periodic image that weighs when it is near half the box. Given the positions on the
 torus the images of the links are independent, and the estimator is linear in the unwrapped links except for the squared
 winding. It therefore takes the mean over the images: each link at its mean and the variance of the images added to the
-squared winding (docs/derivations.md §9.1). This is exact in a box of any size for the external potential and the
-primitive pair potentials. Exact pair propagators need `L ≥ 8√(2λτ)` of the [`System`](@ref); their pair weight is
-discontinuous at a link of half the box, which leaves a boundary term that is below `3·10⁻⁴` of the energy at that box
-(docs/derivations.md §9.1). Where no image weighs, the minimum-image unwrapping is used, at its cost.
+squared winding (docs/derivations.md §9.1). This is exact in a box of any size for the external potential and for a
+primitive pair potential with the [`Primitive`](@ref) action. Under an action with coupled pair forces
+([`TakahashiImada`](@ref)) it needs the pair potential to vanish continuously at `rmax < L/2`: otherwise the squared
+total force on a particle jumps where a pair separation crosses `L/2` (`N ≥ 3`), which leaves a boundary term. It is
+`3·10⁻³` of the energy for a [`HarmonicInteraction`](@ref) at `N = 3` in a box of four link widths and below `4·10⁻⁵`
+at eight link widths and `κ = 2`, and is not refused, because it depends on the weight of a pair at `L/2`. Exact
+pair propagators need `L ≥ 8√(2λτ)` of the [`System`](@ref); their pair weight is discontinuous at a link of half the
+box, which leaves a boundary term bounded by measurement, not shown to vanish, below `3·10⁻⁴` of the energy at that
+box (docs/derivations.md §9.1). Where no image weighs, the minimum-image unwrapping is used, at its cost.
 
 Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the external
 potential implements its gradient ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), and the
