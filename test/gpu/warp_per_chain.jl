@@ -172,9 +172,10 @@ function ordered_sum(terms::Vector{Float64})
     return q[1]
 end
 
-# terms of mixed size and sign from correctly rounded operations only, so that the device and the
-# host evaluate them to the same bits
-lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((0.37t + 0.1) / (t % 7 + 1.5), 9 * (t % 5) - 20)
+# terms of mixed size and sign from correctly rounded operations that no device fuses (a product
+# added to a term is contracted to an fma on a GPU), so that the device and the host evaluate them
+# to the same bits
+lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((Float64(t) + 0.1) / (t % 7 + 1.5), 9 * (t % 5) - 20)
 
 @testset "lane_sum in a workgroup: the order is that of the host for every number of lanes" begin
     ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
