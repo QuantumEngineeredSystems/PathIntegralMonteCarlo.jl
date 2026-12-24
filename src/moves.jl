@@ -248,11 +248,15 @@ end
 
 Make the proposal staged by `propose!` the configuration of `s`: write it, update the caches that
 the move keeps and release the scratch. The `plan` must be possible and the last one that
-`propose!(move, s, ctx)` returned for `s`, unfinished, with `s` untouched since; otherwise it
-throws an `ArgumentError` and leaves `s` as it is. The `plan` is spent afterwards.
+`propose!(move, s, ctx)` returned for `s`, unfinished, with `s` untouched since, and its
+proposal must have nonzero weight (a finite or positive [`log_acceptance`](@ref)): a proposal of
+weight zero, such as an overlap of hard cores, is not a configuration and can only be rejected.
+Otherwise it throws an `ArgumentError` and leaves `s` and the `plan` as they are. The `plan` is
+spent afterwards.
 """
 function accept!(move::AbstractMove, s::System, plan::Plan)
     check_plan(s, plan)
+    plan.logratio == -Inf && throw(ArgumentError("a proposal of weight zero cannot be accepted; reject! it"))
     accept_staged!(move, s, plan)
     s.work.proposals[] += 1
     return nothing

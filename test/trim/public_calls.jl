@@ -57,7 +57,11 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
             reject!(move, s, plan)
         end
         plan = propose!(move, s, Solo(s))
-        is_possible(plan) && accept!(move, s, plan)
+        # a forced accept stands in for the acceptance test, so it takes only a proposal of
+        # nonzero weight; a proposal of weight zero is released
+        if is_possible(plan)
+            isfinite(log_acceptance(plan)) ? accept!(move, s, plan) : reject!(move, s, plan)
+        end
     end
     # the rule reads the move counters, which exist whatever the samples of the observables
     until && measure!(s, moves, observables, Until(o -> attempts(first(moves)) > 0; chunk = 100, min_steps = 100); steps = 300, every = 5)
