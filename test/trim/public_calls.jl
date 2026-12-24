@@ -352,7 +352,7 @@ for (specified, dim, U) in specified_cases
         pair_action(U, 0.5, 0.6, 0.02, 0.1, 0.5), pair_action_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     end
     if has_virial(U)
-        has_pair_action_virial(U) ? pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5) : pair_virial(U, 0.5)
+        has_pair_action_virial(U) ? pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5) : PathIntegralMonteCarlo.is_anisotropic(U) || pair_virial(U, 0.5)
     end
     has_pair_action_gradients(U) && pair_action_gradients(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     has_gradient(U) && pair_gradient(U, 0.5)
