@@ -725,6 +725,12 @@ a system with a pair propagator is at least `8 sqrt(2 lambda tau)` (`System`). T
 (the thermodynamic estimator differentiates the weight at fixed positions, so it has no such term) for a two-dimensional soft Gaussian core as `PairPotentialInteraction` with shifted force, `M = 8`, `beta = 1`, `L = 8 sqrt(2 lambda tau)`,
 over 24 independent chains each: `(+0.28 +- 0.84)e-4` of the energy at `N = 2` (`5.3e9` samples), `(-0.06 +- 1.3)e-4` at `N = 4` (`1.8e9` samples), consistent with zero, with a two-standard-error bound below half of the `7e-4` that the minimum-image winding costs a free particle at that box
 (item 1); the same for the primitive form of the pair potential at five link widths, `N = 3`, `(+0.14 +- 0.78)e-4`. A bias of the pair propagator from this boundary term above `3e-4` of the energy is excluded at two standard errors in these cells.
+The boundary term is bounded by these measurements and not shown to vanish: it is below `3e-4` of the energy in the cells above, and nothing is claimed beyond them.
+
+A primitive pair potential that does not vanish before `L/2` has the same discontinuity under an action with coupled pair forces (`TakahashiImada`; `Chin` is refused): the squared total force `|F_p|^2` on a particle jumps where a pair separation crosses `L/2` and the number of particles is three or more
+(for two the force on one is minus the force on the other, and `|F_p|^2` is continuous). For `HarmonicInteraction`, which has no range, with `TakahashiImada`, `M = 3`, `beta = 2`, `lambda = 1/2`, 12 to 16 chains each, the centroid virial minus the thermodynamic energy on the same chain is
+`(+3.29 +- 0.02)e-3` of the energy at `N = 3`, `kappa = 1`, `L = 4` link widths; `(+0.80 +- 0.05)e-3` at `kappa = 0.3`, `L = 4`; `(+1.10 +- 0.03)e-3` at `kappa = 0.3`, `L = 6`. At eight link widths and `kappa = 2` it is consistent with zero: `(-0.9 +- 1.5)e-5` (`N = 2`), `(-0.8 +- 1.6)e-5` (`N = 3`), `(-0.6 +- 1.9)e-5` (`N = 4`), and `(+2.1 +- 1.7)e-5` for `Primitive` at `N = 4`.
+No estimator refuses this case, since whether the weight at a separation of `L/2` is negligible depends on the system: a trap in a box of `L = 200` is exact. The estimator is unbiased for an interaction that vanishes continuously at `rmax < L/2` and for `Primitive`; otherwise `ThermodynamicEnergy` is the check.
 
 **Shifted-force cutoff for primitive pair potentials (`CutoffMode.ShiftedForce`).**
 The virial and centroid virial derivations integrate by parts on `exp(-tau U(r))`. A hard
