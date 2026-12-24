@@ -1110,95 +1110,69 @@ struct CycleData
     ncycle::Int
 end
 
-@inline function propose!(move::Displace, s::System, ctx::Lanes)
-    nparticles(s) >= 1 || return refused(ctx, s, CycleData(0))   # an empty grand-canonical system has nothing to move
+@inline function propose!(move::Displace, s::System, ::Solo)
+    nparticles(s) >= 1 || return refused(s, CycleData(0))   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
-    # the leading lane draws and stages the whole proposal, in the single-lane region that the
-    # other lanes skip: they need none of it, since the plan is acted on by the same lane
-    (ncycle,), (logratio,) = once(ctx, ((0,), (0.0,))) do
-        p = rand(choice_stream(s), 1:nparticles(s))
-        nc = collect_cycle!(w, s, p, true)
-        for d in 1:s.dim
-            w.shift[d] = move.step[] * (2 * uniform(rng) - 1)
-        end
-        lr = 0.0
-        # bounds: here and below, the checked loop above wrote nc ≤ N particles of 1:N to
-        # w.cycle; j ∈ 1:M, q ∈ 1:N and the System shape invariant cover the rest
-        @inbounds for c in 1:nc, j in 1:s.M
-            p = w.cycle[c]
-            for d in 1:s.dim
-                x = wrap(s.r[d, j, p] + w.shift[d], s.L)
-                w.point[d] = x
-                w.moved_cycle[d, j, c] = x
-            end
-            v = bead_potential(s, w.point, j)
-            w.pot_cycle[j, c] = v
-            # an absent bead keeps its stale potential up to date but has no weight
-            bead_present(s, p, j) && (lr -= s.τ * (v - s.pot[j, p]))
-        end
-        lr += force_change_shifted(s, nc)
-        if interacting(s.interaction) && pair_cached(s)
-            for c in 1:nc
-                w.npartners[c] = 0
-            end
-        end
-        ((nc,), (lr,))
+    p = rand(choice_stream(s), 1:nparticles(s))
+    ncycle = collect_cycle!(w, s, p, true)
+    for d in 1:s.dim
+        w.shift[d] = move.step[] * (2 * uniform(rng) - 1)
     end
-    # a term is a member of the cycle against its partners, in the batched loops of
-    # `displace_pair_cached!`, which write the scratch of the system: the leading lane adds the
-    # members in the order of `lane_sum`
-    pairs = once(ctx, 0.0) do
-        interacting(s.interaction) || return 0.0
-        δ = sqrt(sum_abs2(w.shift))
-        ε = shift_rounding(s, move.step[])
-        open = worm_open(s)
-        return lane_sum(ctx, ncycle) do c
-            return displace_member_change(s, c, ncycle, δ, ε, open)
-        end
-    end
-    return Plan(ctx, s, CycleData(ncycle), logratio + pairs)
-end
 
-# The pair action that member `c` of the moved cycle changes against the particles outside the
-# cycle within range and against the members `e > c`, whose pairs are evaluated once. The
-# partners are listed in `partners[:, c]` (and `partners[:, e]` for a member) when the pair
-# actions are cached, in the order of the loops, so that commit_worldline_pairs! stores exactly
-# what the sum used. -Inf as soon as a term has zero weight: the remaining terms cannot change it.
-@inline function displace_member_change(s::System, c::Int, ncycle::Int, δ::Float64, ε::Float64, open::Bool)
-    w = s.work
-    cached = pair_cached(s)
-    use_cells = cells_active(s)
-    jc = centre_slice(s)
-    total = 0.0
-    # bounds: ncycle ≤ N particles of 1:N in w.cycle. Column c of partners (N × N) receives
-    # distinct particles other than its member p: each q ∉ cycle at most once, each other
-    # member at most once, so npartners[c] ≤ N - 1 and every write lies inside the column.
-    @inbounds begin
+    logratio = 0.0
+    # bounds: here and below, the checked loop above wrote ncycle ≤ N particles of 1:N to
+    # w.cycle; j ∈ 1:M, q ∈ 1:N and the System shape invariant cover the rest
+    @inbounds for c in 1:ncycle, j in 1:s.M
         p = w.cycle[c]
-        # the cycle was collected along the permutation, so bead 1 of its successor
-        # s.next[p] is bead 1 of the next member
-        c′ = c == ncycle ? 1 : c + 1
-        if use_cells
-            mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
-            n_cand = w.nnear[]
-        else
-            n_cand = nparticles(s)
+        for d in 1:s.dim
+            x = wrap(s.r[d, j, p] + w.shift[d], s.L)
+            w.point[d] = x
+            w.moved_cycle[d, j, c] = x
         end
-        for k in 1:n_cand
-            q = use_cells ? w.near[k] : k
-            # a member of the cycle is shifted too and is evaluated below; a particle out of
-            # range before and after has exact-zero pair actions, and commit_worldline_pairs!
-            # leaves its entry as it is
-            (w.incycle[q] || apart(s, p, q, δ)) && continue
-            q′ = s.next[q]
-            if cached
-                w.npartners[c] += 1
-                w.partners[w.npartners[c], c] = q
-                total += displace_pair_cached!(s, s.r, c, c′, q, q′, p, q, 0, open, 0.0)
+        v = bead_potential(s, w.point, j)
+        w.pot_cycle[j, c] = v
+        # an absent bead keeps its stale potential up to date but has no weight
+        bead_present(s, p, j) && (logratio -= s.τ * (v - s.pot[j, p]))
+    end
+    logratio += force_change_shifted(s, ncycle)
+    if interacting(s.interaction)
+        cached = pair_cached(s)
+        use_cells = cells_active(s)
+        jc = centre_slice(s)
+        δ = sqrt(sum_abs2(w.shift))
+        open = worm_open(s)
+        # bounds: see above. Each column c of partners (N × N) receives distinct particles other
+        # than its member p: here each q ∉ cycle at most once, below each other member at most
+        # once, so npartners[c] ≤ N - 1 and every write lies inside the column.
+        @inbounds for c in 1:ncycle
+            p = w.cycle[c]
+            # the cycle was collected along the permutation, so bead 1 of its successor
+            # s.next[p] is bead 1 of the next member
+            c′ = c == ncycle ? 1 : c + 1
+            cached && (w.npartners[c] = 0)
+            if use_cells
+                mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                n_cand = w.nnear[]
             else
-                total += displace_pair_uncached!(s, s.r, c, c′, q, q′, p, q, open, 0.0)
+                n_cand = nparticles(s)
             end
-            total == -Inf && return -Inf
+            for k in 1:n_cand
+                q = use_cells ? w.near[k] : k
+                # a member of the cycle is shifted too and is evaluated in the loop below; a
+                # particle out of range before and after has exact-zero pair actions, and
+                # commit_worldline_pairs! leaves its entry as it is
+                (w.incycle[q] || apart(s, p, q, δ)) && continue
+                q′ = s.next[q]
+                if cached
+                    w.npartners[c] += 1
+                    w.partners[w.npartners[c], c] = q
+                    logratio = displace_pair_cached!(s, s.r, c, c′, q, q′, p, q, 0, open, logratio)
+                else
+                    logratio = displace_pair_uncached!(s, s.r, c, c′, q, q′, p, q, open, logratio)
+                end
+                # weight zero: the remaining links cannot change it
+                logratio == -Inf && @goto evaluated
+            end
         end
         # Links between members c < e of the cycle, both shifted: the separations equal the old
         # ones up to rounding, Δu_{pq,j} = u(shifted) - u(cached), which is zero except where
@@ -1206,24 +1180,29 @@ end
         # the range and is evaluated. A pair apart by more than the rounding of the shift
         # (`shift_rounding`) is out of range before and after, with an exact zero in the
         # cache and in the action, and is skipped. Each evaluated term goes to both members'
-        # trial layers and both members list each other as partners.
-        for e in (c + 1):ncycle
-            q = w.cycle[e]
+        # trial layers and both members list each other as partners, so that
+        # commit_worldline_pairs! stores exactly what the acceptance used.
+        ε = shift_rounding(s, move.step[])
+        # bounds: see above; each pair (c, e) is visited once, so the partner counts stay ≤ N - 1
+        @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
+            p, q = w.cycle[c], w.cycle[e]
             apart(s, p, q, ε) && continue
-            e′ = e == ncycle ? 1 : e + 1
+            c′, e′ = c + 1, e == ncycle ? 1 : e + 1
             if cached
                 w.npartners[c] += 1
                 w.partners[w.npartners[c], c] = q
                 w.npartners[e] += 1
                 w.partners[w.npartners[e], e] = p
-                total += displace_pair_cached!(s, w.moved_cycle, c, c′, e, e′, p, q, e, open, 0.0)
+                logratio = displace_pair_cached!(s, w.moved_cycle, c, c′, e, e′, p, q, e, open, logratio)
             else
-                total += displace_pair_uncached!(s, w.moved_cycle, c, c′, e, e′, p, q, open, 0.0)
+                logratio = displace_pair_uncached!(s, w.moved_cycle, c, c′, e, e′, p, q, open, logratio)
             end
-            total == -Inf && return -Inf
+            logratio == -Inf && @goto evaluated
         end
     end
-    return total
+
+    @label evaluated
+    return Plan(s, CycleData(ncycle), logratio)
 end
 
 function commit!(::Displace, s::System, plan::Plan{CycleData})
