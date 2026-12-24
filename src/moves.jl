@@ -463,70 +463,17 @@ function pair_sum_trial!(
             cached && (trial[q, i, slot] = 0.0)
             continue
         end
-        u = link_item_action(s, a, a′, j, q, i, slot)
+        q′, j′ = successor(s, q, j)
+        u = if has_bead_terms(s.interaction)
+            slice_bead_pair_action(s, s.work.bead_terms[q, i, slot], s.work.bead_terms[q′, i + 1, slot], j)
+        else
+            pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
+        end
         u == -Inf && return -Inf
         cached && (trial[q, i, slot] = u)
         total += u
     end
     return total
-end
-
-# the action of link `i` of trial layer `slot` against the particle `q` (not skipped, link present)
-@inline function link_item_action(s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, q::Int, i::Int, slot::Int)
-    q′, j′ = successor(s, q, j)
-    if has_bead_terms(s.interaction)
-        return slice_bead_pair_action(s, s.work.bead_terms[q, i, slot], s.work.bead_terms[q′, i + 1, slot], j)
-    end
-    return pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
-end
-
-"""
-The pair action of link `i` of trial layer `slot` (`a` on slice `j` → `a′`) against the `k`-th
-particle of the near list, the item of the sum of `pair_sum_trial!`: zero for a particle that is
-skipped or whose link is absent, stored in `pair_trial[q, i, slot]` when the pairs are cached
-(a `-Inf` too, which the sum of the stored items then finds). It writes nothing else, so the
-lanes of a workgroup may evaluate different items at the same time.
-"""
-function pair_item_trial!(
-        s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, skip1::Int, skip2::Int,
-        i::Int, slot::Int, k::Int,
-    )
-    near, trial = s.work.near, s.work.pair_trial
-    cached = pair_cached(s)
-    checkbounds(near, k)
-    checkbounds(s.r, :, j, :)
-    cached && checkbounds(trial, :, i, slot)
-    has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, i + 1, slot)
-    # bounds: the checks above; the near list holds particles of 1:N (mark_near!), and q′ ∈ 1:N
-    @inbounds begin
-        q = near[k]
-        if q == skip1 || q == skip2 || (worm_open(s) && !link_present(s, q, j))
-            cached && (trial[q, i, slot] = 0.0)
-            return 0.0
-        end
-        u = link_item_action(s, a, a′, j, q, i, slot)
-        cached && (trial[q, i, slot] = u)
-        return u
-    end
-end
-
-"""
-The change of the pair action of link `i` of trial layer 1 against the `k`-th particle of the near
-list, for cached pairs: the stored `pair_trial[q, i, 1]` of `pair_item_trial!` or `pair_sum_trial!`
-less the cached `pairs[q, p, j]` of the bead `(p, j)` that the link leaves. Zero for the particle
-`p` itself and for a link that is absent; `-Inf` for a stored `-Inf`.
-"""
-function stored_pair_change(s::System, p::Int, j::Int, i::Int, k::Int)
-    near, trial = s.work.near, s.work.pair_trial
-    checkbounds(near, k)
-    checkbounds(trial, :, i, 1)
-    checkbounds(s.pairs, :, p, j)
-    q = @inbounds near[k] # bounds: the check above
-    (q == p || !link_present(s, q, j)) && return 0.0
-    # bounds: the checks above, and the near list holds particles of 1:N (mark_near!)
-    u = @inbounds trial[q, i, 1]
-    u == -Inf && return -Inf
-    return u - @inbounds(s.pairs[q, p, j])
 end
 
 """
@@ -1644,32 +1591,9 @@ struct WindowData
     m::Int
 end
 
-# The change of the pair action of the bridge of a window of `m` links. With cached pairs a term
-# is a pair of a link and a partner, `new - old`, which is read from the actions that
-# `pair_sum_trial!` or the items of the lanes stored in `pair_trial`; without a cache a term is a
-# link against all its partners.
+# the change of the pair action of the bridge of a window of `m` links, one link per term
 function reshape_pairs(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
     new = s.work.bridge_a
-    if pair_cached(s)
-        n = s.work.nnear[]
-        if itemwise(ctx)
-            lane_for(ctx, m * n) do t
-                i = (t - 1) ÷ n + 1
-                p, j = chain_bead(s, p0, j0 + i - 1)
-                pair_item_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, t - (i - 1) * n)
-            end
-        else
-            for i in 1:m
-                p, j = chain_bead(s, p0, j0 + i - 1)
-                pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) == -Inf && return -Inf
-            end
-        end
-        return lane_sum(ctx, m * n) do t
-            i = (t - 1) ÷ n + 1
-            p, j = chain_bead(s, p0, j0 + i - 1)
-            return stored_pair_change(s, p, j, i, t - (i - 1) * n)
-        end
-    end
     return lane_sum(ctx, m) do i
         p, j = chain_bead(s, p0, j0 + i - 1)
         return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, batched(ctx)) - cached_pair_sum(s, p, j, 0, batched(ctx))
