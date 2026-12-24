@@ -1304,7 +1304,7 @@ end
     return nothing
 end
 @inline step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-@inline step_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
+@noinline step_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
 
 @inline select_and_step_wg!(::Tuple{}, ::Tuple{}, ::Float64, s, ::Bool, ::WorkgroupScratch) = nothing
 @inline function select_and_step_wg!(moves::Tuple, cumulative::Tuple, u::Float64, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
