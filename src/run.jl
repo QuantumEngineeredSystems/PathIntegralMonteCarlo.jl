@@ -1,15 +1,18 @@
 # The Monte Carlo driver: move selection, observable scheduling and the public entry points.
 # It depends on moves.jl and observables.jl and nothing depends on it.
 
-@inline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Solo)
+@inline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Lanes)
     is_applicable(move, sector(s)) || return nothing
-    record!(move.stats, attempt!(move, s, ctx))
-    tune && tune!(move, s)
+    accepted = attempt!(move, s, ctx)
+    once(ctx) do
+        record!(move.stats, accepted)
+        tune && tune!(move, s)
+    end
     return nothing
 end
 
-@inline select_and_step!(::Tuple{}, ::Tuple{}, u::Float64, s::System, tune::Bool, ::Solo) = nothing
-@inline function select_and_step!(moves::Tuple, cumulative::Tuple, u::Float64, s::System, tune::Bool, ctx::Solo)
+@inline select_and_step!(::Tuple{}, ::Tuple{}, u::Float64, s::System, tune::Bool, ::Lanes) = nothing
+@inline function select_and_step!(moves::Tuple, cumulative::Tuple, u::Float64, s::System, tune::Bool, ctx::Lanes)
     if u <= first(cumulative) || length(moves) == 1
         step!(first(moves), s, tune, ctx)
     else
@@ -79,8 +82,9 @@ function observe_all!(observables::Tuple, s::System, current::Sector.T)
 end
 
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
+    ctx = Solo(s)
     for step in 1:steps
-        select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
+        select_and_step!(moves, cumulative, uniform(s.choices), s, tune, ctx)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
     return nothing
@@ -358,8 +362,9 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
     cumulative = cumulative_weights(moves)
     any(m -> m isa OpenClose, moves) || throw(ArgumentError("only OpenClose changes the sector, and the moves hold none"))
     check_tuned_all(moves)
+    ctx = Solo(s)
     for _ in 1:Int(max_steps)
-        select_and_step!(moves, cumulative, uniform(s.choices), s, false, Solo())
+        select_and_step!(moves, cumulative, uniform(s.choices), s, false, ctx)
         sector(s) == target && return nothing
     end
     error("the sector $target was not reached within $max_steps moves")
