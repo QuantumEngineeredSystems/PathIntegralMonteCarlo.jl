@@ -56,7 +56,7 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
         s.work.nnear[] = 0
         return nothing
     end
-    k = cell_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9); kind = QueryKind.Near)
+    k = query_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9), QueryKind.Near, Inf)
     k > 0 && return mark_within_cells!(s, centre, R, k)
     jc = centre_slice(s)
     rr_buf = s.work.pair_rr
@@ -87,7 +87,7 @@ result is a new vector, not a view of the buffers of `s`. Throws an `ArgumentErr
 function near_worldlines(s::System, centre::AbstractVector{<:Real}, ; radius::Real = 0.0)
     length(centre) == s.dim || throw(ArgumentError("centre has $(length(centre)) entries, the system has dimension $(s.dim)"))
     radius >= 0 || throw(ArgumentError("radius must be non-negative, got $radius"))
-    x = Float64.(centre)
+    x = wrapped_point(s, centre)
     pruned(s) ? mark_within!(s, x, Float64(radius)) : mark_all!(s)
     return s.work.near[1:s.work.nnear[]]
 end
@@ -127,17 +127,27 @@ A cell at offset `off` cells from the cell of `point` is at least `(off - 1)` ce
 from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead within
 `D = reach + max_radius` of `point`: `(off - 1) w ≥ k w > D` for `off > k`.
 """
-@inline function cell_window(
+function cell_window(
         s::System, point::AbstractVector{<:Real}, reach::Real;
         kind::QueryKind.T = QueryKind.Near, horizon::Real = Inf,
     )
     length(point) == s.dim || throw(ArgumentError("the point must have one entry per dimension"))
-    k = window_choice(s, point, Float64(reach), kind, Float64(horizon))
+    return query_window(s, wrapped_point(s, point), Float64(reach), kind, Float64(horizon))
+end
+
+# The point in the box [-L/2, L/2): the cell of a point is read from its coordinates, and the box is
+# periodic, so a query at any point answers for its image in the box.
+wrapped_point(s::System, x::AbstractVector{<:Real}) = Float64[wrap(Float64(c), s.L) for c in x]
+
+# The decision of one query of the solvers, counted: `point` is a bead of the system or an image of
+# one in the box, `reach` and `horizon` are Float64 (the public `cell_window` checks and wraps).
+@inline function query_window(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T, horizon::Float64)
+    k = window_choice(s, point, reach, kind, horizon)
     count_queries!(s.cells, kind, Int(k > 0), Int(k == 0))
     return k
 end
 
-@inline function window_choice(s::System, point::AbstractVector{<:Real}, reach::Float64, kind::QueryKind.T, horizon::Float64)
+@inline function window_choice(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T, horizon::Float64)
     cl = s.cells
     cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
     nc, N = cl.ncells, nparticles(s)
@@ -184,11 +194,12 @@ end
 How the neighbour queries of `s` were answered since the last [`reset_query_paths!`](@ref): for each
 kind of [`QueryKind`](@ref PathIntegralMonteCarlo.QueryKind) (`near`, `partner`, `slab`, `pairs`) the
 number answered by the `cells` and by the `scan`. A system without a cell list, and a pair sweep that the
-cells cannot serve, count every query as a scan. The counts are those of the host: the queries of
-one system run on one thread (and, in a workgroup kernel, on its first lane, which also writes the
-shared near list), so each count has one writer and is exact; the copy of a [`Chains`](@ref) batch counts
-in its own storage, which is not copied back to the replicas. A low share of `cells` says that the
-queries of a run did not use the cell list, which the answer does not show.
+cells cannot serve, count every query as a scan. The queries of one system run on one thread (in a
+workgroup kernel, on the first lane of its chain, which also writes the shared near list), so each count
+has one writer and is exact. A [`Chains`](@ref) batch counts in its own storage, and a call on
+[`Replicas`](@ref) adds the counts of each chain to those of its replica when it writes the chain back. A
+low share of `cells` says that the queries of a run did not use the cell list, which the answer does
+not show.
 """
 function query_paths(s::System)
     p = s.cells.paths
@@ -539,7 +550,7 @@ Collect into `s.work.cycle[(n0 + 1):n]` and `s.work.logweights[(n0 + 1):n]` ever
 `k ∉ {skip1, skip2}` whose bead `α_k = chain_end(s, k, jm)` lies within torus distance `R_partner`
 of `origin`, returning the new count `n`. The set is defined by `squared_distance` alone, so it
 is the same whichever way it is found: through the cell list when the cells are ready
-and the conservative neighborhood covers at most 25% of the grid, and by a scan of the slice
+and the cost decision of the query takes the cells, and by a scan of the slice
 otherwise. Both select the beads within a relative slack of 1e-9 in a first pass, which
 `squared_distance` then decides; the cell path uses `s.work.near` for the candidates of the first
 pass, so a move lists its near particles after its partners.
@@ -558,7 +569,7 @@ function collect_partner_candidates!(
     (0 <= skip1 <= N && 0 <= skip2 <= N && 0 <= n0) || throw(ArgumentError("skips must lie in 0:N and n0 must not be negative"))
     nmax = n0 + N - (skip1 != 0) - (skip2 != 0 && skip2 != skip1)
     nmax <= min(length(s.work.cycle), length(s.work.logweights)) || throw(ArgumentError("the partners do not fit the buffers"))
-    k = cell_window(s, origin, R_partner * (1 + 1.0e-9); kind = QueryKind.Partner)
+    k = query_window(s, origin, R_partner * (1 + 1.0e-9), QueryKind.Partner, Inf)
     if k > 0
         # `near` holds the candidates of the first stage: a move marks its near list after its
         # partners, so nothing reads it in between
@@ -601,7 +612,7 @@ free propagator of duration `time` from `origin` to that bead. `slice ∈ 1:s.M`
 the slice itself and `slice ∈ (s.M + 1):(2 * s.M)` those of the predecessor chain
 (`slice - s.M`), as the partners of `Permute` and `Swap` are chosen. `skip` holds up to two
 labels. The set is the same whether it is found through the cell list or by the scan (see
-[`cells_ready`](@ref)); the order is not specified. The result is new vectors, not views of the
+[`cells_ready`](@ref)); the labels are in ascending order. The result is new vectors, not views of the
 buffers of `s`. Throws an `ArgumentError` for an `origin` of the wrong length, a `slice`
 outside `1:(2 * s.M)`, a negative `radius`, a `time` that is not positive, or a `skip` of
 more than two labels outside `1:nparticles(s)`.
@@ -616,7 +627,7 @@ function partner_candidates(
     length(skip) <= 2 || throw(ArgumentError("skip holds at most two labels, got $(length(skip))"))
     all(k -> 1 <= k <= nparticles(s), skip) || throw(ArgumentError("skip must hold labels in 1:$(nparticles(s)), got $skip"))
     skips = (get(skip, 1, 0), get(skip, 2, 0))
-    n = collect_partner_candidates!(s, Float64.(origin), Int(slice), Float64(time), Float64(radius), skips[1], skips[2], 0)
+    n = collect_partner_candidates!(s, wrapped_point(s, origin), Int(slice), Float64(time), Float64(radius), skips[1], skips[2], 0)
     return (; labels = s.work.cycle[1:n], logweights = s.work.logweights[1:n])
 end
 

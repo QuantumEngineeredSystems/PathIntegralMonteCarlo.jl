@@ -6,7 +6,7 @@
 using PathIntegralMonteCarlo, Test
 import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, interaction_range, potential_range, has_virial
 using PathIntegralMonteCarlo: ChainFirst, HostLoop, prepare_interaction, interaction_range, near_worldlines, partner_candidates, cell_window,
-    cells_ready, spilled_worldlines, check_invariants
+    cells_ready, spilled_worldlines, check_invariants, CellPath, query_paths, reset_query_paths!, slab_candidates
 
 # A zero-valued interaction of finite range: the cell list in one dimension, where no pair action
 # of the package has a finite range, and the neighbour sets do not depend on the action.
@@ -172,17 +172,18 @@ end
 # Windows of the cell queries that are wider than the grid, grids of 4 and 5 cells per axis, and
 # worldlines of very different extent (the bound is per cell): the sets stay those of the scan, each
 # worldline once. `cell_window` tells which path a query took (0 is the scan).
-@testset "Cell-list queries with windows wider than the grid in $(dim)D, $(L) box" for (dim, interaction, N, L, M, β, cells_expected) in (
-        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 100, 4.2, 12, 1.0, false), # 4 cells per axis: the scan is cheaper
-        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 400, 5.5, 12, 1.0, true),
-        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 500, 6.3, 12, 1.0, true),
-        (3, PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 700, 5.3, 12, 1.0, true),
+@testset "Cell-list queries with windows wider than the grid in $(dim)D, $(L) box" for (dim, interaction, N, L, M, β) in (
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 100, 4.2, 12, 1.0), # 4 cells per axis
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 400, 5.5, 12, 1.0),
+        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 500, 6.3, 12, 1.0),
+        (3, PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 700, 5.3, 12, 1.0),
     )
     U = prepare_interaction(interaction, dim, β / M, 0.5)
-    s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false)
+    s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false, cell_path = CellPath.Cells)
     @test cells_ready(s)
     moves = (Displace(0.8; weight = 2), Reshape(6), Permute(3))
     thermalise!(s, moves; steps = 600)
+    reset_query_paths!(s)
     X, jc = positions(s), (M + 1) ÷ 2
     rad = [maximum(j -> torus_gap(X[:, j, q], X[:, jc, q], L), 1:M) for q in 1:N]
     @test maximum(rad) > 2 * sort(rad)[N ÷ 2] # one extended worldline among compact ones
@@ -197,14 +198,27 @@ end
         @test got == brute_near(s, U, L, centre, R)
         @test allunique(got)
     end
-    if cells_expected
-        @test true in paths
-        @test maximum(ks; init = 0) >= 2 # a window of 2k + 1 ≥ 5 cells covers the grid
-    end
+    @test paths == Set([true]) # the cells are pinned
+    @test maximum(ks; init = 0) >= 2 # a window of 2k + 1 ≥ 5 cells covers the grid
     check_queries(s, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
-    # the same with spilled worldlines: pinned slots
-    s2 = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 12, cache_pairs = false, cell_slots = 2)
+    # the slab walk of the event chain reaches round the grid more than once when the window is wider
+    # than it: every worldline of the scan is a candidate of the cells
+    sc = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false, cell_path = CellPath.Scan)
+    thermalise!(sc, (Displace(0.8; weight = 2), Reshape(6), Permute(3)); steps = 600)
+    @test positions(sc) == X
+    for p in 1:N, axis in 1:dim, direction in (-1, 1), horizon in (0.5, L / 2)
+        a = slab_candidates(s, p; axis, direction, horizon)
+        @test issubset(slab_candidates(sc, p; axis, direction, horizon), a)
+        @test allunique(a)
+    end
+    q = query_paths(s)
+    @test q.near.cells > 0 && q.near.scan == 0 && q.partner.cells > 0 && q.partner.scan == 0
+    # the same with spilled worldlines: pinned slots, and the queries scan while one is spilled
+    s2 = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 12, cache_pairs = false, cell_slots = 2, cell_path = CellPath.Cells)
     thermalise!(s2, moves; steps = 300)
     @test spilled_worldlines(s2) > 0
+    reset_query_paths!(s2)
     check_queries(s2, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
+    q2 = query_paths(s2)
+    @test q2.near.scan > 0 && q2.near.cells == 0
 end

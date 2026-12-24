@@ -5,14 +5,14 @@
 # time, and their statistics are compared with a chain that always has room, for the event chain
 # and for Displace.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: cells_ready, spilled_worldlines, prepare_interaction
+using PathIntegralMonteCarlo: cells_ready, spilled_worldlines, prepare_interaction, CellPath, query_paths, reset_query_paths!
 
 const U_HC2 = prepare_interaction(
     PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
     2, 0.25, 0.5,
 )
 
-make(seed, cell_slots) = System(NoPotential(), U_HC2; dim = 2, N = 30, M = 4, β = 1.0, L = 9.0, seed, cache_pairs = false, cell_slots)
+make(seed, cell_slots) = System(NoPotential(), U_HC2; dim = 2, N = 30, M = 4, β = 1.0, L = 9.0, seed, cache_pairs = false, cell_slots, cell_path = CellPath.Cells)
 
 # The smallest distance between beads of two worldlines on one slice, on the torus of side L.
 function closest_pair(s, L)
@@ -34,6 +34,7 @@ end
 # with spilled worldlines.
 function chunked_run(s, moves; chunks = 6_000)
     thermalise!(s, moves; steps = 3_000)
+    reset_query_paths!(s)
     o = (E = ThermodynamicEnergy(s), R = PairDistance(s))
     spilled, closest = 0, Inf
     for _ in 1:chunks
@@ -54,6 +55,11 @@ end
         @test closest >= 0.3   # the hard core was never overlapped
         @test PathIntegralMonteCarlo.check_invariants(tight)
         @test spilled > 0
+        # the pinned cells answered while every worldline fitted, and the scan answered the rest; the event
+        # chain reads the slabs, Displace the near lists
+        q = query_paths(tight)
+        @test q.near.cells > 0 && q.near.scan > 0
+        moves[1] isa EventChainDisplace && @test q.slab.cells > 0 && q.slab.scan > 0
         for k in keys(ref)
             er, eg = estimate(ref[k]), estimate(got[k])
             @test abs(er.mean - eg.mean) / hypot(er.error, eg.error) < 3.5

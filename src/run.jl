@@ -20,6 +20,12 @@ end
 
 weight(move::AbstractMove) = move.weight
 
+"""
+    cumulative_weights(moves::Tuple) -> Tuple
+
+The running sums of the weights of `moves`, the table from which `sweep!` picks a move in proportion
+to its weight.
+"""
 function cumulative_weights(moves::Tuple)
     isempty(moves) && throw(ArgumentError("need at least one move"))
     # each OpenClose defines the G-sector constant C; two would define two targets
@@ -78,6 +84,15 @@ function observe_all!(observables::Tuple, s::System, current::Sector.T)
     return observe_all!(Base.tail(observables), s, current)
 end
 
+"""
+    sweep!(s, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
+
+The steps of [`thermalise!`](@ref) and [`measure!`](@ref) after their entry: `steps` moves picked by
+`cumulative = cumulative_weights(moves)`, each observable sampled every `every` steps, the move
+sizes tuned when `tune`. It makes no check and allocates nothing, which `test/quality/allocations.jl`
+proves; the entries do the checks and give the cell list room (`fit_cells!`), which allocates when it
+grows, so a proof over an entry would not hold. Returns `nothing`.
+"""
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
     for step in 1:steps
         select_and_step!(moves, cumulative, uniform(s.choices), s, tune)
@@ -137,7 +152,12 @@ function thermalise!(s::System, moves::Tuple; steps::Integer)
     return thermalise_sweeps!(s, moves, cumulative, Int(steps))
 end
 
-# The steps of `thermalise!` after its entry, which allocate nothing (test/quality/allocations.jl).
+"""
+    thermalise_sweeps!(s, moves::Tuple, cumulative::Tuple, steps::Int)
+
+The steps of [`thermalise!`](@ref) after its entry, with the probe of the sampling interval; it
+allocates nothing (see [`sweep!`](@ref)). Returns `nothing`.
+"""
 function thermalise_sweeps!(s::System, moves::Tuple, cumulative::Tuple, steps::Int)
     probed = steps ÷ 2
     sweep!(s, moves, cumulative, steps - probed, (), typemax(Int), true)

@@ -1950,6 +1950,7 @@ end
         else
             slots = cell_slots(cl)
             n = cl.occupancy[idx]
+            leaving = cl.radius[(idx - 1) * slots + k]
             if k != n
                 g, h = (idx - 1) * slots + k, (idx - 1) * slots + n
                 q = cl.label[h]
@@ -1961,7 +1962,8 @@ end
                 cl.slot[q] = k
             end
             cl.occupancy[idx] = n - 1
-            refresh_cell_radius!(cl, idx)
+            # the bound of the cell falls only when the worldline that left held it
+            leaving >= cl.cell_radius[idx] && refresh_cell_radius!(cl, idx)
         end
         cl.cell[p] = 0
         cl.slot[p] = 0
@@ -1978,11 +1980,17 @@ function cell_update!(s::System, p::Int)
         k = cl.slot[p]
         if k != 0
             g = (new_idx - 1) * cell_slots(cl) + k
+            old = cl.radius[g]
             cl.radius[g] = s.radius[p]
             for d in 1:s.dim
                 cl.centre[(g - 1) * s.dim + d] = s.r[d, jc, p]
             end
-            refresh_cell_radius!(cl, new_idx)
+            # the bound of the cell rises with the worldline, and falls only when it held the bound
+            if s.radius[p] >= old
+                cl.cell_radius[new_idx] = max(cl.cell_radius[new_idx], s.radius[p])
+            elseif old >= cl.cell_radius[new_idx]
+                refresh_cell_radius!(cl, new_idx)
+            end
         end
         return nothing
     end

@@ -66,19 +66,23 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    place), so a chain does not depend on whether a query took the cells or the scan, and every
    chain that does not read the order of candidates is bit-identical to the linked list. The
    partners of `Permute` and `Swap` in the old cell path came in last-inserted-first order; the
-   golden record of `contact_box_N256_M20` is recorded again (twice: slot order in the first
-   version, ascending order in the final one), and the grand-canonical golden is unchanged. The
+   golden record of `contact_box_N256_M20` is recorded again (ascending order), and the
+   grand-canonical golden is unchanged. The
    event-chain slabs and the pair histogram visit candidates in slot order. The distribution of the
    partner is that of the weights and is unchanged, shown by `test/moves/cell_path_stationarity.jl`:
-   `Permute` and `Swap` dominating a system of 49 ideal bosons on a torus whose grid is wide enough
-   for the partner queries to read cells, against the exact energy of the ideal Bose gas. The
-   two-trapped-boson cases of `detailed_balance_permute` have the cells inactive and do not cover
-   the cell path.
+   `Permute`, `Swap` and `EventChainDisplace` dominating a system of 49 ideal bosons on a torus whose grid
+   is wide enough for the queries to read cells, with `CellPath.Cells` pinned, against the exact energy
+   of the ideal Bose gas, and `query_paths` asserting that the queries ran on the cells (with two pinned
+   slots per cell also with spilled worldlines). An earlier version of that test, and of
+   `cell_list_spill.jl`, ran with `Auto` and read the scan in nearly all queries (0 of 26900 near
+   queries on cells): a test of the cell path builds its system with `CellPath.Cells` and asserts the
+   counters.
 5. **Queries.** The arrays a cell visit reads are taken from the system once per query and passed
    as arguments: read through `s` in every visit the compiler reloads them after each store to
    the near list (a factor 3 in the near query). The near and the pair queries append branch-free
    (`near[n + 1] = label; n += keep`), which needs one spare entry, `near` has `N + 1` entries.
-   **Window.** `cell_window(s, point, reach; slot_cost)` is the one place that decides, per query,
+   **Window.** `query_window` (the unchecked inner function; `cell_window(s, point, reach; kind, horizon)` is its
+   public, checked entry, which wraps the point once into the box) is the one place that decides, per query,
    between the cells and the scan: a window of `k = ⌊(reach + max_radius) / w⌋ + 1` cells, clipped to
    the grid (a window wider than an axis is the whole axis, each cell once, the minimum-image distance
    test doing the rest), is read when its cost is below that of the scan. In units of one worldline
@@ -88,7 +92,7 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    counted in the window of the reach alone, from the occupancy, so that the dense core of a trap
    counts as it is (the Gaussian trap with the mean occupancy chose cells where the scan was 3 times
    faster). The count is skipped when four times the mean occupancy is still cheaper than the scan.
-   **One entry point.** The four kinds of query take their decision from `cell_window` and from no other
+   **One entry point.** The four kinds of query take their decision from `window_choice` and from no other
    place: the near list of a move, the partner candidates, the event-chain slab walk and the pair
    histogram. The slab is a directed window (`QueryKind.Slab`: the transverse window by `nc` cells
    along the move, each cell once even when the window is wider than the grid, `ec_collect_slab!`
@@ -122,7 +126,12 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    `test/moves/cell_path_pinned.jl` makes the same chain bit for bit with `Auto`, `Cells` and `Scan` for
    the moves (near lists and partners are sorted ascending; not the event chain, below), the same
    pair correlation as a brute-force count on each path with room and with spills, on a grid where
-   one worldline is much more extended than the rest.
+   one worldline is much more extended than the rest. `test/system/cell_queries.jl` compares the
+   public queries (`near_worldlines`, `partner_candidates`, `slab_candidates`, `cell_window`) on the
+   cells with the scan, deterministically, in one to three dimensions on grids of 4 to 7 cells with
+   0, 1 and 3 slots (spills present), for points in the box, on its border and outside it, with
+   one extended worldline; the slab candidates of the cells are a superset of those of the scan (the
+   walk lists every worldline in the slabs up to the horizon, not only those within it).
    **Event chain.** The first event along the ray is the minimum over the candidates `q` of
    `s_q = inf{s : E_pq(s) ≥ ΔE_q}` with independent budgets `ΔE_q ~ Exp(1)`; the lifted kernel keeps its
    global balance whatever the order of the candidates, as long as the order does not depend on the
@@ -130,18 +139,20 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    first slab beyond it, as on base; the scan visits `1:N`. Each path is a valid chain, but the budgets
    come from one sequential stream, so the chain **depends on the path** that the cost decision took,
    as it does on base (where the scan and the slabs also differ): `CellPath.Cells`, `Scan` and `Auto`
-   make different event chains and the same statistics. `moves/cell_path_pinned` tests the stationarity
-   of the event chain on each pinned path, with room and with spills, against the exact finite-M
-   reference. Budgets keyed by candidate make the chain path independent (the walk may then keep its
+   make different event chains and the same statistics. `moves/cell_path_pinned` compares the energy and
+   the pair distance of the event chain on each pinned path, with room and with spills, with a
+   Displace chain of the same fixed-τ distribution, both equilibrated; the exact finite-M comparison
+   of the event chain under the pinned cells is in `moves/cell_path_stationarity` (ideal bosons). Budgets keyed by candidate make the chain path independent (the walk may then keep its
    early stop in any order); that, and the bit-for-bit comparison over the three paths as its acceptance
    test, belongs to issue #348. A sort of the collected candidates (tried on the way) makes the chain
    path independent at 6 to 19 % at contact N ≥ 1024 and was not adopted. The slab decision counts
    the slabs up to the horizon. A window wider than the grid reaches round the axis of the move more
    than once, so the slab coordinate along it is reduced with `mod`.
-   **The counter.** `query_paths` increments one `Int` in the cell list per query, inside `cell_window`;
+   **The counter.** `query_paths` increments one `Int` in the cell list per query, inside `query_window`;
    the workgroup kernels call the queries on their first lane only, because they write the shared near
-   list, so each count has one writer. The counts of a `Chains` batch live in its own arrays and are not
-   copied back: the accessor reports the queries of the host.
+   list, so each count has one writer. The counts of a `Chains` batch live in its own arrays, are copied
+   from the replica into the batch and written back to it with the chain; `replica[i]` gives the system
+   whose counts are read.
    **Per-cell bound.** A cell is read when its nearest point is within `reach + cell_radius[idx]`
    of the point, `cell_radius` the largest bound among the worldlines stored in it (issue #325
    item 2): a cell of compact worldlines is rejected without reading its slots, so one extended
@@ -159,9 +170,14 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    against brute force on grids of 5 to 6 cells per axis with windows wider than the grid, one
    extended worldline among compact ones, and spilled worldlines (pinned slots); it fails when the
    per-cell bound is left out of the reach.
-6. **Public surface.** `cell_window`, `near_worldlines(s, centre; radius)` and `partner_candidates(s, origin;
-   slice, time, radius, skip)`: the last two return new vectors, check their arguments at entry and
-   do not alias the buffers of a system; `cells_ready` and `spilled_worldlines` report the state.
+6. **Public surface.** `cell_window`, `near_worldlines(s, centre; radius)`, `partner_candidates(s, origin;
+   slice, time, radius, skip)` and `slab_candidates(s, p; axis, direction, horizon)`: the last three return
+   new vectors, check their arguments at entry and do not alias the buffers of a system; a point outside
+   the box is wrapped once at the entry (the inner loops take points in the box and do not pay);
+   `cells_ready` and `spilled_worldlines` report the state. `slab_candidates` is the slab analogue
+   of `partner_candidates`: the worldlines of the slabs along the move, a superset of the scan.
+   `sweep!`, `thermalise_sweeps!` and `cumulative_weights` are `public` so that the allocation gate proves
+   the steady state through public names.
    The internal `mark_within!` and `collect_partner_candidates!` write the scratch of the system
    (`near`, `cycle`, `logweights`: a move lists its near particles after its partners), and
    `collect_partner_candidates!` checks its skips and the room in the buffers at entry, so that its
@@ -300,6 +316,16 @@ them inactive and the difference is the noise of the job.
   where allocation is allowed, and the arrays hold the planned slots, so the loop is
   allocation-free and the flag plus the scan keep every answer exact in between.
 - **Slots for the worst case** (`capacity` per cell) are 4 N² entries.
+
+## Memory
+
+The slots are paid in every cell and their number is set by the densest one, so the cost per worldline
+is that of a uniform density only for a uniform system: 180 B per worldline for the 3D gas of rmax 5 Å at
+N = 1024 and 8192 (104 B at 10⁶), against 27 B for the linked list. Measured on non-uniform systems
+(bytes per worldline of the cell list): Gaussian trap at N = 4096 840 B; a 2D contact gas in a trap
+3024 B at N = 4096 and 2128 B at N = 16384, because the slot count follows the dense centre. A
+positive `cell_slots` pins the count and with it the memory; the worldlines of a cell that is
+full are scanned (`spilled_worldlines`).
 
 ## Consequences
 

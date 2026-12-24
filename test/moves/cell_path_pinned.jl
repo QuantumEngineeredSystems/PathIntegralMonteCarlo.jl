@@ -2,7 +2,7 @@
 # pin `CellPath.Cells`, `CellPath.Scan` or decide by cost (`CellPath.Auto`) make the same chain bit
 # for bit when the moves read the near lists and the partners, and their pair histograms equal a
 # brute-force count. The event chain is the exception: each path is a valid chain with its own draws
-# (issue #348), and each pinned path has the statistics of a reference chain.
+# (issue #348), and each pinned path has the statistics of a Displace chain.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: CellPath, query_paths, reset_query_paths!, observe!, prepare_interaction, spilled_worldlines
 
@@ -90,35 +90,38 @@ const U_HC2 = prepare_interaction(
 
 # The event chain reads the slabs of the grid or scans, and each path is a valid chain with its own
 # draws (the budgets come from one sequential stream, so the chain depends on the path: issue #348).
-# On each pinned path the statistics of the chain equal those of a Displace chain, which is the
-# exact finite-M distribution, in the pair distance (the energy and the cycle lengths of this system
-# have autocorrelation times that the error estimate does not see); the pinned paths answer the slab
-# queries as pinned, with room and with spilled worldlines (which scan).
-@testset "The event chain on the pinned path $(path) is stationary, with $(cell_slots == 0 ? "room" : "spills")" for path in (CellPath.Cells, CellPath.Scan), cell_slots in (0, 3)
+# On each pinned path the energy and the pair distance of the chain equal those of a Displace chain
+# of the same fixed-τ distribution (N = 12 on a grid of 4 cells per axis, equilibrated), with room, with
+# spilled worldlines (two pinned slots; the queries scan while one is spilled) and by the scan. The exact
+# ideal-gas energy under the pinned cells, for the event chain, Permute and Swap, is in
+# `cell_path_stationarity`.
+@testset "The event chain on the pinned paths has the statistics of a Displace chain" begin
     Uec = prepare_interaction(
         PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
         2, 2.0 / 8, 0.5,
     )
-    make(seed; kw...) = System(NoPotential(), Uec; dim = 2, N = 24, M = 8, β = 2.0, L = 7.5, seed, cache_pairs = false, kw...)
-    observables(s) = (R = PairDistance(s),)
-    s_ref = make(101)
-    m_ref = (Displace(0.8; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
-    thermalise!(s_ref, m_ref; steps = 2_000)
-    o_ref = observables(s_ref)
-    measure!(s_ref, m_ref, o_ref; steps = 12_000, every = 10)
-
-    s = make(202; cell_slots, cell_path = path)
-    m = (EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
-    thermalise!(s, m; steps = 2_000)
-    reset_query_paths!(s)
-    o = observables(s)
-    measure!(s, m, o; steps = 12_000, every = 10)
-    q = query_paths(s).slab
-    @test q.cells + q.scan > 0
-    path == CellPath.Scan && @test q.cells == 0
-    path == CellPath.Cells && cell_slots == 0 && @test q.cells > 0 && q.scan == 0
-    for k in keys(o_ref)
-        er, ee = estimate(o_ref[k]), estimate(o[k])
-        @test abs(er.mean - ee.mean) / hypot(er.error, ee.error) < 3.5
+    make(seed; kw...) = System(NoPotential(), Uec; dim = 2, N = 12, M = 8, β = 2.0, L = 6.0, seed, cache_pairs = false, kw...)
+    function run(s, moves)
+        thermalise!(s, moves; steps = 20_000)
+        reset_query_paths!(s)
+        o = (E = ThermodynamicEnergy(s), R = PairDistance(s))
+        measure!(s, moves, o; steps = 150_000, every = 10)
+        return map(estimate, o)
+    end
+    ref = run(make(1), (Displace(0.8; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1)))
+    for (path, cell_slots) in ((CellPath.Cells, 0), (CellPath.Cells, 2), (CellPath.Scan, 0))
+        s = make(2; cell_slots, cell_path = path)
+        got = run(s, (EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1)))
+        q = query_paths(s)
+        if path == CellPath.Scan
+            @test q.slab.cells == 0 && q.slab.scan > 0
+        elseif cell_slots == 0
+            @test q.slab.cells > 0 && q.slab.scan == 0 && q.partner.cells > 0
+        else
+            @test q.slab.cells > 0 && q.slab.scan > 0 # the cells while every worldline fits, the scan otherwise
+        end
+        for k in keys(ref)
+            @test abs(ref[k].mean - got[k].mean) / hypot(ref[k].error, got[k].error) < 3.5
+        end
     end
 end

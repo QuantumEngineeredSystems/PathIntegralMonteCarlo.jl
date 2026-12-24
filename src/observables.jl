@@ -1217,7 +1217,7 @@ g(rᵢ) = (2 L^d / V_shell(i)) ⟨nᵢ⟩ / ⟨N(N - 1)⟩, where nᵢ is the nu
 per slice in radial shell i of width Δ = rmax / nbins and volume V_shell(i). Under the
 [`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)∇V(x). When the system's
 cell list is ready under the [`Primitive`](@ref) action and the search neighborhood
-for `rmax` covers at most half of the grid, pairs are collected through the cell list, in
+for `rmax` is cheaper to read than the scan (the cost decision of the cell list), pairs are collected through the cell list, in
 O(N) per slice, with bit-identical histogram counts to the O(N²) scan. `distribution(g)` returns bin centres and
 g(r) with its error. The system must be able to hold two particles.
 """
@@ -1247,7 +1247,9 @@ end
 # beads are read as stored (Primitive) and, for most worldlines, the cost decision of `cell_window` at
 # their centre bead takes the cells. The histogram is a sweep over all worldlines in one of two loop
 # orders (by worldline, or by slice), so the decision of the sweep is the majority of the decisions of
-# its queries; inside the worldline sweep a worldline whose decision is the scan lists all later ones.
+# its queries, read on at most 64 worldlines spread evenly over the labels (the decision changes the
+# speed, not the histogram); inside the worldline sweep a worldline whose decision is the scan lists all
+# later ones.
 function pair_histogram_uses_cells(rmax::Float64, s::System)
     n = nparticles(s)
     if !(n >= 2 && cells_ready(s) && s.action isa Primitive)
@@ -1255,13 +1257,15 @@ function pair_histogram_uses_cells(rmax::Float64, s::System)
         return false
     end
     jc = centre_slice(s)
-    ncells = 0
-    for p in 1:(n - 1)
+    stride = cld(n - 1, 64)
+    ncells = nsampled = 0
+    for p in 1:stride:(n - 1)
         # bounds: p ∈ 1:n ⊆ 1:capacity
         reach = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p])
         ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs, Inf) > 0
+        nsampled += 1
     end
-    uses = 2 * ncells >= n - 1
+    uses = 2 * ncells >= nsampled
     # the sweep by slice answers all n - 1 queries by the scan; the sweep by worldline counts its own
     uses || count_queries!(s.cells, QueryKind.Pairs, 0, n - 1)
     return uses
@@ -1300,7 +1304,7 @@ function fold_cell_pairs(f::F, s::System, rmax::Float64, rr_max::Float64, init) 
     acc = init
     # bounds: p, q ∈ 1:n, j ∈ 1:M, and near[1:n_cand] ⊆ 1:n
     @inbounds for p in 1:(n - 1)
-        kp = cell_window(s, view(s.r, :, jc, p), rmax_pad + s.radius[p]; kind = QueryKind.Pairs)
+        kp = query_window(s, view(s.r, :, jc, p), rmax_pad + s.radius[p], QueryKind.Pairs, Inf)
         n_cand = if kp > 0
             collect_pairs_within_cells!(s, p, rmax, kp)
         else

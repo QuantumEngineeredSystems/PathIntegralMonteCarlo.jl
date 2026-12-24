@@ -1,0 +1,112 @@
+# The public queries of the neighbour cell list (`near_worldlines`, `partner_candidates`,
+# `slab_candidates`, `cell_window`) against the scan, deterministically: the cells hold every
+# worldline that the scan lists, for points in the box, at its border and outside it (the box is
+# periodic), on grids of 4 to 7 cells per axis in one to three dimensions, with room and with spilled
+# worldlines, and with one worldline much more extended than the rest. Each system pins
+# `CellPath.Cells` or `CellPath.Scan`, and the counters of `query_paths` say which path answered.
+using PathIntegralMonteCarlo, Test
+using PathIntegralMonteCarlo: CellPath, prepare_interaction, query_paths, reset_query_paths!, spilled_worldlines, cells_ready, near_worldlines, partner_candidates, slab_candidates, cell_window
+using Random: Xoshiro
+
+struct SoftPair <: PathIntegralMonteCarlo.AbstractPairPotential
+    V0::Float64
+    σ::Float64
+end
+PathIntegralMonteCarlo.pair_potential(V::SoftPair, r::Float64) = V.V0 * exp(-r^2 / (2V.σ^2))
+
+function torus_distance(x, y, L)
+    rr = 0.0
+    for d in eachindex(x)
+        δ = x[d] - y[d]
+        δ -= L * round(δ / L)
+        rr += δ * δ
+    end
+    return sqrt(rr)
+end
+
+# one system of the scenario for each path, thermalised alike: the moves read the queries, so the
+# configurations are the same on every path
+function build(dim, N, L, M, β, slots, path)
+    U = prepare_interaction(PairPotentialInteraction(SoftPair(2.0, 0.5); rmax = 1.5, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
+    s = System(NoPotential(), U; dim, N, M, β, L, seed = 11, cache_pairs = false, cell_slots = slots, cell_path = path)
+    thermalise!(s, (Displace(0.9; weight = 2), Reshape(4), Permute(3)); steps = 400)
+    return s
+end
+
+# worldline of the largest and the median extent about its centre bead
+function extent_ratio(s, L)
+    X = positions(s)
+    M = size(X, 2)
+    rad = [maximum(j -> torus_distance(view(X, :, j, q), view(X, :, M ÷ 2, q), L), 1:M) for q in axes(X, 3)]
+    return maximum(rad) / sort(rad)[length(rad) ÷ 2]
+end
+
+# points in the box, at its border and outside it, in a fixed order
+function query_points(dim, L, n, rng)
+    pts = Vector{Float64}[]
+    for _ in 1:n
+        push!(pts, (rand(rng, dim) .- 0.5) .* L)
+    end
+    push!(pts, fill(-L / 2, dim), fill(prevfloat(L / 2), dim), fill(0.0, dim))
+    for _ in 1:n
+        push!(pts, (rand(rng, dim) .- 0.5) .* L .+ L .* rand(rng, -2:2, dim))
+    end
+    return pts
+end
+
+@testset "cell queries against the scan, $(dim)D, $(nc_label) cells, slots $(slots)" for (dim, N, L, M, β, nc_label) in (
+        (1, 40, 7.0, 8, 2.0, "4"), (1, 36, 10.5, 8, 2.0, "7"),
+        (2, 60, 7.5, 8, 2.0, "5"), (2, 70, 9.0, 8, 3.0, "6"),
+        (3, 90, 6.5, 8, 2.0, "4"), (3, 100, 8.0, 8, 2.0, "5"),
+    ), slots in (0, 1, 3)
+    cells = build(dim, N, L, M, β, slots, CellPath.Cells)
+    scan = build(dim, N, L, M, β, slots, CellPath.Scan)
+    auto = build(dim, N, L, M, β, slots, CellPath.Auto)
+    @test positions(cells) == positions(scan) == positions(auto)
+    @test permutation(cells) == permutation(scan) == permutation(auto)
+    @test extent_ratio(cells, L) > 1.5
+    spilled = spilled_worldlines(cells) > 0
+    slots == 1 && @test spilled # one slot per cell cannot hold the worldlines
+    reset_query_paths!(cells)
+    reset_query_paths!(scan)
+    rng = Xoshiro(7)
+    pts = query_points(dim, L, 25, rng)
+    for x in pts
+        # a query at a point answers for its image in the box
+        xb = [x[d] - L * floor((x[d] + L / 2) / L) for d in 1:dim]
+        for radius in (0.0, 0.6, 1.4)
+            a = near_worldlines(cells, x; radius)
+            @test a == near_worldlines(scan, x; radius)
+            @test a == near_worldlines(cells, xb; radius)
+        end
+        for slice in (1, M + 1)
+            a = partner_candidates(cells, x; slice, time = 0.2, radius = 1.2)
+            b = partner_candidates(scan, x; slice, time = 0.2, radius = 1.2)
+            @test a.labels == b.labels && a.logweights == b.logweights
+        end
+        @test (cell_window(cells, x, 0.8) > 0) == (cell_window(cells, xb, 0.8) > 0)
+        @test cell_window(scan, x, 0.8) == 0
+    end
+    # the slab walk: every worldline of the scan is a candidate of the cells
+    for p in 1:N, axis in 1:dim, direction in (-1, 1), horizon in (0.3, L / 2)
+        a = slab_candidates(cells, p; axis, direction, horizon)
+        b = slab_candidates(scan, p; axis, direction, horizon)
+        @test issorted(a) && issorted(b) && allunique(a)
+        @test issubset(b, a)
+        @test p ∉ a
+        @test slab_candidates(auto, p; axis, direction, horizon) ⊇ b
+    end
+    qc, qs = query_paths(cells), query_paths(scan)
+    @test qs.near.cells == 0 && qs.partner.cells == 0 && qs.slab.cells == 0
+    @test qs.near.scan > 0 && qs.partner.scan > 0 && qs.slab.scan > 0
+    if spilled
+        # the queries scan while a worldline is spilled, and answer the same
+        @test cells_ready(cells) == false
+        @test qc.near.cells == 0 && qc.near.scan > 0
+    else
+        @test cells_ready(cells)
+        @test qc.near.cells > 0 && qc.near.scan == 0
+        @test qc.partner.cells > 0 && qc.partner.scan == 0
+        @test qc.slab.cells > 0 && qc.slab.scan == 0
+    end
+end

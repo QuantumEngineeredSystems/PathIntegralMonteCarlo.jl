@@ -186,6 +186,7 @@ function build_chains(
     )
     for c in 1:R
         copy_system!(chain(b, c), systems[c])
+        copyto!(chain(b, c).cells.paths, systems[c].cells.paths)
         foreach(copy_move!, chain_moves(b, c), moves[c])
     end
     return b
@@ -643,6 +644,7 @@ function run_batch!(r::Replicas, observables::Tuple, executor::SingleDeviceKerne
     h = to_host(executor, b)
     for c in 1:length(r)
         copy_system!(r.systems[c], chain(h, c))
+        copyto!(r.systems[c].cells.paths, chain(h, c).cells.paths) # the counts of `query_paths` follow the batch
         foreach(copy_move!, r.moves[c], chain_moves(h, c))
         tune && settle_all!(r.moves[c])
     end

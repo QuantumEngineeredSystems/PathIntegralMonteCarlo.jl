@@ -85,7 +85,7 @@ function main(args)
     # the tuned sizes differ between versions whose chains differ, and the times per attempt do not compare
     if haskey(kv, "sizes")
         a, b, c = split(kv["sizes"], ',')
-        weight = PathIntegralMonteCarlo.local_weight(s)
+        weight = max(1.0, nslices(s) / 2) # the weight of the tuned local moves
         moves = (Displace(parse(Float64, a)), Reshape(parse(Int, b); weight), Permute(parse(Int, c); weight))
     end
     emit(workload, N, "sampling_interval", sampling_interval(s))
