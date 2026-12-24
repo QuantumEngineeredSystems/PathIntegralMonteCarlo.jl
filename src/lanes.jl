@@ -30,6 +30,10 @@ Solo(s::System) = Solo(s.work.lane_partials)
 @inline batched(::Solo) = true
 @inline batched(::Lanes) = false
 
+# Whether the pairs of a sum may be spread over the lanes one by one: the host batches them by link.
+@inline itemwise(::Solo) = false
+@inline itemwise(::Lanes) = true
+
 # The length of `Workspace.lane_partials`: the most partial sums of `lane_sum`. It caps the
 # number of partial sums and has no relation to the number of lanes of a workgroup.
 const MAX_PARTIALS = 64
@@ -92,6 +96,23 @@ a barrier. The host inlines it on its `lane_partials`.
         end
     end
     return halve_partials!(q, m)
+end
+
+"""
+    lane_for(f, ctx, n)
+
+Run `f(t)` for `t` in `1:n`, spread over the lanes of `ctx`: the lane `mod1(t, W)` of a workgroup of
+`W` lanes runs `t`, and every lane has finished when it returns, so that the next sum reads what
+the items wrote. Every lane calls it with the same `n`. The items run in no order and at the same
+time: `f(t)` writes what belongs to item `t` only. A workgroup has no barrier before the items:
+what the leading lane staged is visible after a [`share`](@ref) or another barrier that precedes
+it. The host runs the items in order.
+"""
+@inline function lane_for(f::F, ::Solo, n::Int) where {F}
+    for t in 1:n
+        @inline f(t)
+    end
+    return nothing
 end
 
 """

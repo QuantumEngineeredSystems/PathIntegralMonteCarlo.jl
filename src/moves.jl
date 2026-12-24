@@ -456,12 +456,37 @@ function pair_sum_trial!(
             return total
         end
     end
+    for k in 1:n
+        u = pair_item_trial!(s, a, a′, j, skip1, skip2, i, slot, k)
+        u == -Inf && return -Inf
+        total += u
+    end
+    return total
+end
+
+"""
+The pair action of link `i` of trial layer `slot` (`a` on slice `j` → `a′`) against the `k`-th
+particle of the near list, the item of the sum of `pair_sum_trial!`: zero for a particle that is
+skipped or whose link is absent, stored in `pair_trial[q, i, slot]` when the pairs are cached
+(a `-Inf` too, which the sum of the stored items then finds). It writes nothing else, so the
+lanes of a workgroup may evaluate different items at the same time.
+"""
+function pair_item_trial!(
+        s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, skip1::Int, skip2::Int,
+        i::Int, slot::Int, k::Int,
+    )
+    near, trial = s.work.near, s.work.pair_trial
+    cached = pair_cached(s)
+    checkbounds(near, k)
+    checkbounds(s.r, :, j, :)
+    cached && checkbounds(trial, :, i, slot)
+    has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, i + 1, slot)
     # bounds: the checks above; the near list holds particles of 1:N (mark_near!), and q′ ∈ 1:N
-    @inbounds for k in 1:n
+    @inbounds begin
         q = near[k]
-        if q == skip1 || q == skip2 || (open && !link_present(s, q, j))
+        if q == skip1 || q == skip2 || (worm_open(s) && !link_present(s, q, j))
             cached && (trial[q, i, slot] = 0.0)
-            continue
+            return 0.0
         end
         q′, j′ = successor(s, q, j)
         u = if has_bead_terms(s.interaction)
@@ -469,8 +494,26 @@ function pair_sum_trial!(
         else
             pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
         end
-        u == -Inf && return -Inf
         cached && (trial[q, i, slot] = u)
+        return u
+    end
+end
+
+"""
+The sum, in the order of the near list, of the items that `pair_item_trial!` stored for link `i`
+of layer `slot`: the sum of `pair_sum_trial!` of the same link, to the bit, when the pairs are
+cached. A stored `-Inf` makes it `-Inf`.
+"""
+function stored_pair_sum(s::System, i::Int, slot::Int)
+    near, trial = s.work.near, s.work.pair_trial
+    n = s.work.nnear[]
+    checkbounds(near, 1:n)
+    checkbounds(trial, :, i, slot)
+    total = 0.0
+    # bounds: the checks above, and the near list holds particles of 1:N (mark_near!)
+    @inbounds for k in 1:n
+        u = trial[near[k], i, slot]
+        u == -Inf && return -Inf
         total += u
     end
     return total
@@ -1594,6 +1637,19 @@ end
 # the change of the pair action of the bridge of a window of `m` links, one link per term
 function reshape_pairs(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
     new = s.work.bridge_a
+    if itemwise(ctx) && pair_cached(s)
+        # the lanes evaluate the pairs of all links one by one, and each link adds its stored actions
+        n = s.work.nnear[]
+        lane_for(ctx, m * n) do t
+            i = (t - 1) ÷ n + 1
+            p, j = chain_bead(s, p0, j0 + i - 1)
+            pair_item_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, t - (i - 1) * n)
+        end
+        return lane_sum(ctx, m) do i
+            p, j = chain_bead(s, p0, j0 + i - 1)
+            return stored_pair_sum(s, i, 1) - cached_pair_sum(s, p, j, 0, false)
+        end
+    end
     return lane_sum(ctx, m) do i
         p, j = chain_bead(s, p0, j0 + i - 1)
         return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, batched(ctx)) - cached_pair_sum(s, p, j, 0, batched(ctx))

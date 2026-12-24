@@ -191,6 +191,15 @@ end
     return lane_broadcast(wg, value[1], value[2])
 end
 
+# The item `t` runs on the lane `mod1(t, W)`; the barrier at the end makes what the items wrote visible.
+@inline function PathIntegralMonteCarlo.lane_for(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
+    for t in wg.lane:W:n
+        @inline f(t)
+    end
+    @synchronize()
+    return nothing
+end
+
 # The partial sum `v` belongs to the lane `mod1(v, W)`, which adds its terms `v, v + V, …` in order
 # (a `-Inf` ends it); the leading lane combines them after the barrier, in the order of the host.
 # Every lane writes its own entries of `wg.partials` only, and the first barrier of the next sum
