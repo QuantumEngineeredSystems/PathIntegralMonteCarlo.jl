@@ -252,7 +252,7 @@ end
 @inline cell_arrays(s::System) = (s.work.near, s.cells.occupancy, s.cells.label, s.cells.centre, s.cells.radius, s.cells.cell_radius)
 
 @inline function visit_cell!(
-        (near, occ, lab, cen, rad, cmax), idx::Int, dmin2::Float64, centre::AbstractVector{Float64}, R::Float64, thr::Float64,
+        (near, occ, lab, cen, rad, cmax), idx::Int, dmin2::Float64, centre::AbstractVector{Float64}, R::Float64, threshold::Float64,
         pad::Float64, slots::Int, L::Float64, invL::Float64, n::Int, ::Val{D},
     ) where {D}
     # bounds: idx ∈ 1:ncells^dim (from wrap_cell), the slots (idx - 1) * slots + 1:occ[idx] are in
@@ -261,7 +261,7 @@ end
     @inbounds begin
         # no worldline of the cell can pass: its centre is at least `dmin` from `centre`, and its
         # bound at most the largest one of the cell (`pad` covers the rounding of cell borders)
-        reach = R + thr + cmax[idx] + pad
+        reach = R + threshold + cmax[idx] + pad
         dmin2 > reach * reach && return n
         base = (idx - 1) * slots
         if D == 3
@@ -272,7 +272,7 @@ end
                 dz = min_image_inv(cz - cen[3g], L, invL)
                 gap = sqrt((dx * dx + dy * dy) + dz * dz) - R - rad[g]
                 near[n + 1] = lab[g]
-                n += !(gap > thr)
+                n += !(gap > threshold)
             end
         elseif D == 2
             cx, cy = centre[1], centre[2]
@@ -281,7 +281,7 @@ end
                 dy = min_image_inv(cy - cen[2g], L, invL)
                 gap = sqrt(dx * dx + dy * dy) - R - rad[g]
                 near[n + 1] = lab[g]
-                n += !(gap > thr)
+                n += !(gap > threshold)
             end
         else
             cx = centre[1]
@@ -289,7 +289,7 @@ end
                 dx = min_image_inv(cx - cen[g], L, invL)
                 gap = abs(dx) - R - rad[g]
                 near[n + 1] = lab[g]
-                n += !(gap > thr)
+                n += !(gap > threshold)
             end
         end
     end
@@ -391,10 +391,10 @@ end
 end
 
 function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, k::Int)
-    slots, L, thr, arrays = cell_slots(s.cells), s.L, range_threshold(s), cell_arrays(s)
+    slots, L, threshold, arrays = cell_slots(s.cells), s.L, range_threshold(s), cell_arrays(s)
     invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
     n = fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
-        visit_cell!(arrays, idx, dmin2, centre, R, thr, pad, slots, L, invL, acc, valD)
+        visit_cell!(arrays, idx, dmin2, centre, R, threshold, pad, slots, L, invL, acc, valD)
     end
     n > 1 && sort_labels!(s.work.near, n)
     s.work.nnear[] = n

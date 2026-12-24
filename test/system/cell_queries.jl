@@ -55,10 +55,10 @@ function query_points(dim, L, n, rng)
 end
 
 @testset "cell queries against the scan, $(dim)D, $(nc_label) cells, slots $(slots)" for (dim, N, L, M, β, nc_label) in (
-        (1, 40, 7.0, 8, 2.0, "4"), (1, 36, 10.5, 8, 2.0, "7"),
-        (2, 60, 7.5, 8, 2.0, "5"), (2, 70, 9.0, 8, 3.0, "6"),
-        (3, 90, 6.5, 8, 2.0, "4"), (3, 100, 8.0, 8, 2.0, "5"),
-    ), slots in (0, 1, 3)
+            (1, 40, 7.0, 8, 2.0, "4"), (1, 36, 10.5, 8, 2.0, "7"),
+            (2, 60, 7.5, 8, 2.0, "5"), (2, 70, 9.0, 8, 3.0, "6"),
+            (3, 90, 6.5, 8, 2.0, "4"), (3, 100, 8.0, 8, 2.0, "5"),
+        ), slots in (0, 1, 3)
     cells = build(dim, N, L, M, β, slots, CellPath.Cells)
     scan = build(dim, N, L, M, β, slots, CellPath.Scan)
     auto = build(dim, N, L, M, β, slots, CellPath.Auto)

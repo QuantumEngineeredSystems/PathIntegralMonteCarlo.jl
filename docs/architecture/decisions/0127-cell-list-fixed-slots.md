@@ -287,7 +287,7 @@ five alternations of the 40 `Moves` and `Sweeps` benchmarks, `hs_small2_12241157
 0.977 to 1.026, median 0.999; the slowest are `AdvanceRecede/worm_contact_N4_M12` 1.026, `Swap/worm_contact_N4_M12`
 1.016 and `AdvanceRecede/helium_N4_M20` 1.016. The three worm moves of `worm_contact_N4_M12` alone, six
 alternations (`hw_worm2_1224115649_3738541`): AdvanceRecede 1.021, Swap 1.019, OpenClose 1.011 (base 401, 1886, 1013 µs per
-1000 attempts); without the counter in `query_window` 1.015, 1.020, 1.010 (`hw_abl_1224121635_3757205`), so the counter
+1000 attempts); without the counter in `query_window` 1.015, 1.020, 1.010 (ablation job of the same run), so the counter
 is about 0.5 % and the rest of the 1 to 2 % is not attributed. Two changes shortened it (a scan answers at once when no
 window of the grid can be cheaper than the particles; a write that leaves the centre bead and the bound as they were
 stores nothing); the cell list of four particles on a grid of four cells per axis is maintained, as it was by
