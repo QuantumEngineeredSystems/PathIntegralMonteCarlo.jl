@@ -44,7 +44,7 @@ makes the sum `-Inf` and ends the evaluation of the other terms, so `f` must not
 move needs after a `-Inf` sum. A move whose terms write the scratch of its system sums them on
 the leading lane of its context, `once(ctx, 0.0) do lane_sum(Solo(s), n) do i … end end`.
 """
-function lane_sum(f::F, ctx::Solo, n::Int) where {F}
+@inline function lane_sum(f::F, ctx::Solo, n::Int) where {F}
     n < 1 && return 0.0
     V = lane_count(n)
     q = ctx.partials

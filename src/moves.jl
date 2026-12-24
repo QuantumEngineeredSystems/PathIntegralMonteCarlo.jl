@@ -1147,8 +1147,11 @@ function propose!(move::Displace, s::System, ctx::Lanes)
     # members in the order of `lane_sum`
     pairs = once(ctx, 0.0) do
         interacting(s.interaction) || return 0.0
+        δ = sqrt(sum_abs2(w.shift))
+        ε = shift_rounding(s, move.step[])
+        open = worm_open(s)
         return lane_sum(Solo(s), ncycle) do c
-            return displace_member_change(s, c, ncycle, move.step[])
+            return displace_member_change(s, c, ncycle, δ, ε, open)
         end
     end
     return Plan(ctx, s, CycleData(ncycle), logratio + pairs)
@@ -1159,13 +1162,11 @@ end
 # partners are listed in `partners[:, c]` (and `partners[:, e]` for a member) when the pair
 # actions are cached, in the order of the loops, so that commit_worldline_pairs! stores exactly
 # what the sum used. -Inf as soon as a term has zero weight: the remaining terms cannot change it.
-function displace_member_change(s::System, c::Int, ncycle::Int, step::Float64)
+function displace_member_change(s::System, c::Int, ncycle::Int, δ::Float64, ε::Float64, open::Bool)
     w = s.work
     cached = pair_cached(s)
     use_cells = cells_active(s)
     jc = centre_slice(s)
-    δ = sqrt(sum_abs2(w.shift))
-    open = worm_open(s)
     total = 0.0
     # bounds: ncycle ≤ N particles of 1:N in w.cycle. Column c of partners (N × N) receives
     # distinct particles other than its member p: each q ∉ cycle at most once, each other
@@ -1204,7 +1205,6 @@ function displace_member_change(s::System, c::Int, ncycle::Int, step::Float64)
         # (`shift_rounding`) is out of range before and after, with an exact zero in the
         # cache and in the action, and is skipped. Each evaluated term goes to both members'
         # trial layers and both members list each other as partners.
-        ε = shift_rounding(s, step)
         for e in (c + 1):ncycle
             q = w.cycle[e]
             apart(s, p, q, ε) && continue
