@@ -24,13 +24,54 @@ function torus_distance(x, y, L)
     return sqrt(rr)
 end
 
+
+# The worldlines an event chain move of the cycle of `p` along `axis` can meet, by enumeration over
+# the periodic images (independent of the queries): outside the cycle of `p`, not transversely apart, and
+# with an image of the centre bead ahead of `p` by at most `horizon` plus the slack, or behind by at most the slack.
+function brute_slab(s, range, L, p, axis, direction, horizon)
+    X, perm = positions(s), collect(permutation(s))
+    jc = (size(X, 2) + 1) ÷ 2
+    bound(q) = maximum(j -> torus_distance(X[:, j, q], X[:, jc, q], L), axes(X, 2))
+    incycle = Set([p])
+    q = perm[p]
+    while q != p
+        push!(incycle, q)
+        q = perm[q]
+    end
+    out = Int[]
+    for q in axes(X, 3)
+        q in incycle && continue
+        slack = bound(p) + bound(q) + range * (1 + 1.0e-9)
+        perp = sqrt(sum(d -> (d == axis ? 0.0 : (δ = X[d, jc, q] - X[d, jc, p]; δ - L * round(δ / L))^2), axes(X, 1)))
+        perp - bound(p) - bound(q) > range * (1 + 1.0e-9) && continue
+        x0 = direction * (X[axis, jc, q] - X[axis, jc, p])
+        any(k -> -slack <= x0 + k * L <= horizon + slack, -4:4) && push!(out, q)
+    end
+    return out
+end
+
 # one system of the scenario for each path, thermalised alike: the moves read the queries, so the
 # configurations are the same on every path
-function build(dim, N, L, M, β, slots, path)
-    U = prepare_interaction(PairPotentialInteraction(SoftPair(2.0, 0.5); rmax = 1.5, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
+function build(dim, N, L, M, β, slots, path; rmax = 1.5)
+    U = prepare_interaction(PairPotentialInteraction(SoftPair(2.0, 0.5); rmax, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
     s = System(NoPotential(), U; dim, N, M, β, L, seed = 11, cache_pairs = false, cell_slots = slots, cell_path = path)
     thermalise!(s, (Displace(0.9; weight = 2), Reshape(4), Permute(3)); steps = 400)
     return s
+end
+
+# the slab walk: both paths list every worldline that the enumeration over the images finds
+function check_slabs(cells, scan, auto, dim, N, L, range)
+    for p in 1:N, axis in 1:dim, direction in (-1, 1), horizon in (0.3, L / 2)
+        a = slab_candidates(cells, p; axis, direction, horizon)
+        b = slab_candidates(scan, p; axis, direction, horizon)
+        ref = brute_slab(cells, range, L, p, axis, direction, horizon)
+        @test issorted(a) && issorted(b) && allunique(a) && allunique(b)
+        @test issubset(ref, a) && issubset(ref, b)
+        @test issubset(b, a)
+        @test p ∉ a
+        @test issubset(ref, slab_candidates(auto, p; axis, direction, horizon))
+    end
+    return nothing
 end
 
 # worldline of the largest and the median extent about its centre bead
@@ -87,14 +128,15 @@ end
         @test (cell_window(cells, x, 0.8) > 0) == (cell_window(cells, xb, 0.8) > 0)
         @test cell_window(scan, x, 0.8) == 0
     end
-    # the slab walk: every worldline of the scan is a candidate of the cells
-    for p in 1:N, axis in 1:dim, direction in (-1, 1), horizon in (0.3, L / 2)
-        a = slab_candidates(cells, p; axis, direction, horizon)
-        b = slab_candidates(scan, p; axis, direction, horizon)
-        @test issorted(a) && issorted(b) && allunique(a)
-        @test issubset(b, a)
-        @test p ∉ a
-        @test slab_candidates(auto, p; axis, direction, horizon) ⊇ b
+    check_slabs(cells, scan, auto, dim, N, L, 1.5)
+    # the slab decision of `Auto`: the cells whenever they are ready (here more worldlines than the smallest window holds)
+    reset_query_paths!(auto)
+    slab_candidates(auto, 1; axis = 1, direction = 1, horizon = 0.3)
+    qa = query_paths(auto).slab
+    if spilled
+        @test qa.cells == 0 && qa.scan > 0
+    else
+        @test cells_ready(auto) && qa.cells > 0 && qa.scan == 0
     end
     qc, qs = query_paths(cells), query_paths(scan)
     @test qs.near.cells == 0 && qs.partner.cells == 0 && qs.slab.cells == 0
@@ -109,4 +151,36 @@ end
         @test qc.partner.cells > 0 && qc.partner.scan == 0
         @test qc.slab.cells > 0 && qc.slab.scan == 0
     end
+end
+
+@testset "the slab of Auto scans when the smallest window holds all worldlines" begin
+    s = build(2, 6, 7.5, 8, 2.0, 0, CellPath.Auto)
+    @test cells_ready(s) && nparticles(s) <= 2 * 3^2
+    reset_query_paths!(s)
+    slab_candidates(s, 1; axis = 1, direction = 1, horizon = 0.3)
+    qa = query_paths(s).slab
+    @test qa.scan > 0 && qa.cells == 0
+end
+
+@testset "a non-finite point throws on every path" for path in (CellPath.Cells, CellPath.Scan, CellPath.Auto)
+    s = build(2, 40, 7.5, 8, 2.0, 0, path)
+    for bad in ([NaN, 0.0], [0.0, Inf], [-Inf, 0.0])
+        @test_throws ArgumentError near_worldlines(s, bad; radius = 0.5)
+        @test_throws ArgumentError partner_candidates(s, bad; slice = 1, time = 0.2, radius = 1.2)
+        @test_throws ArgumentError cell_window(s, bad, 0.8)
+    end
+end
+
+# compact worldlines on a grid of `nc` cells per axis (the width is √(2λβ)): a window of 2k + 1 < nc cells is clipped to the grid, so the
+# cells outside it must be left out and those across the border wrapped
+@testset "clipped slab windows in $(dim)D" for (dim, N, L, nc) in ((1, 60, 9.0, 12), (2, 100, 8.0, 11), (3, 250, 7.5, 10))
+    cells = build(dim, N, L, 8, 0.5, 0, CellPath.Cells; rmax = 0.5)
+    scan = build(dim, N, L, 8, 0.5, 0, CellPath.Scan; rmax = 0.5)
+    auto = build(dim, N, L, 8, 0.5, 0, CellPath.Auto; rmax = 0.5)
+    @test positions(cells) == positions(scan) == positions(auto)
+    @test cells_ready(cells)
+    reset_query_paths!(cells)
+    check_slabs(cells, scan, auto, dim, N, L, 0.5)
+    @test query_paths(cells).slab.cells > 0 && query_paths(cells).slab.scan == 0
+    @test 2 * cell_window(cells, zeros(dim), 0.5 + 0.6) + 1 < nc
 end

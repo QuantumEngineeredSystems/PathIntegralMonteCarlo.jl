@@ -47,8 +47,8 @@ end
         # sector does not change what it covers
         to_sector!(s, moves, lone_sector(moves[i]))
         alone = (moves[i],)
-        # the entry `measure!` checks and gives the cell list room (`fit_cells!` allocates when it grows); the
-        # proof covers the loop after it, as `measure!` did on base
+        # the entries check and give the cell list room (`fit_cells!` allocates when it grows), so the static
+        # proof covers the loop after them, and the entries are measured below
         @test (@test_noalloc measure_sweeps!(s, alone, (), 100, 10); true)
     end
     for m in measurements
@@ -64,4 +64,13 @@ end
     done = observables -> sample_count(first(observables)) >= 2 && estimate(first(observables)).error < target
     @test (@test_noalloc measure_sweeps!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100), 300, 10); true)
     @test (@test_noalloc thermalise_sweeps!(s, moves, 100); true)
+    # the entries themselves, after warm-up and on cells that do not grow: the checks, the fit that finds nothing
+    # to do and the resumption of the tuning allocate nothing
+    measured() = measure!(s, moves, measurements; steps = 100, every = 10)
+    ruled() = measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10)
+    thermalising() = thermalise!(s, moves; steps = 100)
+    for entry in (measured, ruled, thermalising)
+        entry()
+        @test (@allocated entry()) == 0
+    end
 end

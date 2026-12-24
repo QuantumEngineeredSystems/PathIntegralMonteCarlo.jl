@@ -42,6 +42,31 @@ function brute_near(s, U, L, centre, R)
     ]
 end
 
+# The worldlines an event chain move of the cycle of `p` along `axis` can meet, by enumeration over
+# the periodic images (independent of the queries): outside the cycle of `p`, not transversely apart, and
+# with an image of the centre bead ahead of `p` by at most `horizon` plus the slack, or behind by at most the slack.
+function brute_slab(s, range, L, p, axis, direction, horizon)
+    X, perm = positions(s), collect(permutation(s))
+    jc = (size(X, 2) + 1) ÷ 2
+    bound(q) = maximum(j -> torus_gap(X[:, j, q], X[:, jc, q], L), axes(X, 2))
+    incycle = Set([p])
+    q = perm[p]
+    while q != p
+        push!(incycle, q)
+        q = perm[q]
+    end
+    out = Int[]
+    for q in axes(X, 3)
+        q in incycle && continue
+        slack = bound(p) + bound(q) + range * (1 + 1.0e-9)
+        perp = sqrt(sum(d -> (d == axis ? 0.0 : (δ = X[d, jc, q] - X[d, jc, p]; δ - L * round(δ / L))^2), axes(X, 1)))
+        perp - bound(p) - bound(q) > range * (1 + 1.0e-9) && continue
+        x0 = direction * (X[axis, jc, q] - X[axis, jc, p])
+        any(k -> -slack <= x0 + k * L <= horizon + slack, -4:4) && push!(out, q)
+    end
+    return out
+end
+
 # The particles whose end bead on the slice `jm` of the chain is within `Rp` of `origin`.
 function brute_partners(s, L, origin, jm, Rp, skip1, skip2)
     X, M = positions(s), size(positions(s), 2)
@@ -202,13 +227,15 @@ end
     @test maximum(ks; init = 0) >= 2 # a window of 2k + 1 ≥ 5 cells covers the grid
     check_queries(s, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
     # the slab walk of the event chain reaches round the grid more than once when the window is wider
-    # than it: every worldline of the scan is a candidate of the cells
+    # than it: both paths list every worldline that the enumeration over the images finds
     sc = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false, cell_path = CellPath.Scan)
     thermalise!(sc, (Displace(0.8; weight = 2), Reshape(6), Permute(3)); steps = 600)
     @test positions(sc) == X
     for p in 1:N, axis in 1:dim, direction in (-1, 1), horizon in (0.5, L / 2)
         a = slab_candidates(s, p; axis, direction, horizon)
-        @test issubset(slab_candidates(sc, p; axis, direction, horizon), a)
+        b = slab_candidates(sc, p; axis, direction, horizon)
+        ref = brute_slab(s, interaction_range(U), L, p, axis, direction, horizon)
+        @test issubset(ref, a) && issubset(ref, b) && issubset(b, a)
         @test allunique(a)
     end
     q = query_paths(s)

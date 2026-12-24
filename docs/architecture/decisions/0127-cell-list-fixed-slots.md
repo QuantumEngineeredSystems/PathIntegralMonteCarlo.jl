@@ -65,8 +65,9 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    scans until the next call. `spilled_worldlines(s)` reports what the list
    does not hold, so that the performance cliff of a crowded configuration is visible, and a
    pinned list stays on the scan while it is positive.
-4. **Order.** The near list and the partner candidates are sorted ascending (a shell sort in
-   place), so a chain does not depend on whether a query took the cells or the scan, and every
+4. **Order.** The near list and the partner candidates are sorted ascending by the particle whose bead is
+   read (a shell sort in place; for the predecessor slices `slice > M` of `partner_candidates` the labels
+   returned are `prev[q]` of the ascending `q`, not themselves ascending), so a chain does not depend on whether a query took the cells or the scan, and every
    chain that does not read the order of candidates is bit-identical to the linked list. The
    partners of `Permute` and `Swap` in the old cell path came in last-inserted-first order; the
    golden record of `contact_box_N256_M20` is recorded again (ascending order), and the
@@ -84,7 +85,7 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    as arguments: read through `s` in every visit the compiler reloads them after each store to
    the near list (a factor 3 in the near query). The near and the pair queries append branch-free
    (`near[n + 1] = label; n += keep`), which needs one spare entry, `near` has `N + 1` entries.
-   **Window.** `query_window` (the unchecked inner function; `cell_window(s, point, reach; kind, horizon)` is its
+   **Window.** `query_window` (the unchecked inner function; `cell_window(s, point, reach; kind)` is its
    public, checked entry, which wraps the point once into the box) is the one place that decides, per query,
    between the cells and the scan: a window of `k = ⌊(reach + max_radius) / w⌋ + 1` cells, clipped to
    the grid (a window wider than an axis is the whole axis, each cell once, the minimum-image distance
@@ -134,8 +135,12 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    public queries (`near_worldlines`, `partner_candidates`, `slab_candidates`, `cell_window`) on the
    cells with the scan, deterministically, in one to three dimensions on grids of 4 to 7 cells with
    0, 1 and 3 slots (spills present), for points in the box, on its border and outside it, with
-   one extended worldline; the slab candidates of the cells are a superset of those of the scan (the
-   walk lists every worldline in the slabs up to the horizon, not only those within it).
+   one extended worldline; the slab candidates of both paths contain every worldline of an independent
+   enumeration over the periodic images (`brute_slab`, which the cells mutants that drop wrapped
+   worldlines fail), and those of the cells contain those of the scan (the walk lists every worldline in the
+   slabs up to the horizon, not only those within it). `Auto` is asserted to take the slab on the cells when
+   they are ready and the system has more worldlines than the smallest window holds, and on the scan below.
+   A non-finite point throws an `ArgumentError` at the three public queries on every path.
    **Event chain.** The first event along the ray is the minimum over the candidates `q` of
    `s_q = inf{s : E_pq(s) ≥ ΔE_q}` with independent budgets `ΔE_q ~ Exp(1)`; the lifted kernel keeps its
    global balance whatever the order of the candidates, as long as the order does not depend on the
@@ -145,8 +150,10 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    as it does on base (where the scan and the slabs also differ): `CellPath.Cells`, `Scan` and `Auto`
    make different event chains and the same statistics. `moves/cell_path_pinned` compares the energy and
    the pair distance of the event chain on each pinned path, with room and with spills, with a
-   Displace chain of the same fixed-τ distribution, both equilibrated; the exact finite-M comparison
-   of the event chain under the pinned cells is in `moves/cell_path_stationarity` (ideal bosons). Budgets keyed by candidate make the chain path independent (the walk may then keep its
+   Displace chain of the same fixed-τ distribution, both equilibrated. `moves/cell_path_stationarity` runs the
+   event chain with the cells pinned against the exact energy of ideal bosons: the interaction there has
+   zero strength, so there are no pair events and it checks the chain, the cells and the spills, not the
+   slab candidates. The exact interacting case, where the slab queries decide the result, is issue #356. Budgets keyed by candidate make the chain path independent (the walk may then keep its
    early stop in any order); that, and the bit-for-bit comparison over the three paths as its acceptance
    test, belongs to issue #348. A sort of the collected candidates (tried on the way) makes the chain
    path independent at 6 to 19 % at contact N ≥ 1024 and was not adopted. The slab decision counts
@@ -179,7 +186,8 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    new vectors, check their arguments at entry and do not alias the buffers of a system; a point outside
    the box is wrapped once at the entry (the inner loops take points in the box and do not pay);
    `cells_ready` and `spilled_worldlines` report the state. `slab_candidates` is the slab analogue
-   of `partner_candidates`: the worldlines of the slabs along the move, a superset of the scan.
+   of `partner_candidates`: every worldline that can be met along the move within the horizon, through
+   the periodic images, on either path (the slabs of the cells may list more).
    `measure_sweeps!` and `thermalise_sweeps!` are `public` so that the allocation gate proves the loops
    after the entries through public names.
    The internal `mark_within!` and `collect_partner_candidates!` write the scratch of the system

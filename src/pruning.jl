@@ -56,7 +56,7 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
         s.work.nnear[] = 0
         return nothing
     end
-    k = query_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9), QueryKind.Near, Inf)
+    k = query_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9), QueryKind.Near)
     k > 0 && return mark_within_cells!(s, centre, R, k)
     jc = centre_slice(s)
     rr_buf = s.work.pair_rr
@@ -102,54 +102,57 @@ const SLOT_COST = 2.0
 const CELL_COST = 2.0
 
 """
-    cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; kind = QueryKind.Near, horizon = Inf) -> Int
+    cell_window(s::System, point::AbstractVector{<:Real}, reach::Real; kind = QueryKind.Near) -> Int
 
 The half-width, in cells, of the window of cells that a query at `point` (`s.dim` entries) of reach
 `reach` visits, or `0` when the query takes the scan over all worldlines: the cells are not ready
 ([`cells_ready`](@ref)), the system pins the scan (`cell_path = CellPath.Scan`), or the scan is cheaper.
 The reach is the distance from the point to a bead that can matter, without the bound of the
 worldline. A window wider than the grid is the whole axis, each cell once. Every call is counted in
-[`query_paths`](@ref) under `kind`, which also selects the shape of the window: `QueryKind.Slab` is the
-directed window of the event chain, the slabs along the axis of the move up to `horizon` ahead of
-`point` (the whole axis by default) by the transverse window, and the cost of a slot of `QueryKind.Partner` is that of a candidate that reads the bead of
-its slice.
+[`query_paths`](@ref) under `kind`, which selects the cost of a slot (`QueryKind.Partner`: a candidate that
+reads the bead of its slice) and the rule of the slab of the event chain, below. Throws an `ArgumentError`
+for a `point` of the wrong length or with a non-finite entry.
 
 The decision is made per query from the structure alone, in units of one worldline of the scan: a cell
 test costs 2, a slot read 2 (6 for a partner candidate). The cells are the window of the global
 largest worldline bound; the slots are those counted in the window of the reach alone (a cell of
 compact worldlines is rejected by its own bound before its slots are read), so a dense core of a
 non-uniform system counts as it is (the count is skipped when four times the mean occupancy is still
-cheaper than the scan). The slab of the event chain takes the cells whenever they are ready and the
-system has more worldlines than a window of three cells per axis holds: its walk stops at the first slab
-beyond the shrinking horizon of the search, which a cost count cannot know. The constants are calibrated on
-He-4 and affect only the speed: `cell_path = CellPath.Cells` or `CellPath.Scan` of [`System`](@ref) pins
-either path and every query returns the same set. `horizon` is read by the slab walk only.
+cheaper than the scan). A `QueryKind.Slab` query takes the cells whenever they are ready and the
+system has more worldlines than a window of three cells per axis holds: the walk of the event chain stops at
+the first slab beyond the shrinking horizon of the search, which a cost count at the start cannot know. The
+constants are calibrated on He-4 and affect only the speed: `cell_path = CellPath.Cells` or
+`CellPath.Scan` of [`System`](@ref) pins either path and every query returns the same set.
 
 A cell at offset `off` cells from the cell of `point` is at least `(off - 1)` cell widths `w` away
 from it, so a window of `k = ⌊D / w⌋ + 1` cells holds every cell with a worldline bead within
 `D = reach + max_radius` of `point`: `(off - 1) w ≥ k w > D` for `off > k`.
 """
 function cell_window(
-        s::System, point::AbstractVector{<:Real}, reach::Real;
-        kind::QueryKind.T = QueryKind.Near, horizon::Real = Inf,
+        s::System, point::AbstractVector{<:Real}, reach::Real; kind::QueryKind.T = QueryKind.Near,
     )
     length(point) == s.dim || throw(ArgumentError("the point must have one entry per dimension"))
-    return query_window(s, wrapped_point(s, point), Float64(reach), kind, Float64(horizon))
+    return query_window(s, wrapped_point(s, point), Float64(reach), kind)
 end
 
 # The point in the box [-L/2, L/2): the cell of a point is read from its coordinates, and the box is
 # periodic, so a query at any point answers for its image in the box.
-wrapped_point(s::System, x::AbstractVector{<:Real}) = Float64[wrap(Float64(c), s.L) for c in x]
+wrapped_point(s::System, x::AbstractVector{<:Real}) = Float64[wrap(finite_coordinate(c), s.L) for c in x]
+
+function finite_coordinate(c::Real)
+    isfinite(c) || throw(ArgumentError("a point must have finite coordinates, got $c"))
+    return Float64(c)
+end
 
 # The decision of one query of the solvers, counted: `point` is a bead of the system or an image of
-# one in the box, `reach` and `horizon` are Float64 (the public `cell_window` checks and wraps).
-@inline function query_window(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T, horizon::Float64)
-    k = window_choice(s, point, reach, kind, horizon)
+# one in the box, `reach` is Float64 (the public `cell_window` checks and wraps).
+@inline function query_window(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
+    k = window_choice(s, point, reach, kind)
     count_queries!(s.cells, kind, Int(k > 0), Int(k == 0))
     return k
 end
 
-@inline function window_choice(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T, horizon::Float64)
+@inline function window_choice(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
     cl = s.cells
     cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
     nc, N = cl.ncells, nparticles(s)
@@ -159,11 +162,7 @@ end
     D = reach + cl.max_radius[]
     k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     cl.path == CellPath.Cells && return k
-    # the slab walk takes the cells whenever they are ready: it stops at the first slab beyond the shrinking
-    # horizon of the search, which is far nearer than the initial horizon that a cost count can use, and the
-    # scan hands the event solver every transversely close worldline of the box (He-4 at N = 4096: the
-    # cost count took the cells for 55 % of the searches and the event chain was 1.05 times slower than
-    # base, the cells alone 1.02 and the scan 1.13)
+    # a slab walk stops at the first slab beyond its shrinking horizon, which a count at the start cannot know
     kind == QueryKind.Slab && return k
     slot_cost = kind == QueryKind.Partner ? PARTNER_SLOT_COST : SLOT_COST
     box(kk) = min(2kk + 1, nc)^s.dim
@@ -573,7 +572,7 @@ function collect_partner_candidates!(
     (0 <= skip1 <= N && 0 <= skip2 <= N && 0 <= n0) || throw(ArgumentError("skips must lie in 0:N and n0 must not be negative"))
     nmax = n0 + N - (skip1 != 0) - (skip2 != 0 && skip2 != skip1)
     nmax <= min(length(s.work.cycle), length(s.work.logweights)) || throw(ArgumentError("the partners do not fit the buffers"))
-    k = query_window(s, origin, R_partner * (1 + 1.0e-9), QueryKind.Partner, Inf)
+    k = query_window(s, origin, R_partner * (1 + 1.0e-9), QueryKind.Partner)
     if k > 0
         # `near` holds the candidates of the first stage: a move marks its near list after its
         # partners, so nothing reads it in between
@@ -616,7 +615,8 @@ free propagator of duration `time` from `origin` to that bead. `slice ∈ 1:s.M`
 the slice itself and `slice ∈ (s.M + 1):(2 * s.M)` those of the predecessor chain
 (`slice - s.M`), as the partners of `Permute` and `Swap` are chosen. `skip` holds up to two
 labels. The set is the same whether it is found through the cell list or by the scan (see
-[`cells_ready`](@ref)); the labels are in ascending order. The result is new vectors, not views of the
+[`cells_ready`](@ref)); the order is that of the particles `q` whose bead is read, ascending: the labels
+for `slice ≤ s.M`, and for `slice > s.M` the labels `prev[q]` of their predecessors. The result is new vectors, not views of the
 buffers of `s`. Throws an `ArgumentError` for an `origin` of the wrong length, a `slice`
 outside `1:(2 * s.M)`, a negative `radius`, a `time` that is not positive, or a `skip` of
 more than two labels outside `1:nparticles(s)`.

@@ -145,10 +145,13 @@ end
 """
     thermalise_sweeps!(s, moves::Tuple, steps::Int)
 
-The steps of [`thermalise!`](@ref) after its entry, with the probe of the sampling interval: no
-check, and no work that allocates. The entry checks its arguments, resumes the tuning and gives the
-cell list room (`fit_cells!`, which allocates when the grid grows); this is the loop after it, the
-one `test/quality/allocations.jl` proves allocation-free. Returns `nothing`.
+The steps of [`thermalise!`](@ref) after its entry, with the probe of the sampling interval: the loop
+that `test/quality/allocations.jl` proves allocation-free. It is the boundary that checks what the loop
+assumes: `thermalise!` validates `moves` against `s` (the moves, the sector and the ensemble), resumes the
+tuning and gives the cell list room (`fit_cells!`, which allocates when the grid grows). Call this only with
+arguments that `thermalise!` accepts and after those two steps; otherwise the result is undefined (a move
+that does not apply to `s` samples a wrong distribution). It throws an `ArgumentError` only for `moves`
+that are empty or hold more than one [`OpenClose`](@ref). Returns `nothing`.
 """
 function thermalise_sweeps!(s::System, moves::Tuple, steps::Int)
     cumulative = cumulative_weights(moves)
@@ -304,11 +307,15 @@ end
 
 The steps of [`measure!`](@ref) after its entry: `steps` moves at their frozen sizes with a sample of
 every observable each `every` steps, and with a rule, in chunks that stop at the first check where
-the rule holds. No check, and no work that allocates (the stopping rule `rule.done` is the caller's
-and is read between chunks). The entry checks its arguments and gives the cell list room (`fit_cells!`,
-which allocates when the grid grows, once per call, and not between the chunks of an [`Until`](@ref),
-which scan until the next call if a worldline spills meanwhile); this is the loop after it, the one
-`test/quality/allocations.jl` proves allocation-free. Returns `nothing`.
+the rule holds. This is the loop that `test/quality/allocations.jl` proves allocation-free (the stopping rule
+`rule.done` is the caller's and is read between chunks). It is the boundary that checks what the loop
+assumes: `measure!` validates `moves` and `observables` against `s` (the moves, the observables, the sector
+and that every move is tuned) and gives the cell list room (`fit_cells!`, which allocates when the grid
+grows, once per call and not between the chunks of an [`Until`](@ref), which scan until the next call if a
+worldline spills meanwhile). Call this only with arguments that `measure!` accepts and after the fit;
+otherwise the result is undefined (for example [`EventChainDisplace`](@ref) in an external potential samples
+a wrong distribution). It throws an `ArgumentError` only for `moves` that are empty or hold more than one
+[`OpenClose`](@ref). Returns `nothing`.
 """
 measure_sweeps!(s::System, moves::Tuple, observables::Tuple, steps::Int, every::Int) =
     sweep!(s, moves, cumulative_weights(moves), steps, observables, every, false)
