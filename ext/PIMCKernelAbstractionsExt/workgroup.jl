@@ -198,10 +198,11 @@ end
 @inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
     n < 1 && return 0.0
     V = PathIntegralMonteCarlo.lane_count(n)
+    m = min(n, V)
     q = wg.partials
     @synchronize()
-    # bounds: v ∈ 1:V and V ≤ MAX_PARTIALS = length(q)
-    @inbounds for v in wg.lane:W:V
+    # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
+    @inbounds for v in wg.lane:W:m
         total = 0.0
         for i in v:V:n
             total += @inline f(i)
@@ -211,7 +212,11 @@ end
     end
     @synchronize()
     wg.lane == 1 || return 0.0
-    return PathIntegralMonteCarlo.halve_partials!(q, V)
+    # bounds: m ≤ MAX_PARTIALS = length(q)
+    @inbounds for v in 1:m
+        q[v] == -Inf && return -Inf
+    end
+    return PathIntegralMonteCarlo.halve_partials!(q, m)
 end
 
 # Workgroup log-sum-exp over `lw[1:n]` given per-lane `local_max` (or scanning `lw[1:n]` first).

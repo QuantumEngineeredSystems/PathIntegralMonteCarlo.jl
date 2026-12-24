@@ -8,7 +8,8 @@
 
 The execution context of a move: how its single-lane sections run. [`Solo`](@ref) is the host,
 the workgroup of the KernelAbstractions extension has a leading lane. The primitives are
-[`once`](@ref) and [`lane_sum`](@ref).
+[`once`](@ref), [`share`](@ref) and [`lane_sum`](@ref), and [`in_workgroup`](@ref) runs a function
+in a workgroup.
 """
 abstract type Lanes end
 
@@ -38,22 +39,19 @@ const MAX_PARTIALS = 64
 # `mod1(i, lane_count(n))`, so that up to MAX_PARTIALS terms are independent until the halving.
 @inline lane_count(n::Int) = n <= 1 ? 1 : min(MAX_PARTIALS, 1 << (64 - leading_zeros(n - 1)))
 
-# Add the `V` partial sums of `q` by halving: `q[v] += q[v + k]` for `k = V/2, V/4, …, 1`. A
-# partial sum of `-Inf` makes the total `-Inf`.
-@inline function halve_partials!(q::AbstractVector{Float64}, V::Int)
-    @inbounds begin
-        for v in 1:V
-            q[v] == -Inf && return -Inf
+# Add the first `m` of the `lane_count(m)` partial sums of `q` by halving, `q[v] += q[v + k]` for
+# `k = V/2, V/4, …, 1`; the partial sums above `m` are exact zeros and left out, which keeps every bit.
+@inline function halve_partials!(q::AbstractVector{Float64}, m::Int)
+    checkbounds(q, 1:m)
+    k = lane_count(m) >> 1
+    # bounds: the check above, v ≤ k and v + k ≤ m
+    @inbounds while k >= 1
+        for v in 1:min(k, m - k)
+            q[v] += q[v + k]
         end
-        k = V >> 1
-        while k >= 1
-            for v in 1:k
-                q[v] += q[v + k]
-            end
-            k >>= 1
-        end
-        return q[1]
+        k >>= 1
     end
+    return @inbounds q[1] # bounds: m ≥ 1
 end
 
 """
@@ -76,22 +74,24 @@ a barrier. The host inlines it on its `lane_partials`.
 """
 @inline function lane_sum(f::F, ctx::Solo, n::Int) where {F}
     n < 1 && return 0.0
-    V = lane_count(n)
     q = ctx.partials
-    checkbounds(q, 1:V)
-    # bounds: the check above and v ∈ 1:V
+    m = min(n, MAX_PARTIALS)
+    checkbounds(q, 1:m)
+    # bounds: the check above, i ≤ n ≤ m for the first m terms and v ∈ 1:m after
     @inbounds begin
-        for v in 1:V
-            q[v] = 0.0
+        for i in 1:m
+            t = @inline f(i)
+            t == -Inf && return -Inf
+            q[i] = t
         end
-        for i in 1:n
-            v = ((i - 1) & (V - 1)) + 1
+        for i in (m + 1):n   # more terms than partial sums: term i joins the partial sum mod1(i, m)
+            v = ((i - 1) & (m - 1)) + 1
             t = q[v] + @inline(f(i))
             t == -Inf && return -Inf
             q[v] = t
         end
     end
-    return halve_partials!(q, V)
+    return halve_partials!(q, m)
 end
 
 """
