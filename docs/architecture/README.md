@@ -24,7 +24,7 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 | `actions.jl` | the factorisation of one time step: `Primitive`, `TakahashiImada` and `Chin`, and the check that an action fits a potential and an interaction |
 | `system.jl` | the configuration, its ensemble (`Canonical`, `GrandCanonical`) and sector, `ForceCache`, `CellList`, and every write to them; `positions` and `permutation` are read-only views |
 | `pruning.jl` | pair-pruning queries over worldline bounds and cell lists: which particle pairs can interact |
-| `lanes.jl` | the execution context of a move (`Solo` on the host, the workgroup of the KernelAbstractions extension) and the lane primitives `lane_for`, `lane_sum`, `once` and `barrier` with the fixed order of the sum ([0136](decisions/0136-lane-primitives.md)) |
+| `lanes.jl` | the execution context of a move (`Solo` on the host, the workgroup of the KernelAbstractions extension) and the lane primitives `once`, `share`, `barrier` and `lane_sum` with the fixed order of the sum ([0136](decisions/0136-lane-primitives.md)) |
 | `moves.jl` | Metropolis-Hastings moves (`Displace`, `MultiTryDisplace`, `Reshape`, `Permute`, `OpenClose`, `AdvanceRecede`, `Swap`) and their bookkeeping (`MoveStats`) |
 | `event_chain.jl` | rejection-free `EventChainDisplace` worldline move ([0108](decisions/0108-event-chain-worldline-move.md)) |
 | `observables.jl` | estimators (energies, densities, pair correlations, structure factor, density ITCF, Green's function, density matrices, superfluidity, Luttinger parameter), distribution covariance, and observable checks |
