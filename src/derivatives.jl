@@ -440,7 +440,7 @@ function add_pair_virial_derivatives(s::System, p::Int, q::Int, total::Float64)
     elseif is_anisotropic(U)
         # linear in the coupling: ∂_θ (V + r·∇V/2) = factor (V + r·∇V/2) of the base interaction
         U_base, factor = derivative_interaction(U)
-        @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+        @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant, and the coordinate 3 ≤ dim since `check_bead_terms` requires dim = 3 of an anisotropic interaction when the System is built
             rx = min_image(s.r[1, j, p] - s.r[1, j, q], s.L)
             ry = min_image(s.r[2, j, p] - s.r[2, j, q], s.L)
             rz = min_image(s.r[3, j, p] - s.r[3, j, q], s.L)

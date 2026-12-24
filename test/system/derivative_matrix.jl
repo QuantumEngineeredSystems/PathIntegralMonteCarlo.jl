@@ -66,11 +66,13 @@ const MATRIX_INTERACTIONS = (
     (name = "LiebLinigerInteraction", U = LiebLinigerInteraction(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = LiebLinigerInteraction, θ0 = 2.0, offset = 0.5, reach = Inf, contact = Inf),
     (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = HardRodInteraction, θ0 = 0.3, offset = 0.65, reach = Inf, contact = 0.66, exchange = false, core = 0.6),
     (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
+    (name = "InverseSquareInteraction (3D)", U = InverseSquareInteraction(1.0), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
     (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
+    (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
 )
 
 # The external potentials: none, a harmonic trap and a lattice, with the constructor of their
@@ -89,7 +91,8 @@ const WORM_GAP, WORM_WEIGHTS = 3, (1.3, 0.7)
 with_worm(moves, w) = (moves[1], moves[2], OpenClose(WORM_GAP; sector_weight = w), moves[4], moves[5])
 
 # The refusals of the package that the matrix meets, by the start of the message, each with its
-# reason. A refusal that is not listed here is a failure.
+# reason (an entry with a third field applies to the interactions whose name starts with it). A refusal that is not
+# listed here is a failure, and one whose reason starts with `physical` is counted as physical, any other as debt.
 const REFUSALS = (
     ("the system has no interaction, so Parameter.Interaction has no parameter", "physical: NoInteraction has no parameter to differentiate"),
     ("the virial estimator needs a confining potential", "physical: VirialEnergy rests on a density that vanishes at the box faces"),
@@ -103,14 +106,13 @@ const REFUSALS = (
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("ContactPropagator has a discontinuity", "physical: the table cut at rmax = 1.5 of the matrix jumps, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it"),
     ("the centroid virial estimator is not supported for the Chin action", "debt: no centroid flow under Chin (#323 item 2)"),
-    ("the centroid virial estimator needs a smooth primitive pair potential", "debt: LiebLinigerInteraction gradients are on b7-lieb-liniger-reference (#344); EwaldDipolarInteraction with rcore > 0 is physical, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
+    ("the centroid virial estimator needs a smooth primitive pair potential", "LiebLinigerInteraction", "debt: the gradients of LiebLinigerInteraction are on b7-lieb-liniger-reference (#344)"),
+    ("the centroid virial estimator needs a smooth primitive pair potential", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("ParameterDerivative of RotationalSuperfluidFraction under Chin", "debt: the area estimator under Chin has no parameter derivative"),
     ("TakahashiImada takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
 )
-
-const PHYSICAL = ("the system has no interaction", "the virial estimator", "the area estimator", "the winding estimator", "a rotation needs", "OpticalLattice is", "the box side L", "ContactPropagator has a discontinuity", "the interaction has no pair virial")
 
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
 # the package tabulates hold one τ, so that the incremental ratio at another τ does not apply to them:
@@ -557,6 +559,8 @@ const DEFAULT_CELLS = (
     ("HardRodInteraction", "NoPotential", "Chin", "GrandCanonical"),
     ("InverseSquareInteraction", "HarmonicTrap", "TakahashiImada", "GrandCanonical"),
     ("InverseSquareInteraction", "NoPotential", "Chin", "Canonical"),
+    ("InverseSquareInteraction (3D)", "HarmonicTrap", "Primitive", "Canonical"),
+    ("InverseSquareInteraction (3D)", "NoPotential", "TakahashiImada", "GrandCanonical"),
     ("ScaledInteraction", "HarmonicTrap", "TakahashiImada", "Canonical"),
     ("ScaledInteraction", "OpticalLattice", "Chin", "GrandCanonical"),
     ("PrimitivePairInteraction", "NoPotential", "Chin", "Canonical"),
@@ -569,6 +573,8 @@ const DEFAULT_CELLS = (
     ("EwaldCoulombInteraction", "HarmonicTrap", "Primitive", "Canonical"),
     ("EwaldDipolarInteraction", "NoPotential", "Primitive", "GrandCanonical"),
     ("EwaldDipolarInteraction", "HarmonicTrap", "Primitive", "Canonical"),
+    ("EwaldDipolarInteraction (rcore 0)", "NoPotential", "Primitive", "GrandCanonical"),
+    ("EwaldDipolarInteraction (rcore 0)", "HarmonicTrap", "Primitive", "Canonical"),
 )
 
 # The cell that holds the images: one particle in a box of 1.5, its worldline winding once round it, so that
@@ -611,13 +617,13 @@ function exchange_system(spec, pot, action, ensemble, L)
             err isa ArgumentError || rethrow(err)
             continue
         end
-        2 <= nparticles(s) <= 4 && cycle_count(s) < nparticles(s) && return s, moves
+        2 <= nparticles(s) <= 4 && cycle_count(s) < nparticles(s) && smallest_separation(s, L) < spec.reach && return s, moves
     end
-    throw(ArgumentError("no arrangement: no seed gives an exchange cycle for $(spec.name) at L = $L"))
+    throw(ArgumentError("no arrangement: no seed gives an exchange cycle and a pair in range for $(spec.name) at L = $L"))
 end
 
-refusal_reason(outcome) = for (prefix, reason) in REFUSALS
-    startswith(outcome, "refused: " * prefix) && return reason
+refusal_reason(cell, outcome) = for entry in REFUSALS
+    startswith(outcome, "refused: " * first(entry)) && (length(entry) == 2 || startswith(cell[1], entry[2])) && return last(entry)
 end
 
 # the cells of the run: the default covering design, or the full product
@@ -661,13 +667,14 @@ end
         action, ensemble = Dict(ACTIONS)[cell.action], Dict(ENSEMBLES)[cell.ensemble]
         check_cell!((spec.name, POTENTIALS[1].name, cell.action, cell.ensemble), spec, POTENTIALS[1], action, ensemble; arrange = exchange_system, swap = false, L, estimators_only = true)
     end
-    refusals = Dict{String, Int}()
+    refusals = Dict{Tuple{String, String}, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)
         if outcome == "pass"
             @test true
         elseif startswith(outcome, "refused: ")
-            refusals[outcome] = get(refusals, outcome, 0) + 1
-            @test refusal_reason(outcome) !== nothing
+            reason = refusal_reason(cell, outcome)
+            @test reason !== nothing
+            refusals[(outcome, something(reason, "unlisted"))] = get(refusals, (outcome, something(reason, "unlisted")), 0) + 1
         else
             @test outcome == "pass"
             @info "FAIL" cell outcome
@@ -684,7 +691,7 @@ end
     # the arrangement of every live cell: pairs in range, a hard core nearly in contact, a cycle longer than one
     for (cell, lay) in LAYOUTS
         startswith(cell[1], "NoInteraction (winding)") && continue
-        endswith(cell[1], "(smallest box)") && (@test lay.cycles < lay.n; continue)
+        endswith(cell[1], "(smallest box)") && (@test lay.cycles < lay.n; @test lay.separation < min(lay.spec.reach, lay.L / 2); continue)
         @test lay.n >= 2
         get(lay.spec, :exchange, true) && !full && @test lay.cycles < lay.n
         @test lay.separation < min(lay.spec.reach, lay.L / 2)
@@ -698,8 +705,9 @@ end
         bare = -link^2 / (4 * IMAGE_SPEC.λ * IMAGE_SPEC.β / M_CELL)
         @test torus_log_propagator([link, 0.0], [0.0, 0.0], lay.L, IMAGE_SPEC.λ, IMAGE_SPEC.β / M_CELL) - bare > 1.0e-3 * abs(bare) + 1.0e-2
     end
-    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for (o, n) in refusals if any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) refused_debt = sum(n for (o, n) in refusals if !any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) failed = count(p -> startswith(p.second, "fail"), OUTCOMES)
-    for (outcome, n) in sort!(collect(refusals); by = last, rev = true)
-        @info "refusal ×$n: $outcome => $(refusal_reason(outcome))"
+    physical(reason) = startswith(reason, "physical")
+    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for ((_, r), n) in refusals if physical(r); init = 0) refused_debt = sum(n for ((_, r), n) in refusals if !physical(r); init = 0) failed = count(p -> startswith(p.second, "fail"), OUTCOMES)
+    for ((outcome, reason), n) in sort!(collect(refusals); by = last, rev = true)
+        @info "refusal ×$n: $outcome => $reason"
     end
 end
