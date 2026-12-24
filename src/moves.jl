@@ -1152,7 +1152,7 @@ end
         δ = sqrt(sum_abs2(w.shift))
         ε = shift_rounding(s, move.step[])
         open = worm_open(s)
-        return lane_sum(Solo(s), ncycle, s) do c, s
+        return lane_sum(ctx, ncycle) do c
             return displace_member_change(s, c, ncycle, δ, ε, open)
         end
     end
@@ -1640,7 +1640,7 @@ function propose!(move::Reshape, s::System, ctx::Lanes)
     pairs = once(ctx, 0.0) do
         interacting(s.interaction) || return 0.0
         new = w.bridge_a
-        return lane_sum(Solo(s), m, s) do i, s
+        return lane_sum(ctx, m) do i
             p, j = chain_bead(s, p0, j0 + i - 1)
             return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) - cached_pair_sum(s, p, j, 0)
         end

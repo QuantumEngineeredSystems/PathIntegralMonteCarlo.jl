@@ -6,7 +6,7 @@
 # buffers allocated for a workgroup of `W` lanes. On GPU backends where `@localmem` yields `isbits`
 # device views, `WorkgroupScratch` is `isbits`; on `KernelAbstractions.CPU()`, it is fully concrete
 # and scalar-replaced with zero boxing.
-struct WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6} <: PathIntegralMonteCarlo.Lanes
+struct WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6, PA} <: PathIntegralMonteCarlo.Lanes
     lane::Int
     smem::SM
     imem::IM
@@ -17,14 +17,15 @@ struct WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6} <: PathIntegralMo
     trial_lw::TL
     lane_ctr::LC
     u64scratch::U6
+    partials::PA
 end
 
 @inline function WorkgroupScratch(
         ::Val{W}, lane::Int, smem::SM, imem::IM, iscratch::IS, fscratch::FS,
-        trial_shifts::TS, trial_u::TU, trial_lw::TL, lane_ctr::LC, u64scratch::U6,
-    ) where {W, SM, IM, IS, FS, TS, TU, TL, LC, U6}
-    return WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6}(
-        lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch,
+        trial_shifts::TS, trial_u::TU, trial_lw::TL, lane_ctr::LC, u64scratch::U6, partials::PA,
+    ) where {W, SM, IM, IS, FS, TS, TU, TL, LC, U6, PA}
+    return WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6, PA}(
+        lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch, partials,
     )
 end
 
@@ -187,6 +188,11 @@ end
     (W == 1 || wg.lane == 1) && @inline f()
     return nothing
 end
+
+# The leading lane adds a sum through the host method on the partial sums of the workgroup, out of
+# line: inlined into the kernel it slows four lanes on helium (ADR 0136).
+@noinline PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch, n::Int) where {F} =
+    PathIntegralMonteCarlo.lane_sum(f, PathIntegralMonteCarlo.Solo(wg.partials), n)
 
 @inline PathIntegralMonteCarlo.share(::WorkgroupScratch{1}, value) = value
 @inline PathIntegralMonteCarlo.share(wg::WorkgroupScratch, value) = broadcast_value(wg, value)
@@ -1330,7 +1336,8 @@ end
     trial_lw = @localmem Float64 (MTR ? W : 1,)
     lane_ctr = @localmem UInt64 (EC ? W : 1,)
     u64scratch = @localmem UInt64 (EC ? 2 : 1,)
-    wg = WorkgroupScratch(Val(W), lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch)
+    partials = @localmem Float64 (PathIntegralMonteCarlo.MAX_LANES,)
+    wg = WorkgroupScratch(Val(W), lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch, partials)
     s = PathIntegralMonteCarlo.chain(b, c)
     moves = PathIntegralMonteCarlo.chain_moves(b, c)
     for _ in 1:steps

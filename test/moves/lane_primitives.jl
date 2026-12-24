@@ -31,10 +31,10 @@ end
     term(t) = sinpi(0.37t) * 10.0^(3 * (t % 5) - 6) + cospi(0.11t)
     for n in (0, 1, 2, 3, 4, 5, 8, 9, 17, 63, 64, 65, 100, 256, 257, 1000)
         terms = [term(t) for t in 1:n]
-        @test lane_sum((t, terms) -> terms[t], ctx, n, terms) === ordered_sum(terms)
+        @test lane_sum(t -> terms[t], ctx, n) === ordered_sum(terms)
         for hit in (1, n)
             n >= 1 || continue
-            @test lane_sum((t, hit) -> t == hit ? -Inf : term(t), ctx, n, hit) == -Inf
+            @test lane_sum(t -> t == hit ? -Inf : term(t), ctx, n) == -Inf
         end
     end
 
