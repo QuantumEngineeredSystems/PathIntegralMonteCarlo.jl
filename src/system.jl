@@ -2107,12 +2107,8 @@ function rebuild_cells!(s::System)
     cl = s.cells
     n = nparticles(s)
     jc = centre_slice(s)
-    fill!(cl.occupancy, 0)
-    fill!(cl.cell_radius, 0.0)
-    fill!(cl.cell, 0)
-    fill!(cl.slot, 0)
-    cl.spilled[] = 0
     if cells_growable(cl)
+        fill!(cl.occupancy, 0)
         need = 0
         @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity, and cell_index ∈ 1:ncells^dim
             idx = cell_index(s, view(s.r, :, jc, p))
@@ -2120,9 +2116,22 @@ function rebuild_cells!(s::System)
             cl.occupancy[idx] = c
             need = max(need, c)
         end
-        fill!(cl.occupancy, 0)
         need > cell_slots(cl) && grow_cells!(cl, s.dim, grown_slots(need))
     end
+    return place_cells!(s)
+end
+
+# Place every worldline in the slots the list has, in ascending label order, and count those that find
+# their cell full as spilled. It allocates nothing.
+function place_cells!(s::System)
+    cl = s.cells
+    n = nparticles(s)
+    jc = centre_slice(s)
+    fill!(cl.occupancy, 0)
+    fill!(cl.cell_radius, 0.0)
+    fill!(cl.cell, 0)
+    fill!(cl.slot, 0)
+    cl.spilled[] = 0
     max_r = 0.0
     @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity
         max_r = max(max_r, s.radius[p])
@@ -2145,6 +2154,15 @@ meanwhile, through the scan.
 function fit_cells!(s::System)
     cl = s.cells
     cl.spilled[] != 0 && cells_growable(cl) && rebuild_cells!(s)
+    return nothing
+end
+
+# Place the worldlines again in the slots the list has when one is spilled, for the loops that cannot
+# grow the arrays: a worldline that found its cell full is stored once the cell has room, which the
+# moves of a chain give within a few steps. It allocates nothing; a list pinned by the user stays as it is.
+function refit_cells!(s::System)
+    cl = s.cells
+    cl.spilled[] != 0 && cells_growable(cl) && place_cells!(s)
     return nothing
 end
 

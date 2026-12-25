@@ -52,17 +52,29 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    paths return the same sets, so nothing is truncated and nothing throws in a query or a write.
    Growth is not part of a step. `fit_cells!(s)` counts the fullest cell, takes room for half
    again and places every worldline; it does nothing when nothing is spilled. It is called where
-   a run begins and between its chunks, through the one function on every path: `thermalise!`,
-   `measure!` (once per call, not between the chunks of `Until`), `to_sector!`, the chunks of local tempering,
+   a run begins, through the one function on every path: `thermalise!`,
+   `measure!`, `to_sector!`, the chunks of local tempering,
    the sweeps of the Carlo and MPI extensions, and the construction of a `Chains` batch (which
    takes the slots of its fullest replica, since the arrays of a chain are views that cannot
-   grow). `sweep!` itself never rebuilds, so a host system and the chains of a batch, on the
+   grow). The loops of `thermalise!` and `measure!` (with and without `Until`) place the worldlines again
+   every `FIT_INTERVAL = 64` steps while one is spilled (`sweep_fitting!` runs `sweep!` in chunks of that
+   length, the sample counter continuing across them, and `refit_cells!` calls `place_cells!`, the placement
+   of `rebuild_cells!` without its growth), so that a worldline spilled by a step is stored again as soon as
+   its cell has room. Waiting for the next call left the queries on the scan for the rest of the call: in the
+   contact gas at N = 4096 (cells 85², 6 slots, mean occupancy 0.57), two worldlines spilled in a call of
+   10 000 event-chain steps, at queries 30 737 and 44 255 of 82 843, and the list was whole again only at
+   query 53 915, so 23 177 slab searches (28 %) took the scan (issue #358). The placement draws no random
+   number and does nothing while no worldline is spilled, so the chain is that of one loop over all the
+   steps unless a worldline spilled, where it reorders the slots and, through the order of the slab
+   visits, the draws. A cell that is still over its slots at the placement stays spilled until the next
+   call, whose entry grows the arrays; the placement is repeated every 64 steps meanwhile, one pass over
+   the worldlines. A list pinned by `cell_slots` is not placed again. `sweep!` itself never rebuilds, so the chains of a batch, on the
    host loop or the workgroup kernel, see the same cells for the whole of a call and make the
    same chain. The entries check their arguments and fit the cells, then call the loop: the allocation
    gate proves the loops, `measure_sweeps!` (every move alone, the full set, and the `Until` stopping
    rule) and `thermalise_sweeps!`, as it proved `measure!` and the `Until` entry on base; the checks and the
-   fit that may grow the arrays are boundary work outside the proof, and a spill during an `Until` call
-   scans until the next call. `spilled_worldlines(s)` reports what the list
+   fit that may grow the arrays are boundary work outside the proof, and the placement in the loop allocates
+   nothing. `spilled_worldlines(s)` reports what the list
    does not hold, so that the performance cliff of a crowded configuration is visible, and a
    pinned list stays on the scan while it is positive.
 4. **Order.** The near list and the partner candidates are sorted ascending by the particle whose bead is

@@ -80,13 +80,32 @@ function observe_all!(observables::Tuple, s::System, current::Sector.T)
     return observe_all!(Base.tail(observables), s, current)
 end
 
-# The steps of `thermalise!` and `measure!` after their entry: `steps` moves picked by
-# `cumulative = cumulative_weights(moves)`, each observable sampled every `every` steps, the move sizes
-# tuned when `tune`. It makes no check and allocates nothing.
-function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
-    for step in 1:steps
+# `steps` moves picked by `cumulative = cumulative_weights(moves)`, each observable sampled every
+# `every` steps counted from `offset` steps already taken, the move sizes tuned when `tune`. It makes no
+# check and allocates nothing; the kernels of the chain batches run it as it is.
+function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool, offset::Int = 0)
+    for step in (offset + 1):(offset + steps)
         select_and_step!(moves, cumulative, uniform(s.choices), s, tune)
         step % every == 0 && observe_all!(observables, s, sector(s))
+    end
+    return nothing
+end
+
+# Steps between two refits of the cell list in the host loops.
+const FIT_INTERVAL = 64
+
+# The steps of `thermalise!` and `measure!` after their entry: `sweep!` in chunks of `FIT_INTERVAL` steps with
+# `refit_cells!` between them, so that a worldline that a step spilled from a full cell is placed again
+# within a few steps and the queries return to the cells instead of scanning until the next call. The refit
+# draws no random number, allocates nothing and does nothing while no worldline is spilled, so the chain is that of one
+# `sweep!` of all steps unless a worldline spilled. The slots grow only at the entries (`fit_cells!`).
+function sweep_fitting!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
+    done = 0
+    while done < steps
+        n = min(FIT_INTERVAL, steps - done)
+        sweep!(s, moves, cumulative, n, observables, every, tune, done)
+        done += n
+        done < steps && refit_cells!(s)
     end
     return nothing
 end
@@ -148,7 +167,8 @@ end
 The steps of [`thermalise!`](@ref) after its entry, with the probe of the sampling interval: the loop
 that `test/quality/allocations.jl` proves allocation-free. It is the boundary that checks what the loop
 assumes: `thermalise!` validates `moves` against `s` (the moves, the sector and the ensemble), resumes the
-tuning and gives the cell list room (`fit_cells!`, which allocates when the grid grows). Call this only with
+tuning and gives the cell list room (`fit_cells!`, which allocates when the grid grows; the loop places the worldlines
+again every `FIT_INTERVAL` steps while one is spilled, without growing the arrays). Call this only with
 arguments that `thermalise!` accepts and after those two steps; otherwise the result is undefined (a move
 that does not apply to `s` samples a wrong distribution). It throws an `ArgumentError` only for `moves`
 that are empty or hold more than one [`OpenClose`](@ref). Returns `nothing`.
@@ -156,10 +176,10 @@ that are empty or hold more than one [`OpenClose`](@ref). Returns `nothing`.
 function thermalise_sweeps!(s::System, moves::Tuple, steps::Int)
     cumulative = cumulative_weights(moves)
     probed = steps ÷ 2
-    sweep!(s, moves, cumulative, steps - probed, (), typemax(Int), true)
+    sweep_fitting!(s, moves, cumulative, steps - probed, (), typemax(Int), true)
     sweep_length = sweep_steps(nparticles(s), s.M)
     probe = ThermodynamicEnergy(empty!(s.probe))
-    sweep!(s, moves, cumulative, probed, (probe,), 4sweep_length, true)
+    sweep_fitting!(s, moves, cumulative, probed, (probe,), 4sweep_length, true)
     settle_all!(moves)
     set_sampling_interval!(s, probe, probed, sweep_length)
     return nothing
@@ -311,15 +331,14 @@ the rule holds. This is the loop that `test/quality/allocations.jl` proves alloc
 `rule.done` is the caller's and is read between chunks). It is the boundary that checks what the loop
 assumes: `measure!` validates `moves` and `observables` against `s` (the moves, the observables, the sector
 and that every move is tuned) and gives the cell list room (`fit_cells!`, which allocates when the grid
-grows, once per call and not between the chunks of an [`Until`](@ref), which scan until the next call if a
-worldline spills meanwhile). Call this only with arguments that `measure!` accepts (`every ≥ 1` among them: `every = 0`
+grows; the loop places the worldlines again every `FIT_INTERVAL` steps while one is spilled, without growing the arrays). Call this only with arguments that `measure!` accepts (`every ≥ 1` among them: `every = 0`
 is a `DivideError`) and after the fit;
 otherwise the result is undefined (for example [`EventChainDisplace`](@ref) in an external potential samples
 a wrong distribution). It throws an `ArgumentError` only for `moves` that are empty or hold more than one
 [`OpenClose`](@ref). Returns `nothing`.
 """
 measure_sweeps!(s::System, moves::Tuple, observables::Tuple, steps::Int, every::Int) =
-    sweep!(s, moves, cumulative_weights(moves), steps, observables, every, false)
+    sweep_fitting!(s, moves, cumulative_weights(moves), steps, observables, every, false)
 
 measure!(s::System, moves::Tuple, observables::NamedTuple; steps::Integer, every::Integer = sampling_interval(s)) =
     measure!(s, moves, values(observables); steps, every)
@@ -385,7 +404,7 @@ function measure_sweeps!(s::System, moves::Tuple, observables, rule::Until, step
     measured = 0
     while measured < steps
         n = min(chunk, steps - measured)
-        sweep!(s, moves, cumulative, n, values(observables), every, false)
+        sweep_fitting!(s, moves, cumulative, n, values(observables), every, false)
         measured += n
         measured >= rule.min_steps && rule.done(observables) && return nothing
     end
