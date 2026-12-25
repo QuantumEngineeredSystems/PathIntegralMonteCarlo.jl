@@ -216,10 +216,11 @@ end
 end
 
 # A start with one slot per cell spills the replicas all the time. After every single step of an event-chain
-# batch, on the host loop and on the workgroup kernel at one, two and four lanes, a chain holds the spilled
+# batch, on the host loop and on the workgroup kernel at two and four lanes, a chain holds the spilled
 # worldlines that a system built from its state holds: the refit after a step stored again every worldline whose
 # cell has room. (The workgroup event chain draws its budgets per lane, so its chains are compared by this
-# property and not by their energy.)
+# property and not by their energy. The single-lane kernel runs the loop of the host and is left out: its
+# event-chain kernel takes five minutes to compile.)
 @testset "Spilled cells with EventChainDisplace: every executor refits after the step" begin
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
     build() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 214, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
@@ -232,7 +233,6 @@ end
     end
     executors = (
         KernelEx(HostLoop(); layout = ChainLast()),
-        KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1),
         KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 2),
         KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4),
     )
