@@ -401,7 +401,7 @@ then incomplete, which is harmless because a proposal of weight zero is never co
 """
 function pair_sum_trial!(
         s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, skip1::Int, skip2::Int,
-        i::Int, slot::Int,
+        i::Int, slot::Int, batched::Bool = true,
     )
     total = 0.0
     trial, near = s.work.pair_trial, s.work.near
@@ -412,7 +412,7 @@ function pair_sum_trial!(
     cached && checkbounds(trial, :, i, slot)
     checkbounds(near, 1:n)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, i + 1, slot)
-    if !has_bead_terms(s.interaction) && j < s.M && s.dim <= 3
+    if batched && !has_bead_terms(s.interaction) && j < s.M && s.dim <= 3
         rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
         U = s.interaction
         exact = is_exact_propagator(U)
@@ -482,7 +482,7 @@ Pair action of the present link leaving bead j of particle p against the particl
 evaluated directly when `!pair_cached(s)`); links that are absent in the G sector are left
 out. Every other entry is an exact zero.
 """
-function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
+function cached_pair_sum(s::System, p::Int, j::Int, skip::Int, batched::Bool = true)
     total = 0.0
     near = s.work.near
     checkbounds(near, 1:s.work.nnear[])
@@ -500,7 +500,7 @@ function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
         a, a′ = view(s.r, :, j, p), view(s.r, :, j′, p′)
         n = s.work.nnear[]
         open = worm_open(s)
-        if !has_bead_terms(s.interaction) && j < s.M && s.dim <= 3 && n >= 4
+        if batched && !has_bead_terms(s.interaction) && j < s.M && s.dim <= 3 && n >= 4
             rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
             U = s.interaction
             exact = is_exact_propagator(U)
@@ -1591,12 +1591,21 @@ struct WindowData
     m::Int
 end
 
+# the change of the pair action of the bridge of a window of `m` links, one link per term
+function reshape_pairs(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
+    new = s.work.bridge_a
+    return lane_sum(ctx, m) do i
+        p, j = chain_bead(s, p0, j0 + i - 1)
+        return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, batched(ctx)) - cached_pair_sum(s, p, j, 0, batched(ctx))
+    end
+end
+
 function propose!(move::Reshape, s::System, ctx::Lanes)
     nparticles(s) >= 1 || return refused(ctx, s, WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
     w = s.work
     # the leading lane draws and stages what is serial: the window, its bridge, its potential and
     # the particles that the pair sum visits
-    (present, m, p0, j0), (logratio,) = once(ctx, ((0, 0, 0, 0), (0.0,))) do
+    staged = once(ctx, ((0, 0, 0, 0), (0.0,))) do
         choice_rng = choice_stream(s)
         links = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
         particle = rand(choice_rng, 1:nparticles(s))
@@ -1615,18 +1624,11 @@ function propose!(move::Reshape, s::System, ctx::Lanes)
             ((0, links, particle, slice), (0.0,))
         end
     end
+    (present, m, p0, j0), (logratio,) = share(ctx, staged)
     present == 1 || return refused(ctx, s, WindowData(p0, j0, m))
-    # a term is a link against all its partners, in the one batched loop of `pair_sum_trial!`,
-    # which writes the scratch of the system: the leading lane adds the links in the order of
-    # `lane_sum`
-    pairs = once(ctx, 0.0) do
-        interacting(s.interaction) || return 0.0
-        new = w.bridge_a
-        return lane_sum(ctx, m) do i
-            p, j = chain_bead(s, p0, j0 + i - 1)
-            return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) - cached_pair_sum(s, p, j, 0)
-        end
-    end
+    # a term is a link against all its partners: its sum writes `pair_trial[:, i, 1]` of its own
+    # link and nothing else, so the lanes add different links at the same time
+    pairs = interacting(s.interaction) ? reshape_pairs(ctx, s, p0, j0, m) : 0.0
     return Plan(ctx, s, WindowData(p0, j0, m), logratio + pairs)
 end
 
