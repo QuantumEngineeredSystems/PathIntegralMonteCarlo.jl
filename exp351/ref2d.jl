@@ -43,11 +43,19 @@ function polar_ref(U, rmaxU, a, L, λ, β, M; Rd, dr, mmax, nφ = 256, bins = no
     end
     COS = [cos(m * φ[k]) for k in 1:nφ, m in 0:mmax]
     P0 = F0 * COS .* (2π / nφ); P1 = F1 * COS .* (2π / nφ)
-    function interacting(m)
+    ncore = count(<(a), r)
+    function interacting(m, K0, dK0)
         K = zeros(n, n); dK = zeros(n, n)
         for j in 1:nin, i in 1:nin
             K[i, j] = P0[i + (j - 1) * nin, m + 1] * w[j]
             dK[i, j] = P1[i + (j - 1) * nin, m + 1] * w[j]
+        end
+        # a link with one end inside the core has zero weight whatever the other end (`pair_action` is -Inf for
+        # a core end even when the other end is beyond the range): remove the free kernel of the links that
+        # reach a core node from beyond the range
+        for j in 1:ncore, i in (nin + 1):n
+            K[i, j] = -K0[i, j]; dK[i, j] = -dK0[i, j]
+            K[j, i] = -K0[j, i]; dK[j, i] = -dK0[j, i]
         end
         return K, dK
     end
@@ -57,7 +65,7 @@ function polar_ref(U, rmaxU, a, L, λ, β, M; Rd, dr, mmax, nφ = 256, bins = no
     ΔZ = 0.0; ΔF = 0.0; Δr2 = 0.0
     for m in ms
         K0, dK0 = free(m)
-        dKi, ddKi = interacting(m)
+        dKi, ddKi = interacting(m, K0, dK0)
         K, dK = K0 .+ dKi, dK0 .+ ddKi
         PK = K^M; PK0 = K0^M
         Δdiag .+= wm(m) .* (diag(PK) .- diag(PK0)) ./ w ./ (2π)
