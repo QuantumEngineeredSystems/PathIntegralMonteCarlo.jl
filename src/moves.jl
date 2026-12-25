@@ -1591,64 +1591,57 @@ struct WindowData
     m::Int
 end
 
-"""
-The change of the pair action of the particle `q` (the `k`-th of the near list) with link `i` of
-trial layer 1, which replaces the link of the bead `(p, j)`: `pair_trial[q, i, 1]` less the cached
-`pairs[q, p, j]`, and an exact zero for a pair that is skipped or whose link is absent. With
-`evaluate` the action is computed from the geometry and stored in `pair_trial`, which the lanes
-of a workgroup do for different items at the same time (the item writes its own entry only);
-otherwise it is read from what `pair_sum_trial!` stored. Both give the same bits.
-"""
-function reshape_item(
-        s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, p::Int, i::Int, k::Int, evaluate::Bool,
-    )
-    near, trial = s.work.near, s.work.pair_trial
-    checkbounds(near, k)
-    checkbounds(s.r, :, j, :)
-    checkbounds(trial, :, i, 1)
-    checkbounds(s.pairs, :, p, j)
-    has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, i + 1, 1)
-    # bounds: the checks above; the near list holds particles of 1:N (mark_near!), and q′ ∈ 1:N
-    @inbounds begin
-        q = near[k]
-        if q == p || (worm_open(s) && !link_present(s, q, j))
-            evaluate && (trial[q, i, 1] = 0.0)
-            return 0.0
-        end
-        u = if !evaluate
-            trial[q, i, 1]
-        else
-            q′, j′ = successor(s, q, j)
-            v = if has_bead_terms(s.interaction)
-                slice_bead_pair_action(s, s.work.bead_terms[q, i, 1], s.work.bead_terms[q′, i + 1, 1], j)
-            else
-                pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
-            end
-            trial[q, i, 1] = v
-            v
-        end
-        return u - s.pairs[q, p, j]
-    end
-end
-
-# the change of the pair action of the bridge of a window of `m` links
+# The change of the pair action of the bridge of a window of `m` links, `new - old` summed over the
+# items `(i, k)`: link `i` of the window with the `k`-th particle `q` of the near list, which is
+# `pair_trial[q, i, 1]` less the cached `pairs[q, p, j]` of the bead `(p, j)` that the link replaces,
+# and an exact zero for a particle that is skipped or whose link is absent. The host stores the
+# actions of a link at once from the batched geometry and reads them back; the lanes of a workgroup
+# evaluate the items one by one, each writing its own entry `pair_trial[q, i, 1]`. Both give the
+# same bits. Without a cache a term is a link against all its partners.
 function reshape_pairs(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
     new = s.work.bridge_a
     if pair_cached(s)
-        # a term is a link with one particle of the near list; the host stores the actions of a link
-        # at once (batched geometry), the lanes of a workgroup evaluate the items one by one
-        if batched(ctx)
+        near, trial = s.work.near, s.work.pair_trial
+        n = s.work.nnear[]
+        evaluate = !batched(ctx)
+        if !evaluate
             for i in 1:m
                 p, j = chain_bead(s, p0, j0 + i - 1)
                 pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, true) == -Inf && return -Inf
             end
         end
-        return lane_sum(ctx, m, s.work.nnear[]) do i, k
+        check_window(s, new, p0, j0, m)
+        checkbounds(near, 1:n)
+        checkbounds(trial, :, 1:m, 1)
+        has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
+        return lane_sum(ctx, m, n) do i, k
             p, j = chain_bead(s, p0, j0 + i - 1)
-            return reshape_item(s, view(new, :, i), view(new, :, i + 1), j, p, i, k, !batched(ctx))
+            # bounds: check_window (p0 ∈ 1:N, j0 ∈ 1:M, m < M, so chain_bead gives a particle of 1:N and
+            # a slice of 1:M for i ∈ 1:m), the checks above (k ≤ n, i ≤ m), and the shapes that the
+            # constructor fixes: the near list holds particles q of 1:N (mark_near!), `r` is dim × M ×
+            # capacity, `pairs` capacity × capacity × M, and q′ ∈ 1:N
+            @inbounds begin
+                q = near[k]
+                if q == p || (worm_open(s) && !link_present(s, q, j))
+                    evaluate && (trial[q, i, 1] = 0.0)
+                    return 0.0
+                end
+                u = if evaluate
+                    q′, j′ = successor(s, q, j)
+                    v = if has_bead_terms(s.interaction)
+                        slice_bead_pair_action(s, s.work.bead_terms[q, i, 1], s.work.bead_terms[q′, i + 1, 1], j)
+                    else
+                        pair_link(s, view(new, :, i), view(new, :, i + 1), view(s.r, :, j, q), view(s.r, :, j′, q′), j)
+                    end
+                    trial[q, i, 1] = v
+                    v
+                else
+                    trial[q, i, 1]
+                end
+                return u - s.pairs[q, p, j]
+            end
         end
     end
-    # without a cache a term is a link against all its partners
     return lane_sum(ctx, m) do i
         p, j = chain_bead(s, p0, j0 + i - 1)
         return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, batched(ctx)) - cached_pair_sum(s, p, j, 0, batched(ctx))
