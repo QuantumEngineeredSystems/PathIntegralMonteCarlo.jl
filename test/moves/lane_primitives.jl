@@ -38,6 +38,14 @@ end
         end
     end
 
+    # the sum over `m` and `n` is the sum over their `m n` terms, link-major, in the same order
+    for (m, n) in ((1, 1), (1, 7), (3, 1), (3, 4), (5, 7), (2, 31), (9, 9), (10, 12))
+        grid(i, k) = term((i - 1) * n + k)
+        @test lane_sum(grid, ctx, m, n) === ordered_sum([grid(i, k) for i in 1:m for k in 1:n])
+        @test lane_sum((i, k) -> i == m && k == n ? -Inf : grid(i, k), ctx, m, n) == -Inf
+    end
+    @test lane_sum((i, k) -> 1.0, ctx, 0, 3) === 0.0
+
     @test share(ctx, ((1, 2), (0.5,))) === ((1, 2), (0.5,))
     @test once(() -> 3, ctx, 0) === 3
     @test once(() -> (1, 2.5), ctx, (0, 0.0)) === (1, 2.5)

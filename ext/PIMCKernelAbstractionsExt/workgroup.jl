@@ -202,21 +202,24 @@ end
     m = min(n, V)
     q = wg.partials
     @synchronize()
-    # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
-    @inbounds for v in wg.lane:W:m
-        total = 0.0
-        for i in v:V:n
-            total += @inline f(i)
-            total == -Inf && break
+    if n <= V   # one term per partial sum
+        # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
+        @inbounds for v in wg.lane:W:m
+            q[v] = @inline f(v)
         end
-        q[v] = total
+    else
+        # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
+        @inbounds for v in wg.lane:W:m
+            total = 0.0
+            for i in v:V:n
+                total += @inline f(i)
+            end
+            q[v] = total
+        end
     end
     @synchronize()
     wg.lane == 1 || return 0.0
-    # bounds: m ≤ MAX_PARTIALS = length(q)
-    @inbounds for v in 1:m
-        q[v] == -Inf && return -Inf
-    end
+    # a term of -Inf is still -Inf after the additions, as on the host
     return PathIntegralMonteCarlo.halve_partials!(q, m)
 end
 
