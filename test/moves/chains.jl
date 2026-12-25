@@ -215,6 +215,28 @@ end
     end
 end
 
+# A start with one slot per cell spills the replicas all the time, and the event chain reads the slabs of
+# the cells in slot order, so a chain depends on where the refit after a step appends a spilled worldline:
+# the host loop, and the workgroup kernel at two and four lanes, refit after the same steps.
+@testset "Spilled cells with EventChainDisplace: host loop and workgroup kernel make one chain" begin
+    U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    build() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 214, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+    function energy(executor)
+        s = build()
+        r = Replicas(s, (EventChainDisplace(2.0; weight = 6), Reshape(3; weight = 2)); count = 2, executor)
+        E = ThermodynamicEnergy(s)
+        measure!(r, (E,); steps = 120, every = 10, executor)
+        return estimate(E).mean, r
+    end
+    Eh, rh = energy(KernelEx(HostLoop(); layout = ChainLast()))
+    q = query_paths(rh[1])
+    @test q.slab.cells > 0   # the slabs read the cells between the spills
+    for W in (2, 4)
+        El, _ = energy(KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = W))
+        @test isapprox(Eh, El; rtol = 1.0e-9)
+    end
+end
+
 @testset "lanes_per_chain argument validation" begin
     for bad in (0, -1, 3, 5, 12, 128)
         @test_throws ArgumentError KernelEx(HostLoop(); lanes_per_chain = bad)

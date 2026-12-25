@@ -301,6 +301,7 @@ function sweep_from!(
     fit_cells!(s)
     for step in (offset + 1):(offset + chunk)
         select_and_step!(moves, cumulative, rand(s.rng), s, tune)
+        refit_cells!(s)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
     return nothing

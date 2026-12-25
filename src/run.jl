@@ -82,9 +82,9 @@ end
 
 # The steps of `thermalise!` and `measure!` after their entry: `steps` moves picked by
 # `cumulative = cumulative_weights(moves)`, each observable sampled every `every` steps, the move sizes
-# tuned when `tune`. A worldline that a step spilled from a full cell is placed again at once
-# (`refit_cells!`), so that the queries do not scan until the next call. It makes no check and allocates
-# nothing; the host loops of the chains of a batch and the kernels run the same loop.
+# tuned when `tune`. After each step `refit_cells!` stores again a worldline that a step spilled from a full
+# cell, so that the queries do not scan until the next call; every loop that steps a system does the same.
+# It makes no check and allocates nothing; the host loop of the chains of a batch runs this loop.
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
     for step in 1:steps
         select_and_step!(moves, cumulative, uniform(s.choices), s, tune)
@@ -415,6 +415,7 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
     fit_cells!(s)
     for _ in 1:Int(max_steps)
         select_and_step!(moves, cumulative, uniform(s.choices), s, false)
+        refit_cells!(s)
         sector(s) == target && return nothing
     end
     error("the sector $target was not reached within $max_steps moves")

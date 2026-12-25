@@ -44,7 +44,8 @@ in O(1).
 A cell that is full when a worldline enters it does not truncate: the worldline is counted in
 `spilled`, `cells_ready` is false, and every query takes the exact scan, so every answer stays
 exact at the moment it is given. `fit_cells!` gives the cells room for the fullest one, and is
-called where a run begins and between its chunks, never inside a step. The array types are
+called where a run begins and between its chunks, never inside a step; after each step of a loop that
+steps the system, `refit_cells!` stores again the spilled worldlines whose cell has room. The array types are
 parameters so that a chain of a batch holds views into the batch's storage; a view cannot grow,
 and a batch is built with the slots of its fullest replica.
 """
@@ -68,10 +69,16 @@ end
 # Expected number of cells over their slots in a uniform gas that the default slots allow.
 const OVERFULL_CELLS = 1.0e-3
 
-# Slots per cell for `n` worldlines in `cells` cells: the least `s` with `cells * P(X > s) ≤ OVERFULL_CELLS`
-# for a Poisson count `X` of mean `n / cells`, a union bound that makes the expected number of overfull
-# cells of a uniform gas at most OVERFULL_CELLS whatever the number of cells. A rule per cell (mean plus a
-# fixed number of standard deviations) overflows one of 10⁴ cells in every few configurations.
+"""
+    default_slots(n::Int, cells::Int) -> Int
+
+Slots per cell of the cell list for `n ≥ 1` worldlines in `cells` cells: the least `s` with
+`cells * P(X > s) ≤ 10⁻³` for a Poisson count `X` of mean `n / cells`. This union bound over the cells makes
+the expected number of overfull cells of a uniform gas at most 10⁻³ whatever the number of cells; a rule per
+cell (mean plus four standard deviations plus two) leaves 0.016 overfull cells per configuration at the
+contact gas with N = 4096 (7225 cells) and 0.67 at N = 65536 (65536 cells). `System(...; cell_slots)` sets the
+count instead.
+"""
 function default_slots(n::Int, cells::Int)
     mean = n / cells
     logp = -mean
@@ -82,7 +89,7 @@ function default_slots(n::Int, cells::Int)
         logp += log(mean) - log(k)
         cdf += exp(logp)
     end
-    return max(k, 1)
+    return k
 end
 
 # The slots after a rebuild that found `need` worldlines in one cell: half again.
@@ -2120,8 +2127,12 @@ function rebuild_cells!(s::System)
     cl = s.cells
     n = nparticles(s)
     jc = centre_slice(s)
+    fill!(cl.occupancy, 0)
+    fill!(cl.cell_radius, 0.0)
+    fill!(cl.cell, 0)
+    fill!(cl.slot, 0)
+    cl.spilled[] = 0
     if cells_growable(cl)
-        fill!(cl.occupancy, 0)
         need = 0
         @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity, and cell_index ∈ 1:ncells^dim
             idx = cell_index(s, view(s.r, :, jc, p))
@@ -2129,22 +2140,9 @@ function rebuild_cells!(s::System)
             cl.occupancy[idx] = c
             need = max(need, c)
         end
+        fill!(cl.occupancy, 0)
         need > cell_slots(cl) && grow_cells!(cl, s.dim, grown_slots(need))
     end
-    return place_cells!(s)
-end
-
-# Place every worldline in the slots the list has, in ascending label order, and count those that find
-# their cell full as spilled. It allocates nothing.
-function place_cells!(s::System)
-    cl = s.cells
-    n = nparticles(s)
-    jc = centre_slice(s)
-    fill!(cl.occupancy, 0)
-    fill!(cl.cell_radius, 0.0)
-    fill!(cl.cell, 0)
-    fill!(cl.slot, 0)
-    cl.spilled[] = 0
     max_r = 0.0
     @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity
         max_r = max(max_r, s.radius[p])
@@ -2170,14 +2168,27 @@ function fit_cells!(s::System)
     return nothing
 end
 
-# Place the worldlines again in the slots the list has when one is spilled, for the loops that cannot
-# grow the arrays (a chain of a batch is a view): a worldline that found its cell full is stored once the
-# cell has room, which the moves of a chain give within a few steps. It allocates nothing and does nothing
-# while no worldline is spilled. A cell that is still over its slots
-# spills again at once, and the next entry of a run (`fit_cells!`) gives the arrays room.
+# Store again the worldlines that a step spilled, in the cell each one is in, when the cell has room:
+# the moves of a chain free slots, and a spilled worldline does not enter the list by itself. It visits the
+# worldlines in ascending label order and stops after the last spilled one, so it costs nothing while none is
+# spilled and a pass over the labels up to the last spilled one otherwise (a cell that is still full leaves
+# its worldline spilled, for the next step). It allocates nothing and does not grow the arrays: `fit_cells!`
+# does, at the entry of a run. A stored worldline that a move takes to another cell is handled by that move.
 function refit_cells!(s::System)
     cl = s.cells
-    cl.spilled[] != 0 && place_cells!(s)
+    left = cl.spilled[]
+    left == 0 && return nothing
+    slots = cell_slots(cl)
+    for p in 1:nparticles(s)
+        cl.slot[p] == 0 || continue
+        idx = cl.cell[p]
+        if cl.occupancy[idx] < slots
+            cl.spilled[] -= 1
+            cell_insert!(s, p, idx)
+        end
+        left -= 1
+        left == 0 && break
+    end
     return nothing
 end
 
@@ -2186,8 +2197,9 @@ end
 
 The number of worldlines that the cell list of `s` does not hold because their cell was full.
 While it is positive the neighbour queries scan all worldlines instead of reading cells, which
-gives the same answers at a cost that grows with the number of worldlines; the next
-`thermalise!`, `measure!` or `to_sector!` gives the cells room again. It is zero when pair
+gives the same answers at a cost that grows with the number of worldlines. The loops that step the system
+store a spilled worldline again after the step in which its cell has room; the next `thermalise!`,
+`measure!` or `to_sector!` gives the cells room for the fullest cell. It is zero when pair
 pruning has no cell list.
 """
 spilled_worldlines(s::System) = s.cells.spilled[]

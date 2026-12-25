@@ -1529,13 +1529,11 @@ end
     s = PathIntegralMonteCarlo.chain(b, c)
     moves = PathIntegralMonteCarlo.chain_moves(b, c)
     for _ in 1:steps
-        # the lanes are done with the previous step before lane 1 places the worldlines again; the
-        # broadcast below publishes the new cells
-        @synchronize()
-        lane == 1 && PathIntegralMonteCarlo.refit_cells!(s)
         u = lane == 1 ? PathIntegralMonteCarlo.uniform(s.choices) : 0.0
         u = lane_broadcast(wg, u, 1)
         select_and_step_wg!(moves, cumulative, u, s, tune, wg)
+        # the step ends in a barrier, and the broadcast of the next step publishes what lane 1 stores
+        lane == 1 && PathIntegralMonteCarlo.refit_cells!(s)
     end
 end
 
