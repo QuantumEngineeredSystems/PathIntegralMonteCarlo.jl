@@ -40,8 +40,15 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    a removal or a patch. A rebuild (`rebuild_cells!`, from `refresh_bounds_and_cells!`,
    `copy_system!`, a tempering swap of unequal slot counts and state input) places the
    worldlines of every cell in ascending label order.
-3. **Capacity, overflow and growth.** The arrays hold exactly the planned slots: the mean
-   occupancy plus four Poisson standard deviations plus two (`System(...; cell_slots)` sets the
+3. **Capacity, overflow and growth.** The arrays hold exactly the planned slots: the least `s`
+   with `cells * P(X > s) ≤ 10⁻³` for a Poisson count `X` of the mean occupancy (`default_slots`), a union bound
+   over the cells, so that a uniform gas has at most 10⁻³ overfull cells in expectation whatever the
+   number of cells (the earlier rule, mean plus four standard deviations plus two, is per cell and
+   overflowed one of 7225 cells in every few configurations of the contact gas). Memory of the three arrays
+   (label, bound, `dim` centre entries: 16 + 8 dim bytes per slot), old rule against new: contact gas 2D,
+   N = 4096 (85² cells, mean 0.57): 6 → 8 slots, 1.32 → 1.76 MiB; N = 65536 (256² cells, the cap
+   `MAX_CELLS`, mean 1.0): 7 → 10, 14.0 → 20.0 MiB; He-4 3D, N = 4096 (11³ cells, mean 3.08): 13 → 15,
+   0.66 → 0.76 MiB; N = 65536 (28³ cells, mean 2.99): 12 → 16, 10.1 → 13.4 MiB. (`System(...; cell_slots)` sets the
    count instead, and a positive count pins it, which bounds the memory of the list). A worldline
    that finds its cell full is not stored: it is counted in `spilled`, `slot[p]` is 0, and
    `cells_ready(s)` is false. **Every query decides cells or scan at the moment it runs**
@@ -56,21 +63,18 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    `measure!`, `to_sector!`, the chunks of local tempering,
    the sweeps of the Carlo and MPI extensions, and the construction of a `Chains` batch (which
    takes the slots of its fullest replica, since the arrays of a chain are views that cannot
-   grow). The loops of `thermalise!` and `measure!` (with and without `Until`) place the worldlines again
-   every `FIT_INTERVAL = 64` steps while one is spilled (`sweep_fitting!` runs `sweep!` in chunks of that
-   length, the sample counter continuing across them, and `refit_cells!` calls `place_cells!`, the placement
-   of `rebuild_cells!` without its growth), so that a worldline spilled by a step is stored again as soon as
-   its cell has room. Waiting for the next call left the queries on the scan for the rest of the call: in the
+   grow). `sweep!`, the one loop of the host systems, of the chains of a batch on the host loop and of the kernels
+   (the workgroup kernel after a barrier, by lane 1), places the worldlines again after every step while one is
+   spilled and the slots are not pinned (`refit_cells!` calls `place_cells!`, the placement of `rebuild_cells!`
+   without its growth), so that a worldline spilled by a step is stored again as soon as its cell has room. Waiting for the next call left the queries on the scan for the rest of the call: in the
    contact gas at N = 4096 (cells 85², 6 slots, mean occupancy 0.57), two worldlines spilled in a call of
    10 000 event-chain steps, at queries 30 737 and 44 255 of 82 843, and the list was whole again only at
    query 53 915, so 23 177 slab searches (28 %) took the scan (issue #358). The placement draws no random
-   number and does nothing while no worldline is spilled, so the chain is that of one loop over all the
-   steps unless a worldline spilled, where it reorders the slots and, through the order of the slab
+   number and does nothing while no worldline is spilled, so a chain without a spill is unchanged; after a spill it reorders the slots and, through the order of the slab
    visits, the draws. A cell that is still over its slots at the placement stays spilled until the next
-   call, whose entry grows the arrays; the placement is repeated every 64 steps meanwhile, one pass over
-   the worldlines. A list pinned by `cell_slots` is not placed again. `sweep!` itself never rebuilds, so the chains of a batch, on the
-   host loop or the workgroup kernel, see the same cells for the whole of a call and make the
-   same chain. The entries check their arguments and fit the cells, then call the loop: the allocation
+   call, whose entry grows the arrays; the placement is repeated after every step meanwhile, one pass over
+   the worldlines (a query that scans costs as much). A list pinned by `cell_slots` is not placed again.
+   The chains of a batch on the host loop and on the kernels place at the same steps, so they make the same chain. The entries check their arguments and fit the cells, then call the loop: the allocation
    gate proves the loops, `measure_sweeps!` (every move alone, the full set, and the `Until` stopping
    rule) and `thermalise_sweeps!`, as it proved `measure!` and the `Until` entry on base; the checks and the
    fit that may grow the arrays are boundary work outside the proof, and the placement in the loop allocates
@@ -400,4 +404,4 @@ full are scanned (`spilled_worldlines`).
 - The state of a worldline held twice (in `r` and `radius`, and in its slot) has one writer,
   `refresh_bounds!`; `check_invariants` compares the slot with the live values bit for bit.
 - Not done here: the unification of the checkerboard's cell list (issue #322), and growth of
-  the cells of a `Chains` batch within one call (they scan until the next call, which refits).
+  the cells of a `Chains` batch within one call (they place the worldlines again after the step, as the host does).

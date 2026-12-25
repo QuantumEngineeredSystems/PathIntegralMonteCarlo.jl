@@ -65,11 +65,24 @@ struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     path::CellPath.T       # the choice of path of the queries
 end
 
-# Slots per cell for `n` worldlines in `ncells^dim` cells: four standard deviations of a Poisson
-# count above the mean, and two more.
+# Expected number of cells over their slots in a uniform gas that the default slots allow.
+const OVERFULL_CELLS = 1.0e-3
+
+# Slots per cell for `n` worldlines in `cells` cells: the least `s` with `cells * P(X > s) ≤ OVERFULL_CELLS`
+# for a Poisson count `X` of mean `n / cells`, a union bound that makes the expected number of overfull
+# cells of a uniform gas at most OVERFULL_CELLS whatever the number of cells. A rule per cell (mean plus a
+# fixed number of standard deviations) overflows one of 10⁴ cells in every few configurations.
 function default_slots(n::Int, cells::Int)
     mean = n / cells
-    return ceil(Int, mean + 4 * sqrt(mean)) + 2
+    logp = -mean
+    cdf = exp(logp)
+    k = 0
+    while cells * (1 - cdf) > OVERFULL_CELLS
+        k += 1
+        logp += log(mean) - log(k)
+        cdf += exp(logp)
+    end
+    return max(k, 1)
 end
 
 # The slots after a rebuild that found `need` worldlines in one cell: half again.
@@ -2158,11 +2171,13 @@ function fit_cells!(s::System)
 end
 
 # Place the worldlines again in the slots the list has when one is spilled, for the loops that cannot
-# grow the arrays: a worldline that found its cell full is stored once the cell has room, which the
-# moves of a chain give within a few steps. It allocates nothing; a list pinned by the user stays as it is.
+# grow the arrays (a chain of a batch is a view): a worldline that found its cell full is stored once the
+# cell has room, which the moves of a chain give within a few steps. It allocates nothing and does nothing
+# while no worldline is spilled. A cell that is still over its slots
+# spills again at once, and the next entry of a run (`fit_cells!`) gives the arrays room.
 function refit_cells!(s::System)
     cl = s.cells
-    cl.spilled[] != 0 && cells_growable(cl) && place_cells!(s)
+    cl.spilled[] != 0 && place_cells!(s)
     return nothing
 end
 

@@ -174,8 +174,8 @@ end
 end
 
 # A cell that is full spills its worldline, and the queries scan (ADR 0127): the chains of the
-# batch cannot grow their cells, so they scan for the rest of the call, on the host loop and on
-# the workgroup kernel alike. A start crowded into few cells spills the replicas, which the batch
+# batch cannot grow their cells, so they scan until the loop places the worldlines again after
+# a step, on the host loop and on the workgroup kernel alike. A start crowded into few cells spills the replicas, which the batch
 # is built without. The two executors make the same chain through the spill and the next call.
 @testset "Spilled cells: the workgroup kernel equals the host loop" begin
     function run_replicas(executor, build)
