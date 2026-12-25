@@ -7,8 +7,10 @@ import PathIntegralMonteCarlo: pair_action, pair_action_derivative
 
 function polar_ref(U, rmaxU, a, L, λ, β, M; Rd, dr, mmax, nφ = 256, bins = nothing)
     τ = β / M; D = 2λ
-    n = ceil(Int, (Rd - a) / dr)
-    r = [a + (i - 0.5) * dr for i in 1:n]
+    # the grid starts at the origin so that the free kernel is that of the plane; the nodes inside the core carry
+    # zero weight in the interacting kernel (pair_action = -Inf there). a/dr should be an integer.
+    n = ceil(Int, Rd / dr)
+    r = [(i - 0.5) * dr for i in 1:n]
     w = r .* dr
     nin = count(≤(rmaxU), r)
     ms = 0:mmax
@@ -80,7 +82,7 @@ function polar_ref(U, rmaxU, a, L, λ, β, M; Rd, dr, mmax, nφ = 256, bins = no
             num = 0.0; den = 0.0
             for x in xs
                 gv = x < a ? 0.0 : (x >= r[end] ? 1.0 : begin
-                    t = (x - a) / dr + 0.5; i = clamp(floor(Int, t), 1, n - 1); f = t - i
+                    t = x / dr + 0.5; i = clamp(floor(Int, t), 1, n - 1); f = t - i
                     (1 - f) * g(i) + f * g(i + 1)
                 end)
                 num += x * gv; den += x

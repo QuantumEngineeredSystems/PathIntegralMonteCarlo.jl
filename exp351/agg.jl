@@ -1,6 +1,6 @@
 # usage: julia agg.jl log1 [log2 ...]  -> pulls per quantity from seed scatter
 using Statistics
-for f in ARGS
+for f in filter(isfile, ARGS)
     lines = readlines(f)
     hdr = filter(l -> startswith(l, "# case"), lines)
     isempty(hdr) && continue
@@ -11,7 +11,12 @@ for f in ARGS
     (isfile(gf) && !(cname in ("contact2", "hc2", "aziz2"))) && (gex = parse.(Float64, split(readline(gf))))
     m = match(r"r2=(\S+) E=(\S+)", hdr[1])
     r2x, Ex = parse(Float64, m[1]), parse(Float64, m[2])
+    if cname in ("contact2", "hc2", "aziz2")
+        rl = readlines(joinpath(@__DIR__, "ref2d_$cname.ref"))
+        r2x, Ex = parse.(Float64, split(rl[1])); gex = parse.(Float64, split(rl[2]))
+    end
     rows = [parse.(Float64, split(l)[3:end]) for l in lines if startswith(l, "seed")]
+    isempty(rows) && (println("# no seeds in ", f); continue)
     D = reduce(hcat, rows)'                  # seeds × quantities
     n = size(D, 1)
     println(hdr[1], "  seeds=$n")

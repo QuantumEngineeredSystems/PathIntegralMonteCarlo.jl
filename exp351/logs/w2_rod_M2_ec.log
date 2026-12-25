@@ -1,0 +1,42 @@
+== scc183 slots=2 sha=eb4aa08d244714d7a9e208cf967c6ea8a65e4401 Fri Dec 25 18:16:27 CET 2026
+== julia -t $NSLOTS --project=test exp351/run1d.jl rod_M2 ec 24 20000 8000000 10 2.0 10.0 3200
+ERROR: LoadError: TaskFailedException
+
+    nested task error: ArgumentError: need at least three beads per worldline, got M = 2
+    Stacktrace:
+     [1] System(potential::NoPotential, interaction::HardRodInteraction; N::Int64, β::Float64, L::Float64, M::Int64, τ::Float64, dim::Int64, λ::Float64, action::Primitive, ensemble::Canonical, seed::Int64, initial_extent::Float64, cache_pairs::Bool, cell_slots::Int64, cell_path::PathIntegralMonteCarlo.CellPath.T)
+       @ PathIntegralMonteCarlo ~/pimc-runs/ci/co/eb4aa08d244714d7a9e208cf967c6ea8a65e4401/src/system.jl:503
+     [2] System
+       @ ~/pimc-runs/ci/co/eb4aa08d244714d7a9e208cf967c6ea8a65e4401/src/system.jl:490 [inlined]
+     [3] (::var"#mk#build_case##0"{HardRodInteraction, Int64, Float64, Float64, Float64})(seed::Int64)
+       @ Main ~/pimc-runs/ci/co/eb4aa08d244714d7a9e208cf967c6ea8a65e4401/exp351/cases1d.jl:48
+     [4] macro expansion
+       @ ~/pimc-runs/ci/co/eb4aa08d244714d7a9e208cf967c6ea8a65e4401/exp351/run1d.jl:15 [inlined]
+     [5] (::var"#21#22"{var"#23#24"{UnitRange{Int64}}})(tid::Int64; onethread::Bool)
+       @ Main ./threadingconstructs.jl:291
+     [6] (::var"#21#22"{var"#23#24"{UnitRange{Int64}}})(tid::Int64)
+       @ Main ./threadingconstructs.jl:258
+     [7] _threads_call(tfun::Base.Threads._ThreadsFun, i::Int64)
+       @ Base.Threads ./threadingconstructs.jl:180
+     [8] (::Base.Threads.var"#threading_run##0#threading_run##1"{Base.Threads._ThreadsFun, Int64})()
+       @ Base.Threads ./threadingconstructs.jl:190
+
+...and 1 more exception.
+
+Stacktrace:
+ [1] threading_run(fun::Any, static::Bool)
+   @ Base.Threads ./threadingconstructs.jl:211
+ [2] macro expansion
+   @ ./threadingconstructs.jl:228 [inlined]
+ [3] top-level scope
+   @ ~/pimc-runs/ci/co/eb4aa08d244714d7a9e208cf967c6ea8a65e4401/exp351/run1d.jl:227
+ [4] include(mod::Module, _path::String)
+   @ Base ./Base.jl:309
+ [5] exec_options(opts::Base.JLOptions)
+   @ Base ./client.jl:344
+ [6] _start()
+   @ Base ./client.jl:577
+in expression starting at /home/user/orjan.ameye/pimc-runs/ci/co/eb4aa08d244714d7a9e208cf967c6ea8a65e4401/exp351/run1d.jl:14
+# gexact 0.0 0.001959399020221292 0.07929368035853308 0.30107192300439034 0.6023597904419972 0.9016248893980753 1.1418724419415696 1.3036972500887734 1.3968261282415064 1.4430843093830277 1.4630406333283117 1.4705493269303864
+# case=rod_M2 mover=ec exact r2=7.490344505068106 E=1.1632949020619296 (coarse 7.490341436343453 1.1632949130069916) ecl=2.0 wec=10.0
+== exit 1 Fri Dec 25 18:16:42 CET 2026
