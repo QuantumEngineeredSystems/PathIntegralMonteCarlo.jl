@@ -125,6 +125,45 @@ pruned partner list differs from the sum over the full list in the last bit wher
 before. An acceptance test flips with probability of that order per attempt; the golden records
 did not move.
 
+### Second round: the residual against the old `Reshape` copy
+
+Quiet paired alternations on the L40S (one GPU job at a time, `nvidia-smi` showing no other process
+at the start of each pass; the `Reshape`-only rows set `moves=resh`, so `Reshape` is the whole
+step). The ratio is the rate of the variant over the rate of the base, median of the rounds.
+
+| Cause | Evidence | Effect |
+|---|---|---|
+| Parallelism of the terms | a term per link has `m` (2 to 5) terms, so at 32 lanes `m` lanes work, and the old copy spreads the `m n` items over all lanes | `Reshape`-only 0.65 to 0.83 at 32 lanes; a term per item (`t = (i - 1) n + k`, the same order rule) gives 0.99 to 1.03 on contact and helium |
+| Nested loop of the partial sums | `for v ... for i in v:V:n` with a `-Inf` test costs about 20 % on helium and worm; one strided loop `q[v] = f(v)` when `n <= V` removes it | 0.80 to 0.82 to 0.97 on helium |
+| `once`, `share`, `attempt!` | the machinery with the pair sums disabled (base and variant) | 0.97 to 1.04, noise |
+| Halving of the partials by the lanes | leader serial against lanes with barriers | within the spread |
+| `-Inf` scan, barrier count, partial storage | removed or varied one at a time | within the spread |
+| Bounds checks per item | hoisted to one `checkbounds` per call | 1 to 3 % |
+
+Not resolved: `Reshape` on worm (cheap harmonic terms) stays at 0.80 to 0.90 of the base
+`Reshape`-only rate with a term per item, and the full step at 0.95 to 0.96 at 4 and 32 lanes
+(2 rounds, spread 0.95 to 0.97). An earlier variant of the same design (the pair term in a function
+of its own, no host fold) reached 0.94 to 0.98 on worm, so the cost is in how the item body is
+compiled into the loop and not in the split of a sum with a fixed order. Moving the body out of line,
+or a 32-bit division of `t`, made it worse (0.79 to 0.85, and helium 0.43 to 0.81 at 32 lanes).
+The pair sums themselves are not the limit: the item body does the work of the old per-item loop.
+
+Host: with a term per item the host folds the item into the batched `pair_sum_trial!` (a sink that
+stores `u - pairs[q, p, j]` as the partial sum of the item) and keeps `pair_trial` as it was; the
+`@code_llvm` frame of `propose!(Reshape, s, Solo)` stays at one `gcframe` of 5 to 10 slots without
+a `memcpy`. The `Reshape`-only rows against the base are 1.02 to 1.06 (2 to 7 alternations, spread
+0.93 to 1.15, so not resolved at 1.5 %).
+
+### Who needs `share`
+
+`propose!(::Reshape)` stages the window, the bridge, its potential, the near list and the bead
+terms in a `once` on the leading lane and reads the sizes (`m`, the number of near partners, the
+slot of the window) from it on every lane through `share`. The review's objection was that it was
+unsafe and unused. It is used by this move, it has a size guard (`NI <= 7 && NF <= 3`, an
+`ArgumentError` otherwise, checked where the call is compiled), and its order against `lane_sum`
+(a second sum after the first, the buffer of the partial sums free again) is a test in
+`test/gpu/warp_per_chain.jl`.
+
 ### Where a sum runs, and what each lane writes
 
 `Reshape` is the one move written against the primitives. The leading lane draws and stages the
