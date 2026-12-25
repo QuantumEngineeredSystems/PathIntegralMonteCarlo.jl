@@ -66,8 +66,9 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    grow). every loop that steps a system (`sweep!`, which the host systems, the chains of a batch on the host loop and the
    kernels run, `to_sector!`, and the measurement loop of local tempering; in the workgroup kernel lane 1, after
    the barrier that ends the step) calls `refit_cells!` after the step. It visits the worldlines in ascending label
-   order up to the last spilled one and stores each spilled worldline in its cell when the cell has room:
-   it does nothing while none is spilled, never clears or refills the list, allocates nothing, and leaves a worldline
+   order up to the last spilled one and stores each spilled worldline in its cell when the cell has room.
+   A spilled worldline can fit only after a stored one left its cell, which sets `freed`, so it does nothing
+   while none is spilled or none has left since its last visit, never clears or refills the list, allocates nothing, and leaves a worldline
    whose cell is still full spilled for the next step. A pinned list is treated the same way. Waiting for the next
    call left the queries on the scan for the rest of the call: in the contact gas at N = 4096 (cells 85², 6 slots,
    mean occupancy 0.57), two worldlines spilled in a call of 10 000 event-chain steps, at queries 30 737 and

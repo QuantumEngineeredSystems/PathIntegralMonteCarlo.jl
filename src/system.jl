@@ -61,6 +61,7 @@ struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     slot::Z                # capacity: slot position of p within its cell, 0 if absent or spilled
     max_radius::R          # 0-d cell (Ref(0.0) or view): exact maximum of s.radius[1:N]
     spilled::O             # 0-d cell (Ref(0) or view): worldlines whose cell was full, not stored
+    freed::O               # 0-d cell (Ref(0) or view): 1 when a stored worldline left its cell since the last refit, so that a spilled one may fit
     pinned::Bool           # the slots were set by the user and `fit_cells!` does not change them
     paths::Z               # 2 * length(QueryKind): queries answered by the scan and by the cells, per kind
     path::CellPath.T       # the choice of path of the queries
@@ -96,7 +97,7 @@ end
 grown_slots(need::Int) = need + need ÷ 2 + 1
 
 function empty_cells()
-    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
+    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
 end
 
 function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int, path::CellPath.T)
@@ -109,7 +110,7 @@ function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, 
     nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
         ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
-        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
+        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
     )
 end
 
@@ -1982,6 +1983,7 @@ end
                 cl.slot[q] = k
             end
             cl.occupancy[idx] = n - 1
+            cl.freed[] = 1
             # the bound of the cell falls only when the worldline that left held it
             leaving >= cl.cell_radius[idx] && refresh_cell_radius!(cl, idx)
         end
@@ -2170,14 +2172,16 @@ end
 
 # Store again the worldlines that a step spilled, in the cell each one is in, when the cell has room:
 # the moves of a chain free slots, and a spilled worldline does not enter the list by itself. It visits the
-# worldlines in ascending label order and stops after the last spilled one, so it costs nothing while none is
-# spilled and a pass over the labels up to the last spilled one otherwise (a cell that is still full leaves
-# its worldline spilled, for the next step). It allocates nothing and does not grow the arrays: `fit_cells!`
+# worldlines in ascending label order and stops after the last spilled one. A spilled worldline fits only
+# after a stored one left its cell (`freed`), so it costs nothing while none is spilled or none has left since
+# the last visit, and a pass over the labels up to the last spilled one otherwise (a cell that is still full
+# leaves its worldline spilled). It allocates nothing and does not grow the arrays: `fit_cells!`
 # does, at the entry of a run. A stored worldline that a move takes to another cell is handled by that move.
 function refit_cells!(s::System)
     cl = s.cells
     left = cl.spilled[]
-    left == 0 && return nothing
+    (left == 0 || cl.freed[] == 0) && return nothing
+    cl.freed[] = 0
     slots = cell_slots(cl)
     for p in 1:nparticles(s)
         cl.slot[p] == 0 || continue
@@ -2338,6 +2342,7 @@ function copy_system!(dst::System, src::System)
             copyto!(dst.cells.slot, src.cells.slot)
             dst.cells.max_radius[] = src.cells.max_radius[]
             dst.cells.spilled[] = src.cells.spilled[]
+            dst.cells.freed[] = 1
         else
             rebuild_cells!(dst)
         end
@@ -2405,6 +2410,7 @@ function swap_configurations!(
             swap_arrays!(s_a.cells.slot, s_b.cells.slot)
             s_a.cells.max_radius[], s_b.cells.max_radius[] = s_b.cells.max_radius[], s_a.cells.max_radius[]
             s_a.cells.spilled[], s_b.cells.spilled[] = s_b.cells.spilled[], s_a.cells.spilled[]
+            s_a.cells.freed[] = s_b.cells.freed[] = 1
         else
             cells_active(s_a) && rebuild_cells!(s_a)
             cells_active(s_b) && rebuild_cells!(s_b)
