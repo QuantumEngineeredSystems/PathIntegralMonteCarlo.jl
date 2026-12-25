@@ -30,7 +30,7 @@ const SPECS2D = Dict(
 function build_case_2d(name)
     spec, L, λ, β, M = SPECS2D[name]
     U = prepare_interaction(spec, 2, β / M, λ)
-    lines = readlines(joinpath(@__DIR__, "ref2d_$name.txt"))
+    lines = readlines(joinpath(@__DIR__, "ref2d_$name.ref"))
     r2, E = parse.(Float64, split(lines[1]))
     exact = (r2 = r2, energy = E, r2_coarse = r2, E_coarse = E)
     mk(seed) = System(NoPotential(), U; dim = 2, N = 2, M, β, L, λ, seed, cache_pairs = false)
