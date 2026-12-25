@@ -13,7 +13,9 @@ println("# case=$case mover=$mover exact r2=$(c.exact.r2) E=$(c.exact.energy) (c
 out = Vector{Vector{Float64}}(undef, nseeds)
 Threads.@threads for k in 1:nseeds
     s = c.mk(seed0 + k)
-    moves = mover == "ec" ?
+    moves = mover == "disponly" ? (Displace(0.8; weight = wec),) :
+            mover == "reshape" ? (Displace(0.8; weight = wec), Reshape(3; weight = 1.0)) :
+            mover == "ec" ?
         (EventChainDisplace(ecl; weight = wec), Reshape(3; weight = 1.0)) :
         (Displace(0.8; weight = wec), Reshape(3; weight = 1.0))
     thermalise!(s, moves; steps = therm)
