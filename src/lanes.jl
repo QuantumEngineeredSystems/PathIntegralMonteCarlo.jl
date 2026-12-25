@@ -95,42 +95,6 @@ a barrier. The host inlines it on its `lane_partials`.
 end
 
 """
-    lane_sum(f, ctx, m, n) -> Float64
-
-The sum of `f(i, k)` over `i` in `1:m` and `k` in `1:n`, as [`lane_sum`](@ref) over the `m n`
-terms `t = (i - 1) n + k`: the same order, so the same bits, on every context. The host walks the
-two indices without dividing; a workgroup splits `t`. The same contract holds for `f`: it writes
-only what belongs to its term `(i, k)`.
-"""
-@inline function lane_sum(f::F, ctx::Solo, m::Int, n::Int) where {F}
-    (m < 1 || n < 1) && return 0.0
-    q = ctx.partials
-    T = m * n
-    nq = min(T, MAX_PARTIALS)
-    checkbounds(q, 1:nq)
-    t = 0
-    # bounds: the check above; t ≤ nq for the first nq terms, and v ∈ 1:nq after (nq is 64 then)
-    @inbounds for i in 1:m, k in 1:n
-        t += 1
-        term = @inline f(i, k)
-        term == -Inf && return -Inf
-        if t <= nq
-            q[t] = term
-        else
-            v = ((t - 1) & (nq - 1)) + 1
-            q[v] += term
-        end
-    end
-    return halve_partials!(q, nq)
-end
-@inline function lane_sum(f::F, ctx::Lanes, m::Int, n::Int) where {F}
-    return lane_sum(ctx, m * n) do t
-        i, k = divrem(t - 1, n)
-        return @inline f(i + 1, k + 1)
-    end
-end
-
-"""
     share(ctx, value)
 
 The `value` of the leading lane on every lane, for what the other lanes need to evaluate the

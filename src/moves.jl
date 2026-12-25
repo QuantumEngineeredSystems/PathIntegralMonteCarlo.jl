@@ -386,6 +386,9 @@ function bead_terms!(s::System, window::AbstractMatrix{Float64}, j0::Int, m::Int
     return nothing
 end
 
+# The sink of `pair_sum_trial!` that ignores the items.
+@inline no_sink(k, q, u, present) = nothing
+
 """
 Pair action of a proposed link (a on slice j → a′ on slice j+1), which is window link `i`
 of trial layer `slot`, against the particles that `mark_near!` listed as near the moved
@@ -398,11 +401,14 @@ zero action and keeps its stale entry, which nothing reads. A term of `-Inf` (a 
 overlap, or a link the pair propagator gives zero weight) makes the proposal impossible
 whatever the other terms are, so the sum stops there and returns `-Inf`; the trial layer is
 then incomplete, which is harmless because a proposal of weight zero is never committed.
+`sink(k, q, u, present)` is called for every item `k` of the near list, in order, with the particle `q`,
+its action `u` (zero when it is skipped, `present` false), for a caller that wants the items and not
+their sum.
 """
 function pair_sum_trial!(
         s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, skip1::Int, skip2::Int,
-        i::Int, slot::Int, batched::Bool = true,
-    )
+        i::Int, slot::Int, batched::Bool = true, sink::F = no_sink,
+    ) where {F}
     total = 0.0
     trial, near = s.work.pair_trial, s.work.near
     n = s.work.nnear[]
@@ -422,11 +428,13 @@ function pair_sum_trial!(
             @inbounds for q in 1:n
                 if q == skip1 || q == skip2 || (open && !link_present(s, q, j))
                     cached && (trial[q, i, slot] = 0.0)
+                    sink(q, q, 0.0, false)
                     continue
                 end
                 u = slice_pair_action(s, rr_buf[q], rr′_buf[q], dd_buf[q], j)
                 u == -Inf && return -Inf
                 cached && (trial[q, i, slot] = u)
+                sink(q, q, u, true)
                 total += u
             end
             return total
@@ -440,6 +448,7 @@ function pair_sum_trial!(
                 q = near[k]
                 if q == skip1 || q == skip2 || (open && !link_present(s, q, j))
                     cached && (trial[q, i, slot] = 0.0)
+                    sink(k, q, 0.0, false)
                     continue
                 end
                 rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
@@ -451,6 +460,7 @@ function pair_sum_trial!(
                 u = slice_pair_action(s, rr, rr′, dd, j)
                 u == -Inf && return -Inf
                 cached && (trial[q, i, slot] = u)
+                sink(k, q, u, true)
                 total += u
             end
             return total
@@ -461,6 +471,7 @@ function pair_sum_trial!(
         q = near[k]
         if q == skip1 || q == skip2 || (open && !link_present(s, q, j))
             cached && (trial[q, i, slot] = 0.0)
+            sink(k, q, 0.0, false)
             continue
         end
         q′, j′ = successor(s, q, j)
@@ -471,6 +482,7 @@ function pair_sum_trial!(
         end
         u == -Inf && return -Inf
         cached && (trial[q, i, slot] = u)
+        sink(k, q, u, true)
         total += u
     end
     return total
@@ -1591,60 +1603,68 @@ struct WindowData
     m::Int
 end
 
-# The change of the pair action of the bridge of a window of `m` links, `new - old` summed over the
-# items `(i, k)`: link `i` of the window with the `k`-th particle `q` of the near list, which is
+# The change of the pair action of the bridge of a window of `m` links: `new - old` summed over the
+# items `(i, k)`, link `i` of the window with the `k`-th particle `q` of the near list. An item is
 # `pair_trial[q, i, 1]` less the cached `pairs[q, p, j]` of the bead `(p, j)` that the link replaces,
-# and an exact zero for a particle that is skipped or whose link is absent. The host stores the
-# actions of a link at once from the batched geometry and reads them back; the lanes of a workgroup
-# evaluate the items one by one, each writing its own entry `pair_trial[q, i, 1]`. Both give the
-# same bits. Without a cache a term is a link against all its partners.
+# and an exact zero for a particle that is skipped or whose link is absent. The terms of the sum are
+# the items in the order `t = (i - 1) n + k` while there are at most `MAX_PARTIALS` of them, so that
+# every item has a partial sum of its own and may run on a lane of its own; otherwise (and without
+# the cache) a term is a link against all its partners.
 function reshape_pairs(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
+    n = s.work.nnear[]
+    pair_cached(s) && 1 <= m * n <= MAX_PARTIALS && return reshape_item_sum(ctx, s, p0, j0, m, n)
     new = s.work.bridge_a
-    if pair_cached(s)
-        near, trial = s.work.near, s.work.pair_trial
-        n = s.work.nnear[]
-        evaluate = !batched(ctx)
-        if !evaluate
-            for i in 1:m
-                p, j = chain_bead(s, p0, j0 + i - 1)
-                pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, true) == -Inf && return -Inf
-            end
-        end
-        check_window(s, new, p0, j0, m)
-        checkbounds(near, 1:n)
-        checkbounds(trial, :, 1:m, 1)
-        has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
-        return lane_sum(ctx, m, n) do i, k
-            p, j = chain_bead(s, p0, j0 + i - 1)
-            # bounds: check_window (p0 ∈ 1:N, j0 ∈ 1:M, m < M, so chain_bead gives a particle of 1:N and
-            # a slice of 1:M for i ∈ 1:m), the checks above (k ≤ n, i ≤ m), and the shapes that the
-            # constructor fixes: the near list holds particles q of 1:N (mark_near!), `r` is dim × M ×
-            # capacity, `pairs` capacity × capacity × M, and q′ ∈ 1:N
-            @inbounds begin
-                q = near[k]
-                if q == p || (worm_open(s) && !link_present(s, q, j))
-                    evaluate && (trial[q, i, 1] = 0.0)
-                    return 0.0
-                end
-                u = if evaluate
-                    q′, j′ = successor(s, q, j)
-                    v = if has_bead_terms(s.interaction)
-                        slice_bead_pair_action(s, s.work.bead_terms[q, i, 1], s.work.bead_terms[q′, i + 1, 1], j)
-                    else
-                        pair_link(s, view(new, :, i), view(new, :, i + 1), view(s.r, :, j, q), view(s.r, :, j′, q′), j)
-                    end
-                    trial[q, i, 1] = v
-                    v
-                else
-                    trial[q, i, 1]
-                end
-                return u - s.pairs[q, p, j]
-            end
-        end
-    end
     return lane_sum(ctx, m) do i
         p, j = chain_bead(s, p0, j0 + i - 1)
         return pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, batched(ctx)) - cached_pair_sum(s, p, j, 0, batched(ctx))
+    end
+end
+
+# The host evaluates the actions of a link at once from the batched geometry and emits the items of
+# the link as it stores them, into the partial sums of its context.
+function reshape_item_sum(ctx::Solo, s::System, p0::Int, j0::Int, m::Int, n::Int)
+    new, q, pairs = s.work.bridge_a, ctx.partials, s.pairs
+    for i in 1:m
+        p, j = chain_bead(s, p0, j0 + i - 1)
+        offset = (i - 1) * n
+        # the closure holds the arrays and numbers that an item needs and not the system
+        item(k, qk, u, present) = (@inbounds q[offset + k] = present ? u - pairs[qk, p, j] : 0.0; nothing)
+        pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, true, item) == -Inf && return -Inf
+    end
+    return halve_partials!(q, m * n)
+end
+
+# The lanes of a workgroup evaluate the items one by one, each writing its own entry `pair_trial[q, i, 1]`.
+function reshape_item_sum(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, n::Int)
+    new, near, trial = s.work.bridge_a, s.work.near, s.work.pair_trial
+    check_window(s, new, p0, j0, m)
+    checkbounds(near, 1:n)
+    checkbounds(trial, :, 1:m, 1)
+    has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
+    return lane_sum(ctx, m * n) do t
+        i, k = divrem(t - 1, n)
+        i += 1
+        k += 1
+        p, j = chain_bead(s, p0, j0 + i - 1)
+        # bounds: check_window (p0 ∈ 1:N, j0 ∈ 1:M, m < M, so chain_bead gives a particle of 1:N and a
+        # slice of 1:M for i ∈ 1:m), the checks above (k ≤ n, i ≤ m), and the shapes that the
+        # constructor fixes: the near list holds particles q of 1:N (mark_near!), `r` is dim × M ×
+        # capacity, `pairs` capacity × capacity × M, and q′ ∈ 1:N
+        @inbounds begin
+            qk = near[k]
+            if qk == p || (worm_open(s) && !link_present(s, qk, j))
+                trial[qk, i, 1] = 0.0
+                return 0.0
+            end
+            q′, j′ = successor(s, qk, j)
+            u = if has_bead_terms(s.interaction)
+                slice_bead_pair_action(s, s.work.bead_terms[qk, i, 1], s.work.bead_terms[q′, i + 1, 1], j)
+            else
+                pair_link(s, view(new, :, i), view(new, :, i + 1), view(s.r, :, j, qk), view(s.r, :, j′, q′), j)
+            end
+            trial[qk, i, 1] = u
+            return u - s.pairs[qk, p, j]
+        end
     end
 end
 
