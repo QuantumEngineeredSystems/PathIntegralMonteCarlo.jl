@@ -1,5 +1,5 @@
 # bosons with Permute: EC vs Displace on N particles in 1D with a soft Gaussian pair potential (table propagator)
-# usage: julia -t T run_n.jl mover N nseeds therm steps every ecl seed0 [soft|rod]
+# usage: julia -t T run_n.jl mover N nseeds therm steps every ecl seed0 [soft|well|trunc]
 using PathIntegralMonteCarlo, Statistics
 import PathIntegralMonteCarlo: AbstractPairPotential, pair_potential, prepare_interaction
 struct GaussianPotential <: AbstractPairPotential
@@ -11,7 +11,11 @@ mover = ARGS[1]
 N, nseeds, therm, steps, every = parse.(Int, ARGS[2:6])
 ecl = parse(Float64, ARGS[7]); seed0 = parse(Int, ARGS[8])
 L, λ, β, M = 6.0, 0.5, 1.5, 6
-U = prepare_interaction(PairPotentialInteraction(GaussianPotential(3.0, 0.5); rmax = 2.0, ngrid = 40, nsquare = 8), 1, β / M, λ)
+kind = length(ARGS) >= 9 ? ARGS[9] : "soft"
+spec = kind == "well" ? PairPotentialInteraction(GaussianPotential(-6.0, 1.0); rmax = 1.2, ngrid = 40, nsquare = 8) :
+       kind == "trunc" ? PairPotentialInteraction(GaussianPotential(6.0, 1.0); rmax = 1.2, ngrid = 40, nsquare = 8) :
+       PairPotentialInteraction(GaussianPotential(3.0, 0.5); rmax = 2.0, ngrid = 40, nsquare = 8)
+U = prepare_interaction(spec, 1, β / M, λ)
 out = Vector{Vector{Float64}}(undef, nseeds)
 Threads.@threads for k in 1:nseeds
     s = System(NoPotential(), U; dim = 1, N, M, β, L, λ, seed = seed0 + k, cache_pairs = false)
