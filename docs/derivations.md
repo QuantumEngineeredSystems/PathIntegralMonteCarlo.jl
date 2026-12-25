@@ -3877,7 +3877,16 @@ segment, every factor proposes an independent event distance s_f:
    ray derivatives dE/ds are thinned against provable local upper bounds M_local on
    [s, s + Δs] derived from directional finite differences of the cubic/bilinear table and
    exact core-gap bounds on `wall_log_weight` (or 1 + R G for `ContactPropagator`), giving
-   zero discretization error.
+   zero discretization error. The table is the pair action inside r ≤ r_max and zero beyond,
+   so the energy E of a link jumps at the entry s_in and at the exit s_out of its active
+   interval, where an end crosses r = r_max. The jump is read as the limit from inside the
+   table, E(s_in⁺) and E(s_out⁻), which is the value of E at the boundary with the squared
+   radii clipped to r_max². Evaluated at the point itself, rounding of r_⊥² + x² places the
+   end beyond r_max in about half the cases, where E = 0, and the upward jump (ΔE = E(s_in⁺) > 0
+   at the entry of a repulsive link, ΔE = -E(s_out⁻) > 0 at the exit of an attractive one) is
+   lost. Dropping the jump removes events, with the rate of the factor too small and a
+   stationary distribution that has too many pairs inside the range of a repulsion, and too
+   few inside that of an attraction.
 
 When `CellList` is active, partner search sweeps cell slabs along v within the transverse
 interaction tube and stops as soon as the next slab's minimum possible longitudinal approach

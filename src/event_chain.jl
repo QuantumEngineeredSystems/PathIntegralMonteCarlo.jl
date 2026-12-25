@@ -496,14 +496,21 @@ end
     return s + 1, w, dw
 end
 
-# Exact value and ray derivative dE/ds = -du/ds for PairPotentialPropagator at (x0 + s, x1 + s).
+# Exact value and ray derivative dE/ds = -du/ds for PairPotentialPropagator at (x0 + s, x1 + s). With
+# `boundary = true` the point is a limit from inside the table: at the entry and exit of the active
+# interval an end lies at r = rmax up to rounding, and the squared radii are clipped to rmax² so that
+# rounding cannot put the point beyond the table, where the action is 0 (the jump would be lost).
 @noinline function propagator_energy_and_deriv(
         U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
-        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64, boundary::Bool = false,
     )
     g = U.grid
     rr = rperp0_2 + x * x
     rr′ = rperp1_2 + x′ * x′
+    if boundary
+        rr = min(rr, g.rmax2)
+        rr′ = min(rr′, g.rmax2)
+    end
     (inside_core(g, rr, rr′) || (U.dim == 1 && g.a > 0 && rr + rr′ < dd)) && return Inf, Inf
     beyond_table(g, rr, rr′) && return 0.0, 0.0
 
@@ -641,7 +648,7 @@ function propagator_interval_event(
     g = U.grid
     # 1. Upward jump at table entry s_a (from E = 0 outside to E(s_a^+) inside)
     if entered
-        E_in, _ = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale)
+        E_in, _ = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale, true)
         if E_in > 0.0
             exp_budget(rng) <= E_in && return s_a
         end
@@ -772,7 +779,7 @@ function propagator_interval_event(
     if exits
         x_end = x0_a + (s_b - s_a)
         x′_end = x1_a + (s_b - s_a)
-        E_out, _ = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale)
+        E_out, _ = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale, true)
         if E_out < 0.0
             exp_budget(rng) <= -E_out && return s_b
         end
@@ -891,13 +898,18 @@ pair_event_distance(
 # 5. ContactPropagator (2D s-wave contact):
 #    Exact boundary jumps + exact Lewis-Shedler thinning with rigorous local bilinear bounds.
 
+# `boundary = true` reads the point as a limit from inside the table, as for `propagator_energy_and_deriv`.
 @noinline function contact_energy_and_deriv(
         U::ContactPropagator, rperp0_2::Float64, rperp1_2::Float64,
-        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64, boundary::Bool = false,
     )
     g = U.grid
     rr = rperp0_2 + x * x
     rr′ = rperp1_2 + x′ * x′
+    if boundary
+        rr = min(rr, g.rmax2)
+        rr′ = min(rr′, g.rmax2)
+    end
     inside_core(g, rr, rr′) && return Inf, Inf
     beyond_table(g, rr, rr′) && return 0.0, 0.0
 
@@ -965,7 +977,7 @@ function propagator_interval_event(
     rmax = sqrt(g.rmax2)
     s_hit = Inf
     if entered
-        E_in, _ = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale)
+        E_in, _ = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale, true)
         if E_in > 0.0 && exp_budget(rng) <= E_in
             s_hit = s_a
         end
@@ -1039,7 +1051,7 @@ function propagator_interval_event(
     if !isfinite(s_hit) && exits
         x_end = x0_a + (s_b - s_a)
         x′_end = x1_a + (s_b - s_a)
-        E_out, _ = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale)
+        E_out, _ = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale, true)
         if E_out < 0.0 && exp_budget(rng) <= -E_out
             s_hit = s_b
         end
