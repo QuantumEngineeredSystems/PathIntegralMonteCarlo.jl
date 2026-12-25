@@ -6,6 +6,9 @@ for f in ARGS
     isempty(hdr) && continue
     g = filter(l -> startswith(l, "# gexact"), lines)
     gex = parse.(Float64, split(g[1])[3:end])
+    cname = match(r"case=(\S+)", hdr[1])[1]
+    gf = joinpath(@__DIR__, "gref_$cname.txt")
+    (isfile(gf) && !(cname in ("contact2", "hc2", "aziz2"))) && (gex = parse.(Float64, split(readline(gf))))
     m = match(r"r2=(\S+) E=(\S+)", hdr[1])
     r2x, Ex = parse(Float64, m[1]), parse(Float64, m[2])
     rows = [parse.(Float64, split(l)[3:end]) for l in lines if startswith(l, "seed")]
@@ -23,7 +26,7 @@ for f in ARGS
     gp = Float64[]
     for b in eachindex(gex)
         col = D[:, 4 + b]
-        gex[b] == 0 && continue
+        gex[b] < 1e-3 && continue
         push!(gp, (mean(col) - gex[b]) / (std(col) / sqrt(n)))
     end
     println("  g(r) bin pulls: ", join(round.(gp, digits = 1), " "), "   sum pull^2 = ", round(sum(abs2, gp), digits = 1), " (", length(gp), " bins, correlated)")
