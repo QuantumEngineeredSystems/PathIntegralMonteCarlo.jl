@@ -215,25 +215,41 @@ end
     end
 end
 
-# A start with one slot per cell spills the replicas all the time, and the event chain reads the slabs of
-# the cells in slot order, so a chain depends on where the refit after a step appends a spilled worldline:
-# the host loop, and the workgroup kernel at two and four lanes, refit after the same steps.
-@testset "Spilled cells with EventChainDisplace: host loop and workgroup kernel make one chain" begin
+# A start with one slot per cell spills the replicas all the time. After every single step of an event-chain
+# batch, on the host loop and on the workgroup kernel at one, two and four lanes, a chain holds the spilled
+# worldlines that a system built from its state holds: the refit after a step stored again every worldline whose
+# cell has room. (The workgroup event chain draws its budgets per lane, so its chains are compared by this
+# property and not by their energy.)
+@testset "Spilled cells with EventChainDisplace: every executor refits after the step" begin
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
     build() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 214, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
-    function energy(executor)
-        s = build()
-        r = Replicas(s, (EventChainDisplace(2.0; weight = 6), Reshape(3; weight = 2)); count = 2, executor)
-        E = ThermodynamicEnergy(s)
-        measure!(r, (E,); steps = 120, every = 10, executor)
-        return estimate(E).mean, r
+    function spilled_after_reading(chain, reader)
+        io = IOBuffer()
+        write_state(io, chain)
+        seekstart(io)
+        read_state!(io, reader)
+        return PathIntegralMonteCarlo.spilled_worldlines(reader)
     end
-    Eh, rh = energy(KernelEx(HostLoop(); layout = ChainLast()))
-    q = query_paths(rh[1])
-    @test q.slab.cells > 0   # the slabs read the cells between the spills
-    for W in (2, 4)
-        El, _ = energy(KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = W))
-        @test isapprox(Eh, El; rtol = 1.0e-9)
+    executors = (
+        KernelEx(HostLoop(); layout = ChainLast()),
+        KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1),
+        KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 2),
+        KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4),
+    )
+    for executor in executors
+        s, reader = build(), build()
+        r = Replicas(s, (EventChainDisplace(2.0; weight = 6), Reshape(3; weight = 2)); count = 2, executor)
+        agree = steps_spilled = 0
+        for _ in 1:40
+            measure!(r, (); steps = 1, every = 1, executor)
+            for i in 1:length(r)
+                n = PathIntegralMonteCarlo.spilled_worldlines(r[i])
+                steps_spilled += n > 0
+                agree += n == spilled_after_reading(r[i], reader)
+            end
+        end
+        @test agree == 40 * length(r)
+        @test steps_spilled > 0
     end
 end
 
