@@ -588,7 +588,7 @@ function check_executor_run(ex, r, (E, N), start, ms)
     @test sample_count(N) == 2 * 50
     @test r[1].ensemble isa GrandCanonical ? sample_count(E) <= 2 * 50 : sample_count(E) == 2 * 50
     if !(ex.name in CHECKERBOARDS)
-        # the moves of the executors that run the move objects count their attempts
+        # the moves of the executors that run the move objects count their attempts (the checkerboard does not, #380)
         for m in replica_moves(r, 1)
             @test attempts(m) > 0
         end
