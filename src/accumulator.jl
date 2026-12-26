@@ -325,11 +325,11 @@ function replica_error(acc::BinningAccumulator)
 end
 
 """
-    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
-    estimate(observable) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
+    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, plateau)
+    estimate(observable) -> (; mean, error, effective_samples, slow_excess, chains, plateau)
 
 Mean of all samples, its standard error corrected for autocorrelation by blocking, the
-effective sample size, the number of independent samples that error stands for, and five
+effective sample size, the number of independent samples that error stands for, and three
 fields that state what was tested about the error. For an observable it is the estimate of
 its scalar: the energy, the mean square pair distance, the exchange fraction.
 [`HistogramAccumulator`](@ref) and [`ParameterDerivative`](@ref) are the exceptions: they
@@ -344,60 +344,49 @@ The effective sample size is n_eff = σ²/error², between 0 and n; n/n_eff is t
 inefficiency, 2τ_int for an integrated autocorrelation time τ_int in samples.
 
 A mode slower than the longest block the error admits, about n/32 samples, lowers the error
-and n_eff together and is invisible to both. `slow_excess` tests the levels with 2 to 31 blocks (`2R` to `32R - 1` blocks
-for R pooled chains), against the plateau: the largest standard error over level 1 and the levels with at least 32 blocks (`32R` pooled).
+and n_eff together and is invisible to both. How it is tested depends on how many independent chains the estimate pools.
+
+One chain, or 2 or 3 pooled ones: `slow_excess` tests the levels with `2R` to `32R - 1` blocks for R chains,
+against the plateau, the largest standard error over level 1 and the levels with at least `32R` blocks.
 For a stationary series on its plateau, the squared standard error of such a level is the squared
 plateau times a variable that is approximately χ²(k - 1)/(k - 1), and each level yields the
 Wilson-Hilferty normal score of that variable, with k - 1 capped at 31. The cap is a stated tolerance and not a law: the
 plateau is itself the maximum over levels read from few blocks and sits about 19 % below the true error where the blocks are
-about 5 autocorrelation times long, and a pooled level of many blocks would, uncapped, score that gap as a slow mode (AR(1) of τ = 100,
-16 chains of 20000 samples: `slow_excess` above 2.5 in 19.6 % of null runs uncapped, 6.1 % capped; 38.5 % and 2.2 % at 32767). Capped, a pooled level has the sensitivity of the level of a single chain.
-`slow_excess` is the largest score, at least 0, and 0 when no level has 2R to 32R - 1 blocks (chains of fewer than 4 samples). A drift, a transient, a first half whose mean differs
-from the second (the level with two blocks), and a slow fluctuation all raise it.
-The blocks of a chain are the blocks of all its samples, also over several calls of [`measure!`](@ref) of [`Replicas`](@ref), which
-go on with the chains. The test covers whole powers of two samples from the start of a chain, so its last samples, up to the length of the
-longest block, are not part of it.
+about 5 autocorrelation times long, and a level of many blocks would, uncapped, score that gap as a slow mode (AR(1) of τ = 100,
+16 chains of 20000 samples: `slow_excess` above 2.5 in 19.6 % of null runs uncapped, 6.1 % capped).
+`slow_excess` is the largest score, at least 0, and 0 when no level has 2R to 32R - 1 blocks. A drift, a transient, a first half whose mean differs
+from the second, and a slow fluctuation all raise it. The test covers whole powers of two samples from the start of the chain, so its last samples, up to the length of the
+longest block, are not part of it. `chains` is 0.
 
-For an estimate pooled from `R ≥ 4` independent chains of the same system
-([`pool!`](@ref PathIntegralMonteCarlo.pool!), as `measure!` of [`Replicas`](@ref) does, also over the independent
-ladders of one temperature of a tempering run), the chains are tested against each other.
-The variance per sample of one chain on its plateau σ² is read from the blocks inside the chains, with the
-part of the variance of the block means that is the spread T = Σ nᵢ (mᵢ - m̄)² of the chain means mᵢ of the nᵢ samples of
-chain i about the mean m̄ of all of them taken out, and the largest value over level 1 and the levels with at least
-`32R` blocks is the reference. For independent chains of one mean T/σ² is approximately χ²(R - 1), and `replica_excess` is
-the Wilson-Hilferty score of T/((R - 1) σ²), at least 0, and `Inf` for a spread of the means of chains that do not fluctuate at all.
-Chains of different lengths are weighted by their samples. `chains` is R when this test ran and 0 when it did not:
-with fewer than 4 chains (R = 2 or 3 included, `replica_error` still gives the spread), when a chain has fewer than 2 samples,
-or when the reference rests on blocks that are not long enough by the measure of the chains: the longest block of the reference must be at least
-8 times the mean over the chains of their inefficiency n/n_eff (about 2τ), so chains of 512 τ or more (the first length of
-τ = 100 at which the test runs in nearly all series is 65536 samples, whatever R up to 64). The mean and not the largest inefficiency is used so that the rule does not
-grow stricter with R. Shorter chains flag the null often because the reference is read from blocks that are not yet independent (without
-the rule, the null of the score at a longest block of 1.6, 3.2, 6.4 and 12.8 times 2τ is 5.5, 1.5, 0.5, 0.5 % at R = 4; 8.8, 3.8, 2.2, 0.8 % at 16; 37.5, 8.0, 1.0, 0.5 % at 64), so
-the test then reports that it did not run. A test that did not run is reported by `chains = 0` and does not make `plateau` false, as for 2 or 3 chains; the
-other conditions of `plateau` stay. Above 2.5 the chains disagree with their errors, and the error is the larger of the blocked error and
-√(T/((R - 1) n)), which [`replica_error`](@ref) gives, with `effective_samples` rescaled to it.
-Chains of different temperatures or systems are never pooled by the package, and must not be
-(a pool of them tests their different means). A bias shared by all chains, such as the transient of a common start, is
-not seen by this test, only by `slow_excess`.
+Four or more pooled chains ([`pool!`](@ref PathIntegralMonteCarlo.pool!), as `measure!` of [`Replicas`](@ref) does, also over the
+independent ladders of one temperature of a tempering run) are independent samples of one distribution, and `chains` is their number R.
+Then the error is the larger of the blocked error of the pooled blocks and √(T/((R - 1) n)) with T = Σ nᵢ (mᵢ - m̄)², nᵢ and mᵢ the
+samples and the mean of chain i and m̄ the mean of all n samples, which [`replica_error`](@ref) gives
+(the unbiased variance of the R chain means, exact for independent chains whatever their autocorrelation, with `effective_samples` rescaled to it).
+The scatter of the chain means has R - 1 degrees of freedom and is read without a model of the correlation in a chain: chains are
+not asked to be long compared with their autocorrelation time, except that a chain shorter than it carries less than its share in T.
+`slow_excess` is then a test of the chains against each other. Per chain and level the accumulator keeps the means of the first two
+blocks of the level, counted from the start of the chain. For a stationary chain, d = (first block) - (second block) has mean 0, and the d of independent
+chains are independent whatever the correlation time and wherever [`measure!`](@ref) calls ended, since a chain goes on across calls. At each of the two longest levels with
+at least 4 chains that hold two blocks (chains of unequal length are read each at the levels they have), the t-statistic of the d over the chains, with R - 1 degrees of freedom, becomes the normal score
+√((ν - 1/2) ln(1 + t²/ν)), ν = R - 1, which is within 3 % of the normal quantile of the same two-sided tail from ν = 3,
+and `slow_excess` is the larger score; it is `Inf` for chains that all differ by the same amount, and 0 when no d differs.
+R = 4 is the least with a usable t (ν = 3: 5.84 for 1 % two-sided, 9.92 at ν = 2). A drift, transient or step that all chains share has d of one sign
+in every chain, so its power grows with √R and does not depend on τ. Chains of different temperatures or systems are never pooled by the package, and must not be
+(a pool of them tests their different means).
 
-`plateau` is `true` when `effective_samples` is at least 200 and `slow_excess` and `replica_excess` are at most 2.5
-(`replica_excess` is 0 when `chains` is 0), and `false` otherwise, also for a series without
-fluctuations. It states what was tested, not that the
-error is right: it is necessary and not sufficient, it cannot see a mode slower than the run, and for chains of fewer than 4 samples, where no
-level is read, it rests on `effective_samples` alone.
+`plateau` is `true` when `effective_samples` is at least 200 and `slow_excess` is at most 2.5, and `false` otherwise, also for a series without
+fluctuations. It states what was tested, not that the error is right: it is necessary and not sufficient, and it cannot see a mode slower than the run.
 
-Measured on synthetic series with a known mean (`tables.jl`, seed 364, see ADR 0139 for the tables), as the fraction of intervals mean ± error that
-contain it (68.3 % nominal), stationary AR(1) of time τ in samples, n_eff ≈ n/2τ unless noted.
-One chain of 20000, 3000 series: coverage 0.71 and 0.70 for τ = 1 and 10, `slow_excess` above 2.5 in 0.3 % and 0.5 %;
-0.62 at τ = 100 (n_eff ≈ 125, below the floor, `plateau` in 0.3 %) and 0.33 at τ = 1000 (`slow_excess` in 56 %); a
-fast mode (τ = 3) plus a slow mode (τ = 1000) with 5 % of the variance covers 0.38 and is flagged in 37 %; a transient of one standard deviation decaying in
-a tenth of the run covers 0.04 and is flagged in 74 %; a linear drift of half a standard deviation covers 0.00 and is flagged in 36 %.
-At 32767 samples those flags are 85 %, 64 %, 99.8 % and 64.5 %.
-Pooled chains of 20000 samples, `plateau` is true in the null in 96 to 100 % for τ = 1, 10 and 100 at R = 4, 16, 64 and 256 (`slow_excess` above 2.5 in 0 to 6.1 % up to R = 64, `replica_excess` in 0 to 1.7 %),
-and the coverage when `plateau` is true is 0.63 to 0.76 (60 to 400 series per entry), 0.66 for τ = 100 at R = 4 and 16 (the chains are 200 τ long: `chains = 0`, the error is the blocked error of chains of that length, as for one chain of 20000: 0.62), against 0.65 to 0.76 for one chain of the
-same total samples. A transient of one standard deviation and a drift of half a standard deviation common to the chains, with AR(1) noise of τ = 10 (there the slow levels see it): `plateau` is true in 0 % and 8 % at R = 4, 0 % and 0 % at 16.
-**Known failure.** A bias that all chains share is seen only by `slow_excess`, and the chains of that test are only as long as the blocks of a chain allow. With chains too short for the between-chain test (`chains = 0`) it can pass: AR(1) of τ = 100, chains of 20000 samples, a transient of one standard deviation decaying in a tenth of the run: `plateau` is true in 67 % of the series at R = 4 (coverage 0.22) and 36 % at R = 16 (coverage 0.01). Chains stuck at means that differ by 0.1 standard deviations: `plateau` true in 88 % and 61 %, coverage 0.50 and 0.59. No score between chains can see a bias they share, and the missing test is not made a veto, since that blocks every pool of moderate chains; it is `plateau` being necessary and not sufficient.
-For the mix with τ = 1000, `plateau` is true in 3.5 % (R = 4) and 0 % (R = 16).
+Measured on synthetic series with a known mean (`tables.jl`, see ADR 0140 for the tables), as the fraction of intervals mean ± error that
+contain it (68.3 % nominal), stationary AR(1) of time τ in samples, chains of 20000 samples, 900 series per entry.
+Null: `plateau` true in 96.6 to 98.7 % for τ = 1, 10, 100 at R = 4 (86.4 % at τ = 100, whose pool of 4 holds about 400 effective samples against the floor of 200), 16, 64 and 256, `slow_excess` above 2.5 in 1.3 to 3.9 %,
+coverage 0.67 to 0.76 (0.69 to 0.70 at τ = 100); τ = 1000, whose chains are 10 τ long, `plateau` is true in 0 % at R = 4 and 18 % at 16 (n_eff below the floor) and 96 and 97 % at 64 and 256, coverage 0.67 to 0.70.
+A transient of one standard deviation decaying in a tenth of the run, shared by all chains, with τ = 100 noise: `plateau` true in 71 % at R = 4 (coverage 0.21),
+0.2 % at 16 and 0 % at 64 and 256. With τ = 10 noise, `plateau` true in 6.7 % at R = 4 and 0 % at 16 and 64 (a drift of half a standard deviation: 36 % at R = 4 and 0 %).
+**Limit.** At R = 4 the drift has 3 degrees of freedom: a transient of one standard deviation with τ = 100 noise is flagged in 29 % of the series, and the
+first part of the run cannot be told from the scatter of four chains. R of 8 flags 75 %, 16 flags 99.8 %. For chains stuck at means 0.1 standard deviations apart the
+pool is not flagged, and rightly so: the error is the scatter of the chain means, and the coverage when `plateau` is true is 0.67 (R = 16 to 256) and 0.54 (R = 4), against 0.7 for one chain.
 A series without fluctuations, such as an exchange fraction that never changed, reports error 0 and
 n_eff = 0, never a perfect measurement.
 """
@@ -550,10 +539,10 @@ function store_chains!(dest::RatioAccumulator, first::Int, src::RatioAccumulator
 end
 
 """
-    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
+    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, plateau)
 
 The ratio R = ⟨a⟩/⟨b⟩ of the means, its standard error, its effective sample size, its
-`slow_excess`, `chains`, `replica_excess` and `plateau`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
+`slow_excess`, `chains` and `plateau`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
 [`BinningAccumulator`](@ref). The error is the largest over the levels that hold at least
 32 blocks, and never less than the naive error σ/√n of that series; the effective sample
 size is σ²/error², with σ² the sample variance of the linearised series, so it means what
@@ -569,7 +558,7 @@ function ratio_terms(ā::Float64, b̄::Float64)
 end
 
 """
-    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
+    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, plateau)
 
 Estimate of a function of the means ⟨a⟩ and ⟨b⟩ of the two series, to first order in their
 errors. `g(ā, b̄)` returns `(value, ca, cb, d)`: the value of the function at the means and

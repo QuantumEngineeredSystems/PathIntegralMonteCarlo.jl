@@ -2365,39 +2365,47 @@ longer than the autocorrelation time, and the 32 blocks the plateau is read from
 is approximately standard normal, with ν capped at 31: a stated tolerance, which gives a pooled level the sensitivity of the level of a single chain,
 since the plateau is a maximum over levels of few blocks and sits about 19 % below the error where blocks are about 5 τ long, a gap that a level of many pooled blocks, uncapped,
 scores as a slow mode (AR(1) of τ = 100, 16 chains of 20000 samples: 19.6 % flagged uncapped, 6.1 % capped; 38.5 % and 2.2 % at 32767). The excess is `slow_excess` = max(0, max_l z_l) over those
-levels, and `estimate` states `plateau` when it is at most 2.5, the between-chain score below is at most 2.5 (0 when `chains` is 0: a test that did not run reports it and does not veto) and n_eff is at least 200. For chains pooled from R ≥ 4 independent runs of one system the levels of 2 to 31 blocks
-per chain are read in the same way (2R to 32R - 1 blocks of all chains), with the plateau error taken over the levels of at least 32R blocks.
+levels, and `estimate` states `plateau` when it is at most 2.5 and n_eff is at least 200. For one chain and for 2 or 3 pooled chains the levels with 2R to 32R - 1 blocks of all chains
+are read in the same way, with the plateau error taken over the levels of at least 32R blocks (4 or more chains are tested differently, below).
 The level with two blocks compares the mean of the first half with that of the second (the
 Geweke comparison of segments, with the error of the blocks in place of a spectral estimate on
 each segment), the others the means of thirds, quarters and so on, up to the largest whole
 powers of two. A drift or a transient raises e_l with the block length instead of leaving it at
 its plateau. The threshold is set on stationary AR(1) series: it is exceeded in 0 to 1.7 % of
-them at n_eff above 200, for run lengths of 2·10⁴ and 32767 samples (τ = 1 and 10), for 1, 4, 16, 64 and 256 pooled chains (1.2 to 6.1 % at τ = 100, where the chains are 200 τ long and the plateau reference is the maximum over levels of few blocks; the tables are in ADR 0139). The test uses the same
+them at n_eff above 200, for run lengths of 2·10⁴ and 32767 samples (τ = 1 and 10), for one chain (0.3 % at τ = 100 and n_eff below the floor, 0.2 to 0.5 % at τ = 1 and 10; the tables are in ADR 0139). Pooled chains of 4 or more are read by the drift test below. The test uses the same
 variances as the error, so it costs nothing beyond the estimate, and its power is limited by
 the few degrees of freedom of the coarse levels (ADR 0139).
 
 Pooled chains carry a stronger test, since their means are independent. Let chain i hold n_i samples with mean m_i, N = Σ n_i and
-m̄ the mean of all samples. The spread T = Σ n_i (m_i - m̄)² is σ² χ²(R - 1) for independent chains of equal distribution, with σ² the variance
-per sample of one chain on its plateau (the sum of the autocovariances, or n times the variance of its mean). The reference σ² is read from
-the blocks inside the chains: at level l the K_l blocks have the unbiased variance v_l of their means about the mean of all of them, and the part that
-comes from the spread of the chain means is K_l T/N (up to the blocks that straddle no chain), so that
+m̄ the mean of all samples. For R independent chains of one distribution the unbiased variance of the mean over chains is exact, with R - 1 degrees of freedom,
+whatever the autocorrelation inside a chain:
 
-    W_l = [ (K_l - 1) v_l - K_l T/N ] / (K_l - R)
+    Var(m̄) = T/((R - 1) N),    T = Σ n_i (m_i - m̄)²,
 
-is the variance of the block means within the chains, b_l W_l is σ² at a level on the plateau, and the largest b_l W_l over level 1 and the levels
-with K_l ≥ 32R is the reference. The Wilson-Hilferty score of T/((R - 1) σ²) with ν = R - 1 is `replica_excess`. A spread of
-the means of chains that do not fluctuate (σ² = 0, T > 0) is the score `Inf`. The chains are the objects pooled: the accumulator holds the whole blocking hierarchy of each chain
-(deviations, squares, counts, the pending block and the two sums per level, 4·40 + 2 numbers per chain, no series), `pool!` adds the chains of another accumulator
+with n_i Var(m_i) the variance per sample of chain i (2τ σ_x² for a chain much longer than τ). This is `replica_error`; it
+needs no reference variance from the blocks of the chains and no condition on how long a chain is compared with its autocorrelation time, only that a chain carries its n_i Var(m_i) = 2τ σ_x² in T, which a chain not longer than τ does not. The error of the estimate is the larger of it and the blocked error of the pooled blocks, since for R = 4 the scatter alone has coverage
+0.61 for ±1 standard error (a t-variable of 3 degrees of freedom) and the blocked error is the better of the two where the blocks are long.
+
+The drift of the pool is read from the same independence. Per chain and level l the accumulator keeps the means y₁ and y₂ of the first two blocks (of 2^(l-1) samples each, from the
+start of the chain, about the shift of the chain). For a stationary chain E[y₁ - y₂] = 0, and for chains independent of each other the d_c = y₁ - y₂ are independent with a common distribution of mean 0
+(for chains of equal length; the variance of d_c depends on the length of the blocks at level l, so that chains of unequal length are read each at the levels where they hold two blocks, and the d_c of a level, of blocks that differ in length,
+are only approximately of one variance). The d_c do not depend on τ in their mean, and a chain that
+continues across calls of `measure!` has the same first two blocks as one that did not stop. With R_l chains that hold two blocks at level l,
+
+    t = d̄ / √(s_d²/R_l)
+
+is Student's t with ν = R_l - 1 degrees of freedom under stationarity. A bias that all chains share (a transient of a common start, a drift) makes d_c one-signed, so its non-centrality grows as √R. `estimate` reads
+the two longest levels that have at least R_min = 4 chains: at the longest level the blocks are n/2 and the d_c is the comparison of halves (Geweke), at the next the quarters; deeper levels have blocks that are shorter than the autocorrelation time in a stationary pool
+and are not read, three or more levels raise the null above 5 % at 4 chains. R_min = 4 is the least with a usable t: the two-sided 1 % point is 5.84 at ν = 3 and 9.92 at ν = 2, where a transient of one standard deviation could never reach it. The t is scored as the
+normal variable z with z² = (ν - 1/2) ln(1 + t²/ν), the normal score of the t-variable (within 3 % of the normal quantile of the same tail from ν = 3: 1.92 against 1.96 at t = 3.182, 2.51 against 2.576 at t = 5.841), and `slow_excess` is the larger of the two,
+compared with 2.5 as for the other levels; it is `Inf` when every d_c is the same and non-zero (no scatter), and 0 when all are 0. Its null rate on stationary AR(1) chains is 1.3 to 3.9 % for R = 4 to 256 and τ = 1 to 1000 (ADR 0140).
+The power on a shared transient of one standard deviation decaying in a tenth of the run, AR(1) noise of τ = 100, chains of 20000: `plateau` is true in 71 % of series at R = 4, 0.2 % at 16 and 0 % at 64 and 256. With 3 degrees of freedom a matched
+filter cannot do much better at R = 4. The chains are the objects pooled: the accumulator holds the whole blocking hierarchy of each chain
+(deviations, squares, counts, the pending block, the first two blocks and the two sums per level, 6·40 + 2 numbers per chain, no series), `pool!` adds the chains of another accumulator
 as new chains, and `measure!` of `Replicas` hands replica i the hierarchy of chain i and takes it back, so a chain measured in several calls is one chain whose
 blocks span the calls and the estimate of k calls is that of one call over the same samples, to rounding. The pooled level l is derived at read time by merging the
-chains' levels (each in its own shift, then reshifted), and a spread of means of segments of one chain, which are correlated, never enters. Chains of different lengths enter with their n_i. A pooled blocked error is not the reference of the
-score: the maximum over levels of the pooled blocks is 12 to 15 % above the error of the chain means for stationary chains
-(coverage 0.74 to 0.75 against 0.68), a bias that moves the null of the score by more than its own width. When the score
-exceeds 2.5 the error becomes max(blocked, √(T/((R - 1) N))). A ratio of averages is read through the linearised series, whose W_l and T are those
-linear combinations of the W_l and T of a, b and a + b that its variance is. The reference needs blocks of many
-autocorrelation times, since b_l W_l is below σ² until b_l is a few τ. The test therefore runs only when the longest reference block b_top is at least 8
-times the mean over the chains of their inefficiency n/n_eff (b_top ≥ 8·2τ, chains of 512 τ or more), and `chains` is 0 otherwise. The mean, not the largest, so that the rule does not grow stricter with R. The null rate of the score at b_top/(2τ) = 1.6, 3.2, 6.4, 12.8 without the rule:
-R = 4: 5.5, 1.5, 0.5, 0.5 %; R = 16: 8.8, 3.8, 2.2, 0.8 %; R = 64: 37.5, 8.0, 1.0, 0.5 %. With the rule the null is 0.2 to 1.7 % wherever the test runs, up to R = 256 (ADR 0139).
+chains' levels (each in its own shift, then reshifted), and a spread of means of segments of one chain, which are correlated, never enters. Chains of different lengths enter T with their n_i. A ratio of averages is read through the linearised series (a - r b)/b̄, whose
+chain means and first two blocks are the same combination of those of a and b, and whose block variances are those of the combination of a, b and a + b.
 
 Every level accumulates deviations from the first sample, so the variances carry no
 cancellation between a large mean and small fluctuations, and a constant series has the
