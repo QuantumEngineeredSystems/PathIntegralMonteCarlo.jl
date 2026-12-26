@@ -10,6 +10,21 @@ include(joinpath(ARGS[1], "test", "helpers", "references.jl"))
 include(joinpath(ARGS[1], "test", "helpers", "calibration.jl"))
 include(joinpath(ARGS[1], "workloads", "workloads.jl"))
 
+# Each rank is a fresh process, so it checks the boundary before MPI.Init. The test worker cannot:
+# an earlier file on the same worker may have initialised MPI (Carlo's SingleScheduler calls MPI.Init).
+@testset "Boundary checks before MPI.Init" begin
+    @test !MPI.Initialized()
+    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
+    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
+    m = canonical_moves(s1)
+    r = Replicas(s1, m; count = 2)
+    @test_throws ArgumentError thermalise!(r; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+    @test_throws ArgumentError measure!(r, (ThermodynamicEnergy(s1),); steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+    t = Tempering([s1, s2], m)
+    @test_throws ArgumentError thermalise!(t; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+    @test_throws ArgumentError measure!(t, [(ThermodynamicEnergy(s1),), (ThermodynamicEnergy(s2),)]; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+end
+
 MPI.Init()
 comm = MPI.COMM_WORLD
 rank = MPI.Comm_rank(comm)
@@ -186,19 +201,6 @@ MPI.Finalize()
     """
     cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $code`
     @test success(cmd)
-end
-
-@testset "Boundary checks before MPI.Init" begin
-    @test !MPI.Initialized()
-    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
-    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
-    m = canonical_moves(s1)
-    r = Replicas(s1, m; count = 2)
-    @test_throws ArgumentError thermalise!(r; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
-    @test_throws ArgumentError measure!(r, (ThermodynamicEnergy(s1),); steps = 10, executor = MPIEx(MPI.COMM_WORLD))
-    t = Tempering([s1, s2], m)
-    @test_throws ArgumentError thermalise!(t; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
-    @test_throws ArgumentError measure!(t, [(ThermodynamicEnergy(s1),), (ThermodynamicEnergy(s2),)]; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
 end
 
 @testset "MPIEx 4-rank execution" begin
