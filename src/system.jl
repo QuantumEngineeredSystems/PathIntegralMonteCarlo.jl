@@ -518,6 +518,28 @@ function System(
         cache_pairs::Bool = default_cache_pairs(interaction, ensemble, N, β, M, τ),
         cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
+    dim, beads, β, step, L, λ, U = check_system(potential, interaction, action, ensemble, N, seed, dim, β, L, M, τ, λ, initial_extent, cell_slots)
+    n = stored_particles(ensemble, Int(N))
+    coupled = coupled_forces(action, U)
+    b = system_buffers(
+        dim, beads, n, Int(N), β, L, λ, Int128(seed), interacting(U) && cache_pairs, has_bead_terms(U), coupled,
+        interacting(U) && isfinite(interaction_range(U)), interaction_range(U), Int(cell_slots), cell_path,
+    )
+    s = System(
+        dim, beads, β, step, L, λ, potential, U, action, own(ensemble), b.r, b.pot, b.radius, b.pairs, b.next, b.prev,
+        b.state, b.seed, b.rng, b.rng, b.probe, b.work, b.force_cache, b.cells,
+    )
+    initialise_paths!(s, Float64(initial_extent))
+    return s
+end
+
+# The checks of the `System` constructor, which `system_facts` makes too: the plain values, the
+# potential in the box, the interaction prepared at the time step and checked against the box, the
+# action with them. Returns the plain values and the prepared interaction.
+function check_system(
+        potential::AbstractPotential, interaction::AbstractInteraction, action::AbstractAction, ensemble::AbstractEnsemble,
+        N::Integer, seed::Integer, dim::Integer, β::Real, L::Real, M::Integer, τ::Real, λ::Real, initial_extent::Real, cell_slots::Integer,
+    )
     check_particle_number(ensemble, N)
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     dim, β, L, λ = Int(dim), Float64(β), Float64(L), Float64(λ)
@@ -532,18 +554,31 @@ function System(
         throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(L / 2)"))
     check_action(action, potential, U, beads, ensemble)
     check_bead_terms(U, dim)
-    n = stored_particles(ensemble, Int(N))
-    coupled = coupled_forces(action, U)
-    b = system_buffers(
-        dim, beads, n, Int(N), β, L, λ, Int128(seed), interacting(U) && cache_pairs, has_bead_terms(U), coupled,
-        interacting(U) && isfinite(interaction_range(U)), interaction_range(U), Int(cell_slots), cell_path,
+    return dim, beads, β, step, L, λ, U
+end
+
+"""
+    system_facts(potential, interaction = NoInteraction(); N, β, L, M, τ, dim, λ, action, ensemble, seed,
+        initial_extent, cache_pairs, cell_slots, cell_path) -> SystemFacts
+
+The checks of the [`System`](@ref) constructor with the same arguments, without building the system:
+throws the `ArgumentError` that the constructor throws for a combination it refuses, and otherwise
+returns the [`SystemFacts`](@ref) of the system it would build, in the closed sector. The constructor
+makes these checks through the same function before it allocates. `cache_pairs` and `cell_path` are
+accepted so that the keywords of a call to `System` validate unchanged; they are not checked. Placing
+the worldlines is not part of it: a start that cannot be placed is refused only by the constructor.
+"""
+function system_facts(
+        potential::AbstractPotential, interaction::AbstractInteraction = NoInteraction();
+        N::Integer, β::Real, L::Real, M::Integer = 0, τ::Real = 0.0, dim::Integer = 2, λ::Real = 0.5,
+        action::AbstractAction = Primitive(), ensemble::AbstractEnsemble = Canonical(),
+        seed::Integer = 0, initial_extent::Real = min(L / 2, 3 * cloud_size(potential, Float64(λ), Float64(β))),
+        cache_pairs::Bool = false, cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
-    s = System(
-        dim, beads, β, step, L, λ, potential, U, action, own(ensemble), b.r, b.pot, b.radius, b.pairs, b.next, b.prev,
-        b.state, b.seed, b.rng, b.rng, b.probe, b.work, b.force_cache, b.cells,
+    dim, beads, β, step, L, λ, U = check_system(potential, interaction, action, ensemble, N, seed, dim, β, L, M, τ, λ, initial_extent, cell_slots)
+    return SystemFacts(
+        potential, U, action, dim, beads, β, step, L, λ, stored_particles(ensemble, Int(N)), ensemble isa Canonical, Sector.Z, 0,
     )
-    initialise_paths!(s, Float64(initial_extent))
-    return s
 end
 
 # The checks of the plain values of the `System` constructor, and the bead count and time
@@ -645,6 +680,11 @@ values instead of the `System`, so that it is compiled once and not again for ev
 type; `SystemFacts(s)` is the one method of it that is specialised on the type of `s`, and the
 methods on the facts are not inlined into the one-line methods of the `System` that call them
 (docs/architecture/decisions/0146-boundary-facts.md). The types are kept for the messages only.
+
+Every observable constructor has a method that takes the facts in place of the system, with the
+same arguments (and the accumulator of [`per_particle_accumulator`](@ref) where the type of the
+observable depends on the ensemble), and `check_thermalise` takes them too: with the facts of
+[`system_facts`](@ref) a combination is validated without building the system.
 """
 struct SystemFacts
     dim::Int
@@ -691,11 +731,19 @@ end
 
 # Not inlined: the methods of the System that call it stay one call long, and this one is
 # compiled once for each type of system.
-@noinline function SystemFacts(s::System)
-    V, U, A = s.potential, s.interaction, s.action
+@noinline SystemFacts(s::System) = SystemFacts(
+    s.potential, s.interaction, s.action, s.dim, s.M, s.β, s.τ, s.L, s.λ, capacity(s), fixed_particle_number(s),
+    sector(s), state_limit(s.state),
+)
+
+# The facts from the components and the plain values: the traits are evaluated here only.
+function SystemFacts(
+        V::AbstractPotential, U::AbstractInteraction, A::AbstractAction, dim::Int, M::Int, β::Float64, τ::Float64, L::Float64,
+        λ::Float64, capacity::Int, canonical::Bool, sector::Sector.T, worm_limit::Int,
+    )
     return SystemFacts(
-        s.dim, s.M, s.β, s.τ, s.L, s.λ, capacity(s), fixed_particle_number(s), sector(s), state_limit(s.state),
-        typeof(V), V isa NoPotential, is_confining(V), cloud_size(V, s.λ, s.β), has_gradient(V), has_hessian(V),
+        dim, M, β, τ, L, λ, capacity, canonical, sector, worm_limit,
+        typeof(V), V isa NoPotential, is_confining(V), cloud_size(V, λ, β), has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),

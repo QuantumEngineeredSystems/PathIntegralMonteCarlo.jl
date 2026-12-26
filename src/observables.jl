@@ -24,7 +24,13 @@ check_observable(o, ::SystemFacts) = nothing
 per_particle_accumulator_type(::Canonical) = BinningAccumulator
 per_particle_accumulator_type(::GrandCanonical) = RatioAccumulator
 
-"""Accumulator of an estimator ⟨a⟩/⟨b⟩ in ensemble `e`."""
+"""
+    per_particle_accumulator(e::AbstractEnsemble)
+
+A new accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator depends on the particle number, for the
+ensemble `e`: the argument that the methods of `PairDistance`, `PermutationCycles` and
+`WindingSuperfluidFraction` on a [`SystemFacts`](@ref) take, since the type of the observable depends on it.
+"""
 per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e)()
 
 """Add the sample (a, b) to an accumulator of `per_particle_accumulator`."""
@@ -52,6 +58,7 @@ struct ThermodynamicEnergy{A <: BinningAccumulator}
     acc::A
 end
 ThermodynamicEnergy(::System) = ThermodynamicEnergy(BinningAccumulator())
+ThermodynamicEnergy(::SystemFacts) = ThermodynamicEnergy(BinningAccumulator())
 
 """
     VirialEnergy(s)
@@ -1915,11 +1922,10 @@ end
     )
 end
 
-WindingSuperfluidFraction(s::System) = winding_superfluid_fraction(SystemFacts(s), GlobalWinding(), per_particle_accumulator(s.ensemble))
-function WindingSuperfluidFraction(s::System, cells::Cells)
-    f = SystemFacts(s)
-    return winding_superfluid_fraction(f, LocalWinding(f, cells), per_particle_accumulator(s.ensemble))
-end
+WindingSuperfluidFraction(s::System) = WindingSuperfluidFraction(SystemFacts(s), per_particle_accumulator(s.ensemble))
+WindingSuperfluidFraction(s::System, cells::Cells) = WindingSuperfluidFraction(SystemFacts(s), cells, per_particle_accumulator(s.ensemble))
+WindingSuperfluidFraction(f::SystemFacts, acc) = winding_superfluid_fraction(f, GlobalWinding(), acc)
+WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc) = winding_superfluid_fraction(f, LocalWinding(f, cells), acc)
 
 @noinline function winding_superfluid_fraction(facts::SystemFacts, profile, acc)
     f = WindingSuperfluidFraction(zeros(facts.dim), profile, acc)
@@ -3236,13 +3242,15 @@ end
 
 RegionDensityMatrix(s::System, moves::Tuple; regrowths::Integer = 4) =
     RegionDensityMatrix(s, moves, Cells(default_cell_count(s.dim)); regrowths)
-RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4) = region_density_matrix(SystemFacts(s), moves, regions, regrowths)
+RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4) = RegionDensityMatrix(SystemFacts(s), moves, regions; regrowths)
 RegionDensityMatrix(s::System, moves::Tuple, regions::AbstractVector{<:Shell}; regrowths::Integer = 4) =
-    region_density_matrix(SystemFacts(s), moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths)
-function RegionDensityMatrix(s::System, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4)
-    f = SystemFacts(s)
-    return region_density_matrix(f, moves, PreparedOscillator(basis, f), regrowths)
-end
+    RegionDensityMatrix(SystemFacts(s), moves, regions; regrowths)
+RegionDensityMatrix(s::System, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4) = RegionDensityMatrix(SystemFacts(s), moves, basis; regrowths)
+RegionDensityMatrix(f::SystemFacts, moves::Tuple, regions::Cells; regrowths::Integer = 4) = region_density_matrix(f, moves, regions, regrowths)
+RegionDensityMatrix(f::SystemFacts, moves::Tuple, regions::AbstractVector{<:Shell}; regrowths::Integer = 4) =
+    region_density_matrix(f, moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths)
+RegionDensityMatrix(f::SystemFacts, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4) =
+    region_density_matrix(f, moves, PreparedOscillator(basis, f), regrowths)
 
 @noinline function region_density_matrix(f::SystemFacts, moves::Tuple, regions, regrowths::Integer)
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
