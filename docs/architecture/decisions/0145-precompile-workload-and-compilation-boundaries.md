@@ -1,6 +1,6 @@
 # 0145: A small precompile workload, off in the workspace, and compilation boundaries in the driver
 
-Status: proposed
+Status: accepted
 
 ## Context
 
@@ -50,7 +50,16 @@ Warm runtime at the final source (job `h1c_warm_1226224211_209041`, five rounds 
 | contact, N = 2048 | +1.3 % [-4.0, +6.7] | +1.5 % [+0.3, +2.3] |
 | helium, N = 1024 | +1.9 % [-0.1, +7.3] | +1.1 % [+1.1, +4.3] |
 
-The chains of the lattice and of the grand canonical contact are the two medians below -2 %, above the 2 % that the package accepts. Both spread widely from round to round on the branch (the lattice chains at 19.0 to 24.1 thousand steps per second against 20.7 to 22.3 on the base), and five rounds do not settle whether the boundaries of item 3 cost them; until they do, this decision is proposed, not accepted.
+The chains of the lattice and of the grand canonical contact were the two medians below -2 %, with a spread of up to 18 % between rounds. A second job settles them (job `h1d_alt_1227001621_327455`): three trees (base, branch, and the branch without the boundaries of item 3) as servers pinned to one core and one thread, taking 15 rounds in turn; each run is about 2 s and starts from the same saved state, so every run of every tree draws the same chain segment. Change per round against the base, median and quartiles, and the rounds in which the tree was faster:
+
+| | branch | branch without the boundaries |
+|---|---|---|
+| lattice, chains | +1.3 % [-2.2, +1.5], 11/15 | +0.3 % [-0.1, +2.9], 11/15 |
+| grand canonical contact, chains | +0.5 % [-0.2, +1.1], 10/15 | +0.7 % [-1.2, +3.8], 9/15 |
+| lattice, host | +10.6 % [+8.9, +13.7], 15/15 | -7.4 % [-9.3, -6.8], 0/15 |
+| grand canonical contact, host | -2.1 % [-3.0, -0.6], 0/15 | -3.1 % [-4.0, -1.4], 1/15 |
+
+The chains are within 2 % on both trees; the earlier medians were the spread of chain segments that differ from run to run. The lattice host loop is faster because the boundaries compile each of its three moves as a function of its own instead of one sweep loop that holds all three: the tree that differs from the branch only by the boundaries is 16.7 % slower in every round, and the chain is bit-identical (golden gate). The grand canonical contact host loop is 2.1 % slower on the branch and 3.1 % without the boundaries, in every round. The other difference of these trees from the base on that path is `shared_axis` in `link_geometry`, whose optimised code for the contact interaction on bead views is shorter than with `eachindex` of four arrays (547 against 575 instructions, the boxed mismatch message gone) with the same 155 vector operations. The same placement effect moves the lattice host loop of the tree without the boundaries, which runs the code of the base there, 7.4 % below the base, so this loss is not attributed to a change of the executed code.
 
 ## Why two systems and not more or none
 
