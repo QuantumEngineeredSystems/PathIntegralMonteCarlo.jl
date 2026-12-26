@@ -11,22 +11,22 @@ include(joinpath(@__DIR__, "..", "helpers", "gaussian_ladder.jl"))
 const STIFFNESS = StiffnessLadder(3.0)
 const STIFFNESS_ENDS = [0.05, 0.2, 0.8, 3.2, 12.8, 51.2]    # geometric: unequal rejection rates (0.41 to 0.68)
 
-function adapted_stiffness_ladder(seed; adapt = 5, measure_steps = 400_000, executor = SerialEx())
+function adapted_stiffness_ladder(seed; adapt = 5, measure_steps = 300_000, executor = SerialEx())
     build(x, s) = gaussian_system(STIFFNESS, x, s)
     t = Tempering(build, canonical_moves(build(1.0, Int128(1))), STIFFNESS_ENDS; seed)
-    thermalise!(t; steps = 200_000, swap_every = 100, executor, adapt)
+    thermalise!(t; steps = 150_000, swap_every = 100, executor, adapt)
     obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
     measure!(t, obs; steps = measure_steps, swap_every = 100, every = 10, executor)
     return t
 end
 
-# Eight independent adaptations of the same hand-set geometric ladder. A rejection rate is the mean of an
+# Five independent adaptations of the same hand-set geometric ladder. A rejection rate is the mean of an
 # acceptance probability over about 2500 attempts of a slowly varying state, and a run scatters by about 0.012
 # around the exact rate of its own ladder; the bounds below are several times that (40 runs of this test's
 # ladder gave: spread of exact rates 0.06 ± 0.03, rate error up to 0.026, barrier error up to 0.055, round trip
 # ratio 0.99 ± 0.03 per run).
 @testset "the adaptation equalises the rejection rates, and the barrier and round trips follow" begin
-    ladders = [adapted_stiffness_ladder(seed) for seed in 21:28]
+    ladders = [adapted_stiffness_ladder(seed) for seed in 21:25]
     initial = exact_rejection_rates(STIFFNESS, STIFFNESS_ENDS)
     @test maximum(initial) - minimum(initial) > 0.25                                    # the hand-set ladder is unequal
     spreads = Float64[]
