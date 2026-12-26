@@ -21,7 +21,7 @@
 # worm constant and of the swap have their own cells. `PIMC_FULL_MATRIX=1` runs the whole product. The interactions are
 # those of the composition matrix (helpers/matrix.jl): one without a row here is named in `NOT_IN_ORACLE` with its issue.
 # The compile of the cells is the cost, so the cells are split by interaction over the files `system/derivative_matrix_<group>.jl`
-# (`DERIVATIVE_GROUPS`; each file sets `DERIVATIVE_GROUP` from its name and includes this one). The file `extras` holds
+# (`DERIVATIVE_GROUPS`; each file sets `DERIVATIVE_GROUP` from its name and includes this one). The file `d` also holds
 # what belongs to no interaction: the images, the smallest boxes, the unit checks and the completeness of the groups.
 # Limits, stated and not hidden:
 # - The estimators are compared in the Z sector. The package measures observables of closed configurations
@@ -523,7 +523,7 @@ function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_syste
     return nothing
 end
 
-DERIVATIVE_GROUP == :extras && @testset "log_weight of free particles covaries with the scale" begin
+DERIVATIVE_GROUP == :d && @testset "log_weight of free particles covaries with the scale" begin
     # ln W(sX; sL, τ) = ln W(X; L, τ/s²) - d N M ln s without potential and interaction
     s = System(NoPotential(); N = 3, M = 6, β = 1.0, L = 6.0, dim = 2, seed = 3)
     thermalise!(s, canonical_moves(s); steps = 200)
@@ -537,7 +537,7 @@ DERIVATIVE_GROUP == :extras && @testset "log_weight of free particles covaries w
     @test_throws ArgumentError log_weight(s; τ = -1.0)
 end
 
-DERIVATIVE_GROUP == :extras && @testset "copy_configuration! refuses systems that differ" begin
+DERIVATIVE_GROUP == :d && @testset "copy_configuration! refuses systems that differ" begin
     mk(; N = 3, M = 6, L = 6.0, dim = 2, ensemble = Canonical()) =
         System(NoPotential(); N, M, β = 1.0, L, dim, ensemble, seed = 5)
     base = mk()
@@ -618,13 +618,12 @@ refusal_reason(cell, outcome) = for entry in REFUSALS
     startswith(outcome, "refused: " * first(entry)) && (length(entry) == 2 || startswith(cell[1], entry[2])) && return last(entry)
 end
 
-# The interactions of each file. Every interaction of `MATRIX_INTERACTIONS` is in exactly one group (asserted in `extras`).
+# The interactions of each file. Every interaction of `MATRIX_INTERACTIONS` is in exactly one group (asserted in `d`).
 const DERIVATIVE_GROUPS = (
     a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction"),
     b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction"),
     c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)"),
     d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
-    extras = (),
 )
 
 # The interactions of the composition matrix that this file has no row for, each with the issue that owns the row.
@@ -675,7 +674,7 @@ function matrix_cells()
     return filter(in_group, design_cells())
 end
 
-DERIVATIVE_GROUP == :extras && @testset "the cells cover the axes" begin
+DERIVATIVE_GROUP == :d && @testset "the cells cover the axes" begin
     registry = Set(I.name for I in CompositionMatrix.INTERACTIONS)
     mine = Set(spec.name for spec in MATRIX_INTERACTIONS if !startswith(spec.name, "InverseSquareInteraction (3D)"))
     # every interaction of the matrix has a row here or an owner; every row is an interaction of the matrix
@@ -699,7 +698,7 @@ end
     for (spec, pot, (aname, action), (ename, ensemble)) in matrix_cells()
         check_cell!((spec.name, pot.name, aname, ename), spec, pot, action, ensemble)
     end
-    if DERIVATIVE_GROUP == :extras
+    if DERIVATIVE_GROUP == :d
         # the images: a winding worldline in a small box
         let spec = IMAGE_SPEC, pot = POTENTIALS[1]
             check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
