@@ -380,6 +380,7 @@ function rebuilt_rungs(t::Tempering, points::Vector{Float64})
         rung isa eltype(t.systems) ||
             throw(ArgumentError("build returned a $(typeof(rung)) at coordinate $(points[i]) and a $(eltype(t.systems)) before: the rungs must share one concrete type"))
         rungs[i - 1] = carry_over!(rung, t.systems[i])
+        t.systems[i] = rungs[i - 1]
     end
     return rungs
 end
