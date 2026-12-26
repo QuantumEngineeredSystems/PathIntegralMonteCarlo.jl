@@ -399,15 +399,15 @@ end
 Base.length(acc::RatioAccumulator) = length(acc.numerator)
 
 """
-    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, replica_excess, plateau)
+    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
 
 The ratio R = ⟨a⟩/⟨b⟩ of the means, its standard error, its effective sample size, its
-`slow_excess`, `replica_excess` and `plateau`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
+`slow_excess`, `chains`, `replica_excess` and `plateau`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
 [`BinningAccumulator`](@ref). The error is the largest over the levels that hold at least
 32 blocks, and never less than the naive error σ/√n of that series; the effective sample
 size is σ²/error², with σ² the sample variance of the linearised series, so it means what
 it means for a single series, and the tests are those of `estimate` of a
-[`BinningAccumulator`](@ref) applied to it (the squared error of a chain is the combination of those of a, b and a + b).
+[`BinningAccumulator`](@ref) applied to it (the variance of its block means at each level and the spread of its chain means are the combinations of those of a, b and a + b).
 """
 estimate(acc::RatioAccumulator) = delta_method(ratio_terms, acc)
 
@@ -418,7 +418,7 @@ function ratio_terms(ā::Float64, b̄::Float64)
 end
 
 """
-    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, replica_excess, plateau)
+    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
 
 Estimate of a function of the means ⟨a⟩ and ⟨b⟩ of the two series, to first order in their
 errors. `g(ā, b̄)` returns `(value, ca, cb, d)`: the value of the function at the means and
@@ -459,9 +459,9 @@ end
 """
     replica_error(acc::RatioAccumulator) -> Float64
 
-Standard error of the ratio ⟨a⟩/⟨b⟩ from the spread of the pooled chains, to first order:
-√(T/((R - 1) N)) with T the spread of the means of the linearised series (a - R b)/⟨b⟩ over the R chains, as in
-`replica_error` of a [`BinningAccumulator`](@ref), from those of a, b and a + b as in `estimate`. Throws an
+Standard error of the ratio ⟨a⟩/⟨b⟩ from the spread of the pooled chains, to first order: √(T/((R - 1) N)) with T the
+spread of the chain means of the linearised series (a - R b)/⟨b⟩, combined from those of a, b and a + b as the variances are in
+[`estimate`](@ref). Throws an
 `ArgumentError` unless at least two chains were pooled.
 """
 replica_error(acc::RatioAccumulator) = delta_replica_error(ratio_terms, acc)
