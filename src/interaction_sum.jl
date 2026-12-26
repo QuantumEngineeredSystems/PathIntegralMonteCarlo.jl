@@ -134,7 +134,7 @@ has_gradient(S::InteractionSum) = !is_anisotropic(S) && potential_all(has_gradie
 has_hessian(S::InteractionSum) = !is_anisotropic(S) && potential_all(has_hessian, S.terms)
 has_vector_gradient(S::InteractionSum) = is_anisotropic(S) && potential_all(has_force_gradient, S.terms)
 has_force_gradient(S::InteractionSum) = potential_all(has_force_gradient, S.terms)
-pair_gradient(S::InteractionSum, rr) = potential_sum(t -> pair_gradient(t, rr), S.terms)
+pair_gradient(S::InteractionSum, rr) = (gs = potential_sum(t -> pair_gradient(t, rr)^2, S.terms); sign(potential_sum(t -> pair_gradient(t, rr), S.terms)) * sqrt(gs))
 pair_hessian(S::InteractionSum, rr) = potential_sum(t -> pair_hessian(t, rr), S.terms)
 
 @inline vector_value_and_gradient(t::AbstractInteraction, dx, dy, dz, rr) =
