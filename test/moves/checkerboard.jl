@@ -114,7 +114,6 @@ end
     end
     measure!(r, pre_obs; steps = 600, every = 2, executor = ex)
     @test sample_count(pre_obs[1]) == 6 * 300 + 50 * sum(1:6)
-    @test estimate(o[1]).slow_levels > 0
     @test replica_error(o[1]) > 0
     exact = 3 * exact_energy_1(1.0, 8, 2)
     @test abs(estimate(o[1]).mean - exact) < 4 * max(estimate(o[1]).error, replica_error(o[1]))

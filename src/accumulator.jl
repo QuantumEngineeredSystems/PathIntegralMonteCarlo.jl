@@ -164,50 +164,72 @@ function reshift(k::Int, deviations::Float64, squares::Float64, a::Float64, c::F
     return deviations + k * δ, squares + 2δ * deviations + k * δ^2
 end
 
-# One chain as it is read: its samples, shift and total, and the levels of its blocks.
+# The levels of the blocks of one chain, or of all chains together: the samples, shift and total, and the deviations,
+# squares and counts of every level. Held by value, so that reading an estimate allocates nothing.
 struct ChainLevels
     samples::Int
     shift::Float64
     total::Float64
-    deviations::Vector{Float64}
-    squares::Vector{Float64}
-    counts::Vector{Int}
+    deviations::NTuple{NLEVELS, Float64}
+    squares::NTuple{NLEVELS, Float64}
+    counts::NTuple{NLEVELS, Int}
 end
 
-# The chains of `acc` that hold samples, in order.
-function chains_of(acc::BinningAccumulator)
-    out = ChainLevels[]
+function chain_levels(acc::BinningAccumulator, i::Int)
+    return ChainLevels(
+        chain_samples(acc, i), chain_sum(acc, i, SHIFT), chain_sum(acc, i, TOTAL),
+        ntuple(l -> chain_level(acc, i, DEVIATIONS, l), Val(NLEVELS)),
+        ntuple(l -> chain_level(acc, i, SQUARES, l), Val(NLEVELS)),
+        ntuple(l -> Int(chain_level(acc, i, COUNTS, l)), Val(NLEVELS)),
+    )
+end
+
+# The sum of all samples of `acc`.
+function pooled_total(acc::BinningAccumulator)
+    total = 0.0
     for i in 1:nchains(acc)
-        n = chain_samples(acc, i)
-        n > 0 || continue
-        push!(
-            out, ChainLevels(
-                n, chain_sum(acc, i, SHIFT), chain_sum(acc, i, TOTAL),
-                [chain_level(acc, i, DEVIATIONS, l) for l in 1:NLEVELS], [chain_level(acc, i, SQUARES, l) for l in 1:NLEVELS],
-                [Int(chain_level(acc, i, COUNTS, l)) for l in 1:NLEVELS],
-            ),
-        )
+        chain_samples(acc, i) > 0 && (total += chain_sum(acc, i, TOTAL))
     end
-    return out
+    return total
 end
 
-# The levels of the blocks of all `chains` together, every chain taken about the shift of the first, and the
-# sum of the samples.
-function pooled_levels(chains::Vector{ChainLevels})
-    first_chain = first(chains)
-    deviations, squares, counts = copy(first_chain.deviations), copy(first_chain.squares), copy(first_chain.counts)
-    total = first_chain.total
-    for c in Iterators.drop(chains, 1)
-        for level in 1:NLEVELS
-            k = c.counts[level]
-            d, q = reshift(k, c.deviations[level], c.squares[level], c.shift, first_chain.shift)
-            deviations[level] += d
-            squares[level] += q
-            counts[level] += k
-        end
-        total += c.total
+# The first chain of `acc` that holds samples, 0 for none.
+function first_chain(acc::BinningAccumulator)
+    for i in 1:nchains(acc)
+        chain_samples(acc, i) > 0 && return i
     end
-    return ChainLevels(sum(c -> c.samples, chains), first_chain.shift, total, deviations, squares, counts)
+    return 0
+end
+
+# The count (`which = 0`), the sum of deviations (1) or of squares (2) of level `l` of the chains of `acc` from `base` on,
+# every chain taken about `shift`.
+function pooled_moment(acc::BinningAccumulator, base::Int, shift::Float64, l::Int, which::Int)
+    x = 0.0
+    for i in base:nchains(acc)
+        chain_samples(acc, i) > 0 || continue
+        k = chain_level(acc, i, COUNTS, l)
+        d, q = reshift(Int(k), chain_level(acc, i, DEVIATIONS, l), chain_level(acc, i, SQUARES, l), chain_sum(acc, i, SHIFT), shift)
+        x += which == 0 ? k : which == 1 ? d : q
+    end
+    return x
+end
+
+# The levels of the blocks of all chains of `acc` that hold samples, together: every chain taken about the shift of the
+# first, in chain order, and the sum of the samples.
+function pooled_levels(acc::BinningAccumulator)
+    base = first_chain(acc)
+    shift = chain_sum(acc, base, SHIFT)
+    n, total = 0, 0.0
+    for i in base:nchains(acc)
+        k = chain_samples(acc, i)
+        k > 0 || continue
+        n += k
+        total += chain_sum(acc, i, TOTAL)
+    end
+    deviations = ntuple(l -> pooled_moment(acc, base, shift, l, 1), Val(NLEVELS))
+    squares = ntuple(l -> pooled_moment(acc, base, shift, l, 2), Val(NLEVELS))
+    counts = ntuple(l -> Int(pooled_moment(acc, base, shift, l, 0)), Val(NLEVELS))
+    return ChainLevels(n, shift, total, deviations, squares, counts)
 end
 
 # Unbiased variance of the block means of `level`, from the deviations from the first sample.
@@ -221,13 +243,26 @@ end
 # weighted by the samples nᵢ of each chain: T/σ² is a χ²(R - 1) variable for independent chains of equal
 # distribution whose means have variance σ²/nᵢ. The means are taken from the deviations about each chain's shift,
 # so that identical constant chains have the spread 0 exactly.
-function chain_spread(chains::Vector{ChainLevels})
-    isempty(chains) && return 0, 0.0
-    base = first(chains).shift
-    N = sum(c -> c.samples, chains)
-    offsets = [(c.shift - base) + c.deviations[1] / c.samples for c in chains]
-    mean = sum(c.samples * u for (c, u) in zip(chains, offsets)) / N
-    return length(chains), sum(c.samples * (u - mean)^2 for (c, u) in zip(chains, offsets))
+function chain_spread(acc::BinningAccumulator)
+    base = first_chain(acc)
+    base == 0 && return 0, 0.0
+    shift = chain_sum(acc, base, SHIFT)
+    offset(i) = (chain_sum(acc, i, SHIFT) - shift) + chain_level(acc, i, DEVIATIONS, 1) / chain_samples(acc, i)
+    N, weighted, R = 0, 0.0, 0
+    for i in base:nchains(acc)
+        n = chain_samples(acc, i)
+        n > 0 || continue
+        N += n
+        weighted += n * offset(i)
+        R += 1
+    end
+    mean = weighted / N
+    T = 0.0
+    for i in base:nchains(acc)
+        n = chain_samples(acc, i)
+        n > 0 && (T += n * (offset(i) - mean)^2)
+    end
+    return R, T
 end
 
 """
@@ -249,12 +284,12 @@ pooled field by field; its buffers and the moves it refers to are not touched. R
 second call goes on with the same chains.
 """
 function pool!(dest::BinningAccumulator, src::BinningAccumulator)
-    target = findfirst(i -> chain_samples(dest, i) == 0, 1:nchains(dest))
+    dest === src && throw(ArgumentError("cannot pool an accumulator into itself"))
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 || continue
-        i = target === nothing ? nchains(dest) + 1 : target
+        # the first chain of an accumulator that has none is the one `push!` fills
+        i = chain_samples(dest, 1) == 0 ? 1 : nchains(dest) + 1
         copy_chain!(dest, i, src, j)
-        target = findnext(k -> chain_samples(dest, k) == 0, 1:nchains(dest), i)
     end
     return dest
 end
@@ -273,15 +308,14 @@ blocks are longer than the autocorrelation time, to a relative 1/√(2(R - 1)). 
 `ArgumentError` unless at least two chains were pooled.
 """
 function replica_error(acc::BinningAccumulator)
-    chains = chains_of(acc)
-    R, T = chain_spread(chains)
+    R, T = chain_spread(acc)
     R >= 2 || throw(ArgumentError("need at least two pooled chains, have $R"))
-    return sqrt(T / ((R - 1) * sum(c -> c.samples, chains)))
+    return sqrt(T / ((R - 1) * length(acc)))
 end
 
 """
-    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples, slow_excess, slow_levels, chains, replica_excess, plateau)
-    estimate(observable) -> (; mean, error, effective_samples, slow_excess, slow_levels, chains, replica_excess, plateau)
+    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
+    estimate(observable) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
 
 Mean of all samples, its standard error corrected for autocorrelation by blocking, the
 effective sample size, the number of independent samples that error stands for, and five
@@ -356,29 +390,40 @@ A series without fluctuations, such as an exchange fraction that never changed, 
 n_eff = 0, never a perfect measurement.
 """
 function estimate(acc::BinningAccumulator)
-    chains = chains_of(acc)
-    n = sum(c -> c.samples, chains; init = 0)
+    n = length(acc)
     n > 1 || throw(ArgumentError("need at least two samples, have $n"))
-    pooled = pooled_levels(chains)
-    R, T = chain_spread(chains)
+    pooled = pooled_levels(acc)
+    R, T = chain_spread(acc)
     variance = level -> block_variance(pooled, level)
-    inefficiency = () -> maximum(c -> chain_inefficiency(level -> block_variance(c, level), c), chains)
-    return (; mean = pooled.total / n, tested(variance, pooled.counts, R, T, inefficiency)...)
+    return (; mean = pooled.total / n, tested(variance, pooled.counts, R, T, () -> mean_inefficiency(acc))...)
 end
 
 # The statistical inefficiency n/n_eff of one chain from its own blocks: 1 for a chain without fluctuations, and
 # `Inf` for a chain too short to have a variance.
-function chain_inefficiency(variance::F, c::ChainLevels) where {F}
-    c.samples > 1 || return Inf
-    be = blocked_error(variance, c.counts)
-    return be.error > 0 ? c.samples * be.error^2 / variance(1) : 1.0
+function chain_inefficiency(variance::F, counts::NTuple{NLEVELS, Int}, samples::Int) where {F}
+    samples > 1 || return Inf
+    be = blocked_error(variance, counts)
+    return be.error > 0 ? samples * be.error^2 / variance(1) : 1.0
+end
+
+# The mean over the chains of `acc` that hold samples of their inefficiency: not the largest, which grows with the number of
+# chains, since each is read from its own blocks with a noise.
+function mean_inefficiency(acc::BinningAccumulator)
+    total, R = 0.0, 0
+    for i in 1:nchains(acc)
+        chain_samples(acc, i) > 0 || continue
+        c = chain_levels(acc, i)
+        total += chain_inefficiency(level -> block_variance(c, level), c.counts, c.samples)
+        R += 1
+    end
+    return total / R
 end
 
 # The estimate of a series of `N = counts[1]` samples pooled from `R` independent chains whose means have the spread
-# `T` (`chain_spread`) and the largest inefficiency of a chain `inefficiency()`, from the unbiased variance
+# `T` (`chain_spread`) and the mean inefficiency of a chain `inefficiency()`, from the unbiased variance
 # `variance(level)` of its block means at each level, as the named tuple
-# `(; error, effective_samples, slow_excess, slow_levels, chains, replica_excess, plateau)` (see `estimate`).
-function tested(variance::F, counts::AbstractVector{Int}, R::Int, T::Float64, inefficiency::G) where {F, G}
+# `(; error, effective_samples, slow_excess, chains, replica_excess, plateau)` (see `estimate`).
+function tested(variance::F, counts::NTuple{NLEVELS, Int}, R::Int, T::Float64, inefficiency::G) where {F, G}
     be = blocked_error(variance, counts, max(R, 1))
     err, effective_samples = be.error, be.effective_samples
     chains, replica_excess = 0, 0.0
@@ -404,15 +449,14 @@ function tested(variance::F, counts::AbstractVector{Int}, R::Int, T::Float64, in
             end
         end
     end
-    plateau = effective_samples >= MIN_EFFECTIVE_SAMPLES && be.slow_levels > 0 && be.slow_excess <= MAX_EXCESS &&
-        replica_excess <= MAX_EXCESS && (R < MIN_REPLICAS || chains > 0)
-    return (; error = err, effective_samples, be.slow_excess, be.slow_levels, chains, replica_excess, plateau)
+    plateau = effective_samples >= MIN_EFFECTIVE_SAMPLES && be.slow_excess <= MAX_EXCESS && replica_excess <= MAX_EXCESS
+    return (; error = err, effective_samples, be.slow_excess, chains, replica_excess, plateau)
 end
 
 # See `tested`. The degrees of freedom of a level are capped at 31, those of a level of a single chain (see `estimate`).
 # The squared standard error of the mean of the N samples that a level of blocks of b samples reads
 # is variance(level) b/N: the k blocks cover b k ≤ N samples, and k variance(level) alone would overstate it by N/(b k).
-function blocked_error(variance::F, counts::AbstractVector{Int}, R::Int = 1) where {F}
+function blocked_error(variance::F, counts::NTuple{NLEVELS, Int}, R::Int = 1) where {F}
     N = counts[1]
     squared = level -> variance(level) * 2.0^(level - 1) / N
     v₁ = variance(1)
@@ -425,17 +469,16 @@ function blocked_error(variance::F, counts::AbstractVector{Int}, R::Int = 1) whe
         k >= MIN_BLOCKS * R && (plateau = max(plateau, sqrt(squared(level))))
     end
     effective_samples = err > 0 ? v₁ / err^2 : 0.0
-    slow_excess, slow_levels = 0.0, 0
+    slow_excess = 0.0
     if plateau > 0
         for level in 2:length(counts)
             k = counts[level]
             k >= 2R || break
             k < MIN_BLOCKS * R || continue
-            slow_levels += 1
             slow_excess = max(slow_excess, chi_score(squared(level) / plateau^2, min(k - 1, MIN_BLOCKS - 1)))
         end
     end
-    return (; error = err, effective_samples, slow_excess, slow_levels)
+    return (; error = err, effective_samples, slow_excess)
 end
 
 # Wilson-Hilferty normal score of a χ²(ν)/ν variable q.
@@ -476,16 +519,24 @@ function pool!(dest::RatioAccumulator, src::RatioAccumulator)
     return dest
 end
 
-load_chains!(dest::RatioAccumulator, src::RatioAccumulator, first::Int, count::Int) =
-    (foreach(f -> load_chains!(getfield(dest, f), getfield(src, f), first, count), fieldnames(RatioAccumulator)); nothing)
-store_chains!(dest::RatioAccumulator, first::Int, src::RatioAccumulator, count::Int) =
-    (foreach(f -> store_chains!(getfield(dest, f), first, getfield(src, f), count), fieldnames(RatioAccumulator)); nothing)
+function load_chains!(dest::RatioAccumulator, src::RatioAccumulator, first::Int, count::Int)
+    load_chains!(dest.numerator, src.numerator, first, count)
+    load_chains!(dest.denominator, src.denominator, first, count)
+    load_chains!(dest.sum, src.sum, first, count)
+    return nothing
+end
+function store_chains!(dest::RatioAccumulator, first::Int, src::RatioAccumulator, count::Int)
+    store_chains!(dest.numerator, first, src.numerator, count)
+    store_chains!(dest.denominator, first, src.denominator, count)
+    store_chains!(dest.sum, first, src.sum, count)
+    return nothing
+end
 
 """
-    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, slow_levels, chains, replica_excess, plateau)
+    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
 
 The ratio R = ⟨a⟩/⟨b⟩ of the means, its standard error, its effective sample size, its
-`slow_excess`, `slow_levels`, `chains`, `replica_excess` and `plateau`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
+`slow_excess`, `chains`, `replica_excess` and `plateau`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
 [`BinningAccumulator`](@ref). The error is the largest over the levels that hold at least
 32 blocks, and never less than the naive error σ/√n of that series; the effective sample
 size is σ²/error², with σ² the sample variance of the linearised series, so it means what
@@ -500,13 +551,8 @@ function ratio_terms(ā::Float64, b̄::Float64)
     return (ā / b̄, 1.0, -ā / b̄, b̄)
 end
 
-# The three series of a ratio accumulator, pooled over its chains, and the chains one by one.
-function ratio_chains(acc::RatioAccumulator)
-    return chains_of(acc.numerator), chains_of(acc.denominator), chains_of(acc.sum)
-end
-
 """
-    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, slow_levels, chains, replica_excess, plateau)
+    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)
 
 Estimate of a function of the means ⟨a⟩ and ⟨b⟩ of the two series, to first order in their
 errors. `g(ā, b̄)` returns `(value, ca, cb, d)`: the value of the function at the means and
@@ -515,20 +561,26 @@ the error of the value. Throws an `ArgumentError` with fewer than two samples, a
 throws at means where the function is undefined (`ratio_terms` at ⟨b⟩ = 0).
 """
 function delta_method(g::G, acc::RatioAccumulator) where {G}
-    cn, cd, cs = ratio_chains(acc)
-    n = sum(c -> c.samples, cn; init = 0)
+    n = length(acc)
     n > 1 || throw(ArgumentError("need at least two samples, have $n"))
-    pn, pd, ps = pooled_levels(cn), pooled_levels(cd), pooled_levels(cs)
+    pn, pd, ps = pooled_levels(acc.numerator), pooled_levels(acc.denominator), pooled_levels(acc.sum)
     value, ca, cb, d = g(pn.total / n, pd.total / n)
     variance = level -> combine_variances(block_variance(pn, level), block_variance(pd, level), block_variance(ps, level), ca, cb) / d^2
-    R, T = ratio_spread(cn, cd, cs, ca, cb, d)
-    inefficiency = () -> maximum(
-        eachindex(cn)
-    ) do i
-        v = level -> combine_variances(block_variance(cn[i], level), block_variance(cd[i], level), block_variance(cs[i], level), ca, cb) / d^2
-        chain_inefficiency(v, cn[i])
+    R, T = ratio_spread(acc, ca, cb, d)
+    return (; mean = value, tested(variance, pn.counts, R, T, () -> mean_inefficiency(acc, ca, cb, d))...)
+end
+
+# As for a `BinningAccumulator`, of the linearised series (ca·a + cb·b)/d.
+function mean_inefficiency(acc::RatioAccumulator, ca::Float64, cb::Float64, d::Float64)
+    total, R = 0.0, 0
+    for i in 1:nchains(acc.numerator)
+        chain_samples(acc.numerator, i) > 0 || continue
+        cn, cd, cs = chain_levels(acc.numerator, i), chain_levels(acc.denominator, i), chain_levels(acc.sum, i)
+        variance = level -> combine_variances(block_variance(cn, level), block_variance(cd, level), block_variance(cs, level), ca, cb) / d^2
+        total += chain_inefficiency(variance, cn.counts, cn.samples)
+        R += 1
     end
-    return (; mean = value, tested(variance, pn.counts, R, T, inefficiency)...)
+    return total / R
 end
 
 combine_variances(va::Float64, vb::Float64, vsum::Float64, ca::Float64, cb::Float64) =
@@ -546,20 +598,19 @@ replica_error(acc::RatioAccumulator) = delta_replica_error(ratio_terms, acc)
 
 # As `delta_method`, with the spread of the chain means of the series (ca·a + cb·b)/d.
 function delta_replica_error(g::G, acc::RatioAccumulator) where {G}
-    cn, cd, cs = ratio_chains(acc)
-    n = sum(c -> c.samples, cn; init = 0)
-    _, ca, cb, d = g(sum(c -> c.total, cn) / n, sum(c -> c.total, cd) / n)
-    R, T = ratio_spread(cn, cd, cs, ca, cb, d)
+    n = length(acc)
+    _, ca, cb, d = g(pooled_total(acc.numerator) / n, pooled_total(acc.denominator) / n)
+    R, T = ratio_spread(acc, ca, cb, d)
     R >= 2 || throw(ArgumentError("need at least two pooled chains, have $R"))
     return sqrt(T / ((R - 1) * n))
 end
 
 # The number of chains and the spread of the means of the series (ca·a + cb·b)/d over them, from the spreads of
 # a, b and a + b: the means are linear in the series, so T combines as the variances do.
-function ratio_spread(cn, cd, cs, ca::Float64, cb::Float64, d::Float64)
-    R, Ta = chain_spread(cn)
-    Tb = chain_spread(cd)[2]
-    Tsum = chain_spread(cs)[2]
+function ratio_spread(acc::RatioAccumulator, ca::Float64, cb::Float64, d::Float64)
+    R, Ta = chain_spread(acc.numerator)
+    Tb = chain_spread(acc.denominator)[2]
+    Tsum = chain_spread(acc.sum)[2]
     return R, combine_variances(Ta, Tb, Tsum, ca, cb) / d^2
 end
 
@@ -695,6 +746,7 @@ function blocks_at(acc::HistogramAccumulator, length::Int)
 end
 
 function pool!(dest::HistogramAccumulator, src::HistogramAccumulator)
+    dest === src && throw(ArgumentError("cannot pool an accumulator into itself"))
     size(dest.numerators) == size(src.numerators) && size(dest.denominators) == size(src.denominators) ||
         throw(ArgumentError("cannot pool histograms of different shapes"))
     src.state[HIST_SAMPLES] == 0 && return dest

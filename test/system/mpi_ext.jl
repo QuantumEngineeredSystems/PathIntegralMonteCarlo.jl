@@ -29,11 +29,13 @@ function read_out(f, o)
     end
 end
 
-function run_replicas_workload(build, executor; count, steps, seed = 5)
+function run_replicas_workload(build, executor; count, steps, seed = 5, calls = 1)
     s, moves, observables = build(; seed)
     r = Replicas(s, moves; count)
     thermalise!(r; steps, executor)
-    measure!(r, observables; steps, every = 5, executor)
+    for _ in 1:calls
+        measure!(r, observables; steps, every = 5, executor)
+    end
     return map(o -> (sample_count(o), read_out(estimate, o), read_out(distribution, o), read_out(replica_error, o)), observables)
 end
 
@@ -61,6 +63,14 @@ end
                 # the gathered observables hold the chains of the replicas (a gather that drops them has no spread of the means)
                 @test mpi_serial[1][4] isa Float64 && mpi_serial[1][4] > 0
             end
+        end
+        # A second call goes on with the chains of the first, which the gather carries whole (the pending blocks and the chains of the
+        # pool): 200 samples a call leave odd counts at the coarse levels, so a chain that arrives without them changes the estimate
+        for count in (4, 6)
+            serial = run_replicas_workload(WORKLOADS[:pair_N2_M10], SerialEx(); count, steps = 1_000, calls = 2)
+            mpi = run_replicas_workload(WORKLOADS[:pair_N2_M10], MPIEx(comm); count, steps = 1_000, calls = 2)
+            @test isequal(mpi, serial)
+            @test mpi[1][4] isa Float64 && mpi[1][4] > 0
         end
         # Hybrid MPI + ThreadedEx per rank
         build = WORKLOADS[:pair_N2_M10]

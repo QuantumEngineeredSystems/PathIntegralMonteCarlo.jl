@@ -205,7 +205,6 @@ end
             @test isequal(estimate(many[2]), estimate(once[2]))
         end
         e = estimate(once[1])
-        @test e.slow_levels > 0
         # the pool holds four chains however the calls were made: a pool of the same four chains made apart
         @test replica_error(once[1]) > 0
     end

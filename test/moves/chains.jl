@@ -188,7 +188,6 @@ end
         o = calls_on(executor, (3_000, 3_000, 3_000))
         @test sample_count(o[1]) == 6 * 900
         e = estimate(o[1])
-        @test e.slow_levels > 0
         @test replica_error(o[1]) > 0
         # the six chains of nine hundred samples: one more call of the same length adds six chains' worth
         more = calls_on(executor, (3_000, 3_000, 3_000, 3_000))

@@ -117,7 +117,6 @@ wilson_hilferty(q, ν) = (cbrt(q) - (1 - 2 / (9ν))) / sqrt(2 / (9ν))
     ramp = estimated((i, x, rng) -> randn(rng) + 4i / n)
     step = estimated((i, x, rng) -> randn(rng) + (i > n ÷ 2 ? 3.0 : 0.0))
     for e in (transient, ramp, step)
-        @test e.slow_levels > 0
         @test !e.plateau
     end
     slow = estimated((i, x, rng) -> exp(-10 / n) * x + randn(rng))
@@ -202,7 +201,6 @@ end
     @test e.replica_excess ≈ wilson_hilferty(q, R - 1) rtol = 1.0e-8
     # the level of one block per chain (4 blocks) is not one of the levels read: it would score above 0
     @test e.slow_excess == 0
-    @test e.slow_levels > 0
     # the spread is not the error while the score is quiet: the error stays the blocked error of the blocks,
     # that of the same samples as one series
     @test e.error < replica_error(pool)
@@ -254,16 +252,20 @@ end
     between = filter(e -> 100 <= e.effective_samples < 200, es)
     @test length(between) >= 5
     @test !any(e -> e.plateau, between)
-    # 64 chains of 31 samples: too short for a reference, however many samples all of them hold
+    # 64 chains of 31 samples: too short for a reference, however many samples all of them hold: `chains` says that
+    # the test did not run
     e = estimate(pooled_chains(rng, fill(31, 64), 0.0))
     @test e.effective_samples >= 200
     @test e.chains == 0
-    @test !e.plateau
-    # 100 chains of 3 samples: no level with 2R to 32R - 1 blocks, so the slow test did not run, and that is not a pass
-    e = estimate(pooled_chains(rng, fill(3, 100), 0.0))
+    # a between-chain test that did not run does not veto `plateau`, as for 2 or 3 chains: 4 chains of 100 samples of a
+    # period-2 series, 400 effective samples, no slow level above 0
+    alternating = Binning()
+    foreach(_ -> pool!(alternating, binned([(-1.0)^i for i in 1:100])), 1:4)
+    e = estimate(alternating)
+    @test e.chains == 0
     @test e.effective_samples >= 200
-    @test e.slow_levels == 0
-    @test !e.plateau
+    @test e.slow_excess <= 2.5
+    @test e.plateau
 end
 
 @testset "The between-chain test reports whether it ran" begin
@@ -286,16 +288,14 @@ end
     # an unspread constant is not a failure of the test
     e = estimate(pooled_chains(rng, fill(2_000, 4), 0.0; series = (rng, n, ϕ) -> fill(1.0, n)))
     @test e.replica_excess == 0
-    # a chain of one sample has no error of its own: the test does not run, and the pool is not on a plateau
+    # a chain of one sample has no error of its own: the test does not run
     short = Binning()
     foreach(n -> pool!(short, binned(chain_series(rng, n, 0.5))), (4_000, 1, 4_000, 4_000))
     e = estimate(short)
     @test e.chains == 0
-    @test !e.plateau
     # chains too short for the reference: 4 chains of 30 samples
     e = estimate(pooled_chains(rng, [30, 30, 30, 30], 0.5))
     @test e.chains == 0
-    @test !e.plateau
     # the reference rests on blocks much longer than the autocorrelation time of each chain: 4 chains of
     # 20000 samples of τ = 100 (about 200 τ) are not read, the same chains of 400000 samples are
     @test estimate(pooled_chains(rng, fill(20_000, 4), exp(-1 / 100))).chains == 0
@@ -305,6 +305,19 @@ end
     pool = Binning()
     foreach(h -> pool!(pool, h), halves)
     @test estimate(pool).chains == 4
+    # an accumulator is not pooled into itself, which would double its chains
+    @test_throws ArgumentError pool!(pool, pool)
+    # the chain that `push!` fills is the first one: a chain pooled into an accumulator without samples is that chain,
+    # and a sample pushed afterwards goes on with it
+    chain = chain_series(rng, 3_000, 0.5)
+    pooled_one = pool!(Binning(), binned(chain))
+    push!(pooled_one, 0.25)
+    @test isequal(estimate(pooled_one), estimate(binned([chain; 0.25])))
+    # a chain after the first is a new chain, and one without samples is not a chain
+    @test estimate(pool!(pool!(Binning(), binned(chain)), Binning())).chains == 0
+    two = pool!(pool!(Binning(), binned(chain)), binned(chain_series(rng, 3_000, 0.5)))
+    @test length(two) == 6_000
+    @test replica_error(two) > 0
     # the empty accumulator pools nothing and a pool is emptied
     @test PathIntegralMonteCarlo.empty!(pool) === pool
     @test length(pool) == 0
@@ -341,7 +354,6 @@ end
         push!(numerator, 1.0 + x)
     end
     r, a = estimate(ratio), estimate(numerator)
-    @test keys(r) == (:mean, :error, :effective_samples, :slow_excess, :slow_levels, :chains, :replica_excess, :plateau)
     @test r.mean ≈ a.mean / 4 rtol = 1.0e-12
     @test r.error ≈ a.error / 4 rtol = 1.0e-8
     @test r.effective_samples ≈ a.effective_samples rtol = 1.0e-8

@@ -65,7 +65,6 @@ end
     end
     for (k, β) in enumerate(betas)
         @test sample_count(obs[k][1]) == L * 600
-        @test estimate(obs[k][1]).slow_levels > 0
         @test replica_error(obs[k][1]) > 0
     end
 end
