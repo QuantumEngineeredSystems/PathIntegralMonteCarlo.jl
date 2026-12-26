@@ -7,38 +7,116 @@ const FloatRef = typeof(Ref(0.0))
 # Above this threshold `System` defaults to `cache_pairs = false` so memory stays O(N M).
 const PAIR_CACHE_MAX_BYTES = 2_097_152
 
-# Upper bound on the number of cells in `CellList.head` (512 KiB of Ints).
+# Upper bound on the number of cells of a `CellList` (512 KiB of Ints).
 const MAX_CELLS = 65_536
 
 """
-Periodic linked cell list over worldline centre beads for short-range interactions
-(`pruned(s)` in 1 to 3 dimensions), owned by one [`System`](@ref). Empty (`ncells == 0`)
-when pruning is inactive, `dim > 3`, or fewer than four cells fit per axis.
-The array types are parameters so that a chain of a batch holds views into the batch's storage
-and a batch holds batched device or host arrays.
+    CellPath
+
+How the queries of a [`System`](@ref) choose between the cell list and the scan over all worldlines:
+`Auto` decides each query by its cost ([`cell_window`](@ref PathIntegralMonteCarlo.cell_window)),
+`Cells` reads the cells whenever they are ready, and `Scan` never reads them. The answer of a query is
+the same in all three; only the time differs, which is what a test uses to pin either path.
 """
-struct CellList{Z <: AbstractArray{Int}, R}
+@enumx CellPath Auto Cells Scan
+
+"""
+    QueryKind
+
+The kinds of query counted by [`query_paths`](@ref): the near list of a move (`Near`), the partner
+candidates of `Permute` and `Swap` (`Partner`), the partner search of `EventChainDisplace` (`Slab`),
+and the worldline-pair sweep of `PairDistance` and `PairCorrelation` (`Pairs`).
+"""
+@enumx QueryKind Near Partner Slab Pairs
+
+"""
+Periodic cell list over worldline centre beads for short-range interactions (`pruned(s)` in 1
+to 3 dimensions), owned by one [`System`](@ref). Empty (`ncells == 0`) when pruning is
+inactive, `dim > 3`, or fewer than four cells fit per axis.
+
+Every cell owns the same number of slots, `length(label) ÷ length(occupancy)`. Slot k of cell
+`idx` sits at position `(idx - 1) * slots + k`, and the slots `1:occupancy[idx]` hold the label,
+the centre bead (`dim` consecutive entries of `centre`) and the worldline bound of the
+worldlines in that cell, so a query reads contiguous memory. A worldline that changes cell is
+swap-removed and appended, and its centre and bound are patched in place on every write, both
+in O(1).
+
+A cell that is full when a worldline enters it does not truncate: the worldline is counted in
+`spilled`, `cells_ready` is false, and every query takes the exact scan, so every answer stays
+exact at the moment it is given. `fit_cells!` gives the cells room for the fullest one, and is
+called where a run begins and between its chunks, never inside a step; after each step of a loop that
+steps the system, `refit_cells!` stores again the spilled worldlines whose cell has room. The array types are
+parameters so that a chain of a batch holds views into the batch's storage; a view cannot grow,
+and a batch is built with the slots of its fullest replica.
+"""
+struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     ncells::Int            # cells per axis (0 when inactive)
     inv_cell::Float64      # ncells / L (0.0 when inactive)
-    head::Z                # ncells^dim: first particle in each cell, 0 if empty
-    prev::Z                # capacity: previous particle in its cell's list, 0 if head
-    next::Z                # capacity: next particle in its cell's list, 0 if tail
+    occupancy::Z           # ncells^dim: worldlines stored in each cell
+    label::Z               # ncells^dim * slots: the worldline in each slot
+    centre::F              # dim * ncells^dim * slots: centre bead of the worldline in each slot
+    radius::F              # ncells^dim * slots: worldline bound of the worldline in each slot
+    cell_radius::F         # ncells^dim: largest bound among the worldlines stored in each cell, 0 when empty
     cell::Z                # capacity: 1-based linear cell index of particle p, 0 if absent
+    slot::Z                # capacity: slot position of p within its cell, 0 if absent or spilled
     max_radius::R          # 0-d cell (Ref(0.0) or view): exact maximum of s.radius[1:N]
+    spilled::O             # 0-d cell (Ref(0) or view): worldlines whose cell was full, not stored
+    freed::O               # 0-d cell (Ref(0) or view): 1 when a stored worldline left its cell since the last refit, so that a spilled one may fit
+    pinned::Bool           # the slots were set by the user and `fit_cells!` does not change them
+    paths::Z               # 2 * length(QueryKind): queries answered by the scan and by the cells, per kind
+    path::CellPath.T       # the choice of path of the queries
 end
 
-function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64)
-    if !is_pruned || !(1 <= dim <= 3) || n < 1
-        return CellList(0, 0.0, Int[], Int[], Int[], Int[], Ref(0.0))
+# Expected number of cells over their slots in a uniform gas that the default slots allow.
+const OVERFULL_CELLS = 1.0e-3
+
+"""
+    default_slots(n::Int, cells::Int) -> Int
+
+Slots per cell of the cell list for `n ≥ 1` worldlines in `cells` cells: the least `s` with
+`cells * P(X > s) ≤ 10⁻³` for a Poisson count `X` of mean `n / cells`. This union bound over the cells makes
+the expected number of overfull cells of a uniform gas at most 10⁻³ whatever the number of cells; a rule per
+cell (mean plus four standard deviations plus two) leaves 0.016 overfull cells per configuration at the
+contact gas with N = 4096 (7225 cells) and 0.67 at N = 65536 (65536 cells). `System(...; cell_slots)` sets the
+count instead.
+"""
+function default_slots(n::Int, cells::Int)
+    mean = n / cells
+    logp = -mean
+    cdf = exp(logp)
+    k = 0
+    while cells * (1 - cdf) > OVERFULL_CELLS
+        k += 1
+        logp += log(mean) - log(k)
+        cdf += exp(logp)
     end
+    return k
+end
+
+# The slots after a rebuild that found `need` worldlines in one cell: half again.
+grown_slots(need::Int) = need + need ÷ 2 + 1
+
+function empty_cells()
+    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
+end
+
+function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int, path::CellPath.T)
+    (!is_pruned || !(1 <= dim <= 3) || n < 1) && return empty_cells()
     cell_width = max(rcut, sqrt(2 * λ * β))
     max_by_count = floor(Int, min(MAX_CELLS, 4 * n)^(1 / dim))
     ncells = min(floor(Int, L / cell_width), max_by_count)
-    if ncells < 4
-        return CellList(0, 0.0, Int[], Int[], Int[], Int[], Ref(0.0))
-    end
-    return CellList(ncells, ncells / L, zeros(Int, ncells^dim), zeros(Int, n), zeros(Int, n), zeros(Int, n), Ref(0.0))
+    ncells < 4 && return empty_cells()
+    cells = ncells^dim
+    nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
+    return CellList(
+        ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
+        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
+    )
 end
+
+"""Slots per cell of `cl`."""
+@inline cell_slots(cl::CellList) = length(cl.label) ÷ length(cl.occupancy)
+
 """
 Scratch buffers owned by one [`System`](@ref); never shared between systems or tasks. N in
 the sizes below is the number of stored worldlines, the capacity of a grand-canonical system.
@@ -62,7 +140,7 @@ struct Workspace{
     pot_b::F1         # M: external potential along proposed chain B
     moved_cycle::F3   # dim × M × N: beads of the shifted cycle, wrapped into the box
     pot_cycle::F2     # M × N: external potential of the shifted cycle
-    near::Z           # N: particles that may interact with the moved window, ascending, see mark_near!
+    near::Z           # N + 1: particles that may interact with the moved window, ascending, see mark_near!; the spare entry is written by the branch-free append of the cell queries
     nnear::C          # a cell holding the number of them, the first nnear entries of near
     proposals::C      # a cell counting the plans that propose! has staged and accept! and reject! have finished, see Plan
     partners::Z2      # N × N: column c lists the partners of cycle member c that Displace evaluated
@@ -112,7 +190,7 @@ ForceCache(dim::Int, M::Int, N::Int, coupled::Bool) =
 # count changes (see mark_near!).
 Workspace(dim::Int, M::Int, N::Int, cached::Bool, beaded::Bool, coupled::Bool) = Workspace(
     zeros(dim, M + 1), zeros(dim, M), zeros(dim, M + 1), zeros(dim, M), zeros(dim), zeros(dim),
-    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:N), Ref(N), Ref(0),
+    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:(N + 1)), Ref(N), Ref(0),
     cached ? zeros(Int, N, N) : zeros(Int, 0, 0), zeros(Int, N),
     cached ? zeros(N, M, N) : zeros(0, 0, 0), zeros(M),
     zeros(max(N, M)), zeros(N), (zeros(max(N, M)), zeros(max(N, M)), zeros(max(N, M))),
@@ -265,7 +343,7 @@ struct NoProbe end
 
 """
     System(potential, interaction = NoInteraction(); N, β, M or τ, L, dim = 2, λ = 0.5,
-           action = Primitive(), ensemble = Canonical(), seed, initial_extent, cache_pairs)
+           action = Primitive(), ensemble = Canonical(), seed, initial_extent, cache_pairs, cell_slots = 0, cell_path = CellPath.Auto)
 
 `N` bosons, each a closed imaginary-time worldline of `M` beads at inverse temperature `β`,
 in the periodic box [-L/2, L/2)^dim of side `L`. `λ = ħ²/2m` sets the kinetic scale, and
@@ -295,7 +373,17 @@ pair link of zero weight, such as ordered worldlines closer than a finite core, 
 `ArgumentError`. By
 default `initial_extent` is three thermal cloud sizes of the potential
 ([`cloud_size`](@ref PathIntegralMonteCarlo.cloud_size)) and the whole box for a potential that does not
-confine. A compact start matters for a trap in a large
+confine. `cell_slots` sets the room of each cell of the neighbour cell list (finite-range interactions in one to
+three dimensions): `0` plans it from the mean occupancy and lets `thermalise!`, `measure!` and
+`to_sector!` give the cells room when one fills (ADR 0127); a positive count pins it, which bounds the
+memory of the list. A cell that fills beyond its slots is not an error either way: the queries scan
+while `spilled_worldlines` is positive, and answer exactly the same. `cell_path` ([`CellPath`](@ref
+PathIntegralMonteCarlo.CellPath)) pins the choice between cells and scan of every query, which a
+test uses to compare the two; `query_paths` reports how the queries were answered. Every move makes the
+same chain on every path except [`EventChainDisplace`](@ref): its budgets come from one sequential
+stream, so the order in which the slabs and the scan visit the candidates changes the chain (each path
+is a valid chain; issue #348 keys the budgets by candidate).
+A compact start matters for a trap in a large
 box: particles placed on opposite sides are close through the periodic boundary, and a pair
 potential that grows with distance can hold them there. For two particles in
 `HarmonicTrap(k)` with `HarmonicInteraction(κ)` this is a local minimum of the potential energy
@@ -428,7 +516,9 @@ function System(
         seed::Integer = rand(RandomDevice(), UInt64),
         initial_extent::Real = min(L / 2, 3 * cloud_size(potential, Float64(λ), Float64(β))),
         cache_pairs::Bool = default_cache_pairs(interaction, ensemble, N, β, M, τ),
+        cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
+    cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
     check_particle_number(ensemble, N)
     0 < β < Inf && 0 < L < Inf && 0 < λ < Inf || throw(ArgumentError("β, L and λ must be positive and finite"))
     beads = bead_count(β, M, τ)
@@ -462,7 +552,7 @@ function System(
         zeros(dim, beads, n), zeros(beads, n), zeros(n), cached ? zeros(n, n, beads) : zeros(0, 0, 0), collect(1:n), collect(1:n),
         IntegerState(Int(N), sweep_steps(Int(N), beads)), seed_words(Int128(seed)), rng, rng, BinningAccumulator(), Workspace(Int(dim), beads, n, cached, has_bead_terms(U), coupled_forces(action, U)),
         ForceCache(Int(dim), beads, n, coupled_forces(action, U)),
-        CellList(Int(dim), Float64(L), n, is_pruned, interaction_range(U), Float64(λ), Float64(β)),
+        CellList(Int(dim), Float64(L), n, is_pruned, interaction_range(U), Float64(λ), Float64(β), Int(cell_slots), cell_path),
     )
     initialise_paths!(s, Float64(initial_extent))
     return s
@@ -513,7 +603,7 @@ function reseeded(s::System, β::Float64, seed::Int128)
         s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
         duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), duplicate(s.state),
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
-        CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β),
+        CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
     )
     refresh_caches!(copy_s)
     return copy_s
@@ -799,16 +889,12 @@ function slice_forces!(s::System)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
             for d in 1:s.dim
-                Δ = min_image(x[d, p] - x[d, q], s.L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s.interaction, rr)
-            for d in 1:s.dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end
@@ -982,23 +1068,21 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         end
     end
     now && potential_and_gradient!(g, s.potential, x)
+    xp = view(xs, :, p)
     @inbounds for q in 1:n
         (q == p || !present[q]) && continue
-        ro, rn = 0.0, 0.0
+        # the force on q from p is the pair gradient at x_q - x_p, the separation at its minimum image
+        xq = view(xs, :, q)
+        Δo, Δn = Separation(xq, xp, L), Separation(xq, x, L)
+        ho = was ? pair_gradient_vec(U, Δo, squared_norm(Δo)) : zero_gradient(U)
+        hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
-            ro += min_image(xs[d, q] - xs[d, p], L)^2
-            rn += min_image(xs[d, q] - x[d], L)^2
-        end
-        uo = was ? pair_gradient(U, ro) : 0.0
-        un = now ? pair_gradient(U, rn) : 0.0
-        for d in 1:dim
-            # the force on q from p is u (x_q - x_p), the separation at its minimum image
-            Δq = min_image(xs[d, q] - x[d], L)
             Fold = F[d, q]
-            Fnew = Fold - uo * min_image(xs[d, q] - xs[d, p], L) + un * Δq
+            fn = gradient_component(hn, Δn, d)
+            Fnew = Fold - gradient_component(ho, Δo, d) + fn
             F[d, q] = Fnew
             Δ += Fnew^2 - Fold^2
-            g[d] -= un * Δq
+            g[d] -= fn
         end
     end
     @inbounds for d in 1:dim
@@ -1224,8 +1308,14 @@ end
 """Whether the dense N x N x M pair-action cache is allocated."""
 pair_cached(s::System) = !isempty(s.pairs)
 
-"""Whether the linked cell list over worldline centre beads is active."""
+"""Whether the cell list over worldline centre beads is active."""
 cells_active(s::System) = s.cells.ncells > 0
+
+"""
+Whether the queries may read the cell list: it is active and holds every worldline, which
+fails only after a cell was full (see `CellList`); the queries then scan instead.
+"""
+cells_ready(s::System) = cells_active(s) && s.cells.spilled[] == 0
 
 """
 Whether pair pruning is active: the interaction has a finite range, so worldline bounds are
@@ -1741,7 +1831,7 @@ end
 
 """
 Largest sum, over the present beads of the trial slice, of the magnitudes of the terms of one
-bead's total force: the trap gradient and each pair gradient times its separation. The rounding
+bead's total force: the trap gradient and the magnitude of each pair gradient. The rounding
 of a force updated term by term is a multiple of the machine epsilon of this scale, whatever the
 size of the total.
 """
@@ -1755,8 +1845,9 @@ function force_term_scale(s::System)
         magnitude = sqrt(sum(abs2, g))
         for q in 1:n
             (q == p || !present[q]) && continue
-            rr = sum(d -> min_image(x[d, p] - x[d, q], s.L)^2, 1:s.dim)
-            magnitude += abs(pair_gradient(s.interaction, rr)) * sqrt(rr)
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
+            magnitude += sqrt(sum(d -> gradient_component(h, Δv, d)^2, 1:s.dim))
         end
         scale = max(scale, magnitude)
     end
@@ -1777,10 +1868,11 @@ const POTENTIAL_CACHE_RTOL = 1.0e-12
 end
 
 # ---------------------------------------------------------------------------------------------
-# Worldline bounds and linked cell-list ownership (mutations & invariants).
+# Worldline bounds and cell-list ownership (mutations & invariants).
 
 # The relative margin covers rounding in the bound; skipped terms must be exact zeros.
-@inline beyond_range(s::System, gap::Float64) = gap > interaction_range(s.interaction) * (1 + 1.0e-9)
+@inline range_threshold(s::System) = interaction_range(s.interaction) * (1 + 1.0e-9)
+@inline beyond_range(s::System, gap::Float64) = gap > range_threshold(s)
 
 @inline torus_distance(s::System, x::AbstractVector{Float64}, y::AbstractVector{Float64}) =
     sqrt(squared_distance(x, y, s.L))
@@ -1819,55 +1911,130 @@ end
     end
 end
 
-@inline function cell_insert!(cl::CellList, p::Int, idx::Int)
-    # bounds: idx ∈ 1:ncells^dim and p ∈ 1:capacity
+# Append worldline p, with the centre bead and bound it has now, to cell idx, or count it as
+# spilled when the cell is full.
+@inline function cell_insert!(s::System, p::Int, idx::Int)
+    cl = s.cells
+    jc = centre_slice(s)
+    # bounds: idx ∈ 1:ncells^dim, p ∈ 1:capacity, and the slot k ≤ slots lies in the arrays of
+    # ncells^dim * slots slots (dim entries per slot of centre)
     @inbounds begin
-        h = cl.head[idx]
-        cl.prev[p] = 0
-        cl.next[p] = h
-        h != 0 && (cl.prev[h] = p)
-        cl.head[idx] = p
         cl.cell[p] = idx
+        k = cl.occupancy[idx] + 1
+        slots = cell_slots(cl)
+        if k > slots
+            cl.slot[p] = 0
+            cl.spilled[] += 1
+        else
+            cl.occupancy[idx] = k
+            cl.slot[p] = k
+            g = (idx - 1) * slots + k
+            cl.label[g] = p
+            cl.radius[g] = s.radius[p]
+            cl.cell_radius[idx] = max(cl.cell_radius[idx], s.radius[p])
+            for d in 1:s.dim
+                cl.centre[(g - 1) * s.dim + d] = s.r[d, jc, p]
+            end
+        end
     end
     return nothing
 end
 
-@inline function cell_remove!(cl::CellList, p::Int)
-    # bounds: p ∈ 1:capacity and cl.cell[p] ∈ 0:ncells^dim
+# The largest bound among the worldlines stored in cell idx.
+@inline function refresh_cell_radius!(cl::CellList, idx::Int)
+    # bounds: idx ∈ 1:ncells^dim and the slots (idx - 1) * slots + 1:occupancy[idx] are in the arrays
+    @inbounds begin
+        base = (idx - 1) * cell_slots(cl)
+        m = 0.0
+        for g in (base + 1):(base + cl.occupancy[idx])
+            m = max(m, cl.radius[g])
+        end
+        cl.cell_radius[idx] = m
+    end
+    return nothing
+end
+
+# Remove worldline p from its cell: the last worldline of the cell takes its slot.
+@inline function cell_remove!(s::System, p::Int)
+    cl = s.cells
+    # bounds: p ∈ 1:capacity, cl.cell[p] ∈ 0:ncells^dim, and the slots kept are in 1:slots
     @inbounds begin
         idx = cl.cell[p]
         idx == 0 && return nothing
-        pr = cl.prev[p]
-        nx = cl.next[p]
-        if pr != 0
-            cl.next[pr] = nx
+        k = cl.slot[p]
+        if k == 0
+            cl.spilled[] -= 1
         else
-            cl.head[idx] = nx
+            slots = cell_slots(cl)
+            n = cl.occupancy[idx]
+            leaving = cl.radius[(idx - 1) * slots + k]
+            if k != n
+                g, h = (idx - 1) * slots + k, (idx - 1) * slots + n
+                q = cl.label[h]
+                cl.label[g] = q
+                cl.radius[g] = cl.radius[h]
+                for d in 1:s.dim
+                    cl.centre[(g - 1) * s.dim + d] = cl.centre[(h - 1) * s.dim + d]
+                end
+                cl.slot[q] = k
+            end
+            cl.occupancy[idx] = n - 1
+            cl.freed[] = 1
+            # the bound of the cell falls only when the worldline that left held it
+            leaving >= cl.cell_radius[idx] && refresh_cell_radius!(cl, idx)
         end
-        nx != 0 && (cl.prev[nx] = pr)
-        cl.prev[p] = 0
-        cl.next[p] = 0
         cl.cell[p] = 0
+        cl.slot[p] = 0
     end
     return nothing
 end
 
+# Bring the cell list in step with a write of the centre bead or the bound of worldline p.
 function cell_update!(s::System, p::Int)
     cl = s.cells
-    new_idx = cell_index(s, view(s.r, :, centre_slice(s), p))
-    @inbounds cl.cell[p] == new_idx && return nothing # bounds: p ∈ 1:capacity
-    cell_remove!(cl, p)
-    cell_insert!(cl, p, new_idx)
+    jc = centre_slice(s)
+    new_idx = cell_index(s, view(s.r, :, jc, p))
+    @inbounds if cl.cell[p] == new_idx # bounds: p ∈ 1:capacity
+        k = cl.slot[p]
+        if k != 0
+            g = (new_idx - 1) * cell_slots(cl) + k
+            # a write of other beads leaves the centre bead and the bound as they were: store what changed
+            for d in 1:s.dim
+                c = s.r[d, jc, p]
+                cl.centre[(g - 1) * s.dim + d] !== c && (cl.centre[(g - 1) * s.dim + d] = c)
+            end
+            old, r = cl.radius[g], s.radius[p]
+            if r !== old
+                cl.radius[g] = r
+                # the bound of the cell rises with the worldline, and falls only when it held the bound
+                if r >= old
+                    cl.cell_radius[new_idx] = max(cl.cell_radius[new_idx], r)
+                elseif old >= cl.cell_radius[new_idx]
+                    refresh_cell_radius!(cl, new_idx)
+                end
+            end
+        end
+        return nothing
+    end
+    cell_remove!(s, p)
+    cell_insert!(s, p, new_idx)
     return nothing
 end
 
+# Particle `last` takes the label p after p has left: its slot, centre and bound stay as they are.
 function cell_relabel_last!(s::System, p::Int, last::Int)
     cl = s.cells
-    cell_remove!(cl, p)
+    cell_remove!(s, p)
     if p != last
-        @inbounds idx = cl.cell[last] # bounds: last ∈ 1:capacity
-        cell_remove!(cl, last)
-        idx != 0 && cell_insert!(cl, p, idx)
+        # bounds: p, last ∈ 1:capacity, and the slot of last is in 1:slots
+        @inbounds begin
+            idx, k = cl.cell[last], cl.slot[last]
+            if idx != 0 && k != 0
+                cl.label[(idx - 1) * cell_slots(cl) + k] = p
+            end
+            cl.cell[p], cl.slot[p] = idx, k
+            cl.cell[last], cl.slot[last] = 0, 0
+        end
     end
     return nothing
 end
@@ -1886,31 +2053,36 @@ function check_cells_invariants(s::System)
     cl = s.cells
     N = nparticles(s)
     jc = centre_slice(s)
+    slots = cell_slots(cl)
     expected_max = N == 0 ? 0.0 : maximum(view(s.radius, 1:N))
     cl.max_radius[] === expected_max || error("cell list max_radius $(cl.max_radius[]) does not match maximum worldline bound $expected_max")
+    stored = spilled = 0
     for p in 1:N
-        expected_cell = cell_index(s, view(s.r, :, jc, p))
-        cl.cell[p] == expected_cell || error("particle $p is in cell $(cl.cell[p]), expected $expected_cell")
-    end
-    for p in (N + 1):capacity(s)
-        (cl.cell[p] == 0 && cl.prev[p] == 0 && cl.next[p] == 0) ||
-            error("unused particle slot $p has stale cell-list links")
-    end
-    seen = 0
-    for idx in eachindex(cl.head)
-        prev_p = 0
-        p = cl.head[idx]
-        while p != 0
-            seen += 1
-            seen <= N || error("cell list contains more than N = $N entries (cycle or duplicate)")
-            1 <= p <= N || error("cell $idx references absent particle $p")
-            cl.cell[p] == idx || error("particle $p in cell $idx records cell $(cl.cell[p])")
-            cl.prev[p] == prev_p || error("particle $p in cell $idx has prev $(cl.prev[p]), expected $prev_p")
-            prev_p = p
-            p = cl.next[p]
+        idx = cell_index(s, view(s.r, :, jc, p))
+        cl.cell[p] == idx || error("particle $p is in cell $(cl.cell[p]), expected $idx")
+        k = cl.slot[p]
+        if k == 0
+            spilled += 1
+        else
+            1 <= k <= cl.occupancy[idx] || error("particle $p has slot $k outside the $(cl.occupancy[idx]) occupied slots of cell $idx")
+            g = (idx - 1) * slots + k
+            cl.label[g] == p || error("slot $k of cell $idx holds $(cl.label[g]), expected particle $p")
+            cl.radius[g] === s.radius[p] || error("slot of particle $p holds a stale worldline bound")
+            all(d -> cl.centre[(g - 1) * s.dim + d] === s.r[d, jc, p], 1:s.dim) || error("slot of particle $p holds a stale centre bead")
         end
     end
-    seen == N || error("cell list contains $seen particles, expected N = $N")
+    for p in (N + 1):capacity(s)
+        (cl.cell[p] == 0 && cl.slot[p] == 0) || error("unused particle slot $p has a stale cell entry")
+    end
+    for idx in eachindex(cl.occupancy)
+        0 <= cl.occupancy[idx] <= slots || error("cell $idx holds $(cl.occupancy[idx]) worldlines in $slots slots")
+        base = (idx - 1) * slots
+        cl.cell_radius[idx] === maximum(view(cl.radius, (base + 1):(base + cl.occupancy[idx])); init = 0.0) ||
+            error("cell $idx holds a stale largest worldline bound")
+        stored += cl.occupancy[idx]
+    end
+    cl.spilled[] == spilled || error("cell list counts $(cl.spilled[]) spilled worldlines, expected $spilled")
+    stored + spilled == N || error("cell list holds $stored stored and $spilled spilled worldlines, expected N = $N")
     return nothing
 end
 
@@ -1932,46 +2104,112 @@ function refresh_potential!(s::System)
     return nothing
 end
 
-function rebuild_cell_links!(s::System)
+cells_growable(cl::CellList{<:Vector{Int}, <:Vector{Float64}}) = !cl.pinned
+cells_growable(::CellList) = false
+
+function grow_cells!(cl::CellList{<:Vector{Int}, <:Vector{Float64}}, dim::Int, slots::Int)
+    nslots = length(cl.occupancy) * slots
+    resize!(cl.label, nslots)
+    resize!(cl.centre, dim * nslots)
+    resize!(cl.radius, nslots)
+    return nothing
+end
+
+"""
+Rebuild the cell list from the centre beads and bounds in `s.r` and `s.radius`, with the
+worldlines of every cell in ascending label order. A list whose arrays can grow (a system's, not
+a chain's view of a batch) first counts the occupancy of each cell and takes room for the
+fullest (`grown_slots`) when the slots do not suffice, so that no worldline is spilled.
+"""
+function rebuild_cells!(s::System)
     cl = s.cells
-    fill!(cl.head, 0)
-    fill!(cl.next, 0)
-    fill!(cl.prev, 0)
-    fill!(cl.cell, 0)
+    n = nparticles(s)
     jc = centre_slice(s)
+    fill!(cl.occupancy, 0)
+    fill!(cl.cell_radius, 0.0)
+    fill!(cl.cell, 0)
+    fill!(cl.slot, 0)
+    cl.spilled[] = 0
+    if cells_growable(cl)
+        need = 0
+        @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity, and cell_index ∈ 1:ncells^dim
+            idx = cell_index(s, view(s.r, :, jc, p))
+            c = cl.occupancy[idx] + 1
+            cl.occupancy[idx] = c
+            need = max(need, c)
+        end
+        fill!(cl.occupancy, 0)
+        need > cell_slots(cl) && grow_cells!(cl, s.dim, grown_slots(need))
+    end
     max_r = 0.0
-    @inbounds for p in 1:nparticles(s) # bounds: 1:N ⊆ 1:capacity
-        r = s.radius[p]
-        r > max_r && (max_r = r)
-        cell_insert!(cl, p, cell_index(s, view(s.r, :, jc, p)))
+    @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity
+        max_r = max(max_r, s.radius[p])
+        cell_insert!(s, p, cell_index(s, view(s.r, :, jc, p)))
     end
     cl.max_radius[] = max_r
     return nothing
 end
 
+"""
+    fit_cells!(s::System)
+
+Give the cell list of `s` room for the fullest cell when a worldline was spilled since the last
+fit, and place every worldline again. It does nothing when no worldline is spilled and for a
+chain of a batch, whose arrays cannot grow. It allocates when it grows the arrays, so it is
+called where a run begins and between its chunks (`thermalise!`, `measure!`, `to_sector!`, the
+chunks of tempering and of the executors) and never inside a step; the queries are exact
+meanwhile, through the scan.
+"""
+function fit_cells!(s::System)
+    cl = s.cells
+    cl.spilled[] != 0 && cells_growable(cl) && rebuild_cells!(s)
+    return nothing
+end
+
+# Store again the worldlines that a step spilled, in the cell each one is in, when the cell has room:
+# the moves of a chain free slots, and a spilled worldline does not enter the list by itself. It visits the
+# worldlines in ascending label order and stops after the last spilled one. A spilled worldline fits only
+# after a stored one left its cell (`freed`), so it costs nothing while none is spilled or none has left since
+# the last visit, and a pass over the labels up to the last spilled one otherwise (a cell that is still full
+# leaves its worldline spilled). It allocates nothing and does not grow the arrays: `fit_cells!`
+# does, at the entry of a run. A stored worldline that a move takes to another cell is handled by that move.
+function refit_cells!(s::System)
+    cl = s.cells
+    left = cl.spilled[]
+    (left == 0 || cl.freed[] == 0) && return nothing
+    cl.freed[] = 0
+    slots = cell_slots(cl)
+    for p in 1:nparticles(s)
+        cl.slot[p] == 0 || continue
+        idx = cl.cell[p]
+        if cl.occupancy[idx] < slots
+            cl.spilled[] -= 1
+            cell_insert!(s, p, idx)
+        end
+        left -= 1
+        left == 0 && break
+    end
+    return nothing
+end
+
+"""
+    spilled_worldlines(s::System)
+
+The number of worldlines that the cell list of `s` does not hold because their cell was full.
+While it is positive the neighbour queries scan all worldlines instead of reading cells, which
+gives the same answers at a cost that grows with the number of worldlines. The loops that step the system
+store a spilled worldline again after the step in which its cell has room; the next `thermalise!`,
+`measure!` or `to_sector!` gives the cells room for the fullest cell. It is zero when pair
+pruning has no cell list.
+"""
+spilled_worldlines(s::System) = s.cells.spilled[]
+
 function refresh_bounds_and_cells!(s::System)
     pruned(s) || return nothing
-    n = nparticles(s)
-    if cells_active(s)
-        cl = s.cells
-        fill!(cl.head, 0)
-        fill!(cl.next, 0)
-        fill!(cl.prev, 0)
-        fill!(cl.cell, 0)
-        jc = centre_slice(s)
-        max_r = 0.0
-        @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity
-            r = worldline_bound(s, p)
-            s.radius[p] = r
-            r > max_r && (max_r = r)
-            cell_insert!(cl, p, cell_index(s, view(s.r, :, jc, p)))
-        end
-        cl.max_radius[] = max_r
-    else
-        @inbounds for p in 1:n # bounds: 1:n ⊆ 1:capacity
-            s.radius[p] = worldline_bound(s, p)
-        end
+    @inbounds for p in 1:nparticles(s) # bounds: 1:n ⊆ 1:capacity
+        s.radius[p] = worldline_bound(s, p)
     end
+    cells_active(s) && rebuild_cells!(s)
     return nothing
 end
 
@@ -2090,14 +2328,19 @@ function copy_system!(dst::System, src::System)
     copyto!(dst.prev, src.prev)
     copy_state!(dst.state, src.state)
     if cells_active(dst)
-        if cells_active(src) && dst.cells.ncells == src.cells.ncells
-            copyto!(dst.cells.head, src.cells.head)
-            copyto!(dst.cells.next, src.cells.next)
-            copyto!(dst.cells.prev, src.cells.prev)
+        if cells_active(src) && dst.cells.ncells == src.cells.ncells && length(dst.cells.label) == length(src.cells.label)
+            copyto!(dst.cells.occupancy, src.cells.occupancy)
+            copyto!(dst.cells.label, src.cells.label)
+            copyto!(dst.cells.centre, src.cells.centre)
+            copyto!(dst.cells.radius, src.cells.radius)
+            copyto!(dst.cells.cell_radius, src.cells.cell_radius)
             copyto!(dst.cells.cell, src.cells.cell)
+            copyto!(dst.cells.slot, src.cells.slot)
             dst.cells.max_radius[] = src.cells.max_radius[]
+            dst.cells.spilled[] = src.cells.spilled[]
+            dst.cells.freed[] = 1
         else
-            rebuild_cell_links!(dst)
+            rebuild_cells!(dst)
         end
     end
     df, sf = dst.force_cache, src.force_cache
@@ -2167,15 +2410,20 @@ function swap_configurations!(
 
     if pruned(s_a) && pruned(s_b)
         swap_arrays!(s_a.radius, s_b.radius)
-        if cells_active(s_a) && cells_active(s_b) && s_a.cells.ncells == s_b.cells.ncells
-            swap_arrays!(s_a.cells.head, s_b.cells.head)
-            swap_arrays!(s_a.cells.next, s_b.cells.next)
-            swap_arrays!(s_a.cells.prev, s_b.cells.prev)
+        if cells_active(s_a) && cells_active(s_b) && s_a.cells.ncells == s_b.cells.ncells && length(s_a.cells.label) == length(s_b.cells.label)
+            swap_arrays!(s_a.cells.occupancy, s_b.cells.occupancy)
+            swap_arrays!(s_a.cells.label, s_b.cells.label)
+            swap_arrays!(s_a.cells.centre, s_b.cells.centre)
+            swap_arrays!(s_a.cells.radius, s_b.cells.radius)
+            swap_arrays!(s_a.cells.cell_radius, s_b.cells.cell_radius)
             swap_arrays!(s_a.cells.cell, s_b.cells.cell)
+            swap_arrays!(s_a.cells.slot, s_b.cells.slot)
             s_a.cells.max_radius[], s_b.cells.max_radius[] = s_b.cells.max_radius[], s_a.cells.max_radius[]
+            s_a.cells.spilled[], s_b.cells.spilled[] = s_b.cells.spilled[], s_a.cells.spilled[]
+            s_a.cells.freed[] = s_b.cells.freed[] = 1
         else
-            cells_active(s_a) && rebuild_cell_links!(s_a)
-            cells_active(s_b) && rebuild_cell_links!(s_b)
+            cells_active(s_a) && rebuild_cells!(s_a)
+            cells_active(s_b) && rebuild_cells!(s_b)
         end
     else
         refresh_bounds_and_cells!(s_a)
@@ -2362,16 +2610,12 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), L)
+            h = pair_gradient_vec(s_eval.interaction, Δv, squared_norm(Δv))
             for d in 1:dim
-                Δ = min_image(x[d, p] - x[d, q], L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s_eval.interaction, rr)
-            for d in 1:dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end

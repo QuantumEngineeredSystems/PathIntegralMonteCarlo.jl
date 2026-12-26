@@ -1,7 +1,7 @@
 # Large-N cost of one chain at fixed density, single thread, public API only.
 #
 #   julia --project=. benchmark/large_n.jl <workload> <N> [therm=40] [sweeps=3] [repeats=5] [rmax=5.0] [cutoff=sf|hard]
-#   [chunks=8] [drift=1] [obs_repeats=5] [move_budget=20] [pd_rmax=5.0]
+#   [chunks=8] [drift=1] [obs_repeats=5] [move_budget=20] [pd_rmax=5.0] [step=<fixed Displace step>]
 #
 # Workloads:
 # - contact: the 2D contact gas of benchmark/scaling.jl, M = 20, β = 2, density 1/4, canonical moves.
@@ -16,6 +16,19 @@ using PathIntegralMonteCarlo
 using PathIntegralMonteCarlo: observe!
 
 include(joinpath(@__DIR__, "large_n_common.jl"))
+
+# The share of the neighbour queries since the last reset that the cell list answered, per kind
+# (`query_paths`); the base version has no counters.
+const HAS_PATHS = isdefined(PathIntegralMonteCarlo, :query_paths)
+reset_paths!(s) = HAS_PATHS && PathIntegralMonteCarlo.reset_query_paths!(s)
+function emit_paths(workload, N, label, s)
+    HAS_PATHS || return nothing
+    for (kind, c) in pairs(PathIntegralMonteCarlo.query_paths(s))
+        n = c.cells + c.scan
+        n > 0 && emit(workload, N, "cell_fraction_$(label)_$(kind)", c.cells / n)
+    end
+    return nothing
+end
 
 function main(args)
     workload, N = args[1], parse(Int, args[2])
@@ -63,6 +76,18 @@ function main(args)
             emit(workload, N, "extra_therm_sweeps", chunk)
         end
     end
+    # `step` replaces the tuned `Displace` by one of that fixed step: the tuned step wanders with the
+    # configuration and the sweeps timed with it do not compare
+    if haskey(kv, "step")
+        moves = (Displace(parse(Float64, kv["step"])), Base.tail(moves)...)
+    end
+    # `sizes` replaces the tuned sizes (`Displace` step, `Reshape` and `Permute` window) by fixed ones:
+    # the tuned sizes differ between versions whose chains differ, and the times per attempt do not compare
+    if haskey(kv, "sizes")
+        a, b, c = split(kv["sizes"], ',')
+        weight = max(1.0, nslices(s) / 2) # the weight of the tuned local moves
+        moves = (Displace(parse(Float64, a)), Reshape(parse(Int, b); weight), Permute(parse(Int, c); weight))
+    end
     emit(workload, N, "sampling_interval", sampling_interval(s))
     for (i, m) in enumerate(moves)
         emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_acceptance", acceptance_rate(m))
@@ -70,7 +95,9 @@ function main(args)
     end
 
     # wall time per sweep, moves only
+    reset_paths!(s)
     ts = [timed(() -> measure!(s, moves, (); steps = sweeps * k)) / sweeps for _ in 1:repeats]
+    emit_paths(workload, N, "sweep", s)
     emit(workload, N, "sweep_s_median", median(ts))
     emit(workload, N, "sweep_s_min", minimum(ts))
     emit(workload, N, "sweep_s_max", maximum(ts))
@@ -85,21 +112,38 @@ function main(args)
         measure!(s, one, (); steps = 20)
         probe = timed(() -> measure!(s, one, (); steps = 50)) / 50
         n = clamp(round(Int, budget / probe), 50, max(1000, k ÷ 20))
+        reset_paths!(s)
         t = [timed(() -> measure!(s, one, (); steps = n)) for _ in 1:3]
+        emit_paths(workload, N, "move_$(i)_$(nameof(typeof(m)))", s)
         emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_us_per_attempt", 1.0e6 * median(t) / n)
         emit(workload, N, "move_$(i)_$(nameof(typeof(m)))_attempts_per_sample", n)
     end
 
+    # the event chain alone, with a chain of `ec` length (its own cell queries are the slabs)
+    if haskey(kv, "ec")
+        one = (EventChainDisplace(parse(Float64, kv["ec"])),)
+        measure!(s, one, (); steps = 20)
+        probe = timed(() -> measure!(s, one, (); steps = 50)) / 50
+        n = clamp(round(Int, budget / probe), 50, max(1000, k ÷ 20))
+        reset_paths!(s)
+        t = [timed(() -> measure!(s, one, (); steps = n)) for _ in 1:3]
+        emit(workload, N, "move_EventChainDisplace_us_per_attempt", 1.0e6 * median(t) / n)
+        emit_paths(workload, N, "move_EventChainDisplace", s)
+    end
+
     # the standard observables: seconds per call on the thermalised configuration
     pd_rmax = parse(Float64, get(kv, "pd_rmax", "5.0"))
-    observables = Any[("ThermodynamicEnergy", ThermodynamicEnergy(s)), ("PairDistance", PairDistance(s)), ("PairDistance_rmax$(pd_rmax)", PairDistance(s; rmax = pd_rmax)), ("PermutationCycles", PermutationCycles(s)), ("WindingSuperfluidFraction", WindingSuperfluidFraction(s))]
+    observables = Any[("ThermodynamicEnergy", ThermodynamicEnergy(s)), ("PairDistance", PairDistance(s)), ("PairDistance_rmax$(pd_rmax)", PairDistance(s; rmax = pd_rmax)), ("PairCorrelation_rmax$(pd_rmax)", PairCorrelation(s; rmax = pd_rmax)), ("PermutationCycles", PermutationCycles(s)), ("WindingSuperfluidFraction", WindingSuperfluidFraction(s))]
     if workload == "helium"
         push!(observables, ("CentroidVirialEnergy", CentroidVirialEnergy(s)))
     end
     obs_repeats = parse(Int, get(kv, "obs_repeats", "5"))
     for (name, o) in observables
         observe!(o, s)
+        reset_paths!(s)
         t = [timed(() -> observe!(o, s)) for _ in 1:obs_repeats]
+        name == "PairDistance_rmax$(pd_rmax)" && emit_paths(workload, N, "PairDistance", s)
+        name == "PairCorrelation_rmax$(pd_rmax)" && emit_paths(workload, N, "PairCorrelation", s)
         emit(workload, N, "observable_$(name)_s_per_call", median(t))
     end
 
