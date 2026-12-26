@@ -5,8 +5,8 @@
 # finite-M value of the same two-particle system (`pair_reference` for two particles in a
 # harmonic trap, `pair_ring_reference` on a ring for the move that needs a translation-invariant
 # bulk); an excluded cell has a row that states its reason and whose premise the test asserts, so
-# a row that goes stale fails. Smoke coverage of every cell (construction,
-# invariants, observables) is in system/coverage_matrix.jl.
+# a row that goes stale fails. The outcome of every cell (construction, boundary checks, a step of
+# the move) is in system/matrix_moves_*.jl.
 #
 # The exact values are those of the weight the sampler uses: the pair action as the package
 # evaluates it, so a sampled energy also checks `pair_action_derivative` against the τ derivative
@@ -21,6 +21,10 @@
 # autocorrelation, and a cell fails at five standard errors.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: prepare_interaction, is_anisotropic, check_invariants
+# The registry of the composition matrix, in a module of its own since its axes have the names of the tables below.
+module CompositionMatrix
+include(joinpath(@__DIR__, "matrix.jl"))
+end
 include(joinpath(@__DIR__, "references.jl"))
 include(joinpath(@__DIR__, "transfer_matrix.jl"))
 include(joinpath(@__DIR__, "pair_reference.jl"))
@@ -65,15 +69,22 @@ const INTERACTIONS = (
         trap = (; dim = 1, k = 1.0, λ = 0.5, ref = (; n = 121, X = 8.0)), ring = (; L = 5.0, λ = 0.5, n = 24),
     ),
     (
-        name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce),
+        name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce),
         trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 60, ny = 40, lmax = 10, R = 12.0)), ring = (; L = 7.5, λ = 6.0596, n = 24),
     ),
     (
-        name = "PairPotentialInteraction", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 60, nangle = 24),
+        name = "PairPotentialInteraction (HardCore)", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 60, nangle = 24),
         trap = (; dim = 3, k = 1.0, λ = 0.5, ref = (; n = 60, ny = 40, lmax = 10)), ring = (; L = 6.0, λ = 0.5, n = 24),
     ),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
+    (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
+)
+
+# The interactions of the composition matrix (helpers/matrix.jl) that have no row in `INTERACTIONS`, with the issue that owns it.
+const NOT_IN_STATIONARITY = (
+    ("PrimitivePairInteraction (Tabulated)", 378),
+    ("PairPotentialInteraction (Aziz)", 378),
 )
 
 const BOX = 16.0     # of the trap systems
@@ -162,7 +173,7 @@ end
 
 const EXCLUSIONS = (
     (
-        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
+        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
         reason = "the periodic Ewald sum depends on the displacement vector in the cubic box, so the relative coordinate has no partial-wave reduction and two particles are a point of a six-dimensional torus, beyond a dense transfer matrix; no exact finite-M value is available",
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
     ),
@@ -172,7 +183,7 @@ const EXCLUSIONS = (
         holds = refuses("EventChainDisplace requires"),
     ),
     (
-        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction", "PairPotentialInteraction"),
+        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
         action = ("TakahashiImada", "Chin"), move = "EventChainDisplace",
         reason = "EventChainDisplace is defined for the Primitive action only",
         holds = refuses("requires Primitive() action"),
@@ -239,6 +250,20 @@ function designed_cell(j, move)
     move == "EventChainDisplace" && return (1, grand(1))
     a = mod(findfirst(==(move), DESIGN_MOVES) + j, length(ACTIONS)) + 1
     return a, grand(a)
+end
+
+"""
+    test_registry_covered()
+
+Every interaction of the composition matrix has a row in `INTERACTIONS` or is named in `NOT_IN_STATIONARITY` with its issue, and every
+row is an interaction of the matrix.
+"""
+function test_registry_covered()
+    registry = Set(I.name for I in CompositionMatrix.INTERACTIONS)
+    mine = Set(spec.name for spec in INTERACTIONS)
+    @test setdiff(registry, mine) == Set(first.(NOT_IN_STATIONARITY))
+    @test issubset(mine, registry)
+    return nothing
 end
 
 """

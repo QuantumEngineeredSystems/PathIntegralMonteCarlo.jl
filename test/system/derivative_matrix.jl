@@ -617,8 +617,8 @@ end
 
 # The interactions of the composition matrix that this file has no row for, each with the issue that owns the row.
 const NOT_IN_ORACLE = (
-    ("PrimitivePairInteraction (Tabulated)", 369),
-    ("PairPotentialInteraction (HardCore)", 369),
+    ("PrimitivePairInteraction (Tabulated)", 378),
+    ("PairPotentialInteraction (HardCore)", 378),
 )
 
 # The Ewald interactions under the fourth-order actions are not cells of the design: their estimators are refused for the
