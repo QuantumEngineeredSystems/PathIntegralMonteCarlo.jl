@@ -799,16 +799,12 @@ function slice_forces!(s::System)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
             for d in 1:s.dim
-                Δ = min_image(x[d, p] - x[d, q], s.L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s.interaction, rr)
-            for d in 1:s.dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end
@@ -982,23 +978,21 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         end
     end
     now && potential_and_gradient!(g, s.potential, x)
+    xp = view(xs, :, p)
     @inbounds for q in 1:n
         (q == p || !present[q]) && continue
-        ro, rn = 0.0, 0.0
+        # the force on q from p is the pair gradient at x_q - x_p, the separation at its minimum image
+        xq = view(xs, :, q)
+        Δo, Δn = Separation(xq, xp, L), Separation(xq, x, L)
+        ho = was ? pair_gradient_vec(U, Δo, squared_norm(Δo)) : zero_gradient(U)
+        hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
-            ro += min_image(xs[d, q] - xs[d, p], L)^2
-            rn += min_image(xs[d, q] - x[d], L)^2
-        end
-        uo = was ? pair_gradient(U, ro) : 0.0
-        un = now ? pair_gradient(U, rn) : 0.0
-        for d in 1:dim
-            # the force on q from p is u (x_q - x_p), the separation at its minimum image
-            Δq = min_image(xs[d, q] - x[d], L)
             Fold = F[d, q]
-            Fnew = Fold - uo * min_image(xs[d, q] - xs[d, p], L) + un * Δq
+            fn = gradient_component(hn, Δn, d)
+            Fnew = Fold - gradient_component(ho, Δo, d) + fn
             F[d, q] = Fnew
             Δ += Fnew^2 - Fold^2
-            g[d] -= un * Δq
+            g[d] -= fn
         end
     end
     @inbounds for d in 1:dim
@@ -1741,7 +1735,7 @@ end
 
 """
 Largest sum, over the present beads of the trial slice, of the magnitudes of the terms of one
-bead's total force: the trap gradient and each pair gradient times its separation. The rounding
+bead's total force: the trap gradient and the magnitude of each pair gradient. The rounding
 of a force updated term by term is a multiple of the machine epsilon of this scale, whatever the
 size of the total.
 """
@@ -1755,8 +1749,9 @@ function force_term_scale(s::System)
         magnitude = sqrt(sum(abs2, g))
         for q in 1:n
             (q == p || !present[q]) && continue
-            rr = sum(d -> min_image(x[d, p] - x[d, q], s.L)^2, 1:s.dim)
-            magnitude += abs(pair_gradient(s.interaction, rr)) * sqrt(rr)
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
+            magnitude += sqrt(sum(d -> gradient_component(h, Δv, d)^2, 1:s.dim))
         end
         scale = max(scale, magnitude)
     end
@@ -2362,16 +2357,12 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), L)
+            h = pair_gradient_vec(s_eval.interaction, Δv, squared_norm(Δv))
             for d in 1:dim
-                Δ = min_image(x[d, p] - x[d, q], L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s_eval.interaction, rr)
-            for d in 1:dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end

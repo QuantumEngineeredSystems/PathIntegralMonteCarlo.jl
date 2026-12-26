@@ -27,6 +27,52 @@ both images are a minimum image.
 """
 @inline min_image(dx::Float64, L::Float64) = dx - L * round(dx * inv(L))
 
+"""
+The minimum-image separation `a - b` in a box of side `L`, as a vector: the argument of
+[`pair_gradient_vec`](@ref PathIntegralMonteCarlo.pair_gradient_vec), which keeps the force loops free of a
+buffer for it. The first three components are evaluated once, when it is built, and live in
+registers; a component beyond the third is evaluated when read.
+"""
+struct Separation{A <: AbstractVector{Float64}, B <: AbstractVector{Float64}} <: AbstractVector{Float64}
+    a::A
+    b::B
+    L::Float64
+    x::Float64
+    y::Float64
+    z::Float64
+end
+Base.@propagate_inbounds function Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, L::Float64)
+    n = length(a)
+    x = n >= 1 ? min_image(a[1] - b[1], L) : 0.0
+    y = n >= 2 ? min_image(a[2] - b[2], L) : 0.0
+    z = n >= 3 ? min_image(a[3] - b[3], L) : 0.0
+    return Separation(a, b, L, x, y, z)
+end
+Base.size(Δ::Separation) = size(Δ.a)
+Base.@propagate_inbounds Base.getindex(Δ::Separation, d::Int) = d == 1 ? Δ.x : d == 2 ? Δ.y : d == 3 ? Δ.z : min_image(Δ.a[d] - Δ.b[d], Δ.L)
+
+"""The squared length Σ_d Δ[d]² of a separation."""
+@inline function squared_norm(Δ::AbstractVector{Float64})
+    rr = 0.0
+    # bounds: eachindex of Δ
+    @inbounds for d in eachindex(Δ)
+        rr += Δ[d]^2
+    end
+    return rr
+end
+
+@inline function squared_norm(Δ::Separation)
+    n = length(Δ.a)
+    rr = n >= 1 ? Δ.x^2 : 0.0
+    n >= 2 && (rr += Δ.y^2)
+    n >= 3 && (rr += Δ.z^2)
+    for d in 4:n
+        # bounds: d ∈ 4:length(Δ.a), and Δ.b has the length of Δ.a
+        rr += @inbounds Δ[d]^2
+    end
+    return rr
+end
+
 """Squared minimum-image distance |x - y|² between two points of the box."""
 @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64)
     rr = 0.0
