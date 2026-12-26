@@ -265,14 +265,15 @@ error is right: it is necessary and not sufficient, and it cannot see a mode slo
 
 Measured on synthetic series with a known mean, as the fraction of intervals mean ± error that
 contain it (68.3 % nominal), 20000 samples per chain (stationary AR(1) of time τ in samples, n_eff ≈ n/2τ unless noted).
-One chain, 4000 series: coverage 0.72, 0.70 and 0.69 for white noise, τ = 1 and 10, with `slow_excess` above 2.5 in 0.4 %, 0.4 % and 0.5 %;
-0.62 at τ = 100 (n_eff ≈ 100, flagged in 1.6 %, below the floor) and 0.34 at τ = 1000 (flagged in 56 %); a
-fast mode (τ = 3) plus a slow mode (τ = 1000) with 5 % of the variance covers 0.38 and is flagged in 36 %; a transient of one standard deviation decaying in
-a tenth of the run covers 0.04 and is flagged in 75 %; a linear drift of half a standard deviation covers 0.00 and is flagged in 37 %.
-At 32767 samples (not a power of two minus nothing) the null is 0.3 to 0.5 % and the flags are 82 %, 99 % and 64 %.
-4 pooled chains, 1500 series: the null of `slow_excess` and `replica_excess` is 0.3 to 0.5 % and 0.4 to 0.8 %
-for τ = 0 to 10 and 3.5 % and 1.7 % at τ = 100 (chains of 200 τ); τ = 1000 is flagged by both in 100 % and 46 %, the mix by 96 % and 36 %,
-with plateau in 0 % and 3 %. 16 pooled chains of 20000: the nulls are 0.3 to 0.8 % and 0 to 0.8 %.
+One chain, 6000 series: coverage 0.70 and 0.68 for τ = 1 and 10, with `slow_excess` above 2.5 in 0.5 % and 0.6 %;
+0.62 at τ = 100 (n_eff ≈ 125, below the floor, flagged in 1.9 %) and 0.35 at τ = 1000 (flagged in 55 %); a
+fast mode (τ = 3) plus a slow mode (τ = 1000) with 5 % of the variance covers 0.39 and is flagged in 38 %; a transient of one standard deviation decaying in
+a tenth of the run covers 0.04 and is flagged in 73 %; a linear drift of half a standard deviation covers 0.00 and is flagged in 37 %.
+At 32767 samples the null is 0.3 to 0.5 % and those flags are 86 %, 82 %, 99 % and 64 %.
+4 pooled chains of 20000, 1500 series: the null of `slow_excess` and of `replica_excess` is 0.3 to 0.5 % and 0.4 to 0.8 % for
+τ = 0 to 10, and 3.6 % and 1.7 % at τ = 100; τ = 1000 is flagged by `slow_excess` in 99.9 % and by `replica_excess` in 46 %, the mix in 96 % and 36 %,
+and `plateau` is true in 0 % and 3 %. For 16 pooled chains the nulls are 0.3 to 0.5 % and 0 to 0.8 %.
+One chain of n and three of n/8: the null of `replica_excess` is 0.4 to 1.0 %.
 A series without fluctuations, such as an exchange fraction that never changed, reports error 0 and
 n_eff = 0, never a perfect measurement.
 """

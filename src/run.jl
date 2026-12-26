@@ -358,7 +358,9 @@ underestimated. A condition on the error alone reaches it early on runs too shor
 autocorrelation time, whose error is far too small (see [`estimate`](@ref)); the condition
 should also require `plateau` (at least 200 effective samples and no excess of the coarse levels
 or of the chain means, see [`estimate`](@ref)); it is necessary and not sufficient, and cannot see a
-mode slower than the run. With the floor of 200 effective samples alone, what is left was
+mode slower than the run. The measurement below used the floor of 200 effective samples alone, not
+`plateau`, whose two further conditions were not part of it: it covers the floor, and says nothing of how
+stopping on `plateau` selects. With the floor alone, what is left was
 measured on one particle in a harmonic trap stopped at a 10 % energy error, where the stop
 falls at 200 to 400 effective samples, over 4000 seeds: the pulls (mean - exact)/error at
 the stop have a variance of 1.07 and 67 % of them lie within one error, as for chains of a
