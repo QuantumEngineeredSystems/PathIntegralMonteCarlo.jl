@@ -235,9 +235,10 @@ function pooled_levels(acc::BinningAccumulator)
         top = max(top, bit_length(k))
     end
     lmax = top
-    deviations = ntuple(l -> l <= lmax ? pooled_level(acc, base, shift, l)[2] : 0.0, Val(NLEVELS))
-    squares = ntuple(l -> l <= lmax ? pooled_level(acc, base, shift, l)[3] : 0.0, Val(NLEVELS))
-    counts = ntuple(l -> l <= lmax ? Int(pooled_level(acc, base, shift, l)[1]) : 0, Val(NLEVELS))
+    levels = ntuple(l -> l <= lmax ? pooled_level(acc, base, shift, l) : (0.0, 0.0, 0.0), Val(NLEVELS))
+    deviations = ntuple(l -> levels[l][2], Val(NLEVELS))
+    squares = ntuple(l -> levels[l][3], Val(NLEVELS))
+    counts = ntuple(l -> Int(levels[l][1]), Val(NLEVELS))
     return ChainLevels(n, shift, total, deviations, squares, counts)
 end
 
