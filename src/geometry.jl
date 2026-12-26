@@ -614,6 +614,47 @@ segment of its paths spans more than β, so its image sums are complete.
 end
 
 """
+The images of the links of a box of side `L` under the Gaussian exp(-c x²) of a link, with what the centroid virial
+needs of them: `radius`, the largest minimum-image coordinate difference for which the other images are left out
+(`images_vanish`; negative when even a vanishing difference has an image that weighs, in a box of less than
+√(IMAGES_VANISH / c) = √(2 IMAGES_VANISH) = 8.9 link widths, a link width being √(2λτ) = 1/√(2c)).
+"""
+struct LinkImages
+    L::Float64
+    c::Float64
+    radius::Float64
+end
+LinkImages(L::Float64, c::Float64) = LinkImages(L, c, (L - IMAGES_VANISH / (c * L)) / 2)
+
+# Whether the links of a configuration are typically shorter than `radius`: a coordinate of a thermal link has the
+# standard deviation 1/√(2c), and one beyond five of them (6·10⁻⁷) is rare enough that a pass which takes every link at
+# its minimum image is worth trying first.
+@inline typical_links_vanish(g::LinkImages) = g.radius > 5 / sqrt(2 * g.c)
+
+# Above this c L² the images of a link beyond n = ±1 weigh less than 2⁻⁵³ of its total, since their weight relative to
+# the nearest image is at most exp(-2 c L²).
+const NEAREST_IMAGES = 20.0
+
+"""
+Mean and variance of the unwrapped link `Δ + nL` over the images n of a minimum-image coordinate
+difference Δ, weighted by exp(-c (Δ + nL)²). Where `c L² ≥ 20` only n = -1, 0, 1 weigh and the
+moments are closed forms of the weights of n = ±1, each evaluated directly: a quotient of the two
+would be 0/0 where both underflow.
+"""
+@inline function image_link(g::LinkImages, Δ::Float64)
+    (; L, c) = g
+    if c * L^2 >= NEAREST_IMAGES
+        w₊ = exp(-c * (L^2 + 2L * Δ))
+        w₋ = exp(-c * (L^2 - 2L * Δ))
+        Z = 1 + w₊ + w₋
+        μ = (w₊ - w₋) / Z
+        return Δ + L * μ, L^2 * ((w₊ + w₋) / Z - μ^2)
+    end
+    m, second, _ = image_moments(Δ, L, c)
+    return m, max(second - m * m, 0.0)
+end
+
+"""
 First and second moments, ⟨Δ + nL⟩ and ⟨(Δ + nL)²⟩, and the virial excess
 ⟨nL (Δ + nL)⟩ over the images n of a minimum-image coordinate difference Δ, weighted by the
 Gaussian exp(-c (Δ + nL)²). They are the mean displacement, squared length and the part of
@@ -770,25 +811,30 @@ function free_walk!(rng::AbstractRNG, walk::AbstractMatrix{Float64}, L::Float64,
 end
 
 """
+    draw_image(rng, Δ, L, c) -> (n, rng′)
+
 The image n of a coordinate difference, drawn with probability proportional to
-exp(-c (Δ + nL)²). When the other images cannot change 1 + w (see `image_weight`) they
-could never be drawn either, and 0 is returned without consuming a random number.
+exp(-c (Δ + nL)²), and the generator after the draw: `rng` itself for a generator that
+advances in place, the successor of a [`CellStream`](@ref). When the other images cannot
+change 1 + w (see `image_weight`) they could never be drawn either, and 0 is returned
+without consuming a random number.
 """
-function draw_image(rng::AbstractRNG, Δ::Float64, L::Float64, c::Float64)
+@inline function draw_image(rng, Δ::Float64, L::Float64, c::Float64)
     others = image_weight(Δ, L, c)
-    others == 0.0 && return 0
-    u = uniform(rng) * (1 + others)
-    u <= 1 && return 0
+    others == 0.0 && return 0, rng
+    u0, rng = draw_uniform(rng)
+    u = u0 * (1 + others)
+    u <= 1 && return 0, rng
     acc = 1.0
     images = first_images(Δ, L, c)
     for n in 1:MAX_IMAGES
         acc += images.up
-        u <= acc && return n
+        u <= acc && return n, rng
         acc += images.down
-        u <= acc && return -n
+        u <= acc && return -n, rng
         images = next_images(images)
     end
-    return 0   # u beyond the rounded total
+    return 0, rng   # u beyond the rounded total
 end
 
 """
@@ -811,7 +857,7 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, L::Floa
     c = 1 / (4 * λ * τ * (npoints - 1))
     @inbounds for d in 1:dim
         Δ = min_image(bridge[d, npoints] - bridge[d, 1], L)
-        bridge[d, npoints] = bridge[d, 1] + Δ + L * draw_image(rng, Δ, L, c)
+        bridge[d, npoints] = bridge[d, 1] + Δ + L * first(draw_image(rng, Δ, L, c))
     end
     @inbounds for i in 2:(npoints - 1) # bounds: see above
         # K links remain from point i-1 to the end: mean ((K-1) xᵢ₋₁ + x_end)/K, variance 2λτ (K-1)/K

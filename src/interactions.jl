@@ -144,7 +144,21 @@ Default `0.0`.
 """
 interaction_self_energy(::AbstractInteraction) = 0.0
 
-has_parameter_derivative(::AbstractInteraction) = false
+"""
+    has_strength_parameter(U::AbstractInteraction) -> Bool
+
+Whether the parameter of `Parameter.Interaction` of `U` is its strength α, the scale of
+[`ScaledInteraction`](@ref)`(U, α)` at α = 1: the weight is `ρ₀ (ρ/ρ₀)^α` of the pair propagator `ρ` of
+`U`, which for a primitive pair potential is the potential αV. Every derivative with respect to the
+parameter is then that of `ScaledInteraction(U, 1)`, one implementation for every such `U`
+(`docs/derivations.md` §33). Declare it for an interaction without a coupling of its own
+(a pair potential, or a pair propagator tabulated from one); an interaction with a natural
+parameter (a rod length, a coupling) implements the derivatives itself. Default `false`.
+"""
+has_strength_parameter(::AbstractInteraction) = false
+strength_family(U::AbstractInteraction) = ScaledInteraction(U, 1.0)
+
+has_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U)
 
 """
     pair_action_parameter_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) -> Float64
@@ -155,7 +169,8 @@ respect to the primary coupling parameter θ of `U` (e.g. `κ` for [`HarmonicInt
 PathIntegralMonteCarlo.ContactPropagator), `scale` for [`ScaledInteraction`](@ref)). Implemented together with
 `has_parameter_derivative(U) = true`.
 """
-pair_action_parameter_derivative(::AbstractInteraction, rr, rr′, dd, τ, λ) = 0.0
+pair_action_parameter_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) =
+    has_strength_parameter(U) ? pair_action_parameter_derivative(strength_family(U), rr, rr′, dd, τ, λ) : 0.0
 
 """
     has_pair_action_mixed_derivative(U::AbstractInteraction) -> Bool
@@ -163,7 +178,7 @@ pair_action_parameter_derivative(::AbstractInteraction, rr, rr′, dd, τ, λ) =
 Whether `U` implements [`pair_action_mixed_derivative`](@ref PathIntegralMonteCarlo.pair_action_mixed_derivative),
 enabling [`ParameterDerivative`](@ref) of [`ThermodynamicEnergy`](@ref). Default `false`.
 """
-has_pair_action_mixed_derivative(::AbstractInteraction) = false
+has_pair_action_mixed_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_pair_action_mixed_derivative(strength_family(U))
 
 """
     pair_action_mixed_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) -> Float64
@@ -173,15 +188,20 @@ respect to time step τ and coupling parameter θ, used by [`ParameterDerivative
 [`ThermodynamicEnergy`](@ref). Implemented together with
 `has_pair_action_mixed_derivative(U) = true`.
 """
-pair_action_mixed_derivative(::AbstractInteraction, rr, rr′, dd, τ, λ) = 0.0
+pair_action_mixed_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) =
+    has_strength_parameter(U) ? pair_action_mixed_derivative(strength_family(U), rr, rr′, dd, τ, λ) : 0.0
 
 """
     pair_gradient_parameter_derivative(U::AbstractInteraction, rr) -> Float64
 
 Derivative ∂_θ of [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient)`(U, rr)` for a primitive pair
-potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`.
+potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`, for a gradient that does
+not depend on the parameter. For a [`ScaledInteraction`](@ref) the parameter is the scale and the
+derivative is the gradient of the inner interaction, so an inner interaction without a gradient
+(`has_gradient` false) throws an `ArgumentError`.
 """
-pair_gradient_parameter_derivative(::AbstractInteraction, rr) = 0.0
+pair_gradient_parameter_derivative(U::AbstractInteraction, rr) =
+    has_strength_parameter(U) && has_gradient(U) ? pair_gradient_parameter_derivative(strength_family(U), rr) : 0.0
 
 # The derivative ∂_θ of `pair_gradient_vec`, from `pair_gradient_parameter_derivative` of an
 # isotropic interaction and from `pair_value_and_gradient_vec_parameter_derivative` of an
@@ -203,14 +223,19 @@ end
 Derivative ∂_θ of [`interaction_self_energy`](@ref PathIntegralMonteCarlo.interaction_self_energy)`(U)`.
 Default `0.0`.
 """
-interaction_self_energy_parameter_derivative(::AbstractInteraction) = 0.0
+interaction_self_energy_parameter_derivative(U::AbstractInteraction) =
+    has_strength_parameter(U) ? interaction_self_energy_parameter_derivative(strength_family(U)) : 0.0
 
-pair_hessian_parameter_derivative(::AbstractInteraction, rr) = 0.0
-has_pair_virial_parameter_derivative(::AbstractInteraction) = false
-pair_virial_parameter_derivative(::AbstractInteraction, rr) = 0.0
-pair_action_virial_parameter_derivative(::AbstractInteraction, rr, rr′, dd, τ, λ) = 0.0
-has_centroid_virial_parameter_derivative(::AbstractInteraction) = false
-pair_value_and_gradient_parameter_derivative(::AbstractInteraction, rr, τ, λ) = (0.0, 0.0)
+pair_hessian_parameter_derivative(U::AbstractInteraction, rr) =
+    has_strength_parameter(U) && has_hessian(U) ? pair_hessian_parameter_derivative(strength_family(U), rr) : 0.0
+has_pair_virial_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_pair_virial_parameter_derivative(strength_family(U))
+pair_virial_parameter_derivative(U::AbstractInteraction, rr) =
+    has_strength_parameter(U) && !has_pair_action_virial(U) ? pair_virial_parameter_derivative(strength_family(U), rr) : 0.0
+pair_action_virial_parameter_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) =
+    has_strength_parameter(U) && has_pair_action_virial(U) ? pair_action_virial_parameter_derivative(strength_family(U), rr, rr′, dd, τ, λ) : 0.0
+has_centroid_virial_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_centroid_virial_parameter_derivative(strength_family(U))
+pair_value_and_gradient_parameter_derivative(U::AbstractInteraction, rr, τ, λ) =
+    has_strength_parameter(U) && has_gradient(U) ? pair_value_and_gradient_parameter_derivative(strength_family(U), rr, τ, λ) : (0.0, 0.0)
 """
     pair_value_and_gradient_vec_parameter_derivative(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) -> NTuple{4, Float64}
 
@@ -222,8 +247,8 @@ the interaction parameter θ, `(∂_θ V, ∂_θ ∂_x V, ∂_θ ∂_y V, ∂_θ
 [`TakahashiImada`](@ref) or [`Chin`](@ref) need it for the derivative of the total force and refuse an interaction
 that does not.
 """
-function pair_value_and_gradient_vec_parameter_derivative end
-
+pair_value_and_gradient_vec_parameter_derivative(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) =
+    has_strength_parameter(U) && has_vector_gradient(U) ? pair_value_and_gradient_vec_parameter_derivative(strength_family(U), dx, dy, dz) : (0.0, 0.0, 0.0, 0.0)
 """
     has_vector_gradient_parameter_derivative(U::AbstractInteraction) -> Bool
 
@@ -232,7 +257,6 @@ Whether an anisotropic interaction implements
 Default `false`.
 """
 has_vector_gradient_parameter_derivative(::AbstractInteraction) = false
-
 """
     has_unbounded_attraction(U::AbstractInteraction) -> Bool
 
@@ -243,8 +267,9 @@ at coincidence. [`Chin`](@ref) therefore refuses such an interaction for an α a
 force term (docs/derivations.md §17). Default `false`.
 """
 has_unbounded_attraction(::AbstractInteraction) = false
-has_linear_parameter_derivative(::AbstractInteraction) = false
-function derivative_interaction end
+has_linear_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_linear_parameter_derivative(strength_family(U))
+# the base interaction and the factor with ∂_θ of the pair action of `U` equal to the factor times the pair action of the base
+derivative_interaction(U::AbstractInteraction) = (U, 1.0)
 
 """
     bead_term(U::AbstractInteraction, rr) -> Float64
@@ -1427,6 +1452,10 @@ end
 
 has_virial(::HardRodInteraction) = true
 has_pair_action_virial(::HardRodInteraction) = true
+has_parameter_derivative(::HardRodInteraction) = true
+has_pair_action_mixed_derivative(::HardRodInteraction) = true
+has_pair_virial_parameter_derivative(::HardRodInteraction) = true
+has_pair_action_gradients(::HardRodInteraction) = true
 
 function prepare_interaction(U::HardRodInteraction, dim::Int, ::Float64, ::Float64)
     dim == 1 || throw(ArgumentError("HardRodInteraction needs dim = 1, got $dim"))
@@ -1481,6 +1510,50 @@ function pair_action_virial(U::HardRodInteraction, rr, rr′, dd, τ, λ)
     σ = 2λ * τ
     b = gap * gap′ / σ
     return -U.a * (gap + gap′) / (2τ * σ * expm1(b))
+end
+
+# ∇u = A r + C r′ of docs/derivations.md §18.1: with E = eᵇ - 1, ∂_b u = 1/E and ∂_x b = sgn(x)(|x′| - a)/σ,
+# so A = -a/(σ E |x|), B = -a/(σ E |x′|) and C = 1/(σ E). A link of zero weight is never sampled.
+function pair_action_gradients(U::HardRodInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    b = rod_exponent(U.a, rr, rr′, dd, σ)
+    b > 0 || return 0.0, 0.0, 0.0
+    w = inv(σ * expm1(b))
+    return -U.a * w / sqrt(rr), -U.a * w / sqrt(rr′), w
+end
+
+# The parameter of `Parameter.Interaction` is the rod length a. With b = (|x| - a)(|x′| - a)/σ,
+# ∂_a b = -(g + g′)/σ for the gaps g = |x| - a, g′ = |x′| - a, so that
+# ∂_a ln(1 - e⁻ᵇ) = ∂_a b/(eᵇ - 1). A link of zero weight is never sampled; its derivatives are 0.
+function pair_action_parameter_derivative(U::HardRodInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    b = rod_exponent(U.a, rr, rr′, dd, σ)
+    b > 0 || return 0.0
+    gaps = sqrt(rr) + sqrt(rr′) - 2U.a
+    return -gaps / (σ * expm1(b))
+end
+
+# ∂_τ ln W = φ(b)/τ with φ(b) = -b/(eᵇ - 1) (`pair_action_derivative`, 2λ/σ = 1/τ), so
+# ∂_a ∂_τ ln W = φ′(b) ∂_a b/τ with φ′(b) = (b eᵇ - (eᵇ - 1))/(eᵇ - 1)².
+function pair_action_mixed_derivative(U::HardRodInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    b = rod_exponent(U.a, rr, rr′, dd, σ)
+    b > 0 || return 0.0
+    gaps = sqrt(rr) + sqrt(rr′) - 2U.a
+    E = expm1(b)
+    return (b * (E + 1) - E) / E^2 * (-gaps / σ) / τ
+end
+
+# ∂_a of `pair_action_virial` = -a h/(2τσ E) with h = g + g′ and E = eᵇ - 1: ∂_a h = -2 and
+# ∂_a E = eᵇ ∂_a b = -(E + 1) h/σ.
+function pair_action_virial_parameter_derivative(U::HardRodInteraction, rr, rr′, dd, τ, λ)
+    rr + rr′ > dd || return 0.0
+    gap, gap′ = sqrt(rr) - U.a, sqrt(rr′) - U.a
+    gap > 0 && gap′ > 0 || return 0.0
+    σ = 2λ * τ
+    h = gap + gap′
+    E = expm1(gap * gap′ / σ)
+    return -((h - 2U.a) / E + U.a * (E + 1) * h^2 / (σ * E^2)) / (2τ * σ)
 end
 
 """
@@ -1616,8 +1689,10 @@ end
 @inline pair_action_mixed_derivative(S::ScaledInteraction, rr, rr′, dd, τ, λ) =
     pair_action_derivative(S.interaction, rr, rr′, dd, τ, λ)
 
-@inline pair_gradient_parameter_derivative(S::ScaledInteraction, rr) =
-    pair_gradient(S.interaction, rr)
+@inline function pair_gradient_parameter_derivative(S::ScaledInteraction, rr)
+    has_gradient(S.interaction) || throw(ArgumentError("pair_gradient_parameter_derivative of a ScaledInteraction needs an inner interaction with has_gradient == true, got $(typeof(S.interaction))"))
+    return pair_gradient(S.interaction, rr)
+end
 
 @inline pair_hessian_parameter_derivative(S::ScaledInteraction, rr) =
     pair_hessian(S.interaction, rr)

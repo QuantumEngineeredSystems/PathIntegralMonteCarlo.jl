@@ -64,6 +64,7 @@ struct Workspace{
     pot_cycle::F2     # M × N: external potential of the shifted cycle
     near::Z           # N: particles that may interact with the moved window, ascending, see mark_near!
     nnear::C          # a cell holding the number of them, the first nnear entries of near
+    proposals::C      # a cell counting the plans that propose! has staged and accept! and reject! have finished, see Plan
     partners::Z2      # N × N: column c lists the partners of cycle member c that Displace evaluated
     npartners::Z      # N: the length of each column of partners
     pair_trial::F3    # N × M × N: pair action of proposed links (see commit_pairs!)
@@ -111,7 +112,7 @@ ForceCache(dim::Int, M::Int, N::Int, coupled::Bool) =
 # count changes (see mark_near!).
 Workspace(dim::Int, M::Int, N::Int, cached::Bool, beaded::Bool, coupled::Bool) = Workspace(
     zeros(dim, M + 1), zeros(dim, M), zeros(dim, M + 1), zeros(dim, M), zeros(dim), zeros(dim),
-    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:N), Ref(N),
+    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:N), Ref(N), Ref(0),
     cached ? zeros(Int, N, N) : zeros(Int, 0, 0), zeros(Int, N),
     cached ? zeros(N, M, N) : zeros(0, 0, 0), zeros(M),
     zeros(max(N, M)), zeros(N), (zeros(max(N, M)), zeros(max(N, M)), zeros(max(N, M))),
@@ -2104,9 +2105,23 @@ function copy_system!(dst::System, src::System)
     return dst
 end
 
-# Copy the physical configuration (`r`, `next`, particle count and worm) into `dst` and refresh all
-# caches. The sampling interval is tuned per system and stays with `dst`.
+"""
+    copy_configuration!(dst::System, src::System) -> dst
+
+Copy the configuration of `src` (positions, permutation, particle number and worm) into `dst`
+and rebuild every cache of `dst` under its own Hamiltonian. The two systems may differ in
+potential, interaction, action or parameters but not in dimension, bead count, capacity, box side or
+ensemble kind, and a canonical pair needs the same particle number; otherwise an `ArgumentError`.
+This is how the same configuration is evaluated at another parameter θ. The sampling interval
+is tuned per system and stays with `dst`.
+"""
 function copy_configuration!(dst::System, src::System)
+    dst.dim == src.dim && dst.M == src.M && size(dst.r, 3) == size(src.r, 3) && dst.L == src.L ||
+        throw(ArgumentError("the systems differ in dimension, bead count, capacity or box side"))
+    fixed_particle_number(dst) == fixed_particle_number(src) ||
+        throw(ArgumentError("a canonical and a grand canonical system do not exchange configurations"))
+    fixed_particle_number(dst) && nparticles(dst) != nparticles(src) &&
+        throw(ArgumentError("a canonical system holds $(nparticles(dst)) particles, the configuration has $(nparticles(src))"))
     copyto!(dst.r, src.r)
     copyto!(dst.next, src.next)
     set_state_count!(dst.state, state_count(src.state))
@@ -2403,10 +2418,21 @@ function pair_action_swap_delta(s_a::System, s_b::System)
     return u_ab + u_b_on_a - cached_pair_action_sum(s_a) - cached_pair_action_sum(s_b)
 end
 
-# Exact finite-M importance log-weight ratio ln[W_M(X; τ_new) / W_M(X; s.τ)] at fixed
-# configuration for Primitive, TakahashiImada, and Chin actions. GPU-safe positional form;
-# avoids constructing a temporary `System`, fuses kinetic and uncached pair-action loops to
-# one geometry pass per pair, and reuses `s`'s cached potentials, pairs, and force sums.
+"""
+    log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true) -> Float64
+
+The importance log-weight ratio ln[W(X; τ_new) / W(X; τ)] of the configuration X of `s` at
+fixed bead count, for [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref), from
+the caches of `s`: the incremental form of `log_weight(s; τ = τ_new) - log_weight(s)`
+([`log_weight`](@ref)), which it is checked against. It excludes the τ dependence of the
+worm constant of an open worm, and with `include_norm = false` the normalisation of the links.
+The pair action is evaluated at `τ_new` by the interaction of `s`, which is prepared for the
+τ of `s`: a tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator) and the
+like) does not apply at another τ, and this function does not refuse it, since it also runs inside device
+kernels where an error cannot be thrown. `anneal!` and `Tempering` refuse such tables before they call it
+(`prepare_interaction`); a direct call has to do the same. GPU-safe positional form:
+it fuses the kinetic and uncached pair-action loops into one geometry pass per pair.
+"""
 function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
     τ_old = s.τ
     τ_new == τ_old && return 0.0

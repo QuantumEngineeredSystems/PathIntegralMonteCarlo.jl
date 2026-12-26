@@ -9,7 +9,7 @@
 # where the test suite takes minutes. A new public feature enters through a workload
 # (workloads/workloads.jl), `INTERACTIONS` or a call below.
 using PathIntegralMonteCarlo
-using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, Solo
 using PathIntegralMonteCarlo: potential, virial, potential_and_gradient!, hessian!, has_gradient, has_hessian, is_confining, is_rotation_invariant, cloud_size,
     check_dimension, periods, is_inversion_symmetric
 using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, has_hessian, is_exact_propagator,
@@ -46,6 +46,23 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
     end
     measure!(s, moves, observables; steps, every = 5)
     measure!(s, moves, (); steps = 10)
+    # the move protocol: every Metropolis move in the current sector, rejected and accepted by force
+    for move in moves
+        move isa EventChainDisplace && continue
+        is_applicable(move, sector(s)) || continue
+        plan = propose!(move, s, Solo())
+        if is_possible(plan)
+            log_acceptance(plan)
+            log_ratios(move, s, plan)
+            reject!(move, s, plan)
+        end
+        plan = propose!(move, s, Solo())
+        # a forced accept stands in for the acceptance test, so it takes only a proposal of
+        # nonzero weight; a proposal of weight zero is released
+        if is_possible(plan)
+            isfinite(log_acceptance(plan)) ? accept!(move, s, plan) : reject!(move, s, plan)
+        end
+    end
     # the rule reads the move counters, which exist whatever the samples of the observables
     until && measure!(s, moves, observables, Until(o -> attempts(first(moves)) > 0; chunk = 100, min_steps = 100); steps = 300, every = 5)
     for o in observables
@@ -352,7 +369,7 @@ for (specified, dim, U) in specified_cases
         pair_action(U, 0.5, 0.6, 0.02, 0.1, 0.5), pair_action_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     end
     if has_virial(U)
-        has_pair_action_virial(U) ? pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5) : pair_virial(U, 0.5)
+        has_pair_action_virial(U) ? pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5) : PathIntegralMonteCarlo.is_anisotropic(U) || pair_virial(U, 0.5)
     end
     has_pair_action_gradients(U) && pair_action_gradients(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     has_gradient(U) && pair_gradient(U, 0.5)
@@ -361,7 +378,8 @@ for (specified, dim, U) in specified_cases
     if PathIntegralMonteCarlo.has_parameter_derivative(U)
         PathIntegralMonteCarlo.pair_action_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
         PathIntegralMonteCarlo.has_pair_action_mixed_derivative(U) && PathIntegralMonteCarlo.pair_action_mixed_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
-        has_gradient(U) && PathIntegralMonteCarlo.pair_gradient_parameter_derivative(U, 0.5)
+        # the scale derivative of a scaled interaction is the inner gradient, which must exist
+        (U isa ScaledInteraction && !has_gradient(U)) || PathIntegralMonteCarlo.pair_gradient_parameter_derivative(U, 0.5)
         PathIntegralMonteCarlo.interaction_self_energy_parameter_derivative(U)
     end
     interaction_range(U), is_exact_propagator(U)
