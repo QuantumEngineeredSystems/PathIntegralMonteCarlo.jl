@@ -98,3 +98,19 @@ end
     end
     @test all(>(0.1), swap_rates(t))
 end
+
+# The event chain draws one budget per term: with the rate of one term left out, the pair is bound by a weaker
+# spring and the energy lies many error bars off the exact value of the ring.
+@testset "EventChainDisplace of a sum on a ring, against exact finite-M" begin
+    β, M, L, λ = 1.0, 4, 5.0, 0.5
+    S = InteractionSum(HarmonicInteraction(3.0), HarmonicInteraction(3.0))
+    ref = pair_ring_reference(τ -> prepare_interaction(S, 1, τ, λ), Primitive(), β, M; L, λ, n = 24)
+    weak = pair_ring_reference(τ -> prepare_interaction(HarmonicInteraction(3.0), 1, τ, λ), Primitive(), β, M; L, λ, n = 24)
+    s = System(NoPotential(), S; N = 2, M, β, L, dim = 1, λ, seed = 81, initial_extent = 1.0)
+    moves = (EventChainDisplace(1.0; weight = 9), Reshape(2))
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); steps = 200_000)
+    @info "event chain of a sum on a ring" exact = ref.energy_distinguishable one_term = weak.energy_distinguishable E = estimate(E)
+    @test agrees(estimate(E), ref.energy_distinguishable)
+    @test !agrees(estimate(E), weak.energy_distinguishable)
+    @test PathIntegralMonteCarlo.check_invariants(s)
+end
