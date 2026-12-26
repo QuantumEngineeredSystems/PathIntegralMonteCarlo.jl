@@ -568,6 +568,47 @@ segment of its paths spans more than β, so its image sums are complete.
 end
 
 """
+The images of the links of a box of side `L` under the Gaussian exp(-c x²) of a link, with what the centroid virial
+needs of them: `radius`, the largest minimum-image coordinate difference for which the other images are left out
+(`images_vanish`; negative when even a vanishing difference has an image that weighs, in a box of less than
+√(IMAGES_VANISH / c) = √(2 IMAGES_VANISH) = 8.9 link widths, a link width being √(2λτ) = 1/√(2c)).
+"""
+struct LinkImages
+    L::Float64
+    c::Float64
+    radius::Float64
+end
+LinkImages(L::Float64, c::Float64) = LinkImages(L, c, (L - IMAGES_VANISH / (c * L)) / 2)
+
+# Whether the links of a configuration are typically shorter than `radius`: a coordinate of a thermal link has the
+# standard deviation 1/√(2c), and one beyond five of them (6·10⁻⁷) is rare enough that a pass which takes every link at
+# its minimum image is worth trying first.
+@inline typical_links_vanish(g::LinkImages) = g.radius > 5 / sqrt(2 * g.c)
+
+# Above this c L² the images of a link beyond n = ±1 weigh less than 2⁻⁵³ of its total, since their weight relative to
+# the nearest image is at most exp(-2 c L²).
+const NEAREST_IMAGES = 20.0
+
+"""
+Mean and variance of the unwrapped link `Δ + nL` over the images n of a minimum-image coordinate
+difference Δ, weighted by exp(-c (Δ + nL)²). Where `c L² ≥ 20` only n = -1, 0, 1 weigh and the
+moments are closed forms of the weights of n = ±1, each evaluated directly: a quotient of the two
+would be 0/0 where both underflow.
+"""
+@inline function image_link(g::LinkImages, Δ::Float64)
+    (; L, c) = g
+    if c * L^2 >= NEAREST_IMAGES
+        w₊ = exp(-c * (L^2 + 2L * Δ))
+        w₋ = exp(-c * (L^2 - 2L * Δ))
+        Z = 1 + w₊ + w₋
+        μ = (w₊ - w₋) / Z
+        return Δ + L * μ, L^2 * ((w₊ + w₋) / Z - μ^2)
+    end
+    m, second, _ = image_moments(Δ, L, c)
+    return m, max(second - m * m, 0.0)
+end
+
+"""
 First and second moments, ⟨Δ + nL⟩ and ⟨(Δ + nL)²⟩, and the virial excess
 ⟨nL (Δ + nL)⟩ over the images n of a minimum-image coordinate difference Δ, weighted by the
 Gaussian exp(-c (Δ + nL)²). They are the mean displacement, squared length and the part of

@@ -56,8 +56,8 @@ const ENSEMBLES = (
 )
 
 # One representative per prepared interaction type, as in the coverage matrix (the box of the two helium
-# interactions is 12 and not 9: at L = 8√(2λτ) the images of a link that the centroid virial leaves out weigh
-# e⁻⁸ of it; the one cell at 9 is the stated deviation `BROKEN_CELL`). `make` builds the interaction from the
+# interactions is 12 and not 9, where the images of a link weigh e⁻⁸ of it: the cells at the smallest boxes are
+# `SMALLEST_BOX_CELLS`). `make` builds the interaction from the
 # parameter θ of `Parameter.Interaction` (`θ0` its value here), `nothing` where the type has none. `offset` is the
 # distance at which the arranged worldlines lie side by side, `reach` the distance within which a pair
 # acts and `contact` the distance that counts as near contact of a hard core (`Inf` without one). Impenetrable
@@ -102,7 +102,8 @@ const REFUSALS = (
     ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: the centroid virial of a tabulated contact propagator has no interaction derivative"),
     ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
-    ("the box side L", "physical: the centroid virial leaves the images of the links out, which a box under 8√(2λτ) does not allow"),
+    ("the box side L", "physical: a pair propagator needs a box of 8√(2λτ), where the images of its pair links weigh below e⁻⁸"),
+    ("the centroid virial estimator under", "physical: the squared force jumps where a pair separation crosses L/2 for an interaction that does not vanish before it, and the boundary term is negligible only from 8√(2λτ)"),
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("the centroid virial estimator is not supported for the Chin action", "debt: no centroid flow under Chin (#323 item 2)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "debt: the centroid flow of a pair propagator or a hard core without pair_action_gradients"),
@@ -112,7 +113,7 @@ const REFUSALS = (
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
 )
 
-const PHYSICAL = ("the virial estimator", "the area estimator", "the winding estimator", "a rotation needs", "OpticalLattice is", "the box side L")
+const PHYSICAL = ("the virial estimator", "the area estimator", "the winding estimator", "a rotation needs", "OpticalLattice is", "the box side L", "the centroid virial estimator under")
 
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
 # the package tabulates hold one τ, so that the incremental ratio at another τ does not apply to them:
@@ -215,6 +216,27 @@ function cycles_of(s)
     return cycles
 end
 
+# The first worldline as a bridge that returns to its start: its beads unwrapped along the minimum-image links,
+# then the net displacement removed linearly. The worldlines are copies of it, and a copy's link from the last
+# slice to the first slice of the next particle of a cycle is the difference of the two end beads of the bridge
+# plus the distance of the particles. Without the closure the end beads of a thermalised worldline are a few
+# link lengths apart, and that link is longer than any thermal one (up to 0.54 L in the helium cells), so that its
+# periodic images weigh in and the pair terms of its links differ by the convention of the relative displacement
+# (docs/derivations.md §9.1) more than by the interaction. The cells at the smallest boxes (`SMALLEST_BOX_CELLS`) take
+# the images as they come.
+function closed_bridge(w, L)
+    d, M = size(w)
+    b = copy(w)
+    for j in 2:M, a in 1:d
+        Δ = w[a, j] - w[a, j - 1]
+        b[a, j] = b[a, j - 1] + Δ - L * round(Δ / L)
+    end
+    for j in 1:M, a in 1:d
+        b[a, j] -= (j - 1) / (M - 1) * (b[a, M] - b[a, 1])
+    end
+    return b
+end
+
 # Worldline p is that of the first worldline displaced to a point of the layout. The particles of a cycle sit
 # on the corners of a regular polygon of side `offset` in the plane of the first two axes (on a line in one
 # dimension), in the order of the links, so that the link from the last to the first does not pass through
@@ -225,7 +247,7 @@ function lay_side_by_side!(s, offset, core)
     x = parent(positions(s))
     amplitude = 0.05 * (offset - core)
     d = size(x, 1)
-    anchor = copy(x[:, :, 1])
+    anchor = closed_bridge(x[:, :, 1], s.L)
     cursor = -offset
     for cycle in cycles_of(s)
         ℓ = length(cycle)
@@ -304,9 +326,10 @@ const OBSERVABLES = (
     PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
 )
 
-function check_estimators!(cell, s, set, spec, pot)
+function check_estimators!(cell, s, set, spec, pot; centroid_only = false)
     D = Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED)
     for e in ESTIMATORS
+        centroid_only && e.name != "CentroidVirialEnergy" && continue
         try
             obs = e.make(s)
             value, magnitude = e.reference(D, s)
@@ -424,8 +447,7 @@ function check_worm_constant!(cell, s, set, spec, pot, w)
 end
 
 # One configuration of the cell in the Z sector, then in G. `arrange` gives the configuration.
-function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true)
-    L = box_side(spec, pot)
+function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true, L = box_side(spec, pot), centroid_only = false)
     set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical)
     s, moves = try
         arrange(spec, pot, action, ensemble, L)
@@ -437,7 +459,8 @@ function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_syste
         n = nparticles(s), cycles = cycle_count(s), separation = smallest_separation(s, L), longest = longest_link(s, L),
         winding = maximum(abs, winding(s, L)), spec = spec, L = L,
     )
-    check_estimators!(cell, s, set, spec, pot)
+    check_estimators!(cell, s, set, spec, pot; centroid_only)
+    centroid_only && return nothing
     check_parameters!(cell, s, set, spec, pot, action, ensemble; N)
     excluded = any(x -> x[1] == spec.name && x[2] == "log_weight_ratio", EXCLUSIONS)
     excluded || check_weight_ratio!(cell, s, set, spec, pot, "Z")
@@ -536,43 +559,44 @@ function winding_system(spec, pot, action, ensemble, L)
     return t, canonical_moves(t)
 end
 
-# The one cell at the smallest box that the package admits for the helium interactions, where the centroid
-# virial neglects the images of the links (the flow is that of the centroids, not of the images): the sample
-# differs from the derivative of the weight by 7·10⁻⁴ of 3.0 (2.99933 against 3.0, largest term 22.6). A
-# stated, measured deviation, `@test_broken` until it is fixed.
-const BROKEN_CELL = (name = "PrimitivePairInteraction", L = 9.0, action = "TakahashiImada", ensemble = "GrandCanonical")
-
-function check_broken_cell!()
-    spec = only(filter(x -> x.name == BROKEN_CELL.name, MATRIX_INTERACTIONS))
-    pot = POTENTIALS[1]
-    action, ensemble = Dict(ACTIONS)[BROKEN_CELL.action], Dict(ENSEMBLES)[BROKEN_CELL.ensemble]
-    L = BROKEN_CELL.L
-    s, _ = typical_system(spec, pot, action, ensemble, L)
-    D = Derivatives(s, Setting(spec.dim, L, spec.λ, true), pot.V, spec.U, (spec.name, nothing), PREPARED)
-    e = only(filter(x -> x.name == "CentroidVirialEnergy", ESTIMATORS))
-    value, magnitude = e.reference(D, s)
-    return sample(e.make(s), s), value, magnitude
-end
-
-# Deviations of an estimator from the derivative of the weight that the check finds and the package does not
-# yet explain, each a cell and a quantity with the measured size, tested with `@test_broken` so that a fix
-# turns the test into a failure to be removed from here. The centroid virial of a pair interaction
-# without pair_action_gradients (PrimitivePair) on a configuration with an exchange cycle: the oracle's flow
-# agrees with an independent one (the positions flowed and `log_weight` differenced, to 10⁻¹¹), and the
-# estimator deviates by 10⁻⁸ (Primitive) to 10⁻⁶ (TakahashiImada) of the largest term on a three-particle cycle
-# with two pairs in range, and by 4·10⁻² (-541.08 against -569.03, largest term 641.03) in the cell below, with
-# two cycles of two particles in a grand canonical box of 12. Under Primitive the interaction is smooth and
-# the effect is the smallest, so the cause is in how the estimator combines the flow of a cycle with the pair
-# term, not in the action.
-const KNOWN_DEVIATIONS = (
-    ("PrimitivePairInteraction", "NoPotential", "TakahashiImada", "GrandCanonical", "CentroidVirialEnergy"),
+# The cells at the smallest boxes, where the periodic images of the links weigh: a Brownian configuration with an
+# exchange cycle (`exchange_system`) in a box of `width` link widths √(2λτ). The primitive pair potential
+# under the primitive action sits at the smallest box that a pair propagator admits, 8√(2λτ); the free cell and the
+# primitive harmonic cell are below it, where the centroid virial is exact all the same, and the primitive pair
+# potential under the total-force action at six link widths, above the range of 3 of its pair potential. The harmonic
+# interaction under the total-force action at six link widths is refused, which its cell records.
+# Only the centroid virial is compared, at the contract of `centroid_reference`.
+const SMALLEST_BOX_CELLS = (
+    (name = "NoInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
+    (name = "HarmonicInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
+    (name = "HarmonicInteraction", action = "TakahashiImada", ensemble = "Canonical", width = 6.0),
+    (name = "PrimitivePairInteraction", action = "TakahashiImada", ensemble = "GrandCanonical", width = 6.0),
+    (name = "PairPotentialInteraction", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
 )
 
-# The full product shows the same kind of deviation in the virial and the centroid virial of the two helium interactions,
-# wherever a pair is in range (the default cells' pairs are too, but only the exact cell above fails there): from 10⁻⁴
-# to 5·10⁻² of the largest term (for instance PrimitivePair, no potential, Primitive, grand canonical: 1.94 against
-# -2.86, largest term 80.5). These outcomes are `@test_broken`, and a pass in them is an ordinary pass.
-helium_virial(cell) = cell[1] in ("PrimitivePairInteraction", "PairPotentialInteraction") && cell[5] in ("VirialEnergy", "CentroidVirialEnergy")
+# A free Brownian path per particle from a uniform point of the box, and one exchange cycle, so that the link from the last
+# bead of a particle to the first of the next is of the order of the box (the first seed that puts a pair within the
+# reach of the interaction and beyond half of it). The steps are those of a free link.
+function exchange_system(spec, pot, action, ensemble, L)
+    for seed in 17:200
+        s = build(spec, pot, action, ensemble, L; seed)
+        rng, n = Random.Xoshiro(seed), nparticles(s)
+        σ = sqrt(2 * spec.λ * timestep(s))
+        x = zeros(spec.dim, M_CELL, n)
+        for p in 1:n, a in 1:spec.dim
+            x[a, 1, p] = L * rand(rng)
+            for j in 2:M_CELL
+                x[a, j, p] = x[a, j - 1, p] + σ * randn(rng)
+            end
+        end
+        next = collect(1:n)
+        (next[1], next[2]) = (2, 1)
+        copy_configuration!(s, x, next)
+        d = smallest_separation(s, L)
+        d < spec.reach && (isinf(spec.reach) || d > 0.5 * spec.reach) && return s, ensemble isa GrandCanonical ? worm_moves(s) : canonical_moves(s)
+    end
+    throw(ArgumentError("no arrangement: no seed gives an exchange cycle and a pair in range for $(spec.name) at L = $L"))
+end
 
 refusal_reason(outcome) = for (prefix, reason) in REFUSALS
     startswith(outcome, "refused: " * prefix) && return reason
@@ -612,18 +636,16 @@ end
     let spec = IMAGE_SPEC, pot = POTENTIALS[1]
         check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
     end
-    # the cell at the smallest box, with a stated deviation
-    let (sample_value, value, magnitude) = check_broken_cell!()
-        @info "centroid virial at the smallest admitted box" sample = sample_value derivative = value largest_term = magnitude
-        @test_broken abs(sample_value - value) <= DERIVATIVE_RTOL * magnitude
+    for cell in SMALLEST_BOX_CELLS
+        base = only(filter(x -> x.name == cell.name, MATRIX_INTERACTIONS))
+        spec = merge(base, (name = cell.name * " (smallest box)",))
+        L = cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
+        action, ensemble = Dict(ACTIONS)[cell.action], Dict(ENSEMBLES)[cell.ensemble]
+        check_cell!((spec.name, POTENTIALS[1].name, cell.action, cell.ensemble), spec, POTENTIALS[1], action, ensemble; arrange = exchange_system, swap = false, L, centroid_only = true)
     end
     refusals = Dict{String, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)
-        if cell in KNOWN_DEVIATIONS
-            continue
-        elseif startswith(outcome, "fail") && helium_virial(cell)
-            @test_broken outcome == "pass"
-        elseif outcome == "pass"
+        if outcome == "pass"
             @test true
         elseif startswith(outcome, "refused: ")
             refusals[outcome] = get(refusals, outcome, 0) + 1
@@ -632,9 +654,6 @@ end
             @test outcome == "pass"
             @info "FAIL" cell outcome
         end
-    end
-    for cell in KNOWN_DEVIATIONS
-        @test_broken get(OUTCOMES, cell, "missing") == "pass"
     end
     # every cell of the default run is live: the package builds it and the arrangement exists
     if get(ENV, "PIMC_FULL_MATRIX", "0") != "1"
@@ -647,6 +666,7 @@ end
     # the arrangement of every live cell: pairs in range, a hard core nearly in contact, a cycle longer than one
     for (cell, lay) in LAYOUTS
         startswith(cell[1], "NoInteraction (winding)") && continue
+        endswith(cell[1], "(smallest box)") && (@test lay.cycles < lay.n; continue)
         @test lay.n >= 2
         get(lay.spec, :exchange, true) && !full && @test lay.cycles < lay.n
         @test lay.separation < min(lay.spec.reach, lay.L / 2)
@@ -660,7 +680,7 @@ end
         bare = -link^2 / (4 * IMAGE_SPEC.λ * IMAGE_SPEC.β / M_CELL)
         @test torus_log_propagator([link, 0.0], [0.0, 0.0], lay.L, IMAGE_SPEC.λ, IMAGE_SPEC.β / M_CELL) - bare > 1.0e-3 * abs(bare) + 1.0e-2
     end
-    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for (o, n) in refusals if any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) refused_debt = sum(n for (o, n) in refusals if !any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) broken = count(p -> startswith(p.second, "fail") && (helium_virial(p.first) || p.first in KNOWN_DEVIATIONS), OUTCOMES) + 1 failed = count(p -> startswith(p.second, "fail") && !helium_virial(p.first) && !(p.first in KNOWN_DEVIATIONS), OUTCOMES)
+    @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for (o, n) in refusals if any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) refused_debt = sum(n for (o, n) in refusals if !any(p -> startswith(o, "refused: " * p), PHYSICAL); init = 0) failed = count(p -> startswith(p.second, "fail"), OUTCOMES)
     for (outcome, n) in sort!(collect(refusals); by = last, rev = true)
         @info "refusal ×$n: $outcome => $(refusal_reason(outcome))"
     end
