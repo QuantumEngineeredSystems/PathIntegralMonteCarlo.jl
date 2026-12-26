@@ -170,9 +170,9 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     Δ = Δ1 == -Inf ? -Inf : Δ1 + log_weight_ratio(s2, τ1, false)
     stream_id = UInt64((l - 1) * (ts.K - 1) + k)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
-    u = uniform(rng)
+    accepted = metropolis(rng, Δ)
     ts.swap_attempts[k, l] += 1
-    if Δ >= 0.0 || (Δ > -Inf && log(u) < Δ)
+    if accepted
         swap_configurations!(s1, s2)
         ts.swap_accepted[k, l] += 1
         d1 = ts.direction[k, l]

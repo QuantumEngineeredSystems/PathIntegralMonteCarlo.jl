@@ -116,7 +116,7 @@ end
 # GreensFunction and of RegionDensityMatrix, which is stored packed, in shells and in cells.
 @testset "Covariance reads the points of the distribution: $(nameof(build))" for build in (WORKLOADS.worm_N4_M16, WORKLOADS.worm_free_N4_M8)
     s, moves, observables = build()
-    measure!(s, moves, observables; steps = 300)
+    measure!(s, moves, observables; steps = 3_000)
     for o in observables
         hasmethod(covariance, Tuple{typeof(o)}) && sample_count(o) > 1 || continue
         (; error) = distribution(o)

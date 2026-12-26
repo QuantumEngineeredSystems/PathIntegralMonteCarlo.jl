@@ -448,6 +448,61 @@ and n₂ trade places. Without it the exchange probability is biased. The code i
 bosons in the trap, with and without a harmonic pair interaction, against the exact
 finite-M exchange probability and energy).
 
+### 6.1 Partners within a cutoff
+
+The sums over all N particles make an attempt cost O(N), although ρ₀(x_{n₁}, E_k; mτ) falls
+off as exp(-d²/(4λmτ)). The proposal is therefore restricted to the partners
+
+    C(n₁; X) = {k : d_T(x_{n₁}, E_k) ≤ R},    R = c √(2λmτ),
+
+with d_T the distance on the torus and c the keyword `cutoff` of the move (6 by default,
+where the dropped ρ₀(x_{n₁}, E_k; mτ) are below e^{-18} of its maximum).
+
+**Proposal.** Steps 2 and 3 of §6 with k ∈ C(n₁; X) only:
+Σ_C(n₁; X) = Σ_{k ∈ C(n₁; X)} w(n₁, k), and n₂ is drawn with probability w(n₁, n₂)/Σ_C(n₁; X).
+The second factor of w, ρ₀(x_k, E_{n₁}; mτ), is not truncated. An attempt with n₁ ∉ C(n₁; X),
+that is d_T(x_{n₁}, E_{n₁}) > R, is rejected before n₂ is drawn.
+
+**The exchange maps the set onto itself.** The beads x_{n₁} and E_k do not move; only the
+chains that end on E_{n₁} and E_{n₂} trade places, E′_{n₁} = E_{n₂} and E′_{n₂} = E_{n₁}
+(§6). Hence
+
+- k ∉ {n₁, n₂}: E′_k = E_k, so k ∈ C(n₁; X′) exactly when k ∈ C(n₁; X);
+- n₁ ∈ C(n₁; X′) because d_T(x_{n₁}, E_{n₂}) ≤ R, which holds since n₂ ∈ C(n₁; X);
+- n₂ ∈ C(n₁; X′) because d_T(x_{n₁}, E_{n₁}) ≤ R, which is the condition n₁ ∈ C(n₁; X)
+  imposed above.
+
+So C(n₁; X′) = C(n₁; X) as a set of labels, the reverse path (n₁ picking n₂ from X′) exists
+for every proposed exchange, and it also passes the condition n₁ ∈ C(n₁; X′).
+
+**Densities.** As in §6 with Σ_C in place of Σ:
+
+    T(X → X′) = Π_{A′∪B′} ρ₀ / (N M Σ_C(n₁; X)),    T(X′ → X) = Π_{A∪B} ρ₀ / (N M Σ_C(n₁; X′)),
+
+with Σ_C(n₁; X′) = Σ_{k ∈ C} ρ₀(x_{n₁}, E′_k; mτ) ρ₀(x_k, E_{n₂}; mτ) over the same set
+(`permute_reverse_weights!`).
+
+**Acceptance.**
+
+    A = min(1, Σ_C(n₁; X)/Σ_C(n₁; X′) · exp(-τ ΔΣV + ΔΣu))
+
+A configuration with d_T(x_{n₁}, E_{n₁}) > R is neither left nor entered through the pair
+(n₁, j₀): it is not left because the attempt is rejected, and it is not entered because the
+proposal that would create it starts from a configuration in which the chosen partner ends
+on that bead, at a distance above R, so that it is not in the set. Detailed balance therefore
+holds pair by pair for every c > 0. The truncation is a change of the proposal, not of the
+target; c sets the cost and the acceptance, not the result.
+
+The set is defined by d_T alone, so it is the same whether it is found through the cell list
+or by a scan of the distances of the slice, and a c for which R covers the box gives §6.
+
+**Validated by** `test/moves/detailed_balance_permute.jl` at c = 1 on two bosons, and by
+`test/system/cell_list_swap_and_obs.jl`: ideal bosons in a trap with an
+interaction of zero strength and finite range, which turns the cell list on, `Permute`
+dominating the chain, at c = 1.5 where the propagators dropped at the edge of the set are e^{-9/8}
+of their maximum, against the exact finite-M energy and cycle fractions. Without the rejection
+of n₁ ∉ C the energy is off by tens of standard errors in that test.
+
 ## 7. Pair pruning is exact
 
 A pair term is skipped only when the triangle inequality on the torus bounds the start of
@@ -589,8 +644,9 @@ keeping the anchor bead and winding vector fixed.
 
 Decompose the permutation `next` into its `K` disjoint cycles `C = 1, ..., K`, where cycle
 `C` contains `l_C` particles and `L_C = l_C M` beads indexed sequentially `k = 0, ..., L_C - 1`.
-When single-link periodic images have negligible weight (`L >= 8 sqrt(2 lambda tau)`), each
-cycle unwraps uniquely along its minimum-image links `Delta_m = min_image(r_{m+1} - r_m, L)`:
+Where no periodic image of any link has weight (a box of `L >= 8 sqrt(2 lambda tau)` makes this the typical case), each
+cycle unwraps uniquely along its minimum-image links `Delta_m = min_image(r_{m+1} - r_m, L)`; the paragraph on links that another image can take below
+removes the condition:
 
     R_0 = r_0,    R_k = R_0 + sum_{m=0}^{k-1} Delta_m,    R_{L_C} - R_0 = W_C L,
 
@@ -636,6 +692,67 @@ and with coupled pair forces the slice term
 where for a radial pair potential `U(r)` with `g_1 = U'(r)/r = pair_gradient` and
 `g_2 = U''(r) = pair_hessian`,
 `DeltaR . H_U(r) DeltaF = g_1 (DeltaR . DeltaF) + (g_2 - g_1) (DeltaR . r)(DeltaF . r) / r^2`.
+
+**Links that another image can take.** The change of variables above integrates over unconstrained links `Delta_m` in `R^d` with the single Gaussian
+`g(Delta_m) = exp(-|Delta_m|^2 / 4 lambda tau)` of each link, the periodic positions `r_k = R_k mod L` entering only through the potential and the pair terms, which are periodic and
+continuous in `y` (the external potential, and a primitive pair potential or an interaction that vanishes continuously at its cutoff `rmax < L/2`). The energy per unwrapped path `y`,
+
+    f(y) = d K / (2 beta) - sum_C |W_C L|^2 / (4 lambda beta^2 l_C) + (1/M) sum [V + deltaR . grad V / 2 + ...] ,
+
+with `W_C L = sum_m Delta_m` over the cycle, has the mean `<f(y)> = E` exactly, in a box of any size. The weight on the torus is the sum over the images, `rho_T(Delta) = sum_n g(Delta + n L)`,
+so a stored configuration `x` is the wrapped image of a path `y` that it does not determine: `y` has the links `Delta_m^min + n_m L`, with the `n_m` independent
+of each other given `x` and distributed by `g(Delta_m^min + n L)`. Three estimators differ in what they do with the `n_m`.
+
+1. *Minimum-image winding* (`n_m = 0`): `f(y^min)` is `f(y)` when no link of `y` is longer than `L/2` and misassigns the winding when one is.
+   For one free particle `E = d/(2 beta) - <|W|^2> L^2 / (4 lambda beta^2)` with `W` the true winding, so no term of the winding is missing, and the bias is `(L^2 / 4 lambda beta^2) <|W|^2 - |W^min|^2>`, computed by sampling `y` from the covering space
+   (a winding with its Gaussian weight, a Brownian bridge round it). A path with a link beyond `L/2` mostly has its winding reduced by the wrapping, so the bias is positive:
+   at `L = 8 sqrt(2 lambda tau)` and `d = 3`, `+1.02e-3 +- 0.06e-3` (`M = 10`, `E = 1.55`), `+0.80e-3 +- 0.05e-3` (`M = 20`), `+0.11e-3 +- 0.02e-3` at `9 sqrt(2 lambda tau)` and `+0.01e-3 +- 0.01e-3` at `10 sqrt(2 lambda tau)`. It falls as `exp(-L^2 / 16 lambda tau)`.
+2. *Conditional expectation* (`CentroidVirialEnergy`): `f` is linear in the links, through `deltaR_k` and the winding drift, except for `|W_C L|^2`, so `<f(y) | x>` is `f` at the mean links
+   `Delta_m^min + L <n_m>`, with the variance of the images added to the squared winding:
+
+       <|W_C L|^2 | x> = |sum_m (Delta_m^min + L <n_m>)|^2 + L^2 sum_m Var(n_m) .
+
+   The moments are those of `image_link`, per coordinate: closed forms of the weights of `n = +-1` where `c L^2 >= 20` (`c = 1/(4 lambda tau)`), where the weight of every other image is below `2^-53`, and the sum over
+   images of `image_moments` below. A link shorter than the radius `vanish_radius(L, c)` has no image of weight above `2^-53` and is taken at its minimum image, which makes the estimator the one of the first item, bit for bit, where no link is longer.
+   The windowed variant is bilinear in the links, `(R_{j+W} - R_j) . (R_{j+1} - R_j)`, in which the link from `R_j` to `R_{j+1}` is the first link of the window, so its mean adds the variance of that one link. The estimator is unbiased wherever `<f(y)> = E` is, because
+   `<<f(y) | x>> = <f(y)>`.
+3. *Derivative of the weight* (`E_ref` of §34, the centroid flow of the image-summed weight): the flow `y -> y + (s - 1) deltaR(y^min)` is discontinuous where a link reaches `L/2`, so the integration by parts has a boundary term
+   and `<E_ref> != E`. For one free particle `<E_ref - f(y^min)>` is `-0.047` at `L = 8 sqrt(2 lambda tau)` (`N = 1`), so `E_ref` is not an unbiased energy there; where no image weighs, `E_ref = f(y^min) = <f(y) | x>`.
+
+For exact pair propagators the pair weight of a link reads the relative displacement of the two particles at their minimum-image links (`relative_displacement`), which jumps by `L` where a link of a particle in range of
+another reaches `L/2`. The weight is then discontinuous in `y` there, and the integration by parts has a boundary term, suppressed like the weight of a link at `L/2` (`exp(-L^2/16 lambda tau)` per coordinate) times the fraction of pairs in range. The box of
+a system with a pair propagator is at least `8 sqrt(2 lambda tau)` (`System`). The size of that boundary term is measured, not derived: the centroid virial minus the thermodynamic energy on the same chain
+(the thermodynamic estimator differentiates the weight at fixed positions, so it has no such term) for a two-dimensional soft Gaussian core as `PairPotentialInteraction` with shifted force, `M = 8`, `beta = 1`, `L = 8 sqrt(2 lambda tau)`,
+over 24 independent chains each: `(+0.28 +- 0.84)e-4` of the energy at `N = 2` (`5.3e9` samples), `(-0.06 +- 1.3)e-4` at `N = 4` (`1.8e9` samples), consistent with zero, with a two-standard-error bound below half of the `7e-4` that the minimum-image winding costs a free particle at that box
+(item 1); the same for the primitive form of the pair potential at five link widths, `N = 3`, `(+0.14 +- 0.78)e-4`. A bias of the pair propagator from this boundary term above `3e-4` of the energy is excluded at two standard errors in these cells.
+The boundary term is bounded by these measurements and not shown to vanish: it is below `3e-4` of the energy in the cells above, and nothing is claimed beyond them.
+
+A primitive pair potential that does not vanish before `L/2` has the same discontinuity under an action with coupled pair forces (`TakahashiImada`, and `Chin` where the estimator admits it): the squared total force `|F_p|^2` on a particle jumps where a pair separation crosses `L/2`.
+The boundary term is measured, for `HarmonicInteraction` (no cutoff) with `TakahashiImada`, `M = 3`, `beta = 2`, `lambda = 1/2`, as the centroid virial minus the thermodynamic energy on the same chain (12 to 16 chains each), in units of the energy:
+
+| action, `N`, `kappa`, box in link widths | centroid virial minus thermodynamic energy |
+|---|---|
+| `TakahashiImada`, 3, 1, 4 | `(+3.29 +- 0.02)e-3` |
+| `TakahashiImada`, 3, 0.3, 4 | `(+0.80 +- 0.05)e-3` |
+| `TakahashiImada`, 3, 0.3, 6 | `(+1.10 +- 0.03)e-3` |
+| `TakahashiImada`, 2, 2, 8 | `(-0.9 +- 1.5)e-5` |
+| `TakahashiImada`, 3, 2, 8 | `(-0.8 +- 1.6)e-5` |
+| `TakahashiImada`, 4, 2, 8 | `(-0.6 +- 1.9)e-5` |
+| `TakahashiImada`, 2, 1, 4 | `(-0.3 +- 2.8)e-5` |
+| `TakahashiImada`, 2, 0.3, 4 | `(-6 +- 6)e-5` |
+| `Primitive`, 4, 2, 8 | `(+2.1 +- 1.7)e-5` |
+| `Primitive`, 3, 1, 4 | `(+2.3 +- 2.1)e-5` |
+| `Primitive`, 4, 1, 4 | `(+2.8 +- 2.0)e-5` |
+| `Primitive`, 3, 0.3, 4 | `(+2.6 +- 4.2)e-5` |
+| `Primitive`, 4, 0.3, 4 | `(+6.2 +- 4.0)e-5` |
+| `Primitive`, 4, 1, 4, 84 chains, `1.6e10` samples | `(+0.43 +- 0.57)e-5` |
+| `Primitive`, 4, 2, 4, 85 chains, `1.6e10` samples | `(+0.07 +- 0.62)e-5` |
+| `Primitive`, shifted-force `rmax < L/2` of the same `kappa = 1`, 4, 4, 42 chains, `6.6e9` samples (control) | `(+2.4 +- 2.9)e-5` |
+
+Hence the estimator is exact, by the derivation, for `Primitive` with any primitive pair potential (the pair weight at the minimum image is continuous, its gradient jumps, and the centroid flow of a primitive action has no `|F|^2` term; measured at four link widths: the five first rows, all positive with a weighted mean of `+2.6e-5` at `2.6` standard errors, were a fluctuation, since the two strongest cases at sixteen times the statistics give `(+0.43 +- 0.57)e-5` and `(+0.07 +- 0.62)e-5`, chi-squared per chain 0.88 and 0.95, below `1.6e-5` at two standard errors; the per-configuration check at a pair separation of `0.485 L` and `0.495 L` agrees with the enumeration over the images to `1e-7`, the weight of the images beyond `n = +-1` that it leaves out), and for coupled pair forces with a pair potential that vanishes continuously below `L/2` (no pair crosses `L/2` in range).
+In the remaining case, a periodic box with coupled pair forces and an interaction that does not vanish before `L/2`, the package admits `L >= 8 sqrt(2 lambda tau)`, where the measured difference is below `4e-5`, and refuses below it, whatever `N`.
+(`N = 2` is clean at four link widths, as `|F_p|^2` is continuous there when the force on one particle is minus the force on the other; the grand canonical ensemble makes `N` a runtime value, so the rule does not use it.)
+A trap in a box of `L = 200` is admitted all the same, being far above eight link widths.
 
 **Shifted-force cutoff for primitive pair potentials (`CutoffMode.ShiftedForce`).**
 The virial and centroid virial derivations integrate by parts on `exp(-tau U(r))`. A hard
@@ -734,7 +851,7 @@ this reduces directly to the `VirialEnergy` link term
 
       dN/(2τ) - (1/(2β)) Σ_k ∇_{R_k} · δR_k^{(W)} = dN/(2Wτ).
 
-  With link vectors `v_k = R_{k+1} - R_k` (minimum-image links, valid for `L ≥ 8√(2λτ)`),
+  With link vectors `v_k = R_{k+1} - R_k` (minimum-image links where no image weighs, the mean links over the images where one does, §9.1),
   the difference along the cycle is `δR_{k+1}^{(W)} - δR_k^{(W)} = v_k - (R_{k+W} - R_k)/W`.
   Integrating the kinetic action `S_kin = Σ_k |v_k|²/(4λτ)` by parts cancels the `O(1/τ)`
   thermodynamic kinetic sum `Σ_k |v_k|²` identically and yields
@@ -1037,6 +1154,14 @@ normaliser dropped from χ. Reverse, from δ_d picking p_h with α′ = α_d:
 as in the thesis. Exactly one link per slice changes (old δ → α against new h → α), so the
 pair change has no cross term; the head chain's present links beyond the gap count as
 partners.
+
+**Partners within a cutoff.** The sums run over the k with
+d_T(h, α_k) ≤ R, R = c √(2λmτ) and c the keyword `cutoff`, as in §6.1. Here the origin of the
+set changes with the move: Σ is taken around h and Σ′ around δ_d over
+{k ≠ d : d_T(δ_d, α′_k) ≤ R}. The reverse must be able to choose the old head p_h, whose
+chain ends on α_d in the new configuration, so an attempt with d_T(δ_d, α_d) > R is rejected.
+With that rejection every proposed exchange has its reverse, the densities are those above
+with the truncated sums, and the acceptance keeps its form for every c > 0.
 
 ### 12.4 Mixing, the largest gap, the sector weight, and the thesis bias
 
@@ -2527,6 +2652,58 @@ evaluated afresh, so the change of Σ|F|² costs 2N pair gradients and one evalu
 changed as stale and the next read of one recomputes it from the positions, so that the cache
 never differs, bit for bit, from the value recomputed from the positions.
 
+**Anisotropic pair potentials (ADR 0135).** Nothing in the derivation above uses that ∇U(r)
+lies along r. The force on particle p is F_p = ∂𝒱_j/∂x_p for the total potential energy
+𝒱_j of slice j, and for a pair potential U(x_p - x_q) of the separation its part is the vector
+gradient ∇U(r_pq) with r_pq = x_p - x_q: the force on p from q is ∇U(r_pq) and that on q is
+-∇U(r_pq), as the gradient of a function of the difference. For an isotropic U the gradient
+is U′(r) r/r, written `pair_gradient(U, rr)` r with `pair_gradient = U′(r)/r`; for an
+anisotropic U (the Ewald interactions of §30 and any `is_anisotropic` interaction) it is the
+vector (∂_x U, ∂_y U, ∂_z U) of `pair_value_and_gradient_vec`. One function,
+`pair_gradient_vec(U, Δ, rr)`, returns it for both, and the forces of a slice, their update
+when one bead moves (F_q′ = F_q + ∇U(x_q - x_p′) - ∇U(x_q - x_p)) and the derivative ∂_θ F_p
+of the parameter derivatives of §33 (∂_θ F_p = Σ_q ∂_θ ∇U(r_pq), with
+Σ_p F_p·∂_θ F_p = Σ_{p<q} (F_p - F_q)·∂_θ ∇U(r_pq)) are built from it. The factor of a
+move, the thermodynamic energy (τ²λ/4) Σ_p |F_p|² per slice (TakahashiImada), the weights
+(c_j, d_j) of Chin and the shifted beads of the position estimators are unchanged. The expressions use that U is even, U(-Δ) = U(Δ): the force on q from p is -∇U(x_p - x_q) and also
+∇U(x_q - x_p) only then, and the update of a moved bead takes the second form. A periodic
+Ewald interaction is a periodic function of the separation, so its gradient is periodic and
+the minimum image only selects the representative. The gradient of the dipolar interaction
+with a hard core jumps at the core, where the weight is zero, and its force term is not
+defined there, so `has_vector_gradient` is false for `rcore > 0` and the fourth-order actions
+refuse it.
+
+The force term is non-negative, exp(-τ (τ²λ/12) Σ_p |F_p|²) ≤ 1, so it bounds a pair
+potential whose primitive weight has no bound: the attractive channel -2D/r³ of aligned
+dipoles gives exp(2τD/r³), not integrable at r → 0, while |F|² ~ 36D²/r⁸ makes the weight of
+the fourth-order action vanish faster than the potential grows. A slice bounds the channel only
+if it carries the force term. Under TakahashiImada every slice does (d = 1/12). Under Chin the
+odd slices carry d = 2α/9 and the even ones d = 2(1 - α)/9, so d = 0 on the odd slices at
+α = 0 and on the even ones at α = 1: a pair that collapses on a slice without the term has the
+primitive weight exp(τ c_j 2D/r³) and the partition function diverges (measured: N = 2, D = 1,
+axis z, M = 4, β = 2, α = 0 gives r ~ 1e-4 and E ~ -1e11, while α = 0.5 gives E ≈ 4.09). An
+interaction declares such a channel with `has_unbounded_attraction`, and `Chin` refuses it for
+α = 0 and α = 1 at construction, so the condition is 0 < α < 1 at both ends. The primitive
+action carries no force term at all and has the same divergence for such an interaction.
+
+*What the vector gradient does not give.* The virial estimators of §9 and §9.1 need
+r_pq·∇∇U(r_pq)(F_p - F_q) in Q_j, the Hessian tensor of U acting on a vector. For an
+isotropic U this is U″(r) r·(F_p - F_q), the scalar `pair_hessian`; for an anisotropic U it is
+the tensor, which no interaction provides, so `VirialEnergy` and `CentroidVirialEnergy` under
+the fourth-order actions are refused for an anisotropic interaction.
+
+*Exact reference.* The pair potential U(r) = Σ_a κ_a r_a²/2 has the non-radial gradient
+(κ_a r_a). With V = k|x|²/2, R = (x₁ + x₂)/2 and r = x₁ - x₂, V(x₁) + V(x₂) = k R² + k r²/4 and
+
+    |F₁|² + |F₂|² = 2k²R² + k²r²/2 + 2|∇U(r)|² + 2k ∇U(r)·r,
+
+so each axis is two independent chains, one for R (kinetic scale λ/2) and one for r (kinetic
+scale 2λ), with the bead potential c_j A x² + d_j τ²λ B x², A_R = k, B_R = 2k², A_r = k/4 + κ_a/2
+and B_r = 2(k/2 + κ_a)². The exchange of two bosons closes the chain of r onto -r and leaves
+R alone. For a pair potential that is not quadratic the chain of r is one three-dimensional
+transfer matrix on a grid. The energy is -(1/M) ∂_τ ln Z_M at fixed M
+(`test/helpers/anisotropic_pair.jl`).
+
 **Chin action.** A genuine fourth-order factorisation (Chin and Chen 2002; Sakkos,
 Casulleras and Boronat 2009) splits one step into three kinetic links of lengths t₁τ, t₁τ,
 2t₀τ with potential weights v₁, v₂, v₁ and commutator terms in the potential, with
@@ -2861,6 +3038,20 @@ hard-core bosons against the Bose-Fermi mapping) and `test/scenarios/hard_rods_r
 rods exact at every M, four against the twisted mapping). Those files state the pair-product
 error of their many-body comparisons.
 
+### 18.1 Pair gradients of the hard-rod link
+
+For $u = \ln(1 - e^{-b})$ with $b = (|x| - a)(|x'| - a)/\sigma$ on a link with both ends outside the core on one side of contact, $\partial_b u = 1/(e^b - 1) =: 1/E$ and
+$\partial_x b = \mathrm{sgn}(x)(|x'| - a)/\sigma$, so $\partial_x u = \mathrm{sgn}(x)(|x'| - a)/(\sigma E)$. Since $x' = \mathrm{sgn}(x)|x'|$ on that side,
+$$A = -\frac{a}{\sigma E |x|}, \qquad B = -\frac{a}{\sigma E |x'|}, \qquad C = \frac{1}{\sigma E},$$
+reproduce $\nabla u$ in the form of §19.1 (the split between $A$ and $C$ is not unique in one dimension and the centroid virial uses the contraction alone). $A = B = 0$ at $a = 0$.
+The weight $1 - e^{-b}$ is continuous and vanishes on the boundary of its support, so the integration by parts of §9.1 has no boundary term. Near the boundary
+$\nabla u \sim 1/b$ while the weight is $\sim b$, so the estimator has a logarithmically divergent variance, the same as the link term of `VirialEnergy` (`pair_action_virial` is $\propto 1/E$).
+
+**Boundary terms where the weight jumps.** A truncated weight, $e^{-\tau V}\Theta(r - r_c)$ with $V(r_c)$ finite (the hard core of `EwaldDipolarInteraction` at `rcore > 0`) or the table of a pair
+propagator cut at `rmax` with $\rho/\rho_0 \neq 1$ there (`ContactPropagator` at a small `rmax`), jumps across a surface, and the integration by parts of §9.1 acquires the surface term
+$\oint W\,(\delta\mathbf R\cdot\hat n)\,dS$ of the beads on that surface. It is the density of pairs at the surface times the jump of the weight, an expectation that is not a function of the
+configuration with finite probability, so no sample of the estimator carries it. These cells stay refused as physical.
+
 ## 19. Inverse-square pair propagator (`InverseSquareInteraction`)
 
 **Partial waves.** Two particles with kinetic scale λ interacting by V(r) = g/r², g > 0,
@@ -2987,6 +3178,24 @@ formula). Hence Zℓ = t^{M(νℓ + 1)}/(1 - t^{2M}), the identity weighs Σ deg
 the trap's, and it is part of the reference. In one dimension N Calogero particles in the trap
 have E = ω(N/2 + α N(N - 1)/2 + Σⱼ j nⱼ) (the excitations of N free bosons with quanta jω,
 j = 1..N); for N > 2 the pair product is not exact at finite τ.
+
+### 19.1 Pair gradients of the link (`pair_action_gradients`)
+
+The centroid virial (§9.1) reads, for a link of the relative coordinate from $\mathbf r$ to $\mathbf r'$ with $rr = |\mathbf r|^2$,
+$rr' = |\mathbf r'|^2$ and $dd = |\mathbf r - \mathbf r'|^2$, the coefficients $(A, B, C)$ of
+$\nabla_{\mathbf r} u = A\mathbf r + C\mathbf r'$ and $\nabla_{\mathbf r'} u = B\mathbf r' + C\mathbf r$. For $u(z, c)$ with $z = \sqrt{rr\,rr'}/(2\sigma)$ and
+$c = (rr + rr' - dd)/(2\sqrt{rr\,rr'})$ the chain rule gives
+$$\partial_{rr} z = \frac{z}{2 rr}, \quad \partial_{rr} c = \frac{1}{2\sqrt{rr\,rr'}} - \frac{c}{2 rr}, \quad \partial_{dd} c = -\frac{1}{2\sqrt{rr\,rr'}},$$
+and with $A = 2(\partial_{rr} u + \partial_{dd} u)$, $B = 2(\partial_{rr'} u + \partial_{dd} u)$, $C = -2\partial_{dd} u$,
+$$A = \frac{z\,u_z - c\,u_c}{rr}, \qquad B = \frac{z\,u_z - c\,u_c}{rr'}, \qquad C = \frac{u_c}{\sqrt{rr\,rr'}},$$
+with $u_z$ at fixed $c$ and $u_c$ at fixed $z$. For the inverse-square propagator $F = \rho/\rho_0 = \mathcal A\, e^{z(1 - c)} \sum_\ell w_\ell Q_\ell(c)\,\tilde I_{\nu_\ell}(z)$ (§19), so
+$u_z = \partial_z F/F$ is the derivative of `pair_action_derivative` and
+$$u_c = \frac{\partial_c F}{F} = -z + \frac{\sum_\ell w_\ell Q'_\ell(c)\tilde I_{\nu_\ell}(z)}{\sum_\ell w_\ell Q_\ell(c)\tilde I_{\nu_\ell}(z)},$$
+where $Q'_\ell$ follows the recurrences of the Chebyshev and Legendre polynomials differentiated, $T'_{m+1} = 2T_m + 2cT'_m - T'_{m-1}$ and
+$(\ell + 1) P'_{\ell+1} = (2\ell + 1)(P_\ell + c P'_\ell) - \ell P'_{\ell-1}$. In one dimension $u$ depends on $z$ alone ($c = \pm 1$), so $u_c = 0$ and $A = z u_z/rr$, $B = z u_z/rr'$, $C = 0$.
+Where $F \geq 1$ the action is held at $0$ and its gradient is $0$ (as `pair_action`).
+
+The weight vanishes at contact for every $g > 0$ and is continuous, so the integration by parts of §9.1 has no boundary term.
 
 **Validated by** `test/system/inverse_square.jl` (Ĩ_ν against the 512-bit power series across
 every region boundary and at the extremes of z and ν; the partial waves ℓ ≤ 2 of the pair
@@ -3551,6 +3760,24 @@ dominating the chain; `Density`, `PairDistance`, `RotationalSuperfluidFraction` 
 against exact finite-M references; 2- and 3-boson `HarmonicInteraction` (canonical, worm and
 `GrandCanonical`) against exact finite-M references; ring-trap P(G) and `GreensFunction` (with
 end regrowth), and free-torus `CondensateFraction`, `OneBodyDensityMatrix` and `RegionDensityMatrix`.
+
+### 23.1 Centroid virial energy under the three actions
+
+For any action whose potential term is $\tau\sum_j [c_j V + d_j\tau^2\lambda(\ldots)]$ with the slice weights $(c_j, d_j)$ of `action_slice_weights` ($(1, 0)$ for `Primitive`, $(1, 1/12)$ for
+`TakahashiImada`, $(2/3, 2\alpha/9)$ on odd and $(4/3, 2(1 - \alpha)/9)$ on even slices for `Chin`), the centroid flow $R_k \to R_k + \epsilon\,\delta R_k$ of §9.1 has a divergence and a kinetic derivative that
+do not depend on the action, so the identity
+$$E_{\mathrm{cvir}} = -\frac1M\Big[\partial_\tau \ln W + \frac{\partial_\epsilon \ln W + J}{2\tau}\Big], \qquad J = d(NM - K),$$
+holds per configuration, and only the potential and force terms of $\partial_\tau\ln W$ and $\partial_\epsilon \ln W$ differ. With $g = \nabla V$, $H$ the Hessian of $V$ and $G = |g|^2$,
+$$\partial_\tau(\tau U_j) = c_j V + 3 d_j\tau^2\lambda G, \qquad \partial_\epsilon(\tau U_j) = \tau\big[c_j\,\delta R\cdot g + 2 d_j\tau^2\lambda\,g\cdot H\,\delta R\big],$$
+so the bead term of the estimator is
+$$c_j V + \tfrac{c_j}{2}\,\delta R\cdot g + d_j\tau^2\lambda\,(3G + \delta R\cdot H g).$$
+With coupled pair forces the bead holds $c_j(V + \delta R\cdot g/2)$ and the slice carries $\tau^2\lambda\,d_j\,[3\sum_p|F_p|^2 + Q_j]$, $Q_j = \sum_p \delta R_p\cdot\partial_\epsilon F_p$ as in §9.1, and a pair bead term is weighted by $c_j$ as
+in `VirialEnergy`; the link of an exact propagator carries no weight. $\sum_j c_j = M$ for even $M$, so the constant self-energy enters as $N M v_{\mathrm{self}}$. This is the form of the virial bead
+term of §23 with the bead position replaced by $\delta R$. The three actions are three sets of $(c_j, d_j)$ of one formula (`centroid_virial_potential`, `centroid_force_virial`), and the same holds for the window of ADR 0117,
+where only the displacement $\delta R^{(W)}$ and the kinetic term differ. The coupling derivatives of the estimator follow the same weights (§33). Validated by the exact finite-$M$ energy of the trapped harmonic pair under `Chin`
+(§23, transfer matrix) at full cycle and at windows $1$, $3$ and $M$, and by the per-configuration identity above against $\partial_\tau$ and $\partial_\epsilon$ of `log_weight` in the derivative matrix (§34).
+
+**Images of the links under `Chin`.** The estimator of §9.1 is the conditional expectation, given the stored positions, of the estimator of the unconstrained links of the covering space. The slice weights enter only the potential and force terms, which are linear in $\delta R$, and $\delta R$ is linear in the unwrapped links (the cycle unwrapping, the subtracted linear winding drift and the centroid, and the window average of §9.1 are linear). The kinetic term, the only place where the squared winding $|W_C L|^2$ occurs, is the free-particle term of the link action, whose weight is $1$ per link for the three actions: $\partial_\tau$ and $\partial_\epsilon$ of the Gaussian link weights carry no $c_j$ or $d_j$. The images of different links are independent given the positions. Hence the conditional expectation takes every link at its mean over the images in the linear terms (the weights $c_j$, $d_j$ factor out of the expectation) and adds the variance of the images to the squared winding of the kinetic term alone, with the weight of §9.1 and no weight of the slice. The potential and the pair terms read the stored positions on the torus (the lattice is commensurate with the box, as for `Primitive`), not the unwrapped path, so they carry no image average of their own. `image_link` and the minimum-image pass are therefore shared by the three actions, and `centroid_virial_potential`, `centroid_force_virial` and `centroid_pair_virial_term` receive $\delta R$ from the same passes.
 
 ## 24. Chains side by side (`Chains`)
 
@@ -4120,6 +4347,15 @@ occupancy $\langle N \rangle$ and energy $\langle E \rangle$ for $N \in \{0, 1\}
 
 ---
 
+### 30.4 Virial of the periodic sum (`VirialEnergy`)
+
+`VirialEnergy` (§9) scales every bead about the origin at fixed cell, $\mathbf r_{p,j} \to (1 + \epsilon)\mathbf r_{p,j}$. In a confining trap whose cloud stays away from the box faces the
+minimum-image separation of a pair is the plain difference, scaled by $1 + \epsilon$, and the pair term of the periodic sum $V_{\text{per}}(\mathbf r)$ changes at first order by
+$\epsilon\,\mathbf r\cdot\nabla V_{\text{per}}(\mathbf r)$. The cell, the cutoff $r_{\text{cut}}$ of the real-space sum, the reciprocal vectors, the self-energy $v_{\text{self}}(L)$ and the
+neutralising background depend on $L$ alone and do not change. With the vector gradient $\nabla V_{\text{per}}$ of §30.1 and §30.2 the pair term of the virial is
+$$V_{\text{per}}(\mathbf r) + \tfrac12\,\mathbf r\cdot\nabla V_{\text{per}}(\mathbf r),$$
+the same bead term as the centroid virial with $\delta\mathbf R_{p} - \delta\mathbf R_q$ replaced by $\mathbf r_{pq}$ (§9.1), weighted by $c_j$ under `Chin`. For `EwaldDipolarInteraction` with `rcore > 0` the weight jumps at the core and the surface term of §18.1 applies, so `has_virial` is false there.
+
 ## 31. Density imaginary-time correlation function (`DensityITCF`)
 
 In a $d$-dimensional periodic box of side $L$ at inverse temperature $\beta = M \tau$, the Fourier density operator at reciprocal-lattice wavevector $\mathbf{q} = \frac{2\pi}{L}\mathbf{n}$ ($\mathbf{n} \in \mathbb{Z}^d$) is
@@ -4289,6 +4525,49 @@ energy, Madelung self-energy, and vector gradient scale linearly in $g$ or $D$ a
 and hard-core radius $r_{\text{core}}$ (the allowed domain $|r| \ge r_{\text{core}}$ does not move
 with $D$, so no boundary term enters $\partial_D S$).
 
+### Rotational superfluid fraction under `Chin`
+
+The estimator of §15 and §23 under `Chin` reads the shifted beads $\tilde x_{p,j} = x_{p,j} + s_j F_{p,j}$, $s_j = (2 d_j/c_j)\tau^2\lambda$, in the radii of its numerator and denominator,
+$$N = \frac{1}{4\lambda M}\sum |\Delta|^2 + \frac{1}{2\lambda M}\sum_{p,j}\big(c_j\tilde r^2_{p,j} - r^2_{p,j}\big) + \frac{A^2}{\lambda^2\beta}, \qquad D = \frac{1}{2\lambda M}\sum_{p,j} c_j\tilde r^2_{p,j},$$
+with $\tilde r^2$ the planar radius of $\tilde x$. The links $\Delta$, the area $A$ and the bare radii $r$ do not depend on $\theta$, and $\partial_\theta \tilde x_{p,j} = s_j\partial_\theta F_{p,j}$, so
+$$\partial_\theta N = \partial_\theta D = \frac{1}{\lambda M}\sum_{p,j} c_j s_j\,\tilde x_{p,j}\cdot\partial_\theta F_{p,j}$$
+over the two planar components, with $\partial_\theta F = \nabla\partial_\theta V$ for `Parameter.Potential` (the pair forces do not depend on the potential) and the derivative of the pair forces for `Parameter.Interaction` (zero for an exact propagator,
+whose force is $\nabla V$). The chemical potential does not enter.
+
+### Strength, rod length and inverse-square coupling
+
+An interaction with no coupling of its own has the strength $\alpha$ as its parameter: the weight of
+`ScaledInteraction(U, α)`, whose pair action is $\alpha u$ for the pair action $u$ of $U$. For a primitive pair
+potential this is $V \to \alpha V$ in the bead terms and in the force terms of `TakahashiImada` and `Chin`. For a
+pair propagator tabulated from a potential (`PairPotentialPropagator`) it is the power-tempered weight
+$\rho_0 (\rho/\rho_0)^\alpha$ of the table, which equals the propagator of $\alpha V$ at $\alpha = 1$ only. At $\alpha = 1$
+every derivative is that of `ScaledInteraction(U, 1)`:
+$$\partial_\alpha u = u, \qquad \partial_\tau \partial_\alpha u = \partial_\tau u, \qquad \partial_\alpha \nabla u = \nabla u,$$
+and likewise for the pair virial and the pair Hessian. One implementation (`has_strength_parameter`) serves every such interaction,
+and for a table it differentiates the table that is sampled, since $u$ is the interpolant itself. The free energy derivative
+$\partial F/\partial\alpha = \beta^{-1}\langle -\sum_{\text{links}} u \rangle$ at $\alpha = 1$ is the integrand of thermodynamic
+integration from the ideal gas.
+
+`NoInteraction` has no parameter, and the refusal is physical.
+
+For `HardRodInteraction(a)` (§18) the parameter is the rod length $a$. With the gaps $g = |x| - a$, $g' = |x'| - a$
+and $b = g g'/\sigma$ of a link with both ends outside the core on one side of contact, $u = \ln(1 - e^{-b})$ and $\partial_a b = -(g + g')/\sigma$, so
+$$\frac{\partial u}{\partial a} = \frac{\partial_a b}{e^{b} - 1} = -\frac{g + g'}{\sigma\,(e^{b} - 1)}.$$
+The support of $W$ does move with $a$, but $W$ vanishes on its boundary ($b \to 0$ gives $u \to -\infty$), so the
+derivative of $F$ has no boundary term. With $\partial_\tau u = \varphi(b)/\tau$ and $\varphi(b) = -b/(e^b - 1)$ (since $2\lambda/\sigma = 1/\tau$),
+$$\frac{\partial^2 u}{\partial \tau \partial a} = \frac{\varphi'(b)}{\tau}\,\partial_a b, \qquad \varphi'(b) = \frac{b e^{b} - (e^{b} - 1)}{(e^{b} - 1)^2}.$$
+The link term of `VirialEnergy` is $v = -a h/(2\tau\sigma E)$ with $h = g + g'$ and $E = e^b - 1$; with $\partial_a h = -2$ and $\partial_a E = -(E + 1) h/\sigma$,
+$$\partial_a v = -\frac{1}{2\tau\sigma}\left[\frac{h - 2a}{E} + \frac{a (E + 1) h^2}{\sigma E^2}\right].$$
+
+For `InverseSquareInteraction(g)` (§19) the parameter is the coupling $g$, which enters through $\gamma = g/(2\lambda)$ in the Bessel orders $\nu_\ell = \sqrt{(\ell + \mu)^2 + \gamma}$ of
+$F = \rho/\rho_0 = A \sum_\ell w_\ell Q_\ell(c) \tilde I_{\nu_\ell}(z)$. The variables $z$ and $c$ do not depend on $g$. The order derivative of the modified Bessel function has no closed form
+in terms of Base functions, and $F$ is analytic in $\gamma$, so $\partial_\gamma F$ and $\partial_\gamma \partial_z F$ are the five-point central difference
+$$\partial_\gamma f \approx \frac{f(\gamma - 2h) - 8 f(\gamma - h) + 8 f(\gamma + h) - f(\gamma + 2h)}{12 h}, \qquad h = 10^{-3}\gamma,$$
+of the partial wave sum (truncation $h^4 f^{(5)}/30$, rounding $5 \cdot 10^{-15}/h$, about $10^{-11}$ of $F$ for $\gamma$ of order one). Then
+$$\frac{\partial u}{\partial g} = \frac{\partial_\gamma F}{2\lambda F}, \qquad \frac{\partial^2 u}{\partial\tau\partial g} = -\frac{z}{2\lambda\tau}\left[\frac{\partial_\gamma\partial_z F}{F} - \frac{\partial_z F\,\partial_\gamma F}{F^2}\right],$$
+both $0$ where $F$ is held at 1 or the link has zero weight, as `pair_action`. The link virial is $0$ for every $g$ (§19), and so is its derivative.
+Boundary term: the weight vanishes at contact for every $g > 0$.
+
 For `ContactPropagator` (§10), $t(k) = [(2/\pi)(\gamma + \ln(k/2) + \ln a)]^{-1}$ satisfies
 $\partial t / \partial(\ln a) = -(2/\pi) t^2$. Differentiating the scattering correction $T(r_1, r_2; \sigma)$
 under the integral sign gives $\partial T / \partial(\ln a)$ and $\partial^2 T / (\partial \sigma \partial \ln a)$,
@@ -4296,3 +4575,160 @@ tabulated alongside $R$ and $\partial R / \partial \sigma$. On a link with $F = 
 $$\frac{\partial u}{\partial \ln a} = \frac{R_a E}{F}, \qquad \frac{\partial^2 u}{\partial \tau \partial \ln a} = 2\lambda \frac{F_{a\sigma} F - F_a F_\sigma}{F^2},$$
 with $F_a = R_a E$, $F_\sigma = (R_\sigma + R\,\mathrm{gap}/(4\sigma^2)) E$, and $F_{a\sigma} = (R_{a\sigma} + R_a\,\mathrm{gap}/(4\sigma^2)) E$.
 The 2D Tan contact follows from $\partial F / \partial(\ln a) = (\lambda / (2\pi)) \mathcal{C}_{2\text{D}}$.
+
+## 34. The weight as a function of its parameters (`log_weight`)
+
+`log_weight(s; τ, scale, scale_cell, about, V, U, μ, sector_weight, largest_gap)` evaluates, from the
+definitions of §1, §12, §17 and §23 and without any cache, the logarithm of the weight that the
+chain samples. For a configuration with `n` stored worldlines, the present links $\ell$ (all of them in
+the Z sector) and the present beads $b$,
+
+$$\ln W = \sum_{\ell} \Big[-\tfrac d2 \ln(4\pi\lambda\tau) + \ln\rho_T^{\ell}\Big] - \tau \sum_{b} \big[c_j (V + v_{\text{self}}) + d_j \tau^2\lambda |\nabla V|^2\big]
+ - \sum_{j} d_j \tau^3 \lambda \sum_p |F_{p}|^2 + \sum_{j,\,p<q} u_{pq,j} + \beta\mu n + \ln C ,$$
+
+where $\ln\rho_T^{\ell}$ is the image-summed torus link without its normalisation (`torus_log_propagator`),
+$(c_j, d_j)$ the slice weights of the action ((1, 0), (1, 1/12) or `slice_weights`), the
+squared-gradient term of the bead exists only where the forces are not coupled and the force term
+of the slice only where they are (`coupled_forces`), $u_{pq,j}$ the pair action of the pair of links on slice $j$
+(with the slice weights $c_j$, $c_{j+1}$ on its two ends for Chin with a pair potential, §23),
+$\beta = M\tau$, and $\ln C = \ln w - \tfrac d2\ln(4\pi\lambda\bar m\tau) - \ln(nM\bar m)$ in the G sector
+(§12) and zero in the Z sector. The system holds $\bar m$ (the largest gap the worm was opened with, `largest_gap`) and not the sector weight
+$w$, which belongs to the `OpenClose` that opened it: with a worm open the caller gives `sector_weight` and the oracle throws without it.
+The weight is that of unlabelled worldlines, without the $1/n!$ (§12.8), and has the factors that depend on the parameters
+(the link normalisation, $\beta\mu n$, $\ln C$) and no others. Every term is a function of $\tau$, of the lengths and of the parameters
+of $V$, $U$ and $\mu$, so that each estimator of the package that is a derivative of the free energy is
+a derivative of this one function. The function is the definition against which the incremental
+formulas are tested; it shares with them only the primitives that define the physics.
+
+**Derivatives and estimators.** Let $\partial_\tau$ act at fixed bead count $M$ (hence on
+$\beta = M\tau$), and let $\partial_s$ and $\partial_{s,L}$ be the derivatives at $s = 1$ of
+$\ln W$ with every length multiplied by $s$, the cell fixed and scaled along. The chemical-potential term
+is left out of $\partial_\tau$, which is that of fixed fugacity. Per configuration of the Z sector:
+
+- `ThermodynamicEnergy` (§8): $E_{\text{th}} = -\frac1M \partial_\tau \ln W$. This is the definition of §8.
+- `VirialEnergy` (§9): $E_{\text{vir}} = -\frac1M\big[\partial_\tau \ln W + \frac{1}{2\tau}(\partial_s \ln W + dNM)\big]$, with the scaling about the origin
+  of every bead, the cell fixed. At fixed cell a bead is moved to $s\mathbf r$ and a link or a pair is the minimum image, in the cell, of
+the difference of two scaled positions: a link across a face is not scaled by $s$ (in a box of 6 the link from 2.9 to $-2.9$ is 0.2 long and is 0.142 at $s = 1.01$).
+The kinetic part obeys $\tau\partial_\tau \ln W_{\text{kin}} = -\tfrac12 \partial_s \ln W_{\text{kin}} - \tfrac d2 NM$ for the Gaussian
+  links, which depend on $\Delta^2/\tau$, and the normalisation on $\tau^{-d/2}$. The image sum does not obey it at fixed cell, since it depends on $s\Delta$ and $L$,
+  and the identity with the estimator holds because `virial_energy` subtracts the excess of the image sum (the $X_a$ of §9), which the derivative of the
+  oracle contains. Hence
+  $E_{\text{th}} - E_{\text{vir}} = \frac{1}{2\tau M}(\partial_s\ln W + dNM)$ holds for every configuration, with the excess
+  $X_a$ of §9 contained in it, for a configuration whose links stay away from the faces (a confining potential and the box size that the estimator requires).
+  That this difference has zero mean is the integration by parts of §9 ($\int \partial_s [s^{dNM} W(sX)] = 0$),
+  which needs the density to vanish at the faces of the box, and is a statement about averages only.
+- `CentroidVirialEnergy`, `window = 0` (§9.1): the same with the centroid flow $R_k \to R_k + (s-1)\delta R_k$ in place of the
+  scaling, whose divergence is $d(NM - K)$ with $K$ the number of permutation cycles:
+  $E_{\text{cvir}} = -\frac1M\big[\partial_\tau \ln W + \frac{1}{2\tau}(\partial_{\text{centroid}} \ln W + d(NM - K))\big]$ per configuration, and the zero mean of the bracket
+  is the integration by parts of §9.1, valid in a periodic box without further condition.
+  The windowed variants are other flows and are not covered.
+- `FreeEnergyDerivative` (§33): $\partial_\theta S = -\partial_\theta \ln W$ per configuration for the three members of `Parameter`
+  ($\partial_\mu \ln W = \beta n$).
+- `ParameterDerivative` (§33): the sample $\partial_\theta A$ is the derivative of the sample $A(X; \theta)$ at fixed $X$, checked against a difference of the
+  estimator evaluated under $\theta \pm h$ on the same configuration (`copy_configuration!`). The covariance
+  term $-A\,\partial_\theta S$ of the estimator is the previous item and an identity of expectation values only.
+- An estimator that is a derivative with respect to the cell (the pressure, $\partial_{s,L}\ln W$ with the cell scaled along, `scale_cell`) or of second order
+  (the specific heat) adds a row to the table `ESTIMATORS` of `test/helpers/derivative_check.jl`.
+
+What is checked per configuration is therefore the algebraic identity between the sample and the derivative, and what is not is
+every statement that two samples have the same mean: those are the exact finite-$M$ stationarity tests.
+
+**Tolerance.** A central difference of step $h$ (5·10⁻³ of the parameter) has the rounding error $\varepsilon|\ln W|/h$ and, after one Richardson step,
+the truncation error $h^4|f^{(5)}|/30$, both below $10^{-9}$ of the largest term of the comparison for $|\ln W| \lesssim 10^3$;
+the tolerance is $10^{-6}$ of that term. The scale flows take the smaller step $h = 2\cdot10^{-5}$ instead: a cut-off interaction, even the shifted-force one, whose potential and force vanish continuously at $r_{\max}$,
+has a second derivative that jumps there, so that $\ln W$ is $C^1$ and no smoother in the scale wherever a pair separation crosses $r_{\max}$ within the stencil ($|\Delta r| \approx h\,r$). The central difference then errs by about $h$ times the jump
+and not by $h^4$ (3·10⁻⁵ to 6·10⁻⁵ of the largest term at $h = 5\cdot10^{-3}$ in the helium cells, at $h = 2\cdot10^{-5}$ it is below $10^{-7}$ of it, and the rounding error $\varepsilon|\ln W|/h$ stays below $10^{-8}$). A tabulated interaction adds the error of its table to the difference, and a larger discrepancy is then a defect of the
+estimator or the table, not of the tolerance. The derivative of the contact action with respect to $\ln a$ (§33) is of this kind:
+it differentiates the exact pair propagator, while the sampled weight is its table, whose radial nodes start at the core radius
+$a = e^{\ln a}$ and move with the parameter, so that the interpolants of the tables at $\ln a \pm h$ differ from the interpolant of
+the derivative table. The discrepancy is the error of the table, and what is measured is this: $2\cdot10^{-3}$ of the largest term at $n_{\text{grid}} = 8$ and $r_{\max} = 1.5$,
+$5\cdot10^{-5}$ to $3\cdot10^{-4}$ at $n_{\text{grid}} = 16$ and $r_{\max} = 2.5$ (the contact cells of the matrix, by configuration); the unit test of §33 states $2\cdot10^{-4}$ at 200 nodes. The check compares the one row that carries it, the free-energy derivative
+with respect to $\ln a$, at $10^{-3}$ of the largest term; every other row of the contact cells (the `ParameterDerivative` rows included) is compared at $10^{-6}$. It is a bias of the estimator against the sampled weight and not a property of the check (issue 330).
+
+**Configurations.** A configuration drawn by the moves is not enough: a dilute one has no pair inside the range of the interaction and the pair terms are
+compared at zero. Each cell of the matrix therefore arranges its configuration: two to four worldlines, a cycle longer than one where the moves reach one, and the worldlines laid side by
+side at a distance inside the range of the interaction (nearly in contact for a hard core, 0.65 for rods of $2a = 0.6$; rods on a ring have no exchange cycle that the moves reach). The test asserts these properties for every live cell. The worldlines are copies of one thermalised worldline, closed into a bridge (its beads unwrapped along the minimum-image links and the net displacement removed linearly), so that the link from the last slice of a particle to the first slice of the next one in a cycle is the distance of the two particles and not that plus the net displacement of the thermalised worldline, which would make links of up to $0.54\,L$ in the helium cells, whose periodic images weigh and whose pair terms would then differ by the convention of the relative displacement more than by the interaction.
+A separate cell holds one worldline winding once round a box of 1.5, where the image sum of a link is a percent of the link and the winding is not zero, so that
+the image terms of the thermodynamic estimator and of the oracle are compared at their size.
+
+**The contract of the centroid virial at the images.** Where the image of a link weighs, the sample of `CentroidVirialEnergy` is not the centroid derivative of $\ln W$ along the minimum-image flow, whose flow is discontinuous at a link of $L/2$ (§9.1, item 3), but the conditional expectation over the images of the unconstrained-link estimator. The check therefore compares it with
+$$K - \frac1M\Big[\partial_\tau \ln w_{\text{int}} + \frac{1}{2\tau}\,\partial_s \ln w_{\text{int}}\big(x + (s-1)\,\overline{\delta R}\big)\Big],\qquad K = \sum_C\Big[\frac{d}{2\beta} - \frac{|\sum_m \overline{\Delta}_m|^2 + \sum_m \operatorname{Var}\Delta_m}{4\lambda\beta^2 l_C}\Big],$$
+where $\ln w_{\text{int}}$ is `log_weight` less the torus kinetic part (`torus_log_propagator` of every link), $\overline{\Delta}_m$ and $\operatorname{Var}\Delta_m$ the mean and variance of every coordinate of the unwrapped link over the images (summed over $n = -4, \dots, 4$ by the check, independently of the package), and $\overline{\delta R}$ the deviation of the cycle unwrapped along the mean links. The flow of the interaction part is linear in $\overline{\delta R}$, so TakahashiImada with coupled forces, exact pair propagators and exchange cycles are compared
+as they are away from the images, and with no image that weighs the reference is the centroid derivative of $\ln W$ to $2^{-53}$. The default cells and four cells at the smallest boxes (`SMALLEST_BOX_CELLS`: free particles at four link widths $\sqrt{2\lambda\tau}$, a harmonic pair under TakahashiImada at six, and the primitive and propagator forms of helium at eight, each a thermalised configuration with an exchange cycle) are checked this way.
+Per configuration the contract is an identity; that the mean over the images is the energy, which no single configuration shows, is tested in `test/observables/centroid_virial.jl` by enumeration of the images (an exchange of two particles with a pair interaction and a lattice, a cycle of three, windows one to three) and by i.i.d. sampling of the covering space of free particles (exact finite-$M$ energy), in boxes down to three link widths.
+The finite-difference error at the kink of the second derivative (Tolerance) and the arrangement of the configurations are the only other places where the helium cells needed care: the two helium interactions agree with the derivative of $\ln W$ to $10^{-6}$ of the largest term, the pair terms of the centroid virial agree with an independent evaluation of the flowed pair terms to $10^{-9}$.
+
+**Known and not tested.** (i) `ThermodynamicEnergy` of the inverse-square interaction differs from the $\tau$ derivative of $\ln W$ by $5\cdot10^{-6}$ of the energy on a configuration whose exchange link passes through another worldline
+(a weight of $e^{-67}$, never sampled); the pair-action derivative agrees with a difference of the pair action to $10^{-10}$ on links of sampled length, and the cause on this link was not investigated. The arranged
+configurations keep the links of a cycle off the other worldlines, so this is not tested.
+
+**The open sector.** In the G sector `log_weight` carries $\ln C$, whose $\tau$ dependence $-\tfrac d2\ln\tau$ the incremental `log_weight_ratio`
+leaves out: $\ln W(\tau') - \ln W(\tau) = $ `log_weight_ratio` $- \tfrac d2 \ln(\tau'/\tau)$ there, and equal in the Z sector. A tabulated pair propagator
+holds one $\tau$, so the ratio at another $\tau$ does not apply to it (`prepare_interaction` refuses it, which is how `anneal!` and `Tempering` exclude it), and the check leaves it out.
+The swap ratio of `Tempering` (§21), `log_weight_difference`, equals $\ln W_a(X_b) + \ln W_b(X_a) - \ln W_a(X_a) - \ln W_b(X_b)$ for replicas that differ in $\beta$, in the parameters and in $\mu$,
+in the Z sector and, with two open worms of different $n$ and $w$, in the G sector, where it checks the present links and beads of the open configurations under both Hamiltonians.
+The worm constant cancels in the swap and in a change of $\tau$ except for $-\tfrac d2\ln\tau$ (which the ratio check includes), since $C$ is a product of a factor of $n$ and factors of $w$, $\bar m$ and $\tau$:
+a direct test of the oracle varies $w$ and $\bar m$ at one configuration, and the factor $1/(nM\bar m)$ and the absolute form of $C$ are not checked by anything but the acceptance of the insert and remove moves (the move protocol of ADR 0130, a named gap).
+The estimators are compared in the Z sector only: the package measures observables of closed configurations there, and in the G sector the derivatives of $\ln W$ are not estimators.
+The moves other than the swap do not expose the ratio that they evaluate, which is why they are not checked against $\ln W$ here (ADR 0130).
+
+**Validated by** `test/system/derivative_matrix.jl`.
+
+## 35. Pressure and specific heat at finite $M$ (`Pressure`, `SpecificHeat`)
+
+Both are derivatives of $\ln Z_M$ of the discretised action that the chain samples, taken at
+fixed bead count $M$, so they are exact for the sampled weight and not for the continuum limit.
+Write the weight of a closed configuration, in any permutation sector, as $e^{-S}$ with
+$$S = \sum_{\text{links}} \left[ \frac{|\Delta|^2}{4\lambda\tau} + \frac{d}{2}\ln(4\pi\lambda\tau) \right] + S_{\text{pot}}, \qquad
+S_{\text{pot}} = \tau \sum_j c_j \sum_p V + \tau \sum_j c_j \sum_{p<q} U + \tau^3\lambda \sum_j d_j \sum_p |F_p|^2,$$
+with the $N M$ links $\Delta$ from bead $(p, j)$ to its successor, the slice weights $(c_j, d_j)$ equal to $(1, 0)$ for `Primitive`, $(1, 1/12)$ for `TakahashiImada` and `slice_weights` for `Chin` (§17, §23, §33), and $F_p$ the total force on bead $p$ of slice $j$ (only the force of the external potential without a pair potential). Where a periodic image of a link carries weight, $|\Delta|^2/4\lambda\tau$ is replaced by $-\ln \sum_n e^{-|\Delta + nL|^2/4\lambda\tau}$, summed over the integer vectors $n$ (§1).
+
+### Pressure
+
+The volume of the box is $V = L^d$ and $P = \beta^{-1}\partial_V \ln Z_M = (\beta d L^{d-1})^{-1}\partial_L \ln Z_M$ at fixed $N$ and $M$. The substitution $x = L s$ with $s \in [0, 1)^d$ of every bead gives $Z_M = L^{dNM}\int ds\, e^{-S(Ls; L)}$, whence
+$$L\,\partial_L \ln Z_M = dNM - \langle L\,\partial_L S \rangle .$$
+The three parts of $S$ scale as follows. The explicit factor $(4\pi\lambda\tau)^{d/2}$ per link does not depend on $L$. For the Gaussian of a link, $\partial_L$ of $-\ln\sum_n e^{-c|\Delta + nL|^2}$ at fixed $s$ and $c = 1/4\lambda\tau$ gives
+$$L\,\partial_L S_{\text{link}} = \frac{\langle |X|^2 \rangle_{\text{images}}}{2\lambda\tau}, \qquad \langle |X|^2 \rangle_{\text{images}} = \frac{\sum_n |\Delta + nL|^2 e^{-c|\Delta + nL|^2}}{\sum_n e^{-c|\Delta + nL|^2}},$$
+because $L\,\partial_L (\Delta + nL) = \Delta + nL$ at fixed $s$. This is the mean squared link of $\texttt{ThermodynamicEnergy}$ (§1), the squared minimum-image distance when no other image has weight, so the estimator does not assume a large box. A pair potential evaluated at the minimum-image separation $r$ scales with $L\,\partial_L U(r) = r \cdot \nabla U = r^2 U'(r)/r$, which is `rr * pair_gradient(U, rr)`. For the force term, $L\,\partial_L \sum_p |F_p|^2 = x \cdot \nabla \sum_p |F_p|^2 = 2 Q_j$ with $Q_j = \sum_p F_p \cdot (x\cdot\nabla) F_p$ of slice $j$, the quantity `slice_force_scaling` of the virial energy (§17, §23). Altogether
+$$\beta P V\, d = dNM - \frac{\sum_{\text{links}} \langle |X|^2 \rangle}{2\lambda\tau} - \tau \sum_j c_j \sum_{p<q} r_{pq}^2\, \frac{U'(r_{pq})}{r_{pq}} - 2\tau^3\lambda \sum_j d_j Q_j,$$
+averaged over the chain. When no other image of a link carries weight (`images_vanish`), a single particle with $M = 1$ and no interaction has a closed link with $X = 0$ and $\beta P V = 1$, the ideal gas, and a free closed ring of $M$ links has $\langle \sum |\Delta|^2 \rangle = 2 d\lambda\tau (M - 1)$, which again gives $\beta P V = N$ for every $M$. With weight on the other images, the winding sectors of the ring and the image sums enter and the two statements need not hold link by link; the exact free pressure is then that of $\ln Z_N(L)$ (below).
+
+*Exactness and refusals.* The substitution is exact when $S(Ls; L)$ depends on $L$ only through the scaled separations, the integration domain is the torus (no boundary term), and the integrand is continuous in $L$.
+
+- An external potential is refused: $V(x)$ fixed in space is not periodic in a box whose side changes, and a lattice whose period is tied to the box has no unique scaling. Only `NoPotential` is supported.
+- A pair potential with a jump at its cutoff has a boundary term $\propto U(r_c) r_c^{d-1}$ that the estimator does not contain. Only potentials that implement `pair_gradient` (`has_gradient`) are accepted, which `PrimitivePairInteraction` declares for `CutoffMode.ShiftedForce` alone (continuous potential and force at $r_c$). A `TabulatedPairPotential` is zero above its last table point, so with $r_c$ beyond that point the shift is taken where $V$ is already zero and the cut potential jumps at the end of the table. `has_gradient` does not state continuity, so the construction of `PrimitivePairInteraction` and `PairPotentialInteraction` with `ShiftedForce` refuses such a table (`check_shifted_force_support`, a method of `TabulatedPairPotential`) unless $V$ and $V'$ vanish at its end; every consumer of the interaction, including the actions and the force term $|F|^2$ of `TakahashiImada` and `Chin`, whose gradient would carry the same moving discontinuity, is then protected. The minimum-image cusp of `HarmonicInteraction` at $L/2$ is continuous and carries no boundary term.
+- An exact pair propagator has a link action that is not a function of the bead separations alone, a joint reading of the link across images (`link_geometry`), and a hard core adds a moving boundary. Its volume derivative needs the gradient of the tabulated action along the same scaling, which `pair_action_gradients` provides for some propagators, but no exact finite-$M$ reference exists to test it against, so it is refused.
+- Anisotropic interactions (Ewald) have a reciprocal-space sum and a background term that scale with $L$ in addition to the separations: refused.
+- Under `TakahashiImada` and `Chin` with a pair potential, `pair_hessian` is needed for $Q_j$.
+- The grand-canonical ensemble is refused: the estimator is untested there.
+
+The variance of the sample grows with $M$ like that of $\texttt{ThermodynamicEnergy}$, since the link term is the same thermodynamic kinetic sum (§9.1 has the virial form for the energy; a centroid form of the pressure is not derived here).
+
+### Specific heat
+
+With $\varepsilon = \partial_\beta S = M^{-1}\partial_\tau S$ the sample of `ThermodynamicEnergy` (§1) at fixed configuration, $\tau = \beta/M$, one has $E = -\partial_\beta \ln Z_M = \langle\varepsilon\rangle$ and
+$$\partial_\beta E = \langle \partial_\beta \varepsilon \rangle - \left(\langle \varepsilon^2 \rangle - \langle \varepsilon \rangle^2\right),$$
+since $\partial_\beta e^{-S} = -\varepsilon e^{-S}$. The heat capacity $C = \partial E/\partial T = -\beta^2 \partial_\beta E$ is therefore
+$$C = \beta^2\left(\langle \varepsilon^2 \rangle - \langle \varepsilon \rangle^2 - \langle \partial_\beta \varepsilon \rangle\right).$$
+The second term needs $\partial_\beta \varepsilon = M^{-1}\partial_\tau \varepsilon$ at fixed configuration. With
+$$\varepsilon = \frac{dN}{2\tau} - \frac{K}{4\lambda\tau^2 M} + \frac{1}{M}\sum_{\text{beads}} \partial_\tau(\tau W) - \frac{1}{M}\sum \partial_\tau u_{\text{pair}}$$
+and $K = \sum_{\text{links}}\langle |X|^2 \rangle$, the derivatives of the three groups are as follows.
+
+- The constant: $\partial_\tau (dN/2\tau) = -dN/2\tau^2$.
+- The kinetic term with images. Per coordinate the weights are $w_n \propto e^{-X_n^2/4\lambda\tau}$ with $X_n = \Delta + nL$, so $\partial_\tau w_n/w_n = X_n^2/4\lambda\tau^2 - \langle X^2\rangle/4\lambda\tau^2$ and $\partial_\tau \langle X^2\rangle = \mathrm{Var}(X^2)/4\lambda\tau^2$. The $d$ coordinates are independent, so $\partial_\tau K = \sum_{\text{links}}\sum_a \mathrm{Var}_a(X_a^2)/4\lambda\tau^2$, and
+$$\partial_\tau\!\left(-\frac{K}{4\lambda\tau^2 M}\right) = \frac{K}{2\lambda\tau^3 M} - \frac{\sum_{\text{links}}\sum_a \mathrm{Var}_a(X_a^2)}{16\lambda^2\tau^4 M}.$$
+  The variance vanishes, and $K$ is the squared minimum-image length, when no other image has weight.
+- The potential: $\partial_\tau^2(\tau W)$ with $\tau W = \tau c V + \tau^3\lambda d |F|^2$ is $0$ for `Primitive`, $(\tau\lambda/2)|F|^2$ for `TakahashiImada` and $6 d_j\tau\lambda |F|^2$ for `Chin`, with $F$ the total force of the slice when the forces are coupled by a pair potential. A primitive pair potential adds $\tau c_j U$ with no $\tau$ dependence beyond the factor, so $\partial_\tau^2 = 0$.
+
+Hence
+$$\partial_\beta \varepsilon = \frac{1}{M}\left[ -\frac{dN}{2\tau^2} + \frac{K}{2\lambda\tau^3 M} - \frac{\sum\mathrm{Var}(X^2)}{16\lambda^2\tau^4 M} + \frac{1}{M}\sum_{\text{beads}} \partial_\tau^2(\tau W) \right].$$
+For $N = M = 1$ without potential, $\varepsilon = d/2\beta$, $\partial_\beta\varepsilon = -d/2\beta^2$ and $C = d/2$.
+
+*Exactness and refusals.* The derivation holds for every sector (permutations only fix the successor of a bead) and for traps and periodic boxes, with the support of $W$ independent of $\beta$. Exact pair propagators and hard cores are refused, and so are anisotropic (Ewald) interactions, which are not tested against an exact reference. The reasons for the propagators are that the second $\tau$ derivative of their link action is not implemented and a first-derivative table cannot give it. The grand-canonical ensemble is refused, since the fixed-$\mu$ heat capacity has extra fluctuation terms in $N$.
+
+*Error bar.* $C = \beta^2(\bar a - \bar b^2)$ with $a = \varepsilon^2 - \partial_\beta\varepsilon$ and $b = \varepsilon$ is a nonlinear function of two means. The delta method of §16 (the ratio accumulator, here with the gradient $(\beta^2, -2\beta^2\bar b)$) takes the blocked error of the linearised series $\beta^2(a - 2\bar b\, b)$ with the covariance of $a$ and $b$ from the block variances of $a$, $b$ and $a + b$, so the autocorrelation of both series and their cross correlation are included. The estimator $\beta^2(\bar a - \bar b^2)$ is biased low by $\beta^2\mathrm{Var}(\bar b) = \beta^2\sigma_\varepsilon^2/n_{\text{eff}}$, a fraction $(\beta^2\sigma_\varepsilon^2/C)/n_{\text{eff}}$ of $C$. The ratio $\beta^2\sigma_\varepsilon^2/C$ is large when the energy fluctuates much more than the heat capacity (large $M$), so the bias is below the error only once $n_{\text{eff}}$ exceeds its square. The variance of $\varepsilon$ grows with $M$ through the thermodynamic kinetic sum, so the error of $C$ at equal length is larger than that of $E$; a centroid-virial variant is not derived.
+
+### Exact references
+
+- Specific heat: $-\beta^2\partial_\beta E_M(\beta)$ at fixed $M$, from the exact energies of `trapped_bosons`, `ti_energy_2`, `chin_energy_2` (§11, §17, §23) and `free_bosons` (free particles on the torus are sampled exactly for every $M$), differentiated by a central difference in $\beta$ with $\tau = \beta/M$.
+- Pressure: $(\beta d L^{d-1})^{-1}\partial_L \ln Z$ from the exact $Z_N(L)$ of free bosons on the torus, $Z_N = \frac{1}{N}\sum_k z_k Z_{N-k}$ (§11), and from the transfer matrix of two particles on a ring (`pair_ring_lnz`, one factor $K D_j$ per slice with the weights of the action and, for bosons, the swapped closure $\mathrm{Tr}(S\prod_j K D_j)$), differentiated by a central difference in $L$. Free links are sampled exactly, so the free test checks the image sum, and the pair test checks the pair scaling and, under `TakahashiImada` and `Chin`, the force scaling $Q_j$ with the alternating slice weights.

@@ -1,6 +1,6 @@
 # 0100: Cell-list-guided Swap partner selection and O(N) energy observables
 
-Status: accepted
+Status: accepted; the predicate of the `Swap` cutoff is superseded by ADR 0122, which applies the cutoff in every system
 
 ## Context
 

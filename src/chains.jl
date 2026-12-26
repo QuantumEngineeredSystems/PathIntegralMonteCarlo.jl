@@ -235,7 +235,7 @@ is_batchable_move(m) =
 is_batchable_observable(o) =
     o isa ThermodynamicEnergy || o isa VirialEnergy || o isa CentroidVirialEnergy || o isa Density || o isa PairDistance || o isa PairCorrelation ||
     o isa PermutationCycles || o isa WindingNumber || o isa WindingSuperfluidFraction ||
-    o isa RotationalSuperfluidFraction || o isa ParticleNumber || o isa Compressibility ||
+    o isa RotationalSuperfluidFraction || o isa ParticleNumber || o isa Compressibility || o isa Pressure || o isa SpecificHeat ||
     o isa CondensateFraction || o isa OneBodyDensityMatrix || o isa GreensFunction ||
     o isa DensityITCF || o isa StructureFactor || o isa RegionDensityMatrix ||
     o isa FreeEnergyDerivative || (o isa ParameterDerivative && is_batchable_observable(o.observable))
@@ -243,11 +243,13 @@ is_batchable_observable(o) =
 is_gpu_adaptable_observable(o) = is_batchable_observable(o)
 is_gpu_adaptable_observable(o::RegionDensityMatrix) = o.regions isa Cells
 is_gpu_adaptable_observable(o::ParameterDerivative) = is_gpu_adaptable_observable(o.observable)
+is_gpu_adaptable_observable(::Pressure) = false
+is_gpu_adaptable_observable(::SpecificHeat) = false
 
 function check_gpu_observables(observables::Tuple, backend)
     backend isa HostLoop && return nothing
     all(is_gpu_adaptable_observable, observables) ||
-        throw(ArgumentError("RegionDensityMatrix with OscillatorBasis or Shell regions is only supported on HostLoop; use Cells on GPU backends"))
+        throw(ArgumentError("RegionDensityMatrix with OscillatorBasis or Shell regions, Pressure and SpecificHeat are only supported on HostLoop; use Cells on GPU backends"))
     return nothing
 end
 
@@ -339,8 +341,8 @@ batched(m::Reshape, layout::ChainLayout, R::Int) =
 @inline chain_move(m::Reshape, layout::ChainLayout, c::Int) =
     Reshape(chain_view(layout, m.slices, c), m.weight, m.target_low, m.target_high, m.scale, chain_view(m.stats, layout, c))
 
-batched(m::Permute, layout::ChainLayout, R::Int) = Permute(m.slices, m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, chain_view(m.stats, layout, c))
+batched(m::Permute, layout::ChainLayout, R::Int) = Permute(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
+@inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
 
 function batched(l::SectorLedger, layout::ChainLayout, R::Int)
     return SectorLedger(
@@ -368,8 +370,8 @@ end
 batched(m::AdvanceRecede, layout::ChainLayout, R::Int) = AdvanceRecede(m.slices, m.weight, batched(m.stats, layout, R))
 @inline chain_move(m::AdvanceRecede, layout::ChainLayout, c::Int) = AdvanceRecede(m.slices, m.weight, chain_view(m.stats, layout, c))
 
-batched(m::Swap, layout::ChainLayout, R::Int) = Swap(m.slices, m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::Swap, layout::ChainLayout, c::Int) = Swap(m.slices, m.weight, chain_view(m.stats, layout, c))
+batched(m::Swap, layout::ChainLayout, R::Int) = Swap(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
+@inline chain_move(m::Swap, layout::ChainLayout, c::Int) = Swap(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
 
 # The accumulator of a chain starts empty, with the levels of the accumulator it is made from.
 function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
@@ -428,13 +430,13 @@ function batched(o::CentroidVirialEnergy, layout::ChainLayout, R::Int)
     return CentroidVirialEnergy(
         batched(o.acc, layout, R),
         batched(layout, zero(o.visited), R), batched(layout, zero(o.delta), R),
-        batched(layout, zero(o.pos), R), batched(layout, zero(o.mean_u), R),
+        batched(layout, zero(o.pos), R), batched(layout, zero(o.mean_u), R), batched(layout, zero(o.links), R),
         o.window,
     )
 end
 @inline function chain_observable(o::CentroidVirialEnergy, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return CentroidVirialEnergy(chain_view(o.acc, layout, c), v(o.visited), v(o.delta), v(o.pos), v(o.mean_u), o.window)
+    return CentroidVirialEnergy(chain_view(o.acc, layout, c), v(o.visited), v(o.delta), v(o.pos), v(o.mean_u), v(o.links), o.window)
 end
 
 batched(o::Density, layout::ChainLayout, R::Int) = Density(o.nbins, o.dim, o.L, o.M, batched(o.acc, layout, R))
@@ -478,6 +480,12 @@ batched(o::ParticleNumber, layout::ChainLayout, R::Int) = ParticleNumber(batched
 
 batched(o::Compressibility, layout::ChainLayout, R::Int) = Compressibility(o.βV, batched(o.moments, layout, R))
 @inline chain_observable(o::Compressibility, layout::ChainLayout, c::Int) = Compressibility(o.βV, chain_view(o.moments, layout, c))
+
+batched(o::Pressure, layout::ChainLayout, R::Int) = Pressure(batched(o.acc, layout, R))
+@inline chain_observable(o::Pressure, layout::ChainLayout, c::Int) = Pressure(chain_view(o.acc, layout, c))
+
+batched(o::SpecificHeat, layout::ChainLayout, R::Int) = SpecificHeat(o.β, batched(o.moments, layout, R))
+@inline chain_observable(o::SpecificHeat, layout::ChainLayout, c::Int) = SpecificHeat(o.β, chain_view(o.moments, layout, c))
 
 batched(o::FreeEnergyDerivative, layout::ChainLayout, R::Int) = FreeEnergyDerivative(o.parameter, batched(o.acc, layout, R))
 @inline chain_observable(o::FreeEnergyDerivative, layout::ChainLayout, c::Int) = FreeEnergyDerivative(o.parameter, chain_view(o.acc, layout, c))

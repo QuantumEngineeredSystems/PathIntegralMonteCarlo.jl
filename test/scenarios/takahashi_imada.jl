@@ -106,7 +106,7 @@ end
     exact = transfer_matrix(lattice(), L, λ, β / M, M; n = 32, dim = 2, action).energy
     wrong = transfer_matrix(lattice(), L, λ, β / M, M; n = 32, dim = 2, action = other).energy
     s = System(lattice(); N = 1, M, β, L, λ, action, seed)
-    (E,) = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 400_000)
+    (E,) = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 1_600_000)
     @info "Optical lattice, one particle" action M exact other = wrong energy = estimate(E)
     @test agrees(estimate(E), exact)
     @test !agrees(estimate(E), wrong)

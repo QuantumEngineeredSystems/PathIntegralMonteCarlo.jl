@@ -58,6 +58,19 @@ end
     end
 end
 
+@testset "Chin coupled pair forces: W = 1, 3, M = 6, α = $α" for α in (0.0, 0.3)
+    β, M, κ = 3.0, 6, 1.5
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed = 23, initial_extent = 2.0)
+    moves = canonical_moves(s)
+    thermalise!(s, moves; steps = 30_000)
+    obs = (CentroidVirialEnergy(s; window = 1), CentroidVirialEnergy(s; window = 3), CentroidVirialEnergy(s; window = M))
+    measure!(s, moves, obs; steps = 500_000, every = 10)
+    exact = chin_energy_2(β, M, 2, α; κ, bosons = true)
+    for o in obs
+        @test agrees(estimate(o), exact)
+    end
+end
+
 @testset "Periodic 3D free bosons with winding: W = 1, 4, M = 12" begin
     s = System(NoPotential(); N = 4, M = 12, β = 2.0, L = 6.0, dim = 3, λ = 0.5, seed = 23)
     moves = worm_moves(s)

@@ -12,16 +12,6 @@
 const CB_MAX_CELLS = 65_536
 const CB_TUNE_WINDOW = 64
 
-@inline function cb_tune_step(step::Float64, attempted::Int, accepted::Int, step_min::Float64, step_max::Float64)
-    rate = accepted / attempted
-    if rate < 0.35
-        step *= 0.9
-    elseif rate > 0.55
-        step *= 1.1
-    end
-    return clamp(step, step_min, step_max)
-end
-
 """
     CheckerboardEx(
         backend = HostLoop();
@@ -51,12 +41,19 @@ whole-worldline `Displace` checkerboard passes, and optional checkerboard-parall
 - `permute_sweeps`: number of checkerboard-parallel bosonic 2-particle permutation passes per
   sweep (default `0`, set `>= 1` to sample bosonic exchange cycles and superfluid winding).
 - `permute_slices`: number of links `m` in the closing permutation window (`0` = auto, choosing
-  the largest `m ∈ 1:min(M - 1, 8)` with `sqrt(2 * λ * m * τ) <= 0.35 * L / ncells`, or `1`
-  when `M == 1`).
+  the largest `m ∈ 1:min(M - 1, 8)` with `sqrt(2 * λ * m * τ) <= 0.35 * L / ncells`).
 
 Requires the [`Canonical`](@ref) ensemble in `Sector.Z`, the [`Primitive`](@ref) action,
 `1 <= dim <= 3`, and a finite-range interaction (or [`NoInteraction`](@ref)). Throws an
 `ArgumentError` if any precondition is violated.
+
+The move tuple of every replica must hold exactly the moves the executor runs: a
+[`Displace`](@ref), a [`Reshape`](@ref), and a [`Permute`](@ref) exactly when
+`permute_sweeps > 0`. The step of `Displace` is the initial step of the bead and worldline
+updates and is tuned during thermalisation. The executor does not yet read the level of
+`Reshape`, the weights of the moves or the number of links of `Permute`: the bead update is
+the single-bead one, and the permutation window is `permute_slices`. Any other move, a missing
+move, or `Permute` against `permute_sweeps` is an `ArgumentError`.
 """
 struct CheckerboardEx{B, L <: ChainLayout} <: AbstractExecutor
     backend::B
@@ -143,16 +140,8 @@ function check_checkerboard(r::Replicas, observables::Tuple, executor::Checkerbo
     s.ensemble isa Canonical || throw(ArgumentError("CheckerboardEx requires the Canonical ensemble"))
     sector(s) == Sector.Z || throw(ArgumentError("CheckerboardEx requires closed worldlines in Sector.Z"))
     s.action isa Primitive || throw(ArgumentError("CheckerboardEx requires the Primitive action"))
+    foreach(moves -> check_checkerboard_moves(moves, executor), r.moves)
     1 <= s.dim <= 3 || throw(ArgumentError("CheckerboardEx requires 1 <= dim <= 3, got $(s.dim)"))
-    if s.M == 1
-        executor.permute_sweeps == 0 ||
-            throw(ArgumentError("CheckerboardEx requires M >= 2 when permute_sweeps > 0"))
-        for sys in r.systems
-            for p in 1:nparticles(sys)
-                sys.next[p] == p || throw(ArgumentError("CheckerboardEx with M == 1 requires identity permutations"))
-            end
-        end
-    end
     !is_anisotropic(s.interaction) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(s.interaction))"))
     r_cut = pair_cutoff(s.interaction)
     isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(s.interaction))"))
@@ -161,6 +150,25 @@ function check_checkerboard(r::Replicas, observables::Tuple, executor::Checkerbo
     all(is_batchable_observable, observables) ||
         throw(ArgumentError("CheckerboardEx does not support this observable"))
     check_gpu_observables(observables, executor.backend)
+    return nothing
+end
+
+# The checkerboard runs its own passes (bead updates, whole-worldline displacements and pair
+# permutations, in the numbers its executor states) instead of the moves of the tuple. It reads
+# from the tuple the step of `Displace`, as the initial step of the bead and worldline updates,
+# and writes the tuned step back. It does not read the level of `Reshape`, the move weights or
+# the number of links of `Permute`. A move of another kind would be accepted and not run, and
+# permutations decide between bosons and distinguishable particles, so the tuple must hold
+# `Displace` and `Reshape`, and `Permute` exactly when permutation passes run, and nothing else.
+function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
+    all(m -> m isa Displace || m isa Reshape || m isa Permute, moves) || throw(
+        ArgumentError("CheckerboardEx accepts only Displace, Reshape and Permute moves, got $(map(m -> nameof(typeof(m)), moves))"),
+    )
+    any(m -> m isa Displace, moves) || throw(ArgumentError("CheckerboardEx requires a Displace move in the move tuple"))
+    any(m -> m isa Reshape, moves) || throw(ArgumentError("CheckerboardEx requires a Reshape move in the move tuple"))
+    any(m -> m isa Permute, moves) == (executor.permute_sweeps > 0) || throw(
+        ArgumentError("CheckerboardEx requires a Permute move exactly when permute_sweeps > 0, got permute_sweeps = $(executor.permute_sweeps)"),
+    )
     return nothing
 end
 
@@ -250,8 +258,8 @@ function CheckerboardState(r::Replicas, observables::Tuple, executor::Checkerboa
     ncolors = 1 << D
     ncells_color = ntotal ÷ ncolors
     permute_m = cb_resolve_permute_slices(s, nc, executor)
-    need_wl = executor.worldline_sweeps > 0 && M >= 2
-    need_tune_buf = need_wl || M == 1
+    need_wl = executor.worldline_sweeps > 0
+    need_tune_buf = need_wl
     need_perm_buf = executor.permute_sweeps > 0 && permute_m >= 2
     is_device = !(executor.backend isa HostLoop)
     need_energy = any(o -> o isa ThermodynamicEnergy, observables)
@@ -315,71 +323,12 @@ end
 Base.@propagate_inbounds @inline cb_load_shift(shifts, c::Int) = (shifts[1, c], shifts[2, c], shifts[3, c])
 
 # ---------------------------------------------------------------------------------------------
-# Pure-register counter-based Philox4x32-10 draws keyed by (stream.key, c1, stream.sweep, c3, ctr).
-# Zero mutable cells or global memory counter traffic; bit-identical across CPU and GPU.
+# A cell draws from the immutable counter stream keyed by (stream.key, c1, stream.sweep, c3):
+# in registers, with no mutable cell or memory traffic, and bit-identical across CPU and GPU. The
+# draws are those of `src/random.jl`, shared with the moves of a system.
 
-@inline function cb_philox_block(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32)
-    return philox4x32((ctr, c1, UInt32(stream.sweep), c3), stream.key), ctr + UInt32(1)
-end
-
-@inline function cb_philox_uniform(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32)
-    b, ctr = cb_philox_block(stream, c1, c3, ctr)
-    return unit_interval(join64(b[1], b[2])), ctr
-end
-
-@inline function cb_philox_normal_tail(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32, sign::Float64)
-    while true
-        b, ctr = cb_philox_block(stream, c1, c3, ctr)
-        x = -log(1.0 - unit_interval(join64(b[1], b[2]))) / ZIG_R
-        y = -log(1.0 - unit_interval(join64(b[3], b[4])))
-        2.0 * y >= x * x && return sign * (ZIG_R + x), ctr
-    end
-    return 0.0, ctr
-end
-
-@inline function cb_philox_normal(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32)
-    while true
-        b, ctr = cb_philox_block(stream, c1, c3, ctr)
-        u = join64(b[1], b[2])
-        idx = Int(u & 0xff) + 1
-        sign = ifelse((u & 0x0100) == 0, 1.0, -1.0)
-        mag = u >> 9
-        # bounds: idx ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W, ZIG_F
-        @inbounds if mag < ZIG_K[idx]
-            return sign * (Float64(mag) * ZIG_W[idx]), ctr
-        end
-        idx == 1 && return cb_philox_normal_tail(stream, c1, c3, ctr, sign)
-        # bounds: idx ∈ 2:256 on 256-element tuples ZIG_W, ZIG_F
-        @inbounds begin
-            x = Float64(mag) * ZIG_W[idx]
-            u2 = unit_interval(join64(b[3], b[4]))
-            flo, fhi = ZIG_F[idx - 1], ZIG_F[idx]
-            flo + u2 * (fhi - flo) < exp(-0.5 * x * x) && return sign * x, ctr
-        end
-    end
-    return 0.0, ctr
-end
-
-@inline function cb_draw_image(
-        Δ::Float64, L::Float64, c::Float64,
-        stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32,
-    )
-    others = image_weight(Δ, L, c)
-    others == 0.0 && return 0, ctr
-    u0, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-    u = u0 * (1.0 + others)
-    u <= 1.0 && return 0, ctr
-    acc = 1.0
-    images = first_images(Δ, L, c)
-    for n in 1:MAX_IMAGES
-        acc += images.up
-        u <= acc && return n, ctr
-        acc += images.down
-        u <= acc && return -n, ctr
-        images = next_images(images)
-    end
-    return 0, ctr
-end
+@inline CellStream(stream::SweepStream, c1::UInt32, c3::UInt32) =
+    CellStream(stream.key, c1, UInt32(stream.sweep), c3, UInt32(0))
 
 # ---------------------------------------------------------------------------------------------
 # Shifted periodic checkerboard cell geometry.
@@ -495,15 +444,12 @@ end
 # Canonical single-bead checkerboard cell update.
 #
 # Acceptance formula (exact detailed balance, docs/derivations.md §28):
-# - For M >= 2: propose x' from the exact 2-link torus Levy bridge between a = r(p_prev, j-1)
-#   and b = r(p_next, j+1), with density T(x' | a, b) = rho_0(a, x'; tau) rho_0(x', b; tau) / rho_0(a, b; 2 tau).
-#   Reject immediately if cell_xi(x') != cell_xi(x) (symmetric boundary rejection).
-#   Otherwise accept with
-#       A(x -> x') = min(1, exp(-tau * (V(x') - V(x)) + Delta U_pair(j - 1) + Delta U_pair(j))).
-#   The kinetic propagators cancel identically.
-# - For M == 1: propose x' = wrap(x + delta, L), delta ~ Uniform([-step, step]^d), reject if
-#   cell_xi(x') != cell_xi(x), and accept with
-#       A(x -> x') = min(1, exp(-tau * (V(x') - V(x)) + Delta U_pair(1))).
+# Propose x' from the exact 2-link torus Levy bridge between a = r(p_prev, j-1)
+# and b = r(p_next, j+1), with density T(x' | a, b) = rho_0(a, x'; tau) rho_0(x', b; tau) / rho_0(a, b; 2 tau).
+# Reject immediately if cell_xi(x') != cell_xi(x) (symmetric boundary rejection).
+# Otherwise accept with
+#     A(x -> x') = min(1, exp(-tau * (V(x') - V(x)) + Delta U_pair(j - 1) + Delta U_pair(j))).
+# The kinetic propagators cancel identically.
 
 @inline function cb_bead_pair_delta(
         s::System, head, next, j::Int, c::Int, p::Int,
@@ -547,34 +493,17 @@ end
                             else
                                 q_next = j == M ? s.next[q] : q
                                 q_jnext = cb_load_vec(r, j_next, q_next, Val(D))
-                                if M == 1
-                                    b_old = s.next[p] == p ? x_old : b
-                                    b_new = s.next[p] == p ? x_new : b
-                                    u_new = pair_link(s, x_new, b_new, qj, q_jnext, j)
-                                    u_new == -Inf && return -Inf
-                                    u_old = pair_link(s, x_old, b_old, qj, q_jnext, j)
-                                    acc += u_new - u_old
-                                    if s.prev[p] != p
-                                        q_prev = s.prev[q]
-                                        q_jprev = cb_load_vec(r, 1, q_prev, Val(D))
-                                        u_new_p = pair_link(s, a, x_new, q_jprev, qj, 1)
-                                        u_new_p == -Inf && return -Inf
-                                        u_old_p = pair_link(s, a, x_old, q_jprev, qj, 1)
-                                        acc += u_new_p - u_old_p
-                                    end
-                                else
-                                    u_new = pair_link(s, x_new, b, qj, q_jnext, j)
-                                    u_new == -Inf && return -Inf
-                                    u_old = pair_link(s, x_old, b, qj, q_jnext, j)
-                                    acc += u_new - u_old
+                                u_new = pair_link(s, x_new, b, qj, q_jnext, j)
+                                u_new == -Inf && return -Inf
+                                u_old = pair_link(s, x_old, b, qj, q_jnext, j)
+                                acc += u_new - u_old
 
-                                    q_prev = j == 1 ? s.prev[q] : q
-                                    q_jprev = cb_load_vec(r, j_prev, q_prev, Val(D))
-                                    u_new_p = pair_link(s, a, x_new, q_jprev, qj, j_prev)
-                                    u_new_p == -Inf && return -Inf
-                                    u_old_p = pair_link(s, a, x_old, q_jprev, qj, j_prev)
-                                    acc += u_new_p - u_old_p
-                                end
+                                q_prev = j == 1 ? s.prev[q] : q
+                                q_jprev = cb_load_vec(r, j_prev, q_prev, Val(D))
+                                u_new_p = pair_link(s, a, x_new, q_jprev, qj, j_prev)
+                                u_new_p == -Inf && return -Inf
+                                u_old_p = pair_link(s, a, x_old, q_jprev, qj, j_prev)
+                                acc += u_new_p - u_old_p
                             end
                         end
                     end
@@ -589,12 +518,12 @@ end
 @inline function cb_update_bead_cell!(
         s::System, head, next, j::Int, c::Int,
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
-        stream::SweepStream, step::Float64,
+        stream::SweepStream,
     ) where {D}
     cell_linear = cell.linear
     # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
     @inbounds p = Int(head[cell_linear, j, c])
-    p == 0 && return (0, 0)
+    p == 0 && return nothing
     nc = grid.ncells
     L = s.L
     halfL = 0.5 * L
@@ -607,51 +536,31 @@ end
     j_next = j == M ? 1 : j + 1
     c_img = 1.0 / (8.0 * λ * τ)
     σ = sqrt(λ * τ)
-    c1 = UInt32(cell_linear) | (UInt32(j) << 17)
-    c3 = UInt32(c)
-    ctr = UInt32(0)
-    attempted = 0
-    accepted = 0
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(j) << 17), UInt32(c))
     # bounds: p ∈ 1:N, j/j_prev/j_next ∈ 1:M, next[p, j, c] ∈ 0:N
     @inbounds while p != 0
-        attempted += 1
         x_old = cb_load_vec(r, j, p, Val(D))
         p_prev = j == 1 ? s.prev[p] : p
         p_next = j == M ? s.next[p] : p
         a = cb_load_vec(r, j_prev, p_prev, Val(D))
         b = cb_load_vec(r, j_next, p_next, Val(D))
-        if M >= 2
-            Δ1 = min_image(b.x1 - a.x1, L)
-            k1, ctr = cb_draw_image(Δ1, L, c_img, stream, c1, c3, ctr)
-            z1, ctr = cb_philox_normal(stream, c1, c3, ctr)
-            nx1 = wrap(a.x1 + 0.5 * (Δ1 + L * k1) + σ * z1, L)
-            nx2 = 0.0
-            nx3 = 0.0
-            if D >= 2
-                Δ2 = min_image(b.x2 - a.x2, L)
-                k2, ctr = cb_draw_image(Δ2, L, c_img, stream, c1, c3, ctr)
-                z2, ctr = cb_philox_normal(stream, c1, c3, ctr)
-                nx2 = wrap(a.x2 + 0.5 * (Δ2 + L * k2) + σ * z2, L)
-            end
-            if D == 3
-                Δ3 = min_image(b.x3 - a.x3, L)
-                k3, ctr = cb_draw_image(Δ3, L, c_img, stream, c1, c3, ctr)
-                z3, ctr = cb_philox_normal(stream, c1, c3, ctr)
-                nx3 = wrap(a.x3 + 0.5 * (Δ3 + L * k3) + σ * z3, L)
-            end
-        else
-            u1, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-            nx1 = wrap(x_old.x1 + step * (2.0 * u1 - 1.0), L)
-            nx2 = 0.0
-            nx3 = 0.0
-            if D >= 2
-                u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                nx2 = wrap(x_old.x2 + step * (2.0 * u2 - 1.0), L)
-            end
-            if D == 3
-                u3, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                nx3 = wrap(x_old.x3 + step * (2.0 * u3 - 1.0), L)
-            end
+        Δ1 = min_image(b.x1 - a.x1, L)
+        k1, cs = draw_image(cs, Δ1, L, c_img)
+        z1, cs = draw_normal(cs)
+        nx1 = wrap(a.x1 + 0.5 * (Δ1 + L * k1) + σ * z1, L)
+        nx2 = 0.0
+        nx3 = 0.0
+        if D >= 2
+            Δ2 = min_image(b.x2 - a.x2, L)
+            k2, cs = draw_image(cs, Δ2, L, c_img)
+            z2, cs = draw_normal(cs)
+            nx2 = wrap(a.x2 + 0.5 * (Δ2 + L * k2) + σ * z2, L)
+        end
+        if D == 3
+            Δ3 = min_image(b.x3 - a.x3, L)
+            k3, cs = draw_image(cs, Δ3, L, c_img)
+            z3, cs = draw_normal(cs)
+            nx3 = wrap(a.x3 + 0.5 * (Δ3 + L * k3) + σ * z3, L)
         end
         # Symmetric boundary-rejection rule: reject immediately if proposal leaves cell.
         if cb_in_cell(nx1, nx2, nx3, ξ, halfL, L, inv_cell, nc, cell, Val(D))
@@ -659,20 +568,15 @@ end
             v_new = bead_potential(s, x_new, j)
             logratio = -τ * (v_new - s.pot[j, p])
             logratio += cb_bead_pair_delta(s, head, next, j, c, p, x_old, x_new, a, b, cell, grid)
-            acc = logratio >= 0.0
-            if !acc && isfinite(logratio)
-                u_acc, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                acc = u_acc < exp(logratio)
-            end
+            acc, cs = draw_metropolis(cs, logratio)
             if acc
-                accepted += 1
                 cb_store_vec!(r, j, p, x_new, Val(D))
                 s.pot[j, p] = v_new
             end
         end
         p = Int(next[p, j, c])
     end
-    return (attempted, accepted)
+    return nothing
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -782,25 +686,23 @@ end
     τ = s.τ
     r = s.r
     jc = centre_slice(s)
-    c1 = UInt32(cell_linear) | (UInt32(pass_idx) << 17)
-    c3 = UInt32(c) | (UInt32(1) << 28)
-    ctr = UInt32(0)
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(1) << 28))
     attempted = 0
     accepted = 0
     # bounds: p ∈ 1:N, j ∈ 1:M, wl_next[p, c] ∈ 0:N
     @inbounds while p != 0
         if s.next[p] == p
             attempted += 1
-            u1, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+            u1, cs = draw_uniform(cs)
             δ1 = step * (2.0 * u1 - 1.0)
             δ2 = 0.0
             δ3 = 0.0
             if D >= 2
-                u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+                u2, cs = draw_uniform(cs)
                 δ2 = step * (2.0 * u2 - 1.0)
             end
             if D == 3
-                u3, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+                u3, cs = draw_uniform(cs)
                 δ3 = step * (2.0 * u3 - 1.0)
             end
             xc_old = cb_load_vec(r, jc, p, Val(D))
@@ -822,11 +724,7 @@ end
                     logratio -= τ * (bead_potential(s, pj_new, j) - s.pot[j, p])
                 end
                 logratio += cb_wl_pair_delta(s, wl_head, wl_next, c, p, δ, xc_old, xc_new, cell, grid)
-                acc = logratio >= 0.0
-                if !acc && isfinite(logratio)
-                    u_acc, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                    acc = u_acc < exp(logratio)
-                end
+                acc, cs = draw_metropolis(cs, logratio)
                 if acc
                     accepted += 1
                     for j in 1:M
@@ -905,7 +803,7 @@ end
         perm_buf, slot_offset::Int, cell_in_col::Int, c::Int,
         s::System, a::RegVec3, b::RegVec3, m::Int,
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
-        stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32,
+        cs::CellStream,
     ) where {D}
     L = s.L
     halfL = 0.5 * L
@@ -915,14 +813,14 @@ end
     λ = s.λ
     c_img = 1.0 / (4.0 * λ * τ * m)
     Δ1 = min_image(b.x1 - a.x1, L)
-    k1, ctr = cb_draw_image(Δ1, L, c_img, stream, c1, c3, ctr)
+    k1, cs = draw_image(cs, Δ1, L, c_img)
     end1 = a.x1 + Δ1 + L * k1
     cur1 = a.x1
     end2 = 0.0
     cur2 = 0.0
     if D >= 2
         Δ2 = min_image(b.x2 - a.x2, L)
-        k2, ctr = cb_draw_image(Δ2, L, c_img, stream, c1, c3, ctr)
+        k2, cs = draw_image(cs, Δ2, L, c_img)
         end2 = a.x2 + Δ2 + L * k2
         cur2 = a.x2
     end
@@ -930,7 +828,7 @@ end
     cur3 = 0.0
     if D == 3
         Δ3 = min_image(b.x3 - a.x3, L)
-        k3, ctr = cb_draw_image(Δ3, L, c_img, stream, c1, c3, ctr)
+        k3, cs = draw_image(cs, Δ3, L, c_img)
         end3 = a.x3 + Δ3 + L * k3
         cur3 = a.x3
     end
@@ -939,30 +837,30 @@ end
         K = m - i + 1
         α = (K - 1) / K
         σ = sqrt(2.0 * λ * τ * α)
-        z1, ctr = cb_philox_normal(stream, c1, c3, ctr)
+        z1, cs = draw_normal(cs)
         cur1 = α * cur1 + (1.0 - α) * end1 + σ * z1
         w1 = wrap(cur1, L)
-        cb_cell_coord(w1, ξ[1], halfL, L, inv_cell, nc) == cell.cx || return false, ctr
+        cb_cell_coord(w1, ξ[1], halfL, L, inv_cell, nc) == cell.cx || return false, cs
         w2 = 0.0
         if D >= 2
-            z2, ctr = cb_philox_normal(stream, c1, c3, ctr)
+            z2, cs = draw_normal(cs)
             cur2 = α * cur2 + (1.0 - α) * end2 + σ * z2
             w2 = wrap(cur2, L)
-            cb_cell_coord(w2, ξ[2], halfL, L, inv_cell, nc) == cell.cy || return false, ctr
+            cb_cell_coord(w2, ξ[2], halfL, L, inv_cell, nc) == cell.cy || return false, cs
         end
         w3 = 0.0
         if D == 3
-            z3, ctr = cb_philox_normal(stream, c1, c3, ctr)
+            z3, cs = draw_normal(cs)
             cur3 = α * cur3 + (1.0 - α) * end3 + σ * z3
             w3 = wrap(cur3, L)
-            cb_cell_coord(w3, ξ[3], halfL, L, inv_cell, nc) == cell.cz || return false, ctr
+            cb_cell_coord(w3, ξ[3], halfL, L, inv_cell, nc) == cell.cz || return false, cs
         end
         col_idx = slot_offset + i
         perm_buf[1, col_idx, cell_in_col, c] = w1
         perm_buf[2, col_idx, cell_in_col, c] = w2
         perm_buf[3, col_idx, cell_in_col, c] = w3
     end
-    return true, ctr
+    return true, cs
 end
 
 @inline function cb_permute_pair_delta(
@@ -1129,14 +1027,12 @@ end
     τ = s.τ
     t = m * τ
     m1 = m - 1
-    c1 = UInt32(cell_linear) | (UInt32(pass_idx) << 17)
-    c3 = UInt32(c) | (UInt32(3) << 28)
-    ctr = UInt32(0)
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(3) << 28))
     # bounds: p, q, p_next, q_next ∈ 1:N, j ∈ j0:M ⊆ 1:M, perm_buf/perm_pot sized for m1
     @inbounds for _ in 1:k
-        u1, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+        u1, cs = draw_uniform(cs)
         i1 = clamp(floor(Int, u1 * k) + 1, 1, k)
-        u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+        u2, cs = draw_uniform(cs)
         i2 = clamp(floor(Int, u2 * (k - 1)) + 1, 1, k - 1)
         i2 >= i1 && (i2 += 1)
         p = 0
@@ -1160,14 +1056,14 @@ end
         bq = cb_load_vec(r, 1, q_next, Val(D))
         in_cell = true
         if m >= 2
-            in_cell, ctr = cb_propose_perm_bridge!(
+            in_cell, cs = cb_propose_perm_bridge!(
                 perm_buf, 0, cell_in_col, c, s, ap, bq, m,
-                cell, grid, ξ, stream, c1, c3, ctr,
+                cell, grid, ξ, cs,
             )
             if in_cell
-                in_cell, ctr = cb_propose_perm_bridge!(
+                in_cell, cs = cb_propose_perm_bridge!(
                     perm_buf, m1, cell_in_col, c, s, aq, bp, m,
-                    cell, grid, ξ, stream, c1, c3, ctr,
+                    cell, grid, ξ, cs,
                 )
             end
         end
@@ -1190,11 +1086,7 @@ end
                 s, head, next, perm_buf, cell_in_col, c, p, q, bp, bq, j0, m,
                 cell, grid,
             )
-            acc = logratio >= 0.0
-            if !acc && isfinite(logratio)
-                u_acc, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                acc = u_acc < exp(logratio)
-            end
+            acc, cs = draw_metropolis(cs, logratio)
             if acc
                 s.next[p] = q_next
                 s.next[q] = p_next
@@ -1323,7 +1215,7 @@ end
                                 if q > p
                                     qj = cb_load_vec(r, j, q, Val(D))
                                     if cb_reg_sqdist(pj, qj, L, Val(D)) <= r_cut2
-                                        total += centroid_pair_virial_term(U, r, s.next, delta, p, q, j, M, D, L, invL, τ, λ)
+                                        total += centroid_pair_virial_term(U, r, s.next, delta, p, q, j, M, D, L, invL, τ, λ, 1.0)
                                     end
                                 end
                                 q = Int(next[q, j, c])
@@ -1355,6 +1247,24 @@ Base.@propagate_inbounds @inline function cb_itcf_phase(r, j::Int, p::Int, n1::I
     return (Float64(n1) * r[1, j, p] + Float64(n2) * r[2, j, p]) + Float64(n3) * r[3, j, p]
 end
 
+# The attempts and acceptances `att`, `acc` of the cells of replica `c` join those of the sweeps
+# before; once `CB_TUNE_WINDOW` attempts are in, the step of the replica is tuned by `tuned_step`.
+# The host loop and the device kernel sum over the cells in their own way and close the window
+# here.
+Base.@propagate_inbounds @inline function cb_close_window!(cb, c::Int, att::Int, acc::Int, step_min::Float64, step_max::Float64)
+    total_att = cb.wl_attempted[c] + att
+    total_acc = cb.wl_accepted[c] + acc
+    if total_att >= CB_TUNE_WINDOW
+        cb.step[c] = tuned_step(cb.step[c], total_acc / total_att, step_min, step_max)
+        cb.wl_attempted[c] = 0
+        cb.wl_accepted[c] = 0
+    else
+        cb.wl_attempted[c] = total_att
+        cb.wl_accepted[c] = total_acc
+    end
+    return nothing
+end
+
 function cb_tune_step_host!(cb::CheckerboardState, ncells_active::Int, step_min::Float64, step_max::Float64, R::Int)
     # bounds: i ∈ 1:ncells_active ≤ size(cb.tune_att, 1), c ∈ 1:R
     @inbounds for c in 1:R
@@ -1366,16 +1276,8 @@ function cb_tune_step_host!(cb::CheckerboardState, ncells_active::Int, step_min:
             cb.tune_att[i, c] = Int32(0)
             cb.tune_acc[i, c] = Int32(0)
         end
-        total_att = cb.wl_attempted[c] + att
-        total_acc = cb.wl_accepted[c] + acc
-        if total_att >= CB_TUNE_WINDOW
-            cb.step[c] = cb_tune_step(cb.step[c], total_att, total_acc, step_min, step_max)
-            cb.wl_attempted[c] = 0
-            cb.wl_accepted[c] = 0
-        else
-            cb.wl_attempted[c] = total_att
-            cb.wl_accepted[c] = total_acc
-        end
+        # bounds: c ∈ 1:R on cb.wl_attempted, cb.wl_accepted, cb.step
+        cb_close_window!(cb, c, att, acc, step_min, step_max)
     end
     return nothing
 end
@@ -1458,14 +1360,12 @@ end
 # ---------------------------------------------------------------------------------------------
 # Shared helpers for time-slice grouping, grid shifts, and whole-worldline grid sizing.
 
-# Partition 1:M into non-adjacent time-slice groups (at most 3 groups; 2 for even M, 1 for M == 1).
+# Partition 1:M into non-adjacent time-slice groups (2 groups for even M, 3 for odd M).
 @inline function cb_slice_group_count(M::Int)
-    M == 1 && return 1
     return iseven(M) ? 2 : 3
 end
 
 @inline function cb_slice_group_len(M::Int, g::Int)
-    M == 1 && return 1
     if iseven(M)
         return M >> 1
     end
@@ -1475,7 +1375,6 @@ end
 end
 
 @inline function cb_slice_in_group(M::Int, g::Int, k::Int)
-    M == 1 && return 1
     if iseven(M)
         return g == 1 ? 2 * k : 2 * k - 1
     end
@@ -1485,11 +1384,10 @@ end
 end
 
 @inline function cb_shift_vec(stream::SweepStream, pass_tag::Int, c::Int, L::Float64)
-    c1 = UInt32(pass_tag)
-    c3 = UInt32(c) | (UInt32(2) << 28)
-    u1, ctr = cb_philox_uniform(stream, c1, c3, UInt32(0))
-    u2, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-    u3, _ = cb_philox_uniform(stream, c1, c3, ctr)
+    cs = CellStream(stream, UInt32(pass_tag), UInt32(c) | (UInt32(2) << 28))
+    u1, cs = draw_uniform(cs)
+    u2, cs = draw_uniform(cs)
+    u3, _ = draw_uniform(cs)
     return (u1 * L, u2 * L, u3 * L)
 end
 
@@ -1689,26 +1587,13 @@ function sweep_checkerboard_host!(
                     c = tmp ÷ glen + 1
                     j = cb_slice_in_group(M, g, k_slice)
                     cell = cb_color_cell(cell_in_col, col, nc, Val(D))
-                    # bounds: shifts has size (3, R), step has length R
-                    @inbounds begin
-                        ξ = cb_load_shift(cb.shifts, c)
-                        st = cb.step[c]
-                    end
-                    att, acc = cb_update_bead_cell!(chain(b, c), cb.head, cb.next, j, c, cell, grid, ξ, stream, st)
-                    if tune && M == 1
-                        # bounds: cell_in_col ∈ 1:ncells_color, c ∈ 1:R; for M == 1, glen == 1 so (cell_in_col, c) is unique
-                        @inbounds begin
-                            cb.tune_att[cell_in_col, c] += Int32(att)
-                            cb.tune_acc[cell_in_col, c] += Int32(acc)
-                        end
-                    end
+                    # bounds: shifts has size (3, R)
+                    ξ = @inbounds cb_load_shift(cb.shifts, c)
+                    cb_update_bead_cell!(chain(b, c), cb.head, cb.next, j, c, cell, grid, ξ, stream)
                 end
             end
         end
-        if tune && M == 1
-            cb_tune_step_host!(cb, ncells_color, step_min, step_max, R)
-        end
-        if executor.worldline_sweeps > 0 && M >= 2
+        if executor.worldline_sweeps > 0
             for c in 1:R
                 s = chain(b, c)
                 jc = centre_slice(s)
@@ -1786,7 +1671,7 @@ function sweep_checkerboard_host!(
         if observe && sw % every == 0
             # Rebuild slice cell list if worldline pass moved particles and no permute pass
             # rebuilt it afterward, so cell-based host observables use exact current assignments.
-            if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 && M >= 2 &&
+            if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 &&
                     any(o -> o isa ThermodynamicEnergy || o isa CentroidVirialEnergy, b.observables)
                 cb_build_slice_cells_host!(b, cb, Val(D))
             end

@@ -8,7 +8,8 @@
 #  and test/gpu/.)
 #
 # Every cell must either succeed cleanly with valid invariants or throw ArgumentError at the
-# API boundary. MethodError, BoundsError, UndefVarError, InexactError, or invariant failures
+# API boundary. Stationarity of every cell against exact values, with the exclusions stated, is in
+# coverage_stationarity_*.jl. MethodError, BoundsError, UndefVarError, InexactError, or invariant failures
 # are always test failures. Public API only.
 
 using PathIntegralMonteCarlo, Test
@@ -233,6 +234,8 @@ end
             @test_obs "ThermodynamicEnergy" ThermodynamicEnergy(s) s aname ename spec.name
             @test_obs "VirialEnergy" VirialEnergy(s) s aname ename spec.name
             @test_obs "CentroidVirialEnergy" CentroidVirialEnergy(s) s aname ename spec.name
+            @test_obs "Pressure" Pressure(s) s aname ename spec.name
+            @test_obs "SpecificHeat" SpecificHeat(s) s aname ename spec.name
             @test_obs "RegionDensityMatrix" RegionDensityMatrix(s, moves, Cells(4)) s aname ename spec.name
             if full_axes
                 @test_obs "Density" Density(s; nbins = 8) s aname ename spec.name
