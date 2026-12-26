@@ -62,8 +62,10 @@ function run_ladder(w, seed, adapt)
     thermalise_wall = @elapsed thermalise!(t; steps = LADDER_THERMALISE, swap_every = LADDER_SWAP_EVERY, executor = SerialEx(), adapt)
     obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
     steps, wall = time_to_target!(t, obs, w.percent)
-    return (; steps, wall, thermalise_wall, trips = round_trips(t), rate = round_trip_rate(t), barrier = communication_barrier(t),
-        spread = (maximum(rejection_rates(t)) - minimum(rejection_rates(t))), ladder = ladder_points(t))
+    return (;
+        steps, wall, thermalise_wall, trips = round_trips(t), rate = round_trip_rate(t), barrier = communication_barrier(t),
+        spread = (maximum(rejection_rates(t)) - minimum(rejection_rates(t))), ladder = ladder_points(t),
+    )
 end
 
 function main(seeds)
@@ -73,9 +75,11 @@ function main(seeds)
         for (label, adapt) in (("hand-set", 0), ("adapted", 5))
             r = [run_ladder(w, 1000 + s, adapt) for s in 1:seeds]
             mean(f) = sum(f, r) / length(r)
-            println(rpad(label, 9), "round trips/1e3 rounds ", round(1000 * mean(x -> x.rate); digits = 2), "  barrier ", round(mean(x -> x.barrier); digits = 2),
+            println(
+                rpad(label, 9), "round trips/1e3 rounds ", round(1000 * mean(x -> x.rate); digits = 2), "  barrier ", round(mean(x -> x.barrier); digits = 2),
                 "  rate spread ", round(mean(x -> x.spread); digits = 2), "  steps to target ", round(Int, mean(x -> x.steps)),
-                "  time to target ", round(mean(x -> x.wall); digits = 2), " s  thermalise ", round(mean(x -> x.thermalise_wall); digits = 2), " s")
+                "  time to target ", round(mean(x -> x.wall); digits = 2), " s  thermalise ", round(mean(x -> x.thermalise_wall); digits = 2), " s"
+            )
             println(" "^9, "last ladder ", round.(r[end].ladder; digits = 3))
         end
     end
@@ -84,7 +88,7 @@ end
 
 const COLD_SEEDS = 16
 const COLD_THERMALISE = 40_000
-const COLD_MEASURE = 400_000
+const COLD_MEASURE = 400_000    # `cold seeds thermalise measure` overrides the three
 const COLD_SWAP_EVERY = 20
 
 function cold_rung_cases()
@@ -99,29 +103,31 @@ function cold_rung_cases()
     )
 end
 
-function run_cold(w, seed, adapt)
+function run_cold(w, seed, adapt; thermalise = COLD_THERMALISE, measure = COLD_MEASURE)
     t = Tempering(w.build, canonical_moves(w.build(w.hand[1], Int128(1))), w.hand; seed)
     wall = @elapsed begin
-        thermalise!(t; steps = COLD_THERMALISE, swap_every = COLD_SWAP_EVERY, executor = SerialEx(), adapt)
+        thermalise!(t; steps = thermalise, swap_every = COLD_SWAP_EVERY, executor = SerialEx(), adapt)
         obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
-        measure!(t, obs; steps = COLD_MEASURE, swap_every = COLD_SWAP_EVERY, every = 10, executor = SerialEx())
+        measure!(t, obs; steps = measure, swap_every = COLD_SWAP_EVERY, every = 10, executor = SerialEx())
     end
     return (; energy = estimate(last(obs)[1]).mean, wall, trips = round_trips(t), full = count(>(0), replica_round_trips(t)), points = ladder_points(t))
 end
 
-function cold_main(seeds)
+function cold_main(seeds, thermalise, measure)
     for (name, w) in pairs(cold_rung_cases())
-        run_cold(w, 0, 0)  # compile
-        println("== $name ($(w.note)), K = $(length(w.hand)), $seeds seeds")
+        run_cold(w, 0, 0; thermalise = 2000, measure = 2000)  # compile
+        println("== $name ($(w.note)), K = $(length(w.hand)), $seeds seeds, $thermalise thermalisation and $measure measurement steps")
         costs = Float64[]
         for (label, adapt) in (("hand-set", 0), ("adapted", 5))
-            r = [run_cold(w, 1000 + s, adapt) for s in 1:seeds]
+            r = [run_cold(w, 1000 + s, adapt; thermalise, measure) for s in 1:seeds]
             m = sum(x -> x.energy, r) / seeds
             σ2 = sum(x -> (x.energy - m)^2, r) / (seeds - 1)
             wall = sum(x -> x.wall, r) / seeds
             push!(costs, σ2 * wall)
-            println(rpad(label, 9), "energy ", round(m; digits = 4), "  sigma ", round(sqrt(σ2); sigdigits = 3), "  wall ", round(wall; digits = 2),
-                " s  sigma^2*wall ", round(σ2 * wall; sigdigits = 3), "  round trips ", sum(x -> x.trips, r) / seeds, "  walkers with a trip ", sum(x -> x.full, r) / seeds)
+            println(
+                rpad(label, 9), "energy ", round(m; digits = 4), "  sigma ", round(sqrt(σ2); sigdigits = 3), "  wall ", round(wall; digits = 2),
+                " s  sigma^2*wall ", round(σ2 * wall; sigdigits = 3), "  round trips ", sum(x -> x.trips, r) / seeds, "  walkers with a trip ", sum(x -> x.full, r) / seeds
+            )
             println(" "^9, "last ladder ", round.(r[end].points; digits = 3))
         end
         println("adapted / hand-set cost ", round(costs[2] / costs[1]; digits = 2))
@@ -130,7 +136,8 @@ function cold_main(seeds)
 end
 
 if !isempty(ARGS) && ARGS[1] == "cold"
-    cold_main(length(ARGS) > 1 ? parse(Int, ARGS[2]) : COLD_SEEDS)
+    n = length(ARGS) > 1 ? parse(Int, ARGS[2]) : COLD_SEEDS
+    cold_main(n, length(ARGS) > 2 ? parse(Int, ARGS[3]) : COLD_THERMALISE, length(ARGS) > 3 ? parse(Int, ARGS[4]) : COLD_MEASURE)
 else
     main(isempty(ARGS) ? LADDER_SEEDS : parse(Int, ARGS[1]))
 end

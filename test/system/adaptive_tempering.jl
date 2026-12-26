@@ -35,7 +35,7 @@ end
         x = ladder_points(t)
         @test x[[1, end]] == [STIFFNESS_ENDS[1], STIFFNESS_ENDS[end]] && issorted(x)
         exact = exact_rejection_rates(STIFFNESS, x)
-        @test maximum(exact) - minimum(exact) < 0.20                                     # equal up to the noise of the adaptation (mean 0.06, sd 0.03)
+        @test maximum(exact) - minimum(exact) < 0.2                                     # equal up to the noise of the adaptation (mean 0.06, sd 0.03)
         push!(spreads, maximum(exact) - minimum(exact))
         @test all(abs.(rejection_rates(t) .- exact) .< 0.06)                             # measured against exact rates
         @test abs(communication_barrier(t) - sum(exact)) < 0.15
@@ -43,12 +43,12 @@ end
         observed += round_trip_rate(t)
         predicted += deo_rate(exact)
     end
-    @test sum(spreads) / length(spreads) < 0.10                                          # against 0.27 before
+    @test sum(spreads) / length(spreads) < 0.1                                          # against 0.27 before
     # exact barrier of the model, ∫ λ dk over the end points, against the sum over a 6-rung ladder of exact rates
     Λ = global_barrier(STIFFNESS, STIFFNESS_ENDS[1], STIFFNESS_ENDS[end])
     mean_barrier = sum(t -> sum(exact_rejection_rates(STIFFNESS, ladder_points(t))), ladders) / length(ladders)
     # r(x, x + δ) = λ(x) δ + o(δ), so Σ r_i tends to Λ as the rungs multiply; at 6 rungs the exact sums average within 20 %
-    @test abs(mean_barrier / Λ - 1) < 0.20
+    @test abs(mean_barrier / Λ - 1) < 0.2
     # round trips against the DEO prediction of the exact rates: the exploration decorrelates between swap rounds
-    @test abs(observed / predicted - 1) < 0.10
+    @test abs(observed / predicted - 1) < 0.1
 end

@@ -23,7 +23,7 @@ include(joinpath(@__DIR__, "..", "helpers", "gaussian_ladder.jl"))
     for x in (ladder_points(t), ladder_points(tb))
         @test x[[1, end]] == [ends[1], ends[end]] && issorted(x)
         exact = exact_rejection_rates(BETA, x)
-        @test maximum(exact) - minimum(exact) < 0.20
+        @test maximum(exact) - minimum(exact) < 0.2
     end
     @test all(abs.(log.(ladder_points(t)) .- log.(ladder_points(tb))) .< 0.35)                       # the two ladders agree
     @test abs(communication_barrier(t) - communication_barrier(tb)) < 0.15
