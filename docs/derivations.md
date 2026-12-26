@@ -3575,6 +3575,61 @@ slot 1 increments `round_trips` and flips back to Up; an Unlabelled walker arriv
 is labelled Up. Every increment of `round_trips` therefore records a completed 1 -> K -> 1
 traversal of the ladder.
 
+**Communication barrier and the adapted schedule** (Syed et al., arXiv:1905.02939; `adapted_ladder`,
+`rejection_rates`, `communication_barrier`). Let the rungs sit at the coordinates x_1, ..., x_K of
+any one-parameter family π_x of Hamiltonians, with the swap ratio Δ of §21 for the pair (x_i,
+x_{i+1}) and its rejection rate r_i = 1 - E[min(1, e^Δ)], the mean over X_i ~ π_{x_i} and
+X_{i+1} ~ π_{x_{i+1}}. The estimator averages the acceptance probability min(1, e^Δ) of every
+attempt, not the accept indicator, which is its conditional expectation and has the lower
+variance. For small δ = x_{i+1} - x_i, Δ = δ [f(X_{i+1}) - f(X_i)] + O(δ²) with f = ∂_x ln w_x the
+derivative of the unnormalised log weight (the normalisations cancel in Δ), so
+
+    r(x, x + δ) = λ(x) δ + O(δ²),    λ(x) = (1/2) E|f(X) - f(X')|,   X, X' ~ π_x iid.
+
+The cumulative barrier is Λ(x) = ∫^x λ and the global barrier Λ = Λ(x_K). A ladder of K rungs has
+Λ ≈ Σ_i r_i (exact as δ → 0), which is the estimate `communication_barrier`. For the DEO
+schedule with local exploration that decorrelates between swap rounds, a configuration that
+starts at rung 1 returns there after a round trip, and the round trips per swap round are
+(Syed et al., Prop. 2) 1 / (2 + 2 Σ_i r_i / (1 - r_i)), which tends to 1 / (2 + 2Λ) as K grows
+(`predicted_round_trip_rate`). For a fixed K this rate is largest when all r_i are equal, because
+Σ r_i / (1 - r_i) is convex in the r_i at fixed Σ r_i. The ladder of equal rejection rates is
+x_k = Λ⁻¹((k - 1) Λ_K / (K - 1)) with Λ_K = Σ_i r_i, and `adapted_ladder` computes it from the
+measured rates with Λ interpolated linearly through (Λ_k, x_k), Λ_k = Σ_{i<k} r_i. The end points
+stay, the order is kept, and a ladder with equal rejection rates is a fixed point whatever the
+interpolation, so the iteration moves a ladder only as far as its rates differ.
+
+*Why the frozen chain is exact.* `thermalise!(...; adapt = A)` runs A stages, and after stage a it
+replaces the interior points by the x^{(a)} computed from the swap statistics of that stage and
+resets the statistics. The adaptation changes the Hamiltonians the chain is evaluated under, so the
+states it passes through are not distributed as π_x of the final ladder, and no estimate is taken
+from them. After the last move the points x^{(A)} are a fixed number, determined by the history
+of the adaptation phase, which `measure!` never touches (it has no keyword to move them, and
+`thermalise!` with `adapt > 0` after it is refused). Conditional on x^{(A)}, the sampler of the
+second half of `thermalise!` and of `measure!` is the kernel of §21 for the fixed product π =
+Π_i π_{x_i^{(A)}}, which satisfies global balance for π̃ whatever its initial state. The state at the
+start of the measurement is the output of the earlier stages, so the distribution of the chain
+converges to π̃ as that of any equilibrating chain does, and the second half of `thermalise!` on the
+final ladder is the burn-in that discards the dependence on the initial state, with move sizes
+tuned. Adapting during `measure!` would instead make each kernel depend on the earlier samples, a
+non-Markov chain whose stationary distribution is not π, which is the case the rule excludes. A
+rung rebuilt at a new coordinate takes over the configuration of the rung it replaces, and the
+caches are rebuilt under its own Hamiltonian, so the configurations are legal states of the new
+rung (positions and permutation are independent of the coordinate, except that a grand canonical
+worm keeps its recorded gap).
+
+*A model with a known barrier* (`test/system/adaptive_tempering.jl`). One particle in a one
+dimensional trap V = kx²/2 with M = 3 beads is a three-dimensional Gaussian ½ rᵀ A r, A the
+circulant of the kinetic links plus τk, with Fourier eigenvalues μ_m = (2 - 2 cos 2πm/M)/(2λτ) +
+τk, m = 0, 1, 2 (images vanish at L = 40). Ladders in k at fixed τ and in β = Mτ are both of this
+form. For rungs a and b the swap ratio is Δ = (1/2) Σ_m D_m (g_m² / μ_m^a - g'_m² / μ_m^b) with
+D_m = μ_m^a - μ_m^b and g, g' independent standard normals. Swap proposals between two
+independent Gaussians are symmetric, so P(accept) = P(Δ > 0) + E[e^Δ; Δ < 0] = 2 P(Δ > 0) (the
+second term equals P(Δ > 0) under the exchange of the roles of a and b, which flips the sign of Δ).
+By the Gil-Pelaez formula P(Δ > 0) = 1/2 + (1/π) ∫_0^∞ Im φ(t) / t dt with
+φ(t) = Π_m (1 - i t D_m / μ_m^a)^{-1/2} (1 + i t D_m / μ_m^b)^{-1/2}. This gives the exact rejection
+rate of every pair, hence Λ_K, the exact round trip rate of the ladder, and the barrier
+Λ = ∫ λ dk as the limit of fine ladders.
+
 **Validated by** `test/system/tempering.jl` (boundary checks, `SerialEx` vs `ThreadedEx`
 bit-identity, `check_invariants` across `Primitive`, `TakahashiImada` with coupled and
 uncoupled forces, and canonical and grand-canonical ensembles, and exact finite-M stationarity

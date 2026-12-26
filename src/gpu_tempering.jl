@@ -9,15 +9,17 @@ Device-resident swap and round-trip state for a [`TemperingBatch`](@ref), adapte
 its [`Chains`](@ref) storage so that DEO swaps execute in place on the device with zero
 host-device transfers during a run.
 """
-struct TemperingState{U <: AbstractMatrix{UInt64}, I2 <: AbstractMatrix{Int}, I1 <: AbstractVector{Int}}
+struct TemperingState{U <: AbstractMatrix{UInt64}, I2 <: AbstractMatrix{Int}, P <: AbstractMatrix{Float64}}
     K::Int               # inverse temperatures per ladder
     L::Int               # independent ladders run side by side
     swap_key::UInt64     # Philox key for per-pair swap streams
     swap_counters::U     # (K - 1) × L: Philox block counter per adjacent pair
     swap_accepted::I2    # (K - 1) × L: accepted swaps per adjacent pair
     swap_attempts::I2    # (K - 1) × L: attempted swaps per adjacent pair
+    swap_probability::P  # (K - 1) × L: Σ min(1, e^Δ) over the attempts of each adjacent pair
     direction::I2        # K × L: +1 (up from slot 1), -1 (down from slot K), 0 (unmarked)
-    trips::I1            # L: completed round trips (1 -> K -> 1) per ladder
+    walker::I2           # K × L: which configuration sits at each slot
+    walker_trips::I2     # K × L: completed round trips (1 -> K -> 1) of each configuration
 end
 
 to_device(::SingleDeviceKernelEx{HostLoop}, ts::TemperingState) = ts
@@ -40,7 +42,9 @@ are not modified and share nothing mutable with the batch.
 (DEO) adjacent-pair swaps entirely on the device with zero host-device transfers during the
 run, and write the updated configurations, tuned move sizes and swap statistics back to the
 host. Read swap acceptance rates with [`swap_rates`](@ref) and completed round trips with
-[`round_trips`](@ref).
+[`round_trips`](@ref); the other diagnostics of [`Tempering`](@ref) read the same way.
+[`thermalise!`](@ref) with `adapt > 0` moves the interior inverse temperatures so that every
+adjacent pair rejects equally (pooled over the ladders), with the two end points and `K` fixed.
 
 Requires a canonical system in `Sector.Z`, canonical moves ([`Displace`](@ref),
 [`Reshape`](@ref), [`Permute`](@ref)), an interaction valid at every time step `betas[k] / M`,
@@ -56,9 +60,13 @@ mutable struct TemperingBatch{S <: System, M <: Tuple}
     const swap_counters::Matrix{UInt64}
     const swap_accepted::Matrix{Int}
     const swap_attempts::Matrix{Int}
+    const swap_probability::Matrix{Float64}
     const direction::Matrix{Int}
-    const trips::Vector{Int}
+    const walker::Matrix{Int}
+    const walker_trips::Matrix{Int}
+    rounds::Int
     parity::Int
+    frozen::Bool
 end
 
 function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64}, L::Int)
@@ -102,10 +110,11 @@ function TemperingBatch(
     swap_key = reinterpret(UInt128, replica_seed(base_seed, R + 1)) % UInt64
     direction = zeros(Int, K, L)
     direction[1, :] .= 1
+    walker = repeat(collect(1:K), 1, L)
     return TemperingBatch(
         systems, copies, beta_vec, L, swap_key,
-        zeros(UInt64, K - 1, L), zeros(Int, K - 1, L), zeros(Int, K - 1, L),
-        direction, zeros(Int, L), 0,
+        zeros(UInt64, K - 1, L), zeros(Int, K - 1, L), zeros(Int, K - 1, L), zeros(K - 1, L),
+        direction, walker, zeros(Int, K, L), 0, 0, false,
     )
 end
 
@@ -137,15 +146,62 @@ end
 """
     round_trips(tb::TemperingBatch) -> Int
 
-Total number of completed round trips (`1 -> K -> 1`) summed across all ladders of `tb`.
+Total number of completed round trips (`1 -> K -> 1`) summed across all ladders of `tb`, since
+construction or since the last move of the inverse temperatures.
 """
-function round_trips(tb::TemperingBatch)
-    total = 0
-    for l in 1:(tb.ladders)
-        total += tb.trips[l]
-    end
-    return total
-end
+round_trips(tb::TemperingBatch) = sum(tb.walker_trips)
+
+"""
+    replica_round_trips(tb::TemperingBatch) -> Matrix{Int}
+
+Completed round trips of each configuration: entry `(w, l)` follows the configuration that
+started on rung `w` of ladder `l`, over the same period as [`round_trips`](@ref).
+"""
+replica_round_trips(tb::TemperingBatch) = copy(tb.walker_trips)
+
+"""
+    round_trip_rate(tb::TemperingBatch) -> Float64
+
+Round trips per swap round and ladder, `round_trips(tb) / (rounds * ladders)`, over the same
+period as [`round_trips`](@ref). It is `0.0` before the first swap round.
+"""
+round_trip_rate(tb::TemperingBatch) = tb.rounds == 0 ? 0.0 : round_trips(tb) / (tb.rounds * tb.ladders)
+
+# Pair attempts and acceptance-probability sums pooled over the ladders.
+pooled_attempts(tb::TemperingBatch) = vec(sum(tb.swap_attempts; dims = 2))
+pooled_probability(tb::TemperingBatch) = vec(sum(tb.swap_probability; dims = 2))
+
+"""
+    rejection_rates(tb::TemperingBatch) -> Vector{Float64}
+
+Mean rejection probability `1 - E[min(1, e^Δ)]` of each adjacent inverse-temperature pair,
+pooled across the ladders of `tb`; see [`rejection_rates`](@ref) for a [`Tempering`](@ref).
+"""
+rejection_rates(tb::TemperingBatch) = rejection_from_sums(pooled_probability(tb), pooled_attempts(tb))
+
+"""
+    communication_barrier(tb::TemperingBatch) -> Float64
+
+The estimate `Λ = Σ_i r_i` of the communication barrier of the inverse-temperature ladder from
+its [`rejection_rates`](@ref).
+"""
+communication_barrier(tb::TemperingBatch) = barrier(rejection_rates(tb))
+
+"""
+    predicted_round_trip_rate(tb::TemperingBatch) -> Float64
+
+The DEO round trip rate `1 / (2 + 2 Σ_i r_i / (1 - r_i))` per swap round and ladder implied by
+the measured [`rejection_rates`](@ref).
+"""
+predicted_round_trip_rate(tb::TemperingBatch) = predicted_rate(rejection_rates(tb))
+
+"""
+    ladder(tb::TemperingBatch) -> Vector{Float64}
+
+The `K` inverse temperatures of the ladders of `tb`: the end points set by the caller and the
+interior points as adapted so far.
+"""
+ladder(tb::TemperingBatch) = copy(tb.betas)
 
 # ---------------------------------------------------------------------------------------------
 # DEO swap moves
@@ -172,6 +228,7 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     accepted = metropolis(rng, Δ)
     ts.swap_attempts[k, l] += 1
+    ts.swap_probability[k, l] += Δ >= 0 ? 1.0 : exp(Δ)
     if accepted
         swap_configurations!(s1, s2)
         ts.swap_accepted[k, l] += 1
@@ -179,9 +236,12 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
         d2 = ts.direction[k + 1, l]
         ts.direction[k, l] = d2
         ts.direction[k + 1, l] = d1
+        w1 = ts.walker[k, l]
+        ts.walker[k, l] = ts.walker[k + 1, l]
+        ts.walker[k + 1, l] = w1
         if k == 1
             if d2 == -1
-                ts.trips[l] += 1
+                ts.walker_trips[ts.walker[1, l], l] += 1
             end
             ts.direction[1, l] = 1
         end
@@ -214,8 +274,8 @@ end
 function tempering_state(tb::TemperingBatch)
     return TemperingState(
         length(tb.betas), tb.ladders, tb.swap_key,
-        copy(tb.swap_counters), copy(tb.swap_accepted), copy(tb.swap_attempts),
-        copy(tb.direction), copy(tb.trips),
+        copy(tb.swap_counters), copy(tb.swap_accepted), copy(tb.swap_attempts), copy(tb.swap_probability),
+        copy(tb.direction), copy(tb.walker), copy(tb.walker_trips),
     )
 end
 
@@ -297,28 +357,68 @@ function run_tempering!(
     copyto!(tb.swap_counters, ts_host.swap_counters)
     copyto!(tb.swap_accepted, ts_host.swap_accepted)
     copyto!(tb.swap_attempts, ts_host.swap_attempts)
+    copyto!(tb.swap_probability, ts_host.swap_probability)
     copyto!(tb.direction, ts_host.direction)
-    copyto!(tb.trips, ts_host.trips)
+    copyto!(tb.walker, ts_host.walker)
+    copyto!(tb.walker_trips, ts_host.walker_trips)
+    tb.rounds += steps ÷ swap_every
     tb.parity = parity
     return h
 end
 
+# Move the interior inverse temperatures to those of equal rejection rates measured since the last
+# move, pooled over the ladders (docs/derivations.md §21); called from `thermalise!` only. A chain
+# rebuilt at its new β keeps its configuration and moves, and its caches are refreshed at the new τ.
+function adapt_betas!(tb::TemperingBatch)
+    new = adapted_ladder(tb.betas, rejection_rates(tb))
+    K = length(tb.betas)
+    s = first(tb.systems)
+    check_tempering_setup(s, first(tb.moves), new, tb.ladders)
+    for l in 1:(tb.ladders), k in 2:(K - 1)
+        c = (l - 1) * K + k
+        old = tb.systems[c]
+        tb.systems[c] = reseeded(old, new[k], Int128(rand(old.rng, UInt64)))
+    end
+    copyto!(tb.betas, new)
+    fill!(tb.swap_attempts, 0)
+    fill!(tb.swap_accepted, 0)
+    fill!(tb.swap_probability, 0.0)
+    fill!(tb.walker_trips, 0)
+    tb.rounds = 0
+    return nothing
+end
+
 """
-    thermalise!(tb::TemperingBatch; steps, swap_every = 10, executor = KernelEx(HostLoop()))
+    thermalise!(tb::TemperingBatch; steps, swap_every = 10, executor = KernelEx(HostLoop()), adapt = 0)
 
 Thermalise every chain of `tb` for `steps` Monte Carlo moves while tuning move sizes and
 performing a deterministic even-odd (DEO) swap round every `swap_every` moves, entirely on
 the device of `executor`. Returns `nothing`.
+
+With `adapt = A > 0` the interior inverse temperatures move `A` times, from the
+[`rejection_rates`](@ref) of the stage just run, with the end points and `K` fixed: `A` stages
+of doubling length fill the first half of `steps` and the second half runs on the final ladder,
+as for [`Tempering`](@ref). [`measure!`](@ref) never moves them, and `thermalise!` with
+`adapt > 0` after a `measure!` throws an `ArgumentError`. Needs
+`steps >= 4 (2^A - 1) swap_every`.
 """
 function thermalise!(
         tb::TemperingBatch; steps::Integer, swap_every::Integer = 10,
-        executor::AbstractExecutor = KernelEx(HostLoop()),
+        executor::AbstractExecutor = KernelEx(HostLoop()), adapt::Integer = 0,
     )
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
+    adapt >= 0 || throw(ArgumentError("adapt must be non-negative"))
     check_tempering_executor(executor)
     check_thermalise(first(tb.systems), first(tb.moves))
-    run_tempering!(tb, (), executor, Int(steps), typemax(Int), Int(swap_every), true)
+    adapt > 0 && tb.frozen &&
+        throw(ArgumentError("the ladder is frozen: measure! has run, and the schedule moves only in thermalise! before it"))
+    stages = adapt > 0 ? adaptation_stages(Int(steps), Int(swap_every), Int(adapt)) : Int[]
+    for stage in stages
+        run_tempering!(tb, (), executor, stage, typemax(Int), Int(swap_every), true)
+        adapt_betas!(tb)
+    end
+    run_tempering!(tb, (), executor, Int(steps) - sum(stages), typemax(Int), Int(swap_every), true)
     return nothing
 end
 
@@ -359,6 +459,7 @@ function measure!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     check_tempering_executor(executor)
     check_tempering_observables(tb, observables_per_temp, executor)
+    tb.frozen = true
     h = run_tempering!(tb, first(observables_per_temp), executor, Int(steps), Int(every), Int(swap_every), false)
     K = length(tb.betas)
     for k in 1:K, l in 1:(tb.ladders)
