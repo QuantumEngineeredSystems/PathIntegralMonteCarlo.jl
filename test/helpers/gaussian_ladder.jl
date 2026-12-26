@@ -63,7 +63,7 @@ function local_barrier(g::GaussianLadder, x)
 end
 
 # The global barrier ∫ λ(x) dx from a to b, by Simpson in ln x (the model's natural coordinate).
-function global_barrier(g::GaussianLadder, a, b; n = 400)
+function global_barrier(g::GaussianLadder, a, b; n = 50)
     u(s) = exp(s) * local_barrier(g, exp(s))
     h = (log(b) - log(a)) / n
     return sum(i -> (i == 0 || i == n ? 1 : isodd(i) ? 4 : 2) * u(log(a) + i * h), 0:n) * h / 3
