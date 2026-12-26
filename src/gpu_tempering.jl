@@ -325,7 +325,7 @@ function thermalise!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     check_tempering_executor(executor)
     check_thermalise(first(tb.systems), first(tb.moves))
-    run_tempering!(tb, (), Tuple[], executor, Int(steps), typemax(Int), Int(swap_every), true)
+    run_tempering!(tb, (), Tuple{}[], executor, Int(steps), typemax(Int), Int(swap_every), true)
     return nothing
 end
 
