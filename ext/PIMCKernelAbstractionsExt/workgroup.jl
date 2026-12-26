@@ -1532,6 +1532,8 @@ end
         u = lane == 1 ? PathIntegralMonteCarlo.uniform(s.choices) : 0.0
         u = lane_broadcast(wg, u, 1)
         select_and_step_wg!(moves, cumulative, u, s, tune, wg)
+        # the step ends in a barrier, and the broadcast of the next step publishes what lane 1 stores
+        lane == 1 && PathIntegralMonteCarlo.refit_cells!(s)
     end
 end
 
