@@ -22,7 +22,7 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 | `pair_potentials.jl` | isotropic pair potentials (`AzizPotential`, `HardCorePotential`, `TabulatedPairPotential`, `read_lammps_table`; extension point), `PrimitivePairInteraction` with `CutoffMode`, and `PairPotentialInteraction` by matrix squaring |
 | `ewald.jl` | three-dimensional periodic Ewald summation for Coulomb (`EwaldCoulombInteraction`) and aligned dipolar (`EwaldDipolarInteraction`) bosons ([0115](decisions/0115-ewald-long-range-interactions.md)) |
 | `actions.jl` | the factorisation of one time step: `Primitive`, `TakahashiImada` and `Chin`, and the check that an action fits a potential and an interaction |
-| `system.jl` | the configuration, its ensemble (`Canonical`, `GrandCanonical`) and sector, `ForceCache`, `CellList`, and every write to them; `positions` and `permutation` are read-only views |
+| `system.jl` | the configuration, its ensemble (`Canonical`, `GrandCanonical`) and sector, `ForceCache`, `CellList`, the `Neighbourhood` projection of the storage that the pruning and the cell upkeep take ([0145](decisions/0145-precompile-workload-and-compilation-boundaries.md)), and every write to them; `positions` and `permutation` are read-only views |
 | `pruning.jl` | pair-pruning queries over worldline bounds and cell lists: which particle pairs can interact |
 | `moves.jl` | Metropolis-Hastings moves (`Displace`, `MultiTryDisplace`, `Reshape`, `Permute`, `OpenClose`, `AdvanceRecede`, `Swap`) and their bookkeeping (`MoveStats`) |
 | `event_chain.jl` | rejection-free `EventChainDisplace` worldline move ([0108](decisions/0108-event-chain-worldline-move.md)) |
@@ -36,7 +36,7 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 | `checkerboard.jl` | `CheckerboardEx` spatial domain decomposition for large-N bosons and parallel observables ([0109](decisions/0109-gpu-checkerboard-domain-decomposition.md), [0110](decisions/0110-gpu-checkerboard-bosons-and-observables.md)) |
 | `population_annealing.jl` | GPU/batched sequential Monte Carlo cooling `anneal!` and free-energy estimator ([0090](decisions/0090-population-annealing.md)) |
 | `gpu_tempering.jl` | GPU-resident `TemperingBatch` with device-side DEO swaps ([0092](decisions/0092-gpu-tempering.md)) |
-| `precompile.jl` | the precompile workload: the setups of a first-time user are built, thermalised, measured and read once while the package is precompiled ([0145](decisions/0145-precompile-workload-and-compilation-boundaries.md)) |
+| `precompile.jl` | the precompile workload: the interaction tables and two canonical systems are built, thermalised, measured and read once while the package is precompiled ([0145](decisions/0145-precompile-workload-and-compilation-boundaries.md)) |
 | `ext/PIMCDistributedExt.jl` | `DistributedEx` methods on `Distributed` workers; exempt from trim ([0088](decisions/0088-distributed-executor.md)) |
 | `ext/PIMCMPIExt.jl` | `MPIEx` methods for `Replicas` and coupled `Tempering` via `MPI.jl`; exempt from trim ([0094](decisions/0094-mpi-extension.md)) |
 | `ext/PIMCKernelAbstractionsExt.jl` (+ `ext/PIMCKernelAbstractionsExt/*.jl`) | `KernelAbstractions`/`Adapt` device kernels for `Chains`, workgroup moves, `CheckerboardEx`, `TemperingBatch` and `anneal!`; exempt from trim |
