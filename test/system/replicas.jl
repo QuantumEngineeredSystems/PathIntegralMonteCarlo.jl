@@ -258,7 +258,7 @@ end
     end
     plain = (ThermodynamicEnergy(s),)
     gapped = (ThermodynamicEnergy(s),)
-    # two replicas that did nothing: their slots are empty, and the chains pooled after them go behind them
+    # two replicas that did nothing leave no chain, and the chains pooled after them are all there is
     measure!(Replicas(s, PAIR_MOVES; count = 2), gapped; steps = 0, executor = SerialEx())
     for i in 1:4
         pool!(plain, chain_of(i))
