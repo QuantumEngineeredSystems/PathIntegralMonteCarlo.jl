@@ -382,7 +382,9 @@ every [`BinningAccumulator`](@ref) in it, which keeps the blocking hierarchy of 
 goes on with the same chains, as one longer call would, so `estimate(observables[i])` is the estimate over
 all replicas and `sample_count` their total, however many calls made them. A histogram adds the samples of the
 replicas to its own. The copies refer to the moves of their replica, so G-sector estimators are built with
-the moves of the setup, whose [`OpenClose`](@ref) stands for that of every replica. Besides
+the moves of the setup, whose [`OpenClose`](@ref) stands for that of every replica. A call hands each replica the hierarchy of its chain and takes it back, a cost of
+the order of the replicas times the levels in use for every accumulator and call, independent of `steps`: about 1 to 3 ms for 256 replicas and the seven
+observables of the pair workload (a call of 10 steps takes 21 ms). Besides
 the blocked error of the pooled blocks, [`replica_error`](@ref) gives the error from the spread of
 the replica means. Throws an `ArgumentError` for the conditions that the method for a system
 throws on. Returns `nothing`.

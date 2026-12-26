@@ -84,6 +84,9 @@ transient, is not detected (b).
   batch with a pooled view rebuilt in `measure!`: it is a second owner of the state the user's observables must hold for `estimate`, and
   `estimate(o)` would not be correct between calls. Memory is R hierarchies, 162 numbers each.
   Chains of different temperatures are never pooled.
+  Cost, 256 replicas and the seven observables of the pair workload on one node: `estimate` of all of them 0.05 ms before this ADR, 2.2 ms with chains
+  rebuilt per call, 0.8 ms now (0 bytes); a call of `measure!` with `steps = 0` 4.8 to 7.5 ms, 10.5 to 10.9 ms, 7.8 to 8.8 ms, with `steps = 10` 20.6 to 21.5 ms, 25.3 to 34.5 ms, 20.8 to 21.2 ms
+  (two rounds, the commits 945d5ef3, 9bfb3cb6 and 440e80af). Handing the hierarchies over costs the order of the replicas times the levels in use per accumulator and call, independent of `steps`.
 - **A ratio** (`RatioAccumulator`) is read through the same definition as a single series: the blocked error of the
   linearised series at each level (the variance of a combined with b and a + b, as for one chain) and, for the
   chain spread, T of the linearised series from the spreads of a, b and a + b. A per-chain combination of
