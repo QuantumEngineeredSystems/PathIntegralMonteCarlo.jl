@@ -44,9 +44,29 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: "1.13"
-      - uses: julia-actions/cache@v3
+      - uses: actions/cache/restore@v6
+        id: depot
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-TrimTrace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-TrimTrace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
+            depot-TrimTrace-${{ runner.os }}-${{ runner.arch }}-
       - name: Record the public calls and check them with --trim=safe
         run: make trim
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}
       # the recorded signatures, the generated entry points and the compiler log
       - uses: actions/upload-artifact@v7
         if: always()

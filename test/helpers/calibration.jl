@@ -59,13 +59,15 @@ end
 """
     recorded_pulls(dir) -> Vector
 
-The records of [`record_pull`](@ref) in `dir`, as named tuples `(; file, chain, nσ, pull,
-converged, description)`, in the order of the comparisons within each file. `chain` names
-the test set within its worker process.
+The records of [`record_pull`](@ref) in `dir` and its subdirectories (one per job when the
+suite is split over jobs), as named tuples `(; file, chain, nσ, pull, converged,
+description)`, in the order of the comparisons within each file. `chain` names the test set
+within its worker process.
 """
 function recorded_pulls(dir)
     records = @NamedTuple{file::String, chain::String, nσ::Float64, pull::Float64, converged::Bool, description::String}[]
-    for name in sort(readdir(dir))
+    paths = sort!([relpath(joinpath(root, f), dir) for (root, _, files) in walkdir(dir) for f in files])
+    for name in paths
         for line in eachline(joinpath(dir, name))
             mod, set, nσ, pull, conv, description = split(line, '\t'; limit = 6)
             file = replace(mod, r"^##" => "", r"#\d+$" => "")

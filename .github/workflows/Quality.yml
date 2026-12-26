@@ -56,15 +56,33 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
-      # One cache for every check: they share the test/quality environment, and a cache per check
-      # (seven, 420 to 490 MB each, per pull request) pushes the repository over the 10 GB of the
-      # cache quota, so that the cache of main, the only one that other pull requests restore, is evicted.
-      - uses: julia-actions/cache@v3
+      # One cache for every check: they share the test/quality environment. Every check
+      # precompiles the whole environment, so that the cache, which the check that finishes first
+      # saves, holds what every check loads.
+      - uses: actions/cache/restore@v6
+        id: depot
         with:
-          cache-name: julia-cache-portable;workflow=${{ github.workflow }};job=${{ github.job }}
-          include-matrix: false
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-
       - run: make deps
+      - run: julia --project=test/quality -e 'using Pkg; Pkg.precompile()'
       - run: make quality/${{ matrix.check }}
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}
   golden-arm64:
     name: golden (arm64)
     runs-on: ubuntu-24.04-arm
@@ -74,6 +92,26 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
-      - uses: julia-actions/cache@v3
+      - uses: actions/cache/restore@v6
+        id: depot
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-
       - run: make deps
       - run: make quality/golden
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}

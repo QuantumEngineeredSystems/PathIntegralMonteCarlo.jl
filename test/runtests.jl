@@ -6,6 +6,12 @@
 # The workers record the pull of every comparison with an exact value in one directory, and
 # the pulls of all files are tested together once the files have passed
 # (docs/architecture/decisions/0036-combined-pull-test.md).
+#
+# CI splits the suite over jobs by directory (docs/architecture/decisions/0144-*.md): with
+# `PIMC_TEST_GROUP` set to `moves` or `system` the run keeps the files of that directory, with
+# `other` the files of every other directory. A run with `PIMC_TEST_PULLS` set records its pulls
+# there and leaves the combined test to whoever set it, the job that combines the pulls of all
+# groups.
 using ParallelTestRunner
 using PathIntegralMonteCarlo
 include(joinpath(@__DIR__, "helpers", "calibration.jl"))
@@ -14,8 +20,17 @@ testsuite = find_tests(@__DIR__)
 include_gpu = get(ENV, "PIMC_GPU_TESTS", "0") == "1" || any(a -> startswith(a, "gpu"), ARGS)
 excluded = include_gpu ? ("helpers/", "quality/", "trim/") : ("helpers/", "quality/", "trim/", "gpu/")
 filter!(((name, _),) -> !any(dir -> startswith(name, dir), excluded), testsuite)
+const GROUPS = ("moves", "system")
+group = get(ENV, "PIMC_TEST_GROUP", "")
+if !isempty(group)
+    group in (GROUPS..., "other") || throw(ArgumentError("PIMC_TEST_GROUP is $group, not one of $((GROUPS..., "other"))"))
+    in_group(name) = group == "other" ? !any(g -> startswith(name, g * "/"), GROUPS) : startswith(name, group * "/")
+    filter!(((name, _),) -> in_group(name), testsuite)
+end
 
-pull_records = mktempdir()
+pull_records = get(ENV, "PIMC_TEST_PULLS", "")
+combine_pulls = isempty(pull_records)
+combine_pulls && (pull_records = mktempdir())
 
 # The files that compile PoCL kernels run on workers without forced bounds checks
 # (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md). `Pkg.test`
@@ -44,4 +59,4 @@ end
 test_worker(name) = compiles_pocl_kernels(name) ? addworker(; exeflags = worker_flags, env = worker_env) : nothing
 
 runtests(PathIntegralMonteCarlo, args; testsuite, test_worker, exeflags = ["-O1"], env = worker_env)
-test_recorded_pulls(pull_records)
+combine_pulls && test_recorded_pulls(pull_records)

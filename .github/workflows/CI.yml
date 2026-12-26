@@ -26,10 +26,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.sha }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
+  # The suite in three jobs by directory (docs/architecture/decisions/0144-*.md): one job of
+  # four workers takes about 4000 worker seconds, three take about 1500 each.
   test:
-    name: Julia ${{ matrix.version }}
+    name: Julia ${{ matrix.version }} (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       # ParallelTestRunner spawns one worker per core; keep PoCL single-threaded per worker
       # to avoid thread oversubscription on KernelAbstractions.CPU() tests.
@@ -37,18 +39,35 @@ jobs:
       # Portable x86_64 target so pkgimages cached on one ubuntu-latest CPU model (Intel/AMD)
       # are accepted on another without recompiling all dependencies.
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
+      PIMC_TEST_GROUP: ${{ matrix.group }}
+      PIMC_TEST_PULLS: ${{ github.workspace }}/pulls
     strategy:
       fail-fast: false
       matrix:
         version: ['1.13']
+        group: [moves, system, other]
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
-      - uses: julia-actions/cache@v3
+      # The depot without the registry. Pull requests restore the cache of main and save only
+      # when nothing was restored; main saves after every run (docs/architecture/decisions/0144-*.md).
+      # One cache per group: each holds the test durations of its own files, by which the runner
+      # orders them.
+      - uses: actions/cache/restore@v6
+        id: depot
         with:
-          cache-name: julia-cache-portable;workflow=${{ github.workflow }};job=${{ github.job }}
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-CI-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-CI-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
+            depot-CI-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-
+      - run: mkdir -p pulls
       - uses: julia-actions/julia-buildpkg@v1
       # No coverage here: instrumentation makes the sampling loops up to five times slower. Bounds
       # checks stay on, which is what tests the `# bounds:` arguments behind every `@inbounds`.
@@ -57,6 +76,38 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         with:
           coverage: false
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pulls-${{ matrix.group }}
+          path: pulls
+          if-no-files-found: error
+  # The combined test of the pulls of all groups (docs/architecture/decisions/0036-combined-pull-test.md),
+  # once every group has passed.
+  pulls:
+    name: Pulls of all groups
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pulls-*
+          path: pulls
+      - run: julia --project -e 'using Pkg; Pkg.instantiate(); include("test/helpers/calibration.jl"); test_recorded_pulls("pulls")'
+  coverage: false
   coverage:
     name: Coverage
     if: github.event_name != 'pull_request'
@@ -70,11 +121,28 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
-      - uses: julia-actions/cache@v3
+      - uses: actions/cache/restore@v6
+        id: depot
         with:
-          cache-name: julia-cache-portable;workflow=${{ github.workflow }};job=${{ github.job }}
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-CI-coverage-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-CI-coverage-${{ runner.os }}-${{ runner.arch }}-
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}
       - uses: julia-actions/julia-processcoverage@v1
       - uses: codecov/codecov-action@v7
         with:
