@@ -40,3 +40,9 @@ QuadGK = "2"
 Random = "1"
 SpecialFunctions = "2"
 julia = "1.13"
+
+# The workspace (tests, gates, examples, benchmarks) precompiles the package without its workload,
+# which CI would otherwise pay under every flag set; test/system/precompile_workload.jl runs it.
+# An environment that adds or develops the package does not read these preferences.
+[preferences.PathIntegralMonteCarlo]
+precompile_workload = false
