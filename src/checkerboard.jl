@@ -1723,7 +1723,7 @@ thermalise_replicas!(r::Replicas, steps::Int, executor::CheckerboardEx) =
 function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::Int, executor::CheckerboardEx)
     h = run_checkerboard_batch!(r, observables, executor, steps, every, false)
     for c in 1:length(r)
-        pool!(observables, chain_observables(h, c))
+        pool!(observables, chain_observables(h, c), c)
     end
     return nothing
 end

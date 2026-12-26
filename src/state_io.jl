@@ -486,10 +486,8 @@ function write_binning(io::IO, acc::BinningAccumulator)
     write_array(io, acc.pending)
     write_scalar(io, acc.sums[TOTAL])
     write_scalar(io, acc.sums[SHIFT])
-    write_scalar(io, Int64(acc.sums[PARTS]))
-    write_scalar(io, acc.sums[PART_DEVIATIONS])
-    write_scalar(io, acc.sums[PART_SQUARES])
-    write_scalar(io, acc.sums[PART_ERRORS])
+    write_scalar(io, Int64(length(acc.chains) ÷ 2))
+    write_array(io, acc.chains)
     return nothing
 end
 
@@ -512,21 +510,18 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     read_array!(io, pending)
     total = read_scalar(io, Float64)
     shift = read_scalar(io, Float64)
-    parts = Int(read_scalar(io, Int64))
-    parts >= 0 || throw(ArgumentError("negative part count $parts in BinningAccumulator"))
-    part_deviations = read_scalar(io, Float64)
-    part_squares = read_scalar(io, Float64)
-    part_errors = read_scalar(io, Float64)
+    nchains = Int(read_scalar(io, Int64))
+    nchains >= 0 || throw(ArgumentError("negative chain count $nchains in BinningAccumulator"))
+    chains = Vector{Float64}(undef, 2nchains)
+    read_array!(io, chains)
     copyto!(acc.deviations, deviations)
     copyto!(acc.squares, squares)
     copyto!(acc.counts, counts)
     copyto!(acc.pending, pending)
     acc.sums[TOTAL] = total
     acc.sums[SHIFT] = shift
-    acc.sums[PARTS] = Float64(parts)
-    acc.sums[PART_DEVIATIONS] = part_deviations
-    acc.sums[PART_SQUARES] = part_squares
-    acc.sums[PART_ERRORS] = part_errors
+    resize!(acc.chains, 2nchains)
+    copyto!(acc.chains, chains)
     return acc
 end
 

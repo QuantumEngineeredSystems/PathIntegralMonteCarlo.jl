@@ -57,7 +57,7 @@ end
     obs = (E = ThermodynamicEnergy(s), r = PairDistance(s), cycles = PermutationCycles(s), n = Density(s; nbins = 8))
     @test measure!(s, moves, obs; steps = 2_000) === nothing
     E = estimate(obs.E)
-    @test keys(E) == (:mean, :error, :effective_samples, :slow_excess, :replica_excess, :plateau)
+    @test keys(E) == (:mean, :error, :effective_samples, :slow_excess, :chains, :replica_excess, :plateau)
     @test E.error > 0
     @test 0 < E.effective_samples <= 200      # 2,000 steps, a sample every 10
     mean, error, effective_samples = E

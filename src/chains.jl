@@ -387,12 +387,12 @@ function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
     levels = zero(acc.deviations)
     return BinningAccumulator(
         batched(layout, levels, R), batched(layout, levels, R), batched(layout, zero(acc.counts), R),
-        batched(layout, levels, R), batched(layout, zero(acc.sums), R),
+        batched(layout, levels, R), batched(layout, zero(acc.sums), R), batched(layout, zero(acc.chains), R),
     )
 end
 @inline function chain_view(acc::BinningAccumulator, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums))
+    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums), v(acc.chains))
 end
 
 function batched(acc::RatioAccumulator, layout::ChainLayout, R::Int)
@@ -665,7 +665,7 @@ thermalise_replicas!(r::Replicas, steps::Int, executor::SingleDeviceKernelEx) =
 function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::Int, executor::SingleDeviceKernelEx)
     h = run_batch!(r, observables, executor, steps, every, false)
     for c in 1:length(r)
-        pool!(observables, chain_observables(h, c))
+        pool!(observables, chain_observables(h, c), c)
     end
     return nothing
 end
@@ -716,8 +716,8 @@ function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::I
             local_obs
         end
     end
-    for t in tasks
-        pool!(observables, fetch(t))
+    for (k, t) in enumerate(tasks)
+        pool!(observables, fetch(t), first(shard_range(length(r), nshards, k)))
     end
     return nothing
 end

@@ -124,7 +124,7 @@ end
         push!(numerator, 1.0 + x)
     end
     r, a = estimate(ratio), estimate(numerator)
-    @test keys(r) == (:mean, :error, :effective_samples, :slow_excess, :replica_excess, :plateau)
+    @test keys(r) == (:mean, :error, :effective_samples, :slow_excess, :chains, :replica_excess, :plateau)
     @test r.mean ≈ a.mean / 4 rtol = 1.0e-12
     @test r.error ≈ a.error / 4 rtol = 1.0e-8
     @test r.effective_samples ≈ a.effective_samples rtol = 1.0e-8

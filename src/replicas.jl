@@ -71,20 +71,20 @@ end
 # ---------------------------------------------------------------------------------------------
 # Pooling observables
 
-pool!(::AbstractArray, ::AbstractArray) = nothing
-pool!(::OpenClose, ::OpenClose) = nothing
-function pool!(dest::ParameterDerivative, src::ParameterDerivative)
+pool!(::AbstractArray, ::AbstractArray, ::Int = 0) = nothing
+pool!(::OpenClose, ::OpenClose, ::Int = 0) = nothing
+function pool!(dest::ParameterDerivative, src::ParameterDerivative, chain::Int = 0)
     dest.parameter == src.parameter && same_observable_kind(dest.observable, src.observable) ||
         throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
-    pool!(dest.moments, src.moments)
+    pool!(dest.moments, src.moments, chain)
     return dest
 end
-@generated function pool!(dest::T1, src::T2) where {T1, T2}
+@generated function pool!(dest::T1, src::T2, chain::Int = 0) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))")))
     isbitstype(T1) && return :dest
     return quote
-        $((:(pool!(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
+        $((:(pool!(getfield(dest, $i), getfield(src, $i), chain)) for i in 1:fieldcount(T1))...)
         return dest
     end
 end
@@ -374,8 +374,8 @@ function measure_replicas_impl!(r::Replicas, observables, steps::Int, every::Int
     parts[1] = first_part
     foreach_replica(i -> i > 1 && (parts[i] = fresh(observables, r.moves[i])), executor, length(r))
     run_measure!(r, parts, Int(steps), Int(every), executor)
-    for part in parts
-        pool!(observables, part)
+    for (chain, part) in enumerate(parts)
+        pool!(observables, part, chain)
     end
     return nothing
 end

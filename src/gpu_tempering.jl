@@ -363,7 +363,7 @@ function measure!(
     K = length(tb.betas)
     for k in 1:K, l in 1:(tb.ladders)
         c = (l - 1) * K + k
-        pool!(observables_per_temp[k], chain_observables(h, c))
+        pool!(observables_per_temp[k], chain_observables(h, c), l)
     end
     return nothing
 end
