@@ -12,6 +12,7 @@ A tempering ladder: [`Tempering`](@ref) or [`TemperingBatch`](@ref). The diagnos
 [`round_trip_rate`](@ref), [`replica_round_trips`](@ref) and [`ladder_points`](@ref) are defined for it.
 """
 abstract type AbstractLadder end
+const TUNE = Ref(true)
 
 # ---------------------------------------------------------------------------------------------
 # Statistics of the swaps of one ladder, or of L ladders side by side, since construction or the last
@@ -272,7 +273,10 @@ function thermalise_adapting!(run_stage::F, o::AbstractLadder, steps::Int, swap_
         run_stage(stage)
         adapt_ladder!(o)
     end
-    return run_stage(steps - sum(stages))
+    TUNE[] = false
+    run_stage(steps - sum(stages))
+    TUNE[] = true
+    return nothing
 end
 
 """

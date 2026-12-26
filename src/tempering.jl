@@ -343,7 +343,7 @@ function run_tempering_thermalise_local!(t::Tempering, steps::Int, swap_every::I
     while done < steps
         chunk = min(swap_every, steps - done)
         foreach_replica(
-            i -> (fit_cells!(t.systems[i]); sweep!(t.systems[i], t.moves[i], cumulatives[i], chunk, (), typemax(Int), true)),
+            i -> (fit_cells!(t.systems[i]); sweep!(t.systems[i], t.moves[i], cumulatives[i], chunk, (), typemax(Int), TUNE[])),
             executor, K,
         )
         done += chunk
