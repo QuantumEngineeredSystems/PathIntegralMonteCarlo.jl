@@ -89,6 +89,45 @@ blocks, 25 % for nine. The coarse levels carry few degrees of freedom, so the te
 slow modes (the realisations it accepts cover as badly as the others), finds the large ones and the
 transients, and does not correct the error.
 
+## Measured: independent chains
+
+R chains of 2·10⁴ samples each from the same synthetic series, pooled with `pool!`, 8000/R intervals per row.
+Cover is the coverage of the pooled blocked error (no chain test) → that of the reported error; score is the
+fraction with `replica_excess` > 2.5; plateau is the fraction with `plateau` true.
+
+| series | R=4 cover | R=4 score / plateau | R=8 cover | R=8 score / plateau | R=16 cover | R=16 score / plateau |
+|---|---|---|---|---|---|---|
+| AR(1) τ=1 | 0.725 → 0.726 | 0.003 / 0.967 | 0.741 → 0.742 | 0.003 / 0.944 | 0.746 → 0.746 | 0.000 / 0.958 |
+| AR(1) τ=10 | 0.719 → 0.720 | 0.004 / 0.957 | 0.738 → 0.741 | 0.006 / 0.927 | 0.744 → 0.744 | 0.002 / 0.946 |
+| AR(1) τ=100 | 0.699 → 0.704 | 0.025 / 0.845 | 0.729 → 0.734 | 0.026 / 0.747 | 0.728 → 0.730 | 0.032 / 0.686 |
+| AR(1) τ=1000 | 0.562 → 0.656 | 0.472 / 0.000 | 0.668 → 0.705 | 0.763 / 0.000 | 0.696 → 0.714 | 0.956 / 0.000 |
+| AR(1) τ=n/10 | 0.472 → 0.630 | 0.707 / 0.000 | 0.622 → 0.679 | 0.951 / 0.000 | 0.678 → 0.698 | 0.996 / 0.000 |
+| mix, slow τ=1000 | 0.580 → 0.673 | 0.381 / 0.006 | 0.683 → 0.718 | 0.650 / 0.001 | 0.696 → 0.724 | 0.880 / 0.000 |
+| mix, slow τ=4000 | 0.393 → 0.625 | 0.845 / 0.000 | 0.554 → 0.651 | 0.982 / 0.000 | 0.616 → 0.656 | 1.000 / 0.000 |
+| transient 0.5 | 0.036 → 0.036 | 0.001 / 0.178 | 0.001 → 0.001 | 0.001 / 0.015 | 0.000 → 0.000 | 0.000 / 0.000 |
+| transient 1.0 | 0.000 → 0.000 | 0.000 / 0.000 | 0.000 → 0.000 | 0.000 / 0.000 | 0.000 → 0.000 | 0.000 / 0.000 |
+| drift 0.5 | 0.000 → 0.000 | 0.000 / 0.019 | 0.000 → 0.000 | 0.001 / 0.000 | 0.000 → 0.000 | 0.000 / 0.000 |
+
+Stationary chains: the score is above 2.5 in 0 to 0.6 %. The pooled blocked error is 12 to 15 % above the error of the
+chain means for stationary chains, so coverage is 0.72 to 0.75, as for one chain. `plateau` is false in 3 to 8 % of the
+stationary runs (the two tests add their false alarms) and in 15 to 31 % of chains of τ = n/200, which are under-resolved.
+A transient or drift shared by all chains is invisible to the between-chain score (the chains agree) and is found through
+`slow_excess` of the pooled blocks: `plateau` is false in 82 to 100 % of the transient and drift rows. The pooled `slow_excess`
+reads the levels of 2 to 31 blocks per chain taken over all the chains together, with the degrees of freedom capped at 31
+(uncapped, the large degrees of freedom of the pooled levels made the false alarm 6 to 15 %, because the noise of
+the shared reference dominates); without per-chain levels the pool of 16 chains would see no coarse level at all.
+
+Alternatives for the reference of the score, measured on the same chains: the pooled blocked error (the error the estimate
+reported before) as the reference gives a ratio centred at 0.72 under the null (it is conservative by the maximum over levels) and fires in
+2.5 % and 0.2 % of the mix with τ = 1000 at R = 4 and 8, against 38 % and 65 % with the chain errors. The unbiased
+replica variance alone as the error covers 0.60, 0.67 and 0.67 at R = 4, 8, 16 on stationary chains (relative noise 41, 27 and 18 %).
+
+**Pooled error rule.** `max(blocked, √(s²/R))` when the score is above 2.5, the blocked error otherwise. Always taking the
+larger raises the null coverage by 0.03, 0.02 and 0.01 (R = 4, 8, 16) and covers about the same in the flagged rows; the
+conditional rule leaves over 99 % of stationary runs untouched. The replica error alone is unbiased but noisy; the blocked
+error of the pool has the spread of the chains built in (blocks across chains), which is why it is the better of the two
+on average (ratio 0.88, 0.96 and 1.04 to the seed scatter below).
+
 ## Choice of method
 
 - **Flyvbjerg and Petersen blocking with a plateau criterion** (the literature the package cites,
@@ -117,7 +156,9 @@ transients, and does not correct the error.
 - **A log message or a thrown error.** Package code does not print, and a short run is legitimate.
 - **An enum for the state, or only a Bool.** ADR 0024 declined a reliability state because it hides a
   continuous quantity behind a threshold. `slow_excess` and `effective_samples` keep both quantities, and
-  `plateau` states the two conditions the docstring and `Until` already asked users to check by hand.
+  `plateau` states the conditions the docstring and `Until` already asked users to check by hand. It is named for the
+  property tested, not `converged`: on the #351 system it is true for 92 % of single runs whose error is 1.4 times
+  too small, so a name that reads as a verdict would certify more than the test can.
 - **A separate stationarity check on the run per observable.** The test is a property of one series
   and applies to every observable through `estimate`.
 
@@ -133,16 +174,35 @@ thermalisation steps, a sample every 10 steps), 64 seeds, one series per seed, r
 
 At 3·10⁶ steps the error is still 1.4 times too small and the test flags 8 % of the series, against 1 to 2 % on
 stationary series: it shifts the distribution (mean `slow_excess` 1.1) but does not warn a user about
-a single run on this system. Coverage of the interval around the mean of the 3·10⁶ series is 0.56 for
-the series called plateau and 0.40 for the five that are not. The mode here (the exchange structure, relaxation of order 10⁶
+a single run on this system (the field is true in 92 % of these runs). Coverage of the interval around the mean of the 3·10⁶ series is 0.56 for
+the series with `plateau` true and 0.40 for the five with it false. The mode here (the exchange structure, relaxation of order 10⁶
 steps) leaves few degrees of freedom in the coarse levels of a run of 3·10⁵ samples. A run several
 times the relaxation, as #364 recommends (about 2·10⁶ steps for a thermalisation of the same length), is the remedy;
 `plateau` is a necessary check, not a certificate.
+
+### Independent chains on the #351 system
+
+128 chains of 3·10⁶ steps (seeds 20001 to 20128): scatter of the chain means 0.365, mean reported single-chain error
+0.252, 117 of 128 with `plateau` true and 11 with `slow_excess` > 2.5. Pooled in groups of R, the truth is 0.365/√R:
+
+| R | groups | truth | mean reported error | ratio | `replica_excess` > 2.5 | `slow_excess` > 2.5 | `plateau` true | ratio of the `plateau` groups | coverage (all / plateau true / false) |
+|---|---|---|---|---|---|---|---|---|---|
+| 4 | 32 | 0.182 | 0.161 | 0.88 | 4 | 12 | 18 | 0.66 to 0.93 | 0.66 / 0.50 / 0.86 |
+| 8 | 16 | 0.129 | 0.124 | 0.96 | 2 | 7 | 9 | 0.70 to 0.91 | 0.69 / 0.44 / 1.00 |
+| 16 | 8 | 0.091 | 0.095 | 1.04 | 3 | 4 | 4 | 0.84 to 0.93 | 0.62 / 0.25 / 1.00 |
+
+Coverage is that of the group mean about the mean of the 128 chains. The pooled error is right on average (0.88 to
+1.04), but a single group is within 15 % of the truth in 6 of 32, 8 of 16 and 4 of 8 cases: the unbiased variance of R
+chain means alone has a relative noise of 41, 27 and 18 %, so no estimate from R chains meets 15 % per group at R = 4 and 8.
+The groups with `plateau` true are the quiet ones: their errors are 0.7 to 0.9 of the truth, and they cover worse than
+the others. The follow-up target (error within 15 % of the truth, or the flag false) is met at R = 16 (the four groups that
+pass are 7 to 16 % low) and not at R = 4 and 8; there `plateau` is a necessary check only.
 
 ## Not tested here
 
 A bias that is the same in every block, such as a constant offset from an unthermalised start of a
 series that has relaxed before the first sample, is not detectable from the series. Pooled replicas
 read the same test on their pooled blocks; no calibration of it is recorded here. The golden
-`ewald_coulomb_trap_N3_M8` fails identically on the base `general-next` tip and on this branch; it is
-unrelated to the estimate.
+`ewald_coulomb_trap_N3_M8` fails identically on the base `general-next` tip and on this branch (owned by the integration agent).
+Tempering across temperatures is excluded by construction (Decision), not by a test. Chains of unequal length are
+taken as equal by the between-chain score, as `replica_error` takes them.
