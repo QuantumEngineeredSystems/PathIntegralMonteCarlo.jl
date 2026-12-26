@@ -172,7 +172,7 @@ end
 @inline first_term_event(::Tuple{}, ::Tuple{}, ::System, ::Int, ::Int, ::Int, ::Float64, s_best::Float64, rng, ::Float64) = s_best
 @inline function first_term_event(terms::Tuple, ctx::Tuple, s::System, p::Int, q::Int, α::Int, dir::Float64, s_best::Float64, rng, scale::Float64)
     d = pair_event_distance(first(terms), s, p, q, α, dir, s_best, rng, scale, first(ctx))
-    return first_term_event(Base.tail(terms), Base.tail(ctx), s, p, q, α, dir, ifelse(d < s_best, d, s_best), rng, scale)
+    return first_term_event((), (), s, p, q, α, dir, ifelse(d < s_best, d, s_best), rng, scale)
 end
 
 # ---------------------------------------------------------------------------------------------
