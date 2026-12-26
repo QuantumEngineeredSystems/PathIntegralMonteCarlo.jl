@@ -28,7 +28,7 @@ jobs:
   kernels:
     name: Kernels on the CPU backend
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 60
     env:
       POCL_MAX_PTHREAD_COUNT: 1
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
