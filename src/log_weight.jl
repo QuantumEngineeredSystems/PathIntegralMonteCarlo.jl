@@ -187,9 +187,13 @@ function configuration_log_weight(
             for p in 1:(n - 1), q in (p + 1):n
                 (bead[j, p] && bead[j, q]) || continue
                 Δ = [min_image(x[a, j, p] - x[a, j, q], L) for a in 1:dim]
-                u = pair_gradient(U, sum(abs2, Δ))
-                F[:, p] .+= u .* Δ
-                F[:, q] .-= u .* Δ
+                # the gradient of an anisotropic pair potential does not lie along Δ
+                gpq = pair_gradient_vec(U, Δ, sum(abs2, Δ))
+                for a in 1:dim
+                    f = gradient_component(gpq, Δ, a)
+                    F[a, p] += f
+                    F[a, q] -= f
+                end
             end
             logw -= d * τ^3 * λ * sum(abs2, F)
         end
