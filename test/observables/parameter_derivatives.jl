@@ -15,6 +15,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "contact.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "pair_potentials.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "pair_reference.jl"))
 
 # Central finite difference helper.
 central_diff(f, x, h) = (f(x + h) - f(x - h)) / (2h)
@@ -112,6 +113,8 @@ end
     @test isapprox(pair_action_parameter_derivative(U_h, 0.3, 0.5, 0.04, 0.1, 0.5), central_diff(k -> pair_action(HarmonicInteraction(k), 0.3, 0.5, 0.04, 0.1, 0.5), κ, ϵ); rtol = 1.0e-9)
     @test isapprox(pair_action_mixed_derivative(U_h, 0.3, 0.5, 0.04, 0.1, 0.5), central_diff(k -> pair_action_derivative(HarmonicInteraction(k), 0.3, 0.5, 0.04, 0.1, 0.5), κ, ϵ); rtol = 1.0e-9)
     @test isapprox(pair_gradient_parameter_derivative(U_h, 0.3), central_diff(k -> pair_gradient(HarmonicInteraction(k), 0.3), κ, ϵ); rtol = 1.0e-9)
+    @test isapprox(pair_gradient_parameter_derivative(ScaledInteraction(U_h, 0.5), 0.3), central_diff(c -> pair_gradient(ScaledInteraction(U_h, c), 0.3), 0.5, ϵ); rtol = 1.0e-9)
+    @test_throws ArgumentError pair_gradient_parameter_derivative(ScaledInteraction(LiebLinigerInteraction(0.7), 0.5), 0.3)
 
     # LiebLinigerInteraction (ordinary, crossing, and asymptotic z ≥ 8)
     for (g, rr, rr′, dd, τ) in ((1.5, 0.25, 0.36, 0.04, 0.1), (4.0, 0.01, 0.02, 0.09, 0.05), (25.0, 0.04, 0.09, 0.01, 0.2))
@@ -362,7 +365,7 @@ end
     end
 
     # 4. 2D ContactInteraction in a harmonic trap (N=2, M=12, β=1.0, g0=1.2): exact fixed-M
-    # 2D radial transfer-matrix check of 2D Tan contact ∂F_M/∂(ln a) using `swave_kernel_2d`.
+    # 2D radial transfer-matrix check of 2D Tan contact ∂F_M/∂(ln a) using `relative_transfer`.
     let β = 1.0, M = 12, g0 = 1.2, rmax = 2.5, ngrid = 160, ϵ = 2.0e-4
         τ = β / M
         U = ContactInteraction(g0; rmax, ngrid)
@@ -376,10 +379,10 @@ end
         lna = -2π / g0
         R_grid, n_r, n_θ = 9.0, 120, 64
         Z_free_bos = 0.5 * (exp(2 * mode_lnz(periodic(M), τ, 1.0)) + exp(2 * mode_lnz(antiperiodic(M), τ, 1.0)))
-        Z_higher_even = Z_free_bos - tr(swave_kernel_2d(NoInteraction(), τ, 0.0, R_grid, n_r, n_θ)^M)
+        Z_higher_even = Z_free_bos - tr(relative_transfer(NoInteraction(), τ; dim = 2, a = 0.0, R = R_grid, n = n_r, ny = n_θ)^M)
         function fixedM_rel_lnZ(la)
             Up = prepare_interaction(ContactInteraction(-2π / la; rmax, ngrid, rtol = 1.0e-10), 2, τ, 0.5)
-            K0 = swave_kernel_2d(Up, τ, exp(la), R_grid, n_r, n_θ)
+            K0 = relative_transfer(Up, τ; dim = 2, a = exp(la), R = R_grid, n = n_r, ny = n_θ)
             return log(tr(K0^M) + Z_higher_even)
         end
         ex_dF_lna = -central_diff(fixedM_rel_lnZ, lna, ϵ) / β
