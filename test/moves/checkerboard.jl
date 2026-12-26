@@ -2,7 +2,7 @@
 # argument and boundary validation, and exact finite-M harmonic-trap stationarity.
 # (KernelAbstractions.CPU() parity is in test/gpu/smoke.jl and test/gpu/checkerboard.jl.)
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: HostLoop, check_invariants
+using PathIntegralMonteCarlo: HostLoop, check_invariants, pool!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "CheckerboardEx argument and boundary validation" begin
@@ -92,6 +92,31 @@ end
     e = estimate(o[1])
     @test abs(e.mean - exact_ho) < 4 * max(e.error, replica_error(o[1]))
     @test check_invariants(r)
+end
+
+# A chain is a replica of the batch, and a second call goes on with it (see test/moves/chains.jl).
+@testset "CheckerboardEx(HostLoop()) calls of measure! go on with the same chains" begin
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    s = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 211, initial_extent = 1.5, cache_pairs = false)
+    r = Replicas(s, (Displace(0.6), Reshape(4)); count = 6, executor = ex)
+    thermalise!(r; steps = 200, executor = ex)
+    o = (ThermodynamicEnergy(s),)
+    measure!(r, o; steps = 600, every = 2, executor = ex)
+    measure!(r, o; steps = 600, every = 2, executor = ex)
+    measure!(r, o; steps = 300, every = 2, executor = ex)
+    @test sample_count(o[1]) == 6 * 750
+    # chain i starts with 50 i samples: a batch that starts a chain from another, or stores it back to another, changes the total
+    pre_obs = (ThermodynamicEnergy(s),)
+    for i in 1:6
+        pre = (ThermodynamicEnergy(s),)
+        measure!(Replicas(s, (Displace(0.6), Reshape(4)); count = 1, executor = SerialEx()), pre; steps = 100i, every = 2, executor = SerialEx())
+        pool!(pre_obs, pre)
+    end
+    measure!(r, pre_obs; steps = 600, every = 2, executor = ex)
+    @test sample_count(pre_obs[1]) == 6 * 300 + 50 * sum(1:6)
+    @test replica_error(o[1]) > 0
+    exact = 3 * exact_energy_1(1.0, 8, 2)
+    @test abs(estimate(o[1]).mean - exact) < 4 * max(estimate(o[1]).error, replica_error(o[1]))
 end
 
 @testset "CheckerboardEx(HostLoop()) bosonic permutations and superfluidity" begin

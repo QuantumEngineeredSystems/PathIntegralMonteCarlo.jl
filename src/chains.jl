@@ -95,15 +95,15 @@ end
 The executor that runs the replicas of a [`Replicas`](@ref) side by side in the batch of a
 [`Chains`](@ref): it moves the replicas into the batch, runs it, and moves the configurations
 and tuned move sizes back, so that a later [`measure!`](@ref) or a run by another executor
-continues from them. [`measure!`](@ref) pools the observables of the chains into those given,
-in the order of the replicas, as for the other executors.
+continues from them. [`measure!`](@ref) measures replica i as chain i of the observables given, as for the other executors:
+a batch starts from the blocking hierarchy of its chains and stores it back, so that a later call goes on with them.
 
 `backend` is a KernelAbstractions backend (`CUDABackend()`, `ROCBackend()`, `oneAPIBackend()`,
 `KernelAbstractions.CPU()`, with Adapt and KernelAbstractions loaded) or the default
 [`HostLoop`](@ref), which runs the same batch on the threads of the host. Passing `activate`
 (such as `CUDA.device!` or `AMDGPU.device!`) and a non-empty collection `devices` shards the
 replicas evenly across those devices on separate tasks, calling `activate(d)` on each task
-before launching its batch, and pools the observables in shard order.
+before launching its batch; each shard starts from, and stores back, the chains of its replicas.
 
 `lanes_per_chain` sets how many work-items cooperate on each chain on a KernelAbstractions
 backend (a power of two in `1..64`, default `1` for one work-item per chain). Values greater
@@ -387,12 +387,12 @@ function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
     levels = zero(acc.deviations)
     return BinningAccumulator(
         batched(layout, levels, R), batched(layout, levels, R), batched(layout, zero(acc.counts), R),
-        batched(layout, levels, R), batched(layout, zero(acc.sums), R),
+        batched(layout, levels, R), batched(layout, zero(acc.sums), R), batched(layout, similar(acc.chains, 0), R),
     )
 end
 @inline function chain_view(acc::BinningAccumulator, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums))
+    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums), v(acc.chains))
 end
 
 function batched(acc::RatioAccumulator, layout::ChainLayout, R::Int)
@@ -647,7 +647,7 @@ function run_batch!(r::Replicas, observables::Tuple, executor::SingleDeviceKerne
     else
         foreach(check_tuned_all, r.moves)
     end
-    b = to_device(executor, Chains(r, observables, executor))
+    b = to_device(executor, with_chains(Chains(r, observables, executor), observables, 1))
     sweep_chains!(executor, b, cumulative_weights(b.moves), steps, every, tune, !isempty(observables))
     h = to_host(executor, b)
     for c in 1:length(r)
@@ -665,13 +665,22 @@ thermalise_replicas!(r::Replicas, steps::Int, executor::SingleDeviceKernelEx) =
 function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::Int, executor::SingleDeviceKernelEx)
     h = run_batch!(r, observables, executor, steps, every, false)
     for c in 1:length(r)
-        pool!(observables, chain_observables(h, c))
+        store_chains!(observables, c, chain_observables(h, c), 1)
     end
     return nothing
 end
 
 measure_replicas!(r::Replicas, observables::NamedTuple, steps::Int, every::Int, executor::KernelEx) =
     measure_replicas!(r, values(observables), steps, every, executor)
+
+# The host batch `b` with chain `c` of it continuing chain `first + c - 1` of `observables`: every chain of a batch
+# measures into observables that hold the blocking hierarchy of the chain it continues (see `load_chains!`).
+function with_chains(b::Chains, observables::Tuple, first::Int)
+    for c in 1:nchains(b)
+        load_chains!(chain_observables(b, c), observables, first + c - 1, 1)
+    end
+    return b
+end
 
 # Partition `1:R` into `k` contiguous non-empty ranges (differing in length by at most 1).
 function shard_range(R::Int, nshards::Int, k::Int)
@@ -712,12 +721,14 @@ function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::I
             activate(dev)
             sub = Replicas(r.systems[range], r.moves[range])
             local_obs = fresh(observables, first(sub.moves))
+            load_chains!(local_obs, observables, first(range), length(range))
             measure_replicas!(sub, local_obs, steps, every, single)
             local_obs
         end
     end
-    for t in tasks
-        pool!(observables, fetch(t))
+    for (k, t) in enumerate(tasks)
+        range = shard_range(length(r), nshards, k)
+        store_chains!(observables, first(range), fetch(t), length(range))
     end
     return nothing
 end

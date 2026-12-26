@@ -3,7 +3,7 @@
 # agreement with HostLoop, positive swap rates and round trips, configuration invariants across
 # Primitive and TakahashiImada actions, and boundary ArgumentError checks.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants, pool!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "4-temperature harmonic-pair ladder matches exact finite-M energies" begin
@@ -38,6 +38,34 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
     for c in 1:nchains(tb)
         @test check_invariants(chain(tb, c))
+    end
+end
+
+# The chain of ladder l at temperature k goes on with chain l of the observables of that temperature.
+@testset "calls of measure! on a tempering batch go on with the same chains" begin
+    betas, L = [0.6, 1.0, 1.6], 8
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 43, initial_extent = 2.0)
+    moves = (Displace(1.0), Reshape(5), Permute(5))
+    ex = KernelEx(HostLoop(); layout = ChainFirst())
+    tb = TemperingBatch(s, moves, betas; ladders = L)
+    thermalise!(tb; steps = 3_000, swap_every = 20, executor = ex)
+    obs = [(ThermodynamicEnergy(s),) for _ in eachindex(betas)]
+    measure!(tb, obs; steps = 4_000, every = 10, swap_every = 20, executor = ex)
+    measure!(tb, obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)
+    # chain l of temperature k starts with 10 l samples: a ladder that starts from, or stores into, another chain changes the total
+    pre_obs = [(ThermodynamicEnergy(s),) for _ in eachindex(betas)]
+    for l in 1:L, k in eachindex(betas)
+        pre = (ThermodynamicEnergy(s),)
+        measure!(Replicas(s, moves; count = 1, executor = SerialEx()), pre; steps = 100l, every = 10, executor = SerialEx())
+        pool!(pre_obs[k], pre)
+    end
+    measure!(tb, pre_obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)
+    for k in eachindex(betas)
+        @test sample_count(pre_obs[k][1]) == L * 200 + 10 * sum(1:L)
+    end
+    for (k, β) in enumerate(betas)
+        @test sample_count(obs[k][1]) == L * 600
+        @test replica_error(obs[k][1]) > 0
     end
 end
 

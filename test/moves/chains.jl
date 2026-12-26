@@ -3,7 +3,7 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths
+using PathIntegralMonteCarlo: pool!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths
 using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
@@ -156,7 +156,7 @@ end
     thermalise!(one; steps = 1_000, executor = ex)
     thermalise!(two; steps = 400, executor = ex)
     thermalise!(two; steps = 600, executor = ex)
-    # a call starts new streams, so two calls are a different chain; the samples of both are
+    # a call starts new streams, so two calls are not one call; the samples of both are
     # of the same distribution
     o1, o2 = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
     measure!(one, o1; steps = 2_000, executor = ex)
@@ -165,6 +165,49 @@ end
     @test sample_count(o1[1]) == sample_count(o2[1])
     e1, e2 = estimate(o1[1]), estimate(o2[1])
     @test abs(e1.mean - e2.mean) < 5 * hypot(e1.error, e2.error)
+end
+
+# A chain is a replica of the batch, and a second call goes on with it: the observables hold the blocking
+# hierarchy of each chain, which the next batch starts from. A call starts new streams, so what is checked is the
+# bookkeeping, that every chain of every call is in its place: the samples of both calls, in the chains of the replicas.
+@testset "the calls of measure! on a batch go on with the same chains" begin
+    function calls_on(executor, calls; count = 6)
+        s = pair_system(9)
+        moves = (Displace(1.0), Reshape(5))
+        r = Replicas(s, moves; count, executor)
+        thermalise!(r; steps = 1_000, executor)
+        o = (ThermodynamicEnergy(s),)
+        foreach(steps -> measure!(r, o; steps, executor), calls)
+        return o
+    end
+    for (label, executor) in (
+            ("one device", KernelEx(HostLoop())),
+            ("two devices (host shards of 3)", KernelEx(HostLoop(), _ -> nothing, [1, 2])),
+            ("three devices (host shards of 2)", KernelEx(HostLoop(), _ -> nothing, [1, 2, 3])),
+        )
+        o = calls_on(executor, (3_000, 3_000, 3_000))
+        @test sample_count(o[1]) == 6 * 900
+        e = estimate(o[1])
+        @test replica_error(o[1]) > 0
+        # the six chains of nine hundred samples: one more call of the same length adds six chains' worth
+        more = calls_on(executor, (3_000, 3_000, 3_000, 3_000))
+        @test sample_count(more[1]) == 6 * 1200
+        # chain i starts with 100 i samples: a batch that starts a chain from another, or stores it back to another, changes the total
+        s = pair_system(10)
+        moves = (Displace(1.0), Reshape(5))
+        o = (ThermodynamicEnergy(s),)
+        for i in 1:6
+            one = Replicas(s, moves; count = 1, executor = SerialEx())
+            pre = (ThermodynamicEnergy(s),)
+            measure!(one, pre; steps = 1_000i, executor = SerialEx())
+            pool!(o, pre)
+        end
+        r = Replicas(s, moves; count = 6, executor)
+        thermalise!(r; steps = 500, executor)
+        measure!(r, o; steps = 3_000, executor)
+        @test sample_count(o[1]) == 6 * 300 + 100 * sum(1:6)
+        @test replica_error(o[1]) > 0
+    end
 end
 
 @testset "energy of a batch, $(shared ? "shared" : "own") choices" for (shared, seed) in ((true, 21), (false, 22))

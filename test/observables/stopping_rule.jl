@@ -3,6 +3,8 @@
 # target selects runs whose error happens to be small; the pulls (mean - exact)/error at the
 # stop, over many seeds of a system with an exact finite-M energy, measure what is left of
 # that bias when the condition requires 200 effective samples, and show it without that guard.
+# The condition is the floor of effective samples alone, not `plateau`: what stopping on `plateau`
+# selects is not measured here.
 using PathIntegralMonteCarlo, Test
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 

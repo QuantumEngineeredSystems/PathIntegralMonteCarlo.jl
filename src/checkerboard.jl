@@ -1701,7 +1701,7 @@ sweep_checkerboard!(executor::CheckerboardEx, b::Chains, cb::CheckerboardState, 
 
 function run_checkerboard_batch!(r::Replicas, observables::Tuple, executor::CheckerboardEx, steps::Int, every::Int, tune::Bool)
     check_checkerboard(r, observables, executor)
-    b_host = Chains(r, observables, KernelEx(HostLoop(); layout = executor.layout))
+    b_host = with_chains(Chains(r, observables, KernelEx(HostLoop(); layout = executor.layout)), observables, 1)
     cb_host = CheckerboardState(r, observables, executor)
     b_dev = to_device(executor, b_host)
     cb_dev = to_device(executor, cb_host)
@@ -1723,7 +1723,7 @@ thermalise_replicas!(r::Replicas, steps::Int, executor::CheckerboardEx) =
 function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::Int, executor::CheckerboardEx)
     h = run_checkerboard_batch!(r, observables, executor, steps, every, false)
     for c in 1:length(r)
-        pool!(observables, chain_observables(h, c))
+        store_chains!(observables, c, chain_observables(h, c), 1)
     end
     return nothing
 end
