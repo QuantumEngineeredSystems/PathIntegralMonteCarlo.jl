@@ -1333,8 +1333,8 @@ Radial distribution function g(r) over minimum-image pair distances r < `rmax` (
 g(rᵢ) = (2 L^d / V_shell(i)) ⟨nᵢ⟩ / ⟨N(N - 1)⟩, where nᵢ is the number of unordered pairs
 per slice in radial shell i of width Δ = rmax / nbins and volume V_shell(i). Under the
 [`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)∇V(x). When the system's
-linked cell list is active under the [`Primitive`](@ref) action and the search neighborhood
-for `rmax` covers at most half of the grid, pairs are collected through the cell list, in
+cell list is ready under the [`Primitive`](@ref) action and the search neighborhood
+for `rmax` is cheaper to read than the scan (the cost decision of the cell list), pairs are collected through the cell list, in
 O(N) per slice, with bit-identical histogram counts to the O(N²) scan. `distribution(g)` returns bin centres and
 g(r) with its error. The system must be able to hold two particles.
 """
@@ -1360,18 +1360,32 @@ function check_observable(g::PairCorrelation, s::System)
     return nothing
 end
 
-# Whether the cell list can serve a histogram of the bead pairs closer than `rmax` (ADR 0123):
-# the beads are read as stored (Primitive), and the neighbourhood of a worldline covers at most
-# half of the grid (the cell path breaks even with the scan at about 80 %, ADR 0123).
-@inline function pair_histogram_uses_cells(rmax::Float64, s::System)
+# Whether the cell list serves a histogram of the bead pairs closer than `rmax` (ADR 0123): the
+# beads are read as stored (Primitive) and, for most worldlines, the cost decision of `cell_window` at
+# their centre bead takes the cells. The histogram is a sweep over all worldlines in one of two loop
+# orders (by worldline, or by slice), so the decision of the sweep is the majority of the decisions of
+# its queries, read on at most 64 worldlines spread evenly over the labels (the decision changes the
+# speed, not the histogram); inside the worldline sweep a worldline whose decision is the scan lists all
+# later ones.
+function pair_histogram_uses_cells(rmax::Float64, s::System)
     n = nparticles(s)
-    (n >= 2 && cells_active(s) && s.action isa Primitive) || return false
-    cl = s.cells
-    nc = cl.ncells
-    D_max = rmax * (1 + 1.0e-9) + 2.0 * cl.max_radius[]
-    k_max = floor(Int, D_max * cl.inv_cell * (1 + 1.0e-9)) + 1
-    span = 2 * k_max + 1
-    return span < nc && 2 * span^s.dim <= length(cl.head)
+    if !(n >= 2 && cells_ready(s) && s.action isa Primitive)
+        count_queries!(s.cells, QueryKind.Pairs, 0, max(n - 1, 0))
+        return false
+    end
+    jc = centre_slice(s)
+    stride = cld(n - 1, 64)
+    ncells = nsampled = 0
+    for p in 1:stride:(n - 1)
+        # bounds: p ∈ 1:n ⊆ 1:capacity
+        reach = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p])
+        ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs) > 0
+        nsampled += 1
+    end
+    uses = 2 * ncells >= nsampled
+    # the sweep by slice answers all n - 1 queries by the scan; the sweep by worldline counts its own
+    uses || count_queries!(s.cells, QueryKind.Pairs, 0, n - 1)
+    return uses
 end
 
 # Fold `f(acc, rr, w)` over the pairs p < q of the beads `x` of one slice, in the order of p
@@ -1399,18 +1413,23 @@ end
 # The pairs are those of `fold_slice_pairs` with the slice weight 1 (Primitive), ordered by
 # worldline pair first.
 function fold_cell_pairs(f::F, s::System, rmax::Float64, rr_max::Float64, init) where {F}
-    cl = s.cells
     near = s.work.near
     rr_buf = s.work.pair_rr
     n, dim, M = nparticles(s), s.dim, s.M
+    jc = centre_slice(s)
     rmax_pad = rmax * (1 + 1.0e-9)
-    max_rad = cl.max_radius[]
-    inv_c_pad = cl.inv_cell * (1 + 1.0e-9)
     acc = init
     # bounds: p, q ∈ 1:n, j ∈ 1:M, and near[1:n_cand] ⊆ 1:n
     @inbounds for p in 1:(n - 1)
-        kp = floor(Int, (rmax_pad + s.radius[p] + max_rad) * inv_c_pad) + 1
-        n_cand = collect_pairs_within_cells!(s, p, rmax, kp)
+        kp = query_window(s, view(s.r, :, jc, p), rmax_pad + s.radius[p], QueryKind.Pairs)
+        n_cand = if kp > 0
+            collect_pairs_within_cells!(s, p, rmax, kp)
+        else
+            for q in (p + 1):n
+                near[q - p] = q
+            end
+            n - p
+        end
         for idx in 1:n_cand
             q = near[idx]
             worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.L, M, dim)

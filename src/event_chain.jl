@@ -1053,54 +1053,79 @@ pair_event_distance(
 ) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, rng, scale)
 
 # ---------------------------------------------------------------------------------------------
-# CellList slab traversal along ray (α, dir) with early termination
+# Cell list slab traversal along ray (α, dir) with early termination
 
-# Collect all non-incycle, transversely-compatible particles in slab `m` into `w.near[1:n_slab]`.
+# Write all non-incycle, transversely-compatible particles of slab `d_α` along axis α to `w.near[1:n]`
+# and return `n`.
 # Separating cell traversal from `pair_event_distance` keeps GPU/SPIR-V loop nesting shallow
 # and avoids register spilling of cell indices across the event solver.
 function ec_collect_slab!(
         s::System, p::Int, α::Int, d_α::Int, cx0::Int, cy0::Int, cz0::Int,
-        k1::Int, k2::Int, jc::Int, invL::Float64,
+        k_perp::Int, invL::Float64,
     )
     cl = s.cells
     nc = cl.ncells
+    jc = centre_slice(s)
+    n_slab = 0
+    cx0, cy0, cz0 = mod(cx0, nc), mod(cy0, nc), mod(cz0, nc)
+    slots, occ, lab = cell_slots(cl), cl.occupancy, cl.label   # in locals, so that the stores to near do not force reloads
     w = s.work
     near = w.near
-    n_slab = 0
-    @inbounds for d2 in -k2:k2, d1 in -k1:k1 # bounds: cell indices wrapped to 1:nc^dim, q ∈ 1:N ≤ length(near)
-        dx = α == 1 ? d_α : d1
-        dy = α == 2 ? d_α : (α == 1 ? d1 : d2)
-        dz = α == 3 ? d_α : d2
-        wx = wrap_cell(cx0 + dx, nc)
+    # the slab is one cell wide along α (a window wider than the grid reaches round it more than once, so
+    # its coordinate is reduced with `mod`) and the transverse window wide on the other axes, clipped to
+    # the grid: a window wider than an axis is the whole axis, each cell once
+    xlo, xhi = α == 1 ? (mod(cx0 + d_α, nc), mod(cx0 + d_α, nc)) : axis_span(cx0, k_perp, nc)
+    ylo, yhi = s.dim < 2 ? (0, 0) : (α == 2 ? (mod(cy0 + d_α, nc), mod(cy0 + d_α, nc)) : axis_span(cy0, k_perp, nc))
+    zlo, zhi = s.dim < 3 ? (0, 0) : (α == 3 ? (mod(cz0 + d_α, nc), mod(cz0 + d_α, nc)) : axis_span(cz0, k_perp, nc))
+    for uz in zlo:zhi, uy in ylo:yhi, ux in xlo:xhi
+        wx = wrap_cell(ux, nc)
         idx = if s.dim == 1
             wx + 1
         elseif s.dim == 2
-            wy = wrap_cell(cy0 + dy, nc)
-            wx + nc * wy + 1
+            wx + nc * wrap_cell(uy, nc) + 1
         else
-            wy = wrap_cell(cy0 + dy, nc)
-            wz = wrap_cell(cz0 + dz, nc)
-            wx + nc * (wy + nc * wz) + 1
+            wx + nc * (wrap_cell(uy, nc) + nc * wrap_cell(uz, nc)) + 1
         end
-        q = cl.head[idx]
-        while q != 0
+        base = (idx - 1) * slots
+        # every read below is a checked one (the build decides whether bounds checks are on): a cell outside
+        # the grid, a slot outside the labels and a full `near` fail instead of reading beyond the arrays
+        for g in (base + 1):(base + occ[idx])
+            q = lab[g]
             if !w.incycle[q] && !transverse_apart(s, p, q, α, jc, invL)
                 n_slab += 1
                 near[n_slab] = q
             end
-            q = cl.next[q]
         end
     end
     return n_slab
 end
 
-# Scan partner particles for active cycle member `p`: when `use_cells` is active and the
-# transverse window is narrower than the box, traverse `CellList` slabs along (α, dir) with
-# early termination; otherwise scan 1:N directly. A single `pair_event_distance` call site
+# The slabs of the walk along the ray, in the order of visit: from `k_perp` behind to the last one before the
+# walk returns to it round the grid of `nc` cells; one cell wide each, so every cell of the axis once.
+@inline slab_range(k_perp::Int, nc::Int) = (-k_perp):(nc - 1 - k_perp)
+
+# Whether the walk along the ray stops before slab `m`: the nearest point of a slab beyond the first
+# k + 1 is at least `(m - 1) w - D` ahead, which is not before the horizon.
+@inline slab_beyond(m::Int, k_perp::Int, w_cell::Float64, D_perp::Float64, horizon::Float64) =
+    m > k_perp + 1 && (m - 1) * w_cell - D_perp >= horizon
+
+# The cell of the centre bead of `p` and the sizes of its slab walk: `cx0, cy0, cz0, w_cell, D_perp`.
+@inline function slab_origin(s::System, p::Int, jc::Int, reach::Float64)
+    cl = s.cells
+    nc, inv_c, halfL = cl.ncells, cl.inv_cell, 0.5 * s.L
+    cx0 = cell_coord(s.r[1, jc, p], halfL, inv_c, nc)
+    cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], halfL, inv_c, nc) : 0
+    cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], halfL, inv_c, nc) : 0
+    return cx0, cy0, cz0, s.L / nc, reach + cl.max_radius[]
+end
+
+# Scan partner particles for active cycle member `p`: when `query_window` decides for the cells (at
+# the moment of the query, since the moves of a chain can spill a worldline from its cell), traverse
+# `CellList` slabs along (α, dir) with early termination; otherwise scan 1:N directly. A single `pair_event_distance` call site
 # keeps GPU/SPIR-V/PoCL kernel IR compact.
 function ec_find_partner(
         s::System, p::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
-        ctx::Tuple{Float64, Float64}, use_cells::Bool,
+        ctx::Tuple{Float64, Float64},
     )
     cl = s.cells
     w = s.work
@@ -1111,47 +1136,32 @@ function ec_find_partner(
     jc = centre_slice(s)
     invL = inv(s.L)
 
-    slabs = false
-    m_start = 0
-    m_end = 0
-    k_perp = 0
+    # the decision of this search, at the moment of the query (the moves of a chain can spill a
+    # worldline from its cell): the slab window along the move, or the scan
+    k_perp = query_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9), QueryKind.Slab)
+    slabs = k_perp > 0
+    ms = 0:0
     w_cell = 0.0
     D_perp = 0.0
     step_sign = dir > 0.0 ? 1 : -1
     cx0, cy0, cz0 = 0, 0, 0
-    k1, k2 = 0, 0
 
-    if use_cells
-        nc = cl.ncells
-        inv_c = cl.inv_cell
-        D_perp = s.radius[p] + interaction_range(U) * (1 + 1.0e-9) + cl.max_radius[]
-        k_perp = floor(Int, D_perp * inv_c * (1 + 1.0e-9)) + 1
-        if 2 * k_perp + 1 < nc
-            slabs = true
-            w_cell = s.L / nc
-            halfL = 0.5 * s.L
-            @inbounds begin # bounds: s.dim ∈ 1:3 when cells_active(s), jc ∈ 1:M, p ∈ 1:N
-                cx0 = cell_coord(s.r[1, jc, p], halfL, inv_c, nc)
-                cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], halfL, inv_c, nc) : 0
-                cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], halfL, inv_c, nc) : 0
-            end
-            m_start = -k_perp
-            m_end = nc - 1 - k_perp
-            k1 = s.dim >= 2 ? k_perp : 0
-            k2 = s.dim == 3 ? k_perp : 0
-        end
+    if slabs
+        cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, p, jc, s.radius[p] + interaction_range(U) * (1 + 1.0e-9))
+        ms = slab_range(k_perp, cl.ncells)
     end
 
+    # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at the
+    # first slab whose nearest point is beyond it; the scan visits 1:N. Each path is a valid chain, since
+    # the first event is the minimum over the candidates of inf{s : E_pq(s) ≥ ΔE_q} with independent
+    # Exp(1) budgets, whatever the order, but the budgets come from one sequential stream, so the chain
+    # depends on the path that the cost decision took (issue #348).
     N = nparticles(s)
-    for m in m_start:m_end
+    for m in ms
+        n_cand = N
         if slabs
-            if m > k_perp + 1
-                s_min = (m - 1) * w_cell - D_perp
-                s_min >= s_best && break
-            end
-            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k1, k2, jc, invL)
-        else
-            n_cand = N
+            slab_beyond(m, k_perp, w_cell, D_perp, s_best) && break
+            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, invL)
         end
         @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
             q = slabs ? near[k] : k
@@ -1167,6 +1177,55 @@ function ec_find_partner(
         end
     end
     return s_best, winner
+end
+
+"""
+    slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, horizon::Real)
+
+The worldlines `q`, in ascending order, that an [`EventChainDisplace`](@ref) move of the permutation
+cycle of `p` along `axis` in the sign of `direction`, over at most `horizon ≤ L/2`, can meet: those
+outside the cycle that are not transversely apart from `p` (the beads of the two cannot come within the
+interaction range along the ray) and of which some periodic image of the centre bead lies ahead of that
+of `p` by no more than `horizon` plus the bounds of the two worldlines and the range, and behind it by
+no more than their sum. The result holds every such worldline on either path (see
+[`cells_ready`](@ref)) and the slabs of the cell list may hold more, from the slabs the walk reads up to
+the horizon, which the event chain discards; the scan lists exactly the worldlines of the description. The result is new,
+not a view of the buffers of `s`. Throws an `ArgumentError` for a system that does not prune pairs (no finite-range
+interaction), a `p` outside `1:nparticles(s)`, an `axis` outside `1:s.dim`, a `direction` that is
+zero, or a `horizon` outside `0:L/2`.
+"""
+function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, horizon::Real)
+    pruned(s) || throw(ArgumentError("the system does not prune pairs: it has no finite-range interaction"))
+    1 <= p <= nparticles(s) || throw(ArgumentError("p must lie in 1:$(nparticles(s)), got $p"))
+    1 <= axis <= s.dim || throw(ArgumentError("axis must lie in 1:$(s.dim), got $axis"))
+    direction != 0 || throw(ArgumentError("direction must not be zero"))
+    0 <= horizon <= s.L / 2 || throw(ArgumentError("horizon must lie in 0:$(s.L / 2), got $horizon"))
+    w, jc, invL, α, h = s.work, centre_slice(s), inv(s.L), Int(axis), Float64(horizon)
+    ncycle = collect_cycle!(w, s, Int(p), true)
+    sgn = direction > 0 ? 1 : -1
+    reach = s.radius[p] + interaction_range(s.interaction) * (1 + 1.0e-9)
+    k_perp = query_window(s, view(s.r, :, jc, p), reach, QueryKind.Slab)
+    out = Int[]
+    if k_perp > 0
+        cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, Int(p), jc, reach)
+        for m in slab_range(k_perp, s.cells.ncells)
+            slab_beyond(m, k_perp, w_cell, D_perp, h) && break
+            n = ec_collect_slab!(s, Int(p), α, sgn * m, cx0, cy0, cz0, k_perp, invL)
+            append!(out, view(w.near, 1:n))
+        end
+        sort!(out)
+    else
+        for q in 1:nparticles(s)
+            (w.incycle[q] || transverse_apart(s, Int(p), q, α, jc, invL)) && continue
+            x0 = sgn * min_image_inv(s.r[α, jc, q] - s.r[α, jc, p], s.L, invL)
+            slack = s.radius[p] + s.radius[q] + interaction_range(s.interaction) * (1 + 1.0e-9)
+            # the first image of the centre bead of q that is not behind p by more than the slack
+            ahead = x0 + s.L * ceil((-slack - x0) * invL)
+            ahead <= h + slack && push!(out, q)
+        end
+    end
+    clear_cycle!(w, ncycle)
+    return out
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1249,7 +1308,6 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
 
     active_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
     ctx = ec_context(s.interaction)
-    use_cells = cells_active(s)
     ℓ_rem = move.chain_length
     ℓ_tol = 1.0e-14 * move.chain_length
     halfL = 0.5 * s.L
@@ -1264,7 +1322,7 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
         winner = 0
         @inbounds for c in 1:ncycle # bounds: 1 ≤ c ≤ ncycle ≤ N
             p = w.cycle[c]
-            s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, ctx, use_cells)
+            s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, ctx)
         end
 
         ec_advance_cycle!(s, ncycle, α, dir * s_best)

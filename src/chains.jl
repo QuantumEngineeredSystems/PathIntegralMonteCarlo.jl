@@ -163,6 +163,7 @@ to_host(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 function build_chains(
         systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::Tuple, executor::KernelEx, β, τ,
     )
+    foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     s = first(systems)
     R, layout, n = length(systems), executor.layout, capacity(s)
     setup = (; s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble)
@@ -176,7 +177,7 @@ function build_chains(
     coupled = coupled_forces(s)
     work = map(a -> batched(layout, a, R), fields(Workspace(s.dim, s.M, n, pair_cached(s), has_bead_terms(s.interaction), coupled)))
     forces = map(a -> batched(layout, a, R), fields(ForceCache(s.dim, s.M, n, coupled)))
-    cells = batched(s.cells, layout, R)
+    cells = batched(argmax(x -> length(x.cells.label), systems).cells, layout, R) # the slots of the fullest replica
     counters = (rng = zeros(UInt64, R), choices = zeros(UInt64, R))
     batched_moves = map(m -> batched(m, layout, R), first(moves))
     b = Chains(
@@ -185,6 +186,7 @@ function build_chains(
     )
     for c in 1:R
         copy_system!(chain(b, c), systems[c])
+        copyto!(chain(b, c).cells.paths, systems[c].cells.paths)
         foreach(copy_move!, chain_moves(b, c), moves[c])
     end
     return b
@@ -307,16 +309,23 @@ end
 function batched(cl::CellList, layout::ChainLayout, R::Int)
     return CellList(
         cl.ncells, cl.inv_cell,
-        batched(layout, zero(cl.head), R),
-        batched(layout, zero(cl.prev), R),
-        batched(layout, zero(cl.next), R),
+        batched(layout, zero(cl.occupancy), R),
+        batched(layout, zero(cl.label), R),
+        batched(layout, zero(cl.centre), R),
+        batched(layout, zero(cl.radius), R),
+        batched(layout, zero(cl.cell_radius), R),
         batched(layout, zero(cl.cell), R),
+        batched(layout, zero(cl.slot), R),
         batched(layout, cl.max_radius, R),
+        batched(layout, cl.spilled, R), cl.pinned, batched(layout, zero(cl.paths), R), cl.path,
     )
 end
 @inline function chain_view(cl::CellList, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return CellList(cl.ncells, cl.inv_cell, v(cl.head), v(cl.prev), v(cl.next), v(cl.cell), v(cl.max_radius))
+    return CellList(
+        cl.ncells, cl.inv_cell, v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell_radius), v(cl.cell), v(cl.slot),
+        v(cl.max_radius), v(cl.spilled), cl.pinned, v(cl.paths), cl.path,
+    )
 end
 
 batched(c::MoveStats, layout::ChainLayout, R::Int) = MoveStats(batched(layout, zero(c.counts), R))
@@ -643,6 +652,7 @@ function run_batch!(r::Replicas, observables::Tuple, executor::SingleDeviceKerne
     h = to_host(executor, b)
     for c in 1:length(r)
         copy_system!(r.systems[c], chain(h, c))
+        copyto!(r.systems[c].cells.paths, chain(h, c).cells.paths) # the counts of `query_paths` follow the batch
         foreach(copy_move!, r.moves[c], chain_moves(h, c))
         tune && settle_all!(r.moves[c])
     end

@@ -3,7 +3,7 @@
 # potential and interaction, each move alone, each observable, and a full sweep with
 # observables, for every workload. Throw branches (argument validation) are exempt.
 using PathIntegralMonteCarlo, StrictMode, StrictModeTest, Test
-using PathIntegralMonteCarlo: observe!, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
+using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
@@ -47,7 +47,9 @@ end
         # sector does not change what it covers
         to_sector!(s, moves, lone_sector(moves[i]))
         alone = (moves[i],)
-        @test (@test_noalloc measure!(s, alone, (); steps = 100); true)
+        # the entries check and give the cell list room (`fit_cells!` allocates when it grows), so the static
+        # proof covers the loop after them, and the entries are measured below
+        @test (@test_noalloc measure_sweeps!(s, alone, (), 100, 10); true)
     end
     for m in measurements
         @test (@test_noalloc sample_count(m); true)
@@ -55,11 +57,20 @@ end
     end
     # sampled every ten steps, so that the stopping rule below has its samples whatever the
     # sampling interval of a workload of this size
-    @test (@test_noalloc measure!(s, moves, measurements; steps = 100, every = 10); true)
+    @test (@test_noalloc measure_sweeps!(s, moves, measurements, 100, 10); true)
     # the stopping rule with a closure over its condition, read between chunks; a worm that
     # stays open through a chunk leaves fewer than the two samples an estimate needs
     target = 1.0e-3
     done = observables -> sample_count(first(observables)) >= 2 && estimate(first(observables)).error < target
-    @test (@test_noalloc measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10); true)
-    @test (@test_noalloc thermalise!(s, moves; steps = 100); true)
+    @test (@test_noalloc measure_sweeps!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100), 300, 10); true)
+    @test (@test_noalloc thermalise_sweeps!(s, moves, 100); true)
+    # the entries themselves, after warm-up and on cells that do not grow: the checks, the fit that finds nothing
+    # to do and the resumption of the tuning allocate nothing
+    measured() = measure!(s, moves, measurements; steps = 100, every = 10)
+    ruled() = measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10)
+    thermalising() = thermalise!(s, moves; steps = 100)
+    for entry in (measured, ruled, thermalising)
+        entry()
+        @test (@allocated entry()) == 0
+    end
 end
