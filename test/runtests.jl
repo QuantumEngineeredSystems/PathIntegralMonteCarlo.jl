@@ -23,11 +23,11 @@ pull_records = mktempdir()
 # into an exception site (24.8k instructions grow to 164.8k) and PoCL compiles that superlinearly:
 # about ten minutes of CI per run. A file is selected by what it uses, the KernelAbstractions CPU
 # backend, or by a line `# pocl-kernels` when a helper brings the backend in; a line
-# `# bounds-checked` keeps a file that uses the backend on the checked workers.
+# `# bounds-checked` keeps a file that uses the backend on the checked workers: the files
+# `gpu/bounds_checked_*`, which the Kernels workflow runs for the `@inbounds` regions of the kernels.
 const KERNEL_FILE = r"KernelAbstractions\.CPU\(\)|\bCPU\(\)|POCLBackend|^#\s*pocl-kernels"m
 const CHECKED_FILE = r"^#\s*bounds-checked"m
 function compiles_pocl_kernels(name)
-    startswith(name, "gpu/") && return false # the Kernels workflow owns the checked runs of test/gpu
     text = read(joinpath(@__DIR__, name * ".jl"), String)
     return occursin(KERNEL_FILE, text) && !occursin(CHECKED_FILE, text)
 end
