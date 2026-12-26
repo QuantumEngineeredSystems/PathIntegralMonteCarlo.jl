@@ -12,7 +12,7 @@
 # (ii) One sampled case: an attractive well in 2D against the exact finite-M mean square separation from the
 # angular-momentum decomposition of the transfer operator (test/helpers/partial_waves.jl).
 using PathIntegralMonteCarlo, Test, Random, Statistics
-import PathIntegralMonteCarlo: pair_action, bead_term, prepare_interaction, pair_event_distance, ec_context
+import PathIntegralMonteCarlo: pair_action, bead_term, prepare_interaction, pair_event_distance
 include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "partial_waves.jl"))
@@ -27,7 +27,8 @@ table_energy(U, τ, λ) = (rr, rr′, dd) -> -pair_action(U, rr, rr′, dd, τ, 
 primitive_energy(U, τ, λ) = (rr, rr′, dd) -> τ * bead_term(U, rr)
 
 # Survival exp(-Σ_j V_j(s)) at `svals` along the ray (α, dir) of particle 1, on a grid of `npts` steps.
-# A value is flagged when a step of E_j exceeds `jump_tol` before it, i.e. the grid does not resolve it.
+# A value is flagged when E_j rises by more than `jump_tol` within the grid interval that contains it: a jump (or a
+# steep rise) inside that interval is not resolved there, so the exact survival is not trusted at that point.
 function exact_survival(X, L, energy, α, dir, svals; npts = 1500, jump_tol = 0.005)
     dim, M = size(X, 1), size(X, 2)
     ring(x) = x - L * round(x / L)
@@ -71,7 +72,6 @@ function survival_scores(spec, energy_of; L, β, λ, M = 4, nsnap, crit, smax, n
     moves = (Displace(1.0; weight = 10), Reshape(3))
     thermalise!(s, moves; steps = 2000)
     rng = Xoshiro(seed + 1)
-    ctx = ec_context(U)
     energy = energy_of(U, τ, λ)
     ring(x) = x - L * round(x / L)
     svals = smax .* [0.075, 0.15, 0.3, 0.5, 1.0]
@@ -87,7 +87,7 @@ function survival_scores(spec, energy_of; L, β, λ, M = 4, nsnap, crit, smax, n
             survival, unresolved = exact_survival(X, L, energy, α, dir, svals)
             alive = zeros(Int, length(svals))
             for _ in 1:ndraw
-                distance = pair_event_distance(U, s, 1, 2, α, dir, smax, rng, 1.0, ctx)
+                distance = pair_event_distance(U, s, 1, 2, α, dir, smax, rng, 1.0)
                 alive .+= distance .>= svals
             end
             for k in eachindex(svals)
@@ -100,7 +100,11 @@ function survival_scores(spec, energy_of; L, β, λ, M = 4, nsnap, crit, smax, n
     return z
 end
 
-# The scores are N(0, 1) when the sampler is exact; a lost or doubled jump moves the rms to 5 or more.
+# The scores are N(0, 1) when the sampler is exact; a lost or doubled jump moves the rms to 5 or more. The five
+# scores of one ray share their draws and are correlated, which widens the distribution of the rms but not its
+# mean. The seeds are fixed, so the outcome is deterministic: the rms on the fixed code is 0.64 to 1.04 over the
+# six cases against the threshold 1.3, and every mutant of the clips of the jumps gives an rms of 5 or more or a
+# largest score of 16 or more.
 function survives(z; minimum_count)
     return length(z) >= minimum_count && sqrt(mean(abs2, z)) < 1.3 && maximum(abs, z) < 5.5
 end
@@ -116,7 +120,7 @@ end
     contact = ContactInteraction(2.0; rmax = 0.3, ngrid = 24)
     @test survives(survival_scores(contact, table_energy; common..., nsnap = 60, crit = 0.36); minimum_count = 50)
     # Aziz primitive action with the hard cut: step jump at rmax, exit for rmax > r_min and entry for rmax < r_min
-    for (rmax, crit, count) in ((3.5, 4.2, 150), (2.5, 3.5, 50))
+    for (rmax, crit, count) in ((3.5, 4.2, 150), (2.9, 3.5, 50), (2.5, 3.5, 50))
         spec = PrimitivePairInteraction(AzizPotential(); rmax, cutoff = CutoffMode.Hard)
         z = survival_scores(spec, primitive_energy; L = 10.5, β = 0.25, λ = 6.0596, smax = 2.5, nsnap = 300, crit)
         @test survives(z; minimum_count = count)

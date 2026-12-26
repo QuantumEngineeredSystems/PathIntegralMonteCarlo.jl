@@ -53,7 +53,7 @@ public potential, virial, potential_and_gradient!, hessian!, has_gradient, has_h
 public pair_action, pair_action_derivative, has_bead_terms, bead_term, bead_pair_action, bead_pair_action_derivative, is_anisotropic, bead_term_vec, has_vector_gradient, pair_value_and_gradient_vec, interaction_self_energy, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, is_exact_propagator, prepare_interaction, ContactPropagator, InverseSquarePropagator, EwaldCoulomb, EwaldDipolar, scaled_besseli, scaled_besseli_slope
 public AbstractPairPotential, pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius, PairPotentialPropagator
 public measure_sweeps!, thermalise_sweeps!
-public pair_event_distance, ec_context
+public pair_event_distance
 public cell_window, query_paths, reset_query_paths!, CellPath, QueryKind, near_worldlines, partner_candidates, slab_candidates, cells_ready, spilled_worldlines, slice_weights, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
 public has_parameter_derivative, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative
 public uniform, normal, metropolis, PhiloxStream, philox4x32

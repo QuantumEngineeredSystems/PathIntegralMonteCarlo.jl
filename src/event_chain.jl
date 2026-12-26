@@ -43,13 +43,8 @@ move_size(m::EventChainDisplace) = m.chain_length
 is_applicable(::EventChainDisplace, sector::Sector.T) = sector == Sector.Z
 tune!(::EventChainDisplace, ::System) = nothing
 
-# Precomputed per-move context (avoiding repeated O(1) root-finding inside partner loops).
-"""
-    ec_context(U::AbstractInteraction) -> (rmin, v_cut)
-
-Per-interaction constants that `pair_event_distance` reads: the radial minimum and the cutoff value of the
-tabulated primitive action of `AzizPotential`, `(0.0, 0.0)` for every other interaction.
-"""
+# Per-move context of `pair_event_distance`, `(rmin, v_cut)`: the radial minimum and the cutoff value of the primitive
+# action of `AzizPotential` (also behind a `ScaledInteraction`), `(0.0, 0.0)` for every other interaction.
 @inline ec_context(::AbstractInteraction) = (0.0, 0.0)
 @inline function ec_context(U::PrimitivePairInteraction{AzizPotential})
     rmin = aziz_rmin(U)
@@ -138,15 +133,19 @@ end
 # Exact event solvers by interaction type
 
 """
-    pair_event_distance(U, s, p, q, α, dir, s_max, rng, scale, ctx) -> Float64
+    pair_event_distance(U, sys, p, q, α, dir, s_max, rng, scale) -> Float64
 
-Distance `s ≤ s_max` along the axis `α` in direction `dir` at which the first event between the worldlines of
-`p` and `q` occurs when `p` is displaced rigidly and `q` is held, `s_max` when none occurs. With
-`E_j(s) = -pair_action` of link `j` at displacement `s`, the survival `P(distance > s)` is
-`exp(-scale Σ_j V_j(s))` with `V_j` the positive variation of `E_j` on `[0, s]`, jumps included: a jump of `E_j`
-by `ΔE` is an event with probability `1 - exp(-max(0, ΔE))`. `ctx = ec_context(U)`. The event chain draws its
-budgets from `rng`.
+Displacement `d` along the axis `α` in direction `dir` (`±1.0`) at which the first event between the
+worldlines of `p` and `q` occurs when `p` is moved rigidly and `q` is held. The result is `d < s_max` when an
+event occurs before `s_max`, and a value `≥ s_max` (`s_max` or `Inf`) when none does. With `E_j(d) = -pair_action`
+of link `j` at displacement `d` and `scale` multiplying every energy, the survival `P(distance > d)` is
+`exp(-scale Σ_j V_j(d))` with `V_j` the positive variation of `E_j` on `[0, d]`, jumps included: a jump of `E_j`
+by `ΔE` is an event with probability `1 - exp(-max(0, ΔE))`. The budgets are drawn from `rng`.
 """
+function pair_event_distance(U::AbstractInteraction, sys::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, rng, scale::Float64)
+    return pair_event_distance(U, sys, p, q, α, dir, s_max, rng, scale, ec_context(U))
+end
+
 pair_event_distance(::NoInteraction, ::System, ::Int, ::Int, ::Int, ::Float64, ::Float64, ::Any, ::Float64, ::Tuple{Float64, Float64}) = Inf
 
 # ScaledInteraction: scales all energies and event rates by `U.scale`.

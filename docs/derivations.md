@@ -3870,13 +3870,9 @@ segment, every factor proposes an independent event distance s_f:
    `CutoffMode.Hard`, any upward step discontinuity ΔE_jump > 0 at r = rmax contributes an
    atomic event probability 1 - exp(-ΔE_jump) (triggering at the boundary if ΔE ≤ ΔE_jump,
    otherwise subtracting ΔE_jump from the remaining budget). The energies at the two ends of a
-   piece are the limits from inside the support r ≤ rmax, the squared radius clipped to rmax²
-   as for the tables below, so that the step ΔE_jump = τ|V(rmax)| is counted once, by the jump
-   and not also by the end of the piece. Read at x = h_max itself, `bead_term` returns 0 when
-   rounding puts r² beyond rmax², the end energy then misses the cut value and the jump is
-   counted twice (21.5 % of the chords at rmax = 3.5 Å, extra events with a stationary
-   distribution that has too many pairs inside the range of the attraction, measured as a
-   mean square separation 1.7 % low in 2D).
+   piece are the limits from inside the support r ≤ rmax, with the squared radius clipped to
+   rmax². The step ΔE_jump = τ|V(rmax)| is then counted once, by the jump: an end read at
+   r > rmax by rounding would return 0, miss the cut value and count the step twice.
 3. **Rigorous local-bound Lewis-Shedler thinning (`PairPotentialPropagator`,
    `ContactPropagator`):** Active links are restricted to the interval intersection where both
    endpoints lie inside (a, rmax], with exact hard-core collision bounds s_core and exact
