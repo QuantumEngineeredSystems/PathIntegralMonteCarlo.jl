@@ -163,6 +163,7 @@ function antipodal_configuration(rng, M, L; N = 2)
         sep = x[1, :, N ÷ 2 + 1] .- x[1, :, 1]
         any(j -> (sep[j] - L / 2) * (sep[mod1(j + 1, M)] - L / 2) < 0, 1:M) && return x
     end
+    return
 end
 
 # A move's target ratio against the change of the oracle, from configurations that `configure!` sets.
