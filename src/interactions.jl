@@ -608,8 +608,8 @@ periodic potential is evaluated, and dd = |Δ|² with Δ the minimum image of r�
     path = is_exact_propagator(U)
     rr, rr′, dd = 0.0, 0.0, 0.0
     δ isa NoShift || checkbounds(δ, eachindex(a))
-    # bounds: eachindex checks that the four points share their axes, and δ covers them
-    @inbounds for d in eachindex(a, a′, b, b′)
+    # bounds: shared_axis checks that the four points share their axes, and δ covers them
+    @inbounds for d in shared_axis(a, a′, b, b′)
         r = min_image(a[d] + δ[d] - b[d], L)
         r′ = min_image(a′[d] + δ[d] - b′[d], L)
         Δ = r′ - r
@@ -692,8 +692,8 @@ end
     # range, and |D| is at most the sum of the two displacements: below, D = r′ - r.
     if isfinite(R)
         possible = false
-        # bounds: eachindex checks that the four points share their axes
-        @inbounds for d in eachindex(a, a′, b, b′)
+        # bounds: shared_axis checks that the four points share their axes
+        @inbounds for d in shared_axis(a, a′, b, b′)
             possible |= abs(a′[d] - a[d]) + abs(b′[d] - b[d]) >= L - 2R
         end
         possible || return rr, rr′, dd
@@ -701,8 +701,8 @@ end
     # |r|² + |r + D|², |r′ - D|² + |r′|² and |D|²: the joint reading from either end
     far′, far, DD = 0.0, 0.0, 0.0
     joint = false
-    # bounds: eachindex checks that the four points share their axes, and δ covers them
-    @inbounds for d in eachindex(a, a′, b, b′)
+    # bounds: shared_axis checks that the four points share their axes, and δ covers them
+    @inbounds for d in shared_axis(a, a′, b, b′)
         r = min_image(a[d] + δ[d] - b[d], L)
         r′ = min_image(a′[d] + δ[d] - b′[d], L)
         D = relative_displacement(a′[d] - a[d], b′[d] - b[d], L)
