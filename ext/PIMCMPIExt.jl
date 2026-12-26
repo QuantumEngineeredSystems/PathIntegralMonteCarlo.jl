@@ -239,6 +239,7 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
     comm, K, idx = check_mpi_tempering(t, executor)
     s_self, m_self, obs_self = t.systems[idx], t.moves[idx], obs[idx]
     cumulative = PathIntegralMonteCarlo.check_measure(s_self, m_self, obs_self)
+    PathIntegralMonteCarlo.select_stream!(obs_self, PathIntegralMonteCarlo.rng_seed(s_self))
 
     cap = length(s_self.next)
     send_meta = Vector{Int}(undef, cap + 7)

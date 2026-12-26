@@ -105,11 +105,12 @@ end
     measure!(r, o; steps = 600, every = 2, executor = ex)
     measure!(r, o; steps = 300, every = 2, executor = ex)
     @test sample_count(o[1]) == 6 * 750
-    # chain i starts with 50 i samples: a batch that starts a chain from another, or stores it back to another, changes the total
+    # the chain of the stream of replica i starts with 50 i samples: a batch that starts a chain from another, or stores
+    # it back to another, changes the total
     pre_obs = (ThermodynamicEnergy(s),)
     for i in 1:6
         pre = (ThermodynamicEnergy(s),)
-        measure!(Replicas(s, (Displace(0.6), Reshape(4)); count = 1, executor = SerialEx()), pre; steps = 100i, every = 2, executor = SerialEx())
+        measure!(Replicas(s, (Displace(0.6), Reshape(4)); count = 1, offset = i - 1, executor = SerialEx()), pre; steps = 100i, every = 2, executor = SerialEx())
         pool!(pre_obs, pre)
     end
     measure!(r, pre_obs; steps = 600, every = 2, executor = ex)

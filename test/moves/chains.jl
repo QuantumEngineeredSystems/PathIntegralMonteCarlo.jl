@@ -192,12 +192,13 @@ end
         # the six chains of nine hundred samples: one more call of the same length adds six chains' worth
         more = calls_on(executor, (3_000, 3_000, 3_000, 3_000))
         @test sample_count(more[1]) == 6 * 1200
-        # chain i starts with 100 i samples: a batch that starts a chain from another, or stores it back to another, changes the total
+        # the chain of the stream of replica i starts with 100 i samples: a batch that starts a chain from another, or
+        # stores it back to another, changes the total
         s = pair_system(10)
         moves = (Displace(1.0), Reshape(5))
         o = (ThermodynamicEnergy(s),)
         for i in 1:6
-            one = Replicas(s, moves; count = 1, executor = SerialEx())
+            one = Replicas(s, moves; count = 1, offset = i - 1, executor = SerialEx())
             pre = (ThermodynamicEnergy(s),)
             measure!(one, pre; steps = 1_000i, executor = SerialEx())
             pool!(o, pre)
@@ -323,7 +324,7 @@ end
 # compile on a CI runner).
 @testset "Spilled cells: every executor refits after the step" begin
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    build() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 211, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+    build(seed = 211) = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
     function spilled_after_reading(chain, reader)
         io = IOBuffer()
         write_state(io, chain)
@@ -336,15 +337,17 @@ end
         KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4),
     )
     for executor in executors
-        s, reader = build(), build()
+        s = build()
         r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff = 1.5)); count = 2, executor)
+        # a state is read into a system of the seed that wrote it
+        readers = [build(rng_seed(r[i])) for i in 1:length(r)]
         agree = steps_spilled = 0
         for _ in 1:40
             measure!(r, (); steps = 1, every = 1, executor)
             for i in 1:length(r)
                 n = PathIntegralMonteCarlo.spilled_worldlines(r[i])
                 steps_spilled += n > 0
-                agree += n == spilled_after_reading(r[i], reader)
+                agree += n == spilled_after_reading(r[i], readers[i])
             end
         end
         @test agree == 40 * length(r)
