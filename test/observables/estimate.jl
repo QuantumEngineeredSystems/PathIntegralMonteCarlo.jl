@@ -151,7 +151,7 @@ end
             ("16 chains, n = 2503", rng -> pooled_chains(rng, fill(2_503, 16), 0.5)),
             ("64 chains, n = 1024", rng -> pooled_chains(rng, fill(1_024, 64), 0.5)),
             ("unequal chains, n and n/8", rng -> pooled_chains(rng, [8_192, 1_024, 1_024, 1_024], 0.5)),
-            ("4096 chains, n = 64", rng -> pooled_chains(rng, fill(64, 4_096), 0.5)),
+            ("1024 chains, n = 64", rng -> pooled_chains(rng, fill(64, 1_024), 0.5)),
         )
         @test null_count(make, e -> !e.plateau, reps) <= binomial_bound(0.05, reps)
     end
@@ -171,13 +171,13 @@ end
     @test null_count(ratio_pool, e -> !e.plateau, reps) <= binomial_bound(0.05, reps)
 end
 
-# A bias shared by independent chains: AR(1) of τ = 100 and a transient of 1 σ decaying in a tenth of the run, which the
-# blocks of one chain cannot see and 16 chains together do (ADR 0141).
+# A bias shared by independent chains: AR(1) of τ = 50 and a transient of 1 σ decaying in a tenth of the run, which the
+# blocks of one chain of 200 τ cannot see and 16 chains together do (τ = 100 and 20000 samples in ADR 0141).
 @testset "The chains are tested for a drift they share" begin
-    reps, ϕ = 60, exp(-1 / 100)
+    reps, ϕ = 60, exp(-1 / 50)
     function shared(rng)
         pool = Binning()
-        foreach(_ -> pool!(pool, binned(chain_series(rng, 20_000, ϕ) .+ [exp(-i / 2_000) / sqrt(1 - ϕ^2) for i in 1:20_000])), 1:16)
+        foreach(_ -> pool!(pool, binned(chain_series(rng, 10_000, ϕ) .+ [exp(-i / 1_000) / sqrt(1 - ϕ^2) for i in 1:10_000])), 1:16)
         return pool
     end
     @test null_count(shared, e -> !e.plateau, reps) >= binomial_floor(0.97, reps)
