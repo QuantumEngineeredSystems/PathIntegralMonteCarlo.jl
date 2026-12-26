@@ -1349,31 +1349,31 @@ pair_cached(s::System) = !isempty(s.pairs)
 
 """Whether the cell list over worldline centre beads is active."""
 cells_active(nb::Neighbourhood) = nb.cells.ncells > 0
-cells_active(s::System) = cells_active(neighbourhood(s))
+@inline cells_active(s::System) = cells_active(neighbourhood(s))
 
 """
 Whether the queries may read the cell list: it is active and holds every worldline, which
 fails only after a cell was full (see `CellList`); the queries then scan instead.
 """
 cells_ready(nb::Neighbourhood) = cells_active(nb) && nb.cells.spilled[] == 0
-cells_ready(s::System) = cells_ready(neighbourhood(s))
+@inline cells_ready(s::System) = cells_ready(neighbourhood(s))
 
 """
 Whether pair pruning is active: the interaction has a finite range, so worldline bounds are
 maintained and out-of-range particle pairs are skipped (see `pruning.jl`).
 """
 pruned(nb::Neighbourhood) = nb.pruned
-pruned(s::System) = pruned(neighbourhood(s))
+@inline pruned(s::System) = pruned(neighbourhood(s))
 
 """Slice whose bead is the centre of each worldline's bound."""
 centre_slice(nb::Neighbourhood) = (nb.M + 1) ÷ 2
-centre_slice(s::System) = centre_slice(neighbourhood(s))
+@inline centre_slice(s::System) = centre_slice(neighbourhood(s))
 
 """Largest torus distance from a bead of worldline p to its centre bead."""
 worldline_bound(nb::Neighbourhood, p::Int) = max_distance(view(nb.r, :, :, p), view(nb.r, :, centre_slice(nb), p), nb.L)
 
 """Recompute radius[p] and update the cell list when pruning is active."""
-function refresh_bounds!(nb::Neighbourhood, p::Int)
+@inline function refresh_bounds!(nb::Neighbourhood, p::Int)
     pruned(nb) || return nothing
     old_r = nb.radius[p]
     r = worldline_bound(nb, p)
@@ -2216,7 +2216,7 @@ end
 # the last visit, and a pass over the labels up to the last spilled one otherwise (a cell that is still full
 # leaves its worldline spilled). It allocates nothing and does not grow the arrays: `fit_cells!`
 # does, at the entry of a run. A stored worldline that a move takes to another cell is handled by that move.
-function refit_cells!(nb::Neighbourhood)
+@inline function refit_cells!(nb::Neighbourhood)
     cl = nb.cells
     left = cl.spilled[]
     (left == 0 || cl.freed[] == 0) && return nothing

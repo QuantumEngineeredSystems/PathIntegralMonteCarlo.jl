@@ -21,15 +21,15 @@ window_radius(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, window
 # new one (Reshape, Swap), or two of each (Permute). A system that does not prune keeps the
 # identity list and sets its length to N. The radius is computed after that check, so such a
 # system does not measure its windows.
-function mark_near!(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64})
+@inline function mark_near!(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64})
     pruned(nb) || return mark_all!(nb)
     return mark_within!(nb, centre, window_radius(nb, centre, m, a))
 end
-function mark_near!(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64}, b::AbstractMatrix{Float64})
+@inline function mark_near!(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64}, b::AbstractMatrix{Float64})
     pruned(nb) || return mark_all!(nb)
     return mark_within!(nb, centre, max(window_radius(nb, centre, m, a), window_radius(nb, centre, m, b)))
 end
-function mark_near!(
+@inline function mark_near!(
         nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int,
         a::AbstractMatrix{Float64}, b::AbstractMatrix{Float64}, c::AbstractMatrix{Float64}, d::AbstractMatrix{Float64},
     )
@@ -39,7 +39,7 @@ function mark_near!(
 end
 
 """Every particle is near: `work.near` holds the identity when pairs are not pruned."""
-function mark_all!(nb::Neighbourhood)
+@inline function mark_all!(nb::Neighbourhood)
     nb.work.nnear[] = nparticles(nb)
     return nothing
 end
