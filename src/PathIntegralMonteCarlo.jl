@@ -39,7 +39,7 @@ export Parameter, FreeEnergyDerivative, ParameterDerivative
 export StructureFactor, GreensFunction, DensityITCF, MomentumShells, MomentumGrid, OneBodyDensityMatrix, CondensateFraction, RegionDensityMatrix, Cells, Shell, OscillatorBasis, natural_orbital, occupations, coherence
 export estimate, distribution, sample_count, covariance
 export Replicas, SerialEx, ThreadedEx, DistributedEx, MPIEx, KernelEx, CheckerboardEx, replica_error, carlo_mc
-export Tempering, TemperingBatch, swap_rates, round_trips
+export Tempering, TemperingBatch, swap_rates, round_trips, rejection_rates, communication_barrier, replica_round_trips, round_trip_rate, ladder_points
 export write_state, read_state!, save_state, load_state!, read_observables!, pool_state!, run_checkpointed!
 export next_allocation
 export anneal!, AnnealingResult
@@ -62,6 +62,7 @@ public uniform, normal, metropolis, PhiloxStream, philox4x32
 public tuned_step, CellStream, draw_block, draw_uniform, draw_normal, draw_image, draw_metropolis
 public LinkImages, image_link
 public log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!
+public adapted_ladder, adapt_ladder!, predicted_round_trip_rate, swap_rounds, swap_attempts
 public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains
 
 include("random.jl")
@@ -83,6 +84,7 @@ include("derivatives.jl")
 include("log_weight.jl")
 include("run.jl")
 include("replicas.jl")
+include("ladder_adaptation.jl")
 include("tempering.jl")
 include("state_io.jl")
 include("adaptive.jl")
