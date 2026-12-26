@@ -1,6 +1,6 @@
 # 0145: A small precompile workload, off in the workspace, and compilation boundaries in the driver
 
-Status: accepted
+Status: proposed
 
 ## Context
 
@@ -31,7 +31,26 @@ The held-out types are a trap with a harmonic pair under Chin, a scaled pair und
 
 CI with the preference (job `h1c_files_1226221636_188523`, base and branch in one job): the first load of the package with its extensions under `--check-bounds=yes`, which compiles their images, takes 14.6 s beyond a warm load on both, and a load under `-O1 --check-bounds=yes`, the flags of the test workers, reuses that image on both. The five heavy test files (`system/derivative_matrix`, the three `system/coverage_stationarity_*`, `observables/centroid_virial`) at the flags of the workers take 579 CPU seconds of a fresh process each against 628 on the base (the boundaries of item 3: the coverage files are 13 to 18 % cheaper, `derivative_matrix` is unchanged at 267 to 269 s), and `test/system/precompile_workload.jl` adds 13 s.
 
-Warm runtime at the final source (job `JOBW`, five rounds, median and range of the change per workload, host path and `KernelEx(HostLoop())`): WARMLINE
+Warm runtime at the final source (job `h1c_warm_1226224211_209041`, five rounds alternating, steps per second, median and range of the change per workload; the workspace runs without the workload, so the difference is the boundaries of item 3 and `shared_axis`):
+
+| workload | host | `KernelEx(HostLoop())` |
+|---|---|---|
+| trap, N = 1 | -0.1 % [-4.0, +0.8] | +1.9 % [-2.4, +3.8] |
+| pair, N = 2 | +0.8 % [-0.3, +1.5] | +1.0 % [-1.3, +1.2] |
+| contact, N = 8 | +0.2 % [+0.0, +0.4] | -1.0 % [-1.7, +0.1] |
+| hard core, N = 16 | -0.1 % [-1.3, +0.9] | +0.2 % [-1.8, +2.5] |
+| worm, N = 4 | +5.9 % [+4.4, +6.9] | +3.3 % [+1.0, +3.4] |
+| grand canonical contact, N = 4 | -0.1 % [-3.7, +0.9] | -2.2 % [-9.4, +10.7] |
+| Takahashi-Imada pair, N = 3 | +0.4 % [-1.8, +2.3] | -0.3 % [-2.6, +11.3] |
+| scaled pair, N = 2 | -0.0 % [-0.5, +2.0] | +0.3 % [-0.7, +1.0] |
+| event chain, N = 3 | -0.7 % [-1.7, +0.4] | -0.9 % [-9.6, +0.6] |
+| hard spheres, N = 8 | +2.0 % [+0.2, +2.2] | -0.3 % [-1.4, +2.4] |
+| helium, N = 4 | +1.0 % [+0.6, +3.2] | +1.1 % [-2.0, +1.9] |
+| lattice, N = 16, M = 100 | +22.4 % [+19.3, +25.5] | -5.5 % [-8.1, +8.0] |
+| contact, N = 2048 | +1.3 % [-4.0, +6.7] | +1.5 % [+0.3, +2.3] |
+| helium, N = 1024 | +1.9 % [-0.1, +7.3] | +1.1 % [+1.1, +4.3] |
+
+The chains of the lattice and of the grand canonical contact are the two medians below -2 %, above the 2 % that the package accepts. Both spread widely from round to round on the branch (the lattice chains at 19.0 to 24.1 thousand steps per second against 20.7 to 22.3 on the base), and five rounds do not settle whether the boundaries of item 3 cost them; until they do, this decision is proposed, not accepted.
 
 ## Why two systems and not more or none
 
