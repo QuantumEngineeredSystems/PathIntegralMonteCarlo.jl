@@ -39,7 +39,7 @@ worker_env = ["PIMC_TEST_PULLS" => pull_records]
 if any(compiles_pocl_kernels, keys(testsuite))
     # one precompilation of the unchecked flavour, before the workers load the packages
     project = Base.active_project()
-    run(`$(Base.julia_cmd()) --check-bounds=auto --startup-file=no --project=$project -e "using Pkg; Pkg.precompile()"`)
+    run(`$(Base.julia_cmd()) --check-bounds=auto --startup-file=no --project=$project -e "Base.Precompilation.precompilepkgs()"`)
 end
 test_worker(name) = compiles_pocl_kernels(name) ? addworker(; exeflags = worker_flags, env = worker_env) : nothing
 
