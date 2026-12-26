@@ -786,14 +786,17 @@ force_weight(s::System, j::Int) = force_weight_at(s.action, s.τ, s.λ, j)
 force_weight(s::System) = s.τ^3 * s.λ / 12
 
 """
-Pair action of a link leaving slice `j` with squared separations `rr`, `rr′` and squared
-relative displacement `dd`: for [`Chin`](@ref) with a primitive pair potential the ends carry
+Pair action of a link leaving slice `j` with the reading `link` of [`link_geometry`](@ref PathIntegralMonteCarlo.link_geometry)
+(squared separations `rr`, `rr′` and squared relative displacement `dd`, which each term of a sum
+takes in its own convention, `term_link`): for [`Chin`](@ref) with a primitive pair potential the ends carry
 the slice weights c_j and c_{j+1}, -τ/2 (c_j U(r) + c_{j+1} U(r′)); every other combination
 calls [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) directly.
 """
-@inline function slice_pair_action_at(s::System, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int)
-    return sum_terms(U -> slice_term_pair_action(s, U, rr, rr′, dd, τ, j), s.interaction)
+@inline function slice_pair_action_at(s::System, link::Tuple, τ::Float64, j::Int)
+    return sum_terms(U -> slice_term_pair_action(s, U, term_link(U, link)..., τ, j), s.interaction)
 end
+@inline slice_pair_action_at(s::System, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int) =
+    slice_pair_action_at(s, (rr, rr′, dd), τ, j)
 # one term: the weights apply to a pair potential, whose force term couples the slice, and not to an exact propagator
 @inline function slice_term_pair_action(s::System, U::AbstractInteraction, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int)
     if s.action isa Chin && coupled_forces(s.action, U)
@@ -805,13 +808,16 @@ end
     end
     return pair_action(U, rr, rr′, dd, τ, s.λ)
 end
+@inline slice_pair_action(s::System, link::Tuple, j::Int) = slice_pair_action_at(s, link, s.τ, j)
 @inline slice_pair_action(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int) =
-    slice_pair_action_at(s, rr, rr′, dd, s.τ, j)
+    slice_pair_action_at(s, (rr, rr′, dd), s.τ, j)
 
 """∂/∂τ of [`slice_pair_action`](@ref) for [`ThermodynamicEnergy`](@ref)."""
-@inline function slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int)
-    return sum_terms(U -> slice_term_pair_action_derivative(s, U, rr, rr′, dd, j), s.interaction)
+@inline function slice_pair_action_derivative(s::System, link::Tuple, j::Int)
+    return sum_terms(U -> slice_term_pair_action_derivative(s, U, term_link(U, link)..., j), s.interaction)
 end
+@inline slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int) =
+    slice_pair_action_derivative(s, (rr, rr′, dd), j)
 @inline function slice_term_pair_action_derivative(s::System, U::AbstractInteraction, rr::Float64, rr′::Float64, dd::Float64, j::Int)
     if s.action isa Chin && coupled_forces(s.action, U)
         c1, _ = slice_weights(s.action, j)
@@ -1480,11 +1486,11 @@ function link_action(s::System, p::Int, q::Int, j::Int)
         g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
         return slice_bead_pair_action(s, g, g′, j)
     end
-    rr, rr′, dd = link_geometry(
+    link = link_geometry(
         s.interaction,
         view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
     )
-    return slice_pair_action(s, rr, rr′, dd, j)
+    return slice_pair_action(s, link, j)
 end
 
 @inline function link_action_derivative(s::System, p::Int, q::Int, j::Int)
@@ -1495,11 +1501,11 @@ end
         g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
         return slice_bead_pair_action_derivative(s, g, g′, j)
     end
-    rr, rr′, dd = link_geometry(
+    link = link_geometry(
         s.interaction,
         view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
     )
-    return slice_pair_action_derivative(s, rr, rr′, dd, j)
+    return slice_pair_action_derivative(s, link, j)
 end
 
 """
@@ -2568,13 +2574,13 @@ function cross_pair_action_sum(s_eval::System, s_cfg::System)
                 g′ = bead_term_at(s_eval.interaction, view(s_cfg.r, :, j′, p′), view(s_cfg.r, :, j′, q′), s_eval.L)
                 slice_bead_pair_action(s_eval, g, g′, j)
             else
-                rr, rr′, dd = link_geometry(
+                link = link_geometry(
                     s_eval.interaction,
                     view(s_cfg.r, :, j, p), view(s_cfg.r, :, j′, p′),
                     view(s_cfg.r, :, j, q), view(s_cfg.r, :, j′, q′),
                     NoShift(), s_eval.L,
                 )
-                slice_pair_action(s_eval, rr, rr′, dd, j)
+                slice_pair_action(s_eval, link, j)
             end
             u == -Inf && return -Inf
             total += u
@@ -2731,15 +2737,15 @@ function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
                         cached ? s.pairs[q, p, j] : slice_bead_pair_action_at(s, g, g′, τ_old, j),
                     )
                 else
-                    rr, rr′, dd = link_geometry(
+                    link = link_geometry(
                         U,
                         view(s.r, :, j, p), view(s.r, :, j′, p′),
                         view(s.r, :, j, q), view(s.r, :, j′, q′),
                         NoShift(), s.L,
                     )
                     (
-                        slice_pair_action_at(s, rr, rr′, dd, τ_new, j),
-                        cached ? s.pairs[q, p, j] : slice_pair_action_at(s, rr, rr′, dd, τ_old, j),
+                        slice_pair_action_at(s, link, τ_new, j),
+                        cached ? s.pairs[q, p, j] : slice_pair_action_at(s, link, τ_old, j),
                     )
                 end
                 u_new == -Inf && return -Inf

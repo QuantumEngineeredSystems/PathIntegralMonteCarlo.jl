@@ -216,12 +216,12 @@ function configuration_log_weight(
                     coupled && s.action isa Chin ? 0.5 * (c1 * bead_pair_action(U, g1, g1, τ) + c2 * bead_pair_action(U, g2, g2, τ)) :
                         bead_pair_action(U, g1, g2, τ)
                 else
-                    rr, rr′, dd = link_geometry(
-                        U, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
-                    )
-                    # one term at a time: the slice weights of a Chin action belong to the pair potentials, the force-coupled
-                    # terms, and not to an exact propagator
+                    # one term at a time, each read with the link geometry it has on its own: the slice weights of a
+                    # Chin action belong to the pair potentials, the force-coupled terms, and not to an exact propagator
                     sum(interaction_terms(U)) do t
+                        rr, rr′, dd = link_geometry(
+                            t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
+                        )
                         coupled_forces(s.action, t) && s.action isa Chin ? 0.5 * (c1 * pair_action(t, rr, rr, 0.0, τ, λ) + c2 * pair_action(t, rr′, rr′, 0.0, τ, λ)) :
                             pair_action(t, rr, rr′, dd, τ, λ)
                     end

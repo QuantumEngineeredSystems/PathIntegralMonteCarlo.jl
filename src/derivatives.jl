@@ -28,9 +28,10 @@ PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead 
 # Action and thermodynamic-energy parameter derivatives (exact at finite M)
 
 # Pair-link ∂_θ u with Chin slice weights c_j, c_{j+1} when coupled forces apply.
-@inline function slice_pair_action_parameter_derivative(s::System, rr::Float64, rr′, dd::Float64, j::Int)
+@inline function slice_pair_action_parameter_derivative(s::System, link::Tuple, j::Int)
     # the weight of a sum is linear in its common strength: the derivative is the pair action itself
-    summed(s.interaction) && return slice_pair_action(s, rr, rr′, dd, j)
+    summed(s.interaction) && return slice_pair_action(s, link, j)
+    rr, rr′, dd = link
     if s.action isa Chin && coupled_forces(s)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
@@ -42,8 +43,9 @@ PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead 
 end
 
 # Pair-link ∂_τ ∂_θ u with Chin slice weights c_j, c_{j+1} when coupled forces apply.
-@inline function slice_pair_action_mixed_derivative(s::System, rr::Float64, rr′, dd::Float64, j::Int)
-    summed(s.interaction) && return slice_pair_action_derivative(s, rr, rr′, dd, j)
+@inline function slice_pair_action_mixed_derivative(s::System, link::Tuple, j::Int)
+    summed(s.interaction) && return slice_pair_action_derivative(s, link, j)
+    rr, rr′, dd = link
     if s.action isa Chin && coupled_forces(s)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
@@ -65,11 +67,11 @@ function add_pair_link_derivative(s::System, p::Int, q::Int, total::Float64, mix
     @inbounds for j in 1:M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
-        rr, rr′, dd = link_geometry(
+        link = link_geometry(
             U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
         )
-        total += mixed ? slice_pair_action_mixed_derivative(s, rr, rr′, dd, j) :
-            slice_pair_action_parameter_derivative(s, rr, rr′, dd, j)
+        total += mixed ? slice_pair_action_mixed_derivative(s, link, j) :
+            slice_pair_action_parameter_derivative(s, link, j)
     end
     return total
 end

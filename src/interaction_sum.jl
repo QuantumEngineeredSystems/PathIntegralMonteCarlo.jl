@@ -10,7 +10,10 @@ concrete types. Their weights multiply in the pair product: the link weight of a
 with `uₖ` the [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) of term `k`, which is `ln(ρₖ/ρ₀)` of the
 exact propagator for a prepared pair propagator and `-τ/2 (Uₖ(r) + Uₖ(r′))` for a pair potential. A term that
 is an exact propagator therefore enters as a factor of the link weight, and a pair potential adds to the action,
-so a sum of pair potentials is the pair potential `ΣₖUₖ` itself (`docs/derivations.md` §36). Under the
+so a sum of pair potentials is the pair potential `ΣₖUₖ` itself (`docs/derivations.md` §36). In a periodic cell each
+term reads a link with the image convention it has on its own: an exact propagator the joint reading of
+[`link_geometry`](@ref PathIntegralMonteCarlo.link_geometry), a pair potential the minimum image of each bead. A
+pair potential reads only the two ends, as -τ/2 (Uₖ(r) + Uₖ(r′)) does. Under the
 [`TakahashiImada`](@ref) and [`Chin`](@ref) actions the force term holds the total force of the pair
 potentials, `F_p = ∇V(x_p) + Σ_{q≠p} Σₖ ∇Uₖ(x_p - x_q)`, so the squared force has the cross terms between the
 potentials; an exact propagator is not part of it, as for a single one. Nested sums and
@@ -31,7 +34,7 @@ struct InteractionSum{T <: Tuple} <: AbstractInteraction
         any(t -> t isa NoInteraction, flat) && throw(ArgumentError("NoInteraction is not a term of a sum: omit it"))
         return new{typeof(flat)}(flat)
     end
-    # the terms as they are, for the adaptation of a prepared sum to a device
+    # the terms as they are: the prepared sum, checked by `prepared_sum`, and its adaptation to a device
     InteractionSum(terms::Tuple) = new{typeof(terms)}(terms)
 end
 
@@ -113,6 +116,10 @@ core_radius(S::InteractionSum) = term_max(core_radius, S.terms)
 check_virial_boundary(S::InteractionSum) = (map(check_virial_boundary, S.terms); nothing)
 
 # ---- the pair action ---------------------------------------------------------------------------
+
+# The reading of a link for a sum: the joint reading of its exact propagators followed by the minimum-image ends of its
+# pair potentials (`link_geometry`, `term_link`), so that every term takes the weight it has on its own (§36).
+@inline link_reading(::InteractionSum, link::NTuple{3, Float64}, ss::Float64, ss′::Float64) = (link..., ss, ss′)
 
 @inline pair_action(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action(t, rr, rr′, dd, τ, λ), S.terms)
 @inline pair_action_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action_derivative(t, rr, rr′, dd, τ, λ), S.terms)
@@ -206,34 +213,14 @@ pair_value_and_gradient_vec_parameter_derivative(S::InteractionSum, dx::Float64,
 # ---- preparation ---------------------------------------------------------------------------------------
 
 prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64) = prepared_sum(S, map(t -> prepare_interaction(t, dim, τ, λ), S.terms))
-function prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64, L::Float64)
-    terms = map(t -> prepare_interaction(t, dim, τ, λ, L), S.terms)
-    check_joint_reading(terms, τ, λ, L)
-    return prepared_sum(S, terms)
-end
+prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64, L::Float64) =
+    prepared_sum(S, map(t -> prepare_interaction(t, dim, τ, λ, L), S.terms))
 
-# A sum with an exact propagator reads every term through the joint link geometry of the propagator: the far
-# end of the pair link is at r + D with D the unwrapped difference, where a pair potential alone is read at the
-# minimum image of each bead. The two readings differ on a link that crosses the antipode, and the potential
-# then takes the wrong value on it unless it vanishes there: its range R and a link of the weight e⁻⁸
-# (|D| = 8√(2λτ)) must leave L - 2R beyond reach of each other (docs/derivations.md §36, issue 371).
-function check_joint_reading(terms::Tuple, τ::Float64, λ::Float64, L::Float64)
-    term_any(is_exact_propagator, terms) || return nothing
-    for t in terms
-        is_exact_propagator(t) && continue
-        R = pair_cutoff(t)
-        L - 2R >= 8 * sqrt(2λ * τ) || throw(
-            ArgumentError(
-                "$(typeof(t).name.name) of range $R cannot be summed with an exact propagator in a box of side $L: the sum reads the pair link through the joint geometry of the propagator, which differs from the minimum image of the potential on links that cross the antipode, so it needs L - 2R >= 8√(2λτ) = $(8 * sqrt(2λ * τ)) (issue 371)",
-            ),
-        )
-    end
-    return nothing
-end
-
-function prepared_sum(S::InteractionSum, terms::Tuple)
+# The sum of the prepared terms, of the one type the types of the terms give: a sum whose terms prepare into
+# themselves is egal to the sum it was prepared from.
+function prepared_sum(::InteractionSum, terms::Tuple)
     check_sum(terms)
-    return all(map(===, terms, S.terms)) ? S : InteractionSum(terms...)
+    return InteractionSum(terms)
 end
 
 # What the sum of prepared terms needs for the code that evaluates it: the link action of a term with bead terms

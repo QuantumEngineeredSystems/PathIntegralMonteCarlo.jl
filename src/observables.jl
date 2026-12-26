@@ -438,8 +438,8 @@ next particles of the permutation and is evaluated with it.
     checkbounds(r, 1:D, 1:M, q)
     # bounds: buffers and r indices checked above for j, j + 1 ∈ 1:M and p, q
     @inbounds for j in 1:(M - 1)
-        rr, rr′, dd = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
-        total += slice_pair_action_derivative(s, rr, rr′, dd, j)
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
+        total += slice_pair_action_derivative(s, link, j)
     end
     return total
 end
@@ -485,18 +485,18 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
         worldline_separations!(sx, sy, sz, rr_buf, s.r, p, s.r, q, s.L, M, dim)
         total = add_worldline_derivatives(s, sx, sy, sz, rr_buf, p, q, total)
         p′, q′ = @inbounds s.next[p], s.next[q]
-        rr, rr′, dd = @inbounds link_geometry(
+        link = @inbounds link_geometry(
             U, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), NoShift(), s.L,
         )
-        return total + slice_pair_action_derivative(s, rr, rr′, dd, M)
+        return total + slice_pair_action_derivative(s, link, M)
     end
     @inbounds for j in 1:M
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
-        rr, rr′, dd = link_geometry(
+        link = link_geometry(
             U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
         )
-        total += slice_pair_action_derivative(s, rr, rr′, dd, j)
+        total += slice_pair_action_derivative(s, link, j)
     end
     return total
 end

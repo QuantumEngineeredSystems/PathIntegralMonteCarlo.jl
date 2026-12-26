@@ -1,12 +1,13 @@
 # A sum of interactions is one interaction (docs/derivations.md §36): its link weight is ρ₀ exp(Σₖ uₖ), the pair
-# potentials of the fourth-order actions enter the force term through the summed gradient, and a sum with an
-# exact propagator reads its potentials through the joint geometry of the propagator.
+# potentials of the fourth-order actions enter the force term through the summed gradient, and each term reads a
+# link of a periodic cell with the image convention it has on its own.
 # (a) every function of the interface of a sum is the composition of the functions of its terms, on random
 #     arguments, without a system;
 # (b) the squared force of the summed gradient, with the cross terms of two potentials, against the oracle;
 # (c) one exact finite-M two-boson case, which proves the wiring of the sum into `System` and the moves;
 # (d) the factorised event rate of the event chain, against the exact finite-M energy of a ring;
-# (e) the refusals.
+# (e) each term read with its own image convention on a ring that a pair potential spans, against exact finite-M;
+# (f) the refusals.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, pair_cutoff, core_radius, pair_action, pair_action_derivative,
     pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator, potential_range,
@@ -102,7 +103,20 @@ end
     @test !agrees(estimate(E), weak.energy_distinguishable)
 end
 
-# (e) The refusals of the boundary.
+# (e) Lieb-Liniger and a harmonic pair potential on a ring of side 10√(2λτ): the propagator reads a link through the antipode
+# jointly and the potential at the minimum image of each bead. Read jointly, the potential would put the energy at 1.4700,
+# five error bars above the exact 1.4497.
+@testset "Lieb-Liniger + harmonic on a ring, each term in its own image convention, against exact finite-M" begin
+    β, M, L = 1.0, 4, 5.0
+    S = InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0.3))
+    ref = pair_ring_reference(t -> prepare_interaction(S, 1, t, λ, L), Primitive(), β, M; L, λ, n = 24)
+    s = System(NoPotential(), S; N = 2, M, β, L, dim = 1, λ, seed = 5, initial_extent = 1.0)
+    (E,) = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 4_000_000)
+    @info "Lieb-Liniger + harmonic on a ring" exact = ref.E[3] E = estimate(E)
+    @test agrees(estimate(E), ref.E[3])
+end
+
+# (f) The refusals of the boundary.
 @testset "A sum refuses what it cannot weigh exactly" begin
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0))
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0), NoInteraction())
@@ -110,12 +124,4 @@ end
     @test_throws ArgumentError prepare_interaction(InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)), 3, τ, λ, 6.0)
     @test interaction_terms(InteractionSum(InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(2.0)), HarmonicInteraction(3.0))) ==
         (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
-    # a potential next to an exact propagator is read through the joint link geometry (issue 371): it must not reach the
-    # antipode, whatever its range is
-    contact = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    @test_throws "371" prepare_interaction(InteractionSum(contact, HarmonicInteraction(0.5)), 2, τ, λ, 20.0)
-    @test_throws "371" prepare_interaction(InteractionSum(contact, tabulated(2.0; rmax = 1.5)), 2, τ, λ, 4.0)
-    @test prepare_interaction(InteractionSum(contact, tabulated(2.0; rmax = 1.5)), 2, τ, λ, 8.0) isa InteractionSum
-    # without an exact propagator every potential keeps its own minimum-image reading
-    @test prepare_interaction(InteractionSum(HarmonicInteraction(0.5), tabulated(2.0)), 2, τ, λ, 4.0) isa InteractionSum
 end

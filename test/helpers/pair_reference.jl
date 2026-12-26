@@ -72,9 +72,9 @@ end
 
 # The geometry of one relative link as the package reads it: the relative coordinate is the
 # displacement of particle A against a fixed particle B at the origin, in a box so large that
-# the images are out of reach.
+# the images are out of reach, so that every term of a sum reads the same (rr, rr′, dd).
 const REFERENCE_BOX = 1.0e4
-geometry(U, a, a′) = link_geometry(U, a, a′, zeros(length(a)), zeros(length(a)), zeros(length(a)), REFERENCE_BOX)
+geometry(U, a, a′) = link_geometry(U, a, a′, zeros(length(a)), zeros(length(a)), zeros(length(a)), REFERENCE_BOX)[1:3]
 
 # The same with the ends and the origin in buffers of the caller, for the loops over many links.
 struct LinkBuffers
@@ -129,7 +129,7 @@ end
 function angled_geometry(U, r, r′, θ, dim, buffers = LinkBuffers(dim))
     (; a, a′, origin) = buffers
     a[1], a′[1], a′[2] = r, r′ * cos(θ), r′ * sin(θ)
-    return link_geometry(U, a, a′, origin, origin, origin, REFERENCE_BOX)
+    return link_geometry(U, a, a′, origin, origin, origin, REFERENCE_BOX)[1:3]
 end
 
 # Partial-wave kernels k_m(r, r′) of the relative chain on `n` radii a + ih, i = 1..n, of
@@ -273,7 +273,7 @@ end
 # (x₁, x₂) of a two-dimensional torus on `n` points per coordinate, and a link carries
 # ρ_T(x₁, y₁) ρ_T(x₂, y₂) e^{u} with ρ_T the free link summed over the periodic images
 # (`link_sum` of transfer_matrix.jl) and u = `pair_action` of the arguments of `link_geometry`
-# for the four ends. A pair potential that is not an exact propagator under `TakahashiImada` or
+# for the four ends, for each term of a sum its own. A pair potential that is not an exact propagator under `TakahashiImada` or
 # `Chin` enters through its slice term c U + d τ²λ 2g²r² instead (F₁ = -F₂ = g r).
 function ring_chain(U, action, λ, τ, M, L, n)
     x = grid_axis(L, n)
@@ -285,8 +285,9 @@ function ring_chain(U, action, λ, τ, M, L, n)
         w = K[i1, j1] * K[i2, j2]
         if linked
             a[1], a′[1], b[1], b′[1] = x[i1], x[j1], x[i2], x[j2]
-            rr, rr′, dd = link_geometry(U, a, a′, b, b′, δ, L)
-            w *= exp(link_action(U, action, rr, rr′, dd, τ, λ))
+            # each term with the link geometry it has on its own: the joint reading of an exact propagator, the
+            # minimum images of a pair potential
+            w *= exp(sum(t -> pair_action(t, link_geometry(t, a, a′, b, b′, δ, L)..., τ, λ), link_terms(U, action); init = 0.0))
         end
         W[i1 + (i2 - 1) * n, j1 + (j2 - 1) * n] = w
     end
