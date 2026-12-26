@@ -129,7 +129,7 @@ const REFUSALS = (
 # it also runs inside device kernels (issue 331).
 const EXCLUSIONS = (
     ("ContactInteraction", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
-    ("PairPotentialInteraction", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
+    ("PairPotentialInteraction (Aziz)", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
 )
 
 # The derivative of the 2D contact action with respect to ln a differentiates the exact pair propagator, whereas
@@ -579,10 +579,10 @@ const SMALLEST_BOX_CELLS = (
     (name = "NoInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
     (name = "HarmonicInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
     (name = "HarmonicInteraction", action = "TakahashiImada", ensemble = "Canonical", width = 6.0),
-    (name = "PrimitivePairInteraction", action = "TakahashiImada", ensemble = "GrandCanonical", width = 6.0),
-    (name = "PairPotentialInteraction", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
+    (name = "PrimitivePairInteraction (Aziz)", action = "TakahashiImada", ensemble = "GrandCanonical", width = 6.0),
+    (name = "PairPotentialInteraction (Aziz)", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
     (name = "HarmonicInteraction", action = "Chin", ensemble = "Canonical", width = 6.0),
-    (name = "PrimitivePairInteraction", action = "Chin", ensemble = "GrandCanonical", width = 6.0),
+    (name = "PrimitivePairInteraction (Aziz)", action = "Chin", ensemble = "GrandCanonical", width = 6.0),
     (name = "NoInteraction", action = "Chin", ensemble = "Canonical", L = 2.0, potential = "OpticalLattice"),
 )
 
