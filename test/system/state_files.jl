@@ -281,6 +281,33 @@ end
     end
 end
 
+# The first two blocks of every level of every chain are the state that the drift of a pool is read from.
+@testset "A saved pool keeps the drift of its chains" begin
+    mktempdir() do dir
+        pool, ratio = BinningAccumulator(), RatioAccumulator()
+        for c in 1:5
+            chain, rchain = BinningAccumulator(), RatioAccumulator()
+            for i in 1:2048
+                x = (-1)^i + (i > 1024 ? 0.125 + (c - 3) / 64 : 0.0)
+                push!(chain, x)
+                push!(rchain, x, 2.0)
+            end
+            pool!(pool, chain)
+            pool!(ratio, rchain)
+        end
+        e = estimate(pool)
+        @test e.chains == 5
+        @test 0 < e.slow_excess < Inf
+        path = joinpath(dir, "pool.bin")
+        save_state(path, (; pool, ratio))
+        restored = (; pool = BinningAccumulator(), ratio = RatioAccumulator())
+        load_state!(path, restored)
+        @test isequal(estimate(restored.pool), e)
+        @test isequal(estimate(restored.ratio), estimate(ratio))
+        @test estimate(restored.ratio).slow_excess > 0
+    end
+end
+
 @testset "Corrupt, wrong-version, and mismatched files throw ArgumentError" begin
     s, moves, obs = pair_N2_M10(; seed = 31)
     thermalise!(s, moves; steps = 100)
