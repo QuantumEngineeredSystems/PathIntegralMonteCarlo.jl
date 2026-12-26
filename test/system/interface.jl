@@ -4,7 +4,7 @@
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: potential, virial, periods, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, pair_virial, pair_gradient,
     pair_action_virial, pair_action_gradients, interaction_range, has_virial, has_pair_action_virial, has_pair_action_gradients, prepare_interaction, is_exact_propagator,
-    is_anisotropic, pair_value_and_gradient_vec
+    is_anisotropic, pair_value_and_gradient_vec, interaction_terms
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 potentials = [
@@ -115,7 +115,9 @@ end
         end
     end
     # a primitive pair potential: the link action is -τ U(r) when r = r′
-    Upot(rr) = -pair_action(U, rr, rr, 0.0, τ, λ) / τ
+    # (in a sum, the pair potentials are its potential terms: the exact propagators are factors of the link weight)
+    potential_terms = length(interaction_terms(U)) == 1 ? interaction_terms(U) : filter(!is_exact_propagator, interaction_terms(U))
+    Upot(rr) = -sum(t -> pair_action(t, rr, rr, 0.0, τ, λ), potential_terms) / τ
     if has_virial(U) && is_anisotropic(U)
         # the virial of an anisotropic pair potential is u + r·∇u/2 of the vector gradient
         h = 1.0e-6

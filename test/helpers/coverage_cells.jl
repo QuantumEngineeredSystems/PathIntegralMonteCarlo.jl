@@ -72,6 +72,18 @@ const INTERACTIONS = (
         name = "PairPotentialInteraction", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 60, nangle = 24),
         trap = (; dim = 3, k = 1.0, λ = 0.5, ref = (; n = 60, ny = 40, lmax = 10)), ring = (; L = 6.0, λ = 0.5, n = 24),
     ),
+    (
+        name = "InteractionSum (harmonic + harmonic)", U = InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(0.5)),
+        trap = (; dim = 1, k = 1.0, λ = 0.5, ref = (; n = 121, X = 8.0)), ring = (; L = 5.0, λ = 0.5, n = 24),
+    ),
+    (
+        name = "InteractionSum (Lieb-Liniger + harmonic)", U = InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(1.0)),
+        trap = (; dim = 1, k = 1.0, λ = 0.5, ref = (; n = 121, X = 8.0)), ring = (; L = 5.0, λ = 0.5, n = 24),
+    ),
+    (
+        name = "InteractionSum (Coulomb + dipolar)", U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4)),
+        trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing,
+    ),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
 )
@@ -162,7 +174,7 @@ end
 
 const EXCLUSIONS = (
     (
-        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
+        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "InteractionSum (Coulomb + dipolar)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
         reason = "the periodic Ewald sum depends on the displacement vector in the cubic box, so the relative coordinate has no partial-wave reduction and two particles are a point of a six-dimensional torus, beyond a dense transfer matrix; no exact finite-M value is available",
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
     ),
@@ -172,14 +184,14 @@ const EXCLUSIONS = (
         holds = refuses("EventChainDisplace requires"),
     ),
     (
-        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction", "PairPotentialInteraction"),
+        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction", "PairPotentialInteraction", "InteractionSum (harmonic + harmonic)", "InteractionSum (Lieb-Liniger + harmonic)"),
         action = ("TakahashiImada", "Chin"), move = "EventChainDisplace",
         reason = "EventChainDisplace is defined for the Primitive action only",
         holds = refuses("requires Primitive() action"),
     ),
     (
-        interaction = ("LiebLinigerInteraction", "InverseSquareInteraction"), action = ("Primitive",), move = "EventChainDisplace",
-        reason = "EventChainDisplace has no event rate for these exact pair propagators",
+        interaction = ("LiebLinigerInteraction", "InverseSquareInteraction", "InteractionSum (Lieb-Liniger + harmonic)"), action = ("Primitive",), move = "EventChainDisplace",
+        reason = "EventChainDisplace has no event rate for these exact pair propagators, and a sum has an event rate where each of its terms has one",
         holds = refuses("does not support interaction"),
     ),
 )

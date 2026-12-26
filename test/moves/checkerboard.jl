@@ -182,10 +182,12 @@ end
     @test check_invariants(r_pcb)
 end
 
-@testset "CheckerboardEx(HostLoop()) ScaledInteraction(PrimitivePairInteraction)" begin
+@testset "CheckerboardEx(HostLoop()) $name" for (name, U_sc) in (
+        ("ScaledInteraction(PrimitivePairInteraction)", ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce), 0.5)),
+        ("InteractionSum of two scaled PrimitivePairInteractions", InteractionSum(ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce), 0.3), ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce), 0.2))),
+    )
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
     ref_ex = ThreadedEx()
-    U_sc = ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce), 0.5)
     s_cb = System(NoPotential(), U_sc; N = 8, M = 6, β = 0.25, L = 19.0, dim = 3, λ = 6.0596, seed = 703, cache_pairs = false)
     s_rf = System(NoPotential(), U_sc; N = 8, M = 6, β = 0.25, L = 19.0, dim = 3, λ = 6.0596, seed = 803, cache_pairs = false)
     r_cb = Replicas(s_cb, (Displace(0.5), Reshape(2)); count = 8, executor = ex)
