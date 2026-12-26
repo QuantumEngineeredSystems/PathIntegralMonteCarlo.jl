@@ -35,7 +35,7 @@ include(joinpath(@__DIR__, "..", "helpers", "luttinger.jl"))
     @test isapprox(weak.K, π / sqrt(0.01 - 0.01^1.5 / (2π)); rtol = 1.0e-5)
 end
 
-# Eight chains of 6·10⁵ steps at γ = 4, L = 6, β = 5, M = 50 (τ = 0.1).
+# Twelve chains of 1.5·10⁵ steps at γ = 4, L = 6, β = 5, M = 50 (τ = 0.1).
 # Time-step convergence measured on the cluster (4 seeds × 3·10⁷ steps per M):
 #   M =  25 (τ = 0.20): K = 1.9489 ± 0.0064 against K_Bethe(γ_eff) = 1.9113 (+1.97 %)
 #   M =  50 (τ = 0.10): K = 1.9130 ± 0.0050 against K_Bethe(γ_eff) = 1.9065 (+0.34 %, 1.3σ)
@@ -45,16 +45,16 @@ end
 #   γ = 2.0, L = β = 6, M =  60 (τ = 0.10): K = 2.5501 ± 0.0062 vs K_Bethe = 2.5300 (+0.79 %)
 #   γ = 2.0, L = β = 6, M = 120 (τ = 0.05): K = 2.5360 ± 0.0052 vs K_Bethe = 2.5289 (+0.28 %, 1.4σ)
 #   γ = 1.0, L = β = 8, M =  80 (τ = 0.10): K = 3.4269 ± 0.0062 vs K_Bethe = 3.4324 (-0.16 %, 0.9σ)
-# At M = 50 the offset (+0.0065) is about a quarter of the ~0.025 error of the 8 chains below.
+# At M = 50 the offset (+0.0065) is about a fifth of the ~0.03 error of the 12 chains below.
 @testset "Lieb-Liniger gas on a ring: K(γ) from the zero modes, γ = 4, M = 50" begin
     γ_target, ρ, λ, L, β, M, capacity, wmax = 4.0, 1.0, 0.5, 6.0, 5.0, 50, 20, 10
     bethe = lieb_liniger_bethe(γ_target)
     g = 2λ * ρ * γ_target
     μ = λ * ρ^2 * bethe.μ
-    rows = replicas(1:6) do seed
+    rows = replicas(1:12) do seed
         s = System(NoPotential(), LiebLinigerInteraction(g); N = 6, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
         n, w = ParticleNumber(s), WindingNumber(s; wmax)
-        sample!(s, worm_moves(s), (n, w); thermalisation = 80_000, steps = 300_000)
+        sample!(s, worm_moves(s), (n, w); thermalisation = 80_000, steps = 150_000)
         K = luttinger_parameter(n, w)
         [K.mean, K.error, estimate(n).mean]
     end

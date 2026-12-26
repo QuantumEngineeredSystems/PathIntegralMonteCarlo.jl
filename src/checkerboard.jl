@@ -322,6 +322,14 @@ Base.@propagate_inbounds @inline cb_load_shift(shifts, c::Int) = (shifts[1, c], 
     return philox4x32((ctr, c1, UInt32(stream.sweep), c3), stream.key), ctr + UInt32(1)
 end
 
+# The acceptance test of `metropolis` on the counter stream of a cell: the uniform is drawn
+# whatever the log-ratio, so that the counter of the next draw does not depend on the sign of
+# a log-ratio of rounding noise, which differs between the host and a device.
+@inline function cb_metropolis(stream, c1, c3, ctr, logratio::Float64)
+    u, ctr = cb_philox_uniform(stream, c1, c3, ctr)
+    return logratio >= 0.0 || u < exp(logratio), ctr
+end
+
 @inline function cb_philox_uniform(stream::SweepStream, c1::UInt32, c3::UInt32, ctr::UInt32)
     b, ctr = cb_philox_block(stream, c1, c3, ctr)
     return unit_interval(join64(b[1], b[2])), ctr
@@ -659,11 +667,7 @@ end
             v_new = bead_potential(s, x_new, j)
             logratio = -τ * (v_new - s.pot[j, p])
             logratio += cb_bead_pair_delta(s, head, next, j, c, p, x_old, x_new, a, b, cell, grid)
-            acc = logratio >= 0.0
-            if !acc && isfinite(logratio)
-                u_acc, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                acc = u_acc < exp(logratio)
-            end
+            acc, ctr = cb_metropolis(stream, c1, c3, ctr, logratio)
             if acc
                 accepted += 1
                 cb_store_vec!(r, j, p, x_new, Val(D))
@@ -822,11 +826,7 @@ end
                     logratio -= τ * (bead_potential(s, pj_new, j) - s.pot[j, p])
                 end
                 logratio += cb_wl_pair_delta(s, wl_head, wl_next, c, p, δ, xc_old, xc_new, cell, grid)
-                acc = logratio >= 0.0
-                if !acc && isfinite(logratio)
-                    u_acc, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                    acc = u_acc < exp(logratio)
-                end
+                acc, ctr = cb_metropolis(stream, c1, c3, ctr, logratio)
                 if acc
                     accepted += 1
                     for j in 1:M
@@ -1190,11 +1190,7 @@ end
                 s, head, next, perm_buf, cell_in_col, c, p, q, bp, bq, j0, m,
                 cell, grid,
             )
-            acc = logratio >= 0.0
-            if !acc && isfinite(logratio)
-                u_acc, ctr = cb_philox_uniform(stream, c1, c3, ctr)
-                acc = u_acc < exp(logratio)
-            end
+            acc, ctr = cb_metropolis(stream, c1, c3, ctr, logratio)
             if acc
                 s.next[p] = q_next
                 s.next[q] = p_next

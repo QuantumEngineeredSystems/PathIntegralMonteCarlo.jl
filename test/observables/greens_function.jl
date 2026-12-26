@@ -108,11 +108,11 @@ end
     @test close_ratio_bound(; L, λ = 0.5, τ, d, sector_weight = 0.2, mbar, vmax = ti_scale(τ) * d * L^2 / 8) < 100
     build(seed) = System(HarmonicTrap(1.0); N, M, β, L, dim = d, λ = 0.5, action = TakahashiImada(), seed)
     moves(s) = (OpenClose(mbar; sector_weight = 0.2), AdvanceRecede(2), Swap(3), Reshape(3), Displace(0.5))
-    x = estimator_replicas(build, moves, seeds(base); nmax = 2)
+    x = estimator_replicas(build, moves, seeds(base); nmax = 2, steps = 1_200_000)
     exact = vec(ring_trap_greens_function(β, M, L, d, N; mbar, nmax = 2, stiffness = ti_scale(τ)))
     compare("trap on a torus, Takahashi-Imada, N = $N", x[:, eachindex(exact)], exact)
     compare_errors("trap on a torus, Takahashi-Imada, N = $N", x, exact)
-    # negative control: the same run rejects the primitive reference, the unit trap, by 7 and
-    # 8 standard errors, so the comparison resolves the term of order τ² and keeps its steps
+    # negative control: the same run rejects the primitive reference, the unit trap, by more
+    # than 9 standard errors (by 5 at a third of the steps), so the comparison resolves the term of order τ² and keeps its steps
     @test !vanishes(x[:, eachindex(exact)], vec(ring_trap_greens_function(β, M, L, d, N; mbar, nmax = 2)))
 end
