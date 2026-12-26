@@ -3277,7 +3277,9 @@ end
     f.dim == 3 || throw(ArgumentError("OscillatorBasis requires a three-dimensional system"))
     K, n = length(basis.quantum_numbers), basis.nmax
     column = zeros(n + 1)
-    S1 = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -f.L / 2, f.L / 2; rtol = 1.0e-12)[1] for i in 1:(n + 1), j in 1:(n + 1)]
+    # The functions are normalised on the line, so the entries are at most 1 and an absolute tolerance ends the
+    # refinement of the entries that vanish by parity, which a relative one alone never reaches.
+    S1 = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -f.L / 2, f.L / 2; rtol = 1.0e-12, atol = 1.0e-14)[1] for i in 1:(n + 1), j in 1:(n + 1)]
     q = basis.quantum_numbers
     S = [S1[q[i][1] + 1, q[j][1] + 1] * S1[q[i][2] + 1, q[j][2] + 1] * S1[q[i][3] + 1, q[j][3] + 1] for i in 1:K, j in 1:K]
     λmin, λmax = extrema(eigvals(Symmetric(S)))
