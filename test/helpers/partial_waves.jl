@@ -36,14 +36,14 @@ function mean_square_separation(U; rmax, ngrid, nangle, L, β, M, λ, q = 8, mma
     inner = collect(range(0, rmax; length = ngrid))
     outer = collect(range(rmax, L / 2; length = ceil(Int, (L / 2 - rmax) / panel) + 1))
     ρ, w = composite_rule(vcat(inner, outer[2:end]), q)
-    nin = count(<=(rmax), ρ)
+    ndisc = count(<=(rmax), ρ)
     φ, wφ = composite_rule([2asin(k / (nangle - 1)) for k in 0:(nangle - 1)], q)
     S = sqrt.(ρ .* w)
     free = [exp(-(ρ[i] - ρ[j])^2 / c) / (2D * τ) * besselix(m, ρ[i] * ρ[j] / (2D * τ)) for i in eachindex(ρ), j in eachindex(ρ), m in 0:mmax]
     cosm = [cos(m * φ[k]) for k in eachindex(φ), m in 0:mmax]
     # correction e^u - 1 on the disc, per angular mode (the angle runs over [0, π], hence the factor 2)
-    corr = zeros(nin, nin, mmax + 1)
-    for j in 1:nin, i in 1:j, k in eachindex(φ)
+    corr = zeros(ndisc, ndisc, mmax + 1)
+    for j in 1:ndisc, i in 1:j, k in eachindex(φ)
         dd = ρ[i]^2 + ρ[j]^2 - 2ρ[i] * ρ[j] * cosm[k, 2]
         g = exp(-(ρ[i]^2 + ρ[j]^2 - 2ρ[i] * ρ[j] * cosm[k, 2]) / c) / (π * c) * expm1(pair_action(U, ρ[i]^2, ρ[j]^2, dd, τ, λ)) * 2 * wφ[k]
         for m in 0:mmax
@@ -55,7 +55,7 @@ function mean_square_separation(U; rmax, ngrid, nangle, L, β, M, λ, q = 8, mma
     for m in 0:mmax
         A0 = S .* free[:, :, m + 1] .* S'
         A = copy(A0)
-        A[1:nin, 1:nin] .+= S[1:nin] .* corr[:, :, m + 1] .* S[1:nin]'
+        A[1:ndisc, 1:ndisc] .+= S[1:ndisc] .* corr[:, :, m + 1] .* S[1:ndisc]'
         P0, P = A0^M, A^M
         cm = m == 0 ? 1.0 : 2.0
         ΔZ += cm * (tr(P) - tr(P0))
