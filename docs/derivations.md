@@ -3617,6 +3617,34 @@ caches are rebuilt under its own Hamiltonian, so the configurations are legal st
 rung (positions and permutation are independent of the coordinate, except that a grand canonical
 worm keeps its recorded gap).
 
+*What the schedule optimises.* The rate 1 / (2 + 2 Σ_i r_i / (1 - r_i)) of Syed et al. holds when the
+rung at the end of the ladder that the configurations leave and re-enter draws, between swap rounds,
+a sample independent of its past and distributed as its target: the walk of a configuration is then
+a deterministic drift through the ladder with one fresh draw at each end, and the rejection rates are
+the only obstruction. A PIMC rung is a Markov chain of local moves, so the hot rung's samples are
+correlated over its own autocorrelation time, and the round trip time is the DEO drift time plus
+the time the hot rung needs to decorrelate. `adapted_ladder` minimises the first term alone. It
+equalises the rates and so spends rungs where the barrier per unit of the coordinate is largest,
+whatever the cost of each rung or the decorrelation it delivers: on a ladder in β over a wide range
+it puts most rungs at the hot end, which the cold rung does not need, while the quantity a user reads
+is usually the energy or a structure factor of the cold rung. The schedule therefore equals the
+cost-optimal ladder only when the hot-end assumption holds and the round trips limit the
+cold-rung error. The measured comparison on one particle in two incoherent standing waves is in
+ADR 0143: the schedule gains where the equal ladder has a bottleneck pair, and loses by a factor
+about eight on a ladder of ten rungs in β from 0.05 to 2, where it moves six rungs below β = 0.31.
+The objective that accounts for a hot end that is not an independent sampler is #387.
+
+*What a rebuilt rung keeps.* A rung rebuilt at a new coordinate takes over the configuration of
+the rung it replaces, the state of its generator and its sampling interval, and the ladder keeps its
+tuned move sizes, which belong to the move tuples and not to the system. Hence a rebuild leaves the
+trajectory of the ladder unchanged when the Hamiltonian does not depend on the coordinate (the
+test of `test/system/adaptive_tempering_rule.jl`), and changes it only through the weights. The
+statistics restart with the points: the counts, the direction labels and the names of the
+configurations are reset, so that a configuration in the middle of a trip when the points move is
+not credited with a trip on the new ladder, and the diagnostics describe the ladder as it is.
+`adapted_ladder` interpolates linearly in the coordinate it is given: a ladder in β and the same
+ladder in ln β give different iterates and the same fixed point.
+
 *A model with a known barrier* (`test/system/adaptive_tempering.jl`). One particle in a one
 dimensional trap V = kx²/2 with M = 3 beads is a three-dimensional Gaussian ½ rᵀ A r, A the
 circulant of the kinetic links plus τk, with Fourier eigenvalues μ_m = (2 - 2 cos 2πm/M)/(2λτ) +
