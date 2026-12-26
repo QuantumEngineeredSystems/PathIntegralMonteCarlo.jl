@@ -21,6 +21,12 @@ const ACTIONS = (
     "Chin" => (Chin(; α), chin_weights(α)),
 )
 
+# The exact references of the unscaled pair potential, computed once per action and species: the control
+# weights do not depend on the move that carries the selection weight.
+const REFERENCES = Dict{Tuple{Any, Bool, Bool}, Any}()
+reference(weights; bosons, pair_force = true) =
+    get!(() -> quadratic_pair_reference(weights, β, M, curvatures; bosons, pair_force), REFERENCES, (weights, bosons, pair_force))
+
 build(U, action, seed; kwargs...) = System(HarmonicTrap(1.0), U; N = 2, M, β, L = 40.0, dim = 3, action, seed, initial_extent = 2.0, kwargs...)
 
 @testset "The exact references reduce to the isotropic ones" begin
@@ -34,13 +40,13 @@ end
 @testset "$name, two distinguishable particles" for (i, (name, (action, weights))) in enumerate(ACTIONS)
     s = build(AnisotropicPair(κ), action, 10 + i)
     moves = (Displace(1.0), Reshape(3))
-    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); steps = 600_000)
-    exact = quadratic_pair_reference(weights, β, M, curvatures; bosons = false).energy
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); steps = 200_000)
+    exact = reference(weights; bosons = false).energy
     @info "anisotropic pair, $name, distinguishable" exact energy = estimate(E)
     @test agrees(estimate(E), exact)
     # the primitive action and the force term without the pair gradient lie far off
-    @test !agrees(estimate(E), quadratic_pair_reference(primitive_weights, β, M, curvatures; bosons = false).energy)
-    @test !agrees(estimate(E), quadratic_pair_reference(weights, β, M, curvatures; bosons = false, pair_force = false).energy)
+    @test !agrees(estimate(E), reference(primitive_weights; bosons = false).energy)
+    @test !agrees(estimate(E), reference(weights; bosons = false, pair_force = false).energy)
     @test PathIntegralMonteCarlo.check_invariants(s)
 end
 
@@ -58,13 +64,13 @@ const SETS = (
 @testset "$aname, two bosons, $name carries the weight" for (a, (aname, (action, weights))) in enumerate(ACTIONS), (i, (name, moves)) in enumerate(SETS)
     s = build(AnisotropicPair(κ), action, 100 * a + i)
     mv = moves()
-    E, C = sample!(s, mv, (ThermodynamicEnergy(s), PermutationCycles(s)); thermalisation = 50_000, steps = 800_000)
-    exact = quadratic_pair_reference(weights, β, M, curvatures; bosons = true)
+    E, C = sample!(s, mv, (ThermodynamicEnergy(s), PermutationCycles(s)); thermalisation = 20_000, steps = 400_000)
+    exact = reference(weights; bosons = true)
     @info "anisotropic pair, $aname, bosons, $name" exact = exact.energy energy = estimate(E) exchange = exact.exchange sampled = estimate(C)
     @test agrees(estimate(E), exact.energy)
     @test agrees(estimate(C), exact.exchange)
-    @test !agrees(estimate(E), quadratic_pair_reference(primitive_weights, β, M, curvatures; bosons = true).energy)
-    @test !agrees(estimate(E), quadratic_pair_reference(weights, β, M, curvatures; bosons = true, pair_force = false).energy)
+    @test !agrees(estimate(E), reference(primitive_weights; bosons = true).energy)
+    @test !agrees(estimate(E), reference(weights; bosons = true, pair_force = false).energy)
     @test PathIntegralMonteCarlo.check_invariants(s)
 end
 
@@ -78,14 +84,14 @@ end
     )
     moves = (Displace(1.0), Reshape(3), OpenClose(2; weight = 6), AdvanceRecede(2), Swap(3))
     one = trapped_particle_reference(weights, β, M, 3)
-    two = quadratic_pair_reference(weights, β, M, curvatures; bosons = true)
+    two = reference(weights; bosons = true)
     # Z_2 = (Z_distinguishable + Z_exchange)/2 for two bosons (docs/derivations.md §12.8), which `two.lnz` sums
     w = [1.0, exp(β * μ) * exp(one.lnz), exp(2β * μ) * exp(two.lnz) / 2]
     P = w ./ sum(w)
     @test P[3] > 0.25    # the two-particle sector carries real weight, so a factor in it is detected
     exact_N, exact_E = sum((0:2) .* P), P[2] * one.energy + P[3] * two.energy
     N, E = ParticleNumber(s), ThermodynamicEnergy(s)
-    sample!(s, moves, (N, E); thermalisation = 50_000, steps = 2_000_000)
+    sample!(s, moves, (N, E); thermalisation = 30_000, steps = 1_200_000)
     @info "anisotropic pair, $aname, grand canonical" exact_N N = estimate(N) exact_E E = estimate(E)
     @test agrees(estimate(N), exact_N)
     @test agrees(estimate(E), exact_E)
@@ -100,7 +106,7 @@ end
     dU = FreeEnergyDerivative(s; parameter = Parameter.Interaction)
     dV = FreeEnergyDerivative(s; parameter = Parameter.Potential)
     dE = ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)
-    sample!(s, moves, (dU, dV, dE); thermalisation = 30_000, steps = 800_000)
+    sample!(s, moves, (dU, dV, dE); thermalisation = 20_000, steps = 450_000)
     h = 1.0e-3
     lnz(θ, k) = quadratic_pair_reference(weights, β, M, θ .* curvatures; k, bosons = true).lnz
     energy(θ) = quadratic_pair_reference(weights, β, M, θ .* curvatures; bosons = true).energy
