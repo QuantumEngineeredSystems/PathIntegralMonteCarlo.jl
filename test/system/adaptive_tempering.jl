@@ -7,6 +7,7 @@
 # ladder has equal exact rates, and round trips follow the DEO rate, on the host ladder and on the device ladder.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: check_invariants, adapted_ladder, adapt_ladder!, swap_rounds, swap_attempts, predicted_round_trip_rate
+include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "gaussian_ladder.jl"))
 
 const MODEL = StiffnessLadder(3.0)
@@ -203,7 +204,9 @@ end
     moves = canonical_moves(build(1.0, Int128(1)))
     t = Tempering(build, moves, ends; seed = 3)
     thermalise!(t; steps = 80_000, swap_every = 100, executor = SerialEx(), adapt = 4)
-    measure!(t, [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]; steps = 100_000, swap_every = 100, every = 10, executor = SerialEx())
+    frozen = ladder_points(t)
+    obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
+    measure!(t, obs; steps = 100_000, swap_every = 100, every = 10, executor = SerialEx())
     tb = TemperingBatch(build(1.0, Int128(1)), moves, ends; ladders = 6)
     thermalise!(tb; steps = 40_000, swap_every = 100, adapt = 4)
     measure!(tb, [(ThermodynamicEnergy(build(1.0, Int128(1))),) for _ in 1:6]; steps = 30_000, every = 10, swap_every = 100)
@@ -223,6 +226,14 @@ end
         @test abs(sum(exact) / Λ - 1) < 0.1
     end
     @test all(abs.(log.(ladder_points(t)) .- log.(ladder_points(tb))) .< 0.45)      # the two ladders agree
+    # nothing adaptive leaks into the measurement: the frozen adapted ladder samples every rung exactly (a rung rebuilt with
+    # stale caches, or points that moved during measure!, would bias it). Each rung against its exact finite-M energy at
+    # 5 standard deviations of its error bar (false-failure probability about 3e-7 each).
+    @test ladder_points(t) == frozen
+    for i in eachindex(t)
+        @test check_invariants(t[i])
+        @test agrees(estimate(obs[i][1]), exact_energy(BETA, frozen[i]); nσ = 5)
+    end
     for c in 1:PathIntegralMonteCarlo.nchains(tb)
         @test check_invariants(PathIntegralMonteCarlo.chain(tb, c))
     end

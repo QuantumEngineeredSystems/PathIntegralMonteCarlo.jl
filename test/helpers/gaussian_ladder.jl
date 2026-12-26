@@ -28,6 +28,13 @@ function gaussian_system(g::GaussianLadder, x, seed)
     return System(HarmonicTrap(k); N = 1, M = GAUSSIAN_M, β, L = 40.0, dim = 1, seed, initial_extent = 0.5)
 end
 
+# The exact finite-M thermodynamic energy -∂_β ln Z_M of the model at β (k fixed): Z_M = (4πλτ)^(-M/2) (2π)^(M/2) Π_m μ_m^(-1/2).
+function exact_energy(g::BetaLadder, β)
+    lnZ(b) = (τ = b / GAUSSIAN_M; -(GAUSSIAN_M / 2) * log(4π * GAUSSIAN_λ * τ) + (GAUSSIAN_M / 2) * log(2π) - sum(log, spectrum(g, b)) / 2)
+    h = 1.0e-5 * β
+    return -(lnZ(β + h) - lnZ(β - h)) / (2h)
+end
+
 # ∫_0^T f(t) dt by composite Simpson with n (even) panels.
 function simpson(f, T, n)
     h = T / n
