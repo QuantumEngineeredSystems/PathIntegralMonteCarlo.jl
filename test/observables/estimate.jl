@@ -80,6 +80,38 @@ end
     @test !slow.plateau
 end
 
+# Independent chains pooled: with at least 4, the spread of the chain means is tested against the
+# errors the chains report (`replica_excess`, 0 below 4 chains and for one chain), and when they
+# disagree the error is not smaller than the spread of the means supports.
+@testset "Pooled chains: between-chain score" begin
+    n = 2^14
+    function pooled(chains, offset; seed = 1)
+        rng = Xoshiro(seed)
+        pool = PathIntegralMonteCarlo.BinningAccumulator()
+        for c in 1:chains
+            acc = PathIntegralMonteCarlo.BinningAccumulator()
+            x, shift = 0.0, offset * randn(rng)
+            for _ in 1:n
+                x = 0.9x + randn(rng)
+                push!(acc, x + shift)
+            end
+            PathIntegralMonteCarlo.pool!(pool, acc)
+        end
+        return pool
+    end
+    single = estimate(pooled(1, 0.0))
+    @test single.replica_excess == 0
+    @test estimate(pooled(3, 5.0)).replica_excess == 0     # fewer than 4 chains
+    same = pooled(8, 0.0)
+    @test estimate(same).replica_excess <= 2.5
+    # chains whose means differ by far more than their errors
+    apart = pooled(8, 1.0)
+    e = estimate(apart)
+    @test e.replica_excess > 2.5
+    @test !e.plateau
+    @test e.error >= replica_error(apart)
+end
+
 # The ratio estimate reads the linearised series (a - R b)/⟨b⟩: with a constant denominator
 # that is a/b itself, so mean, error and effective sample size are those of a over b.
 @testset "Ratio accumulator with a constant denominator" begin

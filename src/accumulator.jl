@@ -182,12 +182,12 @@ function replica_error(acc::BinningAccumulator)
 end
 
 """
-    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples, slow_excess, converged)
-    estimate(observable) -> (; mean, error, effective_samples, slow_excess, converged)
+    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples, slow_excess, replica_excess, plateau)
+    estimate(observable) -> (; mean, error, effective_samples, slow_excess, replica_excess, plateau)
 
 Mean of all samples, its standard error corrected for autocorrelation by blocking, the
-effective sample size, the number of independent samples that error stands for, and two
-fields that state whether the error can be trusted. For an observable it is the estimate of
+effective sample size, the number of independent samples that error stands for, and three
+fields that state what was tested about the error. For an observable it is the estimate of
 its scalar: the energy, the mean square pair distance, the exchange fraction.
 [`HistogramAccumulator`](@ref) and [`ParameterDerivative`](@ref) are the exceptions: they
 return `(; mean, error)` without these fields (as vectors over the points for a histogram,
@@ -198,36 +198,45 @@ never less than the naive error σ/√n of the n samples, σ² their sample vari
 effective sample size is n_eff = σ²/error², between 0 and n; n/n_eff is the statistical
 inefficiency, 2τ_int for an integrated autocorrelation time τ_int in samples.
 
-`slow_excess` and `converged` guard against a mode slower than the longest block the error
-admits, about n/32 samples, which the error and n_eff cannot see: both are read from the
-same series, so a slow mode lowers the error and n_eff together. `slow_excess` compares the
-standard errors of the coarser levels, which hold 2 to 31 blocks, with the error. On a
-series that is stationary and has reached its plateau, the squared standard error of a
-level with k blocks is the squared error times a χ²(k - 1)/(k - 1) variable, so each coarse
-level yields a normal score (Wilson-Hilferty) of how far its error exceeds the reported one;
-`slow_excess` is the largest of these scores, at least 0. A drift or a transient, a block
-mean of the first half that differs from that of the second (the level with two blocks), and
-a slow fluctuation all raise it. `converged` is `true` when `effective_samples` is at least
-200 and `slow_excess` is at most 2.5, and `false` otherwise, also for a series without
-fluctuations. The test covers the blocks of whole powers of two samples from the start, so
-the last samples of a run, up to the length of the longest block, are not part of it; it
-does not see a bias that is the same in every block of the run, nor a slow mode whose
-contribution to the error is within the noise of the coarse levels.
+A mode slower than the longest block the error admits, about n/32 samples, lowers the error
+and n_eff together and is invisible to both. `slow_excess` tests the levels that the error
+discards, those with 2 to 31 blocks (per chain, for pooled chains). On a stationary series on its plateau the squared standard
+error of a level with k blocks is the squared error times a χ²(k - 1)/(k - 1) variable, so
+each such level yields a normal score (Wilson-Hilferty) of how far its error exceeds the reported one;
+`slow_excess` is the largest, at least 0. A drift, a transient, a first half whose mean differs
+from the second (the level with two blocks), and a slow fluctuation all raise it. The test covers
+whole powers of two samples from the start, so the last samples of a run, up to the length of
+the longest block, are not part of it.
 
-Measured on synthetic series with a known mean, as the fraction of 10000 intervals
-mean ± error that contain it (68.3 % nominal), 20000 samples each. Stationary AR(1) series
-cover 0.71 and 0.69 at τ = 1 and 10 samples (n_eff 8600 and 970), 0.63 to 0.66 at n_eff ≈ 230,
-and 0.63, 0.52, 0.35 and 0.25 at τ = 100, 300, 1000 and 2000 (n_eff 125, 64, 46 and 43); at
-τ = 1 and 10 `slow_excess` exceeds 2.5 in 1.3 % and 1.6 % of them. The statement that the error
-is calibrated above n_eff ≈ 200 therefore holds for stationary series without a slow mode,
-to about 0.05 in coverage near 200. A fast mode (τ = 3) plus a slow mode (τ = 1000 or 4000)
-with 5 % of the variance reports n_eff of 810 and 960, covers 0.38 and 0.21, and `converged`
-is `false` in 51 % and 74 % of them; the realisations it accepts cover 0.37 and 0.19. An
-exponential transient of one standard deviation decaying in a tenth of the run covers 0.04
-and is flagged in 89 %; a linear drift of half a standard deviation covers 0.00 and is
-flagged in 54 %. The test finds most large slow modes, not all, and does not correct the error.
-A series without fluctuations, such as an exchange fraction that never changed, reports
-error 0 and n_eff = 0, never a perfect measurement.
+For an estimate pooled from at least 4 independent chains of the same system
+([`pool!`](@ref PathIntegralMonteCarlo.pool!), as `measure!` of [`Replicas`](@ref) does, also over the independent
+ladders of one temperature of a tempering run), `replica_excess` tests the means of the chains against the errors
+they report: the unbiased variance of the chain means over the mean of the squared blocked errors of the chains is a
+χ²(R - 1)/(R - 1) variable for R chains when those errors are right, and `replica_excess` is its normal
+score on the scale of `slow_excess`, at least 0. It is 0 for a single chain and for fewer than 4. Above 2.5
+the chains disagree with their errors, and the error is the larger of the blocked error of the pooled blocks and
+√(s²/R) with s² the variance of the chain means, which [`replica_error`](@ref) gives, with `effective_samples` rescaled to it.
+Chains of different temperatures or systems are never pooled by the package, and must not be
+(a pool of them tests their different means). A bias shared by all chains, such as the transient of a common start, is
+not seen by this test, only by `slow_excess`.
+
+`plateau` is `true` when `effective_samples` is at least 200, `slow_excess` is at most 2.5 and `replica_excess` is at most 2.5,
+and `false` otherwise, also for a series without fluctuations. It states what was tested, not that the
+error is right: it is necessary and not sufficient, and it cannot see a mode slower than the run.
+
+Measured on synthetic series with a known mean, as the fraction of intervals mean ± error that
+contain it (68.3 % nominal), 20000 samples per chain. One chain, 10⁴ intervals: stationary AR(1) covers 0.71 and 0.69 at τ = 1 and 10
+samples (n_eff 8600 and 970), 0.63 to 0.66 at n_eff ≈ 230, and 0.63, 0.52, 0.35 and 0.25 at τ = 100, 300, 1000 and 2000
+(n_eff 125, 64, 46 and 43); `slow_excess` exceeds 2.5 in 1.3 % and 1.6 % of those at τ = 1 and 10. The error is
+therefore calibrated above n_eff ≈ 200 for stationary series without a slow mode, to about 0.05 in coverage near 200. A fast
+mode (τ = 3) plus a slow mode (τ = 1000 or 4000) with 5 % of the variance covers 0.38 and 0.21 with n_eff of 810 and 960,
+and is flagged in 51 % and 74 %; a transient of one standard deviation decaying in a tenth of the run covers 0.04 and
+is flagged in 89 %; a linear drift of half a standard deviation covers 0.00 and is flagged in 54 %. With 4, 8 and 16 chains
+the same mix at τ = 1000 and 4000 covers 0.58, 0.68, 0.70 and 0.39, 0.55, 0.62 before and 0.67, 0.72, 0.72 and 0.63, 0.65, 0.66 after,
+`replica_excess` exceeds 2.5 in 38, 65, 88 % and 85, 98, 100 % of them, and the null at τ = 1 and 10 in 0 to 0.6 %.
+The test finds most large slow modes, not all, and finds a mode common to the chains only through `slow_excess`.
+A series without fluctuations, such as an exchange fraction that never changed, reports error 0 and
+n_eff = 0, never a perfect measurement.
 """
 function estimate(acc::BinningAccumulator)
     n = acc.counts[1]
@@ -334,20 +343,20 @@ end
 Base.length(acc::RatioAccumulator) = length(acc.numerator)
 
 """
-    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, converged)
+    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, replica_excess, plateau)
 
 The ratio R = ⟨a⟩/⟨b⟩ of the means, its standard error, its effective sample size, its
-`slow_excess` and `converged`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
+`slow_excess`, `replica_excess` and `plateau`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
 [`BinningAccumulator`](@ref). The error is the largest over the levels that hold at least
 32 blocks, and never less than the naive error σ/√n of that series; the effective sample
 size is σ²/error², with σ² the sample variance of the linearised series, so it means what
-it means for a single series, and the slow-mode test is that of `estimate` of a
-[`BinningAccumulator`](@ref) applied to it.
+it means for a single series, and the tests are those of `estimate` of a
+[`BinningAccumulator`](@ref) applied to it (the squared error of a chain is the combination of those of a, b and a + b).
 """
 estimate(acc::RatioAccumulator) = delta_method((ā, b̄) -> (ā / b̄, 1.0, -ā / b̄, b̄), acc)
 
 """
-    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, converged)
+    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, replica_excess, plateau)
 
 Estimate of a function of the means ⟨a⟩ and ⟨b⟩ of the two series, to first order in their
 errors. `g(ā, b̄)` returns `(value, ca, cb, d)`: the value of the function at the means and

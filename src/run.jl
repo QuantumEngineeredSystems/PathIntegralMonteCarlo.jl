@@ -166,8 +166,9 @@ and return it; [`chemical_potential`](@ref) reads it afterwards. Each round
 [`thermalise!`](@ref)s `steps` moves at the current μ, measures [`ParticleNumber`](@ref)
 over `steps` moves with one sample per `every` (by default the [`sampling_interval`](@ref) of `s`
 when the call starts), and stops when |⟨N⟩ - target| is at most
-`tolerance` standard errors of the estimate, whose effective sample size must be at least
-200 ([`estimate`](@ref)). Otherwise μ moves by the Newton step (target - ⟨N⟩)/(β⟨δN²⟩),
+`tolerance` standard errors of the estimate, which must be on its `plateau` ([`estimate`](@ref):
+at least 200 effective samples and no excess of the coarse levels; a necessary condition, not a
+guarantee of the error, which cannot see a mode slower than the round). Otherwise μ moves by the Newton step (target - ⟨N⟩)/(β⟨δN²⟩),
 which is 1/∂⟨N⟩/∂μ of [`Compressibility`](@ref), with |Δβμ| at most 2, and by bisection of
 the bracket of the target when the step would leave the bracket the rounds have found.
 
