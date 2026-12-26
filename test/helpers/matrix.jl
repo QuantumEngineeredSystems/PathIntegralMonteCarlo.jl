@@ -582,6 +582,12 @@ const DECLARED_EXECUTORS = (
     (cell = (KERNEL_CPU, "*", "*", "*", "*", "event chain"), skip = true, message = "", why = debt(365, "the first call of EventChainDisplace compiles for minutes on the KernelAbstractions CPU backend")),
 )
 
+# The host executors run the cells in two files, so that each file holds the compile of three systems at most.
+const EXECUTOR_CELL_GROUPS = (
+    a = [(key, ms.name) for key in EXECUTOR_SYSTEMS[1:2] for ms in MOVESETS],
+    b = [(key, ms.name) for key in EXECUTOR_SYSTEMS[3:5] for ms in MOVESETS],
+)
+
 # The cells of the device files: each is a system with a set of moves whose kernels compile on the CPU backend.
 const KERNEL_CELLS = (
     (EXECUTOR_SYSTEMS[2], "canonical"),
