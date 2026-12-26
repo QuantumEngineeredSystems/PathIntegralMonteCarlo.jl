@@ -10,8 +10,8 @@
 # the incoherent standing waves V = V0 cos²(πx) + 2 cos²(πx/4) (L = 4, M = 32), a ladder in the depth V0 or in β, with the
 # end points fixed: the error of the energy of the cold (last) rung is the scatter of its mean over seeds, and the cost
 # is σ² times the wall time of thermalisation plus measurement of one run. The schedule equalises rejection rates,
-# which maximises the DEO round trip rate only for an independent hot end; a PIMC hot rung is not one, and one of
-# these cases is where equal spacing wins (ADR 0143, #387).
+# which maximises the DEO round trip rate only for an independent hot end; a PIMC hot rung is not one, and the
+# geometric β ladder is where the hand-set ladder wins (ADR 0143, #387).
 #
 # Run: julia --project=benchmark benchmark/tempering_ladder.jl [seeds]
 #      julia --project=benchmark benchmark/tempering_ladder.jl cold [seeds]

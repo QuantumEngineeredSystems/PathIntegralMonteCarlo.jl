@@ -197,7 +197,7 @@ which is duplicated once per replica so that replicas share no mutable state. `s
 the ladder: its swap generator (`Xoshiro`), so that [`SerialEx`](@ref) and [`ThreadedEx`](@ref) give
 bit-identical results, and in the second form the systems of the rungs too, through
 [`replica_seed`](@ref). It is optional in both forms: by default derived from the seeds of
-`systems`, or `0` for a built ladder.
+`systems`, or drawn from the operating system for a built ladder, as [`System`](@ref) draws its own.
 
 The first form takes the systems as given. The second is a ladder along one coordinate `x` of the
 Hamiltonian (an inverse temperature, an interaction strength, a potential depth, a chemical
@@ -262,7 +262,10 @@ function Tempering(
     return Tempering(systems, [duplicate(moves) for _ in eachindex(systems)]; seed)
 end
 
-function Tempering(build::B, moves, points::AbstractVector{<:Real}; seed::Integer = 0) where {B}
+function Tempering(
+        build::B, moves, points::AbstractVector{<:Real};
+        seed::Integer = rand(RandomDevice(), UInt64),
+    ) where {B}
     x = Float64[Float64(v) for v in points]
     check_points(x)
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
@@ -413,9 +416,11 @@ rungs *if the rung at the end of the ladder that the configurations leave and re
 independent samples between swap rounds*. A PIMC rung at a high temperature or a shallow potential
 does not: its configurations are as correlated as those of any other rung. The round trips then
 need not be what limits the error of the cold rung, and the schedule can cost more than it earns
-(docs/architecture/decisions/0143-adaptive-tempering.md has the measured cases, one of them eight
-times worse than equal spacing). Compare it with equal spacing on the quantity you want before
-relying on it. The adaptation is a thermalisation device only: `measure!` never moves the points,
+(docs/architecture/decisions/0143-adaptive-tempering.md has the measured cases: against an equally
+spaced ladder that makes no round trips it reached the target error 2 to 5 times sooner, against a
+geometric ladder in β that already makes them 3 to 7 times later). Compare it with your best
+hand-set ladder, geometric for β, on the quantity you want before relying on it; issue #387 owns a
+schedule that targets the error of the cold rung. The adaptation is a thermalisation device only: `measure!` never moves the points,
 and `thermalise!` with `adapt > 0` after a `measure!` throws an `ArgumentError`. Needs
 `steps >= 4 (2^A - 1) swap_every`; `MPIEx` does not adapt.
 """

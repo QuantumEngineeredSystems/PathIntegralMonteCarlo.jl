@@ -7,7 +7,7 @@
 """
 Device-resident swap state for a [`TemperingBatch`](@ref), adapted alongside its [`Chains`](@ref)
 storage so that DEO swaps execute in place on the device with zero host-device transfers during a
-run: the Philox counters of the swap streams and the [`SwapStatistics`](@ref) the swaps record.
+run: the Philox counters of the swap streams and the swap statistics the swaps record.
 """
 struct TemperingState{U <: AbstractMatrix{UInt64}, S <: SwapStatistics}
     K::Int               # inverse temperatures per ladder
