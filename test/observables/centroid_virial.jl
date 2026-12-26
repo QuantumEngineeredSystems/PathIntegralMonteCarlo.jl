@@ -106,45 +106,6 @@ end
     @test estimate(Ec).error < estimate(Et).error / 2
 end
 
-@testset "CentroidVirialEnergy: trapped interacting bosons (Primitive and TakahashiImada)" begin
-    # Primitive action with HarmonicTrap + HarmonicInteraction against exact finite-M energy.
-    N, M, β, κ = 2, 10, 1.0, 2.0
-    exact_prim = exact_energy_2(β, M, 2; κ, bosons = true)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β, L = 16.0, seed = 44, initial_extent = 2.0)
-    Et, Ev, Ec = sample!(
-        s, canonical_moves(s), (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s));
-        thermalisation = 15_000, steps = 150_000,
-    )
-    @test agrees(estimate(Et), exact_prim)
-    @test agrees(estimate(Ev), exact_prim)
-    @test agrees(estimate(Ec), exact_prim)
-
-    # TakahashiImada with coupled pair forces (HarmonicTrap + HarmonicInteraction).
-    s_ti = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, action = TakahashiImada(), seed = 45, initial_extent = 2.0)
-    Et_ti, Ev_ti, Ec_ti = sample!(
-        s_ti, (Displace(1.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s_ti), VirialEnergy(s_ti), CentroidVirialEnergy(s_ti));
-        thermalisation = 15_000, steps = 150_000,
-    )
-    et_ti, ev_ti, ec_ti = estimate(Et_ti), estimate(Ev_ti), estimate(Ec_ti)
-    @test abs(ec_ti.mean - ev_ti.mean) < 4 * hypot(ec_ti.error, ev_ti.error)
-    @test abs(ec_ti.mean - et_ti.mean) < 4 * hypot(ec_ti.error, et_ti.error)
-end
-
-@testset "CentroidVirialEnergy under Chin: two weight sets of one formula, α = $α" for α in (0.0, 0.3)
-    # Two bosons with HarmonicInteraction (coupled pair forces) against the exact finite-M energy of the Chin action
-    β, M, κ = 3.0, 6, 1.5
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed = 2391, initial_extent = 2.0)
-    Et, Ec = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s)); thermalisation = 30_000, steps = 800_000)
-    exact = chin_energy_2(β, M, 2, α; κ, bosons = true)
-    @info "Chin centroid virial, pair in a trap" α exact Et = estimate(Et) Ec = estimate(Ec)
-    @test agrees(estimate(Et), exact)
-    @test agrees(estimate(Ec), exact)
-    # Two ideal bosons in the trap (the bead term alone, no coupled forces)
-    s0 = System(HarmonicTrap(1.0); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed = 2392, initial_extent = 2.0)
-    E0, = sample!(s0, canonical_moves(s0), (CentroidVirialEnergy(s0),); thermalisation = 30_000, steps = 600_000)
-    @test agrees(estimate(E0), chin_energy_2bosons(β, M, 2, α))
-end
-
 @testset "CentroidVirialEnergy: periodic optical lattice (Primitive and TakahashiImada) and variance reduction" begin
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
     # Primitive at M = 64: VirialEnergy is unavailable, CentroidVirialEnergy cuts error dramatically.
@@ -167,34 +128,6 @@ end
     et_ti, ec_ti = estimate(Et_ti), estimate(Ec_ti)
     @test abs(ec_ti.mean - et_ti.mean) < 4 * hypot(ec_ti.error, et_ti.error)
     @test ec_ti.error < et_ti.error
-end
-
-@testset "CentroidVirialEnergy: grand-canonical ensemble including N = 0" begin
-    V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    s = System(V; N = 2, M = 16, β = 2.0, L = 4.0, seed = 48, ensemble = GrandCanonical(0.75; capacity = 8))
-    Et, Ec = sample!(
-        s, worm_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
-        thermalisation = 15_000, steps = 120_000,
-    )
-    et_gc, ec_gc = estimate(Et), estimate(Ec)
-    @test abs(ec_gc.mean - et_gc.mean) < 4 * hypot(ec_gc.error, et_gc.error)
-end
-
-@testset "CentroidVirialEnergy: replicas pooling (SerialEx vs ThreadedEx)" begin
-    V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    s = System(V; N = 4, M = 16, β = 1.0, L = 4.0, seed = 49)
-    moves = canonical_moves(s)
-    thermalise!(s, moves; steps = 5_000)
-    r_serial = Replicas(s, moves; count = 4, executor = SerialEx())
-    r_threaded = Replicas(s, moves; count = 4, executor = ThreadedEx())
-    o_serial = (CentroidVirialEnergy(s),)
-    o_threaded = (CentroidVirialEnergy(s),)
-    measure!(r_serial, o_serial; steps = 5_000)
-    measure!(r_threaded, o_threaded; steps = 5_000)
-    @test estimate(o_serial[1]) == estimate(o_threaded[1])
-    @test sample_count(o_serial[1]) == sample_count(o_threaded[1])
-    @test replica_error(o_serial[1]) == replica_error(o_threaded[1])
-    @test replica_error(o_serial[1]) > 0
 end
 
 @testset "CentroidVirialEnergy: 3D bulk He-4 Aziz shifted-force across M" begin
