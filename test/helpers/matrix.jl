@@ -607,10 +607,11 @@ function check_executor_run(ex, r, (E, N), start, ms)
     @test check_invariants(r)
     @test vec(positions(r[1])) != start
     # a closed system is sampled at every sample time of every replica; one that can open a worm (a grand canonical
-    # ensemble, or the open-close move) in the closed sector only
+    # ensemble, or the open-close move) in the closed sector only, which a short chain may not visit at all
     partial = r[1].ensemble isa GrandCanonical || ms.name == "worm"
     for o in (E, N)
-        @test partial ? 0 < sample_count(o) <= 2 * 50 : sample_count(o) == 2 * 50
+        @test sample_count(o) <= 2 * 50
+        partial || @test sample_count(o) == 2 * 50
     end
     if !(ex.name in CHECKERBOARDS)
         # the moves of the executors that run the move objects count their attempts (the checkerboard does not, #380)
