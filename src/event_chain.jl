@@ -63,15 +63,15 @@ event_chain_supported(::PairPotentialPropagator) = true
 event_chain_supported(::ContactPropagator) = true
 event_chain_supported(U::ScaledInteraction) = event_chain_supported(U.interaction)
 
-function check_move(::EventChainDisplace, s::System)
-    s.potential isa NoPotential || throw(
-        ArgumentError("EventChainDisplace requires NoPotential (translation-invariant bulk system), got $(typeof(s.potential))"),
+function check_move(::EventChainDisplace, f::SystemFacts)
+    f.no_potential || throw(
+        ArgumentError("EventChainDisplace requires NoPotential (translation-invariant bulk system), got $(f.potential_type)"),
     )
-    s.action isa Primitive || throw(
-        ArgumentError("EventChainDisplace requires Primitive() action, got $(typeof(s.action))"),
+    f.primitive || throw(
+        ArgumentError("EventChainDisplace requires Primitive() action, got $(f.action_type)"),
     )
-    event_chain_supported(s.interaction) || throw(
-        ArgumentError("EventChainDisplace does not support interaction $(typeof(s.interaction))"),
+    f.event_chain || throw(
+        ArgumentError("EventChainDisplace does not support interaction $(f.interaction_type)"),
     )
     return nothing
 end

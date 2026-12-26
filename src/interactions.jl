@@ -484,9 +484,14 @@ end
 # for virial estimators (which integrate by parts and would otherwise omit a boundary delta).
 const VIRIAL_BOUNDARY_TOL = 1.0e-3
 
-# API-boundary check called by VirialEnergy and CentroidVirialEnergy to ensure a tabulated
-# pair propagator vanishes continuously at its outer cutoff rmax.
-check_virial_boundary(::AbstractInteraction) = nothing
+# The largest weighted jump of a tabulated pair action at its outer cutoff rmax, which
+# VirialEnergy and CentroidVirialEnergy require below VIRIAL_BOUNDARY_TOL: a table that does not
+# vanish continuously there leaves a boundary term out of the integration by parts.
+virial_boundary_jump(::AbstractInteraction) = 0.0
+
+# Whether the interaction is a ScaledInteraction at scale 0 of an interaction with a hard core,
+# where the derivative with respect to the scale is undefined.
+scaled_away_core(::AbstractInteraction) = false
 
 """
     has_virial(U::AbstractInteraction) -> Bool
@@ -1065,7 +1070,7 @@ has_pair_action_mixed_derivative(::ContactPropagator) = true
 interaction_range(U::ContactPropagator) = sqrt(U.grid.rmax2)
 core_radius(U::ContactPropagator) = U.grid.a
 
-function check_virial_boundary(U::ContactPropagator)
+function virial_boundary_jump(U::ContactPropagator)
     g = U.grid
     n = size(U.R, 1)
     rmax = sqrt(g.rmax2)
@@ -1077,13 +1082,7 @@ function check_virial_boundary(U::ContactPropagator)
         jump = abs(U.R[n, j]) * exp(-(rmax + rj)^2 / (4 * g.σ))
         jump > max_jump && (max_jump = jump)
     end
-    max_jump <= VIRIAL_BOUNDARY_TOL || throw(
-        ArgumentError(
-            "ContactPropagator has a discontinuity of $max_jump at rmax = $rmax " *
-                "(limit $VIRIAL_BOUNDARY_TOL), which would bias virial estimators; increase rmax so the pair action vanishes at the table boundary",
-        ),
-    )
-    return nothing
+    return max_jump
 end
 
 # The cell (i, j) of the uniform grid shared by both tables that holds (r1, r2), and the
@@ -1624,7 +1623,8 @@ is_exact_propagator(S::ScaledInteraction) = is_exact_propagator(S.interaction)
 has_virial(S::ScaledInteraction) = has_virial(S.interaction)
 has_pair_action_virial(S::ScaledInteraction) = has_pair_action_virial(S.interaction)
 has_pair_action_gradients(S::ScaledInteraction) = has_pair_action_gradients(S.interaction)
-check_virial_boundary(S::ScaledInteraction) = S.scale == 0.0 ? nothing : check_virial_boundary(S.interaction)
+virial_boundary_jump(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : virial_boundary_jump(S.interaction)
+scaled_away_core(S::ScaledInteraction) = S.scale == 0.0 && core_radius(S.interaction) > 0.0
 has_gradient(S::ScaledInteraction) = has_gradient(S.interaction)
 has_hessian(S::ScaledInteraction) = has_hessian(S.interaction)
 has_parameter_derivative(S::ScaledInteraction) = interacting(S.interaction)
