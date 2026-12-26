@@ -483,7 +483,8 @@ function observe_cell!(s, o, moves)
         end
     end
     @test sample_count(o) > 0
-    if hasmethod(estimate, Tuple{typeof(o)})
+    # a sector estimator is a ratio over the closed-sector weight, which a short chain may not have visited
+    if !gsector && hasmethod(estimate, Tuple{typeof(o)})
         e = estimate(o)
         @test isfinite(e.mean)
     end
