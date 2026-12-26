@@ -1329,6 +1329,7 @@ has_pair_action_virial(::HardRodInteraction) = true
 has_parameter_derivative(::HardRodInteraction) = true
 has_pair_action_mixed_derivative(::HardRodInteraction) = true
 has_pair_virial_parameter_derivative(::HardRodInteraction) = true
+has_pair_action_gradients(::HardRodInteraction) = true
 
 function prepare_interaction(U::HardRodInteraction, dim::Int, ::Float64, ::Float64)
     dim == 1 || throw(ArgumentError("HardRodInteraction needs dim = 1, got $dim"))
@@ -1383,6 +1384,16 @@ function pair_action_virial(U::HardRodInteraction, rr, rr′, dd, τ, λ)
     σ = 2λ * τ
     b = gap * gap′ / σ
     return -U.a * (gap + gap′) / (2τ * σ * expm1(b))
+end
+
+# ∇u = A r + C r′ of docs/derivations.md §18.1: with E = eᵇ - 1, ∂_b u = 1/E and ∂_x b = sgn(x)(|x′| - a)/σ,
+# so A = -a/(σ E |x|), B = -a/(σ E |x′|) and C = 1/(σ E). A link of zero weight is never sampled.
+function pair_action_gradients(U::HardRodInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    b = rod_exponent(U.a, rr, rr′, dd, σ)
+    b > 0 || return 0.0, 0.0, 0.0
+    w = inv(σ * expm1(b))
+    return -U.a * w / sqrt(rr), -U.a * w / sqrt(rr′), w
 end
 
 # The parameter of `Parameter.Interaction` is the rod length a. With b = (|x| - a)(|x′| - a)/σ,

@@ -295,7 +295,7 @@ end
 function hard_rods_N4_M16(; seed::Integer = 1234)
     s = System(NoPotential(), HardRodInteraction(0.8); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
-            ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s),
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
         )
 end
@@ -306,13 +306,13 @@ end
 function calogero_N4_M16(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), InverseSquareInteraction(2.0); N = 4, M = 16, β = 1.0, L = 16.0, λ = 0.5, dim = 1, seed, initial_extent = 2.0)
     moves = (Displace(0.5), Reshape(5), OpenClose(6; sector_weight = 0.1), AdvanceRecede(3), Swap(4))
-    return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction))
+    return s, moves, (ThermodynamicEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction))
 end
 
 function inverse_square_N3_M8(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), InverseSquareInteraction(1.0); N = 3, M = 8, β = 1.0, L = 13.0, λ = 0.5, dim = 3, seed, initial_extent = 1.5)
     return s, (Displace(0.5), Reshape(4), Permute(4)), (
-            ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
             ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
         )
@@ -398,6 +398,27 @@ function ewald_coulomb_N4_M8(; seed::Integer = 1234)
         )
 end
 
+# Ewald bosons in a harmonic trap inside the periodic box: the virial of the anisotropic periodic sum
+# (docs/derivations.md §30.4) and its interaction derivative, which need a confining potential.
+function ewald_coulomb_trap_N3_M8(; seed::Integer = 1234)
+    U = EwaldCoulombInteraction(1.0; tol = 1.0e-8)
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0)
+    return s, (Displace(0.8), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s),
+            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
+        )
+end
+
+# The same for a dipolar interaction without a core, the one whose virial exists.
+function ewald_dipolar_trap_N3_M8(; seed::Integer = 1234)
+    U = EwaldDipolarInteraction(0.5; tol = 1.0e-8)
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0)
+    return s, (Displace(0.8), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s),
+            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
+        )
+end
+
 # Three-dimensional aligned dipolar bosons with Ewald summation and a repulsive core.
 function ewald_dipolar_N4_M8(; seed::Integer = 1234)
     U = EwaldDipolarInteraction(0.5; rcore = 0.4, tol = 1.0e-8)
@@ -449,7 +470,7 @@ const WORKLOADS = (;
     grand_canonical_lattice_N2_M8, lieb_liniger_N4_M16, tonks_N4_M16, hard_rods_N4_M16, calogero_N4_M16, inverse_square_N3_M8,
     helium_N4_M20, helium_trap_N3_M8, primitive_pair_trap_N3_M8, helium_primitive_N64_M50, hard_spheres_N8_M12, ring_lattice_N20_M40, grand_canonical_contact_N4_M10,
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
-    scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_dipolar_N4_M8, contact_box_N256_M20,
+    scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, ewald_dipolar_trap_N3_M8, contact_box_N256_M20,
 )
 
 """A workload after `steps` thermalisation steps."""
