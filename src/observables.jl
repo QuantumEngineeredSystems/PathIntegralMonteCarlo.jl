@@ -207,13 +207,12 @@ cannot be evaluated for its potential and interaction. Called by the [`VirialEne
 """
 function check_virial(f::SystemFacts)
     f.primitive && return nothing
-    name = String(nameof(f.action_type))
-    f.potential_hessian || throw(ArgumentError("the virial estimator under $name needs the Hessian of the potential: implement PathIntegralMonteCarlo.hessian! and declare PathIntegralMonteCarlo.has_hessian(V) = true"))
+    f.potential_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) needs the Hessian of the potential: implement PathIntegralMonteCarlo.hessian! and declare PathIntegralMonteCarlo.has_hessian(V) = true"))
     # The virial of the force term needs r ⋅ ∇∇U(r) (F_p - F_q) (docs/derivations.md §17): for an isotropic
     # potential the scalar `pair_hessian`, for an anisotropic one the Hessian tensor, which no interaction provides.
     f.coupled_forces || return nothing
-    f.anisotropic && throw(ArgumentError("the virial estimators under $name with the anisotropic pair potential $(nameof(f.interaction_type)) need the Hessian tensor of the pair potential, which is not implemented (pair_hessian is the radial Hessian of an isotropic potential)"))
-    f.interaction_hessian || throw(ArgumentError("the virial estimator under $name with a pair potential needs its Hessian: implement PathIntegralMonteCarlo.pair_hessian and declare PathIntegralMonteCarlo.has_hessian(U) = true"))
+    f.anisotropic && throw(ArgumentError("the virial estimators under $(nameof(f.action_type)) with the anisotropic pair potential $(nameof(f.interaction_type)) need the Hessian tensor of the pair potential, which is not implemented (pair_hessian is the radial Hessian of an isotropic potential)"))
+    f.interaction_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) with a pair potential needs its Hessian: implement PathIntegralMonteCarlo.pair_hessian and declare PathIntegralMonteCarlo.has_hessian(U) = true"))
     return nothing
 end
 
