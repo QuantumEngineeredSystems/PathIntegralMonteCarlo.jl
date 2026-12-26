@@ -113,6 +113,8 @@ end
     @test isapprox(pair_action_parameter_derivative(U_h, 0.3, 0.5, 0.04, 0.1, 0.5), central_diff(k -> pair_action(HarmonicInteraction(k), 0.3, 0.5, 0.04, 0.1, 0.5), κ, ϵ); rtol = 1.0e-9)
     @test isapprox(pair_action_mixed_derivative(U_h, 0.3, 0.5, 0.04, 0.1, 0.5), central_diff(k -> pair_action_derivative(HarmonicInteraction(k), 0.3, 0.5, 0.04, 0.1, 0.5), κ, ϵ); rtol = 1.0e-9)
     @test isapprox(pair_gradient_parameter_derivative(U_h, 0.3), central_diff(k -> pair_gradient(HarmonicInteraction(k), 0.3), κ, ϵ); rtol = 1.0e-9)
+    @test isapprox(pair_gradient_parameter_derivative(ScaledInteraction(U_h, 0.5), 0.3), central_diff(c -> pair_gradient(ScaledInteraction(U_h, c), 0.3), 0.5, ϵ); rtol = 1.0e-9)
+    @test_throws ArgumentError pair_gradient_parameter_derivative(ScaledInteraction(LiebLinigerInteraction(0.7), 0.5), 0.3)
 
     # LiebLinigerInteraction (ordinary, crossing, and asymptotic z ≥ 8)
     for (g, rr, rr′, dd, τ) in ((1.5, 0.25, 0.36, 0.04, 0.1), (4.0, 0.01, 0.02, 0.09, 0.05), (25.0, 0.04, 0.09, 0.01, 0.2))
