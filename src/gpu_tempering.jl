@@ -139,7 +139,7 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     stream_id = UInt64((l - 1) * (ts.K - 1) + k)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     accepted = metropolis(rng, Δ)
-    record_swap!(ts.stats, l, k, acceptance_probability(Δ), accepted)
+    record_swap!(ts.stats, l, max(k - 1, 1), acceptance_probability(Δ), accepted)
     accepted && swap_configurations!(s1, s2)
     return nothing
 end
