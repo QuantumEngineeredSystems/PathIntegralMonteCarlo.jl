@@ -630,7 +630,7 @@ For hard rods of length `a`, endpoint scaling corresponds to `τ → τ/(scale)�
 **Validated by** the harmonic scenario tests, `test/scenarios/coarse_links_interacting.jl`
 (coarse links on a ring, where the estimator without the image term reads 0.498 against the
 exact 0.350), `test/system/interface.jl` (finite differences of `virial` and `pair_virial`),
-and `test/scenarios/lieb_liniger_pair.jl` (the exact finite-M energy for contact and hard-rod
+and `test/system/coverage_stationarity_propagators.jl` (the exact finite-M energy for contact and hard-rod
 propagators).
 
 ### 9.1 Centroid virial energy (`CentroidVirialEnergy`)
@@ -3032,7 +3032,7 @@ whole box) throw an `ArgumentError` at construction.
 with walls to 10⁻¹² and against 512-bit arithmetic up to g = 10¹², the derivative, u ≤ 0, the
 link geometry past the antipode, and the box bound), `test/system/hard_rods.jl` (the rod
 action against the eigenstate sum with a wall, the limit g → ∞, the free-length bound and
-ordered starts of dense gases), `test/scenarios/lieb_liniger_pair.jl` and
+ordered starts of dense gases), `test/system/coverage_stationarity_propagators.jl` and
 `test/scenarios/lieb_liniger_ring.jl` (two bosons against exact finite-M references, four
 hard-core bosons against the Bose-Fermi mapping) and `test/scenarios/hard_rods_ring.jl` (two
 rods exact at every M, four against the twisted mapping). Those files state the pair-product
@@ -3439,8 +3439,8 @@ derivative; a Lennard-Jones potential without a declared core; the cut-off; hard
 the image solution; the derivative table; HFDHE2; the s-wave spectrum of two trapped hard
 disks and spheres; the box checks; dense hard-sphere starts),
 `test/scenarios/pair_potential_pair.jl` (two bosons in a one-dimensional trap, a soft Gaussian
-pair and hard rods, each move dominating) and `test/scenarios/pair_potential_pair_3d.jl` (two
-hard spheres in a three-dimensional trap), against the exact finite-M transfer matrix of the
+pair and hard rods, each move dominating) and `test/system/coverage_stationarity_tables.jl` (the hard
+spheres in a three-dimensional trap), against the exact finite-M transfer matrix of the
 relative coordinate with the same table.
 
 ## 21. Non-reversible parallel tempering (`Tempering`)

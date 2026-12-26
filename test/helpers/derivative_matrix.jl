@@ -620,12 +620,10 @@ end
 
 # The interactions of each file. Every interaction of `MATRIX_INTERACTIONS` is in exactly one group (asserted in `extras`).
 const DERIVATIVE_GROUPS = (
-    free = ("NoInteraction", "HarmonicInteraction"),
-    contact = ("ContactInteraction", "LiebLinigerInteraction"),
-    rods = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)"),
-    scaled = ("ScaledInteraction", "PrimitivePairInteraction (Aziz)"),
-    pair = ("PairPotentialInteraction (Aziz)",),
-    ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+    a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction"),
+    b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction"),
+    c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)"),
+    d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
     extras = (),
 )
 
@@ -641,16 +639,39 @@ const NOT_IN_ORACLE = (
 live_cell(spec, pot, action, ensemble) =
     !(startswith(spec.name, "Ewald") && action != "Primitive") && !(pot.name == "OpticalLattice" && spec.dim != 2)
 
+# What an estimator sees of an interaction is its class (`INTERACTION_CLASSES` of the composition matrix); the design is a
+# pairwise cover of class × potential × action × ensemble, whose cells take the members of the class in turn, and every
+# interaction that the cover leaves out has a cell of its own.
+const CLASSES = collect(values(CompositionMatrix.INTERACTION_CLASSES))
+class_of(spec) = findfirst(c -> replace(spec.name, " (3D)" => "") in c, CLASSES)
+
+const DESIGN_CELLS = Ref{Vector{Any}}()
 function design_cells()
+    isassigned(DESIGN_CELLS) && return DESIGN_CELLS[]
     specs, pots, actions, ensembles = collect(MATRIX_INTERACTIONS), collect(POTENTIALS), collect(ACTIONS), collect(ENSEMBLES)
-    allowed(t) = live_cell(specs[t[1]], pots[t[2]], actions[t[3]][1], ensembles[t[4]][1])
-    return [(specs[a], pots[b], actions[c], ensembles[d]) for (a, b, c, d) in pairwise_cover(length(specs), length(pots), length(actions), length(ensembles); allowed)]
+    classes = map(class_of, specs)
+    members(c, p, a, e) = [s for (s, k) in zip(specs, classes) if k == c && live_cell(s, pots[p], actions[a][1], ensembles[e][1])]
+    nclass = length(CompositionMatrix.INTERACTION_CLASSES)
+    turn = Dict{Int, Int}()
+    cells = []
+    for (c, p, a, e) in pairwise_cover(nclass, length(pots), length(actions), length(ensembles); allowed = t -> !isempty(members(t...)))
+        m = members(c, p, a, e)
+        k = turn[c] = get(turn, c, 0) + 1
+        push!(cells, (m[mod1(k, length(m))], pots[p], actions[a], ensembles[e]))
+    end
+    for spec in specs
+        any(c -> first(c).name == spec.name, cells) && continue
+        pot = first(p for p in pots if live_cell(spec, p, "Primitive", "Canonical"))
+        push!(cells, (spec, pot, actions[1], ensembles[1]))
+    end
+    DESIGN_CELLS[] = cells
+    return cells
 end
 
 # the cells of the run: the pairwise design, or the full product
 function matrix_cells()
     in_group(cell) = first(cell).name in getfield(DERIVATIVE_GROUPS, DERIVATIVE_GROUP)
-    get(ENV, "PIMC_FULL_MATRIX", "0") == "1" && return filter(in_group, [(spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES])
+    get(ENV, "PIMC_FULL_MATRIX", "0") == "1" && return filter(in_group, [(spec, pot, a, e) for spec in collect(MATRIX_INTERACTIONS) for pot in collect(POTENTIALS) for a in collect(ACTIONS) for e in collect(ENSEMBLES)])
     return filter(in_group, design_cells())
 end
 
@@ -663,12 +684,15 @@ DERIVATIVE_GROUP == :extras && @testset "the cells cover the axes" begin
     @test all(g -> isfile(joinpath(@__DIR__, "..", "system", "derivative_matrix_$(g).jl")), keys(DERIVATIVE_GROUPS))
     @test setdiff(registry, mine) == Set(first.(NOT_IN_ORACLE))
     @test issubset(mine, registry)
-    pairs_of(cells) = Set((a, string(x), b, string(y)) for c in cells for (a, x) in enumerate((first(c).name, c[2].name, c[3][1], c[4][1])) for (b, y) in enumerate((first(c).name, c[2].name, c[3][1], c[4][1])) if a < b)
+    cellkey(c)::NTuple{4, Any} = (class_of(first(c)), c[2].name, c[3][1], c[4][1])
+    pairs_of(keys) = Set((a, x, b, y) for k in keys for (a, x) in enumerate(k) for (b, y) in enumerate(k) if a < b)
     live = [
-        (spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES if live_cell(spec, pot, a[1], e[1])
+        cellkey((spec, pot, a, e)) for spec in collect(MATRIX_INTERACTIONS) for pot in collect(POTENTIALS) for a in collect(ACTIONS) for e in collect(ENSEMBLES) if live_cell(spec, pot, a[1], e[1])
     ]
-    @test pairs_of(design_cells()) == pairs_of(live)
-    @test length(design_cells()) < length(live)
+    design = map(cellkey, design_cells())
+    @test pairs_of(design) == pairs_of(live)
+    @test Set(first(c).name for c in design_cells()) == Set(spec.name for spec in MATRIX_INTERACTIONS)
+    @test length(design) < length(live)
 end
 
 @testset "derivative matrix" begin
