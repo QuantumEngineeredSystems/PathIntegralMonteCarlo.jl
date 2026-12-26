@@ -5,11 +5,7 @@
 # deterministic pair order using the ladder's own generator, so SerialEx and ThreadedEx are
 # bit-identical (docs/architecture/decisions/0089-non-reversible-tempering.md). A ladder built
 # from a rung constructor also tunes its interior points during `thermalise!`, from the measured
-# rejection rates (communication_barrier.jl, docs/architecture/decisions/0143-adaptive-tempering.md).
-
-const WALK_NONE = Int8(0)
-const WALK_UP = Int8(1)
-const WALK_DOWN = Int8(-1)
+# rejection rates (ladder_adaptation.jl, docs/architecture/decisions/0143-adaptive-tempering.md).
 
 # Deterministic 126-bit seed for the swap generator derived from the replica seeds, using the
 # same SplitMix64 mixing as `replica_seed` so it never coincides with any system's stream.
@@ -173,59 +169,60 @@ end
 # Tempering
 
 """
-Marks a [`Tempering`](@ref) ladder built from systems the caller made: it has no coordinate, so
-its schedule cannot be adapted.
+The rungs of a [`Tempering`](@ref) ladder made of systems the caller built: no coordinate, so the
+schedule cannot be adapted.
 """
 struct FixedRungs end
 
+# The rungs of a ladder built from a rung constructor: `build(x, seed)`, the coordinates `x` of the K
+# rungs (written only by `adapt_ladder!`) and the seed the rungs were built from.
+struct BuiltRungs{B}
+    build::B
+    points::Vector{Float64}
+    seed::Int128
+end
+
 """
     Tempering(systems, moves; seed)
-    Tempering(build, moves, ladder; seed)
+    Tempering(build, moves, points; seed)
 
 Non-reversible parallel tempering (Syed et al., J. R. Stat. Soc. B 84, 321 (2022)) across a
 ladder of `K >= 2` replicas with the deterministic even-odd (DEO) swap schedule. Every
-replica in `systems` must share the spatial dimension, bead count `M`, box side `L`, kinetic
-scale `λ`, and stored particle capacity (fixed `N` in [`Canonical`](@ref), `capacity` in
-[`GrandCanonical`](@ref)), and no two entries may alias the same [`System`](@ref).
+replica must share the spatial dimension, bead count `M`, box side `L`, kinetic scale `λ`, and
+stored particle capacity (fixed `N` in [`Canonical`](@ref), `capacity` in
+[`GrandCanonical`](@ref)), and no two may alias the same [`System`](@ref).
 
 `moves` is either a vector of `K` move tuples (one per replica) or a single move tuple,
-which is duplicated once per replica so that replicas share no mutable state. Swaps are drawn
-from a dedicated `Xoshiro` generator seeded by `seed` (by default derived deterministically
-from the seeds of `systems`), so [`SerialEx`](@ref) and [`ThreadedEx`](@ref) give
-bit-identical results.
+which is duplicated once per replica so that replicas share no mutable state. `seed` is the seed of
+the ladder: its swap generator (`Xoshiro`), so that [`SerialEx`](@ref) and [`ThreadedEx`](@ref) give
+bit-identical results, and in the second form the systems of the rungs too, through
+[`replica_seed`](@ref). It is optional in both forms: by default derived from the seeds of
+`systems`, or `0` for a built ladder.
 
-The second form is a ladder along one coordinate `x` of the Hamiltonian (an inverse
-temperature, an interaction strength, a potential depth, a chemical potential, any number a
-system is built from). `build(x::Float64, seed::Int128)` returns the [`System`](@ref) at
-coordinate `x` with the generator of `seed`, always of one concrete type, and `ladder` is the
-strictly monotone vector of the `K` coordinates, whose first and last entries are the end points
-and whose length is the number of replicas. `seed` (required) seeds the replicas through
-[`replica_seed`](@ref). [`thermalise!`](@ref) with `adapt > 0` moves the interior points so that
-every adjacent pair rejects equally, with the end points and `K` fixed; [`measure!`](@ref) never
-does. Read the points with [`ladder`](@ref).
+The first form takes the systems as given. The second is a ladder along one coordinate `x` of the
+Hamiltonian (an inverse temperature, an interaction strength, a potential depth, a chemical
+potential, any number a system is built from). `build(x::Float64, seed::Int128)` returns the
+[`System`](@ref) at coordinate `x` with the generator of `seed`, always of one concrete type, and
+`points` is the strictly monotone vector of the `K` coordinates: its first and last entries are the
+end points and its length is the number of replicas, and both stay fixed. `thermalise!` with
+`adapt > 0` ([`adapt_ladder!`](@ref)) moves the interior points; `measure!` never does. Read the
+points with [`ladder_points`](@ref).
 
 Index `t[i]` reads the `i`-th replica system, `length(t)` is `K`. An adapted ladder replaces the
 systems of its interior rungs, so read `t[i]` and build observables after [`thermalise!`](@ref).
-The diagnostics describe the ladder as it is now (since construction, or since the last move of
-the points): [`swap_rates`](@ref), [`rejection_rates`](@ref), [`communication_barrier`](@ref),
+The diagnostics describe the ladder as it is now (since construction, or since the last move of the
+points): [`swap_rates`](@ref), [`rejection_rates`](@ref), [`communication_barrier`](@ref),
 [`round_trips`](@ref), [`replica_round_trips`](@ref), [`round_trip_rate`](@ref) and
-[`predicted_round_trip_rate`](@ref).
+[`swap_rounds`](@ref). `Tempering` keeps no checkpoint: a frozen adapted ladder is not persisted.
 """
-mutable struct Tempering{S <: System, M <: Tuple, B}
+mutable struct Tempering{S <: System, M <: Tuple, R} <: AbstractLadder
     const systems::Vector{S}
     const moves::Vector{M}
-    const build::B
-    const ladder::Vector{Float64}       # coordinates of the rungs; empty for FixedRungs
-    const rung_seed::Int128
-    const swap_attempts::Vector{Int}
-    const swap_accepts::Vector{Int}
-    const swap_probability::Vector{Float64}  # Σ min(1, e^Δ) over the attempts of each pair
-    const direction::Vector{Int8}
-    const walker::Vector{Int}           # which configuration sits at each rung
-    const walker_trips::Vector{Int}     # completed round trips of each configuration
+    const rungs::R                       # FixedRungs or BuiltRungs
+    const stats::SwapStatistics{Matrix{Int}, Matrix{Float64}}
     even::Bool
     rounds::Int
-    frozen::Bool                        # set by measure!: the ladder never moves again
+    frozen::Bool                         # set by measure!: the points never move again
     const seed::Int128
     const rng::Xoshiro
 end
@@ -255,17 +252,7 @@ function Tempering(
         systems::AbstractVector{S}, moves::AbstractVector{M};
         seed::Integer = tempering_seed(systems),
     ) where {S <: System, M <: Tuple}
-    check_ladder(systems, moves)
-    typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
-    K = length(systems)
-    dir = fill(WALK_NONE, K)
-    dir[1] = WALK_UP
-    base_seed = Int128(seed)
-    return Tempering{S, M, FixedRungs}(
-        Vector{S}(systems), Vector{M}(moves), FixedRungs(), Float64[], Int128(0),
-        zeros(Int, K - 1), zeros(Int, K - 1), zeros(K - 1),
-        dir, collect(1:K), zeros(Int, K), true, 0, false, base_seed, Xoshiro(base_seed),
-    )
+    return assemble(Vector{S}(systems), Vector{M}(moves), FixedRungs(), seed)
 end
 
 function Tempering(
@@ -275,35 +262,25 @@ function Tempering(
     return Tempering(systems, [duplicate(moves) for _ in eachindex(systems)]; seed)
 end
 
-function Tempering(build::B, moves, ladder::AbstractVector{<:Real}; seed::Integer) where {B}
-    K = length(ladder)
-    K >= 2 || throw(ArgumentError("tempering needs at least 2 replicas, got $K"))
-    all(isfinite, ladder) || throw(ArgumentError("the ladder coordinates must be finite"))
-    x = Float64[Float64(v) for v in ladder]
-    (issorted(x; lt = <) || issorted(x; lt = >)) && allunique(x) ||
-        throw(ArgumentError("the ladder coordinates must be strictly monotone"))
+function Tempering(build::B, moves, points::AbstractVector{<:Real}; seed::Integer = 0) where {B}
+    x = Float64[Float64(v) for v in points]
+    check_points(x)
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     rung_seed = Int128(seed)
-    first_system = build(x[1], replica_seed(rung_seed, 1))
-    first_system isa System || throw(ArgumentError("build must return a System, got $(typeof(first_system))"))
-    S = typeof(first_system)
-    systems = Vector{S}(undef, K)
-    systems[1] = first_system
-    for i in 2:K
-        si = build(x[i], replica_seed(rung_seed, i))
-        si isa S || throw(ArgumentError("build returned a $(typeof(si)) at rung $i and a $S at rung 1: the rungs must share one concrete type"))
-        systems[i] = si
-    end
-    move_tuples = moves isa Tuple ? [duplicate(moves) for _ in 1:K] : collect(moves)
-    check_ladder(systems, move_tuples)
-    M = eltype(move_tuples)
-    dir = fill(WALK_NONE, K)
-    dir[1] = WALK_UP
-    swap_seed = tempering_seed(systems)
-    return Tempering{S, M, B}(
-        systems, Vector{M}(move_tuples), build, x, rung_seed,
-        zeros(Int, K - 1), zeros(Int, K - 1), zeros(K - 1),
-        dir, collect(1:K), zeros(Int, K), true, 0, false, swap_seed, Xoshiro(swap_seed),
+    systems = [build(x[i], replica_seed(rung_seed, i)) for i in eachindex(x)]
+    all(s -> s isa System, systems) || throw(ArgumentError("build must return a System"))
+    S = typeof(first(systems))
+    all(s -> s isa S, systems) ||
+        throw(ArgumentError("build returned systems of different types: the rungs must share one concrete type"))
+    move_tuples = moves isa Tuple ? [duplicate(moves) for _ in x] : collect(moves)
+    return assemble(Vector{S}(systems), Vector{eltype(move_tuples)}(move_tuples), BuiltRungs(build, x, rung_seed), tempering_seed(systems))
+end
+
+function assemble(systems::Vector{S}, moves::Vector{M}, rungs::R, seed::Integer) where {S <: System, M <: Tuple, R}
+    check_ladder(systems, moves)
+    typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
+    return Tempering{S, M, R}(
+        systems, moves, rungs, SwapStatistics(length(systems), 1), true, 0, false, Int128(seed), Xoshiro(Int128(seed)),
     )
 end
 
@@ -312,115 +289,31 @@ Base.eachindex(t::Tempering) = eachindex(t.systems)
 Base.getindex(t::Tempering, i::Int) = t.systems[i]
 
 """
-    swap_rates(t::Tempering) -> Vector{Float64}
+    ladder_points(ladder) -> Vector{Float64}
 
-Acceptance rate of adjacent swap attempts for each of the `K - 1` pairs `(i, i + 1)` since
-construction, or `0.0` for a pair with no attempts yet.
+The coordinates of the `K` rungs of a ladder built from a rung constructor (an inverse-temperature
+vector for a [`TemperingBatch`](@ref)): the end points set by the caller and the interior points as
+adapted so far. Throws an `ArgumentError` for a [`Tempering`](@ref) of given systems, which has no
+coordinate.
 """
-function swap_rates(t::Tempering)
-    rates = Vector{Float64}(undef, length(t.swap_attempts))
-    for i in eachindex(rates)
-        n = t.swap_attempts[i]
-        rates[i] = n == 0 ? 0.0 : t.swap_accepts[i] / n
-    end
-    return rates
-end
+ladder_points(t::Tempering{<:System, <:Tuple, <:FixedRungs}) =
+    throw(ArgumentError("a ladder of given systems has no coordinate: build it from a rung constructor"))
+ladder_points(t::Tempering) = copy(t.rungs.points)
 
-"""
-    round_trips(t::Tempering) -> Int
+replica_round_trips(t::Tempering) = vec(copy(t.stats.trips))
 
-Number of completed `1 -> K -> 1` round trips of configurations across the tempering ladder
-since construction, or since the last move of the points of an adapted ladder.
-"""
-round_trips(t::Tempering) = sum(t.walker_trips)
-
-"""
-    replica_round_trips(t::Tempering) -> Vector{Int}
-
-Completed `1 -> K -> 1` round trips of each of the `K` configurations that travel the ladder
-(entry `w` follows the configuration that started on rung `w`), over the same period as
-[`round_trips`](@ref). A ladder with a bottleneck leaves some entries at zero.
-"""
-replica_round_trips(t::Tempering) = copy(t.walker_trips)
-
-"""
-    round_trip_rate(t::Tempering) -> Float64
-
-Round trips per swap round, `round_trips(t) / rounds`, over the same period as
-[`round_trips`](@ref). It is `0.0` before the first swap round.
-"""
-round_trip_rate(t::Tempering) = t.rounds == 0 ? 0.0 : round_trips(t) / t.rounds
-
-"""
-    rejection_rates(t::Tempering) -> Vector{Float64}
-
-Mean rejection probability `1 - E[min(1, e^Δ)]` of the `K - 1` adjacent pairs, the average of
-the Metropolis acceptance probability over the swap attempts of the ladder as it is now
-(Syed et al., J. R. Stat. Soc. B 84, 321 (2022)). Its variance is lower than that of
-`1 - swap_rates(t)`, which counts the accepted swaps. Throws an `ArgumentError` for a pair that
-has had no attempt.
-"""
-rejection_rates(t::Tempering) = rejection_from_sums(t.swap_probability, t.swap_attempts)
-
-"""
-    communication_barrier(t::Tempering) -> Float64
-
-The estimate `Λ = Σ_i r_i` of the global communication barrier of the ladder, the sum of its
-[`rejection_rates`](@ref). A ladder of equal rejection rates minimises it for a given number of
-replicas, and the round trip rate of the DEO schedule is `1 / (2 + 2Λ)` for many replicas.
-"""
-communication_barrier(t::Tempering) = barrier(rejection_rates(t))
-
-"""
-    predicted_round_trip_rate(t::Tempering) -> Float64
-
-The DEO round trip rate `1 / (2 + 2 Σ_i r_i / (1 - r_i))` implied by the measured
-[`rejection_rates`](@ref), for local exploration that decorrelates fully between swap rounds. The
-measured [`round_trip_rate`](@ref) is at most this value up to its statistical error.
-"""
-predicted_round_trip_rate(t::Tempering) = predicted_rate(rejection_rates(t))
-
-"""
-    ladder(t::Tempering) -> Vector{Float64}
-
-The coordinates of the `K` rungs of a ladder built from a rung constructor: the end points set by
-the caller and the interior points as adapted so far. Throws an `ArgumentError` for a ladder of
-given systems, which has no coordinate.
-"""
-function ladder(t::Tempering)
-    t.build isa FixedRungs && throw(ArgumentError("a ladder of given systems has no coordinate: build it from a rung constructor"))
-    return copy(t.ladder)
-end
-
-# The probability min(1, e^Δ) with which a swap of log ratio Δ is accepted.
-acceptance_probability(Δ::Float64) = Δ >= 0 ? 1.0 : exp(Δ)
-
-# One DEO communication round: attempt swaps on all disjoint even or odd adjacent pairs, then
-# update round-trip labels and flip the parity.
+# One DEO communication round: attempt swaps on all disjoint even or odd adjacent pairs, recording
+# each, then flip the parity.
 function swap_round!(t::Tempering)
     K = length(t)
     start = t.even ? 1 : 2
     for i in start:2:(K - 1)
-        t.swap_attempts[i] += 1
         s_a, m_a = t.systems[i], t.moves[i]
         s_b, m_b = t.systems[i + 1], t.moves[i + 1]
         Δ = log_weight_difference(s_a, m_a, s_b, m_b)
-        t.swap_probability[i] += acceptance_probability(Δ)
-        if metropolis(t.rng, Δ)
-            swap_configurations!(s_a, m_a, s_b, m_b)
-            t.swap_accepts[i] += 1
-            t.direction[i], t.direction[i + 1] = t.direction[i + 1], t.direction[i]
-            t.walker[i], t.walker[i + 1] = t.walker[i + 1], t.walker[i]
-        end
-    end
-    if t.direction[K] == WALK_UP
-        t.direction[K] = WALK_DOWN
-    end
-    if t.direction[1] == WALK_DOWN
-        t.walker_trips[t.walker[1]] += 1
-        t.direction[1] = WALK_UP
-    elseif t.direction[1] == WALK_NONE
-        t.direction[1] = WALK_UP
+        accepted = metropolis(t.rng, Δ)
+        record_swap!(t.stats, 1, i, acceptance_probability(Δ), accepted)
+        accepted && swap_configurations!(s_a, m_a, s_b, m_b)
     end
     t.even = !t.even
     t.rounds += 1
@@ -471,46 +364,32 @@ function run_tempering_thermalise!(t::Tempering, steps::Int, swap_every::Int, ex
     throw(unsupported_executor("Tempering", executor))
 end
 
-# Zero the swap and round-trip statistics: they describe the ladder as it is now.
-function reset_statistics!(t::Tempering)
-    fill!(t.swap_attempts, 0)
-    fill!(t.swap_accepts, 0)
-    fill!(t.swap_probability, 0.0)
-    fill!(t.walker_trips, 0)
-    t.rounds = 0
+check_adaptable(t::Tempering{<:System, <:Tuple, <:FixedRungs}) =
+    throw(ArgumentError("a ladder of given systems has no coordinate to adapt: build it from a rung constructor"))
+function check_adaptable(t::Tempering)
+    t.frozen && throw(ArgumentError("the ladder is frozen: measure! has run, and the points move only before it"))
     return nothing
 end
 
-# Move the interior points to the ladder of equal rejection rates measured since the last move
-# (docs/derivations.md §21). The one place that writes `t.ladder` and replaces rungs, called from
-# `thermalise!` only: the ladder of a run that measures is frozen. A rung rebuilt at its new
-# coordinate takes over the configuration, the generator state and the sampling interval of the
-# old one, and its caches are rebuilt under its own Hamiltonian by `copy_configuration!`.
-function adapt_ladder!(t::Tempering)
-    new = adapted_ladder(t.ladder, rejection_rates(t))
+# The interior rungs at the new coordinates, all built and checked before any is installed. A rung
+# keeps what `carry_over!` says it keeps.
+function rebuilt_rungs(t::Tempering, points::Vector{Float64})
+    rungs = Vector{eltype(t.systems)}(undef, length(t) - 2)
     for i in 2:(length(t) - 1)
-        old = t.systems[i]
-        rung = t.build(new[i], replica_seed(t.rung_seed, i))
-        typeof(rung) === typeof(old) ||
-            throw(ArgumentError("build returned a $(typeof(rung)) at coordinate $(new[i]) and a $(typeof(old)) before: the rungs must share one concrete type"))
-        copy_configuration!(rung, old)
-        set_rng_state!(rung, old.rng.s0, old.rng.s1, old.rng.s2, old.rng.s3, old.rng.s4)
-        set_state_interval!(rung.state, state_interval(old.state))
-        t.systems[i] = rung
+        rung = t.rungs.build(points[i], replica_seed(t.rungs.seed, i))
+        rung isa eltype(t.systems) ||
+            throw(ArgumentError("build returned a $(typeof(rung)) at coordinate $(points[i]) and a $(eltype(t.systems)) before: the rungs must share one concrete type"))
+        rungs[i - 1] = carry_over!(rung, t.systems[i])
     end
-    copyto!(t.ladder, new)
-    reset_statistics!(t)
-    return nothing
+    return rungs
 end
 
-# `adapt` stages of doubling length fill half of the swap rounds; each ends by moving the points,
-# and the other half runs on the final ladder, so the statistics left in `t` are those of the
-# ladder that `measure!` freezes. Stage lengths are in whole swap rounds.
-function adaptation_stages(steps::Int, swap_every::Int, adapt::Int)
-    rounds = steps ÷ swap_every
-    base = (rounds ÷ 2) ÷ (2^adapt - 1)
-    base >= 2 || throw(ArgumentError("steps = $steps leaves fewer than 2 swap rounds in the first adaptation stage: use at least $(4 * (2^adapt - 1) * swap_every) steps for adapt = $adapt"))
-    return [base * 2^(k - 1) * swap_every for k in 1:adapt]
+function install_rungs!(t::Tempering, rungs::Vector, points::Vector{Float64})
+    for i in 2:(length(t) - 1)
+        t.systems[i] = rungs[i - 1]
+    end
+    copyto!(t.rungs.points, points)
+    return nothing
 end
 
 """
@@ -522,13 +401,23 @@ at the end. Local exploration runs through `executor` ([`SerialEx`](@ref),
 [`ThreadedEx`](@ref), or [`MPIEx`](@ref)); `SerialEx` and `ThreadedEx` give bit-identical
 results. Returns `nothing`.
 
-With `adapt = A > 0`, a ladder built from a rung constructor moves its interior points `A`
-times, from the [`rejection_rates`](@ref) of the stage just run, with the end points and the
-number of replicas fixed: `A` stages of doubling length fill the first half of `steps`, and the
-second half runs on the final ladder, which leaves the diagnostics of the ladder that
-[`measure!`](@ref) uses. The adaptation is a thermalisation device only: `measure!` never moves
-the points, and `thermalise!` with `adapt > 0` after a `measure!` throws an `ArgumentError`.
-Needs `steps >= 4 (2^A - 1) swap_every`; `MPIEx` does not adapt.
+With `adapt = A > 0`, a ladder built from a rung constructor moves its interior points `A` times,
+with the end points and the number of replicas fixed: `A` stages of doubling length fill the first
+half of `steps`, each followed by [`adapt_ladder!`](@ref), and the second half runs on the final
+ladder, which leaves the diagnostics of the ladder that [`measure!`](@ref) uses. The default `adapt
+= 0` leaves the points where they are and changes nothing.
+
+What the adaptation optimises: it equalises the rejection rates of the adjacent pairs, which
+minimises the communication barrier and maximises the DEO round trip rate `1 / (2 + 2Λ)` of the
+rungs *if the rung at the end of the ladder that the configurations leave and re-enter draws
+independent samples between swap rounds*. A PIMC rung at a high temperature or a shallow potential
+does not: its configurations are as correlated as those of any other rung. The round trips then
+need not be what limits the error of the cold rung, and the schedule can cost more than it earns
+(docs/architecture/decisions/0143-adaptive-tempering.md has the measured cases, one of them eight
+times worse than equal spacing). Compare it with equal spacing on the quantity you want before
+relying on it. The adaptation is a thermalisation device only: `measure!` never moves the points,
+and `thermalise!` with `adapt > 0` after a `measure!` throws an `ArgumentError`. Needs
+`steps >= 4 (2^A - 1) swap_every`; `MPIEx` does not adapt.
 """
 function thermalise!(
         t::Tempering; steps::Integer, swap_every::Integer = 100,
@@ -538,15 +427,8 @@ function thermalise!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     adapt >= 0 || throw(ArgumentError("adapt must be non-negative"))
     adapt == 0 && return run_tempering_thermalise!(t, Int(steps), Int(swap_every), executor)
-    t.build isa FixedRungs && throw(ArgumentError("a ladder of given systems has no coordinate to adapt: build it from a rung constructor"))
-    t.frozen && throw(ArgumentError("the ladder is frozen: measure! has run, and the schedule moves only in thermalise! before it"))
     executor isa MPIEx && throw(ArgumentError("MPIEx does not adapt the ladder: each rank holds one rung"))
-    stages = adaptation_stages(Int(steps), Int(swap_every), Int(adapt))
-    for stage in stages
-        run_tempering_thermalise!(t, stage, Int(swap_every), executor)
-        adapt_ladder!(t)
-    end
-    return run_tempering_thermalise!(t, Int(steps) - sum(stages), Int(swap_every), executor)
+    return thermalise_adapting!(n -> run_tempering_thermalise!(t, n, Int(swap_every), executor), t, Int(steps), Int(swap_every), Int(adapt))
 end
 
 function run_tempering_measure_local!(

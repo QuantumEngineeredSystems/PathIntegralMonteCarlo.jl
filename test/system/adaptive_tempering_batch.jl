@@ -2,11 +2,11 @@
 # Gaussian model of test/helpers/gaussian_ladder.jl, a ladder in β: both reach a ladder of equal exact rejection
 # rates, agree with each other, and make round trips at the DEO rate of their own rates.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, nchains, chain
+using PathIntegralMonteCarlo: check_invariants, nchains, chain, predicted_round_trip_rate
 include(joinpath(@__DIR__, "..", "helpers", "gaussian_ladder.jl"))
 
 @testset "a ladder in β is adapted by the host and the device ladder to the same exact ladder" begin
-    BETA = GaussianLadder(:beta, 1.0)
+    BETA = BetaLadder(1.0)
     ends = [0.3, 0.33, 0.4, 0.6, 2.0, 9.6]      # rejection rates 0.06 to 0.62
     build(x, s) = gaussian_system(BETA, x, s)
     moves = (Displace(1.0), Reshape(2))
@@ -20,12 +20,12 @@ include(joinpath(@__DIR__, "..", "helpers", "gaussian_ladder.jl"))
 
     initial = exact_rejection_rates(BETA, ends)
     @test maximum(initial) - minimum(initial) > 0.4
-    for x in (ladder(t), ladder(tb))
+    for x in (ladder_points(t), ladder_points(tb))
         @test x[[1, end]] == [ends[1], ends[end]] && issorted(x)
         exact = exact_rejection_rates(BETA, x)
         @test maximum(exact) - minimum(exact) < 0.20
     end
-    @test all(abs.(log.(ladder(t)) .- log.(ladder(tb))) .< 0.35)                       # the two ladders agree
+    @test all(abs.(log.(ladder_points(t)) .- log.(ladder_points(tb))) .< 0.35)                       # the two ladders agree
     @test abs(communication_barrier(t) - communication_barrier(tb)) < 0.15
     for ladder_ in (t, tb)
         @test abs(round_trip_rate(ladder_) / predicted_round_trip_rate(ladder_) - 1) < 0.15

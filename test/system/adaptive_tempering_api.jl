@@ -2,10 +2,10 @@
 # schedule map, the refusals, the frozen schedule, bit-identity of SerialEx and ThreadedEx, and swap rounds that
 # allocate nothing. The statistics are in adaptive_tempering.jl.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, adapted_ladder
+using PathIntegralMonteCarlo: check_invariants, adapted_ladder, predicted_round_trip_rate
 include(joinpath(@__DIR__, "..", "helpers", "gaussian_ladder.jl"))
 
-const STIFFNESS = GaussianLadder(:stiffness, 3.0)
+const STIFFNESS = StiffnessLadder(3.0)
 const STIFFNESS_ENDS = [0.05, 0.2, 0.8, 3.2, 12.8, 51.2]    # geometric: unequal rejection rates (0.41 to 0.68)
 
 function adapted_stiffness_ladder(seed; adapt = 5, measure_steps = 400_000, executor = SerialEx())
@@ -47,34 +47,34 @@ end
     @test_throws ArgumentError Tempering(mixed, moves, [1.0, 3.0]; seed = 1)
 
     t = Tempering(build, moves, [0.5, 2.0, 8.0]; seed = 5)
-    @test ladder(t) == [0.5, 2.0, 8.0]
+    @test ladder_points(t) == [0.5, 2.0, 8.0]
     @test_throws ArgumentError thermalise!(t; steps = 100, swap_every = 10, adapt = 3)   # too few rounds per stage
     @test_throws ArgumentError thermalise!(t; steps = 1000, adapt = -1)
     @test_throws ArgumentError rejection_rates(t)                                         # no attempt yet
     thermalise!(t; steps = 20_000, swap_every = 100, executor = SerialEx(), adapt = 2)
-    @test ladder(t)[[1, end]] == [0.5, 8.0] && issorted(ladder(t))
-    @test length(ladder(t)) == 3 && all(r -> 0 <= r <= 1, rejection_rates(t))
+    @test ladder_points(t)[[1, end]] == [0.5, 8.0] && issorted(ladder_points(t))
+    @test length(ladder_points(t)) == 3 && all(r -> 0 <= r <= 1, rejection_rates(t))
     @test sum(replica_round_trips(t)) == round_trips(t)
     for i in eachindex(t)
         @test check_invariants(t[i])
     end
-    frozen = ladder(t)
+    frozen = ladder_points(t)
     obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
     measure!(t, obs; steps = 5_000, swap_every = 100, every = 10, executor = SerialEx())
-    @test ladder(t) == frozen                                                             # measure! never moves the points
+    @test ladder_points(t) == frozen                                                             # measure! never moves the points
     @test_throws ArgumentError thermalise!(t; steps = 20_000, swap_every = 100, adapt = 2)
     thermalise!(t; steps = 1_000, swap_every = 100, executor = SerialEx())               # plain thermalisation still runs
-    @test ladder(t) == frozen
+    @test ladder_points(t) == frozen
 
     fixed = Tempering([build(x, Int128(i)) for (i, x) in enumerate([0.5, 2.0])], moves)
     @test_throws ArgumentError thermalise!(fixed; steps = 20_000, swap_every = 100, adapt = 2)
-    @test_throws ArgumentError ladder(fixed)
+    @test_throws ArgumentError ladder_points(fixed)
 end
 
 @testset "SerialEx and ThreadedEx adapt to the same ladder to the bit" begin
     a = adapted_stiffness_ladder(11; measure_steps = 20_000, executor = SerialEx())
     b = adapted_stiffness_ladder(11; measure_steps = 20_000, executor = ThreadedEx())
-    @test ladder(a) == ladder(b)
+    @test ladder_points(a) == ladder_points(b)
     @test rejection_rates(a) == rejection_rates(b)
     @test replica_round_trips(a) == replica_round_trips(b)
 end

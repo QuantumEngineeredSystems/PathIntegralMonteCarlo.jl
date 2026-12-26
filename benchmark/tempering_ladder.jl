@@ -55,7 +55,7 @@ function run_ladder(w, seed, adapt)
     obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
     steps, wall = time_to_target!(t, obs, w.percent)
     return (; steps, wall, thermalise_wall, trips = round_trips(t), rate = round_trip_rate(t), barrier = communication_barrier(t),
-        spread = (maximum(rejection_rates(t)) - minimum(rejection_rates(t))), ladder = ladder(t))
+        spread = (maximum(rejection_rates(t)) - minimum(rejection_rates(t))), ladder = ladder_points(t))
 end
 
 function main(seeds)

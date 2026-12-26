@@ -11,11 +11,11 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     build(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
     t = Tempering(build, canonical_moves(build(1.0, Int128(1))), [0.3, 0.45, 0.7, 1.0, 1.4, 2.0]; seed = 41)
     thermalise!(t; steps = 30_000, swap_every = 25, executor = ThreadedEx(), adapt = 4)
-    βs = ladder(t)
+    βs = ladder_points(t)
     @test issorted(βs) && βs[1] == 0.3 && βs[end] == 2.0
     obs = [(; E = ThermodynamicEnergy(t[i])) for i in eachindex(t)]
     measure!(t, obs; steps = 60_000, swap_every = 25, every = 10, executor = ThreadedEx())
-    @test ladder(t) == βs
+    @test ladder_points(t) == βs
     for (i, β) in enumerate(βs)
         @test check_invariants(t[i])
         @test agrees(estimate(obs[i].E), exact_energy_2(β, M, dim; κ, bosons = true); nσ = 5)
@@ -29,7 +29,7 @@ end
     build(α, seed) = System(HarmonicTrap(1.0), ScaledInteraction(base, α); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
     t = Tempering(build, canonical_moves(build(0.5, Int128(1))), [0.0, 0.1, 0.3, 0.6, 1.0]; seed = 42)
     thermalise!(t; steps = 30_000, swap_every = 25, executor = ThreadedEx(), adapt = 4)
-    αs = ladder(t)
+    αs = ladder_points(t)
     @test αs[1] == 0.0 && αs[end] == 1.0 && issorted(αs)
     obs = [(; E = ThermodynamicEnergy(t[i]), r2 = PairDistance(t[i]; rmax = 6.0)) for i in eachindex(t)]
     measure!(t, obs; steps = 60_000, swap_every = 25, every = 10, executor = ThreadedEx())
@@ -47,7 +47,7 @@ end
     s0 = build(1.0, Int128(1))
     t = Tempering(build, worm_moves(s0), [0.2, 0.7, 1.2, 1.6, 2.0]; seed = 43)
     thermalise!(t; steps = 40_000, swap_every = 50, executor = ThreadedEx(), adapt = 3)
-    μs = ladder(t)
+    μs = ladder_points(t)
     @test μs[1] == 0.2 && μs[end] == 2.0 && issorted(μs)
     obs = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in eachindex(t)]
     measure!(t, obs; steps = 80_000, swap_every = 50, every = 10, executor = ThreadedEx())

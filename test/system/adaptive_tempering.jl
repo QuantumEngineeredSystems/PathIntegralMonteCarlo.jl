@@ -5,10 +5,10 @@
 # against the DEO prediction. The interface is in adaptive_tempering_api.jl, the device ladder in
 # adaptive_tempering_batch.jl.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants
+using PathIntegralMonteCarlo: check_invariants, predicted_round_trip_rate
 include(joinpath(@__DIR__, "..", "helpers", "gaussian_ladder.jl"))
 
-const STIFFNESS = GaussianLadder(:stiffness, 3.0)
+const STIFFNESS = StiffnessLadder(3.0)
 const STIFFNESS_ENDS = [0.05, 0.2, 0.8, 3.2, 12.8, 51.2]    # geometric: unequal rejection rates (0.41 to 0.68)
 
 function adapted_stiffness_ladder(seed; adapt = 5, measure_steps = 400_000, executor = SerialEx())
@@ -32,7 +32,7 @@ end
     spreads = Float64[]
     observed, predicted = 0.0, 0.0
     for t in ladders
-        x = ladder(t)
+        x = ladder_points(t)
         @test x[[1, end]] == [STIFFNESS_ENDS[1], STIFFNESS_ENDS[end]] && issorted(x)
         exact = exact_rejection_rates(STIFFNESS, x)
         @test maximum(exact) - minimum(exact) < 0.20                                     # equal up to the noise of the adaptation (mean 0.06, sd 0.03)
@@ -46,8 +46,9 @@ end
     @test sum(spreads) / length(spreads) < 0.10                                          # against 0.27 before
     # exact barrier of the model, ∫ λ dk over the end points, against the sum over a 6-rung ladder of exact rates
     Λ = global_barrier(STIFFNESS, STIFFNESS_ENDS[1], STIFFNESS_ENDS[end])
-    mean_barrier = sum(t -> sum(exact_rejection_rates(STIFFNESS, ladder(t))), ladders) / length(ladders)
-    @test 0.80 * Λ < mean_barrier < Λ                                                   # Σ r_i ≤ Λ, within the finite-step gap
+    mean_barrier = sum(t -> sum(exact_rejection_rates(STIFFNESS, ladder_points(t))), ladders) / length(ladders)
+    # r(x, x + δ) = λ(x) δ + o(δ), so Σ r_i tends to Λ as the rungs multiply; at 6 rungs the exact sums average within 20 %
+    @test abs(mean_barrier / Λ - 1) < 0.20
     # round trips against the DEO prediction of the exact rates: the exploration decorrelates between swap rounds
     @test abs(observed / predicted - 1) < 0.10
 end

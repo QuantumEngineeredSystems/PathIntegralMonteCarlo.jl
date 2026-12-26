@@ -217,15 +217,15 @@ function mpi_swap_round!(
             idx == pair_idx && (local_accepts_ref[] += 1)
         end
     end
-    if idx == K && dir_ref[] == PathIntegralMonteCarlo.WALK_UP
-        dir_ref[] = PathIntegralMonteCarlo.WALK_DOWN
+    if idx == K && dir_ref[] == Int8(1)
+        dir_ref[] = Int8(-1)
     end
     if idx == 1
-        if dir_ref[] == PathIntegralMonteCarlo.WALK_DOWN
+        if dir_ref[] == Int8(-1)
             trips[walker_ref[]] += 1
-            dir_ref[] = PathIntegralMonteCarlo.WALK_UP
-        elseif dir_ref[] == PathIntegralMonteCarlo.WALK_NONE
-            dir_ref[] = PathIntegralMonteCarlo.WALK_UP
+            dir_ref[] = Int8(1)
+        elseif dir_ref[] == Int8(0)
+            dir_ref[] = Int8(1)
         end
     end
     t.even = !t.even
@@ -242,14 +242,13 @@ function sync_tempering_stats!(
     all_accepts = MPI.Allgather(local_accepts, comm)
     all_probability = MPI.Allgather(local_probability, comm)
     for i in 1:(K - 1)
-        t.swap_attempts[i] += all_attempts[i]
-        t.swap_accepts[i] += all_accepts[i]
-        t.swap_probability[i] += all_probability[i]
+        t.stats.attempts[i, 1] += all_attempts[i]
+        t.stats.accepts[i, 1] += all_accepts[i]
+        t.stats.probability[i, 1] += all_probability[i]
     end
-    copyto!(t.walker_trips, MPI.bcast(trips, 0, comm))
-    all_dirs = MPI.Allgather(dir_val, comm)
-    copyto!(t.direction, all_dirs)
-    copyto!(t.walker, MPI.Allgather(walker_val, comm))
+    copyto!(t.stats.trips, MPI.bcast(trips, 0, comm))
+    copyto!(t.stats.direction, MPI.Allgather(Int(dir_val), comm))
+    copyto!(t.stats.walker, MPI.Allgather(walker_val, comm))
     return nothing
 end
 
@@ -271,9 +270,9 @@ function PathIntegralMonteCarlo.run_tempering_thermalise!(t::Tempering, steps::I
     recv_meta = Vector{Int}(undef, cap + 7)
     half_send = Vector{Float64}(undef, 1)
     half_recv = Vector{Float64}(undef, 1)
-    dir_ref = Ref(t.direction[idx])
-    walker_ref = Ref(t.walker[idx])
-    trips = copy(t.walker_trips)
+    dir_ref = Ref(Int8(t.stats.direction[idx, 1]))
+    walker_ref = Ref(t.stats.walker[idx, 1])
+    trips = vec(copy(t.stats.trips))
     local_attempts_ref = Ref(0)
     local_accepts_ref = Ref(0)
     local_probability_ref = Ref(0.0)
@@ -308,9 +307,9 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
     recv_meta = Vector{Int}(undef, cap + 7)
     half_send = Vector{Float64}(undef, 1)
     half_recv = Vector{Float64}(undef, 1)
-    dir_ref = Ref(t.direction[idx])
-    walker_ref = Ref(t.walker[idx])
-    trips = copy(t.walker_trips)
+    dir_ref = Ref(Int8(t.stats.direction[idx, 1]))
+    walker_ref = Ref(t.stats.walker[idx, 1])
+    trips = vec(copy(t.stats.trips))
     local_attempts_ref = Ref(0)
     local_accepts_ref = Ref(0)
     local_probability_ref = Ref(0.0)

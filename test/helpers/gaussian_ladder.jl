@@ -5,20 +5,26 @@
 # trip rate are one-dimensional integrals (docs/derivations.md §21, "A model with a known barrier").
 const GAUSSIAN_M, GAUSSIAN_λ = 3, 0.5
 
-struct GaussianLadder
-    coordinate::Symbol    # :stiffness (k at fixed β) or :beta (β at fixed k)
-    fixed::Float64        # the value of β or of k that the ladder does not vary
+abstract type GaussianLadder end
+struct StiffnessLadder <: GaussianLadder    # k varies at fixed β
+    beta::Float64
+end
+struct BetaLadder <: GaussianLadder         # β varies at fixed k
+    stiffness::Float64
 end
 
+stiffness_and_beta(g::StiffnessLadder, x) = (x, g.beta)
+stiffness_and_beta(g::BetaLadder, x) = (g.stiffness, x)
+
 spectrum(g::GaussianLadder, x) = begin
-    k, β = g.coordinate == :stiffness ? (x, g.fixed) : (g.fixed, x)
+    k, β = stiffness_and_beta(g, x)
     τ = β / GAUSSIAN_M
     return [(2 - 2cos(2π * m / GAUSSIAN_M)) / (2GAUSSIAN_λ * τ) + τ * k for m in 0:(GAUSSIAN_M - 1)]
 end
 
 # The system of the ladder at coordinate x.
 function gaussian_system(g::GaussianLadder, x, seed)
-    k, β = g.coordinate == :stiffness ? (x, g.fixed) : (g.fixed, x)
+    k, β = stiffness_and_beta(g, x)
     return System(HarmonicTrap(k); N = 1, M = GAUSSIAN_M, β, L = 40.0, dim = 1, seed, initial_extent = 0.5)
 end
 
