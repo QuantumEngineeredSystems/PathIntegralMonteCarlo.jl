@@ -1211,7 +1211,7 @@ end
 # ---------------------------------------------------------------------------------------------
 # Main attempt! entry point
 
-function attempt!(move::EventChainDisplace, s::System)
+function attempt!(move::EventChainDisplace, s::System, ::Solo)
     sector(s) == Sector.Z || return false
     N = nparticles(s)
     N >= 1 || return false
