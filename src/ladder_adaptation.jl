@@ -81,6 +81,7 @@ end
     end
     if k + 1 == K && d1 == 1
         st.direction[K, l] = -1
+        st.trips[w1, l] += 1
     end
     return nothing
 end
