@@ -1379,7 +1379,7 @@ function pair_histogram_uses_cells(rmax::Float64, s::System)
     for p in 1:stride:(n - 1)
         # bounds: p ∈ 1:n ⊆ 1:capacity
         reach = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p])
-        ncells += window_choice(neighbourhood(s), view(s.r, :, jc, p), reach, QueryKind.Pairs) > 0
+        ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs) > 0
         nsampled += 1
     end
     uses = 2 * ncells >= nsampled
@@ -1421,9 +1421,9 @@ function fold_cell_pairs(f::F, s::System, rmax::Float64, rr_max::Float64, init) 
     acc = init
     # bounds: p, q ∈ 1:n, j ∈ 1:M, and near[1:n_cand] ⊆ 1:n
     @inbounds for p in 1:(n - 1)
-        kp = query_window(neighbourhood(s), view(s.r, :, jc, p), rmax_pad + s.radius[p], QueryKind.Pairs)
+        kp = query_window(s, view(s.r, :, jc, p), rmax_pad + s.radius[p], QueryKind.Pairs)
         n_cand = if kp > 0
-            collect_pairs_within_cells!(neighbourhood(s), p, rmax, kp)
+            collect_pairs_within_cells!(s, p, rmax, kp)
         else
             for q in (p + 1):n
                 near[q - p] = q

@@ -565,9 +565,9 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
             link_present(s, p, j) || continue
             if p != last_p
                 if pruned(s)
-                    mark_within!(neighbourhood(s), view(s.r, :, centre_slice(s), p), s.radius[p])
+                    mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
                 else
-                    mark_all!(neighbourhood(s))
+                    mark_all!(s)
                 end
                 last_p = p
             end
@@ -1161,7 +1161,7 @@ end
             c′ = c == ncycle ? 1 : c + 1
             cached && (w.npartners[c] = 0)
             if use_cells
-                mark_within!(neighbourhood(s), view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
                 n_cand = w.nnear[]
             else
                 n_cand = nparticles(s)
@@ -1171,7 +1171,7 @@ end
                 # a member of the cycle is shifted too and is evaluated in the loop below; a
                 # particle out of range before and after has exact-zero pair actions, and
                 # commit_worldline_pairs! leaves its entry as it is
-                (w.incycle[q] || apart(neighbourhood(s), p, q, δ)) && continue
+                (w.incycle[q] || apart(s, p, q, δ)) && continue
                 q′ = s.next[q]
                 if cached
                     w.npartners[c] += 1
@@ -1196,7 +1196,7 @@ end
         # bounds: see above; each pair (c, e) is visited once, so the partner counts stay ≤ N - 1
         @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
             p, q = w.cycle[c], w.cycle[e]
-            apart(neighbourhood(s), p, q, ε) && continue
+            apart(s, p, q, ε) && continue
             c′, e′ = c + 1, e == ncycle ? 1 : e + 1
             if cached
                 w.npartners[c] += 1
@@ -1325,14 +1325,14 @@ function eval_multitry_displace_trial(
             p = w.cycle[c]
             c′ = c == ncycle ? 1 : c + 1
             if use_cells
-                mark_within!(neighbourhood(s), view(s.r, :, jc, p), nextfloat(s.radius[p] + δ_bound))
+                mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ_bound))
                 n_cand = w.nnear[]
             else
                 n_cand = nparticles(s)
             end
             for k in 1:n_cand
                 q = use_cells ? w.near[k] : k
-                (w.incycle[q] || apart(neighbourhood(s), p, q, δ_bound)) && continue
+                (w.incycle[q] || apart(s, p, q, δ_bound)) && continue
                 for j in 1:M
                     present = !open || (link_present(s, p, j) && link_present(s, q, j))
                     present || continue
@@ -1353,7 +1353,7 @@ function eval_multitry_displace_trial(
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
-                apart(neighbourhood(s), p, q, ε) && continue
+                apart(s, p, q, ε) && continue
                 c′, e′ = c + 1, e == ncycle ? 1 : e + 1
                 for j in 1:M
                     present = !open || (link_present(s, p, j) && link_present(s, q, j))
@@ -1420,14 +1420,14 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
             c′ = c == ncycle ? 1 : c + 1
             w.npartners[c] = 0
             if use_cells
-                mark_within!(neighbourhood(s), view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
                 n_cand = w.nnear[]
             else
                 n_cand = nparticles(s)
             end
             for k in 1:n_cand
                 q = use_cells ? w.near[k] : k
-                (w.incycle[q] || apart(neighbourhood(s), p, q, δ)) && continue
+                (w.incycle[q] || apart(s, p, q, δ)) && continue
                 w.npartners[c] += 1
                 w.partners[w.npartners[c], c] = q
                 for j in 1:M
@@ -1447,7 +1447,7 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
-                apart(neighbourhood(s), p, q, ε) && continue
+                apart(s, p, q, ε) && continue
                 c′, e′ = c + 1, e == ncycle ? 1 : e + 1
                 w.npartners[c] += 1
                 w.partners[w.npartners[c], c] = q
@@ -1611,7 +1611,7 @@ function propose!(move::Reshape, s::System, ::Solo)
     logratio = interior_potential_change!(w.pot_a, s, new, p0, j0, m) + force_change_placed(s, new, p0, j0, 2:m)
     if interacting(s.interaction)
         centre = view(old, :, 1)
-        mark_near!(neighbourhood(s), centre, m, new, old)
+        mark_near!(s, centre, m, new, old)
         bead_terms!(s, new, j0, m, 1)
         for i in 1:m
             p, j = chain_bead(s, p0, j0 + i - 1)
@@ -1686,9 +1686,9 @@ is_applicable(::Permute, sector::Sector.T) = sector == Sector.Z
 
 tune!(::Permute, ::System) = nothing
 
-function chain_end(nb::Neighbourhood, k::Int, jm::Int)
-    p, j = chain_bead(nb, k, jm)
-    return view(nb.r, :, j, p)
+function chain_end(s::System, k::Int, jm::Int)
+    p, j = chain_bead(s, k, jm)
+    return view(s.r, :, j, p)
 end
 
 # the two chains of an exchange: `m` links from slice `j0` of particles `n1` and `n2`, and
@@ -1710,13 +1710,13 @@ function propose!(move::Permute, s::System, ::Solo)
     j0 = rand(choice_rng, 1:s.M)
     jm = j0 + m
     t = m * s.τ
-    x1, E1 = view(s.r, :, j0, n1), chain_end(neighbourhood(s), n1, jm)
+    x1, E1 = view(s.r, :, j0, n1), chain_end(s, n1, jm)
 
     # the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or
     # the reverse move could not choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1)
     R_partner = partner_cutoff(s, t, move.cutoff)
     squared_distance(x1, E1, s.L) <= R_partner * R_partner || return refused(s, ExchangeData(n1, 0, j0, m, 0.0))
-    ncand = collect_permute_candidates!(neighbourhood(s), x1, E1, j0, jm, t, R_partner)
+    ncand = collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
     ncand == 0 && return refused(s, ExchangeData(n1, 0, j0, m, 0.0))
     maxw, total = normalise_weights!(w.logweights, ncand)
     n2 = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
@@ -1724,8 +1724,8 @@ function propose!(move::Permute, s::System, ::Solo)
     logΣ = maxw + log(total)
 
     # Σ′(n₁): the exchange leaves the set of partners unchanged
-    E2 = chain_end(neighbourhood(s), n2, jm)
-    permute_reverse_weights!(neighbourhood(s), x1, E1, E2, n1, n2, j0, jm, t, ncand)
+    E2 = chain_end(s, n2, jm)
+    permute_reverse_weights!(s, x1, E1, E2, n1, n2, j0, jm, t, ncand)
     maxw′, total′ = normalise_weights!(w.logweights, ncand)
     logΣ′ = maxw′ + log(total′)
 
@@ -1738,7 +1738,7 @@ function propose!(move::Permute, s::System, ::Solo)
         force_change_placed(s, newA, n1, newB, n2, j0, 2:m)
     if interacting(s.interaction)
         centre = view(oldA, :, 1)
-        mark_near!(neighbourhood(s), centre, m, newA, oldA, newB, oldB)
+        mark_near!(s, centre, m, newA, oldA, newB, oldB)
         bead_terms!(s, newA, j0, m, 1)
         bead_terms!(s, newB, j0, m, 2)
         for i in 1:m
@@ -2071,7 +2071,7 @@ Pair action of the proposed links of `window` (columns 1..m+1) on the chain from
 function window_pair_action(s::System, window::AbstractMatrix{Float64}, p0::Int, j0::Int, m::Int)
     interacting(s.interaction) || return 0.0
     centre = view(window, :, 1)
-    mark_near!(neighbourhood(s), centre, m, window)
+    mark_near!(s, centre, m, window)
     bead_terms!(s, window, j0, m, 1)
     total = 0.0
     for i in 1:m
@@ -2234,7 +2234,7 @@ on, against the present particles, left in layer 1 of the trial buffer for `comm
 """
 function new_worldline_pair_action(s::System, window::AbstractMatrix{Float64}, j0::Int, m::Int)
     interacting(s.interaction) || return 0.0
-    mark_near!(neighbourhood(s), view(window, :, 1), m, window)
+    mark_near!(s, view(window, :, 1), m, window)
     bead_terms!(s, window, j0, m, 1)
     total = 0.0
     for i in 1:m
@@ -2608,19 +2608,19 @@ function propose!(move::Swap, s::System, ::Solo)
     # every particle other than the head's has a present path from slice j to its α (§12.3);
     # the candidates are those whose α lies within R of the head
     R_partner = partner_cutoff(s, t, move.cutoff)
-    ncand = collect_partner_candidates!(neighbourhood(s), xh, jm, t, R_partner, p, 0, 0)
+    ncand = collect_partner_candidates!(s, xh, jm, t, R_partner, p, 0, 0)
     ncand == 0 && return refused(s, SwapData(p, 0, j, m, g, 0.0))
     maxw, total = normalise_weights!(w.logweights, ncand)
     d = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
     logΣ = maxw + log(total)
 
     # the reverse chooses the old head, whose chain ends on α_d in the new configuration
-    xδ, Eα = view(s.r, :, j, d), chain_end(neighbourhood(s), d, jm)
+    xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
     squared_distance(xδ, Eα, s.L) <= R_partner * R_partner || return refused(s, SwapData(p, d, j, m, g, 0.0))
 
     # Σ′ around the new head δ, with the old head in slot 1
     @inbounds w.logweights[1] = free_log_propagator(s, xδ, Eα, t) # bounds: capacity ≥ N ≥ 2
-    ncand′ = collect_partner_candidates!(neighbourhood(s), xδ, jm, t, R_partner, d, p, 1)
+    ncand′ = collect_partner_candidates!(s, xδ, jm, t, R_partner, d, p, 1)
     maxw′, total′ = normalise_weights!(w.logweights, ncand′)
     logΣ′ = maxw′ + log(total′)
 
@@ -2630,7 +2630,7 @@ function propose!(move::Swap, s::System, ::Solo)
         force_change_placed(s, new, d, j, 2:m)
     if interacting(s.interaction)
         centre = view(old, :, 1)
-        mark_near!(neighbourhood(s), centre, m, new, old)
+        mark_near!(s, centre, m, new, old)
         bead_terms!(s, new, j, m, 1)
         for i in 1:m
             q, jj = chain_bead(s, d, j + i - 1)

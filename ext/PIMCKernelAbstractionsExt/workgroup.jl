@@ -239,7 +239,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
             if cached
                 if lane == 1
                     if use_cells
-                        PathIntegralMonteCarlo.mark_within!(PathIntegralMonteCarlo.neighbourhood(s), view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                        PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
                         n_raw = w.nnear[]
                     else
                         n_raw = N
@@ -249,7 +249,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
                         w.npartners[c] = 0
                         for k in 1:n_raw
                             q = use_cells ? w.near[k] : k
-                            (w.incycle[q] || PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p, q, δ)) && continue
+                            (w.incycle[q] || PathIntegralMonteCarlo.apart(s, p, q, δ)) && continue
                             w.npartners[c] += 1
                             w.partners[w.npartners[c], c] = q
                         end
@@ -260,7 +260,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
             elseif use_cells
                 c > 1 && @synchronize()
                 if lane == 1
-                    PathIntegralMonteCarlo.mark_within!(PathIntegralMonteCarlo.neighbourhood(s), view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                    PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
                 end
                 @synchronize()
                 n_cand = w.nnear[]
@@ -274,7 +274,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
                     k = (idx - 1) ÷ M + 1
                     j = idx - (k - 1) * M
                     q = cached ? w.partners[k, c] : (use_cells ? w.near[k] : k)
-                    !cached && (w.incycle[q] || PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p, q, δ)) && continue
+                    !cached && (w.incycle[q] || PathIntegralMonteCarlo.apart(s, p, q, δ)) && continue
                     if !(PathIntegralMonteCarlo.link_present(s, p, j) && PathIntegralMonteCarlo.link_present(s, q, j))
                         cached && (w.pair_trial[q, j, c] = 0.0)
                         continue
@@ -306,7 +306,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
-                PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p, q, ε) && continue
+                PathIntegralMonteCarlo.apart(s, p, q, ε) && continue
                 c′, e′ = c + 1, e == ncycle ? 1 : e + 1
                 if cached && lane == 1
                     w.npartners[c] += 1
@@ -432,7 +432,7 @@ end
     ) where {W}
     PathIntegralMonteCarlo.interacting(s.interaction) || return 0.0
     if wg.lane == 1
-        PathIntegralMonteCarlo.mark_near!(PathIntegralMonteCarlo.neighbourhood(s), view(window, :, 1), m, window)
+        PathIntegralMonteCarlo.mark_near!(s, view(window, :, 1), m, window)
     end
     @synchronize()
     return wg_window_pairs!(s, window, p0, j0, m, skip_self, false, wg)
@@ -467,7 +467,7 @@ function attempt_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch{W}) wher
             lr = PathIntegralMonteCarlo.interior_potential_change!(w.pot_a, s, new, p0, j0, m) +
                 PathIntegralMonteCarlo.force_change_placed(s, new, p0, j0, 2:m)
             if PathIntegralMonteCarlo.interacting(s.interaction)
-                PathIntegralMonteCarlo.mark_near!(PathIntegralMonteCarlo.neighbourhood(s), view(old, :, 1), m, new, old)
+                PathIntegralMonteCarlo.mark_near!(s, view(old, :, 1), m, new, old)
             end
         else
             PathIntegralMonteCarlo.record!(move.stats, false)
@@ -514,7 +514,7 @@ function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W
     jm = j0 + m
     t = m * s.τ
     x1 = view(s.r, :, j0, n1)
-    E1 = PathIntegralMonteCarlo.chain_end(PathIntegralMonteCarlo.neighbourhood(s), n1, jm)
+    E1 = PathIntegralMonteCarlo.chain_end(s, n1, jm)
 
     R_partner = PathIntegralMonteCarlo.partner_cutoff(s, t, move.cutoff)
     n2 = 0
@@ -523,7 +523,7 @@ function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W
     ncand = 0
     if lane == 1
         if PathIntegralMonteCarlo.squared_distance(x1, E1, s.L) <= R_partner * R_partner
-            ncand = PathIntegralMonteCarlo.collect_permute_candidates!(PathIntegralMonteCarlo.neighbourhood(s), x1, E1, j0, jm, t, R_partner)
+            ncand = PathIntegralMonteCarlo.collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
         end
         ncand == 0 && PathIntegralMonteCarlo.record!(move.stats, false)
     end
@@ -538,7 +538,7 @@ function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W
             PathIntegralMonteCarlo.record!(move.stats, false)
         else
             PathIntegralMonteCarlo.permute_reverse_weights!(
-                PathIntegralMonteCarlo.neighbourhood(s), x1, E1, PathIntegralMonteCarlo.chain_end(PathIntegralMonteCarlo.neighbourhood(s), n2, jm), n1, n2, j0, jm, t, ncand,
+                s, x1, E1, PathIntegralMonteCarlo.chain_end(s, n2, jm), n1, n2, j0, jm, t, ncand,
             )
         end
     end
@@ -559,7 +559,7 @@ function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W
             PathIntegralMonteCarlo.interior_potential_change!(w.pot_b, s, newB, n2, j0, m) +
             PathIntegralMonteCarlo.force_change_placed(s, newA, n1, newB, n2, j0, 2:m)
         if PathIntegralMonteCarlo.interacting(s.interaction)
-            PathIntegralMonteCarlo.mark_near!(PathIntegralMonteCarlo.neighbourhood(s), view(oldA, :, 1), m, newA, oldA, newB, oldB)
+            PathIntegralMonteCarlo.mark_near!(s, view(oldA, :, 1), m, newA, oldA, newB, oldB)
             cached = PathIntegralMonteCarlo.pair_cached(s)
             # bounds: i ∈ 1:m on bridge_a, bridge_b, pair_mutual
             @inbounds for i in 1:m
@@ -671,7 +671,7 @@ function wg_cached_window_action(s, p0::Int, j0::Int, m::Int, wg::WorkgroupScrat
             # bounds: p0 ∈ 1:N on s.next
             p_seg, j_start, m_seg = seg == 1 ? (p0, j0, m1) : (@inbounds(s.next[p0]), 1, m - m1)
             if lane == 1
-                PathIntegralMonteCarlo.mark_within!(PathIntegralMonteCarlo.neighbourhood(s), view(s.r, :, jc, p_seg), s.radius[p_seg])
+                PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p_seg), s.radius[p_seg])
             end
             @synchronize()
             nnear = w.nnear[]
@@ -991,7 +991,7 @@ function attempt_wg!(move::Swap, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
 
     ncand = 0
     if lane == 1
-        ncand = PathIntegralMonteCarlo.collect_partner_candidates!(PathIntegralMonteCarlo.neighbourhood(s), xh, jm, t, R_partner, p, 0, 0)
+        ncand = PathIntegralMonteCarlo.collect_partner_candidates!(s, xh, jm, t, R_partner, p, 0, 0)
         ncand == 0 && PathIntegralMonteCarlo.record!(move.stats, false)
     end
     ncand = lane_broadcast(wg, ncand)
@@ -1004,10 +1004,10 @@ function attempt_wg!(move::Swap, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
     if lane == 1
         idx = PathIntegralMonteCarlo.draw_categorical(s.rng, w.logweights, ncand, total)
         @inbounds d_cand = w.cycle[idx] # bounds: idx ∈ 1:ncand
-        xδ, Eα = view(s.r, :, j, d_cand), PathIntegralMonteCarlo.chain_end(PathIntegralMonteCarlo.neighbourhood(s), d_cand, jm)
+        xδ, Eα = view(s.r, :, j, d_cand), PathIntegralMonteCarlo.chain_end(s, d_cand, jm)
         if PathIntegralMonteCarlo.squared_distance(xδ, Eα, s.L) <= R_partner * R_partner
             @inbounds w.logweights[1] = PathIntegralMonteCarlo.free_log_propagator(s, xδ, Eα, t) # bounds: N ≥ 2
-            ncand′ = PathIntegralMonteCarlo.collect_partner_candidates!(PathIntegralMonteCarlo.neighbourhood(s), xδ, jm, t, R_partner, d_cand, p, 1)
+            ncand′ = PathIntegralMonteCarlo.collect_partner_candidates!(s, xδ, jm, t, R_partner, d_cand, p, 1)
             d = d_cand
         else
             PathIntegralMonteCarlo.record!(move.stats, false)
@@ -1027,7 +1027,7 @@ function attempt_wg!(move::Swap, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
         lr = logΣ - logΣ′ + PathIntegralMonteCarlo.interior_potential_change!(w.pot_a, s, new, d, j, m) +
             PathIntegralMonteCarlo.force_change_placed(s, new, d, j, 2:m)
         if PathIntegralMonteCarlo.interacting(s.interaction)
-            PathIntegralMonteCarlo.mark_near!(PathIntegralMonteCarlo.neighbourhood(s), view(old, :, 1), m, new, old)
+            PathIntegralMonteCarlo.mark_near!(s, view(old, :, 1), m, new, old)
         end
     end
     logratio = lane_broadcast(wg, lr)
@@ -1122,7 +1122,7 @@ function wg_eval_multitry_batch!(
             if use_cells
                 c > 1 && @synchronize()
                 if lane == 1
-                    PathIntegralMonteCarlo.mark_within!(PathIntegralMonteCarlo.neighbourhood(s), view(s.r, :, jc, p), nextfloat(s.radius[p] + δ_bound_max))
+                    PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ_bound_max))
                 end
                 @synchronize()
                 n_cand = w.nnear[]
@@ -1136,7 +1136,7 @@ function wg_eval_multitry_batch!(
                     k = (idx - 1) ÷ M + 1
                     j = idx - (k - 1) * M
                     q = use_cells ? w.near[k] : k
-                    (w.incycle[q] || PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p, q, δ_bound_t)) && continue
+                    (w.incycle[q] || PathIntegralMonteCarlo.apart(s, p, q, δ_bound_t)) && continue
                     present = !open || (PathIntegralMonteCarlo.link_present(s, p, j) && PathIntegralMonteCarlo.link_present(s, q, j))
                     present || continue
                     p′, j′ = PathIntegralMonteCarlo.successor(s, p, j)
@@ -1161,7 +1161,7 @@ function wg_eval_multitry_batch!(
                 p = w.cycle[c]
                 for e in (c + 1):ncycle
                     q = w.cycle[e]
-                    PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p, q, ε) && continue
+                    PathIntegralMonteCarlo.apart(s, p, q, ε) && continue
                     for j in sub:g:M
                         present = !open || (PathIntegralMonteCarlo.link_present(s, p, j) && PathIntegralMonteCarlo.link_present(s, q, j))
                         present || continue
@@ -1465,7 +1465,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
                 @synchronize()
                 if lane == 1
                     @inbounds for c in 1:ncycle # bounds: c ∈ 1:ncycle ≤ N
-                        PathIntegralMonteCarlo.refresh_bounds!(PathIntegralMonteCarlo.neighbourhood(s), w.cycle[c])
+                        PathIntegralMonteCarlo.refresh_bounds!(s, w.cycle[c])
                     end
                 end
             end
@@ -1533,7 +1533,7 @@ end
         u = lane_broadcast(wg, u, 1)
         select_and_step_wg!(moves, cumulative, u, s, tune, wg)
         # the step ends in a barrier, and the broadcast of the next step publishes what lane 1 stores
-        lane == 1 && PathIntegralMonteCarlo.refit_cells!(PathIntegralMonteCarlo.neighbourhood(s))
+        lane == 1 && PathIntegralMonteCarlo.refit_cells!(s)
     end
 end
 
@@ -1574,7 +1574,7 @@ end
         @inbounds for idx in lane:W:halfN
             p1 = idx
             for q in (p1 + 1):N
-                PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p1, q, 0.0) && continue
+                PathIntegralMonteCarlo.apart(s, p1, q, 0.0) && continue
                 for j in 1:M
                     local_pair += PathIntegralMonteCarlo.link_action_derivative(s, p1, q, j)
                 end
@@ -1582,7 +1582,7 @@ end
             p2 = N - idx
             if p2 > p1
                 for q in (p2 + 1):N
-                    PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p2, q, 0.0) && continue
+                    PathIntegralMonteCarlo.apart(s, p2, q, 0.0) && continue
                     for j in 1:M
                         local_pair += PathIntegralMonteCarlo.link_action_derivative(s, p2, q, j)
                     end
@@ -1662,7 +1662,7 @@ end
                 p > 1 && @synchronize()
                 if lane == 1
                     # bounds: p ∈ 1:N, jc ∈ 1:M under the System shape invariant
-                    @inbounds PathIntegralMonteCarlo.mark_within!(PathIntegralMonteCarlo.neighbourhood(s), view(s.r, :, jc, p), s.radius[p])
+                    @inbounds PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), s.radius[p])
                 end
                 @synchronize()
                 n_cand = s.work.nnear[]
@@ -1685,7 +1685,7 @@ end
                     k = (idx - 1) ÷ M
                     j = idx - k * M
                     q = p + 1 + k
-                    PathIntegralMonteCarlo.apart(PathIntegralMonteCarlo.neighbourhood(s), p, q, 0.0) && continue
+                    PathIntegralMonteCarlo.apart(s, p, q, 0.0) && continue
                     local_pair += PathIntegralMonteCarlo.centroid_pair_virial_term(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ, PathIntegralMonteCarlo.slice_position_weight(s, j))
                 end
             end
@@ -1828,7 +1828,7 @@ end
                             # bounds: p ∈ 1:N on s.radius, iscratch has 1 entry
                             @inbounds begin
                                 kp = floor(Int, (rmax_pad + s.radius[p] + max_rad) * inv_c_pad) + 1
-                                iscratch[1] = PathIntegralMonteCarlo.collect_pairs_within_cells!(PathIntegralMonteCarlo.neighbourhood(s), p, o.rmax, kp)
+                                iscratch[1] = PathIntegralMonteCarlo.collect_pairs_within_cells!(s, p, o.rmax, kp)
                             end
                         end
                         @synchronize()

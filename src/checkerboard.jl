@@ -1549,7 +1549,7 @@ function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     need_sys_cells = any(o -> !is_checkerboard_parallel(o) || o isa PairCorrelation, b.observables)
     for c in 1:R
         s = chain(b, c)
-        need_sys_cells && cells_active(s) && refresh_bounds_and_cells!(neighbourhood(s))
+        need_sys_cells && cells_active(s) && refresh_bounds_and_cells!(s)
         cb_observe_host_tuple!(chain_observables(b, c), s, cb, c, Val(D))
     end
     return nothing

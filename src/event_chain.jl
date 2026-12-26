@@ -126,7 +126,7 @@ end
 # along the ray e_α. Only called when `pruned(s)` is true.
 @inline function transverse_apart(s::System, p::Int, q::Int, α::Int, jc::Int, invL::Float64)
     gap = centre_transverse_distance(s, p, q, α, jc, invL) - s.radius[p] - s.radius[q]
-    return beyond_range(neighbourhood(s), gap)
+    return beyond_range(s, gap)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1192,7 +1192,7 @@ function ec_find_partner(
 
     # the decision of this search, at the moment of the query (the moves of a chain can spill a
     # worldline from its cell): the slab window along the move, or the scan
-    k_perp = query_window(neighbourhood(s), view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9), QueryKind.Slab)
+    k_perp = query_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9), QueryKind.Slab)
     slabs = k_perp > 0
     ms = 0:0
     w_cell = 0.0
@@ -1258,7 +1258,7 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
     ncycle = collect_cycle!(w, s, Int(p), true)
     sgn = direction > 0 ? 1 : -1
     reach = s.radius[p] + interaction_range(s.interaction) * (1 + 1.0e-9)
-    k_perp = query_window(neighbourhood(s), view(s.r, :, jc, p), reach, QueryKind.Slab)
+    k_perp = query_window(s, view(s.r, :, jc, p), reach, QueryKind.Slab)
     out = Int[]
     if k_perp > 0
         cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, Int(p), jc, reach)
@@ -1287,7 +1287,7 @@ end
 
 function ec_zero_old_pairs!(s::System, p::Int)
     if pruned(s)
-        mark_within!(neighbourhood(s), view(s.r, :, centre_slice(s), p), s.radius[p])
+        mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
         return clear_particle_pairs!(s, p, view(s.work.near, 1:s.work.nnear[]))
     end
     return clear_particle_pairs!(s, p, 1:nparticles(s))
@@ -1295,7 +1295,7 @@ end
 
 function ec_fill_new_pairs!(s::System, p::Int)
     if pruned(s)
-        mark_within!(neighbourhood(s), view(s.r, :, centre_slice(s), p), s.radius[p])
+        mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
         return refresh_particle_pairs!(s, p, view(s.work.near, 1:s.work.nnear[]))
     end
     return refresh_particle_pairs!(s, p, 1:nparticles(s))
