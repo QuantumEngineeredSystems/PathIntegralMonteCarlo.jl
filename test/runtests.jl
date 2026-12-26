@@ -16,5 +16,32 @@ excluded = include_gpu ? ("helpers/", "quality/", "trim/") : ("helpers/", "quali
 filter!(((name, _),) -> !any(dir -> startswith(name, dir), excluded), testsuite)
 
 pull_records = mktempdir()
-runtests(PathIntegralMonteCarlo, ARGS; testsuite, exeflags = ["-O1"], env = ["PIMC_TEST_PULLS" => pull_records])
+
+# The files that compile PoCL kernels run on workers without forced bounds checks
+# (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md). `Pkg.test`
+# passes `--check-bounds=yes`, which turns every array access of the one inlined workgroup kernel
+# into an exception site (24.8k instructions grow to 164.8k) and PoCL compiles that superlinearly:
+# about ten minutes of CI per run. A file is selected by what it uses, the KernelAbstractions CPU
+# backend, or by a line `# pocl-kernels` when a helper brings the backend in; a line
+# `# bounds-checked` keeps a file that uses the backend on the checked workers.
+const KERNEL_FILE = r"KernelAbstractions\.CPU\(\)|\bCPU\(\)|POCLBackend|^#\s*pocl-kernels"m
+const CHECKED_FILE = r"^#\s*bounds-checked"m
+function compiles_pocl_kernels(name)
+    startswith(name, "gpu/") && return false # the Kernels workflow owns the checked runs of test/gpu
+    text = read(joinpath(@__DIR__, name * ".jl"), String)
+    return occursin(KERNEL_FILE, text) && !occursin(CHECKED_FILE, text)
+end
+
+args = parse_args(ARGS)
+filter_tests!(testsuite, args)
+worker_flags = ["-O1", "--check-bounds=auto"]
+worker_env = ["PIMC_TEST_PULLS" => pull_records]
+if any(compiles_pocl_kernels, keys(testsuite))
+    # one precompilation of the unchecked flavour, before the workers load the packages
+    project = Base.active_project()
+    run(`$(Base.julia_cmd()) --check-bounds=auto --startup-file=no --project=$project -e "using Pkg; Pkg.precompile()"`)
+end
+test_worker(name) = compiles_pocl_kernels(name) ? addworker(; exeflags = worker_flags, env = worker_env) : nothing
+
+runtests(PathIntegralMonteCarlo, args; testsuite, test_worker, exeflags = ["-O1"], env = worker_env)
 test_recorded_pulls(pull_records)
