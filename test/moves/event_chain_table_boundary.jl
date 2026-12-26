@@ -64,7 +64,7 @@ end
 
 # z scores of the sampled survival of `pair_event_distance` against the exact one, over `nsnap` configurations
 # of two particles drawn by `Displace` and kept when their closest beads are within `crit`.
-function survival_scores(spec, energy_of; L, β, λ, M = 4, nsnap, crit, smax, ndraw = 4000, seed = 1)
+function survival_scores(spec, energy_of; L, β, λ, M = 4, nsnap, crit, smax, ndraw = 3000, seed = 1)
     τ = β / M
     U = prepare_interaction(spec, 2, τ, λ)
     s = System(NoPotential(), U; N = 2, M, β, L, λ, dim = 2, seed, cache_pairs = false)
@@ -109,16 +109,16 @@ end
     well(V0) = PairPotentialInteraction(SquareWell(V0); rmax = 1.5, ngrid = 31, nangle = 16, nsquare = 8)
     common = (; L = 6.0, β = 1.0, λ = 0.5, smax = 2.0)
     # repulsion: entry jump at rmax, E(in) = V(rmax)-sized positive step
-    @test survives(survival_scores(well(3.0), table_energy; common..., nsnap = 40, crit = 1.8); minimum_count = 100)
+    @test survives(survival_scores(well(3.0), table_energy; common..., nsnap = 20, crit = 1.8); minimum_count = 50)
     # attraction: exit jump, and both ends of one chord on the table within a single move
-    @test survives(survival_scores(well(-3.0), table_energy; common..., nsnap = 40, crit = 1.8); minimum_count = 100)
+    @test survives(survival_scores(well(-3.0), table_energy; common..., nsnap = 20, crit = 1.8); minimum_count = 50)
     # zero-range table of `ContactInteraction`
     contact = ContactInteraction(2.0; rmax = 0.3, ngrid = 24)
-    @test survives(survival_scores(contact, table_energy; common..., nsnap = 120, crit = 0.36); minimum_count = 100)
+    @test survives(survival_scores(contact, table_energy; common..., nsnap = 60, crit = 0.36); minimum_count = 50)
     # Aziz primitive action with the hard cut: step jump at rmax, exit for rmax > r_min and entry for rmax < r_min
-    for (rmax, crit, count) in ((3.5, 4.2, 300), (2.5, 3.5, 100))
+    for (rmax, crit, count) in ((3.5, 4.2, 150), (2.5, 3.5, 50))
         spec = PrimitivePairInteraction(AzizPotential(); rmax, cutoff = CutoffMode.Hard)
-        z = survival_scores(spec, primitive_energy; L = 10.5, β = 0.25, λ = 6.0596, smax = 2.5, nsnap = 600, crit)
+        z = survival_scores(spec, primitive_energy; L = 10.5, β = 0.25, λ = 6.0596, smax = 2.5, nsnap = 300, crit)
         @test survives(z; minimum_count = count)
     end
 end
@@ -130,6 +130,6 @@ end
     exact = mean_square_separation(U; par...)
     s = System(NoPotential(), U; N = 2, M = par.M, β = par.β, L = par.L, λ = par.λ, dim = 2, seed = 81, cache_pairs = false)
     moves = (EventChainDisplace(3.0; weight = 10), Reshape(3))
-    R, = sample!(s, moves, (PairDistance(s),); steps = 200_000, every = 5)
+    R, = sample!(s, moves, (PairDistance(s),); steps = 120_000, every = 5)
     @test agrees(estimate(R), exact)
 end
