@@ -2036,8 +2036,8 @@ function check_tuned(move::OpenClose)
     )
 end
 
-"""Largest gap m̄ of the worms that `move` opens in `s`: its `slices`, at most M - 1."""
-largest_gap(move::OpenClose, s::System) = clamp(move.slices, 1, s.M - 1)
+"""Largest gap m̄ of the worms that `move` opens in `s`, a `System` or its `SystemFacts`: its `slices`, at most M - 1."""
+largest_gap(move::OpenClose, s) = clamp(move.slices, 1, s.M - 1)
 
 """
 ln[ρ_T(h, t; gτ)/(C(n) n M m̄)], the close acceptance factor, with logρ the exponent of the

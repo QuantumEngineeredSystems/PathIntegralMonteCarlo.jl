@@ -776,7 +776,7 @@ interaction_range(U::PairPotentialPropagator) = U.dim == 1 && U.grid.a > 0 ? Inf
 potential_range(U::PairPotentialPropagator) = U.rmax
 core_radius(U::PairPotentialPropagator) = U.grid.a
 
-function check_virial_boundary(U::PairPotentialPropagator)
+function virial_boundary_jump(U::PairPotentialPropagator)
     g = U.grid
     n = size(U.action, 2)
     max_jump = 0.0
@@ -789,14 +789,7 @@ function check_virial_boundary(U::PairPotentialPropagator)
         jump = abs(u_edge) * exp(-(U.rmax - ri)^2 / (4 * g.σ))
         jump > max_jump && (max_jump = jump)
     end
-    max_jump <= VIRIAL_BOUNDARY_TOL || throw(
-        ArgumentError(
-            "PairPotentialPropagator has a discontinuity of $max_jump at rmax = $(U.rmax) " *
-                "(limit $VIRIAL_BOUNDARY_TOL), which would bias virial estimators; " *
-                "use cutoff = CutoffMode.ShiftedForce or increase rmax so the pair action vanishes at the table boundary",
-        ),
-    )
-    return nothing
+    return max_jump
 end
 
 function prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, λ::Float64)

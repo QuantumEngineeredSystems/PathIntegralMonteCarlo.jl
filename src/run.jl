@@ -31,27 +31,27 @@ function cumulative_weights(moves::Tuple)
 end
 
 # Whether a move acts in the current sector; otherwise every step of the run would be skipped.
-acts(::Tuple{}, ::System) = false
-acts(moves::Tuple, s::System) = is_applicable(first(moves), sector(s)) || acts(Base.tail(moves), s)
+acts(::Tuple{}, ::Sector.T) = false
+acts(moves::Tuple, current::Sector.T) = is_applicable(first(moves), current) || acts(Base.tail(moves), current)
 
-function check_sector(s::System, moves::Tuple)
-    acts(moves, s) || throw(ArgumentError("no move acts in the current sector; an open worm needs a move other than Permute, a closed configuration a move other than AdvanceRecede and Swap"))
+function check_sector(f::SystemFacts, moves::Tuple)
+    acts(moves, f.sector) || throw(ArgumentError("no move acts in the current sector; an open worm needs a move other than Permute, a closed configuration a move other than AdvanceRecede and Swap"))
     return nothing
 end
 
 # A grand-canonical system thermalised without OpenClose would keep its initial N, so its
 # ensemble would never be reached. `measure!` accepts any moves: a move alone is one
 # component of the mixture, which leaves the ensemble invariant.
-function check_ensemble(s::System, moves::Tuple)
-    fixed_particle_number(s) || any(m -> m isa OpenClose, moves) ||
+function check_ensemble(f::SystemFacts, moves::Tuple)
+    f.canonical || any(m -> m isa OpenClose, moves) ||
         throw(ArgumentError("a grand-canonical system is thermalised with OpenClose, which inserts and removes worldlines; without it N would stay at its initial value"))
     return nothing
 end
 
-check_all(::Tuple{}, ::System, ::Tuple) = nothing
-function check_all(observables::Tuple, s::System, moves::Tuple)
-    check_observable(first(observables), s, moves)
-    return check_all(Base.tail(observables), s, moves)
+check_all(::Tuple{}, ::SystemFacts, ::Tuple) = nothing
+function check_all(observables::Tuple, f::SystemFacts, moves::Tuple)
+    check_observable(first(observables), f, moves)
+    return check_all(Base.tail(observables), f, moves)
 end
 
 settle_all!(::Tuple{}) = nothing
@@ -94,29 +94,33 @@ function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observab
     return nothing
 end
 
-check_move(::AbstractMove, ::System) = nothing
+check_move(::AbstractMove, ::SystemFacts) = nothing
 
-check_moves_all(::Tuple{}, ::System) = nothing
-function check_moves_all(moves::Tuple, s::System)
-    check_move(first(moves), s)
-    return check_moves_all(Base.tail(moves), s)
+check_moves_all(::Tuple{}, ::SystemFacts) = nothing
+function check_moves_all(moves::Tuple, f::SystemFacts)
+    check_move(first(moves), f)
+    return check_moves_all(Base.tail(moves), f)
 end
 
 # The cumulative weights of `moves`, after the checks that `thermalise!` makes before it runs.
-function check_thermalise(s::System, moves::Tuple)
+# The checks read the facts of `s` (`SystemFacts`), so that only this line is compiled for each
+# type of system.
+check_thermalise(s::System, moves::Tuple) = check_thermalise(SystemFacts(s), moves)
+function check_thermalise(f::SystemFacts, moves::Tuple)
     cumulative = cumulative_weights(moves)
-    check_moves_all(moves, s)
-    check_sector(s, moves)
-    check_ensemble(s, moves)
+    check_moves_all(moves, f)
+    check_sector(f, moves)
+    check_ensemble(f, moves)
     return cumulative
 end
 
 # The cumulative weights of `moves`, after the checks that `measure!` makes before it runs.
-function check_measure(s::System, moves::Tuple, observables::Tuple)
+check_measure(s::System, moves::Tuple, observables::Tuple) = check_measure(SystemFacts(s), moves, observables)
+function check_measure(f::SystemFacts, moves::Tuple, observables::Tuple)
     cumulative = cumulative_weights(moves)
-    check_moves_all(moves, s)
-    check_all(observables, s, moves)
-    check_sector(s, moves)
+    check_moves_all(moves, f)
+    check_all(observables, f, moves)
+    check_sector(f, moves)
     check_tuned_all(moves)
     return cumulative
 end
