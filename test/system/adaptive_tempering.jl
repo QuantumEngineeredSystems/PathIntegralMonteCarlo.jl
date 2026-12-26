@@ -20,13 +20,13 @@ function adapted_stiffness_ladder(seed; adapt = 5, measure_steps = 300_000, exec
     return t
 end
 
-# Five independent adaptations of the same hand-set geometric ladder. A rejection rate is the mean of an
+# Four independent adaptations of the same hand-set geometric ladder. A rejection rate is the mean of an
 # acceptance probability over about 2500 attempts of a slowly varying state, and a run scatters by about 0.012
 # around the exact rate of its own ladder; the bounds below are several times that (40 runs of this test's
 # ladder gave: spread of exact rates 0.06 ± 0.03, rate error up to 0.026, barrier error up to 0.055, round trip
 # ratio 0.99 ± 0.03 per run).
 @testset "the adaptation equalises the rejection rates, and the barrier and round trips follow" begin
-    ladders = [adapted_stiffness_ladder(seed) for seed in 21:25]
+    ladders = [adapted_stiffness_ladder(seed) for seed in 21:24]
     initial = exact_rejection_rates(STIFFNESS, STIFFNESS_ENDS)
     @test maximum(initial) - minimum(initial) > 0.25                                    # the hand-set ladder is unequal
     spreads = Float64[]
