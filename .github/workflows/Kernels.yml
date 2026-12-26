@@ -1,7 +1,7 @@
 name: Kernels
 # The kernel tests of test/gpu on the KernelAbstractions CPU backend (PoCL): the chains of the
 # device kernels against the host loop. The default suite leaves this directory out. It takes
-# two hours on a hosted runner, so it runs on main for every change of the package (a change of
+# about 20 minutes on a hosted runner, so it runs on main for every change of the package (a change of
 # src/ can break a kernel without touching ext/), and on a pull request only when the
 # extension or these tests change.
 on:
@@ -28,7 +28,7 @@ jobs:
   kernels:
     name: Kernels on the CPU backend
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 60
     env:
       POCL_MAX_PTHREAD_COUNT: 1
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
