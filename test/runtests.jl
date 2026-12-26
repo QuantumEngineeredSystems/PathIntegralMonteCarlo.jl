@@ -7,7 +7,7 @@
 # the pulls of all files are tested together once the files have passed
 # (docs/architecture/decisions/0036-combined-pull-test.md).
 #
-# CI splits the suite over jobs by directory (docs/architecture/decisions/0144-*.md): with
+# CI splits the suite over jobs by directory (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md): with
 # `PIMC_TEST_GROUP` set to `moves` or `system` the run keeps the files of that directory, with
 # `other` the files of every other directory. A run with `PIMC_TEST_PULLS` set records its pulls
 # there and leaves the combined test to whoever set it, the job that combines the pulls of all

@@ -26,7 +26,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.sha }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
-  # The suite in three jobs by directory (docs/architecture/decisions/0144-*.md): one job of
+  # The suite in three jobs by directory (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md): one job of
   # four workers takes about 4000 worker seconds, three take about 1500 each.
   test:
     name: Julia ${{ matrix.version }} (${{ matrix.group }})
@@ -52,7 +52,7 @@ jobs:
         with:
           version: ${{ matrix.version }}
       # The depot without the registry. Pull requests restore the cache of main and save only
-      # when nothing was restored; main saves after every run (docs/architecture/decisions/0144-*.md).
+      # when nothing was restored; main saves after every run (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
       # One cache per group: each holds the test durations of its own files, by which the runner
       # orders them.
       - uses: actions/cache/restore@v6
