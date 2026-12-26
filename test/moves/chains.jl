@@ -3,7 +3,7 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths
+using PathIntegralMonteCarlo: pool!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths
 using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
@@ -193,6 +193,21 @@ end
         # the six chains of nine hundred samples: one more call of the same length adds six chains' worth
         more = calls_on(executor, (3_000, 3_000, 3_000, 3_000))
         @test sample_count(more[1]) == 6 * 1200
+        # chain i starts with 100 i samples: a batch that starts a chain from another, or stores it back to another, changes the total
+        s = pair_system(10)
+        moves = (Displace(1.0), Reshape(5))
+        o = (ThermodynamicEnergy(s),)
+        for i in 1:6
+            one = Replicas(s, moves; count = 1, executor = SerialEx())
+            pre = (ThermodynamicEnergy(s),)
+            measure!(one, pre; steps = 1_000i, executor = SerialEx())
+            pool!(o, pre)
+        end
+        r = Replicas(s, moves; count = 6, executor)
+        thermalise!(r; steps = 500, executor)
+        measure!(r, o; steps = 3_000, executor)
+        @test sample_count(o[1]) == 6 * 300 + 100 * sum(1:6)
+        @test replica_error(o[1]) > 0
     end
 end
 

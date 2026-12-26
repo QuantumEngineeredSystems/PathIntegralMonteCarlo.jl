@@ -3,7 +3,7 @@
 # agreement with HostLoop, positive swap rates and round trips, configuration invariants across
 # Primitive and TakahashiImada actions, and boundary ArgumentError checks.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants, pool!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "4-temperature harmonic-pair ladder matches exact finite-M energies" begin
@@ -52,6 +52,17 @@ end
     obs = [(ThermodynamicEnergy(s),) for _ in eachindex(betas)]
     measure!(tb, obs; steps = 4_000, every = 10, swap_every = 20, executor = ex)
     measure!(tb, obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)
+    # chain l of temperature k starts with 10 l samples: a ladder that starts from, or stores into, another chain changes the total
+    pre_obs = [(ThermodynamicEnergy(s),) for _ in eachindex(betas)]
+    for l in 1:L, k in eachindex(betas)
+        pre = (ThermodynamicEnergy(s),)
+        measure!(Replicas(s, moves; count = 1, executor = SerialEx()), pre; steps = 100l, every = 10, executor = SerialEx())
+        pool!(pre_obs[k], pre)
+    end
+    measure!(tb, pre_obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)
+    for k in eachindex(betas)
+        @test sample_count(pre_obs[k][1]) == L * 200 + 10 * sum(1:L)
+    end
     for (k, β) in enumerate(betas)
         @test sample_count(obs[k][1]) == L * 600
         @test estimate(obs[k][1]).slow_levels > 0
