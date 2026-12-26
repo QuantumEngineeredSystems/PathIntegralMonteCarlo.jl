@@ -8,7 +8,28 @@ Status: accepted
 
 ## Decision
 
-**The schedule is opt-in and says what it optimises.** `thermalise!(...; adapt = A)` moves the interior points to equal rejection rates. The default `adapt = 0` leaves the points where the user put them and changes nothing. The schedule maximises the DEO round trip rate, and that rate assumes the rung at the end of the ladder draws independent exact samples between swap rounds. A PIMC rung is a Markov chain, so its hot end does not, and the round trips need not limit the error of the cold rung. @@TABLE@@ The docstring of `thermalise!`, §21 and this record state the assumption. What a user should minimise is the cost of the cold rung (#387, open); until that is settled the schedule is a tool to compare against equal spacing, not a default.
+**The schedule is opt-in and says what it optimises.** `thermalise!(...; adapt = A)` moves the interior points to equal rejection rates. The default `adapt = 0` leaves the points where the user put them and changes nothing. The schedule maximises the DEO round trip rate, and that rate assumes the rung at the end of the ladder draws independent exact samples between swap rounds. A PIMC rung is a Markov chain, so its hot end does not, and the round trips need not limit the error of the cold rung. 
+
+Measured (`julia --project=test benchmark/tempering_ladder.jl cold 32 T M`, one particle in `StandingWaves([V0 => [π], 2.0 => [π/4]])`, L = 4, M = 32, 32 seeds, T thermalisation and M measurement steps, K rungs with fixed end points, error σ the scatter of the cold-rung energy over seeds, cost σ²·wall of thermalisation plus measurement in units of 10⁻³ (energy² · s); the scatter of a σ² from 32 seeds is about 25 %):
+
+| ladder (hand-set) | T, M | σ²·wall hand-set | σ²·wall adapted | adapted / hand-set | round trips hand-set → adapted |
+|---|---|---|---|---|---|
+| depth V0 0 to 40, K = 8, equal | 8k, 40k | 1.9 | 2.5 | 1.33 | 256 → 245 |
+| | 40k, 100k | 1.6 | 2.2 | 1.32 | 767 → 682 |
+| | 40k, 400k | 1.95 | 1.5 | 0.77 | 2417 → 2381 |
+| β 0.1 to 1, K = 6, equal | 8k, 40k | 10.8 | 3.9 | 0.36 | 4.5 → 63 |
+| | 40k, 100k | 14.0 | 3.2 | 0.23 | 21 → 180 |
+| | 40k, 400k | 9.6 | 3.8 | 0.40 | 73 → 637 |
+| β 0.05 to 2, K = 10, equal | 8k, 40k | 25.5 | 12.3 | 0.48 | 0 → 40 |
+| | 40k, 100k | 21.9 | 6.5 | 0.30 | 0 → 116 |
+| | 40k, 400k | 24.8 | 5.4 | 0.22 | 0 → 430 |
+| β 0.05 to 2, K = 10, geometric | 8k, 40k | 46.1 | 136 | 2.94 | 43 → 39 |
+| | 40k, 100k | 26.5 | 129 | 4.87 | 139 → 120 |
+| | 40k, 400k | 7.8 | 53.1 | 6.81 | 447 → 436 |
+
+The depth ladder range (V0 from 0 to 40 at β = 1) and the fourth, geometric case are choices of this record, the budgets are not the review's, and the loss of a factor eight that the review measured on the equally spaced β 0.05 to 2 ladder did not reproduce here: the schedule gained a factor two to five there, because the equal ladder has a bottleneck pair and makes no full round trip. What did reproduce is a loss. Started from the geometric ladder, which already makes 40 to 450 round trips, the schedule makes no more round trips and the cost is three to seven times worse, although its final ladder (β = 0.05, 0.07, 0.10, 0.14, 0.20, 0.30, 0.46, 0.70, 1.13, 2.0 at the longest budget) is within about 10 % of the geometric one in every rung. That small a move in the rung placement cannot account for it by the round trips, which are the same, so the cost of the cold rung is set by something the rejection rates do not measure, and we do not know what. The schedule gains where the hand-set ladder is poor (no round trips), is neutral or loses where it is not, and the rates it equalises do not tell the cases apart. This is the open question of #387.
+
+ The docstring of `thermalise!`, §21 and this record state the assumption. What a user should minimise is the cost of the cold rung (#387, open); until that is settled the schedule is a tool to compare against equal spacing, not a default.
 
 **One schedule map, independent of the coordinate.** `adapted_ladder(points, rejection)` (public) moves the interior points to equal rejection rates by inverting the cumulative barrier Λ_k = Σ_{i<k} r_i, interpolated linearly in the coordinate it is given (a ladder in β and in ln β give different iterates and one fixed point). It reads only the points and the rates, validates at the boundary (finite, strictly monotone points, rates in [0, 1]), and serves every ladder coordinate and both executors. The rates are `1 - mean(min(1, e^Δ))` over the attempts of each pair, which swaps already evaluate: no draw is added or reordered, so a run without adaptation is bit-identical to before.
 
