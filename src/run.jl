@@ -20,6 +20,8 @@ end
 
 weight(move::AbstractMove) = move.weight
 
+# The running sums of the weights of `moves`, the table from which `sweep!` picks a move in proportion
+# to its weight.
 function cumulative_weights(moves::Tuple)
     isempty(moves) && throw(ArgumentError("need at least one move"))
     # each OpenClose defines the G-sector constant C; two would define two targets
@@ -78,9 +80,15 @@ function observe_all!(observables::Tuple, s::System, current::Sector.T)
     return observe_all!(Base.tail(observables), s, current)
 end
 
+# The steps of `thermalise!` and `measure!` after their entry: `steps` moves picked by
+# `cumulative = cumulative_weights(moves)`, each observable sampled every `every` steps, the move sizes
+# tuned when `tune`. After each step `refit_cells!` stores again a worldline that a step spilled from a full
+# cell, so that the queries do not scan until the next call; every loop that steps a system does the same.
+# It makes no check and allocates nothing; the host loop of the chains of a batch runs this loop.
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
     for step in 1:steps
         select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
+        refit_cells!(s)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
     return nothing
@@ -131,10 +139,28 @@ as it was.
 """
 function thermalise!(s::System, moves::Tuple; steps::Integer)
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
-    cumulative = check_thermalise(s, moves)
+    check_thermalise(s, moves)
+    fit_cells!(s)
     resume_all!(moves)
-    probed = Int(steps) ÷ 2
-    sweep!(s, moves, cumulative, Int(steps) - probed, (), typemax(Int), true)
+    return thermalise_sweeps!(s, moves, Int(steps))
+end
+
+"""
+    thermalise_sweeps!(s, moves::Tuple, steps::Int)
+
+The steps of [`thermalise!`](@ref) after its entry, with the probe of the sampling interval: the loop
+that `test/quality/allocations.jl` proves allocation-free. It is the boundary that checks what the loop
+assumes: `thermalise!` validates `moves` against `s` (the moves, the sector and the ensemble), resumes the
+tuning and gives the cell list room (`fit_cells!`, which allocates when the grid grows; the loop places the
+worldlines again when a step spills one, without growing the arrays). Call this only with
+arguments that `thermalise!` accepts and after those two steps; otherwise the result is undefined (a move
+that does not apply to `s` samples a wrong distribution). It throws an `ArgumentError` only for `moves`
+that are empty or hold more than one [`OpenClose`](@ref). Returns `nothing`.
+"""
+function thermalise_sweeps!(s::System, moves::Tuple, steps::Int)
+    cumulative = cumulative_weights(moves)
+    probed = steps ÷ 2
+    sweep!(s, moves, cumulative, steps - probed, (), typemax(Int), true)
     sweep_length = sweep_steps(nparticles(s), s.M)
     probe = ThermodynamicEnergy(empty!(s.probe))
     sweep!(s, moves, cumulative, probed, (probe,), 4sweep_length, true)
@@ -275,9 +301,30 @@ measures, and it stops earlier at the first check where the rule's condition hol
 function measure!(s::System, moves::Tuple, observables::Tuple; steps::Integer, every::Integer = sampling_interval(s))
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
-    cumulative = check_measure(s, moves, observables)
-    return sweep!(s, moves, cumulative, Int(steps), observables, Int(every), false)
+    check_measure(s, moves, observables)
+    fit_cells!(s)
+    return measure_sweeps!(s, moves, observables, Int(steps), Int(every))
 end
+
+"""
+    measure_sweeps!(s, moves::Tuple, observables::Tuple, steps::Int, every::Int)
+    measure_sweeps!(s, moves::Tuple, observables, rule::Until, steps::Int, every::Int)
+
+The steps of [`measure!`](@ref) after its entry: `steps` moves at their frozen sizes with a sample of
+every observable each `every` steps, and with a rule, in chunks that stop at the first check where
+the rule holds. This is the loop that `test/quality/allocations.jl` proves allocation-free (the stopping rule
+`rule.done` is the caller's and is read between chunks). It is the boundary that checks what the loop
+assumes: `measure!` validates `moves` and `observables` against `s` (the moves, the observables, the sector
+and that every move is tuned) and gives the cell list room (`fit_cells!`, which allocates when the grid
+grows; the loop places the worldlines again when a step spills one, without growing the arrays). Call this only with arguments that `measure!` accepts (`every ≥ 1` among them: `every = 0`
+is a `DivideError`) and after the fit;
+otherwise the result is undefined (for example [`EventChainDisplace`](@ref) in an external potential samples
+a wrong distribution). It throws an `ArgumentError` only for `moves` that are empty or hold more than one
+[`OpenClose`](@ref). Returns `nothing`.
+"""
+measure_sweeps!(s::System, moves::Tuple, observables::Tuple, steps::Int, every::Int) =
+    sweep!(s, moves, cumulative_weights(moves), steps, observables, every, false)
+
 measure!(s::System, moves::Tuple, observables::NamedTuple; steps::Integer, every::Integer = sampling_interval(s)) =
     measure!(s, moves, values(observables); steps, every)
 
@@ -333,11 +380,18 @@ end
 function measure!(s::System, moves::Tuple, observables, rule::Until; steps::Integer, every::Integer = sampling_interval(s))
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
+    check_measure(s, moves, values(observables))
+    fit_cells!(s)
+    return measure_sweeps!(s, moves, observables, rule, Int(steps), Int(every))
+end
+
+function measure_sweeps!(s::System, moves::Tuple, observables, rule::Until, steps::Int, every::Int)
+    cumulative = cumulative_weights(moves)
     chunk = cld(rule.chunk, every) * every
     measured = 0
     while measured < steps
-        n = min(chunk, Int(steps) - measured)
-        measure!(s, moves, observables; steps = n, every)
+        n = min(chunk, steps - measured)
+        sweep!(s, moves, cumulative, n, values(observables), every, false)
         measured += n
         measured >= rule.min_steps && rule.done(observables) && return nothing
     end
@@ -361,8 +415,10 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
     cumulative = cumulative_weights(moves)
     any(m -> m isa OpenClose, moves) || throw(ArgumentError("only OpenClose changes the sector, and the moves hold none"))
     check_tuned_all(moves)
+    fit_cells!(s)
     for _ in 1:Int(max_steps)
         select_and_step!(moves, cumulative, uniform(s.choices), s, false, Solo())
+        refit_cells!(s)
         sector(s) == target && return nothing
     end
     error("the sector $target was not reached within $max_steps moves")

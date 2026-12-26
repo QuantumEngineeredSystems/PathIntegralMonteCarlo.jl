@@ -271,6 +271,7 @@ function PathIntegralMonteCarlo.run_tempering_thermalise!(t::Tempering, steps::I
     done = 0
     while done < steps
         chunk = min(swap_every, steps - done)
+        PathIntegralMonteCarlo.fit_cells!(s_self)
         PathIntegralMonteCarlo.sweep!(s_self, m_self, cumulative, chunk, (), typemax(Int), true)
         done += chunk
         if chunk == swap_every

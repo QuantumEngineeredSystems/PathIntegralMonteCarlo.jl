@@ -134,7 +134,8 @@ function coupled_potential_force_dot(s::System, j::Int)
 end
 
 # Coupled-force term Σ_j d_j (2 Σ_p F_{p,j} ⋅ ∂_θ F_{p,j}) on slice j for Parameter.Interaction:
-# Σ_p F_p ⋅ Σ_{q≠p} (∂_θ g_{pq}) r_{pq} = Σ_{p<q} (F_p - F_q) ⋅ r_{pq} (∂_θ g_{pq}).
+# Σ_p F_p ⋅ Σ_{q≠p} ∂_θ ∇U(r_{pq}) = Σ_{p<q} (F_p - F_q) ⋅ ∂_θ ∇U(r_{pq}), with the vector
+# gradient `pair_gradient_vec_parameter_derivative` of the interaction.
 function coupled_interaction_force_dot(s::System, j::Int)
     load_forces!(s, j)
     F = s.work.forces
@@ -142,13 +143,9 @@ function coupled_interaction_force_dot(s::System, j::Int)
     total = fold_interacting_pairs(s, 0.0) do acc, p, q
         # bounds: p, q ∈ 1:n ≤ capacity and j ∈ 1:M under the System shape invariant
         @inbounds begin
-            rr, rF = 0.0, 0.0
-            for d in 1:dim
-                Δ = min_image(s.r[d, j, p] - s.r[d, j, q], L)
-                rr += Δ * Δ
-                rF += Δ * (F[d, p] - F[d, q])
-            end
-            acc + pair_gradient_parameter_derivative(s.interaction, rr) * rF
+            Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), L)
+            h = pair_gradient_vec_parameter_derivative(s.interaction, Δv, squared_norm(Δv))
+            acc + gradient_force_difference(h, Δv, F, p, q, dim)
         end
     end
     return 2.0 * total
@@ -164,11 +161,10 @@ function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::Syst
     foreach_interacting_pair(s) do p, q
         # bounds: dF checked above; s.r by System shape invariant with p, q ∈ 1:n ≤ capacity, j ∈ 1:M
         @inbounds begin
-            rr = squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), L)
-            dg_pair = pair_gradient_parameter_derivative(s.interaction, rr)
+            Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), L)
+            h = pair_gradient_vec_parameter_derivative(s.interaction, Δv, squared_norm(Δv))
             for a in 1:dim
-                Δ = min_image(s.r[a, j, p] - s.r[a, j, q], L)
-                f = dg_pair * Δ
+                f = gradient_component(h, Δv, a)
                 dF[a, p] += f
                 dF[a, q] -= f
             end
@@ -274,6 +270,8 @@ function check_parameter_support(s::System, parameter::Parameter.T)
     else # Parameter.Interaction
         interacting(s.interaction) || throw(ArgumentError("the system has no interaction, so Parameter.Interaction has no parameter to differentiate"))
         has_parameter_derivative(s.interaction) || throw(ArgumentError("interaction $(typeof(s.interaction)) does not implement has_parameter_derivative"))
+        coupled_forces(s) && is_anisotropic(s.interaction) && !has_vector_gradient_parameter_derivative(s.interaction) &&
+            throw(ArgumentError("the derivative of the total force of $(typeof(s.action).name.name) needs the derivative of the vector pair gradient: implement PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative and declare PathIntegralMonteCarlo.has_vector_gradient_parameter_derivative(U) = true for $(typeof(s.interaction))"))
         if s.interaction isa ScaledInteraction && s.interaction.scale == 0.0 && core_radius(s.interaction.interaction) > 0.0
             throw(ArgumentError("Parameter.Interaction on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
         end

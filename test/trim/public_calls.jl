@@ -254,7 +254,7 @@ cover_builders(moves) = (
 )
 plain_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
-    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
+    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, Pressure, SpecificHeat, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
     s -> OneBodyDensityMatrix(s, moves), s -> RegionDensityMatrix(s, moves),
 )
 keyword_builders(moves) = (
@@ -373,6 +373,7 @@ for (specified, dim, U) in specified_cases
     end
     has_pair_action_gradients(U) && pair_action_gradients(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     has_gradient(U) && pair_gradient(U, 0.5)
+    PathIntegralMonteCarlo.has_force_gradient(U) && PathIntegralMonteCarlo.pair_gradient_vec(U, [0.5, -0.4, 0.6][1:min(end, dim)], 0.5)
     has_hessian(U) && pair_hessian(U, 0.5)
     if PathIntegralMonteCarlo.has_parameter_derivative(U)
         PathIntegralMonteCarlo.pair_action_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)

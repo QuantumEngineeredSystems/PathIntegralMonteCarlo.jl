@@ -155,6 +155,7 @@ function run_sweep!(r::CarloRunner, ctx::MCContext)
         PathIntegralMonteCarlo.settle_all!(moves)
         r.settled = true
     end
+    PathIntegralMonteCarlo.fit_cells!(s)
     PathIntegralMonteCarlo.sweep!(s, moves, cumulative, r.steps_per_sweep, (), typemax(Int), tune)
     sync_from_system!(ctx.rng, s.rng)
     return nothing

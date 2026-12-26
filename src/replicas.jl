@@ -302,6 +302,14 @@ end
 
 Base.length(r::Replicas) = length(r.systems)
 
+"""
+    r[i]
+
+The [`System`](@ref) of replica `i` of `r`, not a copy: what `thermalise!` and `measure!` on `r` change in
+the replica is read from it (the configuration, `query_paths`).
+"""
+Base.getindex(r::Replicas, i::Integer) = r.systems[i]
+
 check_invariants(r::Replicas) = all(check_invariants, r.systems)
 
 """
