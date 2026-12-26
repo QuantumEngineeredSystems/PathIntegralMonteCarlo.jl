@@ -50,11 +50,7 @@ function reset_statistics!(st::SwapStatistics)
     fill!(st.accepts, 0)
     fill!(st.probability, 0.0)
     fill!(st.trips, 0)
-    fill!(st.direction, 0)
     st.direction[1, :] .= 1
-    for l in axes(st.walker, 2), k in axes(st.walker, 1)
-        st.walker[k, l] = k
-    end
     return st
 end
 
