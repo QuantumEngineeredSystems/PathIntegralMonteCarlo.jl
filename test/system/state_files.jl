@@ -289,7 +289,8 @@ end
     mktempdir() do dir
         pool, ratio = BinningAccumulator(), RatioAccumulator()
         for c in 1:5
-            chain, rchain = BinningAccumulator(), RatioAccumulator()
+            # each chain a stream of its own: `pool!` refuses two chains of one stream
+            chain, rchain = BinningAccumulator(; stream = c), RatioAccumulator(; stream = c)
             for i in 1:2048
                 x = (-1)^i + (i > 1024 ? 0.125 + (c - 3) / 64 : 0.0)
                 push!(chain, x)
