@@ -206,8 +206,30 @@ pair_value_and_gradient_vec_parameter_derivative(S::InteractionSum, dx::Float64,
 # ---- preparation ---------------------------------------------------------------------------------------
 
 prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64) = prepared_sum(S, map(t -> prepare_interaction(t, dim, τ, λ), S.terms))
-prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64, L::Float64) =
-    prepared_sum(S, map(t -> prepare_interaction(t, dim, τ, λ, L), S.terms))
+function prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64, L::Float64)
+    terms = map(t -> prepare_interaction(t, dim, τ, λ, L), S.terms)
+    check_joint_reading(terms, τ, λ, L)
+    return prepared_sum(S, terms)
+end
+
+# A sum with an exact propagator reads every term through the joint link geometry of the propagator: the far
+# end of the pair link is at r + D with D the unwrapped difference, where a pair potential alone is read at the
+# minimum image of each bead. The two readings differ on a link that crosses the antipode, and the potential
+# then takes the wrong value on it unless it vanishes there: its range R and a link of the weight e⁻⁸
+# (|D| = 8√(2λτ)) must leave L - 2R beyond reach of each other (docs/derivations.md §36, issue 371).
+function check_joint_reading(terms::Tuple, τ::Float64, λ::Float64, L::Float64)
+    term_any(is_exact_propagator, terms) || return nothing
+    for t in terms
+        is_exact_propagator(t) && continue
+        R = pair_cutoff(t)
+        L - 2R >= 8 * sqrt(2λ * τ) || throw(
+            ArgumentError(
+                "$(typeof(t).name.name) of range $R cannot be summed with an exact propagator in a box of side $L: the sum reads the pair link through the joint geometry of the propagator, which differs from the minimum image of the potential on links that cross the antipode, so it needs L - 2R >= 8√(2λτ) = $(8 * sqrt(2λ * τ)) (issue 371)",
+            ),
+        )
+    end
+    return nothing
+end
 
 function prepared_sum(S::InteractionSum, terms::Tuple)
     check_sum(terms)

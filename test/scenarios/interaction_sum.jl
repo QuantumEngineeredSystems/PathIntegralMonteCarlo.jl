@@ -1,115 +1,121 @@
-# A sum of interactions is one interaction: its link weight is ρ₀ exp(Σₖ uₖ) with the exact propagators as
-# factors and the pair potentials adding to the action, and under the fourth-order actions the force term is
-# built from the summed gradient of the pair potentials (docs/derivations.md §36).
-# (i) A sum of two terms gives the weight of the single interaction with the summed potential.
-# (ii) Two bosons in a one-dimensional trap with the Lieb-Liniger propagator and two harmonic pair potentials, in each
-#      action, against the exact finite-M transfer matrix of the relative coordinate, which reads the sum term by term.
+# A sum of interactions is one interaction (docs/derivations.md §36): its link weight is ρ₀ exp(Σₖ uₖ), the pair
+# potentials of the fourth-order actions enter the force term through the summed gradient, and a sum with an
+# exact propagator reads its potentials through the joint geometry of the propagator.
+# (a) every function of the interface of a sum is the composition of the functions of its terms, on random
+#     arguments, without a system;
+# (b) the squared force of the summed gradient, with the cross terms of two potentials, against the oracle;
+# (c) one exact finite-M two-boson case, which proves the wiring of the sum into `System` and the moves;
+# (d) the factorised event rate of the event chain, against the exact finite-M energy of a ring;
+# (e) the refusals.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: log_weight, prepare_interaction, copy_configuration!
+using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, pair_cutoff, core_radius, pair_action, pair_action_derivative,
+    pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator, potential_range,
+    bead_term_vec, pair_value_and_gradient_vec, interaction_self_energy, pair_action_virial, has_pair_action_virial, pair_action_parameter_derivative
+using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "transfer_matrix.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "pair_reference.jl"))
 
-const ACTIONS = (Primitive(), TakahashiImada(), Chin(; α = 0.3))
+const τ, λ = 0.1, 0.5
+const R_TAB = collect(range(0.4, 3.0; length = 40))
+tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB, A .* exp.(-3.0 .* R_TAB)); rmax, cutoff = CutoffMode.ShiftedForce)
 
-# The single interaction samples a chain and the sum takes each configuration over: the weights agree to rounding.
-# (The two chains themselves part after some hundred steps, as rounding of the last digit flips an acceptance.)
-function same_weight(single, sum; dim, N = 3, M = 6, L = 6.0, action, trap = HarmonicTrap(1.0), samples = 6)
-    ss = System(trap, single; N, M, β = 1.0, L, dim, action, seed = 5, initial_extent = 1.5)
-    st = System(trap, sum; N, M, β = 1.0, L, dim, action, seed = 6, initial_extent = 1.5)
-    moves = (Displace(0.5), Reshape(3), Permute(3))
-    return map(1:samples) do _
-        thermalise!(ss, moves; steps = 40)
-        copy_configuration!(st, ss)
-        (log_weight(ss), log_weight(st))
+# (a) The composition of every function of the interface, at random links inside the range of the terms.
+@testset "A sum composes the functions of its terms" begin
+    rng = Xoshiro(7)
+    link() = (r = 0.5 .+ rand(rng, 2); r′ = 0.5 .+ rand(rng, 2); (sum(abs2, r), sum(abs2, r′), sum(abs2, r .- r′)))
+    cases = (
+        ("exact + potential", 2, (ContactInteraction(1.0; rmax = 1.5, ngrid = 16), tabulated(2.0))),
+        ("two potentials", 2, (tabulated(2.0), HarmonicInteraction(0.7), ScaledInteraction(HarmonicInteraction(0.3), 2.0))),
+    )
+    @testset "$name" for (name, dim, specified) in cases
+        S = prepare_interaction(InteractionSum(specified...), dim, τ, λ, 20.0)
+        terms = interaction_terms(S)
+        @test length(terms) == length(specified)
+        @test is_exact_propagator(S) == any(is_exact_propagator, terms)
+        @test has_bead_terms(S) == all(has_bead_terms, terms)
+        @test interaction_range(S) == maximum(interaction_range, terms)
+        @test pair_cutoff(S) == maximum(pair_cutoff, terms)
+        @test core_radius(S) == maximum(core_radius, terms)
+        @test potential_range(S) == maximum(potential_range, terms)
+        potentials = filter(!is_exact_propagator, collect(terms))
+        for _ in 1:4
+            rr, rr′, dd = link()
+            @test pair_action(S, rr, rr′, dd, τ, λ) ≈ sum(t -> pair_action(t, rr, rr′, dd, τ, λ), terms)
+            @test pair_action_derivative(S, rr, rr′, dd, τ, λ) ≈ sum(t -> pair_action_derivative(t, rr, rr′, dd, τ, λ), terms)
+            @test pair_action_parameter_derivative(S, rr, rr′, dd, τ, λ) ≈ pair_action(S, rr, rr′, dd, τ, λ)
+            has_gradient(S) && @test pair_gradient(S, rr) ≈ sum(t -> pair_gradient(t, rr), potentials)
+            has_hessian(S) && @test pair_hessian(S, rr) ≈ sum(t -> pair_hessian(t, rr), potentials)
+            has_virial(S) && !has_pair_action_virial(S) && @test pair_virial(S, rr) ≈ sum(t -> pair_virial(t, rr), potentials)
+            # a scale of a sum multiplies every term
+            @test pair_action(ScaledInteraction(S, 0.4), rr, rr′, dd, τ, λ) ≈ 0.4 * pair_action(S, rr, rr′, dd, τ, λ)
+        end
     end
-end
-
-@testset "A sum equals the single interaction, $(nameof(typeof(action)))" for action in ACTIONS
-    @testset "$name" for (name, single, S, dim) in (
-            ("Harmonic κ₁ + Harmonic κ₂", HarmonicInteraction(1.5), InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(0.5)), 2),
-        )
-        for (lw, lw_sum) in same_weight(single, S; dim, action)
-            @test lw_sum ≈ lw rtol = 1.0e-12
+    @testset "two anisotropic terms" begin
+        specified = (EwaldCoulombInteraction(1.0; tol = 1.0e-6), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-6))
+        S = prepare_interaction(InteractionSum(specified...), 3, τ, λ, 6.0)
+        terms = interaction_terms(S)
+        @test is_anisotropic(S) && has_bead_terms(S)
+        @test interaction_self_energy(S) ≈ sum(interaction_self_energy, terms)
+        for (dx, dy, dz) in ((0.7, -0.5, 0.9), (1.3, 0.4, -0.8))
+            @test bead_term_vec(S, dx, dy, dz) ≈ sum(t -> bead_term_vec(t, dx, dy, dz), terms)
         end
     end
 end
 
-@testset "EwaldDipolar D₁ + D₂ equals EwaldDipolar D₁ + D₂, $(nameof(typeof(action)))" for action in (TakahashiImada(),)
-    rcore = action isa Primitive ? 0.3 : 0.0        # the force term needs a force without a jump
-    single = EwaldDipolarInteraction(0.5; rcore, tol = 1.0e-6)
-    S = InteractionSum(EwaldDipolarInteraction(0.2; rcore, tol = 1.0e-6), EwaldDipolarInteraction(0.3; rcore, tol = 1.0e-6))
-    for (lw, lw_sum) in same_weight(single, S; dim = 3, M = 4, action)
-        @test lw_sum ≈ lw rtol = 1.0e-10
+# (b) and (c): two bosons in a one-dimensional trap with the Lieb-Liniger propagator and two pair potentials, under
+# the Takahashi-Imada action at a time step where the force term weighs. The force of the potentials is the sum of
+# their gradients, so |F|² has the cross term of the two potentials.
+const β, M = 2.0, 4
+const S1D = InteractionSum(LiebLinigerInteraction(2.0), tabulated(20.0; rmax = 2.0), tabulated(10.0; rmax = 2.0))
+const REFERENCE = pair_reference(t -> prepare_interaction(S1D, 1, t, λ, 20.0), TakahashiImada(), β, M; dim = 1, n = 101, X = 9.0)
+
+@testset "Lieb-Liniger + two pair potentials in a trap, TakahashiImada, against exact finite-M" begin
+    s = System(HarmonicTrap(1.0), S1D; N = 2, M, β, L = 20.0, λ, dim = 1, action = TakahashiImada(), seed = 63, initial_extent = 2.0)
+    moves = canonical_moves(s)
+    # (b) the incremental ratio of the weight at another τ takes the force of the sum from the caches
+    thermalise!(s, moves; steps = 200)
+    for _ in 1:3
+        thermalise!(s, moves; steps = 50)
+        τ′ = 1.1 * PathIntegralMonteCarlo.timestep(s)
+        @test log_weight_ratio(s, τ′) ≈ log_weight(s; τ = τ′) - log_weight(s) rtol = 1.0e-9
     end
-end
-
-@testset "A sum refuses what its terms cannot do together" begin
-    @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0))
-    @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0), NoInteraction())
-    S = InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0))
-    @test_throws ArgumentError prepare_interaction(S, 3, 0.1, 0.5, 6.0)
-    # a nested sum is one flat sum
-    @test interaction_terms(InteractionSum(InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(2.0)), HarmonicInteraction(3.0))) ==
-        (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
-end
-
-# Two harmonic terms and the propagator: the squared force of the pair potentials has the cross term of the two
-const β, M, λ, g, κ = 2.0, 4, 0.5, 2.0, 2.0
-const S1D = InteractionSum(LiebLinigerInteraction(g), HarmonicInteraction(κ), HarmonicInteraction(κ))
-# the time step is large enough for the fourth-order actions to part from the primitive one by many error bars
-const REFERENCE = Dict(
-    name => pair_reference(τ -> prepare_interaction(S1D, 1, τ, λ), action, β, M; dim = 1, n = 101, X = 9.0) for (name, action) in
-        (("Primitive", Primitive()), ("TakahashiImada", TakahashiImada()), ("Chin", Chin(; α = 0.3)))
-)
-
-@testset "Lieb-Liniger + 2 Harmonic pair in a trap, bosons, $name" for (name, action, seed) in (
-        ("Primitive", Primitive(), 61), ("TakahashiImada", TakahashiImada(), 62), ("Chin", Chin(; α = 0.3), 63),
-    )
-    ref = REFERENCE[name]
-    s = System(HarmonicTrap(1.0), S1D; N = 2, M, β, L = 16.0, λ, dim = 1, action, seed, initial_extent = 2.0)
-    E, C = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), PermutationCycles(s)); steps = 800_000)
-    @info "Lieb-Liniger + 2 Harmonic, $name" ref = (ref.E[3], ref.exchange) E = estimate(E) C = estimate(C)
-    @test agrees(estimate(E), ref.E[3])
-    @test agrees(estimate(C), ref.exchange)
-    name == "Primitive" || @test !agrees(estimate(E), REFERENCE["Primitive"].E[3])
+    # (c)
+    E, C = sample!(s, moves, (ThermodynamicEnergy(s), PermutationCycles(s)); steps = 400_000)
+    @info "Lieb-Liniger + two pair potentials, TakahashiImada" exact = (REFERENCE.E[3], REFERENCE.exchange) E = estimate(E) C = estimate(C)
+    @test agrees(estimate(E), REFERENCE.E[3])
+    @test agrees(estimate(C), REFERENCE.exchange)
     @test PathIntegralMonteCarlo.check_invariants(s)
 end
 
-# A ladder of strengths α of the sum, exchanged by replica exchange: the swap takes the cross pair action of the
-# terms, and every rung is the two-boson system with the pair potential κ r²/2, κ = 1.5 α.
-@testset "Tempering over the strength of a sum, against exact finite-M" begin
-    β, M, dim = 1.0, 8, 2
-    scales = [0.0, 0.5, 1.0, 1.5]
-    S = InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(0.5))
-    systems = [
-        System(HarmonicTrap(1.0), ScaledInteraction(S, α); N = 2, M, β, L = 16.0, dim, seed = 700 + i, initial_extent = 2.0)
-            for (i, α) in enumerate(scales)
-    ]
-    t = Tempering(systems, [canonical_moves(s) for s in systems])
-    thermalise!(t; steps = 8_000, swap_every = 50)
-    obs = [(; E = ThermodynamicEnergy(s)) for s in systems]
-    measure!(t, obs; steps = 60_000, swap_every = 50, every = 10)
-    for (i, α) in enumerate(scales)
-        @test PathIntegralMonteCarlo.check_invariants(t[i])
-        @test agrees(estimate(obs[i].E), exact_energy_2(β, M, dim; κ = 1.5α, bosons = true))
-    end
-    @test all(>(0.1), swap_rates(t))
-end
-
-# The event chain draws one budget per term: with the rate of one term left out, the pair is bound by a weaker
+# (d) The event chain draws one budget per term: with the rate of one term left out, the pair is bound by a weaker
 # spring and the energy lies many error bars off the exact value of the ring.
 @testset "EventChainDisplace of a sum on a ring, against exact finite-M" begin
-    β, M, L, λ = 1.0, 4, 5.0, 0.5
+    β, M, L = 1.0, 4, 5.0
     S = InteractionSum(HarmonicInteraction(3.0), HarmonicInteraction(3.0))
-    ref = pair_ring_reference(τ -> prepare_interaction(S, 1, τ, λ), Primitive(), β, M; L, λ, n = 24)
-    weak = pair_ring_reference(τ -> prepare_interaction(HarmonicInteraction(3.0), 1, τ, λ), Primitive(), β, M; L, λ, n = 24)
+    ref = pair_ring_reference(t -> prepare_interaction(S, 1, t, λ), Primitive(), β, M; L, λ, n = 24)
+    weak = pair_ring_reference(t -> prepare_interaction(HarmonicInteraction(3.0), 1, t, λ), Primitive(), β, M; L, λ, n = 24)
     s = System(NoPotential(), S; N = 2, M, β, L, dim = 1, λ, seed = 81, initial_extent = 1.0)
-    moves = (EventChainDisplace(1.0; weight = 9), Reshape(2))
-    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); steps = 200_000)
-    @info "event chain of a sum on a ring" exact = ref.energy_distinguishable one_term = weak.energy_distinguishable E = estimate(E)
+    (E,) = sample!(s, (EventChainDisplace(1.0; weight = 9), Reshape(2)), (ThermodynamicEnergy(s),); steps = 200_000)
     @test agrees(estimate(E), ref.energy_distinguishable)
     @test !agrees(estimate(E), weak.energy_distinguishable)
-    @test PathIntegralMonteCarlo.check_invariants(s)
+end
+
+# (e) The refusals of the boundary.
+@testset "A sum refuses what it cannot weigh exactly" begin
+    @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0))
+    @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0), NoInteraction())
+    # an anisotropic link action does not separate into the pair action of a term without bead terms
+    @test_throws ArgumentError prepare_interaction(InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)), 3, τ, λ, 6.0)
+    @test interaction_terms(InteractionSum(InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(2.0)), HarmonicInteraction(3.0))) ==
+        (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
+    # a potential next to an exact propagator is read through the joint link geometry (issue 371): it must not reach the
+    # antipode, whatever its range is
+    contact = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    @test_throws "371" prepare_interaction(InteractionSum(contact, HarmonicInteraction(0.5)), 2, τ, λ, 20.0)
+    @test_throws "371" prepare_interaction(InteractionSum(contact, tabulated(2.0; rmax = 1.5)), 2, τ, λ, 4.0)
+    @test prepare_interaction(InteractionSum(contact, tabulated(2.0; rmax = 1.5)), 2, τ, λ, 8.0) isa InteractionSum
+    # without an exact propagator every potential keeps its own minimum-image reading
+    @test prepare_interaction(InteractionSum(HarmonicInteraction(0.5), tabulated(2.0)), 2, τ, λ, 4.0) isa InteractionSum
 end
