@@ -23,36 +23,62 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     # Infinite-range interaction is rejected
     s_harm = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, L = 12.0, seed = 1, cache_pairs = false)
     r_harm = Replicas(s_harm, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_harm; steps = 2, executor = ex)
+    @test_throws "finite-range interaction" thermalise!(r_harm; steps = 2, executor = ex)
 
     # TakahashiImada is rejected
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     s_ti = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, action = TakahashiImada(), seed = 2, cache_pairs = false)
     r_ti = Replicas(s_ti, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_ti; steps = 2, executor = ex)
+    @test_throws "Primitive action" thermalise!(r_ti; steps = 2, executor = ex)
+
+    # A tuple that is not what the checkerboard runs is rejected, and the tuples it runs are accepted
+    s_mv = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+    bosons = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2)
+    no_wl = CheckerboardEx(HostLoop(); worldline_sweeps = 0)
+    for (moves, executor, msg) in (
+            ((Displace(0.5), Reshape(2), MultiTryDisplace(0.5; trials = 2)), ex, "accepts only"),
+            ((EventChainDisplace(0.5), Reshape(2)), ex, "accepts only"),
+            ((Displace(0.5), Reshape(2), Permute(2)), ex, "Permute move exactly when"),
+            ((Displace(0.5), Reshape(2)), bosons, "Permute move exactly when"),
+            ((Reshape(2),), ex, "requires a Displace"),
+            ((Displace(0.5),), ex, "requires a Reshape"),
+        )
+        @test_throws msg thermalise!(Replicas(s_mv, moves; count = 1, executor); steps = 2, executor)
+    end
+    for (moves, executor) in (
+            ((Displace(0.5), Reshape(2)), ex),
+            ((Displace(0.5), Reshape(2)), no_wl),
+            ((Displace(0.5), Reshape(2), Permute(2)), bosons),
+        )
+        s_acc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+        r_acc = Replicas(s_acc, moves; count = 1, executor)
+        thermalise!(r_acc; steps = 3, executor)
+        @test check_invariants(r_acc)
+    end
 
     # GrandCanonical is rejected
     s_gc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(0.0; capacity = 12), seed = 3, cache_pairs = false)
     r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_gc; steps = 2, executor = ex)
+    @test_throws "Canonical ensemble" thermalise!(r_gc; steps = 2, executor = ex)
 
     # Box too small for 4 cells of width > r_cut
     s_small = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 4.0, dim = 2, seed = 4, cache_pairs = false)
     r_small = Replicas(s_small, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_small; steps = 2, executor = ex)
+    @test_throws "too small for checkerboard" thermalise!(r_small; steps = 2, executor = ex)
 
     # Explicit ncells too fine (L / ncells <= r_cut)
     s_ok = System(NoPotential(), U_c; N = 8, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 5, cache_pairs = false)
     r_ok = Replicas(s_ok, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_ok; steps = 2, executor = CheckerboardEx(HostLoop(); ncells = 10))
+    @test_throws "must exceed interaction cutoff" thermalise!(r_ok; steps = 2, executor = CheckerboardEx(HostLoop(); ncells = 10))
 
     # Explicit permute_slices >= M is rejected
-    @test_throws ArgumentError thermalise!(r_ok; steps = 2, executor = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 6))
+    r_bos = Replicas(s_ok, (Displace(0.5), Reshape(2), Permute(2)); count = 1, executor = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2))
+    @test_throws "permute_slices must be at most" thermalise!(r_bos; steps = 2, executor = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 6))
 
     # Non-HostLoop backend without loaded extension throws ArgumentError (not MethodError)
     ex_dummy = CheckerboardEx(:fake_backend)
-    @test_throws ArgumentError thermalise!(r_ok; steps = 2, executor = ex_dummy)
-    @test_throws ArgumentError measure!(r_ok, (ThermodynamicEnergy(s_ok),); steps = 2, every = 1, executor = ex_dummy)
+    @test_throws "load Adapt and KernelAbstractions" thermalise!(r_ok; steps = 2, executor = ex_dummy)
+    @test_throws "load Adapt and KernelAbstractions" measure!(r_ok, (ThermodynamicEnergy(s_ok),); steps = 2, every = 1, executor = ex_dummy)
 end
 
 @testset "CheckerboardEx(HostLoop()) exact finite-M harmonic trap" begin
@@ -185,7 +211,8 @@ end
     function box(; ws, ps, seed = 101)
         ex = CheckerboardEx(HostLoop(); worldline_sweeps = ws, permute_sweeps = ps)
         s = System(NoPotential(), U_c; N = 64, M = 8, β = 0.5, L = 30.0, dim = 2, seed, cache_pairs = false)
-        r = Replicas(s, (Displace(0.4), Reshape(2)); count = 2, executor = ex)
+        moves = ps > 0 ? (Displace(0.4), Reshape(2), Permute(2)) : (Displace(0.4), Reshape(2))
+        r = Replicas(s, moves; count = 2, executor = ex)
         thermalise!(r; steps = 40, executor = ex)
         o = (ThermodynamicEnergy(s), PermutationCycles(s))
         measure!(r, o; steps = 40, every = 2, executor = ex)
