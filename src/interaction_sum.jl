@@ -115,7 +115,7 @@ check_virial_boundary(S::InteractionSum) = (map(check_virial_boundary, S.terms);
 # ---- the pair action ---------------------------------------------------------------------------
 
 @inline pair_action(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action(t, rr, rr′, dd, τ, λ), S.terms)
-@inline pair_action_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action_derivative(t, rr, rr′, dd, τ, λ), S.terms)
+@inline pair_action_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = pair_action_derivative(first(S.terms), rr, rr′, dd, τ, λ)
 
 # The terms of a sum of pair potentials with bead terms share the form -τ/2 (g + g′) of the link action in the
 # bead terms g and g′ of its ends, which `prepare_interaction` checks.
