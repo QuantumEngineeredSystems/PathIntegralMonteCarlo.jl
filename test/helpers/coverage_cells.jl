@@ -162,12 +162,7 @@ end
 
 const EXCLUSIONS = (
     (
-        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction"), action = ("TakahashiImada", "Chin"), move = "*",
-        reason = "the force actions take the pair force from pair_gradient(U, rr), which an anisotropic interaction does not define",
-        holds = refuses("anisotropic interaction does not define"),
-    ),
-    (
-        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction"), action = ("Primitive",), move = "*",
+        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
         reason = "the periodic Ewald sum depends on the displacement vector in the cubic box, so the relative coordinate has no partial-wave reduction and two particles are a point of a six-dimensional torus, beyond a dense transfer matrix; no exact finite-M value is available",
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
     ),
