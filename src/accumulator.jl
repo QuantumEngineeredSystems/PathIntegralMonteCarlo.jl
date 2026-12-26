@@ -111,13 +111,16 @@ function reserve_chains!(acc::BinningAccumulator, i::Int)
     return acc
 end
 
+# The number of bits of `n ≥ 0`: the level above which a chain of n samples holds no block.
+bit_length(n::Int) = 8 * sizeof(n) - leading_zeros(n)
+
 # Chain `i` of `dest` becomes chain `j` of `src`, hierarchy and sums, or an empty chain when `src` has no chain `j`.
 function copy_chain!(dest::BinningAccumulator, i::Int, src::BinningAccumulator, j::Int)
     i == 1 || reserve_chains!(dest, i)
     held = j <= nchains(src)
     n = held ? chain_samples(src, j) : 0
     # the levels above the longest of the two chains are empty in both
-    top = max(Base.top_set_bit(n), Base.top_set_bit(chain_samples(dest, i)))
+    top = max(bit_length(n), bit_length(chain_samples(dest, i)))
     for field in 0:3, l in 1:top
         set_chain_level!(dest, i, field, l, held ? chain_level(src, j, field, l) : 0.0)
     end
@@ -196,12 +199,12 @@ function first_chain(acc::BinningAccumulator)
 end
 
 # The count, the sum of deviations and the sum of squares of level `l` of the chains of `acc` from `base` on, every chain taken
-# about `shift`, in one pass over the chains. A chain of n samples holds blocks up to level `top_set_bit(n)`, and nothing above.
+# about `shift`, in one pass over the chains. A chain of n samples holds blocks up to level `bit_length(n)`, and nothing above.
 function pooled_level(acc::BinningAccumulator, base::Int, shift::Float64, l::Int)
     k, d, q = 0.0, 0.0, 0.0
     for i in base:nchains(acc)
         n = chain_samples(acc, i)
-        (n > 0 && l <= Base.top_set_bit(n)) || continue
+        (n > 0 && l <= bit_length(n)) || continue
         m = chain_level(acc, i, COUNTS, l)
         di, qi = reshift(Int(m), chain_level(acc, i, DEVIATIONS, l), chain_level(acc, i, SQUARES, l), chain_sum(acc, i, SHIFT), shift)
         k += m
@@ -222,7 +225,7 @@ function pooled_levels(acc::BinningAccumulator)
         k > 0 || continue
         n += k
         total += chain_sum(acc, i, TOTAL)
-        top = max(top, Base.top_set_bit(k))
+        top = max(top, bit_length(k))
     end
     lmax = top
     deviations = ntuple(l -> l <= lmax ? pooled_level(acc, base, shift, l)[2] : 0.0, Val(NLEVELS))
