@@ -22,32 +22,49 @@ transient, is not detected (b).
 ## Decision
 
 `estimate` of a `BinningAccumulator` and of a `RatioAccumulator` returns
-`(; mean, error, effective_samples, slow_excess, converged)`.
+`(; mean, error, effective_samples, slow_excess, replica_excess, plateau)`.
 
-- `slow_excess`: for every level with 2 to 31 blocks, the Wilson-Hilferty normal score of
-  e_l²/e² as a χ²(k - 1)/(k - 1) variable (derivations §16), with e the reported error and e_l the
-  standard error of the level; the maximum over the levels, at least 0, and 0 when there is none.
-- `converged`: `effective_samples >= 200 && slow_excess <= 2.5`, so also `false` for a series
-  without fluctuations. `Until`, `tune_chemical_potential!` and the benchmark stopping rules read it in
-  place of `effective_samples >= 200`.
-- One test serves (a) and (b). The coarse levels compare block means over the run: the level with
-  two blocks is the first half against the second, and a transient or a drift shows there and in
-  the levels with 4, 9, 19 blocks as an error that grows with the block length instead of staying on
-  its plateau. It is a property of the series of any observable, needs no state beyond the block sums
-  the accumulator already holds, and costs nothing in the measurement loop: a few operations when the
-  estimate is formed. The reported `error` is unchanged, so no recorded reference changes.
+- **`slow_excess`** (one chain, or the pooled blocks of several): for every level with 2 to 31 blocks per chain,
+  the Wilson-Hilferty normal score of e_l²/e² as a χ²(k - 1)/(k - 1) variable (derivations §16), with e the
+  plateau error (the largest standard error over level 1 and the levels with at least 32 blocks per chain) and e_l
+  the standard error of the level; the degrees of freedom are capped at 31 so that the noise of e is not read as
+  signal; the maximum over the levels, at least 0, and 0 when there is none.
+- **`replica_excess`**: for an estimate pooled from R ≥ 4 independent chains of one system, the normal score of
+  s²/mean(e_c²), with s² the unbiased variance of the chain means and e_c the blocked error of chain c; this is
+  χ²(R - 1)/(R - 1) when the chain errors are right. It is 0 for one chain and for fewer than 4 (documented neutral
+  value, a `Float64`, not `missing`).
+- **Pooled error.** When `replica_excess` is above 2.5 the error is the larger of the blocked error of the pooled
+  blocks and √(s²/R), with `effective_samples` rescaled to it. Otherwise the error is unchanged.
+- **`plateau`**: `effective_samples >= 200 && slow_excess <= 2.5 && replica_excess <= 2.5`, so also `false` for a
+  series without fluctuations. The name says what was tested. The docstring states in one sentence that it is
+  necessary and not sufficient and cannot see a mode slower than the run. `Until`, `tune_chemical_potential!`
+  and the benchmark stopping rules read it where they read `effective_samples >= 200`, and their documentation
+  says the same.
+- **One implementation of the pooling.** The chain errors enter the pool in `pool!` itself: the accumulator
+  holds, next to the number of parts and the sum and sum of squares of their means (what `replica_error` reads),
+  the sum of the squared blocked errors of the parts (`PART_ERRORS`), added when a part is pooled and read by
+  `estimate`. A pool of pools adds the sums. Checkpoints carry the extra scalar: `STATE_VERSION` is 3.
+- **Tempering.** The code never pools across temperatures: `measure!` of `Tempering` and of the GPU ladders
+  holds one set of observables per temperature, and the only pooling in a ladder run is over the independent
+  ladders of the same temperature slot (`pool!(observables_per_temp[k], chain_observables(h, c))`), chains with
+  the same distribution. A pooled accumulator has no temperature label and `estimate` cannot tell; the
+  guarantee is that `pool!` is never called across slots, and the docstring says that pooling different
+  systems is a misuse that the test then reports as disagreement.
+- The test of one chain needs no state beyond the block sums; both tests cost nothing in the measurement loop, a few
+  operations when the estimate is formed, and the per-part error is one `blocked_error` call per pooled part.
+- `HistogramAccumulator` and `ParameterDerivative` carry no fields: issue 368 owns it, with the reasons.
 - The docstring states what was measured (below) in place of "calibrated above n_eff ≈ 200".
 
-## Measured
+## Measured: one chain
 
 Synthetic series of 2·10⁴ samples with a known mean, 10⁴ realisations each. Coverage is the fraction
 of intervals mean ± error that contain the mean (nominal 68.3 %). The error is the same before and
-after, so "before" is the coverage of all realisations, "after" splits them by `converged`. The
+after, so "before" is the coverage of all realisations, "after" splits them by `plateau`. The
 noise of the transients and drifts is AR(1) with τ = 10. The transient is A exp(-i/(n/10)), A the number in the table in
 standard deviations of the noise, the drift is linear from A standard deviations to 0, the mixes are a
 fast AR(1) (τ = 3) with a slow AR(1) of 5 % of the variance.
 
-| series | n_eff | coverage before | `converged` | coverage, converged | coverage, not | `slow_excess` > 2.5 |
+| series | n_eff | coverage before | `plateau` | coverage, plateau | coverage, not | `slow_excess` > 2.5 |
 |---|---|---|---|---|---|---|
 | AR(1) τ = 1 | 8580 | 0.708 | 0.987 | 0.708 | 0.722 | 0.013 |
 | AR(1) τ = 10 | 974 | 0.694 | 0.984 | 0.694 | 0.714 | 0.016 |
@@ -100,7 +117,7 @@ transients, and does not correct the error.
 - **A log message or a thrown error.** Package code does not print, and a short run is legitimate.
 - **An enum for the state, or only a Bool.** ADR 0024 declined a reliability state because it hides a
   continuous quantity behind a threshold. `slow_excess` and `effective_samples` keep both quantities, and
-  `converged` states the two conditions the docstring and `Until` already asked users to check by hand.
+  `plateau` states the two conditions the docstring and `Until` already asked users to check by hand.
 - **A separate stationarity check on the run per observable.** The test is a property of one series
   and applies to every observable through `estimate`.
 
@@ -109,7 +126,7 @@ transients, and does not correct the error.
 The pinned hard-disc system of #364 (N = 24, M = 8, β = 2, L = 7.5, `Displace` reference, 2·10⁴
 thermalisation steps, a sample every 10 steps), 64 seeds, one series per seed, read after 6·10⁵ and 3·10⁶ steps.
 
-| steps | scatter of seed means | mean reported error | ratio | `converged` false | `slow_excess` > 2.5 | n_eff < 200 | median n_eff |
+| steps | scatter of seed means | mean reported error | ratio | `plateau` false | `slow_excess` > 2.5 | n_eff < 200 | median n_eff |
 |---|---|---|---|---|---|---|---|
 | 6·10⁵ | 0.505 | 0.459 | 0.91 | 11 of 64 | 6 | 7 | 239 |
 | 3·10⁶ | 0.355 | 0.250 | 0.71 | 5 of 64 | 5 | 0 | 822 |
@@ -117,10 +134,10 @@ thermalisation steps, a sample every 10 steps), 64 seeds, one series per seed, r
 At 3·10⁶ steps the error is still 1.4 times too small and the test flags 8 % of the series, against 1 to 2 % on
 stationary series: it shifts the distribution (mean `slow_excess` 1.1) but does not warn a user about
 a single run on this system. Coverage of the interval around the mean of the 3·10⁶ series is 0.56 for
-the series called converged and 0.40 for the five that are not. The mode here (the exchange structure, relaxation of order 10⁶
+the series called plateau and 0.40 for the five that are not. The mode here (the exchange structure, relaxation of order 10⁶
 steps) leaves few degrees of freedom in the coarse levels of a run of 3·10⁵ samples. A run several
 times the relaxation, as #364 recommends (about 2·10⁶ steps for a thermalisation of the same length), is the remedy;
-`converged` is a necessary check, not a certificate.
+`plateau` is a necessary check, not a certificate.
 
 ## Not tested here
 
