@@ -294,7 +294,6 @@ function adapt_ladder!(o::AbstractLadder)
     new = adapted_ladder(points, rejection_rates(o))
     rungs = rebuilt_rungs(o, new)
     install_rungs!(o, rungs, new)
-    reset_statistics!(o.stats)
-    o.rounds = 0
+    o isa Tempering || (reset_statistics!(o.stats); o.rounds = 0)
     return nothing
 end
