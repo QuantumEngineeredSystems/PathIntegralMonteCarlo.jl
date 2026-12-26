@@ -43,9 +43,9 @@ transient, is not detected (b).
 Synthetic series of 2·10⁴ samples with a known mean, 10⁴ realisations each. Coverage is the fraction
 of intervals mean ± error that contain the mean (nominal 68.3 %). The error is the same before and
 after, so "before" is the coverage of all realisations, "after" splits them by `converged`. The
-transient is 2 exp(-i/(n/10)) of one standard deviation of the noise (1.0 in the table), the drift is
-linear from half a standard deviation to 0, the mixes are a fast AR(1) (τ = 3) with a slow AR(1) of 5 % of
-the variance.
+noise of the transients and drifts is AR(1) with τ = 10. The transient is A exp(-i/(n/10)), A the number in the table in
+standard deviations of the noise, the drift is linear from A standard deviations to 0, the mixes are a
+fast AR(1) (τ = 3) with a slow AR(1) of 5 % of the variance.
 
 | series | n_eff | coverage before | `converged` | coverage, converged | coverage, not | `slow_excess` > 2.5 |
 |---|---|---|---|---|---|---|
@@ -68,10 +68,9 @@ The power increases with the run length: the mix with a slow mode of τ = n/20 a
 the variance is flagged in 51 % at 2·10⁴ samples and in 81 % at 2·10⁵.
 
 The standard error of a level with k blocks has a relative uncertainty 1/√(2(k - 1)), 71 % for two
-blocks, 26 % for nine. The coarse levels carry too few degrees of freedom to flag a slow mode whose
-contribution to the error is a factor 2 in variance, and a series that is flagged and one that is not
-differ little in coverage: the test finds large slow modes and transients, not all, and does not
-correct the error.
+blocks, 25 % for nine. The coarse levels carry few degrees of freedom, so the test misses part of the
+slow modes (the realisations it accepts cover as badly as the others), finds the large ones and the
+transients, and does not correct the error.
 
 ## Choice of method
 
@@ -90,13 +89,14 @@ correct the error.
   run, one more state in every accumulator, with its pooling rule, for a comparison the level
   with two blocks already makes (first half against second half) and with a reference error taken
   from the same blocks. A spectral density on each segment is not available in constant memory.
-- **The slope of the blocking curve over its last levels.** More power on stationary series at a fixed
-  false alarm rate of 1 % (68 % against 51 % on the mix with τ = 1000), but the threshold depends on the
+- **The slope of the blocking curve over its last levels.** More power at a fixed
+  false alarm rate of 1 % on stationary series (55 % and 68 % for the last two or three levels against 40 % on
+  the mix with τ = 1000, 2·10⁴ samples), but the threshold depends on the
   run length (the 99 % point of the null grows from 3.3 to 5.4 between 2·10⁵ and 2·10³ samples),
-  where the χ² score is stable (2.2 to 3.0).
+  where the 99 % point of the χ² score is 2.2 to 3.0.
 - **Raising the error to the coarse levels when they exceed it.** The levels with two to nine blocks
-  have a 26 to 71 % uncertainty, so the maximum over them overestimates the error of every stationary
-  run; with a trend the error of the mean is not the quantity in question, its bias is.
+  have a 25 to 71 % uncertainty, so the maximum over them overestimates the error of every stationary
+  run, and with a trend what is wrong is the bias, which a larger error does not describe.
 - **A log message or a thrown error.** Package code does not print, and a short run is legitimate.
 - **An enum for the state, or only a Bool.** ADR 0024 declined a reliability state because it hides a
   continuous quantity behind a threshold. `slow_excess` and `effective_samples` keep both quantities, and
