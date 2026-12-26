@@ -1,6 +1,9 @@
 const NLEVELS = 40
 # Fewest blocks a level needs for its standard error to count in the estimate.
 const MIN_BLOCKS = 32
+# Fewest effective samples, and largest slow-mode excess, of a converged estimate (`estimate`).
+const MIN_EFFECTIVE_SAMPLES = 200
+const MAX_SLOW_EXCESS = 2.5
 
 """
     BinningAccumulator()
@@ -164,54 +167,94 @@ function replica_error(acc::BinningAccumulator)
 end
 
 """
-    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples)
-    estimate(observable) -> (; mean, error, effective_samples)
+    estimate(acc::BinningAccumulator) -> (; mean, error, effective_samples, slow_excess, converged)
+    estimate(observable) -> (; mean, error, effective_samples, slow_excess, converged)
 
-Mean of all samples, its standard error corrected for autocorrelation by blocking, and the
-effective sample size, the number of independent samples that error stands for. For an
-observable it is the estimate of its scalar: the energy, the mean square pair distance, the
-exchange fraction. [`HistogramAccumulator`](@ref) and [`ParameterDerivative`](@ref) are the
-exceptions: they return `(; mean, error)` without an effective sample size (as vectors over
-the points for a histogram, and as jackknife scalars for a parameter derivative).
+Mean of all samples, its standard error corrected for autocorrelation by blocking, the
+effective sample size, the number of independent samples that error stands for, and two
+fields that state whether the error can be trusted. For an observable it is the estimate of
+its scalar: the energy, the mean square pair distance, the exchange fraction.
+[`HistogramAccumulator`](@ref) and [`ParameterDerivative`](@ref) are the exceptions: they
+return `(; mean, error)` without these fields (as vectors over the points for a histogram,
+and as jackknife scalars for a parameter derivative).
 
 The error is the largest standard error over the levels that hold at least 32 blocks, and
 never less than the naive error σ/√n of the n samples, σ² their sample variance. The
 effective sample size is n_eff = σ²/error², between 0 and n; n/n_eff is the statistical
 inefficiency, 2τ_int for an integrated autocorrelation time τ_int in samples.
 
-The error is reliable only when n_eff is large. A run not much longer than its
-autocorrelation time reports too small an error, and since a level counts only with 32
-blocks, its n_eff then stays near 32 to 64. On series with a known variance of the mean, the
-pulls (mean - exact)/error have a variance above 100 for n_eff below 40, 2 to 15 for n_eff
-from 40 to 64, 1.2 to 1.4 from 64 to 200, and 0.9 to 1.05 above 200: the error is unreliable
-below n_eff ≈ 40 and calibrated above n_eff ≈ 200. A series without fluctuations, such as an
-exchange fraction that never changed, reports error 0 and n_eff = 0, never a perfect
-measurement.
+`slow_excess` and `converged` guard against a mode slower than the longest block the error
+admits, about n/32 samples, which the error and n_eff cannot see: both are read from the
+same series, so a slow mode lowers the error and n_eff together. `slow_excess` compares the
+standard errors of the coarser levels, which hold 2 to 31 blocks, with the error. On a
+series that is stationary and has reached its plateau, the squared standard error of a
+level with k blocks is the squared error times a χ²(k - 1)/(k - 1) variable, so each coarse
+level yields a normal score (Wilson-Hilferty) of how far its error exceeds the reported one;
+`slow_excess` is the largest of these scores, at least 0. A drift or a transient, a block
+mean of the first half that differs from that of the second (the level with two blocks), and
+a slow fluctuation all raise it. `converged` is `true` when `effective_samples` is at least
+200 and `slow_excess` is at most 2.5, and `false` otherwise, also for a series without
+fluctuations. The test covers the blocks of whole powers of two samples from the start, so
+the last samples of a run, up to the length of the longest block, are not part of it; it
+does not see a bias that is the same in every block of the run, nor a slow mode whose
+contribution to the error is within the noise of the coarse levels.
+
+Measured on synthetic series with a known mean, as the fraction of 10000 intervals
+mean ± error that contain it (68.3 % nominal), 20000 samples each. Stationary AR(1) series
+cover 0.71 and 0.69 at τ = 1 and 10 samples (n_eff 8600 and 970), 0.63 to 0.66 at n_eff ≈ 230,
+and 0.63, 0.52, 0.35 and 0.25 at τ = 100, 300, 1000 and 2000 (n_eff 125, 64, 46 and 43); at
+τ = 1 and 10 `slow_excess` exceeds 2.5 in 1.3 % and 1.6 % of them. The statement that the error
+is calibrated above n_eff ≈ 200 therefore holds for stationary series without a slow mode,
+to about 0.05 in coverage near 200. A fast mode (τ = 3) plus a slow mode (τ = 1000 or 4000)
+with 5 % of the variance reports n_eff of 810 and 960, covers 0.38 and 0.21, and `converged`
+is `false` in 51 % and 74 % of them; the realisations it accepts cover 0.37 and 0.19. An
+exponential transient of one standard deviation decaying in a tenth of the run covers 0.04
+and is flagged in 89 %; a linear drift of half a standard deviation covers 0.00 and is
+flagged in 54 %. The test finds most large slow modes, not all, and does not correct the error.
+A series without fluctuations, such as an exchange fraction that never changed, reports
+error 0 and n_eff = 0, never a perfect measurement.
 """
 function estimate(acc::BinningAccumulator)
     n = acc.counts[1]
     n > 1 || throw(ArgumentError("need at least two samples, have $n"))
     variance = level -> block_variance(acc, level)
-    err, effective_samples = blocked_error(variance, acc.counts)
-    return (; mean = acc.sums[TOTAL] / n, error = err, effective_samples)
+    return (; mean = acc.sums[TOTAL] / n, blocked_error(variance, acc.counts)...)
 end
 
 """
-Standard error of the mean and effective sample size of a series of `n = counts[1]`
-samples, from the unbiased variance `variance(level)` of its block means at each level: the
-largest standard error over level 1 and the levels that hold at least 32 blocks, and
-n_eff = variance(1)/error², or 0 when the error is 0.
+Standard error of the mean, effective sample size, slow-mode excess and convergence of a
+series of `n = counts[1]` samples, from the unbiased variance `variance(level)` of its block
+means at each level, as the named tuple `(; error, effective_samples, slow_excess, converged)`.
+The error is the largest standard error over level 1 and the levels that hold at least 32
+blocks, and n_eff = variance(1)/error², or 0 when the error is 0. The excess is the largest
+normal score (Wilson-Hilferty) of the χ²(k - 1)/(k - 1) variable error(level)²/error² over
+the levels of 2 to 31 blocks, at least 0, and 0 when there is none.
 """
 function blocked_error(variance::F, counts::AbstractVector{Int}) where {F}
     v₁ = variance(1)
     err = sqrt(v₁ / counts[1])
+    first_coarse = length(counts) + 1
     for level in 2:length(counts)
         k = counts[level]
-        k >= MIN_BLOCKS || break
+        if k < MIN_BLOCKS
+            first_coarse = level
+            break
+        end
         err = max(err, sqrt(variance(level) / k))
     end
     effective_samples = err > 0 ? v₁ / err^2 : 0.0
-    return err, effective_samples
+    slow_excess = 0.0
+    if err > 0
+        for level in first_coarse:length(counts)
+            k = counts[level]
+            k >= 2 || break
+            ν = k - 1
+            q = variance(level) / k / err^2
+            slow_excess = max(slow_excess, (cbrt(q) - (1 - 2 / (9ν))) / sqrt(2 / (9ν)))
+        end
+    end
+    converged = effective_samples >= MIN_EFFECTIVE_SAMPLES && slow_excess <= MAX_SLOW_EXCESS
+    return (; error = err, effective_samples, slow_excess, converged)
 end
 
 """
@@ -243,20 +286,20 @@ end
 Base.length(acc::RatioAccumulator) = length(acc.numerator)
 
 """
-    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples)
+    estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, converged)
 
-The ratio R = ⟨a⟩/⟨b⟩ of the means, its standard error and its effective sample size, all
-three those of the linearised series (a - R b)/⟨b⟩ under the blocking of
+The ratio R = ⟨a⟩/⟨b⟩ of the means, its standard error, its effective sample size, its
+`slow_excess` and `converged`, all those of the linearised series (a - R b)/⟨b⟩ under the blocking of
 [`BinningAccumulator`](@ref). The error is the largest over the levels that hold at least
 32 blocks, and never less than the naive error σ/√n of that series; the effective sample
 size is σ²/error², with σ² the sample variance of the linearised series, so it means what
-it means for a single series: n_eff well above 200 for a calibrated error, and 0 when the
-error is 0.
+it means for a single series, and the slow-mode test is that of `estimate` of a
+[`BinningAccumulator`](@ref) applied to it.
 """
 estimate(acc::RatioAccumulator) = delta_method((ā, b̄) -> (ā / b̄, 1.0, -ā / b̄, b̄), acc)
 
 """
-    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples)
+    delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, converged)
 
 Estimate of a function of the means ⟨a⟩ and ⟨b⟩ of the two series, to first order in their
 errors. `g(ā, b̄)` returns `(value, ca, cb, d)`: the value of the function at the means and
@@ -271,8 +314,7 @@ function delta_method(g::G, acc::RatioAccumulator) where {G}
     b̄ != 0 || throw(ArgumentError("the mean of the denominator is zero"))
     value, ca, cb, d = g(ā, b̄)
     variance = level -> combined_variance(acc, level, ca, cb) / d^2
-    err, effective_samples = blocked_error(variance, acc.numerator.counts)
-    return (; mean = value, error = err, effective_samples)
+    return (; mean = value, blocked_error(variance, acc.numerator.counts)...)
 end
 
 """

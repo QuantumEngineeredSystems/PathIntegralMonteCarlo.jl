@@ -46,6 +46,38 @@ end
     @test e.mean ≈ x atol = 1.0e-13
     @test e.error == 0
     @test e.effective_samples == 0
+    @test e.slow_excess == 0 && !e.converged
+end
+
+# A mode slower than the longest block the error admits lowers the error and n_eff together, so
+# only the levels of 2 to 31 blocks can show it (`estimate`). Each series below has 2^15
+# samples; the stationary one is accepted, and a step, a ramp, an exponential transient and
+# a fluctuation as slow as a tenth of the run are not, from their `slow_excess` or n_eff.
+@testset "Slow modes and drifts are not converged" begin
+    n = 2^15
+    function estimated(f)
+        rng = Xoshiro(1)
+        acc = PathIntegralMonteCarlo.BinningAccumulator()
+        x = 0.0
+        for i in 1:n
+            x = f(i, x, rng)
+            push!(acc, x)
+        end
+        return estimate(acc)
+    end
+    stationary = estimated((i, x, rng) -> 0.9x + randn(rng))
+    @test stationary.converged && stationary.slow_excess <= 2.5
+    transient = estimated((i, x, rng) -> randn(rng) + 2exp(-i / (n / 10)))
+    ramp = estimated((i, x, rng) -> randn(rng) + i / n)
+    step = estimated((i, x, rng) -> randn(rng) + (i > n ÷ 2 ? 0.5 : 0.0))
+    for e in (transient, ramp, step)
+        @test e.effective_samples >= 200    # the error alone reads as healthy
+        @test e.slow_excess > 2.5
+        @test !e.converged
+    end
+    slow = estimated((i, x, rng) -> exp(-10 / n) * x + randn(rng))
+    @test slow.effective_samples < 200
+    @test !slow.converged
 end
 
 # The ratio estimate reads the linearised series (a - R b)/⟨b⟩: with a constant denominator
@@ -60,7 +92,7 @@ end
         push!(numerator, 1.0 + x)
     end
     r, a = estimate(ratio), estimate(numerator)
-    @test keys(r) == (:mean, :error, :effective_samples)
+    @test keys(r) == (:mean, :error, :effective_samples, :slow_excess, :converged)
     @test r.mean ≈ a.mean / 4 rtol = 1.0e-12
     @test r.error ≈ a.error / 4 rtol = 1.0e-8
     @test r.effective_samples ≈ a.effective_samples rtol = 1.0e-8
