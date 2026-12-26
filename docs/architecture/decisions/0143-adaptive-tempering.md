@@ -1,4 +1,4 @@
-# 0140: An adaptive tempering schedule from the rejection rates, with round-trip diagnostics
+# 0143: An adaptive tempering schedule from the rejection rates, with round-trip diagnostics
 
 Status: accepted
 

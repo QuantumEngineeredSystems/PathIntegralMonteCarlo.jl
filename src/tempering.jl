@@ -5,7 +5,7 @@
 # deterministic pair order using the ladder's own generator, so SerialEx and ThreadedEx are
 # bit-identical (docs/architecture/decisions/0089-non-reversible-tempering.md). A ladder built
 # from a rung constructor also tunes its interior points during `thermalise!`, from the measured
-# rejection rates (communication_barrier.jl, docs/architecture/decisions/0140-adaptive-tempering.md).
+# rejection rates (communication_barrier.jl, docs/architecture/decisions/0143-adaptive-tempering.md).
 
 const WALK_NONE = Int8(0)
 const WALK_UP = Int8(1)

@@ -1,6 +1,6 @@
 # Hand-set against adapted tempering ladders: round trips per swap round and the wall time to a target error of
 # the energy of the target rung, on one workload per interaction family that a ladder supports
-# (docs/architecture/decisions/0140-adaptive-tempering.md). The hand-set ladder has equally spaced points; the adapted
+# (docs/architecture/decisions/0143-adaptive-tempering.md). The hand-set ladder has equally spaced points; the adapted
 # one starts from it and moves the interior points in `thermalise!(...; adapt)`, with the same number of
 # thermalisation steps. The time to target is the product the efficiency headline of efficiency.jl uses: the steps the
 # target rung's energy needs to reach `percent` relative error on at least 200 effective samples, and the wall time
