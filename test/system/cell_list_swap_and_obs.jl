@@ -81,13 +81,16 @@ has_hessian(w::UnprunedInteraction) = has_hessian(w.U)
 
 @testset "CellList-guided Swap exact finite-M stationarity" begin
     # 1D and 2D ideal bosons in a harmonic trap with ZeroRangeInteraction(1.0) in a box large
-    # enough that the 6σ Swap cutoff is active. Swap dominates the move weights so any detailed
+    # enough that the partners of Swap are found through the cells. Swap dominates the move weights so any detailed
     # balance error in candidate selection, reverse-membership rejection, or wrap-around
     # predecessor lookup biases both the energy and the permutation cycle distribution.
-    @testset "$(dim)D harmonic trap (N = $N, M = $M, β = $β)" for (dim, N, M, β, L, m_swap) in (
-            (1, 8, 12, 2.0, 48.0, 2),
-            (2, 16, 12, 1.5, 40.0, 2),
-        )
+    # At the default cutoff of 6σ the dropped propagators are below e⁻¹⁸ of their maximum and no
+    # test resolves them. At 1.5σ they are e^{-9/8} of it, so the rejection of an exchange whose reverse
+    # could not be proposed carries the detailed balance.
+    @testset "$(dim)D harmonic trap (N = $N, M = $M, β = $β), cutoff = $(cutoff)σ" for (dim, N, M, β, L, m_swap) in (
+                (1, 8, 12, 2.0, 48.0, 2),
+                (2, 16, 12, 1.5, 40.0, 2),
+            ), cutoff in (6.0, 1.5)
         U = ZeroRangeInteraction(1.0)
         s = System(HarmonicTrap(1.0), U; N, M, β, L, dim, λ = 0.5, seed = 700 + dim, cache_pairs = false)
         moves = (
@@ -95,7 +98,7 @@ has_hessian(w::UnprunedInteraction) = has_hessian(w.U)
             Reshape(3; weight = 4.0),
             OpenClose(6; weight = 4.0, sector_weight = 0.25),
             AdvanceRecede(3; weight = 4.0),
-            Swap(m_swap; weight = 80.0),
+            Swap(m_swap; weight = 80.0, cutoff),
         )
         thermalise!(s, moves; steps = 60_000)
         @test PathIntegralMonteCarlo.check_invariants(s)
@@ -142,6 +145,41 @@ has_hessian(w::UnprunedInteraction) = has_hessian(w.U)
         measure!(s, moves, (energy,); steps = 10_000, every = 20)
         @test PathIntegralMonteCarlo.check_invariants(s)
         @test attempts(moves[5]) > 1_000
+    end
+end
+
+@testset "CellList-guided Permute exact finite-M stationarity" begin
+    # The same ideal bosons with Permute dominating the chain (docs/derivations.md §6.1). The
+    # partners of an exchange are the particles whose end bead lies within cutoff·σ of the
+    # chosen bead; the energy and the cycle fractions are exact for every cutoff, and the lower
+    # acceptance at 1.5σ shows that the restricted set is the one in use.
+    @testset "$(dim)D harmonic trap (N = $N, M = $M, β = $β)" for (dim, N, M, β, L) in (
+            (1, 8, 12, 2.0, 48.0),
+            (2, 16, 12, 1.5, 40.0),
+        )
+        E_exact, frac_exact = trapped_bosons(β, M, dim, N)
+        rates = map((6.0, 1.5)) do cutoff
+            s = System(HarmonicTrap(1.0), ZeroRangeInteraction(1.0); N, M, β, L, dim, λ = 0.5, seed = 720 + dim, cache_pairs = false)
+            moves = (Displace(1.0; weight = 1.0), Reshape(3; weight = 2.0), Permute(2; weight = 12.0, cutoff))
+            thermalise!(s, moves; steps = 100_000)
+            energy = ThermodynamicEnergy(s)
+            cycles = PermutationCycles(s)
+            measure!(s, moves, (energy, cycles); steps = 1_000_000, every = 10)
+            @test PathIntegralMonteCarlo.check_invariants(s)
+            @test attempts(moves[3]) > 500_000
+            E_est, C_est = estimate(energy), distribution(cycles)
+            @test abs(E_est.mean - E_exact) <= 3.5 * E_est.error
+            @test abs(C_est.mean[1] - frac_exact[1]) <= 3.5 * C_est.error[1]
+            @test abs(C_est.mean[2] - frac_exact[2]) <= 3.5 * C_est.error[2]
+            acceptance_rate(moves[3])
+        end
+        @test 0.1 < rates[2] < 0.95 * rates[1]
+    end
+
+    @testset "the cutoff is positive and finite" begin
+        @test_throws ArgumentError Permute(2; cutoff = 0.0)
+        @test_throws ArgumentError Permute(2; cutoff = Inf)
+        @test_throws ArgumentError Swap(2; cutoff = -1.0)
     end
 end
 

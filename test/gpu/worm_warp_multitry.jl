@@ -50,6 +50,19 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     @test isapprox(estimate(o_h[1]).mean, estimate(o_w[1]).mean; rtol = 1.0e-12)
     @test isapprox(estimate(o_h[2]).mean, estimate(o_w[2]).mean; rtol = 1.0e-12)
     @test isapprox(estimate(o_h[3]).mean, estimate(o_w[3]).mean; rtol = 1.0e-12)
+
+    # 3. The same gas with Permute in the move set: its particle and slice come from the
+    # chain's own stream when the particle number varies, on the host and in every lane count
+    function with_permute(ex)
+        s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(0.5; capacity = 24), seed = 101, cache_pairs = false)
+        m = (worm_moves(s)..., Permute(4))
+        r = Replicas(s, m; count = 4, executor = ex)
+        thermalise!(r; steps = 2_000, executor = ex)
+        o = (ThermodynamicEnergy(s), ParticleNumber(s))
+        measure!(r, o; steps = 1_000, every = 10, executor = ex)
+        return [estimate(o[1]).mean, estimate(o[2]).mean]
+    end
+    @test isapprox(with_permute(host_ex), with_permute(ka4_ex); rtol = 1.0e-12)
     @test check_invariants(r_w)
 
     # 3. 3D Aziz He-4 with worm moves + CellList + cache_pairs = false
