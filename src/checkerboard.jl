@@ -1215,7 +1215,7 @@ end
                                 if q > p
                                     qj = cb_load_vec(r, j, q, Val(D))
                                     if cb_reg_sqdist(pj, qj, L, Val(D)) <= r_cut2
-                                        total += centroid_pair_virial_term(U, r, s.next, delta, p, q, j, M, D, L, invL, τ, λ)
+                                        total += centroid_pair_virial_term(U, r, s.next, delta, p, q, j, M, D, L, invL, τ, λ, 1.0)
                                     end
                                 end
                                 q = Int(next[q, j, c])
