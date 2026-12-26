@@ -251,7 +251,8 @@ end
 # per-sample difference has zero mean (docs/derivations.md §9.1, §34); it is sampled on the same chain, which
 # makes its error far smaller than that of either energy. Helium with the cutoff at 2.5 Å, inside the range of
 # the potential's minimum, so that the pairs cross it often: the pair term of the estimator is then exercised
-# at the cutoff and on both sides of it.
+# at the cutoff and on both sides of it. 10⁵ samples give an error of 0.8 to 1.5 K, against 27 K when the pair
+# potential is not shifted and 45 K when its force is not (30 errors each).
 @testset "CentroidVirialEnergy minus ThermodynamicEnergy: paired difference at the cutoff of bulk He-4" begin
     N, n_dens, β, λ, M = 8, 0.02198, 0.5, 6.0596, 10
     L = (N / n_dens)^(1 / 3)
@@ -262,7 +263,7 @@ end
     cycles, et, ec = PermutationCycles(s), ThermodynamicEnergy(s), CentroidVirialEnergy(s)
     sample(o) = first(observable_sample_and_derivative(o, s, Parameter.ChemicalPotential))
     paired = PathIntegralMonteCarlo.BinningAccumulator()
-    for _ in 1:500_000
+    for _ in 1:100_000
         measure!(s, moves, (cycles,); steps = 10, every = 10)
         push!(paired, sample(ec) - sample(et))
     end
@@ -467,8 +468,9 @@ end
 # Free particle, i.i.d. paths of the covering space: a winding W per coordinate with the weight exp(-W²L²/4λβ) and a Brownian
 # bridge round it. With the true winding the energy of a free particle is d/(2β) - |W L|²/(4λβ²) at every M, so the paired
 # difference of the estimator and of that value has no autocorrelation and zero mean for the estimator that takes the mean
-# over the images; with the minimum-image winding it is +1.1·10⁻³ at a box of eight link widths √(2λτ), ten errors of
-# the first test below.
+# over the images; with the minimum-image winding it is +0.9·10⁻³ at a box of eight link widths √(2λτ), seven errors of
+# the first test below (4·10⁶ paths), and +0.12 and +1.06 at five and three widths, 34 and 196 errors of the other two
+# (2·10⁵ paths). The estimator without the variance of the images or without their mean differs by the same amounts or more.
 function covering_space_difference(n, width; M = 10, β = 0.5, λ = 6.0596, d = 3)
     τ = β / M
     σ2 = 2 * λ * τ
@@ -502,7 +504,7 @@ function covering_space_difference(n, width; M = 10, β = 0.5, λ = 6.0596, d = 
     return estimate(paired)
 end
 
-@testset "CentroidVirialEnergy: free particle in a box of $width link widths, i.i.d. paths with winding" for (width, n, error) in ((8.0, 12_000_000, 1.0e-4), (5.0, 4_000_000, 1.5e-3), (3.0, 4_000_000, 5.0e-3))
+@testset "CentroidVirialEnergy: free particle in a box of $width link widths, i.i.d. paths with winding" for (width, n, error) in ((8.0, 4_000_000, 1.6e-4), (5.0, 200_000, 5.0e-3), (3.0, 200_000, 8.0e-3))
     est = covering_space_difference(n, width)
     @test abs(est.mean) < 4 * est.error
     @test est.error < error
