@@ -1,0 +1,8 @@
+# Level (i) and (ii) of CheckerboardEx, without and with the permute sweeps, in the composition matrix
+# (docs/architecture/decisions/0142-composition-matrix.md): the systems and sets of moves of `EXECUTOR_SYSTEMS` and `MOVESETS` run, or
+# are refused as `DECLARED_EXECUTORS` says. The counters of the moves stay at zero under this executor (#380).
+include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
+
+@testset "matrix executors (CheckerboardEx)" begin
+    test_executor_cells(("CheckerboardEx (HostLoop)", "CheckerboardEx (HostLoop, Permute)"))
+end
