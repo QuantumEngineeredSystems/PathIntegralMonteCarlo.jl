@@ -540,3 +540,150 @@ function observable_witnesses()
     end
     return keys
 end
+
+# The cells of an executor: (executor, interaction, potential, action, ensemble, moveset). A row with `skip` names cells
+# that are not run, for the reason of its `why`; every other row is a refusal at the boundary, as in `DECLARED_MOVES`.
+const CHECKERBOARDS = ("CheckerboardEx (HostLoop)", "CheckerboardEx (HostLoop, Permute)")
+const KERNEL_CPU = ("KernelEx (CPU, 1 lane)", "KernelEx (CPU, 4 lanes)")
+const DECLARED_EXECUTORS = (
+    (cell = ("*", "*", !=("NoPotential"), "*", "*", "event chain"), message = "requires NoPotential", why = debt(324, "item 6: EventChainDisplace for every external potential")),
+    (cell = ("*", "*", "*", NOT_PRIMITIVE, "*", "event chain"), message = "requires Primitive() action", why = debt(324, "item 6: EventChainDisplace for every action")),
+    (cell = ("*", ("LiebLinigerInteraction", "InverseSquareInteraction"), "*", "*", "*", "event chain"), message = "does not support interaction", why = debt(324, "item 6: the event rate of the exact propagators")),
+    (cell = (CHECKERBOARDS, "*", "*", "*", "GrandCanonical", "*"), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
+    (cell = (CHECKERBOARDS, "*", "*", NOT_PRIMITIVE, "*", "*"), message = "requires the Primitive action", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it every action")),
+    (cell = (CHECKERBOARDS, "*", "*", "*", "*", ("multi-try", "event chain")), message = "accepts only Displace, Reshape and Permute", why = debt(353, "MultiTryDisplace and EventChainDisplace on a cell region")),
+    (cell = (CHECKERBOARDS, "*", "*", "*", "*", "worm"), message = "accepts only Displace, Reshape and Permute", why = debt(322, "steps 9 to 11: the worm on the checkerboard")),
+    (cell = ("CheckerboardEx (HostLoop)", "*", "*", "*", "*", "canonical"), message = "Permute move exactly when", why = physical("the executor without permute sweeps runs no Permute")),
+    (cell = ("CheckerboardEx (HostLoop, Permute)", "*", "*", "*", "*", "checkerboard"), message = "Permute move exactly when", why = physical("the executor with permute sweeps runs the Permute that the tuple holds")),
+    (cell = (CHECKERBOARDS, ("LiebLinigerInteraction", "HarmonicInteraction"), "*", "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
+    (cell = (KERNEL_CPU, "*", "*", "*", "*", "event chain"), skip = true, message = "", why = debt(365, "the first call of EventChainDisplace compiles for minutes on the KernelAbstractions CPU backend")),
+)
+
+# The cells of the device files: each is a system with a set of moves whose kernels compile on the CPU backend.
+const KERNEL_CELLS = (
+    (EXECUTOR_SYSTEMS[2], "canonical"),
+    (EXECUTOR_SYSTEMS[1], "worm"),
+)
+
+# A system of an executor cell, run by the executor `ex`. Returns the replicas and the energy observable.
+function executor_cell(ex, key, ms; steps = 200)
+    s = executor_system(key)
+    moves = moveset_moves(ms, s)
+    e = ex.make()
+    r = Replicas(s, moves; count = 2, executor = e)
+    start = copy(vec(positions(r[1])))
+    thermalise!(r; steps, executor = e)
+    E, N = ThermodynamicEnergy(s), ParticleNumber(s)
+    measure!(r, (E, N); steps, every = 4, executor = e)
+    return r, (E, N), start
+end
+
+# Level (ii) of an executor cell: the replicas hold a configuration that the run changed, every move that acts in the
+# executor attempted, and the samples of the observable were pooled.
+function check_executor_run(ex, r, (E, N), start, ms)
+    @test check_invariants(r)
+    @test vec(positions(r[1])) != start
+    # the particle number is sampled at every sample time of every replica; the energy in the closed sector only
+    @test sample_count(N) == 2 * 50
+    @test r[1].ensemble isa GrandCanonical ? sample_count(E) <= 2 * 50 : sample_count(E) == 2 * 50
+    if !(ex.name in CHECKERBOARDS)
+        # the moves of the executors that run the move objects count their attempts
+        for m in replica_moves(r, 1)
+            @test attempts(m) > 0
+        end
+    end
+    return nothing
+end
+
+"""
+    test_executor_cells(executors; cells = all cells)
+
+Level (i) and (ii) of the executors named in `executors` (names of `EXECUTORS`): every cell (executor, system, set of moves) of `cells` is
+refused as `DECLARED_EXECUTORS` says or runs, and a run changes the configuration, pools its samples and shows
+its moves attempted. Returns the values of the energy of the cells that ran, for the comparisons of level (iii).
+"""
+function test_executor_cells(executors; cells = [(key, ms.name) for key in EXECUTOR_SYSTEMS for ms in MOVESETS])
+    energies = Dict{Tuple{String, NTuple{4, String}, String}, Tuple{Float64, Vector{Float64}}}()
+    used = Set{Int}()
+    ran = 0
+    for exname in executors, (key, msname) in cells
+        ex, ms = by_name(EXECUTORS, exname), by_name(MOVESETS, msname)
+        cell = (exname, key..., ms.name)
+        k = declared_row(DECLARED_EXECUTORS, cell)
+        k === nothing || push!(used, k)
+        if k !== nothing && get(DECLARED_EXECUTORS[k], :skip, false)
+            continue
+        end
+        local r, E, start
+        result = outcome(() -> ((r, E, start) = executor_cell(ex, key, ms)))
+        check_outcome(DECLARED_EXECUTORS, cell, result)
+        if result === nothing
+            check_executor_run(ex, r, E, start, ms)
+            energies[(exname, key, ms.name)] = (sample_count(E[1]) >= 2 ? estimate(E[1]).mean : NaN, copy(vec(positions(r[1]))))
+            ran += 1
+        end
+    end
+    return (; energies, used, ran)
+end
+
+# ---- run-level machinery ----------------------------------------------------------------------
+
+# The cells of a run-level driver: (driver, executor, interaction, potential, action, ensemble). A driver runs the
+# systems of its ladder, schedule or batch: `Tempering` on two systems that differ in β, `TemperingBatch` on a batch of
+# two ladders, `anneal!` on four replicas.
+const RUNLEVEL = (
+    (name = "Tempering", executors = ("SerialEx", "ThreadedEx", "KernelEx (HostLoop)", "CheckerboardEx (HostLoop)")),
+    (name = "TemperingBatch", executors = ("KernelEx (HostLoop)",)),
+    (name = "anneal!", executors = ("SerialEx", "ThreadedEx", "KernelEx (HostLoop)", "CheckerboardEx (HostLoop)")),
+)
+
+const RUNLEVEL_SYSTEMS = EXECUTOR_SYSTEMS[[1, 2, 3, 5]]
+
+const DECLARED_RUNLEVEL = (
+    (cell = ("*", "*", "ContactInteraction", "*", "*", "*"), message = "was tabulated for", why = debt(324, "item 11: pair tables at several τ, which a β ladder or schedule needs")),
+    (cell = ("anneal!", "CheckerboardEx (HostLoop)", "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: anneal! on the checkerboard")),
+    (cell = ("Tempering", ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop)"), "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: Tempering on the kernel and checkerboard executors")),
+    (cell = ("TemperingBatch", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in a tempering batch")),
+    (cell = ("anneal!", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in population annealing")),
+)
+
+function runlevel_cell(driver, ex, key)
+    I, A, E = by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4])
+    sa = system(I, A, E, key[2]; N = 4, seed = 1)
+    β2 = 1.3 * I.β
+    # the second system holds the configuration setup of the first at another β
+    sb = System(
+        sa.potential, sa.interaction; N = 4, M = M_CELL, β = β2, L = sa.L, dim = sa.dim, λ = I.λ,
+        action = A.make(), ensemble = E.make(), seed = 2,
+    )
+    if driver == "Tempering"
+        moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
+        t = Tempering([sa, sb], moves)
+        thermalise!(t; steps = 60, swap_every = 10, executor = ex)
+        @test check_invariants(sa) && check_invariants(sb)
+        return swap_rates(t)
+    elseif driver == "TemperingBatch"
+        tb = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
+        thermalise!(tb; steps = 60, swap_every = 10, executor = ex)
+        @test all(c -> check_invariants(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
+        return swap_rates(tb)
+    end
+    moves = E.name == "GrandCanonical" ? worm_moves(sa) : (Displace(0.5), Reshape(3))
+    r = Replicas(sa, moves; count = 4, executor = ex)
+    res = anneal!(r, [I.β, 1.1 * I.β, 1.2 * I.β]; steps_per_stage = 20, executor = ex)
+    @test check_invariants(r)
+    @test isfinite(res.log_Z_ratio)
+    return res
+end
+
+function test_runlevel_cells(; drivers = map(d -> d.name, RUNLEVEL))
+    used = Set{Int}()
+    for d in RUNLEVEL, exname in d.executors, key in RUNLEVEL_SYSTEMS
+        d.name in drivers || continue
+        cell = (d.name, exname, key...)
+        result = outcome(() -> runlevel_cell(d.name, by_name(EXECUTORS, exname).make(), key))
+        k = check_outcome(DECLARED_RUNLEVEL, cell, result)
+        k === nothing || push!(used, k)
+    end
+    return used
+end
