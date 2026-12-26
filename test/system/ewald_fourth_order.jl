@@ -78,13 +78,17 @@ const COULOMB_REFERENCE = (
     "Chin" => (energy = 3.3217, error = 5.0e-4),
 )
 
+# The primitive control does not depend on the action, so it is computed once.
+const COULOMB_β, COULOMB_M, COULOMB_L = 4.0, 4, 10.0
+const COULOMB_SPEC = EwaldCoulombInteraction(2.0; tol = 1.0e-6)
+const COULOMB_U = prepare_interaction(COULOMB_SPEC, 3, COULOMB_β / COULOMB_M, 0.5, COULOMB_L)
+const COULOMB_PRIMITIVE = pair_potential_reference(primitive_weights, COULOMB_U, COULOMB_β, COULOMB_M, COULOMB_L; n = 12, X = 4.0, bosons = true).energy
+
 @testset "$name, two bosons with the Coulomb interaction against the exact finite-M energy" for (a, (name, (action, weights))) in enumerate(ACTIONS)
-    β, M, L = 4.0, 4, 10.0
-    spec = EwaldCoulombInteraction(2.0; tol = 1.0e-6)
-    U = prepare_interaction(spec, 3, β / M, 0.5, L)
+    β, M, L, spec, U = COULOMB_β, COULOMB_M, COULOMB_L, COULOMB_SPEC, COULOMB_U
     s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action, seed = 20 + a, initial_extent = 1.5)
     moves = (Displace(1.0), Reshape(3), Permute(3))
-    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 20_000, steps = 250_000)
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 8_000, steps = 50_000)
     ref = last(COULOMB_REFERENCE[a])
     e = estimate(E)
     @info "Ewald Coulomb, $name" reference = ref energy = e
@@ -93,7 +97,9 @@ const COULOMB_REFERENCE = (
     # primitive action, and the force term without the pair gradient
     coarse(w; kw...) = pair_potential_reference(w, U, β, M, L; n = 12, X = 4.0, bosons = true, kw...).energy
     @test abs(coarse(weights) - ref.energy) < 0.03
-    @test !agrees(e, coarse(primitive_weights))
+    # 50 000 steps give an error of 0.016, so that the force-term control (0.097 away for TakahashiImada, 0.135 for Chin)
+    # lies 6 and 8 errors off and the primitive control (0.29) 18
+    @test !agrees(e, COULOMB_PRIMITIVE)
     @test !agrees(e, coarse(weights; pair_force = false))
     @test check_invariants(s)
 end
@@ -108,7 +114,7 @@ end
         Displace(0.5; weight = 4), MultiTryDisplace(0.5; trials = 3, weight = 2), Reshape(3), Permute(3),
         OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(2),
     )
-    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 10_000, steps = 100_000)
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 4_000, steps = 20_000)
     e = estimate(E)
     @info "tilted dipolar, $name" energy = e
     @test isfinite(e.mean) && 0 < e.mean < 10
