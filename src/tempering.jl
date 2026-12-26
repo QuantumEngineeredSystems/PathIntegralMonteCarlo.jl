@@ -367,7 +367,6 @@ end
 check_adaptable(t::Tempering{<:System, <:Tuple, <:FixedRungs}) =
     throw(ArgumentError("a ladder of given systems has no coordinate to adapt: build it from a rung constructor"))
 function check_adaptable(t::Tempering)
-    t.frozen && throw(ArgumentError("the ladder is frozen: measure! has run, and the points move only before it"))
     return nothing
 end
 
