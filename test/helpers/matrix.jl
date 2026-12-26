@@ -448,6 +448,28 @@ end
 executor_system(key; N = 4, seed = 5) =
     system(by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4]), key[2]; N, seed)
 
+# The file of a group of cells is named after the slug of its interaction: `matrix_moves_<slug>.jl` and
+# `matrix_observables_<slug>.jl`, one pair per interaction, which keeps each file to the compile of one interaction
+# (the cost is the compile of each system type). The axes test asserts that every interaction has both files.
+const SLUGS = (
+    ("NoInteraction", "none"),
+    ("HarmonicInteraction", "harmonic"),
+    ("ContactInteraction", "contact"),
+    ("LiebLinigerInteraction", "lieb_liniger"),
+    ("HardRodInteraction", "hard_rod"),
+    ("InverseSquareInteraction", "inverse_square"),
+    ("ScaledInteraction", "scaled"),
+    ("PrimitivePairInteraction (Aziz)", "primitive_pair_aziz"),
+    ("PrimitivePairInteraction (Tabulated)", "primitive_pair_table"),
+    ("PairPotentialInteraction (Aziz)", "pair_potential_aziz"),
+    ("PairPotentialInteraction (HardCore)", "pair_potential_hard_core"),
+    ("EwaldCoulombInteraction", "ewald_coulomb"),
+    ("EwaldDipolarInteraction", "ewald_dipolar"),
+    ("EwaldDipolarInteraction (rcore 0)", "ewald_dipolar_bare"),
+)
+
+interaction_of_file(path) = first(n for (n, slug) in SLUGS if endswith(basename(path), "_" * slug * ".jl"))
+
 # ---- level (i) and (ii) of the observables ---------------------------------------------------
 
 # Every two members of two axes meet in a cell of the design, and every row of the table has a cell that it matches.

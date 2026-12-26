@@ -177,6 +177,16 @@ end
     @test all(m -> m.issue > 0, EXECUTORS_NOT_RUN)
 end
 
+@testset "every interaction has its files" begin
+    @test Set(first.(SLUGS)) == Set(I.name for I in INTERACTIONS)
+    @test allunique(last.(SLUGS))
+    for (name, slug) in SLUGS, kind in ("moves", "observables")
+        file = joinpath(@__DIR__, "matrix_$(kind)_$(slug).jl")
+        @test isfile(file)
+        @test interaction_of_file(file) == name
+    end
+end
+
 @testset "the covering designs are covering" begin
     # every two members of two axes that some live cell holds together are in one cell of the design
     function pairs_of(cells)
