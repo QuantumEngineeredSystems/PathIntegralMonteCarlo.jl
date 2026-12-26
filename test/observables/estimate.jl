@@ -300,6 +300,18 @@ end
     # 20000 samples of τ = 100 (about 200 τ) are not read, the same chains of 400000 samples are
     @test estimate(pooled_chains(rng, fill(20_000, 4), exp(-1 / 100))).chains == 0
     @test estimate(pooled_chains(rng, fill(400_000, 4), exp(-1 / 100))).chains == 4
+    # the length rule reads the mean of the inefficiencies of the chains, not the largest: 3 chains of a period-2 series (inefficiency 1)
+    # and one square wave of half-period 48 (inefficiency g), 4096 samples each, whose longest reference block is 128
+    # samples. The mean (3 + g)/4 times 8 is below 128 and g times 8 is above it, so the test runs only by the mean.
+    n = 4_096
+    wave = [(-1.0)^((i - 1) ÷ 48) for i in 1:n]
+    g = n / estimate(binned(wave)).effective_samples
+    @test 8g > 128
+    @test 8 * (3 + g) / 4 <= 128
+    mixed = Binning()
+    foreach(_ -> pool!(mixed, binned([(-1.0)^i for i in 1:n])), 1:3)
+    pool!(mixed, binned(wave))
+    @test estimate(mixed).chains == 4
     # a pool of pools is the pool of all chains
     halves = [pooled_chains(rng, fill(4_000, 2), 0.5) for _ in 1:2]
     pool = Binning()

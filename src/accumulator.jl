@@ -115,7 +115,10 @@ end
 function copy_chain!(dest::BinningAccumulator, i::Int, src::BinningAccumulator, j::Int)
     i == 1 || reserve_chains!(dest, i)
     held = j <= nchains(src)
-    for field in 0:3, l in 1:NLEVELS
+    n = held ? chain_samples(src, j) : 0
+    # the levels above the longest of the two chains are empty in both
+    top = max(Base.top_set_bit(n), Base.top_set_bit(chain_samples(dest, i)))
+    for field in 0:3, l in 1:top
         set_chain_level!(dest, i, field, l, held ? chain_level(src, j, field, l) : 0.0)
     end
     for which in (TOTAL, SHIFT)
@@ -175,15 +178,6 @@ struct ChainLevels
     counts::NTuple{NLEVELS, Int}
 end
 
-function chain_levels(acc::BinningAccumulator, i::Int)
-    return ChainLevels(
-        chain_samples(acc, i), chain_sum(acc, i, SHIFT), chain_sum(acc, i, TOTAL),
-        ntuple(l -> chain_level(acc, i, DEVIATIONS, l), Val(NLEVELS)),
-        ntuple(l -> chain_level(acc, i, SQUARES, l), Val(NLEVELS)),
-        ntuple(l -> Int(chain_level(acc, i, COUNTS, l)), Val(NLEVELS)),
-    )
-end
-
 # The sum of all samples of `acc`.
 function pooled_total(acc::BinningAccumulator)
     total = 0.0
@@ -201,34 +195,39 @@ function first_chain(acc::BinningAccumulator)
     return 0
 end
 
-# The count (`which = 0`), the sum of deviations (1) or of squares (2) of level `l` of the chains of `acc` from `base` on,
-# every chain taken about `shift`.
-function pooled_moment(acc::BinningAccumulator, base::Int, shift::Float64, l::Int, which::Int)
-    x = 0.0
+# The count, the sum of deviations and the sum of squares of level `l` of the chains of `acc` from `base` on, every chain taken
+# about `shift`, in one pass over the chains. A chain of n samples holds blocks up to level `top_set_bit(n)`, and nothing above.
+function pooled_level(acc::BinningAccumulator, base::Int, shift::Float64, l::Int)
+    k, d, q = 0.0, 0.0, 0.0
     for i in base:nchains(acc)
-        chain_samples(acc, i) > 0 || continue
-        k = chain_level(acc, i, COUNTS, l)
-        d, q = reshift(Int(k), chain_level(acc, i, DEVIATIONS, l), chain_level(acc, i, SQUARES, l), chain_sum(acc, i, SHIFT), shift)
-        x += which == 0 ? k : which == 1 ? d : q
+        n = chain_samples(acc, i)
+        (n > 0 && l <= Base.top_set_bit(n)) || continue
+        m = chain_level(acc, i, COUNTS, l)
+        di, qi = reshift(Int(m), chain_level(acc, i, DEVIATIONS, l), chain_level(acc, i, SQUARES, l), chain_sum(acc, i, SHIFT), shift)
+        k += m
+        d += di
+        q += qi
     end
-    return x
+    return (k, d, q)
 end
 
 # The levels of the blocks of all chains of `acc` that hold samples, together: every chain taken about the shift of the
-# first, in chain order, and the sum of the samples.
+# first, in chain order, and the sum of the samples. The levels above the longest chain are empty.
 function pooled_levels(acc::BinningAccumulator)
     base = first_chain(acc)
     shift = chain_sum(acc, base, SHIFT)
-    n, total = 0, 0.0
+    n, total, top = 0, 0.0, 0
     for i in base:nchains(acc)
         k = chain_samples(acc, i)
         k > 0 || continue
         n += k
         total += chain_sum(acc, i, TOTAL)
+        top = max(top, Base.top_set_bit(k))
     end
-    deviations = ntuple(l -> pooled_moment(acc, base, shift, l, 1), Val(NLEVELS))
-    squares = ntuple(l -> pooled_moment(acc, base, shift, l, 2), Val(NLEVELS))
-    counts = ntuple(l -> Int(pooled_moment(acc, base, shift, l, 0)), Val(NLEVELS))
+    lmax = top
+    deviations = ntuple(l -> l <= lmax ? pooled_level(acc, base, shift, l)[2] : 0.0, Val(NLEVELS))
+    squares = ntuple(l -> l <= lmax ? pooled_level(acc, base, shift, l)[3] : 0.0, Val(NLEVELS))
+    counts = ntuple(l -> l <= lmax ? Int(pooled_level(acc, base, shift, l)[1]) : 0, Val(NLEVELS))
     return ChainLevels(n, shift, total, deviations, squares, counts)
 end
 
@@ -400,12 +399,24 @@ function estimate(acc::BinningAccumulator)
     return (; mean = pooled.total / n, tested(variance, pooled.counts, R, T, () -> mean_inefficiency(acc))...)
 end
 
-# The statistical inefficiency n/n_eff of one chain from its own blocks: 1 for a chain without fluctuations, and
-# `Inf` for a chain too short to have a variance.
-function chain_inefficiency(variance::F, counts::NTuple{NLEVELS, Int}, samples::Int) where {F}
+# The unbiased variance of the block means of `level` of chain `i`.
+function chain_block_variance(acc::BinningAccumulator, i::Int, level::Int)
+    k = chain_level(acc, i, COUNTS, level)
+    μ = chain_level(acc, i, DEVIATIONS, level) / k
+    return max(chain_level(acc, i, SQUARES, level) / k - μ^2, 0.0) * k / (k - 1)
+end
+
+# The statistical inefficiency n/n_eff of one chain of `samples` from its own blocks, given `variance(level)` and the
+# number of blocks `count(level)`: 1 for a chain without fluctuations, and `Inf` for a chain too short to have a variance.
+function chain_inefficiency(variance::F, count::G, samples::Int) where {F, G}
     samples > 1 || return Inf
-    be = blocked_error(variance, counts)
-    return be.error > 0 ? samples * be.error^2 / variance(1) : 1.0
+    v₁ = variance(1)
+    squared = v₁ / samples
+    for level in 2:NLEVELS
+        count(level) >= MIN_BLOCKS || break
+        squared = max(squared, variance(level) * 2.0^(level - 1) / samples)
+    end
+    return squared > 0 ? samples * squared / v₁ : 1.0
 end
 
 # The mean over the chains of `acc` that hold samples of their inefficiency: not the largest, which grows with the number of
@@ -413,9 +424,9 @@ end
 function mean_inefficiency(acc::BinningAccumulator)
     total, R = 0.0, 0
     for i in 1:nchains(acc)
-        chain_samples(acc, i) > 0 || continue
-        c = chain_levels(acc, i)
-        total += chain_inefficiency(level -> block_variance(c, level), c.counts, c.samples)
+        n = chain_samples(acc, i)
+        n > 0 || continue
+        total += chain_inefficiency(level -> chain_block_variance(acc, i, level), level -> Int(chain_level(acc, i, COUNTS, level)), n)
         R += 1
     end
     return total / R
@@ -576,10 +587,12 @@ end
 function mean_inefficiency(acc::RatioAccumulator, ca::Float64, cb::Float64, d::Float64)
     total, R = 0.0, 0
     for i in 1:nchains(acc.numerator)
-        chain_samples(acc.numerator, i) > 0 || continue
-        cn, cd, cs = chain_levels(acc.numerator, i), chain_levels(acc.denominator, i), chain_levels(acc.sum, i)
-        variance = level -> combine_variances(block_variance(cn, level), block_variance(cd, level), block_variance(cs, level), ca, cb) / d^2
-        total += chain_inefficiency(variance, cn.counts, cn.samples)
+        n = chain_samples(acc.numerator, i)
+        n > 0 || continue
+        variance = level -> combine_variances(
+            chain_block_variance(acc.numerator, i, level), chain_block_variance(acc.denominator, i, level), chain_block_variance(acc.sum, i, level), ca, cb,
+        ) / d^2
+        total += chain_inefficiency(variance, level -> Int(chain_level(acc.numerator, i, COUNTS, level)), n)
         R += 1
     end
     return total / R

@@ -5,7 +5,7 @@ using PathIntegralMonteCarlo, MPI, Test
 
 const WORKER_SCRIPT = raw"""
 using PathIntegralMonteCarlo, MPI, Test
-using PathIntegralMonteCarlo: check_invariants
+using PathIntegralMonteCarlo: check_invariants, pool!
 include(joinpath(ARGS[1], "test", "helpers", "references.jl"))
 include(joinpath(ARGS[1], "test", "helpers", "calibration.jl"))
 include(joinpath(ARGS[1], "workloads", "workloads.jl"))
@@ -64,8 +64,8 @@ end
                 @test mpi_serial[1][4] isa Float64 && mpi_serial[1][4] > 0
             end
         end
-        # A second call goes on with the chains of the first, which the gather carries whole (the pending blocks and the chains of the
-        # pool): 200 samples a call leave odd counts at the coarse levels, so a chain that arrives without them changes the estimate
+        # A second call goes on with the chain of the first, which the gather carries whole (its pending blocks):
+        # 200 samples a call leave odd counts at the coarse levels, so a chain that arrives without them changes the estimate
         for count in (4, 6)
             serial = run_replicas_workload(WORKLOADS[:pair_N2_M10], SerialEx(); count, steps = 1_000, calls = 2)
             mpi = run_replicas_workload(WORKLOADS[:pair_N2_M10], MPIEx(comm); count, steps = 1_000, calls = 2)
@@ -112,6 +112,31 @@ end
         # All ranks hold identical swap_rates and round_trips
         @test rates == MPI.bcast(rates, 0, comm)
         @test round_trips(t) == MPI.bcast(round_trips(t), 0, comm)
+    end
+
+    # The gather of a tempering run serialises the accumulator of the user whole, which can hold several chains: the chains of
+    # 10, 20 and 30 samples that the observables hold before the call arrive with the samples of the run, whichever rank
+    # measured them.
+    @testset "Tempering gather carries the chains of an accumulator" begin
+        M, dim, κ = 4, 2, 2.0
+        βs = [1.0, 1.5, 2.2, 3.2]
+        make(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
+        systems = [make(β, 400 + i) for (i, β) in enumerate(βs)]
+        t = Tempering(systems, [canonical_moves(s) for s in systems])
+        ex = MPIEx(comm)
+        thermalise!(t; steps = 500, swap_every = 5, executor = ex)
+        obs = [(; E = ThermodynamicEnergy(s)) for s in systems]
+        for (i, β) in enumerate(βs), j in 1:3
+            other = make(β, 500 + 10i + j)
+            pre = (; E = ThermodynamicEnergy(other))
+            measure!(Replicas(other, canonical_moves(other); count = 1), pre; steps = 100j, every = 10, executor = SerialEx())
+            pool!(obs[i], pre)
+        end
+        measure!(t, obs; steps = 500, swap_every = 5, every = 10, executor = ex)
+        for i in eachindex(βs)
+            @test sample_count(obs[i].E) == 10 + 20 + 30 + 50
+            @test replica_error(obs[i].E) > 0
+        end
     end
 
     @testset "Tempering 4-point grand-canonical μ ladder" begin

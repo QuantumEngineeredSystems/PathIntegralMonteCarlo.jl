@@ -213,6 +213,32 @@ end
     @test isequal(estimate(one[1]), estimate(three[1]))
 end
 
+# A replica given no steps leaves its chain without samples. Such a chain is not a chain: `estimate` and `replica_error` are
+# those of the pool without it.
+@testset "A chain without samples is skipped" begin
+    s = pair(31)
+    function chain_of(i)
+        si = pair(40 + i)
+        r = Replicas(si, PAIR_MOVES; count = 1)
+        thermalise!(r; steps = 2_000, executor = SerialEx())
+        pre = (ThermodynamicEnergy(si),)
+        measure!(r, pre; steps = 60_000 + 1_000i, every = 10, executor = SerialEx())
+        return pre
+    end
+    plain = (ThermodynamicEnergy(s),)
+    gapped = (ThermodynamicEnergy(s),)
+    # two replicas that did nothing: their slots are empty, and the chains pooled after them go behind them
+    measure!(Replicas(s, PAIR_MOVES; count = 2), gapped; steps = 0, executor = SerialEx())
+    for i in 1:4
+        pool!(plain, chain_of(i))
+        pool!(gapped, chain_of(i))
+    end
+    @test sample_count(gapped[1]) == sample_count(plain[1])
+    @test estimate(plain[1]).chains == 4
+    @test isequal(estimate(gapped[1]), estimate(plain[1]))
+    @test replica_error(gapped[1]) === replica_error(plain[1])
+end
+
 @testset "Arguments are checked where they enter" begin
     s = pair(1)
     r = Replicas(s, PAIR_MOVES; count = 2)
