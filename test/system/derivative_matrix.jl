@@ -14,11 +14,12 @@
 # `REFUSALS` with the reason, or fails. A refusal is `physical` where the quantity is not defined for the
 # cell and `debt` where it is and the package does not provide it yet.
 #
-# The default run is a covering design, `DEFAULT_CELLS`: every action meets every interaction class
-# (all eleven, the free particle included) and both ensembles, every interaction has a live cell with
-# pairs inside its range, each external potential appears, and the checks of images, of the worm constant and
-# of the swap have their own cells. `PIMC_FULL_MATRIX=1` runs the whole product.
-#
+# The default run is a pairwise covering design of interaction × potential × action × ensemble
+# (`pairwise_cover` of helpers/matrix.jl, deterministic): every two members of two axes that a live cell holds meet in
+# a cell, so every action meets every interaction class (all of them, the free particle included), both ensembles and each
+# external potential, and every interaction has a live cell with pairs inside its range. The checks of images, of the
+# worm constant and of the swap have their own cells. `PIMC_FULL_MATRIX=1` runs the whole product. The interactions are
+# those of the composition matrix (helpers/matrix.jl): one without a row here is named in `NOT_IN_ORACLE` with its issue.
 # Limits, stated and not hidden:
 # - The estimators are compared in the Z sector. The package measures observables of closed configurations
 #   there, and in the G sector the weight derivatives are not estimators. The G sector is checked by
@@ -39,6 +40,11 @@ Base.Experimental.@optlevel 0
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!, prepare_interaction, cloud_size,
     observable_sample_and_derivative, action_parameter_derivative, torus_log_propagator
 include(joinpath(@__DIR__, "..", "helpers", "derivative_check.jl"))
+# The registry of the composition matrix, in a module of its own since its axes have the names of the tables below.
+module CompositionMatrix
+include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
+end
+using .CompositionMatrix: pairwise_cover
 
 # The contact table: the range and the nodes at which the virial of its pair action is admitted
 # (the edge of the table leaves no step of the size of the virial tolerance)
@@ -72,8 +78,8 @@ const MATRIX_INTERACTIONS = (
     (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "InverseSquareInteraction (3D)", U = InverseSquareInteraction(1.0), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
-    (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
-    (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
+    (name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
+    (name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
@@ -544,46 +550,6 @@ end
     @test copy_configuration!(mk(; N = 2, ensemble = GrandCanonical(0.5; capacity = 6)), grand) isa System
 end
 
-# The cells of the default run: (interaction, potential, action, ensemble), a covering design that the next
-# testset states and tests. Every interaction class has two cells, one in each ensemble (and so one in each
-# sector, G being reached from the grand canonical ones), at two different actions, a pair in range being
-# arranged in each; every action meets at least five interaction classes; every external potential appears. The two
-# helium interactions have no trap cell: the cloud of a trap at their λ fills a box of a hundred lengths, where no
-# exchange cycle forms.
-# Primitive alone carries the two Ewald interactions, which the other actions refuse at construction (they take their
-# pair forces from a gradient that an anisotropic interaction does not define).
-const DEFAULT_CELLS = (
-    ("NoInteraction", "NoPotential", "Primitive", "Canonical"),
-    ("NoInteraction", "HarmonicTrap", "Chin", "GrandCanonical"),
-    ("HarmonicInteraction", "HarmonicTrap", "Chin", "Canonical"),
-    ("HarmonicInteraction", "OpticalLattice", "TakahashiImada", "GrandCanonical"),
-    ("ContactInteraction", "HarmonicTrap", "Primitive", "GrandCanonical"),
-    ("ContactInteraction", "NoPotential", "Chin", "Canonical"),
-    ("LiebLinigerInteraction", "HarmonicTrap", "Chin", "GrandCanonical"),
-    ("LiebLinigerInteraction", "NoPotential", "TakahashiImada", "Canonical"),
-    ("HardRodInteraction", "HarmonicTrap", "Primitive", "Canonical"),
-    ("HardRodInteraction", "NoPotential", "Chin", "GrandCanonical"),
-    ("InverseSquareInteraction", "HarmonicTrap", "TakahashiImada", "GrandCanonical"),
-    ("InverseSquareInteraction", "NoPotential", "Chin", "Canonical"),
-    ("InverseSquareInteraction (3D)", "HarmonicTrap", "Primitive", "Canonical"),
-    ("InverseSquareInteraction (3D)", "NoPotential", "TakahashiImada", "Canonical"),
-    ("InverseSquareInteraction (3D)", "HarmonicTrap", "TakahashiImada", "GrandCanonical"),
-    ("ScaledInteraction", "HarmonicTrap", "TakahashiImada", "Canonical"),
-    ("ScaledInteraction", "OpticalLattice", "Chin", "GrandCanonical"),
-    ("PrimitivePairInteraction", "NoPotential", "Chin", "Canonical"),
-    ("PrimitivePairInteraction", "NoPotential", "TakahashiImada", "GrandCanonical"),
-    ("PairPotentialInteraction", "NoPotential", "Primitive", "GrandCanonical"),
-    ("PairPotentialInteraction", "HarmonicTrap", "Primitive", "Canonical"),
-    ("PrimitivePairInteraction", "HarmonicTrap", "TakahashiImada", "GrandCanonical"),
-    ("PairPotentialInteraction", "NoPotential", "Chin", "Canonical"),
-    ("EwaldCoulombInteraction", "NoPotential", "Primitive", "GrandCanonical"),
-    ("EwaldCoulombInteraction", "HarmonicTrap", "Primitive", "Canonical"),
-    ("EwaldDipolarInteraction", "NoPotential", "Primitive", "GrandCanonical"),
-    ("EwaldDipolarInteraction", "HarmonicTrap", "Primitive", "Canonical"),
-    ("EwaldDipolarInteraction (rcore 0)", "NoPotential", "Primitive", "GrandCanonical"),
-    ("EwaldDipolarInteraction (rcore 0)", "HarmonicTrap", "Primitive", "Canonical"),
-)
-
 # The cell that holds the images: one particle in a box of 1.5, its worldline winding once round it, so that
 # the image sums of the links weigh a percent of the link and the winding is not zero. Free particle, since
 # only the kinetic part sees the images.
@@ -649,30 +615,40 @@ refusal_reason(cell, outcome) = for entry in REFUSALS
     startswith(outcome, "refused: " * first(entry)) && (length(entry) == 2 || startswith(cell[1], entry[2])) && return last(entry)
 end
 
-# the cells of the run: the default covering design, or the full product
-function matrix_cells()
-    if get(ENV, "PIMC_FULL_MATRIX", "0") == "1"
-        return [(spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES]
-    end
-    specs, pots, actions, ensembles = Dict(s.name => s for s in MATRIX_INTERACTIONS), Dict(p.name => p for p in POTENTIALS), Dict(ACTIONS), Dict(ENSEMBLES)
-    return [
-        (specs[i], pots[p], (a, actions[a]), (e, ensembles[e]))
-            for (i, p, a, e) in DEFAULT_CELLS
-    ]
+# The interactions of the composition matrix that this file has no row for, each with the issue that owns the row.
+const NOT_IN_ORACLE = (
+    ("PrimitivePairInteraction (Tabulated)", 369),
+    ("PairPotentialInteraction (HardCore)", 369),
+)
+
+# The Ewald interactions under the fourth-order actions are not cells of the design: their estimators are refused for the
+# Hessian of the anisotropic pair potential (rows of `REFUSALS`, #324 item 1), so that a cell carries no value to compare.
+live_cell(spec, pot, action, ensemble) = !(startswith(spec.name, "Ewald") && action != "Primitive")
+
+function design_cells()
+    specs, pots, actions, ensembles = collect(MATRIX_INTERACTIONS), collect(POTENTIALS), collect(ACTIONS), collect(ENSEMBLES)
+    allowed(t) = live_cell(specs[t[1]], pots[t[2]], actions[t[3]][1], ensembles[t[4]][1])
+    return [(specs[a], pots[b], actions[c], ensembles[d]) for (a, b, c, d) in pairwise_cover(length(specs), length(pots), length(actions), length(ensembles); allowed)]
 end
 
-@testset "the default cells cover the axes" begin
-    for spec in MATRIX_INTERACTIONS
-        mine = filter(c -> c[1] == spec.name, collect(DEFAULT_CELLS))
-        @test Set(c[4] for c in mine) == Set(first.(ENSEMBLES))
-        @test length(Set(c[3] for c in mine)) >= (startswith(spec.name, "Ewald") ? 1 : 2)
-    end
-    for (aname, _) in ACTIONS
-        @test length(Set(c[1] for c in DEFAULT_CELLS if c[3] == aname)) >= 5
-    end
-    for pot in POTENTIALS
-        @test any(c -> c[2] == pot.name, DEFAULT_CELLS)
-    end
+# the cells of the run: the pairwise design, or the full product
+function matrix_cells()
+    get(ENV, "PIMC_FULL_MATRIX", "0") == "1" && return [(spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES]
+    return design_cells()
+end
+
+@testset "the cells cover the axes" begin
+    registry = Set(I.name for I in CompositionMatrix.INTERACTIONS)
+    mine = Set(spec.name for spec in MATRIX_INTERACTIONS if !startswith(spec.name, "InverseSquareInteraction (3D)"))
+    # every interaction of the matrix has a row here or an owner; every row is an interaction of the matrix
+    @test setdiff(registry, mine) == Set(first.(NOT_IN_ORACLE))
+    @test issubset(mine, registry)
+    pairs_of(cells) = Set((a, string(x), b, string(y)) for c in cells for (a, x) in enumerate((first(c).name, c[2].name, c[3][1], c[4][1])) for (b, y) in enumerate((first(c).name, c[2].name, c[3][1], c[4][1])) if a < b)
+    live = [
+        (spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES if live_cell(spec, pot, a[1], e[1])
+    ]
+    @test pairs_of(design_cells()) == pairs_of(live)
+    @test length(design_cells()) < length(live)
 end
 
 @testset "derivative matrix" begin
