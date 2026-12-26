@@ -580,11 +580,11 @@ throws at means where the function is undefined (`ratio_terms` at ⟨b⟩ = 0).
 function delta_method(g::G, acc::RatioAccumulator) where {G}
     n = length(acc)
     n > 1 || throw(ArgumentError("need at least two samples, have $n"))
-    pn, pd, ps = pooled_levels(acc.numerator), pooled_levels(acc.denominator), pooled_levels(acc.sum)
-    value, ca, cb, d = g(pn.total / n, pd.total / n)
-    variance = level -> combine_variances(block_variance(pn, level), block_variance(pd, level), block_variance(ps, level), ca, cb) / d^2
+    num, den, ps = pooled_levels(acc.numerator), pooled_levels(acc.denominator), pooled_levels(acc.sum)
+    value, ca, cb, d = g(num.total / n, den.total / n)
+    variance = level -> combine_variances(block_variance(num, level), block_variance(den, level), block_variance(ps, level), ca, cb) / d^2
     R, T = ratio_spread(acc, ca, cb, d)
-    return (; mean = value, tested(variance, pn.counts, R, T, () -> mean_inefficiency(acc, ca, cb, d))...)
+    return (; mean = value, tested(variance, num.counts, R, T, () -> mean_inefficiency(acc, ca, cb, d))...)
 end
 
 # As for a `BinningAccumulator`, of the linearised series (ca·a + cb·b)/d.
