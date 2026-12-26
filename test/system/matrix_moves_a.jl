@@ -1,0 +1,9 @@
+# Level (i) and (ii) of the composition matrix (docs/architecture/decisions/0140-composition-matrix.md): every cell
+# interaction × potential × action × ensemble × move of the interactions below builds and passes the boundary
+# checks of `thermalise!`, or is refused as `DECLARED_MOVES` says (a refusal that no row declares fails, and so does a
+# row whose cell now works); the cells of the covering design take a step and the move acts.
+include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
+
+@testset "matrix moves (a): NoInteraction ..." begin
+    test_move_cells(("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction",))
+end

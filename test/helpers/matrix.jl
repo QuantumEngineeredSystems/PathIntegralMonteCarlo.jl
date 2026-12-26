@@ -13,7 +13,7 @@
 # Level (ii): where a fast path or an executor is requested, a public counter shows that it ran. Level (iii):
 # values (system/matrix_stationarity.jl, system/derivative_matrix.jl, system/matrix_executors.jl) on a pairwise covering design
 # of the axes (`pairwise_cover`), not on the product.
-using PathIntegralMonteCarlo, Test
+using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: prepare_interaction, check_invariants, observe!, cloud_size, is_confining
 
 # ---- axes -------------------------------------------------------------------------------
@@ -51,7 +51,7 @@ const TABULATED = () -> TabulatedPairPotential(TABULATED_R, 2.0 .* exp.(-3.0 .* 
 const INTERACTIONS = (
     (name = "NoInteraction", make = NoInteraction, dim = 2, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "HarmonicInteraction", make = () -> HarmonicInteraction(0.5), dim = 2, V = "HarmonicTrap", L = 10.0, β = 1.0, λ = 0.5),
-    (name = "ContactInteraction", make = () -> ContactInteraction(1.0; rmax = 1.5, ngrid = 8), dim = 2, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
+    (name = "ContactInteraction", make = () -> ContactInteraction(1.0; rmax = 1.2, ngrid = 8), dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5),
     (name = "LiebLinigerInteraction", make = () -> LiebLinigerInteraction(2.0), dim = 1, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "HardRodInteraction", make = () -> HardRodInteraction(0.3), dim = 1, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "InverseSquareInteraction", make = () -> InverseSquareInteraction(1.0), dim = 2, V = "HarmonicTrap", L = 10.0, β = 1.0, λ = 0.5),
@@ -59,22 +59,22 @@ const INTERACTIONS = (
     (
         name = "PrimitivePairInteraction (Aziz)",
         make = () -> PrimitivePairInteraction(AzizPotential(); rmax = AZIZ_RMAX, cutoff = CutoffMode.ShiftedForce),
-        dim = 3, V = "NoPotential", L = 9.0, β = 0.5, λ = 6.0596,
+        dim = 3, V = "NoPotential", L = 9.0, β = 0.5, λ = 6.0596, cutoff = CutoffMode.ShiftedForce,
     ),
     (
         name = "PrimitivePairInteraction (Tabulated)",
         make = () -> PrimitivePairInteraction(TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce),
-        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5,
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.ShiftedForce,
     ),
     (
         name = "PairPotentialInteraction (Aziz)",
         make = () -> PairPotentialInteraction(AzizPotential(); rmax = AZIZ_RMAX, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce),
-        dim = 3, V = "NoPotential", L = 9.0, β = 0.5, λ = 6.0596,
+        dim = 3, V = "NoPotential", L = 9.0, β = 0.5, λ = 6.0596, cutoff = CutoffMode.ShiftedForce,
     ),
     (
         name = "PairPotentialInteraction (HardCore)",
-        make = () -> PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4),
-        dim = 3, V = "HarmonicTrap", L = 10.0, β = 1.0, λ = 0.5,
+        make = () -> PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, cutoff = CutoffMode.Hard),
+        dim = 3, V = "HarmonicTrap", L = 10.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.Hard,
     ),
     (name = "EwaldCoulombInteraction", make = () -> EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "EwaldDipolarInteraction", make = () -> EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
@@ -210,6 +210,37 @@ const DECLARED_MOVES = (
         ),
         message = "does not support interaction", why = debt(324, "item 6: the event rate of the exact propagators, tabulated primitive pair potentials and Ewald sums"),
     ),
+)
+
+# The cells of an observable: (observable, interaction, potential, action, ensemble).
+const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
+const CENTROIDS = ("CentroidVirialEnergy", "ParameterDerivative (centroid virial)")
+const EXACT_PROPAGATORS = ("ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)")
+const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)")
+const NOT_TRAP = !=("HarmonicTrap")
+const DECLARED_OBSERVABLES = (
+    # the ensemble and the external potential decide first
+    (cell = (("Pressure", "SpecificHeat"), "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
+    (cell = ("Compressibility", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility is the fluctuation of N")),
+    (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
+    (cell = (("FreeEnergyDerivative (interaction)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
+    (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
+    (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
+    (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
+    (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
+    (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
+    (cell = ("RegionDensityMatrix (oscillator)", ("ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction"), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
+    (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
+    # the interaction decides next
+    (cell = ("ParameterDerivative (centroid virial)", ("HardRodInteraction", "InverseSquareInteraction"), "*", "*", "*"), message = "is not supported for", why = debt(344, "the parameter derivative of the pair gradients is not derived")),
+    (cell = ("ParameterDerivative (centroid virial)", "LiebLinigerInteraction", "*", "*", "*"), message = "is not supported for", why = debt(344, "LiebLinigerInteraction gradients")),
+    (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = ((VIRIALS..., CENTROIDS...), ANISOTROPIC, "*", ("TakahashiImada", "Chin"), "*"), message = "anisotropic pair potential", why = debt(324, "item 1: the Hessian of the pair potential in the virial of the fourth-order actions")),
+    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff: #330")),
+    (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
+    (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
+    (cell = (("DensityITCF (shells)", "DensityITCF (grid)"), "*", "*", "Chin", "*"), message = "not supported for the Chin action", why = debt(344, "DensityITCF under Chin at odd lags")),
 )
 
 # ---- outcomes -----------------------------------------------------------------------------
@@ -366,4 +397,146 @@ function test_move_cells(interactions; steps = true)
         end
     end
     return (; used, stepped)
+end
+
+# ---- executors ----------------------------------------------------------------------------
+
+using PathIntegralMonteCarlo: HostLoop, replica_moves
+
+# The executors that run in a test process. `DistributedEx` and `MPIEx` need worker processes and a launcher, so
+# they are named in `EXECUTORS_NOT_RUN` with the issue that owns running them in the matrix.
+const EXECUTORS = (
+    (name = "SerialEx", make = SerialEx, host = true),
+    (name = "ThreadedEx", make = ThreadedEx, host = true),
+    (name = "KernelEx (HostLoop)", make = () -> KernelEx(HostLoop()), host = true),
+    (name = "KernelEx (CPU, 1 lane)", make = () -> KernelEx(KernelAbstractions.CPU(); lanes_per_chain = 1), host = false),
+    (name = "KernelEx (CPU, 4 lanes)", make = () -> KernelEx(KernelAbstractions.CPU(); lanes_per_chain = 4), host = false),
+    (name = "CheckerboardEx (HostLoop)", make = () -> CheckerboardEx(HostLoop()), host = true),
+    (name = "CheckerboardEx (HostLoop, Permute)", make = () -> CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2), host = true),
+)
+
+const EXECUTORS_NOT_RUN = (
+    (name = "DistributedEx", issue = 322, why = "needs worker processes: system/replicas_distributed.jl runs it on one system"),
+    (name = "MPIEx", issue = 322, why = "needs an MPI launcher: system/mpi_ext.jl runs it on one system"),
+)
+
+# The sets of moves of an executor cell.
+const MOVESETS = (
+    (name = "canonical", make = s -> (Displace(0.5), Reshape(3), Permute(3))),
+    (name = "multi-try", make = s -> (MultiTryDisplace(0.5; trials = 3), Reshape(3))),
+    (name = "event chain", make = s -> (EventChainDisplace(0.5), Reshape(3))),
+    (name = "worm", make = s -> worm_moves(s)),
+    (name = "checkerboard", make = s -> (Displace(0.5), Reshape(2))),
+)
+
+# The systems of the executor cells: (interaction, potential, action, ensemble), chosen so that every action and
+# both ensembles occur and that the finite-range and the unbounded-range interactions both do.
+const EXECUTOR_SYSTEMS = (
+    ("NoInteraction", "NoPotential", "Primitive", "GrandCanonical"),
+    ("HarmonicInteraction", "HarmonicTrap", "TakahashiImada", "Canonical"),
+    ("ContactInteraction", "NoPotential", "Primitive", "Canonical"),
+    ("ContactInteraction", "NoPotential", "Chin", "GrandCanonical"),
+    ("LiebLinigerInteraction", "NoPotential", "Primitive", "Canonical"),
+)
+
+# A grand-canonical system needs OpenClose among its moves.
+function moveset_moves(ms, s)
+    moves = ms.make(s)
+    return s.ensemble isa GrandCanonical && !any(m -> m isa OpenClose, moves) ? (OpenClose(3; sector_weight = 0.8), moves...) : moves
+end
+
+executor_system(key; N = 4, seed = 5) =
+    system(by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4]), key[2]; N, seed)
+
+# ---- level (i) and (ii) of the observables ---------------------------------------------------
+
+# Every two members of two axes meet in a cell of the design, and every row of the table has a cell that it matches.
+const OBSERVABLE_DESIGN = Ref{Vector{NTuple{5, Int}}}()
+function observable_design()
+    isassigned(OBSERVABLE_DESIGN) && return OBSERVABLE_DESIGN[]
+    key(t) = (OBSERVABLES[t[1]].name, INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name)
+    possible(t) = (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name) in SYSTEM_SET &&
+        (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name) in constructible()
+    live(t) = possible(t) && declared_row(DECLARED_OBSERVABLES, key(t)) === nothing
+    OBSERVABLE_DESIGN[] = pairwise_cover(
+        length(OBSERVABLES), length(INTERACTIONS), length(POTENTIALS), length(ACTIONS), length(ENSEMBLES); allowed = live,
+    )
+    return OBSERVABLE_DESIGN[]
+end
+
+# The systems that the package builds: the construction refusals are those of `DECLARED_MOVES` with `move = "*"`.
+function constructible()
+    return Set(
+        (i, v, a, e) for (i, v) in SYSTEMS for a in map(x -> x.name, ACTIONS) for e in map(x -> x.name, ENSEMBLES)
+            if (row = declared_row(DECLARED_MOVES, (i, v, a, e, "*"))) === nothing || DECLARED_MOVES[row].cell[5] != "*"
+    )
+end
+
+# Every cell of the design is stepped on its observable: sampled, counted (level ii), and finite where it is an estimate.
+function observe_cell!(s, o, moves)
+    gsector = o isa PathIntegralMonteCarlo.GSectorEstimator
+    if gsector
+        measure!(s, moves, (o,); steps = 40, every = 4)
+    else
+        for _ in 1:4
+            observe!(o, s)
+        end
+    end
+    @test sample_count(o) > 0
+    if hasmethod(estimate, Tuple{typeof(o)})
+        e = estimate(o)
+        @test isfinite(e.mean)
+    end
+    return nothing
+end
+
+"""
+    test_observable_cells(interactions)
+
+The cells of the covering design of observable × interaction × potential × action × ensemble whose interaction is in
+`interactions`: each builds and is refused as `DECLARED_OBSERVABLES` says (the table is read with the refused cells
+of the design too, see `observable_witnesses`), or samples.
+"""
+function test_observable_cells(interactions)
+    cells = Set{NTuple{5, String}}()
+    for t in observable_design()
+        INTERACTIONS[t[2]].name in interactions || continue
+        push!(cells, (OBSERVABLES[t[1]].name, INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name))
+    end
+    for key in observable_witnesses()
+        key[2] in interactions && push!(cells, key)
+    end
+    used = Set{Int}()
+    systems = Dict{NTuple{4, String}, Any}()
+    for key in sort!(collect(cells))
+        oname, iname, V, aname, ename = key
+        I, A, E, O = by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), by_name(OBSERVABLES, oname)
+        s = get!(() -> system(I, A, E, V), systems, key[2:5])
+        moves = worm_moves(s)
+        o = nothing
+        result = outcome(() -> (o = O.make(s, moves)))
+        k = check_outcome(DECLARED_OBSERVABLES, key, result)
+        k === nothing || push!(used, k)
+        result === nothing && observe_cell!(s, o, moves)
+    end
+    return (; used, cells = length(cells))
+end
+
+# One cell for every row of a table: the first cell of the product that the row matches and the package builds.
+function observable_witnesses()
+    keys = NTuple{5, String}[]
+    built = constructible()
+    for (k, row) in enumerate(DECLARED_OBSERVABLES)
+        found = false
+        for O in OBSERVABLES, (i, v) in SYSTEMS, A in ACTIONS, E in ENSEMBLES
+            (i, v, A.name, E.name) in built || continue
+            key = (O.name, i, v, A.name, E.name)
+            declared_row(DECLARED_OBSERVABLES, key) == k || continue
+            push!(keys, key)
+            found = true
+            break
+        end
+        found || error("row $k of DECLARED_OBSERVABLES matches no cell")
+    end
+    return keys
 end

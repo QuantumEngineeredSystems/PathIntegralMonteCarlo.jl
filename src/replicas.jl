@@ -310,6 +310,14 @@ the replica is read from it (the configuration, `query_paths`).
 """
 Base.getindex(r::Replicas, i::Integer) = r.systems[i]
 
+"""
+    replica_moves(r::Replicas, i)
+
+The moves of replica `i` of `r`, not copies: [`attempts`](@ref) and [`acceptance_rate`](@ref) read from them how many
+steps each move took in the run of an executor, and [`move_size`](@ref) the size it tuned to.
+"""
+replica_moves(r::Replicas, i::Integer) = r.moves[i]
+
 check_invariants(r::Replicas) = all(check_invariants, r.systems)
 
 """
