@@ -246,13 +246,12 @@ function check_points(points::AbstractVector{Float64})
 end
 
 # What a rebuilt rung keeps of the rung it replaces, the same rule on every ladder: the
-# configuration (with its caches rebuilt under the new Hamiltonian by `copy_configuration!`), the
-# state of the generator and the sampling interval. The tuned move sizes belong to the ladder's
+# configuration (with its caches rebuilt under the new Hamiltonian by `copy_configuration!`) and the
+# state of the generator. The tuned move sizes belong to the ladder's
 # move tuples, which a rebuild does not touch.
 function carry_over!(new::System, old::System)
     copy_configuration!(new, old)
     set_rng_state!(new, old.rng.s0, old.rng.s1, old.rng.s2, old.rng.s3, old.rng.s4)
-    set_state_interval!(new.state, state_interval(old.state))
     return new
 end
 
@@ -284,7 +283,7 @@ end
 Move the interior points of `ladder` to the ladder of equal rejection rates measured since the last
 move ([`adapted_ladder`](@ref) of its [`rejection_rates`](@ref)), rebuild the rungs at the new
 coordinates, and restart the statistics of [`swap_rounds`](@ref). A rebuilt rung keeps the
-configuration, the generator state and the sampling interval of the rung it replaces, and the
+configuration and the generator state of the rung it replaces, and the
 ladder's tuned move sizes. All rungs are built and checked before any is installed, so a failure
 leaves the ladder as it was. This is the step that `thermalise!(ladder; adapt)` takes after each of
 its stages; it throws an `ArgumentError` for a ladder without coordinates and after

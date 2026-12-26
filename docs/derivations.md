@@ -3633,10 +3633,10 @@ cold-rung error. The measured comparison on one particle in two incoherent stand
 ADR 0143: the schedule gains by a factor two to five where the equal ladder has a bottleneck pair and makes no round trip, and loses by a factor three to seven from a geometric ladder that already makes round trips, with the same round trip counts, which the rejection rates do not explain. The objective that accounts for a hot end that is not an independent sampler is #387.
 
 *What a rebuilt rung keeps.* A rung rebuilt at a new coordinate takes over the configuration of
-the rung it replaces, the state of its generator and its sampling interval, and the ladder keeps its
+the rung it replaces and the state of its generator, and the ladder keeps its
 tuned move sizes, which belong to the move tuples and not to the system. Hence a rebuild leaves the
 trajectory of the ladder unchanged when the Hamiltonian does not depend on the coordinate (the
-test of `test/system/adaptive_tempering_rule.jl`), and changes it only through the weights. The
+test of `test/system/adaptive_tempering.jl`), and changes it only through the weights. The
 statistics restart with the points: the counts, the direction labels and the names of the
 configurations are reset, so that a configuration in the middle of a trip when the points move is
 not credited with a trip on the new ladder, and the diagnostics describe the ladder as it is.
