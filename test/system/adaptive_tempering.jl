@@ -189,12 +189,13 @@ end
     @test long - short < 1_000
 end
 
-# Statistical, against the exact integrals of the model (docs/derivations.md §21). One adaptation of a hand-set geometric
-# ladder per ladder type. A rejection rate is the mean of an acceptance probability over about 2500 attempts of a slowly
-# varying state and a run scatters by about 0.012 around the exact rate of its own ladder. The bounds are several times
-# the scatter observed over 40 calibration runs (spread of the exact rates 0.06 ± 0.03, rate error up to 0.026, barrier
-# error up to 0.055, round trip ratio 0.99 ± 0.03 on the host ladder, 0.99 ± 0.05 on the device ladder), so each is at
-# least 5 standard deviations, a false-failure probability below 6e-7 for each assertion.
+# Statistical, against the exact integrals of the model (docs/derivations.md §21). One adaptation of a hand-set ladder per
+# ladder type. A rejection rate is the mean of an acceptance probability over thousands of attempts of a slowly varying
+# state. The bounds are at least 5 standard deviations beyond the mean of 16 calibration runs of this very test (host
+# ladder / device ladder: spread of the exact rates 0.08 ± 0.04 / 0.05 ± 0.015, largest rate error 0.018 ± 0.007 / 0.011 ±
+# 0.004, barrier error 0.022 ± 0.015 / 0.015 ± 0.010, DEO rate error 0.0022 ± 0.0014 / 0.0013 ± 0.0009, round trip ratio
+# 1.00 ± 0.045 / 0.96 ± 0.035, log ladder disagreement 0.10 ± 0.06, sum of exact rates over the model barrier 0.943 ±
+# 0.005), a false-failure probability of about 3e-7 per assertion if the tails are Gaussian.
 @testset "host and device ladders adapt to equal exact rejection rates, and round trips follow" begin
     BETA = BetaLadder(1.0)
     ends = [0.3, 0.33, 0.4, 0.6, 2.0, 9.6]      # rejection rates 0.06 to 0.62
@@ -206,21 +207,22 @@ end
     tb = TemperingBatch(build(1.0, Int128(1)), moves, ends; ladders = 6)
     thermalise!(tb; steps = 40_000, swap_every = 100, adapt = 4)
     measure!(tb, [(ThermodynamicEnergy(build(1.0, Int128(1))),) for _ in 1:6]; steps = 30_000, every = 10, swap_every = 100)
+    Λ = global_barrier(BETA, ends[1], ends[end])
     initial = exact_rejection_rates(BETA, ends)
     @test maximum(initial) - minimum(initial) > 0.4
-    for (ladder, bound) in ((t, 0.06), (tb, 0.08))
+    for ladder in (t, tb)
         x = ladder_points(ladder)
         @test x[[1, end]] == [ends[1], ends[end]] && issorted(x)
         exact = exact_rejection_rates(BETA, x)
-        @test maximum(exact) - minimum(exact) < 0.2                       # equal up to the noise of the adaptation
-        @test all(abs.(rejection_rates(ladder) .- exact) .< bound)          # measured against exact rates
+        @test maximum(exact) - minimum(exact) < 0.3                       # equal up to the noise of the adaptation
+        @test all(abs.(rejection_rates(ladder) .- exact) .< 0.06)           # measured against exact rates
         @test abs(communication_barrier(ladder) - sum(exact)) < 0.15
         @test abs(predicted_round_trip_rate(ladder) - deo_rate(exact)) < 0.015
-        @test abs(round_trip_rate(ladder) / deo_rate(exact) - 1) < 0.15     # exploration decorrelates between swap rounds
-        # r(x, x + δ) = λ δ + o(δ): at 6 rungs the exact sum is within 20 % of the barrier of the model
-        @test abs(sum(exact) / global_barrier(BETA, ends[1], ends[end]) - 1) < 0.2
+        @test abs(round_trip_rate(ladder) / deo_rate(exact) - 1) < 0.25     # exploration decorrelates between swap rounds
+        # r(x, x + δ) = λ δ + o(δ): at 6 rungs the exact sum is within 10 % of the barrier of the model
+        @test abs(sum(exact) / Λ - 1) < 0.1
     end
-    @test all(abs.(log.(ladder_points(t)) .- log.(ladder_points(tb))) .< 0.35)      # the two ladders agree
+    @test all(abs.(log.(ladder_points(t)) .- log.(ladder_points(tb))) .< 0.45)      # the two ladders agree
     for c in 1:PathIntegralMonteCarlo.nchains(tb)
         @test check_invariants(PathIntegralMonteCarlo.chain(tb, c))
     end
