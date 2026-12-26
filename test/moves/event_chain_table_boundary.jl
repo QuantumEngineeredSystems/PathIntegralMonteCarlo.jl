@@ -11,7 +11,7 @@
 # shows as a z score of the sampled survival in the tens.
 # (ii) One sampled case: an attractive well in 2D against the exact finite-M mean square separation from the
 # angular-momentum decomposition of the transfer operator (test/helpers/partial_waves.jl).
-using PathIntegralMonteCarlo, Test, Random, Statistics
+using PathIntegralMonteCarlo, Test, Random
 import PathIntegralMonteCarlo: pair_action, bead_term, prepare_interaction, pair_event_distance
 include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -106,7 +106,7 @@ end
 # six cases against the threshold 1.3, and every mutant of the clips of the jumps gives an rms of 5 or more or a
 # largest score of 16 or more.
 function survives(z; minimum_count)
-    return length(z) >= minimum_count && sqrt(mean(abs2, z)) < 1.3 && maximum(abs, z) < 5.5
+    return length(z) >= minimum_count && sqrt(sum(abs2, z) / length(z)) < 1.3 && maximum(abs, z) < 5.5
 end
 
 @testset "first-event survival at the jumps of the action" begin
