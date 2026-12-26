@@ -2409,16 +2409,33 @@ is Student's t with ν = R_l - 1 degrees of freedom for normal contrasts of the 
 plain t of the d_i. With b shorter than the correlation time the w_i are approximate for chains of unequal length (four chains of
 which one is ten times shorter, τ = 10, and chains of 3000 to 20000 samples: the null rates are in ADR 0141). A bias that all chains
 share (a transient of a common start, a drift) makes the d_i one-signed, so that d̄ grows against s/√R_l as √R; how far d̄ stands out
-of the scatter of one d_i depends on τ through v. `estimate` reads two levels: the longest at which the chains holding two blocks
-carry at least half of all samples, where b lies between n/4 and n/2 for chains of n samples, and the one below. A chain with fewer
-than 2b samples is left out of a level, and a level of fewer than R_min = 4 chains is not read: R_min = 4 is the least with a usable
-t, the two-sided 1 % point is 5.84 at ν = 3 and 9.92 at ν = 2. When no level is read the drift test did not run (`chains = 0`) and the
+of the scatter of one d_i depends on τ through v. `estimate` reads two long levels: the longest at which the chains holding two
+blocks carry at least half of all samples, where b lies between n/4 and n/2 for chains of n samples, and the one below. A chain
+with fewer than 2b samples is left out of a level, and a level of fewer than R_min = 4 chains is not read: R_min = 4 is the least
+with a usable t, the two-sided 1 % point is 5.84 at ν = 3 and 9.92 at ν = 2. When neither long level is read (`chains = 0`) the
 pooled blocks are tested as for the R chains that hold two blocks of the longest level, with the levels of 2R to 32R - 1 blocks
-above: a chain too short to be read neither enters the contrast nor changes the levels. One level misses a transient that sits in
-the first quarter, three raise the null rate for little power (measured on the contrast of the first block with the second, ADR 0141). The t is scored as the normal variable z
+above: a chain too short to be read neither enters the contrast nor changes the levels. The t is scored as the normal variable z
 with z² = (ν - 1/2) ln(1 + t²/ν), the normal score of the t-variable (within 3 % of the normal quantile of the same tail from ν = 3:
-1.92 against 1.96 at t = 3.182, 2.51 against 2.576 at t = 5.841); the drift score is the larger of the two levels, `Inf` when every d_i
-is the same and non-zero (no scatter), and 0 when all are 0.
+1.92 against 1.96 at t = 3.182, 2.51 against 2.576 at t = 5.841); the score of the long levels is the larger of the two, `Inf`
+when every d_i is the same and non-zero (no scatter), and 0 when all are 0.
+
+The long levels dilute a transient shorter than the run. A start x₀ off target, decaying as x₀ e^(-k/τ), shifts the first block
+by x₀ τ/b for b ≫ τ, against a scatter of √(2τ/b) per chain, so that t ≈ x₀ √(R τ/(2b)): at b = n/4 the contrast loses √(n/(4τ))
+against a level of b ≈ τ. The bias it leaves in the mean of the pool is x₀ τ/n against an error √(2τ/(nR)), the ratio
+x₀ √(Rτ/(2n)), which grows with R; a test of the long levels alone misses it once R is large (AR(1) of τ = 100, x₀ = 1, chains of
+20000 samples, R = 256: `plateau` true in 78 % of the series with a coverage of 0.57). `estimate` therefore also reads the short
+levels, every level of b ≥ 2 below the long ones that 4 chains hold. For b ≪ τ the first block is about x₀ and t ≈ x₀ √R, so the
+best contrast over levels has √(2n/τ) times the bias over the error, and with a threshold near 3 no level sees a bias below about
+3/√(2n/τ) errors: 0.5 at n = 20 τ, 0.15 at n = 200 τ (the limit in ADR 0141). The first block of a short level holds few samples and need not be
+normal; for a rare event of a 0/1 observable it is 0 in most chains, the d_i are then nearly equal and s² collapses. The scatter
+of a short level is therefore read as max(s², b s_l²/4), s_l² the variance of the pooled block means of the level: once b is short
+against the chain, Var(d_i) = Var(y) + Var(rest) - 2 Cov(y, rest) ≈ b Var(y) w_i up to O(τ/n), so b s_l² is the per-sample scale of
+the contrasts that s² estimates, and the floor binds for a normal null only when s² is below a quarter of it (14 % of the series
+at R = 4, 0.2 % at R = 16). With the largest score z over the L short levels read, the short score is √(max(z² - 2 ln L, 0)): with
+the tail p(z) ≈ 2φ(z)/z, the normal score z' of L p(z) satisfies z'² = z² - 2 ln L + 2 ln(z/z'), so √(z² - 2 ln L) ≤ z', a
+Bonferroni bound, and conservative since neighbouring levels share samples. The drift score is the larger of the long and the
+short score. Reading all levels under one bound is not adopted: at R = 4 the score of t₃ grows as √(ln t), and the bound of 13
+levels needs t ≈ 17 where 5.8 sufficed, which loses the long drifts that the long levels see (ADR 0141).
 
 The scatter of the chain means is also read against the chains' own blocks. At level l the block means of chain i, k_i of them,
 have the sum of squares q_i about their own mean; pooled over the chains with k_i ≥ 2, s_w² = Σ q_i/ν_w with ν_w = Σ (k_i - 1), and
@@ -2434,13 +2451,16 @@ of both χ² variables (Paulson),
 
 which is the score `chi_score` of F for ν₂ → ∞. The cap is the stated tolerance of the levels above: b s_w² is low by a relative
 O(τ/b) for blocks a few times the correlation time, and with ν_w in the thousands that bias alone would be scored (4096 chains of 64
-samples of AR(1) with ϕ = 0.5: `plateau` false in 16 % uncapped and 2 % capped). Chains frozen at different values have s_w = 0 and
+samples of AR(1) with ϕ = 0.5: `plateau` false in 16 % uncapped and 3.5 % capped). Chains frozen at different values have s_w = 0 and
 z = ∞. Chains much shorter than τ give the same verdict when their starts are drawn from the target, since s_w² is then far below v:
-the data cannot tell such a pool from one that has not mixed. `slow_excess` of a pool of R ≥ 4 is the larger of the drift score
-(or the pooled-block score when the drift test did not run) and z, compared with 2.5 as for the other levels; its null rate on
-stationary AR(1) chains of 20000 samples is 1.3 to 5.0 % for R = 4 to 256 and τ = 1 to 1000 (ADR 0141).
-The power on a shared transient of one standard deviation decaying in a tenth of the run, AR(1) noise of τ = 100, chains of 20000:
-`plateau` is true in 65 % of series at R = 4, 9.7 % at 8 and 0 % from 16. The chains are the objects pooled: the accumulator holds
+the data cannot tell such a pool from one that has not mixed. `slow_excess` of a pool of R ≥ 4 is the largest of the score of the long levels
+(or the pooled-block score when they did not run), the short score and z, compared with 2.5 as for the other levels; its null rate on
+stationary AR(1) chains of 20000 samples is 1.9 to 5.1 % for R = 4 to 256 and τ = 1 to 1000 (8.0 % at τ = 1000 and R = 4, chains of
+20 τ; ADR 0141). The power on a shared transient of one standard deviation decaying in a tenth of the run, AR(1) noise of τ = 100,
+chains of 20000: `plateau` is true in 65 % of series at R = 4, 6.8 % at 8 and 0 % from 16. With every chain started at x₀ = 0.5 to 2
+standard deviations (τ = 10 to 1000, R = 16 to 1024), `plateau` is true in more than 10 % of the series only at bias / error 0.03 and
+0.10, with coverage 0.76 and 0.79 among them; at n = 20 τ, x₀ = 0.5 and R = 16 (bias 0.32 errors, below the limit of 0.5 above) it
+passes in 9.8 % of the series at a coverage of 0.39 among them. The chains are the objects pooled: the accumulator holds
 the whole blocking hierarchy of each chain (deviations, squares, counts, the pending block and the first block per level and the two
 sums, 5·40 + 2 numbers per chain, no series), `pool!` adds the chains of another accumulator as new chains, and `measure!` of
 `Replicas` hands replica i the hierarchy of chain i and takes it back, so a chain measured in several calls is one chain whose

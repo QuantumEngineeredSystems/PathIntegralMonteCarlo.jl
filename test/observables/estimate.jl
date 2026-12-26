@@ -1,5 +1,5 @@
 using PathIntegralMonteCarlo, Test
-using Random: Xoshiro, randn
+using Random: Xoshiro, rand, randn
 using Statistics: var
 
 @testset "Binning accumulator" begin
@@ -150,6 +150,8 @@ end
             ("16 chains, n = 2503", rng -> pooled_chains(rng, fill(2_503, 16), 0.5)),
             ("unequal chains, n and n/8", rng -> pooled_chains(rng, [8_192, 1_024, 1_024, 1_024], 0.5)),
             ("1024 chains, n = 64", rng -> pooled_chains(rng, fill(64, 1_024), 0.5)),
+            # a sparse 0/1 observable, whose first blocks of a few samples are mostly all 0
+            ("8 chains of a sparse 0/1 series", rng -> pooled_chains(rng, fill(4_000, 8), 0.02; series = (rng, n, p) -> [rand(rng) < p ? 1.0 : 0.0 for _ in 1:n])),
         )
         @test null_count(make, e -> !e.plateau, reps) <= binomial_bound(0.05, reps)
     end
@@ -202,26 +204,37 @@ end
 end
 
 # The scores of pooled chains `xs` (vectors of samples) by their definitions in `estimate`: the drift test as (score, chains
-# read) and the score of the scatter of the chain means against the chains' own blocks.
+# read by the two long levels) and the score of the scatter of the chain means against the chains' own blocks. The short
+# levels, b ≥ 2 below the long ones, floor the scatter of their contrasts at b/4 times the variance of the pooled block means,
+# and the largest of their scores z over the L levels read counts as √(z² - 2 ln L).
 function drift_by_definition(xs)
     ns, N = length.(xs), sum(length, xs)
     top = maximum(n -> ndigits(n; base = 2) - 1, ns)
     while top > 1 && 2 * sum(n for n in ns if n >= 2^top; init = 0) < N
         top -= 1
     end
-    score, read = 0.0, 0
-    for l in top:-1:max(top - 1, 1)
+    function level(l, floored)
         b = 2^(l - 1)
         held = [x for x in xs if length(x) >= 2b]
-        length(held) >= 4 || continue
+        length(held) >= 4 || return 0.0, 0
         d = [sum(x[1:b]) / b - sum(x[(b + 1):end]) / (length(x) - b) for x in held]
-        all(iszero, d) && (read = max(read, length(held)); continue)
+        all(iszero, d) && return 0.0, length(held)
         u = [1 / (1 / b + 1 / (length(x) - b)) for x in held]
         m = sum(u .* d) / sum(u)
-        t = m / sqrt(sum(u .* (d .- m) .^ 2) / (length(held) - 1) / sum(u))
+        blocks = [sum(x[((j - 1) * b + 1):(j * b)]) / b for x in xs for j in 1:(length(x) ÷ b)]
+        floor = floored ? b * var(blocks) / 4 : 0.0
+        t = m / sqrt(max(sum(u .* (d .- m) .^ 2) / (length(held) - 1), floor) / sum(u))
         ν = length(held) - 1
-        score, read = max(score, sqrt((ν - 0.5) * log1p(t^2 / ν))), max(read, length(held))
+        return sqrt((ν - 0.5) * log1p(t^2 / ν)), length(held)
     end
+    score, read = 0.0, 0
+    for l in top:-1:max(top - 1, 1)
+        z, R = level(l, false)
+        R >= 4 && ((score, read) = (max(score, z), max(read, R)))
+    end
+    short = [level(l, true) for l in (top - 2):-1:2]
+    short = [z for (z, R) in short if R >= 4]
+    isempty(short) || (score = max(score, sqrt(max(maximum(short)^2 - 2 * log(length(short)), 0.0))))
     return score, read
 end
 function mixing_by_definition(xs)
@@ -248,10 +261,10 @@ pool_of(xs) = foldl((p, x) -> pool!(p, binned(x)), xs; init = Binning())
     # offsets that are multiples of 1/64, so that every block mean is exact and an unscattered contrast is exactly 0
     δ = [-3, -1, 1, 3, -2, 2] ./ 64
     a = 0.125 .+ δ
-    # the levels read are the first half against the second and the first quarter against the rest: a step in the second
-    # half, a first quarter apart from the rest whose halves agree, and a first eighth apart that only a third level would read
+    # the long levels are the first half against the second and the first quarter against the rest: a step in the second
+    # half, a first quarter apart from the rest whose halves agree, and a first eighth apart that only the short levels read
     for (offsets, read) in (([0.0, a[c]] for c in 1:R) => true, ([a[c], -a[c], 0, 0] for c in 1:R) => true,
-            ([a[c], -a[c], 0, 0, 0, 0, 0, 0] for c in 1:R) => false)
+            ([a[c], -a[c], 0, 0, 0, 0, 0, 0] for c in 1:R) => true)
         xs = period2.(collect(offsets))
         e = estimate(pool_of(xs))
         drift, chains = drift_by_definition(xs)
@@ -286,6 +299,18 @@ pool_of(xs) = foldl((p, x) -> pool!(p, binned(x)), xs; init = Binning())
     @test e.chains == drift_by_definition(xs)[2] == 5
     @test e.slow_excess ≈ max(drift_by_definition(xs)[1], mixing_by_definition(xs)) rtol = 1.0e-8
     @test e.slow_excess > 0
+    # the short levels count only the levels they read: 3 chains whose first 16th is apart and a chain of 300 samples, which
+    # the long levels and the short level of 256 samples leave out, and the levels of 2 to 128 samples read
+    xs = [[period2([a[c]; -a[c]; zeros(14)]) for c in 1:3]; [period2([a[4]; -a[4]; zeros(14)])[1:300]]]
+    e = estimate(pool_of(xs))
+    @test e.chains == 0
+    @test e.slow_excess ≈ max(drift_by_definition(xs)[1], mixing_by_definition(xs)) rtol = 1.0e-8
+    # the scatter of a short level is floored: 4 chains whose first 64 samples are the same period-2 series, so that their
+    # first blocks up to 64 samples are equal and the contrasts scatter only by the rest of each chain
+    xs = [[[(-1.0)^i for i in 1:64]; 0.3 .+ randn(rng, 1_984)] for _ in 1:4]
+    e = estimate(pool_of(xs))
+    @test e.chains == 4
+    @test e.slow_excess ≈ max(drift_by_definition(xs)[1], mixing_by_definition(xs)) rtol = 1.0e-8
     # a drift test that cannot read 4 chains does not run, and the coarse levels of the pooled blocks are tested instead:
     # 3 chains with a step, alone and with a fourth chain of one sample
     three = [period2([0.0, a[c]]) for c in 1:3]
@@ -294,6 +319,13 @@ pool_of(xs) = foldl((p, x) -> pool!(p, binned(x)), xs; init = Binning())
         @test e.chains == 0
         @test !e.plateau
     end
+    # where the long levels read fewer than 4 chains, the scatter against the chains' own blocks is still read: 3 long chains
+    # stuck at different values and a short one far from them, which the coarse levels of the pooled blocks barely see
+    xs = [[chain_series(rng, 4_000, 0.0, o) for o in (0.0, 0.03, 0.06)]; [chain_series(rng, 300, 0.0, 0.5)]]
+    e = estimate(pool_of(xs))
+    @test e.chains == 0
+    @test e.slow_excess >= mixing_by_definition(xs) * (1 - 1.0e-8)
+    @test !e.plateau
     # the ratio of a with a drift and b with its own is read as the linearised series (a - r b)/b̄, chain by chain
     as = [chain_series(rng, 4_000, 0.5, 1.0) .+ [exp(-i / 400) for i in 1:4_000] for _ in 1:5]
     bs = [chain_series(rng, 4_000, 0.5, 4.0) .- [2exp(-i / 400) for i in 1:4_000] for _ in 1:5]
