@@ -216,7 +216,7 @@ function adapted_ladder(points::AbstractVector{Float64}, rejection::AbstractVect
     all(r -> 0 <= r <= 1, rejection) || throw(ArgumentError("rejection rates must lie in [0, 1]"))
     Λ = zeros(K)
     for i in 1:(K - 1)
-        Λ[i + 1] = Λ[i] + rejection[i]
+        Λ[i + 1] = Λ[i] + rejection[K - i]
     end
     new = copy(points)
     Λ[end] > 0 || return new
