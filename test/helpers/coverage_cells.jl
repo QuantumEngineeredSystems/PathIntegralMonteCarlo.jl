@@ -23,7 +23,7 @@ using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: prepare_interaction, is_anisotropic, check_invariants
 # The registry of the composition matrix, in a module of its own since its axes have the names of the tables below.
 module CompositionMatrix
-include(joinpath(@__DIR__, "matrix.jl"))
+    include(joinpath(@__DIR__, "matrix.jl"))
 end
 include(joinpath(@__DIR__, "references.jl"))
 include(joinpath(@__DIR__, "transfer_matrix.jl"))

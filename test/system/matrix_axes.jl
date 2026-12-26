@@ -112,9 +112,9 @@ const ENUM_USES = (
     end
     probes = [
         system(by_name(INTERACTIONS, i), ACTIONS[1], by_name(ENSEMBLES, e), v) for (i, e, v) in (
-            ("HarmonicInteraction", "Canonical", "HarmonicTrap"), ("HarmonicInteraction", "GrandCanonical", "HarmonicTrap"),
-            ("NoInteraction", "Canonical", "NoPotential"), ("PairPotentialInteraction (HardCore)", "GrandCanonical", "HarmonicTrap"),
-        )
+                ("HarmonicInteraction", "Canonical", "HarmonicTrap"), ("HarmonicInteraction", "GrandCanonical", "HarmonicTrap"),
+                ("NoInteraction", "Canonical", "NoPotential"), ("PairPotentialInteraction (HardCore)", "GrandCanonical", "HarmonicTrap"),
+            )
     ]
     function built_type(O)
         for s in probes
