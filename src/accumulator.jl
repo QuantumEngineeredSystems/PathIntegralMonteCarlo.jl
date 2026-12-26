@@ -497,11 +497,13 @@ end
 # The scatter of the means of R chains against what their own blocks allow: T/(R - 1) (`chain_spread`) over the variance
 # per sample read inside the chains, b times the within-chain variance `squares/dof` of the block means of level l, b =
 # 2^(l-1). For independent chains started in the target and blocks longer than the correlation time the ratio is F(R - 1, dof),
-# scored by `f_score`; a scatter with no variance inside the chains is `Inf`, no scatter at all 0.
+# scored by `f_score` with the degrees of freedom of the chains' own variance capped at 31, as those of a level in
+# `level_excess`: it is low by a relative O(τ/b), which uncapped degrees of freedom would score as a disagreement once R is in the
+# thousands. A scatter with no variance inside the chains is `Inf`, no scatter at all 0.
 function mixing_score(T::Float64, R::Int, squares::Float64, dof::Int, l::Int)
     within = dof > 0 ? squares / dof * 2.0^(l - 1) : 0.0
     within > 0 || return T > 0 ? Inf : 0.0
-    return f_score(T / (R - 1) / within, R - 1, dof)
+    return f_score(T / (R - 1) / within, R - 1, min(dof, MIN_BLOCKS - 1))
 end
 
 # Normal score of an F(ν₁, ν₂) variable q, the Wilson-Hilferty transformation of both χ² variables (Paulson); it is
