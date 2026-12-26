@@ -17,7 +17,7 @@ Every interaction of the package is one pair term. A system with contact and dip
 - the event chain draws one budget per term and takes the first event (factorised filter; the stationary distribution is that of the sum, §36);
 - `Parameter.Interaction` differentiates the common strength of the sum, and the sum has its own explicit methods of the parameter-derivative interface with `has_strength_parameter` false, so that `strength_family` is not used;
 - `interaction_terms(U)` is public: `(U,)` for every other interaction, so that code acting term by term, the exact references of the tests among it, needs no case for the sum;
-- `prepare_interaction` prepares each term and refuses, at the boundary, an anisotropic term summed with a term without bead terms.
+- `prepare_interaction` prepares each term and refuses, at the boundary, an anisotropic term summed with a term without bead terms, and a pair potential whose cutoff leaves less than 8√(2λτ) between its reach and the antipode (L - 2R < 8√(2λτ)) next to an exact propagator, since the sum then reads the potential through the joint link geometry of the propagator (§36, #371).
 
 The oracle `log_weight` evaluates a sum term by term, independently of the sampler's cached forces.
 
@@ -31,4 +31,4 @@ The oracle `log_weight` evaluates a sum term by term, independently of the sampl
 
 ## Consequences
 
-Every pair of interactions of the package combines, subject to the refusals and approximations listed in the pull request: #370 (anisotropic with path terms), #371 (pair potentials in the joint-link reading of a mixed sum), #372 (virials of the fourth-order actions with an anisotropic term, pressure and specific heat with an exact term), #373 (derivative of one term). The shared workloads, the derivative matrix, the stationarity matrix and the interface contract include sums.
+Every pair of interactions of the package combines, subject to the refusals and approximations listed in the pull request: #370 (anisotropic with path terms), #371 (an unbounded or long-range potential next to an exact propagator; the refusal region, to be lifted by a second geometry in the pair loops), #372 (virials of the fourth-order actions with an anisotropic term, pressure and specific heat with an exact term), #373 (derivative of one term). The shared workloads, the derivative matrix, the stationarity matrix and the interface contract include sums.
