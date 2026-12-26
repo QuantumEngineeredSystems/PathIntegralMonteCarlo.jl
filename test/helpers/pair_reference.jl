@@ -76,6 +76,14 @@ end
 const REFERENCE_BOX = 1.0e4
 geometry(U, a, a′) = link_geometry(U, a, a′, zeros(length(a)), zeros(length(a)), zeros(length(a)), REFERENCE_BOX)
 
+# The same with the ends and the origin in buffers of the caller, for the loops over many links.
+struct LinkBuffers
+    a::Vector{Float64}
+    a′::Vector{Float64}
+    origin::Vector{Float64}
+end
+LinkBuffers(dim) = LinkBuffers(zeros(dim), zeros(dim), zeros(dim))
+
 # Potential term of the relative coordinate at squared separation rr in slice j, without the
 # trap's centre of mass: c V_rel + d τ²λ |F|²_rel (+ c U for a primitive pair potential),
 # zero for a link-based pair action under `Primitive`, and with the pair term only in `u` for an
@@ -110,10 +118,10 @@ end
 
 # The relative-link geometry (rr, rr′, dd) of a link from radius r to r′ at the angle θ between
 # them, as `link_geometry` reads it, in `dim` dimensions.
-function angled_geometry(U, r, r′, θ, dim)
-    a = dim == 3 ? [r, 0.0, 0.0] : [r, 0.0]
-    a′ = dim == 3 ? [r′ * cos(θ), r′ * sin(θ), 0.0] : [r′ * cos(θ), r′ * sin(θ)]
-    return geometry(U, a, a′)
+function angled_geometry(U, r, r′, θ, dim, buffers = LinkBuffers(dim))
+    (; a, a′, origin) = buffers
+    a[1], a′[1], a′[2] = r, r′ * cos(θ), r′ * sin(θ)
+    return link_geometry(U, a, a′, origin, origin, origin, REFERENCE_BOX)
 end
 
 # Partial-wave kernels k_m(r, r′) of the relative chain on `n` radii a + ih, i = 1..n, of
@@ -128,6 +136,7 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
     k = [zeros(n, n) for _ in 0:lmax]
     P, acc = zeros(lmax + 1), zeros(lmax + 1)
     linked = link_based(U, action)
+    buffers = LinkBuffers(dim)
     for j in 1:n, i in 1:j
         fill!(acc, 0.0)
         z = r[i] * r[j] / (2σ)
@@ -137,7 +146,7 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
                 w = (q == 0 || q == ny) ? 1.0 : (isodd(q) ? 4.0 : 2.0)
                 s = q * ds
                 x = 1 - s^2 / z
-                u = linked ? pair_action(U, angled_geometry(U, r[i], r[j], acos(clamp(x, -1.0, 1.0)), dim)..., τ, λ) : 0.0
+                u = linked ? pair_action(U, angled_geometry(U, r[i], r[j], acos(clamp(x, -1.0, 1.0)), dim, buffers)..., τ, λ) : 0.0
                 P[1] = 1.0
                 lmax >= 1 && (P[2] = x)
                 for l in 2:lmax
@@ -152,7 +161,7 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
             for q in 0:ny
                 w = (q == 0 || q == ny) ? 1.0 : (isodd(q) ? 4.0 : 2.0)
                 θ = q * dθ
-                u = linked ? pair_action(U, angled_geometry(U, r[i], r[j], θ, dim)..., τ, λ) : 0.0
+                u = linked ? pair_action(U, angled_geometry(U, r[i], r[j], θ, dim, buffers)..., τ, λ) : 0.0
                 for l in 0:lmax
                     P[l + 1] = cos(l * θ)
                 end

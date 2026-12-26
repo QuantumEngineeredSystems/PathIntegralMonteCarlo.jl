@@ -1,4 +1,4 @@
-# Stationarity of every cell of the coverage matrix for the two- and three-dimensional pair interactions against exact finite-M values, or
+# Stationarity of the covering design of the coverage matrix for the two- and three-dimensional pair interactions against exact finite-M values, or
 # its stated exclusion (test/helpers/coverage_cells.jl; #146 N6).
 using Test
 include(joinpath(@__DIR__, "..", "helpers", "coverage_cells.jl"))
