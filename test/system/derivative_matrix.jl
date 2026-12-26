@@ -622,8 +622,10 @@ const NOT_IN_ORACLE = (
 )
 
 # The Ewald interactions under the fourth-order actions are not cells of the design: their estimators are refused for the
-# Hessian of the anisotropic pair potential (rows of `REFUSALS`, #324 item 1), so that a cell carries no value to compare.
-live_cell(spec, pot, action, ensemble) = !(startswith(spec.name, "Ewald") && action != "Primitive")
+# Hessian of the anisotropic pair potential (rows of `REFUSALS`, #324 item 1), so that a cell carries no value to compare;
+# the optical lattice is two-dimensional, and a system of another dimension refuses it at construction.
+live_cell(spec, pot, action, ensemble) =
+    !(startswith(spec.name, "Ewald") && action != "Primitive") && !(pot.name == "OpticalLattice" && spec.dim != 2)
 
 function design_cells()
     specs, pots, actions, ensembles = collect(MATRIX_INTERACTIONS), collect(POTENTIALS), collect(ACTIONS), collect(ENSEMBLES)
