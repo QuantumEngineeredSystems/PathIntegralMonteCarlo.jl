@@ -359,34 +359,59 @@ from the second, and a slow fluctuation all raise it. The test covers whole powe
 longest block, are not part of it. `chains` is 0.
 
 Four or more pooled chains ([`pool!`](@ref PathIntegralMonteCarlo.pool!), as `measure!` of [`Replicas`](@ref) does, also over the
-independent ladders of one temperature of a tempering run) are independent samples of one distribution, and `chains` is their number R.
-Then the error is the larger of the blocked error of the pooled blocks and √(T/((R - 1) n)) with T = Σ nᵢ (mᵢ - m̄)², nᵢ and mᵢ the
-samples and the mean of chain i and m̄ the mean of all n samples, which [`replica_error`](@ref) gives
-(the unbiased variance of the R chain means, exact for independent chains whatever their autocorrelation, with `effective_samples` rescaled to it).
-The scatter of the chain means has R - 1 degrees of freedom and is read without a model of the correlation in a chain: chains are
-not asked to be long compared with their autocorrelation time, except that a chain shorter than it carries less than its share in T.
-`slow_excess` is then a test of the chains against each other. Per chain and level the accumulator keeps the means of the first two
-blocks of the level, counted from the start of the chain. For a stationary chain, d = (first block) - (second block) has mean 0, and the d of independent
-chains are independent whatever the correlation time and wherever [`measure!`](@ref) calls ended, since a chain goes on across calls. At each of the two longest levels with
-at least 4 chains that hold two blocks (chains of unequal length are read each at the levels they have), the t-statistic of the d over the chains, with R - 1 degrees of freedom, becomes the normal score
-√((ν - 1/2) ln(1 + t²/ν)), ν = R - 1, which is within 3 % of the normal quantile of the same two-sided tail from ν = 3,
-and `slow_excess` is the larger score; it is `Inf` for chains that all differ by the same amount, and 0 when no d differs.
-R = 4 is the least with a usable t (ν = 3: 5.84 for 1 % two-sided, 9.92 at ν = 2). A drift, transient or step that all chains share has d of one sign
-in every chain, so its power grows with √R and does not depend on τ. Chains of different temperatures or systems are never pooled by the package, and must not be
-(a pool of them tests their different means).
+independent ladders of one temperature of a tempering run) are independent samples of one distribution, and the estimate reads them
+against each other. Chains of different temperatures or systems are never pooled by the package, and must not be.
+
+The error is the larger of the blocked error of the pooled blocks and √(T/((R - 1) n)) with T = Σ nᵢ (mᵢ - m̄)², nᵢ and mᵢ the
+samples and the mean of chain i and m̄ the mean of all n samples, which [`replica_error`](@ref) gives, with `effective_samples`
+rescaled to it. The scatter has R - 1 degrees of freedom and is read without a model of the correlation inside a chain; it is the
+error of the pool when every chain starts from a draw of the target distribution, or has forgotten its start. When it is the error at
+small R, ±1 error is a Student interval: it covers 61 % for chain means that are normal at R = 4 (3 degrees of freedom).
+The larger of the two is biased high, by 11 to 16 % at R = 4, 8 to 10 % at R = 16, 4 to 5 % at R = 64 and 2 to 3 % at R = 256
+(stationary AR(1) chains of 20000 samples, τ = 1 to 100), which keeps the coverage at 0.73 to 0.78 for R = 4.
+
+`slow_excess` is then the larger of two scores. The **drift test**: per chain and level the accumulator keeps the mean of the first
+block of the level, from the start of the chain. The contrast of the first block of b samples against the rest of the chain has
+mean 0 for a stationary chain, whatever the correlation time and wherever [`measure!`](@ref) calls ended, since a chain goes on
+across calls; for independent chains the contrasts are independent. The levels read are the longest at which the chains holding two
+blocks carry at least half of the samples, and the one below. At each, a chain with fewer than two blocks is left out, the contrasts
+are weighted by the inverse of their variance, 1/b + 1/(nᵢ - b) in units of the variance per sample, and their weighted mean over
+its standard error is Student's t with R_l - 1 degrees of freedom for the R_l chains read, which becomes the normal score
+√((ν - 1/2) ln(1 + t²/ν)), ν = R_l - 1, within 3 % of the normal quantile of the same two-sided tail from ν = 3. A level of fewer
+than 4 chains is not read (R = 4 is the least with a usable t: 5.84 for 1 % two-sided at ν = 3, 9.92 at ν = 2). The score is the
+larger over the levels read; it is `Inf` for contrasts that are all equal and not 0, and 0 when all are 0. `chains` is the number of
+chains the drift test read, and 0 when no level had 4: the levels of the pooled blocks are then tested as for the chains that
+carry the weight (the levels of `2R` to `32R - 1` blocks above, R the number of chains holding two blocks of the longest level), so
+that a chain too short to be read never makes the verdict better. A drift, transient or step that the chains share gives contrasts
+of one sign, so that the mean of the contrasts grows against their scatter as √R; its power still falls with the correlation time,
+which sets the scatter of each contrast.
+The **scatter against the chains' own blocks**: T/(R - 1), the variance per sample that the scatter of the chain means implies,
+over b times the variance of the block means of a level about the mean of each chain, at the longest level with at least 32
+blocks beyond one per chain. For independent chains started in the target this ratio is F(R - 1, ν) for blocks longer than the
+correlation time, and it is scored as a normal variable (the Wilson-Hilferty transformation, Paulson's form for F), with ν capped
+at 31: the chains' own variance is low by a relative τ/b, which uncapped degrees of freedom would score as a disagreement once R
+is in the thousands (4096 chains of 64 samples, AR(1) of ϕ = 0.5: `plateau` false in 16 % uncapped, 2 % capped). Chains that
+have not mixed, stuck or frozen at different values, scatter far more than their blocks allow; so do chains much shorter
+than their correlation time even when their starts are drawn from the target, and the data cannot tell the two apart. A scatter
+with no variance inside the chains is `Inf`.
 
 `plateau` is `true` when `effective_samples` is at least 200 and `slow_excess` is at most 2.5, and `false` otherwise, also for a series without
 fluctuations. It states what was tested, not that the error is right: it is necessary and not sufficient, and it cannot see a mode slower than the run.
 
-Measured on synthetic series with a known mean (`tables.jl`, see ADR 0140 for the tables), as the fraction of intervals mean ± error that
-contain it (68.3 % nominal), stationary AR(1) of time τ in samples, chains of 20000 samples, 900 series per entry.
-Null: `plateau` true in 96.6 to 98.7 % for τ = 1, 10, 100 at R = 4 (86.4 % at τ = 100, whose pool of 4 holds about 400 effective samples against the floor of 200), 16, 64 and 256, `slow_excess` above 2.5 in 1.3 to 3.9 %,
-coverage 0.67 to 0.76 (0.69 to 0.70 at τ = 100); τ = 1000, whose chains are 10 τ long, `plateau` is true in 0 % at R = 4 and 18 % at 16 (n_eff below the floor) and 96 and 97 % at 64 and 256, coverage 0.67 to 0.70.
-A transient of one standard deviation decaying in a tenth of the run, shared by all chains, with τ = 100 noise: `plateau` true in 71 % at R = 4 (coverage 0.21),
-0.2 % at 16 and 0 % at 64 and 256. With τ = 10 noise, `plateau` true in 6.7 % at R = 4 and 0 % at 16 and 64 (a drift of half a standard deviation: 36 % at R = 4 and 0 %).
-**Limit.** At R = 4 the drift has 3 degrees of freedom: a transient of one standard deviation with τ = 100 noise is flagged in 29 % of the series, and the
-first part of the run cannot be told from the scatter of four chains. R of 8 flags 75 %, 16 flags 99.8 %. For chains stuck at means 0.1 standard deviations apart the
-pool is not flagged, and rightly so: the error is the scatter of the chain means, and the coverage when `plateau` is true is 0.67 (R = 16 to 256) and 0.54 (R = 4), against 0.7 for one chain.
+Measured on synthetic series with a known mean (see ADR 0141 for the tables and the script), as the fraction of intervals
+mean ± error that contain it (68.3 % nominal), AR(1) of time τ in samples started in its stationary distribution, chains of 20000
+samples, 900 series per entry (300 at R = 256).
+Null, τ = 1, 10, 100 and R = 4 to 256: `plateau` true in 95.0 to 98.7 % (89.0 % at τ = 100 and R = 4, whose pool holds about 400
+effective samples, and fails the floor of 200 in 8.2 % of the series), `slow_excess` above 2.5 in 1.3 to 5.0 %, coverage 0.68 to
+0.78. τ = 1000, whose chains are 20 τ long: `plateau` true in 0 % at R = 4 and 19 % at 16 (n_eff below the floor) and 97 % at 64
+and 256, coverage 0.67 to 0.74; the scatter against the chains' own blocks does not flag them, since the level it reads has blocks
+of 8 τ at R ≥ 64.
+A transient of one standard deviation decaying in a tenth of the run, shared by all chains, with τ = 100 noise: `plateau` true in
+65 % at R = 4, 9.7 % at 8 and 0 % from 16; with τ = 10 noise in 1.3 % at R = 4 (a drift of half a standard deviation: 9.4 %) and
+0 % at 16. **Limit.** At R = 4 the drift test has 3 degrees of freedom, and the τ = 100 transient is flagged in 27 % of the series.
+Chains stuck at means 0.1 standard deviations apart (τ = 100): flagged in 10 to 38 % for R = 4 to 1024, and the coverage is 0.67
+to 0.69 whether flagged or not, since the scatter is the error. Frozen chains, or chains of τ = 10⁶, started at different values:
+`plateau` false for every R from 4 to 1024.
 A series without fluctuations, such as an exchange fraction that never changed, reports error 0 and
 n_eff = 0, never a perfect measurement.
 """
