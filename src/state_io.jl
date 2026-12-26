@@ -486,7 +486,7 @@ function write_binning(io::IO, acc::BinningAccumulator)
     write_array(io, acc.pending)
     write_scalar(io, acc.sums[TOTAL])
     write_scalar(io, acc.sums[SHIFT])
-    write_scalar(io, Int64(length(acc.chains) ÷ 2))
+    write_scalar(io, Int64(length(acc.chains) ÷ CHAIN_STRIDE))
     write_array(io, acc.chains)
     return nothing
 end
@@ -512,7 +512,7 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     shift = read_scalar(io, Float64)
     nchains = Int(read_scalar(io, Int64))
     nchains >= 0 || throw(ArgumentError("negative chain count $nchains in BinningAccumulator"))
-    chains = Vector{Float64}(undef, 2nchains)
+    chains = Vector{Float64}(undef, CHAIN_STRIDE * nchains)
     read_array!(io, chains)
     copyto!(acc.deviations, deviations)
     copyto!(acc.squares, squares)
@@ -520,7 +520,7 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     copyto!(acc.pending, pending)
     acc.sums[TOTAL] = total
     acc.sums[SHIFT] = shift
-    resize!(acc.chains, 2nchains)
+    resize!(acc.chains, CHAIN_STRIDE * nchains)
     copyto!(acc.chains, chains)
     return acc
 end

@@ -41,6 +41,24 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     end
 end
 
+# The chain of ladder l at temperature k goes on with chain l of the observables of that temperature.
+@testset "calls of measure! on a tempering batch go on with the same chains" begin
+    betas, L = [0.6, 1.0, 1.6], 8
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 43, initial_extent = 2.0)
+    moves = (Displace(1.0), Reshape(5), Permute(5))
+    ex = KernelEx(HostLoop(); layout = ChainFirst())
+    tb = TemperingBatch(s, moves, betas; ladders = L)
+    thermalise!(tb; steps = 3_000, swap_every = 20, executor = ex)
+    obs = [(ThermodynamicEnergy(s),) for _ in eachindex(betas)]
+    measure!(tb, obs; steps = 4_000, every = 10, swap_every = 20, executor = ex)
+    measure!(tb, obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)
+    for (k, β) in enumerate(betas)
+        @test sample_count(obs[k][1]) == L * 600
+        @test estimate(obs[k][1]).slow_levels > 0
+        @test replica_error(obs[k][1]) > 0
+    end
+end
+
 @testset "KernelAbstractions CPU matches HostLoop and NamedTuple observables" begin
     betas = [0.7, 1.0, 1.4, 1.9]
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 42, initial_extent = 2.0)

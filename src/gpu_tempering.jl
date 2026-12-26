@@ -282,10 +282,17 @@ function check_tempering_executor(executor::AbstractExecutor)
 end
 
 function run_tempering!(
-        tb::TemperingBatch, observables::Tuple, executor::SingleDeviceKernelEx,
+        tb::TemperingBatch, observables::Tuple, per_temp::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
         steps::Int, every::Int, swap_every::Int, tune::Bool,
     )
-    b = to_device(executor, tempering_chains(tb, observables, executor))
+    host = tempering_chains(tb, observables, executor)
+    K = length(tb.betas)
+    # the chain of ladder l at temperature k goes on with chain l of the observables of that temperature
+    for c in 1:nchains(host)
+        k, l = mod1(c, K), cld(c, K)
+        isempty(per_temp) || load_chains!(chain_observables(host, c), per_temp[k], l, 1)
+    end
+    b = to_device(executor, host)
     ts = to_device(executor, tempering_state(tb))
     parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, !isempty(observables), tb.parity)
     h = to_host(executor, b)
@@ -318,7 +325,7 @@ function thermalise!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     check_tempering_executor(executor)
     check_thermalise(first(tb.systems), first(tb.moves))
-    run_tempering!(tb, (), executor, Int(steps), typemax(Int), Int(swap_every), true)
+    run_tempering!(tb, (), Tuple[], executor, Int(steps), typemax(Int), Int(swap_every), true)
     return nothing
 end
 
@@ -359,11 +366,11 @@ function measure!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     check_tempering_executor(executor)
     check_tempering_observables(tb, observables_per_temp, executor)
-    h = run_tempering!(tb, first(observables_per_temp), executor, Int(steps), Int(every), Int(swap_every), false)
+    h = run_tempering!(tb, first(observables_per_temp), observables_per_temp, executor, Int(steps), Int(every), Int(swap_every), false)
     K = length(tb.betas)
     for k in 1:K, l in 1:(tb.ladders)
         c = (l - 1) * K + k
-        pool!(observables_per_temp[k], chain_observables(h, c), l)
+        store_chains!(observables_per_temp[k], l, chain_observables(h, c), 1)
     end
     return nothing
 end

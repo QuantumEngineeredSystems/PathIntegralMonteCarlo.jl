@@ -183,6 +183,37 @@ end
     @test_throws ArgumentError pool!(HistogramAccumulator(3), HistogramAccumulator(4))
 end
 
+# A chain is a replica, and a second call of `measure!` goes on with it: its blocking hierarchy is that of
+# the samples of all the calls as one series, so everything `estimate` reports is that of one call over the same samples
+# (the replicas keep their generators, so the samples of k calls and of one call are the same).
+@testset "The calls of measure! are one chain per replica" begin
+    function calls_of(executor, calls; count = 4)
+        s = pair(23)
+        r = Replicas(s, PAIR_MOVES; count)
+        thermalise!(r; steps = 2_000, executor)
+        o = (ThermodynamicEnergy(s), WindingNumber(s))
+        foreach(steps -> measure!(r, o; steps, executor), calls)
+        return o
+    end
+    for executor in (SerialEx(), ThreadedEx())
+        once = calls_of(executor, (6_000,))
+        for calls in ((3_000, 3_000), (2_000, 2_000, 2_000), (1_000, 1_000, 1_000, 3_000))
+            many = calls_of(executor, calls)
+            @test sample_count(many[1]) == sample_count(once[1]) == 4 * 600
+            @test isequal(estimate(many[1]), estimate(once[1]))
+            @test replica_error(many[1]) === replica_error(once[1])
+            @test isequal(estimate(many[2]), estimate(once[2]))
+        end
+        e = estimate(once[1])
+        @test e.slow_levels > 0
+        # the pool holds four chains however the calls were made: a pool of the same four chains made apart
+        @test replica_error(once[1]) > 0
+    end
+    # a chain is told by its replica: replicas that are not in the first positions still go on with their own
+    one, three = calls_of(SerialEx(), (1_000, 2_000); count = 3), calls_of(SerialEx(), (3_000,); count = 3)
+    @test isequal(estimate(one[1]), estimate(three[1]))
+end
+
 @testset "Arguments are checked where they enter" begin
     s = pair(1)
     r = Replicas(s, PAIR_MOVES; count = 2)

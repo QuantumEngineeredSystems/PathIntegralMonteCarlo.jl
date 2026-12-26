@@ -156,7 +156,7 @@ end
     thermalise!(one; steps = 1_000, executor = ex)
     thermalise!(two; steps = 400, executor = ex)
     thermalise!(two; steps = 600, executor = ex)
-    # a call starts new streams, so two calls are a different chain; the samples of both are
+    # a call starts new streams, so two calls are not one call; the samples of both are
     # of the same distribution
     o1, o2 = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
     measure!(one, o1; steps = 2_000, executor = ex)
@@ -165,6 +165,35 @@ end
     @test sample_count(o1[1]) == sample_count(o2[1])
     e1, e2 = estimate(o1[1]), estimate(o2[1])
     @test abs(e1.mean - e2.mean) < 5 * hypot(e1.error, e2.error)
+end
+
+# A chain is a replica of the batch, and a second call goes on with it: the observables hold the blocking
+# hierarchy of each chain, which the next batch starts from. A call starts new streams, so what is checked is the
+# bookkeeping, that every chain of every call is in its place: the samples of both calls, in the chains of the replicas.
+@testset "the calls of measure! on a batch go on with the same chains" begin
+    function calls_on(executor, calls; count = 6)
+        s = pair_system(9)
+        moves = (Displace(1.0), Reshape(5))
+        r = Replicas(s, moves; count, executor)
+        thermalise!(r; steps = 1_000, executor)
+        o = (ThermodynamicEnergy(s),)
+        foreach(steps -> measure!(r, o; steps, executor), calls)
+        return o
+    end
+    for (label, executor) in (
+            ("one device", KernelEx(HostLoop())),
+            ("two devices (host shards of 3)", KernelEx(HostLoop(), _ -> nothing, [1, 2])),
+            ("three devices (host shards of 2)", KernelEx(HostLoop(), _ -> nothing, [1, 2, 3])),
+        )
+        o = calls_on(executor, (3_000, 3_000, 3_000))
+        @test sample_count(o[1]) == 6 * 900
+        e = estimate(o[1])
+        @test e.slow_levels > 0
+        @test replica_error(o[1]) > 0
+        # the six chains of nine hundred samples: one more call of the same length adds six chains' worth
+        more = calls_on(executor, (3_000, 3_000, 3_000, 3_000))
+        @test sample_count(more[1]) == 6 * 1200
+    end
 end
 
 @testset "energy of a batch, $(shared ? "shared" : "own") choices" for (shared, seed) in ((true, 21), (false, 22))

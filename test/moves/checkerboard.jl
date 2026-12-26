@@ -94,6 +94,23 @@ end
     @test check_invariants(r)
 end
 
+# A chain is a replica of the batch, and a second call goes on with it (see test/moves/chains.jl).
+@testset "CheckerboardEx(HostLoop()) calls of measure! go on with the same chains" begin
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    s = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 211, initial_extent = 1.5, cache_pairs = false)
+    r = Replicas(s, (Displace(0.6), Reshape(4)); count = 6, executor = ex)
+    thermalise!(r; steps = 200, executor = ex)
+    o = (ThermodynamicEnergy(s),)
+    measure!(r, o; steps = 600, every = 2, executor = ex)
+    measure!(r, o; steps = 600, every = 2, executor = ex)
+    measure!(r, o; steps = 300, every = 2, executor = ex)
+    @test sample_count(o[1]) == 6 * 750
+    @test estimate(o[1]).slow_levels > 0
+    @test replica_error(o[1]) > 0
+    exact = 3 * exact_energy_1(1.0, 8, 2)
+    @test abs(estimate(o[1]).mean - exact) < 4 * max(estimate(o[1]).error, replica_error(o[1]))
+end
+
 @testset "CheckerboardEx(HostLoop()) bosonic permutations and superfluidity" begin
     N_id, M_id, β_id, L_id, λ_id = 4, 8, 2.0, 4.0, 0.5
     bos_ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 2, permute_slices = 2)

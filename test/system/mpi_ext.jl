@@ -58,6 +58,8 @@ end
                 serial = run_replicas_workload(build, SerialEx(); count, steps = 200)
                 mpi_serial = run_replicas_workload(build, MPIEx(comm); count, steps = 200)
                 @test isequal(mpi_serial, serial)
+                # the gathered observables hold the chains of the replicas (a gather that drops them has no spread of the means)
+                @test mpi_serial[1][4] isa Float64 && mpi_serial[1][4] > 0
             end
         end
         # Hybrid MPI + ThreadedEx per rank
