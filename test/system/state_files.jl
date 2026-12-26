@@ -3,7 +3,7 @@
 # invariant checks after restore, atomic save/load with Tuple and NamedTuple observables,
 # offline pooling against in-memory pool!, and ArgumentError on invalid or mismatched files.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pool!
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, check_invariants, pool!
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 function read_out(f, o)
