@@ -51,7 +51,7 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
             @test pair_action_parameter_derivative(S, rr, rr′, dd, τ, λ) ≈ pair_action(S, rr, rr′, dd, τ, λ)
             has_gradient(S) && @test pair_gradient(S, rr) ≈ sum(t -> pair_gradient(t, rr), potentials)
             has_hessian(S) && @test pair_hessian(S, rr) ≈ sum(t -> pair_hessian(t, rr), potentials)
-            has_virial(S) && !has_pair_action_virial(S) && @test pair_virial(S, rr) ≈ sum(t -> pair_virial(t, rr), potentials)
+            has_virial(S) && !is_exact_propagator(S) && @test pair_virial(S, rr) ≈ sum(t -> pair_virial(t, rr), potentials)
             has_bead_terms(S) && @test bead_term(S, rr) ≈ sum(t -> bead_term(t, rr), terms)
             # a potential takes half of its bead virial and gradient at each end of a link
             has_pair_action_virial(S) && @test pair_action_virial(S, rr, rr′, dd, τ, λ) ≈ sum(terms) do t
