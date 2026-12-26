@@ -312,6 +312,25 @@ end
 
 # The ratio estimate reads the linearised series (a - R b)/⟨b⟩: with a constant denominator
 # that is a/b itself, so mean, error and effective sample size are those of a over b.
+# Chains whose samples are constant, (aᵢ, bᵢ) in chain i: the ratio is r = ā/b̄ and the spread of the means of the linearised
+# series (a - r b)/b̄ is known by hand, so the replica error is √(Σ uᵢ²/(R (R - 1))) with uᵢ = (aᵢ - r bᵢ)/b̄.
+@testset "The replica error of a ratio is the spread of the linearised chain means" begin
+    as, bs = [1.0, 2.0, 3.0, 4.5], [2.0, 2.5, 3.0, 2.0]
+    pool = Ratio()
+    for (a, b) in zip(as, bs)
+        acc = Ratio()
+        for _ in 1:50
+            push!(acc, a, b)
+        end
+        pool!(pool, acc)
+    end
+    R = length(as)
+    r = sum(as) / sum(bs)
+    u = (as .- r .* bs) ./ (sum(bs) / R)
+    @test replica_error(pool) ≈ sqrt(sum(abs2, u) / (R * (R - 1))) rtol = 1.0e-12
+    @test estimate(pool).mean ≈ r rtol = 1.0e-12
+end
+
 @testset "Ratio accumulator with a constant denominator" begin
     rng = Xoshiro(3)
     ratio, numerator = PathIntegralMonteCarlo.RatioAccumulator(), PathIntegralMonteCarlo.BinningAccumulator()
