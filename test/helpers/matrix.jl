@@ -584,9 +584,11 @@ end
 function check_executor_run(ex, r, (E, N), start, ms)
     @test check_invariants(r)
     @test vec(positions(r[1])) != start
-    # a canonical system is sampled at every sample time of every replica; a grand canonical one in the closed sector only
+    # a closed system is sampled at every sample time of every replica; one that can open a worm (a grand canonical
+    # ensemble, or the open-close move) in the closed sector only
+    partial = r[1].ensemble isa GrandCanonical || ms.name == "worm"
     for o in (E, N)
-        @test r[1].ensemble isa GrandCanonical ? 0 < sample_count(o) <= 2 * 50 : sample_count(o) == 2 * 50
+        @test partial ? 0 < sample_count(o) <= 2 * 50 : sample_count(o) == 2 * 50
     end
     if !(ex.name in CHECKERBOARDS)
         # the moves of the executors that run the move objects count their attempts (the checkerboard does not, #380)
