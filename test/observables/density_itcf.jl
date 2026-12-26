@@ -53,6 +53,7 @@ end
     @test_throws ArgumentError distribution(F_shells)
     @test_throws ArgumentError DensityITCF(s; nmax = -1)
     @test_throws ArgumentError DensityITCF(s; nmax = 50) # > largest_nmax(2) = 49
+    @test_throws "not supported for the Chin action" DensityITCF(System(NoPotential(); N = 3, M = 8, β = 1.0, L = 3.0, dim = 2, action = Chin(), seed = 101))
 
     # Mismatched system throws in measure! and observe!
     s_other_M = System(NoPotential(); N = 3, M = 6, β = 1.0, L = 3.0, dim = 2, seed = 102)
