@@ -28,31 +28,56 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     # Infinite-range interaction is rejected
     s_harm = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, L = 12.0, seed = 1, cache_pairs = false)
     r_harm = Replicas(s_harm, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_harm; steps = 2, executor = ex)
+    @test_throws "finite-range interaction" thermalise!(r_harm; steps = 2, executor = ex)
 
     # TakahashiImada is rejected
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     s_ti = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, action = TakahashiImada(), seed = 2, cache_pairs = false)
     r_ti = Replicas(s_ti, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_ti; steps = 2, executor = ex)
+    @test_throws "Primitive action" thermalise!(r_ti; steps = 2, executor = ex)
+
+    # A tuple that is not what the checkerboard runs is rejected, and the tuples it runs are accepted
+    s_mv = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+    bosons = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 2)
+    no_wl = CheckerboardEx(KernelAbstractions.CPU(); worldline_sweeps = 0)
+    for (moves, executor, msg) in (
+            ((Displace(0.5), Reshape(2), MultiTryDisplace(0.5; trials = 2)), ex, "accepts only"),
+            ((Displace(0.5), Reshape(2), Permute(2)), ex, "Permute move exactly when"),
+            ((Displace(0.5), Reshape(2)), bosons, "Permute move exactly when"),
+            ((Reshape(2),), ex, "requires a Displace"),
+            ((Displace(0.5),), ex, "requires a Reshape"),
+        )
+        @test_throws msg thermalise!(Replicas(s_mv, moves; count = 1, executor); steps = 2, executor)
+    end
+    for (moves, executor) in (
+            ((Displace(0.5), Reshape(2)), ex),
+            ((Displace(0.5), Reshape(2)), no_wl),
+            ((Displace(0.5), Reshape(2), Permute(2)), bosons),
+        )
+        s_acc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+        r_acc = Replicas(s_acc, moves; count = 1, executor)
+        thermalise!(r_acc; steps = 3, executor)
+        @test check_invariants(r_acc)
+    end
 
     # GrandCanonical is rejected
     s_gc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(0.0; capacity = 12), seed = 3, cache_pairs = false)
     r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_gc; steps = 2, executor = ex)
+    @test_throws "Canonical ensemble" thermalise!(r_gc; steps = 2, executor = ex)
 
     # Box too small for 4 cells of width > r_cut
     s_small = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 4.0, dim = 2, seed = 4, cache_pairs = false)
     r_small = Replicas(s_small, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_small; steps = 2, executor = ex)
+    @test_throws "too small for checkerboard" thermalise!(r_small; steps = 2, executor = ex)
 
     # Explicit ncells too fine (L / ncells <= r_cut)
     s_ok = System(NoPotential(), U_c; N = 8, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 5, cache_pairs = false)
     r_ok = Replicas(s_ok, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_ok; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); ncells = 10))
+    @test_throws "must exceed interaction cutoff" thermalise!(r_ok; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); ncells = 10))
 
     # Explicit permute_slices >= M is rejected
-    @test_throws ArgumentError thermalise!(r_ok; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 6))
+    r_bos = Replicas(s_ok, (Displace(0.5), Reshape(2), Permute(2)); count = 1, executor = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 2))
+    @test_throws "permute_slices must be at most" thermalise!(r_bos; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 6))
 end
 
 @testset "CheckerboardEx HostLoop matches KernelAbstractions.CPU()" begin
@@ -116,8 +141,8 @@ end
     U_odd = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     s_ch = System(NoPotential(), U_odd; N = 12, M = 5, β = 1.0, L = 10.0, dim = 2, seed = 105, cache_pairs = false)
     s_ck = System(NoPotential(), U_odd; N = 12, M = 5, β = 1.0, L = 10.0, dim = 2, seed = 105, cache_pairs = false)
-    r_ch = Replicas(s_ch, (Displace(0.5),); count = 2, executor = host_ex)
-    r_ck = Replicas(s_ck, (Displace(0.5),); count = 2, executor = ka_ex)
+    r_ch = Replicas(s_ch, (Displace(0.5), Reshape(2)); count = 2, executor = host_ex)
+    r_ck = Replicas(s_ck, (Displace(0.5), Reshape(2)); count = 2, executor = ka_ex)
     thermalise!(r_ch; steps = 10, executor = host_ex)
     thermalise!(r_ck; steps = 10, executor = ka_ex)
     o_ch = (ThermodynamicEnergy(s_ch),)
