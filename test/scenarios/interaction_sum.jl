@@ -11,7 +11,8 @@
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, pair_cutoff, core_radius, pair_action, pair_action_derivative,
     pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator, potential_range,
-    bead_term_vec, pair_value_and_gradient_vec, interaction_self_energy, pair_action_virial, has_pair_action_virial, pair_action_parameter_derivative
+    bead_term_vec, pair_value_and_gradient_vec, interaction_self_energy, pair_action_virial, has_pair_action_virial, pair_action_parameter_derivative,
+    bead_term, pair_action_gradients, has_pair_action_gradients
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -29,6 +30,7 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
     cases = (
         ("exact + potential", 2, (ContactInteraction(1.0; rmax = 1.5, ngrid = 16), tabulated(2.0))),
         ("two potentials", 2, (tabulated(2.0), HarmonicInteraction(0.7), ScaledInteraction(HarmonicInteraction(0.3), 2.0))),
+        ("two potentials with bead terms", 2, (tabulated(2.0), tabulated(1.0; rmax = 2.0))),
     )
     @testset "$name" for (name, dim, specified) in cases
         S = prepare_interaction(InteractionSum(specified...), dim, τ, λ, 20.0)
@@ -49,6 +51,14 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
             has_gradient(S) && @test pair_gradient(S, rr) ≈ sum(t -> pair_gradient(t, rr), potentials)
             has_hessian(S) && @test pair_hessian(S, rr) ≈ sum(t -> pair_hessian(t, rr), potentials)
             has_virial(S) && !has_pair_action_virial(S) && @test pair_virial(S, rr) ≈ sum(t -> pair_virial(t, rr), potentials)
+            has_bead_terms(S) && @test bead_term(S, rr) ≈ sum(t -> bead_term(t, rr), terms)
+            # a potential takes half of its bead virial and gradient at each end of a link
+            has_pair_action_virial(S) && @test pair_action_virial(S, rr, rr′, dd, τ, λ) ≈ sum(terms) do t
+                is_exact_propagator(t) ? pair_action_virial(t, rr, rr′, dd, τ, λ) : (pair_virial(t, rr) + pair_virial(t, rr′)) / 2
+            end
+            has_pair_action_gradients(S) && @test collect(pair_action_gradients(S, rr, rr′, dd, τ, λ)) ≈ sum(terms) do t
+                collect(is_exact_propagator(t) ? pair_action_gradients(t, rr, rr′, dd, τ, λ) : (-τ / 2 * pair_gradient(t, rr), -τ / 2 * pair_gradient(t, rr′), 0.0))
+            end
             # a scale of a sum multiplies every term
             @test pair_action(ScaledInteraction(S, 0.4), rr, rr′, dd, τ, λ) ≈ 0.4 * pair_action(S, rr, rr′, dd, τ, λ)
         end
