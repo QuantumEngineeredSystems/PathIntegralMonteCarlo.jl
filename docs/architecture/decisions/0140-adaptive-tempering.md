@@ -22,10 +22,10 @@ Status: accepted
 - **Adapting during `measure!`** with the samples kept. Not a Markov chain on π.
 - **Counting accepted swaps for the rates.** Higher variance at no saving, and `swap_rates` keeps them.
 - **A monotone cubic interpolation of Λ** (the paper's choice). Equal rates are a fixed point of the linear map too, and the doubling stages converge it. A change of the interpolation changes no interface.
-- **Cheaper swaps** (the second half of #324 item 4): not done, owned by a separate issue.
+- **Cheaper swaps** (the second half of #324 item 4): not done, owned by #374.
 
 ## Consequences
 
 - An adapted ladder replaces the `System` objects of its interior rungs: `t[i]` and observables are read after `thermalise!`.
-- `MPIEx` runs a ladder but does not adapt it (each rank owns one rung) and keeps the new diagnostics in step; the interior coordinates of a `TemperingBatch` apply to the host `KernelEx(HostLoop())` and the KernelAbstractions backends through the same swap code.
+- `MPIEx` runs a ladder but does not adapt it (each rank owns one rung); its extension carries the new diagnostics, untested (#375). `TemperingBatch` adapts β only, the one coordinate it has, on the host loop and the KernelAbstractions backends through the same swap code; other coordinates on the device are #376.
 - `build` errors for an interior coordinate (box too small, an interaction prepared for another τ) surface from `thermalise!`; the end points are checked at construction.
