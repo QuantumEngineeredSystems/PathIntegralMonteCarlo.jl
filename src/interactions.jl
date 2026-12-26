@@ -885,8 +885,9 @@ struct ContactPropagator{M <: AbstractMatrix{Float64}} <: AbstractInteraction
     dRdσ::M      # ∂R/∂σ at fixed r, r′
     dRdlna::M    # ∂R/∂(ln a) at fixed r, r′, σ (2D Tan contact)
     d2Rdσdlna::M # ∂²R/(∂σ ∂(ln a)) at fixed r, r′
-    function ContactPropagator(grid::PairTableGrid, R::M, dRdσ::M, dRdlna::M, d2Rdσdlna::M) where {M <: AbstractMatrix{Float64}}
-        return new{M}(grid, R, dRdσ, dRdlna, d2Rdσdlna)
+    virial_jump::Float64 # `virial_boundary_jump` of the table, computed once with it
+    function ContactPropagator(grid::PairTableGrid, R::M, dRdσ::M, dRdlna::M, d2Rdσdlna::M, virial_jump::Float64) where {M <: AbstractMatrix{Float64}}
+        return new{M}(grid, R, dRdσ, dRdlna, d2Rdσdlna, virial_jump)
     end
     function ContactPropagator(
             τ::Float64, λ::Float64, a::Float64, Δr::Float64, rlast::Float64,
@@ -896,7 +897,8 @@ struct ContactPropagator{M <: AbstractMatrix{Float64}} <: AbstractInteraction
         n = size(R, 1)
         n >= 2 && size(R) == (n, n) && size(dRdσ) == (n, n) && size(dRdlna) == (n, n) && size(d2Rdσdlna) == (n, n) ||
             throw(ArgumentError("the tables must be square, equal in size and at least 2 × 2"))
-        return new{Matrix{Float64}}(PairTableGrid(τ, λ, a, Δr, rlast), R, dRdσ, dRdlna, d2Rdσdlna)
+        grid = PairTableGrid(τ, λ, a, Δr, rlast)
+        return new{Matrix{Float64}}(grid, R, dRdσ, dRdlna, d2Rdσdlna, contact_table_jump(grid, R))
     end
 end
 
@@ -1070,16 +1072,18 @@ has_pair_action_mixed_derivative(::ContactPropagator) = true
 interaction_range(U::ContactPropagator) = sqrt(U.grid.rmax2)
 core_radius(U::ContactPropagator) = U.grid.a
 
-function virial_boundary_jump(U::ContactPropagator)
-    g = U.grid
-    n = size(U.R, 1)
+virial_boundary_jump(U::ContactPropagator) = U.virial_jump
+
+# The largest weighted jump of the contact table `R` on `g` at its outer cutoff (`virial_boundary_jump`).
+function contact_table_jump(g::PairTableGrid, R::AbstractMatrix{Float64})
+    n = size(R, 1)
     rmax = sqrt(g.rmax2)
     max_jump = 0.0
     for j in 1:n
         rj = g.a + (j - 1) * g.Δr
         # |T/ρ₀| at the collinear peak times the free-link weight exp(-(rmax - rj)²/(4σ))
         # equals |R[n, j]| * exp(-(rmax + rj)²/(4σ)).
-        jump = abs(U.R[n, j]) * exp(-(rmax + rj)^2 / (4 * g.σ))
+        jump = abs(R[n, j]) * exp(-(rmax + rj)^2 / (4 * g.σ))
         jump > max_jump && (max_jump = jump)
     end
     return max_jump
