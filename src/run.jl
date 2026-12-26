@@ -100,7 +100,7 @@ end
 # of `thermalise!`, its probe and `measure!` runs it, and the loop itself is a few calls.
 @noinline function advance!(s::System, moves::Tuple, cumulative::Tuple, tune::Bool)
     select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
-    refit_cells!(s)
+    refit_cells!(neighbourhood(s))
     return nothing
 end
 
@@ -150,7 +150,7 @@ as it was.
 function thermalise!(s::System, moves::Tuple; steps::Integer)
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     check_thermalise(s, moves)
-    fit_cells!(s)
+    fit_cells!(neighbourhood(s))
     resume_all!(moves)
     return thermalise_sweeps!(s, moves, Int(steps))
 end
@@ -311,7 +311,7 @@ function measure!(s::System, moves::Tuple, observables::Tuple; steps::Integer, e
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, observables)
-    fit_cells!(s)
+    fit_cells!(neighbourhood(s))
     return measure_sweeps!(s, moves, observables, Int(steps), Int(every))
 end
 
@@ -388,7 +388,7 @@ function measure!(s::System, moves::Tuple, observables, rule::Until; steps::Inte
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, values(observables))
-    fit_cells!(s)
+    fit_cells!(neighbourhood(s))
     return measure_sweeps!(s, moves, observables, rule, Int(steps), Int(every))
 end
 
@@ -422,10 +422,10 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
     cumulative = cumulative_weights(moves)
     any(m -> m isa OpenClose, moves) || throw(ArgumentError("only OpenClose changes the sector, and the moves hold none"))
     check_tuned_all(moves)
-    fit_cells!(s)
+    fit_cells!(neighbourhood(s))
     for _ in 1:Int(max_steps)
         select_and_step!(moves, cumulative, uniform(s.choices), s, false, Solo())
-        refit_cells!(s)
+        refit_cells!(neighbourhood(s))
         sector(s) == target && return nothing
     end
     error("the sector $target was not reached within $max_steps moves")

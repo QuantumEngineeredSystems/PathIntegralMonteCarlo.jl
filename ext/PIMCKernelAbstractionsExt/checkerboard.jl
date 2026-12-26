@@ -544,7 +544,7 @@ end
 @kernel function cb_refresh_system_cells_kernel!(b)
     c = @index(Global, Linear)
     s = PathIntegralMonteCarlo.chain(b, c)
-    PathIntegralMonteCarlo.cells_active(s) && PathIntegralMonteCarlo.refresh_bounds_and_cells!(s)
+    PathIntegralMonteCarlo.cells_active(s) && PathIntegralMonteCarlo.refresh_bounds_and_cells!(PathIntegralMonteCarlo.neighbourhood(s))
 end
 
 function cb_launch_observable!(backend, b_state, cb, obs::ThermodynamicEnergy, ::Val{D}) where {D}

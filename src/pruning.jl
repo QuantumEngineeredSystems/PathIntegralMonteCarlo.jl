@@ -1,5 +1,6 @@
 # Read-only pair-pruning queries over worldline bounds and the cell list.
-# Worldline bounds (`refresh_bounds!`), `apart`, and `CellList` state mutations and invariants
+# They take the `Neighbourhood` of a system, so they are compiled once per storage type. Worldline
+# bounds (`refresh_bounds!`), `apart`, and `CellList` state mutations and invariants
 # are owned by `system.jl`.
 
 """
@@ -13,33 +14,33 @@ them. The bound holds for every step `Displace` accepts, also before `tune!` cla
 shift_rounding(s::System, step::Float64) = 4 * sqrt(s.dim) * eps(s.L + step)
 
 """Largest torus distance from `centre` to the first `m + 1` columns of `window`."""
-window_radius(s::System, centre::AbstractVector{Float64}, m::Int, window::AbstractMatrix{Float64}) =
-    max_distance(view(window, :, 1:(m + 1)), centre, s.L)
+window_radius(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, window::AbstractMatrix{Float64}) =
+    max_distance(view(window, :, 1:(m + 1)), centre, nb.L)
 
 # The windows a move marks: one (a regrown gap, or the links a worm removes), an old and a
 # new one (Reshape, Swap), or two of each (Permute). A system that does not prune keeps the
 # identity list and sets its length to N. The radius is computed after that check, so such a
 # system does not measure its windows.
-function mark_near!(s::System, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64})
-    pruned(s) || return mark_all!(s)
-    return mark_within!(s, centre, window_radius(s, centre, m, a))
+function mark_near!(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64})
+    pruned(nb) || return mark_all!(nb)
+    return mark_within!(nb, centre, window_radius(nb, centre, m, a))
 end
-function mark_near!(s::System, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64}, b::AbstractMatrix{Float64})
-    pruned(s) || return mark_all!(s)
-    return mark_within!(s, centre, max(window_radius(s, centre, m, a), window_radius(s, centre, m, b)))
+function mark_near!(nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int, a::AbstractMatrix{Float64}, b::AbstractMatrix{Float64})
+    pruned(nb) || return mark_all!(nb)
+    return mark_within!(nb, centre, max(window_radius(nb, centre, m, a), window_radius(nb, centre, m, b)))
 end
 function mark_near!(
-        s::System, centre::AbstractVector{Float64}, m::Int,
+        nb::Neighbourhood, centre::AbstractVector{Float64}, m::Int,
         a::AbstractMatrix{Float64}, b::AbstractMatrix{Float64}, c::AbstractMatrix{Float64}, d::AbstractMatrix{Float64},
     )
-    pruned(s) || return mark_all!(s)
-    R = max(window_radius(s, centre, m, a), window_radius(s, centre, m, b), window_radius(s, centre, m, c), window_radius(s, centre, m, d))
-    return mark_within!(s, centre, R)
+    pruned(nb) || return mark_all!(nb)
+    R = max(window_radius(nb, centre, m, a), window_radius(nb, centre, m, b), window_radius(nb, centre, m, c), window_radius(nb, centre, m, d))
+    return mark_within!(nb, centre, R)
 end
 
 """Every particle is near: `work.near` holds the identity when pairs are not pruned."""
-function mark_all!(s::System)
-    s.work.nnear[] = nparticles(s)
+function mark_all!(nb::Neighbourhood)
+    nb.work.nnear[] = nparticles(nb)
     return nothing
 end
 
@@ -50,26 +51,26 @@ action that a move reads or writes for a particle outside the list is an exact z
 moves sum over the list and `commit_pairs!` writes it alone: the sums keep the order and the
 nonzero terms of a scan over all particles, and are bit-identical to it.
 """
-function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
-    N = nparticles(s)
+function mark_within!(nb::Neighbourhood, centre::AbstractVector{Float64}, R::Float64)
+    N = nparticles(nb)
     if N == 0
-        s.work.nnear[] = 0
+        nb.work.nnear[] = 0
         return nothing
     end
-    k = query_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9), QueryKind.Near)
-    k > 0 && return mark_within_cells!(s, centre, R, k)
-    jc = centre_slice(s)
-    rr_buf = s.work.pair_rr
-    slice_squared_distances!(rr_buf, centre, s.r, jc, s.L, N, s.dim)
+    k = query_window(nb, centre, R + range_threshold(nb), QueryKind.Near)
+    k > 0 && return mark_within_cells!(nb, centre, R, k)
+    jc = centre_slice(nb)
+    rr_buf = nb.work.pair_rr
+    slice_squared_distances!(rr_buf, centre, nb.r, jc, nb.L, N, nb.dim)
     n = 0
     # bounds: q ∈ 1:N, rr_buf filled over 1:N, and n ≤ q, System shape invariant
     @inbounds for q in 1:N
-        gap = sqrt(rr_buf[q]) - R - s.radius[q]
-        beyond_range(s, gap) && continue
+        gap = sqrt(rr_buf[q]) - R - nb.radius[q]
+        beyond_range(nb, gap) && continue
         n += 1
-        s.work.near[n] = q
+        nb.work.near[n] = q
     end
-    s.work.nnear[] = n
+    nb.work.nnear[] = n
     return nothing
 end
 
@@ -87,8 +88,8 @@ result is a new vector, not a view of the buffers of `s`. Throws an `ArgumentErr
 function near_worldlines(s::System, centre::AbstractVector{<:Real}, ; radius::Real = 0.0)
     length(centre) == s.dim || throw(ArgumentError("centre has $(length(centre)) entries, the system has dimension $(s.dim)"))
     radius >= 0 || throw(ArgumentError("radius must be non-negative, got $radius"))
-    x = wrapped_point(s, centre)
-    pruned(s) ? mark_within!(s, x, Float64(radius)) : mark_all!(s)
+    x, nb = wrapped_point(s, centre), neighbourhood(s)
+    pruned(nb) ? mark_within!(nb, x, Float64(radius)) : mark_all!(nb)
     return s.work.near[1:s.work.nnear[]]
 end
 
@@ -132,7 +133,7 @@ function cell_window(
         s::System, point::AbstractVector{<:Real}, reach::Real; kind::QueryKind.T = QueryKind.Near,
     )
     length(point) == s.dim || throw(ArgumentError("the point must have one entry per dimension"))
-    return query_window(s, wrapped_point(s, point), Float64(reach), kind)
+    return query_window(neighbourhood(s), wrapped_point(s, point), Float64(reach), kind)
 end
 
 # The point in the box [-L/2, L/2): the cell of a point is read from its coordinates, and the box is
@@ -146,26 +147,26 @@ end
 
 # The decision of one query of the solvers, counted: `point` is a bead of the system or an image of
 # one in the box, `reach` is Float64 (the public `cell_window` checks and wraps).
-@inline function query_window(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
-    k = window_choice(s, point, reach, kind)
-    count_queries!(s.cells, kind, Int(k > 0), Int(k == 0))
+@inline function query_window(nb::Neighbourhood, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
+    k = window_choice(nb, point, reach, kind)
+    count_queries!(nb.cells, kind, Int(k > 0), Int(k == 0))
     return k
 end
 
-@inline function window_choice(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
-    cl = s.cells
-    cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
-    nc, N = cl.ncells, nparticles(s)
+@inline function window_choice(nb::Neighbourhood, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
+    cl = nb.cells
+    cells_ready(nb) && reach >= 0 && cl.path != CellPath.Scan || return 0
+    nc, N = cl.ncells, nparticles(nb)
     # a window of three cells per axis (the smallest, nc ≥ 4) costs CELL_COST each, 3^dim of them: with no more
     # worldlines than that the scan is at least as cheap
-    cl.path != CellPath.Cells && N <= CELL_COST * 3^s.dim && return 0
+    cl.path != CellPath.Cells && N <= CELL_COST * 3^nb.dim && return 0
     D = reach + cl.max_radius[]
     k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     cl.path == CellPath.Cells && return k
     # a slab walk stops at the first slab beyond its shrinking horizon, which a count at the start cannot know
     kind == QueryKind.Slab && return k
     slot_cost = kind == QueryKind.Partner ? PARTNER_SLOT_COST : SLOT_COST
-    box(kk) = min(2kk + 1, nc)^s.dim
+    box(kk) = min(2kk + 1, nc)^nb.dim
     mean_occ = N / length(cl.occupancy)
     k0 = floor(Int, min(reach * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
     cost_cells = CELL_COST * box(k)
@@ -175,7 +176,7 @@ end
     mean_cost < N || return 0
     cost_cells + 4 * (mean_cost - cost_cells) < N && return k
     occ = cl.occupancy
-    slots = fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
+    slots = fold_neighbor_cells(nb, point, k0, 0) do acc, idx, dmin2, valD
         acc + @inbounds(occ[idx]) # bounds: idx ∈ 1:ncells^dim from fold_neighbor_cells
     end
     return cost_cells + slot_cost * slots < N ? k : 0
@@ -248,7 +249,7 @@ end
 
 # The arrays a cell visit reads and the near list it appends to, taken from the system once per
 # query: read through `s` in every visit, the compiler reloads them after each store to `near`.
-@inline cell_arrays(s::System) = (s.work.near, s.cells.occupancy, s.cells.label, s.cells.centre, s.cells.radius, s.cells.cell_radius)
+@inline cell_arrays(nb::Neighbourhood) = (nb.work.near, nb.cells.occupancy, nb.cells.label, nb.cells.centre, nb.cells.radius, nb.cells.cell_radius)
 
 @inline function visit_cell!(
         (near, occ, lab, cen, rad, cmax), idx::Int, dmin2::Float64, centre::AbstractVector{Float64}, R::Float64, threshold::Float64,
@@ -321,17 +322,17 @@ end
 # a run are consecutive in memory. `dmin2` is the squared lower bound of the distance from `centre`
 # to a point of the cell.
 @inline function fold_neighbor_cells(
-        f::F, s::System, centre::AbstractVector{Float64}, k::Int, init,
+        f::F, nb::Neighbourhood, centre::AbstractVector{Float64}, k::Int, init,
     ) where {F}
-    cl = s.cells
-    nc, inv_c, halfL = cl.ncells, cl.inv_cell, s.L / 2
-    w = s.L / nc
+    cl = nb.cells
+    nc, inv_c, halfL = cl.ncells, cl.inv_cell, nb.L / 2
+    w = nb.L / nc
     acc = init
-    checkbounds(centre, 1:s.dim)
-    # bounds: centre has s.dim entries by checkbounds above, s.dim ∈ 1:3 when cells_active(s),
+    checkbounds(centre, 1:nb.dim)
+    # bounds: centre has nb.dim entries by checkbounds above, nb.dim ∈ 1:3 when cells_active(nb),
     # and the cell coordinates stay in 0:(nc - 1): the runs of x_runs and the spans of axis_span
     # are inside 0:(nc - 1) or wrapped into it once (|offset| < nc)
-    @inbounds if s.dim == 1
+    @inbounds if nb.dim == 1
         cx0 = cell_coord(centre[1], halfL, inv_c, nc)
         a, b, c, d = x_runs(cx0, k, nc)
         for wx in a:b
@@ -342,7 +343,7 @@ end
             gx = axis_gap(wx, cx0, nc, w)
             acc = f(acc, wx + 1, gx * gx, Val(1))
         end
-    elseif s.dim == 2
+    elseif nb.dim == 2
         cx0 = cell_coord(centre[1], halfL, inv_c, nc)
         cy0 = cell_coord(centre[2], halfL, inv_c, nc)
         a, b, c, d = x_runs(cx0, k, nc)
@@ -389,14 +390,14 @@ end
     return acc
 end
 
-function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, k::Int)
-    slots, L, threshold, arrays = cell_slots(s.cells), s.L, range_threshold(s), cell_arrays(s)
-    invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
-    n = fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
+function mark_within_cells!(nb::Neighbourhood, centre::AbstractVector{Float64}, R::Float64, k::Int)
+    slots, L, threshold, arrays = cell_slots(nb.cells), nb.L, range_threshold(nb), cell_arrays(nb)
+    invL, pad = inv(L), 1.0e-9 * L / nb.cells.ncells
+    n = fold_neighbor_cells(nb, centre, k, 0) do acc, idx, dmin2, valD
         visit_cell!(arrays, idx, dmin2, centre, R, threshold, pad, slots, L, invL, acc, valD)
     end
-    n > 1 && sort_labels!(s.work.near, n)
-    s.work.nnear[] = n
+    n > 1 && sort_labels!(nb.work.near, n)
+    nb.work.nnear[] = n
     return nothing
 end
 
@@ -445,12 +446,12 @@ end
 Collect into `s.work.near[1:n]` every particle `q > p` whose worldline can have a bead within
 torus distance `rmax` of a bead of particle `p` on any slice, returning `n`.
 """
-function collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, k::Int)
-    slots, L, arrays = cell_slots(s.cells), s.L, cell_arrays(s)
-    invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
-    centre = view(s.r, :, centre_slice(s), p)
-    R_pad = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p]) # bounds: p ∈ 1:N
-    return fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
+function collect_pairs_within_cells!(nb::Neighbourhood, p::Int, rmax::Float64, k::Int)
+    slots, L, arrays = cell_slots(nb.cells), nb.L, cell_arrays(nb)
+    invL, pad = inv(L), 1.0e-9 * L / nb.cells.ncells
+    centre = view(nb.r, :, centre_slice(nb), p)
+    R_pad = rmax * (1 + 1.0e-9) + @inbounds(nb.radius[p]) # bounds: p ∈ 1:N
+    return fold_neighbor_cells(nb, centre, k, 0) do acc, idx, dmin2, valD
         visit_pair_cell!(arrays, idx, dmin2, p, centre, R_pad, pad, slots, L, invL, acc, valD)
     end
 end
@@ -529,21 +530,21 @@ end
 # Second stage: decide the candidates `s.work.near[1:ncand]` by `squared_distance` and append the
 # partners and their weights after the first `n0` entries of `s.work.cycle` and `s.work.logweights`.
 function decide_partners!(
-        s::System, origin::AbstractVector{Float64}, slice_α::Int, wrap_slice::Bool, t::Float64, R_sq::Float64,
+        nb::Neighbourhood, origin::AbstractVector{Float64}, slice_α::Int, wrap_slice::Bool, t::Float64, R_sq::Float64,
         skip1::Int, skip2::Int, ncand::Int, n0::Int,
     )
-    near, partner, logw = s.work.near, s.work.cycle, s.work.logweights
+    near, partner, logw = nb.work.near, nb.work.cycle, nb.work.logweights
     n = n0
     # bounds: near[1:ncand] holds particles of 1:N ⊆ 1:capacity, slice_α ∈ 1:M, and n ≤ n0 + N - skips ≤ length(cycle), checked at the entry of collect_partner_candidates!
     @inbounds for i in 1:ncand
         q = near[i]
-        k = wrap_slice ? s.prev[q] : q
+        k = wrap_slice ? nb.prev[q] : q
         (k == skip1 || k == skip2) && continue
-        xα = view(s.r, :, slice_α, q)
-        squared_distance(origin, xα, s.L) <= R_sq || continue
+        xα = view(nb.r, :, slice_α, q)
+        squared_distance(origin, xα, nb.L) <= R_sq || continue
         n += 1
         partner[n] = k
-        logw[n] = free_log_propagator(s, origin, xα, t)
+        logw[n] = free_log_propagator(nb, origin, xα, t)
     end
     return n
 end
@@ -559,49 +560,49 @@ otherwise. Both select the beads within a relative slack of 1e-9 in a first pass
 pass, so a move lists its near particles after its partners.
 """
 function collect_partner_candidates!(
-        s::System, origin::AbstractVector{Float64}, jm::Int, t::Float64, R_partner::Float64,
+        nb::Neighbourhood, origin::AbstractVector{Float64}, jm::Int, t::Float64, R_partner::Float64,
         skip1::Int, skip2::Int, n0::Int,
     )
-    wrap_slice = jm > s.M
-    slice_α = wrap_slice ? jm - s.M : jm
+    wrap_slice = jm > nb.M
+    slice_α = wrap_slice ? jm - nb.M : jm
     R_sq = R_partner * R_partner
-    checkbounds(origin, 1:s.dim)
-    checkbounds(s.r, :, slice_α, :)
-    N = nparticles(s)
+    checkbounds(origin, 1:nb.dim)
+    checkbounds(nb.r, :, slice_α, :)
+    N = nparticles(nb)
     # at most N - (distinct skips) particles are listed after the first n0 entries
     (0 <= skip1 <= N && 0 <= skip2 <= N && 0 <= n0) || throw(ArgumentError("skips must lie in 0:N and n0 must not be negative"))
     nmax = n0 + N - (skip1 != 0) - (skip2 != 0 && skip2 != skip1)
-    nmax <= min(length(s.work.cycle), length(s.work.logweights)) || throw(ArgumentError("the partners do not fit the buffers"))
-    k = query_window(s, origin, R_partner * (1 + 1.0e-9), QueryKind.Partner)
+    nmax <= min(length(nb.work.cycle), length(nb.work.logweights)) || throw(ArgumentError("the partners do not fit the buffers"))
+    k = query_window(nb, origin, R_partner * (1 + 1.0e-9), QueryKind.Partner)
     if k > 0
         # `near` holds the candidates of the first stage: a move marks its near list after its
         # partners, so nothing reads it in between
-        cl = s.cells
-        slots, L = cell_slots(cl), s.L
+        cl = nb.cells
+        slots, L = cell_slots(cl), nb.L
         invL, slack, pad = inv(L), R_sq * (1 + 1.0e-9), 1.0e-9 * L / cl.ncells
-        arrays = (s.work.near, cl.occupancy, cl.label, s.r, cl.centre, cl.radius, cl.cell_radius)
-        ncand = fold_neighbor_cells(s, origin, k, 0) do acc, idx, dmin2, valD
+        arrays = (nb.work.near, cl.occupancy, cl.label, nb.r, cl.centre, cl.radius, cl.cell_radius)
+        ncand = fold_neighbor_cells(nb, origin, k, 0) do acc, idx, dmin2, valD
             visit_partner_cell!(arrays, idx, dmin2, origin, slice_α, slack, sqrt(slack), pad, slots, L, invL, acc, valD)
         end
         # the candidates in ascending label order, as the scan lists them: the partners, and the chain
         # that draws one, do not depend on which path the cost decision took
-        ncand > 1 && sort_labels!(s.work.near, ncand)
-        return decide_partners!(s, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, ncand, n0)
+        ncand > 1 && sort_labels!(nb.work.near, ncand)
+        return decide_partners!(nb, origin, slice_α, wrap_slice, t, R_sq, skip1, skip2, ncand, n0)
     end
     n = n0
-    partner, logw, rr = s.work.cycle, s.work.logweights, s.work.pair_rr
-    slice_squared_distances!(rr, origin, s.r, slice_α, s.L, N, s.dim)
+    partner, logw, rr = nb.work.cycle, nb.work.logweights, nb.work.pair_rr
+    slice_squared_distances!(rr, origin, nb.r, slice_α, nb.L, N, nb.dim)
     R_slack = R_sq * (1 + 1.0e-9)
     # bounds: q ∈ 1:N ⊆ 1:capacity with rr filled over 1:N, slice_α checked above, and n ≤ nmax ≤ length(cycle) checked above
     @inbounds for q in 1:N
         rr[q] <= R_slack || continue
-        cand = wrap_slice ? s.prev[q] : q
+        cand = wrap_slice ? nb.prev[q] : q
         (cand == skip1 || cand == skip2) && continue
-        xα = view(s.r, :, slice_α, q)
-        squared_distance(origin, xα, s.L) <= R_sq || continue
+        xα = view(nb.r, :, slice_α, q)
+        squared_distance(origin, xα, nb.L) <= R_sq || continue
         n += 1
         partner[n] = cand
-        logw[n] = free_log_propagator(s, origin, xα, t)
+        logw[n] = free_log_propagator(nb, origin, xα, t)
     end
     return n
 end
@@ -631,7 +632,7 @@ function partner_candidates(
     length(skip) <= 2 || throw(ArgumentError("skip holds at most two labels, got $(length(skip))"))
     all(k -> 1 <= k <= nparticles(s), skip) || throw(ArgumentError("skip must hold labels in 1:$(nparticles(s)), got $skip"))
     skips = (get(skip, 1, 0), get(skip, 2, 0))
-    n = collect_partner_candidates!(s, wrapped_point(s, origin), Int(slice), Float64(time), Float64(radius), skips[1], skips[2], 0)
+    n = collect_partner_candidates!(neighbourhood(s), wrapped_point(s, origin), Int(slice), Float64(time), Float64(radius), skips[1], skips[2], 0)
     return (; labels = s.work.cycle[1:n], logweights = s.work.logweights[1:n])
 end
 
@@ -642,16 +643,16 @@ The partners of `Permute` around the bead `x1` of particle n₁ (ADR 0122, docs/
 `s.work.logweights[1:n]`. Returns `n`.
 """
 function collect_permute_candidates!(
-        s::System, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, j0::Int, jm::Int,
+        nb::Neighbourhood, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, j0::Int, jm::Int,
         t::Float64, R_partner::Float64,
     )
-    checkbounds(s.r, :, j0, :)
-    n = collect_partner_candidates!(s, x1, jm, t, R_partner, 0, 0, 0)
-    partner, logw = s.work.cycle, s.work.logweights
+    checkbounds(nb.r, :, j0, :)
+    n = collect_partner_candidates!(nb, x1, jm, t, R_partner, 0, 0, 0)
+    partner, logw = nb.work.cycle, nb.work.logweights
     # bounds: the call above wrote partner[1:n] and logw[1:n] with labels in 1:N ⊆ 1:capacity, and
     # j0 is checked at entry
     @inbounds for i in 1:n
-        logw[i] += free_log_propagator(s, view(s.r, :, j0, partner[i]), E1, t)
+        logw[i] += free_log_propagator(nb, view(nb.r, :, j0, partner[i]), E1, t)
     end
     return n
 end
@@ -662,14 +663,14 @@ exchange the chain n₁ ends at `E2` and the chain n₂ at `E1`, so that
 ln w′(n₁, k) = ln ρ₀(x1, E′_k; t) + ln ρ₀(x_k(j0), E2; t) goes to `s.work.logweights[1:n]`.
 """
 function permute_reverse_weights!(
-        s::System, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, E2::AbstractVector{Float64},
+        nb::Neighbourhood, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, E2::AbstractVector{Float64},
         n1::Int, n2::Int, j0::Int, jm::Int, t::Float64, n::Int,
     )
-    partner, logw = s.work.cycle, s.work.logweights
+    partner, logw = nb.work.cycle, nb.work.logweights
     for i in 1:n
         k = partner[i]
-        Ek = k == n1 ? E2 : (k == n2 ? E1 : chain_end(s, k, jm))
-        logw[i] = free_log_propagator(s, x1, Ek, t) + free_log_propagator(s, view(s.r, :, j0, k), E2, t)
+        Ek = k == n1 ? E2 : (k == n2 ? E1 : chain_end(nb, k, jm))
+        logw[i] = free_log_propagator(nb, x1, Ek, t) + free_log_propagator(nb, view(nb.r, :, j0, k), E2, t)
     end
     return nothing
 end
@@ -681,14 +682,14 @@ worldlines may interact, using the cell list when ready and `apart` pruning othe
 @inline function fold_interacting_pairs(f::F, s::System, init) where {F}
     interacting(s.interaction) || return init
     acc = init
-    n = nparticles(s)
-    if cells_active(s)
-        jc = centre_slice(s)
-        near = s.work.near
+    n, nb = nparticles(s), neighbourhood(s)
+    if cells_active(nb)
+        jc = centre_slice(nb)
+        near = nb.work.near
         # bounds: p ∈ 1:n ≤ capacity and near[1:nnear[]] ⊆ 1:n under the System shape invariant
         @inbounds for p in 1:(n - 1)
-            mark_within!(s, view(s.r, :, jc, p), s.radius[p])
-            for k in 1:s.work.nnear[]
+            mark_within!(nb, view(nb.r, :, jc, p), nb.radius[p])
+            for k in 1:nb.work.nnear[]
                 q = near[k]
                 q > p || continue
                 acc = f(acc, p, q)
@@ -697,7 +698,7 @@ worldlines may interact, using the cell list when ready and `apart` pruning othe
     else
         # bounds: p, q ∈ 1:n ≤ capacity under the System shape invariant
         @inbounds for p in 1:(n - 1), q in (p + 1):n
-            apart(s, p, q, 0.0) && continue
+            apart(nb, p, q, 0.0) && continue
             acc = f(acc, p, q)
         end
     end

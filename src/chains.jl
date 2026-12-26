@@ -163,7 +163,7 @@ to_host(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 function build_chains(
         systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::Tuple, executor::KernelEx, β, τ,
     )
-    foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
+    foreach(s -> fit_cells!(neighbourhood(s)), systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     s = first(systems)
     R, layout, n = length(systems), executor.layout, capacity(s)
     setup = (; s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble)
