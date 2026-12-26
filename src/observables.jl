@@ -18,22 +18,20 @@ check_observable(o, ::SystemFacts) = nothing
 # (a, b), with b a function of N, and the estimate is ⟨a⟩/⟨b⟩. In the canonical ensemble b is
 # fixed, so the ratio of the means is the mean of the per-sample ratios a/b, which a
 # `BinningAccumulator` takes. In the grand-canonical ensemble a `RatioAccumulator` takes the
-# two series and divides their means. The ensemble type selects the accumulator.
+# two series and divides their means. Whether the particle number is fixed selects the accumulator.
 
-"""Type of the accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator b depends on the particle number."""
-per_particle_accumulator_type(::Canonical) = BinningAccumulator
-per_particle_accumulator_type(::GrandCanonical) = RatioAccumulator
+"""Type of the accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator b depends on the particle number, which is fixed when `canonical`."""
+per_particle_accumulator_type(canonical::Bool) = canonical ? BinningAccumulator : RatioAccumulator
 
 """Accumulator of an estimator ⟨a⟩/⟨b⟩ in ensemble `e`."""
-per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e)()
+per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e isa Canonical)()
 
 """Add the sample (a, b) to an accumulator of `per_particle_accumulator`."""
 push_ratio!(acc::BinningAccumulator, a::Float64, b::Float64) = push!(acc, a / b)
 push_ratio!(acc::RatioAccumulator, a::Float64, b::Float64) = push!(acc, a, b)
 
 """Whether `acc` is the accumulator that `per_particle_accumulator` gives for the ensemble of the system with facts `f`."""
-fits_ensemble(::BinningAccumulator, f::SystemFacts) = f.canonical
-fits_ensemble(::RatioAccumulator, f::SystemFacts) = !f.canonical
+fits_ensemble(acc, f::SystemFacts) = f.canonical ? acc isa per_particle_accumulator_type(true) : acc isa per_particle_accumulator_type(false)
 
 """
     ThermodynamicEnergy(s)
@@ -2430,27 +2428,48 @@ observes(o, sector::Sector.T) = sector == Sector.Z
 observes(::GSectorEstimator, ::Sector.T) = true
 
 """
-Throw an `ArgumentError` unless observable `o` fits `s` and the moves it is measured with.
-Only the G-sector estimators depend on the moves.
+The facts of a move tuple that the G-sector estimators check, read once so that the checks of
+the observables are not specialised on the type of the moves: whether the tuple holds an
+[`OpenClose`](@ref), and the `worm_identity` of that move.
 """
-check_observable(o, f::SystemFacts, ::Tuple) = check_observable(o, f)
-function check_observable(o::GSectorEstimator, f::SystemFacts, moves::Tuple)
+struct WormFacts
+    present::Bool
+    id::UInt
+end
+WormFacts(::Tuple{}) = WormFacts(false, UInt(0))
+WormFacts(moves::Tuple{OpenClose, Vararg}) = WormFacts(true, worm_identity(first(moves)))
+WormFacts(moves::Tuple) = WormFacts(Base.tail(moves))
+
+# The `objectid` of the sector weights of `worm`, an array that each OpenClose owns. Of a
+# mutable array it is the address, so it identifies the move without boxing it.
+worm_identity(worm::OpenClose) = objectid(worm.weights)
+
+"""
+Throw an `ArgumentError` unless observable `o` fits `s` and the moves it is measured with, read
+through their `WormFacts`. Only the G-sector estimators depend on the moves.
+"""
+check_observable(o, f::SystemFacts, ::WormFacts) = check_observable(o, f)
+function check_observable(o::GSectorEstimator, f::SystemFacts, w::WormFacts)
     check_observable(o, f)
-    return check_worm(o.worm, f, moves)
+    return check_worm(o.worm, f, w)
 end
 
+no_worm_error() = ArgumentError("a G-sector estimator needs the moves to hold an OpenClose, which defines the G sector")
+
 """The [`OpenClose`](@ref) of a move tuple, which defines the G sector; throws when it holds none."""
-worm_move(::Tuple{}) = throw(ArgumentError("a G-sector estimator needs the moves to hold an OpenClose, which defines the G sector"))
+worm_move(::Tuple{}) = throw(no_worm_error())
 worm_move(moves::Tuple{OpenClose, Vararg}) = first(moves)
 worm_move(moves::Tuple) = worm_move(Base.tail(moves))
 
 """
 Throw an `ArgumentError` unless `worm`, the [`OpenClose`](@ref) a G-sector estimator was
-built with, is the one among `moves`, and a worm open in `s` has its largest gap. Otherwise
-the estimator would divide by the constant C of another extended ensemble than the one sampled.
+built with, is the one among the moves with `WormFacts` `w`, and a worm open in `s` has its
+largest gap. Otherwise the estimator would divide by the constant C of another extended
+ensemble than the one sampled.
 """
-function check_worm(worm::OpenClose, f::SystemFacts, moves::Tuple)
-    worm_move(moves) === worm ||
+function check_worm(worm::OpenClose, f::SystemFacts, w::WormFacts)
+    w.present || throw(no_worm_error())
+    w.id == worm_identity(worm) ||
         throw(ArgumentError("the G-sector estimator was built with another OpenClose than the one among the moves"))
     f.sector == Sector.G && f.worm_limit != largest_gap(worm, f) &&
         throw(ArgumentError("the open worm has the largest gap $(f.worm_limit) and the OpenClose of the estimator $(largest_gap(worm, f)); bring the system to Sector.Z with the moves that opened it (to_sector!)"))

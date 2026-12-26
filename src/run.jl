@@ -34,8 +34,8 @@ end
 acts(::Tuple{}, ::Sector.T) = false
 acts(moves::Tuple, current::Sector.T) = is_applicable(first(moves), current) || acts(Base.tail(moves), current)
 
-function check_sector(f::SystemFacts, moves::Tuple)
-    acts(moves, f.sector) || throw(ArgumentError("no move acts in the current sector; an open worm needs a move other than Permute, a closed configuration a move other than AdvanceRecede and Swap"))
+function check_sector(current::Sector.T, moves::Tuple)
+    acts(moves, current) || throw(ArgumentError("no move acts in the current sector; an open worm needs a move other than Permute, a closed configuration a move other than AdvanceRecede and Swap"))
     return nothing
 end
 
@@ -48,10 +48,10 @@ function check_ensemble(f::SystemFacts, moves::Tuple)
     return nothing
 end
 
-check_all(::Tuple{}, ::SystemFacts, ::Tuple) = nothing
-function check_all(observables::Tuple, f::SystemFacts, moves::Tuple)
-    check_observable(first(observables), f, moves)
-    return check_all(Base.tail(observables), f, moves)
+check_all(::Tuple{}, ::SystemFacts, ::WormFacts) = nothing
+function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
+    check_observable(first(observables), f, w)
+    return check_all(Base.tail(observables), f, w)
 end
 
 settle_all!(::Tuple{}) = nothing
@@ -109,7 +109,7 @@ check_thermalise(s::System, moves::Tuple) = check_thermalise(SystemFacts(s), mov
 function check_thermalise(f::SystemFacts, moves::Tuple)
     cumulative = cumulative_weights(moves)
     check_moves_all(moves, f)
-    check_sector(f, moves)
+    check_sector(f.sector, moves)
     check_ensemble(f, moves)
     return cumulative
 end
@@ -119,8 +119,8 @@ check_measure(s::System, moves::Tuple, observables::Tuple) = check_measure(Syste
 function check_measure(f::SystemFacts, moves::Tuple, observables::Tuple)
     cumulative = cumulative_weights(moves)
     check_moves_all(moves, f)
-    check_all(observables, f, moves)
-    check_sector(f, moves)
+    check_all(observables, f, WormFacts(moves))
+    check_sector(f.sector, moves)
     check_tuned_all(moves)
     return cumulative
 end
