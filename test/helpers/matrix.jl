@@ -3,18 +3,20 @@
 # system/matrix_*.jl run it; docs/architecture/decisions/0142-composition-matrix.md states the design.
 #
 # An axis is a tuple of members. A member is a NamedTuple that carries a constructor and the data of a
-# small system that holds it (`dim`, `L`, `β`, `λ`, `V`). The gate `system/matrix_axes.jl` takes every
-# exported type of the package and requires it to be a member of an axis, a product of one (`PRODUCTS`),
+# small system that holds it (`dim`, `L`, `β`, `λ`, `V`). The test `system/matrix_axes.jl` takes every
+# exported type of the package and requires it to be a member of an axis, a product of one (`PREPARED_TYPES`),
 # or listed in `NOT_AXIS` with its reason, so a new exported type fails it until it is covered.
 #
-# Three levels run on the axes. Level (i), `outcome`: a cell builds and takes a step, or the
-# package throws an `ArgumentError` at the boundary, and the outcome equals the row of `DECLARED` that
-# matches the cell. A refusal that no row declares fails, and so does a row whose cell now works.
-# Level (ii): where a fast path or an executor is requested, a public counter shows that it ran. Level (iii):
-# values (system/coverage_stationarity_*.jl, system/derivative_matrix_*.jl, system/matrix_executors_*.jl) on a pairwise covering design
-# of the axes (`pairwise_cover`), not on the product.
+# Three levels run on the axes. Level (i), `boundary_product`: every cell of the whole product of the moves and of
+# the observables builds and passes the boundary checks, or the package throws an `ArgumentError` there, and the
+# outcome equals the row of the declared tables that matches the cell. A refusal that no row declares fails, and so
+# does a row whose cells now work. Level (ii): where a fast path or an executor is requested, a public counter shows
+# that it ran. Level (iii): the moves on a pairwise covering design (`pairwise_cover`) compare the target of every
+# accepted log ratio with the change of `log_weight`; system/derivative_matrix_*.jl, system/coverage_stationarity_*.jl
+# and system/matrix_executors_*.jl check values on covers of their own.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: prepare_interaction, check_invariants, observe!, cloud_size, is_confining
+using PathIntegralMonteCarlo: prepare_interaction, check_invariants, observe!, cloud_size, is_confining, check_thermalise
+using PathIntegralMonteCarlo: Solo, propose!, accept!, reject!, log_ratios, is_possible, is_applicable, log_weight
 # The cost of the files is the compile of the systems of the cells, not the code of the tables.
 Base.Experimental.@optlevel 0
 
@@ -127,7 +129,7 @@ const OBSERVABLES = (
     (name = "OneBodyDensityMatrix", make = (s, m) -> OneBodyDensityMatrix(s, m; nbins = 8, rmax = 2.0)),
     (name = "CondensateFraction", make = (s, m) -> CondensateFraction(s, m)),
     (name = "RegionDensityMatrix (cells)", make = (s, m) -> RegionDensityMatrix(s, m, Cells(4))),
-    (name = "RegionDensityMatrix (shells)", make = (s, m) -> RegionDensityMatrix(s, m, [Shell(zeros(s.dim); rmax = 1.0)])),
+    (name = "RegionDensityMatrix (shells)", make = (s, m) -> RegionDensityMatrix(s, m, [Shell(zeros(size(positions(s), 1)); rmax = 1.0)])),
     (name = "RegionDensityMatrix (oscillator)", make = (s, m) -> RegionDensityMatrix(s, m, OscillatorBasis(; length = 1.0, nmax = 2))),
     (name = "FreeEnergyDerivative (interaction)", make = (s, m) -> FreeEnergyDerivative(s; parameter = Parameter.Interaction)),
     (name = "FreeEnergyDerivative (potential)", make = (s, m) -> FreeEnergyDerivative(s; parameter = Parameter.Potential)),
@@ -154,7 +156,8 @@ by_name(axis, name) = only(filter(m -> m.name == name, collect(axis)))
 # The prepared interactions are cached: preparing a pair table is not what the cells test.
 const PREPARED = Dict{Tuple{String, Int, Float64, Float64}, Any}()
 
-function system(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true, kwargs...)
+# `β` other than the member's keeps the box and the prepared interaction of the member (a ladder of the run level).
+function system(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true, β = I.β, kwargs...)
     pot = by_name(POTENTIALS, V)
     dim = pot.dim > 0 ? pot.dim : I.dim
     V0 = pot.make()
@@ -162,7 +165,7 @@ function system(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true, kwargs...
     L = pot.L > 0 ? pot.L : is_confining(V0) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
     U = get!(() -> prepare_interaction(I.make(), dim, I.β / M_CELL, I.λ, L), PREPARED, (I.name, dim, L, I.λ))
     return System(
-        V0, U; N, M = M_CELL, β = I.β, L, dim, λ = I.λ,
+        V0, U; N, M = M_CELL, β, L, dim, λ = I.λ,
         action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...,
     )
 end
@@ -226,8 +229,8 @@ const DECLARED_OBSERVABLES = (
     (cell = ("Compressibility", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility is the fluctuation of N")),
     (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
     (cell = (("FreeEnergyDerivative (interaction)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
-    (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
+    (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
     (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
@@ -264,37 +267,38 @@ function outcome(f)
 end
 
 """
-    check_outcome(declared, key, result) -> Union{Nothing, Int}
+    compare_outcome!(mismatches, declared, key, result)
 
-Compare the `result` of `outcome` for the cell `key` with the rows of `declared`, and return the index of the row
-that declares it. An undeclared refusal fails, a declared refusal that now works fails, and so does a refusal with
-another message than the row's.
+Compare the `result` of `outcome` for the cell `key` with the rows of `declared`, push a line to `mismatches` for an
+undeclared refusal, a declared refusal that now works, or a refusal with another message than the row's, and return
+the index of the row that declares the cell, 0 for none.
 """
-function check_outcome(declared, key, result)
+function compare_outcome!(mismatches, declared, key, result)
     k = declared_row(declared, key)
     if k === nothing
-        @test result === nothing
-        result === nothing || @info "undeclared refusal" key result
-    else
-        row = declared[k]
-        @test result !== nothing
-        result === nothing && @info "declared refusal now works" key row.message
-        result === nothing || (@test occursin(row.message, result); occursin(row.message, result) || @info "wrong refusal" key result row.message)
+        result === nothing || push!(mismatches, "undeclared refusal: $key: $result")
+        return 0
+    end
+    row = declared[k]
+    if result === nothing
+        push!(mismatches, "declared refusal now works: $key: row $k ($(row.message))")
+    elseif !occursin(row.message, result)
+        push!(mismatches, "wrong refusal: $key: $result, row $k says $(row.message)")
     end
     return k
 end
 
-# Every row of the table concerns at least one cell of the product, so that a row cannot outlive its cells.
-function check_rows_live(declared, used)
-    for (k, row) in enumerate(declared)
-        @test k in used
-    end
-    return nothing
+# The same comparison as a test, for the cells that run: the index of the declaring row or `nothing`.
+function check_outcome(declared, key, result)
+    mismatches = String[]
+    k = compare_outcome!(mismatches, declared, key, result)
+    @test isempty(mismatches)
+    isempty(mismatches) || @info only(mismatches)
+    return k == 0 ? nothing : k
 end
 
-# A witness is a cell of the product that a row of the table matches. For every row, one witness for the row and one for
-# every member that the row names on the axes `axes`: the covering designs hold the pairs of members, the witnesses the
-# cells whose outcome depends on a member or on a triple. A row with `skip` is not run.
+# A witness is a cell of the product that a row of the table matches: one for the row and one for every member that
+# the row names on the axes `axes`. A row with `skip` is not run.
 function row_witnesses(declared, universe; axes = 1:length(first(universe)))
     found = Set{eltype(universe)}()
     for (k, row) in enumerate(declared)
@@ -310,6 +314,42 @@ function row_witnesses(declared, universe; axes = 1:length(first(universe)))
         end
     end
     return found
+end
+
+# Every row of a table is the first match of a cell of the product, so that a row cannot outlive its cells.
+dead_rows(declared, used) = [k for k in eachindex(declared) if !(k in used) && !get(declared[k], :skip, false)]
+
+"""
+    boundary_product() -> (; mismatches, dead_moves, dead_observables, cells)
+
+Level (i) on the whole product. Every system of `SYSTEMS` × `ACTIONS` × `ENSEMBLES` is built, every move of `MOVES`
+passes the boundary checks of `thermalise!` (`check_thermalise`) on it and every observable of `OBSERVABLES` is
+constructed on it, or the package refuses with the row of `DECLARED_MOVES` or `DECLARED_OBSERVABLES` that matches the
+cell. The boundary specialises on the types of the system and compiles no sweep, so the cost of the product is the
+construction of each system: a refusal that depends on any number of axes is read here, not only one that a
+covering design holds. The cells of an observable are those of the systems that build.
+"""
+function boundary_product()
+    mismatches = String[]
+    used_moves, used_observables = Set{Int}(), Set{Int}()
+    cells = 0
+    for (i, v) in SYSTEMS, A in ACTIONS, E in ENSEMBLES
+        s = nothing
+        built = outcome(() -> (s = system(by_name(INTERACTIONS, i), A, E, v)))
+        for mv in MOVES
+            result = built !== nothing ? built : outcome(() -> check_thermalise(s, step_moves(mv, E)))
+            push!(used_moves, compare_outcome!(mismatches, DECLARED_MOVES, (i, v, A.name, E.name, mv.name), result))
+            cells += 1
+        end
+        built === nothing || continue
+        moves = worm_moves(s)
+        for O in OBSERVABLES
+            result = outcome(() -> O.make(s, moves))
+            push!(used_observables, compare_outcome!(mismatches, DECLARED_OBSERVABLES, (O.name, i, v, A.name, E.name), result))
+            cells += 1
+        end
+    end
+    return (; mismatches, dead_moves = dead_rows(DECLARED_MOVES, used_moves), dead_observables = dead_rows(DECLARED_OBSERVABLES, used_observables), cells)
 end
 
 # ---- covering design ---------------------------------------------------------------------
@@ -355,15 +395,13 @@ function pairwise_cover(levels::Int...; allowed = Returns(true), seed = ())
     return chosen
 end
 
-# ---- level (i) and (ii) of the moves --------------------------------------------------------
-
-using PathIntegralMonteCarlo: check_thermalise
+# ---- levels (ii) and (iii) of the moves -------------------------------------------------------
 
 const SYSTEM_SET = Set(SYSTEMS)
 
-# The files of the moves and of the observables hold the cells of the interactions of one group, so that each file
-# holds the compile of a few interactions (the cost is the compile of each system type). The axes test asserts that the
-# groups partition the interactions and that each group has its files.
+# The files of the cells hold the cells of the interactions of one group, so that each file holds the compile of a few
+# interactions (the cost is the compile of each system type). The axes test asserts that the groups partition the
+# interactions and that each group has its file.
 const MATRIX_GROUPS = (
     a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction"),
     b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)"),
@@ -372,14 +410,10 @@ const MATRIX_GROUPS = (
 
 group_of_file(path) = getfield(MATRIX_GROUPS, Symbol(match(r"_([abc])\.jl$", basename(path))[1]))
 
-move_key(I, V, A, E, mv) = (I.name, V, A.name, E.name, mv.name)
-
-const MOVE_UNIVERSE = [(i, v, a.name, e.name, m.name) for (i, v) in SYSTEMS for a in ACTIONS for e in ENSEMBLES for m in MOVES]
-
 move_index(t) = (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name, ACTIONS[t[3]].name, ENSEMBLES[t[4]].name, MOVES[t[5]].name)
 
 # The covering design of the live move cells: every two members of two different axes meet in one cell. The cells of
-# the design take a step.
+# the design take steps.
 const MOVE_DESIGN = Ref{Vector{NTuple{5, Int}}}()
 function move_design()
     isassigned(MOVE_DESIGN) && return MOVE_DESIGN[]
@@ -388,69 +422,93 @@ function move_design()
     return MOVE_DESIGN[]
 end
 
-design_keys() = Set(move_index(t) for t in move_design())
+design_keys() = sort!([move_index(t) for t in move_design()])
 
-# The cells whose outcome is read at the boundary: the live design, the pairs of members that only a refused cell holds,
-# and the witnesses of the rows of `DECLARED_MOVES` (one for each row and for each member that it names). A refusal
-# depends on a few axes; a row that names a triple is held by its witnesses.
-const MOVE_CELLS = Ref{Vector{NTuple{5, String}}}()
-function move_cells()
-    isassigned(MOVE_CELLS) && return MOVE_CELLS[]
-    cover = pairwise_cover(
-        length(INTERACTIONS), length(POTENTIALS), length(ACTIONS), length(ENSEMBLES), length(MOVES);
-        allowed = t -> (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name) in SYSTEM_SET, seed = move_design(),
-    )
-    keys = Set(move_index(t) for t in cover)
-    union!(keys, row_witnesses(DECLARED_MOVES, MOVE_UNIVERSE))
-    MOVE_CELLS[] = sort!(collect(keys))
-    return MOVE_CELLS[]
-end
+# The sector weight of the OpenClose of every cell, which `log_weight` needs while a worm is open.
+const CELL_SECTOR_WEIGHT = 0.8
 
-# A step of the cell: the move acts (level ii: a move of the tuple that never attempts is a silent skip), and the
-# invariants of the system hold. The worm moves wait for the open sector.
-function step_cell!(I, A, E, V, mv)
-    s = system(I, A, E, V)
-    moves = step_moves(mv, E)
-    thermalise!(s, moves; steps = 16)
-    target = last(moves)
-    for _ in 1:40
-        attempts(target) > 0 && break
-        thermalise!(s, moves; steps = 50)
+# Open a worm with the OpenClose `oc` of the cell: its proposals are accepted as they come, which is a configuration of
+# the open sector and not a sample of it.
+function to_sector_by!(s, oc, target)
+    for _ in 1:400
+        sector(s) == target && return true
+        plan = propose!(oc, s, Solo())
+        is_possible(plan) || continue
+        isfinite(log_ratios(oc, s, plan).target) ? accept!(oc, s, plan) : reject!(oc, s, plan)
     end
-    @test attempts(target) > 0
+    return sector(s) == target
+end
+open_worm!(s, oc) = to_sector_by!(s, oc, Sector.G)
+
+# The cells whose every proposal has weight zero, with the reason: the oracle has no accepted proposal to read, and the
+# cell asserts that the move proposed and that no proposal had a finite weight, so that the row fails when one has.
+const ZERO_WEIGHT_CELLS = (
+    (cell = ("HardRodInteraction", "*", "*", "*", "Permute"), why = physical("an exchange of two rods in one dimension makes their worldlines cross")),
+)
+
+"""
+    step_cell!(I, A, E, V, mv)
+
+Steps of the move `mv` on a fresh system of the cell, read without a chain. Level (iii): the target of `log_ratios` of
+every proposal that is accepted is the change of `log_weight`, the sampled weight read from the positions and the
+permutation alone, so that a move that runs with a wrong weight fails here. The move is called directly, so no other
+path can stand in for it. The worm moves act once the OpenClose of the cell has opened a worm. The lifted
+`EventChainDisplace` has no log ratio: it takes sweeps, and its counter shows that it acted (level ii).
+"""
+function step_cell!(I, A, E, V, mv)
+    # an exchange needs partners within reach, so its system starts with the worldlines close together
+    s = mv.name in ("Permute", "Swap") ? system(I, A, E, V; initial_extent = 1.0) : system(I, A, E, V)
+    moves = step_moves(mv, E)
+    move = last(moves)
+    is_applicable(move, Sector.Z) || @test open_worm!(s, first(moves))
+    if move isa EventChainDisplace
+        for _ in 1:40
+            attempts(move) > 0 && break
+            thermalise!(s, moves; steps = 10)
+        end
+        @test attempts(move) > 0
+    else
+        checked = possible = 0
+        for _ in 1:400
+            checked >= 3 && break
+            plan = propose!(move, s, Solo())
+            # a worm move that finds no partner at this worm takes another worm
+            worm = !is_applicable(move, Sector.Z)
+            is_possible(plan) || (worm && to_sector_by!(s, first(moves), Sector.Z) && open_worm!(s, first(moves)); continue)
+            possible += 1
+            logw = log_ratios(move, s, plan).target
+            if isfinite(logw)
+                lw0 = log_weight(s; sector_weight = CELL_SECTOR_WEIGHT)
+                accept!(move, s, plan)
+                @test logw ≈ log_weight(s; sector_weight = CELL_SECTOR_WEIGHT) - lw0 atol = 1.0e-8 rtol = 1.0e-8
+                checked += 1
+            else
+                reject!(move, s, plan)
+            end
+            is_applicable(move, sector(s)) || open_worm!(s, first(moves))
+        end
+        zero = any(row -> all(matches(p, n) for (p, n) in zip(row.cell, (I.name, V, A.name, E.name, mv.name))), ZERO_WEIGHT_CELLS)
+        @test zero ? checked == 0 && possible > 0 : checked > 0
+        zero || checked > 0 || @info "no proposal of finite weight" I.name V A.name E.name mv.name
+    end
     @test check_invariants(s)
     return nothing
 end
 
 """
-    test_move_cells(interactions)
+    test_move_steps(interactions)
 
-Level (i) of the moves for the cells of `move_cells()` whose interaction is in `interactions`: each builds and passes
-the boundary checks of `thermalise!`, or is refused as `DECLARED_MOVES` says. The cells of the live design take a step.
+Levels (ii) and (iii) of the moves on the cells of the live design whose interaction is in `interactions`. Level (i),
+the outcome at the boundary, is read on the whole product by `boundary_product`.
 """
-function test_move_cells(interactions)
-    design = design_keys()
-    used = Set{Int}()
+function test_move_steps(interactions)
     stepped = 0
-    systems = Dict{NTuple{4, String}, Any}()
-    for key in move_cells()
-        key[1] in interactions || continue
-        iname, V, aname, ename, mname = key
-        I, A, E, mv = by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), by_name(MOVES, mname)
-        s, built = get!(systems, key[1:4]) do
-            s = nothing
-            built = outcome(() -> (s = system(I, A, E, V)))
-            (s, built)
-        end
-        result = built !== nothing ? built : outcome(() -> check_thermalise(s, step_moves(mv, E)))
-        k = check_outcome(DECLARED_MOVES, key, result)
-        k === nothing || push!(used, k)
-        if result === nothing && key in design
-            step_cell!(I, A, E, V, mv)
-            stepped += 1
-        end
+    for (iname, V, aname, ename, mname) in design_keys()
+        iname in interactions || continue
+        step_cell!(by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), V, by_name(MOVES, mname))
+        stepped += 1
     end
-    return (; used, stepped)
+    return stepped
 end
 
 # ---- executors ----------------------------------------------------------------------------
@@ -494,15 +552,15 @@ const EXECUTOR_SYSTEMS = (
 )
 
 # A grand-canonical system needs OpenClose among its moves.
-function moveset_moves(ms, s)
+function moveset_moves(ms, s, ensemble)
     moves = ms.make(s)
-    return s.ensemble isa GrandCanonical && !any(m -> m isa OpenClose, moves) ? (OpenClose(3; sector_weight = 0.8), moves...) : moves
+    return ensemble == "GrandCanonical" && !any(m -> m isa OpenClose, moves) ? (OpenClose(3; sector_weight = 0.8), moves...) : moves
 end
 
 executor_system(key; N = 4, seed = 5) =
     system(by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4]), key[2]; N, seed)
 
-# ---- level (i) and (ii) of the observables ---------------------------------------------------
+# ---- level (ii) of the observables -------------------------------------------------------
 
 # What an observable sees of an interaction is its class: no interaction, a smooth pair potential of infinite range, a
 # finite-range pair table, an exact propagator in one dimension, a long-range Ewald sum. The covering design holds the
@@ -533,12 +591,15 @@ const OBSERVABLE_CELLS = Ref{Vector{NTuple{5, String}}}()
 function observable_cells()
     isassigned(OBSERVABLE_CELLS) && return OBSERVABLE_CELLS[]
     built = constructible()
+    stepped = Set(k[1:4] for k in design_keys())
     classes = collect(values(INTERACTION_CLASSES))
-    # the members of a class that a cell can take, and the one that rotates in
-    members(o, c, v, a, e) = [
-        i for i in classes[c] if (i, POTENTIALS[v].name) in SYSTEM_SET && (i, POTENTIALS[v].name, ACTIONS[a].name, ENSEMBLES[e].name) in built &&
-            declared_row(DECLARED_OBSERVABLES, observable_key(o, i, POTENTIALS[v].name, a, e)) === nothing
-    ]
+    # the members of a class that a cell can take, those of a system that a move cell steps first (its compile is paid)
+    function members(o, c, v, a, e)
+        V, A, E = POTENTIALS[v].name, ACTIONS[a].name, ENSEMBLES[e].name
+        m = [i for i in classes[c] if (i, V) in SYSTEM_SET && (i, V, A, E) in built && declared_row(DECLARED_OBSERVABLES, observable_key(o, i, V, a, e)) === nothing]
+        shared = filter(i -> (i, V, A, E) in stepped, m)
+        return isempty(shared) ? m : shared
+    end
     cover = pairwise_cover(
         length(OBSERVABLES), length(classes), length(POTENTIALS), length(ACTIONS), length(ENSEMBLES);
         allowed = t -> !isempty(members(t...)),
@@ -553,29 +614,28 @@ function observable_cells()
         any(k -> k[2] == I.name, keys) && continue
         push!(keys, (OBSERVABLES[1].name, I.name, I.V, ACTIONS[1].name, ENSEMBLES[1].name))
     end
-    universe = [
-        (O.name, i, v, A.name, E.name) for O in OBSERVABLES for (i, v) in SYSTEMS for A in ACTIONS for E in ENSEMBLES if (i, v, A.name, E.name) in built
-    ]
-    union!(keys, row_witnesses(DECLARED_OBSERVABLES, universe; axes = (2,)))
     OBSERVABLE_CELLS[] = sort!(collect(keys))
     return OBSERVABLE_CELLS[]
 end
 
-# Every cell is stepped on its observable: sampled, counted (level ii), and finite where it is an estimate.
+# Every cell samples its observable without a chain: `observe!` on the configuration of a fresh system, counted (level
+# ii) and finite where it is an estimate. An estimator of the G sector also observes with a worm open, which the
+# OpenClose of its moves opens.
+const G_SECTOR_ESTIMATORS = (GreensFunction, OneBodyDensityMatrix, CondensateFraction, RegionDensityMatrix)
 function observe_cell!(s, o, moves)
-    gsector = o isa PathIntegralMonteCarlo.GSectorEstimator
+    gsector = any(T -> o isa T, G_SECTOR_ESTIMATORS)
+    for _ in 1:2
+        observe!(o, s)
+    end
     if gsector
-        measure!(s, moves, (o,); steps = 40, every = 4)
-    else
-        for _ in 1:4
+        @test open_worm!(s, only(filter(m -> m isa OpenClose, moves)))
+        for _ in 1:2
             observe!(o, s)
         end
     end
     @test sample_count(o) > 0
-    # a sector estimator is a ratio over the closed-sector weight, which a short chain may not have visited
-    if !gsector && hasmethod(estimate, Tuple{typeof(o)})
-        e = estimate(o)
-        @test isfinite(e.mean)
+    if hasmethod(estimate, Tuple{typeof(o)}) && !gsector
+        @test isfinite(estimate(o).mean)
     end
     return nothing
 end
@@ -583,25 +643,17 @@ end
 """
     test_observable_cells(interactions)
 
-The cells of `observable_cells()` whose interaction is in `interactions`: each builds and is refused as
-`DECLARED_OBSERVABLES` says, or samples.
+Level (ii) of the observables on the cells of `observable_cells()` whose interaction is in `interactions`: each
+samples. Level (i), the outcome at the boundary, is read on the whole product by `boundary_product`.
 """
 function test_observable_cells(interactions)
-    used = Set{Int}()
-    systems = Dict{NTuple{4, String}, Any}()
     cells = filter(key -> key[2] in interactions, observable_cells())
-    for key in cells
-        oname, iname, V, aname, ename = key
-        I, A, E, O = by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), by_name(OBSERVABLES, oname)
-        s = get!(() -> system(I, A, E, V), systems, key[2:5])
+    for (oname, iname, V, aname, ename) in cells
+        s = system(by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), V)
         moves = worm_moves(s)
-        o = nothing
-        result = outcome(() -> (o = O.make(s, moves)))
-        k = check_outcome(DECLARED_OBSERVABLES, key, result)
-        k === nothing || push!(used, k)
-        result === nothing && observe_cell!(s, o, moves)
+        observe_cell!(s, by_name(OBSERVABLES, oname).make(s, moves), moves)
     end
-    return (; used, cells = length(cells))
+    return length(cells)
 end
 
 # The cells of an executor: (executor, interaction, potential, action, ensemble, moveset). A row with `skip` names cells
@@ -652,7 +704,7 @@ const KERNEL_CELLS = (
 # A system of an executor cell, run by the executor `ex`. Returns the replicas and the energy observable.
 function executor_cell(ex, key, ms; steps = 200)
     s = executor_system(key)
-    moves = moveset_moves(ms, s)
+    moves = moveset_moves(ms, s, key[4])
     e = ex.make()
     r = Replicas(s, moves; count = 2, executor = e)
     start = copy(vec(positions(r[1])))
@@ -662,23 +714,28 @@ function executor_cell(ex, key, ms; steps = 200)
     return r, (E, N), start
 end
 
+# The executors that run their own kernels and leave the counters of the moves untouched, with the issue that owns the
+# defect: their cells assert that the counters stay at zero, so that the row fails, and goes, when the issue is fixed.
+const COUNTERS_NOT_KEPT = (
+    (executors = CHECKERBOARDS, why = debt(380, "CheckerboardEx leaves the attempt counters of its moves at zero")),
+)
+
 # Level (ii) of an executor cell: the replicas hold a configuration that the run changed, every move that acts in the
 # executor attempted, and the samples of the observable were pooled.
-function check_executor_run(ex, r, (E, N), start, ms)
+function check_executor_run(ex, r, (E, N), start, ms, ensemble)
     @test check_invariants(r)
     @test vec(positions(r[1])) != start
     # a closed system is sampled at every sample time of every replica; one that can open a worm (a grand canonical
     # ensemble, or the open-close move) in the closed sector only, which a short chain may not visit at all
-    partial = r[1].ensemble isa GrandCanonical || ms.name == "worm"
+    partial = ensemble == "GrandCanonical" || ms.name == "worm"
     for o in (E, N)
         @test sample_count(o) <= 2 * 50
         partial || @test sample_count(o) == 2 * 50
     end
-    if !(ex.name in CHECKERBOARDS)
-        # the moves of the executors that run the move objects count their attempts (the checkerboard does not, #380)
-        for m in replica_moves(r, 1)
-            @test attempts(m) > 0
-        end
+    # the moves count their attempts, except on an executor of `COUNTERS_NOT_KEPT`, whose counters stay at zero
+    kept = !any(row -> ex.name in row.executors, COUNTERS_NOT_KEPT)
+    for m in replica_moves(r, 1)
+        @test kept ? attempts(m) > 0 : attempts(m) == 0
     end
     return nothing
 end
@@ -706,7 +763,7 @@ function test_executor_cells(cells)
         result = outcome(() -> ((r, E, start) = executor_cell(ex, key, ms)))
         check_outcome(DECLARED_EXECUTORS, cell, result)
         if result === nothing
-            check_executor_run(ex, r, E, start, ms)
+            check_executor_run(ex, r, E, start, ms, key[4])
             energies[(exname, key, ms.name)] = (sample_count(E[1]) >= 2 ? estimate(E[1]).mean : NaN, copy(vec(positions(r[1]))))
             ran += 1
         end
@@ -740,10 +797,7 @@ function runlevel_cell(driver, ex, key)
     sa = system(I, A, E, key[2]; N = 4, seed = 1)
     β2 = 1.3 * I.β
     # the second system holds the configuration setup of the first at another β
-    sb = System(
-        sa.potential, sa.interaction; N = 4, M = M_CELL, β = β2, L = sa.L, dim = sa.dim, λ = I.λ,
-        action = A.make(), ensemble = E.make(), seed = 2,
-    )
+    sb = system(I, A, E, key[2]; N = 4, seed = 2, β = β2)
     if driver == "Tempering"
         moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
         t = Tempering([sa, sb], moves)

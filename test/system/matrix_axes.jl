@@ -1,8 +1,9 @@
-# The gate of the composition matrix (#326, docs/architecture/decisions/0142-composition-matrix.md): every
-# exported type of the package is a member of an axis of the matrix, a product of one, or named in `NOT_AXIS`
-# with its reason, the enumerations have no instance that an axis does not use, and the tables of declared
-# refusals concern cells of the product. A new exported type that is in none of them fails here, so it cannot
-# enter the package without a cell of the matrix.
+# The axes and level (i) of the composition matrix (#326, docs/architecture/decisions/0142-composition-matrix.md):
+# every exported type of the package is a member of an axis of the matrix, a product of one, or named in `NOT_AXIS`
+# with its reason, the enumerations have no instance that an axis does not use, every cell of the whole product of
+# the moves and of the observables builds or is refused as a row of the tables declares, and every row is the first
+# match of a cell. A new exported type that is in none of them fails here, so it cannot enter the package without a
+# cell of the matrix, and a refusal of any combination of axes cannot enter without a row.
 #
 # A type declares its axis by its supertype (the abstract types of the axes are public: `AbstractPotential`,
 # `AbstractInteraction`, `AbstractAction`, `AbstractEnsemble`, `AbstractMove`, `AbstractExecutor`,
@@ -146,6 +147,16 @@ const ENUM_USES = (
     @test all(n -> n in exported_names, first.(NOT_AXIS))
 end
 
+# Level (i) on the whole product of the moves and of the observables: every refusal, of any number of axes, is a row.
+@testset "the boundary of the whole product" begin
+    r = boundary_product()
+    @test isempty(r.mismatches)
+    isempty(r.mismatches) || @info "cells whose outcome is not the declared one" r.mismatches
+    @test isempty(r.dead_moves)
+    @test isempty(r.dead_observables)
+    isempty(r.dead_moves) && isempty(r.dead_observables) || @info "rows that are the first match of no cell" r.dead_moves r.dead_observables
+end
+
 @testset "the enumerations are used" begin
     for (name, used) in pairs(ENUM_USES)
         m = getfield(P, name)
@@ -181,8 +192,8 @@ end
     names = sort([I.name for I in INTERACTIONS])
     @test sort(collect(Iterators.flatten(values(MATRIX_GROUPS)))) == names
     @test sort(collect(Iterators.flatten(values(INTERACTION_CLASSES)))) == names
-    for g in keys(MATRIX_GROUPS), kind in ("moves", "observables")
-        file = joinpath(@__DIR__, "matrix_$(kind)_$(g).jl")
+    for g in keys(MATRIX_GROUPS)
+        file = joinpath(@__DIR__, "matrix_cells_$(g).jl")
         @test isfile(file)
         @test group_of_file(file) == getfield(MATRIX_GROUPS, g)
     end
@@ -214,10 +225,6 @@ end
     index(axis, name) = findfirst(m -> m.name == name, collect(axis))
     classes = collect(values(INTERACTION_CLASSES))
     class_of(name) = findfirst(c -> name in c, classes)
-    move_ran = [
-        (index(INTERACTIONS, k[1]), index(POTENTIALS, k[2]), index(ACTIONS, k[3]), index(ENSEMBLES, k[4]), index(MOVES, k[5])) for k in move_cells()
-    ]
-    @test pairs_of(live_moves) ⊆ pairs_of(move_ran)
     obs_ran = [
         (index(OBSERVABLES, k[1]), class_of(k[2]), index(POTENTIALS, k[3]), index(ACTIONS, k[4]), index(ENSEMBLES, k[5])) for k in observable_cells()
     ]
@@ -227,11 +234,10 @@ end
     exec_ran = [(findfirst(==(k[1]), HOST_EXECUTORS), index(MOVESETS, k[6]), findfirst(==(k[2:5]), collect(EXECUTOR_SYSTEMS))) for k in executor_cells()]
     all_exec = [(a, b, c) for a in eachindex(HOST_EXECUTORS) for b in eachindex(MOVESETS) for c in eachindex(EXECUTOR_SYSTEMS)]
     @test pairs_of(all_exec) ⊆ pairs_of(exec_ran)
-    # every row of the tables is held by a cell that runs
-    for (table, ran) in ((DECLARED_MOVES, Set(move_cells())), (DECLARED_OBSERVABLES, Set(observable_cells())), (DECLARED_EXECUTORS, Set(executor_cells())))
-        for (k, row) in enumerate(table)
-            get(row, :skip, false) && continue
-            @test any(c -> declared_row(table, c) == k, ran)
-        end
+    # every row of the executor table is held by a cell that runs
+    ran = Set(executor_cells())
+    for (k, row) in enumerate(DECLARED_EXECUTORS)
+        get(row, :skip, false) && continue
+        @test any(c -> declared_row(DECLARED_EXECUTORS, c) == k, ran)
     end
 end

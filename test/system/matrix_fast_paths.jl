@@ -1,8 +1,8 @@
 # Level (ii) of the composition matrix (docs/architecture/decisions/0142-composition-matrix.md): where a fast path is requested, a public
 # counter shows that it ran. The cell list of the interactions of finite range is pinned (`CellPath.Cells`): the near
 # lists and the partners of the moves are answered by the cells and never by the scan, and the pair histogram too under the
-# primitive action. An interaction with no finite range answers every query by the scan; a row below states why,
-# and a row whose cells now take the fast path fails.
+# primitive action. An interaction with no finite range builds no cell list, so the scan answers every query; a row
+# below states why, and a row whose system now builds its cells fails.
 include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
 using PathIntegralMonteCarlo: CellPath, query_paths, reset_query_paths!, cells_ready
 
@@ -50,10 +50,10 @@ end
                 A.name == "Primitive" ? @test(qm.pairs.cells > 0 && qm.pairs.scan == 0) : @test(qm.pairs.cells == 0 && qm.pairs.scan > 0)
             end
         else
+            # no cell list is built, so the scan answers every query; a sweep would show only that
             row = SCAN_ONLY[I.name]
-            s, q, qm = paths_of(I, ACTIONS[1]; L = I.L, N = 6)
+            s = system(I, ACTIONS[1], ENSEMBLES[1], "NoPotential"; N = 6, L = I.L, cell_path = CellPath.Cells, seed = 3)
             @test !cells_ready(s)
-            @test q.near.cells == 0 && q.partner.cells == 0 && q.partner.scan > 0
             @test row.kind == :physical || row.issue > 0
         end
     end

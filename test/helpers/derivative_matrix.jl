@@ -254,11 +254,11 @@ end
 # another worldline (the partial-wave sum of the inverse-square propagator loses its accuracy on a link
 # through contact, at a weight of e⁻⁶⁷). The cycles follow each other along the first axis, `offset` apart. The
 # worldlines are then displaced by a smooth amount of 5% of the room that `offset` leaves beyond the `core` of a hard core.
-function lay_side_by_side!(s, offset, core)
+function lay_side_by_side!(s, offset, core, L)
     x = parent(positions(s))
     amplitude = 0.05 * (offset - core)
     d = size(x, 1)
-    anchor = closed_bridge(x[:, :, 1], s.L)
+    anchor = closed_bridge(x[:, :, 1], L)
     cursor = -offset
     for cycle in cycles_of(s)
         ℓ = length(cycle)
@@ -310,7 +310,7 @@ end
 # configuration into a fresh system. The moves of the cell are returned with it.
 function arranged_system(spec, pot, action, ensemble, L; seed = 17)
     s = brownian_start!(build(spec, pot, action, ensemble, L; seed), spec, seed)
-    lay_side_by_side!(s, spec.offset, get(spec, :core, 0.0))
+    lay_side_by_side!(s, spec.offset, get(spec, :core, 0.0), L)
     t = copy_configuration!(build(spec, pot, action, ensemble, L; seed), s)
     return t, ensemble isa GrandCanonical ? worm_moves(t) : canonical_moves(t)
 end
@@ -457,7 +457,7 @@ function check_swap!(cell, s, moves_a, spec, pot, action, ensemble, L, sector)
     local sb, moves_b
     for seed in 23:60
         sb = brownian_start!(build(spec, pot, action, ensemble_b, L; kwargs..., seed), spec, seed)
-        lay_side_by_side!(sb, spec.offset, get(spec, :core, 0.0))
+        lay_side_by_side!(sb, spec.offset, get(spec, :core, 0.0), L)
         sb = copy_configuration!(build(spec, pot, action, ensemble_b, L; kwargs..., seed), sb)
         moves_b = grand ? with_worm(worm_moves(sb), WORM_WEIGHTS[2]) : canonical_moves(sb)
         sector == "G" || break
