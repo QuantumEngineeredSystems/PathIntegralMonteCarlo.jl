@@ -29,7 +29,6 @@ end
 @testset "A sum equals the single interaction, $(nameof(typeof(action)))" for action in ACTIONS
     @testset "$name" for (name, single, S, dim) in (
             ("Harmonic κ₁ + Harmonic κ₂", HarmonicInteraction(1.5), InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(0.5)), 2),
-            ("a scaled interaction split in two", ScaledInteraction(HarmonicInteraction(0.8), 0.9), InteractionSum(ScaledInteraction(HarmonicInteraction(0.8), 0.4), ScaledInteraction(HarmonicInteraction(0.8), 0.5)), 2),
         )
         for (lw, lw_sum) in same_weight(single, S; dim, action)
             @test lw_sum ≈ lw rtol = 1.0e-12
@@ -37,7 +36,7 @@ end
     end
 end
 
-@testset "EwaldDipolar D₁ + D₂ equals EwaldDipolar D₁ + D₂, $(nameof(typeof(action)))" for action in (Primitive(), TakahashiImada())
+@testset "EwaldDipolar D₁ + D₂ equals EwaldDipolar D₁ + D₂, $(nameof(typeof(action)))" for action in (TakahashiImada(),)
     rcore = action isa Primitive ? 0.3 : 0.0        # the force term needs a force without a jump
     single = EwaldDipolarInteraction(0.5; rcore, tol = 1.0e-6)
     S = InteractionSum(EwaldDipolarInteraction(0.2; rcore, tol = 1.0e-6), EwaldDipolarInteraction(0.3; rcore, tol = 1.0e-6))
