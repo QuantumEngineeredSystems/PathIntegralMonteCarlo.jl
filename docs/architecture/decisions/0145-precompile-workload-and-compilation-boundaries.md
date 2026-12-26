@@ -19,7 +19,7 @@ All numbers below are from one cluster node per job, Julia 1.13.5, `JULIA_CPU_TA
 
 ## Measurements
 
-At the flags of the CI test workers (`--check-bounds=yes -O1`), job `h1b_frci_1226190948_4073473`; base is `fix-351-event-chain` (430c16e9):
+At the flags of the CI test workers (`--check-bounds=yes -O1`), job `h1b_frci_1226190948_4073473`, on the projection commit before the inlining of its entry points; base is `fix-351-event-chain` (430c16e9):
 
 | | precompile | image | `using` | cold, 6 held-out types (sum) | cold, trap / contact |
 |---|---|---|---|---|---|
@@ -31,17 +31,17 @@ At the flags of the CI test workers (`--check-bounds=yes -O1`), job `h1b_frci_12
 
 The held-out types are a trap with a harmonic pair under Chin, a scaled pair under Takahashi-Imada, contact in a box under Chin with multi-try displacements, a tabulated hard core with worm moves, hard rods grand canonical, and Ewald dipoles under Takahashi-Imada. The marginal cost of a second type that differs from a first in one axis, in the same process, falls with the projection alone: contact under Takahashi-Imada after contact under the primitive action 4.7 s to 3.7 s, a pair without the trap after the pair in the trap 2.6 s to 1.9 s.
 
-At the default flags (job `h1b_frdef_1226190947_4073374`) the adopted workload takes FILL s of precompile (6.3 s without), the image FILL MB, `using` 0.26 s (0.18 s without), and the held-out sum falls from FILL s to FILL s.
+At the default flags (job `h1b_frdef_1226190947_4073374`) the adopted workload takes 54.5 s of precompile (6.3 s without, 208 s with seventeen systems), the image is 20.5 MB (6.5 MB, 55 MB), `using` takes 0.26 s (0.18 s, 0.37 s), and the held-out sum falls from 80.3 s to 50.6 s (49.6 s with seventeen). Under `--check-bounds=yes` alone, the flags of `Pkg.test` (job `h1b_frcb_1226192750_4104642`), the precompile takes 64.1 s (6.1 s without, 240 s with seventeen).
 
-Warm runtime (job FILL, base and branch alternating, three rounds): FILL.
+Warm runtime, base and branch alternating in one job, best of the rounds. The projection with every call site as written first lost 8 to 10 % on the host and 15 to 23 % on `KernelEx(HostLoop())` for one- and two-particle systems (job `h1b_warmS_1226194140_4134986`, one round), the cost of building it on the stack for calls that do almost no work. With the per-step entry points inlined (job `h1b_warmI_1226202045_3917`, three rounds of base, two of the branch, ten workloads) the host path is within -2.6 to +2.5 % and the kernel path within -0.9 to -7.5 %; with the partner queries inlined as well (job `h1b_warmP_1226205447_59936`) the host path is within 0.3 % on the pair workloads and the kernel path loses 2.2 to 6.5 % (Takahashi-Imada pair). The kernel path of small pair systems is the open item of this decision: it is above the 2 % that the package accepts.
 
-The five heavy test files at the CI flags (job FILL): FILL.
+The five heavy test files (`system/derivative_matrix`, the three `system/coverage_stationarity_*`, `observables/centroid_virial`) at the CI flags, CPU seconds of a fresh process each: 591 to 609 on the base, 515 with the projection and no workload, 489 with the adopted workload and 466 with seventeen systems (jobs `h1b_filesA_1226190949_4073562`, `h1b_filesB_1226192748_4104795`), 494 at the final commit against 609 for the base in the same job (`h1b_ffiles_1226203219_24516`): 19 % less. `derivative_matrix` alone is 240 of them; it compiles the derivative estimators once per system type, which this decision does not touch.
 
 ## Why two systems and not more or none
 
-The cold time of a held-out type is set by what the workload shares with it, not by how many types it holds: two systems give 92 % of the saving of seventeen at 31 % of the precompile time and 36 % of the image. In CI the package is precompiled under three flag sets per run (the default flags of the build step, `--check-bounds=yes` of `Pkg.test`, and `-O1` of the workers), and any change of `src` invalidates all three, so the workload is paid FILL s per run; the test files save FILL. A user pays the precompile once per install and the cold time in every session.
+The cold time of a held-out type is set by what the workload shares with it, not by how many types it holds: two systems give 90 % of the saving of seventeen at 31 % of the precompile time and 36 % of the image. In CI the package is precompiled under three flag sets per run (the default flags of the build step, `--check-bounds=yes` of `Pkg.test`, and `-O1` of the workers), and any change of `src` invalidates all three, so the workload costs 48 + 58 + 22 = 128 s per run on the cluster node (seventeen systems: 517 s). The five heavy test files of the measurements take 489 CPU seconds with it and 515 without, so the suite of about 4000 worker seconds saves of the order of 200, 50 s of wall time on four workers: in CI the workload is about 80 s per run more than it saves, against 45 to 90 % of the cold time of a user session. A preference in the test environment (`precompile_workload = false` for the package) would remove that cost from CI, at the price of the 26 CPU seconds per five files; that choice belongs to the test runner. A user pays the precompile once per install and the cold time in every session.
 
-PrecompileTools is the one new dependency. It is a macro package with no dependencies of its own beyond Preferences; its cost is the workload it runs, measured above (load time 0.13 s to 0.17 s at the worker flags, image 6.5 MB to 23.4 MB). The workload is a precompile-time body that no entry point reaches, so it adds nothing to a trimmed binary: FILL.
+PrecompileTools is the one new dependency. It is a macro package with no dependencies of its own beyond Preferences; its cost is the workload it runs, measured above (load time 0.13 s to 0.17 s at the worker flags, image 6.5 MB to 23.4 MB). The workload is a precompile-time body that no entry point reaches, so it adds nothing to a trimmed binary: `make trim` passes, the TrimTrace object of its 3926 signatures is 181.2 MB against 226.3 MB on the base, and the executable of `make trim-exe` is 7.09 MB against 7.23 MB, with the same output.
 
 ## Considered and not adopted
 
@@ -54,4 +54,4 @@ PrecompileTools is the one new dependency. It is a macro package with no depende
 
 ## Consequences
 
-Chains are bit-identical (the golden gate passes unchanged): the projection and the boundaries move no arithmetic and no random draw. A function that reads only storage takes a `Neighbourhood`; a new query or upkeep routine is written on it, not on `System`.
+Chains are bit-identical (the golden gate passes unchanged; the allocation, inference, JET, concrete-type, Aqua and explicit-import gates pass): the projection, the boundaries and `shared_axis` move no arithmetic and no random draw. The cold time per system type is not halved for a type outside the workload at the CI flags (45 % less over six held-out types) and the five heavy files are 19 % cheaper, not 30 %: the next units to split are the pair kernels above and the derivative estimators. A function that reads only storage takes a `Neighbourhood`; a new query or upkeep routine is written on it, not on `System`.
