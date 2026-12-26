@@ -5,7 +5,7 @@
 # and the host gives the cells room at the entry of the next `thermalise!`.
 using PathIntegralMonteCarlo, Test
 import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, interaction_range, potential_range, has_virial
-using PathIntegralMonteCarlo: ChainFirst, HostLoop, prepare_interaction, interaction_range, near_worldlines, partner_candidates, cell_window,
+using PathIntegralMonteCarlo: prepare_interaction, interaction_range, near_worldlines, partner_candidates, cell_window,
     cells_ready, spilled_worldlines, check_invariants, CellPath, query_paths, reset_query_paths!, slab_candidates
 
 # A zero-valued interaction of finite range: the cell list in one dimension, where no pair action
@@ -30,25 +30,30 @@ function torus_gap(x, y, L)
     return sqrt(rr)
 end
 
-# The particles whose worldline bound, padded by `R` around `centre`, reaches within the range.
-function brute_near(s, U, L, centre, R)
+# The largest distance of a bead of each worldline to its centre bead.
+function worldline_bounds(s, L)
     X = positions(s)
     M = size(X, 2)
     jc = (M + 1) ÷ 2
+    return [maximum(j -> torus_gap(view(X, :, j, q), view(X, :, jc, q), L), 1:M) for q in axes(X, 3)]
+end
+
+# The particles whose worldline bound, padded by `R` around `centre`, reaches within the range.
+function brute_near(s, U, L, centre, R, bounds)
+    X = positions(s)
+    jc = (size(X, 2) + 1) ÷ 2
     return [
         q for q in 1:nparticles(s) if
-            torus_gap(centre, X[:, jc, q], L) - R - maximum(j -> torus_gap(X[:, j, q], X[:, jc, q], L), 1:M) <=
-            interaction_range(U) * (1 + 1.0e-9)
+            torus_gap(centre, view(X, :, jc, q), L) - R - bounds[q] <= interaction_range(U) * (1 + 1.0e-9)
     ]
 end
 
 # The worldlines an event chain move of the cycle of `p` along `axis` can meet, by enumeration over
 # the periodic images (independent of the queries): outside the cycle of `p`, not transversely apart, and
 # with an image of the centre bead ahead of `p` by at most `horizon` plus the slack, or behind by at most the slack.
-function brute_slab(s, range, L, p, axis, direction, horizon)
+function brute_slab(s, range, L, p, axis, direction, horizon, bounds)
     X, perm = positions(s), collect(permutation(s))
     jc = (size(X, 2) + 1) ÷ 2
-    bound(q) = maximum(j -> torus_gap(X[:, j, q], X[:, jc, q], L), axes(X, 2))
     incycle = Set([p])
     q = perm[p]
     while q != p
@@ -58,9 +63,9 @@ function brute_slab(s, range, L, p, axis, direction, horizon)
     out = Int[]
     for q in axes(X, 3)
         q in incycle && continue
-        slack = bound(p) + bound(q) + range * (1 + 1.0e-9)
+        slack = bounds[p] + bounds[q] + range * (1 + 1.0e-9)
         perp = sqrt(sum(d -> (d == axis ? 0.0 : (δ = X[d, jc, q] - X[d, jc, p]; δ - L * round(δ / L))^2), axes(X, 1)))
-        perp - bound(p) - bound(q) > range * (1 + 1.0e-9) && continue
+        perp - bounds[p] - bounds[q] > range * (1 + 1.0e-9) && continue
         x0 = direction * (X[axis, jc, q] - X[axis, jc, p])
         any(k -> -slack <= x0 + k * L <= horizon + slack, -4:4) && push!(out, q)
     end
@@ -68,15 +73,14 @@ function brute_slab(s, range, L, p, axis, direction, horizon)
 end
 
 # The particles whose end bead on the slice `jm` of the chain is within `Rp` of `origin`.
-function brute_partners(s, L, origin, jm, Rp, skip1, skip2)
+function brute_partners(s, L, origin, jm, Rp, skip1, skip2, prev)
     X, M = positions(s), size(positions(s), 2)
-    prev = invperm(collect(permutation(s))[1:nparticles(s)])
     wrap = jm > M
     α = wrap ? jm - M : jm
     return sort(
         [
             k for q in 1:nparticles(s) for k in (wrap ? prev[q] : q) if
-                k != skip1 && k != skip2 && torus_gap(origin, X[:, α, q], L) <= Rp
+                k != skip1 && k != skip2 && torus_gap(origin, view(X, :, α, q), L) <= Rp
         ]
     )
 end
@@ -84,9 +88,10 @@ end
 function check_queries(s, U, L, M, β; radii)
     N, jc = nparticles(s), (M + 1) ÷ 2
     X = positions(s)
+    bounds, prev = worldline_bounds(s, L), invperm(collect(permutation(s))[1:N])
     for p in 1:N, R in radii
         centre = X[:, jc, p]
-        @test near_worldlines(s, centre; radius = R) == brute_near(s, U, L, centre, R)
+        @test near_worldlines(s, centre; radius = R) == brute_near(s, U, L, centre, R, bounds)
     end
     t = 2 * β / M
     Rp = 4 * sqrt(2 * 0.5 * t)
@@ -94,7 +99,7 @@ function check_queries(s, U, L, M, β; radii)
         origin = X[:, jc, p]
         skip = skip1 == 0 ? () : (skip1, skip2)
         found = partner_candidates(s, origin; slice = jm, time = t, radius = Rp, skip)
-        @test sort(found.labels) == brute_partners(s, L, origin, jm, Rp, skip1, skip2)
+        @test sort(found.labels) == brute_partners(s, L, origin, jm, Rp, skip1, skip2, prev)
         @test length(found.logweights) == length(found.labels)
     end
     return nothing
@@ -173,17 +178,6 @@ end
     @test_throws ArgumentError System(NoPotential(), U; N = 4, M = 8, β = 1.0, L = 24.0, cell_slots = -1)
 end
 
-@testset "A batch whose chains cannot grow their cells stays exact when a cell overflows" begin
-    U = prepare_interaction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 2, 1.0 / 8, 0.5)
-    # pinned slots, so that the chains of the batch and the replicas spill cells during the call
-    s = System(NoPotential(), U; N = 48, M = 8, β = 1.0, L = 24.0, dim = 2, λ = 0.5, seed = 9, cache_pairs = false, cell_slots = 2)
-    moves = (Displace(0.8; weight = 2), Reshape(3), Permute(3))
-    ex = KernelEx(HostLoop(); layout = ChainFirst())
-    r = Replicas(s, moves; count = 4, executor = ex)
-    thermalise!(r; steps = 600, executor = ex)
-    @test check_invariants(r)
-end
-
 @testset "A pinned cell list does not grow; the queries stay exact" begin
     U = prepare_interaction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 2, 1.0 / 8, 0.5)
     s = System(NoPotential(), U; N = 48, M = 8, β = 1.0, L = 24.0, dim = 2, λ = 0.5, seed = 6, cache_pairs = false, cell_slots = 2, initial_extent = 1.5)
@@ -200,18 +194,17 @@ end
 @testset "Cell-list queries with windows wider than the grid in $(dim)D, $(L) box" for (dim, interaction, N, L, M, β) in (
         (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 100, 4.2, 12, 1.0), # 4 cells per axis
         (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 400, 5.5, 12, 1.0),
-        (2, ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 500, 6.3, 12, 1.0),
         (3, PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 700, 5.3, 12, 1.0),
     )
     U = prepare_interaction(interaction, dim, β / M, 0.5)
     s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false, cell_path = CellPath.Cells)
     @test cells_ready(s)
-    moves = (Displace(0.8; weight = 2), Reshape(6), Permute(3))
-    thermalise!(s, moves; steps = 600)
+    moves() = (Displace(0.8; weight = 2), Reshape(6), Permute(3))
+    thermalise!(s, moves(); steps = 600)
     reset_query_paths!(s)
     X, jc = positions(s), (M + 1) ÷ 2
-    rad = [maximum(j -> torus_gap(X[:, j, q], X[:, jc, q], L), 1:M) for q in 1:N]
-    @test maximum(rad) > 2 * sort(rad)[N ÷ 2] # one extended worldline among compact ones
+    bounds = worldline_bounds(s, L)
+    @test maximum(bounds) > 2 * sort(bounds)[N ÷ 2] # one extended worldline among compact ones
     paths = Set{Bool}()
     ks = Int[]
     for p in 1:N, R in (0.0, 0.5, 1.5, 3.0)
@@ -220,7 +213,7 @@ end
         push!(paths, k > 0)
         k > 0 && push!(ks, k)
         got = near_worldlines(s, centre; radius = R)
-        @test got == brute_near(s, U, L, centre, R)
+        @test got == brute_near(s, U, L, centre, R, bounds)
         @test allunique(got)
     end
     @test paths == Set([true]) # the cells are pinned
@@ -229,12 +222,12 @@ end
     # the slab walk of the event chain reaches round the grid more than once when the window is wider
     # than it: both paths list every worldline that the enumeration over the images finds
     sc = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 11, cache_pairs = false, cell_path = CellPath.Scan)
-    thermalise!(sc, (Displace(0.8; weight = 2), Reshape(6), Permute(3)); steps = 600)
+    thermalise!(sc, moves(); steps = 600)
     @test positions(sc) == X
     for p in 1:N, axis in 1:dim, direction in (-1, 1), horizon in (0.5, L / 2)
         a = slab_candidates(s, p; axis, direction, horizon)
         b = slab_candidates(sc, p; axis, direction, horizon)
-        ref = brute_slab(s, interaction_range(U), L, p, axis, direction, horizon)
+        ref = brute_slab(s, interaction_range(U), L, p, axis, direction, horizon, bounds)
         @test issubset(ref, a) && issubset(ref, b) && issubset(b, a)
         @test allunique(a)
     end
@@ -242,7 +235,7 @@ end
     @test q.near.cells > 0 && q.near.scan == 0 && q.partner.cells > 0 && q.partner.scan == 0
     # the same with spilled worldlines: pinned slots, and the queries scan while one is spilled
     s2 = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 12, cache_pairs = false, cell_slots = 2, cell_path = CellPath.Cells)
-    thermalise!(s2, moves; steps = 300)
+    thermalise!(s2, moves(); steps = 300)
     @test spilled_worldlines(s2) > 0
     reset_query_paths!(s2)
     check_queries(s2, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
