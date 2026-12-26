@@ -518,10 +518,10 @@ function System(
         cache_pairs::Bool = default_cache_pairs(interaction, ensemble, N, β, M, τ),
         cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
+    cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
     check_particle_number(ensemble, N)
-    typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     dim, β, L, λ = Int(dim), Float64(β), Float64(L), Float64(λ)
-    beads, step = check_box_and_beads(dim, β, L, λ, Int(M), Float64(τ), Float64(initial_extent), Int(cell_slots))
+    beads, step = check_box_and_beads(dim, β, L, λ, Int(M), Float64(τ), Float64(initial_extent), seed)
     check_dimension(potential, dim)
     check_box(potential, L, dim)
     U = prepare_interaction(interaction, dim, step, λ, L)
@@ -549,13 +549,13 @@ end
 # The checks of the plain values of the `System` constructor, and the bead count and time
 # step they give. Not inlined, as `system_buffers`: the constructor is compiled for every
 # potential, interaction, action and ensemble, and these parts of it once.
-@noinline function check_box_and_beads(dim::Int, β::Float64, L::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, cell_slots::Int)
-    cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
+@noinline function check_box_and_beads(dim::Int, β::Float64, L::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, seed::Integer)
     0 < β < Inf && 0 < L < Inf && 0 < λ < Inf || throw(ArgumentError("β, L and λ must be positive and finite"))
     beads = bead_count(β, M, τ)
     beads >= 3 || throw(ArgumentError("need at least three beads per worldline, got M = $beads"))
     dim >= 1 || throw(ArgumentError("dim must be positive"))
     0 < initial_extent <= L / 2 || throw(ArgumentError("initial_extent must lie in (0, L/2]"))
+    typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     # The image sums stop at MAX_IMAGES box lengths, where the Gaussian exp(-x²/4λt) of a
     # segment must have vanished: its relative weight there is exp(-IMAGES_VANISH) at the
     # bound. The longest segment any image sum spans is the closed loop of M links, t = β,
@@ -645,6 +645,8 @@ values instead of the `System`, so that it is compiled once and not again for ev
 type; `SystemFacts(s)` is the one method of it that is specialised on the type of `s`, and the
 methods on the facts are not inlined into the one-line methods of the `System` that call them
 (docs/architecture/decisions/0146-boundary-facts.md). The types are kept for the messages only.
+`SystemFacts(s)` runs at every `thermalise!` and `measure!` call, so each fact is a field or a
+trait of constant cost; a fact that needs a loop is stored where its source is built.
 """
 struct SystemFacts
     dim::Int
