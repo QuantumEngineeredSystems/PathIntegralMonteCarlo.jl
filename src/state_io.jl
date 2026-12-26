@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(3)
+const STATE_VERSION = UInt32(4)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -177,7 +177,10 @@ function read_system!(io::IO, s::System)
     fixed_particle_number(s) && N != cap &&
         throw(ArgumentError("canonical state particle count N = $N does not match system N = $cap"))
 
-    _seed = read_scalar(io, Int128)
+    seed = read_scalar(io, Int128)
+    # the generator state is that of the stream of `seed`, which names the chains the system's measurements continue
+    seed == rng_seed(s) ||
+        throw(ArgumentError("the state was written by a system of seed $seed, not $(rng_seed(s)): build the system with `seed = $seed`"))
     s0 = read_scalar(io, UInt64)
     s1 = read_scalar(io, UInt64)
     s2 = read_scalar(io, UInt64)
@@ -488,6 +491,9 @@ function write_binning(io::IO, acc::BinningAccumulator)
     write_scalar(io, acc.sums[SHIFT])
     write_scalar(io, Int64(length(acc.chains) ÷ CHAIN_STRIDE))
     write_array(io, acc.chains)
+    for w in acc.streams
+        write_scalar(io, Int64(w))
+    end
     return nothing
 end
 
@@ -514,6 +520,10 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     nchains >= 0 || throw(ArgumentError("negative chain count $nchains in BinningAccumulator"))
     chains = Vector{Float64}(undef, CHAIN_STRIDE * nchains)
     read_array!(io, chains)
+    streams = Vector{Int}(undef, STREAM_WORDS * (nchains + 1))
+    for w in eachindex(streams)
+        streams[w] = Int(read_scalar(io, Int64))
+    end
     copyto!(acc.deviations, deviations)
     copyto!(acc.squares, squares)
     copyto!(acc.counts, counts)
@@ -522,6 +532,8 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     acc.sums[SHIFT] = shift
     resize!(acc.chains, CHAIN_STRIDE * nchains)
     copyto!(acc.chains, chains)
+    resize!(acc.streams, length(streams))
+    copyto!(acc.streams, streams)
     return acc
 end
 
@@ -739,7 +751,9 @@ Restore a versioned binary checkpoint from `io` into `s`, `moves` and/or `observ
 `Tuple` or `NamedTuple`). Validates the format header, system dimensions, ensemble,
 parameters, move types and accumulator shapes, throwing an `ArgumentError` on any mismatch or
 truncation, and recomputes all derived caches of `s` so [`PathIntegralMonteCarlo.check_invariants`](@ref)
-passes. Returns `nothing`.
+passes. A system section is read only into a system of the seed ([`rng_seed`](@ref)) that wrote it, since its
+generator goes on with the stream of that seed, which names the chains its measurements continue; another seed
+throws an `ArgumentError`. The accumulators keep the stream of each chain. Returns `nothing`.
 """
 function read_state!(io::IO, s::System)
     flags = read_header(io)
@@ -806,7 +820,8 @@ read_observables!(io::IO, observables::NamedTuple) = read_observables!(io, value
 
 Read the observables section from a saved state stream or file and pool its accumulators into
 `observables` (a `Tuple` or `NamedTuple`) via [`PathIntegralMonteCarlo.pool!`](@ref), preserving blocked errors
-and between-replica moments for [`replica_error`](@ref). Skips any system or moves sections
+and between-replica moments for [`replica_error`](@ref). As `pool!`, throws an `ArgumentError` when the file holds a
+chain of a stream that `observables` hold already, such as the same file pooled twice. Skips any system or moves sections
 in the file, so independent cluster tasks can be merged offline without constructing a
 [`System`](@ref) or moves for each file. Returns `observables`.
 """

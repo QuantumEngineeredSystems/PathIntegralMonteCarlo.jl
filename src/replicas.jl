@@ -94,39 +94,54 @@ function same_derivative(dest::ParameterDerivative, src::ParameterDerivative)
     return nothing
 end
 
-# The chains of a measurement. `measure!` of `Replicas` measures the replica `i` into a copy of the observables
-# without samples, the part, which first takes over the blocking hierarchy of chain `i` (`load_chains!`) and
-# afterwards hands it back (`store_chains!`), so that a chain goes on where it stopped whatever the number of calls.
-# A histogram has no chains: its part starts empty and adds to it. Both walk an observable field by field
-# like `pool!`; buffers, `OpenClose` references and setup are not touched.
-load_chains!(::AbstractArray, ::AbstractArray, ::Int, ::Int) = nothing
-load_chains!(::OpenClose, ::OpenClose, ::Int, ::Int) = nothing
-load_chains!(::HistogramAccumulator, ::HistogramAccumulator, ::Int, ::Int) = nothing
-load_chains!(::ParameterDerivative, ::ParameterDerivative, ::Int, ::Int) = nothing
-@generated function load_chains!(dest::T1, src::T2, first::Int, count::Int) where {T1, T2}
+# The chains of a measurement, matched by their stream (see `BinningAccumulator`). `measure!` of `Replicas` measures
+# replica `i` into a copy of the observables without samples, the part, which first takes over the blocking hierarchy
+# of the chain of the replica's stream (`load_chains!`, an empty chain of that stream when there is none) and
+# afterwards hands it back (`store_chains!`, over the chain of its stream or as a new chain), so that a chain goes
+# on where it stopped whatever the number and the order of the calls, and a stream new to the observables, such as
+# a replica of a further `offset`, is a new chain. `measure!` of a system makes the chain of its stream the one it
+# pushes to (`select_stream!`). A histogram has no chains: its part starts empty and adds to it. All three walk an
+# observable field by field like `pool!`; buffers, `OpenClose` references and setup are not touched.
+load_chains!(::AbstractArray, ::AbstractArray, streams) = nothing
+load_chains!(::OpenClose, ::OpenClose, streams) = nothing
+load_chains!(::HistogramAccumulator, ::HistogramAccumulator, streams) = nothing
+load_chains!(::ParameterDerivative, ::ParameterDerivative, streams) = nothing
+@generated function load_chains!(dest::T1, src::T2, streams) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot load $(typeof(dest)) from $(typeof(src))")))
     isbitstype(T1) && return :nothing
     return quote
-        $((:(load_chains!(getfield(dest, $i), getfield(src, $i), first, count)) for i in 1:fieldcount(T1))...)
+        $((:(load_chains!(getfield(dest, $i), getfield(src, $i), streams)) for i in 1:fieldcount(T1))...)
         return nothing
     end
 end
 
-store_chains!(::AbstractArray, ::Int, ::AbstractArray, ::Int) = nothing
-store_chains!(::OpenClose, ::Int, ::OpenClose, ::Int) = nothing
-store_chains!(dest::HistogramAccumulator, ::Int, src::HistogramAccumulator, ::Int) = (pool!(dest, src); nothing)
-function store_chains!(dest::ParameterDerivative, ::Int, src::ParameterDerivative, ::Int)
+store_chains!(::AbstractArray, ::AbstractArray) = nothing
+store_chains!(::OpenClose, ::OpenClose) = nothing
+store_chains!(dest::HistogramAccumulator, src::HistogramAccumulator) = (pool!(dest, src); nothing)
+function store_chains!(dest::ParameterDerivative, src::ParameterDerivative)
     same_derivative(dest, src)
     pool!(dest.moments, src.moments)
     return nothing
 end
-@generated function store_chains!(dest::T1, first::Int, src::T2, count::Int) where {T1, T2}
+@generated function store_chains!(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot store $(typeof(src)) in $(typeof(dest))")))
     isbitstype(T1) && return :nothing
     return quote
-        $((:(store_chains!(getfield(dest, $i), first, getfield(src, $i), count)) for i in 1:fieldcount(T1))...)
+        $((:(store_chains!(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
+        return nothing
+    end
+end
+
+select_stream!(::AbstractArray, ::Int128) = nothing
+select_stream!(::OpenClose, ::Int128) = nothing
+select_stream!(::HistogramAccumulator, ::Int128) = nothing
+select_stream!(::ParameterDerivative, ::Int128) = nothing
+@generated function select_stream!(x::T, key::Int128) where {T}
+    isbitstype(T) && return :nothing
+    return quote
+        $((:(select_stream!(getfield(x, $i), key)) for i in 1:fieldcount(T))...)
         return nothing
     end
 end
@@ -377,9 +392,10 @@ end
     measure!(r::Replicas, observables; steps, every = 10, executor = ThreadedEx())
 
 [`measure!`](@ref) of every replica on its own, as for a single system, into copies of
-`observables` without samples, and then give the copies back to `observables`: replica `i` is chain `i` of
-every [`BinningAccumulator`](@ref) in it, which keeps the blocking hierarchy of each chain whole. A further call
-goes on with the same chains, as one longer call would, so `estimate(observables[i])` is the estimate over
+`observables` without samples, and then give the copies back to `observables`: replica `i` is the chain of its
+stream, its seed [`replica_seed`](@ref)`(seed, offset + i)`, in every [`BinningAccumulator`](@ref) in it, which keeps
+the blocking hierarchy of each chain whole. A further call goes on with the same chains, as one longer call would,
+and the replicas of another `Replicas` of the same system and a further `offset` are new chains, so `estimate(observables[i])` is the estimate over
 all replicas and `sample_count` their total, however many calls made them. A histogram adds the samples of the
 replicas to its own. The copies refer to the moves of their replica, so G-sector estimators are built with
 the moves of the setup, whose [`OpenClose`](@ref) stands for that of every replica. A call hands each replica the hierarchy of its chain and takes it back, a cost of
@@ -419,11 +435,11 @@ function measure_replicas_impl!(r::Replicas, observables, steps::Int, every::Int
     parts[1] = first_part
     foreach_replica(i -> i > 1 && (parts[i] = fresh(observables, r.moves[i])), executor, length(r))
     for (i, part) in enumerate(parts)
-        load_chains!(part, observables, i, 1)
+        load_chains!(part, observables, (rng_seed(r.systems[i]),))
     end
     run_measure!(r, parts, Int(steps), Int(every), executor)
-    for (i, part) in enumerate(parts)
-        store_chains!(observables, i, part, 1)
+    for part in parts
+        store_chains!(observables, part)
     end
     return nothing
 end

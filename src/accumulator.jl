@@ -10,7 +10,7 @@ const MIN_REPLICAS = 4
 const REFERENCE_RESOLUTION = 8.0
 
 """
-    BinningAccumulator()
+    BinningAccumulator(; stream = 0)
 
 Online blocking analysis of a correlated time series in constant memory. Level `l` holds
 the sum and the sum of squares of the deviations from the first sample of the block means
@@ -26,6 +26,12 @@ The fields above hold one chain, the one that is pushed to. An accumulator that 
 ([`pool!`](@ref PathIntegralMonteCarlo.pool!), [`measure!`](@ref) of [`Replicas`](@ref)) holds the
 blocking hierarchy of each of them whole, the first in those fields and the others in `chains`, so that a chain
 goes on where it stopped when it is measured again, and `estimate` derives what is pooled when it is read.
+
+Every chain has a stream, the 128-bit key of the generator whose samples it is made of: the seed
+[`rng_seed`](@ref) of the system measured, which for a replica is its [`replica_seed`](@ref). A measurement
+continues the chain of the stream of its system and opens a new chain for a stream the accumulator has not
+seen, so that a chain is never continued by the samples of another, whatever the order of the calls. The
+samples pushed with `push!` belong to the stream `stream`, 0 unless given; [`measure!`](@ref) sets it.
 """
 struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
     deviations::V
@@ -37,12 +43,20 @@ struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
     # The chains 2, 3, ... of a pool, CHAIN_STRIDE numbers each: the deviations, squares, counts and pending of every
     # level, then TOTAL and SHIFT, as for the first chain above.
     chains::V
+    # The stream of every chain, the first one and then those of `chains`, STREAM_WORDS numbers each: the high and
+    # the low 64 bits of its key.
+    streams::W
 end
 
 const TOTAL, SHIFT = 1, 2
 const CHAIN_STRIDE = 4 * NLEVELS + 2
+const STREAM_WORDS = 2
 
-BinningAccumulator() = BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(2), zeros(0))
+BinningAccumulator(; stream::Integer = 0) =
+    BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(2), zeros(0), stream_words(Int128(stream)))
+
+# The words of the stream `key`, as `streams` holds them.
+stream_words(key::Int128) = [(key >> 64) % Int, key % Int]
 
 """The type of `BinningAccumulator()`, which holds its levels in arrays of its own."""
 const OwnBinningAccumulator = BinningAccumulator{Vector{Float64}, Vector{Int}}
@@ -100,6 +114,23 @@ end
 set_chain_sum!(acc::BinningAccumulator, i::Int, which::Int, x::Float64) =
     i == 1 ? (acc.sums[which] = x) : (acc.chains[(i - 2) * CHAIN_STRIDE + 4 * NLEVELS + which] = x)
 
+# The stream of chain `i`, and setting it.
+chain_stream(acc::BinningAccumulator, i::Int) =
+    (Int128(acc.streams[STREAM_WORDS * i - 1]) << 64) | Int128(reinterpret(UInt64, acc.streams[STREAM_WORDS * i]))
+function set_chain_stream!(acc::BinningAccumulator, i::Int, key::Int128)
+    acc.streams[STREAM_WORDS * i - 1] = (key >> 64) % Int
+    acc.streams[STREAM_WORDS * i] = key % Int
+    return acc
+end
+
+# The chain of `acc` of the stream `key` that holds samples, 0 for none. A stream has at most one chain in an accumulator.
+function find_chain(acc::BinningAccumulator, key::Int128)
+    for i in 1:nchains(acc)
+        chain_samples(acc, i) > 0 && chain_stream(acc, i) == key && return i
+    end
+    return 0
+end
+
 # Make room for the chains up to `i`, empty.
 function reserve_chains!(acc::BinningAccumulator, i::Int)
     old = length(acc.chains)
@@ -107,6 +138,8 @@ function reserve_chains!(acc::BinningAccumulator, i::Int)
     if old < need
         resize!(acc.chains, need)
         fill!(view(acc.chains, (old + 1):need), 0.0)
+        resize!(acc.streams, STREAM_WORDS * i)
+        fill!(view(acc.streams, (STREAM_WORDS * (old ÷ CHAIN_STRIDE + 1) + 1):(STREAM_WORDS * i)), 0)
     end
     return acc
 end
@@ -114,10 +147,10 @@ end
 # The number of bits of `n ≥ 0`: the level above which a chain of n samples holds no block.
 bit_length(n::Int) = 8 * sizeof(n) - leading_zeros(n)
 
-# Chain `i` of `dest` becomes chain `j` of `src`, hierarchy and sums, or an empty chain when `src` has no chain `j`.
+# Chain `i` of `dest` becomes chain `j` of `src`, hierarchy, sums and stream, or an empty chain of the stream it had for `j = 0`.
 function copy_chain!(dest::BinningAccumulator, i::Int, src::BinningAccumulator, j::Int)
     i == 1 || reserve_chains!(dest, i)
-    held = j <= nchains(src)
+    held = j >= 1
     n = held ? chain_samples(src, j) : 0
     # the levels above the longest of the two chains are empty in both
     top = max(bit_length(n), bit_length(chain_samples(dest, i)))
@@ -127,21 +160,51 @@ function copy_chain!(dest::BinningAccumulator, i::Int, src::BinningAccumulator, 
     for which in (TOTAL, SHIFT)
         set_chain_sum!(dest, i, which, held ? chain_sum(src, j, which) : 0.0)
     end
+    held && set_chain_stream!(dest, i, chain_stream(src, j))
     return dest
 end
 
-# `count` chains of `dest` from the first, from the chains `first`, `first + 1`, ... of `src`.
-function load_chains!(dest::BinningAccumulator, src::BinningAccumulator, first::Int, count::Int)
-    for k in 1:count
-        copy_chain!(dest, k, src, first + k - 1)
+# The slot of `acc` a chain new to it takes: the first chain when that has no samples, the one `push!` fills, and a
+# chain after the others otherwise.
+new_chain(acc::BinningAccumulator) = chain_samples(acc, 1) == 0 ? 1 : nchains(acc) + 1
+
+# Chain `k` of `dest` for every stream `streams[k]`: the chain of that stream in `src`, or an empty chain of it when
+# `src` has none, so that the samples measured into `dest` continue the chain of their stream.
+function load_chains!(dest::BinningAccumulator, src::BinningAccumulator, streams)
+    for (k, key) in enumerate(streams)
+        copy_chain!(dest, k, src, find_chain(src, key))
+        set_chain_stream!(dest, k, key)
     end
     return nothing
 end
 
-# The chains `first`, `first + 1`, ... of `dest` from the first `count` chains of `src`.
-function store_chains!(dest::BinningAccumulator, first::Int, src::BinningAccumulator, count::Int)
-    for k in 1:count
-        copy_chain!(dest, first + k - 1, src, k)
+# Every chain of `src` that holds samples into `dest`: over the chain of its stream, which it continues, or as a new chain.
+function store_chains!(dest::BinningAccumulator, src::BinningAccumulator)
+    for j in 1:nchains(src)
+        chain_samples(src, j) > 0 || continue
+        i = find_chain(dest, chain_stream(src, j))
+        copy_chain!(dest, i == 0 ? new_chain(dest) : i, src, j)
+    end
+    return nothing
+end
+
+# Make the first chain of `acc`, the one `push!` fills, the chain of the stream `key`: the chain of that stream changes
+# place with the first, or, when `acc` has none, the first chain moves behind the others and an empty one of `key` takes
+# its place. The chains keep their blocks; only their order changes.
+function select_stream!(acc::BinningAccumulator, key::Int128)
+    j = find_chain(acc, key)
+    j == 1 && return nothing
+    n = nchains(acc) + 1
+    if j == 0
+        chain_samples(acc, 1) > 0 && copy_chain!(acc, n, acc, 1)
+        copy_chain!(acc, 1, acc, 0)
+        set_chain_stream!(acc, 1, key)
+    else
+        copy_chain!(acc, n, acc, 1)
+        copy_chain!(acc, 1, acc, j)
+        copy_chain!(acc, j, acc, n)
+        resize!(acc.chains, (n - 2) * CHAIN_STRIDE)
+        resize!(acc.streams, STREAM_WORDS * (n - 1))
     end
     return nothing
 end
@@ -160,7 +223,7 @@ function Base.empty!(acc::BinningAccumulator)
     fill!(acc.counts, 0)
     fill!(acc.pending, 0.0)
     fill!(acc.sums, 0.0)
-    isempty(acc.chains) || empty!(acc.chains)
+    isempty(acc.chains) || (empty!(acc.chains); resize!(acc.streams, STREAM_WORDS))
     return acc
 end
 
@@ -280,20 +343,29 @@ independent runs, and the error of its points is that of the spread of those clu
 (delta method, see `estimate`). Pooling into an empty accumulator copies `src`, so a pool of
 one chain is that chain, and the pool of pools is the pool of all the chains. Pooled chains
 are independent and of one distribution: they estimate the same quantity. An observable is
-pooled field by field; its buffers and the moves it refers to are not touched. Throws an `ArgumentError` for `pool!(a, a)`, which would
-double the chains. A chain without samples is not a chain: `estimate` and `replica_error` skip it and `pool!` does not copy it, so a replica that
+pooled field by field; its buffers and the moves it refers to are not touched. A chain without samples is not a chain:
+`estimate` and `replica_error` skip it and `pool!` does not copy it, so a replica that
 a call of `measure!` gave no steps keeps its slot, which a later call fills. Returns `dest`.
 
-[`measure!`](@ref) of [`Replicas`](@ref) does not pool: it measures each replica as the chain of its index, and a
+Every chain has a stream (see [`BinningAccumulator`](@ref)), and the chains of one stream are not independent: two
+accumulators that both hold a chain of the same stream were filled by copies of one generator, the same samples
+counted twice, or by one generator at different times, a chain cut in two whose halves are not independent either.
+`pool!` therefore throws an `ArgumentError`, before it changes `dest`, when `dest` and `src` hold a chain of the same
+stream, and for `pool!(a, a)`. Accumulators filled with `push!` by hand are pooled when they were given different streams.
+
+[`measure!`](@ref) of [`Replicas`](@ref) does not pool: it measures each replica as the chain of its stream, and a
 second call goes on with the same chains.
 """
 function pool!(dest::BinningAccumulator, src::BinningAccumulator)
     dest === src && throw(ArgumentError("cannot pool an accumulator into itself"))
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 || continue
-        # the first chain of an accumulator that has none is the one `push!` fills
-        i = chain_samples(dest, 1) == 0 ? 1 : nchains(dest) + 1
-        copy_chain!(dest, i, src, j)
+        key = chain_stream(src, j)
+        find_chain(dest, key) == 0 ||
+            throw(ArgumentError("both accumulators hold a chain of stream $key, which is not an independent chain: pool chains of different streams"))
+    end
+    for j in 1:nchains(src)
+        chain_samples(src, j) > 0 && copy_chain!(dest, new_chain(dest), src, j)
     end
     return dest
 end
@@ -502,9 +574,10 @@ end
 chi_score(q::Float64, ν::Int) = (cbrt(q) - (1 - 2 / (9ν))) / sqrt(2 / (9ν))
 
 """
-    RatioAccumulator()
+    RatioAccumulator(; stream = 0)
 
-Blocking analysis of the ratio ⟨a⟩/⟨b⟩ of the means of two series sampled together, for an
+Blocking analysis of the ratio ⟨a⟩/⟨b⟩ of the means of two series sampled together, of the stream `stream`
+(see [`BinningAccumulator`](@ref)), for an
 estimator that is a quotient of two averages. Its error is that of the linearised series
 (a - R b)/⟨b⟩ with R the ratio (delta method), taken by the same blocking as
 [`BinningAccumulator`](@ref): at each level the variance of a - R b follows from the block
@@ -516,7 +589,8 @@ struct RatioAccumulator{B <: BinningAccumulator}
     sum::B
 end
 
-RatioAccumulator() = RatioAccumulator(BinningAccumulator(), BinningAccumulator(), BinningAccumulator())
+RatioAccumulator(; stream::Integer = 0) =
+    RatioAccumulator(BinningAccumulator(; stream), BinningAccumulator(; stream), BinningAccumulator(; stream))
 
 const OwnRatioAccumulator = RatioAccumulator{OwnBinningAccumulator}
 
@@ -536,16 +610,22 @@ function pool!(dest::RatioAccumulator, src::RatioAccumulator)
     return dest
 end
 
-function load_chains!(dest::RatioAccumulator, src::RatioAccumulator, first::Int, count::Int)
-    load_chains!(dest.numerator, src.numerator, first, count)
-    load_chains!(dest.denominator, src.denominator, first, count)
-    load_chains!(dest.sum, src.sum, first, count)
+function load_chains!(dest::RatioAccumulator, src::RatioAccumulator, streams)
+    load_chains!(dest.numerator, src.numerator, streams)
+    load_chains!(dest.denominator, src.denominator, streams)
+    load_chains!(dest.sum, src.sum, streams)
     return nothing
 end
-function store_chains!(dest::RatioAccumulator, first::Int, src::RatioAccumulator, count::Int)
-    store_chains!(dest.numerator, first, src.numerator, count)
-    store_chains!(dest.denominator, first, src.denominator, count)
-    store_chains!(dest.sum, first, src.sum, count)
+function store_chains!(dest::RatioAccumulator, src::RatioAccumulator)
+    store_chains!(dest.numerator, src.numerator)
+    store_chains!(dest.denominator, src.denominator)
+    store_chains!(dest.sum, src.sum)
+    return nothing
+end
+function select_stream!(acc::RatioAccumulator, key::Int128)
+    select_stream!(acc.numerator, key)
+    select_stream!(acc.denominator, key)
+    select_stream!(acc.sum, key)
     return nothing
 end
 

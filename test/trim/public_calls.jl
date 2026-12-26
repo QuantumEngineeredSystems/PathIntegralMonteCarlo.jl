@@ -125,7 +125,9 @@ function exercise_replicas(s, moves, observables)
     return nothing
 end
 
-function exercise_state_io(s, moves, observables)
+# `blank()` makes observables of the shape of `observables` without samples, to pool the state into: the chains of a
+# state are not pooled into the observables that hold them already.
+function exercise_state_io(s, moves, observables, blank)
     buf = IOBuffer()
     write_state(buf, s, moves, observables)
     seekstart(buf)
@@ -133,12 +135,12 @@ function exercise_state_io(s, moves, observables)
     seekstart(buf)
     read_observables!(buf, observables)
     seekstart(buf)
-    pool_state!(observables, buf)
+    pool_state!(blank(), buf)
     mktempdir() do dir
         path = joinpath(dir, "state.bin")
         save_state(path, s, moves, observables)
         load_state!(path, s, moves, observables)
-        pool_state!(observables, path)
+        pool_state!(blank(), path)
         run_checkpointed!(path, s, moves, observables; total_steps = 20, chunk_steps = 10, every = 5, wall_seconds = 60.0)
     end
     return nothing
@@ -158,13 +160,14 @@ for (name, build) in pairs(WORKLOADS)
 end
 let (s, moves, observables) = pair_N2_M10(; seed = 1)
     measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((observables[1], observables[4])); steps = 100)
-    exercise_state_io(s, moves, observables)
-    exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])))
+    blank() = pair_N2_M10(; seed = 2)[3]
+    exercise_state_io(s, moves, observables, blank)
+    exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
 end
 let (s, moves, observables) = grand_canonical_N2_M10(; seed = 1)
     thermalise!(s, moves; steps = 200)
     measure!(s, moves, observables; steps = 100, every = 5)
-    exercise_state_io(s, moves, observables)
+    exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
 end
 
 # The replicas run as a batch of chains by KernelEx on the CPU threads, in both layouts, with
@@ -422,7 +425,7 @@ end
 # Pooling and the error between replicas of the bare accumulators.
 for build in (BinningAccumulator, RatioAccumulator)
     parts = map(1:3) do p
-        acc = build()
+        acc = build(; stream = p)
         for k in 1:100
             build === BinningAccumulator ? push!(acc, sin(k * p)) : push!(acc, sin(k * p), 2.0 + cos(k))
         end

@@ -302,6 +302,7 @@ function measure!(s::System, moves::Tuple, observables::Tuple; steps::Integer, e
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, observables)
+    select_stream!(observables, rng_seed(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, Int(steps), Int(every))
 end
@@ -311,7 +312,8 @@ end
     measure_sweeps!(s, moves::Tuple, observables, rule::Until, steps::Int, every::Int)
 
 The steps of [`measure!`](@ref) after its entry: `steps` moves at their frozen sizes with a sample of
-every observable each `every` steps, and with a rule, in chunks that stop at the first check where
+every observable each `every` steps, pushed to the first chain of every accumulator as it stands (`measure!` makes
+that the chain of the stream of `s`), and with a rule, in chunks that stop at the first check where
 the rule holds. This is the loop that `test/quality/allocations.jl` proves allocation-free (the stopping rule
 `rule.done` is the caller's and is read between chunks). It is the boundary that checks what the loop
 assumes: `measure!` validates `moves` and `observables` against `s` (the moves, the observables, the sector
@@ -383,6 +385,7 @@ function measure!(s::System, moves::Tuple, observables, rule::Until; steps::Inte
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, values(observables))
+    select_stream!(values(observables), rng_seed(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, rule, Int(steps), Int(every))
 end

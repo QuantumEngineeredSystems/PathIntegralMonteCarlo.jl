@@ -54,8 +54,10 @@ end
 # probabilities are bounded in the comments), not for one stream.
 const MASTER = 2024
 
-const Binning = PathIntegralMonteCarlo.BinningAccumulator
-const Ratio = PathIntegralMonteCarlo.RatioAccumulator
+# Every accumulator made below is a series of its own, of a stream of its own: `pool!` refuses two chains of one stream.
+const STREAMS = Ref(0)
+Binning() = PathIntegralMonteCarlo.BinningAccumulator(; stream = STREAMS[] += 1)
+Ratio() = PathIntegralMonteCarlo.RatioAccumulator(; stream = STREAMS[] += 1)
 using PathIntegralMonteCarlo: pool!
 
 # One chain of an AR(1) series of unit innovations (ϕ = 0 is white noise), shifted by `shift`.
@@ -319,6 +321,20 @@ end
     @test estimate(pool).chains == 4
     # an accumulator is not pooled into itself, which would double its chains
     @test_throws ArgumentError pool!(pool, pool)
+    # nor are two chains of one stream, copies or two pieces of one chain, and the refusal leaves `dest` as it was
+    same = PathIntegralMonteCarlo.BinningAccumulator(; stream = 7)
+    foreach(x -> push!(same, x), chain_series(rng, 1_000, 0.5))
+    copy_of_same = PathIntegralMonteCarlo.BinningAccumulator(; stream = 7)
+    foreach(x -> push!(copy_of_same, x), chain_series(rng, 1_000, 0.5))
+    target = pool!(Binning(), binned(chain_series(rng, 1_000, 0.5)))
+    pool!(target, same)
+    before = estimate(target)
+    @test_throws ArgumentError pool!(target, copy_of_same)
+    @test isequal(estimate(target), before) && length(target) == 2_000
+    @test_throws ArgumentError pool!(pool!(Binning(), same), pool!(Binning(), copy_of_same))
+    ratio_same = PathIntegralMonteCarlo.RatioAccumulator(; stream = 7)
+    push!(ratio_same, 1.0, 2.0)
+    @test_throws ArgumentError pool!(pool!(Ratio(), ratio_same), ratio_same)
     # the chain that `push!` fills is the first one: a chain pooled into an accumulator without samples is that chain,
     # and a sample pushed afterwards goes on with it
     chain = chain_series(rng, 3_000, 0.5)

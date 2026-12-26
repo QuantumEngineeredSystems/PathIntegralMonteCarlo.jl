@@ -110,8 +110,8 @@ function test_resume(build; seed = 42, therm_steps = 150, first_steps = 50, seco
     measure!(s_a, moves_a, obs_a; steps = first_steps, every = 5)
     force_open_worm && force_open_worm!(s_a, moves_a)
 
-    # Save and restore into a freshly constructed system with a different initial seed.
-    s_b, moves_b, obs_b = build(; seed = seed + 999)
+    # Save and restore into a freshly constructed system of the same seed, whose generator is at its start.
+    s_b, moves_b, obs_b = build(; seed)
     mktempdir() do dir
         path = joinpath(dir, "checkpoint.bin")
         save_state(path, s_a, moves_a, obs_a)
@@ -163,7 +163,7 @@ end
     s_a, moves_a, _ = worm_N4_M16(; seed = 7)
     thermalise!(s_a, moves_a; steps = 150)
 
-    s_b, moves_b, _ = worm_N4_M16(; seed = 99)
+    s_b, moves_b, _ = worm_N4_M16(; seed = 7)
     buf = IOBuffer()
     write_state(buf, s_a, moves_a)
     seekstart(buf)
@@ -180,7 +180,7 @@ end
 
 @testset "Grand-canonical N = 0 round-trip" begin
     s_a = System(NoPotential(); N = 0, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
-    s_b = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 14)
+    s_b = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
     buf = IOBuffer()
     write_state(buf, s_a)
     seekstart(buf)
@@ -203,7 +203,7 @@ end
         save_state(path, s, moves, obs_named)
         @test readdir(dir) == ["state.bin"]
 
-        s2, moves2, obs_tuple2 = grand_canonical_N2_M10(; seed = 22)
+        s2, moves2, obs_tuple2 = grand_canonical_N2_M10(; seed = 21)
         obs_named2 = (; E = obs_tuple2[1], D = obs_tuple2[2], N = obs_tuple2[3], κ = obs_tuple2[4], G = obs_tuple2[8])
         load_state!(path, s2, moves2, obs_named2)
         @test check_invariants(s2)
@@ -278,6 +278,9 @@ end
         load_state!(pooled_path, restored)
         @test isequal(estimate(restored.E), estimate(inmem_named.E))
         @test replica_error(restored.E) === replica_error(inmem_named.E)
+        # and the stream of each chain: the restored chains are those of the pool, which `pool!` does not count twice
+        @test_throws ArgumentError pool!(restored, inmem_named)
+        @test_throws ArgumentError pool_state!(from_obs, obs_paths[1])
     end
 end
 
@@ -290,6 +293,9 @@ end
         write_state(buf, s, moves, obs)
         take!(buf)
     end
+
+    # A system of another seed: its generator would go on with the stream of the seed of the file
+    @test_throws ArgumentError read_state!(IOBuffer(full_bytes), pair_N2_M10(; seed = 32)[1], moves, obs)
 
     # Invalid magic header
     bad_magic = copy(full_bytes)
