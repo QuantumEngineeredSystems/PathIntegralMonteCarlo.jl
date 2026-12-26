@@ -6,7 +6,15 @@
 # target rung's energy needs to reach `percent` relative error on at least 200 effective samples, and the wall time
 # of the measurement on one thread (`SerialEx`). The adaptation is paid in the thermalisation, reported apart.
 #
+# The second part, `cold_rung_cases`, is the check that the schedule pays for the quantity a user wants. One particle in
+# the incoherent standing waves V = V0 cos²(πx) + 2 cos²(πx/4) (L = 4, M = 32), a ladder in the depth V0 or in β, with the
+# end points fixed: the error of the energy of the cold (last) rung is the scatter of its mean over seeds, and the cost
+# is σ² times the wall time of thermalisation plus measurement of one run. The schedule equalises rejection rates,
+# which maximises the DEO round trip rate only for an independent hot end; a PIMC hot rung is not one, and one of
+# these cases is where equal spacing wins (ADR 0143, #387).
+#
 # Run: julia --project=benchmark benchmark/tempering_ladder.jl [seeds]
+#      julia --project=benchmark benchmark/tempering_ladder.jl cold [seeds]
 using PathIntegralMonteCarlo
 using PathIntegralMonteCarlo: prepare_interaction
 
@@ -74,4 +82,55 @@ function main(seeds)
     return nothing
 end
 
-main(isempty(ARGS) ? LADDER_SEEDS : parse(Int, ARGS[1]))
+const COLD_SEEDS = 16
+const COLD_THERMALISE = 40_000
+const COLD_MEASURE = 400_000
+const COLD_SWAP_EVERY = 20
+
+function cold_rung_cases()
+    waves(x) = StandingWaves([x => [π], 2.0 => [π / 4]])
+    depth(x, seed) = System(waves(x); N = 1, M = 32, β = 1.0, L = 4.0, dim = 1, seed, initial_extent = 0.5)
+    beta(x, seed) = System(waves(40.0); N = 1, M = 32, β = x, L = 4.0, dim = 1, seed, initial_extent = 0.5)
+    return (
+        depth_0_40_K8 = (build = depth, hand = collect(range(0.0, 40.0; length = 8)), note = "equal spacing"),
+        beta_0p1_1_K6 = (build = beta, hand = collect(range(0.1, 1.0; length = 6)), note = "equal spacing"),
+        beta_0p05_2_K10 = (build = beta, hand = collect(range(0.05, 2.0; length = 10)), note = "equal spacing"),
+        beta_0p05_2_K10_geometric = (build = beta, hand = 0.05 .* (2.0 / 0.05) .^ range(0.0, 1.0; length = 10), note = "geometric spacing"),
+    )
+end
+
+function run_cold(w, seed, adapt)
+    t = Tempering(w.build, canonical_moves(w.build(w.hand[1], Int128(1))), w.hand; seed)
+    wall = @elapsed begin
+        thermalise!(t; steps = COLD_THERMALISE, swap_every = COLD_SWAP_EVERY, executor = SerialEx(), adapt)
+        obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
+        measure!(t, obs; steps = COLD_MEASURE, swap_every = COLD_SWAP_EVERY, every = 10, executor = SerialEx())
+    end
+    return (; energy = estimate(last(obs)[1]).mean, wall, trips = round_trips(t), full = count(>(0), replica_round_trips(t)), points = ladder_points(t))
+end
+
+function cold_main(seeds)
+    for (name, w) in pairs(cold_rung_cases())
+        run_cold(w, 0, 0)  # compile
+        println("== $name ($(w.note)), K = $(length(w.hand)), $seeds seeds")
+        costs = Float64[]
+        for (label, adapt) in (("hand-set", 0), ("adapted", 5))
+            r = [run_cold(w, 1000 + s, adapt) for s in 1:seeds]
+            m = sum(x -> x.energy, r) / seeds
+            σ2 = sum(x -> (x.energy - m)^2, r) / (seeds - 1)
+            wall = sum(x -> x.wall, r) / seeds
+            push!(costs, σ2 * wall)
+            println(rpad(label, 9), "energy ", round(m; digits = 4), "  sigma ", round(sqrt(σ2); sigdigits = 3), "  wall ", round(wall; digits = 2),
+                " s  sigma^2*wall ", round(σ2 * wall; sigdigits = 3), "  round trips ", sum(x -> x.trips, r) / seeds, "  walkers with a trip ", sum(x -> x.full, r) / seeds)
+            println(" "^9, "last ladder ", round.(r[end].points; digits = 3))
+        end
+        println("adapted / hand-set cost ", round(costs[2] / costs[1]; digits = 2))
+    end
+    return nothing
+end
+
+if !isempty(ARGS) && ARGS[1] == "cold"
+    cold_main(length(ARGS) > 1 ? parse(Int, ARGS[2]) : COLD_SEEDS)
+else
+    main(isempty(ARGS) ? LADDER_SEEDS : parse(Int, ARGS[1]))
+end
