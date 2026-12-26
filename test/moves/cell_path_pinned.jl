@@ -4,6 +4,7 @@
 # brute-force count. The event chain is the exception: each path is a valid chain with its own draws
 # (issue #348), and the chain on the pinned cells has the statistics of the chain on the scan.
 using PathIntegralMonteCarlo, Test
+include(joinpath(@__DIR__, "..", "helpers", "replicas.jl"))
 using PathIntegralMonteCarlo: CellPath, query_paths, reset_query_paths!, observe!, prepare_interaction, spilled_worldlines
 
 const PATHS = (CellPath.Auto, CellPath.Cells, CellPath.Scan)
@@ -91,12 +92,16 @@ end
 # The event chain reads the slabs of the grid or scans, and each path is a valid chain with its own
 # draws (the budgets come from one sequential stream, so the chain depends on the path: issue #348).
 # The scan has the statistics of a Displace chain (`moves/event_chain`); the chain on the pinned cells
-# has those of the chain on the scan: the pair distance of N = 12 hard-core bosons on a grid of 4 cells
-# per axis. The interaction raises it from 5.50 to 6.38 and the difference of the two chains below has an
-# error of 0.011, so a slab walk that removes 7 % of that effect is at 5 errors. The energy is not
-# compared: at this length its error is too small (a pull beyond 3.4 in three of eight seeds). Spilled
-# worldlines under the event chain are in `cell_list_spill`, the exact ideal-gas energy under the pinned
-# cells in `cell_path_stationarity`.
+# has those of the chain on the scan: the energy and the pair distance of N = 12 hard-core bosons on a
+# grid of 4 cells per axis. The errors come from the scatter of `CHAINS` independent chains per path, not
+# from blocking: at this length the blocked error of the energy is about 35 % too small (issue #364).
+# The interaction raises the pair distance from 5.50 to 6.38 and the difference below has an error of
+# 0.0095, so a slab walk that removes 5 % of that effect is at 5 errors. The energy is raised by 4.5
+# against an error of 1.2: it guards against errors larger than the interaction itself only. Spilled worldlines under the
+# event chain are in `cell_list_spill`, the exact ideal-gas energy under the pinned cells in
+# `cell_path_stationarity`.
+const CHAINS = 10
+
 @testset "The event chain on the pinned cells has the statistics of the event chain on the scan" begin
     Uec = prepare_interaction(
         PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
@@ -105,17 +110,21 @@ end
     function run(seed, path)
         s = System(NoPotential(), Uec; dim = 2, N = 12, M = 8, β = 2.0, L = 6.0, seed, cache_pairs = false, cell_path = path)
         moves = (EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 1), Permute(7; weight = 4))
-        thermalise!(s, moves; steps = 2_000)
+        thermalise!(s, moves; steps = 500)
         reset_query_paths!(s)
-        R = PairDistance(s)
-        measure!(s, moves, (R,); steps = 14_000, every = 10)
-        return s, estimate(R)
+        o = (E = ThermodynamicEnergy(s), R = PairDistance(s))
+        measure!(s, moves, o; steps = 1_500, every = 10)
+        return s, [estimate(o.E).mean, estimate(o.R).mean]
     end
-    scan, ref = run(1, CellPath.Scan)
-    cells, got = run(2, CellPath.Cells)
-    q = query_paths(scan)
-    @test q.slab.cells == 0 && q.slab.scan > 0
-    q = query_paths(cells)
-    @test q.slab.cells > 0 && q.slab.scan == 0 && q.partner.cells > 0
-    @test abs(ref.mean - got.mean) / hypot(ref.error, got.error) < 3.5
+    scan = [run(100 + k, CellPath.Scan) for k in 1:CHAINS]
+    cells = [run(200 + k, CellPath.Cells) for k in 1:CHAINS]
+    for (s, _) in scan
+        q = query_paths(s)
+        @test q.slab.cells == 0 && q.slab.scan > 0
+    end
+    for (s, _) in cells
+        q = query_paths(s)
+        @test q.slab.cells > 0 && q.slab.scan == 0 && q.partner.cells > 0
+    end
+    @test vanishes(reduce(vcat, permutedims.(last.(scan))) .- reduce(vcat, permutedims.(last.(cells))); nσ = 3.5)
 end
