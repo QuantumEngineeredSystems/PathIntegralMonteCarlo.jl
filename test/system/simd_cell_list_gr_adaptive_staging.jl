@@ -1,4 +1,5 @@
 using PathIntegralMonteCarlo, Test
+using Random: Xoshiro, randn
 import PathIntegralMonteCarlo: pair_action, pair_action_derivative, interaction_range, is_exact_propagator, core_radius
 
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
@@ -61,6 +62,95 @@ end
     end
 end
 
+# Counts of the bead pairs per distance bin and the sum of their squared minimum-image
+# distances over all pairs, from the positions alone.
+function brute_pair_histogram(s, rmax, nbins)
+    r, L = positions(s), s.L
+    counts, total = zeros(Int, nbins), 0.0
+    Δ = rmax / nbins
+    for j in 1:nslices(s), p in 1:(nparticles(s) - 1), q in (p + 1):nparticles(s)
+        rr = 0.0
+        for d in axes(r, 1)
+            dx = r[d, j, p] - r[d, j, q]
+            dx -= L * round(dx / L)
+            rr += dx^2
+        end
+        total += rr
+        i = floor(Int, sqrt(rr) / Δ) + 1
+        i <= nbins && (counts[i] += 1)
+    end
+    return counts, total
+end
+
+# Volume of the radial shell of bin i and width Δ in `dim` dimensions.
+shell_volume(dim, Δ, i) = dim == 1 ? 2Δ : dim == 2 ? π * Δ^2 * (2i - 1) : 4π / 3 * Δ^3 * (3i^2 - 3i + 1)
+
+# Both histogram observables on `s`, against the plain loop over all pairs. `PairCorrelation`
+# is normalised by a fixed pair count, so its g(r) fixes the absolute count of every bin (a
+# pair counted twice, or missed, changes it); `PairDistance` is normalised by its own count of
+# pairs in range, so its density fixes the shape, and the count is the one of the loop.
+function check_pair_histograms(s, rmax, nbins)
+    N, M, dim = nparticles(s), nslices(s), s.dim
+    gd, gc = PairDistance(s; nbins, rmax), PairCorrelation(s; nbins, rmax)
+    for _ in 1:3
+        PathIntegralMonteCarlo.observe!(gd, s)
+        PathIntegralMonteCarlo.observe!(gc, s)
+    end
+    counts, total = brute_pair_histogram(s, rmax, nbins)
+    Δ = rmax / nbins
+    @test distribution(gd).mean .* Δ .* sum(counts) ≈ counts rtol = 1.0e-12
+    expected = [2 * s.L^dim * counts[i] / (shell_volume(dim, Δ, i) * M * N * (N - 1)) for i in 1:nbins]
+    @test distribution(gc).mean ≈ expected rtol = 1.0e-12
+    @test estimate(gd).mean ≈ total / (M * N * (N - 1) / 2) rtol = 1.0e-10
+    return nothing
+end
+
+@testset "PairDistance and PairCorrelation histograms through the CellList equal the scan over all pairs in 1D, 2D, and 3D" begin
+    # The cell path serves the first and second cases of 1D and 2D and the first of 3D; the
+    # cases with rmax close to L / 2, where the neighbourhood covers the grid, run the scan.
+    hc1 = PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.15); rmax = 0.8, ngrid = 24), 1, 0.1, 0.5)
+    contact = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(2.0; rmax = 1.0, ngrid = 24), 2, 0.1, 0.5)
+    contact8 = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(2.0; rmax = 1.0, ngrid = 24), 2, 0.125, 0.5)
+    hc3 = PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 3, 0.5 / 8, 0.5)
+    aziz = PairPotentialInteraction(AzizPotential(); rmax = 5.0, ngrid = 24)
+    cases = (
+        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 4.0),
+        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 19.9),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 10.0),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 30.0),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 114.0),
+        (System(NoPotential(), contact8; N = 256, M = 8, β = 1.0, L = 64.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 10.0),
+        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 3.5),
+        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 15.9),
+        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 2.5),
+        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 11.9),
+    )
+    for (s, rmax) in cases
+        thermalise!(s, (Displace(s.dim == 1 && s.L > 100 ? 2.0 : 1.0), Reshape(4)); steps = 2_000)
+        check_pair_histograms(s, rmax, 25)
+    end
+end
+
+# The coordinates of a cloud far from the origin or on the seam of the box: the sums of
+# running squares must not cancel.
+@testset "Sum of the pair squared distances of an offset cloud" begin
+    function reference(x, L)
+        total = 0.0
+        for p in 1:(size(x, 2) - 1), q in (p + 1):size(x, 2), d in axes(x, 1)
+            dx = x[d, p] - x[d, q]
+            total += (dx - L * round(dx / L))^2
+        end
+        return total
+    end
+    rng = Xoshiro(970)
+    n = 200
+    for (L, centre, spread) in ((1.0, 0.25, 1.0e-3), (1.0e6, 1.0e3, 1.0), (1.0, 0.5, 1.0e-3), (1.0, -3.2, 0.3))
+        x = centre .+ spread .* randn(rng, 2, n)
+        got = PathIntegralMonteCarlo.sum_pair_squared_distances!(zeros(n), x, n, L, 2)
+        @test got ≈ reference(x, L) rtol = 1.0e-12
+    end
+end
+
 @testset "PairCorrelation g(r) = 1 for uniform uncorrelated gas in 1D, 2D, and 3D" begin
     # Free distinguishable particles (no Permute) in a periodic box have uniform uncorrelated
     # pair distances, so g(r) = 1 identically in every bin r < L / 2.
@@ -75,6 +165,16 @@ end
         for i in 2:length(d.mean)
             @test abs(d.mean[i] - 1.0) <= 3.5 * d.error[i]
         end
+    end
+end
+
+@testset "PairDistance zero allocations under CellList and on the scan" begin
+    U = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.5; rmax = 1.0, ngrid = 24), 2, 0.1, 0.5)
+    s = System(NoPotential(), U; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 931, cache_pairs = false)
+    for rmax in (3.0, 16.0)
+        g = PairDistance(s; nbins = 40, rmax)
+        PathIntegralMonteCarlo.observe!(g, s)
+        @test (@allocated PathIntegralMonteCarlo.observe!(g, s)) == 0
     end
 end
 

@@ -57,13 +57,14 @@ struct Workspace{
     point::F1         # dim: one shifted bead
     logweights::F1    # N: permutation weights
     incycle::B        # N: membership of the moved permutation cycle
-    cycle::Z          # N: particles of the moved cycle
+    cycle::Z          # N: particles of the moved cycle (Displace), or the partners of Permute and Swap within their cutoff
     pot_a::F1         # M + 1: external potential along proposed chain A
     pot_b::F1         # M: external potential along proposed chain B
     moved_cycle::F3   # dim × M × N: beads of the shifted cycle, wrapped into the box
     pot_cycle::F2     # M × N: external potential of the shifted cycle
     near::Z           # N: particles that may interact with the moved window, ascending, see mark_near!
     nnear::C          # a cell holding the number of them, the first nnear entries of near
+    proposals::C      # a cell counting the plans that propose! has staged and accept! and reject! have finished, see Plan
     partners::Z2      # N × N: column c lists the partners of cycle member c that Displace evaluated
     npartners::Z      # N: the length of each column of partners
     pair_trial::F3    # N × M × N: pair action of proposed links (see commit_pairs!)
@@ -111,7 +112,7 @@ ForceCache(dim::Int, M::Int, N::Int, coupled::Bool) =
 # count changes (see mark_near!).
 Workspace(dim::Int, M::Int, N::Int, cached::Bool, beaded::Bool, coupled::Bool) = Workspace(
     zeros(dim, M + 1), zeros(dim, M), zeros(dim, M + 1), zeros(dim, M), zeros(dim), zeros(dim),
-    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:N), Ref(N),
+    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:N), Ref(N), Ref(0),
     cached ? zeros(Int, N, N) : zeros(Int, 0, 0), zeros(Int, N),
     cached ? zeros(N, M, N) : zeros(0, 0, 0), zeros(M),
     zeros(max(N, M)), zeros(N), (zeros(max(N, M)), zeros(max(N, M)), zeros(max(N, M))),
@@ -798,16 +799,12 @@ function slice_forces!(s::System)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
             for d in 1:s.dim
-                Δ = min_image(x[d, p] - x[d, q], s.L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s.interaction, rr)
-            for d in 1:s.dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end
@@ -981,23 +978,21 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         end
     end
     now && potential_and_gradient!(g, s.potential, x)
+    xp = view(xs, :, p)
     @inbounds for q in 1:n
         (q == p || !present[q]) && continue
-        ro, rn = 0.0, 0.0
+        # the force on q from p is the pair gradient at x_q - x_p, the separation at its minimum image
+        xq = view(xs, :, q)
+        Δo, Δn = Separation(xq, xp, L), Separation(xq, x, L)
+        ho = was ? pair_gradient_vec(U, Δo, squared_norm(Δo)) : zero_gradient(U)
+        hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
-            ro += min_image(xs[d, q] - xs[d, p], L)^2
-            rn += min_image(xs[d, q] - x[d], L)^2
-        end
-        uo = was ? pair_gradient(U, ro) : 0.0
-        un = now ? pair_gradient(U, rn) : 0.0
-        for d in 1:dim
-            # the force on q from p is u (x_q - x_p), the separation at its minimum image
-            Δq = min_image(xs[d, q] - x[d], L)
             Fold = F[d, q]
-            Fnew = Fold - uo * min_image(xs[d, q] - xs[d, p], L) + un * Δq
+            fn = gradient_component(hn, Δn, d)
+            Fnew = Fold - gradient_component(ho, Δo, d) + fn
             F[d, q] = Fnew
             Δ += Fnew^2 - Fold^2
-            g[d] -= un * Δq
+            g[d] -= fn
         end
     end
     @inbounds for d in 1:dim
@@ -1740,7 +1735,7 @@ end
 
 """
 Largest sum, over the present beads of the trial slice, of the magnitudes of the terms of one
-bead's total force: the trap gradient and each pair gradient times its separation. The rounding
+bead's total force: the trap gradient and the magnitude of each pair gradient. The rounding
 of a force updated term by term is a multiple of the machine epsilon of this scale, whatever the
 size of the total.
 """
@@ -1754,8 +1749,9 @@ function force_term_scale(s::System)
         magnitude = sqrt(sum(abs2, g))
         for q in 1:n
             (q == p || !present[q]) && continue
-            rr = sum(d -> min_image(x[d, p] - x[d, q], s.L)^2, 1:s.dim)
-            magnitude += abs(pair_gradient(s.interaction, rr)) * sqrt(rr)
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
+            magnitude += sqrt(sum(d -> gradient_component(h, Δv, d)^2, 1:s.dim))
         end
         scale = max(scale, magnitude)
     end
@@ -2109,9 +2105,23 @@ function copy_system!(dst::System, src::System)
     return dst
 end
 
-# Copy the physical configuration (`r`, `next`, particle count and worm) into `dst` and refresh all
-# caches. The sampling interval is tuned per system and stays with `dst`.
+"""
+    copy_configuration!(dst::System, src::System) -> dst
+
+Copy the configuration of `src` (positions, permutation, particle number and worm) into `dst`
+and rebuild every cache of `dst` under its own Hamiltonian. The two systems may differ in
+potential, interaction, action or parameters but not in dimension, bead count, capacity, box side or
+ensemble kind, and a canonical pair needs the same particle number; otherwise an `ArgumentError`.
+This is how the same configuration is evaluated at another parameter θ. The sampling interval
+is tuned per system and stays with `dst`.
+"""
 function copy_configuration!(dst::System, src::System)
+    dst.dim == src.dim && dst.M == src.M && size(dst.r, 3) == size(src.r, 3) && dst.L == src.L ||
+        throw(ArgumentError("the systems differ in dimension, bead count, capacity or box side"))
+    fixed_particle_number(dst) == fixed_particle_number(src) ||
+        throw(ArgumentError("a canonical and a grand canonical system do not exchange configurations"))
+    fixed_particle_number(dst) && nparticles(dst) != nparticles(src) &&
+        throw(ArgumentError("a canonical system holds $(nparticles(dst)) particles, the configuration has $(nparticles(src))"))
     copyto!(dst.r, src.r)
     copyto!(dst.next, src.next)
     set_state_count!(dst.state, state_count(src.state))
@@ -2347,16 +2357,12 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), L)
+            h = pair_gradient_vec(s_eval.interaction, Δv, squared_norm(Δv))
             for d in 1:dim
-                Δ = min_image(x[d, p] - x[d, q], L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s_eval.interaction, rr)
-            for d in 1:dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end
@@ -2412,10 +2418,21 @@ function pair_action_swap_delta(s_a::System, s_b::System)
     return u_ab + u_b_on_a - cached_pair_action_sum(s_a) - cached_pair_action_sum(s_b)
 end
 
-# Exact finite-M importance log-weight ratio ln[W_M(X; τ_new) / W_M(X; s.τ)] at fixed
-# configuration for Primitive, TakahashiImada, and Chin actions. GPU-safe positional form;
-# avoids constructing a temporary `System`, fuses kinetic and uncached pair-action loops to
-# one geometry pass per pair, and reuses `s`'s cached potentials, pairs, and force sums.
+"""
+    log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true) -> Float64
+
+The importance log-weight ratio ln[W(X; τ_new) / W(X; τ)] of the configuration X of `s` at
+fixed bead count, for [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref), from
+the caches of `s`: the incremental form of `log_weight(s; τ = τ_new) - log_weight(s)`
+([`log_weight`](@ref)), which it is checked against. It excludes the τ dependence of the
+worm constant of an open worm, and with `include_norm = false` the normalisation of the links.
+The pair action is evaluated at `τ_new` by the interaction of `s`, which is prepared for the
+τ of `s`: a tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator) and the
+like) does not apply at another τ, and this function does not refuse it, since it also runs inside device
+kernels where an error cannot be thrown. `anneal!` and `Tempering` refuse such tables before they call it
+(`prepare_interaction`); a direct call has to do the same. GPU-safe positional form:
+it fuses the kinetic and uncached pair-action loops into one geometry pass per pair.
+"""
 function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
     τ_old = s.τ
     τ_new == τ_old && return 0.0

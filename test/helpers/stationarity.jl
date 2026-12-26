@@ -123,9 +123,11 @@ cases = Dict{Type, Function}(
         return
     end,
     Permute => function ()
-        for (κ, seed) in ((0.0, 23), (2.0, 24))
+        # at the cutoff of one σ the dropped propagators are e^{-1/2} of their maximum, so the rejection
+        # of an exchange without a reverse carries the balance (docs/derivations.md §6.1)
+        for (κ, seed, cutoff) in ((0.0, 23, 6.0), (2.0, 24, 6.0), (0.0, 54, 1.0), (2.0, 55, 1.0))
             s = trap(2; interaction = HarmonicInteraction(κ), seed)
-            E, Ev, C = dominated_run(s, (Permute(5; weight = 4), Reshape(5)), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s)))
+            E, Ev, C = dominated_run(s, (Permute(5; weight = 4, cutoff), Reshape(5)), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s)))
             @test agrees(estimate(C), exchange_probability(β, M, 2, κ))
             @test agrees(estimate(E), exact_energy_2(β, M, 2; κ, bosons = true))
             @test agrees(estimate(Ev), exact_energy_2(β, M, 2; κ, bosons = true))

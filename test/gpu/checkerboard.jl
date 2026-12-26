@@ -28,31 +28,56 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     # Infinite-range interaction is rejected
     s_harm = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, L = 12.0, seed = 1, cache_pairs = false)
     r_harm = Replicas(s_harm, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_harm; steps = 2, executor = ex)
+    @test_throws "finite-range interaction" thermalise!(r_harm; steps = 2, executor = ex)
 
     # TakahashiImada is rejected
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     s_ti = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, action = TakahashiImada(), seed = 2, cache_pairs = false)
     r_ti = Replicas(s_ti, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_ti; steps = 2, executor = ex)
+    @test_throws "Primitive action" thermalise!(r_ti; steps = 2, executor = ex)
+
+    # A tuple that is not what the checkerboard runs is rejected, and the tuples it runs are accepted
+    s_mv = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+    bosons = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 2)
+    no_wl = CheckerboardEx(KernelAbstractions.CPU(); worldline_sweeps = 0)
+    for (moves, executor, msg) in (
+            ((Displace(0.5), Reshape(2), MultiTryDisplace(0.5; trials = 2)), ex, "accepts only"),
+            ((Displace(0.5), Reshape(2), Permute(2)), ex, "Permute move exactly when"),
+            ((Displace(0.5), Reshape(2)), bosons, "Permute move exactly when"),
+            ((Reshape(2),), ex, "requires a Displace"),
+            ((Displace(0.5),), ex, "requires a Reshape"),
+        )
+        @test_throws msg thermalise!(Replicas(s_mv, moves; count = 1, executor); steps = 2, executor)
+    end
+    for (moves, executor) in (
+            ((Displace(0.5), Reshape(2)), ex),
+            ((Displace(0.5), Reshape(2)), no_wl),
+            ((Displace(0.5), Reshape(2), Permute(2)), bosons),
+        )
+        s_acc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+        r_acc = Replicas(s_acc, moves; count = 1, executor)
+        thermalise!(r_acc; steps = 3, executor)
+        @test check_invariants(r_acc)
+    end
 
     # GrandCanonical is rejected
     s_gc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(0.0; capacity = 12), seed = 3, cache_pairs = false)
     r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_gc; steps = 2, executor = ex)
+    @test_throws "Canonical ensemble" thermalise!(r_gc; steps = 2, executor = ex)
 
     # Box too small for 4 cells of width > r_cut
     s_small = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 4.0, dim = 2, seed = 4, cache_pairs = false)
     r_small = Replicas(s_small, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_small; steps = 2, executor = ex)
+    @test_throws "too small for checkerboard" thermalise!(r_small; steps = 2, executor = ex)
 
     # Explicit ncells too fine (L / ncells <= r_cut)
     s_ok = System(NoPotential(), U_c; N = 8, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 5, cache_pairs = false)
     r_ok = Replicas(s_ok, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws ArgumentError thermalise!(r_ok; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); ncells = 10))
+    @test_throws "must exceed interaction cutoff" thermalise!(r_ok; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); ncells = 10))
 
     # Explicit permute_slices >= M is rejected
-    @test_throws ArgumentError thermalise!(r_ok; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 6))
+    r_bos = Replicas(s_ok, (Displace(0.5), Reshape(2), Permute(2)); count = 1, executor = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 2))
+    @test_throws "permute_slices must be at most" thermalise!(r_bos; steps = 2, executor = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 6))
 end
 
 @testset "CheckerboardEx HostLoop matches KernelAbstractions.CPU()" begin
@@ -116,8 +141,8 @@ end
     U_odd = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     s_ch = System(NoPotential(), U_odd; N = 12, M = 5, β = 1.0, L = 10.0, dim = 2, seed = 105, cache_pairs = false)
     s_ck = System(NoPotential(), U_odd; N = 12, M = 5, β = 1.0, L = 10.0, dim = 2, seed = 105, cache_pairs = false)
-    r_ch = Replicas(s_ch, (Displace(0.5),); count = 2, executor = host_ex)
-    r_ck = Replicas(s_ck, (Displace(0.5),); count = 2, executor = ka_ex)
+    r_ch = Replicas(s_ch, (Displace(0.5), Reshape(2)); count = 2, executor = host_ex)
+    r_ck = Replicas(s_ck, (Displace(0.5), Reshape(2)); count = 2, executor = ka_ex)
     thermalise!(r_ch; steps = 10, executor = host_ex)
     thermalise!(r_ck; steps = 10, executor = ka_ex)
     o_ch = (ThermodynamicEnergy(s_ch),)
@@ -424,13 +449,15 @@ end
     end
 
     # 1. 2D ideal bosons: exact finite-M F(q, τ) with bosonic bunching F(q != 0, 0) > 1
+    # 32 000 steps: the cycle structure decorrelates over thousands of steps, and a run of 4 000
+    # does not resolve that time, so its error bars come out too small by a factor up to 3
     N2, M2, β2, L2, λ2 = 4, 8, 2.0, 4.0, 0.5
     ex2 = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 2, permute_slices = 2)
     s2 = System(NoPotential(), NoInteraction(); N = N2, M = M2, β = β2, L = L2, λ = λ2, dim = 2, seed = 701, cache_pairs = false)
     r2 = Replicas(s2, (Displace(0.5), Reshape(3), Permute(3)); count = 8, executor = ex2)
     thermalise!(r2; steps = 600, executor = ex2)
     F2 = DensityITCF(s2; nmax = 2)
-    measure!(r2, (F2,); steps = 4_000, every = 4, executor = ex2)
+    measure!(r2, (F2,); steps = 32_000, every = 4, executor = ex2)
     res2 = distribution(F2)
     exact2 = cb_exact_shells(2, 2, res2.axis[2], N2, β2, L2, λ2)
     @test all(≈(Float64(N2); atol = 1.0e-12), res2.mean[1, :])
@@ -446,7 +473,7 @@ end
     r3 = Replicas(s3, (Displace(0.4), Reshape(2), Permute(2)); count = 8, executor = ex3)
     thermalise!(r3; steps = 600, executor = ex3)
     F3 = DensityITCF(s3; nmax = 1)
-    measure!(r3, (F3,); steps = 4_000, every = 4, executor = ex3)
+    measure!(r3, (F3,); steps = 32_000, every = 4, executor = ex3)
     res3 = distribution(F3)
     exact3 = cb_exact_shells(3, 1, res3.axis[2], N3, β3, L3, λ3)
     @test all(≈(Float64(N3); atol = 1.0e-12), res3.mean[1, :])
@@ -478,4 +505,29 @@ end
     )
     @test max_z_int < 4.0
     @test check_invariants(r_icb)
+end
+
+# The fixtures above fit too few cells for the worldline pass (and, in 3D, the permutation pass).
+# On these boxes both run, and a chain without them differs.
+@testset "CheckerboardEx HostLoop matches KernelAbstractions.CPU() with the worldline and permutation passes running" begin
+    cases = (
+        (2, ContactInteraction(0.5; rmax = 1.2, ngrid = 16), (N = 64, M = 8, β = 0.5, L = 30.0, seed = 101)),
+        (3, PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.0, ngrid = 16), (N = 64, M = 8, β = 0.3, L = 16.0, seed = 103)),
+    )
+    for (dim, U, kw) in cases
+        energies = Float64[]
+        for (backend, ws, ps) in ((HostLoop(), 1, 1), (KernelAbstractions.CPU(), 1, 1), (HostLoop(), 0, 1), (HostLoop(), 1, 0))
+            ex = CheckerboardEx(backend; worldline_sweeps = ws, permute_sweeps = ps)
+            s = System(NoPotential(), U; kw..., dim, cache_pairs = false)
+            r = Replicas(s, (Displace(0.4), Reshape(2)); count = 2, executor = ex)
+            thermalise!(r; steps = 40, executor = ex)
+            o = (ThermodynamicEnergy(s),)
+            measure!(r, o; steps = 20, every = 2, executor = ex)
+            @test check_invariants(r)
+            push!(energies, estimate(o[1]).mean)
+        end
+        @test isapprox(energies[1], energies[2]; rtol = 1.0e-12)
+        @test energies[1] != energies[3]
+        @test energies[1] != energies[4]
+    end
 end

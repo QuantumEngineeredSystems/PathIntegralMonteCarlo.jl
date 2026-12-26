@@ -78,6 +78,7 @@ end
 is_exact_propagator(::InverseSquarePropagator) = true
 has_virial(::InverseSquarePropagator) = true
 has_pair_action_virial(::InverseSquarePropagator) = true
+has_pair_action_gradients(::InverseSquarePropagator) = true
 # g/r² is homogeneous of degree -2: a dilation of the link endpoints by a leaves the action a
 # function of τ/a², so the scaling and the τ derivative cancel and the link virial vanishes
 # (ADR 0072).
@@ -306,8 +307,10 @@ end
 
 # ρ/ρ₀ and, if `derivative`, ∂(ρ/ρ₀)/∂z of a link; 0 where the propagator vanishes: at
 # contact, and in one dimension on a link that crosses it.
-function inverse_square_ratio(U::InverseSquarePropagator, rr, rr′, dd, τ, λ, derivative::Bool)
-    γ = U.g / (2λ)
+inverse_square_ratio(U::InverseSquarePropagator, rr, rr′, dd, τ, λ, derivative::Bool) =
+    inverse_square_ratio(U, U.g / (2λ), rr, rr′, dd, τ, λ, derivative)
+
+function inverse_square_ratio(U::InverseSquarePropagator, γ::Float64, rr, rr′, dd, τ, λ, derivative::Bool)
     z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
     z > 0 || return 0.0, 0.0
     U.dim == 1 || return partial_wave_sum(U.dim, γ, z, spread, derivative)
@@ -317,6 +320,60 @@ function inverse_square_ratio(U::InverseSquarePropagator, rr, rr′, dd, τ, λ,
     A = sqrt(2π * z)
     dF = derivative ? A * (scaled_besseli(ν + 1, z) + ((ν + 0.5) / z - 1) * I) : 0.0
     return A * I, dF
+end
+
+# ρ/ρ₀, ∂(ρ/ρ₀)/∂z at fixed c and ∂(ρ/ρ₀)/∂c at fixed z of a link, for the gradients of the action
+# (docs/derivations.md §19.1). The c derivative of A e^{z(1 - c)} Σ_ℓ w_ℓ Q_ℓ(c) Ĩ_νℓ(z) is
+# A e^{z(1 - c)} (Σ_ℓ w_ℓ Q′_ℓ(c) Ĩ_νℓ(z) - z Σ_ℓ w_ℓ Q_ℓ(c) Ĩ_νℓ(z)); Q′_ℓ follows the recurrences of Q_ℓ
+# differentiated. In one dimension the ratio does not depend on c.
+function inverse_square_ratio_gradient(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    γ = U.g / (2λ)
+    z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
+    z > 0 || return 0.0, 0.0, 0.0
+    if U.dim == 1
+        F, dF = inverse_square_ratio(U, γ, rr, rr′, dd, τ, λ, true)
+        return F, dF, 0.0
+    end
+    dim = U.dim
+    μ = dim == 2 ? 0.0 : 0.5
+    c = clamp(1 - spread / z, -1.0, 1.0)
+    S, dS, Sc, magnitude = 0.0, 0.0, 0.0, 0.0
+    Q, Qprev, Qd, Qdprev = 1.0, 0.0, 0.0, 0.0   # Q_ℓ, Q_{ℓ-1}, Q′_ℓ and Q′_{ℓ-1}
+    ℓ = 0
+    while true
+        ν = sqrt((ℓ + μ)^2 + γ)
+        I, slope = scaled_besseli_slope(ν, z)
+        w = dim == 2 ? (ℓ == 0 ? 1.0 : 2.0) : 2ℓ + 1.0
+        S += w * Q * I
+        dS += w * Q * (slope / z + (1 - (μ + 0.5) / z - c) * I)
+        Sc += w * Qd * I
+        magnitude += w * I
+        ℓ + μ >= sqrt(z) && w * I <= 1.0e-17 * magnitude && break
+        if dim == 2
+            Qnext = ℓ == 0 ? c : 2c * Q - Qprev
+            Qdnext = ℓ == 0 ? 1.0 : 2Q + 2c * Qd - Qdprev
+        else
+            Qnext = ((2ℓ + 1) * c * Q - ℓ * Qprev) / (ℓ + 1)
+            Qdnext = ((2ℓ + 1) * (Q + c * Qd) - ℓ * Qdprev) / (ℓ + 1)
+        end
+        Q, Qprev, Qd, Qdprev = Qnext, Q, Qdnext, Qd
+        ℓ += 1
+    end
+    A = (dim == 2 ? 1.0 : sqrt(π / (2z))) * exp(spread)
+    return A * S, A * dS, A * (Sc - z * S)
+end
+
+# ∇ᵣu = A r + C r′ and ∇ᵣ′u = B r′ + C r with A = (z u_z - c u_c)/rr, B = (z u_z - c u_c)/rr′ and
+# C = u_c/√(rr rr′), u_z and u_c the logarithmic derivatives of ρ/ρ₀ in z at fixed c and in c at fixed z
+# (docs/derivations.md §19.1). 0 where the ratio is held at 1 (the action is constant there) or the link has zero weight.
+function pair_action_gradients(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    F, dF, dcF = inverse_square_ratio_gradient(U, rr, rr′, dd, τ, λ)
+    0 < F < 1 || return 0.0, 0.0, 0.0
+    z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
+    c = clamp(1 - spread / z, -1.0, 1.0)
+    uz, uc = dF / F, dcF / F
+    s = z * uz - c * uc
+    return s / rr, s / rr′, uc / sqrt(rr * rr′)
 end
 
 # The repulsion holds ρ/ρ₀ in [0, 1] (Feynman-Kac): a ratio rounded above 1 is 1, and one
@@ -334,4 +391,44 @@ function pair_action_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, �
     0 < F <= 1 || return 0.0
     z, _ = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
     return -(z / τ) * dF / F
+end
+
+# The parameter of `Parameter.Interaction` is the coupling g. It enters through γ = g/(2λ) in the
+# Bessel orders νℓ = √((ℓ + μ)² + γ), and the derivative of the order of Ĩ_ν(z) has no closed form
+# in Base. ∂_γ of ρ/ρ₀ and of its z derivative is the five-point central difference of
+# `inverse_square_ratio` at γ(1 ± 10⁻³) and γ(1 ± 2·10⁻³): truncation γ⁴ 10⁻¹² f⁽⁵⁾/30 and the
+# 5·10⁻¹⁵ of Ĩ_ν over the step, 10⁻¹¹ of the ratio for γ of order one (docs/derivations.md §33).
+const INVERSE_SQUARE_COUPLING_STEP = 1.0e-3
+
+function inverse_square_coupling_slopes(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    γ = U.g / (2λ)
+    h = INVERSE_SQUARE_COUPLING_STEP * γ
+    F₋₂, dF₋₂ = inverse_square_ratio(U, γ - 2h, rr, rr′, dd, τ, λ, true)
+    F₋₁, dF₋₁ = inverse_square_ratio(U, γ - h, rr, rr′, dd, τ, λ, true)
+    F₊₁, dF₊₁ = inverse_square_ratio(U, γ + h, rr, rr′, dd, τ, λ, true)
+    F₊₂, dF₊₂ = inverse_square_ratio(U, γ + 2h, rr, rr′, dd, τ, λ, true)
+    c = 1 / (12h * 2λ)     # ∂_g = ∂_γ/(2λ)
+    return c * (F₋₂ - 8F₋₁ + 8F₊₁ - F₊₂), c * (dF₋₂ - 8dF₋₁ + 8dF₊₁ - dF₊₂)
+end
+
+has_parameter_derivative(::InverseSquarePropagator) = true
+has_pair_action_mixed_derivative(::InverseSquarePropagator) = true
+has_pair_virial_parameter_derivative(::InverseSquarePropagator) = true   # the link virial is 0 for every g
+
+# ∂_g ln F = ∂_g F/F, 0 where the ratio is held at 1 or the link has zero weight (as `pair_action`).
+function pair_action_parameter_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    F, _ = inverse_square_ratio(U, rr, rr′, dd, τ, λ, false)
+    0 < F < 1 || return 0.0
+    dgF, _ = inverse_square_coupling_slopes(U, rr, rr′, dd, τ, λ)
+    return dgF / F
+end
+
+# ∂_g of `pair_action_derivative` = -(z/τ) ∂_z F/F: -(z/τ)(∂_g∂_z F/F - ∂_z F ∂_g F/F²), with z
+# independent of g.
+function pair_action_mixed_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    F, dF = inverse_square_ratio(U, rr, rr′, dd, τ, λ, true)
+    0 < F <= 1 || return 0.0
+    dgF, dgdF = inverse_square_coupling_slopes(U, rr, rr′, dd, τ, λ)
+    z, _ = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
+    return -(z / τ) * (dgdF / F - dF * dgF / F^2)
 end

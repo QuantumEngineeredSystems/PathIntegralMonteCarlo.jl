@@ -681,6 +681,7 @@ PrimitivePairInteraction(V::P; rmax::Real, cutoff::CutoffMode.T = CutoffMode.Har
     PrimitivePairInteraction(V, Float64(rmax), cutoff)
 
 has_bead_terms(::PrimitivePairInteraction) = true
+has_strength_parameter(::PrimitivePairInteraction) = true
 pair_cutoff(U::PrimitivePairInteraction) = U.rmax
 has_virial(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.ShiftedForce && has_gradient(U.potential)
 has_gradient(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.ShiftedForce && has_gradient(U.potential)
@@ -764,6 +765,7 @@ struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}} <: AbstractIntera
 end
 
 is_exact_propagator(::PairPotentialPropagator) = true
+has_strength_parameter(::PairPotentialPropagator) = true
 has_virial(::PairPotentialPropagator) = true
 has_pair_action_virial(::PairPotentialPropagator) = true
 has_pair_action_gradients(::PairPotentialPropagator) = true

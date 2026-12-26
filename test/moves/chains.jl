@@ -3,8 +3,25 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis
+using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
+
+# A log-ratio that is zero in exact arithmetic comes out as rounding noise of either sign, and
+# the sign differs between the host and a device (4.0e-18 against -2.4e-17 on the step that
+# parted two executors). The stream after the test must not depend on it.
+@testset "The acceptance test takes one uniform whatever the log-ratio" begin
+    for logratio in (4.0e-18, -2.4e-17, 0.0, 1.0, -1.0, Inf, -Inf, NaN)
+        a, b = Xoshiro(7), Xoshiro(7)
+        metropolis(a, logratio)
+        uniform(b)
+        @test uniform(a) == uniform(b)
+    end
+    @test metropolis(Xoshiro(7), Inf) && metropolis(Xoshiro(7), 4.0e-18)
+    @test !metropolis(Xoshiro(7), -Inf) && !metropolis(Xoshiro(7), NaN)
+    u = uniform(Xoshiro(7))
+    @test metropolis(Xoshiro(7), log(u) + 1.0e-9) && !metropolis(Xoshiro(7), log(u) - 1.0e-9)
+end
 
 @testset "Philox4x32-10 known-answer vectors of Random123" begin
     z = 0x00000000
@@ -40,6 +57,62 @@ end
     ntail = count(y -> abs(y) > 3.6541528853610092, x)
     @test 20 <= ntail <= 100
     @test all(i -> 1 <= rand(r, 1:3) <= 3, 1:100)
+end
+
+# A cell stream and a stream with a counter cell run the same draws: with the counter below 2^32
+# the words of the block of the latter are (n, 0, stream_lo, stream_hi), those of the former
+# (counter, c1, sweep, c3).
+function twin_streams()
+    ctr = Ref(UInt64(0))
+    p = PhiloxStream(0x00000000deadbeef, 0x0000000700000005, ctr)
+    c = CellStream((0xdeadbeef, 0x00000000), 0x00000000, 0x00000005, 0x00000007, 0x00000000)
+    return p, ctr, c
+end
+
+@testset "a CellStream draws what a PhiloxStream draws" begin
+    p, ctr, c = twin_streams()
+    @test isbitstype(typeof(c))
+    for _ in 1:2000
+        u, c = draw_uniform(c)
+        @test u == uniform(p)
+        z, c = draw_normal(c)
+        @test z == normal(p)
+        k, c = draw_image(c, 0.3, 4.0, 0.9)
+        @test k == first(draw_image(p, 0.3, 4.0, 0.9))
+        a, c = draw_metropolis(c, -0.4)
+        @test a == metropolis(p, -0.4)
+    end
+    # the streams stand at the same block
+    @test first(draw_uniform(c)) == uniform(p)
+
+    # the wedge and the tail of the ziggurat, reached on both streams: a normal that takes more
+    # than one block was rejected in the wedge or the tail, and one beyond ZIG_R is a tail deviate
+    p, ctr, c = twin_streams()
+    ndraw, nblocks_extra, ntail = 200_000, 0, 0
+    for _ in 1:ndraw
+        before = ctr[]
+        zp = normal(p)
+        nblocks_extra += Int(ctr[] - before) - 1
+        z, c = draw_normal(c)
+        @test z == zp
+        ntail += abs(z) > 3.6541528853610092
+    end
+    @test nblocks_extra > 1000
+    @test ntail > 30
+    @test first(draw_uniform(c)) == uniform(p)
+end
+
+# A stream that is a value must not be dropped: a draw through a function that returns only the
+# value would repeat itself, so those functions do not exist for it.
+@testset "a CellStream has no draw that drops its successor" begin
+    c = CellStream((0x01, 0x02), 0x03, 0x04, 0x05, 0x00)
+    @test_throws MethodError uniform(c)
+    @test_throws MethodError normal(c)
+    @test_throws MethodError metropolis(c, -0.5)
+    @test_throws MethodError rand(c)
+    @test_throws MethodError randn(c)
+    @test_throws MethodError rand(c, UInt64)
+    @test !(c isa AbstractRNG)
 end
 
 @testset "uniform and normal are rand and randn of a standard-library generator" begin
@@ -137,6 +210,24 @@ end
         estimate(E).mean
     end
     @test isapprox(energies[1], energies[2]; rtol = 1.0e-12)
+end
+
+# The partners of Permute within its cutoff (docs/derivations.md §6.1) on the workgroup kernel:
+# lane 1 collects them and the lanes reduce the sums, so the chain is that of the host loop. A
+# contact gas in a box of ten cells per side finds them through the cells; the chain at the
+# default cutoff is another one, which shows that the restricted set is in use.
+@testset "Permute partners within a cutoff: workgroup kernel equals the host loop" begin
+    function energy(executor, cutoff)
+        s = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 64, M = 8, β = 1.0, L = 16.0, seed = 209, cache_pairs = false)
+        r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff)); count = 2, executor)
+        E = ThermodynamicEnergy(s)
+        measure!(r, (E,); steps = 400, every = 10, executor)
+        return estimate(E).mean
+    end
+    host = KernelEx(HostLoop(); layout = ChainLast())
+    lanes = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
+    @test isapprox(energy(host, 1.5), energy(lanes, 1.5); rtol = 1.0e-12)
+    @test energy(host, 1.5) != energy(host, 6.0)
 end
 
 @testset "lanes_per_chain argument validation" begin

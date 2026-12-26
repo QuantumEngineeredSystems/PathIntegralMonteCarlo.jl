@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 Status: Accepted
-Related: `docs/derivations.md` §34
+Related: `docs/derivations.md` §35
 
 ## Context
 

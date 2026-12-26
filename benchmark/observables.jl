@@ -28,6 +28,7 @@ const OBSERVABLE_CASES = (
     (scenario = "CentroidVirialEnergy", workload = :takahashi_pair_N3_M8, pick = o -> o isa CentroidVirialEnergy, worm = false),
     (scenario = "Pressure", workload = :takahashi_box_N4_M10, pick = o -> o isa Pressure, worm = false),
     (scenario = "SpecificHeat", workload = :takahashi_box_N4_M10, pick = o -> o isa SpecificHeat, worm = false),
+    (scenario = "CentroidVirialEnergy, images", workload = :images_N3_M4, pick = o -> o isa CentroidVirialEnergy, worm = false),
     (scenario = "Density", workload = :lattice_N16_M100, pick = o -> o isa Density, worm = false),
     (scenario = "Density", workload = :takahashi_lattice_N16_M25, pick = o -> o isa Density, worm = false),
     (scenario = "Density", workload = :takahashi_pair_N3_M8, pick = o -> o isa Density, worm = false),

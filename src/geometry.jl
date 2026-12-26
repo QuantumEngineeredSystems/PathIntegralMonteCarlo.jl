@@ -27,6 +27,52 @@ both images are a minimum image.
 """
 @inline min_image(dx::Float64, L::Float64) = dx - L * round(dx * inv(L))
 
+"""
+The minimum-image separation `a - b` in a box of side `L`, as a vector: the argument of
+[`pair_gradient_vec`](@ref PathIntegralMonteCarlo.pair_gradient_vec), which keeps the force loops free of a
+buffer for it. The first three components are evaluated once, when it is built, and live in
+registers; a component beyond the third is evaluated when read.
+"""
+struct Separation{A <: AbstractVector{Float64}, B <: AbstractVector{Float64}} <: AbstractVector{Float64}
+    a::A
+    b::B
+    L::Float64
+    x::Float64
+    y::Float64
+    z::Float64
+end
+Base.@propagate_inbounds function Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, L::Float64)
+    n = length(a)
+    x = n >= 1 ? min_image(a[1] - b[1], L) : 0.0
+    y = n >= 2 ? min_image(a[2] - b[2], L) : 0.0
+    z = n >= 3 ? min_image(a[3] - b[3], L) : 0.0
+    return Separation(a, b, L, x, y, z)
+end
+Base.size(Δ::Separation) = size(Δ.a)
+Base.@propagate_inbounds Base.getindex(Δ::Separation, d::Int) = d == 1 ? Δ.x : d == 2 ? Δ.y : d == 3 ? Δ.z : min_image(Δ.a[d] - Δ.b[d], Δ.L)
+
+"""The squared length Σ_d Δ[d]² of a separation."""
+@inline function squared_norm(Δ::AbstractVector{Float64})
+    rr = 0.0
+    # bounds: eachindex of Δ
+    @inbounds for d in eachindex(Δ)
+        rr += Δ[d]^2
+    end
+    return rr
+end
+
+@inline function squared_norm(Δ::Separation)
+    n = length(Δ.a)
+    rr = n >= 1 ? Δ.x^2 : 0.0
+    n >= 2 && (rr += Δ.y^2)
+    n >= 3 && (rr += Δ.z^2)
+    for d in 4:n
+        # bounds: d ∈ 4:length(Δ.a), and Δ.b has the length of Δ.a
+        rr += @inbounds Δ[d]^2
+    end
+    return rr
+end
+
 """Squared minimum-image distance |x - y|² between two points of the box."""
 @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64)
     rr = 0.0
@@ -117,6 +163,95 @@ function matrix_squared_distances!(
         end
     end
     return nothing
+end
+
+# In-place ascending heapsort of `a[1:n]`: no recursion, no allocation and nothing that throws,
+# so that it compiles in a device kernel and under `juliac --trim=safe`, in O(n log n) worst case.
+function heapsort!(a::AbstractVector{Float64}, n::Int)
+    checkbounds(a, 1:n)
+    # bounds: every index below is in 1:n, the children 2i and 2i + 1 are tested against `last`
+    # before they are read, and the root and the last element are in 1:n by the check above
+    @inbounds begin
+        for root in (n ÷ 2):-1:1
+            sift_down!(a, root, n)
+        end
+        for last in n:-1:2
+            a[1], a[last] = a[last], a[1]
+            sift_down!(a, 1, last - 1)
+        end
+    end
+    return nothing
+end
+
+@inline function sift_down!(a::AbstractVector{Float64}, root::Int, last::Int)
+    # bounds: root ∈ 1:last and last ≤ length(a) (heapsort!), the children are tested against last
+    @inbounds begin
+        v = a[root]
+        child = 2 * root
+        while child <= last
+            child < last && a[child + 1] > a[child] && (child += 1)
+            a[child] > v || break
+            a[root] = a[child]
+            root = child
+            child = 2 * root
+        end
+        a[root] = v
+    end
+    return nothing
+end
+
+"""
+    sum_pair_squared_distances!(buf, x, n, L, dim)
+
+Sum of the squared minimum-image distances over the pairs p < q of the columns 1..n of the
+`dim × n` matrix `x` in a periodic box of side `L`, in O(dim n log n) and exact up to rounding
+(ADR 0123). The squared minimum-image distance is a sum over axes, and f(d) = (d - L round(d/L))²
+is L-periodic, so on one axis the sum is unchanged by a common shift of the coordinates. The
+coordinates are shifted to their circular mean and folded into [-L/2, L/2], which puts a cloud
+of small spread at the origin whatever its position and the seam of the box, so the sums below
+do not cancel; in sorted order a pair at distance d ∈ [0, L] has f = d² for d ≤ L/2 and
+(d - L)² beyond, and for each q the partners at d ≤ L/2 are a contiguous run that moves forward
+with q, so the sums over the partners follow from running sums of the coordinates and their
+squares. `buf` holds at least n entries and is overwritten.
+"""
+function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, L::Float64, dim::Int)
+    checkbounds(buf, 1:n)
+    checkbounds(x, 1:dim, 1:n)
+    invL, halfL = inv(L), L / 2
+    y = view(buf, 1:n)
+    total = 0.0
+    for d in 1:dim
+        sc = ss = 0.0
+        @inbounds for p in 1:n # bounds: checked above
+            sn, cs = sincos((2π * invL) * x[d, p])
+            ss += sn
+            sc += cs
+        end
+        ref = atan(ss, sc) * (L / 2π)
+        @inbounds for p in 1:n # bounds: checked above
+            y[p] = min_image_inv(x[d, p] - ref, L, invL)
+        end
+        heapsort!(y, n)
+        # the partners p < q at distance at most L/2 are lo:(q - 1), the others 1:(lo - 1)
+        lo = 1
+        s1w = s2w = s1f = s2f = 0.0
+        @inbounds for q in 1:n # bounds: q ∈ 1:n, lo ∈ 1:q, and y has n entries
+            yq = y[q]
+            while lo < q && yq - y[lo] > halfL
+                yl = y[lo]
+                s1w -= yl
+                s2w -= yl * yl
+                s1f += yl
+                s2f += yl * yl
+                lo += 1
+            end
+            u = yq - L
+            total += (q - lo) * yq * yq - 2 * yq * s1w + s2w + (lo - 1) * u * u - 2 * u * s1f + s2f
+            s1w += yq
+            s2w += yq * yq
+        end
+    end
+    return total
 end
 
 """
@@ -479,6 +614,47 @@ segment of its paths spans more than β, so its image sums are complete.
 end
 
 """
+The images of the links of a box of side `L` under the Gaussian exp(-c x²) of a link, with what the centroid virial
+needs of them: `radius`, the largest minimum-image coordinate difference for which the other images are left out
+(`images_vanish`; negative when even a vanishing difference has an image that weighs, in a box of less than
+√(IMAGES_VANISH / c) = √(2 IMAGES_VANISH) = 8.9 link widths, a link width being √(2λτ) = 1/√(2c)).
+"""
+struct LinkImages
+    L::Float64
+    c::Float64
+    radius::Float64
+end
+LinkImages(L::Float64, c::Float64) = LinkImages(L, c, (L - IMAGES_VANISH / (c * L)) / 2)
+
+# Whether the links of a configuration are typically shorter than `radius`: a coordinate of a thermal link has the
+# standard deviation 1/√(2c), and one beyond five of them (6·10⁻⁷) is rare enough that a pass which takes every link at
+# its minimum image is worth trying first.
+@inline typical_links_vanish(g::LinkImages) = g.radius > 5 / sqrt(2 * g.c)
+
+# Above this c L² the images of a link beyond n = ±1 weigh less than 2⁻⁵³ of its total, since their weight relative to
+# the nearest image is at most exp(-2 c L²).
+const NEAREST_IMAGES = 20.0
+
+"""
+Mean and variance of the unwrapped link `Δ + nL` over the images n of a minimum-image coordinate
+difference Δ, weighted by exp(-c (Δ + nL)²). Where `c L² ≥ 20` only n = -1, 0, 1 weigh and the
+moments are closed forms of the weights of n = ±1, each evaluated directly: a quotient of the two
+would be 0/0 where both underflow.
+"""
+@inline function image_link(g::LinkImages, Δ::Float64)
+    (; L, c) = g
+    if c * L^2 >= NEAREST_IMAGES
+        w₊ = exp(-c * (L^2 + 2L * Δ))
+        w₋ = exp(-c * (L^2 - 2L * Δ))
+        Z = 1 + w₊ + w₋
+        μ = (w₊ - w₋) / Z
+        return Δ + L * μ, L^2 * ((w₊ + w₋) / Z - μ^2)
+    end
+    m, second, _ = image_moments(Δ, L, c)
+    return m, max(second - m * m, 0.0)
+end
+
+"""
 First, second and fourth moments, ⟨Δ + nL⟩, ⟨(Δ + nL)²⟩ and ⟨(Δ + nL)⁴⟩, and the virial excess
 ⟨nL (Δ + nL)⟩ over the images n of a minimum-image coordinate difference Δ, weighted by the
 Gaussian exp(-c (Δ + nL)²). They are the mean displacement, squared length, the second moment
@@ -641,25 +817,30 @@ function free_walk!(rng::AbstractRNG, walk::AbstractMatrix{Float64}, L::Float64,
 end
 
 """
+    draw_image(rng, Δ, L, c) -> (n, rng′)
+
 The image n of a coordinate difference, drawn with probability proportional to
-exp(-c (Δ + nL)²). When the other images cannot change 1 + w (see `image_weight`) they
-could never be drawn either, and 0 is returned without consuming a random number.
+exp(-c (Δ + nL)²), and the generator after the draw: `rng` itself for a generator that
+advances in place, the successor of a [`CellStream`](@ref). When the other images cannot
+change 1 + w (see `image_weight`) they could never be drawn either, and 0 is returned
+without consuming a random number.
 """
-function draw_image(rng::AbstractRNG, Δ::Float64, L::Float64, c::Float64)
+@inline function draw_image(rng, Δ::Float64, L::Float64, c::Float64)
     others = image_weight(Δ, L, c)
-    others == 0.0 && return 0
-    u = uniform(rng) * (1 + others)
-    u <= 1 && return 0
+    others == 0.0 && return 0, rng
+    u0, rng = draw_uniform(rng)
+    u = u0 * (1 + others)
+    u <= 1 && return 0, rng
     acc = 1.0
     images = first_images(Δ, L, c)
     for n in 1:MAX_IMAGES
         acc += images.up
-        u <= acc && return n
+        u <= acc && return n, rng
         acc += images.down
-        u <= acc && return -n
+        u <= acc && return -n, rng
         images = next_images(images)
     end
-    return 0   # u beyond the rounded total
+    return 0, rng   # u beyond the rounded total
 end
 
 """
@@ -682,7 +863,7 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, L::Floa
     c = 1 / (4 * λ * τ * (npoints - 1))
     @inbounds for d in 1:dim
         Δ = min_image(bridge[d, npoints] - bridge[d, 1], L)
-        bridge[d, npoints] = bridge[d, 1] + Δ + L * draw_image(rng, Δ, L, c)
+        bridge[d, npoints] = bridge[d, 1] + Δ + L * first(draw_image(rng, Δ, L, c))
     end
     @inbounds for i in 2:(npoints - 1) # bounds: see above
         # K links remain from point i-1 to the end: mean ((K-1) xᵢ₋₁ + x_end)/K, variance 2λτ (K-1)/K
