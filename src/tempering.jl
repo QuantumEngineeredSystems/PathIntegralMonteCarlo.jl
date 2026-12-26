@@ -312,7 +312,7 @@ function swap_round!(t::Tempering)
         s_b, m_b = t.systems[i + 1], t.moves[i + 1]
         Δ = log_weight_difference(s_a, m_a, s_b, m_b)
         accepted = metropolis(t.rng, Δ)
-        record_swap!(t.stats, 1, i, acceptance_probability(Δ), accepted)
+        record_swap!(t.stats, 1, min(i + 1, K - 1), acceptance_probability(Δ), accepted)
         accepted && swap_configurations!(s_a, m_a, s_b, m_b)
     end
     t.even = !t.even
