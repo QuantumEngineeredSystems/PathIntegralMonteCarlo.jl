@@ -5,6 +5,9 @@
 using PathIntegralMonteCarlo, StrictMode, StrictModeTest, Test
 using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
 using Random: Xoshiro
+
+# Calls of an entry that may give the cells room before two in a row allocate nothing.
+const WARMUP_CALLS = 6
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 @testset "bridge sampler" begin
@@ -69,8 +72,15 @@ end
     measured() = measure!(s, moves, measurements; steps = 100, every = 10)
     ruled() = measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10)
     thermalising() = thermalise!(s, moves; steps = 100)
+    # a call may still give the cells room (`fit_cells!` allocates when it grows), so each entry is called until two
+    # calls in a row allocate nothing, within a small cap, and must then allocate nothing
     for entry in (measured, ruled, thermalising)
-        entry()
+        quiet = 0
+        for _ in 1:WARMUP_CALLS
+            quiet = (@allocated entry()) == 0 ? quiet + 1 : 0
+            quiet == 2 && break
+        end
+        @test quiet == 2
         @test (@allocated entry()) == 0
     end
 end
