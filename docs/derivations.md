@@ -3882,9 +3882,11 @@ segment, every factor proposes an independent event distance s_f:
    interval, where an end crosses r = r_max. The jump is read as the limit from inside the
    table, E(s_in⁺) and E(s_out⁻), which is the value of E at the boundary with the squared
    radii clipped to r_max². Evaluated at the point itself, rounding of r_⊥² + x² places the
-   end beyond r_max in about half the cases, where E = 0, and the upward jump (ΔE = E(s_in⁺) > 0
-   at the entry of a repulsive link, ΔE = -E(s_out⁻) > 0 at the exit of an attractive one) is
-   lost. Dropping the jump removes events, with the rate of the factor too small and a
+   end beyond r_max in 0.01 to 1.5 % of the reads in 1D and in about 9 % in 2D, where E = 0, and
+   the upward jump (ΔE = E(s_in⁺) > 0 at the entry of a repulsive link, ΔE = -E(s_out⁻) > 0 at
+   the exit of an attractive one) is lost. At a jump the event occurs with probability
+   1 - exp(-max(0, ΔE)), that is when the budget Exp(1) is at most ΔE, and otherwise the budget
+   falls by ΔE. Dropping the jump removes events, with the rate of the factor too small and a
    stationary distribution that has too many pairs inside the range of a repulsion, and too
    few inside that of an attraction.
 
@@ -3892,7 +3894,11 @@ When `CellList` is active, partner search sweeps cell slabs along v within the t
 interaction tube and stops as soon as the next slab's minimum possible longitudinal approach
 exceeds the current earliest event s*.
 
-**Validated by** `test/moves/event_chain.jl` and `test/quality/inference.jl`: exact finite-M
+**Validated by** `test/moves/event_chain_table_boundary.jl` (first-event survival of
+`pair_event_distance` against the exact survival, with the jumps at the entry and the exit,
+for a repulsive and an attractive `PairPotentialPropagator`, `ContactPropagator`, and a sampled 2D well against the exact
+finite-M mean square separation from the angular-momentum decomposition), `test/moves/event_chain.jl`
+and `test/quality/inference.jl`: exact finite-M
 stationarity with `EventChainDisplace` dominating the chain against `Displace` on 2D/3D
 hard-core bosons (including superfluid exchange cycles `PermutationCycles` and
 `WindingSuperfluidFraction`, and 3D `CellList` with `cache_pairs = false`), 2D

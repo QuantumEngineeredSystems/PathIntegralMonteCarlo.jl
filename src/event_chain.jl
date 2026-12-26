@@ -44,6 +44,12 @@ is_applicable(::EventChainDisplace, sector::Sector.T) = sector == Sector.Z
 tune!(::EventChainDisplace, ::System) = nothing
 
 # Precomputed per-move context (avoiding repeated O(1) root-finding inside partner loops).
+"""
+    ec_context(U::AbstractInteraction) -> (rmin, v_cut)
+
+Per-interaction constants that `pair_event_distance` reads: the radial minimum and the cutoff value of the
+tabulated primitive action of `AzizPotential`, `(0.0, 0.0)` for every other interaction.
+"""
 @inline ec_context(::AbstractInteraction) = (0.0, 0.0)
 @inline function ec_context(U::PrimitivePairInteraction{AzizPotential})
     rmin = aziz_rmin(U)
@@ -131,6 +137,16 @@ end
 # ---------------------------------------------------------------------------------------------
 # Exact event solvers by interaction type
 
+"""
+    pair_event_distance(U, s, p, q, α, dir, s_max, rng, scale, ctx) -> Float64
+
+Distance `s ≤ s_max` along the axis `α` in direction `dir` at which the first event between the worldlines of
+`p` and `q` occurs when `p` is displaced rigidly and `q` is held, `s_max` when none occurs. With
+`E_j(s) = -pair_action` of link `j` at displacement `s`, the survival `P(distance > s)` is
+`exp(-scale Σ_j V_j(s))` with `V_j` the positive variation of `E_j` on `[0, s]`, jumps included: a jump of `E_j`
+by `ΔE` is an event with probability `1 - exp(-max(0, ΔE))`. `ctx = ec_context(U)`. The event chain draws its
+budgets from `rng`.
+"""
 pair_event_distance(::NoInteraction, ::System, ::Int, ::Int, ::Int, ::Float64, ::Float64, ::Any, ::Float64, ::Tuple{Float64, Float64}) = Inf
 
 # ScaledInteraction: scales all energies and event rates by `U.scale`.
@@ -329,6 +345,7 @@ end
     return τ_scale * bead_term(U, r2)
 end
 
+
 # Solve E(x) = E_target on [x_lo, x_hi] where E(x) = τ_scale * bead_term(U, rperp2 + x^2) is
 # strictly monotone increasing on [x_lo, x_hi]. Uses safeguarded Newton-bisection.
 @inline function invert_monotone_prim(
@@ -496,21 +513,32 @@ end
     return s + 1, w, dw
 end
 
-# Exact value and ray derivative dE/ds = -du/ds for PairPotentialPropagator at (x0 + s, x1 + s). With
-# `boundary = true` the point is a limit from inside the table: at the entry and exit of the active
-# interval an end lies at r = rmax up to rounding, and the squared radii are clipped to rmax² so that
-# rounding cannot put the point beyond the table, where the action is 0 (the jump would be lost).
-@noinline function propagator_energy_and_deriv(
+# Exact value and ray derivative dE/ds = -du/ds for PairPotentialPropagator at (x0 + s, x1 + s).
+@inline function propagator_energy_and_deriv(
         U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
-        x::Float64, x′::Float64, dd::Float64, scale::Float64, boundary::Bool = false,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+    )
+    return propagator_energy_at(U, rperp0_2 + x * x, rperp1_2 + x′ * x′, x, x′, dd, scale)
+end
+
+# Energy E at a jump of the table, E(s_in⁺) at the entry and E(s_out⁻) at the exit of the active interval, the
+# limit from inside the table. There an end lies at r = rmax up to rounding, and the squared radii are clipped
+# to rmax² so that rounding cannot put the point beyond the table, where E = 0 and the jump would be lost.
+@inline function propagator_edge_energy(
+        U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+    )
+    rmax2 = U.grid.rmax2
+    E, _ = propagator_energy_at(U, min(rperp0_2 + x * x, rmax2), min(rperp1_2 + x′ * x′, rmax2), x, x′, dd, scale)
+    return E
+end
+
+# E and dE/ds at squared end radii rr, rr′ with the ray coordinates x, x′ of the ends.
+@noinline function propagator_energy_at(
+        U::PairPotentialPropagator, rr::Float64, rr′::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
     )
     g = U.grid
-    rr = rperp0_2 + x * x
-    rr′ = rperp1_2 + x′ * x′
-    if boundary
-        rr = min(rr, g.rmax2)
-        rr′ = min(rr′, g.rmax2)
-    end
     (inside_core(g, rr, rr′) || (U.dim == 1 && g.a > 0 && rr + rr′ < dd)) && return Inf, Inf
     beyond_table(g, rr, rr′) && return 0.0, 0.0
 
@@ -646,9 +674,10 @@ function propagator_interval_event(
         scale::Float64, rng, entered::Bool, exits::Bool,
     )
     g = U.grid
-    # 1. Upward jump at table entry s_a (from E = 0 outside to E(s_a^+) inside)
+    # 1. Upward jump at table entry s_a (from E = 0 outside to E(s_a^+) inside), ΔE = E(s_a^+): the event
+    #    occurs there with probability 1 - exp(-max(0, ΔE)), i.e. when the budget Exp(1) is at most ΔE
     if entered
-        E_in, _ = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale, true)
+        E_in = propagator_edge_energy(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale)
         if E_in > 0.0
             exp_budget(rng) <= E_in && return s_a
         end
@@ -775,11 +804,12 @@ function propagator_interval_event(
         end
     end
 
-    # 3. Upward jump at table exit s_b (from E(s_b^-) inside to E = 0 outside, for attractive tails)
+    # 3. Upward jump at table exit s_b (from E(s_b^-) inside to E = 0 outside, for attractive tails), ΔE = -E(s_b^-):
+    #    the event occurs there with probability 1 - exp(-max(0, ΔE)), i.e. when the budget Exp(1) is at most ΔE
     if exits
         x_end = x0_a + (s_b - s_a)
         x′_end = x1_a + (s_b - s_a)
-        E_out, _ = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale, true)
+        E_out = propagator_edge_energy(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale)
         if E_out < 0.0
             exp_budget(rng) <= -E_out && return s_b
         end
@@ -898,18 +928,28 @@ pair_event_distance(
 # 5. ContactPropagator (2D s-wave contact):
 #    Exact boundary jumps + exact Lewis-Shedler thinning with rigorous local bilinear bounds.
 
-# `boundary = true` reads the point as a limit from inside the table, as for `propagator_energy_and_deriv`.
-@noinline function contact_energy_and_deriv(
+@inline function contact_energy_and_deriv(
         U::ContactPropagator, rperp0_2::Float64, rperp1_2::Float64,
-        x::Float64, x′::Float64, dd::Float64, scale::Float64, boundary::Bool = false,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+    )
+    return contact_energy_at(U, rperp0_2 + x * x, rperp1_2 + x′ * x′, x, x′, dd, scale)
+end
+
+# Energy E at a jump of the table, the limit from inside it, as `propagator_edge_energy`.
+@inline function contact_edge_energy(
+        U::ContactPropagator, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+    )
+    rmax2 = U.grid.rmax2
+    E, _ = contact_energy_at(U, min(rperp0_2 + x * x, rmax2), min(rperp1_2 + x′ * x′, rmax2), x, x′, dd, scale)
+    return E
+end
+
+@noinline function contact_energy_at(
+        U::ContactPropagator, rr::Float64, rr′::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
     )
     g = U.grid
-    rr = rperp0_2 + x * x
-    rr′ = rperp1_2 + x′ * x′
-    if boundary
-        rr = min(rr, g.rmax2)
-        rr′ = min(rr′, g.rmax2)
-    end
     inside_core(g, rr, rr′) && return Inf, Inf
     beyond_table(g, rr, rr′) && return 0.0, 0.0
 
@@ -977,7 +1017,8 @@ function propagator_interval_event(
     rmax = sqrt(g.rmax2)
     s_hit = Inf
     if entered
-        E_in, _ = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale, true)
+        # event at the entry jump with probability 1 - exp(-max(0, E_in)), E_in = E(s_a⁺)
+        E_in = contact_edge_energy(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale)
         if E_in > 0.0 && exp_budget(rng) <= E_in
             s_hit = s_a
         end
@@ -1051,7 +1092,8 @@ function propagator_interval_event(
     if !isfinite(s_hit) && exits
         x_end = x0_a + (s_b - s_a)
         x′_end = x1_a + (s_b - s_a)
-        E_out, _ = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale, true)
+        # event at the exit jump with probability 1 - exp(-max(0, -E_out)), E_out = E(s_b⁻)
+        E_out = contact_edge_energy(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale)
         if E_out < 0.0 && exp_budget(rng) <= -E_out
             s_hit = s_b
         end

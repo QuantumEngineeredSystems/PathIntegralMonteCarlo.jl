@@ -1,59 +1,128 @@
-# The event chain on a tabulated pair propagator with a table that ends where the action is not zero
-# (`PairPotentialInteraction` with a potential of size V(rmax) ≠ 0), against the exact finite-M result of the
-# sampled weight. The table is the pair action inside r ≤ rmax and zero beyond, so the energy of a link jumps
-# where an end crosses rmax, and the chain must read each jump as the limit from inside the table
-# (docs/derivations.md §27). Two particles on a ring: the relative coordinate is one path of M beads on a ring
-# of side L, with the link weight of the free relative motion (diffusion 2λ) times exp(pair_action), so
-# Z = Tr T^M, the mean square separation is read from the diagonal of T^M and the energy is
-# -Tr(T^{M-1} ∂τT)/Z plus 1/(2β) of the free centre of mass (docs/derivations.md §27, test/helpers/transfer_matrix.jl
-# for the same construction with a primitive action). The attraction loses the jump at the exit of the table, the
-# repulsion the jump at its entry; the exit read at the boundary itself is lost by rounding about half of the time.
-using PathIntegralMonteCarlo, Test
-import PathIntegralMonteCarlo: pair_action, pair_action_derivative, prepare_interaction
+# The event chain at the jumps of a pair action that ends at its support: PairPotentialPropagator and
+# ContactPropagator hold the action inside r ≤ rmax and 0 beyond. A link energy that jumps there is read as the limit from inside the
+# support at both ends of the chord (docs/derivations.md §27); rounding of r⊥² + x² puts an end beyond rmax in
+# about 9 % of the reads in 2D and in 0.01 to 1.5 % in 1D, where the read would return 0 and lose the jump.
+#
+# (i) First-event survival of `pair_event_distance` for a fixed configuration and a ray against the exact
+# survival exp(-Σ_j V_j(s)), V_j the positive variation of the link energy E_j(s) on [0, s] with the jumps
+# included, on a fine grid. Entry and exit, barrier and well, both ends in one chord and the contact table
+# each have a case; every mismatch of order one in the budget of a jump
+# shows as a z score of the sampled survival in the tens.
+# (ii) One sampled case: an attractive well in 2D against the exact finite-M mean square separation from the
+# angular-momentum decomposition of the transfer operator (test/helpers/partial_waves.jl).
+using PathIntegralMonteCarlo, Test, Random, Statistics
+import PathIntegralMonteCarlo: pair_action, bead_term, prepare_interaction, pair_event_distance, ec_context
 include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "partial_waves.jl"))
 
-struct TruncatedGaussian <: PathIntegralMonteCarlo.AbstractPairPotential
-    g::Float64
-    s::Float64
+struct SquareWell <: PathIntegralMonteCarlo.AbstractPairPotential
+    V0::Float64
 end
-PathIntegralMonteCarlo.pair_potential(V::TruncatedGaussian, r::Float64) = V.g * exp(-r^2 / (2V.s^2))
+PathIntegralMonteCarlo.pair_potential(V::SquareWell, r::Float64) = V.V0
 
-const L, λ, β, M = 8.0, 0.5, 1.0, 4
+# Link energy E_j = -pair_action of the tabulated propagators, τ bead_term of the primitive action.
+table_energy(U, τ, λ) = (rr, rr′, dd) -> -pair_action(U, rr, rr′, dd, τ, λ)
+primitive_energy(U, τ, λ) = (rr, rr′, dd) -> τ * bead_term(U, rr)
 
-ring(x) = x - L * round(x / L)
-
-# Mean square separation per slice and energy of two distinguishable particles on the ring, from the grid of n
-# points of the relative coordinate; the error of the sums falls as 1/n², so grids of n and 2n are extrapolated.
-function relative_ring(U; n)
-    τ, D = β / M, 2λ
-    h = L / n
-    ρ = [(i - 0.5) * h for i in 1:n]
-    T, dT = zeros(n, n), zeros(n, n)
-    for j in 1:n, i in 1:n
-        Δ = ring(ρ[j] - ρ[i])
-        u = pair_action(U, ring(ρ[i])^2, ring(ρ[j])^2, Δ^2, τ, λ)
-        w = exp(-Δ^2 / (4D * τ)) / sqrt(4π * D * τ) * h * exp(u)
-        T[i, j] = w
-        dT[i, j] = w * (-1 / (2τ) + Δ^2 / (4D * τ^2) + (isfinite(u) ? pair_action_derivative(U, ring(ρ[i])^2, ring(ρ[j])^2, Δ^2, τ, λ) : 0.0))
+# Survival exp(-Σ_j V_j(s)) at `svals` along the ray (α, dir) of particle 1, on a grid of `npts` steps.
+# A value is flagged when a step of E_j exceeds `jump_tol` before it, i.e. the grid does not resolve it.
+function exact_survival(X, L, energy, α, dir, svals; npts = 1500, jump_tol = 0.005)
+    dim, M = size(X, 1), size(X, 2)
+    ring(x) = x - L * round(x / L)
+    V = zeros(length(svals))
+    unresolved = falses(length(svals))
+    grid = range(0.0, svals[end]; length = npts + 1)
+    for j in 1:M
+        j′ = j == M ? 1 : j + 1
+        dd = sum(abs2, ring(X[d, j′, 1] - X[d, j, 1]) - ring(X[d, j′, 2] - X[d, j, 2]) for d in 1:dim)
+        shift(d, t) = d == α ? dir * t : 0.0
+        E(t) = energy(
+            sum(ring(X[d, j, 1] - X[d, j, 2] + shift(d, t))^2 for d in 1:dim),
+            sum(ring(X[d, j′, 1] - X[d, j′, 2] + shift(d, t))^2 for d in 1:dim), dd,
+        )
+        previous, accumulated, k = E(0.0), 0.0, 1
+        for i in 1:npts
+            e = E(grid[i + 1])
+            step = e - previous
+            previous = e
+            while k <= length(svals) && svals[k] <= grid[i + 1] + 1.0e-12
+                V[k] += accumulated
+                step > jump_tol && (unresolved[k] = true)
+                k += 1
+            end
+            accumulated += isfinite(step) ? max(step, 0.0) : Inf  # a link inside the core never survives
+        end
+        while k <= length(svals)
+            V[k] += accumulated
+            k += 1
+        end
     end
-    P = T^(M - 1)
-    Z = sum(P .* transpose(T))
-    diagonal = [sum(P[i, :] .* T[:, i]) for i in 1:n]
-    return (; r2 = sum(diagonal .* ring.(ρ) .^ 2) / sum(diagonal), energy = -sum(P .* transpose(dT)) / Z + 1 / (2β))
+    return exp.(-V), unresolved
 end
 
-function exact_pair(U)
-    a, b = relative_ring(U; n = 400), relative_ring(U; n = 800)
-    return (; r2 = b.r2 + (b.r2 - a.r2) / 3, energy = b.energy + (b.energy - a.energy) / 3)
+# z scores of the sampled survival of `pair_event_distance` against the exact one, over `nsnap` configurations
+# of two particles drawn by `Displace` and kept when their closest beads are within `crit`.
+function survival_scores(spec, energy_of; L, β, λ, M = 4, nsnap, crit, smax, ndraw = 4000, seed = 1)
+    τ = β / M
+    U = prepare_interaction(spec, 2, τ, λ)
+    s = System(NoPotential(), U; N = 2, M, β, L, λ, dim = 2, seed, cache_pairs = false)
+    moves = (Displace(1.0; weight = 10), Reshape(3))
+    thermalise!(s, moves; steps = 2000)
+    rng = Xoshiro(seed + 1)
+    ctx = ec_context(U)
+    energy = energy_of(U, τ, λ)
+    ring(x) = x - L * round(x / L)
+    svals = smax .* [0.075, 0.15, 0.3, 0.5, 1.0]
+    z = Float64[]
+    snapshots = 0
+    while snapshots < nsnap
+        measure!(s, moves, (); steps = 30, every = 30)
+        X = copy(positions(s))
+        closest = minimum(hypot(ring(X[1, j, 1] - X[1, j, 2]), ring(X[2, j, 1] - X[2, j, 2])) for j in 1:M)
+        closest < crit || continue
+        snapshots += 1
+        for α in 1:2, dir in (-1.0, 1.0)
+            survival, unresolved = exact_survival(X, L, energy, α, dir, svals)
+            alive = zeros(Int, length(svals))
+            for _ in 1:ndraw
+                distance = pair_event_distance(U, s, 1, 2, α, dir, smax, rng, 1.0, ctx)
+                alive .+= distance .>= svals
+            end
+            for k in eachindex(svals)
+                p = survival[k]
+                (unresolved[k] || p < 1.0e-3 || p > 1 - 1.0e-3) && continue
+                push!(z, (alive[k] / ndraw - p) / sqrt(p * (1 - p) / ndraw))
+            end
+        end
+    end
+    return z
 end
 
-@testset "EventChainDisplace on a table that ends at a nonzero action: $name" for (name, g, seed) in (("attraction", -6.0, 71), ("repulsion", 6.0, 72))
-    U = prepare_interaction(PairPotentialInteraction(TruncatedGaussian(g, 1.0); rmax = 1.2, ngrid = 40, nsquare = 8), 1, β / M, λ)
-    exact = exact_pair(U)
-    s = System(NoPotential(), U; N = 2, M, β, L, λ, dim = 1, seed, cache_pairs = false)
-    moves = (EventChainDisplace(2.0; weight = 10), Reshape(3))
-    R, E = sample!(s, moves, (PairDistance(s), ThermodynamicEnergy(s)); steps = 2_000_000)
-    @test agrees(estimate(R), exact.r2)
-    @test agrees(estimate(E), exact.energy)
+# The scores are N(0, 1) when the sampler is exact; a lost or doubled jump moves the rms to 5 or more.
+function survives(z; minimum_count)
+    return length(z) >= minimum_count && sqrt(mean(abs2, z)) < 1.3 && maximum(abs, z) < 5.5
+end
+
+@testset "first-event survival at the jumps of the action" begin
+    well(V0) = PairPotentialInteraction(SquareWell(V0); rmax = 1.5, ngrid = 31, nangle = 16, nsquare = 8)
+    common = (; L = 6.0, β = 1.0, λ = 0.5, smax = 2.0)
+    # repulsion: entry jump at rmax, E(in) = V(rmax)-sized positive step
+    @test survives(survival_scores(well(3.0), table_energy; common..., nsnap = 40, crit = 1.8); minimum_count = 100)
+    # attraction: exit jump, and both ends of one chord on the table within a single move
+    @test survives(survival_scores(well(-3.0), table_energy; common..., nsnap = 40, crit = 1.8); minimum_count = 100)
+    # zero-range table of `ContactInteraction`
+    contact = ContactInteraction(2.0; rmax = 0.3, ngrid = 24)
+    @test survives(survival_scores(contact, table_energy; common..., nsnap = 120, crit = 0.36); minimum_count = 100)
+end
+
+@testset "EventChainDisplace on a 2D well that ends at a nonzero action" begin
+    par = (; rmax = 1.5, ngrid = 31, nangle = 16, L = 13.0, β = 1.0, M = 4, λ = 0.5)
+    spec = PairPotentialInteraction(SquareWell(-3.0); rmax = par.rmax, ngrid = par.ngrid, nangle = par.nangle, nsquare = 8)
+    U = prepare_interaction(spec, 2, par.β / par.M, par.λ)
+    exact = mean_square_separation(U; par...)
+    s = System(NoPotential(), U; N = 2, M = par.M, β = par.β, L = par.L, λ = par.λ, dim = 2, seed = 81, cache_pairs = false)
+    moves = (EventChainDisplace(3.0; weight = 10), Reshape(3))
+    R, = sample!(s, moves, (PairDistance(s),); steps = 200_000, every = 5)
+    @test agrees(estimate(R), exact)
 end
