@@ -339,8 +339,8 @@ batched(m::Reshape, layout::ChainLayout, R::Int) =
 @inline chain_move(m::Reshape, layout::ChainLayout, c::Int) =
     Reshape(chain_view(layout, m.slices, c), m.weight, m.target_low, m.target_high, m.scale, chain_view(m.stats, layout, c))
 
-batched(m::Permute, layout::ChainLayout, R::Int) = Permute(m.slices, m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, chain_view(m.stats, layout, c))
+batched(m::Permute, layout::ChainLayout, R::Int) = Permute(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
+@inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
 
 function batched(l::SectorLedger, layout::ChainLayout, R::Int)
     return SectorLedger(
@@ -368,8 +368,8 @@ end
 batched(m::AdvanceRecede, layout::ChainLayout, R::Int) = AdvanceRecede(m.slices, m.weight, batched(m.stats, layout, R))
 @inline chain_move(m::AdvanceRecede, layout::ChainLayout, c::Int) = AdvanceRecede(m.slices, m.weight, chain_view(m.stats, layout, c))
 
-batched(m::Swap, layout::ChainLayout, R::Int) = Swap(m.slices, m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::Swap, layout::ChainLayout, c::Int) = Swap(m.slices, m.weight, chain_view(m.stats, layout, c))
+batched(m::Swap, layout::ChainLayout, R::Int) = Swap(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
+@inline chain_move(m::Swap, layout::ChainLayout, c::Int) = Swap(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
 
 # The accumulator of a chain starts empty, with the levels of the accumulator it is made from.
 function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
