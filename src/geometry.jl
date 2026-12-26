@@ -724,25 +724,30 @@ function free_walk!(rng::AbstractRNG, walk::AbstractMatrix{Float64}, L::Float64,
 end
 
 """
+    draw_image(rng, Δ, L, c) -> (n, rng′)
+
 The image n of a coordinate difference, drawn with probability proportional to
-exp(-c (Δ + nL)²). When the other images cannot change 1 + w (see `image_weight`) they
-could never be drawn either, and 0 is returned without consuming a random number.
+exp(-c (Δ + nL)²), and the generator after the draw: `rng` itself for a generator that
+advances in place, the successor of a [`CellStream`](@ref). When the other images cannot
+change 1 + w (see `image_weight`) they could never be drawn either, and 0 is returned
+without consuming a random number.
 """
-function draw_image(rng::AbstractRNG, Δ::Float64, L::Float64, c::Float64)
+@inline function draw_image(rng, Δ::Float64, L::Float64, c::Float64)
     others = image_weight(Δ, L, c)
-    others == 0.0 && return 0
-    u = uniform(rng) * (1 + others)
-    u <= 1 && return 0
+    others == 0.0 && return 0, rng
+    u0, rng = draw_uniform(rng)
+    u = u0 * (1 + others)
+    u <= 1 && return 0, rng
     acc = 1.0
     images = first_images(Δ, L, c)
     for n in 1:MAX_IMAGES
         acc += images.up
-        u <= acc && return n
+        u <= acc && return n, rng
         acc += images.down
-        u <= acc && return -n
+        u <= acc && return -n, rng
         images = next_images(images)
     end
-    return 0   # u beyond the rounded total
+    return 0, rng   # u beyond the rounded total
 end
 
 """
@@ -765,7 +770,7 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, L::Floa
     c = 1 / (4 * λ * τ * (npoints - 1))
     @inbounds for d in 1:dim
         Δ = min_image(bridge[d, npoints] - bridge[d, 1], L)
-        bridge[d, npoints] = bridge[d, 1] + Δ + L * draw_image(rng, Δ, L, c)
+        bridge[d, npoints] = bridge[d, 1] + Δ + L * first(draw_image(rng, Δ, L, c))
     end
     @inbounds for i in 2:(npoints - 1) # bounds: see above
         # K links remain from point i-1 to the end: mean ((K-1) xᵢ₋₁ + x_end)/K, variance 2λτ (K-1)/K
