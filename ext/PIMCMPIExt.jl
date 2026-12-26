@@ -4,7 +4,7 @@
 module PIMCMPIExt
 
 using MPI: MPI
-using PathIntegralMonteCarlo: PathIntegralMonteCarlo, BinningAccumulator, HistogramAccumulator, MPIEx, ParameterDerivative, RatioAccumulator, SerialEx, Tempering, ThreadedEx, measure!, thermalise!
+using PathIntegralMonteCarlo: PathIntegralMonteCarlo, MPIEx, SerialEx, Tempering, ThreadedEx, measure!, thermalise!
 using Random: Xoshiro
 
 # ---------------------------------------------------------------------------------------------
@@ -37,75 +37,13 @@ function run_local_range(f::F, local_executor::PathIntegralMonteCarlo.AbstractEx
 end
 
 # ---------------------------------------------------------------------------------------------
-# Binary packing and gathering of observable accumulators
-
-function pack_accumulators!(io::IOBuffer, acc::BinningAccumulator)
-    write(io, acc.deviations, acc.squares, acc.counts, acc.pending, acc.sums)
-    return nothing
-end
-
-function unpack_accumulators!(io::IOBuffer, acc::BinningAccumulator)
-    read!(io, acc.deviations)
-    read!(io, acc.squares)
-    read!(io, acc.counts)
-    read!(io, acc.pending)
-    read!(io, acc.sums)
-    return nothing
-end
-
-function pack_accumulators!(io::IOBuffer, acc::RatioAccumulator)
-    pack_accumulators!(io, acc.numerator)
-    pack_accumulators!(io, acc.denominator)
-    pack_accumulators!(io, acc.sum)
-    return nothing
-end
-
-function unpack_accumulators!(io::IOBuffer, acc::RatioAccumulator)
-    unpack_accumulators!(io, acc.numerator)
-    unpack_accumulators!(io, acc.denominator)
-    unpack_accumulators!(io, acc.sum)
-    return nothing
-end
-
-function pack_accumulators!(io::IOBuffer, acc::HistogramAccumulator)
-    write(io, acc.numerators, acc.denominators, acc.state)
-    return nothing
-end
-
-function unpack_accumulators!(io::IOBuffer, acc::HistogramAccumulator)
-    read!(io, acc.numerators)
-    read!(io, acc.denominators)
-    read!(io, acc.state)
-    return nothing
-end
-
-pack_accumulators!(io::IOBuffer, d::ParameterDerivative) = (pack_accumulators!(io, d.moments); nothing)
-unpack_accumulators!(io::IOBuffer, d::ParameterDerivative) = (unpack_accumulators!(io, d.moments); nothing)
-pack_accumulators!(::IOBuffer, ::AbstractArray) = nothing
-pack_accumulators!(::IOBuffer, ::PathIntegralMonteCarlo.OpenClose) = nothing
-unpack_accumulators!(::IOBuffer, ::AbstractArray) = nothing
-unpack_accumulators!(::IOBuffer, ::PathIntegralMonteCarlo.OpenClose) = nothing
-
-@generated function pack_accumulators!(io::IOBuffer, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(pack_accumulators!(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
-        return nothing
-    end
-end
-
-@generated function unpack_accumulators!(io::IOBuffer, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(unpack_accumulators!(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
-        return nothing
-    end
-end
+# Gathering of observable accumulators: the parts travel as the observables of a state file do
+# (`write_obs_field`, `read_obs_field!`), the one definition of what an observable holds.
 
 function gather_observable_parts!(parts, local_range::UnitRange{Int}, comm::MPI.Comm)
     io = IOBuffer()
     for i in local_range
-        pack_accumulators!(io, parts[i])
+        PathIntegralMonteCarlo.write_obs_field(io, parts[i])
     end
     local_bytes = take!(io)
     counts = MPI.Allgather(Cint(length(local_bytes)), comm)
@@ -113,7 +51,7 @@ function gather_observable_parts!(parts, local_range::UnitRange{Int}, comm::MPI.
     MPI.Allgatherv!(local_bytes, MPI.VBuffer(recvbuf, counts), comm)
     rio = IOBuffer(recvbuf)
     for i in eachindex(parts)
-        unpack_accumulators!(rio, parts[i])
+        PathIntegralMonteCarlo.read_obs_field!(rio, parts[i])
     end
     return nothing
 end

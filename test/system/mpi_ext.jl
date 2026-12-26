@@ -5,10 +5,25 @@ using PathIntegralMonteCarlo, MPI, Test
 
 const WORKER_SCRIPT = raw"""
 using PathIntegralMonteCarlo, MPI, Test
-using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts
+using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, pool!
 include(joinpath(ARGS[1], "test", "helpers", "references.jl"))
 include(joinpath(ARGS[1], "test", "helpers", "calibration.jl"))
 include(joinpath(ARGS[1], "workloads", "workloads.jl"))
+
+# Each rank is a fresh process, so it checks the boundary before MPI.Init. The test worker cannot:
+# an earlier file on the same worker may have initialised MPI (Carlo's SingleScheduler calls MPI.Init).
+@testset "Boundary checks before MPI.Init" begin
+    @test !MPI.Initialized()
+    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
+    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
+    m = canonical_moves(s1)
+    r = Replicas(s1, m; count = 2)
+    @test_throws ArgumentError thermalise!(r; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+    @test_throws ArgumentError measure!(r, (ThermodynamicEnergy(s1),); steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+    t = Tempering([s1, s2], m)
+    @test_throws ArgumentError thermalise!(t; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+    @test_throws ArgumentError measure!(t, [(ThermodynamicEnergy(s1),), (ThermodynamicEnergy(s2),)]; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
+end
 
 MPI.Init()
 comm = MPI.COMM_WORLD
@@ -29,11 +44,13 @@ function read_out(f, o)
     end
 end
 
-function run_replicas_workload(build, executor; count, steps, seed = 5)
+function run_replicas_workload(build, executor; count, steps, seed = 5, calls = 1)
     s, moves, observables = build(; seed)
     r = Replicas(s, moves; count)
     thermalise!(r; steps, executor)
-    measure!(r, observables; steps, every = 5, executor)
+    for _ in 1:calls
+        measure!(r, observables; steps, every = 5, executor)
+    end
     return map(o -> (sample_count(o), read_out(estimate, o), read_out(distribution, o), read_out(replica_error, o)), observables)
 end
 
@@ -58,7 +75,17 @@ end
                 serial = run_replicas_workload(build, SerialEx(); count, steps = 200)
                 mpi_serial = run_replicas_workload(build, MPIEx(comm); count, steps = 200)
                 @test isequal(mpi_serial, serial)
+                # the gathered observables hold the chains of the replicas (a gather that drops them has no spread of the means)
+                @test mpi_serial[1][4] isa Float64 && mpi_serial[1][4] > 0
             end
+        end
+        # A second call goes on with the chain of the first, which the gather carries whole (its pending blocks):
+        # 200 samples a call leave odd counts at the coarse levels, so a chain that arrives without them changes the estimate
+        for count in (4, 6)
+            serial = run_replicas_workload(WORKLOADS[:pair_N2_M10], SerialEx(); count, steps = 1_000, calls = 2)
+            mpi = run_replicas_workload(WORKLOADS[:pair_N2_M10], MPIEx(comm); count, steps = 1_000, calls = 2)
+            @test isequal(mpi, serial)
+            @test mpi[1][4] isa Float64 && mpi[1][4] > 0
         end
         # Hybrid MPI + ThreadedEx per rank
         build = WORKLOADS[:pair_N2_M10]
@@ -113,6 +140,31 @@ end
         @test round_trip_rate(t) == round_trips(t) / rounds
     end
 
+    # The gather of a tempering run serialises the accumulator of the user whole, which can hold several chains: the chains of
+    # 10, 20 and 30 samples that the observables hold before the call arrive with the samples of the run, whichever rank
+    # measured them.
+    @testset "Tempering gather carries the chains of an accumulator" begin
+        M, dim, κ = 4, 2, 2.0
+        βs = [1.0, 1.5, 2.2, 3.2]
+        make(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
+        systems = [make(β, 400 + i) for (i, β) in enumerate(βs)]
+        t = Tempering(systems, [canonical_moves(s) for s in systems])
+        ex = MPIEx(comm)
+        thermalise!(t; steps = 500, swap_every = 5, executor = ex)
+        obs = [(; E = ThermodynamicEnergy(s)) for s in systems]
+        for (i, β) in enumerate(βs), j in 1:3
+            other = make(β, 500 + 10i + j)
+            pre = (; E = ThermodynamicEnergy(other))
+            measure!(Replicas(other, canonical_moves(other); count = 1), pre; steps = 100j, every = 10, executor = SerialEx())
+            pool!(obs[i], pre)
+        end
+        measure!(t, obs; steps = 500, swap_every = 5, every = 10, executor = ex)
+        for i in eachindex(βs)
+            @test sample_count(obs[i].E) == 10 + 20 + 30 + 50
+            @test replica_error(obs[i].E) > 0
+        end
+    end
+
     @testset "Tempering 4-point grand-canonical μ ladder" begin
         β, M, dim, cap = 1.0, 8, 2, 14
         μs = [0.2, 0.8, 1.4, 2.0]
@@ -160,19 +212,6 @@ MPI.Finalize()
     """
     cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $code`
     @test success(cmd)
-end
-
-@testset "Boundary checks before MPI.Init" begin
-    @test !MPI.Initialized()
-    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
-    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
-    m = canonical_moves(s1)
-    r = Replicas(s1, m; count = 2)
-    @test_throws ArgumentError thermalise!(r; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
-    @test_throws ArgumentError measure!(r, (ThermodynamicEnergy(s1),); steps = 10, executor = MPIEx(MPI.COMM_WORLD))
-    t = Tempering([s1, s2], m)
-    @test_throws ArgumentError thermalise!(t; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
-    @test_throws ArgumentError measure!(t, [(ThermodynamicEnergy(s1),), (ThermodynamicEnergy(s2),)]; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
 end
 
 @testset "MPIEx 4-rank execution" begin
