@@ -102,7 +102,16 @@ function check_moves_all(moves::Tuple, s::System)
     return check_moves_all(Base.tail(moves), s)
 end
 
-# The cumulative weights of `moves`, after the checks that `thermalise!` makes before it runs.
+"""
+    check_thermalise(s, moves::Tuple)
+
+The boundary checks of [`thermalise!`](@ref), without a step: `moves` must be non-empty, hold at most one
+[`OpenClose`](@ref), be defined for `s` (for example [`EventChainDisplace`](@ref) needs the bulk and the
+primitive action), act in the current sector, and change N when the ensemble is
+[`GrandCanonical`](@ref). Throws an `ArgumentError` otherwise and returns the cumulative weights of the
+moves. It specialises on the types of `s` and `moves` only through these checks, so a table of the
+combinations that the package refuses can be read from it without compiling a sweep.
+"""
 function check_thermalise(s::System, moves::Tuple)
     cumulative = cumulative_weights(moves)
     check_moves_all(moves, s)
