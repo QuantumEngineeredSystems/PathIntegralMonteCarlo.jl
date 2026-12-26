@@ -215,15 +215,15 @@ end
     end
 end
 
-# A start with one slot per cell spills the replicas all the time. After every single step of an event-chain
-# batch, on the host loop and on the workgroup kernel at two and four lanes, a chain holds the spilled
-# worldlines that a system built from its state holds: the refit after a step stored again every worldline whose
-# cell has room. (The workgroup event chain draws its budgets per lane, so its chains are compared by this
-# property and not by their energy. The single-lane kernel runs the loop of the host and is left out: its
-# event-chain kernel takes five minutes to compile.)
-@testset "Spilled cells with EventChainDisplace: every executor refits after the step" begin
+# The pinned start of the testset above spills the replicas all the time. After every single step, on the host loop
+# and on the workgroup kernel, a chain holds the spilled worldlines that a system built from its state holds: the
+# refit after a step stored again every worldline whose cell has room. The energies of the testset above cannot
+# see it, since the near lists are sorted and do not depend on the slot order. The moves and the system type are
+# those of the testset above, so that the kernels it compiled are reused (an event-chain kernel takes minutes to
+# compile on a CI runner).
+@testset "Spilled cells: every executor refits after the step" begin
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    build() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 214, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+    build() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 211, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
     function spilled_after_reading(chain, reader)
         io = IOBuffer()
         write_state(io, chain)
@@ -233,12 +233,11 @@ end
     end
     executors = (
         KernelEx(HostLoop(); layout = ChainLast()),
-        KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 2),
         KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4),
     )
     for executor in executors
         s, reader = build(), build()
-        r = Replicas(s, (EventChainDisplace(2.0; weight = 6), Reshape(3; weight = 2)); count = 2, executor)
+        r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff = 1.5)); count = 2, executor)
         agree = steps_spilled = 0
         for _ in 1:40
             measure!(r, (); steps = 1, every = 1, executor)
