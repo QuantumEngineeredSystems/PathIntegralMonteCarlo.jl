@@ -1,5 +1,5 @@
 # Level (i), (ii) and (iii) of KernelEx on the KernelAbstractions CPU backend with 1 lane per chain, in the composition
-# matrix (docs/architecture/decisions/0140-composition-matrix.md): the cells of `KERNEL_CELLS` run with their moves attempted,
+# matrix (docs/architecture/decisions/0142-composition-matrix.md): the cells of `KERNEL_CELLS` run with their moves attempted,
 # and the energy equals the energy of the same chain on KernelEx(HostLoop) (the package promises one chain on every backend
 # and at every lane count). Each distinct system and set of moves compiles its kernels, which is the cost of the file.
 include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))

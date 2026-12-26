@@ -1,4 +1,4 @@
-# Level (ii) of the composition matrix (docs/architecture/decisions/0140-composition-matrix.md): where a fast path is requested, a public
+# Level (ii) of the composition matrix (docs/architecture/decisions/0142-composition-matrix.md): where a fast path is requested, a public
 # counter shows that it ran. The cell list of the interactions of finite range is pinned (`CellPath.Cells`): the near
 # lists and the partners of the moves are answered by the cells and never by the scan, and the pair histogram too under the
 # primitive action. An interaction with no finite range answers every query by the scan; a row below states why,

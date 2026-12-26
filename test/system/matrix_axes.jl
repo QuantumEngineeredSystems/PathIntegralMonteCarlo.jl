@@ -1,4 +1,4 @@
-# The gate of the composition matrix (#326, docs/architecture/decisions/0140-composition-matrix.md): every
+# The gate of the composition matrix (#326, docs/architecture/decisions/0142-composition-matrix.md): every
 # exported type of the package is a member of an axis of the matrix, a product of one, or named in `NOT_AXIS`
 # with its reason, the enumerations have no instance that an axis does not use, and the tables of declared
 # refusals concern cells of the product. A new exported type that is in none of them fails here, so it cannot

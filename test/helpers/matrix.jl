@@ -1,6 +1,6 @@
 # The composition matrix (#326, epic F): the axes of the package, built from the types it exports,
 # the table of declared outcomes, and the covering design of the sampled levels. The files
-# system/matrix_*.jl run it; docs/architecture/decisions/0140-composition-matrix.md states the design.
+# system/matrix_*.jl run it; docs/architecture/decisions/0142-composition-matrix.md states the design.
 #
 # An axis is a tuple of members. A member is a NamedTuple that carries a constructor and the data of a
 # small system that holds it (`dim`, `L`, `β`, `λ`, `V`). The gate `system/matrix_axes.jl` takes every
