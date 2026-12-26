@@ -792,28 +792,35 @@ the slice weights c_j and c_{j+1}, -τ/2 (c_j U(r) + c_{j+1} U(r′)); every oth
 calls [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) directly.
 """
 @inline function slice_pair_action_at(s::System, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int)
-    if s.action isa Chin && coupled_forces(s)
+    return sum_terms(U -> slice_term_pair_action(s, U, rr, rr′, dd, τ, j), s.interaction)
+end
+# one term: the weights apply to a pair potential, whose force term couples the slice, and not to an exact propagator
+@inline function slice_term_pair_action(s::System, U::AbstractInteraction, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int)
+    if s.action isa Chin && coupled_forces(s.action, U)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
-        u1 = pair_action(s.interaction, rr, rr, 0.0, τ, s.λ)
-        u2 = pair_action(s.interaction, rr′, rr′, 0.0, τ, s.λ)
+        u1 = pair_action(U, rr, rr, 0.0, τ, s.λ)
+        u2 = pair_action(U, rr′, rr′, 0.0, τ, s.λ)
         return 0.5 * (c1 * u1 + c2 * u2)
     end
-    return pair_action(s.interaction, rr, rr′, dd, τ, s.λ)
+    return pair_action(U, rr, rr′, dd, τ, s.λ)
 end
 @inline slice_pair_action(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int) =
     slice_pair_action_at(s, rr, rr′, dd, s.τ, j)
 
 """∂/∂τ of [`slice_pair_action`](@ref) for [`ThermodynamicEnergy`](@ref)."""
 @inline function slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int)
-    if s.action isa Chin && coupled_forces(s)
+    return sum_terms(U -> slice_term_pair_action_derivative(s, U, rr, rr′, dd, j), s.interaction)
+end
+@inline function slice_term_pair_action_derivative(s::System, U::AbstractInteraction, rr::Float64, rr′::Float64, dd::Float64, j::Int)
+    if s.action isa Chin && coupled_forces(s.action, U)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
-        du1 = pair_action_derivative(s.interaction, rr, rr, 0.0, s.τ, s.λ)
-        du2 = pair_action_derivative(s.interaction, rr′, rr′, 0.0, s.τ, s.λ)
+        du1 = pair_action_derivative(U, rr, rr, 0.0, s.τ, s.λ)
+        du2 = pair_action_derivative(U, rr′, rr′, 0.0, s.τ, s.λ)
         return 0.5 * (c1 * du1 + c2 * du2)
     end
-    return pair_action_derivative(s.interaction, rr, rr′, dd, s.τ, s.λ)
+    return pair_action_derivative(U, rr, rr′, dd, s.τ, s.λ)
 end
 
 @inline function slice_bead_pair_action_at(s::System, g::Float64, g′::Float64, τ::Float64, j::Int)

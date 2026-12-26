@@ -29,6 +29,8 @@ PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead 
 
 # Pair-link ∂_θ u with Chin slice weights c_j, c_{j+1} when coupled forces apply.
 @inline function slice_pair_action_parameter_derivative(s::System, rr::Float64, rr′, dd::Float64, j::Int)
+    # the weight of a sum is linear in its common strength: the derivative is the pair action itself
+    summed(s.interaction) && return slice_pair_action(s, rr, rr′, dd, j)
     if s.action isa Chin && coupled_forces(s)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
@@ -41,6 +43,7 @@ end
 
 # Pair-link ∂_τ ∂_θ u with Chin slice weights c_j, c_{j+1} when coupled forces apply.
 @inline function slice_pair_action_mixed_derivative(s::System, rr::Float64, rr′, dd::Float64, j::Int)
+    summed(s.interaction) && return slice_pair_action_derivative(s, rr, rr′, dd, j)
     if s.action isa Chin && coupled_forces(s)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
@@ -416,6 +419,8 @@ end
 
 function add_pair_virial_derivatives(s::System, p::Int, q::Int, total::Float64)
     U = s.interaction
+    # linear in the common strength of a sum: the derivative of the virial of a pair is the virial itself
+    summed(U) && return add_pair_virials(s, p, q, total)
     if has_pair_action_virial(U)
         @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
             p′, j′ = successor(s, p, j)
@@ -663,6 +668,7 @@ function add_centroid_pair_virial_derivatives(s::System, delta::AbstractArray{Fl
     U, M, dim, L, τ, λ = s.interaction, s.M, s.dim, s.L, s.τ, s.λ
     invL = inv(L)
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
+    summed(U) && return add_centroid_pair_virials(s, delta, p, q, total)
     if has_pair_action_gradients(U) && has_linear_parameter_derivative(U)
         U_base, factor = derivative_interaction(U)
         acc = 0.0

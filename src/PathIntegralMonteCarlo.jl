@@ -25,7 +25,7 @@ using SpecialFunctions: besselj0, bessely0
 export System, nparticles, nslices, positions, permutation, timestep, rng_seed, Sector, sector
 export worm_head, worm_tail, worm_gap
 export NoPotential, HarmonicTrap, OpticalLattice, lattice_angles, StandingWaves
-export NoInteraction, HarmonicInteraction, ContactInteraction, LiebLinigerInteraction, HardRodInteraction, InverseSquareInteraction, ScaledInteraction
+export NoInteraction, HarmonicInteraction, ContactInteraction, LiebLinigerInteraction, HardRodInteraction, InverseSquareInteraction, ScaledInteraction, InteractionSum
 export AzizPotential, HardCorePotential, TabulatedPairPotential, read_lammps_table, PairPotentialInteraction, PrimitivePairInteraction, CutoffMode
 export EwaldCoulombInteraction, EwaldDipolarInteraction
 export Primitive, TakahashiImada, Chin
@@ -53,7 +53,7 @@ public potential, virial, potential_and_gradient!, hessian!, has_gradient, has_h
 public pair_action, pair_action_derivative, has_bead_terms, bead_term, bead_pair_action, bead_pair_action_derivative, is_anisotropic, bead_term_vec, has_vector_gradient, pair_value_and_gradient_vec, interaction_self_energy, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, is_exact_propagator, prepare_interaction, ContactPropagator, InverseSquarePropagator, EwaldCoulomb, EwaldDipolar, scaled_besseli, scaled_besseli_slope
 public AbstractPairPotential, pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius, PairPotentialPropagator
 public measure_sweeps!, thermalise_sweeps!, default_slots
-public pair_gradient_vec, has_force_gradient, has_vector_gradient_parameter_derivative, pair_value_and_gradient_vec_parameter_derivative, has_unbounded_attraction
+public interaction_terms, pair_gradient_vec, has_force_gradient, has_vector_gradient_parameter_derivative, pair_value_and_gradient_vec_parameter_derivative, has_unbounded_attraction
 public pair_event_distance
 public cell_window, query_paths, reset_query_paths!, CellPath, QueryKind, near_worldlines, partner_candidates, slab_candidates, cells_ready, spilled_worldlines, slice_weights, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
 public Plan, Solo, attempt!, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, worm_state
@@ -72,6 +72,7 @@ include("interactions.jl")
 include("inverse_square.jl")
 include("pair_potentials.jl")
 include("ewald.jl")
+include("interaction_sum.jl")
 include("actions.jl")
 include("system.jl")
 include("pruning.jl")

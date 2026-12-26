@@ -561,8 +561,10 @@ function link_image_sums(s::System)
     return square, excess, spread
 end
 
-function add_pair_virials(s::System, p::Int, q::Int, total::Float64)
-    U = s.interaction
+add_pair_virials(s::System, p::Int, q::Int, total::Float64) =
+    fold_terms((acc, U) -> add_pair_virials(s, U, p, q, acc), total, s.interaction)
+
+function add_pair_virials(s::System, U::AbstractInteraction, p::Int, q::Int, total::Float64)
     # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
     if has_pair_action_virial(U)
         @inbounds for j in 1:s.M
@@ -823,6 +825,11 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_term(
     end
     return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
 end
+
+Base.@propagate_inbounds @inline centroid_pair_virial_term(
+    S::InteractionSum, r::AbstractArray{Float64, 3}, next::AbstractVector{Int}, delta::AbstractArray{Float64, 3},
+    p::Int, q::Int, j::Int, M::Int, dim::Int, L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
+) = term_sum(t -> centroid_pair_virial_term(t, r, next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), S.terms)
 
 function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
     U, M, dim, L, τ, λ = s.interaction, s.M, s.dim, s.L, s.τ, s.λ

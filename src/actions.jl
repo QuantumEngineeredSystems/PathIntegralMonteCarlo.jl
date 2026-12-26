@@ -136,6 +136,7 @@ end
 
 # What the total force of a fourth-order action needs of the interaction: the pair gradient, and for
 # an anisotropic interaction an even potential, U(-Δ) = U(Δ), which the forces assume.
+check_force_term(name::String, S::InteractionSum) = (map(t -> check_force_term(name, t), S.terms); nothing)
 function check_force_term(name::String, U::AbstractInteraction)
     is_exact_propagator(U) && return nothing
     if is_anisotropic(U) && core_radius(U) > 0.0
@@ -167,8 +168,8 @@ term per bead. Resolved from the types, so that every other combination compiles
 had without the force term.
 """
 coupled_forces(::Primitive, ::AbstractInteraction) = false
-coupled_forces(::Chin, U::AbstractInteraction) = !is_exact_propagator(U)
-coupled_forces(::TakahashiImada, U::AbstractInteraction) = !is_exact_propagator(U)
+coupled_forces(::Chin, U::AbstractInteraction) = has_potential_terms(U)
+coupled_forces(::TakahashiImada, U::AbstractInteraction) = has_potential_terms(U)
 
 """
 Throw an `ArgumentError` when the virial estimator of `action` cannot be evaluated for the

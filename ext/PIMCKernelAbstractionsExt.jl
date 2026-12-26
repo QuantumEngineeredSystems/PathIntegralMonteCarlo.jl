@@ -24,6 +24,7 @@ Adapt.@adapt_structure StandingWaves
 Adapt.@adapt_structure ContactPropagator
 Adapt.@adapt_structure PairPotentialPropagator
 Adapt.@adapt_structure ScaledInteraction
+Adapt.@adapt_structure PathIntegralMonteCarlo.InteractionSum
 Adapt.@adapt_structure TabulatedPairPotential
 Adapt.@adapt_structure PrimitivePairInteraction
 Adapt.@adapt_structure PathIntegralMonteCarlo.EwaldCoulomb
