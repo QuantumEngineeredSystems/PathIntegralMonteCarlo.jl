@@ -40,7 +40,7 @@ function ideal_torus(seed; cell_slots = 0, U = ZeroRangeInteraction(0.8))
     return System(NoPotential(), U; N, M, β, L, dim = 2, λ, seed, cache_pairs = false, initial_extent = L / 2, cell_slots, cell_path = CellPath.Cells)
 end
 
-function run_energy(s, moves; steps = 400_000)
+function run_energy(s, moves; steps = 100_000)
     E = ThermodynamicEnergy(s)
     thermalise!(s, moves; steps = 20_000)
     reset_query_paths!(s)
@@ -52,6 +52,12 @@ end
 # a spilled worldline sent them to the scan
 ran_on_cells(q) = q.cells > 0 && q.cells > 10 * q.scan
 
+# The cycles of the ideal gas relax slowly, and a longer segment (7 of the 8 slices) with a cutoff of two
+# cells exchanges far more: the energy has the error of 400 000 steps of the shorter segment (0.9) after
+# 100 000 steps.
+const PERMUTE_MOVES = (Displace(1.0; weight = 2), Permute(7; weight = 6, cutoff = 2.0), Reshape(5))
+const EC_MOVES = (EventChainDisplace(2.0; weight = 2), Permute(7; weight = 12, cutoff = 2.0), Reshape(5))
+
 const SCALED = ScaledInteraction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24), 0.0)
 
 @testset "Permute, Swap and the event chain with the cells pinned leave the exact distribution invariant" begin
@@ -59,7 +65,7 @@ const SCALED = ScaledInteraction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24)
     @testset "Permute" begin
         s = ideal_torus(61)
         @test cells_ready(s)
-        E = run_energy(s, (Displace(1.0; weight = 2), Permute(5; weight = 6, cutoff = 1.0), Reshape(5)))
+        E = run_energy(s, PERMUTE_MOVES)
         q = query_paths(s)
         @test ran_on_cells(q.near) && ran_on_cells(q.partner)
         @test agrees(estimate(E), exact)
@@ -67,7 +73,7 @@ const SCALED = ScaledInteraction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24)
     @testset "Swap" begin
         s = ideal_torus(62)
         # no Permute: permutations change only through the worm
-        E = run_energy(s, (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(3), Swap(4; weight = 4), Reshape(5), Displace(1.0)))
+        E = run_energy(s, (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(3), Swap(4; weight = 4), Reshape(5), Displace(1.0)); steps = 400_000)
         q = query_paths(s)
         @test ran_on_cells(q.near) && ran_on_cells(q.partner)
         @test agrees(estimate(E), exact)
@@ -77,7 +83,7 @@ const SCALED = ScaledInteraction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24)
     @testset "EventChainDisplace" begin
         s = ideal_torus(63; U = SCALED)
         @test cells_ready(s)
-        E = run_energy(s, (EventChainDisplace(2.0; weight = 4), Permute(5; weight = 6, cutoff = 1.0), Reshape(5)))
+        E = run_energy(s, EC_MOVES)
         q = query_paths(s)
         @test ran_on_cells(q.slab) && ran_on_cells(q.partner)
         @test agrees(estimate(E), exact)
@@ -85,16 +91,13 @@ const SCALED = ScaledInteraction(ContactInteraction(2.0; rmax = 0.8, ngrid = 24)
     # two pinned slots per cell spill worldlines from their cells now and then (mean occupancy 0.25): the
     # queries then scan, and the distribution is the same
     @testset "Permute and the event chain with spilled worldlines" begin
-        for (moves, U) in (
-                ((Displace(1.0; weight = 2), Permute(5; weight = 6, cutoff = 1.0), Reshape(5)), ZeroRangeInteraction(0.8)),
-                ((EventChainDisplace(2.0; weight = 4), Permute(5; weight = 6, cutoff = 1.0), Reshape(5)), SCALED),
-            )
+        for (moves, U) in ((PERMUTE_MOVES, ZeroRangeInteraction(0.8)), (EC_MOVES, SCALED))
             s = ideal_torus(64; cell_slots = 2, U)
             E = ThermodynamicEnergy(s)
             thermalise!(s, moves; steps = 20_000)
             reset_query_paths!(s)
             spilled = 0
-            for _ in 1:10_000
+            for _ in 1:2_500
                 measure!(s, moves, (E,); steps = 40, every = 10)
                 spilled += spilled_worldlines(s) > 0
             end

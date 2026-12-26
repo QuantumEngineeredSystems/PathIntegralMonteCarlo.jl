@@ -5,7 +5,8 @@
 # time, and their statistics are compared with a chain that always has room, for the event chain
 # and for Displace.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: cells_ready, spilled_worldlines, prepare_interaction, CellPath, query_paths, reset_query_paths!
+include(joinpath(@__DIR__, "..", "helpers", "replicas.jl"))
+using PathIntegralMonteCarlo: cells_ready, prepare_interaction, CellPath, query_paths, reset_query_paths!
 
 const U_HC2 = prepare_interaction(
     PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
@@ -30,39 +31,44 @@ function closest_pair(s, L)
     return sqrt(d2)
 end
 
-# `chunks` calls of 10 steps each; returns the observables and the number of calls that ended
-# with spilled worldlines.
-function chunked_run(s, moves; chunks = 6_000)
-    thermalise!(s, moves; steps = 3_000)
+# `chunks` calls of `steps` steps each after `thermalisation` steps; returns the mean energy and
+# pair distance and the closest approach.
+function chunked_run(s, moves; chunks, steps, thermalisation = 1_000)
+    thermalise!(s, moves; steps = thermalisation)
     reset_query_paths!(s)
     o = (E = ThermodynamicEnergy(s), R = PairDistance(s))
-    spilled, closest = 0, Inf
+    closest = Inf
     for _ in 1:chunks
-        measure!(s, moves, o; steps = 10, every = 10)
-        spilled += spilled_worldlines(s) > 0
+        measure!(s, moves, o; steps, every = 10)
         closest = min(closest, closest_pair(s, 9.0))
     end
-    return o, spilled, closest
+    return [estimate(o.E).mean, estimate(o.R).mean], closest
 end
+
+# The errors come from the scatter of `CHAINS` independent chains, not from blocking: at this length
+# the blocked error of the energy is about 30 % too small (issue #364). The energy of the chains
+# differs by 15 between hard cores and none, and the difference below has an error of 1.6 (5 errors
+# are 53 % of that effect); the pair distance differs by 0.37 with an error of 0.0045 (6 %).
+const CHAINS = 8
 
 @testset "Chains that spill worldlines from their cells keep their statistics" begin
     ref_moves = (Displace(0.8; weight = 8), Reshape(2; weight = 2))
-    ref, _, _ = chunked_run(make(301, 0), ref_moves)
-    for moves in ((EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 2)), ref_moves)
-        tight = make(402, 3)
-        @test cells_ready(tight)
-        got, spilled, closest = chunked_run(tight, moves)
-        @test closest >= 0.3   # the hard core was never overlapped
-        @test PathIntegralMonteCarlo.check_invariants(tight)
-        @test spilled > 0
-        # the pinned cells answered while every worldline fitted, and the scan answered the rest; the event
-        # chain reads the slabs, Displace the near lists
-        q = query_paths(tight)
-        @test q.near.cells > 0 && q.near.scan > 0
-        moves[1] isa EventChainDisplace && @test q.slab.cells > 0 && q.slab.scan > 0
-        for k in keys(ref)
-            er, eg = estimate(ref[k]), estimate(got[k])
-            @test abs(er.mean - eg.mean) / hypot(er.error, eg.error) < 3.5
+    ref = reduce(vcat, [permutedims(first(chunked_run(make(300 + k, 0), ref_moves; chunks = 75, steps = 200))) for k in 1:CHAINS])
+    # the event chain costs ten times a Displace sweep: it runs 60 steps per call against 200 of the Displace chain
+    for (moves, steps) in (((EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 2)), 60), (ref_moves, 200))
+        runs = map(1:CHAINS) do k
+            tight = make(400 + k, 3)
+            @test cells_ready(tight)
+            means, closest = chunked_run(tight, moves; chunks = 75, steps)
+            @test closest >= 0.3   # the hard core was never overlapped
+            @test PathIntegralMonteCarlo.check_invariants(tight)
+            # the pinned cells answered while every worldline fitted, and the scan answered the rest, so the
+            # chain spilled; the event chain reads the slabs, Displace the near lists
+            q = query_paths(tight)
+            @test q.near.cells > 0 && q.near.scan > 0
+            moves[1] isa EventChainDisplace && @test q.slab.cells > 0 && q.slab.scan > 0
+            return permutedims(means)
         end
+        @test vanishes(ref .- reduce(vcat, runs); nσ = 3.5)
     end
 end
