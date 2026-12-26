@@ -5,10 +5,10 @@
 # samples with Richardson-extrapolated central differences (helpers/derivative_check.jl states the
 # tolerance).
 #
-# The configuration of a cell is arranged, not drawn: a few hundred steps of the worm moves give a
-# typical one with at least two particles and a cycle longer than one, and then the worldlines are laid
-# side by side at the distance `offset` of the interaction, so that every pair is inside its range (and
-# a hard core is nearly in contact). The test asserts these properties of every cell.
+# The configuration of a cell is arranged, not drawn: a Brownian worldline with an exchange cycle of two particles
+# (`brownian_start!`), and then the worldlines are laid side by side at the distance `offset` of the interaction, so
+# that every pair is inside its range (and a hard core is nearly in contact). The test asserts these properties of
+# every cell.
 #
 # A cell either passes, or is refused by the package at an `ArgumentError` whose message is listed in
 # `REFUSALS` with the reason, or fails. A refusal is `physical` where the quantity is not defined for the
@@ -32,6 +32,10 @@
 # - A move's log ratio is not checked: the moves fuse proposal, ratio and decision in `attempt!`
 #   (ADR 0130 states what the move protocol would have to expose).
 using PathIntegralMonteCarlo, Test
+using Random: Random
+# The cost of this file is compilation, once per type of system of a cell. The code of the file itself does not
+# need optimising.
+Base.Experimental.@optlevel 0
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!, prepare_interaction, cloud_size,
     observable_sample_and_derivative, action_parameter_derivative, torus_log_propagator
 include(joinpath(@__DIR__, "..", "helpers", "derivative_check.jl"))
@@ -251,28 +255,31 @@ function lay_side_by_side!(s, offset, core)
     return s
 end
 
-# One configuration of the cell in the Z sector, with two to four particles (the first seed that gives
-# them) and a cycle longer than one, its worldlines laid side by side at the `offset` of the interaction, so
-# that every pair is inside its range. Where no seed gives a cycle (exchange is rare in a dilute box or a wide trap)
-# a configuration without one is taken, and the default run asserts that its cells have one. The caches are refreshed by copying the configuration into a fresh
-# system. The tuned worm moves of the thermalisation are returned with it.
-function arranged_system(spec, pot, action, ensemble, L)
-    for want_cycle in (get(spec, :exchange, true), false), seed in 17:200
-        s = build(spec, pot, action, ensemble, L; seed)
-        moves = worm_moves(s)
-        try
-            thermalise!(s, moves; steps = 400)
-            to_sector!(s, moves, Sector.Z)
-        catch err
-            err isa ArgumentError || rethrow(err)
-            continue   # the sector weight of OpenClose has not settled in this run
-        end
-        2 <= nparticles(s) <= 4 || continue
-        !want_cycle || cycle_count(s) < nparticles(s) || continue
-        lay_side_by_side!(s, spec.offset, get(spec, :core, 0.0))
-        return copy_configuration!(build(spec, pot, action, ensemble, L), s), moves
+# The configuration of `t` before the layout: worldline 1 is a Brownian path with the steps √(2λτ) of a free link, the
+# others are placeholders that `lay_side_by_side!` overwrites, and the permutation is one exchange cycle of particles 1
+# and 2 (none for impenetrable rods, which have no exchange cycle that the moves reach). Nothing of the cell is
+# thermalised: the layout fixes the separations, the permutation and the shape of the worldlines, so that the
+# compiled moves of the cell are not needed for it (the configuration of a cell is a point of the check, not a sample).
+function brownian_start!(t, spec, seed)
+    rng, n = Random.Xoshiro(seed), nparticles(t)
+    x = zeros(spec.dim, M_CELL, n)
+    σ = sqrt(2 * spec.λ * timestep(t))
+    for j in 2:M_CELL, a in 1:spec.dim
+        x[a, j, 1] = x[a, j - 1, 1] + σ * randn(rng)
     end
-    throw(ArgumentError("no arrangement: no seed gives two to four particles for $(spec.name) in this cell"))
+    next = collect(1:n)
+    get(spec, :exchange, true) && n >= 2 && ((next[1], next[2]) = (2, 1))
+    return copy_configuration!(t, x, next)
+end
+
+# One configuration of the cell in the Z sector, with a cycle longer than one, its worldlines laid side by side at the
+# `offset` of the interaction, so that every pair is inside its range. The caches are refreshed by copying the
+# configuration into a fresh system. The moves of the cell are returned with it.
+function arranged_system(spec, pot, action, ensemble, L; seed = 17)
+    s = brownian_start!(build(spec, pot, action, ensemble, L; seed), spec, seed)
+    lay_side_by_side!(s, spec.offset, get(spec, :core, 0.0))
+    t = copy_configuration!(build(spec, pot, action, ensemble, L; seed), s)
+    return t, ensemble isa GrandCanonical ? worm_moves(t) : canonical_moves(t)
 end
 
 # One typical configuration of the cell, in the Z sector, as the thermalisation leaves it.
@@ -387,11 +394,10 @@ function check_swap!(cell, s, moves_a, spec, pot, action, ensemble, L, sector)
     kwargs = (; β = 1.2 * spec.β, Ufun = Ub, Vobj = Vb, key = key_b)
     local sb, moves_b
     for seed in 23:60
-        sb = build(spec, pot, action, ensemble_b, L; kwargs..., seed)
-        moves_b = grand ? worm_moves(sb) : canonical_moves(sb)
-        thermalise!(sb, moves_b; steps = 400)
-        grand && (moves_b = with_worm(moves_b, WORM_WEIGHTS[2]))
-        grand && to_sector!(sb, moves_b, Sector.Z)
+        sb = brownian_start!(build(spec, pot, action, ensemble_b, L; kwargs..., seed), spec, seed)
+        lay_side_by_side!(sb, spec.offset, get(spec, :core, 0.0))
+        sb = copy_configuration!(build(spec, pot, action, ensemble_b, L; kwargs..., seed), sb)
+        moves_b = grand ? with_worm(worm_moves(sb), WORM_WEIGHTS[2]) : canonical_moves(sb)
         sector == "G" || break
         to_sector!(sb, moves_b, Sector.G)
         nparticles(sb) != nparticles(s) && break
