@@ -718,9 +718,9 @@ throws at means where the function is undefined (`ratio_terms` at ⟨b⟩ = 0).
 function delta_method(g::G, acc::RatioAccumulator) where {G}
     n = length(acc)
     n > 1 || throw(ArgumentError("need at least two samples, have $n"))
-    pn, pd, ps = pooled_levels(acc.numerator), pooled_levels(acc.denominator), pooled_levels(acc.sum)
-    value, ca, cb, d = g(pn.total / n, pd.total / n)
-    variance = level -> combine_variances(block_variance(pn, level), block_variance(pd, level), block_variance(ps, level), ca, cb) / d^2
+    num, den, ps = pooled_levels(acc.numerator), pooled_levels(acc.denominator), pooled_levels(acc.sum)
+    value, ca, cb, d = g(num.total / n, den.total / n)
+    variance = level -> combine_variances(block_variance(num, level), block_variance(den, level), block_variance(ps, level), ca, cb) / d^2
     R, T = ratio_spread(acc, ca, cb, d)
     difference(i, l) = (ca * first_minus_rest(acc.numerator, i, l) + cb * first_minus_rest(acc.denominator, i, l)) / d
     drift = () -> drift_test(difference, i -> chain_samples(acc.numerator, i), variance, nchains(acc.numerator))
@@ -729,7 +729,7 @@ function delta_method(g::G, acc::RatioAccumulator) where {G}
         squares = combine_variances(within_squares(acc.numerator, l), within_squares(acc.denominator, l), within_squares(acc.sum, l), ca, cb) / d^2
         mixing_score(T, R, squares, dof, l)
     end
-    return (; mean = value, tested(variance, pn.counts, R, T, drift, mixing)...)
+    return (; mean = value, tested(variance, num.counts, R, T, drift, mixing)...)
 end
 
 combine_variances(va::Float64, vb::Float64, vsum::Float64, ca::Float64, cb::Float64) =
