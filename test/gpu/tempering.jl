@@ -52,11 +52,13 @@ end
     obs = [(ThermodynamicEnergy(s),) for _ in eachindex(betas)]
     measure!(tb, obs; steps = 4_000, every = 10, swap_every = 20, executor = ex)
     measure!(tb, obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)
-    # chain l of temperature k starts with 10 l samples: a ladder that starts from, or stores into, another chain changes the total
+    # the chain of ladder l at temperature k, of the stream of batch chain c = (l - 1) K + k, starts with 10 l samples:
+    # a ladder that starts from, or stores into, another chain changes the total
     pre_obs = [(ThermodynamicEnergy(s),) for _ in eachindex(betas)]
     for l in 1:L, k in eachindex(betas)
         pre = (ThermodynamicEnergy(s),)
-        measure!(Replicas(s, moves; count = 1, executor = SerialEx()), pre; steps = 100l, every = 10, executor = SerialEx())
+        offset = (l - 1) * length(betas) + k - 1
+        measure!(Replicas(s, moves; count = 1, offset, executor = SerialEx()), pre; steps = 100l, every = 10, executor = SerialEx())
         pool!(pre_obs[k], pre)
     end
     measure!(tb, pre_obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)

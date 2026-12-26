@@ -388,11 +388,12 @@ function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
     return BinningAccumulator(
         batched(layout, levels, R), batched(layout, levels, R), batched(layout, zero(acc.counts), R),
         batched(layout, levels, R), batched(layout, zero(acc.sums), R), batched(layout, zero(acc.first_blocks), R), batched(layout, similar(acc.chains, 0), R),
+        batched(layout, fill!(similar(acc.streams, STREAM_WORDS), 0), R),
     )
 end
 @inline function chain_view(acc::BinningAccumulator, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums), v(acc.first_blocks), v(acc.chains))
+    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums), v(acc.first_blocks), v(acc.chains), v(acc.streams))
 end
 
 function batched(acc::RatioAccumulator, layout::ChainLayout, R::Int)
@@ -647,7 +648,7 @@ function run_batch!(r::Replicas, observables::Tuple, executor::SingleDeviceKerne
     else
         foreach(check_tuned_all, r.moves)
     end
-    b = to_device(executor, with_chains(Chains(r, observables, executor), observables, 1))
+    b = to_device(executor, with_chains(Chains(r, observables, executor), observables, r))
     sweep_chains!(executor, b, cumulative_weights(b.moves), steps, every, tune, !isempty(observables))
     h = to_host(executor, b)
     for c in 1:length(r)
@@ -665,7 +666,7 @@ thermalise_replicas!(r::Replicas, steps::Int, executor::SingleDeviceKernelEx) =
 function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::Int, executor::SingleDeviceKernelEx)
     h = run_batch!(r, observables, executor, steps, every, false)
     for c in 1:length(r)
-        store_chains!(observables, c, chain_observables(h, c), 1)
+        store_chains!(observables, chain_observables(h, c))
     end
     return nothing
 end
@@ -673,11 +674,12 @@ end
 measure_replicas!(r::Replicas, observables::NamedTuple, steps::Int, every::Int, executor::KernelEx) =
     measure_replicas!(r, values(observables), steps, every, executor)
 
-# The host batch `b` with chain `c` of it continuing chain `first + c - 1` of `observables`: every chain of a batch
-# measures into observables that hold the blocking hierarchy of the chain it continues (see `load_chains!`).
-function with_chains(b::Chains, observables::Tuple, first::Int)
+# The host batch `b` of the replicas `r` with chain `c` of it continuing the chain of the stream of replica `c` in
+# `observables`: every chain of a batch measures into observables that hold the blocking hierarchy of the chain it
+# continues (see `load_chains!`).
+function with_chains(b::Chains, observables::Tuple, r::Replicas)
     for c in 1:nchains(b)
-        load_chains!(chain_observables(b, c), observables, first + c - 1, 1)
+        load_chains!(chain_observables(b, c), observables, (rng_seed(r.systems[c]),))
     end
     return b
 end
@@ -721,14 +723,13 @@ function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::I
             activate(dev)
             sub = Replicas(r.systems[range], r.moves[range])
             local_obs = fresh(observables, first(sub.moves))
-            load_chains!(local_obs, observables, first(range), length(range))
+            load_chains!(local_obs, observables, map(rng_seed, sub.systems))
             measure_replicas!(sub, local_obs, steps, every, single)
             local_obs
         end
     end
-    for (k, t) in enumerate(tasks)
-        range = shard_range(length(r), nshards, k)
-        store_chains!(observables, first(range), fetch(t), length(range))
+    for t in tasks
+        store_chains!(observables, fetch(t))
     end
     return nothing
 end
