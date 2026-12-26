@@ -16,8 +16,9 @@ term reads a link with the image convention it has on its own: an exact propagat
 pair potential reads only the two ends, as -τ/2 (Uₖ(r) + Uₖ(r′)) does. Under the
 [`TakahashiImada`](@ref) and [`Chin`](@ref) actions the force term holds the total force of the pair
 potentials, `F_p = ∇V(x_p) + Σ_{q≠p} Σₖ ∇Uₖ(x_p - x_q)`, so the squared force has the cross terms between the
-potentials; an exact propagator is not part of it, as for a single one. Nested sums and
-[`ScaledInteraction`](@ref)s of sums are flattened, a scale being distributed over the terms.
+potentials; an exact propagator is not part of it, as for a single one. A sum that is a term of a sum is
+flattened into its terms. [`ScaledInteraction`](@ref)`(S, α)` of a sum `S` has the weight `α Σₖ uₖ`, evaluated
+term by term with the scale on every term, and its parameter is α, as for any other scaled interaction.
 
 Every estimator and move of the package acts on the sum as on any other interaction, the pair action
 summed over the terms. [`interaction_range`](@ref PathIntegralMonteCarlo.interaction_range) is the largest range of the
@@ -34,26 +35,26 @@ struct InteractionSum{T <: Tuple} <: AbstractInteraction
         any(t -> t isa NoInteraction, flat) && throw(ArgumentError("NoInteraction is not a term of a sum: omit it"))
         return new{typeof(flat)}(flat)
     end
-    # the terms as they are: the prepared sum, checked by `prepared_sum`, and its adaptation to a device
-    InteractionSum(terms::Tuple) = new{typeof(terms)}(terms)
 end
 
 """
     interaction_terms(U::AbstractInteraction) -> Tuple
 
-The terms of the interaction `U`: those of an [`InteractionSum`](@ref) and `(U,)` for every other interaction, so
-that code that acts term by term needs no case for the sum.
+The terms of the interaction `U`: those of an [`InteractionSum`](@ref), the terms of the sum each scaled by α for a
+[`ScaledInteraction`](@ref)`(S, α)` of a sum, and `(U,)` for every other interaction, so that code that acts term by
+term needs no case for the sum.
 """
 interaction_terms(U::AbstractInteraction) = (U,)
 interaction_terms(S::InteractionSum) = S.terms
+# The scale of a sum multiplies every term, α Σₖ uₖ: the scaled sum is evaluated term by term like the sum, while it
+# stays a `ScaledInteraction`, whose parameter is α (`derivative_interaction`) and whose rungs of a tempering ladder
+# share the sum.
+interaction_terms(S::ScaledInteraction) =
+    summed(S.interaction) ? map(t -> ScaledInteraction(t, S.scale), interaction_terms(S.interaction)) : (S,)
 
+# a term that is a sum, scaled or not, adds its terms, so that every term of a sum is a single interaction
 flatten_terms(::Tuple{}) = ()
 flatten_terms(t::Tuple) = (interaction_terms(first(t))..., flatten_terms(Base.tail(t))...)
-
-# A scale of a sum multiplies every term: the weight is the power α Σₖ uₖ of the pair action either way.
-function ScaledInteraction(S::InteractionSum, scale::Real)
-    return InteractionSum(map(t -> ScaledInteraction(t, scale), S.terms)...)
-end
 
 Base.:(==)(a::InteractionSum, b::InteractionSum) = a.terms == b.terms
 
@@ -77,13 +78,12 @@ Base.:(==)(a::InteractionSum, b::InteractionSum) = a.terms == b.terms
     return is_exact_propagator(first(t)) ? rest : f(first(t)) + rest
 end
 
-# The sum of `f` over the terms of any interaction: `f(U)` for a single one, which compiles to the call itself.
-@inline sum_terms(f::F, U::AbstractInteraction) where {F} = f(U)
-@inline sum_terms(f::F, S::InteractionSum) where {F} = term_sum(f, S.terms)
+# The sum of `f` over the terms of any interaction: `f(U)` for a single one, which compiles to the call itself
+# (`summed` is resolved from the type).
+@inline sum_terms(f::F, U::AbstractInteraction) where {F} = summed(U) ? term_sum(f, interaction_terms(U)) : f(U)
 
 # The fold of `f(acc, term)` over the terms of any interaction, for the estimators that add a contribution per term.
-@inline fold_terms(f::F, acc, U::AbstractInteraction) where {F} = f(acc, U)
-@inline fold_terms(f::F, acc, S::InteractionSum) where {F} = fold_tuple(f, acc, S.terms)
+@inline fold_terms(f::F, acc, U::AbstractInteraction) where {F} = summed(U) ? fold_tuple(f, acc, interaction_terms(U)) : f(acc, U)
 @inline fold_tuple(f::F, acc, ::Tuple{}) where {F} = acc
 @inline fold_tuple(f::F, acc, t::Tuple) where {F} = fold_tuple(f, f(acc, first(t)), Base.tail(t))
 
@@ -93,6 +93,7 @@ term at a time.
 """
 summed(::AbstractInteraction) = false
 summed(::InteractionSum) = true
+summed(S::ScaledInteraction) = summed(S.interaction)
 
 """
 Whether `U` has a term that is a pair potential, one that is not an exact propagator: the terms the total force of the
@@ -100,6 +101,7 @@ Whether `U` has a term that is a pair potential, one that is not an exact propag
 """
 has_potential_terms(U::AbstractInteraction) = !is_exact_propagator(U)
 has_potential_terms(S::InteractionSum) = term_any(has_potential_terms, S.terms)
+has_potential_terms(S::ScaledInteraction) = has_potential_terms(S.interaction)
 
 # ---- structure ---------------------------------------------------------------------------------
 
@@ -120,6 +122,7 @@ check_virial_boundary(S::InteractionSum) = (map(check_virial_boundary, S.terms);
 # The reading of a link for a sum: the joint reading of its exact propagators followed by the minimum-image ends of its
 # pair potentials (`link_geometry`, `term_link`), so that every term takes the weight it has on its own (§36).
 @inline link_reading(::InteractionSum, link::NTuple{3, Float64}, ss::Float64, ss′::Float64) = (link..., ss, ss′)
+@inline link_reading(S::ScaledInteraction, link::NTuple{3, Float64}, ss::Float64, ss′::Float64) = link_reading(S.interaction, link, ss, ss′)
 
 @inline pair_action(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action(t, rr, rr′, dd, τ, λ), S.terms)
 @inline pair_action_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action_derivative(t, rr, rr′, dd, τ, λ), S.terms)
@@ -220,7 +223,7 @@ prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64, L::Fl
 # themselves is egal to the sum it was prepared from.
 function prepared_sum(::InteractionSum, terms::Tuple)
     check_sum(terms)
-    return InteractionSum(terms)
+    return InteractionSum(terms...)
 end
 
 # What the sum of prepared terms needs for the code that evaluates it: the link action of a term with bead terms

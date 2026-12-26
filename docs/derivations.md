@@ -4786,7 +4786,7 @@ The weight of the sum is the product of the factors of its terms, so the event c
 
 ### The parameter derivative
 
-`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. The strength of one term alone is not offered.
+`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. For `ScaledInteraction(S, α)` of a sum the same holds at every $\alpha$, including $\alpha = 0$: the weight is $\alpha \sum_k u_k$ and its derivative $\sum_k u_k$, the quantity of the unscaled sum. The strength of one term alone is not offered.
 
 ### What a sum refuses
 

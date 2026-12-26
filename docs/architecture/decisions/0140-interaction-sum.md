@@ -8,7 +8,7 @@ Every interaction of the package is one pair term. A system with contact and dip
 
 ## Decision
 
-`InteractionSum(U₁, U₂, …)` is an `AbstractInteraction` whose terms are a tuple of concrete types, flattened when nested or scaled. It implements each function of the interface by composing its terms, so no move, estimator, executor or kernel has a case for it:
+`InteractionSum(U₁, U₂, …)` is an `AbstractInteraction` whose terms are a tuple of concrete types, flattened when nested. It implements each function of the interface by composing its terms, so no move, estimator, executor or kernel has a case for it:
 
 - the pair action, its derivatives, the bead terms and the virials are sums over the terms; the traits are conjunctions or disjunctions of those of the terms (`has_gradient` and the others need every term that has a force, `is_exact_propagator` holds if any term is one);
 - the force term of the fourth-order actions is built from the summed gradient of the potential terms, so the cross terms of the squared force are present; exact propagators are not part of it, and the Chin slice weights apply to the potential terms only (`coupled_forces` of a term);
@@ -16,13 +16,16 @@ Every interaction of the package is one pair term. A system with contact and dip
 - the estimators that branch on the category of the interaction take each term in turn (`fold_terms`), those linear in the action sum the terms (`sum_terms`);
 - the event chain draws one budget per term and takes the first event (factorised filter; the stationary distribution is that of the sum, §36);
 - `Parameter.Interaction` differentiates the common strength of the sum, and the sum has its own explicit methods of the parameter-derivative interface with `has_strength_parameter` false, so that `strength_family` is not used;
+- `ScaledInteraction(S, α)` of a sum stays a `ScaledInteraction`: its weight is `α Σₖ uₖ`, evaluated term by term with the scale on every term (`interaction_terms`, `summed` and the link reading see through the scale), and its parameter is α, as for every other scaled interaction (`derivative_interaction` gives the sum with factor 1). The rungs of a tempering ladder over a sum share the sum, so the swap reads the cached pair sums, and the refusal at α = 0 behind a hard core holds for a sum as for a single interaction;
 - `interaction_terms(U)` is public: `(U,)` for every other interaction, so that code acting term by term, the exact references of the tests among it, needs no case for the sum;
 - in a periodic cell each term reads a link with the image convention it has on its own: the link reading of a sum carries the joint reading of its exact propagators and the minimum-image ends of its pair potentials, five numbers where every other interaction has three (`link_reading`, `term_link`, §36);
 - `prepare_interaction` prepares each term into a sum of one type, the prepared terms, and refuses at the boundary an anisotropic term summed with a term without bead terms.
 
-The oracle `log_weight` evaluates a sum term by term, independently of the sampler's cached forces.
+The oracle `log_weight` evaluates a sum term by term, independently of the sampler's cached forces. The reading of every term is checked deterministically against it: the ratios of the moves, the τ ratio and the energy estimators on configurations whose links cross the antipode, where a term read in the convention of the other fails at once, with one such link in closed form.
 
 ## Considered and not adopted
+
+- **Flattening `ScaledInteraction(S, α)` into the sum of the scaled terms.** It gives the same weight, but the flattened sum has the common strength of its scaled terms as its parameter, so that `Parameter.Interaction` differentiates at the wrong point: a factor α off (zero at α = 0), where every other `ScaledInteraction` differentiates with respect to α. It also loses the hard-core refusal at α = 0 and the shared interaction of the tempering rungs. One meaning for `ScaledInteraction` outweighs the three methods that let the scale through to the terms.
 
 - **A per-term estimator interface** (one method per estimator and per term). It would put the knowledge of the sum in every estimator; composing at the interface keeps one implementation per meaning.
 - **A pair action for the sum alone that folds the potential terms into one table.** It would build a second prepared type per combination and lose the terms (the event rates and the derivative interface act on them).

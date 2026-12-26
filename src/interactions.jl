@@ -638,7 +638,9 @@ end
 @inline link_reading(::AbstractInteraction, link::NTuple{3, Float64}, ::Float64, ::Float64) = link
 
 # The reading `(rr, rr′, dd)` of a link for the term `t` of an interaction from the reading of the interaction: the
-# joint reading for an exact propagator and the minimum images of the ends for a pair potential, which reads only them.
+# joint reading for an exact propagator and the minimum images of the ends for a pair potential. A pair potential
+# reads only its two ends, -τ/2 (U(r) + U(r′)), as the slice weights of `Chin` assume of it, so the dd it is handed,
+# that of the joint reading, does not enter its action.
 @inline term_link(::AbstractInteraction, link::NTuple{3, Float64}) = link
 @inline term_link(t::AbstractInteraction, link::NTuple{5, Float64}) =
     is_exact_propagator(t) ? (link[1], link[2], link[3]) : (link[4], link[5], link[3])

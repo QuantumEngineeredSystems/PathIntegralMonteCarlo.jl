@@ -122,7 +122,7 @@ check_action(::Primitive, ::AbstractPotential, ::AbstractInteraction, ::Int, _) 
 function check_action(a::Chin, V::AbstractPotential, U::AbstractInteraction, M::Int, _)
     iseven(M) || throw(ArgumentError("Chin alternates its slices and needs an even bead count M, got $M"))
     has_gradient(V) || throw(ArgumentError("Chin needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"))
-    check_force_term("Chin", U)
+    foreach(t -> check_force_term("Chin", t), interaction_terms(U))
     # a slice without a force term (d_j = 0) does not bound an attractive channel of the pair potential
     coupled_forces(a, U) && has_unbounded_attraction(U) && (slice_weights(a, 1)[2] == 0.0 || slice_weights(a, 2)[2] == 0.0) &&
         throw(ArgumentError("Chin with α = $(a.α) has slices without the force term, which does not bound the attractive channel of $(typeof(U).name.name) (PathIntegralMonteCarlo.has_unbounded_attraction): the weight of a pair that collapses is not normalisable; choose 0 < α < 1"))
@@ -130,13 +130,12 @@ function check_action(a::Chin, V::AbstractPotential, U::AbstractInteraction, M::
 end
 function check_action(::TakahashiImada, V::AbstractPotential, U::AbstractInteraction, ::Int, _)
     has_gradient(V) || throw(ArgumentError("TakahashiImada needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"))
-    check_force_term("TakahashiImada", U)
+    foreach(t -> check_force_term("TakahashiImada", t), interaction_terms(U))
     return nothing
 end
 
-# What the total force of a fourth-order action needs of the interaction: the pair gradient, and for
+# What the total force of a fourth-order action needs of a term of the interaction: the pair gradient, and for
 # an anisotropic interaction an even potential, U(-Δ) = U(Δ), which the forces assume.
-check_force_term(name::String, S::InteractionSum) = (map(t -> check_force_term(name, t), S.terms); nothing)
 function check_force_term(name::String, U::AbstractInteraction)
     is_exact_propagator(U) && return nothing
     if is_anisotropic(U) && core_radius(U) > 0.0

@@ -792,8 +792,10 @@ takes in its own convention, `term_link`): for [`Chin`](@ref) with a primitive p
 the slice weights c_j and c_{j+1}, -τ/2 (c_j U(r) + c_{j+1} U(r′)); every other combination
 calls [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) directly.
 """
-@inline function slice_pair_action_at(s::System, link::Tuple, τ::Float64, j::Int)
-    return sum_terms(U -> slice_term_pair_action(s, U, term_link(U, link)..., τ, j), s.interaction)
+@inline slice_pair_action_at(s::System, link::Tuple, τ::Float64, j::Int) = slice_pair_action_at(s, s.interaction, link, τ, j)
+# the same for the interaction `U` in place of that of `s`, on the reading of `s`'s interaction (the base of a derivative)
+@inline function slice_pair_action_at(s::System, U::AbstractInteraction, link::Tuple, τ::Float64, j::Int)
+    return sum_terms(t -> slice_term_pair_action(s, t, term_link(t, link)..., τ, j), U)
 end
 @inline slice_pair_action_at(s::System, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int) =
     slice_pair_action_at(s, (rr, rr′, dd), τ, j)
@@ -813,8 +815,9 @@ end
     slice_pair_action_at(s, (rr, rr′, dd), s.τ, j)
 
 """∂/∂τ of [`slice_pair_action`](@ref) for [`ThermodynamicEnergy`](@ref)."""
-@inline function slice_pair_action_derivative(s::System, link::Tuple, j::Int)
-    return sum_terms(U -> slice_term_pair_action_derivative(s, U, term_link(U, link)..., j), s.interaction)
+@inline slice_pair_action_derivative(s::System, link::Tuple, j::Int) = slice_pair_action_derivative(s, s.interaction, link, j)
+@inline function slice_pair_action_derivative(s::System, U::AbstractInteraction, link::Tuple, j::Int)
+    return sum_terms(t -> slice_term_pair_action_derivative(s, t, term_link(t, link)..., j), U)
 end
 @inline slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int) =
     slice_pair_action_derivative(s, (rr, rr′, dd), j)
