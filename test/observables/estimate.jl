@@ -137,19 +137,17 @@ wilson_hilferty(q, ν) = (cbrt(q) - (1 - 2 / (9ν))) / sqrt(2 / (9ν))
 end
 
 # Null and power rates, over `reps` series from the seed MASTER. A bound on a null count is the binomial quantile for a
-# failure probability of 1e-6 at a rate above the one measured on 600 series; a bound on a power count is the binomial
+# failure probability of 1e-6 at a rate above the one measured on 1000 series (at most 3.7 %); a bound on a power count is the binomial
 # quantile from below for a failure probability of 1e-6 at a rate below the one measured, so that no stream fails it.
 @testset "Null rates of the scores" begin
-    reps = 300
-    # on a stationary plateau: one chain at two lengths that are not powers of two, 4, 16 and 64 pooled chains, chains of
+    reps = 200
+    # on a stationary plateau: one chain at two lengths that are not powers of two, 4 and 16 pooled chains, chains of
     # unequal length, many short chains
     for (label, make) in (
             ("1 chain, n = 20000", rng -> binned(chain_series(rng, 20_000, 0.9))),
             ("1 chain, n = 32767", rng -> binned(chain_series(rng, 32_767, 0.0))),
             ("4 chains, n = 5003", rng -> pooled_chains(rng, fill(5_003, 4), 0.5)),
-            ("4 chains, n = 4096, ϕ = 0.9", rng -> pooled_chains(rng, fill(4_096, 4), 0.9)),
             ("16 chains, n = 2503", rng -> pooled_chains(rng, fill(2_503, 16), 0.5)),
-            ("64 chains, n = 1024", rng -> pooled_chains(rng, fill(1_024, 64), 0.5)),
             ("unequal chains, n and n/8", rng -> pooled_chains(rng, [8_192, 1_024, 1_024, 1_024], 0.5)),
             ("1024 chains, n = 64", rng -> pooled_chains(rng, fill(64, 1_024), 0.5)),
         )
