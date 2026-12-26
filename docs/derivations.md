@@ -2288,6 +2288,27 @@ and its error is the error of 32 to 63 nearly independent block means at most. I
 therefore near 32 to 64, whatever the true s, while a converged run reports n/s. A small
 n_eff is the signal that the error cannot be trusted; it is not a correction of the error.
 
+A mode slower than the longest admitted block, about n/32 samples, is invisible to the error and
+to n_eff: both are read from the blocks it does not resolve, so it lowers them together. The
+levels with k = 2 to 31 blocks still carry it. For a stationary series on its plateau the
+block means of a level are nearly independent with the variance σ_l², and the unbiased variance
+of k of them follows σ_l² χ²(k - 1)/(k - 1). With e the reported error and e_l = √(σ_l²/k) the
+standard error of such a level, e_l²/e² is therefore a χ²(k - 1)/(k - 1) variable of mean 1 up
+to the bias of the maximum in e. Its Wilson-Hilferty normal score
+
+    z_l = [ (e_l²/e²)^(1/3) - (1 - 2/(9ν)) ] / √(2/(9ν)),    ν = k - 1,
+
+is approximately standard normal. The excess is `slow_excess` = max(0, max_l z_l) over those
+levels, and `estimate` calls the series converged when it is at most 2.5 and n_eff is at least
+200. The level with two blocks compares the mean of the first half with that of the second (the
+Geweke comparison of segments, with the error of the blocks in place of a spectral estimate on
+each segment), the others the means of thirds, quarters and so on, up to the largest whole
+powers of two. A drift or a transient raises e_l with the block length instead of leaving it at
+its plateau. The threshold is set on stationary AR(1) series: it is exceeded in 1 to 2 % of
+them at n_eff above 200, for run lengths of 2·10³ to 2·10⁵ samples. The test uses the same
+variances as the error, so it costs nothing beyond the estimate, and its power is limited by
+the few degrees of freedom of the coarse levels (ADR 0139).
+
 Every level accumulates deviations from the first sample, so the variances carry no
 cancellation between a large mean and small fluctuations, and a constant series has the
 variances 0 exactly. There n_eff is defined as 0: the run holds no information about its

@@ -1,0 +1,112 @@
+# 0139. `estimate` states whether a slow mode could be missed
+
+Date: 2026-12-26
+Status: Accepted
+Related: ADR 0024, ADR 0051, issue 364, issue 351
+
+## Context
+
+`estimate` reports the largest blocked standard error over the levels with at least 32 blocks and
+derives n_eff from that error (ADR 0024). A mode slower than n/32 samples is therefore invisible
+to both: the blocking curve has not reached its plateau, and the error and n_eff are read from the
+levels where it is still rising. Issue 364 measured it on the pinned hard-disc system of #351
+(N = 24, M = 8, 3·10⁶ steps, 192 seeds): the package error of the energy is 0.246 against a seed
+scatter of 0.364 (ratio 0.68, n_eff 870), while the energy drifts from 18.60 in the first 7.5·10⁵
+steps to about 18.1 and the exchange statistic rises from 0.722 to 0.737, far beyond the
+2·10⁴ thermalisation steps. The docstring said the error is calibrated above n_eff ≈ 200. That holds
+for stationary series without a slow mode only.
+
+Two defects: the estimator cannot see a slow mode (a), and a run that has not thermalised, a
+transient, is not detected (b).
+
+## Decision
+
+`estimate` of a `BinningAccumulator` and of a `RatioAccumulator` returns
+`(; mean, error, effective_samples, slow_excess, converged)`.
+
+- `slow_excess`: for every level with 2 to 31 blocks, the Wilson-Hilferty normal score of
+  e_l²/e² as a χ²(k - 1)/(k - 1) variable (derivations §16), with e the reported error and e_l the
+  standard error of the level; the maximum over the levels, at least 0, and 0 when there is none.
+- `converged`: `effective_samples >= 200 && slow_excess <= 2.5`, so also `false` for a series
+  without fluctuations. `Until`, `tune_chemical_potential!` and the benchmark stopping rules read it in
+  place of `effective_samples >= 200`.
+- One test serves (a) and (b). The coarse levels compare block means over the run: the level with
+  two blocks is the first half against the second, and a transient or a drift shows there and in
+  the levels with 4, 9, 19 blocks as an error that grows with the block length instead of staying on
+  its plateau. It is a property of the series of any observable, needs no state beyond the block sums
+  the accumulator already holds, and costs nothing in the measurement loop: a few operations when the
+  estimate is formed. The reported `error` is unchanged, so no recorded reference changes.
+- The docstring states what was measured (below) in place of "calibrated above n_eff ≈ 200".
+
+## Measured
+
+Synthetic series of 2·10⁴ samples with a known mean, 10⁴ realisations each. Coverage is the fraction
+of intervals mean ± error that contain the mean (nominal 68.3 %). The error is the same before and
+after, so "before" is the coverage of all realisations, "after" splits them by `converged`. The
+transient is 2 exp(-i/(n/10)) of one standard deviation of the noise (1.0 in the table), the drift is
+linear from half a standard deviation to 0, the mixes are a fast AR(1) (τ = 3) with a slow AR(1) of 5 % of
+the variance.
+
+| series | n_eff | coverage before | `converged` | coverage, converged | coverage, not | `slow_excess` > 2.5 |
+|---|---|---|---|---|---|---|
+| AR(1) τ = 1 | 8580 | 0.708 | 0.987 | 0.708 | 0.722 | 0.013 |
+| AR(1) τ = 10 | 974 | 0.694 | 0.984 | 0.694 | 0.714 | 0.016 |
+| AR(1) τ = 100 | 125 | 0.630 | 0.002 | 0.474 | 0.630 | 0.045 |
+| AR(1) τ = 300 | 64 | 0.521 | 0 | none | 0.521 | 0.176 |
+| AR(1) τ = 1000 | 46 | 0.349 | 0 | none | 0.349 | 0.677 |
+| AR(1) τ = n/10 | 43 | 0.254 | 0 | none | 0.254 | 0.856 |
+| mix, slow τ = 1000 | 810 | 0.383 | 0.487 | 0.366 | 0.398 | 0.513 |
+| mix, slow τ = 4000 | 961 | 0.212 | 0.256 | 0.194 | 0.218 | 0.744 |
+| transient 0.5 | 816 | 0.316 | 0.731 | 0.313 | 0.326 | 0.269 |
+| transient 1.0 | 519 | 0.040 | 0.111 | 0.042 | 0.040 | 0.889 |
+| drift 0.5 | 680 | 0.000 | 0.463 | 0.000 | 0.000 | 0.537 |
+| drift 1.0 | 346 | 0.000 | 0.020 | 0.000 | 0.000 | 0.980 |
+
+False alarms on stationary AR(1) series at n_eff ≥ 900: 0.3 % at 2·10⁵ samples, 1.3 to 1.6 % at
+2·10⁴, 2.3 % at 2·10³ (τ = 1). At n_eff ≈ 230: 1.1 % (2·10⁵, τ = 500), 5 % (2·10³, τ = 5).
+The power increases with the run length: the mix with a slow mode of τ = n/20 and 5 % of
+the variance is flagged in 51 % at 2·10⁴ samples and in 81 % at 2·10⁵.
+
+The standard error of a level with k blocks has a relative uncertainty 1/√(2(k - 1)), 71 % for two
+blocks, 26 % for nine. The coarse levels carry too few degrees of freedom to flag a slow mode whose
+contribution to the error is a factor 2 in variance, and a series that is flagged and one that is not
+differ little in coverage: the test finds large slow modes and transients, not all, and does not
+correct the error.
+
+## Choice of method
+
+- **Flyvbjerg and Petersen blocking with a plateau criterion** (the literature the package cites,
+  derivations §16; ADR 0051 tried plateau detectors on the levels with at least 32 blocks to *shrink* the
+  error, not to flag a missing plateau). The coarse levels are the levels they discard as too noisy;
+  used as a test against the error with the χ² distribution of their variance, they carry the
+  information at the cost of nothing. Adopted, with the null distribution of the test as the
+  stationary plateau.
+- **Sokal's automatic windowing and the rule n ≳ 50 τ_int; Wolff's Γ method with its
+  bias/error balance.** Both need the autocorrelation function of the series, and the accumulator holds
+  the block sums of 40 levels in constant memory, not the series. Their statements remain the
+  motivation: n_eff ≈ n/(2τ_int), so n_eff ≥ 25 is the Sokal floor, far weaker than the floor of 200 the
+  package asks for. Their bias estimate of the window is a plateau test of the same kind.
+- **Geweke score on the first 10 % against the last 50 %.** Needs the sum of the first part of the
+  run, one more state in every accumulator, with its pooling rule, for a comparison the level
+  with two blocks already makes (first half against second half) and with a reference error taken
+  from the same blocks. A spectral density on each segment is not available in constant memory.
+- **The slope of the blocking curve over its last levels.** More power on stationary series at a fixed
+  false alarm rate of 1 % (68 % against 51 % on the mix with τ = 1000), but the threshold depends on the
+  run length (the 99 % point of the null grows from 3.3 to 5.4 between 2·10⁵ and 2·10³ samples),
+  where the χ² score is stable (2.2 to 3.0).
+- **Raising the error to the coarse levels when they exceed it.** The levels with two to nine blocks
+  have a 26 to 71 % uncertainty, so the maximum over them overestimates the error of every stationary
+  run; with a trend the error of the mean is not the quantity in question, its bias is.
+- **A log message or a thrown error.** Package code does not print, and a short run is legitimate.
+- **An enum for the state, or only a Bool.** ADR 0024 declined a reliability state because it hides a
+  continuous quantity behind a threshold. `slow_excess` and `effective_samples` keep both quantities, and
+  `converged` states the two conditions the docstring and `Until` already asked users to check by hand.
+- **A separate stationarity check on the run per observable.** The test is a property of one series
+  and applies to every observable through `estimate`.
+
+## Not tested here
+
+The run on the #351 system, listed in the pull request. A bias that is the same in every block, such
+as a constant offset from an unthermalised start of a series that has relaxed before the first
+sample, is not detectable from the series. Pooled replicas read the same test on their pooled blocks;
+no calibration of it is recorded here.
