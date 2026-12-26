@@ -49,11 +49,9 @@ List in `s.work.near`, in ascending order, the particles that may interact with 
 beads that lies within distance `R` of `centre`, old and new positions included. Every pair
 action that a move reads or writes for a particle outside the list is an exact zero, so the
 moves sum over the list and `commit_pairs!` writes it alone: the sums keep the order and the
-nonzero terms of a scan over all particles, and are bit-identical to it. It runs once per
-attempt and is inlined, so the projection `nb` stays in registers on the scan path and is
-materialised only for the cell query.
+nonzero terms of a scan over all particles, and are bit-identical to it.
 """
-@inline function mark_within!(nb::Neighbourhood, centre::AbstractVector{Float64}, R::Float64)
+function mark_within!(nb::Neighbourhood, centre::AbstractVector{Float64}, R::Float64)
     N = nparticles(nb)
     if N == 0
         nb.work.nnear[] = 0
@@ -531,7 +529,7 @@ end
 
 # Second stage: decide the candidates `s.work.near[1:ncand]` by `squared_distance` and append the
 # partners and their weights after the first `n0` entries of `s.work.cycle` and `s.work.logweights`.
-@inline function decide_partners!(
+function decide_partners!(
         nb::Neighbourhood, origin::AbstractVector{Float64}, slice_α::Int, wrap_slice::Bool, t::Float64, R_sq::Float64,
         skip1::Int, skip2::Int, ncand::Int, n0::Int,
     )
@@ -561,7 +559,7 @@ otherwise. Both select the beads within a relative slack of 1e-9 in a first pass
 `squared_distance` then decides; the cell path uses `s.work.near` for the candidates of the first
 pass, so a move lists its near particles after its partners.
 """
-@inline function collect_partner_candidates!(
+function collect_partner_candidates!(
         nb::Neighbourhood, origin::AbstractVector{Float64}, jm::Int, t::Float64, R_partner::Float64,
         skip1::Int, skip2::Int, n0::Int,
     )
@@ -644,7 +642,7 @@ The partners of `Permute` around the bead `x1` of particle n₁ (ADR 0122, docs/
 `x1`, in `s.work.cycle[1:n]`, with ln w(n₁, k) = ln ρ₀(x1, E_k; t) + ln ρ₀(x_k(j0), E1; t) in
 `s.work.logweights[1:n]`. Returns `n`.
 """
-@inline function collect_permute_candidates!(
+function collect_permute_candidates!(
         nb::Neighbourhood, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, j0::Int, jm::Int,
         t::Float64, R_partner::Float64,
     )
@@ -664,7 +662,7 @@ The weights of the reverse `Permute` over the same partners `s.work.cycle[1:n]`:
 exchange the chain n₁ ends at `E2` and the chain n₂ at `E1`, so that
 ln w′(n₁, k) = ln ρ₀(x1, E′_k; t) + ln ρ₀(x_k(j0), E2; t) goes to `s.work.logweights[1:n]`.
 """
-@inline function permute_reverse_weights!(
+function permute_reverse_weights!(
         nb::Neighbourhood, x1::AbstractVector{Float64}, E1::AbstractVector{Float64}, E2::AbstractVector{Float64},
         n1::Int, n2::Int, j0::Int, jm::Int, t::Float64, n::Int,
     )
