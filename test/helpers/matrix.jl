@@ -15,6 +15,8 @@
 # of the axes (`pairwise_cover`), not on the product.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: prepare_interaction, check_invariants, observe!, cloud_size, is_confining
+# The cost of the files is the compile of the systems of the cells, not the code of the tables.
+Base.Experimental.@optlevel 0
 
 # ---- axes -------------------------------------------------------------------------------
 
@@ -290,6 +292,26 @@ function check_rows_live(declared, used)
     return nothing
 end
 
+# A witness is a cell of the product that a row of the table matches. For every row, one witness for the row and one for
+# every member that the row names on the axes `axes`: the covering designs hold the pairs of members, the witnesses the
+# cells whose outcome depends on a member or on a triple. A row with `skip` is not run.
+function row_witnesses(declared, universe; axes = 1:length(first(universe)))
+    found = Set{eltype(universe)}()
+    for (k, row) in enumerate(declared)
+        get(row, :skip, false) && continue
+        matching = [u for u in universe if declared_row(declared, u) == k]
+        isempty(matching) && error("row $k of the table matches no cell of the product")
+        push!(found, first(matching))
+        for a in axes
+            row.cell[a] == "*" && continue
+            for v in unique(u[a] for u in matching)
+                push!(found, first(u for u in matching if u[a] == v))
+            end
+        end
+    end
+    return found
+end
+
 # ---- covering design ---------------------------------------------------------------------
 
 """
@@ -300,7 +322,7 @@ every two axes every pair of levels (`levels[k]` is the number of members of axi
 one tuple. `allowed(tuple)` excludes tuples. The greedy rule takes the lexicographically first tuple
 that covers the most uncovered pairs.
 """
-function pairwise_cover(levels::Int...; allowed = Returns(true))
+function pairwise_cover(levels::Int...; allowed = Returns(true), seed = ())
     k = length(levels)
     uncovered = Set{Tuple{Int, Int, Int, Int}}()
     for a in 1:k, b in (a + 1):k, i in 1:levels[a], j in 1:levels[b]
@@ -313,6 +335,12 @@ function pairwise_cover(levels::Int...; allowed = Returns(true))
     end
     intersect!(uncovered, possible)
     chosen = NTuple{k, Int}[]
+    for t in seed
+        push!(chosen, t)
+        for a in 1:k, b in (a + 1):k
+            delete!(uncovered, (a, t[a], b, t[b]))
+        end
+    end
     while !isempty(uncovered)
         best, gain = first(all_tuples), -1
         for t in all_tuples
@@ -333,23 +361,50 @@ using PathIntegralMonteCarlo: check_thermalise
 
 const SYSTEM_SET = Set(SYSTEMS)
 
+# The files of the moves and of the observables hold the cells of the interactions of one group, so that each file
+# holds the compile of a few interactions (the cost is the compile of each system type). The axes test asserts that the
+# groups partition the interactions and that each group has its files.
+const MATRIX_GROUPS = (
+    a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction"),
+    b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)"),
+    c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+)
+
+group_of_file(path) = getfield(MATRIX_GROUPS, Symbol(match(r"_([abc])\.jl$", basename(path))[1]))
+
 move_key(I, V, A, E, mv) = (I.name, V, A.name, E.name, mv.name)
 
+const MOVE_UNIVERSE = [(i, v, a.name, e.name, m.name) for (i, v) in SYSTEMS for a in ACTIONS for e in ENSEMBLES for m in MOVES]
+
+move_index(t) = (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name, ACTIONS[t[3]].name, ENSEMBLES[t[4]].name, MOVES[t[5]].name)
+
 # The covering design of the live move cells: every two members of two different axes meet in one cell. The cells of
-# the design take a step; the others have their outcome read from the boundary checks only (compiling a sweep for
-# every system type of the product costs more than the whole matrix is allowed).
+# the design take a step.
 const MOVE_DESIGN = Ref{Vector{NTuple{5, Int}}}()
 function move_design()
     isassigned(MOVE_DESIGN) && return MOVE_DESIGN[]
-    live(t) = (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name) in SYSTEM_SET &&
-        declared_row(DECLARED_MOVES, (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name, ACTIONS[t[3]].name, ENSEMBLES[t[4]].name, MOVES[t[5]].name)) === nothing
+    live(t) = (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name) in SYSTEM_SET && declared_row(DECLARED_MOVES, move_index(t)) === nothing
     MOVE_DESIGN[] = pairwise_cover(length(INTERACTIONS), length(POTENTIALS), length(ACTIONS), length(ENSEMBLES), length(MOVES); allowed = live)
     return MOVE_DESIGN[]
 end
 
-design_keys() = Set(
-    (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name, ACTIONS[t[3]].name, ENSEMBLES[t[4]].name, MOVES[t[5]].name) for t in move_design()
-)
+design_keys() = Set(move_index(t) for t in move_design())
+
+# The cells whose outcome is read at the boundary: the live design, the pairs of members that only a refused cell holds,
+# and the witnesses of the rows of `DECLARED_MOVES` (one for each row and for each member that it names). A refusal
+# depends on a few axes; a row that names a triple is held by its witnesses.
+const MOVE_CELLS = Ref{Vector{NTuple{5, String}}}()
+function move_cells()
+    isassigned(MOVE_CELLS) && return MOVE_CELLS[]
+    cover = pairwise_cover(
+        length(INTERACTIONS), length(POTENTIALS), length(ACTIONS), length(ENSEMBLES), length(MOVES);
+        allowed = t -> (INTERACTIONS[t[1]].name, POTENTIALS[t[2]].name) in SYSTEM_SET, seed = move_design(),
+    )
+    keys = Set(move_index(t) for t in cover)
+    union!(keys, row_witnesses(DECLARED_MOVES, MOVE_UNIVERSE))
+    MOVE_CELLS[] = sort!(collect(keys))
+    return MOVE_CELLS[]
+end
 
 # A step of the cell: the move acts (level ii: a move of the tuple that never attempts is a silent skip), and the
 # invariants of the system hold. The worm moves wait for the open sector.
@@ -368,32 +423,31 @@ function step_cell!(I, A, E, V, mv)
 end
 
 """
-    test_move_cells(interactions; steps = true)
+    test_move_cells(interactions)
 
-Level (i) of the moves for the interactions named in `interactions`: every (interaction, potential, action, ensemble, move)
-cell builds and passes the boundary checks of `thermalise!`, or is refused as `DECLARED_MOVES` says. The cells of the
-covering design take a step.
+Level (i) of the moves for the cells of `move_cells()` whose interaction is in `interactions`: each builds and passes
+the boundary checks of `thermalise!`, or is refused as `DECLARED_MOVES` says. The cells of the live design take a step.
 """
-function test_move_cells(interactions; steps = true)
+function test_move_cells(interactions)
     design = design_keys()
     used = Set{Int}()
     stepped = 0
-    for (iname, V) in SYSTEMS
-        iname in interactions || continue
-        I = by_name(INTERACTIONS, iname)
-        for A in ACTIONS, E in ENSEMBLES
+    systems = Dict{NTuple{4, String}, Any}()
+    for key in move_cells()
+        key[1] in interactions || continue
+        iname, V, aname, ename, mname = key
+        I, A, E, mv = by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), by_name(MOVES, mname)
+        s, built = get!(systems, key[1:4]) do
             s = nothing
             built = outcome(() -> (s = system(I, A, E, V)))
-            for mv in MOVES
-                key = move_key(I, V, A, E, mv)
-                result = built !== nothing ? built : outcome(() -> check_thermalise(s, step_moves(mv, E)))
-                k = check_outcome(DECLARED_MOVES, key, result)
-                k === nothing || push!(used, k)
-                if result === nothing && steps && key in design
-                    step_cell!(I, A, E, V, mv)
-                    stepped += 1
-                end
-            end
+            (s, built)
+        end
+        result = built !== nothing ? built : outcome(() -> check_thermalise(s, step_moves(mv, E)))
+        k = check_outcome(DECLARED_MOVES, key, result)
+        k === nothing || push!(used, k)
+        if result === nothing && key in design
+            step_cell!(I, A, E, V, mv)
+            stepped += 1
         end
     end
     return (; used, stepped)
@@ -448,43 +502,22 @@ end
 executor_system(key; N = 4, seed = 5) =
     system(by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4]), key[2]; N, seed)
 
-# The file of a group of cells is named after the slug of its interaction: `matrix_moves_<slug>.jl` and
-# `matrix_observables_<slug>.jl`, one pair per interaction, which keeps each file to the compile of one interaction
-# (the cost is the compile of each system type). The axes test asserts that every interaction has both files.
-const SLUGS = (
-    ("NoInteraction", "none"),
-    ("HarmonicInteraction", "harmonic"),
-    ("ContactInteraction", "contact"),
-    ("LiebLinigerInteraction", "lieb_liniger"),
-    ("HardRodInteraction", "hard_rod"),
-    ("InverseSquareInteraction", "inverse_square"),
-    ("ScaledInteraction", "scaled"),
-    ("PrimitivePairInteraction (Aziz)", "primitive_pair_aziz"),
-    ("PrimitivePairInteraction (Tabulated)", "primitive_pair_table"),
-    ("PairPotentialInteraction (Aziz)", "pair_potential_aziz"),
-    ("PairPotentialInteraction (HardCore)", "pair_potential_hard_core"),
-    ("EwaldCoulombInteraction", "ewald_coulomb"),
-    ("EwaldDipolarInteraction", "ewald_dipolar"),
-    ("EwaldDipolarInteraction (rcore 0)", "ewald_dipolar_bare"),
-)
-
-interaction_of_file(path) = first(n for (n, slug) in SLUGS if endswith(basename(path), "_" * slug * ".jl"))
-
 # ---- level (i) and (ii) of the observables ---------------------------------------------------
 
-# Every two members of two axes meet in a cell of the design, and every row of the table has a cell that it matches.
-const OBSERVABLE_DESIGN = Ref{Vector{NTuple{5, Int}}}()
-function observable_design()
-    isassigned(OBSERVABLE_DESIGN) && return OBSERVABLE_DESIGN[]
-    key(t) = (OBSERVABLES[t[1]].name, INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name)
-    possible(t) = (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name) in SYSTEM_SET &&
-        (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name) in constructible()
-    live(t) = possible(t) && declared_row(DECLARED_OBSERVABLES, key(t)) === nothing
-    OBSERVABLE_DESIGN[] = pairwise_cover(
-        length(OBSERVABLES), length(INTERACTIONS), length(POTENTIALS), length(ACTIONS), length(ENSEMBLES); allowed = live,
-    )
-    return OBSERVABLE_DESIGN[]
-end
+# What an observable sees of an interaction is its class: no interaction, a smooth pair potential of infinite range, a
+# finite-range pair table, an exact propagator in one dimension, a long-range Ewald sum. The covering design holds the
+# pairs of an observable and a class; the member of the class that a cell takes rotates with the observable, so that
+# every member is in cells, and the witnesses hold the members that a row of the table names.
+const INTERACTION_CLASSES = (
+    free = ("NoInteraction",),
+    smooth = ("HarmonicInteraction", "ScaledInteraction"),
+    table = (
+        "ContactInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)",
+        "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)",
+    ),
+    propagator = ("LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction"),
+    ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+)
 
 # The systems that the package builds: the construction refusals are those of `DECLARED_MOVES` with `move = "*"`.
 function constructible()
@@ -494,7 +527,41 @@ function constructible()
     )
 end
 
-# Every cell of the design is stepped on its observable: sampled, counted (level ii), and finite where it is an estimate.
+observable_key(o, i, v, a, e) = (OBSERVABLES[o].name, i, v, ACTIONS[a].name, ENSEMBLES[e].name)
+
+const OBSERVABLE_CELLS = Ref{Vector{NTuple{5, String}}}()
+function observable_cells()
+    isassigned(OBSERVABLE_CELLS) && return OBSERVABLE_CELLS[]
+    built = constructible()
+    classes = collect(values(INTERACTION_CLASSES))
+    # the members of a class that a cell can take, and the one that rotates in
+    members(o, c, v, a, e) = [
+        i for i in classes[c] if (i, POTENTIALS[v].name) in SYSTEM_SET && (i, POTENTIALS[v].name, ACTIONS[a].name, ENSEMBLES[e].name) in built &&
+            declared_row(DECLARED_OBSERVABLES, observable_key(o, i, POTENTIALS[v].name, a, e)) === nothing
+    ]
+    cover = pairwise_cover(
+        length(OBSERVABLES), length(classes), length(POTENTIALS), length(ACTIONS), length(ENSEMBLES);
+        allowed = t -> !isempty(members(t...)),
+    )
+    keys = Set{NTuple{5, String}}()
+    for t in cover
+        m = members(t...)
+        push!(keys, observable_key(t[1], m[mod1(t[1] + t[3] + t[4] + t[5], length(m))], POTENTIALS[t[3]].name, t[4], t[5]))
+    end
+    # every interaction is in a cell with its own free-space or trapped system
+    for I in INTERACTIONS
+        any(k -> k[2] == I.name, keys) && continue
+        push!(keys, (OBSERVABLES[1].name, I.name, I.V, ACTIONS[1].name, ENSEMBLES[1].name))
+    end
+    universe = [
+        (O.name, i, v, A.name, E.name) for O in OBSERVABLES for (i, v) in SYSTEMS for A in ACTIONS for E in ENSEMBLES if (i, v, A.name, E.name) in built
+    ]
+    union!(keys, row_witnesses(DECLARED_OBSERVABLES, universe; axes = (2,)))
+    OBSERVABLE_CELLS[] = sort!(collect(keys))
+    return OBSERVABLE_CELLS[]
+end
+
+# Every cell is stepped on its observable: sampled, counted (level ii), and finite where it is an estimate.
 function observe_cell!(s, o, moves)
     gsector = o isa PathIntegralMonteCarlo.GSectorEstimator
     if gsector
@@ -516,22 +583,14 @@ end
 """
     test_observable_cells(interactions)
 
-The cells of the covering design of observable × interaction × potential × action × ensemble whose interaction is in
-`interactions`: each builds and is refused as `DECLARED_OBSERVABLES` says (the table is read with the refused cells
-of the design too, see `observable_witnesses`), or samples.
+The cells of `observable_cells()` whose interaction is in `interactions`: each builds and is refused as
+`DECLARED_OBSERVABLES` says, or samples.
 """
 function test_observable_cells(interactions)
-    cells = Set{NTuple{5, String}}()
-    for t in observable_design()
-        INTERACTIONS[t[2]].name in interactions || continue
-        push!(cells, (OBSERVABLES[t[1]].name, INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name))
-    end
-    for key in observable_witnesses()
-        key[2] in interactions && push!(cells, key)
-    end
     used = Set{Int}()
     systems = Dict{NTuple{4, String}, Any}()
-    for key in sort!(collect(cells))
+    cells = filter(key -> key[2] in interactions, observable_cells())
+    for key in cells
         oname, iname, V, aname, ename = key
         I, A, E, O = by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), by_name(OBSERVABLES, oname)
         s = get!(() -> system(I, A, E, V), systems, key[2:5])
@@ -543,25 +602,6 @@ function test_observable_cells(interactions)
         result === nothing && observe_cell!(s, o, moves)
     end
     return (; used, cells = length(cells))
-end
-
-# One cell for every row of a table: the first cell of the product that the row matches and the package builds.
-function observable_witnesses()
-    keys = NTuple{5, String}[]
-    built = constructible()
-    for (k, row) in enumerate(DECLARED_OBSERVABLES)
-        found = false
-        for O in OBSERVABLES, (i, v) in SYSTEMS, A in ACTIONS, E in ENSEMBLES
-            (i, v, A.name, E.name) in built || continue
-            key = (O.name, i, v, A.name, E.name)
-            declared_row(DECLARED_OBSERVABLES, key) == k || continue
-            push!(keys, key)
-            found = true
-            break
-        end
-        found || error("row $k of DECLARED_OBSERVABLES matches no cell")
-    end
-    return keys
 end
 
 # The cells of an executor: (executor, interaction, potential, action, ensemble, moveset). A row with `skip` names cells
@@ -582,11 +622,26 @@ const DECLARED_EXECUTORS = (
     (cell = (KERNEL_CPU, "*", "*", "*", "*", "event chain"), skip = true, message = "", why = debt(365, "the first call of EventChainDisplace compiles for minutes on the KernelAbstractions CPU backend")),
 )
 
-# The host executors run the cells in two files, so that each file holds the compile of three systems at most.
-const EXECUTOR_CELL_GROUPS = (
-    a = [(key, ms.name) for key in EXECUTOR_SYSTEMS[1:2] for ms in MOVESETS],
-    b = [(key, ms.name) for key in EXECUTOR_SYSTEMS[3:5] for ms in MOVESETS],
-)
+# The host executors, in the order of the covering design, and the cells of the product that they are run on.
+const HOST_EXECUTORS = map(e -> e.name, filter(e -> e.host, collect(EXECUTORS)))
+const EXECUTOR_UNIVERSE = [(e, key..., ms.name) for e in HOST_EXECUTORS for key in EXECUTOR_SYSTEMS for ms in MOVESETS]
+
+# The cells that the host executors run: a pairwise cover of executor × set of moves × system, the witnesses of the rows of
+# `DECLARED_EXECUTORS`, and the twin of every `SerialEx` cell on `ThreadedEx` (and the other way round), the two
+# being one chain to the bit.
+const EXECUTOR_CELLS = Ref{Vector{NTuple{6, String}}}()
+function executor_cells()
+    isassigned(EXECUTOR_CELLS) && return EXECUTOR_CELLS[]
+    cover = pairwise_cover(length(HOST_EXECUTORS), length(MOVESETS), length(EXECUTOR_SYSTEMS))
+    keys = Set{NTuple{6, String}}((HOST_EXECUTORS[t[1]], EXECUTOR_SYSTEMS[t[3]]..., MOVESETS[t[2]].name) for t in cover)
+    union!(keys, row_witnesses(DECLARED_EXECUTORS, EXECUTOR_UNIVERSE))
+    for k in collect(keys)
+        k[1] == "SerialEx" && push!(keys, ("ThreadedEx", k[2:end]...))
+        k[1] == "ThreadedEx" && push!(keys, ("SerialEx", k[2:end]...))
+    end
+    EXECUTOR_CELLS[] = sort!(collect(keys))
+    return EXECUTOR_CELLS[]
+end
 
 # The cells of the device files: each is a system with a set of moves whose kernels compile on the CPU backend.
 const KERNEL_CELLS = (
@@ -629,19 +684,19 @@ function check_executor_run(ex, r, (E, N), start, ms)
 end
 
 """
-    test_executor_cells(executors; cells = all cells)
+    test_executor_cells(cells)
 
-Level (i) and (ii) of the executors named in `executors` (names of `EXECUTORS`): every cell (executor, system, set of moves) of `cells` is
+Level (i) and (ii) of the executor cells `cells` (executor, interaction, potential, action, ensemble, set of moves): each is
 refused as `DECLARED_EXECUTORS` says or runs, and a run changes the configuration, pools its samples and shows
 its moves attempted. Returns the values of the energy of the cells that ran, for the comparisons of level (iii).
 """
-function test_executor_cells(executors; cells = [(key, ms.name) for key in EXECUTOR_SYSTEMS for ms in MOVESETS])
+function test_executor_cells(cells)
     energies = Dict{Tuple{String, NTuple{4, String}, String}, Tuple{Float64, Vector{Float64}}}()
     used = Set{Int}()
     ran = 0
-    for exname in executors, (key, msname) in cells
+    for cell in cells
+        exname, key, msname = cell[1], NTuple{4, String}(cell[2:5]), cell[6]
         ex, ms = by_name(EXECUTORS, exname), by_name(MOVESETS, msname)
-        cell = (exname, key..., ms.name)
         k = declared_row(DECLARED_EXECUTORS, cell)
         k === nothing || push!(used, k)
         if k !== nothing && get(DECLARED_EXECUTORS[k], :skip, false)

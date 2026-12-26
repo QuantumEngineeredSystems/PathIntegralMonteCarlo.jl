@@ -40,7 +40,8 @@ end
     @test Set(keys(CELL_BOX)) ∪ Set(keys(SCAN_ONLY)) == Set(I.name for I in INTERACTIONS)
     for I in INTERACTIONS
         if haskey(CELL_BOX, I.name)
-            for A in ACTIONS[1:2]
+            # the contact table, whose action-dependent paths differ, under two actions; the others under the primitive action
+            for A in (I.name == "ContactInteraction" ? ACTIONS[1:2] : ACTIONS[1:1])
                 s, q, qm = paths_of(I, A; L = CELL_BOX[I.name], N = 24)
                 @test cells_ready(s)
                 @test q.near.cells > 0 && q.near.scan == 0

@@ -177,13 +177,14 @@ end
     @test all(m -> m.issue > 0, EXECUTORS_NOT_RUN)
 end
 
-@testset "every interaction has its files" begin
-    @test Set(first.(SLUGS)) == Set(I.name for I in INTERACTIONS)
-    @test allunique(last.(SLUGS))
-    for (name, slug) in SLUGS, kind in ("moves", "observables")
-        file = joinpath(@__DIR__, "matrix_$(kind)_$(slug).jl")
+@testset "every interaction has its files and its class" begin
+    names = sort([I.name for I in INTERACTIONS])
+    @test sort(collect(Iterators.flatten(values(MATRIX_GROUPS)))) == names
+    @test sort(collect(Iterators.flatten(values(INTERACTION_CLASSES)))) == names
+    for g in keys(MATRIX_GROUPS), kind in ("moves", "observables")
+        file = joinpath(@__DIR__, "matrix_$(kind)_$(g).jl")
         @test isfile(file)
-        @test interaction_of_file(file) == name
+        @test group_of_file(file) == getfield(MATRIX_GROUPS, g)
     end
 end
 
@@ -209,5 +210,28 @@ end
             (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name) in built &&
             declared_row(DECLARED_OBSERVABLES, (OBSERVABLES[t[1]].name, INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name)) === nothing
     ]
-    @test pairs_of(observable_design()) == pairs_of(live_obs)
+    # the cells that run hold every pair of members that a live cell holds
+    index(axis, name) = findfirst(m -> m.name == name, collect(axis))
+    classes = collect(values(INTERACTION_CLASSES))
+    class_of(name) = findfirst(c -> name in c, classes)
+    move_ran = [
+        (index(INTERACTIONS, k[1]), index(POTENTIALS, k[2]), index(ACTIONS, k[3]), index(ENSEMBLES, k[4]), index(MOVES, k[5])) for k in move_cells()
+    ]
+    @test pairs_of(live_moves) ⊆ pairs_of(move_ran)
+    obs_ran = [
+        (index(OBSERVABLES, k[1]), class_of(k[2]), index(POTENTIALS, k[3]), index(ACTIONS, k[4]), index(ENSEMBLES, k[5])) for k in observable_cells()
+    ]
+    live_class = [(t[1], class_of(INTERACTIONS[t[2]].name), t[3], t[4], t[5]) for t in live_obs]
+    @test pairs_of(live_class) ⊆ pairs_of(obs_ran)
+    @test Set(k[2] for k in observable_cells()) == Set(I.name for I in INTERACTIONS)
+    exec_ran = [(findfirst(==(k[1]), HOST_EXECUTORS), index(MOVESETS, k[6]), findfirst(==(k[2:5]), collect(EXECUTOR_SYSTEMS))) for k in executor_cells()]
+    all_exec = [(a, b, c) for a in eachindex(HOST_EXECUTORS) for b in eachindex(MOVESETS) for c in eachindex(EXECUTOR_SYSTEMS)]
+    @test pairs_of(all_exec) ⊆ pairs_of(exec_ran)
+    # every row of the tables is held by a cell that runs
+    for (table, ran) in ((DECLARED_MOVES, Set(move_cells())), (DECLARED_OBSERVABLES, Set(observable_cells())), (DECLARED_EXECUTORS, Set(executor_cells())))
+        for (k, row) in enumerate(table)
+            get(row, :skip, false) && continue
+            @test any(c -> declared_row(table, c) == k, ran)
+        end
+    end
 end
