@@ -54,9 +54,13 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
+      # One cache for every check: they share the test/quality environment, and a cache per check
+      # (seven, 420 to 490 MB each, per pull request) pushes the repository over the 10 GB of the
+      # cache quota, so that the cache of main, the only one that other pull requests restore, is evicted.
       - uses: julia-actions/cache@v3
         with:
           cache-name: julia-cache-portable;workflow=${{ github.workflow }};job=${{ github.job }}
+          include-matrix: false
       - run: make deps
       - run: make quality/${{ matrix.check }}
   golden-arm64:
