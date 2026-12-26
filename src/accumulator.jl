@@ -345,7 +345,7 @@ one chain is that chain, and the pool of pools is the pool of all the chains. Po
 are independent and of one distribution: they estimate the same quantity. An observable is
 pooled field by field; its buffers and the moves it refers to are not touched. A chain without samples is not a chain:
 `estimate` and `replica_error` skip it and `pool!` does not copy it, so a replica that
-a call of `measure!` gave no steps keeps its slot, which a later call fills. Returns `dest`.
+a call of `measure!` gave no steps has no chain until a later call gives it samples. Returns `dest`.
 
 Every chain has a stream (see [`BinningAccumulator`](@ref)), and the chains of one stream are not independent: two
 accumulators that both hold a chain of the same stream were filled by copies of one generator, the same samples
