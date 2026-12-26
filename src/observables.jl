@@ -112,13 +112,28 @@ This interpolates continuously between [`ThermodynamicEnergy`](@ref) (`window = 
 `δR = 0`) and a per-particle `M`-slice centroid (`window = M`), bounding the thermal spread
 of `δR` even on long bosonic exchange cycles.
 
+Under [`TakahashiImada`](@ref) and [`Chin`](@ref) the bead and force terms carry the slice weights
+`(c_j, d_j)` of the action (`docs/derivations.md` §23.1), `(1, 0)` for [`Primitive`](@ref).
+
 Because the kinetic energy cancels without scaling coordinates across the box boundary,
 `CentroidVirialEnergy` removes the `O(M)` variance growth of [`ThermodynamicEnergy`](@ref)
 in periodic systems ([`NoPotential`](@ref), [`OpticalLattice`](@ref)) as well as in traps,
 without requiring confinement or a large cloud margin.
 
-Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the box side satisfies
-`L ≥ 8√(2λτ)` (so single-link periodic images have negligible weight), the external
+A link of the stored path has a periodic image that weighs when it is near half the box. Given the positions on the
+torus the images of the links are independent, and the estimator is linear in the unwrapped links except for the squared
+winding. It therefore takes the mean over the images: each link at its mean and the variance of the images added to the
+squared winding (docs/derivations.md §9.1). This is exact in a box of any size for the external potential and for a
+primitive pair potential with the [`Primitive`](@ref) action, of any range (the difference from the thermodynamic energy at four link widths is below `2·10⁻⁵` of the energy). Under an action with coupled pair forces
+([`TakahashiImada`](@ref)) it is exact where the pair potential vanishes continuously at a cutoff below `L/2`
+(`pair_cutoff`, as for a shifted-force [`PrimitivePairInteraction`](@ref)), and is otherwise admitted from `L ≥ 8√(2λτ)`
+only: the squared total force on a particle jumps where a pair separation crosses `L/2`, which leaves a boundary term of
+`+3·10⁻³` of the energy for a [`HarmonicInteraction`](@ref) at `N = 3` in four link widths and below `4·10⁻⁵` at eight
+(`ArgumentError` below, whatever `N`). Exact pair propagators need `L ≥ 8√(2λτ)` of the [`System`](@ref); their pair weight is
+discontinuous at a link of half the box, which leaves a boundary term that is bounded by measurement, not shown to
+vanish, below `3·10⁻⁴` of the energy at that box (docs/derivations.md §9.1). Where no image weighs, the minimum-image unwrapping is used, at its cost.
+
+Throws an `ArgumentError` unless `window` is `0` or in `1:M`, the external
 potential implements its gradient ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), and the
 interaction is either absent, a smooth primitive pair potential implementing
 [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient)), or
@@ -137,6 +152,7 @@ struct CentroidVirialEnergy{A <: BinningAccumulator, B <: AbstractArray{Bool}, F
     delta::F3
     pos::F1
     mean_u::F1
+    links::F1
     window::Int
 end
 
@@ -149,6 +165,7 @@ function CentroidVirialEnergy(s::System; window::Integer = 0)
         zeros(s.dim, s.M, cap),
         zeros(s.dim),
         zeros(s.dim),
+        zeros(2 * s.M),
         w,
     )
     check_observable(e, s)
@@ -187,20 +204,31 @@ function check_observable(::VirialEnergy, s::System)
 end
 
 function check_observable(e::CentroidVirialEnergy, s::System)
-    s.action isa Chin && throw(ArgumentError("the centroid virial estimator is not supported for the Chin action; use ThermodynamicEnergy or VirialEnergy"))
     (e.window == 0 || 1 <= e.window <= s.M) ||
         throw(ArgumentError("CentroidVirialEnergy window must be 0 (full cycle) or in 1:$(s.M), got $(e.window)"))
     size(e.delta, 1) == s.dim && size(e.delta, 2) == s.M && size(e.delta, 3) >= capacity(s) &&
-        length(e.visited) >= capacity(s) && length(e.pos) == s.dim && length(e.mean_u) == s.dim ||
+        length(e.visited) >= capacity(s) && length(e.pos) == s.dim && length(e.mean_u) == s.dim && length(e.links) == 2 * s.M ||
         throw(ArgumentError("CentroidVirialEnergy was built for a different dimension, bead count or capacity"))
-    Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)
-    s.L >= Lmin || throw(ArgumentError("the box side L = $(s.L) is too small for the centroid virial estimator at τ = $(s.τ): L must be at least $(PAIR_PROPAGATOR_BOX)√(2λτ) = $Lmin"))
     has_gradient(s.potential) || throw(ArgumentError("the centroid virial estimator needs the gradient of the potential (has_gradient is false)"))
     !interacting(s.interaction) || has_centroid_virial_gradient(s.interaction) ||
         throw(ArgumentError("the centroid virial estimator needs a smooth primitive pair potential with pair_gradient (has_gradient is false), an anisotropic interaction with pair_value_and_gradient_vec (has_vector_gradient is false), or an exact pair propagator with pair_action_gradients (has_pair_action_gradients is false)"))
     check_virial_boundary(s.interaction)
     check_virial(s.action, s.potential, s.interaction)
+    check_force_continuity(s)
     return nothing
+end
+
+# Under coupled pair forces the squared total force on a particle jumps where a pair separation crosses L/2 unless the
+# pair potential has vanished by then, and the integration by parts of the centroid virial has a boundary term (§9.1).
+# Its weight is that of a pair at L/2, which only a box of PAIR_PROPAGATOR_BOX link widths makes negligible.
+function check_force_continuity(s::System)
+    U = s.interaction
+    coupled_forces(s.action, U) && interacting(U) || return nothing
+    pair_cutoff(U) < s.L / 2 && return nothing
+    Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)
+    s.L >= Lmin && return nothing
+    action = s.action isa TakahashiImada ? "TakahashiImada" : "Chin"
+    throw(ArgumentError("the centroid virial estimator under " * action * " needs L ≥ 8√(2λτ) = $Lmin for an interaction that does not vanish before L/2 (its cutoff is $(pair_cutoff(U)), L/2 = $(s.L / 2)): the squared force jumps where a pair separation crosses half the box, which leaves a boundary term (docs/derivations.md §9.1)"))
 end
 
 observe!(e::VirialEnergy, s::System) = (push!(e.acc, virial_energy(s)); nothing)
@@ -473,16 +501,33 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
     return total
 end
 
-function thermodynamic_energy(s::System)
-    kinetic, reach, pot = 0.0, 0.0, 0.0
-    # bounds: here and below, p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+"""
+    link_sums(bead, s) -> (kinetic, reach, extra)
+
+One pass over the beads: `kinetic` is the sum over the links of the squared minimum-image
+length, `reach` the longest link coordinate, from which `images_vanish` decides whether the
+periodic images of the links matter, and `extra` the sum of `bead(j, p)` over the beads, taken
+in the same loop (`no_bead` for none).
+"""
+@inline function link_sums(bead::F, s::System) where {F}
+    kinetic, reach, extra = 0.0, 0.0, 0.0
+    # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
     @inbounds for p in 1:nparticles(s), j in 1:s.M
         p′, j′ = successor(s, p, j)
         rr, far = squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L)
         kinetic += rr
         reach = ifelse(far > reach, far, reach) # as in squared_distance_and_reach
-        pot += energy_potential(s.action, s, j, p)
+        extra += bead(j, p)
     end
+    return kinetic, reach, extra
+end
+
+no_bead(::Int, ::Int) = 0.0
+
+function thermodynamic_energy(s::System)
+    # bounds: here and below, p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+    # bounds: link_sums passes p ∈ 1:N and j ∈ 1:M
+    kinetic, reach, pot = link_sums((j, p) -> @inbounds(energy_potential(s.action, s, j, p)), s)
     pot += force_energy(s)
     pair = fold_interacting_pairs(s, 0.0) do acc, p, q
         add_pair_derivatives(s, p, q, acc)
@@ -501,17 +546,19 @@ end
 """
 Σ over the links of their image sums under the torus propagator (`link_image_moments`):
 the mean squared length, for the thermodynamic energy, and the excess over the virial of the
-links, for the virial energy, in a box that one link can cross.
+links, for the virial energy, and the variance of the squared length, for the specific heat,
+in a box that one link can cross.
 """
 function link_image_sums(s::System)
-    square, excess = 0.0, 0.0
+    square, excess, spread = 0.0, 0.0, 0.0
     @inbounds for p in 1:nparticles(s), j in 1:s.M # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
         p′, j′ = successor(s, p, j)
-        rr, ex = link_image_moments(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L, s.λ, s.τ)
+        rr, ex, sp = link_image_moments(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L, s.λ, s.τ)
         square += rr
         excess += ex
+        spread += sp
     end
-    return square, excess
+    return square, excess, spread
 end
 
 function add_pair_virials(s::System, p::Int, q::Int, total::Float64)
@@ -525,6 +572,15 @@ function add_pair_virials(s::System, p::Int, q::Int, total::Float64)
                 U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
             )
             total += pair_action_virial(U, rr, rr′, dd, s.τ, s.λ)
+        end
+    elseif is_anisotropic(U)
+        # V + r·∇V/2 of the periodic sum at the minimum-image separation (docs/derivations.md §30.4)
+        @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant, and the coordinate 3 ≤ dim, since `check_bead_terms` requires dim = 3 of an anisotropic interaction when the System is built
+            rx = min_image(s.r[1, j, p] - s.r[1, j, q], s.L)
+            ry = min_image(s.r[2, j, p] - s.r[2, j, q], s.L)
+            rz = min_image(s.r[3, j, p] - s.r[3, j, q], s.L)
+            u, gx, gy, gz = pair_value_and_gradient_vec(U, rx, ry, rz)
+            total += slice_position_weight(s, j) * (u + 0.5 * (rx * gx + ry * gy + rz * gz))
         end
     else
         # bounds: p, q ∈ 1:N and j ∈ 1:s.M under the System shape invariant
@@ -553,54 +609,44 @@ function virial_energy(s::System)
     return total / s.M - excess / (4 * s.λ * s.τ^2 * s.M)
 end
 
-# The bead term of the centroid virial estimator (docs/derivations.md §9.1):
-# V + δR·∇V/2 for Primitive, and V + (τ²λ/4)|g|² + δR·g/2 + (τ²λ/12) δR·Hg for Takahashi-Imada.
-function centroid_virial_potential(::Primitive, s::System, delta::AbstractArray{Float64, 3}, j::Int, p::Int)
-    g = s.work.gradient
-    v = potential_and_gradient!(g, s.potential, view(s.r, :, j, p))
-    dg = 0.0
-    @inbounds for d in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim
-        dg += delta[d, j, p] * g[d]
-    end
-    return v + dg / 2
-end
-
-function centroid_virial_potential(::TakahashiImada, s::System, delta::AbstractArray{Float64, 3}, j::Int, p::Int)
+# The bead term of the centroid virial estimator (docs/derivations.md §9.1 and §23.1) for the slice
+# weights (c, d) of the action: c V + c δR·∇V/2 and, where the force term is a function of the bead alone,
+# d τ²λ (3|g|² + δR·H g) with g = ∇V and H the Hessian. With coupled pair forces the force term is
+# `centroid_force_virial`, and the bead holds the first part alone. (c, d) = (1, 0) is Primitive.
+function centroid_virial_potential(a::AbstractAction, s::System, delta::AbstractArray{Float64, 3}, j::Int, p::Int)
+    c, d = action_slice_weights(a, j)
     g = s.work.gradient
     x = view(s.r, :, j, p)
     v = potential_and_gradient!(g, s.potential, x)
-    if coupled_forces(s)
-        dg = 0.0
-        @inbounds for d in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim
-            dg += delta[d, j, p] * g[d]
-        end
-        return v + dg / 2
+    dg = 0.0
+    @inbounds for k in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim
+        dg += delta[k, j, p] * g[k]
     end
+    bead = c * (v + dg / 2)
+    (d == 0.0 || coupled_forces(s)) && return bead
     H = s.work.hessian
     hessian!(H, s.potential, x)
-    c = s.τ^2 * s.λ / 12
-    G, dg, dHg = 0.0, 0.0, 0.0
-    @inbounds for a in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim, H is dim × dim
-        ga = g[a]
-        da = delta[a, j, p]
-        G += ga^2
-        dg += da * ga
-        for b in 1:s.dim
-            dHg += da * H[a, b] * g[b]
+    G, dHg = 0.0, 0.0
+    @inbounds for k in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim, H is dim × dim
+        G += g[k]^2
+        for l in 1:s.dim
+            dHg += delta[k, j, p] * H[k, l] * g[l]
         end
     end
-    return v + 3c * G + dg / 2 + c * dHg
+    return bead + d * s.τ^2 * s.λ * (3G + dHg)
 end
 
-# The force term of the centroid virial estimator under Takahashi-Imada with a pair potential:
-# (τ²λ/12) Σ_j [3 Σ_p |F_p|² + Q_j], with Q_j the scaling derivative along δR.
+# The force term of the centroid virial estimator with a pair potential under a fourth-order action:
+# τ²λ Σ_j d_j [3 Σ_p |F_p|² + Q_j], with Q_j the scaling derivative along δR.
 function centroid_force_virial(s::System, delta::AbstractArray{Float64, 3})
     coupled_forces(s) || return 0.0
     total = 0.0
     for j in 1:s.M
-        total += 3 * load_forces!(s, j) + centroid_slice_force_scaling(s, delta, j)
+        _, d = action_slice_weights(s.action, j)
+        d == 0.0 && continue
+        total += d * (3 * load_forces!(s, j) + centroid_slice_force_scaling(s, delta, j))
     end
-    return s.τ^2 * s.λ / 12 * total
+    return s.τ^2 * s.λ * total
 end
 
 # Q of slice j that `load_forces!` has loaded, using centroid displacements `delta[:, j, :]`.
@@ -765,15 +811,17 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
     return -du_dτ - grad_dot / (2 * τ)
 end
 
+# `wj` is the weight c_j of slice j in a bead term of the action (`slice_position_weight`); the link of an
+# exact pair propagator carries none.
 Base.@propagate_inbounds @inline function centroid_pair_virial_term(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-        L::Float64, invL::Float64, τ::Float64, λ::Float64,
+        L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
     )
     if has_pair_action_gradients(U)
         return centroid_pair_virial_link(U, r, next, delta, p, q, j, M, dim, L, invL, τ, λ)
     end
-    return centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
+    return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
 end
 
 function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
@@ -782,17 +830,52 @@ function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, 
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     # bounds: delta checked above; s.r and s.next follow the System shape invariant with p, q ∈ 1:N, j ∈ 1:M
     @inbounds for j in 1:M
-        total += centroid_pair_virial_term(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ)
+        total += centroid_pair_virial_term(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, slice_position_weight(s, j))
     end
     return total
 end
 
+# One coordinate of the link from bead (p, j) to its successor (p′, j′) as the centroid virial needs it: the mean and
+# the variance of the unwrapped link Δ + nL over the images n that the weight of the link gives it
+# (docs/derivations.md §9.1). Given the positions on the torus the images of different links are independent, and the
+# estimator is linear in the unwrapped links except for the squared winding, so its conditional expectation takes the
+# mean link in place of the minimum-image one and adds the variance to the squared winding. A link shorter than `g.radius`
+# has no image that weighs: its mean is the minimum-image link and its variance zero. With `Val(false)` every link is
+# taken at its minimum image, which is exact when the longest of them is shorter than `g.radius`.
+Base.@propagate_inbounds link_mean_variance(::Val{false}, r, d::Int, p′::Int, j′::Int, p::Int, j::Int, g::LinkImages) =
+    (min_image(r[d, j′, p′] - r[d, j, p], g.L), 0.0)
+Base.@propagate_inbounds function link_mean_variance(::Val{true}, r, d::Int, p′::Int, j′::Int, p::Int, j::Int, g::LinkImages)
+    Δ = min_image(r[d, j′, p′] - r[d, j, p], g.L)
+    abs(Δ) < g.radius && return Δ, 0.0
+    return image_link(g, Δ)
+end
+
+# the longest minimum-image link of the pass that takes every link at its minimum image
+@inline note_reach(::Val{false}, reach::Float64, m::Float64) = ifelse(abs(m) > reach, abs(m), reach)
+@inline note_reach(::Val{true}, reach::Float64, m::Float64) = reach
+
+# the variance of the pass that takes every link at its minimum image is zero
+@inline add_variance(::Val{false}, total::Float64, v::Float64) = total
+@inline add_variance(::Val{true}, total::Float64, v::Float64) = total + v
+@inline hold_variance!(::Val{false}, ring, i::Int, v::Float64) = nothing
+@inline hold_variance!(::Val{true}, ring, i::Int, v::Float64) = (ring[i] = v; nothing)
+
 # Single-pass O(N M) windowed centroid deviations δR_{p,j}^{(W)} = R_{p,j} - (1/W) Σ_{m=0}^{W-1} R_{p,j+m}
 # and kinetic term dN/(2Wτ) - Σ_{p,j} (R_{p,j+W} - R_{p,j})·(R_{p,j+1} - R_{p,j})/(4λWτ²M)
-# for a fixed window 1 ≤ W ≤ M along permutation cycles.
+# for a fixed window 1 ≤ W ≤ M along permutation cycles. Every link is taken at its minimum image when no link is
+# long enough for another image to weigh, and at its mean over the images otherwise (`link_mean_variance`).
 function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
+    g = LinkImages(s.L, 1 / (4 * s.λ * s.τ))
+    if typical_links_vanish(g)
+        kinetic, reach = window_kinetic!(e, s, W, Val(false), g)
+        reach < g.radius && return kinetic
+    end
+    return first(window_kinetic!(e, s, W, Val(true), g))
+end
+
+function window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int, mode, g::LinkImages)
     n = nparticles(s)
-    n == 0 && return 0.0
+    n == 0 && return 0.0, 0.0
     dim, M, L, λ, τ = s.dim, s.M, s.L, s.λ, s.τ
     visited, delta = e.visited, e.delta
     checkbounds(delta, 1:dim, 1:M, 1:n)
@@ -802,7 +885,10 @@ function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
     @inbounds for p in 1:n
         visited[p] = false
     end
+    ring = e.links
+    checkbounds(ring, 1:(2 * M))
     t2_sum = 0.0
+    reach = 0.0
     @inbounds for p0 in 1:n
         visited[p0] && continue
         p = p0
@@ -816,38 +902,61 @@ function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
             u_head = 0.0
             win_sum = 0.0
             ph, jh = p0, 1
-            for _ in 1:W
+            # The first W links, held until the tail reaches them. The head link of every later step is held
+            # in the slot of the link that the tail has just used, so each link is evaluated once, bar the W
+            # that the head meets again as it wraps round the cycle.
+            for k in 1:W
                 win_sum += u_head
                 ph′, jh′ = successor(s, ph, jh)
-                u_head += min_image(s.r[d, jh′, ph′] - s.r[d, jh, ph], L)
+                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, g)
+                reach = note_reach(mode, reach, m)
+                ring[k] = m
+                hold_variance!(mode, ring, M + k, v)
+                u_head += m
                 ph, jh = ph′, jh′
             end
             pt, jt = p0, 1
+            slot = 1
             while true
                 pt′, jt′ = successor(s, pt, jt)
-                v1 = min_image(s.r[d, jt′, pt′] - s.r[d, jt, pt], L)
+                v1, var1 = ring[slot], ring[M + slot]
                 vW = u_head - u_tail
-                t2_sum += vW * v1
+                # the window starts with this link, so the mean of vW v1 adds the variance of v1
+                t2_sum = add_variance(mode, t2_sum + vW * v1, var1)
                 delta[d, jt, pt] = u_tail - win_sum * invW
                 win_sum += u_head - u_tail
                 u_tail += v1
                 ph′, jh′ = successor(s, ph, jh)
-                u_head += min_image(s.r[d, jh′, ph′] - s.r[d, jh, ph], L)
+                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, g)
+                reach = note_reach(mode, reach, m)
+                ring[slot] = m
+                hold_variance!(mode, ring, M + slot, v)
+                u_head += m
+                slot = slot == W ? 1 : slot + 1
                 pt, jt = pt′, jt′
                 ph, jh = ph′, jh′
                 pt == p0 && jt == 1 && break
             end
         end
     end
-    return dim * n / (2 * W * τ) - t2_sum / (4 * λ * W * τ^2 * M)
+    return dim * n / (2 * W * τ) - t2_sum / (4 * λ * W * τ^2 * M), reach
 end
 
 # Unwrap every permutation cycle of `s`, fill `e.delta` with the centroid deviations
 # δR_{p,j} = u_{p,j} - ū_C (or δR_{p,j}^{(W)} when e.window > 0), and return the kinetic term.
 function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
     e.window > 0 && return centroid_window_kinetic!(e, s, e.window)
+    g = LinkImages(s.L, 1 / (4 * s.λ * s.τ))
+    if typical_links_vanish(g)
+        kinetic, reach = cycle_kinetic!(e, s, Val(false), g)
+        reach < g.radius && return kinetic
+    end
+    return first(cycle_kinetic!(e, s, Val(true), g))
+end
+
+function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, g::LinkImages)
     n = nparticles(s)
-    n == 0 && return 0.0
+    n == 0 && return 0.0, 0.0
     dim, M, L, β, λ = s.dim, s.M, s.L, s.β, s.λ
     visited, delta, pos, mean_u = e.visited, e.delta, e.pos, e.mean_u
     checkbounds(delta, 1:dim, 1:M, 1:n)
@@ -859,6 +968,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
         visited[p] = false
     end
     kinetic = 0.0
+    reach = 0.0
     @inbounds for p0 in 1:n
         visited[p0] && continue
         for d in 1:dim
@@ -866,6 +976,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
         end
         p = p0
         l = 0
+        spread = 0.0
         while true
             visited[p] = true
             l += 1
@@ -875,18 +986,24 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
                 end
                 p′, j′ = successor(s, p, j)
                 for d in 1:dim
-                    pos[d] += min_image(s.r[d, j′, p′] - s.r[d, j, p], L)
+                    m, v = link_mean_variance(mode, s.r, d, p′, j′, p, j, g)
+                    pos[d] += m
+                    spread = add_variance(mode, spread, v)
+                    reach = note_reach(mode, reach, m)
                 end
             end
             p = s.next[p]
             p == p0 && break
         end
-        # Snap total unwrapped displacement to an exact integer multiple of L to avoid drift.
-        w2 = 0.0
+        # The total unwrapped displacement W_C L. Without images it is an integer multiple of L, snapped to
+        # remove the drift of the sum. With images the links are means over them and the squared winding has
+        # the variance of the images added: ⟨|W_C L|²⟩ = |Σ mean links|² + Σ variances.
+        w2 = spread
         for d in 1:dim
-            wl = L * round(pos[d] / L)
-            pos[d] = wl
-            w2 += wl^2
+            if spread == 0.0
+                pos[d] = L * round(pos[d] / L)
+            end
+            w2 += pos[d]^2
             mean_u[d] = 0.0
         end
         kinetic += dim / (2 * β) - w2 / (4 * λ * β^2 * l)
@@ -923,7 +1040,7 @@ function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
             p == p0 && break
         end
     end
-    return kinetic
+    return kinetic, reach
 end
 
 function centroid_virial_energy(e::CentroidVirialEnergy, s::System)
@@ -2238,7 +2355,12 @@ function observe!(k::Compressibility, s::System)
 end
 
 # a = ⟨N²⟩ and b = ⟨N⟩; the coefficients are ∂κ/∂⟨N²⟩ and ∂κ/∂⟨N⟩.
-compressibility_terms(k::Compressibility) = (a, b) -> (k.βV * (a - b^2) / b^2, k.βV / b^2, -2 * k.βV * a / b^3, 1.0)
+function compressibility_terms(k::Compressibility)
+    return function (a, b)
+        b != 0 || throw(ArgumentError("the mean of the denominator is zero"))
+        return (k.βV * (a - b^2) / b^2, k.βV / b^2, -2 * k.βV * a / b^3, 1.0)
+    end
+end
 estimate(k::Compressibility) = delta_method(compressibility_terms(k), k.moments)
 replica_error(k::Compressibility) = delta_replica_error(compressibility_terms(k), k.moments)
 
@@ -2658,7 +2780,7 @@ function DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); nma
 end
 
 function check_observable(o::DensityITCF, s::System)
-    s.action isa Chin && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags"))
+    s.action isa Chin && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags: the weighted average over the first slice is fourth order at even lags only (docs/architecture/decisions/0133-one-formula-for-the-centroid-virial.md)"))
     o.M == s.M && o.τ == s.τ && o.L == s.L && size(o.vectors, 1) == s.dim &&
         npoints(o.profile) == length(o.multiplicity) * (s.M ÷ 2 + 1) ||
         throw(ArgumentError("DensityITCF was built for a different bead count, time step, box or dimension"))
@@ -3612,4 +3734,232 @@ function covariance(o::RegionDensityMatrix; points)
     entries = CartesianIndices((K, K))
     stored = [packed_index(minmax(Tuple(entries[p])...)...) for p in points]
     return covariance(o.matrix; points = stored)
+end
+
+# ---------------------------------------------------------------------------------------
+# Pressure and specific heat (docs/derivations.md §35). Both are derivatives of ln Z_M at
+# fixed M of the discretised action that is sampled: the volume derivative and the second
+# derivative with respect to β.
+# ---------------------------------------------------------------------------------------
+
+"""
+    Pressure(s)
+
+Pressure of a periodic box, P = (1/β) ∂ ln Z_M/∂V at fixed M and N, for the discretised action
+that the chain samples (docs/derivations.md §35). Scaling every coordinate with the box side L
+gives
+
+    P = [dNM - Σ_links ⟨X²⟩/(2λτ) - τ Σ_j c_j Σ_{p<q} r_pq·∇U(r_pq) - F_scale] / (d β L^d),
+
+with the sums over all N M links and the beads of every slice. ⟨X²⟩ is the squared length of a
+link averaged over its periodic images with the weight of the free propagator on the torus
+(the minimum-image distance squared unless one time step can carry a particle half way
+across the box, as in [`ThermodynamicEnergy`](@ref)), c_j the slice weight of the action (1
+for [`Primitive`](@ref) and [`TakahashiImada`](@ref), 2/3 or 4/3 for [`Chin`](@ref)), and the
+pair separation r_pq the minimum image. With a pair potential, [`TakahashiImada`](@ref) and
+[`Chin`](@ref) add the scaling derivative of the squared total force,
+`F_scale = (τ³λ/6) Σ_j Q_j` and `2τ³λ Σ_j d_j Q_j`, with Q_j = Σ_p F_p·(x·∇)F_p of slice j.
+The estimator is exact at finite M for every permutation sector, with no assumption of a large box.
+
+Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref), the external potential
+is [`NoPotential`](@ref) (the volume derivative of a potential that is fixed in space or
+periodic in the box depends on how it scales, which is not defined here), and the interaction
+is absent or a pair potential in the primitive approximation that implements
+[`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient);
+with [`TakahashiImada`](@ref) or [`Chin`](@ref) also [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian)).
+Exact pair propagators, hard cores and anisotropic Ewald interactions are refused: their action
+has a boundary or image term in the volume derivative that this estimator does not contain.
+The pair potential of a primitive interaction must be continuous at its cutoff:
+`CutoffMode.ShiftedForce`, which `has_gradient` encodes, and which the interaction refuses at
+construction for a table that ends below the cutoff with a nonzero potential there. `estimate(p)` returns the mean and its
+autocorrelation-corrected error. The variance grows with M like that of
+[`ThermodynamicEnergy`](@ref).
+"""
+struct Pressure{A <: BinningAccumulator}
+    acc::A
+end
+
+function Pressure(s::System)
+    p = Pressure(BinningAccumulator())
+    check_observable(p, s)
+    return p
+end
+
+estimate(p::Pressure) = estimate(p.acc)
+sample_count(p::Pressure) = length(p.acc)
+replica_error(p::Pressure) = replica_error(p.acc)
+
+function check_observable(::Pressure, s::System)
+    fixed_particle_number(s) || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
+    s.potential isa NoPotential ||
+        throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
+    U = s.interaction
+    interacting(U) || return nothing
+    is_exact_propagator(U) &&
+        throw(ArgumentError("the pressure estimator is not supported for exact pair propagators: the volume derivative of their link action is not part of this estimator"))
+    is_anisotropic(U) && throw(ArgumentError("the pressure estimator is not supported for anisotropic interactions (Ewald): the volume derivative of the lattice sums is not part of this estimator"))
+    has_gradient(U) ||
+        throw(ArgumentError("the pressure estimator needs a primitive pair potential with pair_gradient (has_gradient is false)"))
+    coupled_forces(s) && !has_hessian(U) &&
+        throw(ArgumentError("the pressure estimator under $(nameof(typeof(s.action))) with a pair potential needs pair_hessian (has_hessian is false)"))
+    return nothing
+end
+
+observe!(p::Pressure, s::System) = (push!(p.acc, pressure(s)); nothing)
+
+# Σ_links of the image-averaged squared link length and the variance of that length over the
+# images, as in `thermodynamic_energy`; the variance is zero when no other image has weight.
+function image_averaged_links(s::System)
+    kinetic, reach, _ = link_sums(no_bead, s)
+    images_vanish(reach, s.L, 1 / (4 * s.λ * s.τ)) && return kinetic, 0.0
+    square, _, spread = link_image_sums(s)
+    return square, spread
+end
+
+# Σ_j c_j r²·U′(r)/r of the pair (p, q): the scaling derivative of the primitive pair term.
+function add_pair_scaling(s::System, p::Int, q::Int, total::Float64)
+    # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+    @inbounds for j in 1:s.M
+        rr = squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), s.L)
+        total += slice_position_weight(s, j) * rr * pair_gradient(s.interaction, rr)
+    end
+    return total
+end
+
+# L ∂_L of τ Σ_j d_j τ²λ Σ_p |F_p|² (the force term of the action): 2τ³λ Σ_j d_j Q_j, with
+# d_j = 1/12 for Takahashi-Imada. Zero unless the forces are coupled.
+function force_scaling(s::System)
+    coupled_forces(s) || return 0.0
+    total = 0.0
+    if s.action isa Chin
+        for j in 1:s.M
+            load_forces!(s, j)
+            total += last(slice_weights(s.action, j)) * slice_force_scaling(s)
+        end
+        return 2 * s.τ^3 * s.λ * total
+    end
+    for j in 1:s.M
+        load_forces!(s, j)
+        total += slice_force_scaling(s)
+    end
+    return s.τ^3 * s.λ / 6 * total
+end
+
+function pressure(s::System)
+    pairs = fold_interacting_pairs(s, 0.0) do acc, p, q
+        add_pair_scaling(s, p, q, acc)
+    end
+    scaling = s.τ * pairs + force_scaling(s)
+    n = nparticles(s)
+    return (s.dim * n * s.M - first(image_averaged_links(s)) / (2 * s.λ * s.τ) - scaling) / (s.dim * s.β * s.L^s.dim)
+end
+
+"""
+    SpecificHeat(s)
+
+Heat capacity C = -β² ∂E/∂β at fixed M, N and box (or trap), for the discretised action that the
+chain samples (docs/derivations.md §35). With ε the sample of [`ThermodynamicEnergy`](@ref),
+E = ⟨ε⟩ and ∂E/∂β = ⟨∂ε/∂β⟩ - (⟨ε²⟩ - ⟨ε⟩²), so
+
+    C = β² (⟨ε²⟩ - ⟨ε⟩² - ⟨∂ε/∂β⟩),
+
+    ∂ε/∂β = (1/M) [ -dN/(2τ²) + Σ_links ⟨X²⟩/(2λτ³M) - Σ_links Var(X²)/(16λ²τ⁴M)
+                    + (1/M) Σ_beads ∂²_τ(τW) ],
+
+with ⟨X²⟩ and Var(X²) the mean and variance of the squared length of a link over its periodic
+images under the free torus propagator (the minimum-image distance squared and zero unless
+one time step can carry a particle half way across the box), and ∂²_τ(τW) zero for
+[`Primitive`](@ref), (τλ/2)|∇V|² for [`TakahashiImada`](@ref) and 6 d_j τλ |∇V|² for
+[`Chin`](@ref) (the squared total force on every particle of a slice with a pair potential).
+The estimator is exact at finite M, for every permutation sector, in traps and in periodic boxes.
+
+C is a nonlinear function of the means ⟨ε² - ∂ε/∂β⟩ and ⟨ε⟩, so `estimate(c)` takes its error
+from the linearised series by the delta method of [`RatioAccumulator`](@ref), blocked for
+autocorrelation. The estimator is biased low by β² Var(⟨ε⟩) = β² σ_ε²/n_eff, with σ_ε² the variance
+of ε, that is by the fraction (β² σ_ε²/C)/n_eff of C. The ratio β² σ_ε²/C is large when the
+energy fluctuates much more than the heat capacity (a large M), so the bias is negligible
+against the error only once n_eff exceeds the square of that ratio. The variance of the
+fluctuation term grows with M, like that of [`ThermodynamicEnergy`](@ref), so the error bar of C
+is larger than that of E at equal length.
+
+Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref) and the interaction is
+absent or a pair potential in the primitive approximation (a pair action linear in τ, one that
+implements [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) or bead terms). Exact pair propagators
+are refused because their second τ derivative is not available, and so are anisotropic (Ewald)
+interactions, which are not tested against an exact reference.
+"""
+struct SpecificHeat{A <: RatioAccumulator}
+    β::Float64
+    moments::A # the joint series ε² - ∂ε/∂β and ε
+end
+
+function SpecificHeat(s::System)
+    c = SpecificHeat(s.β, RatioAccumulator())
+    check_observable(c, s)
+    return c
+end
+
+function check_observable(c::SpecificHeat, s::System)
+    fixed_particle_number(s) || throw(ArgumentError("the specific heat needs the canonical ensemble"))
+    c.β == s.β || throw(ArgumentError("SpecificHeat was built for a different temperature"))
+    U = s.interaction
+    interacting(U) || return nothing
+    is_anisotropic(U) && throw(ArgumentError("the specific heat is not supported for anisotropic interactions (Ewald): it is not validated against an exact reference"))
+    !is_exact_propagator(U) && (has_bead_terms(U) || has_gradient(U)) ||
+        throw(ArgumentError("the specific heat is not supported for exact pair propagators: their second τ derivative is not available; use a primitive pair potential"))
+    return nothing
+end
+
+# a = ⟨ε² - ∂ε/∂β⟩ and b = ⟨ε⟩; the coefficients are ∂C/∂a and ∂C/∂b.
+specific_heat_terms(c::SpecificHeat) = (a, b) -> (c.β^2 * (a - b^2), c.β^2, -2 * c.β^2 * b, 1.0)
+estimate(c::SpecificHeat) = delta_method(specific_heat_terms(c), c.moments)
+sample_count(c::SpecificHeat) = length(c.moments)
+replica_error(c::SpecificHeat) = delta_replica_error(specific_heat_terms(c), c.moments)
+
+function observe!(c::SpecificHeat, s::System)
+    ε = thermodynamic_energy(s)
+    push!(c.moments, ε^2 - energy_curvature(s), ε)
+    return nothing
+end
+
+# ∂²_τ(τW) of the bead (j, p) for the action with no force coupling: 0 for Primitive,
+# (τλ/2)|∇V|² for Takahashi-Imada and 6 d_j τλ |∇V|² for Chin.
+energy_curvature_potential(::Primitive, s::System, j::Int, p::Int) = 0.0
+function energy_curvature_potential(::TakahashiImada, s::System, j::Int, p::Int)
+    potential_and_gradient!(s.work.gradient, s.potential, view(s.r, :, j, p))
+    return s.τ * s.λ / 2 * sum_abs2(s.work.gradient)
+end
+function energy_curvature_potential(a::Chin, s::System, j::Int, p::Int)
+    potential_and_gradient!(s.work.gradient, s.potential, view(s.r, :, j, p))
+    return 6 * last(slice_weights(a, j)) * s.τ * s.λ * sum_abs2(s.work.gradient)
+end
+
+# Σ_j ∂²_τ of the force term of the action with coupled forces: (τλ/2) Σ_j |F|² for
+# Takahashi-Imada and 6 τλ Σ_j d_j |F|² for Chin.
+function force_curvature(s::System)
+    coupled_forces(s) || return 0.0
+    total = 0.0
+    if s.action isa Chin
+        for j in 1:s.M
+            total += last(slice_weights(s.action, j)) * force_sum(s, j)
+        end
+        return 6 * s.τ * s.λ * total
+    end
+    for j in 1:s.M
+        total += force_sum(s, j)
+    end
+    return s.τ * s.λ / 2 * total
+end
+
+# ∂ε/∂β of the thermodynamic energy at fixed configuration and M.
+function energy_curvature(s::System)
+    kinetic, spread = image_averaged_links(s)
+    pot = 0.0
+    # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
+    coupled_forces(s) || @inbounds for p in 1:nparticles(s), j in 1:s.M
+        pot += energy_curvature_potential(s.action, s, j, p)
+    end
+    pot += force_curvature(s)
+    τ, λ, M = s.τ, s.λ, s.M
+    return (-s.dim * nparticles(s) / (2τ^2) + kinetic / (2λ * τ^3 * M) - spread / (16λ^2 * τ^4 * M) + pot / M) / M
 end

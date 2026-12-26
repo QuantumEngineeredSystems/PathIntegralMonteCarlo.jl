@@ -3,7 +3,8 @@
 # gets an instance here.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: potential, virial, periods, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, pair_virial, pair_gradient,
-    pair_action_virial, pair_action_gradients, interaction_range, has_virial, has_pair_action_virial, has_pair_action_gradients, prepare_interaction, is_exact_propagator
+    pair_action_virial, pair_action_gradients, interaction_range, has_virial, has_pair_action_virial, has_pair_action_gradients, prepare_interaction, is_exact_propagator,
+    is_anisotropic, pair_value_and_gradient_vec
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 potentials = [
@@ -115,7 +116,16 @@ end
     end
     # a primitive pair potential: the link action is -τ U(r) when r = r′
     Upot(rr) = -pair_action(U, rr, rr, 0.0, τ, λ) / τ
-    if has_virial(U) && !has_pair_action_virial(U)
+    if has_virial(U) && is_anisotropic(U)
+        # the virial of an anisotropic pair potential is u + r·∇u/2 of the vector gradient
+        h = 1.0e-6
+        for (x, y, z) in ((0.3, 0.5, 0.7), (0.9, -0.4, 0.6))
+            u_at(scale) = first(pair_value_and_gradient_vec(U, scale * x, scale * y, scale * z))
+            _, gx, gy, gz = pair_value_and_gradient_vec(U, x, y, z)
+            @test x * gx + y * gy + z * gz ≈ (u_at(1 + h) - u_at(1 - h)) / 2h atol = 1.0e-6 rtol = 1.0e-5
+        end
+    end
+    if has_virial(U) && !has_pair_action_virial(U) && !is_anisotropic(U)
         h = 1.0e-6
         for r in (0.3, 0.8, 1.4)
             @test pair_virial(U, r^2) ≈ Upot(r^2) + r * (Upot((r + h)^2) - Upot((r - h)^2)) / 4h atol = 1.0e-8 rtol = 1.0e-6
