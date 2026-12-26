@@ -65,8 +65,8 @@ transient, is not detected (b).
   no slot is ever empty-versus-explicit). The pooled levels are derived at read time by merging the chains' levels
   (reshifted, in chain order), `mean` is the pooled total over the samples, and `T` is read from the chain sums. There is
   one pooling path for every site.
-  `measure!` of `Replicas` makes a fresh part per replica, hands it the hierarchy of chain i of the observables given
-  (`load_chains!`), measures, and takes the hierarchy back (`store_chains!`): a later call goes on with the same chains, so the
+  `measure!` of `Replicas` makes a fresh part per replica, hands it the hierarchy of the chain of the replica's stream in the
+  observables given (`load_chains!`, see the next item), measures, and takes the hierarchy back (`store_chains!`): a later call goes on with the same chains, so the
   blocks span the calls and the full `estimate` (mean, error, effective samples, both scores, `chains`, `plateau`) of one call over N
   samples equals that of k calls, to rounding, for `SerialEx` and `ThreadedEx`, whose replica streams persist. This replaces
   the first design (blocks never span two calls: short calls, each shorter than the coarse blocks, tested no coarse level and gave
@@ -74,12 +74,12 @@ transient, is not detected (b).
   numbers per chain slot, whose spread was exact but whose slow test and error still read the segments).
   The public pooling of independent runs is `pool!(dest, src)`, which appends the chains of `src` as new chains (a pool of pools is
   the pool of all the chains); there is no chain number argument and no `chain = 0` sentinel. `load_chains!` and `store_chains!` are internal.
-  The other sites do the same: the chain batches of `KernelEx` and `CheckerboardEx` start chain c from chain c of the observables and store
-  it back, the shards of `MultiDeviceKernelEx` from chain `first(range)` on, and the GPU tempering ladders start chain c at slot k from chain l of
-  `observables_per_temp[k]` (`l` the ladder). The batches draw a new stream key per call, so a call is a new run from the same configurations
+  The other sites do the same: the chain batches of `KernelEx` and `CheckerboardEx` start chain c from the chain of the stream of replica c
+  and store it back, the shards of `MultiDeviceKernelEx` likewise for the replicas of their range, and the GPU tempering ladders start chain c
+  at slot k from the chain of its stream in `observables_per_temp[k]`. The batches draw a new Philox key per call, so a call is a new run from the same configurations
   and exact equality of k calls with one does not hold there; the state, the counts and the spread of the chains do (tests per site).
-  `replica_error` reads the same chains, `√(T/((R - 1) N))`. A checkpoint carries the chains (`STATE_VERSION` stays 3, the field is added
-  before any release) and so does the MPI gather: the MPI extension writes each observable with the same `write_obs_field` and `read_obs_field!`
+  `replica_error` reads the same chains, `√(T/((R - 1) N))`. A checkpoint carries the chains and their streams (`STATE_VERSION` 4)
+  and so does the MPI gather: the MPI extension writes each observable with the same `write_obs_field` and `read_obs_field!`
   as the state files, one serialisation definition. Mechanism not adopted: persistent per-chain accumulators owned by the
   batch with a pooled view rebuilt in `measure!`: it is a second owner of the state the user's observables must hold for `estimate`, and
   `estimate(o)` would not be correct between calls. Memory is R hierarchies, 162 numbers each.
@@ -87,6 +87,39 @@ transient, is not detected (b).
   Cost, 256 replicas and the seven observables of the pair workload on one node: `estimate` of all of them 0.05 ms before this ADR, 2.2 ms with chains
   rebuilt per call, 0.8 ms now (0 bytes); a call of `measure!` with `steps = 0` 4.8 to 7.5 ms, 10.5 to 10.9 ms, 7.8 to 8.8 ms, with `steps = 10` 20.6 to 21.5 ms, 25.3 to 34.5 ms, 20.8 to 21.2 ms
   (two rounds, the commits 945d5ef3, 9bfb3cb6 and 440e80af). Handing the hierarchies over costs the order of the replicas times the levels in use per accumulator and call, independent of `steps`.
+- **A chain has an identity, its stream, and `measure!` matches by it.** With chains matched by position, a later call took
+  whatever came first as the continuation of chain 1, 2, ...: the documented adaptive cluster workflow (measure `Replicas(s, moves;
+  count = 2, offset = 0)`, read the error, measure `count = 2, offset = 2` into the same observables) continued chains 1 and 2 with
+  replicas 3 and 4, and gave `replica_error` 0.0395 where four chains give 0.172 (`test/system/cluster_adaptive.jl`), an error bar
+  four times too small without a sign. The accumulator could not tell a continuation from a new chain because a chain had no name.
+  Now every chain holds the 128-bit key of the generator whose samples it is made of, two words per chain in `streams` (a field of
+  the integer array type, so that the batches lay it out and move it to a device as they do the counts). The key is the one the
+  package already uses to define a stream, `rng_seed` of the system measured: for a replica its `replica_seed(seed, offset + r)`,
+  for a single `System` its seed, for a rung of `Tempering` (also on MPI ranks) the seed of the rung's system, for a chain of a
+  `KernelEx` or `CheckerboardEx` batch or a `TemperingBatch` the seed of the replica or batch system the chain writes back to
+  (`replica_seed(seed, c)`), and for `DistributedEx` workers and MPI replicas the seed of the replica they run. The Philox key of a
+  batch is drawn anew per call and is not an identity; the replica seed is constant over calls. A stream that the accumulator holds
+  is continued, a stream it does not hold opens a new chain behind the others; `measure!` of a system makes the chain of its stream
+  the one `push!` fills (moving it to the front, or moving the first chain behind the others and opening an empty one). The
+  matching is a scan over the chains per accumulator and replica, once per call, never per sample; `push!` is unchanged.
+  `Replicas(count = 4)` and two batches of 2 at offsets 0 and 2 give the same chains in the same order and so the same `estimate`,
+  `replica_error` and `sample_count` bit for bit; batches in the other order give the same chains in another order, equal to rounding.
+  A chain filled by `push!` alone has the stream given to the constructor, `BinningAccumulator(; stream = 0)`: 0 is a stream like any
+  other, not an absence; `measure!` overwrites it with the stream of the system.
+  **`pool!` rule.** Two accumulators that hold a chain of the same stream hold copies of one chain (the same samples, as from two
+  identical `Replicas`) or two pieces of one chain measured at different times; neither is an independent chain, and the
+  accumulator cannot tell which. `pool!` throws an `ArgumentError` before changing `dest`, as does `pool_state!` for the same file
+  pooled twice. Accumulators filled by hand are pooled when given different streams.
+  **State files.** A system section is read only into a system of the seed that wrote it: the generator of a system loaded from the
+  file of another seed goes on with the stream of that seed while `rng_seed` names its own, so its next measurement would open a
+  new chain for what is the continuation of one. `read_state!` throws an `ArgumentError` for another seed; the tests that loaded
+  into a system of another seed now build it with the same one.
+  Not adopted: a chain number argument or an explicit "continue" flag (the user would keep a second numbering in step with the
+  seeds, the defect this removes); identity by position plus the `offset` of the `Replicas` (it exists for replicas only, not for a
+  single system, a tempering rung or a pool, and is not carried by an accumulator); a key derived from the content of a chain (two
+  copies of one chain would be told apart once they diverge, and identical chains of different streams would collide); a fresh key per
+  constructed accumulator from a counter (global mutable state, and not reproducible across processes or state files); letting
+  `read_state!` reseed the system (the seed is an immutable field of `System`, shared by the chain views of a batch).
 - **A ratio** (`RatioAccumulator`) is read through the same definition as a single series: the blocked error of the
   linearised series at each level (the variance of a combined with b and a + b, as for one chain) and, for the
   chain spread, T of the linearised series from the spreads of a, b and a + b. A per-chain combination of
