@@ -37,6 +37,7 @@ const PREPARED_TYPES = ("ContactPropagator", "InverseSquarePropagator", "PairPot
 # The exported types that are no axis, with the reason.
 const NOT_AXIS = (
     ("System", "the object that every cell builds"),
+    ("SystemFacts", "the validated description of a System, which the boundary product reads"),
     ("Plan", "the move protocol of the moves"),
     ("Solo", "the context of a move on one system (move protocol)"),
     ("Until", "the stopping rule of `measure!`, an argument of the run"),
@@ -91,7 +92,7 @@ const ENUM_USES = (
     @test concrete_subtypes(P.AbstractExecutor) == union(executors, not_run)
 
     # every interaction of the product prepares to one of the prepared types, and every prepared type is the product of one
-    prepared = Set(typename(typeof(prepare_interaction(I.make(), I.dim, I.β / M_CELL, I.λ, I.L))) for I in INTERACTIONS)
+    prepared = Set(typename(typeof(get!(() -> prepare_interaction(I.make(), I.dim, I.β / M_CELL, I.λ, I.L), PREPARED, (I.name, I.dim, I.L, I.λ)))) for I in INTERACTIONS)
     @test issubset(prepared, union(interactions, products))
     @test issubset(products, prepared)
 
@@ -112,15 +113,15 @@ const ENUM_USES = (
         T isa DataType && String(nameof(T)) in exported_names && push!(observed, String(nameof(T)))
     end
     probes = [
-        system(by_name(INTERACTIONS, i), ACTIONS[1], by_name(ENSEMBLES, e), v) for (i, e, v) in (
+        (facts(by_name(INTERACTIONS, i), ACTIONS[1], by_name(ENSEMBLES, e), v), cell_context(by_name(INTERACTIONS, i), by_name(ENSEMBLES, e), v)) for (i, e, v) in (
                 ("HarmonicInteraction", "Canonical", "HarmonicTrap"), ("HarmonicInteraction", "GrandCanonical", "HarmonicTrap"),
                 ("NoInteraction", "Canonical", "NoPotential"), ("PairPotentialInteraction (HardCore)", "GrandCanonical", "HarmonicTrap"),
             )
     ]
     function built_type(O)
-        for s in probes
+        for (s, c) in probes
             o = try
-                O.make(s, worm_moves(s))
+                O.make(s, cell_worm_moves(), c)
             catch e
                 e isa ArgumentError ? nothing : rethrow()
             end
@@ -155,6 +156,11 @@ end
     @test isempty(r.dead_moves)
     @test isempty(r.dead_observables)
     isempty(r.dead_moves) && isempty(r.dead_observables) || @info "rows that are the first match of no cell" r.dead_moves r.dead_observables
+    # the facts give the verdict of the built system and its observables, on a sample that holds every row
+    q = boundary_equivalence()
+    @test q.cells >= 40
+    @test isempty(q.differ)
+    isempty(q.differ) || @info "cells whose facts and system verdicts differ" q.differ
 end
 
 @testset "the enumerations are used" begin

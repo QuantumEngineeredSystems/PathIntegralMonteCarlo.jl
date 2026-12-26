@@ -16,6 +16,7 @@
 # and system/matrix_executors_*.jl check values on covers of their own.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: prepare_interaction, check_invariants, observe!, cloud_size, is_confining, check_thermalise
+using PathIntegralMonteCarlo: SystemFacts, system_facts, per_particle_accumulator
 using PathIntegralMonteCarlo: Solo, propose!, accept!, reject!, log_ratios, is_possible, is_applicable, log_weight
 # The cost of the files is the compile of the systems of the cells, not the code of the tables.
 Base.Experimental.@optlevel 0
@@ -103,42 +104,45 @@ const MOVES = (
     (name = "Swap", make = () -> Swap(3)),
 )
 
-# The observables, as constructors of `(s, moves)`, with the variants that change a code path: the momenta of the
+# The observables, as constructors of `(s, moves, c)`, with the variants that change a code path: the momenta of the
 # two momentum-resolved ones, the regions of the region density matrix and the parameter of the two derivatives.
+# `s` is a `System` or its `SystemFacts` (the same call validates both), `c` the ensemble and the dimension of the cell.
 # The estimators of the G sector take the moves.
+per_particle(T, s::System, c; kwargs...) = T(s; kwargs...)
+per_particle(T, f::SystemFacts, c; kwargs...) = T(f, per_particle_accumulator(c.ensemble); kwargs...)
 const OBSERVABLES = (
-    (name = "ThermodynamicEnergy", make = (s, m) -> ThermodynamicEnergy(s)),
-    (name = "VirialEnergy", make = (s, m) -> VirialEnergy(s)),
-    (name = "CentroidVirialEnergy", make = (s, m) -> CentroidVirialEnergy(s)),
-    (name = "Pressure", make = (s, m) -> Pressure(s)),
-    (name = "SpecificHeat", make = (s, m) -> SpecificHeat(s)),
-    (name = "Density", make = (s, m) -> Density(s; nbins = 8)),
-    (name = "PairDistance", make = (s, m) -> PairDistance(s; nbins = 8, rmax = 2.0)),
-    (name = "PairCorrelation", make = (s, m) -> PairCorrelation(s; nbins = 8, rmax = 2.0)),
-    (name = "StructureFactor", make = (s, m) -> StructureFactor(s; nmax = 1)),
-    (name = "DensityITCF (shells)", make = (s, m) -> DensityITCF(s, MomentumShells(); nmax = 1)),
-    (name = "DensityITCF (grid)", make = (s, m) -> DensityITCF(s, MomentumGrid(); nmax = 1)),
-    (name = "PermutationCycles", make = (s, m) -> PermutationCycles(s)),
-    (name = "WindingNumber", make = (s, m) -> WindingNumber(s; wmax = 2)),
-    (name = "WindingSuperfluidFraction", make = (s, m) -> WindingSuperfluidFraction(s)),
-    (name = "RotationalSuperfluidFraction", make = (s, m) -> RotationalSuperfluidFraction(s; rmax = 2.0)),
-    (name = "ParticleNumber", make = (s, m) -> ParticleNumber(s)),
-    (name = "Compressibility", make = (s, m) -> Compressibility(s)),
-    (name = "GreensFunction (shells)", make = (s, m) -> GreensFunction(s, m, MomentumShells(); nmax = 1)),
-    (name = "GreensFunction (grid)", make = (s, m) -> GreensFunction(s, m, MomentumGrid(); nmax = 1)),
-    (name = "OneBodyDensityMatrix", make = (s, m) -> OneBodyDensityMatrix(s, m; nbins = 8, rmax = 2.0)),
-    (name = "CondensateFraction", make = (s, m) -> CondensateFraction(s, m)),
-    (name = "RegionDensityMatrix (cells)", make = (s, m) -> RegionDensityMatrix(s, m, Cells(4))),
-    (name = "RegionDensityMatrix (shells)", make = (s, m) -> RegionDensityMatrix(s, m, [Shell(zeros(size(positions(s), 1)); rmax = 1.0)])),
-    (name = "RegionDensityMatrix (oscillator)", make = (s, m) -> RegionDensityMatrix(s, m, OscillatorBasis(; length = 1.0, nmax = 2))),
-    (name = "FreeEnergyDerivative (interaction)", make = (s, m) -> FreeEnergyDerivative(s; parameter = Parameter.Interaction)),
-    (name = "FreeEnergyDerivative (potential)", make = (s, m) -> FreeEnergyDerivative(s; parameter = Parameter.Potential)),
-    (name = "FreeEnergyDerivative (chemical potential)", make = (s, m) -> FreeEnergyDerivative(s; parameter = Parameter.ChemicalPotential)),
-    (name = "ParameterDerivative (interaction)", make = (s, m) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)),
-    (name = "ParameterDerivative (potential)", make = (s, m) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Potential)),
-    (name = "ParameterDerivative (chemical potential)", make = (s, m) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.ChemicalPotential)),
-    (name = "ParameterDerivative (virial)", make = (s, m) -> ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Potential)),
-    (name = "ParameterDerivative (centroid virial)", make = (s, m) -> ParameterDerivative(s, CentroidVirialEnergy(s); parameter = Parameter.Interaction)),
+    (name = "ThermodynamicEnergy", make = (s, m, c) -> ThermodynamicEnergy(s)),
+    (name = "VirialEnergy", make = (s, m, c) -> VirialEnergy(s)),
+    (name = "CentroidVirialEnergy", make = (s, m, c) -> CentroidVirialEnergy(s)),
+    (name = "Pressure", make = (s, m, c) -> Pressure(s)),
+    (name = "SpecificHeat", make = (s, m, c) -> SpecificHeat(s)),
+    (name = "Density", make = (s, m, c) -> Density(s; nbins = 8)),
+    (name = "PairDistance", make = (s, m, c) -> per_particle(PairDistance, s, c; nbins = 8, rmax = 2.0)),
+    (name = "PairCorrelation", make = (s, m, c) -> PairCorrelation(s; nbins = 8, rmax = 2.0)),
+    (name = "StructureFactor", make = (s, m, c) -> StructureFactor(s, MomentumShells(); nmax = 1)),
+    (name = "DensityITCF (shells)", make = (s, m, c) -> DensityITCF(s, MomentumShells(); nmax = 1)),
+    (name = "DensityITCF (grid)", make = (s, m, c) -> DensityITCF(s, MomentumGrid(); nmax = 1)),
+    (name = "PermutationCycles", make = (s, m, c) -> per_particle(PermutationCycles, s, c)),
+    (name = "WindingNumber", make = (s, m, c) -> WindingNumber(s; wmax = 2)),
+    (name = "WindingSuperfluidFraction", make = (s, m, c) -> per_particle(WindingSuperfluidFraction, s, c)),
+    (name = "RotationalSuperfluidFraction", make = (s, m, c) -> RotationalSuperfluidFraction(s; rmax = 2.0)),
+    (name = "ParticleNumber", make = (s, m, c) -> ParticleNumber(s)),
+    (name = "Compressibility", make = (s, m, c) -> Compressibility(s)),
+    (name = "GreensFunction (shells)", make = (s, m, c) -> GreensFunction(s, m, MomentumShells(); nmax = 1)),
+    (name = "GreensFunction (grid)", make = (s, m, c) -> GreensFunction(s, m, MomentumGrid(); nmax = 1)),
+    (name = "OneBodyDensityMatrix", make = (s, m, c) -> OneBodyDensityMatrix(s, m; nbins = 8, rmax = 2.0)),
+    (name = "CondensateFraction", make = (s, m, c) -> CondensateFraction(s, m)),
+    (name = "RegionDensityMatrix (cells)", make = (s, m, c) -> RegionDensityMatrix(s, m, Cells(4))),
+    (name = "RegionDensityMatrix (shells)", make = (s, m, c) -> RegionDensityMatrix(s, m, [Shell(zeros(c.dim); rmax = 1.0)])),
+    (name = "RegionDensityMatrix (oscillator)", make = (s, m, c) -> RegionDensityMatrix(s, m, OscillatorBasis(; length = 1.0, nmax = 2))),
+    (name = "FreeEnergyDerivative (interaction)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Interaction)),
+    (name = "FreeEnergyDerivative (potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Potential)),
+    (name = "FreeEnergyDerivative (chemical potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.ChemicalPotential)),
+    (name = "ParameterDerivative (interaction)", make = (s, m, c) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)),
+    (name = "ParameterDerivative (potential)", make = (s, m, c) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Potential)),
+    (name = "ParameterDerivative (chemical potential)", make = (s, m, c) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.ChemicalPotential)),
+    (name = "ParameterDerivative (virial)", make = (s, m, c) -> ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Potential)),
+    (name = "ParameterDerivative (centroid virial)", make = (s, m, c) -> ParameterDerivative(s, CentroidVirialEnergy(s); parameter = Parameter.Interaction)),
 )
 
 # The moves of a cell: the move under test, with OpenClose where the ensemble needs it to reach the sector
@@ -156,19 +160,34 @@ by_name(axis, name) = only(filter(m -> m.name == name, collect(axis)))
 # The prepared interactions are cached: preparing a pair table is not what the cells test.
 const PREPARED = Dict{Tuple{String, Int, Float64, Float64}, Any}()
 
-# `β` other than the member's keeps the box and the prepared interaction of the member (a ladder of the run level).
-function system(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true, β = I.β, kwargs...)
+# The arguments of the `System` of a cell. `β` other than the member's keeps the box and the prepared interaction of the
+# member (a ladder of the run level).
+function system_arguments(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true, β = I.β, kwargs...)
     pot = by_name(POTENTIALS, V)
     dim = pot.dim > 0 ? pot.dim : I.dim
     V0 = pot.make()
     # a trap takes a box of 14 cloud sizes at least, so that the virial and area estimators apply
     L = pot.L > 0 ? pot.L : is_confining(V0) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
     U = get!(() -> prepare_interaction(I.make(), dim, I.β / M_CELL, I.λ, L), PREPARED, (I.name, dim, L, I.λ))
-    return System(
-        V0, U; N, M = M_CELL, β, L, dim, λ = I.λ,
-        action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...,
-    )
+    return V0, U, (; N, M = M_CELL, β, L, dim, λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
 end
+
+function system(I, A, E, V; kwargs...)
+    V0, U, k = system_arguments(I, A, E, V; kwargs...)
+    return System(V0, U; k...)
+end
+
+# The facts of the system of a cell, validated by the checks of the `System` constructor without building it.
+function facts(I, A, E, V; kwargs...)
+    V0, U, k = system_arguments(I, A, E, V; kwargs...)
+    return system_facts(V0, U; k...)
+end
+
+# The context of the observables of a cell (`OBSERVABLES`).
+cell_context(I, E, V) = (; ensemble = E.make(), dim = (p = by_name(POTENTIALS, V); p.dim > 0 ? p.dim : I.dim))
+
+# The moves that the estimators of the G sector of a cell take: the same tuple on a system and on its facts.
+cell_worm_moves() = (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3))
 
 # ---- declared outcomes ---------------------------------------------------------------------
 
@@ -322,34 +341,86 @@ dead_rows(declared, used) = [k for k in eachindex(declared) if !(k in used) && !
 """
     boundary_product() -> (; mismatches, dead_moves, dead_observables, cells)
 
-Level (i) on the whole product. Every system of `SYSTEMS` × `ACTIONS` × `ENSEMBLES` is built, every move of `MOVES`
-passes the boundary checks of `thermalise!` (`check_thermalise`) on it and every observable of `OBSERVABLES` is
-constructed on it, or the package refuses with the row of `DECLARED_MOVES` or `DECLARED_OBSERVABLES` that matches the
-cell. The boundary specialises on the types of the system and compiles no sweep, so the cost of the product is the
-construction of each system: a refusal that depends on any number of axes is read here, not only one that a
-covering design holds. The cells of an observable are those of the systems that build.
+Level (i) on the whole product, read from the facts. For every system of `SYSTEMS` × `ACTIONS` × `ENSEMBLES`,
+`system_facts` makes the checks of the `System` constructor without building it; every move of `MOVES` passes the
+boundary checks of `thermalise!` (`check_thermalise`) on the facts and every observable of `OBSERVABLES` is
+constructed on them, or the package refuses with the row of `DECLARED_MOVES` or `DECLARED_OBSERVABLES` that matches
+the cell. The boundary code takes the facts, which have one type, so the product compiles almost nothing for each
+system: a refusal that depends on any number of axes is read, not only one that a covering design holds. That the
+facts give the verdict of the built system is `boundary_equivalence`.
 """
 function boundary_product()
     mismatches = String[]
     used_moves, used_observables = Set{Int}(), Set{Int}()
     cells = 0
     for (i, v) in SYSTEMS, A in ACTIONS, E in ENSEMBLES
-        s = nothing
-        built = outcome(() -> (s = system(by_name(INTERACTIONS, i), A, E, v)))
-        for mv in MOVES
-            result = built !== nothing ? built : outcome(() -> check_thermalise(s, step_moves(mv, E)))
-            push!(used_moves, compare_outcome!(mismatches, DECLARED_MOVES, (i, v, A.name, E.name, mv.name), result))
-            cells += 1
+        out = boundary_cell(by_name(INTERACTIONS, i), A, E, v)
+        for (key, result) in out.moves
+            push!(used_moves, compare_outcome!(mismatches, DECLARED_MOVES, key, result))
         end
-        built === nothing || continue
-        moves = worm_moves(s)
-        for O in OBSERVABLES
-            result = outcome(() -> O.make(s, moves))
-            push!(used_observables, compare_outcome!(mismatches, DECLARED_OBSERVABLES, (O.name, i, v, A.name, E.name), result))
-            cells += 1
+        for (key, result) in out.observables
+            push!(used_observables, compare_outcome!(mismatches, DECLARED_OBSERVABLES, key, result))
         end
+        cells += length(out.moves) + length(out.observables)
     end
     return (; mismatches, dead_moves = dead_rows(DECLARED_MOVES, used_moves), dead_observables = dead_rows(DECLARED_OBSERVABLES, used_observables), cells)
+end
+
+# The outcomes of the cells of one system, on the facts (`built = false`) or on the built system and its observables
+# (`built = true`): dictionaries from the key of a move cell (interaction, potential, action, ensemble, move) and of an
+# observable cell (observable, interaction, potential, action, ensemble) to `nothing` or the message of the refusal.
+function boundary_cell(I, A, E, v; built = false)
+    moves = Dict{NTuple{5, String}, Union{Nothing, String}}()
+    observables = Dict{NTuple{5, String}, Union{Nothing, String}}()
+    x = nothing
+    refused = outcome(() -> (x = built ? system(I, A, E, v) : facts(I, A, E, v)))
+    for mv in MOVES
+        moves[(I.name, v, A.name, E.name, mv.name)] = refused !== nothing ? refused : outcome(() -> check_thermalise(x, step_moves(mv, E)))
+    end
+    if refused === nothing
+        c, worm = cell_context(I, E, v), cell_worm_moves()
+        for O in OBSERVABLES
+            observables[(O.name, I.name, v, A.name, E.name)] = outcome(() -> O.make(x, worm, c))
+        end
+    end
+    return (; moves, observables)
+end
+
+"""
+    boundary_equivalence() -> (; differ, systems, cells)
+
+The facts give the verdict of the built system: on a sample of systems, every move and observable cell has the
+same outcome, the same refusal with the same message or none, on the facts as on the built `System` and the
+observables constructed on it. The sample holds, for every row of `DECLARED_MOVES` and `DECLARED_OBSERVABLES`, a
+system that the row refuses a cell of, with all its neighbouring cells (every move and every observable on that
+system), and systems of every interaction, potential, action and ensemble; a system already in the sample is
+preferred, so that few types are built. Returns the cells whose outcomes differ, and the size of the sample.
+"""
+function boundary_equivalence()
+    chosen = NTuple{4, String}[]
+    pick!(keys4) = (isempty(keys4) || any(k -> k in chosen, keys4)) || push!(chosen, first(keys4))
+    all4 = [(i, v, A.name, E.name) for (i, v) in SYSTEMS for A in ACTIONS for E in ENSEMBLES]
+    for (k, row) in enumerate(DECLARED_MOVES)
+        pick!([t for t in all4 if any(m -> declared_row(DECLARED_MOVES, (t..., m.name)) == k, MOVES)])
+    end
+    for (k, row) in enumerate(DECLARED_OBSERVABLES)
+        pick!([t for t in all4 if any(O -> declared_row(DECLARED_OBSERVABLES, (O.name, t...)) == k, OBSERVABLES)])
+    end
+    for axis in 1:4, name in unique(t[axis] for t in all4)
+        pick!([t for t in all4 if t[axis] == name])
+    end
+    differ = String[]
+    cells = 0
+    for (i, v, a, e) in chosen
+        I, A, E = by_name(INTERACTIONS, i), by_name(ACTIONS, a), by_name(ENSEMBLES, e)
+        f, b = boundary_cell(I, A, E, v), boundary_cell(I, A, E, v; built = true)
+        for (fd, bd) in ((f.moves, b.moves), (f.observables, b.observables)), key in union(keys(fd), keys(bd))
+            cells += 1
+            get(fd, key, "absent") == get(bd, key, "absent") ||
+                push!(differ, "$key: facts $(repr(get(fd, key, "absent"))), system $(repr(get(bd, key, "absent")))")
+        end
+    end
+    return (; differ, systems = length(chosen), cells)
 end
 
 # ---- covering design ---------------------------------------------------------------------
@@ -650,8 +721,9 @@ function test_observable_cells(interactions)
     cells = filter(key -> key[2] in interactions, observable_cells())
     for (oname, iname, V, aname, ename) in cells
         s = system(by_name(INTERACTIONS, iname), by_name(ACTIONS, aname), by_name(ENSEMBLES, ename), V)
-        moves = worm_moves(s)
-        observe_cell!(s, by_name(OBSERVABLES, oname).make(s, moves), moves)
+        I, E = by_name(INTERACTIONS, iname), by_name(ENSEMBLES, ename)
+        moves = cell_worm_moves()
+        observe_cell!(s, by_name(OBSERVABLES, oname).make(s, moves, cell_context(I, E, V)), moves)
     end
     return length(cells)
 end
