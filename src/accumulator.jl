@@ -206,7 +206,7 @@ function first_chain(acc::BinningAccumulator)
 end
 
 # The count, the sum of deviations and the sum of squares of level `l` of the chains of `acc` from `base` on, every chain taken
-# about `shift`, in one pass over the chains. A chain of n samples holds blocks up to level `top_set_bit(n)`, and nothing above.
+# about `shift`, in one pass over the chains. A chain of n samples holds blocks up to level `bit_length(n)`, and nothing above.
 function pooled_level(acc::BinningAccumulator, base::Int, shift::Float64, l::Int)
     k, d, q = 0.0, 0.0, 0.0
     for i in base:nchains(acc)
