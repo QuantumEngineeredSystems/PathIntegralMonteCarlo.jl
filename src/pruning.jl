@@ -49,9 +49,11 @@ List in `s.work.near`, in ascending order, the particles that may interact with 
 beads that lies within distance `R` of `centre`, old and new positions included. Every pair
 action that a move reads or writes for a particle outside the list is an exact zero, so the
 moves sum over the list and `commit_pairs!` writes it alone: the sums keep the order and the
-nonzero terms of a scan over all particles, and are bit-identical to it.
+nonzero terms of a scan over all particles, and are bit-identical to it. It runs once per
+attempt and is inlined, so the projection `nb` stays in registers on the scan path and is
+materialised only for the cell query.
 """
-function mark_within!(nb::Neighbourhood, centre::AbstractVector{Float64}, R::Float64)
+@inline function mark_within!(nb::Neighbourhood, centre::AbstractVector{Float64}, R::Float64)
     N = nparticles(nb)
     if N == 0
         nb.work.nnear[] = 0
