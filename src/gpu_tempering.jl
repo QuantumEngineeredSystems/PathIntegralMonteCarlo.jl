@@ -113,7 +113,7 @@ function TemperingBatch(
     walker = repeat(collect(1:K), 1, L)
     return TemperingBatch(
         systems, copies, beta_vec, L, swap_key,
-        zeros(UInt64, K - 1, L), zeros(Int, K - 1, L), zeros(Int, K - 1, L), zeros(K - 1, L),
+        zeros(UInt64, K - 1, L), zeros(Int, K - 1, L), zeros(Int, K - 1, L), zeros(Float64, K - 1, L),
         direction, walker, zeros(Int, K, L), 0, 0, false,
     )
 end
