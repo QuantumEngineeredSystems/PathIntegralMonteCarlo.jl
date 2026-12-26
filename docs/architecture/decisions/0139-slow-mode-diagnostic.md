@@ -201,38 +201,39 @@ on average.
 ## The #351 system
 
 The pinned hard-disc system of #364 (N = 24, M = 8, β = 2, L = 7.5, `Displace` reference, 2·10⁴
-thermalisation steps, a sample every 10 steps), 64 seeds, one series per seed, read after 6·10⁵ and 3·10⁶ steps.
+thermalisation steps, a sample every 10 steps), 64 seeds, one series per seed, read after 6·10⁵ and 3·10⁶ steps
+(job `r364_many_1226111557_3089161`).
 
 | steps | scatter of seed means | mean reported error | ratio | `plateau` false | `slow_excess` > 2.5 | n_eff < 200 | median n_eff |
 |---|---|---|---|---|---|---|---|
-| 6·10⁵ | 0.505 | 0.459 | 0.91 | 11 of 64 | 6 | 7 | 239 |
-| 3·10⁶ | 0.355 | 0.250 | 0.71 | 5 of 64 | 5 | 0 | 822 |
+| 6·10⁵ | 0.505 | 0.457 | 0.91 | 7 of 64 | 2 | 5 | 241 |
+| 3·10⁶ | 0.355 | 0.249 | 0.70 | 5 of 64 | 5 | 0 | 831 |
 
-At 3·10⁶ steps the error is still 1.4 times too small and the test flags 8 % of the series, against 1 to 2 % on
-stationary series: it shifts the distribution (mean `slow_excess` 1.1) but does not warn a user about
-a single run on this system (the field is true in 92 % of these runs). Coverage of the interval around the mean of the 3·10⁶ series is 0.56 for
-the series with `plateau` true and 0.40 for the five with it false. The mode here (the exchange structure, relaxation of order 10⁶
-steps) leaves few degrees of freedom in the coarse levels of a run of 3·10⁵ samples. A run several
-times the relaxation, as #364 recommends (about 2·10⁶ steps for a thermalisation of the same length), is the remedy;
+At 3·10⁶ steps the error is still 1.4 times too small and the test flags 8 % of the series (`plateau` is true in 92 %), against 0.5 % on
+stationary series: it shifts the distribution but does not warn a user about a single run on this system. Coverage of the interval around the
+mean of the 3·10⁶ series is 0.56 for the 59 series with `plateau` true and 0.40 for the five with it false. The mode here (the
+exchange structure, relaxation of order 10⁶ steps) leaves few degrees of freedom in the coarse levels of a run of 3·10⁵ samples. A
+run several times the relaxation, as #364 recommends (about 2·10⁶ steps for a thermalisation of the same length), is the remedy;
 `plateau` is a necessary check, not a certificate.
 
 ### Independent chains on the #351 system
 
-128 chains of 3·10⁶ steps (seeds 20001 to 20128): scatter of the chain means 0.365, mean reported single-chain error
-0.252, 117 of 128 with `plateau` true and 11 with `slow_excess` > 2.5. Pooled in groups of R, the truth is 0.365/√R:
+128 chains of 3·10⁶ steps (seeds 20001 to 20128, job `r364_groups_1226111556_3088919`): scatter of the chain means 0.365, mean reported single-chain error
+0.250, 119 of 128 with `plateau` true and 9 with `slow_excess` > 2.5. Pooled in groups of R, the truth is 0.365/√R, and `chains` is R in every group:
 
 | R | groups | truth | mean reported error | ratio | `replica_excess` > 2.5 | `slow_excess` > 2.5 | `plateau` true | ratio of the `plateau` groups | coverage (all / plateau true / false) |
 |---|---|---|---|---|---|---|---|---|---|
-| 4 | 32 | 0.182 | 0.161 | 0.88 | 4 | 12 | 18 | 0.66 to 0.93 | 0.66 / 0.50 / 0.86 |
-| 8 | 16 | 0.129 | 0.124 | 0.96 | 2 | 7 | 9 | 0.70 to 0.91 | 0.69 / 0.44 / 1.00 |
-| 16 | 8 | 0.091 | 0.095 | 1.04 | 3 | 4 | 4 | 0.84 to 0.93 | 0.62 / 0.25 / 1.00 |
+| 4 | 32 | 0.182 | 0.163 | 0.90 | 5 | 8 | 21 | 0.66 to 0.92 | 0.66 / 0.52 / 0.91 |
+| 8 | 16 | 0.129 | 0.121 | 0.94 | 3 | 4 | 11 | 0.69 to 0.89 | 0.62 / 0.45 / 1.00 |
+| 16 | 8 | 0.091 | 0.090 | 0.99 | 3 | 4 | 4 | 0.78 to 0.87 | 0.62 / 0.25 / 1.00 |
 
-Coverage is that of the group mean about the mean of the 128 chains. The pooled error is right on average (0.88 to
-1.04), but a single group is within 15 % of the truth in 6 of 32, 8 of 16 and 4 of 8 cases: the unbiased variance of R
+Coverage is that of the group mean about the mean of the 128 chains. The pooled error is right on average (0.90 to
+0.99), but a single group is within 15 % of the truth in 6 of 32, 4 of 16 and 3 of 8 cases: the unbiased variance of R
 chain means alone has a relative noise of 41, 27 and 18 %, so no estimate from R chains meets 15 % per group at R = 4 and 8.
-The groups with `plateau` true are the quiet ones: their errors are 0.7 to 0.9 of the truth, and they cover worse than
-the others. The follow-up target (error within 15 % of the truth, or the flag false) is met at R = 16 (the four groups that
-pass are 7 to 16 % low) and not at R = 4 and 8; there `plateau` is a necessary check only.
+The groups with `plateau` true are the quiet ones: their errors are 0.66 to 0.92 of the truth, and they cover worse than
+the others. The follow-up target (error within 15 % of the truth, or the flag false) is not met at R = 4, 8 and 16: the four
+groups of 16 that pass `plateau` are 13 to 22 % low. `plateau` is a necessary check only; on this system the dominant slow mode is common to the
+chains, which the between-chain score cannot see.
 
 ## Not tested here
 
