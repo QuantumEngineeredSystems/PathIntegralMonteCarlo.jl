@@ -76,7 +76,7 @@ end
     st.direction[k, l], st.direction[k + 1, l] = d2, d1
     st.walker[k, l], st.walker[k + 1, l] = w2, w1
     if k == 1
-        d2 == -1 && (st.trips[w2, l] += 1)
+        d2 == -1 && (st.trips[k, l] += 1)
         st.direction[1, l] = 1
     end
     if k + 1 == K && d1 == 1
