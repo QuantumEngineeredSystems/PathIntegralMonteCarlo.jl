@@ -41,6 +41,8 @@ const MATRIX_INTERACTIONS = (
     (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, V = NoPotential(), L = 9.0, β = 0.5, λ = 6.0596),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, V = NoPotential(), L = 6.0, β = 1.0, λ = 0.5),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, V = NoPotential(), L = 6.0, β = 1.0, λ = 0.5),
+    (name = "InteractionSum (contact + harmonic)", U = InteractionSum(ContactInteraction(1.0; rmax = 1.5, ngrid = 8), HarmonicInteraction(0.3)), dim = 2, V = NoPotential(), L = 6.0, β = 1.0, λ = 0.5),
+    (name = "InteractionSum (Coulomb + dipolar)", U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4)), dim = 3, V = NoPotential(), L = 6.0, β = 1.0, λ = 0.5),
 )
 
 # Representative interactions exercised across all (action x ensemble) combinations in every
@@ -50,9 +52,10 @@ const FULL_CONSTRUCTION_INTERACTIONS = Set(
     (
         "NoInteraction", "HarmonicInteraction", "ContactInteraction",
         "PrimitivePairInteraction", "PairPotentialInteraction", "EwaldCoulombInteraction",
+        "InteractionSum (contact + harmonic)", "InteractionSum (Coulomb + dipolar)",
     )
 )
-const BOTH_CACHE_INTERACTIONS = Set(("HarmonicInteraction", "ContactInteraction"))
+const BOTH_CACHE_INTERACTIONS = Set(("HarmonicInteraction", "ContactInteraction", "InteractionSum (contact + harmonic)"))
 
 const M_MATRIX = 6
 const N_MATRIX = 3

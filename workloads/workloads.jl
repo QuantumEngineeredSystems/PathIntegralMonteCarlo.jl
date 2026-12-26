@@ -464,6 +464,51 @@ function contact_box_N256_M20(; seed::Integer = 1234)
     return s, (Displace(1.0), Reshape(5), Permute(5)), (ThermodynamicEnergy(s), PermutationCycles(s))
 end
 
+# A sum of interactions is one interaction type (docs/derivations.md §36): an exact contact propagator with a
+# harmonic pair potential, whose link weight is the contact factor times the harmonic action, under the primitive
+# action with the virial estimators and the parameter derivative of the common strength.
+function sum_contact_harmonic_N4_M10(; seed::Integer = 1234)
+    U = InteractionSum(ContactInteraction(1.0; rmax = 3.0, ngrid = 32), HarmonicInteraction(0.3))
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 2.0, L = 16.0, λ = 0.5, seed, initial_extent = 2.0)
+    return s, (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(5), Permute(5)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
+            FreeEnergyDerivative(s; parameter = Parameter.Interaction),
+        )
+end
+
+# The same with two pair potentials under the fourth-order actions and the worm moves: the force term is built from the
+# summed gradient, whose square has the cross terms of the two potentials.
+function sum_takahashi_worm_N3_M8(; seed::Integer = 1234)
+    U = InteractionSum(HarmonicInteraction(0.6), ScaledInteraction(HarmonicInteraction(0.5), 0.8))
+    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.0, L = 16.0, seed, initial_extent = 2.0, action = TakahashiImada())
+    moves = (Displace(1.0), Reshape(4), Permute(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
+    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves))
+end
+
+function sum_chin_box_N3_M8(; seed::Integer = 1234)
+    U = InteractionSum(HarmonicInteraction(0.6), HarmonicInteraction(0.4))
+    s = System(NoPotential(), U; N = 3, M = 8, β = 2.0, L = 6.0, dim = 2, action = Chin(; α = 0.3), seed)
+    return s, (Displace(1.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
+end
+
+# The event chain of a sum draws one budget per term and the first event of the terms wins.
+function sum_event_chain_N3_M8(; seed::Integer = 1234)
+    U = InteractionSum(HarmonicInteraction(0.6), HarmonicInteraction(0.4))
+    s = System(NoPotential(), U; N = 3, M = 8, β = 1.0, L = 8.0, seed)
+    return s, (EventChainDisplace(1.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
+end
+
+# Coulomb and dipolar bosons in a trap inside the periodic box: two anisotropic terms, one bead table each, with the
+# virials of the periodic sum and the derivative of the common strength.
+function sum_ewald_trap_N3_M8(; seed::Integer = 1234)
+    U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-8), EwaldDipolarInteraction(0.5; tol = 1.0e-8))
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0)
+    return s, (Displace(0.8), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s),
+            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
+        )
+end
+
 # Every interaction the package exports, in each dimension where its pair action takes its own
 # branch: the trim trace prepares one per prepared type and covers it pairwise with the other
 # factors of a system (test/trim/public_calls.jl),
@@ -505,6 +550,10 @@ const INTERACTIONS = let
         (EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 3),
         (EwaldDipolarInteraction(0.5; tol = 1.0e-8), 3),
         (ScaledInteraction(HarmonicInteraction(0.5), 0.5), 2), (ScaledInteraction(LiebLinigerInteraction(2.0), 0.5), 1),
+        (InteractionSum(HarmonicInteraction(0.5), HarmonicInteraction(0.25)), 2),
+        (InteractionSum(ContactInteraction(1.0; rmax = 1.5, ngrid = 16), HarmonicInteraction(0.25)), 2),
+        (InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0.25)), 1),
+        (InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-8), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8)), 3),
     )
 end
 
@@ -515,6 +564,7 @@ const WORKLOADS = (;
     helium_N4_M20, helium_trap_N3_M8, primitive_pair_trap_N3_M8, helium_primitive_N64_M50, hard_spheres_N8_M12, ring_lattice_N20_M40, grand_canonical_contact_N4_M10,
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
     scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, ewald_dipolar_trap_N3_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
+    sum_contact_harmonic_N4_M10, sum_takahashi_worm_N3_M8, sum_chin_box_N3_M8, sum_event_chain_N3_M8, sum_ewald_trap_N3_M8,
 )
 
 """A workload after `steps` thermalisation steps."""

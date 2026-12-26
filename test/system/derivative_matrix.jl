@@ -80,6 +80,7 @@ const MATRIX_INTERACTIONS = (
     (name = "InteractionSum (harmonic + harmonic)", U = InteractionSum(HarmonicInteraction(0.3), HarmonicInteraction(0.2)), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(InteractionSum(HarmonicInteraction(0.3), HarmonicInteraction(0.2)), θ), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "InteractionSum (contact + harmonic)", U = InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), HarmonicInteraction(0.4)), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), HarmonicInteraction(0.4)), θ), θ0 = 1.0, offset = 0.6, reach = Inf, contact = Inf),
     (name = "InteractionSum (Coulomb + dipolar)", U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), EwaldDipolarInteraction(0.5; tol = 1.0e-4)), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), EwaldDipolarInteraction(0.5; tol = 1.0e-4)), θ), θ0 = 1.0, offset = 0.8, reach = Inf, contact = Inf),
+    (name = "InteractionSum (Coulomb + Coulomb)", U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), EwaldCoulombInteraction(0.5; tol = 1.0e-4)), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), EwaldCoulombInteraction(0.5; tol = 1.0e-4)), θ), θ0 = 1.0, offset = 0.8, reach = Inf, contact = Inf),
     (name = "InteractionSum (table + harmonic)", U = InteractionSum(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), HarmonicInteraction(0.02)), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(InteractionSum(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), HarmonicInteraction(0.02)), θ), θ0 = 1.0, offset = 2.8, reach = Inf, contact = Inf, mu_trap = 9.0),
 )
 
@@ -119,6 +120,7 @@ const REFUSALS = (
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("TakahashiImada takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
+    ("the virial estimators under", "InteractionSum", "debt: the Hessian tensor of an anisotropic pair potential (#372)"),
 )
 
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
@@ -128,6 +130,8 @@ const REFUSALS = (
 const EXCLUSIONS = (
     ("ContactInteraction", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
     ("PairPotentialInteraction", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
+    ("InteractionSum (contact + harmonic)", "log_weight_ratio", "the table of the contact term is built for one τ (prepare_interaction refuses another)"),
+    ("InteractionSum (table + harmonic)", "log_weight_ratio", "the table of the pair-potential term is built for one τ (prepare_interaction refuses another)"),
 )
 
 # The derivative of the 2D contact action with respect to ln a differentiates the exact pair propagator, whereas
@@ -586,6 +590,17 @@ const DEFAULT_CELLS = (
     ("EwaldDipolarInteraction", "HarmonicTrap", "Primitive", "Canonical"),
     ("EwaldDipolarInteraction (rcore 0)", "NoPotential", "Primitive", "GrandCanonical"),
     ("EwaldDipolarInteraction (rcore 0)", "HarmonicTrap", "Primitive", "Canonical"),
+    ("InteractionSum (harmonic + harmonic)", "HarmonicTrap", "Chin", "Canonical"),
+    ("InteractionSum (harmonic + harmonic)", "NoPotential", "TakahashiImada", "GrandCanonical"),
+    ("InteractionSum (contact + harmonic)", "HarmonicTrap", "Primitive", "GrandCanonical"),
+    ("InteractionSum (contact + harmonic)", "NoPotential", "Chin", "Canonical"),
+    ("InteractionSum (contact + harmonic)", "NoPotential", "TakahashiImada", "Canonical"),
+    ("InteractionSum (table + harmonic)", "NoPotential", "Chin", "Canonical"),
+    ("InteractionSum (table + harmonic)", "NoPotential", "TakahashiImada", "GrandCanonical"),
+    ("InteractionSum (Coulomb + dipolar)", "NoPotential", "Primitive", "GrandCanonical"),
+    ("InteractionSum (Coulomb + dipolar)", "HarmonicTrap", "Primitive", "Canonical"),
+    ("InteractionSum (Coulomb + Coulomb)", "HarmonicTrap", "Chin", "Canonical"),
+    ("InteractionSum (Coulomb + Coulomb)", "NoPotential", "TakahashiImada", "GrandCanonical"),
 )
 
 # The cell that holds the images: one particle in a box of 1.5, its worldline winding once round it, so that
@@ -669,7 +684,7 @@ end
     for spec in MATRIX_INTERACTIONS
         mine = filter(c -> c[1] == spec.name, collect(DEFAULT_CELLS))
         @test Set(c[4] for c in mine) == Set(first.(ENSEMBLES))
-        @test length(Set(c[3] for c in mine)) >= (startswith(spec.name, "Ewald") ? 1 : 2)
+        @test length(Set(c[3] for c in mine)) >= (startswith(spec.name, "Ewald") || occursin("Coulomb", spec.name) ? 1 : 2)
     end
     for (aname, _) in ACTIONS
         @test length(Set(c[1] for c in DEFAULT_CELLS if c[3] == aname)) >= 5

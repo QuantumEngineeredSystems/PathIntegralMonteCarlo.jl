@@ -36,7 +36,7 @@
 # cores make the grid sums converge as h², and the results are extrapolated from n and 2n
 # radii (`richardson`).
 using PathIntegralMonteCarlo: Primitive, TakahashiImada, Chin, slice_weights, link_geometry, pair_action,
-    core_radius, is_exact_propagator, pair_gradient
+    core_radius, is_exact_propagator, pair_gradient, interaction_terms
 using LinearAlgebra: Symmetric, eigvals, tr
 
 # (c, d) of the potential term of slice j: s_j = c V + d τ²λ|∇V|².
@@ -91,15 +91,23 @@ LinkBuffers(dim) = LinkBuffers(zeros(dim), zeros(dim), zeros(dim))
 function relative_slice_term(U, action, k, λ, τ, j, rr)
     c, d = slice_coefficients(action, j)
     trap = c * k * rr / 4 + d * τ^2 * λ * k^2 * rr / 2
-    (action isa Primitive || is_exact_propagator(U)) && return trap
-    g = pair_gradient(U, rr)
-    potential = -pair_action(U, rr, rr, 0.0, τ, λ) / τ        # U(r) from the primitive link on a rest link
+    potential = slice_potential(U, action, rr, τ, λ)
+    g = slice_gradient(U, action, rr)
     return trap + c * potential + d * τ^2 * λ * (2k * g + 2g^2) * rr
 end
 
-# Whether the pair interaction is a link action in this action (otherwise its term is the slice
-# term above).
-link_based(U, action) = action isa Primitive || is_exact_propagator(U)
+# A sum of interactions is read term by term: a term is a link action under `Primitive` and when it is an exact
+# propagator, and otherwise a pair potential whose slice term is c U + d τ²λ|F|² with the force of the sum.
+link_term(t, action) = action isa Primitive || is_exact_propagator(t)
+link_terms(U, action) = filter(t -> link_term(t, action), interaction_terms(U))
+slice_terms(U, action) = filter(t -> !link_term(t, action), interaction_terms(U))
+
+# Whether some term of the pair interaction is a link action in this action (the others give the slice term above).
+link_based(U, action) = !isempty(link_terms(U, action))
+link_action(U, action, rr, rr′, dd, τ, λ) = sum(t -> pair_action(t, rr, rr′, dd, τ, λ), link_terms(U, action); init = 0.0)
+# U(r) from the primitive link on a rest link, and the radial gradient g r of the potential terms
+slice_potential(U, action, rr, τ, λ) = sum(t -> -pair_action(t, rr, rr, 0.0, τ, λ) / τ, slice_terms(U, action); init = 0.0)
+slice_gradient(U, action, rr) = sum(t -> pair_gradient(t, rr), slice_terms(U, action); init = 0.0)
 
 # Relative chain in one dimension on `n` points of [-X, X] (odd n).
 function relative_chain_1d(U, action, k, λ, τ, M, n, X)
@@ -108,7 +116,7 @@ function relative_chain_1d(U, action, k, λ, τ, M, n, X)
     K = zeros(n, n)
     for j in 1:n, i in 1:n
         rr, rr′, dd = geometry(U, [x[i]], [x[j]])
-        u = link_based(U, action) ? pair_action(U, rr, rr′, dd, τ, λ) : 0.0
+        u = link_action(U, action, rr, rr′, dd, τ, λ)
         K[i, j] = h * exp(-(x[i] - x[j])^2 / (4σ) + u) / sqrt(4π * σ)
     end
     A(j) = exp.(-τ .* relative_slice_term.(Ref(U), Ref(action), k, λ, τ, j, x .^ 2)) .* K
@@ -146,7 +154,7 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
                 w = (q == 0 || q == ny) ? 1.0 : (isodd(q) ? 4.0 : 2.0)
                 s = q * ds
                 x = 1 - s^2 / z
-                u = linked ? pair_action(U, angled_geometry(U, r[i], r[j], acos(clamp(x, -1.0, 1.0)), dim, buffers)..., τ, λ) : 0.0
+                u = linked ? link_action(U, action, angled_geometry(U, r[i], r[j], acos(clamp(x, -1.0, 1.0)), dim, buffers)..., τ, λ) : 0.0
                 P[1] = 1.0
                 lmax >= 1 && (P[2] = x)
                 for l in 2:lmax
@@ -161,7 +169,7 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
             for q in 0:ny
                 w = (q == 0 || q == ny) ? 1.0 : (isodd(q) ? 4.0 : 2.0)
                 θ = q * dθ
-                u = linked ? pair_action(U, angled_geometry(U, r[i], r[j], θ, dim, buffers)..., τ, λ) : 0.0
+                u = linked ? link_action(U, action, angled_geometry(U, r[i], r[j], θ, dim, buffers)..., τ, λ) : 0.0
                 for l in 0:lmax
                     P[l + 1] = cos(l * θ)
                 end
@@ -278,18 +286,17 @@ function ring_chain(U, action, λ, τ, M, L, n)
         if linked
             a[1], a′[1], b[1], b′[1] = x[i1], x[j1], x[i2], x[j2]
             rr, rr′, dd = link_geometry(U, a, a′, b, b′, δ, L)
-            w *= exp(pair_action(U, rr, rr′, dd, τ, λ))
+            w *= exp(link_action(U, action, rr, rr′, dd, τ, λ))
         end
         W[i1 + (i2 - 1) * n, j1 + (j2 - 1) * n] = w
     end
     function slice(j)
         s = zeros(n^2)
-        if !linked
+        if !isempty(slice_terms(U, action))
             c, d = slice_coefficients(action, j)
             for i2 in 1:n, i1 in 1:n
                 rr = ring_separation(x[i1] - x[i2], L)^2
-                potential = -pair_action(U, rr, rr, 0.0, τ, λ) / τ
-                s[i1 + (i2 - 1) * n] = c * potential + d * τ^2 * λ * 2 * pair_gradient(U, rr)^2 * rr
+                s[i1 + (i2 - 1) * n] = c * slice_potential(U, action, rr, τ, λ) + d * τ^2 * λ * 2 * slice_gradient(U, action, rr)^2 * rr
             end
         end
         return exp.(-τ .* s)

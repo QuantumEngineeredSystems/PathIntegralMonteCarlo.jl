@@ -10,7 +10,7 @@ concrete types. Their weights multiply in the pair product: the link weight of a
 with `uₖ` the [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) of term `k`, which is `ln(ρₖ/ρ₀)` of the
 exact propagator for a prepared pair propagator and `-τ/2 (Uₖ(r) + Uₖ(r′))` for a pair potential. A term that
 is an exact propagator therefore enters as a factor of the link weight, and a pair potential adds to the action,
-so a sum of pair potentials is the pair potential `ΣₖUₖ` itself (`docs/derivations.md` §34). Under the
+so a sum of pair potentials is the pair potential `ΣₖUₖ` itself (`docs/derivations.md` §36). Under the
 [`TakahashiImada`](@ref) and [`Chin`](@ref) actions the force term holds the total force of the pair
 potentials, `F_p = ∇V(x_p) + Σ_{q≠p} Σₖ ∇Uₖ(x_p - x_q)`, so the squared force has the cross terms between the
 potentials; an exact propagator is not part of it, as for a single one. Nested sums and
@@ -155,15 +155,33 @@ end
 # ---- virials --------------------------------------------------------------------------------------
 
 has_virial(S::InteractionSum) = term_all(has_virial, S.terms)
-has_pair_action_virial(S::InteractionSum) = term_any(has_pair_action_virial, S.terms)
-has_pair_action_gradients(S::InteractionSum) = term_any(has_pair_action_gradients, S.terms)
 has_centroid_virial_gradient(S::InteractionSum) = term_all(has_centroid_virial_gradient, S.terms)
 pair_virial(S::InteractionSum, rr) = potential_sum(t -> pair_virial(t, rr), S.terms)
 
-# the link virial of the terms that have one; the pair potentials enter the virial estimators through their own
-# terms, which the estimators take one at a time
-@inline pair_action_virial(S::InteractionSum, rr, rr′, dd, τ, λ) =
-    term_sum(t -> has_pair_action_virial(t) ? pair_action_virial(t, rr, rr′, dd, τ, λ) : 0.0, S.terms)
+# The pair action of a sum of isotropic terms has a link virial and link gradients when each term has them or is a
+# pair potential that gives them: a pair potential -τ/2 (U(r) + U(r′)) takes half of its bead virial and gradient at
+# each end of the link. The estimators take the terms one at a time and read the slice weights of the action for the
+# pair potentials, which a link does not know; the link form is the contract of the sum as an interaction of its own.
+has_pair_action_virial(S::InteractionSum) =
+    !is_anisotropic(S) && term_all(t -> is_exact_propagator(t) ? has_pair_action_virial(t) : has_virial(t), S.terms)
+has_pair_action_gradients(S::InteractionSum) =
+    !is_anisotropic(S) && term_all(t -> is_exact_propagator(t) ? has_pair_action_gradients(t) : has_gradient(t), S.terms)
+@inline function pair_action_virial(S::InteractionSum, rr, rr′, dd, τ, λ)
+    return term_sum(S.terms) do t
+        is_exact_propagator(t) ? pair_action_virial(t, rr, rr′, dd, τ, λ) : (pair_virial(t, rr) + pair_virial(t, rr′)) / 2
+    end
+end
+@inline function pair_action_gradients(S::InteractionSum, rr, rr′, dd, τ, λ)
+    return term_sum3(t -> link_gradients(t, rr, rr′, dd, τ, λ), S.terms)
+end
+@inline link_gradients(t::AbstractInteraction, rr, rr′, dd, τ, λ) =
+    is_exact_propagator(t) ? pair_action_gradients(t, rr, rr′, dd, τ, λ) : (-τ / 2 * pair_gradient(t, rr), -τ / 2 * pair_gradient(t, rr′), 0.0)
+@inline term_sum3(f::F, ::Tuple{}) where {F} = (0.0, 0.0, 0.0)
+@inline function term_sum3(f::F, t::Tuple) where {F}
+    a, b, c = f(first(t))
+    x, y, z = term_sum3(f, Base.tail(t))
+    return (a + x, b + y, c + z)
+end
 
 # ---- the derivative with respect to the common strength α of α Σₖ uₖ -------------------------------------
 

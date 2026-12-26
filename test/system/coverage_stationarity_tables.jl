@@ -4,5 +4,5 @@ using Test
 include(joinpath(@__DIR__, "..", "helpers", "coverage_cells.jl"))
 
 @testset "Coverage matrix stationarity: contact, pair potentials, Ewald" begin
-    test_coverage_stationarity(("ContactInteraction", "PrimitivePairInteraction", "PairPotentialInteraction", "EwaldCoulombInteraction", "EwaldDipolarInteraction"))
+    test_coverage_stationarity(("ContactInteraction", "PrimitivePairInteraction", "PairPotentialInteraction", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "InteractionSum (Coulomb + dipolar)"))
 end

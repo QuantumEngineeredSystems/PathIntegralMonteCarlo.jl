@@ -4,5 +4,5 @@ using Test
 include(joinpath(@__DIR__, "..", "helpers", "coverage_cells.jl"))
 
 @testset "Coverage matrix stationarity: one-dimensional propagators" begin
-    test_coverage_stationarity(("LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction"))
+    test_coverage_stationarity(("LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "InteractionSum (Lieb-Liniger + harmonic)"))
 end
