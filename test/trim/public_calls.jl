@@ -202,6 +202,22 @@ for executor in (SerialEx(), ThreadedEx())
     swap_rates(t), round_trips(t)
     estimate(obs[1][1])
 end
+# A ladder with adapted interior points, host and device, and the diagnostics a user reads.
+rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, L = 16.0, seed, initial_extent = 2.0)
+for executor in (SerialEx(), ThreadedEx())
+    t = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
+    thermalise!(t; steps = 400, swap_every = 10, executor, adapt = 2)
+    obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
+    measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
+    ladder_points(t), rejection_rates(t), communication_barrier(t), round_trip_rate(t), PathIntegralMonteCarlo.predicted_round_trip_rate(t), replica_round_trips(t)
+end
+let
+    tb = TemperingBatch(rung(1.0, Int128(22)), (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; ladders = 2)
+    thermalise!(tb; steps = 400, swap_every = 10, adapt = 2)
+    obs = [(ThermodynamicEnergy(rung(1.0, Int128(22))),) for _ in 1:3]
+    measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
+    ladder_points(tb), rejection_rates(tb), communication_barrier(tb), round_trip_rate(tb), PathIntegralMonteCarlo.predicted_round_trip_rate(tb), replica_round_trips(tb)
+end
 for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
     s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, L = 16.0, seed = 12, initial_extent = 2.0)
     r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor)

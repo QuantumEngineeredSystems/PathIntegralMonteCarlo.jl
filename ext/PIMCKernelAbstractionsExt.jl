@@ -17,6 +17,7 @@ using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccu
 Adapt.@adapt_structure Chains
 Adapt.@adapt_structure GrandCanonical
 Adapt.@adapt_structure PathIntegralMonteCarlo.CheckerboardState
+Adapt.@adapt_structure PathIntegralMonteCarlo.SwapStatistics
 Adapt.@adapt_structure PathIntegralMonteCarlo.TemperingState
 Adapt.@adapt_structure PathIntegralMonteCarlo.CellList
 Adapt.@adapt_structure OpticalLattice

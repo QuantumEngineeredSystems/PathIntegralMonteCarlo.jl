@@ -291,6 +291,10 @@ does the bias, which the spread of independent runs does not reveal. It shrinks 
 short [`Reshape`](@ref), need more steps per stage than a whole-worldline [`Displace`](@ref)
 plus a longer `Reshape`.
 
+A [`measure!`](@ref) of `r` after annealing pools its replicas as independent chains (`estimate`), although copies of one
+resampled ancestor start from the same configuration. The error is then too small only for chains not many autocorrelation
+times long, since the chains of a common ancestor decorrelate within a few of them.
+
 Returns an [`AnnealingResult`](@ref) containing `log_Z_ratio`, `free_energy_diff`,
 per-stage `stage_log_Q`, and ancestral family-size diagnostics (`entropic_family_size`,
 `mean_square_family_size`). Works with [`KernelEx`](@ref) (on `HostLoop()` or any

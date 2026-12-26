@@ -31,7 +31,7 @@ end
 function worldline_bounds(s, L)
     X = positions(s)
     jc = (size(X, 2) + 1) ÷ 2
-    return [maximum(j -> torus_distance(X[:, j, q], X[:, jc, q], L), axes(X, 2)) for q in axes(X, 3)]
+    return [maximum(j -> torus_distance(view(X, :, j, q), view(X, :, jc, q), L), axes(X, 2)) for q in axes(X, 3)]
 end
 
 function brute_slab(s, range, L, p, axis, direction, horizon; bounds = worldline_bounds(s, L))
@@ -67,10 +67,11 @@ end
 
 # the slab walk: both paths list every worldline that the enumeration over the images finds
 function check_slabs(cells, scan, auto, dim, N, L, range)
+    bounds = worldline_bounds(cells, L)
     for p in 1:N, axis in 1:dim, direction in (-1, 1), horizon in (0.3, L / 2)
         a = slab_candidates(cells, p; axis, direction, horizon)
         b = slab_candidates(scan, p; axis, direction, horizon)
-        ref = brute_slab(cells, range, L, p, axis, direction, horizon)
+        ref = brute_slab(cells, range, L, p, axis, direction, horizon; bounds)
         @test issorted(a) && issorted(b) && allunique(a) && allunique(b)
         @test issubset(ref, a) && issubset(ref, b)
         @test issubset(b, a)
@@ -78,7 +79,7 @@ function check_slabs(cells, scan, auto, dim, N, L, range)
         @test issubset(ref, slab_candidates(auto, p; axis, direction, horizon))
     end
     # horizons at the edge of the reach of one worldline: the walk must not stop before its slab
-    X, bounds = positions(cells), worldline_bounds(cells, L)
+    X = positions(cells)
     jc = (size(X, 2) + 1) ÷ 2
     for p in 1:N, axis in 1:dim, direction in (-1, 1), q in 1:max(1, N ÷ 10):N
         q == p && continue

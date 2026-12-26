@@ -3,7 +3,7 @@
 # invariant checks after restore, atomic save/load with Tuple and NamedTuple observables,
 # offline pooling against in-memory pool!, and ArgumentError on invalid or mismatched files.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pool!
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, check_invariants, pool!
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 function read_out(f, o)
@@ -269,6 +269,42 @@ end
         @test replica_error(from_obs[1]) === replica_error(inmem_named.E)
         @test replica_error(from_obs[3]) === replica_error(inmem_named.N)
         @test replica_error(from_obs[4]) === replica_error(inmem_named.κ)
+
+        # a saved and restored pool keeps its chains: the between-chain statistics survive
+        pooled_path = joinpath(dir, "pooled.bin")
+        save_state(pooled_path, inmem_named)
+        _, _, restored_t = grand_canonical_N2_M10(; seed = 202)
+        restored = (; E = restored_t[1], D = restored_t[2], N = restored_t[3], κ = restored_t[4], G = restored_t[8])
+        load_state!(pooled_path, restored)
+        @test isequal(estimate(restored.E), estimate(inmem_named.E))
+        @test replica_error(restored.E) === replica_error(inmem_named.E)
+    end
+end
+
+# The first two blocks of every level of every chain are the state that the drift of a pool is read from.
+@testset "A saved pool keeps the drift of its chains" begin
+    mktempdir() do dir
+        pool, ratio = BinningAccumulator(), RatioAccumulator()
+        for c in 1:5
+            chain, rchain = BinningAccumulator(), RatioAccumulator()
+            for i in 1:2048
+                x = (-1)^i + (i > 1024 ? 0.125 + (c - 3) / 64 : 0.0)
+                push!(chain, x)
+                push!(rchain, x, 2.0)
+            end
+            pool!(pool, chain)
+            pool!(ratio, rchain)
+        end
+        e = estimate(pool)
+        @test e.chains == 5
+        @test 0 < e.slow_excess < Inf
+        path = joinpath(dir, "pool.bin")
+        save_state(path, (; pool, ratio))
+        restored = (; pool = BinningAccumulator(), ratio = RatioAccumulator())
+        load_state!(path, restored)
+        @test isequal(estimate(restored.pool), e)
+        @test isequal(estimate(restored.ratio), estimate(ratio))
+        @test estimate(restored.ratio).slow_excess > 0
     end
 end
 
