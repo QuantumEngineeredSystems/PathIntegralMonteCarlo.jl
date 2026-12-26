@@ -29,6 +29,7 @@ jobs:
   test:
     name: Julia ${{ matrix.version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       # ParallelTestRunner spawns one worker per core; keep PoCL single-threaded per worker
       # to avoid thread oversubscription on KernelAbstractions.CPU() tests.
@@ -60,6 +61,7 @@ jobs:
     name: Coverage
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       POCL_MAX_PTHREAD_COUNT: 1
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
