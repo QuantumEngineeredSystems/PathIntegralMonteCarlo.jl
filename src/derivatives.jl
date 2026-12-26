@@ -11,8 +11,11 @@ PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead 
 - `Parameter.Interaction`: the primary coupling parameter of the system's pair interaction
   (`κ` for [`HarmonicInteraction`](@ref), `g` for [`LiebLinigerInteraction`](@ref),
   `ln a = -2π/g0` for [`ContactInteraction`](@ref) giving the 2D Tan contact, `g` for
-  [`EwaldCoulombInteraction`](@ref), `D` for [`EwaldDipolarInteraction`](@ref), and `scale`
-  for [`ScaledInteraction`](@ref));
+  [`EwaldCoulombInteraction`](@ref), `D` for [`EwaldDipolarInteraction`](@ref), `a` for
+  [`HardRodInteraction`](@ref), `g` for [`InverseSquareInteraction`](@ref), and `scale` for
+  [`ScaledInteraction`](@ref)). An interaction without a coupling of its own (a primitive pair potential or a
+  tabulated pair propagator, `has_strength_parameter`) has the strength α of `ScaledInteraction(U, α)` at
+  α = 1. [`NoInteraction`](@ref) has no parameter and is refused;
 - `Parameter.Potential`: the primary amplitude parameter of the external potential
   (`k` for [`HarmonicTrap`](@ref), `depth` for [`OpticalLattice`](@ref), and overall
   amplitude scale `α` at `α = 1` for [`StandingWaves`](@ref));
@@ -274,6 +277,7 @@ function check_parameter_support(s::System, parameter::Parameter.T)
     elseif parameter == Parameter.Potential
         has_parameter_derivative(s.potential) || throw(ArgumentError("potential $(typeof(s.potential)) does not implement has_parameter_derivative"))
     else # Parameter.Interaction
+        interacting(s.interaction) || throw(ArgumentError("the system has no interaction, so Parameter.Interaction has no parameter to differentiate"))
         has_parameter_derivative(s.interaction) || throw(ArgumentError("interaction $(typeof(s.interaction)) does not implement has_parameter_derivative"))
         if s.interaction isa ScaledInteraction && s.interaction.scale == 0.0 && core_radius(s.interaction.interaction) > 0.0
             throw(ArgumentError("Parameter.Interaction on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
@@ -301,7 +305,9 @@ Notable physical cases:
 - `ContactInteraction(g0)` with `Parameter.Interaction`: ∂F/∂(ln a) = (λ/2π) C_{2D}, the
   exact finite-`M` 2D Tan contact;
 - `ScaledInteraction(U, scale)` with `Parameter.Interaction`: ∂F/∂scale for thermodynamic
-  integration from the ideal gas (`scale = 0`) to the interacting system (`scale = 1`);
+  integration from the ideal gas (`scale = 0`) to the interacting system (`scale = 1`); a primitive
+  pair potential or a tabulated pair propagator on its own gives the same at `scale = 1`;
+- `HardRodInteraction(a)` with `Parameter.Interaction`: ∂F/∂a, the rod length;
 - `EwaldCoulombInteraction(g)` / `EwaldDipolarInteraction(D)` with `Parameter.Interaction`:
   ∂F/∂g or ∂F/∂D directly (linear in the coupling, including the Madelung self-energy);
 - `HarmonicTrap(k)` / `OpticalLattice(depth, ...)` with `Parameter.Potential`: ∂F/∂k or

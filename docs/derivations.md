@@ -4404,6 +4404,40 @@ energy, Madelung self-energy, and vector gradient scale linearly in $g$ or $D$ a
 and hard-core radius $r_{\text{core}}$ (the allowed domain $|r| \ge r_{\text{core}}$ does not move
 with $D$, so no boundary term enters $\partial_D S$).
 
+### Strength, rod length and inverse-square coupling
+
+An interaction with no coupling of its own has the strength $\alpha$ as its parameter: the weight of
+`ScaledInteraction(U, α)`, whose pair action is $\alpha u$ for the pair action $u$ of $U$. For a primitive pair
+potential this is $V \to \alpha V$ in the bead terms and in the force terms of `TakahashiImada` and `Chin`. For a
+pair propagator tabulated from a potential (`PairPotentialPropagator`) it is the power-tempered weight
+$\rho_0 (\rho/\rho_0)^\alpha$ of the table, which equals the propagator of $\alpha V$ at $\alpha = 1$ only. At $\alpha = 1$
+every derivative is that of `ScaledInteraction(U, 1)`:
+$$\partial_\alpha u = u, \qquad \partial_\tau \partial_\alpha u = \partial_\tau u, \qquad \partial_\alpha \nabla u = \nabla u,$$
+and likewise for the pair virial and the pair Hessian. One implementation (`has_strength_parameter`) serves every such interaction,
+and for a table it differentiates the table that is sampled, since $u$ is the interpolant itself. The free energy derivative
+$\partial F/\partial\alpha = \beta^{-1}\langle -\sum_{\text{links}} u \rangle$ at $\alpha = 1$ is the integrand of thermodynamic
+integration from the ideal gas.
+
+`NoInteraction` has no parameter, and the refusal is physical.
+
+For `HardRodInteraction(a)` (§18) the parameter is the rod length $a$. With the gaps $g = |x| - a$, $g' = |x'| - a$
+and $b = g g'/\sigma$ of a link with both ends outside the core on one side of contact, $u = \ln(1 - e^{-b})$ and $\partial_a b = -(g + g')/\sigma$, so
+$$\frac{\partial u}{\partial a} = \frac{\partial_a b}{e^{b} - 1} = -\frac{g + g'}{\sigma\,(e^{b} - 1)}.$$
+The support of $W$ does move with $a$, but $W$ vanishes on its boundary ($b \to 0$ gives $u \to -\infty$), so the
+derivative of $F$ has no boundary term. With $\partial_\tau u = \varphi(b)/\tau$ and $\varphi(b) = -b/(e^b - 1)$ (since $2\lambda/\sigma = 1/\tau$),
+$$\frac{\partial^2 u}{\partial \tau \partial a} = \frac{\varphi'(b)}{\tau}\,\partial_a b, \qquad \varphi'(b) = \frac{b e^{b} - (e^{b} - 1)}{(e^{b} - 1)^2}.$$
+The link term of `VirialEnergy` is $v = -a h/(2\tau\sigma E)$ with $h = g + g'$ and $E = e^b - 1$; with $\partial_a h = -2$ and $\partial_a E = -(E + 1) h/\sigma$,
+$$\partial_a v = -\frac{1}{2\tau\sigma}\left[\frac{h - 2a}{E} + \frac{a (E + 1) h^2}{\sigma E^2}\right].$$
+
+For `InverseSquareInteraction(g)` (§19) the parameter is the coupling $g$, which enters through $\gamma = g/(2\lambda)$ in the Bessel orders $\nu_\ell = \sqrt{(\ell + \mu)^2 + \gamma}$ of
+$F = \rho/\rho_0 = A \sum_\ell w_\ell Q_\ell(c) \tilde I_{\nu_\ell}(z)$. The variables $z$ and $c$ do not depend on $g$. The order derivative of the modified Bessel function has no closed form
+in terms of Base functions, and $F$ is analytic in $\gamma$, so $\partial_\gamma F$ and $\partial_\gamma \partial_z F$ are the five-point central difference
+$$\partial_\gamma f \approx \frac{f(\gamma - 2h) - 8 f(\gamma - h) + 8 f(\gamma + h) - f(\gamma + 2h)}{12 h}, \qquad h = 10^{-3}\gamma,$$
+of the partial wave sum (truncation $h^4 f^{(5)}/30$, rounding $5 \cdot 10^{-15}/h$, about $10^{-11}$ of $F$ for $\gamma$ of order one). Then
+$$\frac{\partial u}{\partial g} = \frac{\partial_\gamma F}{2\lambda F}, \qquad \frac{\partial^2 u}{\partial\tau\partial g} = -\frac{z}{2\lambda\tau}\left[\frac{\partial_\gamma\partial_z F}{F} - \frac{\partial_z F\,\partial_\gamma F}{F^2}\right],$$
+both $0$ where $F$ is held at 1 or the link has zero weight, as `pair_action`. The link virial is $0$ for every $g$ (§19), and so is its derivative.
+Boundary term: the weight vanishes at contact for every $g > 0$.
+
 For `ContactPropagator` (§10), $t(k) = [(2/\pi)(\gamma + \ln(k/2) + \ln a)]^{-1}$ satisfies
 $\partial t / \partial(\ln a) = -(2/\pi) t^2$. Differentiating the scattering correction $T(r_1, r_2; \sigma)$
 under the integral sign gives $\partial T / \partial(\ln a)$ and $\partial^2 T / (\partial \sigma \partial \ln a)$,
