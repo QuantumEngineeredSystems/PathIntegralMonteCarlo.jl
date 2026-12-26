@@ -3,11 +3,11 @@
 # potential and interaction, each move alone, each observable, and a full sweep with
 # observables, for every workload. Throw branches (argument validation) are exempt.
 using PathIntegralMonteCarlo, StrictMode, StrictModeTest, Test
-using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
+using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, spilled_worldlines, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
 using Random: Xoshiro
 
-# Calls of an entry that may give the cells room before two in a row allocate nothing.
-const WARMUP_CALLS = 6
+# The most calls of an entry made to find three that start without a spilled worldline.
+const WARMUP_CALLS = 40
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 @testset "bridge sampler" begin
@@ -72,15 +72,19 @@ end
     measured() = measure!(s, moves, measurements; steps = 100, every = 10)
     ruled() = measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10)
     thermalising() = thermalise!(s, moves; steps = 100)
-    # a call may still give the cells room (`fit_cells!` allocates when it grows), so each entry is called until two
-    # calls in a row allocate nothing, within a small cap, and must then allocate nothing
+    # an entry gives the cells room (`fit_cells!` allocates when the grid grows) only when a worldline is spilled at
+    # its start, and which call that is follows the chain. So an entry is called until three calls that start without a
+    # spilled worldline have run, within a cap of calls, and each of those allocates nothing
     for entry in (measured, ruled, thermalising)
-        quiet = 0
+        entry()
+        checked = 0
         for _ in 1:WARMUP_CALLS
-            quiet = (@allocated entry()) == 0 ? quiet + 1 : 0
-            quiet == 2 && break
+            room = spilled_worldlines(s) == 0
+            allocated = @allocated entry()
+            room && @test allocated == 0
+            checked += room
+            checked == 3 && break
         end
-        @test quiet == 2
-        @test (@allocated entry()) == 0
+        @test checked == 3
     end
 end
