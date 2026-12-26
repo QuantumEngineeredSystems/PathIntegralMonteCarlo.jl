@@ -20,6 +20,9 @@
 # external potential, and every interaction has a live cell with pairs inside its range. The checks of images, of the
 # worm constant and of the swap have their own cells. `PIMC_FULL_MATRIX=1` runs the whole product. The interactions are
 # those of the composition matrix (helpers/matrix.jl): one without a row here is named in `NOT_IN_ORACLE` with its issue.
+# The compile of the cells is the cost, so the cells are split by interaction over the files `system/derivative_matrix_<group>.jl`
+# (`DERIVATIVE_GROUPS`; each file sets `DERIVATIVE_GROUP` from its name and includes this one). The file `extras` holds
+# what belongs to no interaction: the images, the smallest boxes, the unit checks and the completeness of the groups.
 # Limits, stated and not hidden:
 # - The estimators are compared in the Z sector. The package measures observables of closed configurations
 #   there, and in the G sector the weight derivatives are not estimators. The G sector is checked by
@@ -39,10 +42,10 @@ using Random: Random
 Base.Experimental.@optlevel 0
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!, prepare_interaction, cloud_size,
     observable_sample_and_derivative, action_parameter_derivative, torus_log_propagator
-include(joinpath(@__DIR__, "..", "helpers", "derivative_check.jl"))
+include(joinpath(@__DIR__, "derivative_check.jl"))
 # The registry of the composition matrix, in a module of its own since its axes have the names of the tables below.
 module CompositionMatrix
-include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
+include(joinpath(@__DIR__, "matrix.jl"))
 end
 using .CompositionMatrix: pairwise_cover
 
@@ -520,7 +523,7 @@ function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_syste
     return nothing
 end
 
-@testset "log_weight of free particles covaries with the scale" begin
+DERIVATIVE_GROUP == :extras && @testset "log_weight of free particles covaries with the scale" begin
     # ln W(sX; sL, τ) = ln W(X; L, τ/s²) - d N M ln s without potential and interaction
     s = System(NoPotential(); N = 3, M = 6, β = 1.0, L = 6.0, dim = 2, seed = 3)
     thermalise!(s, canonical_moves(s); steps = 200)
@@ -534,7 +537,7 @@ end
     @test_throws ArgumentError log_weight(s; τ = -1.0)
 end
 
-@testset "copy_configuration! refuses systems that differ" begin
+DERIVATIVE_GROUP == :extras && @testset "copy_configuration! refuses systems that differ" begin
     mk(; N = 3, M = 6, L = 6.0, dim = 2, ensemble = Canonical()) =
         System(NoPotential(); N, M, β = 1.0, L, dim, ensemble, seed = 5)
     base = mk()
@@ -615,6 +618,17 @@ refusal_reason(cell, outcome) = for entry in REFUSALS
     startswith(outcome, "refused: " * first(entry)) && (length(entry) == 2 || startswith(cell[1], entry[2])) && return last(entry)
 end
 
+# The interactions of each file. Every interaction of `MATRIX_INTERACTIONS` is in exactly one group (asserted in `extras`).
+const DERIVATIVE_GROUPS = (
+    free = ("NoInteraction", "HarmonicInteraction"),
+    contact = ("ContactInteraction", "LiebLinigerInteraction"),
+    rods = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)"),
+    scaled = ("ScaledInteraction", "PrimitivePairInteraction (Aziz)"),
+    pair = ("PairPotentialInteraction (Aziz)",),
+    ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+    extras = (),
+)
+
 # The interactions of the composition matrix that this file has no row for, each with the issue that owns the row.
 const NOT_IN_ORACLE = (
     ("PrimitivePairInteraction (Tabulated)", 378),
@@ -635,14 +649,18 @@ end
 
 # the cells of the run: the pairwise design, or the full product
 function matrix_cells()
-    get(ENV, "PIMC_FULL_MATRIX", "0") == "1" && return [(spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES]
-    return design_cells()
+    in_group(cell) = first(cell).name in getfield(DERIVATIVE_GROUPS, DERIVATIVE_GROUP)
+    get(ENV, "PIMC_FULL_MATRIX", "0") == "1" && return filter(in_group, [(spec, pot, a, e) for spec in MATRIX_INTERACTIONS for pot in POTENTIALS for a in ACTIONS for e in ENSEMBLES])
+    return filter(in_group, design_cells())
 end
 
-@testset "the cells cover the axes" begin
+DERIVATIVE_GROUP == :extras && @testset "the cells cover the axes" begin
     registry = Set(I.name for I in CompositionMatrix.INTERACTIONS)
     mine = Set(spec.name for spec in MATRIX_INTERACTIONS if !startswith(spec.name, "InverseSquareInteraction (3D)"))
     # every interaction of the matrix has a row here or an owner; every row is an interaction of the matrix
+    # every interaction is in one group and every group has its file
+    @test sort(collect(Iterators.flatten(values(DERIVATIVE_GROUPS)))) == sort([spec.name for spec in MATRIX_INTERACTIONS])
+    @test all(g -> isfile(joinpath(@__DIR__, "..", "system", "derivative_matrix_$(g).jl")), keys(DERIVATIVE_GROUPS))
     @test setdiff(registry, mine) == Set(first.(NOT_IN_ORACLE))
     @test issubset(mine, registry)
     pairs_of(cells) = Set((a, string(x), b, string(y)) for c in cells for (a, x) in enumerate((first(c).name, c[2].name, c[3][1], c[4][1])) for (b, y) in enumerate((first(c).name, c[2].name, c[3][1], c[4][1])) if a < b)
@@ -657,17 +675,19 @@ end
     for (spec, pot, (aname, action), (ename, ensemble)) in matrix_cells()
         check_cell!((spec.name, pot.name, aname, ename), spec, pot, action, ensemble)
     end
-    # the images: a winding worldline in a small box
-    let spec = IMAGE_SPEC, pot = POTENTIALS[1]
-        check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
-    end
-    for cell in SMALLEST_BOX_CELLS
-        base = only(filter(x -> x.name == cell.name, MATRIX_INTERACTIONS))
-        spec = merge(base, (name = cell.name * " (smallest box)",))
-        L = haskey(cell, :L) ? cell.L : cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
-        action, ensemble = Dict(ACTIONS)[cell.action], Dict(ENSEMBLES)[cell.ensemble]
-        pot = get(cell, :potential, POTENTIALS[1].name) |> n -> only(filter(p -> p.name == n, POTENTIALS))
-        check_cell!((spec.name, pot.name, cell.action, cell.ensemble), spec, pot, action, ensemble; arrange = exchange_system, swap = false, L, centroid_only = true)
+    if DERIVATIVE_GROUP == :extras
+        # the images: a winding worldline in a small box
+        let spec = IMAGE_SPEC, pot = POTENTIALS[1]
+            check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
+        end
+        for cell in SMALLEST_BOX_CELLS
+            base = only(filter(x -> x.name == cell.name, MATRIX_INTERACTIONS))
+            spec = merge(base, (name = cell.name * " (smallest box)",))
+            L = haskey(cell, :L) ? cell.L : cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
+            action, ensemble = Dict(ACTIONS)[cell.action], Dict(ENSEMBLES)[cell.ensemble]
+            pot = get(cell, :potential, POTENTIALS[1].name) |> n -> only(filter(p -> p.name == n, POTENTIALS))
+            check_cell!((spec.name, pot.name, cell.action, cell.ensemble), spec, pot, action, ensemble; arrange = exchange_system, swap = false, L, centroid_only = true)
+        end
     end
     refusals = Dict{Tuple{String, String}, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)

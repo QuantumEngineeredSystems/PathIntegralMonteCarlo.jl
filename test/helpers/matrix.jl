@@ -11,7 +11,7 @@
 # package throws an `ArgumentError` at the boundary, and the outcome equals the row of `DECLARED` that
 # matches the cell. A refusal that no row declares fails, and so does a row whose cell now works.
 # Level (ii): where a fast path or an executor is requested, a public counter shows that it ran. Level (iii):
-# values (system/matrix_stationarity.jl, system/derivative_matrix.jl, system/matrix_executors.jl) on a pairwise covering design
+# values (system/coverage_stationarity_*.jl, system/derivative_matrix_*.jl, system/matrix_executors_*.jl) on a pairwise covering design
 # of the axes (`pairwise_cover`), not on the product.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: prepare_interaction, check_invariants, observe!, cloud_size, is_confining
