@@ -1,10 +1,11 @@
 # The cells of the stationarity coverage matrix (#146 N6) and their exact references; the test
 # files system/coverage_stationarity_*.jl run them. Every cell of move × action × ensemble ×
-# interaction is either sampled with the move dominating the chain and compared with an exact
+# interaction is excluded by a row of `EXCLUSIONS`, or belongs to the covering design
+# `designed_cell` and is sampled with the move dominating the chain and compared with an exact
 # finite-M value of the same two-particle system (`pair_reference` for two particles in a
 # harmonic trap, `pair_ring_reference` on a ring for the move that needs a translation-invariant
-# bulk), or excluded by a row of `EXCLUSIONS` that states its reason and whose premise the test
-# asserts, so a row that goes stale fails. Smoke coverage of every cell (construction,
+# bulk); an excluded cell has a row that states its reason and whose premise the test asserts, so
+# a row that goes stale fails. Smoke coverage of every cell (construction,
 # invariants, observables) is in system/coverage_matrix.jl.
 #
 # The exact values are those of the weight the sampler uses: the pair action as the package
@@ -227,38 +228,77 @@ function sample_cell(spec, topology, aname, action, ensemble, move; seed)
     return nothing
 end
 
+# The sampled cells of one interaction. Sampling every cell of the product costs a compile of the
+# system, the chain and the observables per (interaction, action, ensemble), which is the larger
+# part of the time and says nothing new once the move kernel has met the action and the
+# interaction family. Each interaction therefore takes three of its six (action, ensemble)
+# systems, one per action, with both ensembles among them, and spreads the seven moves over them
+# so that, across the interactions of a file, every move meets every action and both ensembles.
+# `j` counts the interactions of the file that have sampled cells, `m` is the index of the move in
+# `DESIGN_MOVES`. `EventChainDisplace` is defined for `Primitive` on the ring only and takes the
+# ensemble of the Primitive system of its interaction.
+const DESIGN_MOVES = filter(!=("EventChainDisplace"), collect(MOVES))
+
+function designed_cell(j, move)
+    grand(a) = mod(a - 1 + j, length(ACTIONS)) == 1 ? 2 : 1
+    move == "EventChainDisplace" && return (1, grand(1))
+    a = mod(findfirst(==(move), DESIGN_MOVES) + j, length(ACTIONS)) + 1
+    return a, grand(a)
+end
+
 """
     test_coverage_stationarity(names)
 
-Every cell of the interactions `names` of `INTERACTIONS`: sampled and compared with its exact
-value, or excluded by the row of `EXCLUSIONS` that matches it, whose premise must hold. The
-cells of the interactions together are all (move, action, ensemble) triples, and every row
-that concerns one of them excludes at least one cell.
+The cells of the interactions `names` of `INTERACTIONS` are all (move, action, ensemble) triples.
+Each is excluded by the row of `EXCLUSIONS` that matches it, whose premise must hold, or it is
+a cell of the covering design `designed_cell`, sampled and compared with its exact value, or it
+is skipped by the design. The design is asserted to meet every move with every action and both
+ensembles, and every interaction with every action and both ensembles. Every row that concerns
+one of the interactions excludes at least one cell.
 """
 function test_coverage_stationarity(names)
     specs = filter(sp -> sp.name in names, collect(INTERACTIONS))
     @test length(specs) == length(names)
     used = Set{Int}()
-    sampled, excluded = 0, 0
-    for (i, spec) in enumerate(INTERACTIONS), (a, (aname, action)) in enumerate(ACTIONS), (e, ensemble) in enumerate(ENSEMBLES), (m, move) in enumerate(MOVES)
+    sampled, excluded, skipped = 0, 0, 0
+    design = Set{Tuple{Int, String, Int, Int}}()   # (position of the interaction, move, action, ensemble)
+    j = -1
+    for (i, spec) in enumerate(INTERACTIONS)
         spec.name in names || continue
-        row = exclusion(spec.name, aname, move)
-        if row !== nothing
-            push!(used, findfirst(==(row), EXCLUSIONS))
-            excluded += 1
-            @testset "excluded: $(spec.name), $aname, $ensemble, $move" begin
-                @test row.holds(spec, aname, action, ensemble, move)
+        live = any(exclusion(spec.name, aname, move) === nothing for (aname, _) in ACTIONS, move in MOVES)
+        live && (j += 1)
+        for (a, (aname, action)) in enumerate(ACTIONS), (e, ensemble) in enumerate(ENSEMBLES), (m, move) in enumerate(MOVES)
+            row = exclusion(spec.name, aname, move)
+            if row !== nothing
+                push!(used, findfirst(==(row), EXCLUSIONS))
+                excluded += 1
+                @testset "excluded: $(spec.name), $aname, $ensemble, $move" begin
+                    @test row.holds(spec, aname, action, ensemble, move)
+                end
+                continue
             end
-            continue
-        end
-        sampled += 1
-        @testset "$(spec.name), $aname, $ensemble, $move" begin
-            seed = 10_000 + 1_000 * i + 100 * a + 10 * e + m
-            sample_cell(spec, move == "EventChainDisplace" ? :ring : :trap, aname, action, ensemble, move; seed)
+            if designed_cell(j, move) != (a, e)
+                skipped += 1
+                continue
+            end
+            sampled += 1
+            push!(design, (j, move, a, e))
+            @testset "$(spec.name), $aname, $ensemble, $move" begin
+                seed = 10_000 + 1_000 * i + 100 * a + 10 * e + m
+                sample_cell(spec, move == "EventChainDisplace" ? :ring : :trap, aname, action, ensemble, move; seed)
+            end
         end
     end
-    @test sampled + excluded == length(names) * length(ACTIONS) * length(ENSEMBLES) * length(MOVES)
+    @test sampled + excluded + skipped == length(names) * length(ACTIONS) * length(ENSEMBLES) * length(MOVES)
+    for move in DESIGN_MOVES
+        @test Set(a for (_, mv, a, _) in design if mv == move) == Set(1:length(ACTIONS))
+        @test Set(e for (_, mv, _, e) in design if mv == move) == Set(1:length(ENSEMBLES))
+    end
+    for k in 0:j
+        @test Set(a for (jj, mv, a, _) in design if jj == k && mv != "EventChainDisplace") == Set(1:length(ACTIONS))
+        @test Set(e for (jj, _, _, e) in design if jj == k) == Set(1:length(ENSEMBLES))
+    end
     concerned = Set(findall(row -> any(in(names), row.interaction), EXCLUSIONS))
     @test concerned == used
-    return (; sampled, excluded)
+    return (; sampled, excluded, skipped)
 end
