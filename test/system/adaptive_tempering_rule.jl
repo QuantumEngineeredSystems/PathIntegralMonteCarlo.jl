@@ -65,6 +65,17 @@ end
     @test all(==(0), swap_rates(t))
 end
 
+@testset "a rebuilt rung keeps the sampling interval its thermalisation tuned" begin
+    build(x, s) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = x, L = 16.0, dim = 2, seed = s, initial_extent = 2.0)
+    t = Tempering(build, canonical_moves(build(1.0, Int128(1))), [0.5, 0.8, 1.2, 2.0]; seed = 4)
+    thermalise!(t[2], canonical_moves(t[2]); steps = 20_000)   # tunes the interval; a ladder's own thermalisation does not
+    interval = sampling_interval(t[2])
+    @test interval != sampling_interval(build(0.8, Int128(1)))
+    thermalise!(t; steps = 2_000, swap_every = 20, executor = SerialEx())
+    adapt_ladder!(t)
+    @test sampling_interval(t[2]) == interval
+end
+
 @testset "round trips follow the configuration, and a move of the points restarts the count" begin
     K, e = 4, 5
     host = Tempering(same_hamiltonian, SAME_MOVES, [1.0, 2.0, 3.0, 4.0]; seed = 1)
