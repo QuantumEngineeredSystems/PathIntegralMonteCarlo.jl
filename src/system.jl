@@ -57,13 +57,14 @@ struct Workspace{
     point::F1         # dim: one shifted bead
     logweights::F1    # N: permutation weights
     incycle::B        # N: membership of the moved permutation cycle
-    cycle::Z          # N: particles of the moved cycle
+    cycle::Z          # N: particles of the moved cycle (Displace), or the partners of Permute and Swap within their cutoff
     pot_a::F1         # M + 1: external potential along proposed chain A
     pot_b::F1         # M: external potential along proposed chain B
     moved_cycle::F3   # dim × M × N: beads of the shifted cycle, wrapped into the box
     pot_cycle::F2     # M × N: external potential of the shifted cycle
     near::Z           # N: particles that may interact with the moved window, ascending, see mark_near!
     nnear::C          # a cell holding the number of them, the first nnear entries of near
+    proposals::C      # a cell counting the plans that propose! has staged and accept! and reject! have finished, see Plan
     partners::Z2      # N × N: column c lists the partners of cycle member c that Displace evaluated
     npartners::Z      # N: the length of each column of partners
     pair_trial::F3    # N × M × N: pair action of proposed links (see commit_pairs!)
@@ -111,7 +112,7 @@ ForceCache(dim::Int, M::Int, N::Int, coupled::Bool) =
 # count changes (see mark_near!).
 Workspace(dim::Int, M::Int, N::Int, cached::Bool, beaded::Bool, coupled::Bool) = Workspace(
     zeros(dim, M + 1), zeros(dim, M), zeros(dim, M + 1), zeros(dim, M), zeros(dim), zeros(dim),
-    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:N), Ref(N),
+    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:N), Ref(N), Ref(0),
     cached ? zeros(Int, N, N) : zeros(Int, 0, 0), zeros(Int, N),
     cached ? zeros(N, M, N) : zeros(0, 0, 0), zeros(M),
     zeros(max(N, M)), zeros(N), (zeros(max(N, M)), zeros(max(N, M)), zeros(max(N, M))),

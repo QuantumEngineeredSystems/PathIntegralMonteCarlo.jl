@@ -1122,7 +1122,10 @@ read at x + (τ²λ/6)∇V(x). `estimate(g)` returns the mean square distance wi
 `distribution(g)` returns bin centres and the normalised distance distribution with its
 error. In the [`GrandCanonical`](@ref) ensemble both are averages per pair over the ensemble,
 ⟨Σ_pairs |rₚ - r_q|²⟩/⟨N(N - 1)/2⟩ for the estimate, so a configuration counts with its
-number of pairs. The system must be able to hold two particles.
+number of pairs. The histogram counts the pairs closer than `rmax` through the cell list
+under the same conditions as [`PairCorrelation`](@ref), with counts equal to those of the scan
+over all pairs, and the mean square distance is summed over all pairs in O(N log N) per slice.
+The system must be able to hold two particles.
 """
 struct PairDistance{H <: HistogramAccumulator, A}
     rmax::Float64
@@ -1147,27 +1150,26 @@ end
 function observe!(g::PairDistance, s::System)
     nbins = npoints(g.profile)
     Δ = g.rmax / nbins
+    rr_max = g.rmax * g.rmax * (1 + 1.0e-9)
     total, counted = 0.0, 0.0
     n, dim = nparticles(s), s.dim
-    rr_buf = s.work.pair_rr
-    # bounds: p, q ∈ 1:n and j ∈ 1:M under the System shape invariant; the bin i ≥ 1 as
-    # rr ≥ 0, and i ≤ nbins is checked before it is added
-    @inbounds for j in 1:s.M
+    use_cells = pair_histogram_uses_cells(g.rmax, s)
+    # the histogram of one pair at squared distance rr and slice weight w
+    bin! = function (counted, rr, w)
+        i = floor(Int, sqrt(rr) / Δ) + 1
+        if i <= nbins
+            add_numerator!(g.profile, i, w / Δ)
+            counted += w
+        end
+        return counted
+    end
+    for j in 1:s.M
         x = observed_slice(s, j)
         w = slice_position_weight(s, j)
-        for p in 1:(n - 1)
-            matrix_squared_distances!(rr_buf, x, p, s.L, n, dim)
-            for q in (p + 1):n
-                rr = rr_buf[q]
-                total += w * rr
-                i = floor(Int, sqrt(rr) / Δ) + 1
-                if i <= nbins
-                    add_numerator!(g.profile, i, w / Δ)
-                    counted += w
-                end
-            end
-        end
+        total += w * sum_pair_squared_distances!(s.work.pair_rr, x, n, s.L, dim)
+        use_cells || (counted = fold_slice_pairs(bin!, x, n, s.L, dim, s.work.pair_rr, rr_max, w, counted))
     end
+    use_cells && (counted = fold_cell_pairs(bin!, s, g.rmax, rr_max, counted))
     add_denominator!(g.profile, 1, counted)
     end_sample!(g.profile)
     push_ratio!(g.acc, total, Float64(s.M * n * (n - 1) ÷ 2))
@@ -1215,8 +1217,8 @@ g(rᵢ) = (2 L^d / V_shell(i)) ⟨nᵢ⟩ / ⟨N(N - 1)⟩, where nᵢ is the nu
 per slice in radial shell i of width Δ = rmax / nbins and volume V_shell(i). Under the
 [`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)∇V(x). When the system's
 linked cell list is active under the [`Primitive`](@ref) action and the search neighborhood
-for `rmax` covers at most 25 % of the grid, pairs are collected in O(N) per slice with
-bit-identical histogram counts to the O(N²) scan. `distribution(g)` returns bin centres and
+for `rmax` covers at most half of the grid, pairs are collected through the cell list, in
+O(N) per slice, with bit-identical histogram counts to the O(N²) scan. `distribution(g)` returns bin centres and
 g(r) with its error. The system must be able to hold two particles.
 """
 struct PairCorrelation{H <: HistogramAccumulator}
@@ -1241,15 +1243,68 @@ function check_observable(g::PairCorrelation, s::System)
     return nothing
 end
 
-@inline function pair_correlation_uses_cells(g::PairCorrelation, s::System)
+# Whether the cell list can serve a histogram of the bead pairs closer than `rmax` (ADR 0123):
+# the beads are read as stored (Primitive), and the neighbourhood of a worldline covers at most
+# half of the grid (the cell path breaks even with the scan at about 80 %, ADR 0123).
+@inline function pair_histogram_uses_cells(rmax::Float64, s::System)
     n = nparticles(s)
     (n >= 2 && cells_active(s) && s.action isa Primitive) || return false
     cl = s.cells
     nc = cl.ncells
-    D_max = g.rmax * (1 + 1.0e-9) + 2.0 * cl.max_radius[]
+    D_max = rmax * (1 + 1.0e-9) + 2.0 * cl.max_radius[]
     k_max = floor(Int, D_max * cl.inv_cell * (1 + 1.0e-9)) + 1
     span = 2 * k_max + 1
-    return span < nc && 4 * span^s.dim <= length(cl.head)
+    return span < nc && 2 * span^s.dim <= length(cl.head)
+end
+
+# Fold `f(acc, rr, w)` over the pairs p < q of the beads `x` of one slice, in the order of p
+# then q, whose squared minimum-image distance rr is at most `rr_max`; `w` is the slice weight.
+function fold_slice_pairs(
+        f::F, x::AbstractMatrix{Float64}, n::Int, L::Float64, dim::Int,
+        rr_buf::AbstractVector{Float64}, rr_max::Float64, w::Float64, init,
+    ) where {F}
+    acc = init
+    # bounds: p, q ∈ 1:n under the System shape invariant
+    @inbounds for p in 1:(n - 1)
+        matrix_squared_distances!(rr_buf, x, p, L, n, dim)
+        for q in (p + 1):n
+            rr = rr_buf[q]
+            rr <= rr_max || continue
+            acc = @inline f(acc, rr, w)
+        end
+    end
+    return acc
+end
+
+# Fold `f(acc, rr, 1.0)` over every pair of beads on a common slice of different worldlines
+# with squared distance at most `rr_max` ≤ (1 + 10⁻⁹)² rmax², visiting only the worldlines the
+# cell list lists within reach (`collect_pairs_within_cells!`). Needs `pair_histogram_uses_cells`.
+# The pairs are those of `fold_slice_pairs` with the slice weight 1 (Primitive), ordered by
+# worldline pair first.
+function fold_cell_pairs(f::F, s::System, rmax::Float64, rr_max::Float64, init) where {F}
+    cl = s.cells
+    near = s.work.near
+    rr_buf = s.work.pair_rr
+    n, dim, M = nparticles(s), s.dim, s.M
+    rmax_pad = rmax * (1 + 1.0e-9)
+    max_rad = cl.max_radius[]
+    inv_c_pad = cl.inv_cell * (1 + 1.0e-9)
+    acc = init
+    # bounds: p, q ∈ 1:n, j ∈ 1:M, and near[1:n_cand] ⊆ 1:n
+    @inbounds for p in 1:(n - 1)
+        kp = floor(Int, (rmax_pad + s.radius[p] + max_rad) * inv_c_pad) + 1
+        n_cand = collect_pairs_within_cells!(s, p, rmax, kp)
+        for idx in 1:n_cand
+            q = near[idx]
+            worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.L, M, dim)
+            for j in 1:M
+                rr = rr_buf[j]
+                rr <= rr_max || continue
+                acc = @inline f(acc, rr, 1.0)
+            end
+        end
+    end
+    return acc
 end
 
 @inline function bead_squared_distance(
@@ -1297,51 +1352,21 @@ end
 function observe!(g::PairCorrelation, s::System)
     nbins = npoints(g.profile)
     Δ = g.rmax / nbins
-    rmax2 = nextfloat(g.rmax * g.rmax)
+    rr_max = nextfloat(g.rmax * g.rmax)
     n, dim = nparticles(s), s.dim
     twoV = 2.0 * s.L^dim
-    rr_buf = s.work.pair_rr
-    use_cells = pair_correlation_uses_cells(g, s)
-    if use_cells
-        cl = s.cells
-        near = s.work.near
-        rmax_pad = g.rmax * (1 + 1.0e-9)
-        max_rad = cl.max_radius[]
-        inv_c_pad = cl.inv_cell * (1 + 1.0e-9)
-        M = s.M
-        # bounds: p, q ∈ 1:n, j ∈ 1:M, and near[1:n_cand] ⊆ 1:n; i ≤ nbins is checked before add
-        @inbounds for p in 1:(n - 1)
-            kp = floor(Int, (rmax_pad + s.radius[p] + max_rad) * inv_c_pad) + 1
-            n_cand = collect_pairs_within_cells!(s, p, g.rmax, kp)
-            for idx in 1:n_cand
-                q = near[idx]
-                worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.L, M, dim)
-                for j in 1:M
-                    rr = rr_buf[j]
-                    rr <= rmax2 || continue
-                    i = floor(Int, sqrt(rr) / Δ) + 1
-                    if i <= nbins
-                        add_numerator!(g.profile, i, twoV / radial_shell_volume(dim, Δ, i))
-                    end
-                end
-            end
-        end
+    # the histogram of one pair at squared distance rr and slice weight w; the accumulator of
+    # the fold is not needed
+    bin! = function (acc, rr, w)
+        i = floor(Int, sqrt(rr) / Δ) + 1
+        i <= nbins && add_numerator!(g.profile, i, w * twoV / radial_shell_volume(dim, Δ, i))
+        return acc
+    end
+    if pair_histogram_uses_cells(g.rmax, s)
+        fold_cell_pairs(bin!, s, g.rmax, rr_max, 0.0)
     else
-        # bounds: p, q ∈ 1:n and j ∈ 1:M under the System shape invariant; i ≤ nbins is checked
-        @inbounds for j in 1:s.M
-            wj = slice_position_weight(s, j)
-            x = observed_slice(s, j)
-            for p in 1:(n - 1)
-                matrix_squared_distances!(rr_buf, x, p, s.L, n, dim)
-                for q in (p + 1):n
-                    rr = rr_buf[q]
-                    rr <= rmax2 || continue
-                    i = floor(Int, sqrt(rr) / Δ) + 1
-                    if i <= nbins
-                        add_numerator!(g.profile, i, wj * twoV / radial_shell_volume(dim, Δ, i))
-                    end
-                end
-            end
+        for j in 1:s.M
+            fold_slice_pairs(bin!, observed_slice(s, j), n, s.L, dim, s.work.pair_rr, rr_max, slice_position_weight(s, j), 0.0)
         end
     end
     add_denominator!(g.profile, 1, Float64(s.M * n * (n - 1)))

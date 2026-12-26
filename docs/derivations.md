@@ -448,6 +448,61 @@ and n₂ trade places. Without it the exchange probability is biased. The code i
 bosons in the trap, with and without a harmonic pair interaction, against the exact
 finite-M exchange probability and energy).
 
+### 6.1 Partners within a cutoff
+
+The sums over all N particles make an attempt cost O(N), although ρ₀(x_{n₁}, E_k; mτ) falls
+off as exp(-d²/(4λmτ)). The proposal is therefore restricted to the partners
+
+    C(n₁; X) = {k : d_T(x_{n₁}, E_k) ≤ R},    R = c √(2λmτ),
+
+with d_T the distance on the torus and c the keyword `cutoff` of the move (6 by default,
+where the dropped ρ₀(x_{n₁}, E_k; mτ) are below e^{-18} of its maximum).
+
+**Proposal.** Steps 2 and 3 of §6 with k ∈ C(n₁; X) only:
+Σ_C(n₁; X) = Σ_{k ∈ C(n₁; X)} w(n₁, k), and n₂ is drawn with probability w(n₁, n₂)/Σ_C(n₁; X).
+The second factor of w, ρ₀(x_k, E_{n₁}; mτ), is not truncated. An attempt with n₁ ∉ C(n₁; X),
+that is d_T(x_{n₁}, E_{n₁}) > R, is rejected before n₂ is drawn.
+
+**The exchange maps the set onto itself.** The beads x_{n₁} and E_k do not move; only the
+chains that end on E_{n₁} and E_{n₂} trade places, E′_{n₁} = E_{n₂} and E′_{n₂} = E_{n₁}
+(§6). Hence
+
+- k ∉ {n₁, n₂}: E′_k = E_k, so k ∈ C(n₁; X′) exactly when k ∈ C(n₁; X);
+- n₁ ∈ C(n₁; X′) because d_T(x_{n₁}, E_{n₂}) ≤ R, which holds since n₂ ∈ C(n₁; X);
+- n₂ ∈ C(n₁; X′) because d_T(x_{n₁}, E_{n₁}) ≤ R, which is the condition n₁ ∈ C(n₁; X)
+  imposed above.
+
+So C(n₁; X′) = C(n₁; X) as a set of labels, the reverse path (n₁ picking n₂ from X′) exists
+for every proposed exchange, and it also passes the condition n₁ ∈ C(n₁; X′).
+
+**Densities.** As in §6 with Σ_C in place of Σ:
+
+    T(X → X′) = Π_{A′∪B′} ρ₀ / (N M Σ_C(n₁; X)),    T(X′ → X) = Π_{A∪B} ρ₀ / (N M Σ_C(n₁; X′)),
+
+with Σ_C(n₁; X′) = Σ_{k ∈ C} ρ₀(x_{n₁}, E′_k; mτ) ρ₀(x_k, E_{n₂}; mτ) over the same set
+(`permute_reverse_weights!`).
+
+**Acceptance.**
+
+    A = min(1, Σ_C(n₁; X)/Σ_C(n₁; X′) · exp(-τ ΔΣV + ΔΣu))
+
+A configuration with d_T(x_{n₁}, E_{n₁}) > R is neither left nor entered through the pair
+(n₁, j₀): it is not left because the attempt is rejected, and it is not entered because the
+proposal that would create it starts from a configuration in which the chosen partner ends
+on that bead, at a distance above R, so that it is not in the set. Detailed balance therefore
+holds pair by pair for every c > 0. The truncation is a change of the proposal, not of the
+target; c sets the cost and the acceptance, not the result.
+
+The set is defined by d_T alone, so it is the same whether it is found through the cell list
+or by a scan of the distances of the slice, and a c for which R covers the box gives §6.
+
+**Validated by** `test/moves/detailed_balance_permute.jl` at c = 1 on two bosons, and by
+`test/system/cell_list_swap_and_obs.jl`: ideal bosons in a trap with an
+interaction of zero strength and finite range, which turns the cell list on, `Permute`
+dominating the chain, at c = 1.5 where the propagators dropped at the edge of the set are e^{-9/8}
+of their maximum, against the exact finite-M energy and cycle fractions. Without the rejection
+of n₁ ∉ C the energy is off by tens of standard errors in that test.
+
 ## 7. Pair pruning is exact
 
 A pair term is skipped only when the triangle inequality on the torus bounds the start of
@@ -1037,6 +1092,14 @@ normaliser dropped from χ. Reverse, from δ_d picking p_h with α′ = α_d:
 as in the thesis. Exactly one link per slice changes (old δ → α against new h → α), so the
 pair change has no cross term; the head chain's present links beyond the gap count as
 partners.
+
+**Partners within a cutoff.** The sums run over the k with
+d_T(h, α_k) ≤ R, R = c √(2λmτ) and c the keyword `cutoff`, as in §6.1. Here the origin of the
+set changes with the move: Σ is taken around h and Σ′ around δ_d over
+{k ≠ d : d_T(δ_d, α′_k) ≤ R}. The reverse must be able to choose the old head p_h, whose
+chain ends on α_d in the new configuration, so an attempt with d_T(δ_d, α_d) > R is rejected.
+With that rejection every proposed exchange has its reverse, the densities are those above
+with the truncated sums, and the acceptance keeps its form for every c > 0.
 
 ### 12.4 Mixing, the largest gap, the sector weight, and the thesis bias
 

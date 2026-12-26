@@ -69,7 +69,12 @@ const SETS = (
     @info "total force, three bosons, $name" exact energy = estimate(E) exchange = estimate(C) exact_exchange = 1 - fractions[1] sampled fractions
     @test agrees(estimate(E), exact)
     @test agrees(estimate(C), 1 - fractions[1])
-    @test sampled ≈ fractions atol = 0.02
+    # The fractions are no estimates with an error of their own; they sum to one, so each deviates like the
+    # exchange probability 1 - fractions[1], whose error is calibrated (the pulls above). Over ten chains of
+    # every move set at both tuning windows the standard deviation of a fraction is at most 1.7 times that error,
+    # so ten errors are 5.9 standard deviations, and 3 fractions fail together with probability below 10⁻⁷.
+    # The fixed 0.02 it replaces is 1.8 to 8 standard deviations, and failed in a few percent of the chains.
+    @test all(abs.(sampled .- fractions) .< 10 * estimate(C).error)
     @test PathIntegralMonteCarlo.check_invariants(s)
 end
 
@@ -96,7 +101,7 @@ end
     β, M, κ = 24.0, 3, -0.3
     s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 3, M, β, L = 200.0, action = TakahashiImada(), seed = 5, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2; weight = 8), Swap(2))
-    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 50_000, steps = 2_000_000)
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 200_000, steps = 2_000_000)
     exact, _ = ti_pair_bosons(β, M, 2, 3; κ)
     @info "total force, three bosons, recede steps, attractive pair" exact energy = estimate(E)
     @test agrees(estimate(E), exact)
