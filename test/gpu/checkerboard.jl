@@ -506,3 +506,28 @@ end
     @test max_z_int < 4.0
     @test check_invariants(r_icb)
 end
+
+# The fixtures above fit too few cells for the worldline pass (and, in 3D, the permutation pass).
+# On these boxes both run, and a chain without them differs.
+@testset "CheckerboardEx HostLoop matches KernelAbstractions.CPU() with the worldline and permutation passes running" begin
+    cases = (
+        (2, ContactInteraction(0.5; rmax = 1.2, ngrid = 16), (N = 64, M = 8, β = 0.5, L = 30.0, seed = 101)),
+        (3, PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.0, ngrid = 16), (N = 64, M = 8, β = 0.3, L = 16.0, seed = 103)),
+    )
+    for (dim, U, kw) in cases
+        energies = Float64[]
+        for (backend, ws, ps) in ((HostLoop(), 1, 1), (KernelAbstractions.CPU(), 1, 1), (HostLoop(), 0, 1), (HostLoop(), 1, 0))
+            ex = CheckerboardEx(backend; worldline_sweeps = ws, permute_sweeps = ps)
+            s = System(NoPotential(), U; kw..., dim, cache_pairs = false)
+            r = Replicas(s, (Displace(0.4), Reshape(2)); count = 2, executor = ex)
+            thermalise!(r; steps = 40, executor = ex)
+            o = (ThermodynamicEnergy(s),)
+            measure!(r, o; steps = 20, every = 2, executor = ex)
+            @test check_invariants(r)
+            push!(energies, estimate(o[1]).mean)
+        end
+        @test isapprox(energies[1], energies[2]; rtol = 1.0e-12)
+        @test energies[1] != energies[3]
+        @test energies[1] != energies[4]
+    end
+end

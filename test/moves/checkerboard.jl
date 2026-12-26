@@ -202,3 +202,36 @@ end
     @test abs(et_cb.mean - ec_cb.mean) < 4 * hypot(max(et_cb.error, replica_error(o_cb[1])), max(ec_cb.error, replica_error(o_cb[2])))
     @test check_invariants(r_cb)
 end
+
+# On a box too small for four worldline cells, or for a permutation window, the passes are
+# skipped, so a fixture must be large enough: a chain with the worldline pass differs from one
+# without it, and the permutation pass puts weight on cycles longer than 1.
+@testset "CheckerboardEx(HostLoop()) worldline and permutation passes run and sample exactly" begin
+    U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
+    function box(; ws, ps, seed = 101)
+        ex = CheckerboardEx(HostLoop(); worldline_sweeps = ws, permute_sweeps = ps)
+        s = System(NoPotential(), U_c; N = 64, M = 8, β = 0.5, L = 30.0, dim = 2, seed, cache_pairs = false)
+        r = Replicas(s, (Displace(0.4), Reshape(2)); count = 2, executor = ex)
+        thermalise!(r; steps = 40, executor = ex)
+        o = (ThermodynamicEnergy(s), PermutationCycles(s))
+        measure!(r, o; steps = 40, every = 2, executor = ex)
+        return o, r
+    end
+    o_on, r_on = box(; ws = 1, ps = 1)
+    o_nowl, _ = box(; ws = 0, ps = 1)
+    o_noperm, _ = box(; ws = 1, ps = 0)
+    @test estimate(o_on[1]).mean != estimate(o_nowl[1]).mean
+    @test sum(distribution(o_on[2]).mean[2:end]) > 0
+    @test sum(distribution(o_noperm[2]).mean[2:end]) == 0
+    @test check_invariants(r_on)
+
+    # the passes sample the exact finite-M energy of ideal particles in a trap
+    ex = CheckerboardEx(HostLoop(); worldline_sweeps = 1)
+    s = System(HarmonicTrap(1.0), NoInteraction(); N = 6, M = 8, β = 1.0, L = 30.0, dim = 2, seed = 205, initial_extent = 1.5, cache_pairs = false)
+    r = Replicas(s, (Displace(0.6), Reshape(4)); count = 8, executor = ex)
+    thermalise!(r; steps = 300, executor = ex)
+    o = (ThermodynamicEnergy(s),)
+    measure!(r, o; steps = 1_500, every = 2, executor = ex)
+    e = estimate(o[1])
+    @test abs(e.mean - 6 * exact_energy_1(1.0, 8, 2)) < 4 * max(e.error, replica_error(o[1]))
+end
