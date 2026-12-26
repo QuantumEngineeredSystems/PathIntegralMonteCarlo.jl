@@ -1,8 +1,8 @@
 const NLEVELS = 40
 # Fewest blocks a level needs for its standard error to count in the estimate.
 const MIN_BLOCKS = 32
-# Fewest effective samples, and largest excess of the coarse levels and of the chain means, of
-# an estimate on its plateau (`estimate`), and fewest pooled chains the means of which are tested.
+# Fewest effective samples and largest score of an estimate on its plateau, fewest pooled chains whose
+# scatter enters the error and that a drift contrast reads, and the levels that contrast reads (`estimate`).
 const MIN_EFFECTIVE_SAMPLES = 200
 const MAX_EXCESS = 2.5
 const MIN_REPLICAS = 4
@@ -33,18 +33,18 @@ struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
     pending::V
     # TOTAL: the sum of all samples; SHIFT: the first sample
     sums::V
-    # The means (about SHIFT) of the first block of every level, then of the second: a chain that is stationary has the same
-    # expectation for both, which the chains of a pool are tested for (`estimate`).
-    blocks::V
-    # The chains 2, 3, ... of a pool, CHAIN_STRIDE numbers each: the deviations, squares, counts and pending of every
-    # level, then TOTAL and SHIFT, as for the first chain above.
+    # The mean (about SHIFT) of the first block of every level: a stationary chain has the same expectation for it as for
+    # the rest of the chain, which the chains of a pool are tested for (`estimate`).
+    first_blocks::V
+    # The chains 2, 3, ... of a pool, CHAIN_STRIDE numbers each: the deviations, squares, counts, pending and first block
+    # of every level, then TOTAL and SHIFT, as for the first chain above.
     chains::V
 end
 
 const TOTAL, SHIFT = 1, 2
-const CHAIN_STRIDE = 6 * NLEVELS + 2
+const CHAIN_STRIDE = 5 * NLEVELS + 2
 
-BinningAccumulator() = BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(2), zeros(2 * NLEVELS), zeros(0))
+BinningAccumulator() = BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(2), zeros(NLEVELS), zeros(0))
 
 """The type of `BinningAccumulator()`, which holds its levels in arrays of its own."""
 const OwnBinningAccumulator = BinningAccumulator{Vector{Float64}, Vector{Int}}
@@ -54,20 +54,20 @@ function Base.push!(acc::BinningAccumulator, x::Float64)
     acc.sums[TOTAL] += x
     shift = acc.sums[SHIFT]
     level = 1
-    # bounds: every vector holds the levels of `counts`: the constructor gives the four of
-    # them NLEVELS entries (`blocks` twice that), a batch of chains its own equal number, and level <= that number
+    # bounds: every vector holds the levels of `counts`: the constructor gives the five of
+    # them NLEVELS entries, a batch of chains its own equal number, and level <= that number
     @inbounds while level <= length(acc.counts)
         y = x - shift
         acc.deviations[level] += y
         acc.squares[level] += y * y
         acc.counts[level] += 1
-        # the first two blocks of a level stay
-        acc.counts[level] <= 2 && (acc.blocks[(acc.counts[level] - 1) * length(acc.counts) + level] = y)
         if iseven(acc.counts[level])
             x = (acc.pending[level] + x) / 2   # completes a block of the next level
             level += 1
         else
             acc.pending[level] = x
+            # the first block of a level stays
+            acc.counts[level] == 1 && (acc.first_blocks[level] = y)
             break
         end
     end
@@ -77,20 +77,20 @@ end
 # The chains of `acc`: the one above, then those of `chains`. A chain without samples is one not yet measured.
 nchains(acc::BinningAccumulator) = 1 + length(acc.chains) ÷ CHAIN_STRIDE
 
-# Field `field` (0 deviations, 1 squares, 2 counts, 3 pending) of level `l` of chain `i`, and its sums.
-const DEVIATIONS, SQUARES, COUNTS, PENDING, FIRST, SECOND = 0, 1, 2, 3, 4, 5
+# Field `field` (0 deviations, 1 squares, 2 counts, 3 pending, 4 first block) of level `l` of chain `i`, and its sums.
+const DEVIATIONS, SQUARES, COUNTS, PENDING, FIRST = 0, 1, 2, 3, 4
 function chain_level(acc::BinningAccumulator, i::Int, field::Int, l::Int)
     if i == 1
         field == DEVIATIONS && return acc.deviations[l]
         field == SQUARES && return acc.squares[l]
         field == COUNTS && return Float64(acc.counts[l])
         field == PENDING && return acc.pending[l]
-        return acc.blocks[(field - FIRST) * NLEVELS + l]
+        return acc.first_blocks[l]
     end
     return acc.chains[(i - 2) * CHAIN_STRIDE + field * NLEVELS + l]
 end
 chain_sum(acc::BinningAccumulator, i::Int, which::Int) =
-    i == 1 ? acc.sums[which] : acc.chains[(i - 2) * CHAIN_STRIDE + 6 * NLEVELS + which]
+    i == 1 ? acc.sums[which] : acc.chains[(i - 2) * CHAIN_STRIDE + 5 * NLEVELS + which]
 chain_samples(acc::BinningAccumulator, i::Int) = Int(chain_level(acc, i, COUNTS, 1))
 
 function set_chain_level!(acc::BinningAccumulator, i::Int, field::Int, l::Int, x::Float64)
@@ -99,12 +99,12 @@ function set_chain_level!(acc::BinningAccumulator, i::Int, field::Int, l::Int, x
         field == SQUARES && return acc.squares[l] = x
         field == COUNTS && return acc.counts[l] = Int(x)
         field == PENDING && return acc.pending[l] = x
-        return acc.blocks[(field - FIRST) * NLEVELS + l] = x
+        return acc.first_blocks[l] = x
     end
     return acc.chains[(i - 2) * CHAIN_STRIDE + field * NLEVELS + l] = x
 end
 set_chain_sum!(acc::BinningAccumulator, i::Int, which::Int, x::Float64) =
-    i == 1 ? (acc.sums[which] = x) : (acc.chains[(i - 2) * CHAIN_STRIDE + 6 * NLEVELS + which] = x)
+    i == 1 ? (acc.sums[which] = x) : (acc.chains[(i - 2) * CHAIN_STRIDE + 5 * NLEVELS + which] = x)
 
 # Make room for the chains up to `i`, empty.
 function reserve_chains!(acc::BinningAccumulator, i::Int)
@@ -127,7 +127,7 @@ function copy_chain!(dest::BinningAccumulator, i::Int, src::BinningAccumulator, 
     n = held ? chain_samples(src, j) : 0
     # the levels above the longest of the two chains are empty in both
     top = max(bit_length(n), bit_length(chain_samples(dest, i)))
-    for field in DEVIATIONS:SECOND, l in 1:top
+    for field in DEVIATIONS:FIRST, l in 1:top
         set_chain_level!(dest, i, field, l, held ? chain_level(src, j, field, l) : 0.0)
     end
     for which in (TOTAL, SHIFT)
@@ -166,7 +166,7 @@ function Base.empty!(acc::BinningAccumulator)
     fill!(acc.counts, 0)
     fill!(acc.pending, 0.0)
     fill!(acc.sums, 0.0)
-    fill!(acc.blocks, 0.0)
+    fill!(acc.first_blocks, 0.0)
     isempty(acc.chains) || empty!(acc.chains)
     return acc
 end
@@ -396,95 +396,175 @@ function estimate(acc::BinningAccumulator)
     pooled = pooled_levels(acc)
     R, T = chain_spread(acc)
     variance = level -> block_variance(pooled, level)
-    drift = () -> drift_excess((i, l) -> chain_level(acc, i, FIRST, l) - chain_level(acc, i, SECOND, l), (i, l) -> chain_level(acc, i, COUNTS, l) >= 2, i -> chain_samples(acc, i), nchains(acc))
-    return (; mean = pooled.total / n, tested(variance, pooled.counts, R, T, drift)...)
+    drift = () -> drift_test((i, l) -> first_minus_rest(acc, i, l), i -> chain_samples(acc, i), nchains(acc))
+    mixing = () -> begin
+        l, dof = within_level(acc)
+        mixing_score(T, R, within_squares(acc, l), dof, l)
+    end
+    return (; mean = pooled.total / n, tested(variance, pooled.counts, R, T, drift, mixing)...)
+end
+
+# The mean of the first block of level `l` of chain `i` minus the mean of the rest of the chain, from the first block
+# and the sum of the deviations of the chain (both about its shift): (n y - Σ(x - shift))/(n - b) for blocks of b samples.
+function first_minus_rest(acc::BinningAccumulator, i::Int, l::Int)
+    n = chain_samples(acc, i)
+    return (n * chain_level(acc, i, FIRST, l) - chain_level(acc, i, DEVIATIONS, 1)) / (n - 2^(l - 1))
 end
 
 # Normal score of Student's t with `ν` degrees of freedom: z with z² = (ν - 1/2) ln(1 + t²/ν), within 3 % of the normal
 # quantile with the same two-sided tail from ν = 3.
 student_score(t::Float64, ν::Int) = sqrt((ν - 0.5) * log1p(t^2 / ν))
 
-# The drift of a pool of independent chains: at level `l` the chains that hold two blocks have the difference
-# `difference(i, l)` between their first and second block means, which for stationary independent chains of one
-# distribution are independent with mean 0, whatever the correlation time. Their mean over its standard error from their scatter is
-# Student's t with R_l - 1 degrees of freedom, scored by `student_score`; the result is the largest score over the levels
-# with at least `MIN_REPLICAS` such chains.
-function drift_excess(difference::F, holds::G, samples::S, nchains::Int) where {F, G, S}
-    excess = 0.0
-    tested = 0
-    top = 0
+# The drift test of a pool of independent chains (`estimate`), as `(score, chains)`. The levels read are the longest level
+# at which the chains holding two blocks carry at least half of all samples, and the one below. At level l of blocks of b
+# samples, chain i of n_i ≥ 2b samples has the contrast `difference(i, l)` of its first block against the rest of it, of mean
+# 0 for a stationary chain and of variance proportional to w_i = 1/b + 1/(n_i - b) once b is longer than the correlation time;
+# a chain with fewer samples is left out of the level. The weighted mean of the contrasts, weights 1/w_i, over its standard
+# error from their weighted scatter is Student's t with R_l - 1 degrees of freedom for the R_l chains read, scored by
+# `student_score`. A level of fewer than `MIN_REPLICAS` chains is not read; `score` is the largest over the levels read and
+# `chains` the most chains a level read, 0 when none was.
+function drift_test(difference::F, samples::S, nchains::Int) where {F, S}
+    N, top = 0, 0
     for i in 1:nchains
+        N += samples(i)
         top = max(top, bit_length(samples(i)) - 1)
     end
-    for level in top:-1:1
-        tested < DRIFT_LEVELS || break
-        R, mean, M2 = 0, 0.0, 0.0
+    while top > 1
+        held = 0
         for i in 1:nchains
-            holds(i, level) || continue
+            samples(i) >= 2^top && (held += samples(i))
+        end
+        2 * held >= N && break
+        top -= 1
+    end
+    excess, chains = 0.0, 0
+    for level in top:-1:max(top - DRIFT_LEVELS + 1, 1)
+        b = 2^(level - 1)
+        R, W, mean, M2 = 0, 0.0, 0.0, 0.0
+        for i in 1:nchains
+            n = samples(i)
+            n >= 2b || continue
+            u = 1 / (1 / b + 1 / (n - b))
             d = difference(i, level)
             R += 1
+            W += u
             δ = d - mean
-            mean += δ / R
-            M2 += δ * (d - mean)
+            mean += δ * u / W
+            M2 += u * δ * (d - mean)
         end
         R >= MIN_REPLICAS || continue
-        tested += 1
-        score = M2 > 0 ? student_score(mean / sqrt(M2 / ((R - 1) * R)), R - 1) : (mean == 0 ? 0.0 : Inf)
+        chains = max(chains, R)
+        score = M2 > 0 ? student_score(mean * sqrt(W * (R - 1) / M2), R - 1) : (mean == 0 ? 0.0 : Inf)
         excess = max(excess, score)
     end
-    return excess
+    return excess, chains
 end
 
+# The level the within-chain variance is read from (`mixing_score`) and its degrees of freedom Σ (kᵢ - 1) over the chains
+# that hold kᵢ ≥ 2 blocks of it: the longest level with at least `MIN_BLOCKS` of them, else level 1.
+function within_level(acc::BinningAccumulator)
+    top = 1
+    for i in 1:nchains(acc)
+        top = max(top, bit_length(chain_samples(acc, i)) - 1)
+    end
+    dof = 0
+    for l in top:-1:1
+        dof = 0
+        for i in 1:nchains(acc)
+            n = chain_samples(acc, i)
+            (n > 0 && l <= bit_length(n)) || continue
+            dof += max(Int(chain_level(acc, i, COUNTS, l)) - 1, 0)
+        end
+        dof >= MIN_BLOCKS && return l, dof
+    end
+    return 1, dof
+end
+
+# The sum over the chains of the squared deviations of their block means of level `l` from the mean of their own blocks.
+function within_squares(acc::BinningAccumulator, l::Int)
+    s = 0.0
+    for i in 1:nchains(acc)
+        n = chain_samples(acc, i)
+        (n > 0 && l <= bit_length(n)) || continue
+        k = chain_level(acc, i, COUNTS, l)
+        k >= 2 || continue
+        d = chain_level(acc, i, DEVIATIONS, l)
+        s += max(chain_level(acc, i, SQUARES, l) - d^2 / k, 0.0)
+    end
+    return s
+end
+
+# The scatter of the means of R chains against what their own blocks allow: T/(R - 1) (`chain_spread`) over the variance
+# per sample read inside the chains, b times the within-chain variance `squares/dof` of the block means of level l, b =
+# 2^(l-1). For independent chains started in the target and blocks longer than the correlation time the ratio is F(R - 1, dof),
+# scored by `f_score`; a scatter with no variance inside the chains is `Inf`, no scatter at all 0.
+function mixing_score(T::Float64, R::Int, squares::Float64, dof::Int, l::Int)
+    within = dof > 0 ? squares / dof * 2.0^(l - 1) : 0.0
+    within > 0 || return T > 0 ? Inf : 0.0
+    return f_score(T / (R - 1) / within, R - 1, dof)
+end
+
+# Normal score of an F(ν₁, ν₂) variable q, the Wilson-Hilferty transformation of both χ² variables (Paulson); it is
+# `chi_score(q, ν₁)` for ν₂ → ∞.
+function f_score(q::Float64, ν₁::Int, ν₂::Int)
+    a, c = 2 / (9ν₁), 2 / (9ν₂)
+    r = cbrt(q)
+    return ((1 - c) * r - (1 - a)) / sqrt(a + c * r^2)
+end
 
 # The estimate of a series of `N = counts[1]` samples pooled from `R` independent chains whose means have the spread
 # `T` (`chain_spread`), from the unbiased variance `variance(level)` of its block means at each level, as the named tuple
-# `(; error, effective_samples, slow_excess, chains, plateau)` (see `estimate`). With R ≥ MIN_REPLICAS chains the error is at least the
-# spread of the chain means and the slow test is `drift()`, with fewer the blocks of the levels are tested.
-function tested(variance::F, counts::NTuple{NLEVELS, Int}, R::Int, T::Float64, drift::G) where {F, G}
-    pooled = R >= MIN_REPLICAS
-    be = blocked_error(variance, counts, pooled ? 1 : max(R, 1))
-    err, effective_samples = be.error, be.effective_samples
-    slow_excess = be.slow_excess
-    chains = 0
-    if pooled
-        chains = R
+# `(; error, effective_samples, slow_excess, chains, plateau)` (see `estimate`). With R ≥ MIN_REPLICAS chains the error is at
+# least the spread of the chain means, `drift()` is the drift test as `(score, chains)` and `mixing()` the score of the
+# spread against the chains' own blocks; the levels of the pooled blocks are tested when the drift test does not run.
+function tested(variance::F, counts::NTuple{NLEVELS, Int}, R::Int, T::Float64, drift::G, mixing::H) where {F, G, H}
+    err, effective_samples = blocked_error(variance, counts)
+    slow_excess, chains = R >= MIN_REPLICAS ? drift() : (0.0, 0)
+    chains == 0 && (slow_excess = level_excess(variance, counts, max(R, 1)))
+    if R >= MIN_REPLICAS
         spread = sqrt(T / ((R - 1) * counts[1]))
         if spread > err
             effective_samples *= (err / spread)^2
             err = spread
         end
-        slow_excess = drift()
+        slow_excess = max(slow_excess, mixing())
     end
     plateau = effective_samples >= MIN_EFFECTIVE_SAMPLES && slow_excess <= MAX_EXCESS
     return (; error = err, effective_samples, slow_excess, chains, plateau)
 end
 
-# See `tested`. The degrees of freedom of a level are capped at 31, those of a level of a single chain (see `estimate`).
-# The squared standard error of the mean of the N samples that a level of blocks of b samples reads
-# is variance(level) b/N: the k blocks cover b k ≤ N samples, and k variance(level) alone would overstate it by N/(b k).
-function blocked_error(variance::F, counts::NTuple{NLEVELS, Int}, R::Int = 1) where {F}
+# The error and effective samples of `tested`. The squared standard error of the mean of the N samples that a level of
+# blocks of b samples reads is variance(level) b/N: the k blocks cover b k ≤ N samples, and k variance(level) alone would
+# overstate it by N/(b k).
+function blocked_error(variance::F, counts::NTuple{NLEVELS, Int}) where {F}
+    N = counts[1]
+    err = sqrt(variance(1) / N)
+    for level in 2:length(counts)
+        counts[level] >= MIN_BLOCKS || break
+        err = max(err, sqrt(variance(level) * 2.0^(level - 1) / N))
+    end
+    return err, err > 0 ? variance(1) / err^2 : 0.0
+end
+
+# The score of the levels of 2R to 32R - 1 blocks against the plateau, the largest standard error over level 1 and the levels
+# of at least 32R blocks (see `estimate`). The degrees of freedom of a level are capped at 31, those of a level of a single chain.
+function level_excess(variance::F, counts::NTuple{NLEVELS, Int}, R::Int) where {F}
     N = counts[1]
     squared = level -> variance(level) * 2.0^(level - 1) / N
-    v₁ = variance(1)
-    err = sqrt(squared(1))
-    plateau = err
+    plateau = squared(1)
+    for level in 2:length(counts)
+        counts[level] >= MIN_BLOCKS * R || break
+        plateau = max(plateau, squared(level))
+    end
+    slow_excess = 0.0
+    plateau > 0 || return slow_excess
     for level in 2:length(counts)
         k = counts[level]
-        k >= MIN_BLOCKS || break
-        err = max(err, sqrt(squared(level)))
-        k >= MIN_BLOCKS * R && (plateau = max(plateau, sqrt(squared(level))))
+        k >= 2R || break
+        k < MIN_BLOCKS * R || continue
+        slow_excess = max(slow_excess, chi_score(squared(level) / plateau, min(k - 1, MIN_BLOCKS - 1)))
     end
-    effective_samples = err > 0 ? v₁ / err^2 : 0.0
-    slow_excess = 0.0
-    if plateau > 0
-        for level in 2:length(counts)
-            k = counts[level]
-            k >= 2R || break
-            k < MIN_BLOCKS * R || continue
-            slow_excess = max(slow_excess, chi_score(squared(level) / plateau^2, min(k - 1, MIN_BLOCKS - 1)))
-        end
-    end
-    return (; error = err, effective_samples, slow_excess)
+    return slow_excess
 end
 
 # Wilson-Hilferty normal score of a χ²(ν)/ν variable q.
@@ -573,10 +653,14 @@ function delta_method(g::G, acc::RatioAccumulator) where {G}
     value, ca, cb, d = g(pn.total / n, pd.total / n)
     variance = level -> combine_variances(block_variance(pn, level), block_variance(pd, level), block_variance(ps, level), ca, cb) / d^2
     R, T = ratio_spread(acc, ca, cb, d)
-    difference(i, l) = (ca * (chain_level(acc.numerator, i, FIRST, l) - chain_level(acc.numerator, i, SECOND, l)) +
-        cb * (chain_level(acc.denominator, i, FIRST, l) - chain_level(acc.denominator, i, SECOND, l))) / d
-    drift = () -> drift_excess(difference, (i, l) -> chain_level(acc.numerator, i, COUNTS, l) >= 2, i -> chain_samples(acc.numerator, i), nchains(acc.numerator))
-    return (; mean = value, tested(variance, pn.counts, R, T, drift)...)
+    difference(i, l) = (ca * first_minus_rest(acc.numerator, i, l) + cb * first_minus_rest(acc.denominator, i, l)) / d
+    drift = () -> drift_test(difference, i -> chain_samples(acc.numerator, i), nchains(acc.numerator))
+    mixing = () -> begin
+        l, dof = within_level(acc.numerator)
+        squares = combine_variances(within_squares(acc.numerator, l), within_squares(acc.denominator, l), within_squares(acc.sum, l), ca, cb) / d^2
+        mixing_score(T, R, squares, dof, l)
+    end
+    return (; mean = value, tested(variance, pn.counts, R, T, drift, mixing)...)
 end
 
 combine_variances(va::Float64, vb::Float64, vsum::Float64, ca::Float64, cb::Float64) =
