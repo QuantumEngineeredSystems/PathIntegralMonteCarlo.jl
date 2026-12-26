@@ -110,11 +110,9 @@ const REFUSALS = (
     ("the centroid virial estimator under", "physical: the squared force jumps where a pair separation crosses L/2 for an interaction that does not vanish before it, and the boundary term is negligible only from 8√(2λτ)"),
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("ContactPropagator has a discontinuity", "physical: the table cut at rmax = 1.5 of the matrix jumps, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it"),
-    ("the centroid virial estimator is not supported for the Chin action", "debt: no centroid flow under Chin (#323 item 2)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "LiebLinigerInteraction", "debt: the gradients of LiebLinigerInteraction are on b7-lieb-liniger-reference (#344)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
-    ("ParameterDerivative of RotationalSuperfluidFraction under Chin", "debt: the area estimator under Chin has no parameter derivative"),
     ("TakahashiImada takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
 )
@@ -609,13 +607,17 @@ end
 # primitive harmonic cell are below it, where the centroid virial is exact all the same, and the primitive pair
 # potential under the total-force action at six link widths, above the range of 3 of its pair potential. The harmonic
 # interaction under the total-force action at six link widths is refused, which its cell records.
-# Only the centroid virial is compared, at the contract of `centroid_reference`.
+# Only the centroid virial is compared, at the contract of `centroid_reference`. The last cell has no interaction
+# and an optical lattice, a box of two periods (about 4.9 link widths), where the forces of Chin come from the lattice alone.
 const SMALLEST_BOX_CELLS = (
     (name = "NoInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
     (name = "HarmonicInteraction", action = "Primitive", ensemble = "Canonical", width = 4.0),
     (name = "HarmonicInteraction", action = "TakahashiImada", ensemble = "Canonical", width = 6.0),
     (name = "PrimitivePairInteraction", action = "TakahashiImada", ensemble = "GrandCanonical", width = 6.0),
     (name = "PairPotentialInteraction", action = "Primitive", ensemble = "GrandCanonical", width = 8.0),
+    (name = "HarmonicInteraction", action = "Chin", ensemble = "Canonical", width = 6.0),
+    (name = "PrimitivePairInteraction", action = "Chin", ensemble = "GrandCanonical", width = 6.0),
+    (name = "NoInteraction", action = "Chin", ensemble = "Canonical", L = 2.0, potential = "OpticalLattice"),
 )
 
 # A free Brownian path per particle from a uniform point of the box, and one exchange cycle, so that the link from the last
@@ -684,9 +686,10 @@ end
     for cell in SMALLEST_BOX_CELLS
         base = only(filter(x -> x.name == cell.name, MATRIX_INTERACTIONS))
         spec = merge(base, (name = cell.name * " (smallest box)",))
-        L = cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
+        L = haskey(cell, :L) ? cell.L : cell.width * sqrt(2 * spec.λ * spec.β / M_CELL) * (1 + 1.0e-9)
         action, ensemble = Dict(ACTIONS)[cell.action], Dict(ENSEMBLES)[cell.ensemble]
-        check_cell!((spec.name, POTENTIALS[1].name, cell.action, cell.ensemble), spec, POTENTIALS[1], action, ensemble; arrange = exchange_system, swap = false, L, centroid_only = true)
+        pot = get(cell, :potential, POTENTIALS[1].name) |> n -> only(filter(p -> p.name == n, POTENTIALS))
+        check_cell!((spec.name, pot.name, cell.action, cell.ensemble), spec, pot, action, ensemble; arrange = exchange_system, swap = false, L, centroid_only = true)
     end
     refusals = Dict{Tuple{String, String}, Int}()
     for (cell, outcome) in sort!(collect(OUTCOMES); by = first)

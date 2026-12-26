@@ -112,6 +112,9 @@ This interpolates continuously between [`ThermodynamicEnergy`](@ref) (`window = 
 `δR = 0`) and a per-particle `M`-slice centroid (`window = M`), bounding the thermal spread
 of `δR` even on long bosonic exchange cycles.
 
+Under [`TakahashiImada`](@ref) and [`Chin`](@ref) the bead and force terms carry the slice weights
+`(c_j, d_j)` of the action (`docs/derivations.md` §23.1), `(1, 0)` for [`Primitive`](@ref).
+
 Because the kinetic energy cancels without scaling coordinates across the box boundary,
 `CentroidVirialEnergy` removes the `O(M)` variance growth of [`ThermodynamicEnergy`](@ref)
 in periodic systems ([`NoPotential`](@ref), [`OpticalLattice`](@ref)) as well as in traps,
@@ -201,7 +204,6 @@ function check_observable(::VirialEnergy, s::System)
 end
 
 function check_observable(e::CentroidVirialEnergy, s::System)
-    s.action isa Chin && throw(ArgumentError("the centroid virial estimator is not supported for the Chin action; use ThermodynamicEnergy or VirialEnergy"))
     (e.window == 0 || 1 <= e.window <= s.M) ||
         throw(ArgumentError("CentroidVirialEnergy window must be 0 (full cycle) or in 1:$(s.M), got $(e.window)"))
     size(e.delta, 1) == s.dim && size(e.delta, 2) == s.M && size(e.delta, 3) >= capacity(s) &&
@@ -588,54 +590,44 @@ function virial_energy(s::System)
     return total / s.M - excess / (4 * s.λ * s.τ^2 * s.M)
 end
 
-# The bead term of the centroid virial estimator (docs/derivations.md §9.1):
-# V + δR·∇V/2 for Primitive, and V + (τ²λ/4)|g|² + δR·g/2 + (τ²λ/12) δR·Hg for Takahashi-Imada.
-function centroid_virial_potential(::Primitive, s::System, delta::AbstractArray{Float64, 3}, j::Int, p::Int)
-    g = s.work.gradient
-    v = potential_and_gradient!(g, s.potential, view(s.r, :, j, p))
-    dg = 0.0
-    @inbounds for d in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim
-        dg += delta[d, j, p] * g[d]
-    end
-    return v + dg / 2
-end
-
-function centroid_virial_potential(::TakahashiImada, s::System, delta::AbstractArray{Float64, 3}, j::Int, p::Int)
+# The bead term of the centroid virial estimator (docs/derivations.md §9.1 and §23.1) for the slice
+# weights (c, d) of the action: c V + c δR·∇V/2 and, where the force term is a function of the bead alone,
+# d τ²λ (3|g|² + δR·H g) with g = ∇V and H the Hessian. With coupled pair forces the force term is
+# `centroid_force_virial`, and the bead holds the first part alone. (c, d) = (1, 0) is Primitive.
+function centroid_virial_potential(a::AbstractAction, s::System, delta::AbstractArray{Float64, 3}, j::Int, p::Int)
+    c, d = action_slice_weights(a, j)
     g = s.work.gradient
     x = view(s.r, :, j, p)
     v = potential_and_gradient!(g, s.potential, x)
-    if coupled_forces(s)
-        dg = 0.0
-        @inbounds for d in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim
-            dg += delta[d, j, p] * g[d]
-        end
-        return v + dg / 2
+    dg = 0.0
+    @inbounds for k in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim
+        dg += delta[k, j, p] * g[k]
     end
+    bead = c * (v + dg / 2)
+    (d == 0.0 || coupled_forces(s)) && return bead
     H = s.work.hessian
     hessian!(H, s.potential, x)
-    c = s.τ^2 * s.λ / 12
-    G, dg, dHg = 0.0, 0.0, 0.0
-    @inbounds for a in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim, H is dim × dim
-        ga = g[a]
-        da = delta[a, j, p]
-        G += ga^2
-        dg += da * ga
-        for b in 1:s.dim
-            dHg += da * H[a, b] * g[b]
+    G, dHg = 0.0, 0.0
+    @inbounds for k in 1:s.dim # bounds: delta is dim × M × capacity, g has length dim, H is dim × dim
+        G += g[k]^2
+        for l in 1:s.dim
+            dHg += delta[k, j, p] * H[k, l] * g[l]
         end
     end
-    return v + 3c * G + dg / 2 + c * dHg
+    return bead + d * s.τ^2 * s.λ * (3G + dHg)
 end
 
-# The force term of the centroid virial estimator under Takahashi-Imada with a pair potential:
-# (τ²λ/12) Σ_j [3 Σ_p |F_p|² + Q_j], with Q_j the scaling derivative along δR.
+# The force term of the centroid virial estimator with a pair potential under a fourth-order action:
+# τ²λ Σ_j d_j [3 Σ_p |F_p|² + Q_j], with Q_j the scaling derivative along δR.
 function centroid_force_virial(s::System, delta::AbstractArray{Float64, 3})
     coupled_forces(s) || return 0.0
     total = 0.0
     for j in 1:s.M
-        total += 3 * load_forces!(s, j) + centroid_slice_force_scaling(s, delta, j)
+        _, d = action_slice_weights(s.action, j)
+        d == 0.0 && continue
+        total += d * (3 * load_forces!(s, j) + centroid_slice_force_scaling(s, delta, j))
     end
-    return s.τ^2 * s.λ / 12 * total
+    return s.τ^2 * s.λ * total
 end
 
 # Q of slice j that `load_forces!` has loaded, using centroid displacements `delta[:, j, :]`.
@@ -800,15 +792,17 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
     return -du_dτ - grad_dot / (2 * τ)
 end
 
+# `wj` is the weight c_j of slice j in a bead term of the action (`slice_position_weight`); the link of an
+# exact pair propagator carries none.
 Base.@propagate_inbounds @inline function centroid_pair_virial_term(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-        L::Float64, invL::Float64, τ::Float64, λ::Float64,
+        L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
     )
     if has_pair_action_gradients(U)
         return centroid_pair_virial_link(U, r, next, delta, p, q, j, M, dim, L, invL, τ, λ)
     end
-    return centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
+    return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
 end
 
 function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
@@ -817,7 +811,7 @@ function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, 
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     # bounds: delta checked above; s.r and s.next follow the System shape invariant with p, q ∈ 1:N, j ∈ 1:M
     @inbounds for j in 1:M
-        total += centroid_pair_virial_term(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ)
+        total += centroid_pair_virial_term(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, slice_position_weight(s, j))
     end
     return total
 end
@@ -2743,7 +2737,7 @@ function DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); nma
 end
 
 function check_observable(o::DensityITCF, s::System)
-    s.action isa Chin && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags"))
+    s.action isa Chin && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags: the weighted average over the first slice is fourth order at even lags only (docs/architecture/decisions/0133-one-formula-for-the-centroid-virial.md)"))
     o.M == s.M && o.τ == s.τ && o.L == s.L && size(o.vectors, 1) == s.dim &&
         npoints(o.profile) == length(o.multiplicity) * (s.M ÷ 2 + 1) ||
         throw(ArgumentError("DensityITCF was built for a different bead count, time step, box or dimension"))

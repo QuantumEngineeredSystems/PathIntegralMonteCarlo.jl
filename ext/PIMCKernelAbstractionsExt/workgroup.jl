@@ -1671,7 +1671,7 @@ end
                     j = idx - (k - 1) * M
                     q = near[k]
                     q > p || continue
-                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial_term(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ)
+                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial_term(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ, PathIntegralMonteCarlo.slice_position_weight(s, j))
                 end
             end
         else
@@ -1684,7 +1684,7 @@ end
                     j = idx - k * M
                     q = p + 1 + k
                     PathIntegralMonteCarlo.apart(s, p, q, 0.0) && continue
-                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial_term(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ)
+                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial_term(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ, PathIntegralMonteCarlo.slice_position_weight(s, j))
                 end
             end
         end
