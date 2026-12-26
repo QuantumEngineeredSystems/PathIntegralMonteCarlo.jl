@@ -269,6 +269,16 @@ end
         @test replica_error(from_obs[1]) === replica_error(inmem_named.E)
         @test replica_error(from_obs[3]) === replica_error(inmem_named.N)
         @test replica_error(from_obs[4]) === replica_error(inmem_named.κ)
+
+        # a saved and restored pool keeps its chains: the between-chain statistics survive
+        pooled_path = joinpath(dir, "pooled.bin")
+        save_state(pooled_path, inmem_named)
+        _, _, restored_t = grand_canonical_N2_M10(; seed = 202)
+        restored = (; E = restored_t[1], D = restored_t[2], N = restored_t[3], κ = restored_t[4], G = restored_t[8])
+        load_state!(pooled_path, restored)
+        @test estimate(restored.E).chains == nrep
+        @test isequal(estimate(restored.E), estimate(inmem_named.E))
+        @test replica_error(restored.E) === replica_error(inmem_named.E)
     end
 end
 
