@@ -1,0 +1,47 @@
+name: Kernels
+# The kernel tests of test/gpu on the KernelAbstractions CPU backend (PoCL): the chains of the
+# device kernels against the host loop. The default suite leaves this directory out. It takes
+# two hours on a hosted runner, so it runs on main for every change of the package (a change of
+# src/ can break a kernel without touching ext/), and on a pull request only when the
+# extension or these tests change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/Kernels.yml'
+      - 'src/**'
+      - 'ext/**'
+      - 'test/gpu/**'
+      - 'test/helpers/**'
+      - 'workloads/**'
+      - 'Project.toml'
+  pull_request:
+    paths:
+      - '.github/workflows/Kernels.yml'
+      - 'ext/**'
+      - 'test/gpu/**'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.sha }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+jobs:
+  kernels:
+    name: Kernels on the CPU backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      POCL_MAX_PTHREAD_COUNT: 1
+      JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+      - uses: julia-actions/cache@v3
+        with:
+          cache-name: julia-cache-portable;workflow=${{ github.workflow }};job=${{ github.job }}
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          coverage: false
+          test_args: gpu

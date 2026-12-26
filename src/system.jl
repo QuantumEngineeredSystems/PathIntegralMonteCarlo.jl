@@ -44,7 +44,8 @@ in O(1).
 A cell that is full when a worldline enters it does not truncate: the worldline is counted in
 `spilled`, `cells_ready` is false, and every query takes the exact scan, so every answer stays
 exact at the moment it is given. `fit_cells!` gives the cells room for the fullest one, and is
-called where a run begins and between its chunks, never inside a step. The array types are
+called where a run begins and between its chunks, never inside a step; after each step of a loop that
+steps the system, `refit_cells!` stores again the spilled worldlines whose cell has room. The array types are
 parameters so that a chain of a batch holds views into the batch's storage; a view cannot grow,
 and a batch is built with the slots of its fullest replica.
 """
@@ -60,23 +61,43 @@ struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     slot::Z                # capacity: slot position of p within its cell, 0 if absent or spilled
     max_radius::R          # 0-d cell (Ref(0.0) or view): exact maximum of s.radius[1:N]
     spilled::O             # 0-d cell (Ref(0) or view): worldlines whose cell was full, not stored
+    freed::O               # 0-d cell (Ref(0) or view): 1 when a stored worldline left its cell since the last refit, so that a spilled one may fit
     pinned::Bool           # the slots were set by the user and `fit_cells!` does not change them
     paths::Z               # 2 * length(QueryKind): queries answered by the scan and by the cells, per kind
     path::CellPath.T       # the choice of path of the queries
 end
 
-# Slots per cell for `n` worldlines in `ncells^dim` cells: four standard deviations of a Poisson
-# count above the mean, and two more.
+# Expected number of cells over their slots in a uniform gas that the default slots allow.
+const OVERFULL_CELLS = 1.0e-3
+
+"""
+    default_slots(n::Int, cells::Int) -> Int
+
+Slots per cell of the cell list for `n ≥ 1` worldlines in `cells` cells: the least `s` with
+`cells * P(X > s) ≤ 10⁻³` for a Poisson count `X` of mean `n / cells`. This union bound over the cells makes
+the expected number of overfull cells of a uniform gas at most 10⁻³ whatever the number of cells; a rule per
+cell (mean plus four standard deviations plus two) leaves 0.016 overfull cells per configuration at the
+contact gas with N = 4096 (7225 cells) and 0.67 at N = 65536 (65536 cells). `System(...; cell_slots)` sets the
+count instead.
+"""
 function default_slots(n::Int, cells::Int)
     mean = n / cells
-    return ceil(Int, mean + 4 * sqrt(mean)) + 2
+    logp = -mean
+    cdf = exp(logp)
+    k = 0
+    while cells * (1 - cdf) > OVERFULL_CELLS
+        k += 1
+        logp += log(mean) - log(k)
+        cdf += exp(logp)
+    end
+    return k
 end
 
 # The slots after a rebuild that found `need` worldlines in one cell: half again.
 grown_slots(need::Int) = need + need ÷ 2 + 1
 
 function empty_cells()
-    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
+    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
 end
 
 function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int, path::CellPath.T)
@@ -89,7 +110,7 @@ function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, 
     nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
         ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
-        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
+        zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
     )
 end
 
@@ -121,6 +142,7 @@ struct Workspace{
     pot_cycle::F2     # M × N: external potential of the shifted cycle
     near::Z           # N + 1: particles that may interact with the moved window, ascending, see mark_near!; the spare entry is written by the branch-free append of the cell queries
     nnear::C          # a cell holding the number of them, the first nnear entries of near
+    proposals::C      # a cell counting the plans that propose! has staged and accept! and reject! have finished, see Plan
     partners::Z2      # N × N: column c lists the partners of cycle member c that Displace evaluated
     npartners::Z      # N: the length of each column of partners
     pair_trial::F3    # N × M × N: pair action of proposed links (see commit_pairs!)
@@ -168,7 +190,7 @@ ForceCache(dim::Int, M::Int, N::Int, coupled::Bool) =
 # count changes (see mark_near!).
 Workspace(dim::Int, M::Int, N::Int, cached::Bool, beaded::Bool, coupled::Bool) = Workspace(
     zeros(dim, M + 1), zeros(dim, M), zeros(dim, M + 1), zeros(dim, M), zeros(dim), zeros(dim),
-    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:(N + 1)), Ref(N),
+    zeros(N), fill(false, N), zeros(Int, N), zeros(M + 1), zeros(M), zeros(dim, M, N), zeros(M, N), collect(1:(N + 1)), Ref(N), Ref(0),
     cached ? zeros(Int, N, N) : zeros(Int, 0, 0), zeros(Int, N),
     cached ? zeros(N, M, N) : zeros(0, 0, 0), zeros(M),
     zeros(max(N, M)), zeros(N), (zeros(max(N, M)), zeros(max(N, M)), zeros(max(N, M))),
@@ -867,16 +889,12 @@ function slice_forces!(s::System)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
             for d in 1:s.dim
-                Δ = min_image(x[d, p] - x[d, q], s.L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s.interaction, rr)
-            for d in 1:s.dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end
@@ -1050,23 +1068,21 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         end
     end
     now && potential_and_gradient!(g, s.potential, x)
+    xp = view(xs, :, p)
     @inbounds for q in 1:n
         (q == p || !present[q]) && continue
-        ro, rn = 0.0, 0.0
+        # the force on q from p is the pair gradient at x_q - x_p, the separation at its minimum image
+        xq = view(xs, :, q)
+        Δo, Δn = Separation(xq, xp, L), Separation(xq, x, L)
+        ho = was ? pair_gradient_vec(U, Δo, squared_norm(Δo)) : zero_gradient(U)
+        hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
-            ro += min_image(xs[d, q] - xs[d, p], L)^2
-            rn += min_image(xs[d, q] - x[d], L)^2
-        end
-        uo = was ? pair_gradient(U, ro) : 0.0
-        un = now ? pair_gradient(U, rn) : 0.0
-        for d in 1:dim
-            # the force on q from p is u (x_q - x_p), the separation at its minimum image
-            Δq = min_image(xs[d, q] - x[d], L)
             Fold = F[d, q]
-            Fnew = Fold - uo * min_image(xs[d, q] - xs[d, p], L) + un * Δq
+            fn = gradient_component(hn, Δn, d)
+            Fnew = Fold - gradient_component(ho, Δo, d) + fn
             F[d, q] = Fnew
             Δ += Fnew^2 - Fold^2
-            g[d] -= un * Δq
+            g[d] -= fn
         end
     end
     @inbounds for d in 1:dim
@@ -1815,7 +1831,7 @@ end
 
 """
 Largest sum, over the present beads of the trial slice, of the magnitudes of the terms of one
-bead's total force: the trap gradient and each pair gradient times its separation. The rounding
+bead's total force: the trap gradient and the magnitude of each pair gradient. The rounding
 of a force updated term by term is a multiple of the machine epsilon of this scale, whatever the
 size of the total.
 """
@@ -1829,8 +1845,9 @@ function force_term_scale(s::System)
         magnitude = sqrt(sum(abs2, g))
         for q in 1:n
             (q == p || !present[q]) && continue
-            rr = sum(d -> min_image(x[d, p] - x[d, q], s.L)^2, 1:s.dim)
-            magnitude += abs(pair_gradient(s.interaction, rr)) * sqrt(rr)
+            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
+            magnitude += sqrt(sum(d -> gradient_component(h, Δv, d)^2, 1:s.dim))
         end
         scale = max(scale, magnitude)
     end
@@ -1962,6 +1979,7 @@ end
                 cl.slot[q] = k
             end
             cl.occupancy[idx] = n - 1
+            cl.freed[] = 1
             # the bound of the cell falls only when the worldline that left held it
             leaving >= cl.cell_radius[idx] && refresh_cell_radius!(cl, idx)
         end
@@ -2148,13 +2166,40 @@ function fit_cells!(s::System)
     return nothing
 end
 
+# Store again the worldlines that a step spilled, in the cell each one is in, when the cell has room:
+# the moves of a chain free slots, and a spilled worldline does not enter the list by itself. It visits the
+# worldlines in ascending label order and stops after the last spilled one. A spilled worldline fits only
+# after a stored one left its cell (`freed`), so it costs nothing while none is spilled or none has left since
+# the last visit, and a pass over the labels up to the last spilled one otherwise (a cell that is still full
+# leaves its worldline spilled). It allocates nothing and does not grow the arrays: `fit_cells!`
+# does, at the entry of a run. A stored worldline that a move takes to another cell is handled by that move.
+function refit_cells!(s::System)
+    cl = s.cells
+    left = cl.spilled[]
+    (left == 0 || cl.freed[] == 0) && return nothing
+    cl.freed[] = 0
+    slots = cell_slots(cl)
+    for p in 1:nparticles(s)
+        cl.slot[p] == 0 || continue
+        idx = cl.cell[p]
+        if cl.occupancy[idx] < slots
+            cl.spilled[] -= 1
+            cell_insert!(s, p, idx)
+        end
+        left -= 1
+        left == 0 && break
+    end
+    return nothing
+end
+
 """
     spilled_worldlines(s::System)
 
 The number of worldlines that the cell list of `s` does not hold because their cell was full.
 While it is positive the neighbour queries scan all worldlines instead of reading cells, which
-gives the same answers at a cost that grows with the number of worldlines; the next
-`thermalise!`, `measure!` or `to_sector!` gives the cells room again. It is zero when pair
+gives the same answers at a cost that grows with the number of worldlines. The loops that step the system
+store a spilled worldline again after the step in which its cell has room; the next `thermalise!`,
+`measure!` or `to_sector!` gives the cells room for the fullest cell. It is zero when pair
 pruning has no cell list.
 """
 spilled_worldlines(s::System) = s.cells.spilled[]
@@ -2293,6 +2338,7 @@ function copy_system!(dst::System, src::System)
             copyto!(dst.cells.slot, src.cells.slot)
             dst.cells.max_radius[] = src.cells.max_radius[]
             dst.cells.spilled[] = src.cells.spilled[]
+            dst.cells.freed[] = 1
         else
             rebuild_cells!(dst)
         end
@@ -2307,9 +2353,23 @@ function copy_system!(dst::System, src::System)
     return dst
 end
 
-# Copy the physical configuration (`r`, `next`, particle count and worm) into `dst` and refresh all
-# caches. The sampling interval is tuned per system and stays with `dst`.
+"""
+    copy_configuration!(dst::System, src::System) -> dst
+
+Copy the configuration of `src` (positions, permutation, particle number and worm) into `dst`
+and rebuild every cache of `dst` under its own Hamiltonian. The two systems may differ in
+potential, interaction, action or parameters but not in dimension, bead count, capacity, box side or
+ensemble kind, and a canonical pair needs the same particle number; otherwise an `ArgumentError`.
+This is how the same configuration is evaluated at another parameter θ. The sampling interval
+is tuned per system and stays with `dst`.
+"""
 function copy_configuration!(dst::System, src::System)
+    dst.dim == src.dim && dst.M == src.M && size(dst.r, 3) == size(src.r, 3) && dst.L == src.L ||
+        throw(ArgumentError("the systems differ in dimension, bead count, capacity or box side"))
+    fixed_particle_number(dst) == fixed_particle_number(src) ||
+        throw(ArgumentError("a canonical and a grand canonical system do not exchange configurations"))
+    fixed_particle_number(dst) && nparticles(dst) != nparticles(src) &&
+        throw(ArgumentError("a canonical system holds $(nparticles(dst)) particles, the configuration has $(nparticles(src))"))
     copyto!(dst.r, src.r)
     copyto!(dst.next, src.next)
     set_state_count!(dst.state, state_count(src.state))
@@ -2360,6 +2420,7 @@ function swap_configurations!(
             swap_arrays!(s_a.cells.slot, s_b.cells.slot)
             s_a.cells.max_radius[], s_b.cells.max_radius[] = s_b.cells.max_radius[], s_a.cells.max_radius[]
             s_a.cells.spilled[], s_b.cells.spilled[] = s_b.cells.spilled[], s_a.cells.spilled[]
+            s_a.cells.freed[] = s_b.cells.freed[] = 1
         else
             cells_active(s_a) && rebuild_cells!(s_a)
             cells_active(s_b) && rebuild_cells!(s_b)
@@ -2549,16 +2610,12 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            rr = 0.0
+            Δv = Separation(view(x, :, p), view(x, :, q), L)
+            h = pair_gradient_vec(s_eval.interaction, Δv, squared_norm(Δv))
             for d in 1:dim
-                Δ = min_image(x[d, p] - x[d, q], L)
-                g[d] = Δ
-                rr += Δ^2
-            end
-            u = pair_gradient(s_eval.interaction, rr)
-            for d in 1:dim
-                F[d, p] += u * g[d]
-                F[d, q] -= u * g[d]
+                f = gradient_component(h, Δv, d)
+                F[d, p] += f
+                F[d, q] -= f
             end
         end
     end
@@ -2614,10 +2671,21 @@ function pair_action_swap_delta(s_a::System, s_b::System)
     return u_ab + u_b_on_a - cached_pair_action_sum(s_a) - cached_pair_action_sum(s_b)
 end
 
-# Exact finite-M importance log-weight ratio ln[W_M(X; τ_new) / W_M(X; s.τ)] at fixed
-# configuration for Primitive, TakahashiImada, and Chin actions. GPU-safe positional form;
-# avoids constructing a temporary `System`, fuses kinetic and uncached pair-action loops to
-# one geometry pass per pair, and reuses `s`'s cached potentials, pairs, and force sums.
+"""
+    log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true) -> Float64
+
+The importance log-weight ratio ln[W(X; τ_new) / W(X; τ)] of the configuration X of `s` at
+fixed bead count, for [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref), from
+the caches of `s`: the incremental form of `log_weight(s; τ = τ_new) - log_weight(s)`
+([`log_weight`](@ref)), which it is checked against. It excludes the τ dependence of the
+worm constant of an open worm, and with `include_norm = false` the normalisation of the links.
+The pair action is evaluated at `τ_new` by the interaction of `s`, which is prepared for the
+τ of `s`: a tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator) and the
+like) does not apply at another τ, and this function does not refuse it, since it also runs inside device
+kernels where an error cannot be thrown. `anneal!` and `Tempering` refuse such tables before they call it
+(`prepare_interaction`); a direct call has to do the same. GPU-safe positional form:
+it fuses the kinetic and uncached pair-action loops into one geometry pass per pair.
+"""
 function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
     τ_old = s.τ
     τ_new == τ_old && return 0.0

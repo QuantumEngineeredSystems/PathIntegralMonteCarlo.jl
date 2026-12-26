@@ -3,7 +3,8 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal, metropolis, query_paths
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths
+using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 # A log-ratio that is zero in exact arithmetic comes out as rounding noise of either sign, and
@@ -56,6 +57,62 @@ end
     ntail = count(y -> abs(y) > 3.6541528853610092, x)
     @test 20 <= ntail <= 100
     @test all(i -> 1 <= rand(r, 1:3) <= 3, 1:100)
+end
+
+# A cell stream and a stream with a counter cell run the same draws: with the counter below 2^32
+# the words of the block of the latter are (n, 0, stream_lo, stream_hi), those of the former
+# (counter, c1, sweep, c3).
+function twin_streams()
+    ctr = Ref(UInt64(0))
+    p = PhiloxStream(0x00000000deadbeef, 0x0000000700000005, ctr)
+    c = CellStream((0xdeadbeef, 0x00000000), 0x00000000, 0x00000005, 0x00000007, 0x00000000)
+    return p, ctr, c
+end
+
+@testset "a CellStream draws what a PhiloxStream draws" begin
+    p, ctr, c = twin_streams()
+    @test isbitstype(typeof(c))
+    for _ in 1:2000
+        u, c = draw_uniform(c)
+        @test u == uniform(p)
+        z, c = draw_normal(c)
+        @test z == normal(p)
+        k, c = draw_image(c, 0.3, 4.0, 0.9)
+        @test k == first(draw_image(p, 0.3, 4.0, 0.9))
+        a, c = draw_metropolis(c, -0.4)
+        @test a == metropolis(p, -0.4)
+    end
+    # the streams stand at the same block
+    @test first(draw_uniform(c)) == uniform(p)
+
+    # the wedge and the tail of the ziggurat, reached on both streams: a normal that takes more
+    # than one block was rejected in the wedge or the tail, and one beyond ZIG_R is a tail deviate
+    p, ctr, c = twin_streams()
+    ndraw, nblocks_extra, ntail = 200_000, 0, 0
+    for _ in 1:ndraw
+        before = ctr[]
+        zp = normal(p)
+        nblocks_extra += Int(ctr[] - before) - 1
+        z, c = draw_normal(c)
+        @test z == zp
+        ntail += abs(z) > 3.6541528853610092
+    end
+    @test nblocks_extra > 1000
+    @test ntail > 30
+    @test first(draw_uniform(c)) == uniform(p)
+end
+
+# A stream that is a value must not be dropped: a draw through a function that returns only the
+# value would repeat itself, so those functions do not exist for it.
+@testset "a CellStream has no draw that drops its successor" begin
+    c = CellStream((0x01, 0x02), 0x03, 0x04, 0x05, 0x00)
+    @test_throws MethodError uniform(c)
+    @test_throws MethodError normal(c)
+    @test_throws MethodError metropolis(c, -0.5)
+    @test_throws MethodError rand(c)
+    @test_throws MethodError randn(c)
+    @test_throws MethodError rand(c, UInt64)
+    @test !(c isa AbstractRNG)
 end
 
 @testset "uniform and normal are rand and randn of a standard-library generator" begin
@@ -174,8 +231,8 @@ end
 end
 
 # A cell that is full spills its worldline, and the queries scan (ADR 0127): the chains of the
-# batch cannot grow their cells, so they scan for the rest of the call, on the host loop and on
-# the workgroup kernel alike. A start crowded into few cells spills the replicas, which the batch
+# batch cannot grow their cells, so they scan until the loop places the worldlines again after
+# a step, on the host loop and on the workgroup kernel alike. A start crowded into few cells spills the replicas, which the batch
 # is built without. The two executors make the same chain through the spill and the next call.
 @testset "Spilled cells: the workgroup kernel equals the host loop" begin
     function run_replicas(executor, build)
@@ -212,6 +269,43 @@ end
             q = query_paths(r[i])
             @test q.near.cells > 0 && q.partner.cells > 0
         end
+    end
+end
+
+# The pinned start of the testset above spills the replicas all the time. After every single step, on the host loop
+# and on the workgroup kernel, a chain holds the spilled worldlines that a system built from its state holds: the
+# refit after a step stored again every worldline whose cell has room. The energies of the testset above cannot
+# see it, since the near lists are sorted and do not depend on the slot order. The moves and the system type are
+# those of the testset above, so that the kernels it compiled are reused (an event-chain kernel takes minutes to
+# compile on a CI runner).
+@testset "Spilled cells: every executor refits after the step" begin
+    U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    build() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 211, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+    function spilled_after_reading(chain, reader)
+        io = IOBuffer()
+        write_state(io, chain)
+        seekstart(io)
+        read_state!(io, reader)
+        return PathIntegralMonteCarlo.spilled_worldlines(reader)
+    end
+    executors = (
+        KernelEx(HostLoop(); layout = ChainLast()),
+        KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4),
+    )
+    for executor in executors
+        s, reader = build(), build()
+        r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff = 1.5)); count = 2, executor)
+        agree = steps_spilled = 0
+        for _ in 1:40
+            measure!(r, (); steps = 1, every = 1, executor)
+            for i in 1:length(r)
+                n = PathIntegralMonteCarlo.spilled_worldlines(r[i])
+                steps_spilled += n > 0
+                agree += n == spilled_after_reading(r[i], reader)
+            end
+        end
+        @test agree == 40 * length(r)
+        @test steps_spilled > 0
     end
 end
 
