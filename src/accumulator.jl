@@ -383,9 +383,10 @@ One chain of 20000, 3000 series: coverage 0.71 and 0.70 for τ = 1 and 10, `slow
 fast mode (τ = 3) plus a slow mode (τ = 1000) with 5 % of the variance covers 0.38 and is flagged in 37 %; a transient of one standard deviation decaying in
 a tenth of the run covers 0.04 and is flagged in 74 %; a linear drift of half a standard deviation covers 0.00 and is flagged in 36 %.
 At 32767 samples those flags are 85 %, 64 %, 99.8 % and 64.5 %.
-Pooled chains of 20000 samples, `plateau` is true in the null in 96 to 100 % for τ = 1, 10 and 100 at R = 4, 16, 64 and 256 (`slow_excess` above 2.5 in 0 to 3.8 % up to R = 64, `replica_excess` in 0 to 1.7 %),
+Pooled chains of 20000 samples, `plateau` is true in the null in 96 to 100 % for τ = 1, 10 and 100 at R = 4, 16, 64 and 256 (`slow_excess` above 2.5 in 0 to 6.1 % up to R = 64, `replica_excess` in 0 to 1.7 %),
 and the coverage when `plateau` is true is 0.63 to 0.76 (60 to 400 series per entry), 0.66 for τ = 100 at R = 4 and 16 (the chains are 200 τ long: `chains = 0`, the error is the blocked error of chains of that length, as for one chain of 20000: 0.62), against 0.65 to 0.76 for one chain of the
-same total samples. A transient of one standard deviation and a drift of half a standard deviation common to the chains: `plateau` is true in 0 % and 8 % at R = 4, 0 % and 0 % at 16.
+same total samples. A transient of one standard deviation and a drift of half a standard deviation common to the chains, with AR(1) noise of τ = 10 (there the slow levels see it): `plateau` is true in 0 % and 8 % at R = 4, 0 % and 0 % at 16.
+**Known failure.** A bias that all chains share is seen only by `slow_excess`, and the chains of that test are only as long as the blocks of a chain allow. With chains too short for the between-chain test (`chains = 0`) it can pass: AR(1) of τ = 100, chains of 20000 samples, a transient of one standard deviation decaying in a tenth of the run: `plateau` is true in 67 % of the series at R = 4 (coverage 0.22) and 36 % at R = 16 (coverage 0.01). Chains stuck at means that differ by 0.1 standard deviations: `plateau` true in 88 % and 61 %, coverage 0.50 and 0.59. No score between chains can see a bias they share, and the missing test is not made a veto, since that blocks every pool of moderate chains; it is `plateau` being necessary and not sufficient.
 For the mix with τ = 1000, `plateau` is true in 3.5 % (R = 4) and 0 % (R = 16).
 A series without fluctuations, such as an exchange fraction that never changed, reports error 0 and
 n_eff = 0, never a perfect measurement.

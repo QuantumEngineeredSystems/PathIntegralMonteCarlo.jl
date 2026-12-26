@@ -2372,7 +2372,7 @@ Geweke comparison of segments, with the error of the blocks in place of a spectr
 each segment), the others the means of thirds, quarters and so on, up to the largest whole
 powers of two. A drift or a transient raises e_l with the block length instead of leaving it at
 its plateau. The threshold is set on stationary AR(1) series: it is exceeded in 0 to 1.7 % of
-them at n_eff above 200, for run lengths of 2·10⁴ and 32767 samples (τ = 1 and 10), for 1, 4, 16, 64 and 256 pooled chains (1 to 3.8 % at τ = 100, where the chains are 200 τ long; the tables are in ADR 0139). The test uses the same
+them at n_eff above 200, for run lengths of 2·10⁴ and 32767 samples (τ = 1 and 10), for 1, 4, 16, 64 and 256 pooled chains (1.2 to 6.1 % at τ = 100, where the chains are 200 τ long and the plateau reference is the maximum over levels of few blocks; the tables are in ADR 0139). The test uses the same
 variances as the error, so it costs nothing beyond the estimate, and its power is limited by
 the few degrees of freedom of the coarse levels (ADR 0139).
 

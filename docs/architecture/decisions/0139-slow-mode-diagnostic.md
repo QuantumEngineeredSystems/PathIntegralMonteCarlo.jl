@@ -48,9 +48,13 @@ transient, is not detected (b).
   reported by `chains == 0` and does not veto, as for R = 2 or 3, because many chains of moderate length (the main use on a device) would
   otherwise never be on a plateau: with the veto `plateau` was 0 % for 4 chains of 20000 and of 40000 samples at τ = 100 against 98 to 99 % for
   one chain of the same total samples. The frozen-chain case stays a failure, since there the test runs and scores `Inf`. Also `false` for a series
-  without fluctuations. A `slow_levels` field (the number of levels the slow test read) was dropped: its term in `plateau` is implied by the others
+  without fluctuations. A result field that counted the levels the slow test read was dropped: its term in `plateau` is implied by the others
   for every pool with chains of at least 4 samples, and for chains of fewer than 4 samples, where no level is read, `plateau` rests on
-  `effective_samples` alone, which the docstring says. The name says what was tested. The docstring states in one sentence that it is necessary and not
+  `effective_samples` alone, which the docstring says.
+  **The price of not vetoing** (measured, `tables.jl`, AR(1) of τ = 100, chains of 20000): a transient of one standard deviation decaying in a tenth of the run and shared by the chains passes
+  `plateau` in 67 % of the series at R = 4 (coverage 0.22) and 36 % at R = 16 (0.01), and chains stuck at means that differ by 0.1 standard deviations in 88 % and 61 % (coverage 0.50 and 0.59), because the chains are
+  too short for the between-chain test and a bias that all chains share is invisible to any score between them. The veto only blocked this by blocking every pool of moderate chains. The earlier
+  statement that a common transient leaves `plateau` true in 0 % was measured with noise of τ = 10 only. The name says what was tested. The docstring states in one sentence that it is necessary and not
   sufficient and cannot see a mode slower than the run. `Until`, `tune_chemical_potential!` and the benchmark
   stopping rules read it where they read `effective_samples >= 200`; the benchmarks of `benchmark/efficiency.jl` and
   `benchmark/estimator_efficiency.jl` therefore stop on `plateau`, which changes what "steps to target" means (it
@@ -218,8 +222,8 @@ What the tables say.
 - Pooled chains with the between-chain test not running (the chains are 200 τ long at τ = 100, or fewer than 4): `plateau` is true in 96 to 100 % of the null for R from 4 to 256, and the coverage when it is true is that of the one chain of equal total
   samples within the sampling noise (60 to 400 series per entry). At τ = 100 and R = 4 or 16 the coverage 0.66 is that of chains of 20000 samples (0.62 for one chain of that length): the error cannot be better
   than the blocks of a chain of 200 τ allow, and the test cannot see that. The test runs in 99.7 to 100 % of the series from 65536 samples a chain at τ = 100, for R = 4 to 64, with `replica_excess` above 2.5 in 0.3 to 1.3 % (the length criterion uses the mean over the chains of their inefficiency).
-- Pooled chains with a slow mode: R = 4 and 16 flag the τ = 1000 mix by `slow_excess` in 96 % and 100 % and by `replica_excess` in 37 % and 93 %, and `plateau` is true in 3.5 % and 0 %; the common transient and drift are found through `slow_excess` (the chains agree
-  with each other), `plateau` true in 0 % and 8 % at R = 4.
+- Pooled chains with a slow mode: R = 4 and 16 flag the τ = 1000 mix by `slow_excess` in 96 % and 100 % and by `replica_excess` in 37 % and 93 %, and `plateau` is true in 3.5 % and 0 %; the common transient and drift of noise with τ = 10 are found through `slow_excess` (the chains agree
+  with each other), `plateau` true in 0 % and 8 % at R = 4; with noise of τ = 100 and chains of 20000 samples a shared transient passes in 67 % (R = 4) and 36 % (R = 16), see the Decision.
 - Without the length criterion the score fires too often in the null where the longest reference block is below a few times 2τ (table of b_top/(2τ)), more so for larger R; with `REFERENCE_RESOLUTION = 8` the null where the test runs is 0.2 to 1.7 %.
 - The cap on the degrees of freedom is needed for R = 16 (table above); it is a stated tolerance and not the law of the score: the plateau is the maximum over levels read from few blocks and sits about 19 % below the true error where blocks are about 5 τ long, and a pooled level of many blocks reads the gap as a slow mode.
 - The reference of the score is the within-chain variance read from the blocks. The pooled blocked error as the reference gives a ratio centred at 0.72 under the null (conservative by the maximum over levels) and fires much less on the mix.
