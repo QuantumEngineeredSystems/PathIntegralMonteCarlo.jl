@@ -501,16 +501,33 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
     return total
 end
 
-function thermodynamic_energy(s::System)
-    kinetic, reach, pot = 0.0, 0.0, 0.0
-    # bounds: here and below, p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+"""
+    link_sums(bead, s) -> (kinetic, reach, extra)
+
+One pass over the beads: `kinetic` is the sum over the links of the squared minimum-image
+length, `reach` the longest link coordinate, from which `images_vanish` decides whether the
+periodic images of the links matter, and `extra` the sum of `bead(j, p)` over the beads, taken
+in the same loop (`no_bead` for none).
+"""
+@inline function link_sums(bead::F, s::System) where {F}
+    kinetic, reach, extra = 0.0, 0.0, 0.0
+    # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
     @inbounds for p in 1:nparticles(s), j in 1:s.M
         p′, j′ = successor(s, p, j)
         rr, far = squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L)
         kinetic += rr
         reach = ifelse(far > reach, far, reach) # as in squared_distance_and_reach
-        pot += energy_potential(s.action, s, j, p)
+        extra += bead(j, p)
     end
+    return kinetic, reach, extra
+end
+
+no_bead(::Int, ::Int) = 0.0
+
+function thermodynamic_energy(s::System)
+    # bounds: here and below, p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+    # bounds: link_sums passes p ∈ 1:N and j ∈ 1:M
+    kinetic, reach, pot = link_sums((j, p) -> @inbounds(energy_potential(s.action, s, j, p)), s)
     pot += force_energy(s)
     pair = fold_interacting_pairs(s, 0.0) do acc, p, q
         add_pair_derivatives(s, p, q, acc)
@@ -529,17 +546,19 @@ end
 """
 Σ over the links of their image sums under the torus propagator (`link_image_moments`):
 the mean squared length, for the thermodynamic energy, and the excess over the virial of the
-links, for the virial energy, in a box that one link can cross.
+links, for the virial energy, and the variance of the squared length, for the specific heat,
+in a box that one link can cross.
 """
 function link_image_sums(s::System)
-    square, excess = 0.0, 0.0
+    square, excess, spread = 0.0, 0.0, 0.0
     @inbounds for p in 1:nparticles(s), j in 1:s.M # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
         p′, j′ = successor(s, p, j)
-        rr, ex = link_image_moments(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L, s.λ, s.τ)
+        rr, ex, sp = link_image_moments(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L, s.λ, s.τ)
         square += rr
         excess += ex
+        spread += sp
     end
-    return square, excess
+    return square, excess, spread
 end
 
 function add_pair_virials(s::System, p::Int, q::Int, total::Float64)
@@ -2317,7 +2336,12 @@ function observe!(k::Compressibility, s::System)
 end
 
 # a = ⟨N²⟩ and b = ⟨N⟩; the coefficients are ∂κ/∂⟨N²⟩ and ∂κ/∂⟨N⟩.
-compressibility_terms(k::Compressibility) = (a, b) -> (k.βV * (a - b^2) / b^2, k.βV / b^2, -2 * k.βV * a / b^3, 1.0)
+function compressibility_terms(k::Compressibility)
+    return function (a, b)
+        b != 0 || throw(ArgumentError("the mean of the denominator is zero"))
+        return (k.βV * (a - b^2) / b^2, k.βV / b^2, -2 * k.βV * a / b^3, 1.0)
+    end
+end
 estimate(k::Compressibility) = delta_method(compressibility_terms(k), k.moments)
 replica_error(k::Compressibility) = delta_replica_error(compressibility_terms(k), k.moments)
 
@@ -3691,4 +3715,232 @@ function covariance(o::RegionDensityMatrix; points)
     entries = CartesianIndices((K, K))
     stored = [packed_index(minmax(Tuple(entries[p])...)...) for p in points]
     return covariance(o.matrix; points = stored)
+end
+
+# ---------------------------------------------------------------------------------------
+# Pressure and specific heat (docs/derivations.md §35). Both are derivatives of ln Z_M at
+# fixed M of the discretised action that is sampled: the volume derivative and the second
+# derivative with respect to β.
+# ---------------------------------------------------------------------------------------
+
+"""
+    Pressure(s)
+
+Pressure of a periodic box, P = (1/β) ∂ ln Z_M/∂V at fixed M and N, for the discretised action
+that the chain samples (docs/derivations.md §35). Scaling every coordinate with the box side L
+gives
+
+    P = [dNM - Σ_links ⟨X²⟩/(2λτ) - τ Σ_j c_j Σ_{p<q} r_pq·∇U(r_pq) - F_scale] / (d β L^d),
+
+with the sums over all N M links and the beads of every slice. ⟨X²⟩ is the squared length of a
+link averaged over its periodic images with the weight of the free propagator on the torus
+(the minimum-image distance squared unless one time step can carry a particle half way
+across the box, as in [`ThermodynamicEnergy`](@ref)), c_j the slice weight of the action (1
+for [`Primitive`](@ref) and [`TakahashiImada`](@ref), 2/3 or 4/3 for [`Chin`](@ref)), and the
+pair separation r_pq the minimum image. With a pair potential, [`TakahashiImada`](@ref) and
+[`Chin`](@ref) add the scaling derivative of the squared total force,
+`F_scale = (τ³λ/6) Σ_j Q_j` and `2τ³λ Σ_j d_j Q_j`, with Q_j = Σ_p F_p·(x·∇)F_p of slice j.
+The estimator is exact at finite M for every permutation sector, with no assumption of a large box.
+
+Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref), the external potential
+is [`NoPotential`](@ref) (the volume derivative of a potential that is fixed in space or
+periodic in the box depends on how it scales, which is not defined here), and the interaction
+is absent or a pair potential in the primitive approximation that implements
+[`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient);
+with [`TakahashiImada`](@ref) or [`Chin`](@ref) also [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian)).
+Exact pair propagators, hard cores and anisotropic Ewald interactions are refused: their action
+has a boundary or image term in the volume derivative that this estimator does not contain.
+The pair potential of a primitive interaction must be continuous at its cutoff:
+`CutoffMode.ShiftedForce`, which `has_gradient` encodes, and which the interaction refuses at
+construction for a table that ends below the cutoff with a nonzero potential there. `estimate(p)` returns the mean and its
+autocorrelation-corrected error. The variance grows with M like that of
+[`ThermodynamicEnergy`](@ref).
+"""
+struct Pressure{A <: BinningAccumulator}
+    acc::A
+end
+
+function Pressure(s::System)
+    p = Pressure(BinningAccumulator())
+    check_observable(p, s)
+    return p
+end
+
+estimate(p::Pressure) = estimate(p.acc)
+sample_count(p::Pressure) = length(p.acc)
+replica_error(p::Pressure) = replica_error(p.acc)
+
+function check_observable(::Pressure, s::System)
+    fixed_particle_number(s) || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
+    s.potential isa NoPotential ||
+        throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
+    U = s.interaction
+    interacting(U) || return nothing
+    is_exact_propagator(U) &&
+        throw(ArgumentError("the pressure estimator is not supported for exact pair propagators: the volume derivative of their link action is not part of this estimator"))
+    is_anisotropic(U) && throw(ArgumentError("the pressure estimator is not supported for anisotropic interactions (Ewald): the volume derivative of the lattice sums is not part of this estimator"))
+    has_gradient(U) ||
+        throw(ArgumentError("the pressure estimator needs a primitive pair potential with pair_gradient (has_gradient is false)"))
+    coupled_forces(s) && !has_hessian(U) &&
+        throw(ArgumentError("the pressure estimator under $(nameof(typeof(s.action))) with a pair potential needs pair_hessian (has_hessian is false)"))
+    return nothing
+end
+
+observe!(p::Pressure, s::System) = (push!(p.acc, pressure(s)); nothing)
+
+# Σ_links of the image-averaged squared link length and the variance of that length over the
+# images, as in `thermodynamic_energy`; the variance is zero when no other image has weight.
+function image_averaged_links(s::System)
+    kinetic, reach, _ = link_sums(no_bead, s)
+    images_vanish(reach, s.L, 1 / (4 * s.λ * s.τ)) && return kinetic, 0.0
+    square, _, spread = link_image_sums(s)
+    return square, spread
+end
+
+# Σ_j c_j r²·U′(r)/r of the pair (p, q): the scaling derivative of the primitive pair term.
+function add_pair_scaling(s::System, p::Int, q::Int, total::Float64)
+    # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+    @inbounds for j in 1:s.M
+        rr = squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), s.L)
+        total += slice_position_weight(s, j) * rr * pair_gradient(s.interaction, rr)
+    end
+    return total
+end
+
+# L ∂_L of τ Σ_j d_j τ²λ Σ_p |F_p|² (the force term of the action): 2τ³λ Σ_j d_j Q_j, with
+# d_j = 1/12 for Takahashi-Imada. Zero unless the forces are coupled.
+function force_scaling(s::System)
+    coupled_forces(s) || return 0.0
+    total = 0.0
+    if s.action isa Chin
+        for j in 1:s.M
+            load_forces!(s, j)
+            total += last(slice_weights(s.action, j)) * slice_force_scaling(s)
+        end
+        return 2 * s.τ^3 * s.λ * total
+    end
+    for j in 1:s.M
+        load_forces!(s, j)
+        total += slice_force_scaling(s)
+    end
+    return s.τ^3 * s.λ / 6 * total
+end
+
+function pressure(s::System)
+    pairs = fold_interacting_pairs(s, 0.0) do acc, p, q
+        add_pair_scaling(s, p, q, acc)
+    end
+    scaling = s.τ * pairs + force_scaling(s)
+    n = nparticles(s)
+    return (s.dim * n * s.M - first(image_averaged_links(s)) / (2 * s.λ * s.τ) - scaling) / (s.dim * s.β * s.L^s.dim)
+end
+
+"""
+    SpecificHeat(s)
+
+Heat capacity C = -β² ∂E/∂β at fixed M, N and box (or trap), for the discretised action that the
+chain samples (docs/derivations.md §35). With ε the sample of [`ThermodynamicEnergy`](@ref),
+E = ⟨ε⟩ and ∂E/∂β = ⟨∂ε/∂β⟩ - (⟨ε²⟩ - ⟨ε⟩²), so
+
+    C = β² (⟨ε²⟩ - ⟨ε⟩² - ⟨∂ε/∂β⟩),
+
+    ∂ε/∂β = (1/M) [ -dN/(2τ²) + Σ_links ⟨X²⟩/(2λτ³M) - Σ_links Var(X²)/(16λ²τ⁴M)
+                    + (1/M) Σ_beads ∂²_τ(τW) ],
+
+with ⟨X²⟩ and Var(X²) the mean and variance of the squared length of a link over its periodic
+images under the free torus propagator (the minimum-image distance squared and zero unless
+one time step can carry a particle half way across the box), and ∂²_τ(τW) zero for
+[`Primitive`](@ref), (τλ/2)|∇V|² for [`TakahashiImada`](@ref) and 6 d_j τλ |∇V|² for
+[`Chin`](@ref) (the squared total force on every particle of a slice with a pair potential).
+The estimator is exact at finite M, for every permutation sector, in traps and in periodic boxes.
+
+C is a nonlinear function of the means ⟨ε² - ∂ε/∂β⟩ and ⟨ε⟩, so `estimate(c)` takes its error
+from the linearised series by the delta method of [`RatioAccumulator`](@ref), blocked for
+autocorrelation. The estimator is biased low by β² Var(⟨ε⟩) = β² σ_ε²/n_eff, with σ_ε² the variance
+of ε, that is by the fraction (β² σ_ε²/C)/n_eff of C. The ratio β² σ_ε²/C is large when the
+energy fluctuates much more than the heat capacity (a large M), so the bias is negligible
+against the error only once n_eff exceeds the square of that ratio. The variance of the
+fluctuation term grows with M, like that of [`ThermodynamicEnergy`](@ref), so the error bar of C
+is larger than that of E at equal length.
+
+Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref) and the interaction is
+absent or a pair potential in the primitive approximation (a pair action linear in τ, one that
+implements [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) or bead terms). Exact pair propagators
+are refused because their second τ derivative is not available, and so are anisotropic (Ewald)
+interactions, which are not tested against an exact reference.
+"""
+struct SpecificHeat{A <: RatioAccumulator}
+    β::Float64
+    moments::A # the joint series ε² - ∂ε/∂β and ε
+end
+
+function SpecificHeat(s::System)
+    c = SpecificHeat(s.β, RatioAccumulator())
+    check_observable(c, s)
+    return c
+end
+
+function check_observable(c::SpecificHeat, s::System)
+    fixed_particle_number(s) || throw(ArgumentError("the specific heat needs the canonical ensemble"))
+    c.β == s.β || throw(ArgumentError("SpecificHeat was built for a different temperature"))
+    U = s.interaction
+    interacting(U) || return nothing
+    is_anisotropic(U) && throw(ArgumentError("the specific heat is not supported for anisotropic interactions (Ewald): it is not validated against an exact reference"))
+    !is_exact_propagator(U) && (has_bead_terms(U) || has_gradient(U)) ||
+        throw(ArgumentError("the specific heat is not supported for exact pair propagators: their second τ derivative is not available; use a primitive pair potential"))
+    return nothing
+end
+
+# a = ⟨ε² - ∂ε/∂β⟩ and b = ⟨ε⟩; the coefficients are ∂C/∂a and ∂C/∂b.
+specific_heat_terms(c::SpecificHeat) = (a, b) -> (c.β^2 * (a - b^2), c.β^2, -2 * c.β^2 * b, 1.0)
+estimate(c::SpecificHeat) = delta_method(specific_heat_terms(c), c.moments)
+sample_count(c::SpecificHeat) = length(c.moments)
+replica_error(c::SpecificHeat) = delta_replica_error(specific_heat_terms(c), c.moments)
+
+function observe!(c::SpecificHeat, s::System)
+    ε = thermodynamic_energy(s)
+    push!(c.moments, ε^2 - energy_curvature(s), ε)
+    return nothing
+end
+
+# ∂²_τ(τW) of the bead (j, p) for the action with no force coupling: 0 for Primitive,
+# (τλ/2)|∇V|² for Takahashi-Imada and 6 d_j τλ |∇V|² for Chin.
+energy_curvature_potential(::Primitive, s::System, j::Int, p::Int) = 0.0
+function energy_curvature_potential(::TakahashiImada, s::System, j::Int, p::Int)
+    potential_and_gradient!(s.work.gradient, s.potential, view(s.r, :, j, p))
+    return s.τ * s.λ / 2 * sum_abs2(s.work.gradient)
+end
+function energy_curvature_potential(a::Chin, s::System, j::Int, p::Int)
+    potential_and_gradient!(s.work.gradient, s.potential, view(s.r, :, j, p))
+    return 6 * last(slice_weights(a, j)) * s.τ * s.λ * sum_abs2(s.work.gradient)
+end
+
+# Σ_j ∂²_τ of the force term of the action with coupled forces: (τλ/2) Σ_j |F|² for
+# Takahashi-Imada and 6 τλ Σ_j d_j |F|² for Chin.
+function force_curvature(s::System)
+    coupled_forces(s) || return 0.0
+    total = 0.0
+    if s.action isa Chin
+        for j in 1:s.M
+            total += last(slice_weights(s.action, j)) * force_sum(s, j)
+        end
+        return 6 * s.τ * s.λ * total
+    end
+    for j in 1:s.M
+        total += force_sum(s, j)
+    end
+    return s.τ * s.λ / 2 * total
+end
+
+# ∂ε/∂β of the thermodynamic energy at fixed configuration and M.
+function energy_curvature(s::System)
+    kinetic, spread = image_averaged_links(s)
+    pot = 0.0
+    # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
+    coupled_forces(s) || @inbounds for p in 1:nparticles(s), j in 1:s.M
+        pot += energy_curvature_potential(s.action, s, j, p)
+    end
+    pot += force_curvature(s)
+    τ, λ, M = s.τ, s.λ, s.M
+    return (-s.dim * nparticles(s) / (2τ^2) + kinetic / (2λ * τ^3 * M) - spread / (16λ^2 * τ^4 * M) + pot / M) / M
 end
