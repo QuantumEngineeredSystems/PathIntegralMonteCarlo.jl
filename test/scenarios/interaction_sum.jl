@@ -31,6 +31,7 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
         ("exact + potential", 2, (ContactInteraction(1.0; rmax = 1.5, ngrid = 16), tabulated(2.0))),
         ("two potentials", 2, (tabulated(2.0), HarmonicInteraction(0.7), ScaledInteraction(HarmonicInteraction(0.3), 2.0))),
         ("two potentials with bead terms", 2, (tabulated(2.0), tabulated(1.0; rmax = 2.0))),
+        ("two potentials with virials", 2, (HarmonicInteraction(0.7), ScaledInteraction(HarmonicInteraction(0.3), 2.0))),
     )
     @testset "$name" for (name, dim, specified) in cases
         S = prepare_interaction(InteractionSum(specified...), dim, τ, λ, 20.0)
@@ -64,11 +65,12 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
         end
     end
     @testset "two anisotropic terms" begin
-        specified = (EwaldCoulombInteraction(1.0; tol = 1.0e-6), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-6))
+        # the Coulomb term carries the self-energy, the dipolar one has none
+        specified = (EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-6), EwaldCoulombInteraction(1.0; tol = 1.0e-6))
         S = prepare_interaction(InteractionSum(specified...), 3, τ, λ, 6.0)
         terms = interaction_terms(S)
         @test is_anisotropic(S) && has_bead_terms(S)
-        @test interaction_self_energy(S) ≈ sum(interaction_self_energy, terms)
+        @test interaction_self_energy(S) ≈ sum(interaction_self_energy, terms) && interaction_self_energy(S) != 0
         for (dx, dy, dz) in ((0.7, -0.5, 0.9), (1.3, 0.4, -0.8))
             @test bead_term_vec(S, dx, dy, dz) ≈ sum(t -> bead_term_vec(t, dx, dy, dz), terms)
         end
