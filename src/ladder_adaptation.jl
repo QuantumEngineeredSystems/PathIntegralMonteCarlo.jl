@@ -248,7 +248,6 @@ end
 # move tuples, which a rebuild does not touch.
 function carry_over!(new::System, old::System)
     copy_configuration!(new, old)
-    set_rng_state!(new, old.rng.s0, old.rng.s1, old.rng.s2, old.rng.s3, old.rng.s4)
     set_state_interval!(new.state, state_interval(old.state))
     return new
 end
