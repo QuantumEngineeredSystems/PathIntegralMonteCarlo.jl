@@ -272,7 +272,8 @@ function thermalise_adapting!(run_stage::F, o::AbstractLadder, steps::Int, swap_
         run_stage(stage)
         adapt_ladder!(o)
     end
-    return run_stage(steps - sum(stages))
+    run_stage(steps - sum(stages))
+    return adapt_ladder!(o)
 end
 
 """
