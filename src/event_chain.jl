@@ -309,16 +309,11 @@ end
 
 # Exact minimum of U_prim(r) for AzizPotential (unique root of V′(r) = dv_rmax on (0, rmax)).
 function aziz_rmin(U::PrimitivePairInteraction{AzizPotential})
-    # Raw Aziz minimum is at r ≈ 2.9673 Å.
     rmax = U.rmax
-    if U.cutoff == CutoffMode.Hard
-        return min(rmax, 2.9673)
-    end
-    # CutoffMode.ShiftedForce: V_sf'(r) = V'(r) - V'(rmax).
-    # At r -> 0+, V'(r) < 0; at r = rmax, V_sf'(rmax) = 0.
-    # For rmax <= 2.9673, V'(r) < V'(rmax) for all r < rmax (purely repulsive), so rmin = rmax.
-    dv_cut = U.dv_rmax
-    dv_cut <= 0.0 && return rmax
+    # Hard: the primitive action is V itself on r < rmax, so its minimum is the root of V′ = 0 (V′ < 0 below it).
+    # ShiftedForce: V_sf′(r) = V′(r) - V′(rmax), root of V′ = V′(rmax), and rmin = rmax when V′(rmax) ≤ 0.
+    dv_cut = U.cutoff == CutoffMode.Hard ? 0.0 : U.dv_rmax
+    (U.cutoff == CutoffMode.Hard ? pair_potential_derivative(U.potential, rmax) : dv_cut) <= 0.0 && return rmax
     lo = 2.0
     hi = min(rmax, 3.5)
     # Ensure bracket: V'(lo) < dv_cut and V'(hi) >= dv_cut
