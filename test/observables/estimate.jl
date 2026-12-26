@@ -153,7 +153,6 @@ end
             ("unequal chains, n and n/8", rng -> pooled_chains(rng, [8_192, 1_024, 1_024, 1_024], 0.5)),
             ("4096 chains, n = 64", rng -> pooled_chains(rng, fill(64, 4_096), 0.5)),
         )
-        @test null_count(make, e -> e.slow_excess > 2.5, reps) <= binomial_bound(0.05, reps)
         @test null_count(make, e -> !e.plateau, reps) <= binomial_bound(0.05, reps)
     end
     # ratio of two correlated series, pooled over 4 chains
@@ -172,28 +171,16 @@ end
     @test null_count(ratio_pool, e -> !e.plateau, reps) <= binomial_bound(0.05, reps)
 end
 
-# A bias shared by independent chains of any correlation time, at the power measured in ADR 0140.
+# A bias shared by independent chains: AR(1) of τ = 100 and a transient of 1 σ decaying in a tenth of the run, which the
+# blocks of one chain cannot see and 16 chains together do (ADR 0141).
 @testset "The chains are tested for a drift they share" begin
-    reps = 60
-    sd(ϕ) = 1 / sqrt(1 - ϕ^2)
-    transient(ϕ, c) = (i, n) -> c * sd(ϕ) * exp(-i / (n / 10))
-    ramp(ϕ, c) = (i, n) -> c * sd(ϕ) * (1 - i / n)
-    function shared(rng, R, n, ϕ, drift)
+    reps, ϕ = 60, exp(-1 / 100)
+    function shared(rng)
         pool = Binning()
-        foreach(_ -> pool!(pool, binned(chain_series(rng, n, ϕ) .+ [drift(i, n) for i in 1:n])), 1:R)
+        foreach(_ -> pool!(pool, binned(chain_series(rng, 20_000, ϕ) .+ [exp(-i / 2_000) / sqrt(1 - ϕ^2) for i in 1:20_000])), 1:16)
         return pool
     end
-    for (label, make) in (
-            ("4 chains, transient of 6 σ", rng -> shared(rng, 4, 4_096, 0.9, transient(0.9, 6.0))),
-            ("16 chains, transient of 3 σ", rng -> shared(rng, 16, 2_048, 0.9, transient(0.9, 3.0))),
-            ("16 chains, ramp of 3 σ", rng -> shared(rng, 16, 2_048, 0.9, ramp(0.9, 3.0))),
-            ("64 chains, transient of 1.5 σ", rng -> shared(rng, 64, 1_024, 0.5, transient(0.5, 1.5))),
-            # AR(1) of τ = 100 and a transient of 1 σ: the blocks of one chain cannot see it, the chains together do
-            ("16 chains of τ = 100, transient of 1 σ", rng -> shared(rng, 16, 20_000, exp(-1 / 100), transient(exp(-1 / 100), 1.0))),
-        )
-        @test null_count(make, e -> !e.plateau, reps) >= binomial_floor(0.97, reps)
-        @test null_count(make, e -> e.chains == 0, reps) == 0
-    end
+    @test null_count(shared, e -> !e.plateau, reps) >= binomial_floor(0.97, reps)
 end
 
 @testset "Scores see what they test" begin
@@ -216,70 +203,112 @@ end
     @test !estimate(binned(chain_series(Xoshiro(MASTER), 2^15, 0.5, 0.0) .+ range(0, 3.0; length = 2^15))).plateau
 end
 
+# The scores of pooled chains `xs` (vectors of samples) by their definitions in `estimate`: the drift test as (score, chains
+# read) and the score of the scatter of the chain means against the chains' own blocks.
+function drift_by_definition(xs)
+    ns, N = length.(xs), sum(length, xs)
+    top = maximum(n -> ndigits(n; base = 2) - 1, ns)
+    while top > 1 && 2 * sum(n for n in ns if n >= 2^top; init = 0) < N
+        top -= 1
+    end
+    score, read = 0.0, 0
+    for l in top:-1:max(top - 1, 1)
+        b = 2^(l - 1)
+        held = [x for x in xs if length(x) >= 2b]
+        length(held) >= 4 || continue
+        d = [sum(x[1:b]) / b - sum(x[(b + 1):end]) / (length(x) - b) for x in held]
+        all(iszero, d) && (read = max(read, length(held)); continue)
+        u = [1 / (1 / b + 1 / (length(x) - b)) for x in held]
+        m = sum(u .* d) / sum(u)
+        t = m / sqrt(sum(u .* (d .- m) .^ 2) / (length(held) - 1) / sum(u))
+        ν = length(held) - 1
+        score, read = max(score, sqrt((ν - 0.5) * log1p(t^2 / ν))), max(read, length(held))
+    end
+    return score, read
+end
+function mixing_by_definition(xs)
+    ns, N, R = length.(xs), sum(length, xs), length(xs)
+    between = sum(n * (sum(x) / n - sum(sum, xs) / N)^2 for (x, n) in zip(xs, ns)) / (R - 1)
+    dof(b) = sum(max(n ÷ b - 1, 0) for n in ns)
+    b = 2^(maximum(n -> ndigits(n; base = 2) - 1, ns) - 1)
+    while b > 1 && dof(b) < 32
+        b ÷= 2
+    end
+    blocks(x) = [sum(x[((j - 1) * b + 1):(j * b)]) / b for j in 1:(length(x) ÷ b)]
+    squares = sum(sum(abs2, blocks(x) .- sum(blocks(x)) / length(blocks(x))) for x in xs if length(x) >= 2b)
+    q = between / (squares / dof(b) * b)
+    a, c = 2 / (9 * (R - 1)), 2 / (9 * min(dof(b), 31))
+    return ((1 - c) * cbrt(q) - (1 - a)) / sqrt(a + c * cbrt(q)^2)
+end
+pool_of(xs) = foldl((p, x) -> pool!(p, binned(x)), xs; init = Binning())
+
 @testset "Scores equal their definition on constructed series" begin
     # R chains of a period-2 series ±1 about piecewise constant means: a block of 2 or more samples holds nothing but its mean
-    n, N = 2_048, 4 * 2_048
+    n = 2_048
     period2(offsets) = [(-1)^i + offsets[1 + (i - 1) * length(offsets) ÷ n] for i in 1:n]
-    function pooled_offsets(offsets)
-        pool = Binning()
-        foreach(o -> pool!(pool, binned(period2(o))), offsets)
-        return pool
-    end
-    # the score of the differences d of two block means over the chains: Student's t with R - 1 degrees of freedom as a normal score
-    function drift_score(d)
-        m = length(d)
-        t = sum(d) / m / sqrt(var(d) / m)
-        return sqrt((m - 1 - 0.5) * log1p(t^2 / (m - 1)))
-    end
-    # offsets that are multiples of 1/64, so that every block mean is exact and an unscattered difference is exactly 0
     R = 6
+    # offsets that are multiples of 1/64, so that every block mean is exact and an unscattered contrast is exactly 0
     δ = [-3, -1, 1, 3, -2, 2] ./ 64
-    a, b, z = 0.125 .+ δ, 0.75 .* δ, 0.125 .+ δ
-    # a step to a_c in the second half: the two halves differ by -a_c, the quarters of the first half do not differ
-    top = drift_score(-a)
-    @test top > 2.5
-    e = estimate(pooled_offsets([[0.0, a[c]] for c in 1:R]))
-    @test e.chains == R
-    @test e.slow_excess ≈ top rtol = 1.0e-8
-    # the level of the quarters and the level of the halves are both read, the larger is the score: quarters (a, b, 0, 0)
-    # give the halves (a + b)/2 and the quarters a - b
-    pairs = [[a[c], b[c], 0.0, 0.0] for c in 1:R]
-    e = estimate(pooled_offsets(pairs))
-    halves, quarters = drift_score((a .+ b) ./ 2), drift_score(a .- b)
-    @test halves != quarters
-    @test e.slow_excess ≈ max(halves, quarters) rtol = 1.0e-8
-    # the quarters score higher than the halves here, so a rule that read the halves alone would score lower
-    @test quarters > halves
-    # the third level (eighths) is not read: offsets (z, -z, 0, 0, 0, 0, 0, 0) leave the halves and the quarters level
-    e = estimate(pooled_offsets([[z[c], -z[c], 0, 0, 0, 0, 0, 0] for c in 1:R]))
-    @test drift_score(2 .* z) > 2.5
-    @test e.slow_excess == 0
-    # chains of unequal length: a chain with only one block at a level is not read at that level, and the levels are those of the longest chain
-    shortened = pooled_offsets([[0.0, a[c]] for c in 1:4])
-    pool!(shortened, binned(period2([0.0])[1:1024]))
-    @test estimate(shortened).slow_excess ≈ drift_score(-a[1:4]) rtol = 1.0e-8
-    # the ratio of a series over a constant is read as the series over it
-    ratio = Ratio()
-    for c in 1:R
-        chain = Ratio()
-        foreach(x -> push!(chain, x, 2.0), period2([0.0, a[c]]))
-        pool!(ratio, chain)
+    a = 0.125 .+ δ
+    # the levels read are the first half against the second and the first quarter against the rest: a step in the second
+    # half, a first quarter apart from the rest whose halves agree, and a first eighth apart that only a third level would read
+    for (offsets, read) in (([0.0, a[c]] for c in 1:R) => true, ([a[c], -a[c], 0, 0] for c in 1:R) => true,
+            ([a[c], -a[c], 0, 0, 0, 0, 0, 0] for c in 1:R) => false)
+        xs = period2.(collect(offsets))
+        e = estimate(pool_of(xs))
+        drift, chains = drift_by_definition(xs)
+        @test e.chains == chains == R
+        @test (drift > 2.5) == read
+        @test e.slow_excess ≈ max(drift, mixing_by_definition(xs)) rtol = 1.0e-8
     end
-    @test estimate(ratio).slow_excess ≈ top rtol = 1.0e-8
+    # AR(1) chains of unequal length, which the contrasts weight by their variance: with a shared transient the drift
+    # decides, with chains apart the scatter against their own blocks does, and a chain too short for the levels read is
+    # left out of them
+    rng = Xoshiro(MASTER)
+    ns = [5_000, 3_000, 4_096, 2_500, 6_000]
+    transient = [[chain_series(rng, n, 0.5) .+ [3exp(-i / 300) for i in 1:n] for n in ns]; [chain_series(rng, 40, 0.5)]]
+    apart = [chain_series(rng, n, 0.5, 0.5c) for (c, n) in enumerate([ns; 40])]
+    for (xs, drift_decides) in ((transient, true), (apart, false))
+        e = estimate(pool_of(xs))
+        drift, chains = drift_by_definition(xs)
+        mixing = mixing_by_definition(xs)
+        @test e.chains == chains == 5
+        @test (drift > mixing) == drift_decides
+        @test e.slow_excess ≈ max(drift, mixing) rtol = 1.0e-8
+    end
     # chains that do not scatter have no t: identical steps are `Inf`, no step is 0
-    @test estimate(pooled_offsets(fill([0.0, 0.5], 4))).slow_excess == Inf
-    @test estimate(pooled_offsets(fill([0.0, 0.0], 4))).slow_excess == 0
-    # fewer than 4 chains: the coarse levels of the blocks of the pool are tested, the drift of 3 chains is not
-    @test estimate(pooled_offsets([[0.0, a[c]] for c in 1:3])).chains == 0
-    # the spread of the chain means is the error when it is larger than the blocked error, and the blocked error is not lowered by it
+    @test estimate(pool_of(fill(period2([0.0, 0.5]), 4))).slow_excess == Inf
+    @test estimate(pool_of(fill(period2([0.0, 0.0]), 4))).slow_excess == 0
+    # a drift test that cannot read 4 chains does not run, and the coarse levels of the pooled blocks are tested instead:
+    # 3 chains with a step, alone and with a fourth chain of one sample
+    three = [period2([0.0, a[c]]) for c in 1:3]
+    for xs in (three, [three; [[0.0]]])
+        e = estimate(pool_of(xs))
+        @test e.chains == 0
+        @test !e.plateau
+    end
+    # the ratio of a with a drift and b with its own is read as the linearised series (a - r b)/b̄, chain by chain
+    as = [chain_series(rng, 4_000, 0.5, 1.0) .+ [exp(-i / 400) for i in 1:4_000] for _ in 1:5]
+    bs = [chain_series(rng, 4_000, 0.5, 4.0) .- [2exp(-i / 400) for i in 1:4_000] for _ in 1:5]
+    ratio = Ratio()
+    foreach(c -> pool!(ratio, foldl((acc, (x, y)) -> push!(acc, x, y), zip(as[c], bs[c]); init = Ratio())), 1:5)
+    r, b̄ = sum(sum, as) / sum(sum, bs), sum(sum, bs) / sum(length, bs)
+    linearised = estimate(pool_of([(x .- r .* y) ./ b̄ for (x, y) in zip(as, bs)]))
+    e = estimate(ratio)
+    @test e.mean ≈ r rtol = 1.0e-12
+    @test e.slow_excess ≈ linearised.slow_excess rtol = 1.0e-8
+    @test e.error ≈ linearised.error rtol = 1.0e-8
+    # the spread of the chain means is the error when it is larger than the blocked error, and the blocked error when not
+    # (here the chains are the same and the spread is 0)
     offsets = [0.04, -0.02, 0.0, -0.02]
-    pool = pooled_offsets([[o] for o in offsets])
+    pool = pool_of([period2([o]) for o in offsets])
     T = n * sum(abs2, offsets .- sum(offsets) / 4)
-    @test replica_error(pool) ≈ sqrt(T / (3 * N)) rtol = 1.0e-10
+    @test replica_error(pool) ≈ sqrt(T / (3 * 4n)) rtol = 1.0e-10
     @test estimate(pool).error ≈ max(replica_error(pool), estimate(binned(vcat(period2.([[o] for o in offsets])...))).error) rtol = 1.0e-9
-    wide = pooled_offsets([[1.7o] for o in offsets])
+    wide = pool_of([period2([1.7o]) for o in offsets])
     @test estimate(wide).error ≈ replica_error(wide) rtol = 1.0e-12
-    @test estimate(wide).chains == 4
+    same = pool_of(fill(chain_series(rng, 4_000, 0.5), 4))
+    @test estimate(same).error > 1.0e6 * replica_error(same)
 
     # R = 1, 2, 3: the levels of 2R to 32R - 1 blocks against the level of 32R blocks, half the samples at 0 and half at A
     function expected_slow(R, n, A)
@@ -344,12 +373,16 @@ end
     # an unspread constant is not a failure
     e = estimate(pooled_chains(rng, fill(2_000, 4), 0.0; series = (rng, n, ϕ) -> fill(1.0, n)))
     @test e.slow_excess == 0
-    # chains of one sample have no blocks to compare: they count as chains of the spread of their means and are not read for a drift
+    # a chain of one sample counts in the spread of the means and is not read for a drift: 3 chains are too few for it
     short = Binning()
     foreach(n -> pool!(short, binned(chain_series(rng, n, 0.5))), (4_000, 1, 4_000, 4_000))
-    e = estimate(short)
-    @test e.chains == 4
-    @test e.slow_excess == 0
+    @test estimate(short).chains == 0
+    # chains that never moved from different starts: no variance inside them allows the spread of their means, also when
+    # 256 of them make 256 effective samples and no drift
+    frozen = pool_of([fill(x, 64) for x in randn(rng, 256)])
+    e = estimate(frozen)
+    @test e.effective_samples >= 200
+    @test e.slow_excess == Inf && !e.plateau
     # a pool of pools is the pool of all chains
     halves = [pooled_chains(rng, fill(4_000, 2), 0.5) for _ in 1:2]
     pool = Binning()

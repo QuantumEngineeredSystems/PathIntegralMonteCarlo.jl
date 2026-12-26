@@ -415,8 +415,9 @@ end
 # quantile with the same two-sided tail from ν = 3.
 student_score(t::Float64, ν::Int) = sqrt((ν - 0.5) * log1p(t^2 / ν))
 
-# The drift test of a pool of independent chains (`estimate`), as `(score, chains)`. The levels read are the longest level
-# at which the chains holding two blocks carry at least half of all samples, and the one below. At level l of blocks of b
+# The drift test of a pool of independent chains (`estimate`), as `(score, chains, carrying)`. The levels read are the longest
+# level at which the chains holding two blocks carry at least half of all samples, and the one below; `carrying` is the number of
+# those chains. At level l of blocks of b
 # samples, chain i of n_i ≥ 2b samples has the contrast `difference(i, l)` of its first block against the rest of it, of mean
 # 0 for a stationary chain and of variance proportional to w_i = 1/b + 1/(n_i - b) once b is longer than the correlation time;
 # a chain with fewer samples is left out of the level. The weighted mean of the contrasts, weights 1/w_i, over its standard
@@ -429,12 +430,13 @@ function drift_test(difference::F, samples::S, nchains::Int) where {F, S}
         N += samples(i)
         top = max(top, bit_length(samples(i)) - 1)
     end
-    while top > 1
-        held = 0
+    carrying = 0
+    while top >= 1
+        held, carrying = 0, 0
         for i in 1:nchains
-            samples(i) >= 2^top && (held += samples(i))
+            samples(i) >= 2^top && (held += samples(i); carrying += 1)
         end
-        2 * held >= N && break
+        (top == 1 || 2 * held >= N) && break
         top -= 1
     end
     excess, chains = 0.0, 0
@@ -457,7 +459,7 @@ function drift_test(difference::F, samples::S, nchains::Int) where {F, S}
         score = M2 > 0 ? student_score(mean * sqrt(W * (R - 1) / M2), R - 1) : (mean == 0 ? 0.0 : Inf)
         excess = max(excess, score)
     end
-    return excess, chains
+    return excess, chains, carrying
 end
 
 # The level the within-chain variance is read from (`mixing_score`) and its degrees of freedom Σ (kᵢ - 1) over the chains
@@ -517,12 +519,13 @@ end
 # The estimate of a series of `N = counts[1]` samples pooled from `R` independent chains whose means have the spread
 # `T` (`chain_spread`), from the unbiased variance `variance(level)` of its block means at each level, as the named tuple
 # `(; error, effective_samples, slow_excess, chains, plateau)` (see `estimate`). With R ≥ MIN_REPLICAS chains the error is at
-# least the spread of the chain means, `drift()` is the drift test as `(score, chains)` and `mixing()` the score of the
-# spread against the chains' own blocks; the levels of the pooled blocks are tested when the drift test does not run.
+# least the spread of the chain means, `drift()` is the drift test as `(score, chains, carrying)` and `mixing()` the score of
+# the spread against the chains' own blocks. When the drift test does not run, the levels of the pooled blocks are tested as
+# for the chains that carry the weight of the estimate, so that a chain too short to be read does not change the levels.
 function tested(variance::F, counts::NTuple{NLEVELS, Int}, R::Int, T::Float64, drift::G, mixing::H) where {F, G, H}
     err, effective_samples = blocked_error(variance, counts)
-    slow_excess, chains = R >= MIN_REPLICAS ? drift() : (0.0, 0)
-    chains == 0 && (slow_excess = level_excess(variance, counts, max(R, 1)))
+    slow_excess, chains, carrying = R >= MIN_REPLICAS ? drift() : (0.0, 0, R)
+    chains == 0 && (slow_excess = level_excess(variance, counts, max(carrying, 1)))
     if R >= MIN_REPLICAS
         spread = sqrt(T / ((R - 1) * counts[1]))
         if spread > err
