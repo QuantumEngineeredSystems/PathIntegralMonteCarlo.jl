@@ -9,15 +9,20 @@ using Random: Xoshiro
 # The most calls of an entry made to find three that start without a spilled worldline.
 const WARMUP_CALLS = 40
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
+# CI splits this gate over jobs (Quality.yml): `PIMC_GATE_SHARD = "k/n"` keeps every n-th
+# workload from the k-th, and shard 1 also the bridge sampler and the action terms. Unset, the
+# gate checks everything.
+const SHARD, SHARDS = parse.(Int, split(get(ENV, "PIMC_GATE_SHARD", "1/1"), '/'))
+1 <= SHARD <= SHARDS || throw(ArgumentError("PIMC_GATE_SHARD is $SHARD/$SHARDS"))
 
-@testset "bridge sampler" begin
+SHARD == 1 && @testset "bridge sampler" begin
     rng, bridge = Xoshiro(1), zeros(2, 11)
     @test (@test_noalloc levy_bridge!(rng, bridge, 8.0, 0.1, 0.5); true)
     # a box that the segment crosses, where the other images are summed
     @test (@test_noalloc torus_log_propagator(view(bridge, :, 1), view(bridge, :, 11), 1.0, 0.5, 1.0); true)
 end
 
-@testset "action terms" begin
+SHARD == 1 && @testset "action terms" begin
     x, g, H = [0.3, -0.2], zeros(2), zeros(2, 2)
     # an integer lattice is summed over half its beams, three beams at 120° in full
     for V in (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(25)), OpticalLattice(4.0, [2π * k / 3 for k in 0:2]), StandingWaves(4.0, (0:3) .* (π / 4)))
@@ -43,7 +48,8 @@ end
     end
 end
 
-@testset "workload $name" for (name, build) in pairs(WORKLOADS)
+selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if mod(i - 1, SHARDS) == SHARD - 1]
+@testset "workload $name" for (name, build) in selected
     s, moves, measurements = thermalised(build; steps = 8_000)
     for i in eachindex(moves)
         # a lone move runs only in the sector where it acts; the proof is static, so the

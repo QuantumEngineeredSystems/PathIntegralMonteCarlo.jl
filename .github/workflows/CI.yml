@@ -107,7 +107,6 @@ jobs:
           pattern: pulls-*
           path: pulls
       - run: julia --project -e 'using Pkg; Pkg.instantiate(); include("test/helpers/calibration.jl"); test_recorded_pulls("pulls")'
-  coverage: false
   coverage:
     name: Coverage
     if: github.event_name != 'pull_request'
