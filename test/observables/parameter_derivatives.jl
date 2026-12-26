@@ -3,7 +3,7 @@
 using PathIntegralMonteCarlo, Test
 using LinearAlgebra: tr
 using PathIntegralMonteCarlo:
-    has_parameter_derivative, potential_parameter_derivative,
+    has_parameter_derivative, InverseSquarePropagator, potential_parameter_derivative,
     potential_and_gradient_parameter_derivative!, hessian!, hessian_parameter_derivative!,
     pair_action, pair_action_derivative, pair_action_parameter_derivative,
     has_pair_action_mixed_derivative, pair_action_mixed_derivative,
@@ -15,6 +15,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "contact.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "pair_potentials.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "pair_reference.jl"))
 
 # Central finite difference helper.
 central_diff(f, x, h) = (f(x + h) - f(x - h)) / (2h)
@@ -112,6 +113,8 @@ end
     @test isapprox(pair_action_parameter_derivative(U_h, 0.3, 0.5, 0.04, 0.1, 0.5), central_diff(k -> pair_action(HarmonicInteraction(k), 0.3, 0.5, 0.04, 0.1, 0.5), κ, ϵ); rtol = 1.0e-9)
     @test isapprox(pair_action_mixed_derivative(U_h, 0.3, 0.5, 0.04, 0.1, 0.5), central_diff(k -> pair_action_derivative(HarmonicInteraction(k), 0.3, 0.5, 0.04, 0.1, 0.5), κ, ϵ); rtol = 1.0e-9)
     @test isapprox(pair_gradient_parameter_derivative(U_h, 0.3), central_diff(k -> pair_gradient(HarmonicInteraction(k), 0.3), κ, ϵ); rtol = 1.0e-9)
+    @test isapprox(pair_gradient_parameter_derivative(ScaledInteraction(U_h, 0.5), 0.3), central_diff(c -> pair_gradient(ScaledInteraction(U_h, c), 0.3), 0.5, ϵ); rtol = 1.0e-9)
+    @test_throws ArgumentError pair_gradient_parameter_derivative(ScaledInteraction(LiebLinigerInteraction(0.7), 0.5), 0.3)
 
     # LiebLinigerInteraction (ordinary, crossing, and asymptotic z ≥ 8)
     for (g, rr, rr′, dd, τ) in ((1.5, 0.25, 0.36, 0.04, 0.1), (4.0, 0.01, 0.02, 0.09, 0.05), (25.0, 0.04, 0.09, 0.01, 0.2))
@@ -146,7 +149,32 @@ end
     @test isapprox(pair_action_mixed_derivative(S, 0.3, 0.5, 0.04, 0.1, 0.5), pair_action_derivative(HarmonicInteraction(2.0), 0.3, 0.5, 0.04, 0.1, 0.5); rtol = 1.0e-14)
 
     @test !has_parameter_derivative(NoInteraction())
-    @test !has_parameter_derivative(HardRodInteraction(0.2))
+
+    # the rod length and the inverse-square coupling, the closed form and the stencil
+    h = 1.0e-5
+    rod(a) = HardRodInteraction(a)
+    @test has_parameter_derivative(rod(0.2)) && has_pair_action_mixed_derivative(rod(0.2))
+    @test isapprox(
+        pair_action_parameter_derivative(rod(0.2), 1.1, 0.9, 0.06, 0.1, 0.5),
+        (pair_action(rod(0.2 + h), 1.1, 0.9, 0.06, 0.1, 0.5) - pair_action(rod(0.2 - h), 1.1, 0.9, 0.06, 0.1, 0.5)) / 2h; rtol = 1.0e-7,
+    )
+    @test isapprox(
+        pair_action_mixed_derivative(rod(0.2), 1.1, 0.9, 0.06, 0.1, 0.5),
+        (pair_action_derivative(rod(0.2 + h), 1.1, 0.9, 0.06, 0.1, 0.5) - pair_action_derivative(rod(0.2 - h), 1.1, 0.9, 0.06, 0.1, 0.5)) / 2h; rtol = 1.0e-7,
+    )
+    isq(g, dim) = InverseSquarePropagator(g, dim)
+    for dim in 1:3
+        args = (1.3, 0.8, 0.5, 0.2, 0.5)
+        @test has_parameter_derivative(isq(1.0, dim)) && has_pair_action_mixed_derivative(isq(1.0, dim))
+        @test isapprox(
+            pair_action_parameter_derivative(isq(1.0, dim), args...),
+            (pair_action(isq(1.0 + h, dim), args...) - pair_action(isq(1.0 - h, dim), args...)) / 2h; rtol = 1.0e-7,
+        )
+        @test isapprox(
+            pair_action_mixed_derivative(isq(1.0, dim), args...),
+            (pair_action_derivative(isq(1.0 + h, dim), args...) - pair_action_derivative(isq(1.0 - h, dim), args...)) / 2h; rtol = 1.0e-7,
+        )
+    end
 end
 
 @testset "Unit checks: Virial, CentroidVirial, and Ewald explicit derivatives vs finite differences" begin
@@ -278,7 +306,7 @@ end
     @test_throws ArgumentError ParameterDerivative(s_pair, Density(s_pair); parameter = Parameter.Interaction)
 
     s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, action = Chin(; α = 0.2), seed = 1, initial_extent = 2.0)
-    @test_throws ArgumentError ParameterDerivative(s_chin, RotationalSuperfluidFraction(s_chin; rmax = 4.0); parameter = Parameter.Interaction)
+    @test ParameterDerivative(s_chin, RotationalSuperfluidFraction(s_chin; rmax = 4.0); parameter = Parameter.Interaction) isa ParameterDerivative
 end
 
 @testset "Exact finite-M PIMC parameter derivatives" begin
@@ -362,7 +390,7 @@ end
     end
 
     # 4. 2D ContactInteraction in a harmonic trap (N=2, M=12, β=1.0, g0=1.2): exact fixed-M
-    # 2D radial transfer-matrix check of 2D Tan contact ∂F_M/∂(ln a) using `swave_kernel_2d`.
+    # 2D radial transfer-matrix check of 2D Tan contact ∂F_M/∂(ln a) using `relative_transfer`.
     let β = 1.0, M = 12, g0 = 1.2, rmax = 2.5, ngrid = 160, ϵ = 2.0e-4
         τ = β / M
         U = ContactInteraction(g0; rmax, ngrid)
@@ -376,10 +404,10 @@ end
         lna = -2π / g0
         R_grid, n_r, n_θ = 9.0, 120, 64
         Z_free_bos = 0.5 * (exp(2 * mode_lnz(periodic(M), τ, 1.0)) + exp(2 * mode_lnz(antiperiodic(M), τ, 1.0)))
-        Z_higher_even = Z_free_bos - tr(swave_kernel_2d(NoInteraction(), τ, 0.0, R_grid, n_r, n_θ)^M)
+        Z_higher_even = Z_free_bos - tr(relative_transfer(NoInteraction(), τ; dim = 2, a = 0.0, R = R_grid, n = n_r, ny = n_θ)^M)
         function fixedM_rel_lnZ(la)
             Up = prepare_interaction(ContactInteraction(-2π / la; rmax, ngrid, rtol = 1.0e-10), 2, τ, 0.5)
-            K0 = swave_kernel_2d(Up, τ, exp(la), R_grid, n_r, n_θ)
+            K0 = relative_transfer(Up, τ; dim = 2, a = exp(la), R = R_grid, n = n_r, ny = n_θ)
             return log(tr(K0^M) + Z_higher_even)
         end
         ex_dF_lna = -central_diff(fixedM_rel_lnZ, lna, ϵ) / β
@@ -598,12 +626,10 @@ end
     s_trap_1d = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 1, seed = 432, initial_extent = 2.0)
     s_trap_n1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 1, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 433, initial_extent = 2.0)
     s_trap_m6 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, seed = 434, initial_extent = 2.0)
-    s_trap_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, action = Chin(; α = 0.2), seed = 435, initial_extent = 2.0)
     s_free_2d = System(NoPotential(), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 436)
     @test_throws ArgumentError measure!(s_free_2d, canonical_moves(s_free_2d), (ParameterDerivative(s_a, VirialEnergy(s_a); parameter = Parameter.Interaction),); steps = 10)
     @test_throws ArgumentError measure!(s_a, moves_a, (ParameterDerivative(s_free_2d, WindingSuperfluidFraction(s_free_2d); parameter = Parameter.Interaction),); steps = 10)
     @test_throws ArgumentError measure!(s_trap_m6, canonical_moves(s_trap_m6), (dE_cv,); steps = 10)
-    @test_throws ArgumentError measure!(s_trap_chin, canonical_moves(s_trap_chin), (dE_cv,); steps = 10)
     @test_throws ArgumentError measure!(s_trap_n1, canonical_moves(s_trap_n1), (dpd,); steps = 10)
     @test_throws ArgumentError measure!(s_trap_1d, canonical_moves(s_trap_1d), (ParameterDerivative(s_a, RotationalSuperfluidFraction(s_a; rmax = 4.0); parameter = Parameter.Potential),); steps = 10)
 

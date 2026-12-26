@@ -152,7 +152,9 @@ primitive action: exact energy, mean square separation per slice and probability
 exchanged permutation. The pair is one point (x₁, x₂) of a two-dimensional torus with the
 potential V(x₁) + V(x₂) + U(x₁ - x₂). For bosons the path may also close onto the swapped
 point, which adds Tr(S T^M) with S the exchange of the two coordinates; S commutes with T
-because that potential is symmetric. U of the minimum image has a cusp at r = L/2, through
+because that potential is symmetric. For a pair action that is not primitive, and for the
+grand-canonical weights, use `pair_ring_reference` of pair_reference.jl; this function keeps the
+external potential `V` and the winding. U of the minimum image has a cusp at r = L/2, through
 which the grid sums converge as h² only; the result is extrapolated in h² from grids of `n`
 and `3n/2` points per coordinate (for κr²/2 on L = 2 at τ = 1/4, n = 32 is then within 1e-7).
 """
@@ -343,4 +345,35 @@ function grand_canonical_winding_profile(V, L, λ, β, M, μ, capacity, nbins; n
         fraction = sum(w) / sum(e[m] * m * Z[m + 1] for m in 1:capacity),
         profile = bin_average(w, nbins) ./ bin_average(ρ, nbins),
     )
+end
+
+"""
+    pair_ring_lnz(bead, L, λ, τ, M; n, bosons) -> Float64
+
+Exact finite-M ln Z of two particles on a ring of side `L` whose action has the slice
+potential `bead(j, r)` = τ W_j(r), the term of slice j ∈ 1:M at the minimum-image separation `r`
+(the same function for both particles through their separation, so that the weight of a path
+is Π_j ρ_T(x_j, x_{j+1}) e^{-bead(j, r_j)}). Bosons add the path that closes onto the
+exchanged point, Tr(S Π_j K D_j). The grid sums are extrapolated in h² from `n` and `3n/2`
+points per coordinate, as in `pair_on_ring`. The pressure of the pair is (1/β) ∂_L ln Z.
+"""
+function pair_ring_lnz(bead, L, λ, τ, M; n, bosons::Bool)
+    iseven(n) || throw(ArgumentError("n must be even"))
+    coarse, fine = pair_ring_lnz_grid(bead, L, λ, τ, M, n, bosons), pair_ring_lnz_grid(bead, L, λ, τ, M, 3n ÷ 2, bosons)
+    return (9fine - 4coarse) / 5
+end
+
+function pair_ring_lnz_grid(bead, L, λ, τ, M, n, bosons)
+    x = grid_axis(L, n)
+    k = link_sum(X -> 1.0, L, λ, τ, n)
+    K = kron(k, k)
+    separation = [ring_separation(a - b, L) for b in x for a in x]
+    P = Matrix{Float64}(I, n^2, n^2)
+    for j in 1:M
+        P = P * (K .* exp.(-bead.(j, separation))')
+    end
+    swap = vec(permutedims(reshape(1:(n^2), n, n)))
+    Z = tr(P)
+    bosons && (Z += sum(P[swap[i], i] for i in 1:(n^2)))
+    return log(Z)
 end
