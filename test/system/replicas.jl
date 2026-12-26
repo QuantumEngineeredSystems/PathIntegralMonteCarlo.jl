@@ -120,7 +120,7 @@ end
 @testset "Pooling accumulators" begin
     series(seed, n; offset = 0.0) = (rng = Xoshiro(seed); [offset + sin(k / 7) + randn(rng) for k in 1:n])
     function binning(seed, n; offset = 0.0)
-        acc = BinningAccumulator()
+        acc = BinningAccumulator(; stream = seed)
         foreach(x -> push!(acc, x), series(seed, n; offset))
         return acc
     end
@@ -147,7 +147,7 @@ end
     @test replica_error(left) ≈ sqrt(sum(abs2, means .- sum(means) / 4) / 3 / 4) rtol = 1.0e-10
 
     # ratios
-    ratio(seed, n) = (acc = RatioAccumulator(); rng = Xoshiro(seed); foreach(_ -> push!(acc, 1 + randn(rng), 2 + 0.1 * randn(rng)), 1:n); acc)
+    ratio(seed, n) = (acc = RatioAccumulator(; stream = seed); rng = Xoshiro(seed); foreach(_ -> push!(acc, 1 + randn(rng), 2 + 0.1 * randn(rng)), 1:n); acc)
     r1, r2, r3 = ratio(1, 4_000), ratio(2, 4_000), ratio(3, 4_000)
     @test isequal(estimate(pool!(RatioAccumulator(), r1)), estimate(r1))
     p = pool!(pool!(RatioAccumulator(), r1), pool!(ratio(2, 4_000), ratio(3, 4_000)))
@@ -211,6 +211,37 @@ end
     # a chain is told by its replica: replicas that are not in the first positions still go on with their own
     one, three = calls_of(SerialEx(), (1_000, 2_000); count = 3), calls_of(SerialEx(), (3_000,); count = 3)
     @test isequal(estimate(one[1]), estimate(three[1]))
+end
+
+# A chain is told by its stream, not by its place: the batches of a further `offset` are new chains in whatever order they
+# come, the same replicas measured twice are one set of chains, and a system measured into a pool is a chain of its own.
+@testset "A chain is told by its stream" begin
+    s = pair(23)
+    batch(offset) = (r = Replicas(s, PAIR_MOVES; count = 2, offset); thermalise!(r; steps = 2_000, executor = SerialEx()); r)
+    forward, backward = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
+    foreach(offset -> measure!(batch(offset), forward; steps = 3_000, executor = SerialEx()), (0, 2))
+    foreach(offset -> measure!(batch(offset), backward; steps = 3_000, executor = SerialEx()), (2, 0))
+    @test sample_count(forward[1]) == sample_count(backward[1]) == 4 * 300
+    @test estimate(forward[1]).mean ≈ estimate(backward[1]).mean rtol = 1.0e-12
+    @test replica_error(forward[1]) ≈ replica_error(backward[1]) rtol = 1.0e-10
+    # copies of the same replicas from the same start: the same chains, which `pool!` refuses to count twice
+    twice = (ThermodynamicEnergy(s),)
+    measure!(batch(0), twice; steps = 3_000, executor = SerialEx())
+    @test_throws ArgumentError pool!(twice, forward)
+    # a system measured in two calls into the pool is one more chain, as the same system pooled after one call
+    function lone()
+        one, moves = pair(77), (Displace(1.0), Reshape(5), Permute(5))
+        thermalise!(one, moves; steps = 2_000)
+        return one, moves
+    end
+    one, moves = lone()
+    foreach(_ -> measure!(one, moves, forward; steps = 3_000, every = 10), 1:2)
+    alone = (ThermodynamicEnergy(s),)
+    measure!(lone()..., alone; steps = 6_000, every = 10)
+    pool!(backward, alone)
+    @test sample_count(forward[1]) == sample_count(backward[1]) == 4 * 300 + 600
+    @test estimate(forward[1]).mean ≈ estimate(backward[1]).mean rtol = 1.0e-12
+    @test replica_error(forward[1]) ≈ replica_error(backward[1]) rtol = 1.0e-10
 end
 
 # A replica given no steps leaves its chain without samples. Such a chain is not a chain: `estimate` and `replica_error` are

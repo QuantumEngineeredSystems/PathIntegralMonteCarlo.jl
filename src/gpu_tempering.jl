@@ -236,10 +236,9 @@ function run_tempering!(
     )
     host = tempering_chains(tb, observables, executor)
     K = length(tb.betas)
-    # the chain of ladder l at temperature k goes on with chain l of the observables of that temperature
+    # the chain of ladder l at temperature k goes on with the chain of its stream in the observables of that temperature
     for c in 1:nchains(host)
-        k, l = mod1(c, K), cld(c, K)
-        isempty(per_temp) || load_chains!(chain_observables(host, c), per_temp[k], l, 1)
+        isempty(per_temp) || load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (rng_seed(tb.systems[c]),))
     end
     b = to_device(executor, host)
     ts = to_device(executor, tempering_state(tb))
@@ -356,7 +355,7 @@ function measure!(
     K = length(tb.betas)
     for k in 1:K, l in 1:(tb.ladders)
         c = (l - 1) * K + k
-        store_chains!(observables_per_temp[k], l, chain_observables(h, c), 1)
+        store_chains!(observables_per_temp[k], chain_observables(h, c))
     end
     return nothing
 end

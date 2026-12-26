@@ -42,7 +42,7 @@ Rubin) does.
   are not split into three: each flags an error the chains do not support, the remedy (longer or more chains, a longer thermalisation) is the same, and the docstring states
   what the field is the maximum of, so a field per test would widen the result without changing what a user does with it.
 - **Deleted:** `replica_excess`, `REFERENCE_RESOLUTION`, `mean_inefficiency`, `chain_inefficiency`, `chain_block_variance`, and the pooled `blocked_error(..., R)` argument.
-- The chain stride is 5·40 + 2 numbers; state files and the MPI gather carry `first_blocks` through the one serialisation, and `STATE_VERSION` is 4.
+- The chain stride is 5·40 + 2 numbers, and every chain also has its stream, two words in `streams` (ADR 0139); state files and the MPI gather carry `first_blocks` and the streams through the one serialisation, and `STATE_VERSION` is 5.
 
 ## Not adopted
 
