@@ -810,7 +810,7 @@ end
 
 """∂/∂τ of [`slice_pair_action`](@ref) for [`ThermodynamicEnergy`](@ref)."""
 @inline function slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int)
-    return sum_terms(U -> slice_term_pair_action_derivative(s, U, rr, rr′, dd, j), s.interaction)
+    return slice_term_pair_action_derivative(s, first(interaction_terms(s.interaction)), rr, rr′, dd, j)
 end
 @inline function slice_term_pair_action_derivative(s::System, U::AbstractInteraction, rr::Float64, rr′::Float64, dd::Float64, j::Int)
     if s.action isa Chin && coupled_forces(s.action, U)
