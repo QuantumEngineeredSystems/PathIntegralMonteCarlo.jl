@@ -276,9 +276,18 @@ pool_of(xs) = foldl((p, x) -> pool!(p, binned(x)), xs; init = Binning())
         @test (drift > mixing) == drift_decides
         @test e.slow_excess ≈ max(drift, mixing) rtol = 1.0e-8
     end
-    # chains that do not scatter have no t: identical steps are `Inf`, no step is 0
+    # chains that do not scatter have no t: identical steps are `Inf`, also beside a chain shorter than two blocks of the
+    # longest level read, which that level leaves out; no step is 0
     @test estimate(pool_of(fill(period2([0.0, 0.5]), 4))).slow_excess == Inf
+    @test estimate(pool_of([fill(period2([0.0, 0.5]), 4); [period2([0.0, 0.25])[1:1_500]]])).slow_excess == Inf
     @test estimate(pool_of(fill(period2([0.0, 0.0]), 4))).slow_excess == 0
+    # the levels are those of the chains that carry the weight, not of the longest chain: beside one chain of 6000 samples,
+    # four of 2048 whose halves agree and whose first quarters do not
+    xs = [[[(-1.0)^i for i in 1:6_000]]; [period2([a[c], -a[c], 0, 0]) for c in 1:4]]
+    e = estimate(pool_of(xs))
+    @test e.chains == drift_by_definition(xs)[2] == 5
+    @test e.slow_excess ≈ max(drift_by_definition(xs)[1], mixing_by_definition(xs)) rtol = 1.0e-8
+    @test e.slow_excess > 0
     # a drift test that cannot read 4 chains does not run, and the coarse levels of the pooled blocks are tested instead:
     # 3 chains with a step, alone and with a fourth chain of one sample
     three = [period2([0.0, a[c]]) for c in 1:3]
