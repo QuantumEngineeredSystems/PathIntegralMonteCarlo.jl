@@ -745,8 +745,11 @@ The boundary term is measured, for `HarmonicInteraction` (no cutoff) with `Takah
 | `Primitive`, 4, 1, 4 | `(+2.8 +- 2.0)e-5` |
 | `Primitive`, 3, 0.3, 4 | `(+2.6 +- 4.2)e-5` |
 | `Primitive`, 4, 0.3, 4 | `(+6.2 +- 4.0)e-5` |
+| `Primitive`, 4, 1, 4, 84 chains, `1.6e10` samples | `(+0.43 +- 0.57)e-5` |
+| `Primitive`, 4, 2, 4, 85 chains, `1.6e10` samples | `(+0.07 +- 0.62)e-5` |
+| `Primitive`, shifted-force `rmax < L/2` of the same `kappa = 1`, 4, 4, 42 chains, `6.6e9` samples (control) | `(+2.4 +- 2.9)e-5` |
 
-Hence the estimator is exact, by the derivation, for `Primitive` with any primitive pair potential (the pair weight at the minimum image is continuous, its gradient jumps, and the centroid flow of a primitive action has no `|F|^2` term; measured below `1.5e-4` at four link widths), and for coupled pair forces with a pair potential that vanishes continuously below `L/2` (no pair crosses `L/2` in range).
+Hence the estimator is exact, by the derivation, for `Primitive` with any primitive pair potential (the pair weight at the minimum image is continuous, its gradient jumps, and the centroid flow of a primitive action has no `|F|^2` term; measured at four link widths: the five first rows, all positive with a weighted mean of `+2.6e-5` at `2.6` standard errors, were a fluctuation, since the two strongest cases at sixteen times the statistics give `(+0.43 +- 0.57)e-5` and `(+0.07 +- 0.62)e-5`, chi-squared per chain 0.88 and 0.95, below `1.6e-5` at two standard errors; the per-configuration check at a pair separation of `0.485 L` and `0.495 L` agrees with the enumeration over the images to `1e-7`, the weight of the images beyond `n = +-1` that it leaves out), and for coupled pair forces with a pair potential that vanishes continuously below `L/2` (no pair crosses `L/2` in range).
 In the remaining case, a periodic box with coupled pair forces and an interaction that does not vanish before `L/2`, the package admits `L >= 8 sqrt(2 lambda tau)`, where the measured difference is below `4e-5`, and refuses below it, whatever `N`.
 (`N = 2` is clean at four link widths, as `|F_p|^2` is continuous there when the force on one particle is minus the force on the other; the grand canonical ensemble makes `N` a runtime value, so the rule does not use it.)
 A trap in a box of `L = 200` is admitted all the same, being far above eight link widths.

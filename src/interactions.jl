@@ -195,7 +195,10 @@ pair_action_mixed_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) =
     pair_gradient_parameter_derivative(U::AbstractInteraction, rr) -> Float64
 
 Derivative ∂_θ of [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient)`(U, rr)` for a primitive pair
-potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`.
+potential under [`TakahashiImada`](@ref) or [`Chin`](@ref). Default `0.0`, for a gradient that does
+not depend on the parameter. For a [`ScaledInteraction`](@ref) the parameter is the scale and the
+derivative is the gradient of the inner interaction, so an inner interaction without a gradient
+(`has_gradient` false) throws an `ArgumentError`.
 """
 pair_gradient_parameter_derivative(U::AbstractInteraction, rr) =
     has_strength_parameter(U) && has_gradient(U) ? pair_gradient_parameter_derivative(strength_family(U), rr) : 0.0
@@ -1546,8 +1549,10 @@ end
 @inline pair_action_mixed_derivative(S::ScaledInteraction, rr, rr′, dd, τ, λ) =
     pair_action_derivative(S.interaction, rr, rr′, dd, τ, λ)
 
-@inline pair_gradient_parameter_derivative(S::ScaledInteraction, rr) =
-    has_gradient(S.interaction) ? pair_gradient(S.interaction, rr) : 0.0
+@inline function pair_gradient_parameter_derivative(S::ScaledInteraction, rr)
+    has_gradient(S.interaction) || throw(ArgumentError("pair_gradient_parameter_derivative of a ScaledInteraction needs an inner interaction with has_gradient == true, got $(typeof(S.interaction))"))
+    return pair_gradient(S.interaction, rr)
+end
 
 @inline pair_hessian_parameter_derivative(S::ScaledInteraction, rr) =
     pair_hessian(S.interaction, rr)
