@@ -1,7 +1,9 @@
 # The Monte Carlo driver: move selection, observable scheduling and the public entry points.
 # It depends on moves.jl and observables.jl and nothing depends on it.
 
-@inline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Solo)
+# A compilation boundary per move: the step of one move is compiled once per system and shared by
+# every tuple that holds that move, so that a tuple of moves costs a chain of calls.
+@noinline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Solo)
     is_applicable(move, sector(s)) || return nothing
     record!(move.stats, attempt!(move, s, ctx))
     tune && tune!(move, s)
@@ -87,10 +89,18 @@ end
 # It makes no check and allocates nothing; the host loop of the chains of a batch runs this loop.
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
     for step in 1:steps
-        select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
-        refit_cells!(s)
+        advance!(s, moves, cumulative, tune)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
+    return nothing
+end
+
+# One step of `sweep!`. It is a compilation boundary: the moves of one tuple are compiled once
+# per system and shared by every loop over that tuple, whatever the observables and whichever
+# of `thermalise!`, its probe and `measure!` runs it, and the loop itself is a few calls.
+@noinline function advance!(s::System, moves::Tuple, cumulative::Tuple, tune::Bool)
+    select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
+    refit_cells!(s)
     return nothing
 end
 
