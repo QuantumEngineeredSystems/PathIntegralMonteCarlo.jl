@@ -33,12 +33,15 @@ function SwapStatistics(K::Int, L::Int)
     return reset_statistics!(st)
 end
 
-Base.copy(st::SwapStatistics) = SwapStatistics(map(copy, Tuple(getfield(st, f) for f in fieldnames(SwapStatistics)))...)
+Base.copy(st::SwapStatistics) = SwapStatistics(copy(st.attempts), copy(st.accepts), copy(st.probability), copy(st.direction), copy(st.walker), copy(st.trips))
 
 function Base.copyto!(dst::SwapStatistics, src::SwapStatistics)
-    for f in fieldnames(SwapStatistics)
-        copyto!(getfield(dst, f), getfield(src, f))
-    end
+    copyto!(dst.attempts, src.attempts)
+    copyto!(dst.accepts, src.accepts)
+    copyto!(dst.probability, src.probability)
+    copyto!(dst.direction, src.direction)
+    copyto!(dst.walker, src.walker)
+    copyto!(dst.trips, src.trips)
     return dst
 end
 
