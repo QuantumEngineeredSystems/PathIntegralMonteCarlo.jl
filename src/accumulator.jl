@@ -6,8 +6,7 @@ const MIN_BLOCKS = 32
 const MIN_EFFECTIVE_SAMPLES = 200
 const MAX_EXCESS = 2.5
 const MIN_REPLICAS = 4
-# The longest block of the reference of the between-chain test over the largest inefficiency of a chain, at least.
-const REFERENCE_RESOLUTION = 8.0
+const DRIFT_LEVELS = 2
 
 """
     BinningAccumulator()
@@ -34,15 +33,18 @@ struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
     pending::V
     # TOTAL: the sum of all samples; SHIFT: the first sample
     sums::V
+    # The means (about SHIFT) of the first block of every level, then of the second: a chain that is stationary has the same
+    # expectation for both, which the chains of a pool are tested for (`estimate`).
+    blocks::V
     # The chains 2, 3, ... of a pool, CHAIN_STRIDE numbers each: the deviations, squares, counts and pending of every
     # level, then TOTAL and SHIFT, as for the first chain above.
     chains::V
 end
 
 const TOTAL, SHIFT = 1, 2
-const CHAIN_STRIDE = 4 * NLEVELS + 2
+const CHAIN_STRIDE = 6 * NLEVELS + 2
 
-BinningAccumulator() = BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(2), zeros(0))
+BinningAccumulator() = BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(2), zeros(2 * NLEVELS), zeros(0))
 
 """The type of `BinningAccumulator()`, which holds its levels in arrays of its own."""
 const OwnBinningAccumulator = BinningAccumulator{Vector{Float64}, Vector{Int}}
@@ -53,12 +55,14 @@ function Base.push!(acc::BinningAccumulator, x::Float64)
     shift = acc.sums[SHIFT]
     level = 1
     # bounds: every vector holds the levels of `counts`: the constructor gives the four of
-    # them NLEVELS entries, a batch of chains its own equal number, and level <= that number
+    # them NLEVELS entries (`blocks` twice that), a batch of chains its own equal number, and level <= that number
     @inbounds while level <= length(acc.counts)
         y = x - shift
         acc.deviations[level] += y
         acc.squares[level] += y * y
         acc.counts[level] += 1
+        # the first two blocks of a level stay
+        acc.counts[level] <= 2 && (acc.blocks[(acc.counts[level] - 1) * length(acc.counts) + level] = y)
         if iseven(acc.counts[level])
             x = (acc.pending[level] + x) / 2   # completes a block of the next level
             level += 1
@@ -74,18 +78,19 @@ end
 nchains(acc::BinningAccumulator) = 1 + length(acc.chains) ÷ CHAIN_STRIDE
 
 # Field `field` (0 deviations, 1 squares, 2 counts, 3 pending) of level `l` of chain `i`, and its sums.
-const DEVIATIONS, SQUARES, COUNTS, PENDING = 0, 1, 2, 3
+const DEVIATIONS, SQUARES, COUNTS, PENDING, FIRST, SECOND = 0, 1, 2, 3, 4, 5
 function chain_level(acc::BinningAccumulator, i::Int, field::Int, l::Int)
     if i == 1
         field == DEVIATIONS && return acc.deviations[l]
         field == SQUARES && return acc.squares[l]
         field == COUNTS && return Float64(acc.counts[l])
-        return acc.pending[l]
+        field == PENDING && return acc.pending[l]
+        return acc.blocks[(field - FIRST) * NLEVELS + l]
     end
     return acc.chains[(i - 2) * CHAIN_STRIDE + field * NLEVELS + l]
 end
 chain_sum(acc::BinningAccumulator, i::Int, which::Int) =
-    i == 1 ? acc.sums[which] : acc.chains[(i - 2) * CHAIN_STRIDE + 4 * NLEVELS + which]
+    i == 1 ? acc.sums[which] : acc.chains[(i - 2) * CHAIN_STRIDE + 6 * NLEVELS + which]
 chain_samples(acc::BinningAccumulator, i::Int) = Int(chain_level(acc, i, COUNTS, 1))
 
 function set_chain_level!(acc::BinningAccumulator, i::Int, field::Int, l::Int, x::Float64)
@@ -93,12 +98,13 @@ function set_chain_level!(acc::BinningAccumulator, i::Int, field::Int, l::Int, x
         field == DEVIATIONS && return acc.deviations[l] = x
         field == SQUARES && return acc.squares[l] = x
         field == COUNTS && return acc.counts[l] = Int(x)
-        return acc.pending[l] = x
+        field == PENDING && return acc.pending[l] = x
+        return acc.blocks[(field - FIRST) * NLEVELS + l] = x
     end
     return acc.chains[(i - 2) * CHAIN_STRIDE + field * NLEVELS + l] = x
 end
 set_chain_sum!(acc::BinningAccumulator, i::Int, which::Int, x::Float64) =
-    i == 1 ? (acc.sums[which] = x) : (acc.chains[(i - 2) * CHAIN_STRIDE + 4 * NLEVELS + which] = x)
+    i == 1 ? (acc.sums[which] = x) : (acc.chains[(i - 2) * CHAIN_STRIDE + 6 * NLEVELS + which] = x)
 
 # Make room for the chains up to `i`, empty.
 function reserve_chains!(acc::BinningAccumulator, i::Int)
@@ -118,7 +124,7 @@ function copy_chain!(dest::BinningAccumulator, i::Int, src::BinningAccumulator, 
     n = held ? chain_samples(src, j) : 0
     # the levels above the longest of the two chains are empty in both
     top = max(Base.top_set_bit(n), Base.top_set_bit(chain_samples(dest, i)))
-    for field in 0:3, l in 1:top
+    for field in DEVIATIONS:SECOND, l in 1:top
         set_chain_level!(dest, i, field, l, held ? chain_level(src, j, field, l) : 0.0)
     end
     for which in (TOTAL, SHIFT)
@@ -157,6 +163,7 @@ function Base.empty!(acc::BinningAccumulator)
     fill!(acc.counts, 0)
     fill!(acc.pending, 0.0)
     fill!(acc.sums, 0.0)
+    fill!(acc.blocks, 0.0)
     isempty(acc.chains) || empty!(acc.chains)
     return acc
 end
@@ -397,74 +404,67 @@ function estimate(acc::BinningAccumulator)
     pooled = pooled_levels(acc)
     R, T = chain_spread(acc)
     variance = level -> block_variance(pooled, level)
-    return (; mean = pooled.total / n, tested(variance, pooled.counts, R, T, () -> mean_inefficiency(acc))...)
+    drift = () -> drift_excess((i, l) -> chain_level(acc, i, FIRST, l) - chain_level(acc, i, SECOND, l), (i, l) -> chain_level(acc, i, COUNTS, l) >= 2, i -> chain_samples(acc, i), nchains(acc))
+    return (; mean = pooled.total / n, tested(variance, pooled.counts, R, T, drift)...)
 end
 
-# The unbiased variance of the block means of `level` of chain `i`.
-function chain_block_variance(acc::BinningAccumulator, i::Int, level::Int)
-    k = chain_level(acc, i, COUNTS, level)
-    μ = chain_level(acc, i, DEVIATIONS, level) / k
-    return max(chain_level(acc, i, SQUARES, level) / k - μ^2, 0.0) * k / (k - 1)
-end
+# Normal score of Student's t with `ν` degrees of freedom: z with z² = (ν - 1/2) ln(1 + t²/ν), within 3 % of the normal
+# quantile with the same two-sided tail from ν = 3.
+student_score(t::Float64, ν::Int) = sqrt((ν - 0.5) * log1p(t^2 / ν))
 
-# The statistical inefficiency n/n_eff of one chain of `samples` from its own blocks, given `variance(level)` and the
-# number of blocks `count(level)`: 1 for a chain without fluctuations, and `Inf` for a chain too short to have a variance.
-function chain_inefficiency(variance::F, count::G, samples::Int) where {F, G}
-    samples > 1 || return Inf
-    v₁ = variance(1)
-    squared = v₁ / samples
-    for level in 2:NLEVELS
-        count(level) >= MIN_BLOCKS || break
-        squared = max(squared, variance(level) * 2.0^(level - 1) / samples)
+# The drift of a pool of independent chains: at level `l` the chains that hold two blocks have the difference
+# `difference(i, l)` between their first and second block means, which for stationary independent chains of one
+# distribution are independent with mean 0, whatever the correlation time. Their mean over its standard error from their scatter is
+# Student's t with R_l - 1 degrees of freedom, scored by `student_score`; the result is the largest score over the levels
+# with at least `MIN_REPLICAS` such chains.
+function drift_excess(difference::F, holds::G, samples::S, nchains::Int) where {F, G, S}
+    excess = 0.0
+    tested = 0
+    top = 0
+    for i in 1:nchains
+        top = max(top, Base.top_set_bit(samples(i)) - 1)
     end
-    return squared > 0 ? samples * squared / v₁ : 1.0
+    for level in top:-1:1
+        tested < DRIFT_LEVELS || break
+        R, mean, M2 = 0, 0.0, 0.0
+        for i in 1:nchains
+            holds(i, level) || continue
+            d = difference(i, level)
+            R += 1
+            δ = d - mean
+            mean += δ / R
+            M2 += δ * (d - mean)
+        end
+        R >= MIN_REPLICAS || continue
+        tested += 1
+        score = M2 > 0 ? student_score(mean / sqrt(M2 / ((R - 1) * R)), R - 1) : (mean == 0 ? 0.0 : Inf)
+        excess = max(excess, score)
+    end
+    return excess
 end
 
-# The mean over the chains of `acc` that hold samples of their inefficiency: not the largest, which grows with the number of
-# chains, since each is read from its own blocks with a noise.
-function mean_inefficiency(acc::BinningAccumulator)
-    total, R = 0.0, 0
-    for i in 1:nchains(acc)
-        n = chain_samples(acc, i)
-        n > 0 || continue
-        total += chain_inefficiency(level -> chain_block_variance(acc, i, level), level -> Int(chain_level(acc, i, COUNTS, level)), n)
-        R += 1
-    end
-    return total / R
-end
 
 # The estimate of a series of `N = counts[1]` samples pooled from `R` independent chains whose means have the spread
-# `T` (`chain_spread`) and the mean inefficiency of a chain `inefficiency()`, from the unbiased variance
-# `variance(level)` of its block means at each level, as the named tuple
-# `(; error, effective_samples, slow_excess, chains, replica_excess, plateau)` (see `estimate`).
-function tested(variance::F, counts::NTuple{NLEVELS, Int}, R::Int, T::Float64, inefficiency::G) where {F, G}
-    be = blocked_error(variance, counts, max(R, 1))
+# `T` (`chain_spread`), from the unbiased variance `variance(level)` of its block means at each level, as the named tuple
+# `(; error, effective_samples, slow_excess, chains, plateau)` (see `estimate`). With R ≥ MIN_REPLICAS chains the error is at least the
+# spread of the chain means and the slow test is `drift()`, with fewer the blocks of the levels are tested.
+function tested(variance::F, counts::NTuple{NLEVELS, Int}, R::Int, T::Float64, drift::G) where {F, G}
+    pooled = R >= MIN_REPLICAS
+    be = blocked_error(variance, counts, pooled ? 1 : max(R, 1))
     err, effective_samples = be.error, be.effective_samples
-    chains, replica_excess = 0, 0.0
-    if R >= MIN_REPLICAS
-        N = counts[1]
-        reference, longest, ran = 0.0, 0, false
-        for level in 1:length(counts)
-            k = counts[level]
-            k >= MIN_BLOCKS * R || break
-            within = max((k - 1) * variance(level) - k * T / N, 0.0) / (k - R)
-            reference = max(reference, 2.0^(level - 1) * within)
-            longest = level
-            ran = true
+    slow_excess = be.slow_excess
+    chains = 0
+    if pooled
+        chains = R
+        spread = sqrt(T / ((R - 1) * counts[1]))
+        if spread > err
+            effective_samples *= (err / spread)^2
+            err = spread
         end
-        # the reference must rest on blocks much longer than the autocorrelation of any chain
-        if ran && 2.0^(longest - 1) >= REFERENCE_RESOLUTION * inefficiency()
-            chains = R
-            replica_excess = reference > 0 ? max(0.0, chi_score(T / ((R - 1) * reference), R - 1)) : (T > 0 ? Inf : 0.0)
-            spread = sqrt(T / ((R - 1) * N))
-            if replica_excess > MAX_EXCESS && spread > err
-                effective_samples *= (err / spread)^2
-                err = spread
-            end
-        end
+        slow_excess = drift()
     end
-    plateau = effective_samples >= MIN_EFFECTIVE_SAMPLES && be.slow_excess <= MAX_EXCESS && replica_excess <= MAX_EXCESS
-    return (; error = err, effective_samples, be.slow_excess, chains, replica_excess, plateau)
+    plateau = effective_samples >= MIN_EFFECTIVE_SAMPLES && slow_excess <= MAX_EXCESS
+    return (; error = err, effective_samples, slow_excess, chains, plateau)
 end
 
 # See `tested`. The degrees of freedom of a level are capped at 31, those of a level of a single chain (see `estimate`).
@@ -581,22 +581,10 @@ function delta_method(g::G, acc::RatioAccumulator) where {G}
     value, ca, cb, d = g(pn.total / n, pd.total / n)
     variance = level -> combine_variances(block_variance(pn, level), block_variance(pd, level), block_variance(ps, level), ca, cb) / d^2
     R, T = ratio_spread(acc, ca, cb, d)
-    return (; mean = value, tested(variance, pn.counts, R, T, () -> mean_inefficiency(acc, ca, cb, d))...)
-end
-
-# As for a `BinningAccumulator`, of the linearised series (ca·a + cb·b)/d.
-function mean_inefficiency(acc::RatioAccumulator, ca::Float64, cb::Float64, d::Float64)
-    total, R = 0.0, 0
-    for i in 1:nchains(acc.numerator)
-        n = chain_samples(acc.numerator, i)
-        n > 0 || continue
-        variance = level -> combine_variances(
-            chain_block_variance(acc.numerator, i, level), chain_block_variance(acc.denominator, i, level), chain_block_variance(acc.sum, i, level), ca, cb,
-        ) / d^2
-        total += chain_inefficiency(variance, level -> Int(chain_level(acc.numerator, i, COUNTS, level)), n)
-        R += 1
-    end
-    return total / R
+    difference(i, l) = (ca * (chain_level(acc.numerator, i, FIRST, l) - chain_level(acc.numerator, i, SECOND, l)) +
+        cb * (chain_level(acc.denominator, i, FIRST, l) - chain_level(acc.denominator, i, SECOND, l))) / d
+    drift = () -> drift_excess(difference, (i, l) -> chain_level(acc.numerator, i, COUNTS, l) >= 2, i -> chain_samples(acc.numerator, i), nchains(acc.numerator))
+    return (; mean = value, tested(variance, pn.counts, R, T, drift)...)
 end
 
 combine_variances(va::Float64, vb::Float64, vsum::Float64, ca::Float64, cb::Float64) =
