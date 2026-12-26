@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(2)
+const STATE_VERSION = UInt32(3)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -489,6 +489,7 @@ function write_binning(io::IO, acc::BinningAccumulator)
     write_scalar(io, Int64(acc.sums[PARTS]))
     write_scalar(io, acc.sums[PART_DEVIATIONS])
     write_scalar(io, acc.sums[PART_SQUARES])
+    write_scalar(io, acc.sums[PART_ERRORS])
     return nothing
 end
 
@@ -515,6 +516,7 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     parts >= 0 || throw(ArgumentError("negative part count $parts in BinningAccumulator"))
     part_deviations = read_scalar(io, Float64)
     part_squares = read_scalar(io, Float64)
+    part_errors = read_scalar(io, Float64)
     copyto!(acc.deviations, deviations)
     copyto!(acc.squares, squares)
     copyto!(acc.counts, counts)
@@ -524,6 +526,7 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     acc.sums[PARTS] = Float64(parts)
     acc.sums[PART_DEVIATIONS] = part_deviations
     acc.sums[PART_SQUARES] = part_squares
+    acc.sums[PART_ERRORS] = part_errors
     return acc
 end
 

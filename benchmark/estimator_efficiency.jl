@@ -210,7 +210,7 @@ const CASES = (
 
 function converged(obs, percent::Float64)
     e = estimate(obs)
-    return e.error < percent / 100 * abs(e.mean) && e.converged
+    return e.error < percent / 100 * abs(e.mean) && e.plateau
 end
 
 function steps_to_target(start, est_type, percent::Float64)

@@ -309,7 +309,7 @@ Notable physical cases:
   ∂F/∂depth (exact under [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref));
 - `GrandCanonical(μ)` with `Parameter.ChemicalPotential`: ∂Ω/∂μ = -⟨N⟩.
 
-`estimate(d)` returns `(; mean, error, effective_samples, slow_excess, converged)` via [`BinningAccumulator`](@ref).
+`estimate(d)` returns `(; mean, error, effective_samples, slow_excess, replica_excess, plateau)` via [`BinningAccumulator`](@ref).
 Throws an `ArgumentError` at construction if `s` does not support `parameter`.
 """
 struct FreeEnergyDerivative{A <: BinningAccumulator}

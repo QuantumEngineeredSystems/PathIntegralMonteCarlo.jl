@@ -1,9 +1,11 @@
 const NLEVELS = 40
 # Fewest blocks a level needs for its standard error to count in the estimate.
 const MIN_BLOCKS = 32
-# Fewest effective samples, and largest slow-mode excess, of a converged estimate (`estimate`).
+# Fewest effective samples, and largest excess of the coarse levels and of the chain means, of
+# an estimate on its plateau (`estimate`), and fewest pooled chains the means of which are tested.
 const MIN_EFFECTIVE_SAMPLES = 200
-const MAX_SLOW_EXCESS = 2.5
+const MAX_EXCESS = 2.5
+const MIN_REPLICAS = 4
 
 """
     BinningAccumulator()
@@ -27,13 +29,14 @@ struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
     pending::V
     # TOTAL: the sum of all samples; SHIFT: the first sample; PARTS, PART_DEVIATIONS and PART_SQUARES: the
     # pooled parts, how many (zero for an accumulator pushed to directly) and the sum and sum of squares of
-    # their means from SHIFT (`part_moments`)
+    # their means from SHIFT (`part_moments`); PART_ERRORS: the sum of the squared blocked errors of the parts
+    # (`part_errors`)
     sums::V
 end
 
-const TOTAL, SHIFT, PARTS, PART_DEVIATIONS, PART_SQUARES = 1, 2, 3, 4, 5
+const TOTAL, SHIFT, PARTS, PART_DEVIATIONS, PART_SQUARES, PART_ERRORS = 1, 2, 3, 4, 5, 6
 
-BinningAccumulator() = BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(5))
+BinningAccumulator() = BinningAccumulator(zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(6))
 
 """The type of `BinningAccumulator()`, which holds its levels in arrays of its own."""
 const OwnBinningAccumulator = BinningAccumulator{Vector{Float64}, Vector{Int}}
@@ -93,6 +96,16 @@ function part_moments(acc::BinningAccumulator)
     return 1, m, m^2
 end
 
+# Number of parts and the sum of the squared blocked errors of their means. A part with fewer than
+# two samples has no error, which counts as infinite: it never makes the means look too spread.
+function part_errors(acc::BinningAccumulator)
+    acc.sums[PARTS] > 0 && return Int(acc.sums[PARTS]), acc.sums[PART_ERRORS]
+    n = acc.counts[1]
+    n == 0 && return 0, 0.0
+    n == 1 && return 1, Inf
+    return 1, blocked_error(level -> block_variance(acc, level), acc.counts).error^2
+end
+
 """
     pool!(dest, src)
 
@@ -125,6 +138,7 @@ function pool!(dest::BinningAccumulator, src::BinningAccumulator)
     end
     parts_d, deviations_d, squares_d = part_moments(dest)
     parts_s, deviations_s, squares_s = part_moments(src)
+    errors = part_errors(dest)[2] + part_errors(src)[2]
     deviations_s, squares_s = reshift(parts_s, deviations_s, squares_s, src.sums[SHIFT], dest.sums[SHIFT])
     # bounds: the only constructor gives every vector NLEVELS entries
     @inbounds for level in 1:NLEVELS
@@ -138,6 +152,7 @@ function pool!(dest::BinningAccumulator, src::BinningAccumulator)
     dest.sums[PARTS] = parts_d + parts_s
     dest.sums[PART_DEVIATIONS] = deviations_d + deviations_s
     dest.sums[PART_SQUARES] = squares_d + squares_s
+    dest.sums[PART_ERRORS] = errors
     return dest
 end
 
@@ -218,43 +233,76 @@ function estimate(acc::BinningAccumulator)
     n = acc.counts[1]
     n > 1 || throw(ArgumentError("need at least two samples, have $n"))
     variance = level -> block_variance(acc, level)
-    return (; mean = acc.sums[TOTAL] / n, blocked_error(variance, acc.counts)...)
+    parts = part_moments(acc)[1]
+    replicas, errors = parts >= MIN_REPLICAS ? (replica_variance(acc)[1], part_errors(acc)[2] / parts) : (0.0, 0.0)
+    return (; mean = acc.sums[TOTAL] / n, with_replicas(blocked_error(variance, acc.counts, max(parts, 1)), replicas, errors, parts)...)
 end
 
 """
-Standard error of the mean, effective sample size, slow-mode excess and convergence of a
-series of `n = counts[1]` samples, from the unbiased variance `variance(level)` of its block
-means at each level, as the named tuple `(; error, effective_samples, slow_excess, converged)`.
-The error is the largest standard error over level 1 and the levels that hold at least 32
-blocks, and n_eff = variance(1)/error², or 0 when the error is 0. The excess is the largest
-normal score (Wilson-Hilferty) of the χ²(k - 1)/(k - 1) variable error(level)²/error² over
-the levels of 2 to 31 blocks, at least 0, and 0 when there is none.
+Standard error of the mean, effective sample size and slow-mode excess of a series of
+`n = counts[1]` samples pooled from `parts` chains (1 for a single chain), from the unbiased
+variance `variance(level)` of its block means at each level, as the named tuple
+`(; error, effective_samples, slow_excess)`. The error is the largest standard error over level
+1 and the levels that hold at least 32 blocks, and n_eff = variance(1)/error², or 0 when the error
+is 0. The excess is the largest normal score (Wilson-Hilferty) of the χ²(k - 1)/(k - 1) variable
+(standard error of the level)²/plateau² over the levels with 2 blocks per chain up to 31 blocks per chain
+(`2parts` to `32parts - 1`), the plateau being the largest standard error over level 1 and the levels with at least
+32 blocks per chain; at least 0, and 0 when there is none.
 """
-function blocked_error(variance::F, counts::AbstractVector{Int}) where {F}
+function blocked_error(variance::F, counts::AbstractVector{Int}, parts::Int = 1) where {F}
     v₁ = variance(1)
     err = sqrt(v₁ / counts[1])
-    first_coarse = length(counts) + 1
+    plateau = err
     for level in 2:length(counts)
         k = counts[level]
-        if k < MIN_BLOCKS
-            first_coarse = level
-            break
-        end
+        k >= MIN_BLOCKS || break
         err = max(err, sqrt(variance(level) / k))
+        k >= MIN_BLOCKS * parts && (plateau = max(plateau, sqrt(variance(level) / k)))
     end
     effective_samples = err > 0 ? v₁ / err^2 : 0.0
     slow_excess = 0.0
-    if err > 0
-        for level in first_coarse:length(counts)
+    if plateau > 0
+        for level in 2:length(counts)
             k = counts[level]
-            k >= 2 || break
-            ν = k - 1
-            q = variance(level) / k / err^2
-            slow_excess = max(slow_excess, (cbrt(q) - (1 - 2 / (9ν))) / sqrt(2 / (9ν)))
+            k >= 2parts || break
+            k < MIN_BLOCKS * parts || continue
+            ν = min(k - 1, MIN_BLOCKS - 1)
+            q = variance(level) / k / plateau^2
+            slow_excess = max(slow_excess, chi_score(q, ν))
         end
     end
-    converged = effective_samples >= MIN_EFFECTIVE_SAMPLES && slow_excess <= MAX_SLOW_EXCESS
-    return (; error = err, effective_samples, slow_excess, converged)
+    return (; error = err, effective_samples, slow_excess)
+end
+
+# Wilson-Hilferty normal score of a χ²(ν)/ν variable q.
+chi_score(q::Float64, ν::Int) = (cbrt(q) - (1 - 2 / (9ν))) / sqrt(2 / (9ν))
+
+"""
+The estimate of a series pooled from `parts` independent chains: the blocked estimate `be`
+(`blocked_error`), the unbiased variance `replicas` of the chain means and the mean `errors` of the
+squared blocked errors of the chains (the variance of a chain mean as each chain reports it), as
+the named tuple `(; error, effective_samples, slow_excess, replica_excess, plateau)`. With `parts` of at least 4 the ratio
+`replicas`/`errors` is a χ²(parts - 1)/(parts - 1) variable when the errors of the chains are right,
+and `replica_excess` is its normal score (`chi_score`), at least 0; otherwise `replica_excess` is 0. Above
+the threshold the chains disagree with their errors, and the error is the larger of the blocked error
+and the error of the chain means √(`replicas`/`parts`), with `effective_samples` rescaled to it.
+`plateau` states that all three conditions hold.
+"""
+function with_replicas(be, replicas::Float64, errors::Float64, parts::Int)
+    err, effective_samples = be.error, be.effective_samples
+    replica_excess = 0.0
+    if parts >= MIN_REPLICAS && errors > 0 && isfinite(errors)
+        replica_excess = max(0.0, chi_score(replicas / errors, parts - 1))
+        if replica_excess > MAX_EXCESS
+            pooled = sqrt(replicas / parts)
+            if pooled > err
+                effective_samples *= (err / pooled)^2
+                err = pooled
+            end
+        end
+    end
+    plateau = effective_samples >= MIN_EFFECTIVE_SAMPLES && be.slow_excess <= MAX_EXCESS && replica_excess <= MAX_EXCESS
+    return (; error = err, effective_samples, be.slow_excess, replica_excess, plateau)
 end
 
 """
@@ -314,7 +362,9 @@ function delta_method(g::G, acc::RatioAccumulator) where {G}
     b̄ != 0 || throw(ArgumentError("the mean of the denominator is zero"))
     value, ca, cb, d = g(ā, b̄)
     variance = level -> combined_variance(acc, level, ca, cb) / d^2
-    return (; mean = value, blocked_error(variance, acc.numerator.counts)...)
+    parts = part_moments(acc.numerator)[1]
+    replicas, errors = parts >= MIN_REPLICAS ? (ratio_replica_variance(acc, ca, cb, d), ratio_part_errors(acc, ca, cb, d)) : (0.0, 0.0)
+    return (; mean = value, with_replicas(blocked_error(variance, acc.numerator.counts, max(parts, 1)), replicas, errors, parts)...)
 end
 
 """
@@ -349,14 +399,28 @@ replica_error(acc::RatioAccumulator) = delta_replica_error((ā, b̄) -> (ā / b�
 
 # As `delta_method`, with the variance over replicas of the series (ca·a + cb·b)/d.
 function delta_replica_error(g::G, acc::RatioAccumulator) where {G}
-    va, parts = replica_variance(acc.numerator)
-    vb, _ = replica_variance(acc.denominator)
-    vsum, _ = replica_variance(acc.sum)
     n = length(acc)
     ā, b̄ = acc.numerator.sums[TOTAL] / n, acc.denominator.sums[TOTAL] / n
     b̄ != 0 || throw(ArgumentError("the mean of the denominator is zero"))
     _, ca, cb, d = g(ā, b̄)
-    return sqrt(combine_variances(va, vb, vsum, ca, cb) / d^2 / parts)
+    return sqrt(ratio_replica_variance(acc, ca, cb, d) / replica_variance(acc.numerator)[2])
+end
+
+# Variance over the pooled replicas of the series (ca·a + cb·b)/d, from those of a, b and a + b.
+function ratio_replica_variance(acc::RatioAccumulator, ca::Float64, cb::Float64, d::Float64)
+    va, _ = replica_variance(acc.numerator)
+    vb, _ = replica_variance(acc.denominator)
+    vsum, _ = replica_variance(acc.sum)
+    return combine_variances(va, vb, vsum, ca, cb) / d^2
+end
+
+# The mean over the parts of the squared blocked errors of the series (ca·a + cb·b)/d:
+# the combination is linear in the variances, so it takes the means of those of a, b and a + b.
+function ratio_part_errors(acc::RatioAccumulator, ca::Float64, cb::Float64, d::Float64)
+    parts, ea = part_errors(acc.numerator)
+    eb = part_errors(acc.denominator)[2]
+    esum = part_errors(acc.sum)[2]
+    return combine_variances(ea / parts, eb / parts, esum / parts, ca, cb) / d^2
 end
 
 # Block histograms a `HistogramAccumulator` holds: twice the fewest blocks an error rests on,

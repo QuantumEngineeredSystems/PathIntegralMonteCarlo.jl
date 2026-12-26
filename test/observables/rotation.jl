@@ -42,7 +42,7 @@ end
     measure!(s, canonical_moves(s), (profile, whole); steps = 50_000)
     @test 0 < estimate(whole).mean < 1
     @test estimate(whole).error > 0
-    @test keys(estimate(whole)) == (:mean, :error, :effective_samples, :slow_excess, :converged)
+    @test keys(estimate(whole)) == (:mean, :error, :effective_samples, :slow_excess, :replica_excess, :plateau)
     @test 0 < estimate(whole).effective_samples <= 50_000 / 10
     @test only(distribution(whole).mean) ≈ estimate(whole).mean rtol = 1.0e-10
     r, fraction = distribution(profile)

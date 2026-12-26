@@ -52,12 +52,12 @@ const EFFICIENCY_SYSTEMS = (
 
 efficiency_label(system) = string(system.workload, system.moves === worm_moves ? ", worm moves" : ", canonical moves")
 
-# The estimate is known to `percent` relative error and is `converged` (at least 200
-# effective samples and no slow mode), the regime in which the error is calibrated.
+# The estimate is known to `percent` relative error and is on its `plateau` (at least 200
+# effective samples and no excess in `estimate`), the regime in which the error is calibrated.
 function converged(observable, percent)
     sample_count(observable) >= 2 || return false
     e = estimate(observable)
-    return e.error < percent / 100 * abs(e.mean) && e.converged
+    return e.error < percent / 100 * abs(e.mean) && e.plateau
 end
 
 # The steps a chain takes, in chunks of at least EFFICIENCY_CHUNK steps rounded up to a
