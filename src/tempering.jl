@@ -469,6 +469,7 @@ function tempering_measure!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     K = length(t)
     length(obs) == K || throw(ArgumentError("need one observable tuple per replica: got $(length(obs)) for $K replicas"))
+    t.rungs isa BuiltRungs && adapt_ladder!(t)
     t.frozen = true
     return run_tempering_measure!(t, obs, Int(steps), Int(swap_every), Int(every), executor)
 end
