@@ -3869,7 +3869,14 @@ segment, every factor proposes an independent event distance s_f:
    x ∈ [h_min, h_max]), inverted to machine precision by safeguarded Newton-bisection. For
    `CutoffMode.Hard`, any upward step discontinuity ΔE_jump > 0 at r = rmax contributes an
    atomic event probability 1 - exp(-ΔE_jump) (triggering at the boundary if ΔE ≤ ΔE_jump,
-   otherwise subtracting ΔE_jump from the remaining budget).
+   otherwise subtracting ΔE_jump from the remaining budget). The energies at the two ends of a
+   piece are the limits from inside the support r ≤ rmax, the squared radius clipped to rmax²
+   as for the tables below, so that the step ΔE_jump = τ|V(rmax)| is counted once, by the jump
+   and not also by the end of the piece. Read at x = h_max itself, `bead_term` returns 0 when
+   rounding puts r² beyond rmax², the end energy then misses the cut value and the jump is
+   counted twice (21.5 % of the chords at rmax = 3.5 Å, extra events with a stationary
+   distribution that has too many pairs inside the range of the attraction, measured as a
+   mean square separation 1.7 % low in 2D).
 3. **Rigorous local-bound Lewis-Shedler thinning (`PairPotentialPropagator`,
    `ContactPropagator`):** Active links are restricted to the interval intersection where both
    endpoints lie inside (a, rmax], with exact hard-core collision bounds s_core and exact
@@ -3896,7 +3903,8 @@ exceeds the current earliest event s*.
 
 **Validated by** `test/moves/event_chain_table_boundary.jl` (first-event survival of
 `pair_event_distance` against the exact survival, with the jumps at the entry and the exit,
-for a repulsive and an attractive `PairPotentialPropagator`, `ContactPropagator`, and a sampled 2D well against the exact
+for a repulsive and an attractive `PairPotentialPropagator`, `ContactPropagator`, and the
+hard-cut `AzizPotential` on both sides of r_min, and a sampled 2D well against the exact
 finite-M mean square separation from the angular-momentum decomposition), `test/moves/event_chain.jl`
 and `test/quality/inference.jl`: exact finite-M
 stationarity with `EventChainDisplace` dominating the chain against `Displace` on 2D/3D

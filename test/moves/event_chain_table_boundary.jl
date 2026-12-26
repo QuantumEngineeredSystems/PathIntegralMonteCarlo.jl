@@ -1,12 +1,13 @@
 # The event chain at the jumps of a pair action that ends at its support: PairPotentialPropagator and
-# ContactPropagator hold the action inside r ≤ rmax and 0 beyond. A link energy that jumps there is read as the limit from inside the
+# ContactPropagator hold the action inside r ≤ rmax and 0 beyond, and `AzizPotential` with `CutoffMode.Hard`
+# steps from τ V(rmax) to 0 at rmax. A link energy that jumps there is read as the limit from inside the
 # support at both ends of the chord (docs/derivations.md §27); rounding of r⊥² + x² puts an end beyond rmax in
 # about 9 % of the reads in 2D and in 0.01 to 1.5 % in 1D, where the read would return 0 and lose the jump.
 #
 # (i) First-event survival of `pair_event_distance` for a fixed configuration and a ray against the exact
 # survival exp(-Σ_j V_j(s)), V_j the positive variation of the link energy E_j(s) on [0, s] with the jumps
-# included, on a fine grid. Entry and exit, barrier and well, both ends in one chord and the contact table
-# each have a case; every mismatch of order one in the budget of a jump
+# included, on a fine grid. Entry and exit, barrier and well, both ends in one chord, the contact table and
+# the hard-cut Aziz primitive action each have a case; every mismatch of order one in the budget of a jump
 # shows as a z score of the sampled survival in the tens.
 # (ii) One sampled case: an attractive well in 2D against the exact finite-M mean square separation from the
 # angular-momentum decomposition of the transfer operator (test/helpers/partial_waves.jl).
@@ -114,6 +115,12 @@ end
     # zero-range table of `ContactInteraction`
     contact = ContactInteraction(2.0; rmax = 0.3, ngrid = 24)
     @test survives(survival_scores(contact, table_energy; common..., nsnap = 120, crit = 0.36); minimum_count = 100)
+    # Aziz primitive action with the hard cut: step jump at rmax, exit for rmax > r_min and entry for rmax < r_min
+    for (rmax, crit, count) in ((3.5, 4.2, 300), (2.5, 3.5, 100))
+        spec = PrimitivePairInteraction(AzizPotential(); rmax, cutoff = CutoffMode.Hard)
+        z = survival_scores(spec, primitive_energy; L = 10.5, β = 0.25, λ = 6.0596, smax = 2.5, nsnap = 600, crit)
+        @test survives(z; minimum_count = count)
+    end
 end
 
 @testset "EventChainDisplace on a 2D well that ends at a nonzero action" begin

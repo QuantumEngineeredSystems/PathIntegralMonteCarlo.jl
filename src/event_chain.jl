@@ -345,6 +345,12 @@ end
     return τ_scale * bead_term(U, r2)
 end
 
+# Energy at an end of a monotone piece, the limit from inside the support r ≤ rmax. With CutoffMode.Hard the
+# energy jumps from τ V(rmax) to 0 at rmax, and an end of a piece at x = ±h_max lies at r = rmax up to rounding;
+# read at the point itself, `bead_term` returns 0 there when rounding puts r² beyond rmax². The squared
+# radius is clipped to rmax², so the jump is counted once, by the step jump of `prim_aziz_segment_event`.
+@inline prim_edge_energy(U::PrimitivePairInteraction, r2::Float64, τ_scale::Float64) =
+    prim_energy(U, min(r2, U.rmax * U.rmax), τ_scale)
 
 # Solve E(x) = E_target on [x_lo, x_hi] where E(x) = τ_scale * bead_term(U, rperp2 + x^2) is
 # strictly monotone increasing on [x_lo, x_hi]. Uses safeguarded Newton-bisection.
@@ -395,8 +401,8 @@ end
     lo = max(x_a, i_lo)
     hi = min(x_b, i_hi)
     hi <= lo && return Inf, ΔE
-    E_lo = prim_energy(U, rperp2 + lo * lo, τ_scale)
-    E_hi = prim_energy(U, rperp2 + hi * hi, τ_scale)
+    E_lo = prim_edge_energy(U, rperp2 + lo * lo, τ_scale)
+    E_hi = prim_edge_energy(U, rperp2 + hi * hi, τ_scale)
     dE_seg = E_hi - E_lo
     dE_seg <= 0.0 && return Inf, ΔE
     if ΔE <= dE_seg
