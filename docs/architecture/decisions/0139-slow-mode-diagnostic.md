@@ -104,9 +104,28 @@ transients, and does not correct the error.
 - **A separate stationarity check on the run per observable.** The test is a property of one series
   and applies to every observable through `estimate`.
 
+## The #351 system
+
+The pinned hard-disc system of #364 (N = 24, M = 8, β = 2, L = 7.5, `Displace` reference, 2·10⁴
+thermalisation steps, a sample every 10 steps), 64 seeds, one series per seed, read after 6·10⁵ and 3·10⁶ steps.
+
+| steps | scatter of seed means | mean reported error | ratio | `converged` false | `slow_excess` > 2.5 | n_eff < 200 | median n_eff |
+|---|---|---|---|---|---|---|---|
+| 6·10⁵ | 0.505 | 0.459 | 0.91 | 11 of 64 | 6 | 7 | 239 |
+| 3·10⁶ | 0.355 | 0.250 | 0.71 | 5 of 64 | 5 | 0 | 822 |
+
+At 3·10⁶ steps the error is still 1.4 times too small and the test flags 8 % of the series, against 1 to 2 % on
+stationary series: it shifts the distribution (mean `slow_excess` 1.1) but does not warn a user about
+a single run on this system. Coverage of the interval around the mean of the 3·10⁶ series is 0.56 for
+the series called converged and 0.40 for the five that are not. The mode here (the exchange structure, relaxation of order 10⁶
+steps) leaves few degrees of freedom in the coarse levels of a run of 3·10⁵ samples. A run several
+times the relaxation, as #364 recommends (about 2·10⁶ steps for a thermalisation of the same length), is the remedy;
+`converged` is a necessary check, not a certificate.
+
 ## Not tested here
 
-The run on the #351 system, listed in the pull request. A bias that is the same in every block, such
-as a constant offset from an unthermalised start of a series that has relaxed before the first
-sample, is not detectable from the series. Pooled replicas read the same test on their pooled blocks;
-no calibration of it is recorded here.
+A bias that is the same in every block, such as a constant offset from an unthermalised start of a
+series that has relaxed before the first sample, is not detectable from the series. Pooled replicas
+read the same test on their pooled blocks; no calibration of it is recorded here. The golden
+`ewald_coulomb_trap_N3_M8` fails identically on the base `general-next` tip and on this branch; it is
+unrelated to the estimate.
