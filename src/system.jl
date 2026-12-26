@@ -2798,6 +2798,14 @@ function check_invariants(s::System)
     if coupled_forces(s)
         c = s.force_cache
         any(c.proposed) && error("a force proposal was left staged")
+        # The rounding of an incrementally updated slice is relative to the terms that passed
+        # through it, not to its present value, so a slice whose own force scale is zero is
+        # still held to the largest scale of the system.
+        largest_scale = 0.0
+        for j in 1:s.M
+            load_slice!(s, j)
+            largest_scale = max(largest_scale, force_term_scale(s))
+        end
         for j in 1:s.M
             for p in (nparticles(s) + 1):capacity(s), d in 1:s.dim
                 c.forces[d, j, p] === 0.0 || error("cached force of the unused particle slot $p on slice $j is not zero")
@@ -2805,7 +2813,7 @@ function check_invariants(s::System)
             c.stale[j] && continue
             load_slice!(s, j)
             total = trial_force_sum(s)
-            tolerance = FORCE_CACHE_RTOL * force_term_scale(s)
+            tolerance = FORCE_CACHE_RTOL * max(force_term_scale(s), largest_scale)
             abs(c.sums[j] - total) <= 2 * sqrt(nparticles(s) * max(total, c.sums[j])) * tolerance ||
                 error("cached force sum of slice $j is stale")
             for p in 1:nparticles(s), d in 1:s.dim
