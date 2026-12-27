@@ -285,6 +285,13 @@ function check_parameter_support(f::SystemFacts, parameter::Parameter.T)
             throw(ArgumentError("the derivative of the total force of $(nameof(f.action_type)) needs the derivative of the vector pair gradient: implement PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative and declare PathIntegralMonteCarlo.has_vector_gradient_parameter_derivative(U) = true for $(f.interaction_type)"))
         f.scaled_away_core &&
             throw(ArgumentError("Parameter.Interaction on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
+        f.moving_core_ratio <= MOVING_CORE_LIMIT || throw(
+            ArgumentError(
+                "the parameter derivative of $(f.interaction_type) moves its hard core, on which the weight jumps, and leaves out the surface term " *
+                    "of that motion, which no configuration carries: at a/√(2λτ) = $(f.moving_core_ratio) above $MOVING_CORE_LIMIT the term exceeds 10⁻⁶ " *
+                    "of the estimator (docs/derivations.md §33); use a smaller scattering length or a larger time step",
+            ),
+        )
     end
     return nothing
 end
@@ -306,7 +313,10 @@ Notable physical cases:
 - `LiebLinigerInteraction(g)` with `Parameter.Interaction`: ∂F/∂g, proportional to the
   exact finite-`M` 1D Tan contact;
 - `ContactInteraction(g0)` with `Parameter.Interaction`: ∂F/∂(ln a) = (λ/2π) C_{2D}, the
-  exact finite-`M` 2D Tan contact;
+  2D Tan contact. Each sample is the exact derivative of the sampled weight of its configuration,
+  but the hard core moves with a and the weight jumps on it, so the expectation leaves out the
+  surface term of that motion; it is refused where a/√(2λτ) > 0.02, and below that the term is
+  under 10⁻⁶ of the estimate (about 0.6 (a/√(2λτ))^3.5 for two particles, `docs/derivations.md` §33);
 - `ScaledInteraction(U, scale)` with `Parameter.Interaction`: ∂F/∂scale for thermodynamic
   integration from the ideal gas (`scale = 0`) to the interacting system (`scale = 1`); a primitive
   pair potential or a tabulated pair propagator on its own gives the same at `scale = 1`;
@@ -938,6 +948,11 @@ scratch copy so `observable` may be measured alongside `ParameterDerivative(s, o
 in the same [`measure!`](@ref) call without aliasing; the other built-in observables are
 never mutated during sampling. Custom observables implementing
 [`PathIntegralMonteCarlo.observable_sample_and_derivative`](@ref) are stored directly.
+For `ContactInteraction` with `Parameter.Interaction` the hard core moves with the scattering
+length and the weight jumps on it: the samples are exact per configuration, the expectation
+leaves out the surface term of the moving core (below 10⁻⁶ of the estimate where it is offered,
+a/√(2λτ) ≤ 0.02, as for [`FreeEnergyDerivative`](@ref)), and the virial estimators of the table
+are refused.
 Throws an `ArgumentError` at construction if `s`, `observable`, or `parameter` are incompatible.
 """
 struct ParameterDerivative{O, H <: HistogramAccumulator}

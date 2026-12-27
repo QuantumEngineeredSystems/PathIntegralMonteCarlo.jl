@@ -51,8 +51,12 @@ end
 using .CompositionMatrix: pairwise_cover
 
 # The contact table: the range and the nodes at which the virial of its pair action is admitted
-# (the edge of the table leaves no step of the size of the virial tolerance)
-const CONTACT_RMAX, CONTACT_NGRID = 2.5, 8
+# (the edge of the table leaves no step of the size of the virial tolerance), and the tolerance of its quadrature.
+const CONTACT_RMAX, CONTACT_NGRID, CONTACT_RTOL = 2.5, 8, 1.0e-8
+# A derivative of a tabulated propagator in its parameter agrees with the difference of tables rebuilt at θ ± h to the
+# quadrature tolerance of the table, not to rounding: up to 9 rtol in the last cell of the contact table at 8 nodes
+# (docs/derivations.md §33). Its cells are compared at this multiple of the table's rtol.
+const TABLE_RTOL_FACTOR = 100
 
 const ACTIONS = (
     ("Primitive", Primitive()),
@@ -73,13 +77,33 @@ const ENSEMBLES = (
 # acts and `contact` the distance that counts as near contact of a hard core (`Inf` without one). Impenetrable
 # rods on a ring have no exchange cycle that the moves reach (`exchange = false`): their cells carry no cycle
 # longer than one, a named gap of the check.
+# An interaction of the user's own: an exact pair propagator written with the public interface alone, by forwarding to
+# `LiebLinigerInteraction`, so that every cell of it checks that interface, its parameter derivatives included.
+struct ForwardedLiebLiniger <: PathIntegralMonteCarlo.AbstractInteraction
+    U::LiebLinigerInteraction
+end
+ForwardedLiebLiniger(g::Real) = ForwardedLiebLiniger(LiebLinigerInteraction(g))
+for f in (
+        :pair_action, :pair_action_derivative, :pair_action_virial, :pair_action_gradients, :pair_action_parameter_derivative,
+        :pair_action_mixed_derivative, :pair_action_derivative_and_gradients_parameter_derivative,
+    )
+    @eval PathIntegralMonteCarlo.$f(W::ForwardedLiebLiniger, rr, rr′, dd, τ, λ) = PathIntegralMonteCarlo.$f(W.U, rr, rr′, dd, τ, λ)
+end
+for f in (
+        :is_exact_propagator, :has_virial, :has_pair_action_virial, :has_pair_action_gradients, :has_parameter_derivative,
+        :has_pair_action_mixed_derivative, :has_pair_action_gradients_parameter_derivative, :interaction_range,
+    )
+    @eval PathIntegralMonteCarlo.$f(W::ForwardedLiebLiniger) = PathIntegralMonteCarlo.$f(W.U)
+end
+
 # the sum of the composition matrix, with the contact table of the contact cells
 contact_tabulated_sum() = InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce))
 const MATRIX_INTERACTIONS = (
     (name = "NoInteraction", U = NoInteraction(), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
-    (name = "ContactInteraction", U = ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ContactInteraction(-2π / θ; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), θ0 = -2π, offset = 0.6, reach = CONTACT_RMAX, contact = Inf),
+    (name = "ContactInteraction", U = ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID, rtol = CONTACT_RTOL), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ContactInteraction(-2π / θ; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID, rtol = CONTACT_RTOL), θ0 = -2π, offset = 0.6, reach = CONTACT_RMAX, contact = Inf, table_rtol = CONTACT_RTOL),
     (name = "LiebLinigerInteraction", U = LiebLinigerInteraction(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = LiebLinigerInteraction, θ0 = 2.0, offset = 0.5, reach = Inf, contact = Inf),
+    (name = "LiebLinigerInteraction (user type)", U = ForwardedLiebLiniger(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = ForwardedLiebLiniger, θ0 = 2.0, offset = 0.5, reach = Inf, contact = Inf),
     (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = HardRodInteraction, θ0 = 0.3, offset = 0.65, reach = Inf, contact = 0.66, exchange = false, core = 0.6),
     (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "InverseSquareInteraction (3D)", U = InverseSquareInteraction(1.0), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
@@ -122,7 +146,9 @@ const REFUSALS = (
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("ContactPropagator was tabulated for", "physical: log_weight_ratio at another τ needs the pair propagator at that τ, which the table of the system does not hold (log_weight prepares it)"),
     ("PairPotentialPropagator was tabulated for", "physical: log_weight_ratio at another τ needs the pair propagator at that τ, which the table of the system does not hold (log_weight prepares it)"),
-    ("ContactPropagator has a discontinuity", "physical: the table cut at rmax = 1.5 of the matrix jumps, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it"),
+    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
+    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
+    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for", "LiebLinigerInteraction (user type)", "debt: a user type cannot declare the parameter derivative of the link virial, whose trait and function are internal (#423)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("Primitive has no force term", "physical: the attraction of coreless dipoles is not integrable at coincidence without the force term (docs/derivations.md §17)"),
@@ -138,7 +164,7 @@ const DERIVATIVE_GROUPS = (
     a = ("NoInteraction", "ContactInteraction"),
     b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction", "InteractionSum (contact + tabulated)"),
     c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)"),
-    d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction"),
+    d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction", "LiebLinigerInteraction (user type)"),
     e = ("HarmonicInteraction",),
 )
 in_group(name) = name in getfield(DERIVATIVE_GROUPS, DERIVATIVE_GROUP)
@@ -160,6 +186,9 @@ function compare!(cell, quantity, a, b, magnitude; rtol = DERIVATIVE_RTOL)
     record!(cell, quantity, ok ? "pass" : "fail: $a vs $b (largest term $magnitude)")
     return ok
 end
+
+# the tolerance of a derivative in `direction`: that of a tabulated propagator's own parameter follows from its quadrature
+parameter_rtol(spec, direction) = direction == Parameter.Interaction && haskey(spec, :table_rtol) ? TABLE_RTOL_FACTOR * spec.table_rtol : DERIVATIVE_RTOL
 
 # a refusal is recorded with its message and checked against `REFUSALS` after the matrix
 function refusal!(cell, quantity, err)
@@ -399,7 +428,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
             FreeEnergyDerivative(s; parameter = direction)
             fd = -richardson(lnw, θ0, h)
             row = "FreeEnergyDerivative/$name"
-            compare!(cell, row, action_parameter_derivative(s, direction), fd, abs(fd))
+            compare!(cell, row, action_parameter_derivative(s, direction), fd, abs(fd); rtol = parameter_rtol(spec, direction))
         catch err
             refusal!(cell, "FreeEnergyDerivative/$name", err)
         end
@@ -416,7 +445,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
                     v = [x[k] for x in samples]
                     fd = (4 * (v[3] - v[2]) / h - (v[4] - v[1]) / (2h)) / 3
                     row = quantity * "/∂" * what
-                    compare!(cell, row, analytic, fd, max(abs(analytic), abs(A), abs(B)))
+                    compare!(cell, row, analytic, fd, max(abs(analytic), abs(A), abs(B)); rtol = parameter_rtol(spec, direction))
                 end
             catch err
                 refusal!(cell, quantity, err)
@@ -638,7 +667,7 @@ live_cell(spec, pot, action, ensemble) =
 # pairwise cover of class × potential × action × ensemble, whose cells take the members of the class in turn, and every
 # interaction that the cover leaves out has a cell of its own.
 const CLASSES = collect(values(CompositionMatrix.INTERACTION_CLASSES))
-class_of(spec) = findfirst(c -> replace(spec.name, " (3D)" => "") in c, CLASSES)
+class_of(spec) = findfirst(c -> replace(spec.name, " (3D)" => "", " (user type)" => "") in c, CLASSES)
 
 const DESIGN_CELLS = Ref{Vector{Any}}()
 function design_cells()
@@ -672,7 +701,7 @@ end
 
 in_group("NoInteraction") && @testset "the cells cover the axes" begin
     registry = Set(I.name for I in CompositionMatrix.INTERACTIONS)
-    mine = Set(spec.name for spec in MATRIX_INTERACTIONS if !startswith(spec.name, "InverseSquareInteraction (3D)"))
+    mine = Set(spec.name for spec in MATRIX_INTERACTIONS if !startswith(spec.name, "InverseSquareInteraction (3D)") && !endswith(spec.name, "(user type)"))
     # every interaction of the matrix has a row here or an owner; every row is an interaction of the matrix
     # every interaction is in one group and every group has its file
     @test sort(collect(Iterators.flatten(values(DERIVATIVE_GROUPS)))) == sort([spec.name for spec in MATRIX_INTERACTIONS])

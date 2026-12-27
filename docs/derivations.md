@@ -4753,7 +4753,7 @@ and hard-core radius $r_{\text{core}}$ (the allowed domain $|r| \ge r_{\text{cor
 with $D$, so no boundary term enters $\partial_D S$).
 
 An exact pair propagator with a parameter of its own (the rod length of `HardRodInteraction`, the coupling of
-`LiebLinigerInteraction` and `InverseSquareInteraction`, $\ln a$ of the contact table) enters $E_{\text{cvir}}$ through the
+`LiebLinigerInteraction` and `InverseSquareInteraction`) enters $E_{\text{cvir}}$ through the
 link term $-\partial_\tau u - (A\,r\cdot\delta r + B\,r'\cdot\delta r' + C\,(r'\cdot\delta r + r\cdot\delta r'))/(2\tau)$ of §9.1, whose
 geometry and $\delta R$ do not depend on $\theta$. Its derivative is the same expression in
 $(\partial_\theta\partial_\tau u, \partial_\theta A, \partial_\theta B, \partial_\theta C)$
@@ -4766,9 +4766,10 @@ contact, which moves with $a$, so the expectation has no surface term. For Lieb-
 (§18): with $z = w + u$, $\partial_g q = -2h\,w/g$, $\partial_g h = h'\,w/g$ and $\partial_g F = E(h' - 2uh)\,w/g$, the coefficients
 $A = Ewh/(F\sqrt\sigma|x|)$, $B = Ewh/(F\sqrt\sigma|x'|)$ and $C = Ewq/(F\sigma)$ differentiate in closed form. For the inverse-square
 propagator the coupling enters the Bessel orders, and $\partial_g$ of the gradients is the five-point difference in $\gamma$ of the
-partial-wave gradients of §19.1, with the step and error of $\partial_g u$ below. The contact table is in the paragraph on $\ln a$ below:
-its slopes $\partial_r\tilde R$ change with the node rates, with the motion of the fractional index of the other radius through the cross
-difference of the cell, and with the step $\Delta r$. Each is checked against a difference of the sample on fixed configurations
+partial-wave gradients of §19.1, with the step and error of $\partial_g u$ below. The same four partial-wave sums, at $\gamma \pm h$ and $\gamma \pm 2h$, give
+$\partial_g\partial_\tau u$ as well: $F$ and $\partial_z F$ at $\gamma$ are their four-point interpolation $(-f_{-2} + 4f_{-1} + 4f_1 - f_2)/6$, whose error
+$h^4 f''''/4$ is $10^{-12}$ of $f$ at this step. The contact table is not among them: its weight jumps on the core, which moves with $\ln a$, so the
+virial derivatives carry the surface term of the paragraph on $\ln a$ below and stay refused. Each is checked against a difference of the sample on fixed configurations
 (the derivative matrix, §34) to $10^{-6}$ of its largest term.
 
 ### Rotational superfluid fraction under `Chin`
@@ -4825,9 +4826,29 @@ $$\frac{\mathrm{d}\tilde R}{\mathrm{d}\ln a} = \sum_{ij} \phi_{ij} \dot R_{ij} -
 since $\mathrm{d}x/\mathrm{d}\ln a = -a(n - x)/((n - 1)\Delta r)$ at fixed $r$. Here $\dot R_{ij} = \partial_{\ln a} R + w_i \partial_{r_1} R + w_j \partial_{r_2} R$ is the rate of the node value along the motion of the node, which the table holds in place of $\partial_{\ln a} R$:
 with $\dot T$ the same total derivative of $T$ (the integrand differentiated in $t$ and in the radii, $J_0' = -J_1$, $Y_0' = -Y_1$), $q = 4\pi\sigma e^{s/(4\sigma)}$, $s = (r_1 + r_2)^2$ and $\rho = (r_1 + r_2)(w_1 + w_2)/(2\sigma)$,
 $\dot R = q(\dot T + T\rho)$ and $\dot R_\sigma = q(\partial_\sigma \dot T + \partial_\sigma T\,\rho + c_\sigma(\dot T + T\rho) - T\rho/\sigma)$, $c_\sigma = 1/\sigma - s/(4\sigma^2)$.
-The same formula with $R_\sigma$ in place of $R$ gives $R_{a\sigma} = \mathrm{d}\tilde R_\sigma / \mathrm{d}\ln a$. The result is the exact derivative of the sampled table, up to the quadrature
-tolerance (against rebuilt tables at $\ln a \pm h$: $10^{-12}$ of the derivative at $n = 8$); the derivative of the exact propagator differs from it by the error of the table (up to $2\cdot10^{-3}$ of the largest term of a configuration at $n = 8$, issue 330).
-The hard core moves with $a$ as well. A configuration with a bead at the core radius has measure zero, so the per-configuration derivative is the one above; the surface term of the moving core in the expectation (the weight of the links at $r = a$, which the partial waves above $s$ keep nonzero) is not part of the estimator (issue 416).
+The same formula with $R_\sigma$ in place of $R$ gives $R_{a\sigma} = \mathrm{d}\tilde R_\sigma / \mathrm{d}\ln a$. The result is the derivative of the sampled table to the quadrature
+tolerance of the table: the rates $\dot R_{ij}$ come from the quadrature that builds $R$, and the difference of tables rebuilt at $\ln a \pm h$ carries its error, so the two agree to
+a multiple of `rtol`. At the default `rtol` $= 10^{-8}$, $n = 8$ and $r_{\max} = 2.4$ the measured disagreement is $1.6\cdot10^{-8}$ of the derivative inside the grid and $8.6\cdot10^{-8}$ in the last cell;
+at `rtol` $= 10^{-12}$ it is $10^{-12}$, and $2\cdot10^{-11}$ at $n = 16$, $r_{\max} = 1.5$. The derivative matrix compares the cells of the table at 100 `rtol`. The derivative of the
+exact propagator differs from that of the table by the error of the table (up to $2\cdot10^{-3}$ of the largest term of a configuration at $n = 8$), which is why the table holds the rates of its own nodes.
+
+**The surface term of the moving core.** The derivative above is that of $\ln W(X)$ at a configuration $X$ with every link outside the core. The support of $W$ is not independent of $a$:
+a pair is excluded at $r < a$, and there the weight jumps, since the upper-branch propagator keeps $F(a^+, r') > 0$ (the partial waves above $s$ do not vanish at $r = a$, and neither does the bilinear table).
+With the relative coordinate $\mathbf r_k$ of a pair on slice $k$ and the outward normal $-\hat{\mathbf r}_k$ of its domain $|\mathbf r_k| > a$,
+$$\frac{\partial \ln Z}{\partial \ln a} = -\langle D_{\ln a} \rangle - \frac{1}{Z} \sum_{\text{pairs},\,k} a \oint_{|\mathbf r_k| = a} W\,\mathrm{d}S_k ,$$
+the second term the flux of the weight through the core surface that moves at speed $a$. No configuration with finite probability has a bead on that surface, so no sample of
+the estimator carries the term; it is the density of pairs at contact times the jump of the weight. It could be written as a volume average only by a divergence identity with a
+vector field whose normal component is $a$ on every core surface of the pair and zero on every other surface of the domain (the cores of the other pairs that the same displacement
+moves, the edge of the table): such a field moves the other particles of every pair it displaces, and a third particle within reach of the core of either has positive probability,
+so the identity leaves surface terms of the same kind. The term is therefore bounded, not estimated. For two particles at $M = 2$ (both links of a bead at contact join the same pair) a
+quadrature of the flux against $\int W\,D_{\ln a}$ gives the relative size as a function of $x = a/\sqrt{2\lambda\tau}$ alone (to 30 % across $n = 8$ to 32, $r_{\max} = 1.2$ to 4 and $\tau = 0.03$ to 0.5):
+$6\cdot10^{-9}$ at $x = 0.005$, $5.9\cdot10^{-8}$ at 0.01, $6.8\cdot10^{-7}$ at 0.02, $2.8\cdot10^{-6}$ at 0.03, $9.6\cdot10^{-6}$ at 0.043, $3.3\cdot10^{-4}$ at 0.12 and $9.6\cdot10^{-3}$ at 0.35,
+close to $0.6\,x^{3.5}$. The power follows from the two factors of the flux: the perimeter times the speed, $2\pi a \cdot a$ against the area $\sigma$ over which $D_{\ln a}$ is spread ($x^2$), and the
+weight at contact, $F(a^+, r')$, which vanishes with $x$ (as $x^2$ at $r' = a$, more slowly for the neighbour beads that the flux integrates over). The parameter derivatives of `Parameter.Interaction`
+of the contact table (`FreeEnergyDerivative`, `ParameterDerivative`) are refused where $x > 0.02$ (`MOVING_CORE_LIMIT`, on `SystemFacts`), where the term exceeds $10^{-6}$ of the estimate; the
+bound rests on the two-body evaluation, which is the configuration of the term (a pair at contact) and is assumed to hold for the links of a larger $M$ at the same $\tau$. The virial
+estimators carry the same flux: their integration by parts with the field $\mathbf r$ (or $\delta\mathbf R$) meets the core surface where the weight jumps (§18.1), so their parameter
+derivatives in $\ln a$ stay refused, and `VirialEnergy` and `CentroidVirialEnergy` of the table themselves leave out the term (issue 416).
 On a link with $F = 1 + \tilde R E$,
 $$\frac{\partial u}{\partial \ln a} = \frac{R_a E}{F}, \qquad \frac{\partial^2 u}{\partial \tau \partial \ln a} = 2\lambda \frac{F_{a\sigma} F - F_a F_\sigma}{F^2},$$
 with $R_a = \mathrm{d}\tilde R/\mathrm{d}\ln a$, $F_a = R_a E$, $F_\sigma = (R_\sigma + R\,\mathrm{gap}/(4\sigma^2)) E$, and $F_{a\sigma} = (R_{a\sigma} + R_a\,\mathrm{gap}/(4\sigma^2)) E$.

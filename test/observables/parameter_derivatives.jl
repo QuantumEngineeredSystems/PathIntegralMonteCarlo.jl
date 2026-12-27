@@ -63,15 +63,14 @@ PathIntegralMonteCarlo.bead_pair_action_derivative(::AnisotropicWithoutVectorDer
     @test_throws ArgumentError FreeEnergyDerivative(s_rod0; parameter = Parameter.Interaction)
 
     s_contact = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 40); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1, initial_extent = 2.0)
-    # the derivative in ln a of the contact table, nodes included (docs/derivations.md §33), for every virial
-    @test ParameterDerivative(s_contact, VirialEnergy(s_contact); parameter = Parameter.Interaction) isa ParameterDerivative
-    @test ParameterDerivative(s_contact, CentroidVirialEnergy(s_contact); parameter = Parameter.Interaction) isa ParameterDerivative
+    @test_throws ArgumentError ParameterDerivative(s_contact, VirialEnergy(s_contact); parameter = Parameter.Interaction)
+    @test_throws ArgumentError ParameterDerivative(s_contact, CentroidVirialEnergy(s_contact); parameter = Parameter.Interaction)
+    # Parameter.Potential still works on ContactInteraction with VirialEnergy and CentroidVirialEnergy
     @test ParameterDerivative(s_contact, VirialEnergy(s_contact); parameter = Parameter.Potential) isa ParameterDerivative
     @test ParameterDerivative(s_contact, CentroidVirialEnergy(s_contact); parameter = Parameter.Potential) isa ParameterDerivative
 
     s_ll = System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 1, seed = 1, initial_extent = 2.0)
     @test ParameterDerivative(s_ll, VirialEnergy(s_ll); parameter = Parameter.Interaction) isa ParameterDerivative
-    @test ParameterDerivative(s_ll, CentroidVirialEnergy(s_ll); parameter = Parameter.Interaction) isa ParameterDerivative
 
     s_pair = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError ParameterDerivative(s_pair, Density(s_pair); parameter = Parameter.Interaction)

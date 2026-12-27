@@ -369,8 +369,13 @@ pair_action_gradients(U::InverseSquarePropagator, rr, rr′, dd, τ, λ) = inver
 
 function inverse_square_gradients(U::InverseSquarePropagator, γ::Float64, rr, rr′, dd, τ, λ)
     F, dF, dcF = inverse_square_ratio_gradient(U, γ, rr, rr′, dd, τ, λ)
+    return inverse_square_gradients(F, dF, dcF, rr, rr′, dd, 2λ * τ)
+end
+
+# The coefficients from ρ/ρ₀ and its z and c derivatives of one link.
+function inverse_square_gradients(F::Float64, dF::Float64, dcF::Float64, rr, rr′, dd, σ)
     0 < F < 1 || return 0.0, 0.0, 0.0
-    z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
+    z, spread = partial_wave_arguments(rr, rr′, dd, σ)
     c = clamp(1 - spread / z, -1.0, 1.0)
     uz, uc = dF / F, dcF / F
     s = z * uz - c * uc
@@ -416,7 +421,6 @@ has_parameter_derivative(::InverseSquarePropagator) = true
 has_pair_action_mixed_derivative(::InverseSquarePropagator) = true
 has_pair_virial_parameter_derivative(::InverseSquarePropagator) = true   # the link virial is 0 for every g
 has_pair_action_gradients_parameter_derivative(::InverseSquarePropagator) = true
-has_centroid_virial_parameter_derivative(::InverseSquarePropagator) = true
 
 # ∂_g ln F = ∂_g F/F, 0 where the ratio is held at 1 or the link has zero weight (as `pair_action`).
 function pair_action_parameter_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
@@ -436,19 +440,29 @@ function pair_action_mixed_derivative(U::InverseSquarePropagator, rr, rr′, dd,
     return -(z / τ) * (dgdF / F - dF * dgF / F^2)
 end
 
-# ∂_g of the link coefficients (∂_τu, A, B, C) of the centroid virial: ∂_g ∂_τu is `pair_action_mixed_derivative`, and
-# ∂_g of the gradients the five-point central difference of `inverse_square_gradients` in γ = g/(2λ), with the step and
-# the error of `inverse_square_coupling_slopes` (10⁻¹¹ of the gradient for γ of order one).
+# ∂_g of the link coefficients (∂_τu, A, B, C) of the centroid virial from the four partial-wave sums of
+# `inverse_square_ratio_gradient` at γ ± h, γ ± 2h, γ = g/(2λ): ∂_g of the gradients is their five-point central
+# difference, and ∂_g ∂_τu = -(z/τ)(∂_g∂_z F/F - ∂_z F ∂_g F/F²) as in `pair_action_mixed_derivative`, with ∂_g F and
+# ∂_g ∂_z F the same difference and F, ∂_z F at γ the four-point interpolation (-f₋₂ + 4f₋₁ + 4f₊₁ - f₊₂)/6, whose
+# error h⁴ f⁗/4 is 10⁻¹² of f for the step of `inverse_square_coupling_slopes` (docs/derivations.md §33).
 function pair_action_derivative_and_gradients_parameter_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
-    γ = U.g / (2λ)
+    γ, σ = U.g / (2λ), 2λ * τ
     h = INVERSE_SQUARE_COUPLING_STEP * γ
-    A₋₂, B₋₂, C₋₂ = inverse_square_gradients(U, γ - 2h, rr, rr′, dd, τ, λ)
-    A₋₁, B₋₁, C₋₁ = inverse_square_gradients(U, γ - h, rr, rr′, dd, τ, λ)
-    A₊₁, B₊₁, C₊₁ = inverse_square_gradients(U, γ + h, rr, rr′, dd, τ, λ)
-    A₊₂, B₊₂, C₊₂ = inverse_square_gradients(U, γ + 2h, rr, rr′, dd, τ, λ)
+    F₋₂, dF₋₂, dcF₋₂ = inverse_square_ratio_gradient(U, γ - 2h, rr, rr′, dd, τ, λ)
+    F₋₁, dF₋₁, dcF₋₁ = inverse_square_ratio_gradient(U, γ - h, rr, rr′, dd, τ, λ)
+    F₊₁, dF₊₁, dcF₊₁ = inverse_square_ratio_gradient(U, γ + h, rr, rr′, dd, τ, λ)
+    F₊₂, dF₊₂, dcF₊₂ = inverse_square_ratio_gradient(U, γ + 2h, rr, rr′, dd, τ, λ)
+    A₋₂, B₋₂, C₋₂ = inverse_square_gradients(F₋₂, dF₋₂, dcF₋₂, rr, rr′, dd, σ)
+    A₋₁, B₋₁, C₋₁ = inverse_square_gradients(F₋₁, dF₋₁, dcF₋₁, rr, rr′, dd, σ)
+    A₊₁, B₊₁, C₊₁ = inverse_square_gradients(F₊₁, dF₊₁, dcF₊₁, rr, rr′, dd, σ)
+    A₊₂, B₊₂, C₊₂ = inverse_square_gradients(F₊₂, dF₊₂, dcF₊₂, rr, rr′, dd, σ)
     c = 1 / (12h * 2λ)     # ∂_g = ∂_γ/(2λ)
-    return (
-        pair_action_mixed_derivative(U, rr, rr′, dd, τ, λ),
-        c * (A₋₂ - 8A₋₁ + 8A₊₁ - A₊₂), c * (B₋₂ - 8B₋₁ + 8B₊₁ - B₊₂), c * (C₋₂ - 8C₋₁ + 8C₊₁ - C₊₂),
-    )
+    F = (-F₋₂ + 4F₋₁ + 4F₊₁ - F₊₂) / 6
+    dF = (-dF₋₂ + 4dF₋₁ + 4dF₊₁ - dF₊₂) / 6
+    du = 0.0
+    if 0 < F <= 1
+        z, _ = partial_wave_arguments(rr, rr′, dd, σ)
+        du = -(z / τ) * (c * (dF₋₂ - 8dF₋₁ + 8dF₊₁ - dF₊₂) / F - dF * c * (F₋₂ - 8F₋₁ + 8F₊₁ - F₊₂) / F^2)
+    end
+    return du, c * (A₋₂ - 8A₋₁ + 8A₊₁ - A₊₂), c * (B₋₂ - 8B₋₁ + 8B₊₁ - B₊₂), c * (C₋₂ - 8C₋₁ + 8C₊₁ - C₊₂)
 end

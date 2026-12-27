@@ -56,7 +56,7 @@ const TABULATED = () -> TabulatedPairPotential(TABULATED_R, 2.0 .* exp.(-3.0 .* 
 const INTERACTIONS = (
     (name = "NoInteraction", make = NoInteraction, dim = 2, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "HarmonicInteraction", make = () -> HarmonicInteraction(0.5), dim = 2, V = "HarmonicTrap", L = 10.0, β = 1.0, λ = 0.5),
-    (name = "ContactInteraction", make = () -> ContactInteraction(1.0; rmax = 2.4, ngrid = 8), dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5),
+    (name = "ContactInteraction", make = () -> ContactInteraction(1.0; rmax = 1.2, ngrid = 8), dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5),
     (name = "LiebLinigerInteraction", make = () -> LiebLinigerInteraction(2.0), dim = 1, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "HardRodInteraction", make = () -> HardRodInteraction(0.3), dim = 1, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "InverseSquareInteraction", make = () -> InverseSquareInteraction(1.0), dim = 2, V = "HarmonicTrap", L = 10.0, β = 1.0, λ = 0.5),
@@ -266,6 +266,7 @@ const DECLARED_OBSERVABLES = (
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ((VIRIALS..., CENTROIDS...), ANISOTROPIC, "*", ("TakahashiImada", "Chin"), "*"), message = "anisotropic pair potential", why = debt(324, "item 1: the Hessian of the pair potential in the virial of the fourth-order actions")),
+    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
     (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
     (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
@@ -283,6 +284,18 @@ PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
 # member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
 # `outside_refusals` reads its refusal on the facts and on the built system.
 const DECLARED_OUTSIDE = (
+    (
+        name = "ContactInteraction (g0 = 2), free-energy derivative",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> FreeEnergyDerivative(s; parameter = Parameter.Interaction),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
+    (
+        name = "ContactInteraction (g0 = 2), energy derivative",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
     (
         name = "InteractionSum (Ewald dipolar + harmonic)",
         make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)),
