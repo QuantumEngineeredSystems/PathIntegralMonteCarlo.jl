@@ -957,22 +957,29 @@ function chain_samples(acc::HistogramAccumulator, i::Int)
     return n
 end
 
-# Entry `e` of chain `i` (see `stored_chain`) for every chain, the first one the sum over the blocks less the others.
-function chain_entry(acc::HistogramAccumulator, i::Int, e::Int)
-    i == 1 || return stored_chain(acc, i, e)
-    P = size(acc.numerators, 1)
-    total = e <= P ? sum(view(acc.numerators, e, :)) : sum(view(acc.denominators, e - P, :))
-    for c in 2:nchains(acc)
-        total -= stored_chain(acc, c, e)
+# The sums of chain `j` as a new vector laid out as a slot of `chains` (`stored_chain`); those of the first chain are the
+# totals of the blocks less the other chains, summed column by column.
+function chain_sums(acc::HistogramAccumulator, j::Int)
+    stride, P = chain_stride(acc), size(acc.numerators, 1)
+    j == 1 || return acc.chains[((j - 2) * stride + 1):((j - 1) * stride)]
+    sums = zeros(stride)
+    for l in axes(acc.numerators, 2), e in axes(acc.numerators, 1)
+        sums[e] += acc.numerators[e, l]
     end
-    return total
+    for l in axes(acc.denominators, 2), e in axes(acc.denominators, 1)
+        sums[P + e] += acc.denominators[e, l]
+    end
+    sums[stride] = acc.state[HIST_SAMPLES]
+    for c in 2:nchains(acc), e in 1:stride
+        sums[e] -= stored_chain(acc, c, e)
+    end
+    return sums
 end
 
 # Append chain `j` of `src` to the chains of `dest` beyond the first, or add it to chain `i ≥ 2` of `dest`. The sums
 # are read before `dest` grows, so that `src` may be `dest`.
 function append_chain!(dest::HistogramAccumulator, src::HistogramAccumulator, j::Int)
-    stride = chain_stride(dest)
-    sums = [e < stride ? chain_entry(src, j, e) : Float64(chain_samples(src, j)) for e in 1:stride]
+    sums = chain_sums(src, j)
     key = chain_stream(src, j)
     append!(dest.chains, sums)
     i = nchains(dest)
@@ -982,11 +989,7 @@ function append_chain!(dest::HistogramAccumulator, src::HistogramAccumulator, j:
 end
 function add_to_chain!(dest::HistogramAccumulator, i::Int, src::HistogramAccumulator, j::Int)
     stride = chain_stride(dest)
-    base = (i - 2) * stride
-    for e in 1:(stride - 1)
-        dest.chains[base + e] += chain_entry(src, j, e)
-    end
-    dest.chains[base + stride] += chain_samples(src, j)
+    view(dest.chains, ((i - 2) * stride + 1):((i - 1) * stride)) .+= chain_sums(src, j)
     return dest
 end
 
@@ -1158,10 +1161,7 @@ function select_stream!(acc::HistogramAccumulator, key::Int128)
     if j == 0
         chain_samples(acc, 1) > 0 && append_chain!(acc, acc, 1)
     else
-        stride = chain_stride(acc)
-        base = (j - 2) * stride
-        sums = [e < stride ? chain_entry(acc, 1, e) : Float64(chain_samples(acc, 1)) for e in 1:stride]
-        copyto!(acc.chains, base + 1, sums, 1, stride)
+        copyto!(acc.chains, (j - 2) * chain_stride(acc) + 1, chain_sums(acc, 1), 1, chain_stride(acc))
         set_chain_stream!(acc, j, chain_stream(acc, 1))
     end
     set_chain_stream!(acc, 1, key)
@@ -1464,9 +1464,9 @@ function jackknife_spread(f::F, accs::NTuple{N, HistogramAccumulator}) where {F,
         nc > 0 || continue
         rest = map(accs) do x
             a, b = sums(x)
-            P = length(a)
-            a′ = [a[e] - chain_entry(x, c, e) for e in 1:P]
-            b′ = [b[e] - chain_entry(x, c, P + e) for e in eachindex(b)]
+            own = chain_sums(x, c)
+            a′ = a .- view(own, eachindex(a))
+            b′ = b .- view(own, length(a) .+ eachindex(b))
             block_ratios!(similar(a′), a′, b′)
         end
         m = (θ .- f(rest...)) .* ((n - nc) / nc)
