@@ -9,11 +9,9 @@ using Random: Xoshiro
 # The most calls of an entry made to find three that start without a spilled worldline.
 const WARMUP_CALLS = 40
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
-# CI splits this gate over jobs (Quality.yml): `PIMC_GATE_SHARD = "k/n"` keeps every n-th
-# workload from the k-th, and shard 1 also the bridge sampler and the action terms. Unset, the
-# gate checks everything.
-const SHARD, SHARDS = parse.(Int, split(get(ENV, "PIMC_GATE_SHARD", "1/1"), '/'))
-1 <= SHARD <= SHARDS || throw(ArgumentError("PIMC_GATE_SHARD is $SHARD/$SHARDS"))
+# CI splits this gate over jobs (Quality.yml): the shard `PIMC_SHARD` keeps every n-th workload,
+# and shard 1 also the bridge sampler and the action terms.
+include(joinpath(@__DIR__, "..", "helpers", "shard.jl"))
 
 SHARD == 1 && @testset "bridge sampler" begin
     rng, bridge = Xoshiro(1), zeros(2, 11)
@@ -48,7 +46,7 @@ SHARD == 1 && @testset "action terms" begin
     end
 end
 
-selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if mod(i - 1, SHARDS) == SHARD - 1]
+selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if in_shard(i)]
 @testset "workload $name" for (name, build) in selected
     s, moves, measurements = thermalised(build; steps = 8_000)
     for i in eachindex(moves)

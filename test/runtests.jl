@@ -9,7 +9,8 @@
 #
 # CI splits the suite over jobs by directory (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md): with
 # `PIMC_TEST_GROUP` set to `moves` or `system` the run keeps the files of that directory, with
-# `other` the files of every other directory. A run with `PIMC_TEST_PULLS` set records its pulls
+# `other` the files of every other directory, and `PIMC_SHARD = "k/n"` keeps every n-th of the
+# selected files (the Kernels workflow splits test/gpu so). A run with `PIMC_TEST_PULLS` set records its pulls
 # there and leaves the combined test to whoever set it, the job that combines the pulls of all
 # groups.
 using ParallelTestRunner
@@ -49,6 +50,10 @@ end
 
 args = parse_args(ARGS)
 filter_tests!(testsuite, args)
+# the shard `PIMC_SHARD` of the selected files, in the order of their names
+include(joinpath(@__DIR__, "helpers", "shard.jl"))
+sharded = Set(name for (i, name) in enumerate(sort!(collect(keys(testsuite)))) if in_shard(i))
+filter!(((name, _),) -> name in sharded, testsuite)
 worker_flags = ["-O1", "--check-bounds=auto"]
 worker_env = ["PIMC_TEST_PULLS" => pull_records]
 if any(compiles_pocl_kernels, keys(testsuite))

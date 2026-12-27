@@ -4154,7 +4154,7 @@ balance for the marginal transition kernel in both Z and G sectors and in both `
 and `GrandCanonical` ensembles. When Σ_k w(Y_k) = 0, rejection preserves detailed balance
 because the reverse transition from a zero-weight state has π(Y) = 0.
 
-**Validated by** `test/moves/gpu_worm_warp_multitry.jl`: stationarity with `MultiTryDisplace`
+**Validated by** `test/gpu/multitry_exact.jl` and `test/gpu/multitry_agreement.jl`: stationarity with `MultiTryDisplace`
 dominating the chain (weight 9) against exact finite-M `exact_energy_2` (`ThermodynamicEnergy`
 and `VirialEnergy`), exact numerical agreement between `HostLoop`, 1-thread `KernelEx`, and
 workgroup-per-chain `KernelEx` across dense harmonic, pruned `ContactInteraction` + `CellList`,

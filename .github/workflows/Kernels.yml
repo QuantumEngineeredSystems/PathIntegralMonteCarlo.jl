@@ -1,7 +1,7 @@
 name: Kernels
 # The kernel tests of test/gpu on the KernelAbstractions CPU backend (PoCL): the chains of the
 # device kernels against the host loop. The default suite leaves this directory out. It takes
-# about 20 minutes on a hosted runner, so it runs on main for every change of the package (a change of
+# about 80 runner minutes, so it runs on main for every change of the package (a change of
 # src/ can break a kernel without touching ext/), and on a pull request only when the
 # extension or these tests change.
 on:
@@ -25,18 +25,28 @@ concurrency:
   group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.sha }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
+  # The files of test/gpu in shards (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md):
+  # `PIMC_SHARD = "k/n"` keeps every n-th file by name. Almost all of the time is PoCL compiling
+  # the kernels, which no cache keeps across runs.
   kernels:
-    name: Kernels on the CPU backend
+    name: Kernels on the CPU backend ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       POCL_MAX_PTHREAD_COUNT: 1
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
+      PIMC_SHARD: ${{ matrix.shard }}
+      PIMC_TEST_PULLS: ${{ github.workspace }}/pulls
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/4, 2/4, 3/4, 4/4]
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
+      # One cache for all shards: they precompile the same environment in both flavours.
       - uses: actions/cache/restore@v6
         id: depot
         with:
@@ -49,6 +59,7 @@ jobs:
           restore-keys: |
             depot-Kernels-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
             depot-Kernels-${{ runner.os }}-${{ runner.arch }}-
+      - run: mkdir -p pulls
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         with:
@@ -63,3 +74,26 @@ jobs:
             ~/.julia/compiled
             ~/.julia/scratchspaces
           key: ${{ steps.depot.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pulls-${{ strategy.job-index }}
+          path: pulls
+          # a shard records pulls only when one of its files compares with an exact value
+          if-no-files-found: warn
+  # The combined test of the pulls of all shards (docs/architecture/decisions/0036-combined-pull-test.md),
+  # once every shard has passed.
+  pulls:
+    name: Kernel pulls of all shards
+    needs: kernels
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pulls-*
+          path: pulls
+      - run: julia --project -e 'using Pkg; Pkg.instantiate(); include("test/helpers/calibration.jl"); test_recorded_pulls("pulls")'
