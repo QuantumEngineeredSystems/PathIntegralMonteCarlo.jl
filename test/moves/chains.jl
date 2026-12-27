@@ -3,7 +3,7 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: pool!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
+using PathIntegralMonteCarlo: pool!, replica_moves, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
 using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
@@ -219,6 +219,40 @@ end
     @info "KernelEx, shared choices = $shared" exact e replica_error(o)
     @test agrees(e, exact)
     @test abs(e.mean - exact) < 4 * replica_error(o)
+end
+
+# The stream of the choices that do not depend on the configuration (docs/derivations.md §24): while N is
+# fixed the chains of a batch take them from the shared stream, so that they move the same particle at the same
+# step; when N varies each chain takes them from its own, so that the shared stream gives one draw per step, the
+# selection of the move, and the chains select the same move at every step whatever their particle numbers.
+@testset "the choices of a batch: shared while N is fixed, the chain's own when it varies" begin
+    ex = KernelEx(HostLoop(); shared_choices = true)
+    s = System(HarmonicTrap(1.0); N = 6, M = 4, β = 1.0, L = 16.0, seed = 31, initial_extent = 2.0)
+    r = Replicas(s, (Displace(0.3),); count = 4, executor = ex)
+    shared_moves = 0
+    for _ in 1:40
+        before = [copy(positions(r[c])) for c in 1:4]
+        measure!(r, (); steps = 1, executor = ex)
+        moved = [findall(p -> view(positions(r[c]), :, :, p) != view(before[c], :, :, p), 1:6) for c in 1:4]
+        accepted = filter(!isempty, moved)
+        @test all(==(first(accepted)), accepted)
+        shared_moves += length(accepted) > 1
+    end
+    @test shared_moves > 20
+    # the grand-canonical chains: OpenClose, Reshape and Displace act in both sectors, so their attempts count
+    # the selections, and AdvanceRecede, which acts in G only, makes the particle numbers differ
+    g = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(1.0; capacity = 6), seed = 32, initial_extent = 1.0)
+    moves = (OpenClose(4; sector_weight = 0.5), AdvanceRecede(2), Reshape(2), Displace(1.0))
+    rg = Replicas(g, moves; count = 4, executor = ex)
+    numbers = Set{Vector{Int}}()
+    for _ in 1:20
+        measure!(rg, (); steps = 100, executor = ex)
+        push!(numbers, [nparticles(rg[c]) for c in 1:4])
+    end
+    @test any(n -> !allequal(n), numbers)
+    for k in (1, 3, 4)
+        @test allequal(attempts(replica_moves(rg, c)[k]) for c in 1:4)
+    end
 end
 
 # Permute dominates: its shared start (n₁, j₀) with the partner drawn by each chain
