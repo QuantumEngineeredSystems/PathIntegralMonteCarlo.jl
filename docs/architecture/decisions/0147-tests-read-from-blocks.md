@@ -2,7 +2,7 @@
 
 Date: 2026-12-27
 Status: Accepted
-Related: ADR 0139, ADR 0141, issue 368, issue 390, issue 391
+Related: ADR 0139, ADR 0141, issue 368, issue 382, issue 390, issue 391, issue 407
 
 ## Context
 
@@ -45,8 +45,20 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   `plateau` is `slow_excess <= 2.5` with at least one component tested. `estimate` of a histogram, every `distribution`,
   `ParameterDerivative`, `jackknife` and the functions built on it return `slow_excess`, `chains` and `plateau` after their
   values, so destructuring the first two names still reads mean and error.
-- **No `effective_samples` and no floor.** A histogram keeps no sum of squares per sample, so there is no σ² per point to set
-  n_eff against; `plateau` of a histogram or jackknife is the score alone. The docstring states it.
+- **A projection per histogram for what the blocks cannot give** (issue 407). Every 16th sample (`PROJECTION_STRIDE`) pushes
+  y = Σ_k s_k a_{p_k}, the numerators of the sample at up to 32 points p_k (`PROJECTION_POINTS`, all points when there are
+  no more) with signs s_k = ±1, both from a multiplicative hash of k, into a `BinningAccumulator` that the histogram owns and
+  that pools, stores, selects streams and batches with it. y is linear in the numerators, so it is read from the block being
+  filled, the projection after the sample less that before it (kept from the sample before, and in the state file):
+  `add_numerator!` is unchanged and the device kernels, whose lanes and workgroups add disjoint points concurrently, need
+  nothing. The two reads of 32 entries and the `push!` sit out of line in `project_sample!`, so `end_sample!` still
+  inlines. Its `estimate` gives the drift test of the first blocks of each chain, the scatter against the chains' own blocks and the slow levels below the block length, and its score
+  enters `slow_excess` (combined over the histograms of a jackknife as the points are), `chains` is that of its drift test, as
+  for a scalar, and `plateau` also requires the effective samples of its blocked error to be at least 200 when it fluctuates:
+  the floor of a scalar, counted in projected samples, so a run needs at least 3200 samples to pass. The parity of the bits
+  of the hash is the sign: the top bit alone gave the 8 points of a Gaussian profile signs nearly even about its centre, which
+  made the projection a function of the square of the shift, of half its correlation time, and one chain of τ = 100
+  passed. `effective_samples` is still not reported for a histogram, whose points have no σ² of their own.
 - **`push!` of `BinningAccumulator` is `@inline`** (issue 391): keeping the first block of every level (ADR 0141) cost 2 %
   on the cluster and 3.6 % on the desktop as a call; inlined, `push!` costs less than before the first blocks were kept.
 
@@ -65,8 +77,27 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   null pools (6 trial pools), against 0 to 17 % with the level of 8 to 15 merged blocks.
 - **A score per point** in the result. It is a vector of up to 10⁶ entries with a null rate per entry, which a user cannot
   read as a verdict; the combined score is the statement about the run, and the points carry their errors.
-- **A summary scalar series pushed with every sample** (the denominator, a random projection of the points). The denominator
-  is constant for most histograms (one per sample), and a projection dilutes a slow mode of a few points by the noise of all.
+- **A projection pushed with every sample, added point by point in `add_numerator!`.** Measured with two projections in
+  `RatioAccumulator`s (the centred point index and a sign per point, over the mean denominator) and then with one sign
+  projection in a `BinningAccumulator`: the calibration is that of the adopted rule (tables below), but the cost is not. The
+  running sum in memory is a dependency of every `add_numerator!` on the last, and the warm observables of the suite lost
+  20 to 55 % (Density on `lattice_N16_M100`, 1600 numerators a sample), 25 % (PermutationCycles) and 5 to 10 % (StructureFactor,
+  the Density of `takahashi_pair_N3_M8`), against the 2 % budget (job `oab_1227121337_1078943`). It also races on a device,
+  where many lanes add points of one histogram at once.
+- **The projection of all points from the block being filled.** It costs O(P) a sample, 10⁶ reads for the largest histograms,
+  where the adopted rule reads 128 entries every 16 samples whatever P.
+- **Moments of the point index as the projection.** The centred index sees a shift of weight between points but not a change
+  of width; a random sign combination sees both unless it is orthogonal to the change by chance, and needs no geometry of the
+  points (grids, cycle lengths, channels of `ParameterDerivative`).
+- **The denominator as the projection.** It is constant for most histograms (one per sample).
+- **Projecting every sample but over fewer points.** Each sample would still pay a `push!` and two reads of the points, 15 to
+  25 % of a cheap observable (PermutationCycles takes 50 to 110 ns a sample); every 16th sample keeps the slow modes the tests
+  target (correlation times of hundreds of samples) and divides the cost by 16. The floor then counts projected samples, which
+  is stricter.
+- **Windows of samples within a block** (the projection of the block after a window of 8 or 32 samples less that before it,
+  one read per window). It halves the reads, but windows tile the blocks only once these hold a window, after 256 or 1024
+  samples, and the chains of the calls of `measure!` in `test/system/replicas.jl`, 600 samples each, then had no projection:
+  `chains` fell to 0. The single projected sample needs no block of any length.
 - **The delta method on a K-channel binning for `ParameterDerivative`** in place of the jackknife. It would give the scalar
   rules, the drift test included, for 4 channels, but drops the bias correction of the covariance product the jackknife makes,
   needs K(K + 1)/2 hierarchies, and leaves histograms and the other jackknifed functions outside; one rule over blocks covers
@@ -102,20 +133,59 @@ offset per chain of 0.1 standard deviations. Coverage of mean ± error about the
 | stuck | 100 | 4 | 0.640 | 95.6 | 0.635 | 0.95 | 0.653 | 95.6 | 0.712 | 98.5 | 0.656 | 60.8 |
 | stuck | 100 | 16 | 0.648 | 94.6 | 0.642 | 0.98 | 0.651 | 94.6 | 0.676 | 98.8 | 0.651 | 80.4 |
 
-What the table says.
+What the table says of the tests read from the blocks alone, without the projection.
 
 - Null: the histogram and the jackknife cover 0.62 to 0.74 with `plateau` true in 97.8 to 99.6 %, as the binning of the same
   series where its floor of effective samples does not bind. At τ = 100 and R = 1 the chain is 200 τ: the binning fails the
-  floor (0.5 %), while the histogram, which has no floor, passes 99.6 % at a coverage of 0.62 (error 0.90 of the truth), the
+  floor (0.5 %), while the blocks alone, which give no floor, pass 99.6 % at a coverage of 0.62 (error 0.90 of the truth), the
   defect of blocks a few τ long that the docstring states.
 - Pooled chains: the scatter is the error where the blocks are too short (error / true 1.02 to 1.10 at R ≥ 4), and stuck
   chains are covered by it (0.64 to 0.65, the binning 0.65 to 0.66).
 - Slow modes the histogram sees through its added blocks: the shared transient at τ = 10 (0 % `plateau` from R = 4, the binning
-  1.5 % and 0 %), the mix (14 to 18 % flagged, the binning 5 %). **Limit:** without the drift test of each chain the shared
-  transient at τ = 100 passes in 72 % (R = 4, the binning 64 %) and 10.5 % (R = 16, the binning 0 %), with a coverage near 0.
+  1.5 % and 0 %), the mix (14 to 18 % flagged, the binning 5 %). Without the drift test of each chain the shared transient at
+  τ = 100 passes in 72 % (R = 4, the binning 64 %) and 10.5 % (R = 16, the binning 0 %), with a coverage near 0: the case for
+  the projection.
 - The derivative is a covariance, whose linearised series x u - ⟨u⟩ x - ⟨x⟩ u carries the transient of x as ρ a(t)² - ..., a few
   times smaller against its noise: it is flagged in 27 % at τ = 10, R = 16 (coverage 0.08), where the binning of x flags all.
-  The same limit: a per-chain drift test would see it with √R power.
+  A per-chain drift test sees it with √R power.
+
+**With the projection (issue 407).** The same script and pools, 1000 per row, job `c407c_1227122359_1089243` (the histogram of
+2 points and the derivative of 4 project all their points): `plateau` in percent and coverage among the pools that pass, before
+(blocks only, the table above) and with the projection, and the binning of x on the same series.
+
+| case | τ | R | histogram x: plateau before | now | cover if plateau now | derivative: plateau before | now | binning x: plateau |
+|---|---|---|---|---|---|---|---|---|
+| null | 10 | 1 | 99.0 | 98.6 | 0.685 | 99.0 | 98.4 | 99.1 |
+| null | 10 | 4 | 98.5 | 95.8 | 0.710 | 98.9 | 96.2 | 97.2 |
+| null | 10 | 16 | 99.1 | 97.1 | 0.725 | 99.0 | 96.4 | 97.4 |
+| null | 100 | 1 | 99.6 | 11.0 | 0.536 | 99.1 | 14.4 | 0.5 |
+| null | 100 | 4 | 98.6 | 95.8 | 0.701 | 98.6 | 95.8 | 96.9 |
+| null | 100 | 16 | 97.8 | 95.0 | 0.691 | 98.8 | 96.1 | 96.4 |
+| mix | 10 | 1 | 88.5 | 82.7 | 0.422 | 99.5 | 97.3 | 81.8 |
+| mix | 10 | 16 | 82.2 | 79.2 | 0.644 | 98.5 | 94.9 | 95.4 |
+| transient | 10 | 1 | 42.5 | 33.9 | 0.027 | 98.1 | 96.7 | 25.9 |
+| transient | 10 | 16 | 0.0 | 0.0 | none | 73.3 | 32.7 | 0.0 |
+| transient | 100 | 1 | 92.8 | 4.4 | 0.341 | 98.8 | 10.9 | 0.0 |
+| transient | 100 | 4 | 72.3 | 54.1 | 0.233 | 98.3 | 96.0 | 69.8 |
+| transient | 100 | 16 | 10.5 | 0.0 | none | 96.2 | 86.1 | 0.0 |
+| stuck | 100 | 1 | 99.5 | 11.4 | 0.421 | 99.2 | 14.1 | 0.5 |
+| stuck | 100 | 4 | 95.6 | 87.8 | 0.621 | 98.5 | 95.2 | 89.6 |
+| stuck | 100 | 16 | 94.6 | 78.1 | 0.631 | 98.8 | 95.5 | 80.4 |
+
+- One chain of τ = 100 (200 τ long) no longer passes at a coverage of 0.62: `plateau` 11 % instead of 99.6 %, through the floor,
+  against 0.5 % for the binning, whose floor counts every sample where the projection counts every 16th of a series diluted by
+  the 0/1 point. The shared transient at τ = 100 passes in 54 % at R = 4 (the binning 70 %, both the limit of a drift test of 4
+  chains) and 0 % at R = 16 (10.5 % before), and one chain with it 4.4 % (92.8 % before).
+- Null pools: 95 to 98.6 % pass, 1 to 3 points below the blocks alone (a second score), at the level of the binning.
+- The derivative gains less: its linearised series is a covariance, which the projection of its four channels (x u, x, u, 1)
+  mixes with x; the transient at τ = 10, R = 16 now fails 67 % (27 % before), at τ = 100, R = 16 14 % (4 % before).
+
+Cost of the projection (job `oab2_1227122358_1089350`, first form with every 16th sample read in line, five alternating rounds
+on one node, median): within the noise of the node (±5 %) for the Density of `lattice_N16_M100`, PairDistance and
+StructureFactor; the Density of `takahashi_pair_N3_M8` (4096 points, 1000 ns a sample) lost 5 %, from 128 scattered reads per
+16 samples, and PermutationCycles (16 points, 100 ns a sample) 10 to 15 %, from the call of `end_sample!` that the projection
+kept from inlining. Moved out of line (`project_sample!`), `end_sample!` inlines again, and 32 points halve the reads. Final
+numbers below.
 
 Cost: `push!` of a `BinningAccumulator`, cluster node, one job, six alternating rounds (job `b391_1227111810_1000296`): 8.99 ns
 before the first blocks were kept, 9.19 ns with them, 6.34 ns with them and inlined; `measure!` per step of the trap workload
@@ -156,3 +226,36 @@ Only τ = 100 at R = 4 changes: the null passes 97.4 % instead of 87.4 % and cov
 price is the shared transient at τ = 100 and R = 4, which passes in 74 % instead of 67 %: the floor had been catching it by
 accident, through the noise of the scatter; the drift test of 4 chains (3 degrees of freedom) is the limit there, as ADR 0141
 states. At τ = 1000 both rules fail the floor, since the blocks of chains of 20 τ resolve fewer than 200 samples.
+
+## The chain means as the top level of the blocking (issue 382)
+
+The R chain means are a level of R blocks, the coarsest. Read by the rule of the other levels it would replace the F score and
+the scatter rule of ADR 0141: in the maximum of the error for R ≥ 32, and for R < 32 in the slow test only, as
+χ²(R - 1)/(R - 1) of the scatter against the blocked error, with the error left at the blocked error.
+
+**Decision.** Not adopted; the scatter rule and the F score stay. **Measured** (`chainlevel382.jl` in the PR description, job
+`c382_1227120649_1070298`, 1000 pools per row of AR(1) chains of time τ and length n, known mean 0, both rules on the same
+pools with the drift test and the floor kept; plateau in percent, coverage of mean ± error, coverage among the pools that pass):
+
+| case | τ | n/τ | R | present: plateau | coverage | if plateau | chain-mean level: plateau | coverage | if plateau |
+|---|---|---|---|---|---|---|---|---|---|
+| null | 10 | 100 | 4 | 86.7 | 0.695 | 0.677 | 86.6 | 0.641 | 0.627 |
+| null | 10 | 100 | 16 | 96.0 | 0.709 | 0.707 | 97.4 | 0.688 | 0.689 |
+| null | 100 | 100 | 4 | 72.3 | 0.704 | 0.690 | 72.7 | 0.638 | 0.620 |
+| null | 100 | 100 | 8 | 97.7 | 0.688 | 0.689 | 98.1 | 0.657 | 0.661 |
+| null | 100 | 1000 | 4 | 98.1 | 0.741 | 0.737 | 98.2 | 0.698 | 0.696 |
+| null | any | any | 32, 64 | 95.6 to 97.6 | 0.65 to 0.71 | | identical | | |
+| mix | 10 | 2000 | 4 | 94.6 | 0.656 | 0.648 | 95.7 | 0.573 | 0.571 |
+| mix | 10 | 2000 | 8 | 93.6 | 0.688 | 0.676 | 97.3 | 0.624 | 0.620 |
+| transient | 100 | 200 | 4 | 72.6 | 0.217 | 0.204 | 72.8 | 0.185 | 0.168 |
+| transient | 100 | 200 | 16 | 0.0 | 0.005 | | 0.0 | 0.005 | |
+| stuck | 100 | 200 | 4 | 88.6 | 0.650 | 0.619 | 91.6 | 0.521 | 0.520 |
+| stuck | 100 | 200 | 8 | 86.3 | 0.670 | 0.644 | 92.7 | 0.548 | 0.544 |
+| stuck | 100 | 200 | 16 | 81.1 | 0.685 | 0.663 | 95.6 | 0.610 | 0.606 |
+
+Below R = 32 the chain-mean level loses coverage everywhere, most where the chains disagree: stuck chains pass more often (92 to
+96 % against 81 to 89 %) and are then covered 0.52 to 0.61 instead of 0.62 to 0.66, since the scatter no longer enters the
+error; the slow mix loses 0.03 to 0.08. A χ² of R - 1 degrees of freedom has no power at R = 4 to 16 against an offset of 0.1
+standard deviations, which the F score against the chains' own blocks and the error floor of the scatter catch. From R = 32
+both rules are the same pools. The short-chain rule is not made unnecessary: the null at n = 100 τ and R = 4 passes 72 % under
+both.

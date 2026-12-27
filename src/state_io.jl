@@ -574,6 +574,8 @@ function write_histogram(io::IO, acc::HistogramAccumulator)
     for w in 1:(STREAM_WORDS * nchains(acc))
         write_scalar(io, Int64(acc.streams[w]))
     end
+    write_scalar(io, acc.sample[1])
+    write_binning(io, acc.projection)
     return nothing
 end
 
@@ -616,6 +618,8 @@ function read_histogram!(io::IO, acc::HistogramAccumulator)
     copyto!(acc.chains, chains)
     length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
     copyto!(acc.streams, streams)
+    acc.sample[1] = read_scalar(io, Float64)
+    read_binning!(io, acc.projection)
     return acc
 end
 

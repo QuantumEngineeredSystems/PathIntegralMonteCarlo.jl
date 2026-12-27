@@ -141,7 +141,7 @@ end
     # ⟨W²⟩ is near 2λβ/L² = 0.89 for a thermal wavelength above the box, so many samples wind
     @test estimate(none) == estimate(all_windings)
     @test estimate(all_windings).mean > 0.5
-    @test distribution(none) == (; axis = 0:0, mean = [1.0], error = [0.0])
+    @test distribution(none)[(:axis, :mean, :error)] == (; axis = 0:0, mean = [1.0], error = [0.0])
     windings, P = distribution(all_windings)
     @test sum(P) ≈ 1
     @test sum(w^2 * p for (w, p) in zip(windings, P)) ≈ estimate(all_windings).mean

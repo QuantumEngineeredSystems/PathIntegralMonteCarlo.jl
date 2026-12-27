@@ -410,11 +410,16 @@ function batched(acc::HistogramAccumulator, layout::ChainLayout, R::Int)
         batched(layout, [1, 0, 0, 0], R),
         batched(layout, similar(acc.chains, 0), R),
         batched(layout, fill!(similar(acc.streams, STREAM_WORDS), 0), R),
+        batched(layout, zero(acc.sample), R),
+        batched(acc.projection, layout, R),
     )
 end
 @inline function chain_view(acc::HistogramAccumulator, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return HistogramAccumulator(v(acc.numerators), v(acc.denominators), v(acc.state), v(acc.chains), v(acc.streams))
+    return HistogramAccumulator(
+        v(acc.numerators), v(acc.denominators), v(acc.state), v(acc.chains), v(acc.streams), v(acc.sample),
+        chain_view(acc.projection, layout, c),
+    )
 end
 
 batched(p::GlobalWinding, ::ChainLayout, ::Int) = p

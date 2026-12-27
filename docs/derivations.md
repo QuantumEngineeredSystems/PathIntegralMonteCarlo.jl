@@ -2559,6 +2559,22 @@ times the base length, whose relative bias O(τ/b) the score would otherwise rea
 The scores of the P points with fluctuations of one histogram (or the elements of a vector f)
 combine as √(z_max² - 2 ln P), the bound used for the short levels of the drift test.
 
+What the blocks cannot give, the drift test of each chain and a floor of effective samples, is
+read from one scalar series pushed every 16th sample, the projection y_t = Σ_k s_k a_{t p_k} of the
+numerators of sample t at up to 32 fixed points p_k (all points of a smaller histogram) with
+signs s_k = ±1, both from a hash of k.
+It is linear in the numerators, so a stationary histogram gives a stationary y with every chain
+whole, and the tests of a scalar (drift test, scatter against the chains' own blocks, slow
+levels, floor on the effective samples of its blocked error) apply to it unchanged. A change of
+shape Δ moves the mean of y by Σ_k s_k Δ_{p_k}, a sum of signed terms of size ‖Δ‖₂ for random
+signs, and zero only for Δ orthogonal to s; a slow mode of a few points of variance σ_s² among the
+noise of all points of variance σ² reaches y diluted by σ_s²/σ², so the projection adds power
+and a floor without replacing the tests of the points. Because y is linear, the projection of a
+sample is also the projection of the block being filled after it less that before it, which
+`end_sample!` reads, so the writers of the points (concurrent on a device) add nothing for it.
+Keeping every 16th sample leaves the modes of correlation time τ ≫ 16 as they are and counts
+the effective samples of the floor in projected samples, n/16 at most.
+
 **Sampling interval (`sampling_interval`).** Let a stationary series have variance σ² and
 autocorrelation ρ(t) = e^{-t/τ} at a lag of t steps, and let it be sampled every k steps over
 a run of T steps, n = T/k samples. The samples form a series with lag-one correlation

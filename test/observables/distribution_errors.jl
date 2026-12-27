@@ -78,7 +78,8 @@ end
 
 # The tests of `estimate` read from the blocks of a histogram (ADR 0147). With 4 or more pooled chains the error of a point
 # is at least the scatter of its chain means, computed here from the chain sums by hand; chains stuck at different values
-# are flagged; a step in the middle of one run is a slow mode of its blocks; a state file keeps the chains.
+# are flagged; a step in the middle of one run is a slow mode of its blocks; a state file keeps the chains. The projections
+# of the histogram add the drift test of the chains and the floor of effective samples of a scalar.
 @testset "Tests of a histogram estimate" begin
     # chain c of n samples: point 1 a 0/1 event of probability p + offset, point 2 a normal variable shifted by offset
     function run(stream, n; offset = 0.0, step = 0.0)
@@ -92,7 +93,7 @@ end
         end
         return h
     end
-    single = estimate(run(1, 5_000))
+    single = estimate(run(1, 10_000))
     @test keys(single) == (:mean, :error, :slow_excess, :chains, :plateau)
     @test single.chains == 0 && single.plateau
     # a step of 0.2 in the event probability and 2 standard deviations in the variable halfway; the level of two blocks
@@ -108,7 +109,9 @@ end
     parts = [run(10 + c, lengths[c]; offset = offsets[c]) for c in 1:4]
     stuck = foldl(pool!, parts[2:end]; init = run(10 + 1, lengths[1]; offset = offsets[1]))
     e = estimate(stuck)
-    @test e.chains == 4 && !e.plateau && e.slow_excess > 2.5
+    # the drift test of the projections, as of a scalar, reads the levels that 4 chains reach and that hold half the
+    # samples, which these lengths do not have
+    @test e.chains == 0 && !e.plateau && e.slow_excess > 2.5
     N = sum(lengths)
     for i in 1:2
         means = [estimate(part).mean[i] for part in parts]
@@ -119,6 +122,29 @@ end
     agreeing = foldl(pool!, [run(20 + c, 4_000) for c in 2:8]; init = run(21, 4_000))
     a = estimate(agreeing)
     @test a.chains == 8 && a.plateau
+    # a transient that 4 chains share, in a distribution with the slow mode of an AR(1) shift of correlation time τ: the
+    # shared transient fails the drift test of the projections, and one chain at τ = 100 fails the floor
+    function shifted(stream, n; τ = 1.0, transient = 0.0)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        a, x = 1 - 1 / τ, randn(rng)
+        for t in 1:n
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            s = x + transient * exp(-t / (n / 10))
+            foreach(i -> add_numerator!(h, i, exp(-(i - 4.5 - s)^2 / 4)), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    shared = estimate(foldl(pool!, [shifted(30 + c, 20_000; transient = 3.0) for c in 2:4]; init = shifted(31, 20_000; transient = 3.0)))
+    @test shared.chains == 4 && shared.slow_excess > 2.5 && !shared.plateau
+    # the same transient of one standard deviation in 16 chains of τ = 100: their added blocks score 2.3 here, and the drift
+    # test of the projection flags it
+    slower = estimate(foldl(pool!, [shifted(300 + c, 20_000; τ = 100.0, transient = 1.0) for c in 2:16]; init = shifted(301, 20_000; τ = 100.0, transient = 1.0)))
+    @test slower.chains == 16 && slower.slow_excess > 2.5 && !slower.plateau
+    slow = estimate(shifted(40, 20_000; τ = 100.0))
+    @test slow.slow_excess <= 2.5 && !slow.plateau
+    @test estimate(shifted(41, 20_000)).plateau
     # a pool is one chain per stream, and pooling a stream twice is refused
     @test_throws ArgumentError pool!(agreeing, run(21, 100))
     # a state file holds the chains: the estimate read back is the same
