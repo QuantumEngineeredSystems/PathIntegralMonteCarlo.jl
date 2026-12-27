@@ -64,16 +64,14 @@ is_interaction(parameter::Parameter.T) = parameter.kind == Parameter.Kind.Intera
 # `f(D)` with D the interaction whose parameter `term` of `Parameter.T` is: `U` itself for 0, its term `term` otherwise.
 # The terms are a tuple of concrete types, unrolled here, so that `f` is compiled for each and the call is inferred.
 # A term beyond the terms of `U` is refused: every public entry that takes a `Parameter.T` reaches the interaction here.
+# The message is a constant, since the kernels compile this function through `observe!`.
 @inline function with_differentiated(f::F, U::AbstractInteraction, term::Int) where {F}
     term == 0 && return f(U)
-    terms = interaction_terms(U)
-    term <= length(terms) || throw_missing_term(term, length(terms))
-    return with_term(f, terms, term)
+    return with_term(f, interaction_terms(U), term)
 end
 @inline with_term(f::F, t::Tuple, k::Int) where {F} = k == 1 ? f(first(t)) : with_term(f, Base.tail(t), k - 1)
-with_term(::F, ::Tuple{}, k::Int) where {F} = throw_missing_term(k, 0)
-@noinline throw_missing_term(term::Int, n::Int) =
-    throw(ArgumentError("Parameter.InteractionTerm($term) names a term the interaction does not have: it has $n term(s)"))
+with_term(::F, ::Tuple{}, ::Int) where {F} = throw_missing_term()
+@noinline throw_missing_term() = throw(ArgumentError("Parameter.InteractionTerm(k) names a term the interaction does not have"))
 
 # ---------------------------------------------------------------------------------------------
 # Action and thermodynamic-energy parameter derivatives (exact at finite M)
