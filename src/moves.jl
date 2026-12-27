@@ -324,7 +324,7 @@ end
         s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64},
         b::AbstractVector{Float64}, b′::AbstractVector{Float64}, j::Int, δ = NoShift(),
     )
-    if is_anisotropic(s.interaction)
+    if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
         L = s.L
         # bounds: anisotropic interactions require dim == 3 (checked by check_bead_terms)
         @inbounds begin
@@ -416,7 +416,7 @@ function pair_sum_trial!(
     cached && checkbounds(trial, :, i, slot)
     checkbounds(near, 1:n)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, i + 1, slot)
-    if !has_bead_terms(s.interaction) && j < s.M && s.dim <= 3
+    if !has_bead_terms(s.interaction) && !vector_link(s.interaction) && j < s.M && s.dim <= 3
         rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
         U = s.interaction
         exact = is_exact_propagator(U)
@@ -505,7 +505,7 @@ function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
         a, a′ = view(s.r, :, j, p), view(s.r, :, j′, p′)
         n = s.work.nnear[]
         open = worm_open(s)
-        if !has_bead_terms(s.interaction) && j < s.M && s.dim <= 3 && n >= 4
+        if !has_bead_terms(s.interaction) && !vector_link(s.interaction) && j < s.M && s.dim <= 3 && n >= 4
             rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
             U = s.interaction
             exact = is_exact_propagator(U)
@@ -576,7 +576,7 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
             a, a′ = view(s.r, :, j, p), view(s.r, :, j′, p′)
             n = s.work.nnear[]
             open = worm_open(s)
-            if !has_bead_terms(s.interaction) && j < s.M && s.dim <= 3
+            if !has_bead_terms(s.interaction) && !vector_link(s.interaction) && j < s.M && s.dim <= 3
                 rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
                 U = s.interaction
                 exact = is_exact_propagator(U)

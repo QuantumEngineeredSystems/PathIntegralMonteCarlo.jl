@@ -163,6 +163,7 @@ has_bead_terms(::EwaldCoulomb) = true
 is_anisotropic(::EwaldCoulomb) = true
 has_vector_gradient(::EwaldCoulomb) = true
 has_vector_gradient_parameter_derivative(::EwaldCoulomb) = true
+has_vector_hessian(::EwaldCoulomb) = true
 has_parameter_derivative(::EwaldCoulomb) = true
 has_linear_parameter_derivative(::EwaldCoulomb) = true
 @inline derivative_interaction(U::EwaldCoulomb) = (U, inv(U.g))
@@ -261,6 +262,61 @@ function pair_value_and_gradient_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, 
         gz -= ws * kzm
     end
     return (val, sgn * gx, sgn * gy, sgn * gz)
+end
+
+# The Hessian tensor of the Coulomb Ewald sum (docs/derivations.md §30.5), over the images and the reciprocal vectors
+# of `pair_value_and_gradient_vec` and with its cutoffs. Each image adds g (C R_a R_b - B δ_ab), with C = -B′/R, and
+# each reciprocal vector -w cos(k·r) k_a k_b. The tensor is even in r, so the half-space reflection takes no sign.
+function pair_hessian_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64)
+    (dx == 0.0 && dy == 0.0 && dz == 0.0) && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
+    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    two_α = 2.0 * α
+    four_α3 = 4.0 * α * α * α
+    hxx, hyy, hzz, hxy, hxz, hyz = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    for nx in (-nmax):nmax
+        rx = dx + nx * L
+        rx2 = rx * rx
+        rx2 > rcut2 && continue
+        for ny in (-nmax):nmax
+            ry = dy + ny * L
+            rxy2 = rx2 + ry * ry
+            rxy2 > rcut2 && continue
+            for nz in (-nmax):nmax
+                rz = dz + nz * L
+                R2 = rxy2 + rz * rz
+                R2 <= rcut2 || continue
+                R = sqrt(R2)
+                invR = 1.0 / R
+                invR2 = invR * invR
+                e, q = ewald_exp_erfcx(α * R)
+                c = INV_SQRT_PI * e * invR2
+                B = c * (q * invR + two_α)
+                C = 3.0 * B * invR2 + four_α3 * c
+                hxx += C * rx * rx - B
+                hyy += C * ry * ry - B
+                hzz += C * rz * rz - B
+                hxy += C * rx * ry
+                hxz += C * rx * rz
+                hyz += C * ry * rz
+            end
+        end
+    end
+    g = U.g
+    hxx, hyy, hzz, hxy, hxz, hyz = g * hxx, g * hyy, g * hzz, g * hxy, g * hxz, g * hyz
+    kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
+    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
+        kxm, kym, kzm = kx[m], ky[m], kz[m]
+        wc = wk[m] * cos(kxm * dx + kym * dy + kzm * dz)
+        hxx -= wc * kxm * kxm
+        hyy -= wc * kym * kym
+        hzz -= wc * kzm * kzm
+        hxy -= wc * kxm * kym
+        hxz -= wc * kxm * kzm
+        hyz -= wc * kym * kzm
+    end
+    return (hxx, hyy, hzz, hxy, hxz, hyz)
 end
 
 bead_term(::EwaldCoulomb, rr) =
@@ -446,6 +502,8 @@ has_bead_terms(::EwaldDipolar) = true
 is_anisotropic(::EwaldDipolar) = true
 has_vector_gradient(U::EwaldDipolar) = U.rcore == 0.0
 has_vector_gradient_parameter_derivative(::EwaldDipolar) = true
+# the force of a hard core jumps at its radius, where the tensor has a delta of the surface
+has_vector_hessian(U::EwaldDipolar) = U.rcore == 0.0
 has_unbounded_attraction(U::EwaldDipolar) = U.rcore == 0.0
 has_parameter_derivative(::EwaldDipolar) = true
 has_linear_parameter_derivative(::EwaldDipolar) = true
@@ -571,6 +629,75 @@ function pair_value_and_gradient_vec(U::EwaldDipolar, dx::Float64, dy::Float64, 
         gz -= ws * kzm
     end
     return (val, sgn * gx, sgn * gy, sgn * gz)
+end
+
+# The Hessian tensor of the dipolar Ewald sum without a core (docs/derivations.md §30.5), over the images and the
+# reciprocal vectors of `pair_value_and_gradient_vec` and with its cutoffs. With rn = n̂·R, each image adds
+#     D [(rn² Dew - C) δ_ab + (Dew - rn² E) R_a R_b + 2 rn Dew (n_a R_b + R_a n_b) - 2 C n_a n_b],
+# E = -Dew′/R = 7 Dew/R² + 16 α⁷ e^{-α²R²}/(√π R²), and each reciprocal vector -w cos(k·r) k_a k_b. Even in r.
+function pair_hessian_vec(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64)
+    r2 = dx * dx + dy * dy + dz * dz
+    (r2 == 0.0 || r2 < U.rcore2) && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
+    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    nx_, ny_, nz_ = U.nx, U.ny, U.nz
+    α2 = α * α
+    two_α = 2.0 * α
+    four_α3 = 4.0 * α * α2
+    eight_α5 = 8.0 * α * α2 * α2
+    sixteen_α7 = 16.0 * α * α2 * α2 * α2
+    hxx, hyy, hzz, hxy, hxz, hyz = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    for nx in (-nmax):nmax
+        rx = dx + nx * L
+        rx2 = rx * rx
+        rx2 > rcut2 && continue
+        for ny in (-nmax):nmax
+            ry = dy + ny * L
+            rxy2 = rx2 + ry * ry
+            rxy2 > rcut2 && continue
+            for nz in (-nmax):nmax
+                rz = dz + nz * L
+                R2 = rxy2 + rz * rz
+                R2 <= rcut2 || continue
+                R = sqrt(R2)
+                invR = 1.0 / R
+                invR2 = invR * invR
+                e, q = ewald_exp_erfcx(α * R)
+                c = INV_SQRT_PI * e * invR2
+                B = c * (q * invR + two_α)
+                C = 3.0 * B * invR2 + four_α3 * c
+                Dew = 5.0 * C * invR2 + eight_α5 * c
+                E = 7.0 * Dew * invR2 + sixteen_α7 * c
+                rn = rx * nx_ + ry * ny_ + rz * nz_
+                rn2 = rn * rn
+                δ = rn2 * Dew - C
+                RR = Dew - rn2 * E
+                Rn = 2.0 * rn * Dew
+                nn = -2.0 * C
+                hxx += δ + RR * rx * rx + 2.0 * Rn * rx * nx_ + nn * nx_ * nx_
+                hyy += δ + RR * ry * ry + 2.0 * Rn * ry * ny_ + nn * ny_ * ny_
+                hzz += δ + RR * rz * rz + 2.0 * Rn * rz * nz_ + nn * nz_ * nz_
+                hxy += RR * rx * ry + Rn * (nx_ * ry + rx * ny_) + nn * nx_ * ny_
+                hxz += RR * rx * rz + Rn * (nx_ * rz + rx * nz_) + nn * nx_ * nz_
+                hyz += RR * ry * rz + Rn * (ny_ * rz + ry * nz_) + nn * ny_ * nz_
+            end
+        end
+    end
+    D = U.D
+    hxx, hyy, hzz, hxy, hxz, hyz = D * hxx, D * hyy, D * hzz, D * hxy, D * hxz, D * hyz
+    kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
+    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
+        kxm, kym, kzm = kx[m], ky[m], kz[m]
+        wc = wk[m] * cos(kxm * dx + kym * dy + kzm * dz)
+        hxx -= wc * kxm * kxm
+        hyy -= wc * kym * kym
+        hzz -= wc * kzm * kzm
+        hxy -= wc * kxm * kym
+        hxz -= wc * kxm * kzm
+        hyz -= wc * kym * kzm
+    end
+    return (hxx, hyy, hzz, hxy, hxz, hyz)
 end
 
 bead_term(::EwaldDipolar, rr) =
