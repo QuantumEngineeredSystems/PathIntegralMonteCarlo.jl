@@ -103,6 +103,22 @@ The shard of 1689 worker seconds set the Kernels wall. Over the measured seconds
 - **Base and head of the benchmark in two jobs.** The comparison needs both on one machine; two runners differ by more than the changes it reports. Fewer samples would change the settings that pull requests share with the tracker.
 - **One cache per Kernels shard.** It would keep each shard's recorded durations, but adds three caches of about 500 MB to a repository over its quota; with no file above five minutes the order within a shard matters little.
 
+### PoCL's kernel cache
+
+#### Context
+
+`system/matrix_executors_ka` took 431 s on the runner and 70 s on a cluster node, which set the floor of its `system` shard. It ran on an unchecked worker (`-O1 --check-bounds=auto`, the worker that `test_worker` adds for a file of the backend, after one precompilation of the unchecked flavour), so the bounds checks were not the cause. The ratio is PoCL's own cache of the native kernels it builds from SPIR-V, by default in `~/.cache/pocl`: the cluster nodes keep it from run to run, a hosted runner starts without it. On the desktop the file took 210 s with a cold cache and 45 s with the cache its previous run left; the Julia side of each kernel (GPUCompiler to SPIR-V) is compiled in both.
+
+#### Decision
+
+- `POCL_CACHE_DIR` points into `~/.julia/scratchspaces`, which the depot cache of the test jobs and of the Kernels shards already saves and restores, so no cache is added. PoCL keys an entry by the SPIR-V and the device, so a kernel that a change of the package alters misses and is compiled, and an unchanged one is loaded. Main saves after every run, so the cache follows main; a step bounds it at 2 GB by starting again empty.
+- The executor cells of KernelEx on the CPU backend leave the default suite for `gpu/matrix_executors_ka`, with the other files of the backend's chains. A change of `src/` that leaves the kernels' SPIR-V alone hits the cache; one that changes it compiles every kernel again, which the default suite should not pay for one file. The host side of the same cells, KernelEx on the host loop, stays in `system/matrix_executors_kernel_checkerboard`.
+
+#### Considered and not adopted
+
+- **A cache of its own for the kernels.** It would add a cache per job in a repository over its quota, and the depot cache already holds the scratch spaces.
+- **Keying the kernel cache by the sources.** A key per hash of `src/` and `ext/` would miss for every change of the package, also for the kernels it leaves unchanged; PoCL's content keys are finer.
+
 ## Considered and not adopted (bounds checks)
 
 - **Keeping the forced checks and splitting the files.** The two kernel compiles of `moves/chains` are independent, so two files halve the longest file (708 s to 398 s on the cluster), but the Permute kernel alone is 170 s and the CPU time is unchanged.
