@@ -71,19 +71,35 @@ end
 # ---------------------------------------------------------------------------------------------
 # Pooling observables
 
-pool!(::AbstractArray, ::AbstractArray) = nothing
-pool!(::OpenClose, ::OpenClose) = nothing
-function pool!(dest::ParameterDerivative, src::ParameterDerivative)
+# `pool!` checks every field of the observables first (`check_pool`, which only reads) and pools them afterwards
+# (`add_pool!`), so that a refusal leaves `dest` as it was.
+check_pool(::AbstractArray, ::AbstractArray) = nothing
+check_pool(::OpenClose, ::OpenClose) = nothing
+function check_pool(dest::ParameterDerivative, src::ParameterDerivative)
     same_derivative(dest, src)
-    pool!(dest.moments, src.moments)
-    return dest
+    check_pool(dest.moments, src.moments)
+    return nothing
 end
-@generated function pool!(dest::T1, src::T2) where {T1, T2}
+@generated function check_pool(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))")))
+    isbitstype(T1) && return :nothing
+    return quote
+        $((:(check_pool(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
+        return nothing
+    end
+end
+
+add_pool!(dest::AbstractArray, ::AbstractArray) = dest
+add_pool!(dest::OpenClose, ::OpenClose) = dest
+function add_pool!(dest::ParameterDerivative, src::ParameterDerivative)
+    add_pool!(dest.moments, src.moments)
+    return dest
+end
+@generated function add_pool!(dest::T1, src::T2) where {T1, T2}
     isbitstype(T1) && return :dest
     return quote
-        $((:(pool!(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
+        $((:(add_pool!(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
         return dest
     end
 end

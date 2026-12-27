@@ -312,6 +312,32 @@ end
     end
 end
 
+# Observables saved after a measurement of `Replicas` and restored into fresh ones go on with the chains of the replicas'
+# streams when the same replicas are measured again, as the observables kept in memory do.
+@testset "Restored observables continue the chains of their replicas" begin
+    function replicas()
+        s, moves, _ = pair_N2_M10(; seed = 61)
+        r = Replicas(s, moves; count = 3, executor = SerialEx())
+        thermalise!(r; steps = 200, executor = SerialEx())
+        return r, s
+    end
+    (r_kept, s), (r_restored, _) = replicas(), replicas()
+    kept, saved = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
+    measure!(r_kept, kept; steps = 300, executor = SerialEx())
+    measure!(r_restored, saved; steps = 300, executor = SerialEx())
+    restored = (ThermodynamicEnergy(s),)
+    mktempdir() do dir
+        path = joinpath(dir, "replicas.bin")
+        save_state(path, saved)
+        load_state!(path, restored)
+    end
+    measure!(r_kept, kept; steps = 300, executor = SerialEx())
+    measure!(r_restored, restored; steps = 300, executor = SerialEx())
+    @test sample_count(restored[1]) == sample_count(kept[1]) == 3 * 60
+    @test isequal(estimate(restored[1]), estimate(kept[1]))
+    @test replica_error(restored[1]) === replica_error(kept[1])
+end
+
 @testset "Corrupt, wrong-version, and mismatched files throw ArgumentError" begin
     s, moves, obs = pair_N2_M10(; seed = 31)
     thermalise!(s, moves; steps = 100)
