@@ -28,8 +28,8 @@ The fields above hold one chain, the one that is pushed to. An accumulator that 
 blocking hierarchy of each of them whole, the first in those fields and the others in `chains`, so that a chain
 goes on where it stopped when it is measured again, and `estimate` derives what is pooled when it is read.
 
-Every chain has a stream, the 128-bit key of the generator whose samples it is made of: the seed
-[`rng_seed`](@ref) of the system measured, which for a replica is its [`replica_seed`](@ref). [`measure!`](@ref)
+Every chain has a stream, the 128-bit key of the generator whose samples it is made of: for a system measured, a
+hash of its seed [`rng_seed`](@ref) (for a replica its [`replica_seed`](@ref)), odd and so never the stream 0. [`measure!`](@ref)
 of [`Replicas`](@ref) continues the chain of the stream of each replica and opens a new chain for a stream the
 accumulator has not seen, so that a chain is never continued by the samples of another, whatever the order of the
 calls. [`measure!`](@ref) of a system pushes to an accumulator that holds no samples or the samples of its stream

@@ -350,7 +350,7 @@ function measure!(s::System, moves::Tuple, observables::Tuple; steps::Integer, e
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, observables)
-    select_stream!(observables, rng_seed(s))
+    select_stream!(observables, stream_label(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, Int(steps), Int(every))
 end
@@ -433,7 +433,7 @@ function measure!(s::System, moves::Tuple, observables, rule::Until; steps::Inte
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, values(observables))
-    select_stream!(values(observables), rng_seed(s))
+    select_stream!(values(observables), stream_label(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, rule, Int(steps), Int(every))
 end

@@ -443,7 +443,7 @@ function run_tempering_measure_local!(
     K = length(t)
     cumulatives = [check_measure(t.systems[i], t.moves[i], obs[i]) for i in 1:K]
     for i in 1:K
-        select_stream!(obs[i], rng_seed(t.systems[i]))
+        select_stream!(obs[i], stream_label(t.systems[i]))
     end
     done = 0
     while done < steps
