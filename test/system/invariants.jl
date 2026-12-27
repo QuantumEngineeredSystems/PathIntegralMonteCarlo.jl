@@ -78,7 +78,7 @@ end
 
 # A grand-canonical chain under the fourth-order actions whose particle number falls to one: the forces left by the
 # incremental updates of the particles that left are recomputed, so that the invariant holds (seed 33 reaches N = 1 at
-# step 23 and failed there while the residue of those updates stayed in the cache).
+# step 23).
 @testset "force cache after the particle number falls to one" begin
     for action in (TakahashiImada(), Chin())
         s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 10.0, λ = 0.5, action, ensemble = GrandCanonical(0.0; capacity = 4), seed = 33)
