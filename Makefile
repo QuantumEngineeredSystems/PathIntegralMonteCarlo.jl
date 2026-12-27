@@ -48,7 +48,7 @@ gates: ## Print the gate list as a JSON array (the CI matrix reads it)
 
 trim: ## Record the public calls of test/trim/public_calls.jl and compile them with --trim=safe (TrimTrace)
 	$(JULIA) --project=test -e 'using Pkg; Pkg.instantiate()'
-# the precompile workload is checked by test/system/precompile_workload.jl, not by this gate
+# the precompile workload is checked by the Juliac job (make trim-exe), not by this gate
 	mkdir -p $(TRIMTRACE_ENV)
 	printf '[PathIntegralMonteCarlo]\nprecompile_workload = false\n' > $(TRIMTRACE_ENV)/LocalPreferences.toml
 	$(JULIA) --project=$(TRIMTRACE_ENV) -e 'using Pkg; Pkg.add(name="TrimTrace", version="$(TRIMTRACE_VERSION)"); Pkg.develop(path=".")'
