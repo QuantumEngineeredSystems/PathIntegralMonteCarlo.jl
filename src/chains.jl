@@ -728,9 +728,11 @@ function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::I
         Threads.@spawn begin
             activate(dev)
             sub = Replicas(r.systems[range], r.moves[range])
+            # every chain of the shard continues the chain of its stream in `observables`, which the shards only read
+            # until all are done, and hands its samples to the shard's own observables
+            h = run_batch!(sub, observables, single, steps, every, false)
             local_obs = fresh(observables, first(sub.moves))
-            load_chains!(local_obs, observables, map(rng_seed, sub.systems))
-            measure_replicas!(sub, local_obs, steps, every, single)
+            foreach(c -> store_chains!(local_obs, chain_observables(h, c)), 1:length(sub))
             local_obs
         end
     end
