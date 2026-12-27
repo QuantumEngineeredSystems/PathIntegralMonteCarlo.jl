@@ -486,9 +486,20 @@ function sum_takahashi_worm_N3_M8(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.0, L = 16.0, seed, initial_extent = 2.0, action = TakahashiImada())
     moves = (Displace(1.0), Reshape(4), Permute(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
-        ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves),
-        ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(2)),
-    )
+            ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves),
+            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(2)),
+        )
+end
+
+# An anisotropic term next to a term without bead terms: every link of the sum carries the separation vectors of its
+# ends for the Coulomb term and the distances for the harmonic one (docs/derivations.md §36).
+function sum_ewald_harmonic_trap_N3_M8(; seed::Integer = 1234)
+    U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-8), HarmonicInteraction(0.3))
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0)
+    return s, (Displace(0.8), MultiTryDisplace(0.8; trials = 3), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s),
+            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(1)),
+        )
 end
 
 # Every interaction the package exports, in each dimension where its pair action takes its own
@@ -543,7 +554,7 @@ const WORKLOADS = (;
     helium_N4_M20, helium_trap_N3_M8, primitive_pair_trap_N3_M8, helium_primitive_N64_M50, hard_spheres_N8_M12, ring_lattice_N20_M40, grand_canonical_contact_N4_M10,
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
     scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, ewald_dipolar_trap_N3_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
-    sum_contact_tabulated_N4_M10, sum_takahashi_worm_N3_M8,
+    sum_contact_tabulated_N4_M10, sum_takahashi_worm_N3_M8, sum_ewald_harmonic_trap_N3_M8,
 )
 
 """A workload after `steps` thermalisation steps."""

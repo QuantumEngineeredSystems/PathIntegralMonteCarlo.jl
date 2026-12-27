@@ -628,13 +628,31 @@ that each term is read with the convention it has on its own (`link_reading`).
         rr′ += r′^2
         dd += Δ^2
     end
-    path || return link_reading(U, (rr, rr′, dd), rr, rr′)
+    v, v′ = end_vectors(U, a, a′, b, b′, δ, L)
+    path || return link_reading(U, (rr, rr′, dd), rr, rr′, v, v′)
     # With an end beyond a finite range R the action is zero, or -Inf from a core at the other
     # end, in this reading and in the joint one alike: the joint reading keeps the nearer end
     # and moves the other only farther.
     R = interaction_range(U)
-    (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, dd), rr, rr′)
-    return link_reading(U, joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd), rr, rr′)
+    (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, dd), rr, rr′, v, v′)
+    return link_reading(U, joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd), rr, rr′, v, v′)
+end
+
+# The minimum-image separation vectors of the two ends of a link, which the reading of a `vector_link` interaction
+# carries (zeros, unread, for any other).
+@inline function end_vectors(U::AbstractInteraction, a, a′, b, b′, δ, L::Float64)
+    vector_link(U) || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    checkbounds(a, 1:3)
+    checkbounds(a′, 1:3)
+    checkbounds(b, 1:3)
+    checkbounds(b′, 1:3)
+    # bounds: the checks above; δ covers the axes of a (`link_geometry`)
+    @inbounds begin
+        sx, sy, sz = δ isa NoShift ? (0.0, 0.0, 0.0) : (δ[1], δ[2], δ[3])
+        v = (min_image(a[1] + sx - b[1], L), min_image(a[2] + sy - b[2], L), min_image(a[3] + sz - b[3], L))
+        v′ = (min_image(a′[1] + sx - b′[1], L), min_image(a′[2] + sy - b′[2], L), min_image(a′[3] + sz - b′[3], L))
+    end
+    return v, v′
 end
 
 # The reading of a link that the evaluation of `U` takes, from the reading `link` of `link_geometry` and the squared
@@ -648,6 +666,9 @@ end
 # that of the joint reading, does not enter its action.
 @inline term_link(::AbstractInteraction, link::NTuple{3, Float64}) = link
 @inline term_link(t::AbstractInteraction, link::NTuple{5, Float64}) =
+    is_exact_propagator(t) ? (link[1], link[2], link[3]) : (link[4], link[5], link[3])
+# (an anisotropic term reads the vectors of the reading instead, `term_link_action`)
+@inline term_link(t::AbstractInteraction, link::NTuple{11, Float64}) =
     is_exact_propagator(t) ? (link[1], link[2], link[3]) : (link[4], link[5], link[3])
 
 # Link geometry for link j (1 ≤ j < M) of two worldlines whose per-slice minimum-image
@@ -666,7 +687,7 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         R = interaction_range(U)
         # Beyond a finite range, pair_action and pair_action_derivative depend only on rr and rr′
         # (core check + beyond_table -> 0.0), so dd is unused and joint_link is skipped.
-        (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′)
+        (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
     end
     if D == 3
         Δx = sx[j′] - sx[j]
@@ -696,13 +717,19 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         end
         dd = Δx * Δx
     end
-    path || return link_reading(U, (rr, rr′, dd), rr, rr′)
+    path || return link_reading(U, (rr, rr′, dd), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
     link = joint_link(
         view(a, :, j, ca), view(a, :, j′, ca),
         view(b, :, j, cb), view(b, :, j′, cb),
         NoShift(), L, interaction_range(U), rr, rr′, dd,
     )
-    return link_reading(U, link, rr, rr′)
+    return link_reading(U, link, rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
+end
+
+# the separation vectors of slices j and j + 1 from those of `worldline_separations!`, as `end_vectors`
+Base.@propagate_inbounds @inline function worldline_end_vectors(U::AbstractInteraction, sx, sy, sz, j::Int)
+    vector_link(U) || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    return (sx[j], sy[j], sz[j]), (sx[j + 1], sy[j + 1], sz[j + 1])
 end
 
 # The relative link of displacement D = Δa - Δb, from the end nearer to contact at its

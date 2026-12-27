@@ -12,13 +12,14 @@
 #     ring and in the trap of (c) under the Chin action;
 # (h) the derivative of `Parameter.Interaction` of a scaled sum, with respect to the scale, against the oracle, in a
 #     trap and on the ring;
+# (j) an anisotropic term next to a term without bead terms, against the oracle, the separate terms and the host loop;
 # (f) the refusals.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, pair_cutoff, core_radius, pair_action, pair_action_derivative,
     pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator, potential_range,
     bead_term_vec, pair_value_and_gradient_vec, interaction_self_energy, pair_action_virial, has_pair_action_virial, pair_action_parameter_derivative,
     bead_term, pair_action_gradients, has_pair_action_gradients, copy_configuration!, propose!, accept!, log_ratios, is_possible, Solo, log_weight_difference,
-    action_parameter_derivative, observable_sample_and_derivative
+    action_parameter_derivative, observable_sample_and_derivative, reject!, check_invariants, HostLoop
 using Random: Xoshiro, randn
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -176,6 +177,8 @@ function check_move_ratios(s, moves, configure!; trials = 12)
             plan = propose!(move, s, Solo())
             is_possible(plan) || continue
             ratios = log_ratios(move, s, plan)
+            # a proposal into a hard core has weight zero and is rejected
+            isfinite(ratios.target) || (reject!(move, s, plan); continue)
             lw0 = log_weight(s)
             accept!(move, s, plan)
             lw1 = log_weight(s)
@@ -354,11 +357,82 @@ PathIntegralMonteCarlo.pair_potential(::GradientOnlyPotential, r::Float64) = exp
 PathIntegralMonteCarlo.pair_potential_derivative(::GradientOnlyPotential, r::Float64) = -2r * exp(-r^2)
 PathIntegralMonteCarlo.has_gradient(::GradientOnlyPotential) = true
 
+# (j) An anisotropic term next to a term without bead terms: the link of the sum carries the separation vectors of its two
+# ends, from which the anisotropic term takes its bead terms, while the other term reads its pair action from the
+# distances (docs/derivations.md §36). The moves, the τ ratio and the energy estimators against the oracle under the
+# three actions, the weight and the linear estimators against the terms evaluated separately, and the batch of
+# `KernelEx(HostLoop())` against the host loop.
+hybrid_system(U = HYBRID; action = Primitive(), seed = 5, kwargs...) =
+    System(HarmonicTrap(6.0), U; N = 3, M = 6, β = 1.0, L = 6.0, dim = 3, λ, seed, action, initial_extent = 1.0, kwargs...)
+const HYBRID = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3))
+const HYBRID_CORE = InteractionSum(
+    EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4),
+    PairPotentialInteraction(HardCorePotential(0.2); rmax = 1.5, ngrid = 8, nangle = 4, cutoff = CutoffMode.Hard),
+)
+
+@testset "An anisotropic term next to a term without bead terms" begin
+    rng = Xoshiro(41)
+    # configurations of beads at least 0.45 apart on every slice, outside the hard core of the second sum
+    function configure!(t; width = 0.4)
+        while true
+            x = width .* randn(rng, 3, 6, 3)
+            all(sum(abs2, x[:, j, p] .- x[:, j, q]) > 0.45^2 for j in 1:6, p in 1:3, q in 1:3 if p < q) &&
+                return copy_configuration!(t, x, [1, 2, 3])
+        end
+    end
+    @testset "$(nameof(typeof(action)))" for action in (Primitive(), TakahashiImada(), Chin())
+        s = hybrid_system(; action)
+        check_move_ratios(s, (Displace(1.0), Reshape(3), Permute(3), MultiTryDisplace(1.0; trials = 3)), configure!; trials = 6)
+        check_move_ratios(hybrid_system(; action, seed = 6, cache_pairs = false), (Reshape(3), Permute(3)), configure!; trials = 6)
+        configure!(s)
+        @test log_weight_ratio(s, 1.1 * timestep(s)) ≈ log_weight(s; τ = 1.1 * timestep(s)) - log_weight(s) rtol = 1.0e-10
+        D = Derivatives(s, Setting(3, 6.0, λ, false), HarmonicTrap(6.0), HYBRID, (:hybrid, action), Dict{Any, Any}())
+        @test sample(ThermodynamicEnergy(s), s) ≈ -D(TimeStep) / nslices(s) atol = DERIVATIVE_RTOL * abs(D(TimeStep)) / nslices(s)
+        if action isa Primitive
+            check_reading(s, Setting(3, 6.0, λ, false), HarmonicTrap(6.0), HYBRID, :hybrid; confined = true)
+            # X_sum = X_A + X_B - X_free for the weight and the estimators linear in it; the force term of the
+            # fourth-order actions is quadratic in the summed gradient and has cross terms
+            A, B = interaction_terms(HYBRID)
+            parts = map(U -> hybrid_system(U), (A, B, NoInteraction()))
+            for _ in 1:3
+                configure!(s)
+                foreach(t -> copy_configuration!(t, positions(s), [1, 2, 3]), parts)
+                @test log_weight(s) ≈ log_weight(parts[1]) + log_weight(parts[2]) - log_weight(parts[3]) rtol = 1.0e-12
+                for make in (ThermodynamicEnergy, CentroidVirialEnergy)
+                    @test sample(make(s), s) ≈ sample(make(parts[1]), parts[1]) + sample(make(parts[2]), parts[2]) - sample(make(parts[3]), parts[3]) rtol = 1.0e-12
+                end
+            end
+        end
+    end
+    @testset "a dipolar term with a core next to a hard-core table" begin
+        s = hybrid_system(HYBRID_CORE)
+        wide!(t) = configure!(t; width = 1.2)
+        check_move_ratios(s, (Displace(1.0), Reshape(3), Permute(3)), wide!; trials = 6)
+        wide!(s)
+        D = Derivatives(s, Setting(3, 6.0, λ, false), HarmonicTrap(6.0), HYBRID_CORE, :core, Dict{Any, Any}())
+        @test sample(ThermodynamicEnergy(s), s) ≈ -D(TimeStep) / nslices(s) atol = DERIVATIVE_RTOL * abs(D(TimeStep)) / nslices(s)
+    end
+    @testset "KernelEx(HostLoop()) against the host loop" begin
+        # on a fixed configuration (a step of 1e-300 moves no bead) the batch and the host take the same samples
+        ex = KernelEx(HostLoop())
+        s = hybrid_system()
+        r = Replicas(s, (Displace(1.0e-300),); count = 1, executor = ex)
+        configure!(r[1])
+        E, C = ThermodynamicEnergy(s), CentroidVirialEnergy(s)
+        measure!(r, (E, C); steps = 4, every = 1, executor = ex)
+        @test estimate(E).mean ≈ sample(ThermodynamicEnergy(s), r[1]) rtol = 1.0e-12
+        @test estimate(C).mean ≈ sample(CentroidVirialEnergy(s), r[1]) rtol = 1.0e-12
+        # the moves of the batch keep the cached pair actions those of the configuration they reach
+        moves = (Displace(1.0), Reshape(3), Permute(3))
+        r = Replicas(s, moves; count = 2, executor = ex)
+        thermalise!(r; steps = 200, executor = ex)
+        @test all(i -> check_invariants(r[i]), 1:2)
+    end
+end
+
 @testset "A sum refuses what it cannot weigh exactly" begin
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0))
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0), NoInteraction())
-    # an anisotropic link action does not separate into the pair action of a term without bead terms
-    @test_throws ArgumentError prepare_interaction(InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)), 3, τ, λ, 6.0)
     @test interaction_terms(InteractionSum(InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(2.0)), HarmonicInteraction(3.0))) ==
         (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
     # a term that is an exact propagator, or one that is anisotropic, refuses the estimator for the whole sum

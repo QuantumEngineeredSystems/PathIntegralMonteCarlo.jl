@@ -75,6 +75,8 @@ const ENSEMBLES = (
 # longer than one, a named gap of the check.
 # the sum of the composition matrix, with the contact table of the contact cells
 contact_tabulated_sum() = InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce))
+# an anisotropic term with a term without bead terms, whose links carry the separation vectors of their ends
+coulomb_harmonic_sum() = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3))
 const MATRIX_INTERACTIONS = (
     (name = "NoInteraction", U = NoInteraction(), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
@@ -97,6 +99,13 @@ const MATRIX_INTERACTIONS = (
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
+    (
+        name = "InteractionSum (Ewald Coulomb + harmonic)", U = coulomb_harmonic_sum(), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(coulomb_harmonic_sum(), θ), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf,
+        terms = (
+            (make = θ -> InteractionSum(EwaldCoulombInteraction(θ; tol = 1.0e-4), HarmonicInteraction(0.3)), θ0 = 1.0, table = false),
+            (make = θ -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(θ)), θ0 = 0.3, table = false),
+        ),
+    ),
 )
 
 # The external potentials: none, a harmonic trap and a lattice, with the constructor of their
@@ -136,6 +145,8 @@ const REFUSALS = (
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("TakahashiImada takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
+    ("the virial estimators under TakahashiImada with the anisotropic pair potential", "debt: the Hessian tensor of the anisotropic pair potential (#372)"),
+    ("the virial estimators under Chin with the anisotropic pair potential", "debt: the Hessian tensor of the anisotropic pair potential (#372)"),
 )
 
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
@@ -165,7 +176,7 @@ const DERIVATIVE_GROUPS = (
     a = ("NoInteraction", "ContactInteraction"),
     b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction", "InteractionSum (contact + tabulated)"),
     c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)"),
-    d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction"),
+    d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction", "InteractionSum (Ewald Coulomb + harmonic)"),
     e = ("HarmonicInteraction",),
 )
 in_group(name) = name in getfield(DERIVATIVE_GROUPS, DERIVATIVE_GROUP)

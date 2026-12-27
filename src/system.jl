@@ -493,7 +493,9 @@ end
 # declares them is a primitive pair potential of infinite range (see `has_bead_terms`).
 function check_bead_terms(U::AbstractInteraction, dim::Int)
     if is_anisotropic(U)
-        has_bead_terms(U) || throw(ArgumentError("an anisotropic interaction must declare has_bead_terms(U) = true"))
+        # every anisotropic term reads its bead terms from the separation vector, a sum included (`vector_link`)
+        term_all(t -> !is_anisotropic(t) || has_bead_terms(t), interaction_terms(U)) ||
+            throw(ArgumentError("an anisotropic interaction must declare has_bead_terms(U) = true"))
         dim == 3 || throw(ArgumentError("an anisotropic interaction needs dim = 3, got $dim"))
     end
     has_bead_terms(U) || return nothing
@@ -777,7 +779,7 @@ term_bits(f::F, ::Tuple{}, ::Int, bits::UInt64) where {F} = bits
 term_bits(f::F, t::Tuple, k::Int, bits::UInt64) where {F} = term_bits(f, Base.tail(t), k + 1, bits | UInt64(f(first(t))) << k)
 
 # whether the fact of the parameter `term` (0 for the whole interaction) holds
-selected(bits::UInt64, term::Int) = (bits >> term) & 0x1 == 0x1
+selected(bits::UInt64, term::Int) = (bits >> term) & 0x01 == 0x01
 
 # bounds: `state` has STATE_ENTRIES entries (shape invariant below), and COUNT and GAP lie in
 # 1:STATE_ENTRIES
@@ -957,7 +959,21 @@ calls [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) directly.
 @inline slice_pair_action_at(s::System, link::Tuple, τ::Float64, j::Int) = slice_pair_action_at(s, s.interaction, link, τ, j)
 # the same for the interaction `U` in place of that of `s`, on the reading of `s`'s interaction (the base of a derivative)
 @inline function slice_pair_action_at(s::System, U::AbstractInteraction, link::Tuple, τ::Float64, j::Int)
-    return sum_terms(t -> slice_term_pair_action(s, t, term_link(t, link)..., τ, j), U)
+    return sum_terms(t -> term_link_action(s, t, link, τ, j), U)
+end
+# one term on the reading of the interaction, in its own convention (`term_link`); an anisotropic term of a `vector_link`
+# sum from the bead terms of the separation vectors of the two ends that the reading carries
+@inline term_link_action(s::System, t::AbstractInteraction, link::Tuple, τ::Float64, j::Int) =
+    slice_term_pair_action(s, t, term_link(t, link)..., τ, j)
+@inline function term_link_action(s::System, t::AbstractInteraction, link::NTuple{11, Float64}, τ::Float64, j::Int)
+    is_anisotropic(t) || return slice_term_pair_action(s, t, term_link(t, link)..., τ, j)
+    g, g′ = bead_term_vec(t, link[6], link[7], link[8]), bead_term_vec(t, link[9], link[10], link[11])
+    if s.action isa Chin && coupled_forces(s.action, t)
+        c1, _ = slice_weights(s.action, j)
+        c2, _ = slice_weights(s.action, j + 1)
+        return 0.5 * (c1 * bead_pair_action(t, g, g, τ) + c2 * bead_pair_action(t, g′, g′, τ))
+    end
+    return bead_pair_action(t, g, g′, τ)
 end
 @inline slice_pair_action_at(s::System, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int) =
     slice_pair_action_at(s, (rr, rr′, dd), τ, j)
@@ -979,7 +995,19 @@ end
 """∂/∂τ of [`slice_pair_action`](@ref) for [`ThermodynamicEnergy`](@ref)."""
 @inline slice_pair_action_derivative(s::System, link::Tuple, j::Int) = slice_pair_action_derivative(s, s.interaction, link, j)
 @inline function slice_pair_action_derivative(s::System, U::AbstractInteraction, link::Tuple, j::Int)
-    return sum_terms(t -> slice_term_pair_action_derivative(s, t, term_link(t, link)..., j), U)
+    return sum_terms(t -> term_link_action_derivative(s, t, link, j), U)
+end
+@inline term_link_action_derivative(s::System, t::AbstractInteraction, link::Tuple, j::Int) =
+    slice_term_pair_action_derivative(s, t, term_link(t, link)..., j)
+@inline function term_link_action_derivative(s::System, t::AbstractInteraction, link::NTuple{11, Float64}, j::Int)
+    is_anisotropic(t) || return slice_term_pair_action_derivative(s, t, term_link(t, link)..., j)
+    g, g′ = bead_term_vec(t, link[6], link[7], link[8]), bead_term_vec(t, link[9], link[10], link[11])
+    if s.action isa Chin && coupled_forces(s.action, t)
+        c1, _ = slice_weights(s.action, j)
+        c2, _ = slice_weights(s.action, j + 1)
+        return 0.5 * (c1 * bead_pair_action_derivative(t, g, g, s.τ) + c2 * bead_pair_action_derivative(t, g′, g′, s.τ))
+    end
+    return bead_pair_action_derivative(t, g, g′, s.τ)
 end
 @inline slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int) =
     slice_pair_action_derivative(s, (rr, rr′, dd), j)
@@ -1420,12 +1448,15 @@ end
 
 function contact_pair_action(s::System)
     U = s.interaction
-    if is_anisotropic(U)
+    if is_anisotropic(U) && has_bead_terms(U)
         g = bead_term_vec(U, 0.0, 0.0, 0.0)
         return bead_pair_action(U, g, g, s.τ)
     end
+    # a `vector_link` sum takes the bead terms of its anisotropic terms at contact, its other terms at a link at contact
+    vector_link(U) && return sum_terms(t -> is_anisotropic(t) ? contact_bead_action(t, s.τ) : pair_action(t, 0.0, 0.0, 0.0, s.τ, s.λ), U)
     return pair_action(U, 0.0, 0.0, 0.0, s.τ, s.λ)
 end
+@inline contact_bead_action(U::AbstractInteraction, τ::Float64) = (g = bead_term_vec(U, 0.0, 0.0, 0.0); bead_pair_action(U, g, g, τ))
 
 # Whether some pair link has zero weight: a pair action that vanishes anywhere vanishes on the
 # link resting at contact (`AbstractInteraction`), so without a core no link is checked.
@@ -1646,7 +1677,7 @@ particle q, from the stored positions: the value the pair cache holds for two pr
 function link_action(s::System, p::Int, q::Int, j::Int)
     p′, j′ = successor(s, p, j)
     q′, _ = successor(s, q, j)
-    if is_anisotropic(s.interaction)
+    if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
         g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
         g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
         return slice_bead_pair_action(s, g, g′, j)
@@ -1661,7 +1692,7 @@ end
 @inline function link_action_derivative(s::System, p::Int, q::Int, j::Int)
     p′, j′ = successor(s, p, j)
     q′, _ = successor(s, q, j)
-    if is_anisotropic(s.interaction)
+    if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
         g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
         g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
         return slice_bead_pair_action_derivative(s, g, g′, j)
@@ -2734,7 +2765,7 @@ function cross_pair_action_sum(s_eval::System, s_cfg::System)
         for q in (p + 1):n
             link_present(s_cfg, q, j) || continue
             q′, _ = successor(s_cfg, q, j)
-            u = if is_anisotropic(s_eval.interaction)
+            u = if is_anisotropic(s_eval.interaction) && has_bead_terms(s_eval.interaction)
                 g = bead_term_at(s_eval.interaction, view(s_cfg.r, :, j, p), view(s_cfg.r, :, j, q), s_eval.L)
                 g′ = bead_term_at(s_eval.interaction, view(s_cfg.r, :, j′, p′), view(s_cfg.r, :, j′, q′), s_eval.L)
                 slice_bead_pair_action(s_eval, g, g′, j)
@@ -2894,7 +2925,7 @@ function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
             for q in (p + 1):n
                 link_present(s, q, j) || continue
                 q′, _ = successor(s, q, j)
-                u_new, u_old = if is_anisotropic(U)
+                u_new, u_old = if is_anisotropic(U) && has_bead_terms(U)
                     g = bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
                     g′ = bead_term_at(U, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
                     (

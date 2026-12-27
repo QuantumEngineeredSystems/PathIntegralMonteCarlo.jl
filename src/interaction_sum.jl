@@ -105,6 +105,14 @@ has_potential_terms(S::ScaledInteraction) = has_potential_terms(S.interaction)
 
 # ---- structure ---------------------------------------------------------------------------------
 
+"""
+Whether the link reading of `U` carries the minimum-image separation vectors of the two ends of a link: a sum with an
+anisotropic term, which reads its bead terms from the vectors, and a term without bead terms, which reads the link
+(an exact propagator, or a pair potential such as [`HarmonicInteraction`](@ref)); such a sum has no bead table, and its
+anisotropic terms are evaluated on every link from the vectors (docs/derivations.md §36).
+"""
+vector_link(U::AbstractInteraction) = is_anisotropic(U) && !has_bead_terms(U)
+
 interacting(S::InteractionSum) = term_any(interacting, S.terms)
 has_bead_terms(S::InteractionSum) = term_all(has_bead_terms, S.terms)
 is_anisotropic(S::InteractionSum) = term_any(is_anisotropic, S.terms)
@@ -120,9 +128,13 @@ virial_boundary_jump(S::InteractionSum) = term_max(virial_boundary_jump, S.terms
 # ---- the pair action ---------------------------------------------------------------------------
 
 # The reading of a link for a sum: the joint reading of its exact propagators followed by the minimum-image ends of its
-# pair potentials (`link_geometry`, `term_link`), so that every term takes the weight it has on its own (§36).
+# pair potentials (`link_geometry`, `term_link`), so that every term takes the weight it has on its own (§36). A sum with
+# an anisotropic term and a term without bead terms (`vector_link`) also carries the minimum-image separation vectors
+# `v`, `v′` of the two ends, from which its anisotropic terms read their bead terms (`term_link_action`).
 @inline link_reading(::InteractionSum, link::NTuple{3, Float64}, ss::Float64, ss′::Float64) = (link..., ss, ss′)
 @inline link_reading(S::ScaledInteraction, link::NTuple{3, Float64}, ss::Float64, ss′::Float64) = link_reading(S.interaction, link, ss, ss′)
+@inline link_reading(U::AbstractInteraction, link::NTuple{3, Float64}, ss::Float64, ss′::Float64, v::NTuple{3, Float64}, v′::NTuple{3, Float64}) =
+    vector_link(U) ? (link..., ss, ss′, v..., v′...) : link_reading(U, link, ss, ss′)
 
 @inline pair_action(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action(t, rr, rr′, dd, τ, λ), S.terms)
 @inline pair_action_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action_derivative(t, rr, rr′, dd, τ, λ), S.terms)
@@ -147,9 +159,14 @@ has_force_gradient(S::InteractionSum) = potential_all(has_force_gradient, S.term
 pair_gradient(S::InteractionSum, rr) = potential_sum(t -> pair_gradient(t, rr), S.terms)
 pair_hessian(S::InteractionSum, rr) = potential_sum(t -> pair_hessian(t, rr), S.terms)
 
-@inline vector_value_and_gradient(t::AbstractInteraction, dx, dy, dz, rr) =
-    is_anisotropic(t) ? pair_value_and_gradient_vec(t, dx, dy, dz) :
-    (bead_term(t, rr), pair_gradient(t, rr) * dx, pair_gradient(t, rr) * dy, pair_gradient(t, rr) * dz)
+# The value is that of the terms with bead terms, the potential a bead table holds, and the gradient that of every pair
+# potential: an exact propagator is not part of the force (§36).
+@inline function vector_value_and_gradient(t::AbstractInteraction, dx, dy, dz, rr)
+    is_exact_propagator(t) && return (0.0, 0.0, 0.0, 0.0)
+    is_anisotropic(t) && return pair_value_and_gradient_vec(t, dx, dy, dz)
+    g = pair_gradient(t, rr)
+    return (has_bead_terms(t) ? bead_term(t, rr) : 0.0, g * dx, g * dy, g * dz)
+end
 
 @inline add4(a::NTuple{4, Float64}, b::NTuple{4, Float64}) = (a[1] + b[1], a[2] + b[2], a[3] + b[3], a[4] + b[4])
 @inline vector_value_and_gradient(::Tuple{}, dx, dy, dz, rr) = (0.0, 0.0, 0.0, 0.0)
@@ -227,13 +244,9 @@ function prepared_sum(::InteractionSum, terms::Tuple)
 end
 
 # What the sum of prepared terms needs for the code that evaluates it: the link action of a term with bead terms
-# is -τ/2 (g + g′), the form the sum uses for all of them, and an anisotropic term has bead terms, so it is
-# summed with pair potentials that have them: the moves read an anisotropic interaction through its bead terms alone.
+# is -τ/2 (g + g′), the form the sum uses for all of them. A sum of anisotropic terms and terms without bead terms reads
+# its links with the separation vectors of the ends (`vector_link`).
 function check_sum(terms::Tuple)
-    if term_any(is_anisotropic, terms) && !term_all(has_bead_terms, terms)
-        bad = first(filter(t -> !has_bead_terms(t), collect(terms)))
-        throw(ArgumentError("an anisotropic term cannot be summed with $(typeof(bad).name.name), which has no bead terms (an exact propagator or a pair potential without them): the anisotropic link action reads the displacement vector and does not separate into the squared separations of the pair action (PathIntegralMonteCarlo.InteractionSum)"))
-    end
     for t in terms
         has_bead_terms(t) || continue
         bead_pair_action(t, 0.3, 0.7, 0.2) == -0.2 / 2 * (0.3 + 0.7) && bead_pair_action_derivative(t, 0.3, 0.7, 0.2) == -(0.3 + 0.7) / 2 ||

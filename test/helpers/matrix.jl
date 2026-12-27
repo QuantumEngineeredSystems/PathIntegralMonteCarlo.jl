@@ -90,6 +90,8 @@ const INTERACTIONS = (
     (name = "EwaldCoulombInteraction", make = () -> EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "EwaldDipolarInteraction", make = () -> EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "EwaldDipolarInteraction (rcore 0)", make = () -> EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
+    # an anisotropic term with a term without bead terms: the links carry the separation vectors of their ends
+    (name = "InteractionSum (Ewald Coulomb + harmonic)", make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3)), dim = 3, V = "HarmonicTrap", L = 6.0, β = 1.0, λ = 0.5),
 )
 
 # The (interaction, potential) pairs of the matrix: every interaction in free space and in a trap, and the
@@ -214,7 +216,7 @@ physical(reason) = (; kind = :physical, issue = 0, reason)
 
 # The cells of a move: (interaction, potential, action, ensemble, move).
 const NOT_PRIMITIVE = !=("Primitive")
-const EWALD = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)")
+const EWALD = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
 const DECLARED_MOVES = (
     (
         cell = ("EwaldDipolarInteraction", "*", ("TakahashiImada", "Chin"), "*", "*"), message = "jumps at the hard core",
@@ -249,7 +251,7 @@ const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
 const CENTROIDS = ("CentroidVirialEnergy", "ParameterDerivative (centroid virial)")
 const EXACT_PROPAGATORS = ("ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
-const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)")
+const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
 const NOT_TRAP = !=("HarmonicTrap")
 const DECLARED_OBSERVABLES = (
     # the ensemble and the external potential decide first
@@ -288,12 +290,6 @@ PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
 # member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
 # `outside_refusals` reads its refusal on the facts and on the built system.
 const DECLARED_OUTSIDE = (
-    (
-        name = "InteractionSum (Ewald dipolar + harmonic)",
-        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)),
-        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
-        message = "an anisotropic term cannot be summed", why = debt(370, "an anisotropic term with a term without bead terms"),
-    ),
     (
         name = "InteractionSum (Ewald Coulomb + Aziz)",
         make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
@@ -727,7 +723,7 @@ const INTERACTION_CLASSES = (
         "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "InteractionSum (contact + tabulated)",
     ),
     propagator = ("LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction"),
-    ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+    ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"),
 )
 
 # The systems that the package builds: the construction refusals are those of `DECLARED_MOVES` with `move = "*"`.
