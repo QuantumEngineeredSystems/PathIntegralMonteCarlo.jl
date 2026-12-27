@@ -1,13 +1,15 @@
 # The fourth-order actions with the Ewald interactions (docs/derivations.md §17 and §30, ADR 0135).
 # Public API only. Three checks:
 #   1. the energy of one configuration, from the public pair gradient and the trap alone, against
-#      the estimator of the action, for three particles so that a force has two pair terms;
+#      the estimator of the action, for three particles so that a force has two pair terms, and the
+#      ratio of a move against the `log_weight` oracle;
 #   2. two bosons in a trap against the exact finite-M energy from a transfer matrix on a grid of
 #      the relative coordinate (helpers/anisotropic_pair.jl), for the Coulomb interaction;
 #   3. a mixed chain of every move with the tilted dipolar interaction, whose gradient is not along
 #      the separation, under both actions.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: prepare_interaction, check_invariants, interaction_self_energy, pair_value_and_gradient_vec, observe!
+using PathIntegralMonteCarlo: prepare_interaction, check_invariants, interaction_self_energy, pair_value_and_gradient_vec, observe!,
+    log_weight, propose!, accept!, log_ratios, is_possible, Solo
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "anisotropic_pair.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -60,6 +62,18 @@ end
     # the same configuration twice, for the two samples an estimate needs
     foreach(_ -> (observe!(E, s); observe!(Ep, p)), 1:2)
     @test estimate(E).mean - estimate(Ep).mean ≈ action_excess(s, U, weights, k, L) rtol = 1.0e-9
+    # the oracle takes the force of the vector gradient and, for Chin, the slice weights of the bead terms of the pair,
+    # which a worldline that is not straight tells apart
+    moves = (Displace(0.3), Reshape(3))
+    thermalise!(s, moves; steps = 20)
+    for move in moves, _ in 1:3
+        plan = propose!(move, s, Solo())
+        is_possible(plan) || continue
+        target = log_ratios(move, s, plan).target
+        lw0 = log_weight(s)
+        accept!(move, s, plan)
+        @test target ≈ log_weight(s) - lw0 rtol = 1.0e-8 atol = 1.0e-8
+    end
     @test check_invariants(s)
 end
 

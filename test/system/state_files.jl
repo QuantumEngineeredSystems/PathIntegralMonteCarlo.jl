@@ -3,7 +3,7 @@
 # invariant checks after restore, atomic save/load with Tuple and NamedTuple observables,
 # offline pooling against in-memory pool!, and ArgumentError on invalid or mismatched files.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pool!
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, check_invariants, pool!
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 function read_out(f, o)
@@ -110,8 +110,8 @@ function test_resume(build; seed = 42, therm_steps = 150, first_steps = 50, seco
     measure!(s_a, moves_a, obs_a; steps = first_steps, every = 5)
     force_open_worm && force_open_worm!(s_a, moves_a)
 
-    # Save and restore into a freshly constructed system with a different initial seed.
-    s_b, moves_b, obs_b = build(; seed = seed + 999)
+    # Save and restore into a freshly constructed system of the same seed, whose generator is at its start.
+    s_b, moves_b, obs_b = build(; seed)
     mktempdir() do dir
         path = joinpath(dir, "checkpoint.bin")
         save_state(path, s_a, moves_a, obs_a)
@@ -163,7 +163,7 @@ end
     s_a, moves_a, _ = worm_N4_M16(; seed = 7)
     thermalise!(s_a, moves_a; steps = 150)
 
-    s_b, moves_b, _ = worm_N4_M16(; seed = 99)
+    s_b, moves_b, _ = worm_N4_M16(; seed = 7)
     buf = IOBuffer()
     write_state(buf, s_a, moves_a)
     seekstart(buf)
@@ -180,7 +180,7 @@ end
 
 @testset "Grand-canonical N = 0 round-trip" begin
     s_a = System(NoPotential(); N = 0, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
-    s_b = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 14)
+    s_b = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
     buf = IOBuffer()
     write_state(buf, s_a)
     seekstart(buf)
@@ -203,7 +203,7 @@ end
         save_state(path, s, moves, obs_named)
         @test readdir(dir) == ["state.bin"]
 
-        s2, moves2, obs_tuple2 = grand_canonical_N2_M10(; seed = 22)
+        s2, moves2, obs_tuple2 = grand_canonical_N2_M10(; seed = 21)
         obs_named2 = (; E = obs_tuple2[1], D = obs_tuple2[2], N = obs_tuple2[3], κ = obs_tuple2[4], G = obs_tuple2[8])
         load_state!(path, s2, moves2, obs_named2)
         @test check_invariants(s2)
@@ -269,7 +269,73 @@ end
         @test replica_error(from_obs[1]) === replica_error(inmem_named.E)
         @test replica_error(from_obs[3]) === replica_error(inmem_named.N)
         @test replica_error(from_obs[4]) === replica_error(inmem_named.κ)
+
+        # a saved and restored pool keeps its chains: the between-chain statistics survive
+        pooled_path = joinpath(dir, "pooled.bin")
+        save_state(pooled_path, inmem_named)
+        _, _, restored_t = grand_canonical_N2_M10(; seed = 202)
+        restored = (; E = restored_t[1], D = restored_t[2], N = restored_t[3], κ = restored_t[4], G = restored_t[8])
+        load_state!(pooled_path, restored)
+        @test isequal(estimate(restored.E), estimate(inmem_named.E))
+        @test replica_error(restored.E) === replica_error(inmem_named.E)
+        # and the stream of each chain: the restored chains are those of the pool, which `pool!` does not count twice
+        @test_throws ArgumentError pool!(restored, inmem_named)
+        @test_throws ArgumentError pool_state!(from_obs, obs_paths[1])
     end
+end
+
+# The first two blocks of every level of every chain are the state that the drift of a pool is read from.
+@testset "A saved pool keeps the drift of its chains" begin
+    mktempdir() do dir
+        pool, ratio = BinningAccumulator(), RatioAccumulator()
+        for c in 1:5
+            # each chain a stream of its own: `pool!` refuses two chains of one stream
+            chain, rchain = BinningAccumulator(; stream = c), RatioAccumulator(; stream = c)
+            for i in 1:2048
+                x = (-1)^i + (i > 1024 ? 0.125 + (c - 3) / 64 : 0.0)
+                push!(chain, x)
+                push!(rchain, x, 2.0)
+            end
+            pool!(pool, chain)
+            pool!(ratio, rchain)
+        end
+        e = estimate(pool)
+        @test e.chains == 5
+        @test 0 < e.slow_excess < Inf
+        path = joinpath(dir, "pool.bin")
+        save_state(path, (; pool, ratio))
+        restored = (; pool = BinningAccumulator(), ratio = RatioAccumulator())
+        load_state!(path, restored)
+        @test isequal(estimate(restored.pool), e)
+        @test isequal(estimate(restored.ratio), estimate(ratio))
+        @test estimate(restored.ratio).slow_excess > 0
+    end
+end
+
+# Observables saved after a measurement of `Replicas` and restored into fresh ones go on with the chains of the replicas'
+# streams when the same replicas are measured again, as the observables kept in memory do.
+@testset "Restored observables continue the chains of their replicas" begin
+    function replicas()
+        s, moves, _ = pair_N2_M10(; seed = 61)
+        r = Replicas(s, moves; count = 3, executor = SerialEx())
+        thermalise!(r; steps = 200, executor = SerialEx())
+        return r, s
+    end
+    (r_kept, s), (r_restored, _) = replicas(), replicas()
+    kept, saved = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
+    measure!(r_kept, kept; steps = 300, executor = SerialEx())
+    measure!(r_restored, saved; steps = 300, executor = SerialEx())
+    restored = (ThermodynamicEnergy(s),)
+    mktempdir() do dir
+        path = joinpath(dir, "replicas.bin")
+        save_state(path, saved)
+        load_state!(path, restored)
+    end
+    measure!(r_kept, kept; steps = 300, executor = SerialEx())
+    measure!(r_restored, restored; steps = 300, executor = SerialEx())
+    @test sample_count(restored[1]) == sample_count(kept[1]) == 3 * 60
+    @test isequal(estimate(restored[1]), estimate(kept[1]))
+    @test replica_error(restored[1]) === replica_error(kept[1])
 end
 
 @testset "Corrupt, wrong-version, and mismatched files throw ArgumentError" begin
@@ -281,6 +347,9 @@ end
         write_state(buf, s, moves, obs)
         take!(buf)
     end
+
+    # A system of another seed: its generator would go on with the stream of the seed of the file
+    @test_throws ArgumentError read_state!(IOBuffer(full_bytes), pair_N2_M10(; seed = 32)[1], moves, obs)
 
     # Invalid magic header
     bad_magic = copy(full_bytes)

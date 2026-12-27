@@ -4,7 +4,7 @@
 module PIMCMPIExt
 
 using MPI: MPI
-using PathIntegralMonteCarlo: PathIntegralMonteCarlo, BinningAccumulator, HistogramAccumulator, MPIEx, ParameterDerivative, RatioAccumulator, SerialEx, Tempering, ThreadedEx, measure!, thermalise!
+using PathIntegralMonteCarlo: PathIntegralMonteCarlo, MPIEx, SerialEx, Tempering, ThreadedEx, measure!, thermalise!
 using Random: Xoshiro
 
 # ---------------------------------------------------------------------------------------------
@@ -37,75 +37,13 @@ function run_local_range(f::F, local_executor::PathIntegralMonteCarlo.AbstractEx
 end
 
 # ---------------------------------------------------------------------------------------------
-# Binary packing and gathering of observable accumulators
-
-function pack_accumulators!(io::IOBuffer, acc::BinningAccumulator)
-    write(io, acc.deviations, acc.squares, acc.counts, acc.pending, acc.sums)
-    return nothing
-end
-
-function unpack_accumulators!(io::IOBuffer, acc::BinningAccumulator)
-    read!(io, acc.deviations)
-    read!(io, acc.squares)
-    read!(io, acc.counts)
-    read!(io, acc.pending)
-    read!(io, acc.sums)
-    return nothing
-end
-
-function pack_accumulators!(io::IOBuffer, acc::RatioAccumulator)
-    pack_accumulators!(io, acc.numerator)
-    pack_accumulators!(io, acc.denominator)
-    pack_accumulators!(io, acc.sum)
-    return nothing
-end
-
-function unpack_accumulators!(io::IOBuffer, acc::RatioAccumulator)
-    unpack_accumulators!(io, acc.numerator)
-    unpack_accumulators!(io, acc.denominator)
-    unpack_accumulators!(io, acc.sum)
-    return nothing
-end
-
-function pack_accumulators!(io::IOBuffer, acc::HistogramAccumulator)
-    write(io, acc.numerators, acc.denominators, acc.state)
-    return nothing
-end
-
-function unpack_accumulators!(io::IOBuffer, acc::HistogramAccumulator)
-    read!(io, acc.numerators)
-    read!(io, acc.denominators)
-    read!(io, acc.state)
-    return nothing
-end
-
-pack_accumulators!(io::IOBuffer, d::ParameterDerivative) = (pack_accumulators!(io, d.moments); nothing)
-unpack_accumulators!(io::IOBuffer, d::ParameterDerivative) = (unpack_accumulators!(io, d.moments); nothing)
-pack_accumulators!(::IOBuffer, ::AbstractArray) = nothing
-pack_accumulators!(::IOBuffer, ::PathIntegralMonteCarlo.OpenClose) = nothing
-unpack_accumulators!(::IOBuffer, ::AbstractArray) = nothing
-unpack_accumulators!(::IOBuffer, ::PathIntegralMonteCarlo.OpenClose) = nothing
-
-@generated function pack_accumulators!(io::IOBuffer, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(pack_accumulators!(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
-        return nothing
-    end
-end
-
-@generated function unpack_accumulators!(io::IOBuffer, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(unpack_accumulators!(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
-        return nothing
-    end
-end
+# Gathering of observable accumulators: the parts travel as the observables of a state file do
+# (`write_obs_field`, `read_obs_field!`), the one definition of what an observable holds.
 
 function gather_observable_parts!(parts, local_range::UnitRange{Int}, comm::MPI.Comm)
     io = IOBuffer()
     for i in local_range
-        pack_accumulators!(io, parts[i])
+        PathIntegralMonteCarlo.write_obs_field(io, parts[i])
     end
     local_bytes = take!(io)
     counts = MPI.Allgather(Cint(length(local_bytes)), comm)
@@ -113,7 +51,7 @@ function gather_observable_parts!(parts, local_range::UnitRange{Int}, comm::MPI.
     MPI.Allgatherv!(local_bytes, MPI.VBuffer(recvbuf, counts), comm)
     rio = IOBuffer(recvbuf)
     for i in eachindex(parts)
-        unpack_accumulators!(rio, parts[i])
+        PathIntegralMonteCarlo.read_obs_field!(rio, parts[i])
     end
     return nothing
 end
@@ -148,9 +86,9 @@ function mpi_partner(idx::Int, K::Int, even::Bool)
     end
 end
 
-function pack_config_meta!(buf::Vector{Int}, s::PathIntegralMonteCarlo.System, dir::Int8)
+function pack_config_meta!(buf::Vector{Int}, s::PathIntegralMonteCarlo.System, dir::Int8, walker::Int)
     cap = length(s.next)
-    @inbounds for i in 1:cap # bounds: buf has length cap + 6
+    @inbounds for i in 1:cap # bounds: buf has length cap + 7
         buf[i] = s.next[i]
     end
     buf[cap + 1] = PathIntegralMonteCarlo.nparticles(s)
@@ -160,6 +98,7 @@ function pack_config_meta!(buf::Vector{Int}, s::PathIntegralMonteCarlo.System, d
     buf[cap + 4] = gap
     buf[cap + 5] = limit
     buf[cap + 6] = Int(dir)
+    buf[cap + 7] = walker
     return nothing
 end
 
@@ -168,15 +107,16 @@ function unpack_config_meta!(s::PathIntegralMonteCarlo.System, buf::Vector{Int})
     PathIntegralMonteCarlo.set_topology!(
         s, buf, buf[cap + 1], buf[cap + 2], buf[cap + 3], buf[cap + 4], buf[cap + 5],
     )
-    return Int8(buf[cap + 6])
+    return Int8(buf[cap + 6]), buf[cap + 7]
 end
 
 function mpi_swap_round!(
         t::Tempering, idx::Int, K::Int, comm::MPI.Comm,
         send_meta::Vector{Int}, recv_meta::Vector{Int},
         half_send::Vector{Float64}, half_recv::Vector{Float64},
-        dir_ref::Base.RefValue{Int8}, trips_ref::Base.RefValue{Int},
+        dir_ref::Base.RefValue{Int8}, walker_ref::Base.RefValue{Int}, trips::Vector{Int},
         local_attempts_ref::Base.RefValue{Int}, local_accepts_ref::Base.RefValue{Int},
+        local_probability_ref::Base.RefValue{Float64},
     )
     partner = mpi_partner(idx, K, t.even)
     round_num = t.rounds + 1
@@ -186,10 +126,10 @@ function mpi_swap_round!(
         s_self, m_self = t.systems[idx], t.moves[idx]
         s_partner, m_partner = t.systems[partner], t.moves[partner]
 
-        pack_config_meta!(send_meta, s_self, dir_ref[])
+        pack_config_meta!(send_meta, s_self, dir_ref[], walker_ref[])
         MPI.Sendrecv!(s_self.r, s_partner.r, comm; dest = partner_rank, source = partner_rank, sendtag = 0, recvtag = 0)
         MPI.Sendrecv!(send_meta, recv_meta, comm; dest = partner_rank, source = partner_rank, sendtag = 1, recvtag = 1)
-        partner_dir = unpack_config_meta!(s_partner, recv_meta)
+        partner_dir, partner_walker = unpack_config_meta!(s_partner, recv_meta)
 
         my_half = PathIntegralMonteCarlo.half_log_weight_difference(s_self, m_self, s_partner, m_partner)
         half_send[1] = my_half
@@ -198,6 +138,7 @@ function mpi_swap_round!(
 
         pair_rng = Xoshiro(PathIntegralMonteCarlo.pair_swap_seed(t.seed, round_num, pair_idx))
         idx == pair_idx && (local_attempts_ref[] += 1)
+        idx == pair_idx && (local_probability_ref[] += PathIntegralMonteCarlo.acceptance_probability(Δ))
         if PathIntegralMonteCarlo.metropolis(pair_rng, Δ)
             PathIntegralMonteCarlo.copy_configuration!(s_self, s_partner)
             if PathIntegralMonteCarlo.has_worm(m_self)
@@ -210,18 +151,19 @@ function mpi_swap_round!(
                 end
             end
             dir_ref[] = partner_dir
+            walker_ref[] = partner_walker
             idx == pair_idx && (local_accepts_ref[] += 1)
         end
     end
-    if idx == K && dir_ref[] == PathIntegralMonteCarlo.WALK_UP
-        dir_ref[] = PathIntegralMonteCarlo.WALK_DOWN
+    if idx == K && dir_ref[] == Int8(1)
+        dir_ref[] = Int8(-1)
     end
     if idx == 1
-        if dir_ref[] == PathIntegralMonteCarlo.WALK_DOWN
-            trips_ref[] += 1
-            dir_ref[] = PathIntegralMonteCarlo.WALK_UP
-        elseif dir_ref[] == PathIntegralMonteCarlo.WALK_NONE
-            dir_ref[] = PathIntegralMonteCarlo.WALK_UP
+        if dir_ref[] == Int8(-1)
+            trips[walker_ref[]] += 1
+            dir_ref[] = Int8(1)
+        elseif dir_ref[] == Int8(0)
+            dir_ref[] = Int8(1)
         end
     end
     t.even = !t.even
@@ -231,17 +173,20 @@ end
 
 function sync_tempering_stats!(
         t::Tempering, K::Int, comm::MPI.Comm,
-        dir_val::Int8, trips_val::Int, local_attempts::Int, local_accepts::Int,
+        dir_val::Int8, walker_val::Int, trips::Vector{Int},
+        local_attempts::Int, local_accepts::Int, local_probability::Float64,
     )
     all_attempts = MPI.Allgather(local_attempts, comm)
     all_accepts = MPI.Allgather(local_accepts, comm)
+    all_probability = MPI.Allgather(local_probability, comm)
     for i in 1:(K - 1)
-        t.swap_attempts[i] += all_attempts[i]
-        t.swap_accepts[i] += all_accepts[i]
+        t.stats.attempts[i, 1] += all_attempts[i]
+        t.stats.accepts[i, 1] += all_accepts[i]
+        t.stats.probability[i, 1] += all_probability[i]
     end
-    t.trips = MPI.bcast(trips_val, 0, comm)
-    all_dirs = MPI.Allgather(dir_val, comm)
-    copyto!(t.direction, all_dirs)
+    copyto!(t.stats.trips, MPI.bcast(trips, 0, comm))
+    copyto!(t.stats.direction, MPI.Allgather(Int(dir_val), comm))
+    copyto!(t.stats.walker, MPI.Allgather(walker_val, comm))
     return nothing
 end
 
@@ -259,14 +204,16 @@ function PathIntegralMonteCarlo.run_tempering_thermalise!(t::Tempering, steps::I
     PathIntegralMonteCarlo.resume_all!(m_self)
 
     cap = length(s_self.next)
-    send_meta = Vector{Int}(undef, cap + 6)
-    recv_meta = Vector{Int}(undef, cap + 6)
+    send_meta = Vector{Int}(undef, cap + 7)
+    recv_meta = Vector{Int}(undef, cap + 7)
     half_send = Vector{Float64}(undef, 1)
     half_recv = Vector{Float64}(undef, 1)
-    dir_ref = Ref(t.direction[idx])
-    trips_ref = Ref(t.trips)
+    dir_ref = Ref(Int8(t.stats.direction[idx, 1]))
+    walker_ref = Ref(t.stats.walker[idx, 1])
+    trips = vec(copy(t.stats.trips))
     local_attempts_ref = Ref(0)
     local_accepts_ref = Ref(0)
+    local_probability_ref = Ref(0.0)
 
     done = 0
     while done < steps
@@ -277,12 +224,12 @@ function PathIntegralMonteCarlo.run_tempering_thermalise!(t::Tempering, steps::I
         if chunk == swap_every
             mpi_swap_round!(
                 t, idx, K, comm, send_meta, recv_meta, half_send, half_recv,
-                dir_ref, trips_ref, local_attempts_ref, local_accepts_ref,
+                dir_ref, walker_ref, trips, local_attempts_ref, local_accepts_ref, local_probability_ref,
             )
         end
     end
     PathIntegralMonteCarlo.settle_all!(m_self)
-    sync_tempering_stats!(t, K, comm, dir_ref[], trips_ref[], local_attempts_ref[], local_accepts_ref[])
+    sync_tempering_stats!(t, K, comm, dir_ref[], walker_ref[], trips, local_attempts_ref[], local_accepts_ref[], local_probability_ref[])
     return nothing
 end
 
@@ -292,16 +239,19 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
     comm, K, idx = check_mpi_tempering(t, executor)
     s_self, m_self, obs_self = t.systems[idx], t.moves[idx], obs[idx]
     cumulative = PathIntegralMonteCarlo.check_measure(s_self, m_self, obs_self)
+    PathIntegralMonteCarlo.select_stream!(obs_self, PathIntegralMonteCarlo.rng_seed(s_self))
 
     cap = length(s_self.next)
-    send_meta = Vector{Int}(undef, cap + 6)
-    recv_meta = Vector{Int}(undef, cap + 6)
+    send_meta = Vector{Int}(undef, cap + 7)
+    recv_meta = Vector{Int}(undef, cap + 7)
     half_send = Vector{Float64}(undef, 1)
     half_recv = Vector{Float64}(undef, 1)
-    dir_ref = Ref(t.direction[idx])
-    trips_ref = Ref(t.trips)
+    dir_ref = Ref(Int8(t.stats.direction[idx, 1]))
+    walker_ref = Ref(t.stats.walker[idx, 1])
+    trips = vec(copy(t.stats.trips))
     local_attempts_ref = Ref(0)
     local_accepts_ref = Ref(0)
+    local_probability_ref = Ref(0.0)
 
     done = 0
     while done < steps
@@ -311,11 +261,11 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
         if chunk == swap_every
             mpi_swap_round!(
                 t, idx, K, comm, send_meta, recv_meta, half_send, half_recv,
-                dir_ref, trips_ref, local_attempts_ref, local_accepts_ref,
+                dir_ref, walker_ref, trips, local_attempts_ref, local_accepts_ref, local_probability_ref,
             )
         end
     end
-    sync_tempering_stats!(t, K, comm, dir_ref[], trips_ref[], local_attempts_ref[], local_accepts_ref[])
+    sync_tempering_stats!(t, K, comm, dir_ref[], walker_ref[], trips, local_attempts_ref[], local_accepts_ref[], local_probability_ref[])
     gather_observable_parts!(obs, idx:idx, comm)
     return nothing
 end

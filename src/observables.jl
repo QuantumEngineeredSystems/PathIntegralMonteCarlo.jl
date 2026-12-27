@@ -18,11 +18,10 @@ check_observable(o, ::SystemFacts) = nothing
 # (a, b), with b a function of N, and the estimate is ⟨a⟩/⟨b⟩. In the canonical ensemble b is
 # fixed, so the ratio of the means is the mean of the per-sample ratios a/b, which a
 # `BinningAccumulator` takes. In the grand-canonical ensemble a `RatioAccumulator` takes the
-# two series and divides their means. The ensemble type selects the accumulator.
+# two series and divides their means. Whether the particle number is fixed selects the accumulator.
 
-"""Type of the accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator b depends on the particle number."""
-per_particle_accumulator_type(::Canonical) = BinningAccumulator
-per_particle_accumulator_type(::GrandCanonical) = RatioAccumulator
+"""Type of the accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator b depends on the particle number, which is fixed when `canonical`."""
+per_particle_accumulator_type(canonical::Bool) = canonical ? BinningAccumulator : RatioAccumulator
 
 """
     per_particle_accumulator(e::AbstractEnsemble)
@@ -31,15 +30,14 @@ A new accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator depends on t
 ensemble `e`: the argument that the methods of `PairDistance`, `PermutationCycles` and
 `WindingSuperfluidFraction` on a [`SystemFacts`](@ref) take, since the type of the observable depends on it.
 """
-per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e)()
+per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e isa Canonical)()
 
 """Add the sample (a, b) to an accumulator of `per_particle_accumulator`."""
 push_ratio!(acc::BinningAccumulator, a::Float64, b::Float64) = push!(acc, a / b)
 push_ratio!(acc::RatioAccumulator, a::Float64, b::Float64) = push!(acc, a, b)
 
 """Whether `acc` is the accumulator that `per_particle_accumulator` gives for the ensemble of the system with facts `f`."""
-fits_ensemble(::BinningAccumulator, f::SystemFacts) = f.canonical
-fits_ensemble(::RatioAccumulator, f::SystemFacts) = !f.canonical
+fits_ensemble(acc, f::SystemFacts) = f.canonical ? acc isa per_particle_accumulator_type(true) : acc isa per_particle_accumulator_type(false)
 
 """
     ThermodynamicEnergy(s)
@@ -478,8 +476,8 @@ next particles of the permutation and is evaluated with it.
     checkbounds(r, 1:D, 1:M, q)
     # bounds: buffers and r indices checked above for j, j + 1 ∈ 1:M and p, q
     @inbounds for j in 1:(M - 1)
-        rr, rr′, dd = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
-        total += slice_pair_action_derivative(s, rr, rr′, dd, j)
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
+        total += slice_pair_action_derivative(s, link, j)
     end
     return total
 end
@@ -525,18 +523,18 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
         worldline_separations!(sx, sy, sz, rr_buf, s.r, p, s.r, q, s.L, M, dim)
         total = add_worldline_derivatives(s, sx, sy, sz, rr_buf, p, q, total)
         p′, q′ = @inbounds s.next[p], s.next[q]
-        rr, rr′, dd = @inbounds link_geometry(
+        link = @inbounds link_geometry(
             U, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), NoShift(), s.L,
         )
-        return total + slice_pair_action_derivative(s, rr, rr′, dd, M)
+        return total + slice_pair_action_derivative(s, link, M)
     end
     @inbounds for j in 1:M
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
-        rr, rr′, dd = link_geometry(
+        link = link_geometry(
             U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
         )
-        total += slice_pair_action_derivative(s, rr, rr′, dd, j)
+        total += slice_pair_action_derivative(s, link, j)
     end
     return total
 end
@@ -601,8 +599,12 @@ function link_image_sums(s::System)
     return square, excess, spread
 end
 
-function add_pair_virials(s::System, p::Int, q::Int, total::Float64)
-    U = s.interaction
+# `total` plus the virial of the pair (p, q) under the interaction `U` (that of `s` by default), one term at a time
+add_pair_virials(s::System, p::Int, q::Int, total::Float64) = add_pair_virials(s, s.interaction, p, q, total)
+add_pair_virials(s::System, U::AbstractInteraction, p::Int, q::Int, total::Float64) =
+    fold_terms((acc, t) -> add_term_virials(s, t, p, q, acc), total, U)
+
+function add_term_virials(s::System, U::AbstractInteraction, p::Int, q::Int, total::Float64)
     # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
     if has_pair_action_virial(U)
         @inbounds for j in 1:s.M
@@ -864,13 +866,18 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_term(
     return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
 end
 
-function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
-    U, M, dim, L, τ, λ = s.interaction, s.M, s.dim, s.L, s.τ, s.λ
+# `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default), the terms of a
+# sum each with its own reading of the links
+add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64) =
+    add_centroid_pair_virials(s, s.interaction, delta, p, q, total)
+function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
+    M, dim, L, τ, λ = s.M, s.dim, s.L, s.τ, s.λ
     invL = inv(L)
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     # bounds: delta checked above; s.r and s.next follow the System shape invariant with p, q ∈ 1:N, j ∈ 1:M
     @inbounds for j in 1:M
-        total += centroid_pair_virial_term(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, slice_position_weight(s, j))
+        wj = slice_position_weight(s, j)
+        total += sum_terms(t -> centroid_pair_virial_term(t, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
     end
     return total
 end
@@ -2436,27 +2443,48 @@ observes(o, sector::Sector.T) = sector == Sector.Z
 observes(::GSectorEstimator, ::Sector.T) = true
 
 """
-Throw an `ArgumentError` unless observable `o` fits `s` and the moves it is measured with.
-Only the G-sector estimators depend on the moves.
+The facts of a move tuple that the G-sector estimators check, read once so that the checks of
+the observables are not specialised on the type of the moves: whether the tuple holds an
+[`OpenClose`](@ref), and the `worm_identity` of that move.
 """
-check_observable(o, f::SystemFacts, ::Tuple) = check_observable(o, f)
-function check_observable(o::GSectorEstimator, f::SystemFacts, moves::Tuple)
+struct WormFacts
+    present::Bool
+    id::UInt
+end
+WormFacts(::Tuple{}) = WormFacts(false, UInt(0))
+WormFacts(moves::Tuple{OpenClose, Vararg}) = WormFacts(true, worm_identity(first(moves)))
+WormFacts(moves::Tuple) = WormFacts(Base.tail(moves))
+
+# The `objectid` of the sector weights of `worm`, an array that each OpenClose owns. Of a
+# mutable array it is the address, so it identifies the move without boxing it.
+worm_identity(worm::OpenClose) = objectid(worm.weights)
+
+"""
+Throw an `ArgumentError` unless observable `o` fits `s` and the moves it is measured with, read
+through their `WormFacts`. Only the G-sector estimators depend on the moves.
+"""
+check_observable(o, f::SystemFacts, ::WormFacts) = check_observable(o, f)
+function check_observable(o::GSectorEstimator, f::SystemFacts, w::WormFacts)
     check_observable(o, f)
-    return check_worm(o.worm, f, moves)
+    return check_worm(o.worm, f, w)
 end
 
+no_worm_error() = ArgumentError("a G-sector estimator needs the moves to hold an OpenClose, which defines the G sector")
+
 """The [`OpenClose`](@ref) of a move tuple, which defines the G sector; throws when it holds none."""
-worm_move(::Tuple{}) = throw(ArgumentError("a G-sector estimator needs the moves to hold an OpenClose, which defines the G sector"))
+worm_move(::Tuple{}) = throw(no_worm_error())
 worm_move(moves::Tuple{OpenClose, Vararg}) = first(moves)
 worm_move(moves::Tuple) = worm_move(Base.tail(moves))
 
 """
 Throw an `ArgumentError` unless `worm`, the [`OpenClose`](@ref) a G-sector estimator was
-built with, is the one among `moves`, and a worm open in `s` has its largest gap. Otherwise
-the estimator would divide by the constant C of another extended ensemble than the one sampled.
+built with, is the one among the moves with `WormFacts` `w`, and a worm open in `s` has its
+largest gap. Otherwise the estimator would divide by the constant C of another extended
+ensemble than the one sampled.
 """
-function check_worm(worm::OpenClose, f::SystemFacts, moves::Tuple)
-    worm_move(moves) === worm ||
+function check_worm(worm::OpenClose, f::SystemFacts, w::WormFacts)
+    w.present || throw(no_worm_error())
+    w.id == worm_identity(worm) ||
         throw(ArgumentError("the G-sector estimator was built with another OpenClose than the one among the moves"))
     f.sector == Sector.G && f.worm_limit != largest_gap(worm, f) &&
         throw(ArgumentError("the open worm has the largest gap $(f.worm_limit) and the OpenClose of the estimator $(largest_gap(worm, f)); bring the system to Sector.Z with the moves that opened it (to_sector!)"))

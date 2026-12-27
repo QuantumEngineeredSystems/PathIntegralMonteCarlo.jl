@@ -575,7 +575,7 @@ prepare_interaction(U::AbstractInteraction, dim::Int, τ::Float64, λ::Float64, 
 core_radius(::AbstractInteraction) = 0.0
 
 """
-    link_geometry(U::AbstractInteraction, a, a′, b, b′, δ, L) -> (rr, rr′, dd)
+    link_geometry(U::AbstractInteraction, a, a′, b, b′, δ, L) -> Tuple
 
 The arguments of [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) for one pair link in the periodic box
 of side `L`: particle A goes a → a′ and particle B goes b → b′ over one time step, with A
@@ -605,6 +605,10 @@ zero length (`docs/derivations.md` §1): below e⁻⁸ = 3.4·10⁻⁴ for L ≥
 
 For a primitive pair potential r and r′ are the minimum images, the separations at which the
 periodic potential is evaluated, and dd = |Δ|² with Δ the minimum image of r′ - r.
+
+For an [`InteractionSum`](@ref) the reading is `(rr, rr′, dd, ss, ss′)`: the three numbers of the
+sum read as above, and the squared minimum images ss = |r|², ss′ = |r′|² of the two ends, so
+that each term is read with the convention it has on its own (`link_reading`).
 """
 @inline function link_geometry(
         U::AbstractInteraction, a::AbstractVector{Float64}, a′::AbstractVector{Float64},
@@ -624,14 +628,27 @@ periodic potential is evaluated, and dd = |Δ|² with Δ the minimum image of r�
         rr′ += r′^2
         dd += Δ^2
     end
-    path || return rr, rr′, dd
+    path || return link_reading(U, (rr, rr′, dd), rr, rr′)
     # With an end beyond a finite range R the action is zero, or -Inf from a core at the other
     # end, in this reading and in the joint one alike: the joint reading keeps the nearer end
     # and moves the other only farther.
     R = interaction_range(U)
-    (rr > R^2 || rr′ > R^2) && return rr, rr′, dd
-    return joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd)
+    (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, dd), rr, rr′)
+    return link_reading(U, joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd), rr, rr′)
 end
+
+# The reading of a link that the evaluation of `U` takes, from the reading `link` of `link_geometry` and the squared
+# minimum images ss, ss′ of its two ends: `link` itself, except for an `InteractionSum`, whose terms read it each
+# with their own convention (`term_link`).
+@inline link_reading(::AbstractInteraction, link::NTuple{3, Float64}, ::Float64, ::Float64) = link
+
+# The reading `(rr, rr′, dd)` of a link for the term `t` of an interaction from the reading of the interaction: the
+# joint reading for an exact propagator and the minimum images of the ends for a pair potential. A pair potential
+# reads only its two ends, -τ/2 (U(r) + U(r′)), as the slice weights of `Chin` assume of it, so the dd it is handed,
+# that of the joint reading, does not enter its action.
+@inline term_link(::AbstractInteraction, link::NTuple{3, Float64}) = link
+@inline term_link(t::AbstractInteraction, link::NTuple{5, Float64}) =
+    is_exact_propagator(t) ? (link[1], link[2], link[3]) : (link[4], link[5], link[3])
 
 # Link geometry for link j (1 ≤ j < M) of two worldlines whose per-slice minimum-image
 # separations `(sx, sy, sz)` and squared norms `rr_buf` were computed by
@@ -649,7 +666,7 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         R = interaction_range(U)
         # Beyond a finite range, pair_action and pair_action_derivative depend only on rr and rr′
         # (core check + beyond_table -> 0.0), so dd is unused and joint_link is skipped.
-        (rr > R^2 || rr′ > R^2) && return rr, rr′, 0.0
+        (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′)
     end
     if D == 3
         Δx = sx[j′] - sx[j]
@@ -679,12 +696,13 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         end
         dd = Δx * Δx
     end
-    path || return rr, rr′, dd
-    return joint_link(
+    path || return link_reading(U, (rr, rr′, dd), rr, rr′)
+    link = joint_link(
         view(a, :, j, ca), view(a, :, j′, ca),
         view(b, :, j, cb), view(b, :, j′, cb),
         NoShift(), L, interaction_range(U), rr, rr′, dd,
     )
+    return link_reading(U, link, rr, rr′)
 end
 
 # The relative link of displacement D = Δa - Δb, from the end nearer to contact at its
@@ -885,8 +903,9 @@ struct ContactPropagator{M <: AbstractMatrix{Float64}} <: AbstractInteraction
     dRdσ::M      # ∂R/∂σ at fixed r, r′
     dRdlna::M    # ∂R/∂(ln a) at fixed r, r′, σ (2D Tan contact)
     d2Rdσdlna::M # ∂²R/(∂σ ∂(ln a)) at fixed r, r′
-    function ContactPropagator(grid::PairTableGrid, R::M, dRdσ::M, dRdlna::M, d2Rdσdlna::M) where {M <: AbstractMatrix{Float64}}
-        return new{M}(grid, R, dRdσ, dRdlna, d2Rdσdlna)
+    virial_jump::Float64 # `virial_boundary_jump` of the table, computed once with it
+    function ContactPropagator(grid::PairTableGrid, R::M, dRdσ::M, dRdlna::M, d2Rdσdlna::M, virial_jump::Float64) where {M <: AbstractMatrix{Float64}}
+        return new{M}(grid, R, dRdσ, dRdlna, d2Rdσdlna, virial_jump)
     end
     function ContactPropagator(
             τ::Float64, λ::Float64, a::Float64, Δr::Float64, rlast::Float64,
@@ -896,7 +915,8 @@ struct ContactPropagator{M <: AbstractMatrix{Float64}} <: AbstractInteraction
         n = size(R, 1)
         n >= 2 && size(R) == (n, n) && size(dRdσ) == (n, n) && size(dRdlna) == (n, n) && size(d2Rdσdlna) == (n, n) ||
             throw(ArgumentError("the tables must be square, equal in size and at least 2 × 2"))
-        return new{Matrix{Float64}}(PairTableGrid(τ, λ, a, Δr, rlast), R, dRdσ, dRdlna, d2Rdσdlna)
+        grid = PairTableGrid(τ, λ, a, Δr, rlast)
+        return new{Matrix{Float64}}(grid, R, dRdσ, dRdlna, d2Rdσdlna, contact_table_jump(grid, R))
     end
 end
 
@@ -1070,16 +1090,18 @@ has_pair_action_mixed_derivative(::ContactPropagator) = true
 interaction_range(U::ContactPropagator) = sqrt(U.grid.rmax2)
 core_radius(U::ContactPropagator) = U.grid.a
 
-function virial_boundary_jump(U::ContactPropagator)
-    g = U.grid
-    n = size(U.R, 1)
+virial_boundary_jump(U::ContactPropagator) = U.virial_jump
+
+# The largest weighted jump of the contact table `R` on `g` at its outer cutoff (`virial_boundary_jump`).
+function contact_table_jump(g::PairTableGrid, R::AbstractMatrix{Float64})
+    n = size(R, 1)
     rmax = sqrt(g.rmax2)
     max_jump = 0.0
     for j in 1:n
         rj = g.a + (j - 1) * g.Δr
         # |T/ρ₀| at the collinear peak times the free-link weight exp(-(rmax - rj)²/(4σ))
         # equals |R[n, j]| * exp(-(rmax + rj)²/(4σ)).
-        jump = abs(U.R[n, j]) * exp(-(rmax + rj)^2 / (4 * g.σ))
+        jump = abs(R[n, j]) * exp(-(rmax + rj)^2 / (4 * g.σ))
         jump > max_jump && (max_jump = jump)
     end
     return max_jump

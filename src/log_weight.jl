@@ -187,12 +187,10 @@ function configuration_log_weight(
             for p in 1:(n - 1), q in (p + 1):n
                 (bead[j, p] && bead[j, q]) || continue
                 Δ = [min_image(x[a, j, p] - x[a, j, q], L) for a in 1:dim]
-                # the gradient of an anisotropic pair potential does not lie along Δ
-                gpq = pair_gradient_vec(U, Δ, sum(abs2, Δ))
+                h = pair_gradient_vec(U, Δ, sum(abs2, Δ))
                 for a in 1:dim
-                    f = gradient_component(gpq, Δ, a)
-                    F[a, p] += f
-                    F[a, q] -= f
+                    F[a, p] += gradient_component(h, Δ, a)
+                    F[a, q] -= gradient_component(h, Δ, a)
                 end
             end
             logw -= d * τ^3 * λ * sum(abs2, F)
@@ -215,13 +213,18 @@ function configuration_log_weight(
                     b′ = view(x, :, j′, q′)
                     g1 = bead_term_vec(U, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
                     g2 = bead_term_vec(U, min_image(a′[1] - b′[1], L), min_image(a′[2] - b′[2], L), min_image(a′[3] - b′[3], L))
-                    bead_pair_action(U, g1, g2, τ)
+                    coupled && s.action isa Chin ? 0.5 * (c1 * bead_pair_action(U, g1, g1, τ) + c2 * bead_pair_action(U, g2, g2, τ)) :
+                        bead_pair_action(U, g1, g2, τ)
                 else
-                    rr, rr′, dd = link_geometry(
-                        U, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
-                    )
-                    coupled && s.action isa Chin ? 0.5 * (c1 * pair_action(U, rr, rr, 0.0, τ, λ) + c2 * pair_action(U, rr′, rr′, 0.0, τ, λ)) :
-                        pair_action(U, rr, rr′, dd, τ, λ)
+                    # one term at a time, each read with the link geometry it has on its own: the slice weights of a
+                    # Chin action belong to the pair potentials, the force-coupled terms, and not to an exact propagator
+                    sum(interaction_terms(U)) do t
+                        rr, rr′, dd = link_geometry(
+                            t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
+                        )
+                        coupled_forces(s.action, t) && s.action isa Chin ? 0.5 * (c1 * pair_action(t, rr, rr, 0.0, τ, λ) + c2 * pair_action(t, rr′, rr′, 0.0, τ, λ)) :
+                            pair_action(t, rr, rr′, dd, τ, λ)
+                    end
                 end
                 u == -Inf && return -Inf
                 logw += u

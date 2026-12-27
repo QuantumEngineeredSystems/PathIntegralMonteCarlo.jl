@@ -753,14 +753,16 @@ struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}} <: AbstractIntera
     action::A
     # ∂v/∂τ on the same grid
     derivative::A
-    function PairPotentialPropagator(dim::Int, grid::PairTableGrid, rmax::Float64, action::A, derivative::A) where {A <: AbstractArray{Float64, 3}}
-        return new{A}(dim, grid, rmax, action, derivative)
+    virial_jump::Float64 # `virial_boundary_jump` of the table, computed once with it
+    function PairPotentialPropagator(dim::Int, grid::PairTableGrid, rmax::Float64, action::A, derivative::A, virial_jump::Float64) where {A <: AbstractArray{Float64, 3}}
+        return new{A}(dim, grid, rmax, action, derivative, virial_jump)
     end
     function PairPotentialPropagator(dim::Int, τ::Float64, λ::Float64, a::Float64, Δr::Float64, rmax::Float64, action::Array{Float64, 3}, derivative::Array{Float64, 3})
         n = size(action, 2)
         n >= 4 && size(action, 3) == n && size(derivative) == size(action) && size(action, 1) >= (dim == 1 ? 2 : 4) ||
             throw(ArgumentError("the tables must be equal in size, square in the radii, with at least 4 radii and enough angles"))
-        return new{Array{Float64, 3}}(dim, PairTableGrid(τ, λ, a, Δr, rmax), rmax, action, derivative)
+        grid = PairTableGrid(τ, λ, a, Δr, rmax)
+        return new{Array{Float64, 3}}(dim, grid, rmax, action, derivative, pair_table_jump(grid, rmax, action))
     end
 end
 
@@ -776,17 +778,19 @@ interaction_range(U::PairPotentialPropagator) = U.dim == 1 && U.grid.a > 0 ? Inf
 potential_range(U::PairPotentialPropagator) = U.rmax
 core_radius(U::PairPotentialPropagator) = U.grid.a
 
-function virial_boundary_jump(U::PairPotentialPropagator)
-    g = U.grid
-    n = size(U.action, 2)
+virial_boundary_jump(U::PairPotentialPropagator) = U.virial_jump
+
+# The largest weighted jump of the pair table `action` on `g` at its last radius `rmax` (`virial_boundary_jump`).
+function pair_table_jump(g::PairTableGrid, rmax::Float64, action::AbstractArray{Float64, 3})
+    n = size(action, 2)
     max_jump = 0.0
     for i in 1:n
         ri = g.a + (i - 1) * g.Δr
-        u_edge = U.action[1, i, n]
+        u_edge = action[1, i, n]
         if g.a > 0 && i > 1
-            u_edge += wall_log_weight((ri - g.a) * (U.rmax - g.a) / g.σ)
+            u_edge += wall_log_weight((ri - g.a) * (rmax - g.a) / g.σ)
         end
-        jump = abs(u_edge) * exp(-(U.rmax - ri)^2 / (4 * g.σ))
+        jump = abs(u_edge) * exp(-(rmax - ri)^2 / (4 * g.σ))
         jump > max_jump && (max_jump = jump)
     end
     return max_jump
