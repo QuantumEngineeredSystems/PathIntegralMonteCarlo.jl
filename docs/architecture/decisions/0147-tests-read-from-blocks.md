@@ -33,7 +33,7 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   new one); `measure!` of a system makes the chain of its stream the first (`select_stream!`); the batch sites, `KernelEx`,
   `CheckerboardEx`, the GPU ladders, go through the same two functions with the stream of each batch chain. The
   constructor takes `stream`, as `BinningAccumulator` does. State files and the MPI gather carry the chains through
-  `write_histogram`/`read_histogram!` (`STATE_VERSION` 6), which reads the whole record before it changes the
+  `write_histogram`/`read_histogram!` (`STATE_VERSION` 7, thirteen projections), which reads the whole record before it changes the
   accumulator, so that a file cut short leaves it as it was.
 - **With R ≥ 4 chains** the error of a component is at least √(T/((R - 1) n)), T = Σ n_c m_c² the spread of its chain means:
   m_c = (a_ci - Rᵢ b_cj)/n_c · n/b_j for a point, and (θ - θ₍c₎)(n - n_c)/n_c for f, θ₍c₎ = f of all chains but c, the
@@ -47,14 +47,16 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   values, so destructuring the first two names still reads mean and error; a `distribution` with more fields
   (`RegionDensityMatrix`, `StructureFactor`) puts them after the three diagnostics, one shape for every distribution.
 - **Projections of the whole sample for what the blocks cannot give** (issue 407). Every S-th sample of each chain,
-  S = 64⌈P/64⌉, is read whole and ten weighted sums of it are pushed, each into a `BinningAccumulator` that the histogram owns
-  and that pools, stores, selects streams and batches with it: the sum of the numerators; the sum of the denominators; the
-  centred first and second moments of the numerators along each axis of the histogram's shape, u_d = (i_d - (n_d + 1)/2)/n_d
-  and u_d² less its mean over the axis; the alternating sum (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and
+  S = 64⌈P/64⌉, is read whole and thirteen weighted sums of it are pushed, each into a `BinningAccumulator` that the
+  histogram owns and that pools, stores, selects streams and batches with it: the sum of the numerators; the sum of the
+  denominators; the centred first and second moments of the numerators along each axis of the histogram's shape,
+  u_d = (i_d - (n_d + 1)/2)/n_d and u_d² less its mean over the axis; the mixed second moment u_d u_e of each pair of axes,
+  which sees a tilt of the shape at fixed widths along the axes; the alternating sum (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and
   a pseudo-random sign per point (the top bit of the SplitMix64 finalizer of k; the parity of the bits of k·C, a cheaper
   hash, alternates on the first eight points and duplicated the alternating sum on small histograms). The shape is an argument of the
   constructor (`HistogramAccumulator(shape)`, `npoints` meaning `(npoints,)`), given by `Density`, `LocalWinding`,
-  `GreensFunction` and `DensityITCF`; an axis of one point has no moments and its two series are not pushed. The writers of
+  `GreensFunction` and `DensityITCF`; an axis of one point has no moments, and its two series and the mixed moments of the
+  pairs it is in are not pushed. The writers of
   the points add the read sample to a spare column of the blocks (the 65th), so `add_numerator!` does nothing more and the
   device kernels, whose lanes add disjoint points concurrently, need nothing; `end_sample!` then reads the projections
   from that column, exact sums of the sample alone, and moves it to the block being filled, out of line in
@@ -68,12 +70,14 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   blocks of a part where the chain stopped (`continue_chain!`, its block length, complete blocks and filling for that
   count), and a chain measured in many calls reads the same samples with the same values as in one; its blocks hold the
   same samples, so its points agree up to the order of the additions. Each projection that fluctuates, a blocked error
-  above 10⁻¹⁰ of its mean, gives the tests of a scalar: the drift test of the first blocks of each chain, the scatter
+  above the rounding of its sums, P ε times the root mean square of its samples (a sum of P terms of one sign rounds by at
+  most (P - 1) ε of their sum), gives the tests of a scalar: the drift test of the first blocks of each chain, the scatter
   against the chains' own blocks and the slow levels below the block length; the scores combine over the projections as
   over the points, and every one must meet the floor of 200 effective samples of its blocked error, counted in read
   samples, so a pool needs at least 200 S samples. A projection that does not fluctuate (a total weight fixed by
   construction, rounding) tells nothing and is left out. Fewer than two read samples in a histogram make `plateau` false,
-  and an estimate in which no component fluctuates is exact and passes. `effective_samples` is still not reported for a
+  an estimate in which no component fluctuates is exact and passes, and one in which a component fluctuates but no
+  projection does has nothing to test its chains and fails. `effective_samples` is still not reported for a
   histogram, whose points have no σ² of their own.
 - **`push!` of `BinningAccumulator` is `@inline`** (issue 391): keeping the first block of every level (ADR 0141) cost 2 %
   on the cluster and 3.6 % on the desktop as a call; inlined, `push!` costs less than before the first blocks were kept.
@@ -113,7 +117,7 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
 - **One accumulator of ten components with one count for the projections.** The ten are always pushed together, so
   their counts and carries agree, and one count would make a push one counter update and ten adds. With no push at all
   (job `bench5_1227174117_1641921`) the worm observables were still +2.0, +14.9 and +6.6 % against base; the pushes were
-  not where their cost was, and the sample-count schedule removed it with the ten accumulators kept.
+  not where their cost was, and the sample-count schedule removed it with the ten accumulators kept. It would also remove most of the cost per call of `measure!` (the label of every projection, and the copies of a histogram that holds its projections in line), which issue 426 owns.
 - **A stratified subset of the points.** Any subset of a 64² grid small enough to read often misses a cloud of a few bins, and
   its series is then constant and uninformative: the cloud passes. Moments need every point.
 - **Reading every point with the stride of 16.** A pass over 4096 points costs 7 µs, 0.4 µs a sample at a stride of 16,
@@ -133,6 +137,13 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   25 % of a cheap observable (PermutationCycles takes 50 to 110 ns a sample); every S-th sample keeps the slow modes the tests
   target (correlation times of hundreds of samples) and divides the cost by S. The floor then counts read samples, which is
   stricter.
+- **Moments of third and higher order.** Each adds a projection pushed every S samples and kept by every chain of every
+  call, and no finite set of moments sees every slow change at fixed lower moments; the signed sums see the rest
+  diluted, and the scatter of four or more chains sees it at its own size, point by point. The second order is complete
+  with the mixed moments; the third and fourth are not taken.
+- **A threshold relative to the mean.** It drops the projections of a histogram that fluctuates about a large mean, and
+  with them the floor (the review's probe passed 99.3 %); the rounding of a sum is bounded by the magnitude of its terms,
+  which the root mean square of the samples gives for terms of one sign.
 - **Windows of samples within a block** (the projection of the block after a window of 8 or 32 samples less that before it,
   one read per window). It halves the reads, but windows tile the blocks only once these hold a window, after 256 or 1024
   samples, and the chains of the calls of `measure!` in `test/system/replicas.jl`, 600 samples each, then had no projection:
@@ -304,6 +315,54 @@ GreensFunction -24.3 % (13.3 to 10.1 ns), OneBodyDensityMatrix -7.0 % (11.5 to 1
 (quartiles +0.4 to +2.1 %, p = 0.065). Every histogram observable measured is within 2 % of base or faster; issue 417
 owns what remains of the per-sample cost (the reads every S samples, about 1 ns a sample on the observables that add
 little else, and `measure!` at +1.2 %).
+
+**Second review (PR 409): a large mean, modes beyond the projections, the cost per call.** Script `calibD.jl` (in the
+PR description), 200 pools per row, before (the ten projections and the threshold of 10⁻¹⁰ of the mean) and after,
+jobs `cd_v1_*_12272022*` and `cd_v2_*_12272022*`; `plateau` in percent and coverage of mean ± error.
+
+| series | τ | R | before | after |
+|---|---|---|---|---|
+| one point, AR(1) on a mean of 10¹², 20000 samples | 100 | 1 | 96.5 at 0.65 | 0.0 (0.0 without the offset) |
+| the same | 100, 1 | 4, 1 | 97.5 at 0.70, 98.5 at 0.59 | 96.5 at 0.69, 98.5 at 0.59 |
+| tilt of a 16 × 16 cloud at fixed widths along both axes, 2·10⁵ samples | 10⁴ | 1, 4 | 63.5 at 0.31, 79.5 at 0.53 | 0.0, 0.0 |
+| the same, null | 1 | 1, 4 | 100, 99.5 | 100, 99.5 |
+| 16-point profile flattening at fixed total, centre and width, 10⁵ samples | 1000 | 1, 4 | 100 at 0.56, 97.5 at 0.63 | the same |
+| the same, null | 1 | 1, 4 | 100, 99.0 | the same |
+
+- **A large mean.** A projection was left out when its error was below 10⁻¹⁰ of its mean, so a projection that fluctuated
+  about a large mean was dropped, and with every projection dropped the floor was never read: the review's probe (one
+  point, 10¹² plus an AR(1) of τ = 100, 20000 samples) passed 99.3 % at a coverage of 0.66, 0 % without the offset. The
+  bound is now the rounding of the sums, P ε times the root mean square of the samples of the projection, and an estimate
+  with a component that fluctuates and no projection that does fails. The probe now gives the verdict it gives without
+  the offset.
+- **A tilt.** The moments along each axis do not see a profile whose principal axes turn at fixed widths along the axes of
+  the grid; the review's tilting anisotropic 16 × 16 cloud passed 82.7 % at a coverage of 0.32 to 0.36. The mixed second
+  moment of each pair of axes (one projection in 2D, three in 3D) sees it in full, and the second order is complete.
+- **Limit: beyond second order.** A slow change at fixed total, moments and tilt, such as a Gaussian profile flattening
+  towards a Thomas-Fermi one of the same width or the peaks of g(r) sharpening at fixed first and second moments, reaches
+  only the alternating and pseudo-random sums, diluted by the noise of every point: the review's 16-point case passed 83 %
+  at a coverage of 0.33 with one chain, and covered 0.61 to 0.63 with four; the table's case passes with one chain at
+  0.56 and covers 0.63 with four. One chain does not certify it; four or more chains, whose scatter is tested point by
+  point, are the remedy, as the docstring of `HistogramAccumulator` states.
+- The calibrations of the adopted rule (calibB, calibA, calib407, calibC; jobs `c8B_*_12272040*`, `c8A_1227204034_1812607`,
+  `c8_407_1227204035_1812695`, `c8C_1227204036_1811955`) are bit-identical to the reference outputs: the rounding bound
+  changes no verdict there, and the mixed moments change only histograms of two or three axes (the 64 × 64 cloud, which
+  fails at the floor).
+
+Cost of `measure!` of `grand_canonical_N2_M10` (its thirteen observables, ten of them histograms), one pinned core, against
+`872c4cd3`. At `ff4d4284` (job `bench7_1227201836_1791379`, scc181, 11 rounds, load 35 to 38): +7.7 % per step at 1000 steps
+a call, +14.2 % at 100 and +89 % at 10, every histogram observable alone within +3.7 %. The cost was in the calls and in
+the walk over the observables, not in the observables: a call took 5.5 µs more, nearly all in `select_stream!` of the
+projections, most of them without samples (a 1D histogram does not push the moments of its missing axes), each through
+the general path that empties the first chain; and `observe_all!` and `check_all` recursed on `Base.tail` of the tuple of
+observables, copying at every level the histograms, which hold their projections in line (4 % of a step in a profile).
+The observables are now walked by index (generated, as `select_stream!` of a struct was), and the stream of a projection
+is checked in line, its first chain being of the stream already when it is labelled with it. Final (job
+`bench13_1227210400_1838799`, scc123, 9 rounds, load 7 to 13): -1.2 % per step at 1000 steps a call (quartiles -3.9 to
++1.1 %, p = 0.51), +2.1 % at 100 (+1.5 to +5.3 %), +32 % at 10; `measure!` of `trap_N1_M10` +0.2 %. A call costs 1.9 µs
+more than at base (2.7 against 0.8 µs): `select_stream!` 2.2 µs against 0.4, about 45 ns per histogram for its fourteen
+labels, and `check_measure` 1.7 against 0.5 µs, the copies of the observables into the calls that are not inlined. Issue
+426 owns that per-call cost; a call of 100 steps or more is within about 2 % of base.
 
 Cost: `push!` of a `BinningAccumulator`, cluster node, one job, six alternating rounds (job `b391_1227111810_1000296`): 8.99 ns
 before the first blocks were kept, 9.19 ns with them, 6.34 ns with them and inlined; `measure!` per step of the trap workload
