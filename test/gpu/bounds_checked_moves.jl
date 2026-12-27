@@ -9,11 +9,11 @@ using PathIntegralMonteCarlo, Test, KernelAbstractions
 using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
 
-@testset "workgroup kernel with bounds checks: $name" for (name, make_system, moves, exact) in (
-        ("Displace", canonical(), s -> (Displace(1.0),), true),
-        ("Reshape", canonical(), s -> (Reshape(2),), true),
-        ("Permute", canonical(), s -> (Permute(2),), true),
-        ("EventChainDisplace", bulk(), s -> (EventChainDisplace(1.0),), false),
+@testset "workgroup kernel with bounds checks: $name" for (name, make_system, moves) in (
+        ("Displace", canonical(), s -> (Displace(1.0),)),
+        ("Reshape", canonical(), s -> (Reshape(2),)),
+        ("Permute", canonical(), s -> (Permute(2),)),
+        ("EventChainDisplace", bulk(), s -> (EventChainDisplace(1.0),)),
     )
-    @test agrees_with_host(make_system, moves; lanes_per_chain = 4, exact)
+    @test agrees_with_host(make_system, moves; lanes_per_chain = 4)
 end

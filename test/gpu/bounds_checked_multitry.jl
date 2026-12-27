@@ -8,8 +8,8 @@ using PathIntegralMonteCarlo, Test, KernelAbstractions
 using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
 
-@testset "workgroup kernel with bounds checks: $name" for (name, make_system, moves, exact) in (
-        ("MultiTryDisplace", canonical(), s -> (MultiTryDisplace(1.0; trials = 4),), true),
+@testset "workgroup kernel with bounds checks: $name" for (name, make_system, moves) in (
+        ("MultiTryDisplace", canonical(), s -> (MultiTryDisplace(1.0; trials = 4),)),
     )
-    @test agrees_with_host(make_system, moves; lanes_per_chain = 4, exact)
+    @test agrees_with_host(make_system, moves; lanes_per_chain = 4)
 end

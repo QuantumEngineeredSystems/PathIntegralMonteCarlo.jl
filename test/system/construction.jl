@@ -105,8 +105,8 @@ end
 @testset "Constructors fix the shapes that unchecked indexing relies on" begin
     @test_throws ArgumentError OpticalLattice(1.0, [1.0], [1.0, 2.0])
     @test_throws BoundsError PathIntegralMonteCarlo.potential(OpticalLattice(1.0, [0.0]), [1.0])
-    @test_throws ArgumentError PathIntegralMonteCarlo.ContactPropagator(0.1, 0.5, 0.1, 0.1, 1.0, zeros(3, 2), zeros(3, 2))
-    @test_throws ArgumentError PathIntegralMonteCarlo.ContactPropagator(0.1, 0.5, 0.1, 0.1, 1.0, zeros(3, 3), zeros(2, 2))
+    @test_throws ArgumentError PathIntegralMonteCarlo.ContactPropagator(UInt64(0), 0.1, 0.5, 0.1, 0.1, 1.0, zeros(3, 2), zeros(3, 2))
+    @test_throws ArgumentError PathIntegralMonteCarlo.ContactPropagator(UInt64(0), 0.1, 0.5, 0.1, 0.1, 1.0, zeros(3, 3), zeros(2, 2))
     @test_throws MethodError PathIntegralMonteCarlo.BinningAccumulator(Float64[], Float64[], Int[], Float64[])
     @test_throws ArgumentError PathIntegralMonteCarlo.levy_bridge!(Xoshiro(1), zeros(2, 1), 1.0, 0.1, 0.5)
 end

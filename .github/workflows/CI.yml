@@ -37,6 +37,10 @@ jobs:
       # ParallelTestRunner spawns one worker per core; keep PoCL single-threaded per worker
       # to avoid thread oversubscription on KernelAbstractions.CPU() tests.
       POCL_MAX_PTHREAD_COUNT: 1
+      # PoCL's cache of the kernels it compiled, kept in the depot cache: a kernel whose SPIR-V is
+      # unchanged since the cached run is loaded instead of compiled again
+      # (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
+      POCL_CACHE_DIR: /home/runner/.julia/scratchspaces/pocl-kernels
       # Portable x86_64 target so pkgimages cached on one ubuntu-latest CPU model (Intel/AMD)
       # are accepted on another without recompiling all dependencies.
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
@@ -83,6 +87,9 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         with:
           coverage: false
+      # The kernel cache keeps the kernels of every cached run; above 2 GB it starts again empty.
+      - run: d=~/.julia/scratchspaces/pocl-kernels; [ ! -d "$d" ] || [ "$(du -sm "$d" | cut -f1)" -lt 2000 ] || rm -rf "$d"
+        if: ${{ !cancelled() }}
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
         with:

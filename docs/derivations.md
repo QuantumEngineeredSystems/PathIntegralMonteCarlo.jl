@@ -1701,8 +1701,9 @@ length of the open chain, whose end links carry a smaller part of the displaceme
 chain the regrowth breaks even at the lowest shell and wins above it. With a pair interaction
 the gap M - 1 is not regrown and pays the run time alone.
 
-The draws take the generator of the system, so measuring with K > 0 changes the random
-numbers the moves see after it, not the distribution they sample. A bias check over 1002
+The draws take the observer stream the estimator is handed (the stream of its position in the
+tuple of observables, keyed by its chain), never the generator of the moves, so measuring with
+K > 0 leaves the chain as it is on every executor. A bias check over 1002
 replicas at K = 4 finds every value of G within 1.6 errors of the exact finite-M one (ADR
 0049).
 
@@ -2874,13 +2875,24 @@ primitive weight exp(τ c_j 2D/r³) and the partition function diverges (measure
 axis z, M = 4, β = 2, α = 0 gives r ~ 1e-4 and E ~ -1e11, while α = 0.5 gives E ≈ 4.09). An
 interaction declares such a channel with `has_unbounded_attraction`, and `Chin` refuses it for
 α = 0 and α = 1 at construction, so the condition is 0 < α < 1 at both ends. The primitive
-action carries no force term at all and has the same divergence for such an interaction.
+action carries no force term at all and has the same divergence: with two beads of a pair at
+separation r on one slice, ∫ d³r exp(2τD/r³) over a ball about r = 0 diverges along the axis,
+whatever the other slices and the links (the links are bounded by one), so Z = ∞ at every finite M
+and `Primitive` refuses such an interaction at construction, on the facts of the system. A sum of
+interactions carries the trait when one of its terms does: a cut-off or a bounded term does not cancel
+the divergence. A term with a hard core would bound it; no such combination with an unbounded
+channel is offered, so the trait of a sum is the disjunction. These refusals are physical: the
+weight that would be sampled does not exist.
 
-*What the vector gradient does not give.* The virial estimators of §9 and §9.1 need
-r_pq·∇∇U(r_pq)(F_p - F_q) in Q_j, the Hessian tensor of U acting on a vector. For an
-isotropic U this is U″(r) r·(F_p - F_q), the scalar `pair_hessian`; for an anisotropic U it is
-the tensor, which no interaction provides, so `VirialEnergy` and `CentroidVirialEnergy` under
-the fourth-order actions are refused for an anisotropic interaction.
+*The Hessian tensor in the virial estimators.* The virial estimators of §9 and §9.1 need
+r_pq·∇∇U(r_pq)(F_p - F_q) in Q_j, and δR_pq·∇∇U(r_pq)(F_p - F_q) for the centroid flow: the Hessian
+tensor of U acting on two vectors. For an isotropic U, ∇∇U(r) = g 1 + (h - g) r r/r² with
+g = U′/r (`pair_gradient`) and h = U″ (`pair_hessian`), so r·∇∇U w = h r·w and the scalar `pair_hessian`
+suffices. For an anisotropic U the tensor has no such form, and the interaction provides its six
+components (`pair_hessian_vec`, declared by `has_vector_hessian`; §30.5 for the Ewald sums). The
+estimators then read u·∇∇U(r_pq) w = Σ_ab u_a H_ab w_b at the minimum-image separation, with the
+same pair loop. Its parameter derivative ∂_θ∇∇U is the tensor of the base interaction times the
+factor of a linear coupling (§33). An anisotropic interaction without the tensor is refused.
 
 *Exact reference.* The pair potential U(r) = Σ_a κ_a r_a²/2 has the non-radial gradient
 (κ_a r_a). With V = k|x|²/2, R = (x₁ + x₂)/2 and r = x₁ - x₂, V(x₁) + V(x₂) = k R² + k r²/4 and
@@ -3713,6 +3725,21 @@ Substituting ln π_k(X) into Δ gives:
   whenever τ_a = τ_b and U_a = U_b (and otherwise refreshes symmetrically over p < q), and the
   pruning bounds swap in place whenever both replicas prune (since they depend only on r and L).
 
+**Evaluation by configuration.** Δ groups into one term per configuration,
+
+    Δ = R_{a→b}(X_a) + R_{b→a}(X_b),    R_{k→l}(X_k) = ln π_l(X_k) - ln π_k(X_k),
+
+and each term needs the caches of the replica that holds the configuration and only the
+parameters of the other (its β, τ, V, U, μ, action, and the sector weight w_l and largest gap
+m̄_l of its `OpenClose`): `log_weight_ratio(s_k, moves_k, s_l, moves_l)`. Every executor evaluates
+Δ as this sum, lower rung first (`log_weight_difference`), so a pair whose two replicas sit on
+different MPI ranks is decided from the same two numbers, each computed on the rank that holds
+its configuration. A ladder of `ScaledInteraction(U, α_k)` rungs at one τ reads
+u_l(X_k) = (α_l / α_k) u_k(X_k) from the cached pair sum of X_k when both scales are positive.
+The uniform of the Metropolis test of pair (i, i + 1) is block n_i of the Philox stream i under
+a key from the ladder seed, with n_i the attempts the pair has drawn so far; the draw does not
+depend on the order in which pairs, rounds or ranks are visited (ADR 0150).
+
 **Interaction-strength and generalised parameter ladders (Zhao & Todo, arXiv:2602.05500).**
 Strong repulsive interactions suppress particle exchanges and winding-number fluctuations,
 slowing single-chain sampling even when β and μ are fixed. Following Zhao & Todo (Phys. Rev. E
@@ -4325,7 +4352,26 @@ segment, every factor proposes an independent event distance s_f:
    ray derivatives dE/ds are thinned against provable local upper bounds M_local on
    [s, s + Δs] derived from directional finite differences of the cubic/bilinear table and
    exact core-gap bounds on `wall_log_weight` (or 1 + R G for `ContactPropagator`), giving
-   zero discretization error. The table is the pair action inside r ≤ r_max and zero beyond,
+   zero discretization error. For `PairPotentialPropagator` the action v is the tensor product of
+   4-point cubic Lagrange stencils in the grid coordinates of r, r′ and η, and the rate of a link is
+   max(0, -dv/ds) with -dv/ds = -(p′_r r_s + p′_r′ r′_s)/Δr - ∂_η v η_s, r_s = dr/ds = x/r. Along the
+   r axis p′_r = ∑ₘ βₘ(y) Dₘ, m = 1, 2, 3, where Dₘ interpolates the node differences Δ_r v over the
+   other axes. Those weights sum to 1 and in modulus to at most Λ_r′ Λ_η, so their negative part is at
+   most c = (Λ_r′ Λ_η - 1)/2 and every Dₘ lies in [Lo, Hi] = [Δmin - c w₀, Δmax + c w₀], with Δmin and
+   Δmax the extreme differences over the nodes that the stencils of the step reach and w₀ = Δmax - Δmin.
+   Since ∑ₘ βₘ = 1 (a linear function has the slope of its differences), writing Dₘ = Lo + eₘ or
+   Dₘ = Hi - fₘ with eₘ, fₘ ∈ [0, w], w = Hi - Lo, gives Lo - B w ≤ p′_r ≤ Lo + A w and
+   Hi - A w ≤ p′_r ≤ Hi + B w, with A = ∑ₘ max βₘ⁺ and B = ∑ₘ max βₘ⁻ over the stencil coordinates the
+   step can take; |p′_r| ≤ D Λ_r′ Λ_η max|Δ_r v| with D = max ∑ₘ |βₘ| holds as well, and the tightest
+   of these is used. On the middle interval y ∈ [1, 2] of an unclamped stencil β₁, β₃ ∈ [-1/6, 1/3] and
+   β₂ ∈ [5/6, 13/12], so A = 7/4, B = 1/3, D = 4/3 and Λ = 5/4; on a stencil clamped at an edge of the
+   table y ∈ [0, 3], where A = 19/4, B = 3/2, D = 10/3 and Λ = 1.6311. The ray slope r_s = x/r
+   increases with x, so over a step [x, x + Δs] it lies between its values at the two ends, and the
+   term -p′_r r_s is bounded by the largest product at the corners of the two intervals. The η term is
+   bounded in modulus by D Λ_r Λ_r′ max|Δ_η v| (nη - 1) times the bound of |dη/ds|. The sum of the three
+   bounds, clipped at zero, bounds the rate at every point of the step, so the thinning stays exact; on
+   a monotone table a link that recedes along a repulsion has a bound of zero and draws no proposal.
+   The table is the pair action inside r ≤ r_max and zero beyond,
    so the energy E of a link jumps at the entry s_in and at the exit s_out of its active
    interval, where an end crosses r = r_max. The jump is read as the limit from inside the
    table, E(s_in⁺) and E(s_out⁻), which is the value of E at the boundary with the squared
@@ -4338,14 +4384,129 @@ segment, every factor proposes an independent event distance s_f:
    stationary distribution that has too many pairs inside the range of a repulsion, and too
    few inside that of an attraction.
 
+**Images of a link.** A link j of the pair (p, q) joins the separations r = r_p,j - r_q,j and
+r′ = r_p′,j′ - r_q′,j′ on two slices through the relative displacement D = Δ_p - Δ_q of the two
+link displacements, each taken at its minimum image. The action reads the link from its end
+nearer contact, at the minimum image of that end, and puts the other end at D from it
+(`link_geometry`): (r, r + D) when |r| ≤ |r′|, (r′ - D, r′) otherwise. For a finite range R < L/2
+the link energy is nonzero only where both ends of that reading lie inside R. An end inside R
+is the minimum image of its separation, so a reading inside the range has D = r′ - r on every
+axis, and a link whose minimum images differ from D by L on some axis has a far end at distance
+at least L - R > R: its energy is zero.
+
+Along the ray v = dir e_α the transverse coordinates of r, r′ and D are fixed, so a link with
+D_d ≠ r′_d - r_d on an axis d ≠ α has zero energy on the whole segment and no event. This is
+possible only when |r_d| + |r′_d| ≥ L - |D_d|, that is in practice when 2R > L/2: for R > L/4
+the minimum images of the two ends can lie inside the range on opposite sides of the box while
+the link itself crosses the antipode. An event code that reads such a link at the two minimum
+images places both ends inside the range and samples events of an energy the action does not
+have.
+
+On the axis α the separation of slice j moves as x(s) = x_0 + s, and the segment s ≤ L/2 meets
+at most two images of it: x_0 and x_0 - L, x_0 the coordinate of the minimum image along v at
+s = 0. Each image k ∈ {0, -L} carries its own link (x_0 + k + s, x_0 + k + D_α + s) with an energy
+E_jk(s) that is nonzero only on the active interval where both ends lie inside the range; by
+the argument above, the reading of the action equals E_j0 or E_j,-L wherever it is nonzero, and
+the two active intervals do not overlap, since an end cannot lie inside R < L/2 at two images at
+once. The link energy is therefore the sum E_j = E_j0 + E_j,-L, a sum of two factors with
+disjoint supports, and its positive variation along the ray is the sum of theirs. The first
+event of the link is the minimum over the two images of independent first events, each image
+with its own Exp(1) budget (the stream `link_stream(seed, j, image)` of §27 "Budgets keyed by
+candidate"); a budget shared by the two images would make their events comonotone and the
+survival of the link exp(-max(V_j0, V_j,-L)) instead of exp(-V_j0 - V_j,-L). Both images of a
+partner are evaluated inside one call of `pair_event_distance`, so a partner met at either image
+has both, and a second visit returns the same distance because the budgets are keyed by the
+candidate. For R > L/4 the cells are at least R wide, fewer than four fit on a side, and the cell
+list is not built (`CellList`): the partners come from the scan, which visits each once.
+
+The same holds for every family. The primitive actions (Aziz, harmonic, hard rods) are sums
+of bead terms read at the minimum image of one separation, with no link to cross the antipode;
+the tabulated pair and contact propagators, and hard cores through them, share the image loop
+above; a sum of interactions is a sum of factors with independent keys.
+
 When `CellList` is active, partner search sweeps cell slabs along v within the transverse
 interaction tube and stops as soon as the next slab's minimum possible longitudinal approach
 exceeds the current earliest event s*.
 
-**Validated by** `test/moves/event_chain_table_boundary.jl` (first-event survival of
+### Budgets keyed by candidate
+
+The first event of a segment is s* = min over the candidates q (and the members p of the active
+cycle, the links j, the terms of a sum) of the first event s_f of each factor f, with independent
+Exp(1) budgets; the minimum of independent first events of the factors is the first event of
+their product, which is what global balance needs (factorised Metropolis filter, above). Nothing
+in this argument fixes where the budgets come from, only that they are independent of each other
+and of the past. Drawn in sequence from one generator, the budget of a factor depends on how many
+draws the candidates visited before it consumed, which depends on the order of the visit and on
+the horizon s_best at which earlier candidates stopped (the slab walk stops early, the scan does
+not, a lane of a kernel has its own order). Each path is then a valid chain, but a different one.
+
+Every segment therefore draws one 64-bit key k from the generator of the system. Write
+g(x, i) = mix64(x + γ i) for draw i ≥ 1 of the SplitMix64 stream of the seed x, itself a seed. Term t
+of a sum has the key g(k, t), the pair (p, q) the seed σ = g(g(k_t, p), q), a link j whose event is an
+exact inversion the single budget e(g(σ, j)), and the draws of the thinning on link j and
+periodic image i ∈ {0, 1} are the stream of the seed g(σ, 2(j - 1) + i + 1), one index per draw.
+A budget e(w) is an Exp(1) deviate that is a function of one word w alone (`keyed_exponential`): the
+256-layer Marsaglia-Tsang ziggurat of the density e^{-x}, whose low 8 bits of w choose a layer and
+whose top 56 bits give the abscissa. A word accepted at once (98.9 %) costs a table lookup and a
+multiply; a refused one goes on with the words g(w, 1), g(w, 2), … of its own stream, through the
+wedge test of the layer and the tail beyond R = 7.697, where R plus a fresh deviate is exact because
+Exp(1) is memoryless. The ziggurat is an exact rejection sampler of Exp(1), so e(w) of a uniform
+word is Exp(1) up to the 56-bit resolution of the abscissa, and the stream g(w, ·) is a function of w,
+so the budget stays keyed.
+Every index is a small consecutive integer, so no particle number, slice count, term count or draw
+count can overflow a field of the index; two streams share a draw only if two of the 64-bit seeds,
+each the output of a mix, differ by γ times the difference of two indices in use, a chance of order
+(draws per segment)² 2⁻⁶⁴. The draws are then independent uniforms to the quality of SplitMix64, and
+a fresh key per segment makes them independent of every earlier segment: the joint law of the
+budgets is the one the balance argument assumes. What changes is that the draws of a factor no longer
+depend on any other factor. The seed of a pair is computed at its first link that can have an event,
+and the draw of a link is skipped where it cannot have one before the horizon (out of range, or a
+harmonic, primitive Aziz or tabulated link whose energy only falls on its segment of the ray): such a
+link has no event there whatever its budget, and a budget keyed by the link is the same whichever
+horizon draws it, so skipping its draw changes no event.
+
+The horizon must not change the event of a factor either. A factor is searched up to the current
+s_best only, and its answer must be the same for every horizon h at which its event lies before h:
+s_f(h) = s_f(∞) if s_f(∞) < h and s_f(h) ≥ h otherwise. Then the minimum over the candidates, and the
+candidate that attains it, are the same in any order and with any early stop that only skips
+candidates whose events cannot lie before s_best. The exact inversions satisfy this directly:
+the root of ∫ max(0, E') ds = ΔE does not depend on where the search ends, provided the bracket of
+the Newton-bisection of the Aziz action is the whole monotone piece [lo, i_hi], not the piece cut at
+the horizon. The thinning of the tables walks the active interval [s_in, s_out] of the link with
+steps Δs and bounds M_local computed from s_out, never from the horizon, and the horizon only ends
+the walk: a candidate point beyond h is no event before h, and a bound over a step that reaches
+beyond h is still a bound over the part before it, so the thinning stays exact. The sequence of
+candidate points and their acceptances is thus the same for every horizon up to h. The exit jump
+at s_out is tested only when s_out < h. The exact inversions first compare the rise of the energy on a
+piece with the budget; for a horizon within the precision of the root (the rounding of the energy over
+its slope, up to 10⁻⁹ where the Aziz action is flat) that comparison can round either way, so the
+identity holds for every horizon beyond s_f by more than that precision, and an event of another
+candidate that close to s_f is a tie in floating point: the paths may then part, each a valid chain.
+
+Consequences: the slab walk and the scan find the same event and partner, so the chain does not
+depend on the path of the cell queries, while the early stop of the slab walk at the shrinking
+horizon stays. The lanes of the workgroup kernel draw the same budgets and find the same partner,
+but the kernel evaluates `exp` and `log` with the library of its device (on the PoCL backend of
+`KernelAbstractions.CPU()` about one value in ten differs from Julia's in the last bit), so a kernel
+chain agrees with the host chain to rounding and parts from it over tens of steps, each a valid
+chain. Ties between candidates
+(equal s_f) have probability zero except for equal deterministic contact distances, which a
+continuous configuration does not produce.
+
+**Validated by** `test/moves/cell_path_pinned.jl` (the event chain is the same chain bit for bit on
+the pinned cells, the scan and the cost decision, for both tables and a sum of two),
+`test/moves/event_chain_horizon.jl` (the event of a pair is the same for every horizon beyond it, for
+the tables, the primitive Aziz action, the harmonic links and a sum; the joint survival of the events
+of one particle against two partners is the product of their survivals),
+`test/gpu/event_chain_workgroup.jl` and `test/gpu/event_chain_workgroup_bulk.jl` (four lanes per chain
+follow the chain of the host loop to rounding over a short horizon, and have its stationary averages
+over long runs), `test/moves/cell_path_stationarity.jl` (two bosons on a ring with the table of a compact bump on the
+pinned cells, 16 chains with and 16 without spilled worldlines, against the exact finite-M energy and
+exchange probability of a transfer matrix converged far below the errors), `test/moves/event_chain_table_boundary.jl` (first-event survival of
 `pair_event_distance` against the exact survival, with the jumps at the entry and the exit,
 for a repulsive and an attractive `PairPotentialPropagator`, `ContactPropagator`, and the
-hard-cut `AzizPotential` on both sides of r_min, and a sampled 2D well against the exact
+hard-cut `AzizPotential` on both sides of r_min and on a link that wraps with an event on both of its
+pieces, and a sampled 2D well against the exact
 finite-M mean square separation from the angular-momentum decomposition), `test/moves/event_chain.jl`
 and `test/quality/inference.jl`: exact finite-M
 stationarity with `EventChainDisplace` dominating the chain against `Displace` on 2D/3D
@@ -4646,6 +4807,14 @@ neutralising background depend on $L$ alone and do not change. With the vector g
 $$V_{\text{per}}(\mathbf r) + \tfrac12\,\mathbf r\cdot\nabla V_{\text{per}}(\mathbf r),$$
 the same bead term as the centroid virial with $\delta\mathbf R_{p} - \delta\mathbf R_q$ replaced by $\mathbf r_{pq}$ (§9.1), weighted by $c_j$ under `Chin`. For `EwaldDipolarInteraction` with `rcore > 0` the weight jumps at the core and the surface term of §18.1 applies, so `has_virial` is false there.
 
+### 30.5 Hessian tensor of the periodic sums (`pair_hessian_vec`)
+
+The virial estimators under the fourth-order actions contract the Hessian tensor $\partial_a\partial_b V_{\text{per}}$ with two vectors (§17). It is the derivative of the gradients of §30.1 and §30.2, term by term over the same images (the real-space cutoff $r_{\text{cut}}$) and the same reciprocal vectors, so that it is the exact derivative of the truncated gradient. With $B_0 = \operatorname{erfc}(\alpha R)/R$ and $B_{l+1} = -B_l'(R)/R$, the functions $B = B_1$, $C = B_2$, $D_{\mathrm{ew}} = B_3$ of §30.1 and §30.2 and the next one obey
+$$B_l(R) = \frac{(2l - 1)\,B_{l-1}(R) + (2\alpha^2)^l\,e^{-\alpha^2R^2}/(\alpha\sqrt\pi)}{R^2}, \qquad E = B_4 = \frac{7 D_{\mathrm{ew}}}{R^2} + \frac{16\alpha^7}{\sqrt\pi}\frac{e^{-\alpha^2R^2}}{R^2}.$$
+Since $\partial_a B_l = -B_{l+1} R_a$, an image $\mathbf R = \mathbf r + \mathbf nL$ adds to the Coulomb tensor $g\,(C R_a R_b - B\,\delta_{ab})$, and with $\rho = \hat{\mathbf n}\cdot\mathbf R$ to the dipolar tensor
+$$D\big[(\rho^2 D_{\mathrm{ew}} - C)\,\delta_{ab} + (D_{\mathrm{ew}} - \rho^2 E)\,R_aR_b + 2\rho D_{\mathrm{ew}}\,(\hat n_a R_b + R_a \hat n_b) - 2C\,\hat n_a\hat n_b\big],$$
+the derivative of $\partial_b[B - \rho^2 C] = (\rho^2 D_{\mathrm{ew}} - C)R_b - 2\rho C\,\hat n_b$. A reciprocal vector of weight $w_{\mathbf k}$ adds $-w_{\mathbf k}\cos(\mathbf k\cdot\mathbf r)\,k_ak_b$. The tensor is even in $\mathbf r$. For `EwaldDipolarInteraction` with `rcore > 0` the force jumps at the core and the tensor carries a surface delta there, so `has_vector_hessian` is false. **Validated by** `test/system/ewald.jl` against fourth-order central differences of the gradient to $10^{-8}$ of the largest component, inside the cell and near its faces, and by the virial estimators against `log_weight` in the derivative matrix (§34).
+
 ## 31. Density imaginary-time correlation function (`DensityITCF`)
 
 In a $d$-dimensional periodic box of side $L$ at inverse temperature $\beta = M \tau$, the Fourier density operator at reciprocal-lattice wavevector $\mathbf{q} = \frac{2\pi}{L}\mathbf{n}$ ($\mathbf{n} \in \mathbb{Z}^d$) is
@@ -4815,6 +4984,26 @@ energy, Madelung self-energy, and vector gradient scale linearly in $g$ or $D$ a
 and hard-core radius $r_{\text{core}}$ (the allowed domain $|r| \ge r_{\text{core}}$ does not move
 with $D$, so no boundary term enters $\partial_D S$).
 
+An exact pair propagator with a parameter of its own (the rod length of `HardRodInteraction`, the coupling of
+`LiebLinigerInteraction` and `InverseSquareInteraction`) enters $E_{\text{cvir}}$ through the
+link term $-\partial_\tau u - (A\,r\cdot\delta r + B\,r'\cdot\delta r' + C\,(r'\cdot\delta r + r\cdot\delta r'))/(2\tau)$ of §9.1, whose
+geometry and $\delta R$ do not depend on $\theta$. Its derivative is the same expression in
+$(\partial_\theta\partial_\tau u, \partial_\theta A, \partial_\theta B, \partial_\theta C)$
+(`pair_action_derivative_and_gradients_parameter_derivative`), and the link virial of `VirialEnergy`,
+$-\partial_\tau u - (A r^2 + B r'^2 + C(r^2 + r'^2 - |\Delta|^2))/(2\tau)$, likewise.
+For hard rods, with $b = g g'/\sigma$ the product of the gaps $g = |x| - a$, $E = e^b - 1$, $w = 1/(\sigma E)$ and $h = g + g'$:
+$A = -a w/|x|$, $B = -a w/|x'|$, $C = w$, $\partial_a w = (E + 1) h/(\sigma^2 E^2)$, so
+$\partial_a A = -(w + a\,\partial_a w)/|x|$, $\partial_a B = -(w + a\,\partial_a w)/|x'|$, $\partial_a C = \partial_a w$. The weight vanishes at
+contact, which moves with $a$, so the expectation has no surface term. For Lieb-Liniger only $w = g\sqrt\sigma/(4\lambda)$ depends on $g$
+(§18): with $z = w + u$, $\partial_g q = -2h\,w/g$, $\partial_g h = h'\,w/g$ and $\partial_g F = E(h' - 2uh)\,w/g$, the coefficients
+$A = Ewh/(F\sqrt\sigma|x|)$, $B = Ewh/(F\sqrt\sigma|x'|)$ and $C = Ewq/(F\sigma)$ differentiate in closed form. For the inverse-square
+propagator the coupling enters the Bessel orders, and $\partial_g$ of the gradients is the five-point difference in $\gamma$ of the
+partial-wave gradients of §19.1, with the step and error of $\partial_g u$ below. The same four partial-wave sums, at $\gamma \pm h$ and $\gamma \pm 2h$, give
+$\partial_g\partial_\tau u$ as well: $F$ and $\partial_z F$ at $\gamma$ are their four-point interpolation $(-f_{-2} + 4f_{-1} + 4f_1 - f_2)/6$, whose error
+$h^4 f''''/4$ is $10^{-12}$ of $f$ at this step. The contact table is not among them: its weight jumps on the core, which moves with $\ln a$, so the
+virial derivatives carry the surface term of the paragraph on $\ln a$ below and stay refused. Each is checked against a difference of the sample on fixed configurations
+(the derivative matrix, §34) to $10^{-6}$ of its largest term.
+
 ### Rotational superfluid fraction under `Chin`
 
 The estimator of §15 and §23 under `Chin` reads the shifted beads $\tilde x_{p,j} = x_{p,j} + s_j F_{p,j}$, $s_j = (2 d_j/c_j)\tau^2\lambda$, in the radii of its numerator and denominator,
@@ -4860,10 +5049,41 @@ Boundary term: the weight vanishes at contact for every $g > 0$.
 
 For `ContactPropagator` (§10), $t(k) = [(2/\pi)(\gamma + \ln(k/2) + \ln a)]^{-1}$ satisfies
 $\partial t / \partial(\ln a) = -(2/\pi) t^2$. Differentiating the scattering correction $T(r_1, r_2; \sigma)$
-under the integral sign gives $\partial T / \partial(\ln a)$ and $\partial^2 T / (\partial \sigma \partial \ln a)$,
-tabulated alongside $R$ and $\partial R / \partial \sigma$. On a link with $F = 1 + R E$,
+under the integral sign gives $\partial T / \partial(\ln a)$ and $\partial^2 T / (\partial \sigma \partial \ln a)$.
+The sampled weight is the bilinear interpolant $\tilde R$ of the table, and its nodes move with the parameter:
+$r_i = a + (i - 1)(r_{\max} - a)/(n - 1)$, so that $w_i = \mathrm{d}r_i/\mathrm{d}\ln a = a(n - i)/(n - 1)$ and $r_n = r_{\max}$ stays.
+The estimator differentiates that interpolant at fixed $(r, r')$, the table rebuilt at $\ln a$. Write $\tilde R = \sum_{ij} \phi_{ij}(x, y) R_{ij}$ with
+$x = 1 + (r - a)/\Delta r$ the fractional index of $r$ (and $y$ of $r'$). Then
+$$\frac{\mathrm{d}\tilde R}{\mathrm{d}\ln a} = \sum_{ij} \phi_{ij} \dot R_{ij} - \partial_x \tilde R\,\frac{a(n - x)}{(n - 1)\Delta r} - \partial_y \tilde R\,\frac{a(n - y)}{(n - 1)\Delta r},$$
+since $\mathrm{d}x/\mathrm{d}\ln a = -a(n - x)/((n - 1)\Delta r)$ at fixed $r$. Here $\dot R_{ij} = \partial_{\ln a} R + w_i \partial_{r_1} R + w_j \partial_{r_2} R$ is the rate of the node value along the motion of the node, which the table holds in place of $\partial_{\ln a} R$:
+with $\dot T$ the same total derivative of $T$ (the integrand differentiated in $t$ and in the radii, $J_0' = -J_1$, $Y_0' = -Y_1$), $q = 4\pi\sigma e^{s/(4\sigma)}$, $s = (r_1 + r_2)^2$ and $\rho = (r_1 + r_2)(w_1 + w_2)/(2\sigma)$,
+$\dot R = q(\dot T + T\rho)$ and $\dot R_\sigma = q(\partial_\sigma \dot T + \partial_\sigma T\,\rho + c_\sigma(\dot T + T\rho) - T\rho/\sigma)$, $c_\sigma = 1/\sigma - s/(4\sigma^2)$.
+The same formula with $R_\sigma$ in place of $R$ gives $R_{a\sigma} = \mathrm{d}\tilde R_\sigma / \mathrm{d}\ln a$. The result is the derivative of the sampled table to the quadrature
+tolerance of the table: the rates $\dot R_{ij}$ come from the quadrature that builds $R$, and the difference of tables rebuilt at $\ln a \pm h$ carries its error, so the two agree to
+a multiple of `rtol`. At the default `rtol` $= 10^{-8}$, $n = 8$ and $r_{\max} = 2.4$ the measured disagreement is $1.6\cdot10^{-8}$ of the derivative inside the grid and $8.6\cdot10^{-8}$ in the last cell;
+at `rtol` $= 10^{-12}$ it is $10^{-12}$, and $2\cdot10^{-11}$ at $n = 16$, $r_{\max} = 1.5$. The derivative matrix compares the cells of the table at 100 `rtol`. The derivative of the
+exact propagator differs from that of the table by the error of the table (up to $2\cdot10^{-3}$ of the largest term of a configuration at $n = 8$), which is why the table holds the rates of its own nodes.
+
+**The surface term of the moving core.** The derivative above is that of $\ln W(X)$ at a configuration $X$ with every link outside the core. The support of $W$ is not independent of $a$:
+a pair is excluded at $r < a$, and there the weight jumps, since the upper-branch propagator keeps $F(a^+, r') > 0$ (the partial waves above $s$ do not vanish at $r = a$, and neither does the bilinear table).
+With the relative coordinate $\mathbf r_k$ of a pair on slice $k$ and the outward normal $-\hat{\mathbf r}_k$ of its domain $|\mathbf r_k| > a$,
+$$\frac{\partial \ln Z}{\partial \ln a} = -\langle D_{\ln a} \rangle - \frac{1}{Z} \sum_{\text{pairs},\,k} a \oint_{|\mathbf r_k| = a} W\,\mathrm{d}S_k ,$$
+the second term the flux of the weight through the core surface that moves at speed $a$. No configuration with finite probability has a bead on that surface, so no sample of
+the estimator carries the term; it is the density of pairs at contact times the jump of the weight. It could be written as a volume average only by a divergence identity with a
+vector field whose normal component is $a$ on every core surface of the pair and zero on every other surface of the domain (the cores of the other pairs that the same displacement
+moves, the edge of the table): such a field moves the other particles of every pair it displaces, and a third particle within reach of the core of either has positive probability,
+so the identity leaves surface terms of the same kind. The term is therefore bounded, not estimated. For two particles at $M = 2$ (both links of a bead at contact join the same pair) a
+quadrature of the flux against $\int W\,D_{\ln a}$ gives the relative size as a function of $x = a/\sqrt{2\lambda\tau}$ alone (to 30 % across $n = 8$ to 32, $r_{\max} = 1.2$ to 4 and $\tau = 0.03$ to 0.5):
+$6\cdot10^{-9}$ at $x = 0.005$, $5.9\cdot10^{-8}$ at 0.01, $6.8\cdot10^{-7}$ at 0.02, $2.8\cdot10^{-6}$ at 0.03, $9.6\cdot10^{-6}$ at 0.043, $3.3\cdot10^{-4}$ at 0.12 and $9.6\cdot10^{-3}$ at 0.35,
+close to $0.6\,x^{3.5}$. The power follows from the two factors of the flux: the perimeter times the speed, $2\pi a \cdot a$ against the area $\sigma$ over which $D_{\ln a}$ is spread ($x^2$), and the
+weight at contact, $F(a^+, r')$, which vanishes with $x$ (as $x^2$ at $r' = a$, more slowly for the neighbour beads that the flux integrates over). The parameter derivatives of `Parameter.Interaction`
+of the contact table (`FreeEnergyDerivative`, `ParameterDerivative`), and of `Parameter.InteractionTerm(k)` where term $k$ of a sum (§36) is the contact table, are refused where $x > 0.02$ (`MOVING_CORE_LIMIT`, on `SystemFacts` for each term), where the term exceeds $10^{-6}$ of the estimate; the
+bound rests on the two-body evaluation, which is the configuration of the term (a pair at contact) and is assumed to hold for the links of a larger $M$ at the same $\tau$. The virial
+estimators carry the same flux: their integration by parts with the field $\mathbf r$ (or $\delta\mathbf R$) meets the core surface where the weight jumps (§18.1), so their parameter
+derivatives in $\ln a$ stay refused, and `VirialEnergy` and `CentroidVirialEnergy` of the table themselves leave out the term (issue 416).
+On a link with $F = 1 + \tilde R E$,
 $$\frac{\partial u}{\partial \ln a} = \frac{R_a E}{F}, \qquad \frac{\partial^2 u}{\partial \tau \partial \ln a} = 2\lambda \frac{F_{a\sigma} F - F_a F_\sigma}{F^2},$$
-with $F_a = R_a E$, $F_\sigma = (R_\sigma + R\,\mathrm{gap}/(4\sigma^2)) E$, and $F_{a\sigma} = (R_{a\sigma} + R_a\,\mathrm{gap}/(4\sigma^2)) E$.
+with $R_a = \mathrm{d}\tilde R/\mathrm{d}\ln a$, $F_a = R_a E$, $F_\sigma = (R_\sigma + R\,\mathrm{gap}/(4\sigma^2)) E$, and $F_{a\sigma} = (R_{a\sigma} + R_a\,\mathrm{gap}/(4\sigma^2)) E$.
 The 2D Tan contact follows from $\partial F / \partial(\ln a) = (\lambda / (2\pi)) \mathcal{C}_{2\text{D}}$.
 
 ## 34. The weight as a function of its parameters (`log_weight`)
@@ -4927,13 +5147,7 @@ every statement that two samples have the same mean: those are the exact finite-
 the truncation error $h^4|f^{(5)}|/30$, both below $10^{-9}$ of the largest term of the comparison for $|\ln W| \lesssim 10^3$;
 the tolerance is $10^{-6}$ of that term. The scale flows take the smaller step $h = 2\cdot10^{-5}$ instead: a cut-off interaction, even the shifted-force one, whose potential and force vanish continuously at $r_{\max}$,
 has a second derivative that jumps there, so that $\ln W$ is $C^1$ and no smoother in the scale wherever a pair separation crosses $r_{\max}$ within the stencil ($|\Delta r| \approx h\,r$). The central difference then errs by about $h$ times the jump
-and not by $h^4$ (3·10⁻⁵ to 6·10⁻⁵ of the largest term at $h = 5\cdot10^{-3}$ in the helium cells, at $h = 2\cdot10^{-5}$ it is below $10^{-7}$ of it, and the rounding error $\varepsilon|\ln W|/h$ stays below $10^{-8}$). A tabulated interaction adds the error of its table to the difference, and a larger discrepancy is then a defect of the
-estimator or the table, not of the tolerance. The derivative of the contact action with respect to $\ln a$ (§33) is of this kind:
-it differentiates the exact pair propagator, while the sampled weight is its table, whose radial nodes start at the core radius
-$a = e^{\ln a}$ and move with the parameter, so that the interpolants of the tables at $\ln a \pm h$ differ from the interpolant of
-the derivative table. The discrepancy is the error of the table, and what is measured is this: $2\cdot10^{-3}$ of the largest term at $n_{\text{grid}} = 8$ and $r_{\max} = 1.5$,
-$5\cdot10^{-5}$ to $3\cdot10^{-4}$ at $n_{\text{grid}} = 16$ and $r_{\max} = 2.5$ (the contact cells of the matrix, by configuration); the unit test of §33 states $2\cdot10^{-4}$ at 200 nodes. The check compares the one row that carries it, the free-energy derivative
-with respect to $\ln a$, at $10^{-3}$ of the largest term; every other row of the contact cells (the `ParameterDerivative` rows included) is compared at $10^{-6}$. It is a bias of the estimator against the sampled weight and not a property of the check (issue 330).
+and not by $h^4$ (3·10⁻⁵ to 6·10⁻⁵ of the largest term at $h = 5\cdot10^{-3}$ in the helium cells, at $h = 2\cdot10^{-5}$ it is below $10^{-7}$ of it, and the rounding error $\varepsilon|\ln W|/h$ stays below $10^{-8}$). A tabulated interaction is differentiated as it is tabulated, nodes included (the contact table of §33), so that the difference of the weights and the estimator agree at the same tolerance; a larger discrepancy is a defect of the estimator or the table, not of the tolerance.
 
 **Configurations.** A configuration drawn by the moves is not enough: a dilute one has no pair inside the range of the interaction and the pair terms are
 compared at zero. Each cell of the matrix therefore arranges its configuration: two to four worldlines, a cycle longer than one where the moves reach one, and the worldlines laid side by
@@ -4954,7 +5168,7 @@ configurations keep the links of a cycle off the other worldlines, so this is no
 
 **The open sector.** In the G sector `log_weight` carries $\ln C$, whose $\tau$ dependence $-\tfrac d2\ln\tau$ the incremental `log_weight_ratio`
 leaves out: $\ln W(\tau') - \ln W(\tau) = $ `log_weight_ratio` $- \tfrac d2 \ln(\tau'/\tau)$ there, and equal in the Z sector. A tabulated pair propagator
-holds one $\tau$, so the ratio at another $\tau$ does not apply to it (`prepare_interaction` refuses it, which is how `anneal!` and `Tempering` exclude it), and the check leaves it out.
+holds one $\tau$, so the ratio at another $\tau$ does not apply to it: `log_weight_ratio` refuses it at its boundary through `prepare_interaction`, as `anneal!` and `Tempering` do for every $\tau$ of their schedule, and the check records the refusal.
 The swap ratio of `Tempering` (§21), `log_weight_difference`, equals $\ln W_a(X_b) + \ln W_b(X_a) - \ln W_a(X_a) - \ln W_b(X_b)$ for replicas that differ in $\beta$, in the parameters and in $\mu$,
 in the Z sector and, with two open worms of different $n$ and $w$, in the G sector, where it checks the present links and beads of the open configurations under both Hamiltonians.
 The worm constant cancels in the swap and in a change of $\tau$ except for $-\tfrac d2\ln\tau$ (which the ratio check includes), since $C$ is a product of a factor of $n$ and factors of $w$, $\bar m$ and $\tau$:
@@ -5037,7 +5251,7 @@ The slice term of bead $j$ is $\tau\,[c_j (V + \sum_{p<q}\sum_{k\in\mathcal{P}} 
 $$F_p = \nabla V(x_p) + \sum_{q \neq p}\sum_{k \in \mathcal{P}} \nabla U_k(x_p - x_q).$$
 The gradient of a sum is the sum of the gradients, and the square of a sum has cross terms: with $G_p^{k} = \sum_{q\neq p}\nabla U_k(x_p - x_q)$,
 $$|F_p|^2 = |\nabla V|^2 + 2\nabla V\cdot\sum_k G_p^k + \sum_k |G_p^k|^2 + 2\sum_{k<l} G_p^k\cdot G_p^l.$$
-The cross terms $G^k\cdot G^l$ between two potentials are present because the package builds $F_p$ from the summed gradient and then squares it. The exact propagators are not part of $F_p$, as for a single exact interaction: their weight is a factor of the link at every slice, whatever the action. Under `Chin` the slice weights $c_j, d_j$ apply to the potential terms alone, so the $\mathcal{P}$ part of the pair action at slice $j$ is $c_j$ times that of the primitive action and the $\mathcal{E}$ part is not weighted. The oracle `log_weight` evaluates this term by term from the interface, independently of the cached forces of the sampler, and the derivative matrix compares every estimator with its central difference.
+The cross terms $G^k\cdot G^l$ between two potentials are present because the package builds $F_p$ from the summed gradient and then squares it. The virial estimators contract the Hessian of the same sum (§17), $\nabla\nabla\sum_{k\in\mathcal P}U_k = \sum_{k\in\mathcal P}\nabla\nabla U_k$: with an anisotropic term the tensor of the sum adds the tensors of the anisotropic terms (`pair_hessian_vec`) and $g_k\,\delta_{ab} + (h_k - g_k)\,r_ar_b/r^2$ of each isotropic one, so the sum has the tensor when every potential term has its Hessian. The exact propagators are not part of $F_p$, as for a single exact interaction: their weight is a factor of the link at every slice, whatever the action. Under `Chin` the slice weights $c_j, d_j$ apply to the potential terms alone, so the $\mathcal{P}$ part of the pair action at slice $j$ is $c_j$ times that of the primitive action and the $\mathcal{E}$ part is not weighted. The oracle `log_weight` evaluates this term by term from the interface, independently of the cached forces of the sampler, and the derivative matrix compares every estimator with its central difference.
 
 ### Image conventions in a periodic cell
 
@@ -5063,8 +5277,14 @@ The weight of the sum is the product of the factors of its terms, so the event c
 
 ### The parameter derivative
 
-`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. For `ScaledInteraction(S, α)` of a sum the same holds at every $\alpha$, including $\alpha = 0$: the weight is $\alpha \sum_k u_k$ and its derivative $\sum_k u_k$, the quantity of the unscaled sum. The strength of one term alone is not offered.
+`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. For `ScaledInteraction(S, α)` of a sum the same holds at every $\alpha$, including $\alpha = 0$: the weight is $\alpha \sum_k u_k$ and its derivative $\sum_k u_k$, the quantity of the unscaled sum.
 
-### What a sum refuses
+`Parameter.InteractionTerm(k)` differentiates the parameter $\theta_k$ of the term $k$ alone, the parameter that `Parameter.Interaction` has for $U_k$ on its own, the other terms fixed. The weight is a product over the terms, so on the links $\partial_{\theta_k} \ln W$ is the derivative of the factor of term $k$, read in the convention of that term on every link and with the slice weights $c_j$ where $U_k$ is a pair potential under `Chin`. The force term does not factorise: with the total force $F_p = \nabla V + \sum_l G_p^l$,
+$$\partial_{\theta_k} |F_p|^2 = 2\, F_p \cdot \partial_{\theta_k} G_p^k,$$
+which holds the cross terms of term $k$ with every other potential and vanishes for an exact propagator, which is not part of $F_p$. The virial and centroid-virial derivatives take the same form with term $k$ in place of the interaction in every derivative of the pair potential and $F_p$, $\nabla\nabla U$ of the sum elsewhere. For a sum whose terms each carry a strength, $\sum_k \partial_{\theta_k} = \partial_\alpha$ at $\alpha = 1$; a term of `ScaledInteraction(S, α)` is $\alpha U_k$, whose parameter is its own scale.
 
-- A sum with an anisotropic term (Ewald) and a term without bead terms (an exact propagator, a harmonic pair potential) is refused: the anisotropic link action reads the displacement vector and does not separate into $(r^2, r'^2, d^2)$.
+### An anisotropic term next to a term without bead terms
+
+An anisotropic term $k \in \mathcal{A}$ (Ewald) is a pair potential of the displacement vector, $u_k = -\tfrac{\tau}{2}(U_k(\mathbf{r}) + U_k(\mathbf{r}'))$ with $\mathbf{r}, \mathbf{r}'$ the minimum-image separation vectors of the two ends of the link; it is not a function of $(r^2, r'^2, d^2)$. When every term has bead terms the pair loops read the beads alone and each term takes its bead term $g_k(\mathbf{r})$. A term without bead terms (an exact propagator, a harmonic pair potential) reads the link, so a sum of the two kinds carries both readings on every link: the link of the sum is the reading of its other terms, $(r^2, r'^2_{\text{joint}}, D^2, |r|^2, |r'|^2)$ as above, followed by the two separation vectors $\mathbf{r}, \mathbf{r}'$ (`vector_link`, `link_reading`). The pair action of the link is
+$$-\frac{\tau}{2}\sum_{k \in \mathcal{A}} \big(c_j\, U_k(\mathbf{r}) + c_{j+1}\, U_k(\mathbf{r}')\big) + \sum_{k \notin \mathcal{A}} u_k(\text{its reading}),$$
+with $U_k(\mathbf{r})$ the bead term $g_k$ of the bead pair at slice $j$ and $c_j, c_{j+1}$ the slice weights of the two ends under `Chin` (1 otherwise), since the anisotropic terms are pair potentials. Each factor is again the one its term has alone, read in its own convention, and the same link enters every move, estimator and kernel that reads a pair: the moves and the workgroup kernel through `pair_link`, the energy through the $\tau$ derivative of the same sum, the force term through the summed gradient $\sum_{k\in\mathcal{P}\cup\mathcal{A}}\nabla U_k(\mathbf{r})$. The vectors are filled only for such a sum; for any other interaction the reading is unchanged. The deterministic checks compare the estimators of a Coulomb term next to a harmonic pair potential with the finite differences of the weight (`test/system/derivative_matrix_d.jl`), the move ratios of a Coulomb term next to an exact propagator under `Chin` with the oracle, and the weight and the linear estimators of that sum with the terms evaluated separately, $X_{A+B} = X_A + X_B - X_{\text{free}}$, to $10^{-12}$; no exact finite-$M$ value exists for an Ewald term, whose two-body problem is a point of a six-dimensional torus, so the kernels of `KernelEx(KernelAbstractions.CPU())` are compared with the host loop on the same chain (`test/gpu/anisotropic_sum.jl`).

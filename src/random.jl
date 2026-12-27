@@ -4,6 +4,32 @@
 # replaces. For a generator of the standard library they are `rand` and `randn`, so a
 # `System` of its own draws exactly what it drew before.
 
+# One step of SplitMix64 (Steele, Lea and Flood, OOPSLA 2014) from the state `x`: a bijection
+# of UInt64 with full avalanche, fixed by its constants and so stable across Julia versions.
+function splitmix64(x::UInt64)
+    z = x + 0x9e3779b97f4a7c15
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return z ⊻ (z >> 31)
+end
+
+# The stream labels of the observers (`sample!`): the observable at position p of its tuple draws from
+# `OBSERVER_STREAMS | p` of the observer key of its system, which also mixes this constant into the seed.
+#
+# The Philox streams of the package, as (key, label): a block is drawn twice only when key, label and
+# counter all agree, and the labels keep the families apart whatever the keys.
+#   label < 2^62          the moves of chain c (label c, key of the batch), and the swaps of a ladder: pair i of
+#                         a `Tempering` (key `ladder_key` of the ladder seed) and pair (l, k) of a `TemperingBatch`
+#                         (key `swap_key`, from the replica seed after the last chain)
+#   bit 62 set            the observers: `OBSERVER_STREAMS | p` under `observer_key` of the system's seed, which a
+#                         chain of a batch receives from its replica
+#   bit 63 set            the move choices of chain c that does not share them (`OWN_CHOICES | c`)
+# The budgets of the event chain are not Philox blocks: each segment draws one 64-bit key from the generator of its
+# chain (host loop or lane alike), and every budget is a SplitMix64 draw g(x, i) = mix64(x + γ i) from seeds
+# derived from that key alone (docs/derivations.md §27, "Budgets keyed by candidate"), so they meet no stream above
+# and no other segment unless two 64-bit seeds differ by γ times a difference of two indices in use.
+const OBSERVER_STREAMS = UInt64(1) << 62
+
 """
     uniform(rng) -> Float64
 
@@ -93,13 +119,17 @@ The integers, uniforms and fast-path normal deviates are bit-identical on every 
 wedge or tail normal deviate passes through `exp` or `log`, which a GPU evaluates with its
 own library: those rare deviates can differ in the last bits across devices.
 """
-struct PhiloxStream{C} <: AbstractRNG
+struct PhiloxStream{C, S} <: AbstractRNG
     key::UInt64
-    stream::UInt64
+    stream::S
     counter::C
+    PhiloxStream{C, S}(key::UInt64, stream::S, counter::C) where {C, S} = new{C, S}(key, stream, counter)
 end
 
-PhiloxStream(key::Integer, stream::Integer, counter) = PhiloxStream(UInt64(key), UInt64(stream), counter)
+PhiloxStream(key::Integer, stream::Integer, counter) = PhiloxStream{typeof(counter), UInt64}(UInt64(key), UInt64(stream), counter)
+
+# The 64-bit label of a stream: the number itself, or the label a cell holds (the observer streams, `sample!`).
+@inline stream_label(x::UInt64) = x
 
 """
     CellStream(key, c1, sweep, c3, counter)
@@ -130,7 +160,7 @@ every draw of a [`PhiloxStream`](@ref) or a [`CellStream`](@ref) is made.
     n = r.counter[]
     r.counter[] = n + 1
     lo, hi = split64(n)
-    slo, shi = split64(r.stream)
+    slo, shi = split64(stream_label(r.stream))
     return philox4x32((lo, hi, slo, shi), split64(r.key)), r
 end
 
@@ -164,38 +194,122 @@ end
 
 @inline uniform(r::PhiloxStream) = first(draw_uniform(r))
 
-# 256-layer Marsaglia-Tsang ziggurat tables for standard normal deviates in Float64.
-# 98.9 % of draws take one Philox block, one table lookup and one multiply with no
-# transcendental function, so they are bit-identical across CPU and GPU backends.
-const ZIG_R = 3.6541528853610092
-const ZIG_V = 0.004928673233974648
-const ZIG_SCALE = ldexp(1.0, 55)
+# SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): draw n ≥ 1 of the stream of seed x is mix64(x + γ n), so any
+# draw is reached directly from the seed and its index. A mix costs two 64-bit multiplications against the twenty
+# 32-bit ones of a Philox block, for the loops whose draws cost as much as the work between them (the event chain).
+const SPLITMIX_GAMMA = 0x9e3779b97f4a7c15
 
-function ziggurat_tables()
+@inline function mix64(z::UInt64)
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return z ⊻ (z >> 31)
+end
+
+# An immutable SplitMix64 stream: the seed and the index of the last draw.
+struct SplitMixStream
+    seed::UInt64
+    counter::UInt64
+end
+
+# The next 64-bit word of a SplitMix64 stream and the stream after it.
+@inline function draw_word(s::SplitMixStream)
+    n = s.counter + UInt64(1)
+    return mix64(s.seed + SPLITMIX_GAMMA * n), SplitMixStream(s.seed, n)
+end
+
+@inline function draw_uniform(s::SplitMixStream)
+    w, s = draw_word(s)
+    return unit_interval(w), s
+end
+
+# 256-layer Marsaglia-Tsang ziggurat tables (J. Stat. Softw. 5, 8 (2000)) of a decreasing density f on [0, ∞)
+# with f(0) = 1, base layer edge R and layer area V, for deviates drawn from a magnitude of `scale` levels. Layer
+# i ≥ 2 spans [0, x[i - 1]) and is accepted at once below x[i], where it lies under f; layer 1 is the base strip
+# [0, V/f(R)), accepted at once below R, the rest of it standing for the tail beyond R.
+function ziggurat_tables(R::Float64, V::Float64, density, inverse, scale::Float64)
     x = Vector{Float64}(undef, 256)
     f = Vector{Float64}(undef, 256)
-    x[1] = ZIG_R
-    f[1] = exp(-0.5 * ZIG_R * ZIG_R)
+    x[1] = R
+    f[1] = density(R)
     for i in 2:255
-        y = f[i - 1] + ZIG_V / x[i - 1]
-        x[i] = sqrt(-2 * log(y))
+        y = f[i - 1] + V / x[i - 1]
+        x[i] = inverse(y)
         f[i] = y
     end
     x[256] = 0.0
     f[256] = 1.0
-    x0 = ZIG_V / f[1]
+    x0 = V / f[1]
     k = Vector{UInt64}(undef, 256)
     w = Vector{Float64}(undef, 256)
-    k[1] = floor(UInt64, (ZIG_R / x0) * ZIG_SCALE)
-    w[1] = x0 / ZIG_SCALE
+    k[1] = floor(UInt64, (R / x0) * scale)
+    w[1] = x0 / scale
     for i in 2:256
-        k[i] = floor(UInt64, (x[i] / x[i - 1]) * ZIG_SCALE)
-        w[i] = x[i - 1] / ZIG_SCALE
+        k[i] = floor(UInt64, (x[i] / x[i - 1]) * scale)
+        w[i] = x[i - 1] / scale
     end
     return Tuple(k), Tuple(w), Tuple(f)
 end
 
-const ZIG_K, ZIG_W, ZIG_F = ziggurat_tables()
+# Standard normal deviates in Float64: 98.9 % of draws take one Philox block, one table lookup and one multiply
+# with no transcendental function, so they are bit-identical across CPU and GPU backends.
+const ZIG_R = 3.6541528853610092
+const ZIG_V = 0.004928673233974648
+const ZIG_SCALE = ldexp(1.0, 55)
+const ZIG_K, ZIG_W, ZIG_F = ziggurat_tables(ZIG_R, ZIG_V, x -> exp(-0.5 * x * x), y -> sqrt(-2 * log(y)), ZIG_SCALE)
+
+# Exp(1) deviates from one 64-bit word: the low 8 bits choose the layer and the top 56 bits are the magnitude.
+const ZIGE_R = 7.697117470131487
+const ZIGE_V = 3.949659822581572e-3
+const ZIGE_SCALE = ldexp(1.0, 56)
+const ZIGE_K, ZIGE_W, ZIGE_F = ziggurat_tables(ZIGE_R, ZIGE_V, x -> exp(-x), y -> -log(y), ZIGE_SCALE)
+
+"""
+    keyed_exponential(w::UInt64) -> Float64
+
+An Exp(1) deviate that is a pure function of the 64-bit word `w`, by the 256-layer Marsaglia-Tsang ziggurat. The
+low 8 bits of `w` choose the layer and its top 56 bits the magnitude. Of all words, 98.9 % are accepted at once,
+with one table lookup and one multiply and no transcendental function, so they give the same deviate on every
+device. The rest go on with the words of the SplitMix64 stream of seed `w`: a wedge test with `exp`, and a tail
+beyond R = 7.697 that adds R to a fresh deviate, exact since Exp(1) is memoryless. Those deviates pass through
+`exp` and can differ in the last bits across devices. The event chain draws its budgets this way, so a budget is
+a function of its key alone.
+"""
+@inline function keyed_exponential(w::UInt64)
+    idx = Int(w & 0xff) + 1
+    mag = w >> 8
+    # bounds: idx ∈ 1:256 on 256-element tuples ZIGE_K, ZIGE_W
+    @inbounds if mag < ZIGE_K[idx]
+        return Float64(mag) * ZIGE_W[idx]
+    end
+    return exponential_slow(SplitMixStream(w, UInt64(0)), idx, mag)
+end
+
+# The wedge and tail of the exponential ziggurat, entered with the layer and magnitude that the fast path refused,
+# drawing further words from `s` until one is accepted.
+@inline function exponential_slow(s::SplitMixStream, idx::Int, mag::UInt64)
+    offset = 0.0
+    while true
+        if idx == 1
+            offset += ZIGE_R
+        else
+            # bounds: idx ∈ 2:256 on 256-element tuples ZIGE_W, ZIGE_F
+            @inbounds begin
+                x = Float64(mag) * ZIGE_W[idx]
+                u, s = draw_uniform(s)
+                flo, fhi = ZIGE_F[idx - 1], ZIGE_F[idx]
+                flo + u * (fhi - flo) < exp(-x) && return offset + x
+            end
+        end
+        w, s = draw_word(s)
+        idx = Int(w & 0xff) + 1
+        mag = w >> 8
+        # bounds: idx ∈ 1:256 on 256-element tuples ZIGE_K, ZIGE_W
+        @inbounds if mag < ZIGE_K[idx]
+            return offset + Float64(mag) * ZIGE_W[idx]
+        end
+    end
+    return 0.0
+end
 
 @inline function normal_tail(s, sign::Float64)
     while true

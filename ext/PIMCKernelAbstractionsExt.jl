@@ -62,7 +62,8 @@ Adapt.@adapt_structure FreeEnergyDerivative
 Adapt.@adapt_structure ParameterDerivative
 Adapt.@adapt_structure CondensateFraction
 Adapt.@adapt_structure OneBodyDensityMatrix
-Adapt.@adapt_structure PathIntegralMonteCarlo.PreparedOscillator
+# an observable that is not measured in a kernel stays on the host, where its copies are observed
+Adapt.adapt_structure(to, o::PathIntegralMonteCarlo.ChainCopies) = o
 Adapt.@adapt_structure RegionDensityMatrix
 Adapt.@adapt_structure GreensFunction
 Adapt.@adapt_structure DensityITCF

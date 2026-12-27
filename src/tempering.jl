@@ -1,9 +1,10 @@
 # Non-reversible parallel tempering (Syed et al., J. R. Stat. Soc. B 84, 321 (2022),
 # arXiv:1905.02939) with the deterministic even-odd (DEO) swap schedule. It depends on
 # replicas.jl and run.jl, and nothing depends on it. Every replica owns its system, moves and
-# generator; local exploration runs in parallel through an executor, and swaps run in
-# deterministic pair order using the ladder's own generator, so SerialEx and ThreadedEx are
-# bit-identical (docs/architecture/decisions/0089-non-reversible-tempering.md). A ladder built
+# generator; local exploration runs in parallel through an executor, and the swap of each pair
+# draws from a Philox stream keyed by the ladder seed and the pair, so SerialEx, ThreadedEx and
+# MPIEx on any number of ranks give the same chain
+# (docs/architecture/decisions/0089-non-reversible-tempering.md, 0150). A ladder built
 # from a rung constructor also tunes its interior points during `thermalise!`, from the measured
 # rejection rates (ladder_adaptation.jl, docs/architecture/decisions/0143-adaptive-tempering.md).
 
@@ -17,20 +18,6 @@ function tempering_seed(systems::AbstractVector{<:System})
         hi = UInt64(bits >> 64)
         h = splitmix64(h ⊻ splitmix64(splitmix64(lo) ⊻ hi))
     end
-    a = splitmix64(h)
-    b = splitmix64(a)
-    return Int128((UInt128(1) << 126) | (UInt128(a >> 2) << 64) | UInt128(b))
-end
-
-# Deterministic 126-bit seed for one DEO pair `(pair_idx, pair_idx + 1)` on swap round
-# `round`, derived from the ladder's base seed so paired MPI ranks decide identically without
-# a central coordinator.
-function pair_swap_seed(base_seed::Int128, round::Int, pair_idx::Int)
-    bits = reinterpret(UInt128, base_seed)
-    lo = UInt64(bits & typemax(UInt64))
-    hi = UInt64(bits >> 64)
-    h = splitmix64(splitmix64(splitmix64(lo) ⊻ hi) ⊻ UInt64(round))
-    h = splitmix64(h ⊻ UInt64(pair_idx))
     a = splitmix64(h)
     b = splitmix64(a)
     return Int128((UInt128(1) << 126) | (UInt128(a >> 2) << 64) | UInt128(b))
@@ -53,104 +40,62 @@ ensemble_μ(e::GrandCanonical) = chemical_potential(e)
 The log acceptance ratio ln[π_a(X_b) π_b(X_a) / (π_a(X_a) π_b(X_b))] of swapping the
 configurations of two replicas (docs/derivations.md §21), with `moves_a` and `moves_b` the
 move tuples of the replicas (the sector weight and the largest gap of their [`OpenClose`](@ref)
-enter where a worm is open). With the same τ the kinetic action and the propagator
-normalisation cancel, leaving ln A = -[(U_a(X_b) + U_b(X_a)) - (U_a(X_a) + U_b(X_b))] with U_k the
+enter where a worm is open). It is the sum of the two [`log_weight_ratio`](@ref)s of the
+configurations, X_a under the Hamiltonian of b and X_b under that of a, in this order, which is how
+every executor evaluates a swap. With the same τ the kinetic action and the propagator normalisation
+cancel, leaving ln A = -[(U_a(X_b) + U_b(X_a)) - (U_a(X_a) + U_b(X_b))] with U_k the
 external-potential, pair-action and (for coupled forces) total-force action of replica k
 (Zhao & Todo, Phys. Rev. E 113, 065304 (2026)); the other terms are added where the replicas
 differ. It equals the difference of [`log_weight`](@ref) of the four configuration and Hamiltonian
 pairs, which is how it is checked.
 """
-function log_weight_difference(s_a::System, m_a::Tuple, s_b::System, m_b::Tuple)
-    Δ = (s_a.β * ensemble_μ(s_a.ensemble) - s_b.β * ensemble_μ(s_b.ensemble)) *
-        (nparticles(s_b) - nparticles(s_a))
+log_weight_difference(s_a::System, m_a::Tuple, s_b::System, m_b::Tuple) =
+    log_weight_ratio(s_a, m_a, s_b, m_b) + log_weight_ratio(s_b, m_b, s_a, m_a)
 
-    if has_worm(m_a)
-        oc_a, oc_b = worm_move(m_a), worm_move(m_b)
-        mbar_a, mbar_b = largest_gap(oc_a, s_a), largest_gap(oc_b, s_b)
-        if worm_open(s_b)
-            worm_gap(s_b) <= mbar_a || return -Inf
-            Δ += log_sector_constant(oc_a, s_a, mbar_a, nparticles(s_b)) -
-                log_sector_constant(oc_b, s_b, mbar_b, nparticles(s_b))
+"""
+    log_weight_ratio(s::System, moves::Tuple, other::System, other_moves::Tuple) -> Float64
+
+The log ratio ln[π_other(X) / π_s(X)] of the weights of the configuration X of `s` under the
+Hamiltonian, ensemble and worm sector of `other` (with its move tuple `other_moves`) and under its own,
+from the caches of `s` and the parameters of `other` alone: the configuration and caches of `other`
+are not read, so the rank that holds X evaluates it (docs/derivations.md §21). `-Inf` where X has no
+weight under `other` (a worm gap beyond the largest gap of `other`, a hard-core overlap).
+"""
+function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
+    n = nparticles(s)
+    Δ = (o.β * ensemble_μ(o.ensemble) - s.β * ensemble_μ(s.ensemble)) * n
+
+    if has_worm(m_s)
+        if worm_open(s)
+            oc_s, oc_o = worm_move(m_s), worm_move(m_o)
+            mbar_s, mbar_o = largest_gap(oc_s, s), largest_gap(oc_o, o)
+            worm_gap(s) <= mbar_o || return -Inf
+            Δ += log_sector_constant(oc_o, o, mbar_o, n) - log_sector_constant(oc_s, s, mbar_s, n)
         end
-        if worm_open(s_a)
-            worm_gap(s_a) <= mbar_b || return -Inf
-            Δ += log_sector_constant(oc_b, s_b, mbar_b, nparticles(s_a)) -
-                log_sector_constant(oc_a, s_a, mbar_a, nparticles(s_a))
-        end
-    elseif worm_open(s_a) || worm_open(s_b)
+    elseif worm_open(s)
         return -Inf
     end
 
     # Fast path when both replicas share β, V, U and action (e.g. a μ-only ladder).
-    same_hamiltonian(s_a, s_b) && return Δ
+    same_hamiltonian(s, o) && return Δ
 
-    if s_a.τ != s_b.τ
-        Δ -= 0.5 * s_a.dim * (present_links(s_b) - present_links(s_a)) * log(s_a.τ / s_b.τ)
-        Δ += kinetic_log_weight(s_b, s_a.τ) + kinetic_log_weight(s_a, s_b.τ) -
-            kinetic_log_weight(s_a, s_a.τ) - kinetic_log_weight(s_b, s_b.τ)
+    if s.τ != o.τ
+        Δ -= 0.5 * s.dim * present_links(s) * log(o.τ / s.τ)
+        Δ += kinetic_log_weight(s, o.τ) - kinetic_log_weight(s, s.τ)
     end
 
-    if !same_potential(s_a, s_b)
-        Δ += -s_a.τ * cross_potential_sum(s_a, s_b) - s_b.τ * cross_potential_sum(s_b, s_a) +
-            s_a.τ * cached_potential_sum(s_a) + s_b.τ * cached_potential_sum(s_b)
+    if !same_potential(s, o)
+        Δ += -o.τ * cross_potential_sum(o, s) + s.τ * cached_potential_sum(s)
     end
 
-    if interacting(s_a.interaction) && !same_interaction(s_a, s_b)
-        Δ_pair = pair_action_swap_delta(s_a, s_b)
+    if interacting(s.interaction) && !same_interaction(s, o)
+        Δ_pair = pair_action_ratio(s, o)
         Δ_pair == -Inf && return -Inf
         Δ += Δ_pair
     end
 
-    if coupled_forces(s_a)
-        Δ += -cross_weighted_force_sum(s_a, s_b) -
-            cross_weighted_force_sum(s_b, s_a) +
-            cached_weighted_force_sum(s_a) +
-            cached_weighted_force_sum(s_b)
-    end
-
-    return Δ
-end
-
-# Single-replica contribution ln[π_eval(X_cfg) / π_eval(X_eval)] to the swap log acceptance
-# ratio. Uses only the caches of `s_eval` and the raw configuration `(r, next, count, worm)` of
-# `s_cfg`, so two paired MPI ranks each compute their own half and sum `half_a + half_b`.
-function half_log_weight_difference(s_eval::System, m_eval::Tuple, s_cfg::System, m_cfg::Tuple)
-    Δ = s_eval.β * ensemble_μ(s_eval.ensemble) * (nparticles(s_cfg) - nparticles(s_eval))
-
-    if has_worm(m_eval)
-        oc_eval = worm_move(m_eval)
-        mbar_eval = largest_gap(oc_eval, s_eval)
-        if worm_open(s_cfg)
-            worm_gap(s_cfg) <= mbar_eval || return -Inf
-            Δ += log_sector_constant(oc_eval, s_eval, mbar_eval, nparticles(s_cfg))
-        end
-        if worm_open(s_eval)
-            Δ -= log_sector_constant(oc_eval, s_eval, mbar_eval, nparticles(s_eval))
-        end
-    elseif worm_open(s_eval) || worm_open(s_cfg)
-        return -Inf
-    end
-
-    same_hamiltonian(s_eval, s_cfg) && return Δ
-
-    if s_eval.τ != s_cfg.τ
-        Δ -= 0.5 * s_eval.dim * (present_links(s_cfg) - present_links(s_eval)) * log(s_eval.τ)
-        Δ += kinetic_log_weight(s_cfg, s_eval.τ) - kinetic_log_weight(s_eval, s_eval.τ)
-    end
-
-    if !same_potential(s_eval, s_cfg)
-        Δ += -s_eval.τ * cross_potential_sum(s_eval, s_cfg) + s_eval.τ * cached_potential_sum(s_eval)
-    end
-
-    if interacting(s_eval.interaction) && !same_interaction(s_eval, s_cfg)
-        u = cross_pair_action_sum(s_eval, s_cfg)
-        u == -Inf && return -Inf
-        Δ += u - cached_pair_action_sum(s_eval)
-    end
-
-    if coupled_forces(s_eval)
-        Δ += -cross_weighted_force_sum(s_eval, s_cfg) +
-            cached_weighted_force_sum(s_eval)
+    if coupled_forces(s)
+        Δ += -cross_weighted_force_sum(o, s) + cached_weighted_force_sum(s)
     end
 
     return Δ
@@ -194,7 +139,8 @@ stored particle capacity (fixed `N` in [`Canonical`](@ref), `capacity` in
 
 `moves` is either a vector of `K` move tuples (one per replica) or a single move tuple,
 which is duplicated once per replica so that replicas share no mutable state. `seed` is the seed of
-the ladder: its swap generator (`Xoshiro`), so that [`SerialEx`](@ref) and [`ThreadedEx`](@ref) give
+the ladder: the key of the Philox streams of its swap decisions, one per adjacent pair, so that
+[`SerialEx`](@ref), [`ThreadedEx`](@ref) and [`MPIEx`](@ref) on any number of ranks give
 bit-identical results, and in the second form the systems of the rungs too, through
 [`replica_seed`](@ref). It is optional in both forms: by default derived from the seeds of
 `systems`, or drawn from the operating system for a built ladder, as [`System`](@ref) draws its own.
@@ -213,7 +159,8 @@ systems of its interior rungs, so read `t[i]` and build observables after [`ther
 The diagnostics describe the ladder as it is now (since construction, or since the last move of the
 points): [`swap_rates`](@ref), [`rejection_rates`](@ref), [`communication_barrier`](@ref),
 [`round_trips`](@ref), [`replica_round_trips`](@ref), [`round_trip_rate`](@ref) and
-[`swap_rounds`](@ref). `Tempering` keeps no checkpoint: a frozen adapted ladder is not persisted.
+[`swap_rounds`](@ref). [`write_state`](@ref) and [`read_state!`](@ref) checkpoint the whole ladder, its
+adapted points and frozen flag included.
 """
 mutable struct Tempering{S <: System, M <: Tuple, R} <: AbstractLadder
     const systems::Vector{S}
@@ -224,7 +171,7 @@ mutable struct Tempering{S <: System, M <: Tuple, R} <: AbstractLadder
     rounds::Int
     frozen::Bool                         # set by measure!: the points never move again
     const seed::Int128
-    const rng::Xoshiro
+    const swap_counters::Vector{UInt64}  # K - 1: blocks drawn by the swap stream of each adjacent pair
 end
 
 function check_ladder(systems::AbstractVector{<:System}, moves::AbstractVector{<:Tuple})
@@ -283,7 +230,7 @@ function assemble(systems::Vector{S}, moves::Vector{M}, rungs::R, seed::Integer)
     check_ladder(systems, moves)
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     return Tempering{S, M, R}(
-        systems, moves, rungs, SwapStatistics(length(systems), 1), true, 0, false, Int128(seed), Xoshiro(Int128(seed)),
+        systems, moves, rungs, SwapStatistics(length(systems), 1), true, 0, false, Int128(seed), zeros(UInt64, length(systems) - 1),
     )
 end
 
@@ -305,18 +252,53 @@ ladder_points(t::Tempering) = copy(t.rungs.points)
 
 replica_round_trips(t::Tempering) = vec(copy(t.stats.trips))
 
+# The swap decision of adjacent pair `(i, i + 1)`: the Metropolis test of `Δ` on the next uniform of
+# the Philox stream of the pair, block `swap_counters[i]` of stream `i` under the key of the ladder seed
+# (all 128 bits of it, mixed as `replica_seed` mixes them). Every executor, and every rank of `MPIEx`,
+# draws the decision of a pair from this stream, so the chain is the same whichever executor runs it;
+# distinct pairs and successive rounds of one pair draw from distinct blocks, so no two decisions share
+# a uniform.
+swap_accepted(t::Tempering, i::Int, Δ::Float64) = metropolis(swap_stream(t, i, view(t.swap_counters, i)), Δ)
+
+swap_stream(t::Tempering, i::Int, counter) = PhiloxStream(ladder_key(t.seed), i, counter)
+
+"""
+    swap_uniform(t::Tempering, i::Int) -> Float64
+
+The uniform in [0, 1) that the next swap attempt of the adjacent pair `(i, i + 1)` compares with
+`exp(Δ)`, read without drawing it: block `n` of the Philox stream `i` under the key of the ladder
+seed, where `n` counts the attempts of that pair so far. Distinct pairs, and successive attempts of
+one pair, draw distinct blocks. The count is part of the ladder state: it survives the moves of the
+points by [`adapt_ladder!`](@ref) and a checkpoint ([`write_state`](@ref)), and under [`MPIEx`](@ref)
+every rank holds it after a call. Throws an `ArgumentError` unless `1 <= i < length(t)`.
+"""
+function swap_uniform(t::Tempering, i::Int)
+    1 <= i < length(t) || throw(ArgumentError("pair index $i is outside 1:$(length(t) - 1)"))
+    return uniform(swap_stream(t, i, Ref(t.swap_counters[i])))
+end
+
+function ladder_key(seed::Int128)
+    bits = reinterpret(UInt128, seed)
+    return splitmix64(splitmix64(UInt64(bits & typemax(UInt64))) ⊻ UInt64(bits >> 64))
+end
+
+# The swap of adjacent pair `(i, i + 1)` with both rungs in memory: the log ratio as the sum of the two
+# `log_weight_ratio`s (`log_weight_difference`), the keyed decision, its record, and the exchange.
+function swap_pair!(t::Tempering, i::Int)
+    s_a, m_a = t.systems[i], t.moves[i]
+    s_b, m_b = t.systems[i + 1], t.moves[i + 1]
+    Δ = log_weight_difference(s_a, m_a, s_b, m_b)
+    accepted = swap_accepted(t, i, Δ)
+    record_swap!(t.stats, 1, i, acceptance_probability(Δ), accepted)
+    accepted && swap_configurations!(s_a, m_a, s_b, m_b)
+    return nothing
+end
+
 # One DEO communication round: attempt swaps on all disjoint even or odd adjacent pairs, recording
 # each, then flip the parity.
 function swap_round!(t::Tempering)
-    K = length(t)
-    start = t.even ? 1 : 2
-    for i in start:2:(K - 1)
-        s_a, m_a = t.systems[i], t.moves[i]
-        s_b, m_b = t.systems[i + 1], t.moves[i + 1]
-        Δ = log_weight_difference(s_a, m_a, s_b, m_b)
-        accepted = metropolis(t.rng, Δ)
-        record_swap!(t.stats, 1, i, acceptance_probability(Δ), accepted)
-        accepted && swap_configurations!(s_a, m_a, s_b, m_b)
+    for i in (t.even ? 1 : 2):2:(length(t) - 1)
+        swap_pair!(t, i)
     end
     t.even = !t.even
     t.rounds += 1
@@ -328,10 +310,11 @@ function sweep_from!(
         observables::Tuple, every::Int, tune::Bool,
     )
     fit_cells!(s)
+    v = observing(s)
     for step in (offset + 1):(offset + chunk)
-        select_and_step!(moves, cumulative, rand(s.rng), s, tune, Solo())
+        select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
         refit_cells!(s)
-        step % every == 0 && observe_all!(observables, s, sector(s))
+        step % every == 0 && observe_all!(observables, v, sector(s))
     end
     return nothing
 end
@@ -401,8 +384,8 @@ end
 Apply `steps` local Monte Carlo moves per replica with move-size tuning, performing one
 deterministic even-odd swap round after every `swap_every` moves, and settle all move sizes
 at the end. Local exploration runs through `executor` ([`SerialEx`](@ref),
-[`ThreadedEx`](@ref), or [`MPIEx`](@ref)); `SerialEx` and `ThreadedEx` give bit-identical
-results. Returns `nothing`.
+[`ThreadedEx`](@ref), or [`MPIEx`](@ref) on any number of ranks up to `length(t)`), all of which
+give bit-identical results. Returns `nothing`.
 
 With `adapt = A > 0`, a ladder built from a rung constructor moves its interior points `A` times,
 with the end points and the number of replicas fixed: `A` stages of doubling length fill the first
@@ -422,7 +405,9 @@ geometric ladder in β that already makes them 3 to 7 times later). Compare it w
 hand-set ladder, geometric for β, on the quantity you want before relying on it; issue #387 owns a
 schedule that targets the error of the cold rung. The adaptation is a thermalisation device only: `measure!` never moves the points,
 and `thermalise!` with `adapt > 0` after a `measure!` throws an `ArgumentError`. Needs
-`steps >= 4 (2^A - 1) swap_every`; `MPIEx` does not adapt.
+`steps >= 4 (2^A - 1) swap_every`. Under `MPIEx` every rank holds the same swap statistics after
+each stage and every rung, computes the same points and rebuilds every interior rung from the same
+configurations, so an adapted ladder is the `SerialEx` one to the bit.
 """
 function thermalise!(
         t::Tempering; steps::Integer, swap_every::Integer = 100,
@@ -432,7 +417,6 @@ function thermalise!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     adapt >= 0 || throw(ArgumentError("adapt must be non-negative"))
     adapt == 0 && return run_tempering_thermalise!(t, Int(steps), Int(swap_every), executor)
-    executor isa MPIEx && throw(ArgumentError("MPIEx does not adapt the ladder: each rank holds one rung"))
     return thermalise_adapting!(n -> run_tempering_thermalise!(t, n, Int(swap_every), executor), t, Int(steps), Int(swap_every), Int(adapt))
 end
 
@@ -488,8 +472,8 @@ Apply `steps` local Monte Carlo moves per replica with frozen move sizes, sampli
 `observables[i]` on replica `i` every `every` moves and performing one deterministic
 even-odd swap round after every `swap_every` moves. `observables` is a vector of `length(t)`
 tuples or named tuples, one per replica. Local exploration runs through `executor`
-([`SerialEx`](@ref), [`ThreadedEx`](@ref), or [`MPIEx`](@ref)); `SerialEx` and
-`ThreadedEx` give bit-identical results. Returns `nothing`.
+([`SerialEx`](@ref), [`ThreadedEx`](@ref), or [`MPIEx`](@ref) on any number of ranks up to
+`length(t)`), all of which give bit-identical results. Returns `nothing`.
 """
 function measure!(
         t::Tempering, observables::AbstractVector{O}; steps::Integer, swap_every::Integer = 100,

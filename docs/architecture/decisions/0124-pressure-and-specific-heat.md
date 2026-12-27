@@ -129,7 +129,7 @@ force-corrected cases, with new goldens.
 - $C$ is a fluctuation estimator whose variance grows with $M$ through the thermodynamic kinetic
   sum, so it needs a longer run than $E$ for the same relative error. Its bias is of order
   $1/n_{\text{eff}}$.
-- `Pressure` and `SpecificHeat` are batchable on CPU `Chains` and not adaptable for GPU backends;
-  `check_gpu_observables` says so.
+- `Pressure` and `SpecificHeat` are measured on the host on every batch executor, one copy per
+  chain (ADR 0152).
 - A new potential or interaction that wants these estimators needs `pair_gradient` (and
   `pair_hessian` for the force-corrected actions); no new extension point was added.

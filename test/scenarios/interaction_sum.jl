@@ -12,13 +12,14 @@
 #     ring and in the trap of (c) under the Chin action;
 # (h) the derivative of `Parameter.Interaction` of a scaled sum, with respect to the scale, against the oracle, in a
 #     trap and on the ring;
+# (j) an anisotropic term next to a term without bead terms, against the oracle and the separate terms;
 # (f) the refusals.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, pair_cutoff, core_radius, pair_action, pair_action_derivative,
     pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator, potential_range,
     bead_term_vec, pair_value_and_gradient_vec, interaction_self_energy, pair_action_virial, has_pair_action_virial, pair_action_parameter_derivative,
-    bead_term, pair_action_gradients, has_pair_action_gradients, copy_configuration!, propose!, accept!, log_ratios, is_possible, Solo,
-    action_parameter_derivative, observable_sample_and_derivative
+    bead_term, pair_action_gradients, has_pair_action_gradients, copy_configuration!, propose!, accept!, log_ratios, is_possible, Solo, log_weight_difference,
+    action_parameter_derivative, observable_sample_and_derivative, reject!
 using Random: Xoshiro, randn
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -176,6 +177,8 @@ function check_move_ratios(s, moves, configure!; trials = 12)
             plan = propose!(move, s, Solo())
             is_possible(plan) || continue
             ratios = log_ratios(move, s, plan)
+            # a proposal into a hard core has weight zero and is rejected
+            isfinite(ratios.target) || (reject!(move, s, plan); continue)
             lw0 = log_weight(s)
             accept!(move, s, plan)
             lw1 = log_weight(s)
@@ -236,6 +239,22 @@ end
             configure!(s)
             check_reading(s, Setting(1, L, λ, false), NoPotential(), S_RING, :ring)
         end
+        # The weight and the estimators linear in it are those of the terms evaluated separately, each system reading its
+        # one term in its own convention: X_sum = X_LL + X_H - X_free, on links through the antipode, where the harmonic
+        # potential spans the ring and a joint reading of it would differ by κ/2 (|r + D|² - |r′|²) (`antipodal_configuration`
+        # puts such a link between worldlines 1 and 4).
+        LL, H = interaction_terms(S_RING)
+        parts = map(U -> ring_system(U; N = 6, seed = 11), (LL, H, NoInteraction()))
+        for _ in 1:3
+            configure!(s)
+            for t in parts
+                copy_configuration!(t, positions(s), collect(1:6))
+            end
+            @test log_weight(s) ≈ log_weight(parts[1]) + log_weight(parts[2]) - log_weight(parts[3]) rtol = 1.0e-12
+            for make in (ThermodynamicEnergy, CentroidVirialEnergy)
+                @test sample(make(s), s) ≈ sample(make(parts[1]), parts[1]) + sample(make(parts[2]), parts[2]) - sample(make(parts[3]), parts[3]) rtol = 1.0e-12
+            end
+        end
     end
     @testset "Lieb-Liniger + two pair potentials in a trap, Chin" begin
         # the slice weights of the Chin action belong to the pair potentials and not to the exact propagator
@@ -280,6 +299,67 @@ end
     @test_throws ArgumentError FreeEnergyDerivative(rods; parameter = Parameter.Interaction)
 end
 
+# (i) The parameter of one term, `Parameter.InteractionTerm(k)`: the parameter of `Parameter.Interaction` of the term k
+# of `interaction_terms` alone. A term of `ScaledInteraction(S, α)` of a sum is `ScaledInteraction(Sₖ, α)`, whose weight
+# is linear in its own scale, so the derivative is ln W at that scale 1 less ln W at 0, the other terms held at α; a term
+# of a nested sum is a term of the flattened sum. The values of every estimator of the derivative under every action are
+# checked against the oracle in system/derivative_matrix_b.jl. The swap of a tempering ladder whose rungs differ in one
+# term, and of a ladder in the scale of a shared sum, against the four weights of the oracle.
+@testset "Parameter.InteractionTerm differentiates one term" begin
+    x = reshape(0.6 .* randn(Xoshiro(43), 2 * RING.M), 1, RING.M, 2)
+    trap(U; action = Primitive()) = copy_configuration!(System(HarmonicTrap(1.0), U; N = 2, RING.M, RING.β, L = 16.0, dim = 1, λ, seed = 5, initial_extent = 1.0, action), x, [1, 2])
+    LL, H = interaction_terms(S_RING)
+    s = trap(ScaledInteraction(S_RING, 0.5))
+    @test interaction_terms(ScaledInteraction(S_RING, 0.5)) == (ScaledInteraction(LL, 0.5), ScaledInteraction(H, 0.5))
+    linear = log_weight(trap(InteractionSum(ScaledInteraction(LL, 0.5), ScaledInteraction(H, 1.0)))) -
+        log_weight(trap(InteractionSum(ScaledInteraction(LL, 0.5), ScaledInteraction(H, 0.0))))
+    @test action_parameter_derivative(s, Parameter.InteractionTerm(2)) ≈ -linear rtol = 1.0e-10
+    # the terms of the scaled sum add up to the derivative with respect to the common scale
+    @test action_parameter_derivative(s, Parameter.InteractionTerm(1)) + action_parameter_derivative(s, Parameter.InteractionTerm(2)) ≈
+        action_parameter_derivative(s, Parameter.Interaction) rtol = 1.0e-10
+    # a term of a nested sum, under the Chin action, whose slice weights belong to the pair potentials
+    nested = InteractionSum(InteractionSum(LL, HarmonicInteraction(0.2)), H)
+    flat = InteractionSum(LL, HarmonicInteraction(0.2), H)
+    for k in 1:3
+        @test action_parameter_derivative(trap(nested; action = Chin()), Parameter.InteractionTerm(k)) ==
+            action_parameter_derivative(trap(flat; action = Chin()), Parameter.InteractionTerm(k))
+    end
+    # an interaction that is not a sum is its one term
+    single = trap(HarmonicInteraction(0.3); action = TakahashiImada())
+    @test action_parameter_derivative(single, Parameter.InteractionTerm(1)) == action_parameter_derivative(single, Parameter.Interaction)
+    # the last term is admitted, the next one refused
+    @test FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(2)) isa FreeEnergyDerivative
+    @test_throws "has 2 term(s)" FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(3))
+    @test_throws "has 1 term(s)" ParameterDerivative(single, ThermodynamicEnergy(single); parameter = Parameter.InteractionTerm(2))
+    @test_throws ArgumentError Parameter.InteractionTerm(0)
+    # a term beyond the terms is refused at every public entry, not read as another term
+    for (t, k) in ((s, 3), (single, 9))
+        @test_throws "names a term the interaction does not have" action_parameter_derivative(t, Parameter.InteractionTerm(k))
+        @test_throws "names a term the interaction does not have" observable_sample_and_derivative(ThermodynamicEnergy(t), t, Parameter.InteractionTerm(k))
+    end
+    # only the interaction has terms
+    @test_throws "only Parameter.Interaction has terms" Parameter.T(Parameter.Kind.Potential, 3)
+    @test_throws ArgumentError Parameter.T(Parameter.Kind.Interaction, -1)
+
+    # Tempering: rungs that differ in the scale of one term take the generic swap, rungs of a ladder in the scale of one
+    # prepared sum the cached pair sums; both against the oracle.
+    S = prepare_interaction(S_RING, 1, RING.β / RING.M, λ, RING.L)
+    rungs = (
+        (InteractionSum(LL, ScaledInteraction(H, 0.4)), InteractionSum(LL, ScaledInteraction(H, 1.0))),
+        (ScaledInteraction(S, 0.4), ScaledInteraction(S, 1.0)),
+    )
+    rng = Xoshiro(47)
+    for (Ua, Ub) in rungs
+        a, b = ring_system(Ua; N = 6, seed = 3), ring_system(Ub; N = 6, seed = 4)
+        xa, xb = antipodal_configuration(rng, RING.M, RING.L; N = 6), antipodal_configuration(rng, RING.M, RING.L; N = 6)
+        copy_configuration!(a, xa, collect(1:6))
+        copy_configuration!(b, xb, collect(1:6))
+        cross(U, y) = log_weight(copy_configuration!(ring_system(U; N = 6), y, collect(1:6)))
+        exact = cross(Ua, xb) + cross(Ub, xa) - log_weight(a) - log_weight(b)
+        @test log_weight_difference(a, canonical_moves(a), b, canonical_moves(b)) ≈ exact rtol = 1.0e-10
+    end
+end
+
 # (f) The refusals of the boundary.
 # A pair potential with a gradient and no Hessian, through the public extension interface.
 struct GradientOnlyPotential <: PathIntegralMonteCarlo.AbstractPairPotential end
@@ -287,11 +367,51 @@ PathIntegralMonteCarlo.pair_potential(::GradientOnlyPotential, r::Float64) = exp
 PathIntegralMonteCarlo.pair_potential_derivative(::GradientOnlyPotential, r::Float64) = -2r * exp(-r^2)
 PathIntegralMonteCarlo.has_gradient(::GradientOnlyPotential) = true
 
+# (j) An anisotropic term next to a term without bead terms: the link of the sum carries the separation vectors of its two
+# ends, from which the anisotropic term takes its bead terms, while the other terms read their pair actions from the
+# distances, an exact propagator jointly (docs/derivations.md §36). The ratios of the moves against the oracle under
+# Chin, whose slice weights multiply the anisotropic term on each end (the primitive and Takahashi-Imada links are those
+# of Chin at unit weights). The weight and the linear estimators against the terms evaluated separately,
+# X_sum = X_A + X_B - X_free: the exact term is not part of the force term, so the force term of the sum is that of its
+# anisotropic term alone. A pair potential next to an anisotropic term, against the oracle derivatives under every
+# action, is a cell of system/derivative_matrix_d.jl; the kernels against the host loop are test/gpu/anisotropic_sum.jl.
+hybrid_system(U; action = Chin(), seed = 5, kwargs...) =
+    System(HarmonicTrap(6.0), U; N = 3, M = 6, β = 1.0, L = 6.0, dim = 3, λ, seed, action, initial_extent = 1.0, kwargs...)
+const HYBRID = InteractionSum(
+    EwaldCoulombInteraction(1.0; tol = 1.0e-4),
+    PairPotentialInteraction(HardCorePotential(0.2); rmax = 2.6, ngrid = 8, nangle = 4, cutoff = CutoffMode.Hard),
+)
+
+@testset "An anisotropic term next to a term without bead terms" begin
+    rng = Xoshiro(41)
+    # configurations of beads at least 0.45 apart on every slice, outside the hard core of the exact term
+    function configure!(t)
+        while true
+            x = 0.6 .* randn(rng, 3, 6, 3)
+            all(sum(abs2, x[:, j, p] .- x[:, j, q]) > 0.45^2 for j in 1:6, p in 1:3, q in 1:3 if p < q) &&
+                return copy_configuration!(t, x, [1, 2, 3])
+        end
+    end
+    @testset "the moves under Chin" begin
+        check_move_ratios(hybrid_system(HYBRID), (Displace(1.0), Reshape(3), Permute(3)), configure!; trials = 6)
+    end
+    @testset "the separate terms under Chin" begin
+        s = hybrid_system(HYBRID)
+        parts = map(hybrid_system, (interaction_terms(HYBRID)..., NoInteraction()))
+        for _ in 1:3
+            configure!(s)
+            foreach(t -> copy_configuration!(t, positions(s), [1, 2, 3]), parts)
+            @test log_weight(s) ≈ log_weight(parts[1]) + log_weight(parts[2]) - log_weight(parts[3]) rtol = 1.0e-12
+            for make in (ThermodynamicEnergy, CentroidVirialEnergy)
+                @test sample(make(s), s) ≈ sample(make(parts[1]), parts[1]) + sample(make(parts[2]), parts[2]) - sample(make(parts[3]), parts[3]) rtol = 1.0e-12
+            end
+        end
+    end
+end
+
 @testset "A sum refuses what it cannot weigh exactly" begin
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0))
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0), NoInteraction())
-    # an anisotropic link action does not separate into the pair action of a term without bead terms
-    @test_throws ArgumentError prepare_interaction(InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)), 3, τ, λ, 6.0)
     @test interaction_terms(InteractionSum(InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(2.0)), HarmonicInteraction(3.0))) ==
         (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
     # a term that is an exact propagator, or one that is anisotropic, refuses the estimator for the whole sum

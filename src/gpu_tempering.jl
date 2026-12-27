@@ -134,8 +134,8 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     s1 = chain(b, c1)
     s2 = chain(b, c2)
     τ1, τ2 = s1.τ, s2.τ
-    Δ1 = log_weight_ratio(s1, τ2, false)
-    Δ = Δ1 == -Inf ? -Inf : Δ1 + log_weight_ratio(s2, τ1, false)
+    Δ1 = cached_log_weight_ratio(s1, τ2, false)
+    Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, τ1, false)
     stream_id = UInt64((l - 1) * (ts.K - 1) + k)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     accepted = metropolis(rng, Δ)
@@ -147,7 +147,8 @@ end
 # ---------------------------------------------------------------------------------------------
 # Batching, host loop, and public drivers
 
-function tempering_chains(tb::TemperingBatch, observables::Tuple, executor::KernelEx)
+# The chain of ladder l at temperature k measures copies of the observables `per_temp[k]` of its temperature.
+function tempering_chains(tb::TemperingBatch, per_temp::AbstractVector{<:Tuple}, executor::KernelEx)
     s = first(tb.systems)
     K, L = length(tb.betas), tb.ladders
     R = L * K
@@ -158,7 +159,7 @@ function tempering_chains(tb::TemperingBatch, observables::Tuple, executor::Kern
         betas_all[c] = tb.betas[k]
         taus_all[c] = tb.betas[k] / s.M
     end
-    return build_chains(tb.systems, tb.moves, observables, executor, betas_all, taus_all)
+    return build_chains(tb.systems, tb.moves, [per_temp[mod1(c, K)] for c in 1:R], executor, betas_all, taus_all)
 end
 
 function tempering_state(tb::TemperingBatch)
@@ -178,7 +179,7 @@ end
 function observe_host!(b::Chains)
     Threads.@threads for c in 1:nchains(b)
         s = chain(b, c)
-        observe_all!(chain_observables(b, c), s, sector(s))
+        observe_all!(chain_observables(b, c), observing(s), sector(s))
     end
     return nothing
 end
@@ -231,18 +232,18 @@ function check_tempering_executor(executor::AbstractExecutor)
 end
 
 function run_tempering!(
-        tb::TemperingBatch, observables::Tuple, per_temp::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
+        tb::TemperingBatch, per_temp::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
         steps::Int, every::Int, swap_every::Int, tune::Bool,
     )
-    host = tempering_chains(tb, observables, executor)
+    host = tempering_chains(tb, per_temp, executor)
     K = length(tb.betas)
     # the chain of ladder l at temperature k goes on with the chain of its stream in the observables of that temperature
     for c in 1:nchains(host)
-        isempty(per_temp) || load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (stream_label(tb.systems[c]),))
+        load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (stream_label(tb.systems[c]),))
     end
     b = to_device(executor, host)
     ts = to_device(executor, tempering_state(tb))
-    parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, !isempty(observables), tb.parity)
+    parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, !isempty(first(per_temp)), tb.parity)
     h = to_host(executor, b)
     ts_host = to_host(executor, ts)
     for c in 1:nchains(tb)
@@ -282,6 +283,47 @@ function install_rungs!(tb::TemperingBatch, rungs::Vector, betas::Vector{Float64
     return nothing
 end
 
+# The ladder scalars of a checkpoint (state_io.jl): the inverse temperatures as adapted so far,
+# the parity, round count and frozen flag, and the Philox counters of the swap streams.
+function write_ladder(io::IO, tb::TemperingBatch)
+    write_scalar(io, LADDER_BATCH)
+    write_scalar(io, Int64(length(tb.betas)))
+    write_scalar(io, Int64(tb.ladders))
+    write_scalar(io, tb.swap_key)
+    write_array(io, tb.betas)
+    write_scalar(io, Int64(tb.parity))
+    write_scalar(io, Int64(tb.rounds))
+    write_flag(io, tb.frozen)
+    write_array(io, tb.swap_counters)
+    return nothing
+end
+
+function read_ladder!(io::IO, tb::TemperingBatch)
+    read_scalar(io, UInt8) == LADDER_BATCH || throw(ArgumentError("the state is not of a TemperingBatch"))
+    K = Int(read_scalar(io, Int64))
+    L = Int(read_scalar(io, Int64))
+    K == length(tb.betas) && L == tb.ladders ||
+        throw(ArgumentError("the state holds $L ladders of $K rungs, the batch $(tb.ladders) of $(length(tb.betas))"))
+    key = read_scalar(io, UInt64)
+    key == tb.swap_key || throw(ArgumentError("the state was written by a batch of another seed: build it from the system of the same seed"))
+    betas = read_array!(io, similar(tb.betas))
+    check_points(betas)
+    betas[1] === tb.betas[1] && betas[end] === tb.betas[end] ||
+        throw(ArgumentError("the state has the end points $(betas[1]) and $(betas[end]), the batch $(tb.betas[1]) and $(tb.betas[end])"))
+    parity = Int(read_scalar(io, Int64))
+    parity in (0, 1) || throw(ArgumentError("invalid swap parity $parity in the ladder state"))
+    rounds = Int(read_scalar(io, Int64))
+    rounds >= 0 || throw(ArgumentError("invalid swap round count $rounds in the ladder state"))
+    frozen = read_flag(io)
+    counters = read_ladder_counters(io, tb.swap_counters)
+    isequal(betas, tb.betas) || install_rungs!(tb, rebuilt_rungs(tb, betas), betas)
+    tb.parity = parity
+    tb.rounds = rounds
+    tb.frozen = frozen
+    copyto!(tb.swap_counters, counters)
+    return nothing
+end
+
 """
     thermalise!(tb::TemperingBatch; steps, swap_every = 10, executor = KernelEx(HostLoop()), adapt = 0)
 
@@ -308,7 +350,7 @@ function thermalise!(
     adapt >= 0 || throw(ArgumentError("adapt must be non-negative"))
     check_tempering_executor(executor)
     check_thermalise(first(tb.systems), first(tb.moves))
-    run_stage(n) = run_tempering!(tb, (), Tuple{}[], executor, n, typemax(Int), Int(swap_every), true)
+    run_stage(n) = run_tempering!(tb, fill((), length(tb.betas)), executor, n, typemax(Int), Int(swap_every), true)
     adapt == 0 ? run_stage(Int(steps)) : thermalise_adapting!(run_stage, tb, Int(steps), Int(swap_every), Int(adapt))
     return nothing
 end
@@ -317,14 +359,10 @@ function check_tempering_observables(tb::TemperingBatch, observables_per_temp::A
     K = length(tb.betas)
     length(observables_per_temp) == K ||
         throw(ArgumentError("expected $K observable tuples (one per temperature), got $(length(observables_per_temp))"))
+    isconcretetype(eltype(observables_per_temp)) ||
+        throw(ArgumentError("the observable tuples of the temperatures must be of one type, position by position"))
     for k in 1:K
-        obs = values(observables_per_temp[k])
-        all(is_batchable_observable, obs) ||
-            throw(ArgumentError("a tempering batch measures Z-sector observables only"))
-        check_gpu_observables(obs, executor.backend)
-        any(o -> o isa DensityITCF, obs) &&
-            throw(ArgumentError("a tempering batch does not support DensityITCF (its time lag τ varies across temperatures)"))
-        check_measure(tb.systems[k], tb.moves[k], obs)
+        check_measure(tb.systems[k], tb.moves[k], values(observables_per_temp[k]))
     end
     return nothing
 end
@@ -351,13 +389,33 @@ function measure!(
     check_tempering_executor(executor)
     check_tempering_observables(tb, observables_per_temp, executor)
     tb.frozen = true
-    h = run_tempering!(tb, first(observables_per_temp), observables_per_temp, executor, Int(steps), Int(every), Int(swap_every), false)
+    h = run_tempering!(tb, observables_per_temp, executor, Int(steps), Int(every), Int(swap_every), false)
     K = length(tb.betas)
     for k in 1:K, l in 1:(tb.ladders)
         c = (l - 1) * K + k
         store_chains!(observables_per_temp[k], chain_observables(h, c))
     end
     return nothing
+end
+
+function run_checkpointed!(
+        path::AbstractString,
+        tb::TemperingBatch,
+        observables_per_temp::AbstractVector;
+        total_steps::Integer,
+        chunk_steps::Integer,
+        swap_every::Integer = 10,
+        every::Integer = 10,
+        wall_seconds::Real = Inf,
+        completed_steps::Integer = 0,
+        executor::AbstractExecutor = KernelEx(HostLoop()),
+    )
+    check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
+    check_swap_chunks(chunk_steps, swap_every)
+    return checkpointed_loop(
+        n -> measure!(tb, observables_per_temp; steps = n, every, swap_every, executor), () -> save_state(path, tb, observables_per_temp), identity,
+        Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
+    )
 end
 
 function measure!(

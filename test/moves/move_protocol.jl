@@ -3,8 +3,9 @@
 # move acts in, a proposal that is rejected leaves the system as it was, and a proposal that is
 # accepted is what the driver `attempt!` makes of an accepted attempt from the same generator,
 # with the same draws of the generator and the same statistics. A refused plan stages nothing and
-# draws no acceptance uniform. The target of `log_ratios` of every accepted proposal is the change
-# of `log_weight`, the weight read from the positions and the permutation alone. The public
+# draws no acceptance uniform. The target of `log_ratios` of every proposal of finite weight,
+# accepted by force, is the change of `log_weight`, the weight read from the positions and the
+# permutation alone, to a relative 10⁻⁹. The public
 # `accept!` and `reject!` throw for a plan that is refused or stale. The target of `log_ratios` is
 # also checked against a brute-force weight written here, for systems without an interaction.
 using PathIntegralMonteCarlo, Test
@@ -58,7 +59,7 @@ end
     thermalise!(s, mixture; steps = 200)
     for move in protocol_moves(), target in (Sector.Z, Sector.G)
         is_applicable(move, target) || continue
-        accepted = rejected = trials = 0
+        accepted = rejected = trials = forced = 0
         # at least 20 attempts, and on to the first of each decision for a move that mostly decides one way
         while trials < 20 || (accepted == 0 || rejected == 0) && trials < 400
             trials += 1
@@ -83,21 +84,26 @@ end
             end
             @test snapshot(s) == before
             @test check_invariants(s)
+            # the target of the log ratio is the change of the sampled weight, read by `log_weight` from the
+            # positions and the permutation alone (every pair sum of a three-particle exchange included), for
+            # every proposal of finite weight, accepted by force whatever the driver would decide
+            s3 = deepcopy(s)
+            plan = propose!(move, s3, Solo())
+            if is_possible(plan) && isfinite(log_ratios(move, s3, plan).target)
+                logw = log_ratios(move, s3, plan).target
+                lw0 = log_weight(s3; sector_weight = 0.3)
+                accept!(move, s3, plan)
+                @test logw ≈ log_weight(s3; sector_weight = 0.3) - lw0 atol = 1.0e-9 * max(1.0, abs(lw0)) rtol = 1.0e-9
+                forced += 1
+            elseif is_possible(plan)
+                reject!(move, s3, plan)
+            end
             # accept: what the driver makes of an accepted attempt from the same generator state
             s1, s2 = deepcopy(s), deepcopy(s)
             decision = attempt!(move, s2, Solo())
             plan = propose!(move, s1, Solo())
             if is_possible(plan)
-                # the target of the log ratio is the change of the sampled weight, read by `log_weight` from the
-                # positions and the permutation alone (every pair sum of a three-particle exchange included)
-                logw = log_ratios(move, s1, plan).target
-                if decision && isfinite(logw)
-                    lw0 = log_weight(s1; sector_weight = 0.3)
-                    accept!(move, s1, plan)
-                    @test logw ≈ log_weight(s1; sector_weight = 0.3) - lw0 atol = 1.0e-8 rtol = 1.0e-8
-                else
-                    decision ? accept!(move, s1, plan) : reject!(move, s1, plan)
-                end
+                decision ? accept!(move, s1, plan) : reject!(move, s1, plan)
                 # the driver drew one acceptance uniform more than the two public calls
                 @test state_bytes(s1) != state_bytes(s2)
             else
@@ -113,6 +119,7 @@ end
         @testset "$(nameof(typeof(move))) in $target" begin
             @test accepted > 0
             @test rejected > 0
+            @test forced > 0
         end
     end
 end

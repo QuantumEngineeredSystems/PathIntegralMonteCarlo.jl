@@ -67,7 +67,13 @@ end
 
 # Unrolled over the tuple by index, as `observe_all!` is.
 @generated function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
-    calls = (:(check_observable(observables[$i], f, w)) for i in 1:fieldcount(observables))
+    calls = (
+        quote
+            hasmethod(observe!, Tuple{typeof(observables[$i]), System}) ||
+                throw(ArgumentError("an observable has no method observe!(o, s::System) and cannot be measured"))
+            check_observable(observables[$i], f, w)
+        end for i in 1:fieldcount(observables)
+    )
     return :($(calls...); nothing)
 end
 
@@ -89,12 +95,29 @@ function check_tuned_all(moves::Tuple)
     return check_tuned_all(Base.tail(moves))
 end
 
-# Each observable takes the sample if it observes the current sector (`observes`). Unrolled over the tuple by index: a
-# recursion on `Base.tail` builds a new tuple of the remaining observables at every level, and copies the histograms
-# among them, which hold their thirteen projections in line.
+# One sample of the observable `o` at position `p` of its tuple, on `v = observing(s)`: `observe!` sees the system
+# with the observer stream of position p in place of the generator of `s` (`OBSERVER_BASE` in system.jl), so what an
+# observable draws leaves the chain as it is, and is the same on every executor and for every order and number of the
+# observables.
+@inline function sample!(o, v::System, p::Int)
+    w = v.state
+    set_observer_position!(w, p)
+    set_observer_next!(w, observer_base(w))
+    observe!(o, v)
+    set_observer_stop!(w, max(observer_stop(w), observer_next(w)))
+    return nothing
+end
+
+# The end of a sample time of `s`: the next sample draws after every block this one drew.
+@inline end_observation!(w) = set_observer_base!(w, observer_stop(w))
+
+# Each observable takes the sample on `v = observing(s)` if it observes the current sector (`observes`). Unrolled over
+# the tuple by index: a recursion on `Base.tail` builds a new tuple of the remaining observables at every level, and
+# copies the histograms among them.
 @generated function observe_all!(observables::Tuple, s::System, current::Sector.T)
-    calls = (:(observes(observables[$i], current) && observe!(observables[$i], s)) for i in 1:fieldcount(observables))
-    return :($(calls...); nothing)
+    fieldcount(observables) == 0 && return :(nothing)
+    calls = (:(observes(observables[$i], current) && sample!(observables[$i], s, $i)) for i in 1:fieldcount(observables))
+    return :($(calls...); end_observation!(s.state); nothing)
 end
 
 # The steps of `thermalise!` and `measure!` after their entry: `steps` moves picked by
@@ -107,9 +130,10 @@ function sweep!(
         s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool,
         call::StepCall = AcrossBoundary(),
     )
+    v = observing(s)
     for step in 1:steps
         take_step!(call, s, moves, cumulative, tune)
-        step % every == 0 && observe_all!(observables, s, sector(s))
+        step % every == 0 && observe_all!(observables, v, sector(s))
     end
     return nothing
 end
@@ -342,6 +366,13 @@ in the current sector, the run would change nothing, and this throws. It also th
 `ArgumentError` when the sector weight of a thermalised [`OpenClose`](@ref) has not settled,
 because a measurement with that weight could stay in one sector throughout; the message says
 how to continue. Returns `nothing`; the results are in `observables`.
+
+An observable that draws random numbers (the regrowth of the worm ends of [`GreensFunction`](@ref),
+[`OneBodyDensityMatrix`](@ref) and [`RegionDensityMatrix`](@ref), or one of your own) draws them from the
+generator `observe!` is handed: the observer stream of the position of the observable in the tuple, keyed by the
+seed of the system, from a counter that `s` keeps and its state file stores. The moves never see these numbers, so
+the chain is the same whatever is measured, and a batch executor gives each chain the stream of its replica, so it
+observes what `SerialEx` observes.
 
 With a stopping rule [`Until`](@ref) as fourth argument, `steps` is the most the call
 measures, and it stops earlier at the first check where the rule's condition holds.

@@ -175,16 +175,21 @@ struct ForceCache{F1 <: AbstractVector{Float64}, F3 <: AbstractArray{Float64, 3}
     proposal_forces::F3 # dim × M × capacity, or empty: candidate forces
     proposal_sums::F1   # M, or empty: candidate force sums
     proposed::B         # M, or empty: slices with a candidate
+    scales::F1          # M, or empty: largest force term that entered the slice by an update since its last recompute
+    proposal_scales::F1 # M, or empty: the same for the candidates
+    running::F1         # 1, or empty: the same for the loaded slice, as `move_bead!` updates it
 end
 
 # Rounding allowed in a committed force, relative to the largest sum of the magnitudes of the
-# terms that make up one bead's force on its slice (`force_term_scale`).
+# terms that make up one bead's force on its slice (`force_term_scale`), or to the largest term
+# that an update added to it or took from it since the slice was last recomputed (`scales`): a
+# term that has left the slice leaves its rounding behind, also where no term remains.
 const FORCE_CACHE_RTOL = 1.0e-12
 
 ForceCache(dim::Int, M::Int, N::Int, coupled::Bool) =
     coupled ?
-    ForceCache(zeros(dim, M, N), zeros(M), fill(true, M), zeros(dim, M, N), zeros(M), fill(false, M)) :
-    ForceCache(zeros(0, 0, 0), zeros(0), fill(true, 0), zeros(0, 0, 0), zeros(0), fill(false, 0))
+    ForceCache(zeros(dim, M, N), zeros(M), fill(true, M), zeros(dim, M, N), zeros(M), fill(false, M), zeros(M), zeros(M), zeros(1)) :
+    ForceCache(zeros(0, 0, 0), zeros(0), fill(true, 0), zeros(0, 0, 0), zeros(0), fill(false, 0), zeros(0), zeros(0), zeros(0))
 
 # The near list starts as the identity: a system that does not prune keeps it, and only the
 # count changes (see mark_near!).
@@ -281,8 +286,16 @@ end
 # positions and potentials. `gap == 0` is the Z sector. The G sector holds the worms with
 # `gap ≤ limit`, the largest gap of the move that opened the worm, and `limit < M`, so the
 # absent links lie on distinct slices.
+#
+# The observers of a configuration draw from streams of their own (`sample!`): the observable at position p of the
+# tuple from the Philox stream `OBSERVER_STREAMS | p` of the observer key, from block `base` on, at every sample
+# time. `position` is the position being observed, `next` the counter of its stream, `stop` the largest block
+# reached in the sample, and `base` moves to `stop` when the sample ends, so every position draws blocks no earlier
+# sample drew, whatever the order and the number of the observables. Between samples `stop == base`. A system of
+# its own derives its observer key from its seed; a chain of a batch holds the key of its system.
 const COUNT, HEAD, SLICE, GAP, LIMIT, INTERVAL = 1, 2, 3, 4, 5, 6
-const STATE_ENTRIES = 6
+const OBSERVER_KEY, OBSERVER_BASE, OBSERVER_NEXT, OBSERVER_STOP, OBSERVER_POSITION = 7, 8, 9, 10, 11
+const STATE_ENTRIES = 11
 
 # The integer state of a `System` of its own: a mutable struct so its fields have their own
 # alias class and stay in registers across stores to the system's arrays. A chain of a batch
@@ -294,8 +307,12 @@ mutable struct IntegerState
     gap::Int
     limit::Int
     interval::Int
+    observer_base::UInt64
+    observer_next::UInt64
+    observer_stop::UInt64
+    observer_position::Int
 end
-IntegerState(N::Int, interval::Int = 1) = IntegerState(N, 0, 0, 0, 0, interval)
+IntegerState(N::Int, interval::Int = 1) = IntegerState(N, 0, 0, 0, 0, interval, UInt64(0), UInt64(0), UInt64(0), 0)
 
 @inline state_count(w::IntegerState) = w.count
 @inline state_head(w::IntegerState) = w.head
@@ -310,6 +327,16 @@ IntegerState(N::Int, interval::Int = 1) = IntegerState(N, 0, 0, 0, 0, interval)
     return nothing
 end
 @inline set_state_interval!(w::IntegerState, k::Int) = (w.interval = k)
+@inline observer_base(w::IntegerState) = w.observer_base
+@inline observer_next(w::IntegerState) = w.observer_next
+@inline observer_stop(w::IntegerState) = w.observer_stop
+@inline set_observer_base!(w::IntegerState, n::UInt64) = (w.observer_base = n)
+@inline set_observer_next!(w::IntegerState, n::UInt64) = (w.observer_next = n)
+@inline set_observer_stop!(w::IntegerState, n::UInt64) = (w.observer_stop = n)
+@inline observer_position(w::IntegerState) = w.observer_position
+@inline set_observer_position!(w::IntegerState, p::Int) = (w.observer_position = p)
+# A system of its own keeps no key: it is a function of its seed.
+@inline set_observer_key!(::IntegerState, ::UInt64) = nothing
 check_state(::IntegerState) = nothing
 
 # bounds: a state vector has STATE_ENTRIES entries (enforced by check_state and Chains)
@@ -326,17 +353,46 @@ check_state(::IntegerState) = nothing
     return nothing
 end
 @inline set_state_interval!(w::AbstractVector{Int}, k::Int) = (@inbounds w[INTERVAL] = k)
+@inline observer_base(w::AbstractVector{Int}) = reinterpret(UInt64, @inbounds w[OBSERVER_BASE])
+@inline observer_next(w::AbstractVector{Int}) = reinterpret(UInt64, @inbounds w[OBSERVER_NEXT])
+@inline observer_stop(w::AbstractVector{Int}) = reinterpret(UInt64, @inbounds w[OBSERVER_STOP])
+@inline set_observer_base!(w::AbstractVector{Int}, n::UInt64) = (@inbounds w[OBSERVER_BASE] = reinterpret(Int, n))
+@inline set_observer_next!(w::AbstractVector{Int}, n::UInt64) = (@inbounds w[OBSERVER_NEXT] = reinterpret(Int, n))
+@inline set_observer_stop!(w::AbstractVector{Int}, n::UInt64) = (@inbounds w[OBSERVER_STOP] = reinterpret(Int, n))
+@inline set_observer_key!(w::AbstractVector{Int}, k::UInt64) = (@inbounds w[OBSERVER_KEY] = reinterpret(Int, k))
+@inline observer_position(w::AbstractVector{Int}) = @inbounds w[OBSERVER_POSITION]
+@inline set_observer_position!(w::AbstractVector{Int}, p::Int) = (@inbounds w[OBSERVER_POSITION] = p)
 function check_state(w::AbstractVector{Int})
     length(w) == STATE_ENTRIES || error("the state vector does not hold $STATE_ENTRIES entries")
     return nothing
 end
 
+# The integer state of `src` in `dst`, the observer counter included. Its one caller, `copy_system!`, copies between a
+# replica and its own chain of a batch (into the batch, back to the replica, and back after `anneal!`, whose
+# resampling moves positions between chains, not their states), so the counter goes on in the streams of the one key
+# it counts. Copying it to a system of another key would make that system draw again blocks it may have drawn.
 function copy_state!(dst, src)
     set_state_count!(dst, state_count(src))
     set_state_worm!(dst, state_head(src), state_slice(src), state_gap(src), state_limit(src))
     set_state_interval!(dst, state_interval(src))
+    set_observer_base!(dst, observer_base(src))
+    set_observer_stop!(dst, observer_stop(src))
     return dst
 end
+
+# The counter cell of the stream of the observable being observed (`observer_next`), as a `PhiloxStream` reads it.
+struct ObserverCounter{W}
+    state::W
+end
+@inline Base.getindex(c::ObserverCounter) = observer_next(c.state)
+@inline Base.setindex!(c::ObserverCounter, n::UInt64) = (set_observer_next!(c.state, n); c)
+
+# The label of the stream of the observable being observed (`observer_position`), as a `PhiloxStream` reads it.
+struct ObserverLabel{W}
+    state::W
+end
+@inline stream_label(l::ObserverLabel) = OBSERVER_STREAMS | UInt64(observer_position(l.state))
+PhiloxStream(key::UInt64, label::ObserverLabel, counter::ObserverCounter) = PhiloxStream{typeof(counter), typeof(label)}(key, label, counter)
 
 # Sentinel for batched device `System` views that do not own a host thermalisation probe.
 struct NoProbe end
@@ -380,9 +436,8 @@ memory of the list. A cell that fills beyond its slots is not an error either wa
 while `spilled_worldlines` is positive, and answer exactly the same. `cell_path` ([`CellPath`](@ref
 PathIntegralMonteCarlo.CellPath)) pins the choice between cells and scan of every query, which a
 test uses to compare the two; `query_paths` reports how the queries were answered. Every move makes the
-same chain on every path except [`EventChainDisplace`](@ref): its budgets come from one sequential
-stream, so the order in which the slabs and the scan visit the candidates changes the chain (each path
-is a valid chain; issue #348 keys the budgets by candidate).
+same chain on every path, [`EventChainDisplace`](@ref) included, whose budgets are keyed by candidate
+(ADR 0153).
 A compact start matters for a trap in a large
 box: particles placed on opposite sides are close through the periodic boundary, and a pair
 potential that grows with distance can hold them there. For two particles in
@@ -493,7 +548,9 @@ end
 # declares them is a primitive pair potential of infinite range (see `has_bead_terms`).
 function check_bead_terms(U::AbstractInteraction, dim::Int)
     if is_anisotropic(U)
-        has_bead_terms(U) || throw(ArgumentError("an anisotropic interaction must declare has_bead_terms(U) = true"))
+        # every anisotropic term reads its bead terms from the separation vector, a sum included (`vector_link`)
+        term_all(t -> !is_anisotropic(t) || has_bead_terms(t), interaction_terms(U)) ||
+            throw(ArgumentError("an anisotropic interaction must declare has_bead_terms(U) = true"))
         dim == 3 || throw(ArgumentError("an anisotropic interaction needs dim = 3, got $dim"))
     end
     has_bead_terms(U) || return nothing
@@ -665,6 +722,35 @@ function reseeded(s::System, β::Float64, seed::Int128)
     return copy_s
 end
 
+"""
+    generator(s::System) -> AbstractRNG
+
+The random number generator of `s`. A move draws from it; inside `observe!` it is the observer stream of the
+chain and of the position of the observable in its tuple, from which an observable that draws takes its numbers.
+"""
+generator(s::System) = s.rng
+
+# The key of the observer streams of `s` (`sample!`): a function of the seed for a system of its own, the key its
+# system handed to a chain of a batch (`copy_system!`).
+@inline observer_key(s::System) = observer_key(s.state, s.seed)
+@inline observer_key(::IntegerState, seed::NTuple{2, UInt64}) = observer_key(seed)
+@inline observer_key(w::AbstractVector{Int}, ::NTuple{2, UInt64}) = reinterpret(UInt64, @inbounds w[OBSERVER_KEY])
+# SplitMix64 of the seed words, apart from the replica seeds (`replica_seed`) by the first word of the mix.
+@inline observer_key(seed::NTuple{2, UInt64}) = splitmix64(splitmix64(splitmix64(OBSERVER_STREAMS ⊻ seed[1]) ⊻ seed[2]))
+
+# The view of `s` that its observables see (`sample!`): its random numbers come from the observer stream of the
+# position being observed. One view serves every sample of a loop, since the position and the counter are cells of
+# the integer state.
+@inline observing(s::System) = with_rng(s, PhiloxStream(observer_key(s), ObserverLabel(s.state), ObserverCounter(s.state)))
+
+# A `System` view sharing the mutable arrays of `s`, drawing its random numbers from `rng`.
+function with_rng(s::System, rng::AbstractRNG)
+    return System(
+        s.dim, s.M, s.β, s.τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble,
+        s.r, s.pot, s.radius, s.pairs, s.next, s.prev, s.state, s.seed, rng, s.choices, s.probe, s.work, s.force_cache, s.cells,
+    )
+end
+
 # A `System` view sharing the mutable arrays and RNG of `s` at inverse temperature `β` and time step `τ`.
 function with_temperature(s::System, β::Float64, τ::Float64)
     return System(
@@ -719,17 +805,22 @@ struct SystemFacts
     anisotropic::Bool               # some term is anisotropic
     interaction_gradient::Bool      # isotropic, and every pair-potential term has pair_gradient
     interaction_hessian::Bool       # isotropic, and every pair-potential term has pair_hessian
+    vector_hessian::Bool            # anisotropic, and every pair-potential term has its Hessian tensor
     bead_terms::Bool                # every term has bead terms
     virial::Bool                    # every term has a pair virial (has_virial)
     centroid_virial_gradient::Bool  # every term has the gradient of the centroid virial
     pair_cutoff::Float64            # the largest cutoff of the terms
     virial_boundary_jump::Float64   # the largest weighted jump of a pair table at its outer cutoff
-    interaction_parameter_derivative::Bool
-    vector_gradient_parameter_derivative::Bool
-    pair_action_mixed_derivative::Bool
-    pair_virial_parameter_derivative::Bool
-    centroid_virial_parameter_derivative::Bool
-    scaled_away_core::Bool          # a ScaledInteraction at scale 0 of an interaction (or sum) with a hard core
+    # The derivative facts of the parameters of the interaction, one bit each (`term_facts`): bit 0 for
+    # Parameter.Interaction, bit k for Parameter.InteractionTerm(k), read with `selected`.
+    interaction_terms::Int          # the number of terms, 1 for an interaction that is not a sum
+    interaction_parameter_derivative::UInt64
+    vector_force_parameter_derivative::UInt64   # isotropic, or the derivative of the vector gradient
+    pair_action_mixed_derivative::UInt64
+    pair_virial_parameter_derivative::UInt64
+    centroid_virial_parameter_derivative::UInt64
+    scaled_away_core::UInt64        # a ScaledInteraction at scale 0 of an interaction (or sum) with a hard core
+    moving_core_bounded::UInt64     # no hard core moves with the parameter at a/√(2λτ) above MOVING_CORE_LIMIT
     event_chain::Bool               # event_chain_supported by every term
     action_type::DataType
     primitive::Bool
@@ -753,14 +844,29 @@ function SystemFacts(
         dim, M, β, τ, L, λ, capacity, canonical, sector, worm_limit,
         typeof(V), V isa NoPotential, is_confining(V), cloud_size(V, λ, β), has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
-        typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U),
+        typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
-        has_parameter_derivative(U), has_vector_gradient_parameter_derivative(U), has_pair_action_mixed_derivative(U),
-        has_pair_virial_parameter_derivative(U), has_centroid_virial_parameter_derivative(U), scaled_away_core(U),
+        length(interaction_terms(U)), term_facts(has_parameter_derivative, U),
+        term_facts(t -> !is_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),
+        term_facts(has_pair_action_mixed_derivative, U), term_facts(has_pair_virial_parameter_derivative, U),
+        term_facts(has_centroid_virial_parameter_derivative, U), term_facts(scaled_away_core, U),
+        term_facts(t -> moving_core_ratio(t) <= MOVING_CORE_LIMIT, U),
         event_chain_supported(U),
         typeof(A), A isa Primitive, A isa Chin, coupled_forces(A, U),
     )
 end
+
+# The trait `f` of `U` in bit 0 and of its term k (`interaction_terms`) in bit k, for the parameters of the interaction.
+function term_facts(f::F, U::AbstractInteraction) where {F}
+    terms = interaction_terms(U)
+    length(terms) < 64 || throw(ArgumentError("an interaction of $(length(terms)) terms has more than the 63 that the facts of its parameters hold"))
+    return term_bits(f, terms, 1, UInt64(f(U)))
+end
+term_bits(f::F, ::Tuple{}, ::Int, bits::UInt64) where {F} = bits
+term_bits(f::F, t::Tuple, k::Int, bits::UInt64) where {F} = term_bits(f, Base.tail(t), k + 1, bits | UInt64(f(first(t))) << k)
+
+# whether the fact of the parameter `term` (0 for the whole interaction) holds
+selected(bits::UInt64, term::Int) = (bits >> term) & 0x01 == 0x01
 
 # bounds: `state` has STATE_ENTRIES entries (shape invariant below), and COUNT and GAP lie in
 # 1:STATE_ENTRIES
@@ -808,7 +914,8 @@ seed_value(words::NTuple{2, UInt64}) = reinterpret(Int128, UInt128(words[1]) | (
 rng_seed(s::System) = seed_value(s.seed)
 
 # The stream of the samples of `s` in an accumulator (see `BinningAccumulator`): a hash of its seed, odd and so never
-# the stream 0 of the samples added by hand, which `measure!` takes over.
+# the stream 0 of the samples added by hand, which `measure!` takes over. It labels the chain the samples belong to;
+# the observer key (`OBSERVER_KEY`), also derived from the seed, keys the generator the observables draw from.
 stream_label(s::System) = (h = splitmix64(splitmix64(s.seed[1]) ⊻ s.seed[2]); reinterpret(Int128, (UInt128(h) << 64) | (splitmix64(h) | 1)))
 
 """
@@ -944,7 +1051,21 @@ calls [`pair_action`](@ref PathIntegralMonteCarlo.pair_action) directly.
 @inline slice_pair_action_at(s::System, link::Tuple, τ::Float64, j::Int) = slice_pair_action_at(s, s.interaction, link, τ, j)
 # the same for the interaction `U` in place of that of `s`, on the reading of `s`'s interaction (the base of a derivative)
 @inline function slice_pair_action_at(s::System, U::AbstractInteraction, link::Tuple, τ::Float64, j::Int)
-    return sum_terms(t -> slice_term_pair_action(s, t, term_link(t, link)..., τ, j), U)
+    return sum_terms(t -> term_link_action(s, t, link, τ, j), U)
+end
+# one term on the reading of the interaction, in its own convention (`term_link`); an anisotropic term of a `vector_link`
+# sum from the bead terms of the separation vectors of the two ends that the reading carries
+@inline term_link_action(s::System, t::AbstractInteraction, link::Tuple, τ::Float64, j::Int) =
+    slice_term_pair_action(s, t, term_link(t, link)..., τ, j)
+@inline function term_link_action(s::System, t::AbstractInteraction, link::NTuple{11, Float64}, τ::Float64, j::Int)
+    is_anisotropic(t) || return slice_term_pair_action(s, t, term_link(t, link)..., τ, j)
+    g, g′ = bead_term_vec(t, link[6], link[7], link[8]), bead_term_vec(t, link[9], link[10], link[11])
+    if s.action isa Chin && coupled_forces(s.action, t)
+        c1, _ = slice_weights(s.action, j)
+        c2, _ = slice_weights(s.action, j + 1)
+        return 0.5 * (c1 * bead_pair_action(t, g, g, τ) + c2 * bead_pair_action(t, g′, g′, τ))
+    end
+    return bead_pair_action(t, g, g′, τ)
 end
 @inline slice_pair_action_at(s::System, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int) =
     slice_pair_action_at(s, (rr, rr′, dd), τ, j)
@@ -966,7 +1087,19 @@ end
 """∂/∂τ of [`slice_pair_action`](@ref) for [`ThermodynamicEnergy`](@ref)."""
 @inline slice_pair_action_derivative(s::System, link::Tuple, j::Int) = slice_pair_action_derivative(s, s.interaction, link, j)
 @inline function slice_pair_action_derivative(s::System, U::AbstractInteraction, link::Tuple, j::Int)
-    return sum_terms(t -> slice_term_pair_action_derivative(s, t, term_link(t, link)..., j), U)
+    return sum_terms(t -> term_link_action_derivative(s, t, link, j), U)
+end
+@inline term_link_action_derivative(s::System, t::AbstractInteraction, link::Tuple, j::Int) =
+    slice_term_pair_action_derivative(s, t, term_link(t, link)..., j)
+@inline function term_link_action_derivative(s::System, t::AbstractInteraction, link::NTuple{11, Float64}, j::Int)
+    is_anisotropic(t) || return slice_term_pair_action_derivative(s, t, term_link(t, link)..., j)
+    g, g′ = bead_term_vec(t, link[6], link[7], link[8]), bead_term_vec(t, link[9], link[10], link[11])
+    if s.action isa Chin && coupled_forces(s.action, t)
+        c1, _ = slice_weights(s.action, j)
+        c2, _ = slice_weights(s.action, j + 1)
+        return 0.5 * (c1 * bead_pair_action_derivative(t, g, g, s.τ) + c2 * bead_pair_action_derivative(t, g′, g′, s.τ))
+    end
+    return bead_pair_action_derivative(t, g, g′, s.τ)
 end
 @inline slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int) =
     slice_pair_action_derivative(s, (rr, rr′, dd), j)
@@ -1115,12 +1248,14 @@ function load_forces!(s::System, j::Int)
         end
         c.sums[j] = total
         c.stale[j] = false
+        c.scales[j] = 0.0
     else
         F = s.work.forces
         @inbounds for p in 1:n, d in 1:s.dim # bounds: as above, and work.forces is dim × capacity
             F[d, p] = c.forces[d, j, p]
         end
     end
+    c.running[1] = c.scales[j]
     return c.sums[j]
 end
 
@@ -1142,6 +1277,7 @@ function propose_forces!(s::System, j::Int)
         is_present && (total += f^2)
     end
     c.proposal_sums[j] = total
+    c.proposal_scales[j] = c.running[1]
     c.proposed[j] = true
     return nothing
 end
@@ -1161,6 +1297,7 @@ function finish_force_proposal!(s::System, accepted::Bool)
                 c.forces[d, j, p] = c.proposal_forces[d, j, p]
             end
             c.sums[j] = c.proposal_sums[j]
+            c.scales[j] = c.proposal_scales[j]
             c.stale[j] = false
         end
         c.proposed[j] = false
@@ -1224,6 +1361,7 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
     n, L, U, dim = trial_particles(s), s.L, s.interaction, s.dim
     was = present[p]
     Δ = 0.0
+    scale = s.force_cache.running[1]
     # bounds: p, q ∈ 1:n ⊆ 1:capacity, d ∈ 1:dim, and work.trial, work.present, work.forces and
     # work.gradient are dim × capacity, capacity, dim × capacity and dim by the System shape
     # invariant; x has dim entries by the check above
@@ -1243,8 +1381,9 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
             Fold = F[d, q]
-            fn = gradient_component(hn, Δn, d)
-            Fnew = Fold - gradient_component(ho, Δo, d) + fn
+            fn, f_old = gradient_component(hn, Δn, d), gradient_component(ho, Δo, d)
+            Fnew = Fold - f_old + fn
+            scale = max(scale, abs(f_old), abs(fn))
             F[d, q] = Fnew
             Δ += Fnew^2 - Fold^2
             g[d] -= fn
@@ -1256,6 +1395,7 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         now && (Δ += g[d]^2)
     end
     present[p] = now
+    s.force_cache.running[1] = scale
     return Δ
 end
 
@@ -1407,12 +1547,15 @@ end
 
 function contact_pair_action(s::System)
     U = s.interaction
-    if is_anisotropic(U)
+    if is_anisotropic(U) && has_bead_terms(U)
         g = bead_term_vec(U, 0.0, 0.0, 0.0)
         return bead_pair_action(U, g, g, s.τ)
     end
+    # a `vector_link` sum takes the bead terms of its anisotropic terms at contact, its other terms at a link at contact
+    vector_link(U) && return sum_terms(t -> is_anisotropic(t) ? contact_bead_action(t, s.τ) : pair_action(t, 0.0, 0.0, 0.0, s.τ, s.λ), U)
     return pair_action(U, 0.0, 0.0, 0.0, s.τ, s.λ)
 end
+@inline contact_bead_action(U::AbstractInteraction, τ::Float64) = (g = bead_term_vec(U, 0.0, 0.0, 0.0); bead_pair_action(U, g, g, τ))
 
 # Whether some pair link has zero weight: a pair action that vanishes anywhere vanishes on the
 # link resting at contact (`AbstractInteraction`), so without a core no link is checked.
@@ -1633,7 +1776,7 @@ particle q, from the stored positions: the value the pair cache holds for two pr
 function link_action(s::System, p::Int, q::Int, j::Int)
     p′, j′ = successor(s, p, j)
     q′, _ = successor(s, q, j)
-    if is_anisotropic(s.interaction)
+    if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
         g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
         g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
         return slice_bead_pair_action(s, g, g′, j)
@@ -1648,7 +1791,7 @@ end
 @inline function link_action_derivative(s::System, p::Int, q::Int, j::Int)
     p′, j′ = successor(s, p, j)
     q′, _ = successor(s, q, j)
-    if is_anisotropic(s.interaction)
+    if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
         g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
         g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
         return slice_bead_pair_action_derivative(s, g, g′, j)
@@ -2492,6 +2635,7 @@ function copy_system!(dst::System, src::System)
     copyto!(dst.next, src.next)
     copyto!(dst.prev, src.prev)
     copy_state!(dst.state, src.state)
+    set_observer_key!(dst.state, observer_key(src))
     if cells_active(dst)
         if cells_active(src) && dst.cells.ncells == src.cells.ncells && length(dst.cells.label) == length(src.cells.label)
             copyto!(dst.cells.occupancy, src.cells.occupancy)
@@ -2515,6 +2659,8 @@ function copy_system!(dst::System, src::System)
     copyto!(df.proposal_forces, sf.proposal_forces)
     copyto!(df.proposal_sums, sf.proposal_sums)
     copyto!(df.proposed, sf.proposed)
+    copyto!(df.scales, sf.scales)
+    copyto!(df.proposal_scales, sf.proposal_scales)
     return dst
 end
 
@@ -2548,74 +2694,118 @@ function copy_configuration!(dst::System, r_src::AbstractArray{Float64, 3}, next
     return refresh_caches!(dst)
 end
 
-# Canonical configuration exchange between `s_a` and `s_b` (GPU-safe positional form).
-# Exchanges positions, permutations, particle counts, and worm state (applying `limit_a` /
-# `limit_b` when positive), then swaps matching caches or refreshes them.
+# What a configuration exchange between `s_a` and `s_b` moves besides the configuration (positions,
+# permutation, particle count and worm): a cache moves when both systems hold it and it means the same
+# under both Hamiltonians, and the receiving system rebuilds every other cache (`settle_received!`).
+# The observer key and counter do not move: they belong to the rung, its temperature slot and its seed,
+# so the observables of a rung draw the blocks of its own streams one after another, whichever
+# configuration it holds (the swap in memory, a TemperingBatch on a device and an MPI exchange alike).
+struct MovedCaches
+    potential::Bool   # the bead potentials: the same potential, action and τ
+    bounds::Bool      # the worldline bounds: both systems prune
+    cells::Bool       # the cell list: both prune and their cell lists have the same shape
+    pairs::Bool       # the link pair actions: both cache them, the same interaction and τ
+    forces::Bool      # the total forces: the same potential and interaction
+end
+
+function moved_caches(s_a::System, s_b::System, same_pot::Bool, same_int::Bool)
+    bounds = pruned(s_a) && pruned(s_b)
+    cells = bounds && cells_active(s_a) && cells_active(s_b) &&
+        s_a.cells.ncells == s_b.cells.ncells && length(s_a.cells.label) == length(s_b.cells.label)
+    pairs = pair_cached(s_a) && pair_cached(s_b) && same_int
+    forces = coupled_forces(s_a) && same_pot && same_int
+    return MovedCaches(same_pot, bounds, cells, pairs, forces)
+end
+
+# The scalars of the configuration and of the moved cell list that an exchange carries.
+struct MovedScalars
+    count::Int
+    head::Int
+    slice::Int
+    gap::Int
+    limit::Int
+    max_radius::Float64
+    spilled::Int
+end
+
+function moved_scalars(s::System)
+    st = s.state
+    return MovedScalars(
+        state_count(st), state_head(st), state_slice(st), state_gap(st), state_limit(st),
+        s.cells.max_radius[], s.cells.spilled[],
+    )
+end
+
+# `f(a, b)` on every array pair that an exchange of `mv` moves between `s_a` and `s_b`, in one fixed
+# order: the one list of what travels, for the swap in memory (`swap_arrays!`) and across MPI ranks.
+@inline function foreach_moved_array(f::F, s_a::System, s_b::System, mv::MovedCaches) where {F}
+    f(s_a.r, s_b.r)
+    f(s_a.next, s_b.next)
+    f(s_a.prev, s_b.prev)
+    mv.potential && f(s_a.pot, s_b.pot)
+    if mv.bounds
+        f(s_a.radius, s_b.radius)
+        if mv.cells
+            ca, cb = s_a.cells, s_b.cells
+            f(ca.occupancy, cb.occupancy)
+            f(ca.label, cb.label)
+            f(ca.centre, cb.centre)
+            f(ca.radius, cb.radius)
+            f(ca.cell_radius, cb.cell_radius)
+            f(ca.cell, cb.cell)
+            f(ca.slot, cb.slot)
+        end
+    end
+    mv.pairs && f(s_a.pairs, s_b.pairs)
+    if mv.forces
+        f(s_a.force_cache.forces, s_b.force_cache.forces)
+        f(s_a.force_cache.sums, s_b.force_cache.sums)
+        f(s_a.force_cache.stale, s_b.force_cache.stale)
+        f(s_a.force_cache.scales, s_b.force_cache.scales)
+    end
+    return nothing
+end
+
+# Finish the receiving side of an exchange: `s` holds the moved arrays of the other system, whose
+# scalars are `x`, and rebuilds every cache that did not move. An open worm takes the largest gap
+# `limit` of the receiving rung when it is positive.
+function settle_received!(s::System, x::MovedScalars, limit::Int, mv::MovedCaches)
+    set_state_count!(s.state, x.count)
+    open = x.gap != 0
+    set_state_worm!(s.state, open ? x.head : 0, open ? x.slice : 0, x.gap, open ? (limit > 0 ? limit : x.limit) : 0)
+    mv.potential || refresh_potential!(s)
+    if mv.bounds
+        if mv.cells
+            s.cells.max_radius[] = x.max_radius
+            s.cells.spilled[] = x.spilled
+            s.cells.freed[] = 1
+        else
+            cells_active(s) && rebuild_cells!(s)
+        end
+    else
+        refresh_bounds_and_cells!(s)
+    end
+    mv.pairs || refresh_pairs!(s)
+    if coupled_forces(s) && !mv.forces
+        invalidate_forces!(s)
+        fill!(s.force_cache.forces, 0.0)
+        fill!(s.force_cache.proposed, false)
+    end
+    return nothing
+end
+
+# Canonical configuration exchange between `s_a` and `s_b` (GPU-safe positional form): the moved
+# arrays change places, and each side settles with the scalars of the other, applying `limit_a` /
+# `limit_b` to an open worm when positive.
 function swap_configurations!(
         s_a::System, s_b::System,
         limit_a::Int = 0, limit_b::Int = 0, same_pot::Bool = false, same_int::Bool = false,
     )
-    swap_arrays!(s_a.r, s_b.r)
-    swap_arrays!(s_a.next, s_b.next)
-    swap_arrays!(s_a.prev, s_b.prev)
-    ca, cb = state_count(s_a.state), state_count(s_b.state)
-    ha, sa, ga, la = state_head(s_a.state), state_slice(s_a.state), state_gap(s_a.state), state_limit(s_a.state)
-    hb, sb, gb, lb = state_head(s_b.state), state_slice(s_b.state), state_gap(s_b.state), state_limit(s_b.state)
-    set_state_count!(s_a.state, cb)
-    set_state_count!(s_b.state, ca)
-    set_state_worm!(s_a.state, gb == 0 ? 0 : hb, gb == 0 ? 0 : sb, gb, gb == 0 ? 0 : (limit_a > 0 ? limit_a : lb))
-    set_state_worm!(s_b.state, ga == 0 ? 0 : ha, ga == 0 ? 0 : sa, ga, ga == 0 ? 0 : (limit_b > 0 ? limit_b : la))
-
-    if same_pot
-        swap_arrays!(s_a.pot, s_b.pot)
-    else
-        refresh_potential!(s_a)
-        refresh_potential!(s_b)
-    end
-
-    if pruned(s_a) && pruned(s_b)
-        swap_arrays!(s_a.radius, s_b.radius)
-        if cells_active(s_a) && cells_active(s_b) && s_a.cells.ncells == s_b.cells.ncells && length(s_a.cells.label) == length(s_b.cells.label)
-            swap_arrays!(s_a.cells.occupancy, s_b.cells.occupancy)
-            swap_arrays!(s_a.cells.label, s_b.cells.label)
-            swap_arrays!(s_a.cells.centre, s_b.cells.centre)
-            swap_arrays!(s_a.cells.radius, s_b.cells.radius)
-            swap_arrays!(s_a.cells.cell_radius, s_b.cells.cell_radius)
-            swap_arrays!(s_a.cells.cell, s_b.cells.cell)
-            swap_arrays!(s_a.cells.slot, s_b.cells.slot)
-            s_a.cells.max_radius[], s_b.cells.max_radius[] = s_b.cells.max_radius[], s_a.cells.max_radius[]
-            s_a.cells.spilled[], s_b.cells.spilled[] = s_b.cells.spilled[], s_a.cells.spilled[]
-            s_a.cells.freed[] = s_b.cells.freed[] = 1
-        else
-            cells_active(s_a) && rebuild_cells!(s_a)
-            cells_active(s_b) && rebuild_cells!(s_b)
-        end
-    else
-        refresh_bounds_and_cells!(s_a)
-        refresh_bounds_and_cells!(s_b)
-    end
-
-    if pair_cached(s_a) && pair_cached(s_b) && same_int
-        swap_arrays!(s_a.pairs, s_b.pairs)
-    else
-        refresh_pairs!(s_a)
-        refresh_pairs!(s_b)
-    end
-
-    if coupled_forces(s_a)
-        if same_pot && same_int
-            swap_arrays!(s_a.force_cache.forces, s_b.force_cache.forces)
-            swap_arrays!(s_a.force_cache.sums, s_b.force_cache.sums)
-            swap_arrays!(s_a.force_cache.stale, s_b.force_cache.stale)
-        else
-            invalidate_forces!(s_a)
-            fill!(s_a.force_cache.forces, 0.0)
-            fill!(s_a.force_cache.proposed, false)
-            invalidate_forces!(s_b)
-            fill!(s_b.force_cache.forces, 0.0)
-            fill!(s_b.force_cache.proposed, false)
-        end
-    end
+    mv = moved_caches(s_a, s_b, same_pot, same_int)
+    x_a, x_b = moved_scalars(s_a), moved_scalars(s_b)
+    foreach_moved_array(swap_arrays!, s_a, s_b, mv)
+    settle_received!(s_a, x_b, limit_a, mv)
+    settle_received!(s_b, x_a, limit_b, mv)
     return nothing
 end
 
@@ -2721,7 +2911,7 @@ function cross_pair_action_sum(s_eval::System, s_cfg::System)
         for q in (p + 1):n
             link_present(s_cfg, q, j) || continue
             q′, _ = successor(s_cfg, q, j)
-            u = if is_anisotropic(s_eval.interaction)
+            u = if is_anisotropic(s_eval.interaction) && has_bead_terms(s_eval.interaction)
                 g = bead_term_at(s_eval.interaction, view(s_cfg.r, :, j, p), view(s_cfg.r, :, j, q), s_eval.L)
                 g′ = bead_term_at(s_eval.interaction, view(s_cfg.r, :, j′, p′), view(s_cfg.r, :, j′, q′), s_eval.L)
                 slice_bead_pair_action(s_eval, g, g′, j)
@@ -2804,54 +2994,56 @@ function cross_weighted_force_sum(s_eval::System, s_cfg::System)
     return total
 end
 
-# Pair-action contribution u_a(X_b) + u_b(X_a) - u_a(X_a) - u_b(X_b) to the swap log ratio.
-# When both replicas wrap the same base interaction in `ScaledInteraction` at the same τ,
-# positive scales read the ratio directly from the cached pair sums without re-evaluating
-# `pair_action`, while a zero-scale ideal-gas rung skips its own zero cross sum and still
-# checks the interacting rung for hard-core overlaps.
-function pair_action_swap_delta(s_a::System, s_b::System)
-    u_a, u_b = s_a.interaction, s_b.interaction
-    if u_a isa ScaledInteraction && u_b isa ScaledInteraction &&
-            s_a.τ == s_b.τ && u_a.interaction == u_b.interaction
-        α_a, α_b = u_a.scale, u_b.scale
-        if α_a == 0.0 && α_b == 0.0
+# Pair-action contribution u_o(X_s) - u_s(X_s) of the configuration X of `s` to the swap log ratio
+# (`log_weight_ratio`). When both replicas wrap the same base interaction in `ScaledInteraction` at
+# the same τ, positive scales read it from the cached pair sum of `s` without evaluating `pair_action`,
+# a zero scale of `o` leaves -u_s(X_s), and a zero scale of `s` still checks the interacting rung `o`
+# for hard-core overlaps.
+function pair_action_ratio(s::System, o::System)
+    u_s, u_o = s.interaction, o.interaction
+    if u_s isa ScaledInteraction && u_o isa ScaledInteraction &&
+            s.τ == o.τ && u_s.interaction == u_o.interaction
+        α_s, α_o = u_s.scale, u_o.scale
+        if α_s == 0.0 && α_o == 0.0
             return 0.0
-        elseif α_a > 0.0 && α_b > 0.0
-            return (α_a / α_b - 1.0) * cached_pair_action_sum(s_b) +
-                (α_b / α_a - 1.0) * cached_pair_action_sum(s_a)
-        elseif α_a == 0.0
-            u_b_on_a = cross_pair_action_sum(s_b, s_a)
-            u_b_on_a == -Inf && return -Inf
-            return u_b_on_a - cached_pair_action_sum(s_b)
+        elseif α_s > 0.0 && α_o > 0.0
+            return (α_o / α_s - 1.0) * cached_pair_action_sum(s)
+        elseif α_o == 0.0
+            return -cached_pair_action_sum(s)
         else
-            u_ab = cross_pair_action_sum(s_a, s_b)
-            u_ab == -Inf && return -Inf
-            return u_ab - cached_pair_action_sum(s_a)
+            return cross_pair_action_sum(o, s)
         end
     end
-    u_ab = cross_pair_action_sum(s_a, s_b)
-    u_ab == -Inf && return -Inf
-    u_b_on_a = cross_pair_action_sum(s_b, s_a)
-    u_b_on_a == -Inf && return -Inf
-    return u_ab + u_b_on_a - cached_pair_action_sum(s_a) - cached_pair_action_sum(s_b)
+    u = cross_pair_action_sum(o, s)
+    u == -Inf && return -Inf
+    return u - cached_pair_action_sum(s)
 end
 
 """
-    log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true) -> Float64
+    log_weight_ratio(s::System, τ_new::Real) -> Float64
 
 The importance log-weight ratio ln[W(X; τ_new) / W(X; τ)] of the configuration X of `s` at
 fixed bead count, for [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref), from
 the caches of `s`: the incremental form of `log_weight(s; τ = τ_new) - log_weight(s)`
 ([`log_weight`](@ref)), which it is checked against. It excludes the τ dependence of the
-worm constant of an open worm, and with `include_norm = false` the normalisation of the links.
+worm constant of an open worm.
 The pair action is evaluated at `τ_new` by the interaction of `s`, which is prepared for the
-τ of `s`: a tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator) and the
-like) does not apply at another τ, and this function does not refuse it, since it also runs inside device
-kernels where an error cannot be thrown. `anneal!` and `Tempering` refuse such tables before they call it
-(`prepare_interaction`); a direct call has to do the same. GPU-safe positional form:
-it fuses the kinetic and uncached pair-action loops into one geometry pass per pair.
+τ of `s`. A tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator),
+the table of a [`PairPotentialInteraction`](@ref)) holds one τ, so the ratio at another τ throws an
+`ArgumentError` (the check of `prepare_interaction`), as does a `τ_new` that is not positive and finite.
 """
-function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
+function log_weight_ratio(s::System, τ_new::Real)
+    τ = Float64(τ_new)
+    0 < τ < Inf || throw(ArgumentError("τ_new must be positive and finite, got $τ_new"))
+    τ == s.τ || prepare_interaction(s.interaction, s.dim, τ, s.λ, s.L)
+    return cached_log_weight_ratio(s, τ, true)
+end
+
+# The ratio of `log_weight_ratio` from the caches, without the checks of its boundary, so that it runs inside device
+# kernels; `anneal!` and `Tempering` make those checks for every τ of their schedule before they call it. With
+# `include_norm = false` it leaves out the normalisation of the links. It fuses the kinetic and uncached pair-action
+# loops into one geometry pass per pair.
+function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
     τ_old = s.τ
     τ_new == τ_old && return 0.0
     n = nparticles(s)
@@ -2881,7 +3073,7 @@ function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
             for q in (p + 1):n
                 link_present(s, q, j) || continue
                 q′, _ = successor(s, q, j)
-                u_new, u_old = if is_anisotropic(U)
+                u_new, u_old = if is_anisotropic(U) && has_bead_terms(U)
                     g = bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
                     g′ = bead_term_at(U, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
                     (
@@ -2971,7 +3163,7 @@ function check_invariants(s::System)
             c.stale[j] && continue
             load_slice!(s, j)
             total = trial_force_sum(s)
-            tolerance = FORCE_CACHE_RTOL * max(force_term_scale(s), largest_scale)
+            tolerance = FORCE_CACHE_RTOL * max(force_term_scale(s), largest_scale, c.scales[j])
             abs(c.sums[j] - total) <= 2 * sqrt(nparticles(s) * max(total, c.sums[j])) * tolerance ||
                 error("cached force sum of slice $j is stale")
             for p in 1:nparticles(s), d in 1:s.dim

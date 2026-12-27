@@ -244,8 +244,8 @@ end
     other = run((640,); seed = 32)[3]
     @test sample_count(pool!(pool!(Density(s; nbins = 8), split[4]), other[4])) == 1_344
     # the samples of a system of seed 0 are its own, not those added by hand that another system takes over
-    zero = run((640,); seed = 0)[3]
-    @test_throws ArgumentError measure!(pair(32), m, zero; steps = 10, every = 10)
+    seed0 = run((640,); seed = 0)[3]
+    @test_throws ArgumentError measure!(pair(32), m, seed0; steps = 10, every = 10)
 end
 
 # An observable of a histogram and then an accumulator, as `pool!` walks it field by field.

@@ -1,8 +1,11 @@
+# pocl-kernels
 # GPU KernelEx tests for EventChainDisplace on workgroup-per-chain (lanes_per_chain = 4): stationarity and
 # invariants on 3D liquid He-4 (AzizPotential, ShiftedForce) and on the GrandCanonical worm with
-# EventChainDisplace and a CellList.
+# EventChainDisplace and a CellList, and the chain of HostLoop followed to rounding over a short horizon
+# (event_chain_workgroup.jl): He-4 parts within a few steps, its action evaluating `exp` on every link.
 using PathIntegralMonteCarlo, Test, KernelAbstractions
 using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
+include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
 
 @testset "EventChainDisplace on KernelEx: workgroup-per-chain (W = 4), He-4 and worm" begin
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
@@ -50,4 +53,15 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
         e1, ew = estimate(o_g1[k]), estimate(o_gw[k])
         @test abs(e1.mean - ew.mean) / hypot(e1.error, ew.error) < 3.5
     end
+end
+
+@testset "EventChainDisplace on KernelEx: workgroup-per-chain (W = 4) follows HostLoop to rounding, worm" begin
+    U_hc2 = PathIntegralMonteCarlo.prepare_interaction(
+        PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
+        2, 0.25, 0.5,
+    )
+    ens = GrandCanonical(0.8; capacity = 16)
+    worm_disks = () -> System(NoPotential(), U_hc2; dim = 2, N = 4, M = 4, β = 1.0, L = 6.0, ensemble = ens, seed = 605, cache_pairs = false)
+    m_g = s -> (EventChainDisplace(3.0; weight = 4), Reshape(2; weight = 2), OpenClose(2; weight = 2), AdvanceRecede(2; weight = 2), Swap(2; weight = 2))
+    @test agrees_with_host(worm_disks, m_g; lanes_per_chain = 4, thermalisation = 10, steps = 10)
 end

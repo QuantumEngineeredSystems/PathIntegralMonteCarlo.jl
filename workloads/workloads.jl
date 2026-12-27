@@ -3,6 +3,30 @@
 # Each workload returns a seeded system, its move tuple and its measurement tuple; every
 # exported potential, interaction, action, move and measurement appears in at least one of them.
 using PathIntegralMonteCarlo
+using PathIntegralMonteCarlo: BinningAccumulator, ChainLayout, generator, uniform
+
+# Two observables of the user's own, through the public `observe!`: one measured on the host on a batch executor (the
+# sum of the squared bead coordinates plus a uniform drawn from the generator it is handed), and one that declares
+# `kernel_observable` and is measured in the kernels (the number of particles), with its batched storage made of
+# public names.
+struct SquaredCoordinates
+    acc::BinningAccumulator{Vector{Float64}, Vector{Int}}
+end
+SquaredCoordinates() = SquaredCoordinates(BinningAccumulator())
+PathIntegralMonteCarlo.observe!(o::SquaredCoordinates, s::System) = (push!(o.acc, sum(abs2, positions(s)) + uniform(generator(s))); nothing)
+PathIntegralMonteCarlo.estimate(o::SquaredCoordinates) = estimate(o.acc)
+PathIntegralMonteCarlo.sample_count(o::SquaredCoordinates) = length(o.acc)
+
+struct ParticleCount{A <: BinningAccumulator}
+    acc::A
+end
+ParticleCount() = ParticleCount(BinningAccumulator())
+PathIntegralMonteCarlo.observe!(o::ParticleCount, s::System) = (push!(o.acc, Float64(nparticles(s))); nothing)
+PathIntegralMonteCarlo.estimate(o::ParticleCount) = estimate(o.acc)
+PathIntegralMonteCarlo.sample_count(o::ParticleCount) = length(o.acc)
+PathIntegralMonteCarlo.kernel_observable(::ParticleCount) = true
+PathIntegralMonteCarlo.batched(o::ParticleCount, layout::ChainLayout, R::Int) = ParticleCount(PathIntegralMonteCarlo.batched(o.acc, layout, R))
+PathIntegralMonteCarlo.chain_observable(o::ParticleCount, layout::ChainLayout, c::Int) = ParticleCount(PathIntegralMonteCarlo.chain_view(o.acc, layout, c))
 
 function trap_N1_M10(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L = 16.0, seed, initial_extent = 2.0)
@@ -47,6 +71,7 @@ function free_N4_M16(; seed::Integer = 1234)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 16), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
             DensityITCF(s; nmax = 2), DensityITCF(s, MomentumGrid(); nmax = 2), StructureFactor(s), Pressure(s), SpecificHeat(s),
+            SquaredCoordinates(), ParticleCount(),
         )
 end
 
@@ -410,16 +435,6 @@ function ewald_coulomb_trap_N3_M8(; seed::Integer = 1234)
         )
 end
 
-# The same for a dipolar interaction without a core, the one whose virial exists.
-function ewald_dipolar_trap_N3_M8(; seed::Integer = 1234)
-    U = EwaldDipolarInteraction(0.5; tol = 1.0e-8)
-    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0)
-    return s, (Displace(0.8), Reshape(4), Permute(4)), (
-            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s),
-            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
-        )
-end
-
 # Three-dimensional aligned dipolar bosons with Ewald summation and a repulsive core.
 function ewald_dipolar_N4_M8(; seed::Integer = 1234)
     U = EwaldDipolarInteraction(0.5; rcore = 0.4, tol = 1.0e-8)
@@ -466,7 +481,7 @@ end
 
 # A sum of interactions is one interaction type (docs/derivations.md §36): an exact contact propagator with a
 # finite-range pair potential, whose link weight is the contact factor times the pair-potential action, under the
-# primitive action with the virial estimators and the parameter derivative of the common strength.
+# primitive action with the virial estimators and the parameter derivatives of the common strength and of one term.
 function sum_contact_tabulated_N4_M10(; seed::Integer = 1234)
     r = collect(range(0.4, 3.0; length = 40))
     V = PrimitivePairInteraction(TabulatedPairPotential(r, 2.0 .* exp.(-3.0 .* r)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
@@ -474,17 +489,33 @@ function sum_contact_tabulated_N4_M10(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 2.0, L = 16.0, λ = 0.5, seed, initial_extent = 2.0)
     return s, (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
-            FreeEnergyDerivative(s; parameter = Parameter.Interaction),
+            FreeEnergyDerivative(s; parameter = Parameter.Interaction), FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(2)),
         )
 end
 
 # Two pair potentials under the fourth-order action with the worm moves: the force term is built from the
-# summed gradient, whose square has the cross terms of the two potentials.
+# summed gradient, whose square has the cross terms of the two potentials, and so has the derivative with respect to
+# the scale of one term.
 function sum_takahashi_worm_N3_M8(; seed::Integer = 1234)
     U = InteractionSum(HarmonicInteraction(0.6), ScaledInteraction(HarmonicInteraction(0.5), 0.8))
     s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.0, L = 16.0, seed, initial_extent = 2.0, action = TakahashiImada())
     moves = (Displace(1.0), Reshape(4), Permute(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
-    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves))
+    return s, moves, (
+            ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves),
+            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(2)),
+        )
+end
+
+# An anisotropic term next to a term without bead terms under the fourth-order action: every link of the sum carries the
+# separation vectors of its ends for the Coulomb term and the distances for the harmonic one (docs/derivations.md §36),
+# and the virials take the Hessian tensor of the sum (§30.5).
+function takahashi_sum_ewald_harmonic_trap_N3_M8(; seed::Integer = 1234)
+    U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-8), HarmonicInteraction(0.3))
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0, action = TakahashiImada())
+    return s, (Displace(0.8), MultiTryDisplace(0.8; trials = 3), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s),
+            ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(1)),
+        )
 end
 
 # Every interaction the package exports, in each dimension where its pair action takes its own
@@ -538,8 +569,8 @@ const WORKLOADS = (;
     grand_canonical_lattice_N2_M8, lieb_liniger_N4_M16, tonks_N4_M16, hard_rods_N4_M16, calogero_N4_M16, inverse_square_N3_M8,
     helium_N4_M20, helium_trap_N3_M8, primitive_pair_trap_N3_M8, helium_primitive_N64_M50, hard_spheres_N8_M12, ring_lattice_N20_M40, grand_canonical_contact_N4_M10,
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
-    scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, ewald_dipolar_trap_N3_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
-    sum_contact_tabulated_N4_M10, sum_takahashi_worm_N3_M8,
+    scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
+    sum_contact_tabulated_N4_M10, sum_takahashi_worm_N3_M8, takahashi_sum_ewald_harmonic_trap_N3_M8,
 )
 
 """A workload after `steps` thermalisation steps."""

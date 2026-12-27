@@ -13,7 +13,10 @@ abstract type AbstractAction end
     Primitive()
 
 The primitive action: every bead carries the weight exp(-τV(x)). Energies and all other
-observables have an error of order τ². The default of a [`System`](@ref).
+observables have an error of order τ². The default of a [`System`](@ref). It has no force term,
+so an interaction with an attractive channel that nothing else bounds
+([`has_unbounded_attraction`](@ref PathIntegralMonteCarlo.has_unbounded_attraction), such as aligned dipoles without a
+core) is refused: the weight exp(-τU) of a collapsing pair is not normalisable (docs/derivations.md §17).
 """
 struct Primitive <: AbstractAction end
 
@@ -118,7 +121,12 @@ energies and the parameter derivatives) read these and nothing else of the actio
 Throw an `ArgumentError` when `action` is not defined for the potential `V`, the
 interaction `U`, the bead count `M` and the ensemble. Called by the [`System`](@ref) constructor.
 """
-check_action(::Primitive, ::AbstractPotential, ::AbstractInteraction, ::Int, _) = nothing
+function check_action(::Primitive, ::AbstractPotential, U::AbstractInteraction, ::Int, _)
+    # no slice carries a force term, so nothing bounds an attractive channel of the pair potential
+    has_unbounded_attraction(U) &&
+        throw(ArgumentError("Primitive has no force term, which does not bound the attractive channel of $(typeof(U).name.name) (PathIntegralMonteCarlo.has_unbounded_attraction): the weight of a pair that collapses is not normalisable; choose TakahashiImada, or Chin with 0 < α < 1"))
+    return nothing
+end
 function check_action(a::Chin, V::AbstractPotential, U::AbstractInteraction, M::Int, _)
     iseven(M) || throw(ArgumentError("Chin alternates its slices and needs an even bead count M, got $M"))
     has_gradient(V) || throw(ArgumentError("Chin needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"))

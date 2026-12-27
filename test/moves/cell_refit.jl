@@ -24,7 +24,7 @@ end
 @testset "Spilled worldlines are placed again after the step that spilled them" begin
     spilled_steps = 0
     for moves in ((EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 2)), (Displace(0.8; weight = 8), Reshape(2; weight = 2)))
-        s, reader = make(402), make(402)
+        s, reader = make(400), make(400)
         thermalise!(s, moves; steps = 3_000)
         agree = valid = 0
         for _ in 1:600
