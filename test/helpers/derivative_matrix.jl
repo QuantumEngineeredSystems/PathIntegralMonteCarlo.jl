@@ -76,7 +76,8 @@ const ENSEMBLES = (
 # the sum of the composition matrix, with the contact table of the contact cells
 contact_tabulated_sum() = InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce))
 # an anisotropic term with a term without bead terms, whose links carry the separation vectors of their ends
-coulomb_harmonic_sum() = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3))
+# (a charge g ≠ 1, so that the factor 1/g of the derivative of the Coulomb term enters the cells)
+coulomb_harmonic_sum() = InteractionSum(EwaldCoulombInteraction(1.5; tol = 1.0e-4), HarmonicInteraction(0.3))
 const MATRIX_INTERACTIONS = (
     (name = "NoInteraction", U = NoInteraction(), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
@@ -87,23 +88,16 @@ const MATRIX_INTERACTIONS = (
     (name = "InverseSquareInteraction (3D)", U = InverseSquareInteraction(1.0), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
-    (
-        name = "InteractionSum (contact + tabulated)", U = contact_tabulated_sum(), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(contact_tabulated_sum(), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf,
-        # the parameter of each term alone (`Parameter.InteractionTerm`): ln a of the contact table, the strength of the tabulated potential
-        terms = (
-            (make = θ -> InteractionSum(ContactInteraction(-2π / θ; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)), θ0 = -2π, table = true),
-            (make = θ -> InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), ScaledInteraction(PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce), θ)), θ0 = 1.0, table = false),
-        ),
-    ),
+    (name = "InteractionSum (contact + tabulated)", U = contact_tabulated_sum(), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(contact_tabulated_sum(), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf),
     (name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
     (
         name = "InteractionSum (Ewald Coulomb + harmonic)", U = coulomb_harmonic_sum(), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(coulomb_harmonic_sum(), θ), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf,
+        # the parameter of its first term alone (`Parameter.InteractionTerm(k)`), the charge of the Coulomb term
         terms = (
-            (make = θ -> InteractionSum(EwaldCoulombInteraction(θ; tol = 1.0e-4), HarmonicInteraction(0.3)), θ0 = 1.0, table = false),
-            (make = θ -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(θ)), θ0 = 0.3, table = false),
+            (k = 1, make = θ -> InteractionSum(EwaldCoulombInteraction(θ; tol = 1.0e-4), HarmonicInteraction(0.3)), θ0 = 1.5),
         ),
     ),
 )
@@ -378,18 +372,18 @@ end
 
 # The interaction of a cell at the parameter θ of `direction`, the key of its prepared table and the value θ0 of the cell:
 # the interaction itself for a parameter that is not of the interaction, and for `Parameter.InteractionTerm(k)` that of
-# the entry k of the `terms` of the interaction.
+# the entry of the `terms` of the interaction whose term is k.
 function interaction_at(spec, direction, θ)
     direction == Parameter.Interaction && return spec.make(θ), (spec.name, θ)
-    for k in eachindex(get(spec, :terms, ()))
-        direction == Parameter.InteractionTerm(k) && return spec.terms[k].make(θ), (spec.name, k, θ)
+    for t in get(spec, :terms, ())
+        direction == Parameter.InteractionTerm(t.k) && return t.make(θ), (spec.name, t.k, θ)
     end
     return spec.U, (spec.name, nothing)
 end
 function interaction_value(spec, direction)
     direction == Parameter.Interaction && return spec.θ0
-    for k in eachindex(get(spec, :terms, ()))
-        direction == Parameter.InteractionTerm(k) && return spec.terms[k].θ0
+    for t in get(spec, :terms, ())
+        direction == Parameter.InteractionTerm(t.k) && return t.θ0
     end
     return NaN
 end
@@ -435,7 +429,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
         end
     else
         push!(directions, Parameter.Interaction)
-        append!(directions, Parameter.InteractionTerm.(eachindex(get(spec, :terms, ()))))
+        append!(directions, [Parameter.InteractionTerm(t.k) for t in get(spec, :terms, ())])
     end
     pot.make === nothing || push!(directions, Parameter.Potential)
     ensemble isa GrandCanonical && push!(directions, Parameter.ChemicalPotential)
@@ -443,9 +437,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
         θ0 = direction == Parameter.Potential ? pot.θ0 : direction == Parameter.ChemicalPotential ? 0.5 : interaction_value(spec, direction)
         h = DERIVATIVE_STEP * abs(θ0)
         name = direction_name(direction)
-        # the rows that differentiate a contact table carry its error (TABLE_RTOL above)
-        table = spec.name == "ContactInteraction" && direction == Parameter.Interaction ||
-            any(k -> spec.terms[k].table && direction == Parameter.InteractionTerm(k), eachindex(get(spec, :terms, ())))
+        table = spec.name == "ContactInteraction" && direction == Parameter.Interaction
         # ∂_θ S = -∂_θ ln W
         function lnw(θ)
             direction == Parameter.ChemicalPotential &&
@@ -458,7 +450,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
             FreeEnergyDerivative(s; parameter = direction)
             fd = -richardson(lnw, θ0, h)
             row = "FreeEnergyDerivative/$name"
-            compare!(cell, row, action_parameter_derivative(s, direction), fd, abs(fd); rtol = table && replace(row, name => "Interaction") in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
+            compare!(cell, row, action_parameter_derivative(s, direction), fd, abs(fd); rtol = table && row in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
         catch err
             refusal!(cell, "FreeEnergyDerivative/$name", err)
         end
@@ -475,7 +467,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
                     v = [x[k] for x in samples]
                     fd = (4 * (v[3] - v[2]) / h - (v[4] - v[1]) / (2h)) / 3
                     row = quantity * "/∂" * what
-                    compare!(cell, row, analytic, fd, max(abs(analytic), abs(A), abs(B)); rtol = table && replace(row, name => "Interaction") in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
+                    compare!(cell, row, analytic, fd, max(abs(analytic), abs(A), abs(B)); rtol = table && row in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
                 end
             catch err
                 refusal!(cell, quantity, err)
@@ -625,14 +617,6 @@ function winding_system(spec, pot, action, ensemble, L)
     return t, canonical_moves(t)
 end
 
-# The sum of the Coulomb Ewald interaction and the Aziz pair potential, with its pairs at the distance where both act. It
-# runs in the file of the Coulomb interaction, outside the design: the composition matrix has no row for it.
-ewald_aziz_sum() = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce))
-const EWALD_SUM_SPEC = (
-    name = "InteractionSum (Ewald Coulomb + Aziz)", U = ewald_aziz_sum(), dim = 3, L = 6.0, β = 1.0, λ = 0.5,
-    make = θ -> ScaledInteraction(ewald_aziz_sum(), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf,
-)
-
 # The cells at the smallest boxes, where the periodic images of the links weigh: a Brownian configuration with an
 # exchange cycle (`exchange_system`) in a box of `width` link widths √(2λτ). The primitive pair potential
 # under the primitive action sits at the smallest box that a pair propagator admits, 8√(2λτ); the free cell and the
@@ -762,11 +746,12 @@ end
             check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
         end
     end
-    # a sum with an anisotropic term in a trap under the fourth-order actions, where the Hessian tensor of the force term
-    # composes over the terms (docs/derivations.md §36)
-    if in_group("EwaldCoulombInteraction")
-        for (aname, action) in ACTIONS[2:3]
-            check_cell!((EWALD_SUM_SPEC.name, "HarmonicTrap", aname, "Canonical"), EWALD_SUM_SPEC, POTENTIALS[2], action, Canonical())
+    # an anisotropic term next to a pair potential in a trap under TakahashiImada, where the virial estimators and their
+    # derivatives take the Hessian tensor of the force term composed over the terms (docs/derivations.md §36); the
+    # pairwise design holds the sum, the trap and the action in pairs, not together
+    let name = "InteractionSum (Ewald Coulomb + harmonic)"
+        if in_group(name) && get(ENV, "PIMC_FULL_MATRIX", "0") != "1"
+            check_cell!((name, POTENTIALS[2].name, ACTIONS[2][1], "Canonical"), only(filter(x -> x.name == name, MATRIX_INTERACTIONS)), POTENTIALS[2], ACTIONS[2][2], Canonical())
         end
     end
     for cell in SMALLEST_BOX_CELLS

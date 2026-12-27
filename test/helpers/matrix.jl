@@ -118,6 +118,8 @@ const MOVES = (
 # The estimators of the G sector take the moves.
 per_particle(T, s::System, c; kwargs...) = T(s; kwargs...)
 per_particle(T, f::SystemFacts, c; kwargs...) = T(f, per_particle_accumulator(c.ensemble); kwargs...)
+# whether the cells of the observable `O` take the interaction named `name` (every interaction unless `O.interactions` says)
+applies(O, name) = get(O, :interactions, _ -> true)(name)
 const OBSERVABLES = (
     (name = "ThermodynamicEnergy", make = (s, m, c) -> ThermodynamicEnergy(s)),
     (name = "VirialEnergy", make = (s, m, c) -> VirialEnergy(s)),
@@ -144,8 +146,9 @@ const OBSERVABLES = (
     (name = "RegionDensityMatrix (shells)", make = (s, m, c) -> RegionDensityMatrix(s, m, [Shell(zeros(c.dim); rmax = 1.0)])),
     (name = "RegionDensityMatrix (oscillator)", make = (s, m, c) -> RegionDensityMatrix(s, m, OscillatorBasis(; length = 1.0, nmax = 2))),
     (name = "FreeEnergyDerivative (interaction)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Interaction)),
-    # the first term of every interaction: the interaction itself, the first term of a sum
-    (name = "FreeEnergyDerivative (interaction term)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(1))),
+    # the first term of a sum; on an interaction that is not a sum the term is the interaction, the path of
+    # `Parameter.Interaction`, so the cells take the sums alone (`applies`)
+    (name = "FreeEnergyDerivative (interaction term)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(1)), interactions = startswith("InteractionSum")),
     (name = "FreeEnergyDerivative (potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Potential)),
     (name = "FreeEnergyDerivative (chemical potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.ChemicalPotential)),
     (name = "ParameterDerivative (interaction)", make = (s, m, c) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)),
@@ -738,7 +741,7 @@ function observable_cells()
     # the members of a class that a cell can take, those of a system that a move cell steps first (its compile is paid)
     function members(o, c, v, a, e)
         V, A, E = POTENTIALS[v].name, ACTIONS[a].name, ENSEMBLES[e].name
-        m = [i for i in classes[c] if (i, V) in SYSTEM_SET && (i, V, A, E) in built && declared_row(DECLARED_OBSERVABLES, observable_key(o, i, V, a, e)) === nothing]
+        m = [i for i in classes[c] if applies(OBSERVABLES[o], i) && (i, V) in SYSTEM_SET && (i, V, A, E) in built && declared_row(DECLARED_OBSERVABLES, observable_key(o, i, V, a, e)) === nothing]
         shared = filter(i -> (i, V, A, E) in stepped, m)
         return isempty(shared) ? m : shared
     end

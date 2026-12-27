@@ -70,6 +70,8 @@ const ENUM_USES = (
     Sector = Set(["Z", "G"]),
     QueryKind = Set(["Near", "Partner", "Slab", "Pairs"]),
     Centre = Set(["Origin", "Centroids"]),
+    # `Parameter.Kind`, the kind of a `Parameter.T`
+    ParameterKind = Set(["Interaction", "Potential", "ChemicalPotential"]),
 )
 
 @testset "every exported type is covered" begin
@@ -174,9 +176,12 @@ end
 
 @testset "the enumerations are used" begin
     for (name, used) in pairs(ENUM_USES)
-        m = getfield(P, name)
+        m = name == :ParameterKind ? P.Parameter.Kind : getfield(P, name)
         @test Set(string.(instances(m.T))) == used
     end
+    # every kind of parameter is a value the observable axis takes
+    @test Set(string(p.kind) for p in (Parameter.Interaction, Parameter.InteractionTerm(1), Parameter.Potential, Parameter.ChemicalPotential)) ==
+        ENUM_USES.ParameterKind
     cutoffs = Set(string(I.cutoff) for I in INTERACTIONS if haskey(I, :cutoff))
     @test cutoffs == ENUM_USES.CutoffMode
 end
@@ -232,7 +237,7 @@ end
     built = constructible()
     live_obs = [
         t for t in Iterators.product(1:length(OBSERVABLES), 1:length(INTERACTIONS), 1:length(POTENTIALS), 1:length(ACTIONS), 1:length(ENSEMBLES)) if
-            (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name) in built &&
+            (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name) in built && applies(OBSERVABLES[t[1]], INTERACTIONS[t[2]].name) &&
             declared_row(DECLARED_OBSERVABLES, (OBSERVABLES[t[1]].name, INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name)) === nothing
     ]
     # the cells that run hold every pair of members that a live cell holds

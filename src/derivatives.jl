@@ -34,9 +34,16 @@ module Parameter
     using EnumX: @enumx
     # the kind of parameter; `T` adds the term of the interaction, 0 for the whole of it
     @enumx Kind Interaction Potential ChemicalPotential
+    # a term (≥ 1) only for the interaction; the potential and the chemical potential have term 0
     struct T
         kind::Kind.T
         term::Int
+        function T(kind::Kind.T, term::Integer)
+            term >= 0 || throw(ArgumentError("a parameter term is ≥ 0 (0 for the whole interaction), got $term"))
+            kind == Kind.Interaction || term == 0 ||
+                throw(ArgumentError("only Parameter.Interaction has terms; $kind has term 0, got $term"))
+            return new(kind, Int(term))
+        end
     end
     const Interaction = T(Kind.Interaction, 0)
     const Potential = T(Kind.Potential, 0)
@@ -56,10 +63,17 @@ is_interaction(parameter::Parameter.T) = parameter.kind == Parameter.Kind.Intera
 
 # `f(D)` with D the interaction whose parameter `term` of `Parameter.T` is: `U` itself for 0, its term `term` otherwise.
 # The terms are a tuple of concrete types, unrolled here, so that `f` is compiled for each and the call is inferred.
-@inline with_differentiated(f::F, U::AbstractInteraction, term::Int) where {F} =
-    term == 0 ? f(U) : with_term(f, interaction_terms(U), term)
-@inline with_term(f::F, t::Tuple{Any}, ::Int) where {F} = f(first(t))
+# A term beyond the terms of `U` is refused: every public entry that takes a `Parameter.T` reaches the interaction here.
+@inline function with_differentiated(f::F, U::AbstractInteraction, term::Int) where {F}
+    term == 0 && return f(U)
+    terms = interaction_terms(U)
+    term <= length(terms) || throw_missing_term(term, length(terms))
+    return with_term(f, terms, term)
+end
 @inline with_term(f::F, t::Tuple, k::Int) where {F} = k == 1 ? f(first(t)) : with_term(f, Base.tail(t), k - 1)
+with_term(::F, ::Tuple{}, k::Int) where {F} = throw_missing_term(k, 0)
+@noinline throw_missing_term(term::Int, n::Int) =
+    throw(ArgumentError("Parameter.InteractionTerm($term) names a term the interaction does not have: it has $n term(s)"))
 
 # ---------------------------------------------------------------------------------------------
 # Action and thermodynamic-energy parameter derivatives (exact at finite M)
@@ -295,9 +309,9 @@ the current closed configuration of `s` with respect to `parameter`. Zero-alloca
 hot path. See [`FreeEnergyDerivative`](@ref) and [`ParameterDerivative`](@ref).
 """
 function action_parameter_derivative(s::System, parameter::Parameter.T)
-    if parameter == Parameter.ChemicalPotential
+    if parameter.kind == Parameter.Kind.ChemicalPotential
         return -s.β * Float64(nparticles(s))
-    elseif parameter == Parameter.Potential
+    elseif parameter.kind == Parameter.Kind.Potential
         pot_part, force_part = potential_action_derivative_parts(s)
         return s.τ * pot_part + s.τ^3 * s.λ * force_part
     else # Parameter.Interaction, of the whole or of one term
@@ -312,9 +326,9 @@ end
 
 # Exact finite-M explicit derivative ∂_θ E_th(X; θ) = (1/M) ∂_τ (∂_θ S(X; θ)).
 function thermodynamic_energy_parameter_derivative(s::System, parameter::Parameter.T)
-    if parameter == Parameter.ChemicalPotential
+    if parameter.kind == Parameter.Kind.ChemicalPotential
         return 0.0
-    elseif parameter == Parameter.Potential
+    elseif parameter.kind == Parameter.Kind.Potential
         pot_part, force_part = potential_action_derivative_parts(s)
         return (pot_part + 3.0 * s.τ^2 * s.λ * force_part) / s.M
     else # Parameter.Interaction, of the whole or of one term
@@ -328,9 +342,9 @@ function thermodynamic_energy_parameter_derivative(s::System, parameter::Paramet
 end
 
 function check_parameter_support(f::SystemFacts, parameter::Parameter.T)
-    if parameter == Parameter.ChemicalPotential
+    if parameter.kind == Parameter.Kind.ChemicalPotential
         f.canonical && throw(ArgumentError("Parameter.ChemicalPotential requires the GrandCanonical ensemble"))
-    elseif parameter == Parameter.Potential
+    elseif parameter.kind == Parameter.Kind.Potential
         f.potential_parameter_derivative || throw(ArgumentError("potential $(f.potential_type) does not implement has_parameter_derivative"))
     else # Parameter.Interaction, of the whole or of one term
         k = parameter.term
@@ -577,11 +591,11 @@ function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::
 end
 
 function virial_energy_parameter_derivative(s::System, parameter::Parameter.T)
-    parameter == Parameter.ChemicalPotential && return 0.0
+    parameter.kind == Parameter.Kind.ChemicalPotential && return 0.0
     n, M, dim = nparticles(s), s.M, s.dim
     n == 0 && return 0.0
     total = 0.0
-    if parameter == Parameter.Potential
+    if parameter.kind == Parameter.Kind.Potential
         if s.action isa Primitive
             dg = s.work.gradient
             @inbounds for j in 1:M, p in 1:n # bounds: p ∈ 1:n ≤ capacity, j ∈ 1:M, a ∈ 1:dim
@@ -794,12 +808,12 @@ end
 # displacements populated by `centroid_virial_energy`. The slice weights (c_j, d_j) of the action
 # are the only place that the action enters (docs/derivations.md §23.1).
 function centroid_virial_energy_parameter_derivative(delta::AbstractArray{Float64, 3}, s::System, parameter::Parameter.T)
-    parameter == Parameter.ChemicalPotential && return 0.0
+    parameter.kind == Parameter.Kind.ChemicalPotential && return 0.0
     n, M, dim = nparticles(s), s.M, s.dim
     n == 0 && return 0.0
     checkbounds(delta, 1:dim, 1:M, 1:n)
     total = 0.0
-    if parameter == Parameter.Potential
+    if parameter.kind == Parameter.Kind.Potential
         dg = s.work.gradient
         dF = s.work.slice
         g = view(dF, :, 1)   # the gradient itself, where the bead term needs it (not with coupled forces)
@@ -872,7 +886,7 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
     denom = Float64(M * n * (n - 1) ÷ 2)
     n >= 2 || return (0.0, denom, 0.0, 0.0)
     total, dtotal = 0.0, 0.0
-    if s.action isa Primitive || parameter == Parameter.ChemicalPotential
+    if s.action isa Primitive || parameter.kind == Parameter.Kind.ChemicalPotential
         rr_buf = s.work.pair_rr
         @inbounds for j in 1:M # bounds: j ∈ 1:M, p, q ∈ 1:n ≤ capacity
             x = observed_slice(s, j)
@@ -896,7 +910,7 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
         shift_factor = (2 * d / c) * s.τ^2 * s.λ
         x̃ = observed_slice(s, j)
         # Compute ∂_θ F_{p,j} for all p ∈ 1:n on slice j into dF (when coupled) or on the fly
-        if parameter == Parameter.Potential
+        if parameter.kind == Parameter.Kind.Potential
             if coupled_forces(s)
                 for p in 1:n
                     potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
@@ -989,7 +1003,7 @@ function rotational_shifted_derivative(s::System, parameter::Parameter.T)
         d == 0.0 && continue
         shift = (2d / c) * s.τ^2 * s.λ
         x̃ = observed_slice(s, j)
-        if parameter == Parameter.Potential
+        if parameter.kind == Parameter.Kind.Potential
             @inbounds for p in 1:n # bounds: coordinates 1:2 of the System arrays checked at entry (`checkbounds(s.r, 1:2, :, :)`); p ∈ 1:n = 1:N under the System shape invariant
                 potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
                 total += c * shift * (x̃[1, p] * dg[1] + x̃[2, p] * dg[2])

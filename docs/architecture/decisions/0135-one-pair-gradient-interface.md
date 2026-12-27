@@ -64,6 +64,6 @@ The virial estimators under a fourth-order action read the Hessian tensor of an 
 
 ## Consequences
 
-Closed cells that remain: `VirialEnergy` for any anisotropic interaction (no anisotropic virial
-interface), `CheckerboardEx` (Primitive, finite
-range, isotropic only), and `EwaldDipolar` with `rcore > 0`.
+`VirialEnergy` and `CentroidVirialEnergy` of an anisotropic interaction take its pair virial under the primitive
+action and the Hessian tensor under the fourth-order actions (ADR 0149). Closed cells that remain: `CheckerboardEx`
+(Primitive, finite range, isotropic only), and `EwaldDipolar` with `rcore > 0`.
