@@ -74,7 +74,7 @@ const INTERACTIONS = (
     (
         # an exact propagator and a pair potential, each reading a link in its own convention
         name = "InteractionSum (contact + tabulated)",
-        make = () -> InteractionSum(ContactInteraction(1.0; rmax = 1.2, ngrid = 8), PrimitivePairInteraction(TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        make = () -> InteractionSum(ContactInteraction(1.0; rmax = 2.4, ngrid = 24), PrimitivePairInteraction(TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
         dim = 2, V = "HarmonicTrap", L = 12.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.ShiftedForce,
     ),
     (
@@ -268,7 +268,7 @@ const DECLARED_OBSERVABLES = (
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ((VIRIALS..., CENTROIDS...), ANISOTROPIC, "*", ("TakahashiImada", "Chin"), "*"), message = "anisotropic pair potential", why = debt(324, "item 1: the Hessian of the pair potential in the virial of the fourth-order actions")),
-    (cell = ((VIRIALS..., CENTROIDS...), ("ContactInteraction", SUMS...), "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff, and a sum takes the jump of its worst term: #330")),
+    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff: #330")),
     (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
     (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
@@ -903,10 +903,13 @@ const SUM_LINK_CONFIGURATIONS = (
     (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6]),
     (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, -4.0, -2.6, -1.2, 0.4]),
 )
-function checkerboard_sum_energies()
-    key = ("InteractionSum (contact + tabulated)", "NoPotential", "Primitive", "Canonical")
-    # the bead passes alone, so that the two worldlines keep their arrangement between the samples
-    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 0)
+#
+# The same comparison holds for the centroid virial, whose fold reads every term of the sum in its own form
+# (`centroid_pair_virial`), on the checkerboard and in the workgroup kernel of the KernelAbstractions CPU backend, and
+# under Chin, whose slice weight cⱼ multiplies the pair-potential term alone. The contact table of the member reaches
+# 2.4, so that the link of the second configuration lies inside both ranges. Returns the pairs (executor, host).
+function sum_link_values(ex, O; action = "Primitive")
+    key = ("InteractionSum (contact + tabulated)", "NoPotential", action, "Canonical")
     out = NTuple{2, Float64}[]
     for conf in SUM_LINK_CONFIGURATIONS
         s = executor_system(key; N = 2)
@@ -915,11 +918,11 @@ function checkerboard_sum_energies()
         x[1, :, 1] .= conf.a
         x[1, :, 2] .= conf.b
         copy_configuration!(r[1], x, [1, 2])
-        E = ThermodynamicEnergy(r[1])
+        E = O(r[1])
         host = 0.0
         for _ in 1:2
             measure!(r, (E,); steps = 1, every = 1, executor = ex)
-            H = ThermodynamicEnergy(r[1])
+            H = O(r[1])
             observe!(H, r[1])
             observe!(H, r[1])
             host += estimate(H).mean / 2
@@ -928,6 +931,9 @@ function checkerboard_sum_energies()
     end
     return out
 end
+
+# the bead passes of the checkerboard alone, so that the two worldlines keep their arrangement between the samples
+checkerboard_beads() = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 0)
 
 # ---- run-level machinery ----------------------------------------------------------------------
 
