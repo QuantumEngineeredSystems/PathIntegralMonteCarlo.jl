@@ -52,7 +52,9 @@ trim: ## Record the public calls of test/trim/public_calls.jl and compile them w
 # the precompile workload is checked by the Juliac job (make trim-exe), not by this gate
 	mkdir -p $(TRIMTRACE_ENV)
 	printf '[PathIntegralMonteCarlo]\nprecompile_workload = false\n' > $(TRIMTRACE_ENV)/LocalPreferences.toml
-	$(JULIA) --project=$(TRIMTRACE_ENV) -e 'using Pkg; Pkg.add(name="TrimTrace", version="$(TRIMTRACE_VERSION)"); Pkg.develop(path=".")'
+# one CPU target for the environment and the gate: images precompiled for another target are
+# not loadable by the gate, and a dependency cannot be recompiled from inside a precompilation
+	JULIA_CPU_TARGET=generic $(JULIA) --project=$(TRIMTRACE_ENV) -e 'using Pkg; Pkg.add(name="TrimTrace", version="$(TRIMTRACE_VERSION)"); Pkg.develop(path="."); Pkg.precompile()'
 	JULIA_CPU_TARGET=generic $(JULIA) --project=$(TRIMTRACE_ENV) test/trim/gate.jl
 
 trim-exe: ## Build examples/trim/main.jl with juliac --trim=safe and run it
