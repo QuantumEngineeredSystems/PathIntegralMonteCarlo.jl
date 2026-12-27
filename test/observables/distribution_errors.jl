@@ -187,10 +187,11 @@ end
     end
     @test !any(seed -> estimate(tilting(seed)).plateau, 1:4)
     # one point fluctuating about a large mean, an AR(1) series of τ = 100 on 10¹²: its projections are kept by the
-    # rounding of their sums, not dropped as a fraction of the mean, so the floor fails as it does without the offset
-    function offset_series(offset, stream)
+    # rounding of their sums, not dropped as a fraction of the mean, so the floor fails as it does without the offset,
+    # and white noise on the same mean passes, tested by its projections
+    function offset_series(offset, stream; τ = 100)
         h, rng = HistogramAccumulator(1; stream), Xoshiro(stream)
-        a, x = 1 - 1 / 100, randn(rng)
+        a, x = 1 - 1 / τ, randn(rng)
         for t in 1:20_000
             x = a * x + sqrt(1 - a^2) * randn(rng)
             add_numerator!(h, 1, offset + x)
@@ -201,6 +202,7 @@ end
     end
     far, near = estimate(offset_series(1.0e12, 60)), estimate(offset_series(0.0, 60))
     @test !far.plateau && !near.plateau && isapprox(far.slow_excess, near.slow_excess; rtol = 1.0e-2)
+    @test estimate(offset_series(1.0e12, 61; τ = 1)).plateau
     # eight chains stuck at offsets of 12 standard errors along a direction that every projection is blind to: the F test of
     # the scatter of the point means fails, where the blocks, added across the chains, and the drift tests see nothing
     w = [0, -1, 2, 0, -2, 1, 0, 0]

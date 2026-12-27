@@ -221,6 +221,43 @@ end
     @test isequal(estimate(one[1]), estimate(three[1]))
 end
 
+# Two systems that measure into the same observables in turn are two chains, each call going on with the chain of its
+# system: the histogram and its projections take that chain first, and the read samples follow its sample count, so the
+# points and the projections hold what the two chains measured apart and pooled hold. Calls of 64 samples, the stride of
+# the reads of an 8-point histogram, switch chains where a read is due. The blocks of the points of one observable follow
+# the calls in time, so its errors are not those of the pool.
+@testset "Systems that measure in turn are a chain each" begin
+    # each system with moves of its own, whose step sizes its thermalisation tunes
+    function systems()
+        runs = map(seed -> (pair(seed), (Displace(1.0), Reshape(5), Permute(5))), (31, 32))
+        foreach(((s, m),) -> thermalise!(s, m; steps = 2_000), runs)
+        return runs
+    end
+    measured!((s, m), x, steps) = measure!(s, m, (x,); steps, every = 10)
+    (a, b), (a1, b1) = systems(), systems()
+    o, oa, ob = Density(a[1]; nbins = 8), Density(a[1]; nbins = 8), Density(a[1]; nbins = 8)
+    for _ in 1:200
+        foreach(((r, x),) -> measured!(r, x, 640), ((a, o), (b, o), (a1, oa), (b1, ob)))
+    end
+    h, h1 = distribution(o), distribution(pool!(oa, ob))
+    @test h.mean ≈ h1.mean rtol = 1.0e-12
+    @test h.slow_excess ≈ h1.slow_excess rtol = 1.0e-10
+    @test h.chains == h1.chains && h.plateau == h1.plateau
+    # a pool into an empty observable takes the first chain of the source that has samples, here not the first, and the
+    # samples added to it next are read as that chain reads them without the pool
+    (a, b), (a1, _) = systems(), systems()
+    o, once = Density(a[1]; nbins = 8), Density(a[1]; nbins = 8)
+    measured!(a, o, 1_000)
+    measured!(b, o, 0)
+    p = pool!(Density(a[1]; nbins = 8), o)
+    measured!(a, p, 63_000)
+    foreach(steps -> measured!(a1, once, steps), (1_000, 63_000))
+    h, h1 = distribution(p), distribution(once)
+    @test h.mean ≈ h1.mean rtol = 1.0e-12
+    @test h.error ≈ h1.error rtol = 1.0e-10
+    @test h.slow_excess ≈ h1.slow_excess rtol = 1.0e-10
+end
+
 # An observable of a histogram and then an accumulator, as `pool!` walks it field by field.
 struct HistogramThenSeries{H, B}
     histogram::H
