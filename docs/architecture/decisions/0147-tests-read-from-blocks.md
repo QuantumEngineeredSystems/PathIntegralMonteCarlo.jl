@@ -58,8 +58,13 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   the points add the read sample to a spare column of the blocks (the 65th), so `add_numerator!` does nothing more and the
   device kernels, whose lanes add disjoint points concurrently, need nothing; `end_sample!` then reads the projections
   from that column, exact sums of the sample alone, and moves it to the block being filled, out of line in
-  `project_sample!`. The next read sample of a chain follows from its sample count, so it is carried across the calls of
-  `measure!`, the parts of `Replicas` and the batch views of `KernelEx` and `CheckerboardEx`: `load_chains!` places the
+  `project_sample!`. A read sample whose column is zero, one to which no numerator was added, has its numerator
+  projections pushed as zero, the value the sums give, after a scan for a nonzero point instead of the sums (the
+  worm observables in the closed worm add only a denominator). A flag set by `add_numerator!` and cleared by
+  `end_sample!` would skip the scan too, and needs no care on a device whose lanes write the same value, but its
+  stores cost PermutationCycles 12 % (job `bench3_1227164407_1580908`); the scan reads what the read touches anyway. The next read sample of a chain follows from its sample count, so it is carried across the calls of
+  `measure!`, the parts of `Replicas` and the batch views of `KernelEx` (on one device or several, whose shards load
+  their batches from the observables) and `CheckerboardEx`: `load_chains!` places the
   blocks of a part where the chain stopped (`continue_chain!`, its block length, complete blocks and filling for that
   count), and a chain measured in many calls reads the same samples with the same values as in one; its blocks hold the
   same samples, so its points agree up to the order of the additions. Each projection that fluctuates, a blocked error
@@ -280,11 +285,15 @@ base `872c4cd3`, warm `observe!` of every histogram observable of the workloads 
 quartiles of the per-round ratio, sign test): within 2 % for the Density workloads (-0.1 to +0.9 %), PermutationCycles
 (-1.1, +0.4 %), StructureFactor (+0.3 %), DensityITCF (+0.5 %), WindingNumber, ParameterDerivative (+0.6 %), the
 superfluid fractions and `measure!` (+1.2 %, quartiles +0.8 to +1.7 %); faster for PairCorrelation (-42 %) and PairDistance
-(-6.4 %, -1.4 %), whose folds are now inlined. **Over budget:** GreensFunction +21 % (12.6 to 15.3 ns), OneBodyDensityMatrix
+(-6.4 %, -1.4 %), whose folds are now inlined. **Over budget at that commit:** GreensFunction +21 % (12.6 to 15.3 ns), OneBodyDensityMatrix
 +34 % (11.4 to 15.3 ns), RegionDensityMatrix +22 % (11.0 to 13.4 ns), p ≤ 0.012: in the closed worm these add one denominator
-and close the sample, and the pass over their points every S samples, about 2 ns a point and P/S ≤ 1 point a sample, is the
-whole difference. Their cost is that of a step's bookkeeping, not of a sweep; a stride of 4 S would bring it under 1 ns at
-the price of a floor of 800 S samples (issue 417).
+and close the sample, and the pass over their points every S samples was most of the difference. With the read of a zero
+column skipped (job `bench4_1227170035_1599064`, same protocol): GreensFunction +7.9 % (12.7 to 13.7 ns), OneBodyDensityMatrix
++19.9 % (11.6 to 13.9 ns), RegionDensityMatrix +12.2 % (11.0 to 12.3 ns), all 11 of 11 rounds slower; the rest is the ten
+pushes of a read sample into the projections (about 60 ns every S = 64 samples) and the countdown of `end_sample!`, about
+1 to 2 ns a sample. Bringing them under 2 % needs fewer reads (a stride of 4 S, a floor of 800 S samples and a new
+calibration) or a push of a zero sample cheaper than that of a value (issue 417). That run's node was noisier: Density +2.5 to
++3.3 % at p ≥ 0.065 on a path that bench2 measured at -0.1 to +0.9 % and that has not changed since.
 
 Cost: `push!` of a `BinningAccumulator`, cluster node, one job, six alternating rounds (job `b391_1227111810_1000296`): 8.99 ns
 before the first blocks were kept, 9.19 ns with them, 6.34 ns with them and inlined; `measure!` per step of the trap workload
