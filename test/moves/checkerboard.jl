@@ -2,7 +2,7 @@
 # argument and boundary validation, and exact finite-M harmonic-trap stationarity.
 # (KernelAbstractions.CPU() parity is in test/gpu/smoke.jl and test/gpu/checkerboard.jl.)
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: HostLoop, check_invariants, pool!
+using PathIntegralMonteCarlo: HostLoop, check_invariants, pool!, replica_moves
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "CheckerboardEx argument and boundary validation" begin
@@ -251,6 +251,15 @@ end
     @test sum(distribution(o_on[2]).mean[2:end]) > 0
     @test sum(distribution(o_noperm[2]).mean[2:end]) == 0
     @test check_invariants(r_on)
+    # the passes count in the moves they stand for: each bead once a sweep in Reshape, the worldline shifts in
+    # Displace (each worldline at most once a pass) and the exchanges in Permute, over the 80 sweeps of thermalise!
+    # and measure!
+    for i in 1:2
+        d, b, p = replica_moves(r_on, i)
+        @test attempts(b) == 64 * 8 * 80
+        @test 0 < attempts(d) <= 64 * 80 && attempts(p) > 0
+        @test all(m -> 0 < acceptance_rate(m) < 1, (d, b, p))
+    end
 
     # the passes sample the exact finite-M energy of ideal particles in a trap
     ex = CheckerboardEx(HostLoop(); worldline_sweeps = 1)

@@ -93,6 +93,20 @@ function record!(c::MoveStats, accepted::Bool)
     return nothing
 end
 
+"""
+Add `attempted` attempts, `accepted` of them accepted, to the totals of `c` and not to its tuning window: the
+counting of an executor that runs its own passes and tunes on a window of its own (`CheckerboardEx`).
+"""
+function add_attempts!(c::MoveStats, attempted::Int, accepted::Int)
+    n = c.counts
+    # bounds: as in record!
+    @inbounds begin
+        n[ATTEMPTED] += attempted
+        n[ACCEPTED] += accepted
+    end
+    return nothing
+end
+
 """Acceptance rate over the current tuning window; starts the next window."""
 function window_rate!(c::MoveStats)
     n = c.counts

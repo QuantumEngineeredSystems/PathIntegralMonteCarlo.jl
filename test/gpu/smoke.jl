@@ -70,8 +70,6 @@ end
     @test isapprox(estimate(obs_host.cf).mean, estimate(obs_ka.cf).mean; rtol = 1.0e-10)
     @test sample_count(obs_ka.rdm) == sample_count(obs_host.rdm)
     @test check_invariants(r_ka)
-    @test_throws ArgumentError measure!(r_ka, (RegionDensityMatrix(s, moves, OscillatorBasis(; length = 1.0, nmax = 2)),); steps = 10, every = 5, executor = ka_ex)
-    @test_throws ArgumentError measure!(r_ka, (RegionDensityMatrix(s, moves, [Shell([0.0, 0.0]; rmax = 1.0)]),); steps = 10, every = 5, executor = ka_ex)
 end
 
 @testset "CheckerboardEx(CPU) matches HostLoop" begin

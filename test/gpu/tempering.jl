@@ -115,8 +115,6 @@ end
     end
 end
 
-struct UnknownTemperingObservable end
-
 @testset "boundary ArgumentError checks" begin
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
     moves = canonical_moves(s)
@@ -155,7 +153,6 @@ struct UnknownTemperingObservable end
         @test_throws ArgumentError measure!(tb, [(ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)]; steps = 10, executor = bad_ex)
     end
     @test_throws ArgumentError measure!(tb, [(ThermodynamicEnergy(s),)]; steps = 10, executor = ex)
-    @test_throws ArgumentError measure!(tb, [(UnknownTemperingObservable(),), (UnknownTemperingObservable(),)]; steps = 10, executor = ex)
     @test_throws ArgumentError measure!(tb, [(DensityITCF(chain(tb, 1)),), (DensityITCF(chain(tb, 2)),)]; steps = 10, executor = ex)
     @test_throws ArgumentError measure!(tb, [(ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)]; steps = 10, every = 0, executor = ex)
     @test_throws ArgumentError measure!(tb, [(ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)]; steps = 10, swap_every = 0, executor = ex)

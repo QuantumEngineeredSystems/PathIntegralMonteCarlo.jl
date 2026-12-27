@@ -866,12 +866,6 @@ function executor_cell(ex, key, ms; steps = 200)
     return r, (E, N), start
 end
 
-# The executors that run their own kernels and leave the counters of the moves untouched, with the issue that owns the
-# defect: their cells assert that the counters stay at zero, so that the row fails, and goes, when the issue is fixed.
-const COUNTERS_NOT_KEPT = (
-    (executors = CHECKERBOARDS, why = debt(380, "CheckerboardEx leaves the attempt counters of its moves at zero")),
-)
-
 # Level (ii) of an executor cell: the replicas hold a configuration that the run changed, every move that acts in the
 # executor attempted, and the samples of the observable were pooled.
 function check_executor_run(ex, r, (E, N), start, ms, ensemble)
@@ -884,10 +878,9 @@ function check_executor_run(ex, r, (E, N), start, ms, ensemble)
         @test sample_count(o) <= 2 * 50
         partial || @test sample_count(o) == 2 * 50
     end
-    # the moves count their attempts, except on an executor of `COUNTERS_NOT_KEPT`, whose counters stay at zero
-    kept = !any(row -> ex.name in row.executors, COUNTERS_NOT_KEPT)
+    # every move counts its attempts, also on the checkerboard, whose passes count in the moves they stand for
     for m in replica_moves(r, 1)
-        @test kept ? attempts(m) > 0 : attempts(m) == 0
+        @test attempts(m) > 0
     end
     return nothing
 end
@@ -1002,18 +995,16 @@ const GRAND_CANONICAL_ESTIMATORS = (
 const DECLARED_OBSERVABLE_EXECUTORS = (
     (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis is three-dimensional and the systems of the executor axis are two-dimensional; its host path is that of the other regions")),
     (cell = (CHECKERBOARDS, GRAND_CANONICAL_ESTIMATORS), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
-    (cell = (("KernelEx (HostLoop)", KERNEL_CPU...), "UserObservable"), message = "a batch does not support this observable", why = debt(404, "an observable of the user's own on the batch executors")),
-    (cell = (CHECKERBOARDS, "UserObservable"), message = "CheckerboardEx does not support this observable", why = debt(404, "an observable of the user's own on the checkerboard")),
-    (cell = (KERNEL_CPU, ("Pressure", "SpecificHeat", "RegionDensityMatrix (shells)")), message = "are only supported on HostLoop", why = debt(403, "Pressure, SpecificHeat and the Shell and oscillator regions on the device backends")),
 )
 
-# An observable of the user's own, a method of the public `observe!` that pushes to its accumulator: the witness of the
-# refusals of the executors that take only the observables of the package. It is on the observable axis of the
-# executors alone; `system/matrix_axes.jl` reads the exported observables.
+# An observable of the user's own, a method of the public `observe!` that pushes the sum of the squared coordinates of
+# the beads: the witness that every executor runs an observable outside the package, read from the configuration so
+# that the comparison with the host reads it too. It is on the observable axis of the executors alone;
+# `system/matrix_axes.jl` reads the exported observables.
 struct UserObservable{A}
     acc::A
 end
-PathIntegralMonteCarlo.observe!(o::UserObservable, ::System) = (push!(o.acc, 1.0); nothing)
+PathIntegralMonteCarlo.observe!(o::UserObservable, s::System) = (push!(o.acc, sum(abs2, positions(s))); nothing)
 PathIntegralMonteCarlo.estimate(o::UserObservable) = estimate(o.acc)
 PathIntegralMonteCarlo.sample_count(o::UserObservable) = length(o.acc)
 const EXECUTOR_OBSERVABLES = (OBSERVABLES..., (name = "UserObservable", make = (s, m, c) -> UserObservable(BinningAccumulator())))

@@ -367,7 +367,6 @@ end
 struct UnknownMove <: PathIntegralMonteCarlo.AbstractMove
     weight::Float64
 end
-struct UnknownObservable end
 
 @testset "multi-device KernelEx shards replicas and pools in order" begin
     @test_throws ArgumentError KernelEx(HostLoop(), identity, Int[])
@@ -400,8 +399,6 @@ end
     ex = KernelEx(HostLoop())
     r = Replicas(s, (Displace(1.0), UnknownMove(1.0)); count = 2, executor = ex)
     @test_throws ArgumentError thermalise!(r; steps = 10, executor = ex)
-    r = Replicas(s, (Displace(1.0),); count = 2, executor = ex)
-    @test_throws ArgumentError measure!(r, (UnknownObservable(),); steps = 10, executor = ex)
     g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(0.0; capacity = 3), seed = 1)
     @test_throws ArgumentError thermalise!(Replicas(g, (Displace(1.0),); count = 2, executor = ex); steps = 10, executor = ex)
 end

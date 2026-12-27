@@ -319,9 +319,6 @@ function check_tempering_observables(tb::TemperingBatch, observables_per_temp::A
         throw(ArgumentError("expected $K observable tuples (one per temperature), got $(length(observables_per_temp))"))
     for k in 1:K
         obs = values(observables_per_temp[k])
-        all(is_batchable_observable, obs) ||
-            throw(ArgumentError("a tempering batch measures Z-sector observables only"))
-        check_gpu_observables(obs, executor.backend)
         any(o -> o isa DensityITCF, obs) &&
             throw(ArgumentError("a tempering batch does not support DensityITCF (its time lag τ varies across temperatures)"))
         check_measure(tb.systems[k], tb.moves[k], obs)

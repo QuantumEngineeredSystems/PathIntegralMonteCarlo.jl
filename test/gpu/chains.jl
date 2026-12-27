@@ -49,8 +49,6 @@ end
     ka_ex = KernelEx(KernelAbstractions.CPU())
     rg = Replicas(gw, wm; count = 2, executor = ka_ex)
     thermalise!(rg; steps = 200, executor = ka_ex)
-    @test_throws ArgumentError measure!(rg, (RegionDensityMatrix(gw, wm, OscillatorBasis(; length = 1.0, nmax = 2)),); steps = 10, every = 5, executor = ka_ex)
-    @test_throws ArgumentError measure!(rg, (RegionDensityMatrix(gw, wm, [Shell([0.0, 0.0]; rmax = 1.0)]),); steps = 10, every = 5, executor = ka_ex)
     rdm_cells = RegionDensityMatrix(gw, wm, Cells(2))
     measure!(rg, (rdm_cells,); steps = 20, every = 5, executor = ka_ex)
     @test sample_count(rdm_cells) >= 0

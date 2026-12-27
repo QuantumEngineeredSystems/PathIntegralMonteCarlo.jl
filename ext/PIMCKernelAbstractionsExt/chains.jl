@@ -28,16 +28,36 @@ end
 end
 
 
-launch_observables!(backend, b_state, ::Tuple{}, ::Int, ::Val{1}) = nothing
-launch_observables!(backend, b_state, ::Tuple{}, ::Int, ::Val{W}) where {W} = nothing
-function launch_observables!(backend, b_state, observables::Tuple, n::Int, ::Val{1})
-    observe_kernel!(backend)(b_state, first(observables); ndrange = n)
-    return launch_observables!(backend, b_state, Base.tail(observables), n, Val(1))
-end
+# The observables of a batch at a sample time: those measured in a kernel by their kernels, and then the copies of
+# the others (`ChainCopies`, `kernel_observable`) on the host, once the device has finished and the batch has been
+# copied to the host.
 function launch_observables!(backend, b_state, observables::Tuple, n::Int, ::Val{W}) where {W}
-    launch_wg_observable!(backend, b_state, first(observables), n, Val(W))
-    return launch_observables!(backend, b_state, Base.tail(observables), n, Val(W))
+    launch_kernel_observables!(backend, b_state, observables, n, Val(W))
+    observe_copies_on_host!(backend, b_state, observables)
+    return nothing
 end
+
+function observe_copies_on_host!(backend, b_state, observables::Tuple)
+    PathIntegralMonteCarlo.has_chain_copies(observables) || return nothing
+    synchronize(backend)
+    PathIntegralMonteCarlo.observe_chain_copies!(adapt(Array, b_state), observables)
+    return nothing
+end
+
+launch_kernel_observables!(backend, b_state, ::Tuple{}, ::Int, ::Val{1}) = nothing
+launch_kernel_observables!(backend, b_state, ::Tuple{}, ::Int, ::Val{W}) where {W} = nothing
+function launch_kernel_observables!(backend, b_state, observables::Tuple, n::Int, ::Val{1})
+    observe_kernel!(backend)(b_state, first(observables); ndrange = n)
+    return launch_kernel_observables!(backend, b_state, Base.tail(observables), n, Val(1))
+end
+function launch_kernel_observables!(backend, b_state, observables::Tuple, n::Int, ::Val{W}) where {W}
+    launch_wg_observable!(backend, b_state, first(observables), n, Val(W))
+    return launch_kernel_observables!(backend, b_state, Base.tail(observables), n, Val(W))
+end
+launch_kernel_observables!(backend, b_state, observables::Tuple{PathIntegralMonteCarlo.ChainCopies, Vararg}, n::Int, ::Val{1}) =
+    launch_kernel_observables!(backend, b_state, Base.tail(observables), n, Val(1))
+launch_kernel_observables!(backend, b_state, observables::Tuple{PathIntegralMonteCarlo.ChainCopies, Vararg}, n::Int, ::Val{W}) where {W} =
+    launch_kernel_observables!(backend, b_state, Base.tail(observables), n, Val(W))
 
 # The batch goes to the device of the backend and comes back as host arrays.
 PathIntegralMonteCarlo.to_device(executor::KernelEx{<:Backend, <:ChainLayout, SingleDevice}, b::Chains) = adapt(executor.backend, b)
