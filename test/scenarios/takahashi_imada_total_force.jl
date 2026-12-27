@@ -5,7 +5,9 @@
 # so that their product enters the weight. The time step is as large as the period of the
 # stiffest mode, far beyond where the action is accurate: the references are exact at any
 # time step, and the force term is then of the order of the potential term, so a move that
-# left it out would show.
+# left it out would show. The virial energy, where the squared total force of a slice adds the
+# scaling derivative with the Hessian of the trap and the pair Hessian (docs/derivations.md §17),
+# is measured on the same chains, so that a term of the estimator left out shows too.
 using PathIntegralMonteCarlo, Test
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -39,9 +41,10 @@ end
 @testset "Two particles, pair distance at the shifted beads, bosons = $bosons" for (bosons, seed) in ((false, 62), (true, 63))
     s = build(2, seed)
     moves = bosons ? (Displace(1.0), Reshape(3), Permute(3)) : (Displace(1.0), Reshape(3))
-    E, G = sample!(s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 6.0)); steps = 1_500_000)
-    @info "total force, two particles" bosons energy = estimate(E) exact = ti_energy_2(β, M, 2; κ, bosons) r2 = estimate(G) exact_r2 = ti_pair_r2(β, M, 2; κ, bosons)
+    E, G, Ev = sample!(s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 6.0), VirialEnergy(s)); steps = 1_500_000)
+    @info "total force, two particles" bosons energy = estimate(E) virial = estimate(Ev) exact = ti_energy_2(β, M, 2; κ, bosons) r2 = estimate(G) exact_r2 = ti_pair_r2(β, M, 2; κ, bosons)
     @test agrees(estimate(E), ti_energy_2(β, M, 2; κ, bosons))
+    @test agrees(estimate(Ev), ti_energy_2(β, M, 2; κ, bosons))
     @test !agrees(estimate(E), exact_energy_2(β, M, 2; κ, bosons))
     @test agrees(estimate(G), ti_pair_r2(β, M, 2; κ, bosons))
     # the beads themselves, and the beads shifted by the force of the trap alone, lie far off
@@ -63,11 +66,13 @@ const SETS = (
 
 @testset "Three bosons, $name carries the weight" for (i, (name, moves)) in enumerate(SETS)
     s = build(3, 70 + i)
-    E, C = sample!(s, moves(), (ThermodynamicEnergy(s), PermutationCycles(s)); thermalisation = 50_000, steps = 3_000_000)
+    E, C, Ev = sample!(s, moves(), (ThermodynamicEnergy(s), PermutationCycles(s), VirialEnergy(s)); thermalisation = 50_000, steps = 3_000_000)
     exact, fractions = ti_pair_bosons(β, M, 2, 3; κ)
     _, sampled = distribution(C)
-    @info "total force, three bosons, $name" exact energy = estimate(E) exchange = estimate(C) exact_exchange = 1 - fractions[1] sampled fractions
+    @info "total force, three bosons, $name" exact energy = estimate(E) virial = estimate(Ev) exchange = estimate(C) exact_exchange = 1 - fractions[1] sampled fractions
     @test agrees(estimate(E), exact)
+    # the virial estimator, measured on closed configurations when the worm moves take beads out of the slices
+    @test agrees(estimate(Ev), exact)
     @test agrees(estimate(C), 1 - fractions[1])
     # The fractions are no estimates with an error of their own; they sum to one, so each deviates like the
     # exchange probability 1 - fractions[1], whose error is calibrated (the pulls above). Over ten chains of

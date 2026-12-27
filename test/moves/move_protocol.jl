@@ -3,11 +3,12 @@
 # move acts in, a proposal that is rejected leaves the system as it was, and a proposal that is
 # accepted is what the driver `attempt!` makes of an accepted attempt from the same generator,
 # with the same draws of the generator and the same statistics. A refused plan stages nothing and
-# draws no acceptance uniform. The public `accept!` and `reject!` throw for a plan that is
-# refused or stale. The target of `log_ratios` is checked against a brute-force weight written
-# here from the positions and the permutation alone, for systems without an interaction.
+# draws no acceptance uniform. The target of `log_ratios` of every accepted proposal is the change
+# of `log_weight`, the weight read from the positions and the permutation alone. The public
+# `accept!` and `reject!` throw for a plan that is refused or stale. The target of `log_ratios` is
+# also checked against a brute-force weight written here, for systems without an interaction.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: Solo, Plan, attempt!, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, check_invariants, worm_state, is_applicable
+using PathIntegralMonteCarlo: Solo, Plan, attempt!, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, check_invariants, worm_state, is_applicable, log_weight
 
 # helium in the primitive approximation of the Aziz potential: bead terms
 const BEAD_TERM = PrimitivePairInteraction(AzizPotential(); rmax = 3.5)
@@ -87,7 +88,16 @@ end
             decision = attempt!(move, s2, Solo())
             plan = propose!(move, s1, Solo())
             if is_possible(plan)
-                decision ? accept!(move, s1, plan) : reject!(move, s1, plan)
+                # the target of the log ratio is the change of the sampled weight, read by `log_weight` from the
+                # positions and the permutation alone (every pair sum of a three-particle exchange included)
+                logw = log_ratios(move, s1, plan).target
+                if decision && isfinite(logw)
+                    lw0 = log_weight(s1; sector_weight = 0.3)
+                    accept!(move, s1, plan)
+                    @test logw ≈ log_weight(s1; sector_weight = 0.3) - lw0 atol = 1.0e-8 rtol = 1.0e-8
+                else
+                    decision ? accept!(move, s1, plan) : reject!(move, s1, plan)
+                end
                 # the driver drew one acceptance uniform more than the two public calls
                 @test state_bytes(s1) != state_bytes(s2)
             else

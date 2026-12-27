@@ -52,7 +52,7 @@ Option 4.
 ## Consequences
 
 - G-sector tests and estimators read the worm through the public API.
-  `test/moves/worm_head_tail.jl` reads it between short `measure!` calls, and
+  `test/moves/worm_ring_trap.jl` reads it between short `measure!` calls, and
   `test/moves/worm.jl` checks the contract in both sectors and the inference of the three
   readers.
 - The `Worm` struct can change its storage, for example to store the tail, without changing

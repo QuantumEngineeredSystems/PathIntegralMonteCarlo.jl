@@ -4,7 +4,7 @@
 # ideal bosons, a trap and a periodic well on the torus, and the grid of momenta in a well along
 # one axis (test/helpers/worm_references.jl).
 #
-# The systems are those of test/moves/worm_normalisation.jl and test/moves/worm_head_tail.jl,
+# The systems are those of test/moves/worm_ring_trap.jl,
 # on which Close is bounded (§12.5), so the replica spread is an error bar. The references do
 # not depend on the sector weight, so the move sets of worm_moves are thermalised (which
 # tunes it) and then frozen by measure!. At 10⁵ steps end candidates drawn from a link 10 % too

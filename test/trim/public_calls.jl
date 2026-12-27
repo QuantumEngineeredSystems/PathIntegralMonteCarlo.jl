@@ -15,6 +15,7 @@ using PathIntegralMonteCarlo: potential, virial, potential_and_gradient!, hessia
 using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, has_hessian, is_exact_propagator,
     pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius
 using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
+using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accumulator
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
@@ -248,6 +249,11 @@ end
 stream = PhiloxStream(1, 2, Ref(UInt64(0)))
 uniform(stream), normal(stream), rand(stream, UInt64), rand(stream, Bool), rand(stream, 1:5)
 philox4x32((0x00000001, 0x00000002, 0x00000003, 0x00000004), (0x00000005, 0x00000006))
+# A combination validated from its axes without a system: its facts, the checks of the run and observables on them.
+let f = system_facts(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, L = 16.0)
+    check_thermalise(f, (Displace(1.0), Reshape(4), Permute(4)))
+    ThermodynamicEnergy(f), VirialEnergy(f), PairDistance(f, per_particle_accumulator(Canonical()))
+end
 
 # The observables of `builders` that the system accepts with the moves.
 function accepted(builders, s)

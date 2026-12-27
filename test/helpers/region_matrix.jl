@@ -1,6 +1,6 @@
 # Replicas of a `RegionDensityMatrix` and their comparison with the exact matrix of ideal
 # bosons (`region_matrix_reference` in worm_references.jl), for
-# test/observables/region_density_matrix_cells.jl and region_density_matrix_shells.jl. Uses
+# test/observables/region_density_matrix.jl. Uses
 # references.jl and worm_references.jl, which the including file loads.
 using PathIntegralMonteCarlo, Test
 using LinearAlgebra: Symmetric, eigvals

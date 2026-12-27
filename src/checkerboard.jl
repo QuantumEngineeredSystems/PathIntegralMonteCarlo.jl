@@ -1215,7 +1215,7 @@ end
                                 if q > p
                                     qj = cb_load_vec(r, j, q, Val(D))
                                     if cb_reg_sqdist(pj, qj, L, Val(D)) <= r_cut2
-                                        total += centroid_pair_virial_term(U, r, s.next, delta, p, q, j, M, D, L, invL, τ, λ, 1.0)
+                                        total += centroid_pair_virial(U, r, s.next, delta, p, q, j, M, D, L, invL, τ, λ, 1.0)
                                     end
                                 end
                                 q = Int(next[q, j, c])
@@ -1337,7 +1337,15 @@ end
                                             q_next = j == M ? s.next[q] : q
                                             qj_next = cb_load_vec(r, j_next, q_next, Val(D))
                                             link = link_geometry(U, pj, pj_next, qj, qj_next, NoShift(), L)
-                                            pair += sum_terms(t -> pair_action_derivative(t, term_link(t, link)..., τ, λ), U)
+                                            # An exact term reads the link, which lies inside its range only when the pair
+                                            # is inside it at bead j. A pair-potential term reads its two ends alone,
+                                            # -τ/2 (U(r) + U(r′)), and is counted at bead j, -U(r_j), the end the cell search
+                                            # holds: read at both ends, a link of a pair beyond the cutoff at j and inside
+                                            # it at j + 1 would lose its half at j + 1.
+                                            pair += sum_terms(U) do t
+                                                is_exact_propagator(t) ? pair_action_derivative(t, term_link(t, link)..., τ, λ) :
+                                                    pair_action_derivative(t, rr, rr, 0.0, τ, λ)
+                                            end
                                         end
                                     end
                                 end

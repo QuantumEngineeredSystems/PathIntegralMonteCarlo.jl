@@ -55,7 +55,7 @@ derived in docs/derivations.md §17 from the identity of §9 applied to the slic
   the order of a step at N = 32, which a user takes every `every` steps.
 - Tests, against the exact finite-M energy of N bosons with a harmonic pair potential
   (ω′ = √(1 + Nκ), centre of mass replaced) at β = 4, M = 4, κ = 2
-  (`test/scenarios/takahashi_imada_virial_total_force.jl`): the pull of the virial energy is
+  (`test/scenarios/takahashi_imada_virial_total_force.jl` when decided; the virial energy is now measured on the chains of `test/scenarios/takahashi_imada_total_force.jl`): the pull of the virial energy is
   0.20 for three bosons, 0.73 for two, -1.0 for three with the worm moves, and that of the
   difference to the thermodynamic energy of the same chain is within the errors added in
   quadrature. Removing the term of the trap Hessian shifts the energy by 7 standard errors,

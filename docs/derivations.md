@@ -630,7 +630,7 @@ For hard rods of length `a`, endpoint scaling corresponds to `τ → τ/(scale)�
 **Validated by** the harmonic scenario tests, `test/scenarios/coarse_links_interacting.jl`
 (coarse links on a ring, where the estimator without the image term reads 0.498 against the
 exact 0.350), `test/system/interface.jl` (finite differences of `virial` and `pair_virial`),
-and `test/scenarios/lieb_liniger_pair.jl` (the exact finite-M energy for contact and hard-rod
+and `test/system/coverage_stationarity_propagators.jl` (the exact finite-M energy for contact and hard-rod
 propagators).
 
 ### 9.1 Centroid virial energy (`CentroidVirialEnergy`)
@@ -1434,7 +1434,7 @@ torus of side 3 at β = 3, M = 6 (R_max = 52 at w = 1, with V_max = dL²/8 in th
 the cell) and free bosons on a torus of side 2.5 at β = 1, M = 4 (R_max = 22 at w = 0.5). A
 free torus of side 4 at M = 16 has R_max ~ 5·10²⁵, where the bound guarantees nothing.
 
-**Validated by** `test/moves/worm_normalisation.jl` (the G-sector fraction of one to three
+**Validated by** `test/moves/worm_ring_trap.jl` (the G-sector fraction of one to three
 particles, bosons and distinguishable, in the trap on the torus and free, at sector weights
 0.05 to 1), `test/helpers/stationarity.jl`, and `test/moves/worm_references.jl`, which checks
 the references of `test/helpers/worm_references.jl`. `examples/thesis_worm_energies.jl`
@@ -1466,7 +1466,7 @@ because longer head cycles carry longer chains.
 `test/moves/worm_references.jl` checks them against the Gaussian chains on a wide ring and
 against the free closed forms.
 
-**Validated by** `test/moves/worm_head_tail.jl`: P(g | G) and c_q(g) of one to three bosons
+**Validated by** `test/moves/worm_ring_trap.jl`: P(g | G) and c_q(g) of one to three bosons
 in the trap and free on the torus of §12.5, against the exact values over 24 replicas.
 
 ### 12.7 G-sector estimators
@@ -1715,7 +1715,7 @@ and n(r), with the end regrowth at K = 4, of one to three bosons in the trap on 
 of the grid), with pair interactions and under `TakahashiImada`, against
 `test/helpers/worm_references.jl` over 24 replicas. Dropping the pair weights shifts n(r) by
 up to 26 errors and G(k, τ) by 44; uniform candidate weights fail G(k, gτ) by up to 42.
-`test/observables/region_density_matrix_cells.jl` and `region_density_matrix_shells.jl` compare `RegionDensityMatrix` and its largest
+`test/observables/region_density_matrix.jl` compares `RegionDensityMatrix` and its largest
 eigenvalue with the exact finite-M matrix of ideal bosons (`region_matrix_reference`) on cells
 and shells, canonical and grand canonical; on the free ring and torus the eigenvalue equals
 `CondensateFraction` chain by chain.
@@ -2528,7 +2528,7 @@ k - 1 blocks, error² = (k - 1)/k Σ_l (θ₍ₗ₎ - θ̄)², and the bias-corr
 k f(R) - (k - 1) θ̄. The samples of the block being filled are left out, so that every block
 deleted is of the same length. For f = Rᵢ the error agrees with the batch-means error above to
 first order. Validated by the mean square pull of the jackknife errors of 24 replicas in
-`test/observables/region_density_matrix_cells.jl` and `region_density_matrix_shells.jl`, 0.6 to 1.6 per case.
+`test/observables/region_density_matrix.jl`, 0.6 to 1.6 per case.
 
 **Sampling interval (`sampling_interval`).** Let a stationary series have variance σ² and
 autocorrelation ρ(t) = e^{-t/τ} at a lag of t steps, and let it be sampled every k steps over
@@ -3152,7 +3152,7 @@ whole box) throw an `ArgumentError` at construction.
 with walls to 10⁻¹² and against 512-bit arithmetic up to g = 10¹², the derivative, u ≤ 0, the
 link geometry past the antipode, and the box bound), `test/system/hard_rods.jl` (the rod
 action against the eigenstate sum with a wall, the limit g → ∞, the free-length bound and
-ordered starts of dense gases), `test/scenarios/lieb_liniger_pair.jl` and
+ordered starts of dense gases), `test/system/coverage_stationarity_propagators.jl` and
 `test/scenarios/lieb_liniger_ring.jl` (two bosons against exact finite-M references, four
 hard-core bosons against the Bose-Fermi mapping) and `test/scenarios/hard_rods_ring.jl` (two
 rods exact at every M, four against the twisted mapping). Those files state the pair-product
@@ -3559,8 +3559,8 @@ derivative; a Lennard-Jones potential without a declared core; the cut-off; hard
 the image solution; the derivative table; HFDHE2; the s-wave spectrum of two trapped hard
 disks and spheres; the box checks; dense hard-sphere starts),
 `test/scenarios/pair_potential_pair.jl` (two bosons in a one-dimensional trap, a soft Gaussian
-pair and hard rods, each move dominating) and `test/scenarios/pair_potential_pair_3d.jl` (two
-hard spheres in a three-dimensional trap), against the exact finite-M transfer matrix of the
+pair and hard rods, each move dominating) and `test/system/coverage_stationarity_tables.jl` (the hard
+spheres in a three-dimensional trap), against the exact finite-M transfer matrix of the
 relative coordinate with the same table.
 
 ## 21. Non-reversible parallel tempering (`Tempering`)
@@ -4976,6 +4976,12 @@ $$\rho_0\,\prod_{k\in\mathcal{E}} \frac{\rho_k(r, r + D; \tau)}{\rho_0(r, r + D;
 and under the fourth-order actions the $\mathcal{P}$ factor is the slice term above, which reads the minimum images on each slice. The two readings differ only on a link through the antipode, $D \neq r' - r$, where $r + D$ and $r'$ are a lattice vector apart, so $|r + D| \geq L/2$ along that axis while $|r'| \leq L/2$. A potential read at $r + D$ would then take a value other than its own: for a harmonic pair potential $\tfrac{\kappa}{2}(|r+D|^2 - |r'|^2)$, not small, on every link through the antipode. The pair loops therefore pass a sum the reading $(r^2, r'^2_{\text{joint}}, D^2)$ of its exact propagators together with the minimum-image ends $(|r|^2, |r'|^2)$, and each term takes its own (`link_reading`, `term_link`); a pair potential reads only the two ends. For any other interaction the reading is the three numbers alone. A single interaction reads one convention throughout: an exact propagator the joint one by definition, a pair potential the minimum image, in the moves, the estimators and the event chain alike.
 
 The test is two bosons on a ring of side $L = 10\sqrt{2\lambda\tau}$ with the Lieb-Liniger propagator (`LiebLinigerInteraction(2.0)`) and a harmonic pair potential ($\kappa = 0.3$) at $\beta = 1$, $M = 4$, $\lambda = 1/2$, whose exact finite-$M$ energy from the transfer matrix of the pair on the torus, each term with its own reading, is $1.4497$; with the potential read jointly it would be $1.4700$.
+
+### Folds over the pairs of a cell search
+
+The checkerboard fold and the workgroup kernel sum over the pairs that a cell search finds at slice $j$, the pairs with $|r_j| \leq r_c$ for the cutoff $r_c$ of the sum, the largest of its terms. A quantity linear in the pair action is then a sum over $j$ of a contribution of slice $j$, and each term contributes in its own form. An exact propagator contributes its link $j \to j+1$, read jointly; a finite-range exact propagator vanishes when either end is beyond its range, so every nonzero link has $|r_j|$ inside the search. A pair potential contributes at bead $j$ alone, read at the minimum image of that bead: the link form $-\tfrac{\tau}{2}(U_k(|r_j|) + U_k(|r_{j+1}|))$ summed over the links gives each bead the weight $\tau$ once, so the contribution of slice $j$ is $-\tau\,U_k(|r_j|)$ (times $c_j$ under the fourth-order actions), and it vanishes when $|r_j| > r_c$. Reading a pair potential on the link instead would lose the half $-\tfrac{\tau}{2}U_k(|r_{j+1}|)$ of every pair that is beyond $r_c$ at $j$ and inside it at $j+1$, since the search does not hold that pair at $j$. For the energy the contribution of slice $j$ is $\sum_{k\in\mathcal{E}} \partial_\tau u_k(r_j, r_{j+1}) + \sum_{k\in\mathcal{P}} U_k(|r_j|)$, with the sign of the estimator. For the centroid virial it is
+$$\sum_{k\in\mathcal{E}} \Big(-\partial_\tau u_k - \frac{\nabla u_k\cdot\delta}{2\tau}\Big)_{j \to j+1} + c_j \sum_{k\in\mathcal{P}} \Big(U_k(|r_j|) + \tfrac12 \nabla U_k(r_j)\cdot\delta r_j\Big),$$
+with $\delta$ the deviations from the centroids of §9.1: the host loop, the checkerboard fold and the workgroup kernel call one function for it (`centroid_pair_virial`), which takes every term in its own form, so that the three agree to rounding on every configuration.
 
 ### Reach
 

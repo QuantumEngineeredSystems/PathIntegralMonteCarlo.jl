@@ -23,7 +23,13 @@ check_observable(o, ::SystemFacts) = nothing
 """Type of the accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator b depends on the particle number, which is fixed when `canonical`."""
 per_particle_accumulator_type(canonical::Bool) = canonical ? BinningAccumulator : RatioAccumulator
 
-"""Accumulator of an estimator ⟨a⟩/⟨b⟩ in ensemble `e`."""
+"""
+    per_particle_accumulator(e::AbstractEnsemble)
+
+A new accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator depends on the particle number, for the
+ensemble `e`: the argument that the methods of `PairDistance`, `PermutationCycles` and
+`WindingSuperfluidFraction` on a [`SystemFacts`](@ref) take, since the type of the observable depends on it.
+"""
 per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e isa Canonical)()
 
 """Add the sample (a, b) to an accumulator of `per_particle_accumulator`."""
@@ -50,6 +56,7 @@ struct ThermodynamicEnergy{A <: BinningAccumulator}
     acc::A
 end
 ThermodynamicEnergy(::System) = ThermodynamicEnergy(BinningAccumulator())
+ThermodynamicEnergy(::SystemFacts) = ThermodynamicEnergy(BinningAccumulator())
 
 """
     VirialEnergy(s)
@@ -859,8 +866,19 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_term(
     return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
 end
 
-# `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default), the terms of a
-# sum each with its own reading of the links
+# The centroid virial of the pair (p, q) on slice j under `U`, the terms of a sum each in its own form
+# (docs/derivations.md §36): Σₖ over the terms, an exact propagator or a pair action with gradients on its link
+# j → j + 1 read jointly, -∂τuₖ - (∇uₖ·δ)/(2τ), and a pair potential at bead j alone, read at the minimum image of the
+# bead and weighted by cⱼ, cⱼ (Uₖ(rⱼ) + ½ ∇Uₖ(rⱼ)·δrⱼ). The host loop, the checkerboard fold and the workgroup kernel all
+# call it: a fold that holds the pair at bead j (a cell search) holds every nonzero term, since a finite-range exact
+# propagator vanishes when either end is beyond its range and a pair potential is read at bead j alone.
+Base.@propagate_inbounds @inline centroid_pair_virial(
+    U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
+    delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
+    L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
+) = sum_terms(t -> centroid_pair_virial_term(t, r, next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
+
+# `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default)
 add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64) =
     add_centroid_pair_virials(s, s.interaction, delta, p, q, total)
 function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
@@ -870,7 +888,7 @@ function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::Abs
     # bounds: delta checked above; s.r and s.next follow the System shape invariant with p, q ∈ 1:N, j ∈ 1:M
     @inbounds for j in 1:M
         wj = slice_position_weight(s, j)
-        total += sum_terms(t -> centroid_pair_virial_term(t, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
+        total += centroid_pair_virial(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, wj)
     end
     return total
 end
@@ -1922,11 +1940,10 @@ end
     )
 end
 
-WindingSuperfluidFraction(s::System) = winding_superfluid_fraction(SystemFacts(s), GlobalWinding(), per_particle_accumulator(s.ensemble))
-function WindingSuperfluidFraction(s::System, cells::Cells)
-    f = SystemFacts(s)
-    return winding_superfluid_fraction(f, LocalWinding(f, cells), per_particle_accumulator(s.ensemble))
-end
+WindingSuperfluidFraction(s::System) = WindingSuperfluidFraction(SystemFacts(s), per_particle_accumulator(s.ensemble))
+WindingSuperfluidFraction(s::System, cells::Cells) = WindingSuperfluidFraction(SystemFacts(s), cells, per_particle_accumulator(s.ensemble))
+WindingSuperfluidFraction(f::SystemFacts, acc) = winding_superfluid_fraction(f, GlobalWinding(), acc)
+WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc) = winding_superfluid_fraction(f, LocalWinding(f, cells), acc)
 
 @noinline function winding_superfluid_fraction(facts::SystemFacts, profile, acc)
     f = WindingSuperfluidFraction(zeros(facts.dim), profile, acc)
@@ -3264,13 +3281,15 @@ end
 
 RegionDensityMatrix(s::System, moves::Tuple; regrowths::Integer = 4) =
     RegionDensityMatrix(s, moves, Cells(default_cell_count(s.dim)); regrowths)
-RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4) = region_density_matrix(SystemFacts(s), moves, regions, regrowths)
+RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4) = RegionDensityMatrix(SystemFacts(s), moves, regions; regrowths)
 RegionDensityMatrix(s::System, moves::Tuple, regions::AbstractVector{<:Shell}; regrowths::Integer = 4) =
-    region_density_matrix(SystemFacts(s), moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths)
-function RegionDensityMatrix(s::System, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4)
-    f = SystemFacts(s)
-    return region_density_matrix(f, moves, PreparedOscillator(basis, f), regrowths)
-end
+    RegionDensityMatrix(SystemFacts(s), moves, regions; regrowths)
+RegionDensityMatrix(s::System, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4) = RegionDensityMatrix(SystemFacts(s), moves, basis; regrowths)
+RegionDensityMatrix(f::SystemFacts, moves::Tuple, regions::Cells; regrowths::Integer = 4) = region_density_matrix(f, moves, regions, regrowths)
+RegionDensityMatrix(f::SystemFacts, moves::Tuple, regions::AbstractVector{<:Shell}; regrowths::Integer = 4) =
+    region_density_matrix(f, moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths)
+RegionDensityMatrix(f::SystemFacts, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4) =
+    region_density_matrix(f, moves, PreparedOscillator(basis, f), regrowths)
 
 @noinline function region_density_matrix(f::SystemFacts, moves::Tuple, regions, regrowths::Integer)
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
@@ -3297,7 +3316,9 @@ end
     f.dim == 3 || throw(ArgumentError("OscillatorBasis requires a three-dimensional system"))
     K, n = length(basis.quantum_numbers), basis.nmax
     column = zeros(n + 1)
-    S1 = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -f.L / 2, f.L / 2; rtol = 1.0e-12)[1] for i in 1:(n + 1), j in 1:(n + 1)]
+    # The functions are normalised on the line, so the entries are at most 1 and an absolute tolerance ends the
+    # refinement of the entries that vanish by parity, which a relative one alone never reaches.
+    S1 = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -f.L / 2, f.L / 2; rtol = 1.0e-12, atol = 1.0e-14)[1] for i in 1:(n + 1), j in 1:(n + 1)]
     q = basis.quantum_numbers
     S = [S1[q[i][1] + 1, q[j][1] + 1] * S1[q[i][2] + 1, q[j][2] + 1] * S1[q[i][3] + 1, q[j][3] + 1] for i in 1:K, j in 1:K]
     λmin, λmax = extrema(eigvals(Symmetric(S)))
