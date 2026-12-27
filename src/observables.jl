@@ -3,7 +3,12 @@
 
 Accumulate one sample of observable `o` from the current configuration of `s`.
 [`measure!`](@ref) calls it for every observable it is given. A user-defined observable is a
-type with a method of this function.
+type with a method of this function for every `System` (`s::System`); `measure!` refuses an
+observable without one with an `ArgumentError` on every executor.
+
+An observable that draws random numbers draws them from [`generator`](@ref)`(s)`, the generator it is handed:
+on every executor that is the observer stream of its chain and of its position in the tuple of
+observables, which leaves the chain as it is. It never draws from a generator it keeps itself.
 """
 function observe! end
 
@@ -81,9 +86,11 @@ term is V + (τ²λ/4)|∇V|² + x·∇V/2 + (τ²λ/12) x·H∇V with H the Hes
 [`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)), which makes it fourth order like
 [`ThermodynamicEnergy`](@ref). With a pair potential (the forces are then coupled) the bead term above is
 replaced by V + x·∇V/2, and every slice adds, in its place,
-(τ²λ/12) (3 Σ_p |F_p|² + Σ_p x_p·H_V(x_p) F_p + Σ_{p<q} U″(r_pq) r_pq·(F_p - F_q)) with the total
+(τ²λ/12) (3 Σ_p |F_p|² + Σ_p x_p·H_V(x_p) F_p + Σ_{p<q} r_pq·∇∇U(r_pq)·(F_p - F_q)) with the total
 forces F_p, which needs [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian) of the interaction
-([`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)) at a cost of N(N - 1)/2 pair Hessians per slice.
+([`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)), or the Hessian tensor
+[`pair_hessian_vec`](@ref PathIntegralMonteCarlo.pair_hessian_vec) of an anisotropic one
+([`has_vector_hessian`](@ref PathIntegralMonteCarlo.has_vector_hessian)), at a cost of N(N - 1)/2 pair Hessians per slice.
 """
 struct VirialEnergy{A <: BinningAccumulator}
     acc::A
@@ -152,7 +159,8 @@ link `(r, r′)` contributes `-∂τ u - (∇ᵣ u · δr + ∇ᵣ′ u · δr�
 [`TakahashiImada`](@ref) action, the
 bead term adds `(τ²λ/4)|∇V|² + (τ²λ/12) δR·H_V∇V` (requiring [`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)),
 and with coupled pair forces every slice adds the total-force scaling derivative using
-`δR` and both [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) and [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian).
+`δR` and both [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) and [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian),
+or the Hessian tensor [`pair_hessian_vec`](@ref PathIntegralMonteCarlo.pair_hessian_vec) of an anisotropic interaction.
 """
 struct CentroidVirialEnergy{A <: BinningAccumulator, B <: AbstractArray{Bool}, F3 <: AbstractArray{Float64}, F1 <: AbstractArray{Float64}}
     acc::A
@@ -214,9 +222,12 @@ function check_virial(f::SystemFacts)
     f.primitive && return nothing
     f.potential_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) needs the Hessian of the potential: implement PathIntegralMonteCarlo.hessian! and declare PathIntegralMonteCarlo.has_hessian(V) = true"))
     # The virial of the force term needs r ⋅ ∇∇U(r) (F_p - F_q) (docs/derivations.md §17): for an isotropic
-    # potential the scalar `pair_hessian`, for an anisotropic one the Hessian tensor, which no interaction provides.
+    # potential the scalar `pair_hessian`, for an anisotropic one the Hessian tensor `pair_hessian_vec`.
     f.coupled_forces || return nothing
-    f.anisotropic && throw(ArgumentError("the virial estimators under $(nameof(f.action_type)) with the anisotropic pair potential $(nameof(f.interaction_type)) need the Hessian tensor of the pair potential, which is not implemented (pair_hessian is the radial Hessian of an isotropic potential)"))
+    if f.anisotropic
+        f.vector_hessian || throw(ArgumentError("the virial estimators under $(nameof(f.action_type)) with the anisotropic pair potential $(nameof(f.interaction_type)) need the Hessian tensor of the pair potential: implement PathIntegralMonteCarlo.pair_hessian_vec and declare PathIntegralMonteCarlo.has_vector_hessian(U) = true"))
+        return nothing
+    end
     f.interaction_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) with a pair potential needs its Hessian: implement PathIntegralMonteCarlo.pair_hessian and declare PathIntegralMonteCarlo.has_hessian(U) = true"))
     return nothing
 end
@@ -442,9 +453,16 @@ function slice_force_scaling(s::System)
         end
     end
     Q = fold_interacting_pairs(s, Q) do acc, p, q
-        # bounds: p, q ∈ 1:n ≤ capacity, d ∈ 1:dim on x, present, F by the System shape invariant
+        # bounds: p, q ∈ 1:n ≤ capacity, d ∈ 1:dim on x, present, F by the System shape invariant, and dim = 3 for an
+        # anisotropic interaction (`check_bead_terms`)
         @inbounds begin
             (present[p] && present[q]) || return acc
+            if is_anisotropic(s.interaction)
+                # r·∇∇U(r)·(F_p - F_q) with the Hessian tensor
+                rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+                H_pq = pair_hessian_vec(s.interaction, rx, ry, rz)
+                return acc + hessian_form(H_pq, rx, ry, rz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q])
+            end
             rr, rF = 0.0, 0.0
             for d in 1:dim
                 Δ = min_image(x[d, p] - x[d, q], L)
@@ -706,9 +724,18 @@ function centroid_slice_force_scaling(s::System, delta::AbstractArray{Float64, 3
         end
     end
     Q = fold_interacting_pairs(s, Q) do acc, p, q
-        # bounds: delta checked above; s buffers follow the System shape invariant with p, q ∈ 1:n ≤ capacity, d ∈ 1:dim
+        # bounds: delta checked above; s buffers follow the System shape invariant with p, q ∈ 1:n ≤ capacity, d ∈ 1:dim,
+        # and dim = 3 for an anisotropic interaction (`check_bead_terms`)
         @inbounds begin
             (present[p] && present[q]) || return acc
+            if is_anisotropic(s.interaction)
+                # δR_pq·∇∇U(r)·(F_p - F_q) with the Hessian tensor
+                H_pq = pair_hessian_vec(s.interaction, min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L))
+                return acc + hessian_form(
+                    H_pq, delta[1, j, p] - delta[1, j, q], delta[2, j, p] - delta[2, j, q], delta[3, j, p] - delta[3, j, q],
+                    F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q],
+                )
+            end
             rr, dRdF, dRr, dFr = 0.0, 0.0, 0.0, 0.0
             for d in 1:dim
                 r_d = min_image(x[d, p] - x[d, q], L)
@@ -772,11 +799,13 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead(
     return u + 0.5 * g * dRr
 end
 
+# `coefficients` gives (∂_τu, A, B, C) of the link; the parameter derivative of the term passes their derivatives
+# (`pair_action_derivative_and_gradients_parameter_derivative`).
 Base.@propagate_inbounds @inline function centroid_pair_virial_link(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-        L::Float64, invL::Float64, τ::Float64, λ::Float64,
-    )
+        L::Float64, invL::Float64, τ::Float64, λ::Float64, coefficients::F = pair_action_derivative_and_gradients,
+    ) where {F}
     if j < M
         j′, p′, q′ = j + 1, p, q
     else
@@ -848,7 +877,7 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
             r_dot_drp += r_d * drp_d
         end
     end
-    du_dτ, A, B, C = pair_action_derivative_and_gradients(U, rr_eff, rrp_eff, dd_eff, τ, λ)
+    du_dτ, A, B, C = coefficients(U, rr_eff, rrp_eff, dd_eff, τ, λ)
     grad_dot = A * r_dot_dr + B * rp_dot_drp + C * (rp_dot_dr + r_dot_drp)
     return -du_dτ - grad_dot / (2 * τ)
 end
@@ -2584,9 +2613,9 @@ the run time; at M = 64 it breaks even at the lowest shell |n| = 1 and wins abov
 `regrowths = 0` then saves the run time. The uniform mode does not depend on the ends, so
 with `nmax = 0` nothing is regrown, and `regrowths = 0` keeps the stored ends at every k. With
 regrowths the k = 0 row of `nmax > 0` equals that of `nmax = 0` up to the rounding of the
-normalised weights, 10⁻¹² relative. The draws take the generator of the system, so a chain
-that measures G(k ≠ 0, t) with `regrowths > 0`, on either set of momenta, differs in its
-random numbers from one that does not. Each sample costs one complex exponential per axis
+normalised weights, 10⁻¹² relative. The draws take the generator that `observe!` is handed,
+the observer stream of the chain and position, so measuring G(k ≠ 0, t) with `regrowths > 0`
+leaves the chain as it is. Each sample costs one complex exponential per axis
 and candidate, nmax products for the other harmonics, and per vector of the ball (shells) or
 the cube (grid) one product over the axes per candidate for the head and one for the tail.
 The grid sums over all (2nmax + 1)^d vectors of the cube: as many as the shells in one
@@ -3021,9 +3050,9 @@ the number of beads M, as the spread √(2λτ) of the candidates shrinks agains
 three bosons on a ring or torus of side 2.5 at β = 1 with ten bins, `regrowths = 4` divides
 the CPU time of n(r) at fixed error by 5 to 7 at M = 4, 4 to 6 at M = 16 and about 3 at
 M = 64, where gap-one samples are rare and the regrowth costs under 1 % of the run time.
-`regrowths = 0` is the histogram of the stored ends. The draws take the generator of the
-system, so a chain that measures n(r) with `regrowths > 0` differs, in its random numbers,
-from one that does not.
+`regrowths = 0` is the histogram of the stored ends. The draws take the generator that
+`observe!` is handed, the observer stream of the chain and position, so measuring n(r) with
+`regrowths > 0` leaves the chain as it is.
 
 Reading at the hole time τ instead of 0 biases n(r) against the continuum equal-time density
 matrix at order τ, at every order of the action, so under `TakahashiImada` this bias

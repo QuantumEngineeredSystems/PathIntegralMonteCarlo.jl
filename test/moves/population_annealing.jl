@@ -192,7 +192,7 @@ end
 
 @testset "Anisotropic interaction (EwaldDipolar) annealing invariants" begin
     s = System(
-        NoPotential(), EwaldDipolarInteraction(0.5; axis = (0.0, 0.0, 1.0));
+        NoPotential(), EwaldDipolarInteraction(0.5; axis = (0.0, 0.0, 1.0), rcore = 0.3);
         N = 2, M = 4, β = 0.4, L = 6.0, dim = 3, seed = 706,
     )
     moves = (Displace(0.5), Reshape(2))

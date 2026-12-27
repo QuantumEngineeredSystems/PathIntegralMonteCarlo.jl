@@ -1,0 +1,84 @@
+# The identity of a Hamiltonian in a state file (docs/architecture/decisions/0091-state-files.md):
+# a hash of the parameters that define the weight of a configuration, computed in O(1) of the
+# configuration and the same on every machine that runs the same package version.
+
+"""
+    parameter_hash(x, h::UInt64) -> UInt64
+
+Mix the parameters that define `x`, a potential, interaction, pair potential, action or
+ensemble (or a number, array, tuple or struct inside one), into the hash `h`. A state file
+stores the hash of the Hamiltonian of each system that wrote it, and reading refuses a system
+whose hash differs, so that a configuration is never continued under another chemical
+potential, interaction or potential.
+
+The contract: two values that define the same weight give the same hash on every machine, and
+two that define different weights give different hashes. The generic method covers an
+immutable struct by its type name and its fields in order, numbers by their bits, arrays by their
+shape and elements, and tuples by their entries, all resolved at compile time. A type whose
+fields hold values computed from its arguments (a prepared table, Ewald sums, a spline fit, wave
+vectors from beam angles) stores the `parameter_hash` of those arguments as a `UInt64` at
+construction and returns it, so that no floating-point result enters a hash and the hash never
+depends on how a machine rounds.
+"""
+function parameter_hash end
+
+mix_hash(h::UInt64, x::UInt64) = splitmix64(h ⊻ x)
+
+parameter_hash(x::Float64, h::UInt64) = mix_hash(h, reinterpret(UInt64, x))
+parameter_hash(x::Integer, h::UInt64) = mix_hash(h, Int64(x) % UInt64)
+parameter_hash(x::Bool, h::UInt64) = mix_hash(h, UInt64(x))
+parameter_hash(x::Enum, h::UInt64) = mix_hash(h, Int64(Integer(x)) % UInt64)
+parameter_hash(x::Symbol, h::UInt64) = name_hash(String(x), h)
+parameter_hash(x::AbstractString, h::UInt64) = name_hash(x, h)
+
+function parameter_hash(A::AbstractArray, h::UInt64)
+    h = mix_hash(h, UInt64(ndims(A)))
+    for n in size(A)
+        h = mix_hash(h, UInt64(n))
+    end
+    for x in A
+        h = parameter_hash(x, h)
+    end
+    return h
+end
+
+# FNV-1a over the bytes of a name, so that the hash of a type does not depend on Base.hash.
+function name_hash(name::AbstractString, h::UInt64)
+    f = 0xcbf29ce484222325
+    for b in codeunits(name)
+        f = (f ⊻ UInt64(b)) * 0x00000100000001b3
+    end
+    return mix_hash(h, f)
+end
+
+# Structs and tuples: the type name and every field in order, unrolled at compile time.
+@generated function parameter_hash(x::T, h::UInt64) where {T}
+    isprimitivetype(T) &&
+        return :(throw(ArgumentError(string("implement PathIntegralMonteCarlo.parameter_hash for ", $(string(T))))))
+    body = Expr[:(h = name_hash($(string(nameof(T))), h))]
+    for i in 1:fieldcount(T)
+        push!(body, :(h = parameter_hash(getfield(x, $i), h)))
+    end
+    return Expr(:block, body..., :(return h))
+end
+
+# A value computed from its arguments (a prepared table, Ewald sums, spline coefficients, wave
+# vectors from beam angles) stores the hash of those arguments at construction and returns it:
+# no floating-point result enters a hash, so a hash never depends on how a machine rounds.
+parameter_hash(x::OpticalLattice, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::StandingWaves, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::TabulatedPairPotential, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::ContactPropagator, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::PairPotentialPropagator, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::EwaldCoulomb, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::EwaldDipolar, h::UInt64) = mix_hash(h, x.source)
+
+# The derived V(rmax) and V′(rmax) of a cutoff are left out.
+parameter_hash(U::PrimitivePairInteraction, h::UInt64) =
+    parameter_hash((U.potential, U.rmax, U.cutoff), name_hash("PrimitivePairInteraction", h))
+parameter_hash(U::PairPotentialInteraction, h::UInt64) =
+    parameter_hash((U.potential, U.rmax, U.ngrid, U.nangle, U.nsquare, U.cutoff), name_hash("PairPotentialInteraction", h))
+
+"""The hash of the Hamiltonian of `s`: every parameter that enters the weight of a configuration."""
+hamiltonian_hash(s::System) =
+    parameter_hash((s.dim, s.M, s.β, s.τ, s.L, s.λ, s.action, s.potential, s.interaction, s.ensemble), UInt64(0))

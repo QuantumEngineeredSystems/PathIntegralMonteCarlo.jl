@@ -31,13 +31,21 @@ work-items that read the same bead of their chains read one contiguous segment.
 """
 struct ChainFirst <: ChainLayout end
 
-"""An array of `R` copies of `a`, one per chain, laid out by `layout`; a cell (a `Ref`) becomes a vector."""
+"""
+    batched(layout::ChainLayout, a, R::Int)
+
+An array of `R` copies of the array `a`, one per chain, laid out by `layout`; a cell (a `Ref`) becomes a vector.
+"""
 batched(::ChainLast, a::AbstractArray{T, N}, R::Int) where {T, N} = repeat(a, ntuple(_ -> 1, Val(N))..., R)
 batched(::ChainFirst, a::AbstractArray{T, N}, R::Int) where {T, N} = repeat(reshape(a, 1, size(a)...), R, ntuple(_ -> 1, Val(N))...)
 batched(::ChainLayout, a::Ref, R::Int) = fill(a[], R)
 batched(layout::ChainLayout, t::Tuple, R::Int) = map(a -> batched(layout, a, R), t)
 
-"""The part of a batched array `A` that belongs to chain `c`: a view of one copy."""
+"""
+    chain_view(layout::ChainLayout, A::AbstractArray, c::Int)
+
+The part of an array `A` batched by `batched(layout, a, R)` that belongs to chain `c`: a view of one copy.
+"""
 @inline chain_view(::ChainLast, A::AbstractArray{T, N}, c::Int) where {T, N} = view(A, ntuple(_ -> Colon(), Val(N - 1))..., c)
 @inline chain_view(::ChainFirst, A::AbstractArray{T, N}, c::Int) where {T, N} = view(A, c, ntuple(_ -> Colon(), Val(N - 1))...)
 @inline chain_view(layout::ChainLayout, t::Tuple, c::Int) = map(a -> chain_view(layout, a, c), t)
@@ -110,10 +118,14 @@ backend (a power of two in `1..64`, default `1` for one work-item per chain). Va
 than `1` launch one workgroup of `lanes_per_chain` lanes per chain, splitting the inner
 particle and pair-action loops across lanes and reducing in workgroup local memory.
 
-The replicas may hold a [`Canonical`](@ref) or [`GrandCanonical`](@ref) system, the canonical
+The replicas may hold a [`Canonical`](@ref) or [`GrandCanonical`](@ref) system and the canonical
 and worm moves ([`Displace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`OpenClose`](@ref),
-[`AdvanceRecede`](@ref) and [`Swap`](@ref)), and any built-in observable;
-anything else throws an `ArgumentError`. The streams are [`PhiloxStream`](@ref)s, so the results agree with those of
+[`AdvanceRecede`](@ref) and [`Swap`](@ref)); any other move throws an `ArgumentError`. Every
+observable runs: one that declares [`kernel_observable`](@ref PathIntegralMonteCarlo.kernel_observable)
+in the kernels, any other (an observable of your own with a method of `observe!`, [`Pressure`](@ref),
+[`SpecificHeat`](@ref), a [`RegionDensityMatrix`](@ref) with [`Shell`](@ref) or [`OscillatorBasis`](@ref)
+regions) from a copy per chain on the host, which on a device backend copies the whole batch to the
+host at every sample time. The streams are [`PhiloxStream`](@ref)s, so the results agree with those of
 the other executors within statistics, not to the bit, and are the same on every backend.
 `layout` and `shared_choices` are as for [`Chains`](@ref).
 """
@@ -160,8 +172,10 @@ to_host(ex::MultiDeviceKernelEx, ::Any) =
 to_device(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 to_host(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 
+# `observables[c]` is the tuple of observables of chain c, of one type for every chain: a batch measured in a kernel
+# takes its setup from the first, a copy measured on the host is made from the one of its own chain.
 function build_chains(
-        systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::Tuple, executor::KernelEx, β, τ,
+        systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::AbstractVector{<:Tuple}, executor::KernelEx, β, τ,
     )
     foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     s = first(systems)
@@ -180,9 +194,10 @@ function build_chains(
     cells = batched(argmax(x -> length(x.cells.label), systems).cells, layout, R) # the slots of the fullest replica
     counters = (rng = zeros(UInt64, R), choices = zeros(UInt64, R))
     batched_moves = map(m -> batched(m, layout, R), first(moves))
+    key = rand(s.rng, UInt64)
     b = Chains(
-        layout, setup, arrays, work, forces, cells, counters, rand(s.rng, UInt64), executor.shared_choices,
-        batched_moves, map(o -> batched(o, layout, R, batched_moves), observables),
+        layout, setup, arrays, work, forces, cells, counters, key, executor.shared_choices,
+        batched_moves, batch_observables(observables, layout, batched_moves, moves),
     )
     for c in 1:R
         copy_system!(chain(b, c), systems[c])
@@ -197,7 +212,7 @@ end
 # first replica, so that a second call starts new streams.
 function Chains(r::Replicas, observables::Tuple, executor::KernelEx)
     s = first(r.systems)
-    return build_chains(r.systems, r.moves, observables, executor, s.β, s.τ)
+    return build_chains(r.systems, r.moves, fill(observables, length(r)), executor, s.β, s.τ)
 end
 
 # The tuned size and the statistics of the move `src` in `dst`.
@@ -234,33 +249,123 @@ is_batchable_move(m) =
     m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa Permute ||
     m isa OpenClose || m isa AdvanceRecede || m isa Swap
 
-is_batchable_observable(o) =
-    o isa ThermodynamicEnergy || o isa VirialEnergy || o isa CentroidVirialEnergy || o isa Density || o isa PairDistance || o isa PairCorrelation ||
-    o isa PermutationCycles || o isa WindingNumber || o isa WindingSuperfluidFraction ||
-    o isa RotationalSuperfluidFraction || o isa ParticleNumber || o isa Compressibility || o isa Pressure || o isa SpecificHeat ||
-    o isa CondensateFraction || o isa OneBodyDensityMatrix || o isa GreensFunction ||
-    o isa DensityITCF || o isa StructureFactor || o isa RegionDensityMatrix ||
-    o isa FreeEnergyDerivative || (o isa ParameterDerivative && is_batchable_observable(o.observable))
+"""
+    kernel_observable(o) -> Bool
 
-is_gpu_adaptable_observable(o) = is_batchable_observable(o)
-is_gpu_adaptable_observable(o::RegionDensityMatrix) = o.regions isa Cells
-is_gpu_adaptable_observable(o::ParameterDerivative) = is_gpu_adaptable_observable(o.observable)
-is_gpu_adaptable_observable(::Pressure) = false
-is_gpu_adaptable_observable(::SpecificHeat) = false
+Whether the observable `o` is measured inside the kernels of a batch ([`KernelEx`](@ref),
+[`CheckerboardEx`](@ref)) on every backend; `false` unless the type of `o` declares it.
 
-function check_gpu_observables(observables::Tuple, backend)
-    backend isa HostLoop && return nothing
-    all(is_gpu_adaptable_observable, observables) ||
-        throw(ArgumentError("RegionDensityMatrix with OscillatorBasis or Shell regions, Pressure and SpecificHeat are only supported on HostLoop; use Cells on GPU backends"))
+An observable for which it is `false` runs on every batch executor all the same: the batch holds one
+copy of it per chain, made as [`Replicas`](@ref) makes its copies, and calls
+[`observe!`](@ref PathIntegralMonteCarlo.observe!)`(copy, chain)` with the chain as a [`System`](@ref)
+on the host. On [`HostLoop`](@ref) that happens inside the loop over chains and costs nothing extra.
+On a device backend (any KernelAbstractions backend, `KernelAbstractions.CPU()` included) every
+sample time then waits for the device and copies the whole batch to the host before calling
+`observe!`: such an observable costs a transfer of the batch per sample. Among the package's
+observables these are [`Pressure`](@ref), [`SpecificHeat`](@ref), [`RegionDensityMatrix`](@ref) with
+[`Shell`](@ref) or [`OscillatorBasis`](@ref) regions, and a [`ParameterDerivative`](@ref) of one of
+them; every other observable of the package declares `true`.
+
+Whichever path it takes, an observable draws its random numbers from the observer stream of its chain
+and of its position in the tuple of observables, as on every executor (`observe!`), so the chains do
+not depend on what is measured and the estimates are the same on every backend and those of
+`SerialEx` on the same configurations. On a [`TemperingBatch`](@ref) the copy of a chain is made from
+the observable of its temperature. The copies hand their samples back through their accumulators
+([`BinningAccumulator`](@ref PathIntegralMonteCarlo.BinningAccumulator) and the others), so an
+observable of the user's own keeps its samples in them.
+
+A type that declares `kernel_observable(::MyObservable) = true` stores its samples with a chain index:
+it provides methods of [`batched`](@ref PathIntegralMonteCarlo.batched)`(o, layout, R)` and
+[`chain_observable`](@ref PathIntegralMonteCarlo.chain_observable)`(o, layout, c)`, which build its
+accumulators with `batched(acc, layout, R)` and
+[`chain_view`](@ref PathIntegralMonteCarlo.chain_view)`(acc, layout, c)` and its arrays with
+`batched(layout, a, R)` and `chain_view(layout, a, c)`, an `Adapt.adapt_structure` method when it
+holds arrays, and an `observe!` that runs in a kernel: no allocation, no exception and no global
+state.
+"""
+kernel_observable(::Any) = false
+kernel_observable(::ThermodynamicEnergy) = true
+kernel_observable(::VirialEnergy) = true
+kernel_observable(::CentroidVirialEnergy) = true
+kernel_observable(::Density) = true
+kernel_observable(::PairDistance) = true
+kernel_observable(::PairCorrelation) = true
+kernel_observable(::PermutationCycles) = true
+kernel_observable(::WindingNumber) = true
+kernel_observable(::WindingSuperfluidFraction) = true
+kernel_observable(::RotationalSuperfluidFraction) = true
+kernel_observable(::ParticleNumber) = true
+kernel_observable(::Compressibility) = true
+kernel_observable(::CondensateFraction) = true
+kernel_observable(::OneBodyDensityMatrix) = true
+kernel_observable(::GreensFunction) = true
+kernel_observable(::DensityITCF) = true
+kernel_observable(::StructureFactor) = true
+kernel_observable(::RegionDensityMatrix{<:Cells}) = true
+kernel_observable(::FreeEnergyDerivative) = true
+kernel_observable(o::ParameterDerivative) = kernel_observable(o.observable)
+
+# An observable that is not measured in a kernel (`kernel_observable` false), held in a batch as one copy per chain:
+# `copies[c]` is observed on `chain(b, c)` by the host, with the observer stream of its chain and position
+# (`sample!`), as every observable is.
+struct ChainCopies{O}
+    copies::Vector{O}
+end
+
+# The observables at the positions of the tuples `observables[c]` (one per chain) as a batch holds them, position by
+# position with the position a static parameter, so that each column has the concrete type of its observable.
+batch_observables(observables::AbstractVector{T}, layout::ChainLayout, batched_moves::Tuple, moves::AbstractVector{<:Tuple}) where {T <: Tuple} =
+    batch_columns(observables, layout, batched_moves, moves, Val(fieldcount(T)))
+batch_columns(::AbstractVector{<:Tuple}, ::ChainLayout, ::Tuple, ::AbstractVector{<:Tuple}, ::Val{0}) = ()
+batch_columns(observables::AbstractVector{<:Tuple}, layout::ChainLayout, batched_moves::Tuple, moves::AbstractVector{<:Tuple}, ::Val{N}) where {N} =
+    (batch_columns(observables, layout, batched_moves, moves, Val(N - 1))..., batch_observable(column(observables, Val(N)), N, layout, batched_moves, moves))
+column(observables::AbstractVector{<:Tuple}, ::Val{I}) where {I} = [t[I] for t in observables]
+
+# The observable at position `i`, of which chain c has `column[c]`: with a chain index when it is measured in a kernel,
+# with the batched moves `batched_moves`, and as one copy per chain otherwise. A copy refers to the moves of its
+# replica, which live on the host; a G-sector estimator reads the sector weight of its `OpenClose`, which `measure!`
+# freezes, so that weight is the one of its chain throughout the measurement.
+function batch_observable(column::AbstractVector, i::Int, layout::ChainLayout, batched_moves::Tuple, moves::AbstractVector{<:Tuple})
+    o = first(column)
+    kernel_observable(o) && return batched(o, layout, length(moves), batched_moves)
+    copies = [fresh(column[c], moves[c]) for c in eachindex(moves)]
+    return ChainCopies(copies)
+end
+
+@inline chain_observable(o::ChainCopies, ::ChainLayout, c::Int) = o.copies[c]
+
+# The copies among `observables` observed on the chains of the host batch `h`, once the kernels of a device backend
+# stopped at a sample time, each with the observer stream of its position; the observables measured in a kernel are
+# not touched. `refresh_cells` rebuilds the cell list of each chain first, for an executor that does not keep it
+# (`CheckerboardEx`).
+function observe_chain_copies!(h::Chains, observables::Tuple, refresh_cells::Bool)
+    for c in 1:nchains(h)
+        s = chain(h, c)
+        refresh_cells && cells_active(s) && refresh_bounds_and_cells!(s)
+        observe_copies!(observables, observing(s), c, 1)
+    end
+    return nothing
+end
+observe_copies!(::Tuple{}, ::System, ::Int, ::Int) = nothing
+function observe_copies!(observables::Tuple, s::System, c::Int, p::Int)
+    observe_copy!(first(observables), s, c, p)
+    return observe_copies!(Base.tail(observables), s, c, p + 1)
+end
+observe_copy!(::Any, ::System, ::Int, ::Int) = nothing
+function observe_copy!(o::ChainCopies, s::System, c::Int, p::Int)
+    x = o.copies[c]
+    observes(x, sector(s)) && sample!(x, s, p)
     return nothing
 end
 
-# What a batch holds: canonical or grand-canonical systems, the built-in moves, and batchable observables.
-function check_batchable(r::Replicas, observables::Tuple)
+# Whether a batch holds one of `observables` as copies, observed on the host.
+has_chain_copies(observables::Tuple) = any(o -> o isa ChainCopies, observables)
+
+# What a batch holds: canonical or grand-canonical systems and the built-in moves; every observable runs on it
+# (`kernel_observable`).
+function check_batchable(r::Replicas)
     all(is_batchable_move, first(r.moves)) ||
         throw(ArgumentError("a batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede and Swap only"))
-    all(is_batchable_observable, observables) ||
-        throw(ArgumentError("a batch does not support this observable"))
     return nothing
 end
 
@@ -382,7 +487,17 @@ batched(m::AdvanceRecede, layout::ChainLayout, R::Int) = AdvanceRecede(m.slices,
 batched(m::Swap, layout::ChainLayout, R::Int) = Swap(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
 @inline chain_move(m::Swap, layout::ChainLayout, c::Int) = Swap(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
 
-# The accumulator of a chain starts empty, with the levels of the accumulator it is made from.
+"""
+    batched(acc, layout::ChainLayout, R::Int)
+    chain_view(acc, layout::ChainLayout, c::Int)
+
+A [`BinningAccumulator`](@ref PathIntegralMonteCarlo.BinningAccumulator),
+[`RatioAccumulator`](@ref PathIntegralMonteCarlo.RatioAccumulator) or
+[`HistogramAccumulator`](@ref PathIntegralMonteCarlo.HistogramAccumulator) `acc` held for `R` chains laid out by
+`layout`, each starting empty with the levels of `acc`, and the accumulator of chain `c` in it, of the same type with
+views into the batched storage: what a [`batched`](@ref PathIntegralMonteCarlo.batched) and a
+[`chain_observable`](@ref PathIntegralMonteCarlo.chain_observable) method of an observable build its accumulators with.
+"""
 function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
     levels = zero(acc.deviations)
     return BinningAccumulator(
@@ -430,7 +545,25 @@ end
     return LocalWinding(p.nbins, p.L, chain_view(p.profile, layout, c), v(p.mean), v(p.first), v(p.spread), v(p.bin))
 end
 
+"""
+    batched(o, layout::ChainLayout, R::Int)
+
+The observable `o` as a batch of `R` chains holds it when it declares
+[`kernel_observable`](@ref PathIntegralMonteCarlo.kernel_observable): of the same type, with every
+accumulator and buffer held for `R` chains and laid out by `layout` (an array `a` as
+`batched(layout, a, R)`, a [`BinningAccumulator`](@ref PathIntegralMonteCarlo.BinningAccumulator) as
+`batched(acc, layout, R)`), and its setup data shared. An observable that refers to the
+[`OpenClose`](@ref) of its moves adds a method `batched(o, layout, R, moves)` with the batched moves.
+"""
 batched(o::ThermodynamicEnergy, layout::ChainLayout, R::Int) = ThermodynamicEnergy(batched(o.acc, layout, R))
+
+"""
+    chain_observable(o, layout::ChainLayout, c::Int)
+
+The part of chain `c` of the batched observable `o` ([`batched`](@ref PathIntegralMonteCarlo.batched)):
+the same type with views of its accumulators and buffers into the storage of the batch, which
+[`observe!`](@ref PathIntegralMonteCarlo.observe!) fills from [`chain`](@ref PathIntegralMonteCarlo.chain)`(b, c)`.
+"""
 @inline chain_observable(o::ThermodynamicEnergy, layout::ChainLayout, c::Int) = ThermodynamicEnergy(chain_view(o.acc, layout, c))
 
 batched(o::VirialEnergy, layout::ChainLayout, R::Int) = VirialEnergy(batched(o.acc, layout, R))
@@ -490,12 +623,6 @@ batched(o::ParticleNumber, layout::ChainLayout, R::Int) = ParticleNumber(batched
 
 batched(o::Compressibility, layout::ChainLayout, R::Int) = Compressibility(o.βV, batched(o.moments, layout, R))
 @inline chain_observable(o::Compressibility, layout::ChainLayout, c::Int) = Compressibility(o.βV, chain_view(o.moments, layout, c))
-
-batched(o::Pressure, layout::ChainLayout, R::Int) = Pressure(batched(o.acc, layout, R))
-@inline chain_observable(o::Pressure, layout::ChainLayout, c::Int) = Pressure(chain_view(o.acc, layout, c))
-
-batched(o::SpecificHeat, layout::ChainLayout, R::Int) = SpecificHeat(o.β, batched(o.moments, layout, R))
-@inline chain_observable(o::SpecificHeat, layout::ChainLayout, c::Int) = SpecificHeat(o.β, chain_view(o.moments, layout, c))
 
 batched(o::FreeEnergyDerivative, layout::ChainLayout, R::Int) = FreeEnergyDerivative(o.parameter, batched(o.acc, layout, R))
 @inline chain_observable(o::FreeEnergyDerivative, layout::ChainLayout, c::Int) = FreeEnergyDerivative(o.parameter, chain_view(o.acc, layout, c))
@@ -596,23 +723,6 @@ end
 batched(r::Cells, ::ChainLayout, ::Int) = r
 @inline chain_view(r::Cells, ::ChainLayout, ::Int) = r
 
-batched(r::AbstractVector{<:Shell}, ::ChainLayout, ::Int) = r
-@inline chain_view(r::AbstractVector{<:Shell}, ::ChainLayout, ::Int) = r
-
-function batched(p::PreparedOscillator, layout::ChainLayout, R::Int)
-    return PreparedOscillator(
-        p.basis, p.overlap,
-        batched(layout, zero(p.axis), R),
-        batched(layout, zero(p.values), R),
-        batched(layout, zero(p.head), R),
-        batched(layout, zero(p.tail), R),
-    )
-end
-@inline function chain_view(p::PreparedOscillator, layout::ChainLayout, c::Int)
-    v = a -> chain_view(layout, a, c)
-    return PreparedOscillator(p.basis, p.overlap, v(p.axis), v(p.values), v(p.head), v(p.tail))
-end
-
 function batched(o::RegionDensityMatrix, layout::ChainLayout, R::Int, moves::Tuple)
     return RegionDensityMatrix(
         worm_move(moves), o.dim, o.L, batched(o.regions, layout, R), o.scale,
@@ -641,8 +751,7 @@ sweep_chains!(ex::KernelEx, ::Chains, ::Tuple, ::Int, ::Int, ::Bool, ::Bool) = t
 # The batch of `r` with `observables`, run for `steps` moves, and the replicas it came from
 # written back; returns the batch on the host.
 function run_batch!(r::Replicas, observables::Tuple, executor::SingleDeviceKernelEx, steps::Int, every::Int, tune::Bool)
-    check_batchable(r, observables)
-    check_gpu_observables(observables, executor.backend)
+    check_batchable(r)
     if tune
         foreach(resume_all!, r.moves)
     else
@@ -693,7 +802,7 @@ function shard_range(R::Int, nshards::Int, k::Int)
 end
 
 function thermalise_replicas!(r::Replicas, steps::Int, executor::MultiDeviceKernelEx)
-    check_batchable(r, ())
+    check_batchable(r)
     (; activate, devices) = executor.topology
     nshards = min(length(devices), length(r))
     single = KernelEx(executor.backend; layout = executor.layout, shared_choices = executor.shared_choices, lanes_per_chain = executor.lanes_per_chain)
@@ -711,8 +820,7 @@ function thermalise_replicas!(r::Replicas, steps::Int, executor::MultiDeviceKern
 end
 
 function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::Int, executor::MultiDeviceKernelEx)
-    check_batchable(r, observables)
-    check_gpu_observables(observables, executor.backend)
+    check_batchable(r)
     (; activate, devices) = executor.topology
     nshards = min(length(devices), length(r))
     single = KernelEx(executor.backend; layout = executor.layout, shared_choices = executor.shared_choices, lanes_per_chain = executor.lanes_per_chain)

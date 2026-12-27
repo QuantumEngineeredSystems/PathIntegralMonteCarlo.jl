@@ -2,7 +2,7 @@
 # SerialEx and ThreadedEx, invariants across actions and ensembles, swap rates, round trips,
 # and exact finite-M stationarity on grand-canonical μ, canonical β, and coupling κ ladders.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pair_action, prepare_interaction
+using PathIntegralMonteCarlo: check_invariants, pair_action, prepare_interaction, log_weight, log_weight_difference, copy_configuration!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "Boundary checks" begin
@@ -106,6 +106,23 @@ end
     @test ga.trips == gb.trips
 end
 
+# A swap between an open and a closed worm is the one where the worm constants of the two rungs do not cancel (their
+# sector weights, largest gaps and time steps differ here): the log ratio against the four weights of `log_weight`.
+@testset "Swap of an open and a closed worm against log_weight" begin
+    rung(μ, β, seed) = System(HarmonicTrap(1.0); N = 2, M = 8, β, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    worm(slices, w) = (Displace(1.0), Reshape(4), OpenClose(slices; sector_weight = w), AdvanceRecede(3), Swap(4))
+    sa, sb = rung(0.5, 1.0, 1), rung(1.2, 1.3, 2)
+    ma, mb = worm(6, 0.3), worm(5, 0.7)
+    to_sector!(sb, mb, Sector.G)
+    @test sector(sa) == Sector.Z && sector(sb) == Sector.G
+    ta = copy_configuration!(rung(0.5, 1.0, 3), sb)   # X_b under the Hamiltonian of a
+    tb = copy_configuration!(rung(1.2, 1.3, 4), sa)   # X_a under the Hamiltonian of b
+    lw(s, w, g) = log_weight(s; sector_weight = w, largest_gap = g)
+    exact = lw(ta, 0.3, 6) + lw(tb, 0.7, 5) - lw(sa, 0.3, 6) - lw(sb, 0.7, 5)
+    @test log_weight_difference(sa, ma, sb, mb) ≈ exact rtol = 1.0e-10
+    @test log_weight_difference(sb, mb, sa, ma) ≈ exact rtol = 1.0e-10
+end
+
 @testset "Invariants hold after tempering across actions and ensembles" begin
     # Takahashi-Imada with coupled forces (pair potential) across β ladder.
     systems_ti = [
@@ -153,6 +170,23 @@ end
         @test check_invariants(t_k[i])
     end
     @test all(>(0.0), swap_rates(t_k))
+end
+
+# A swap carries the force-cache tolerance of a slice with its forces: the chain at seed 33 falls to one particle at
+# step 23 and keeps, in its slices, the rounding of the pair forces of the particles that left, which only the terms
+# that passed through the slices bound. With one particle on both rungs of a μ ladder, every swap is accepted.
+@testset "A swap moves the force-cache tolerance with the forces" begin
+    gc(μ, N, seed) = System(NoPotential(), HarmonicInteraction(1.0); N, M = 8, β = 1.0, L = 10.0, λ = 0.5, action = TakahashiImada(), ensemble = GrandCanonical(μ; capacity = 4), seed)
+    a, b = gc(0.0, 2, 33), gc(0.5, 1, 34)
+    thermalise!(a, (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3)); steps = 23)
+    @test nparticles(a) == nparticles(b) == 1
+    # a worm that never opens keeps one particle on each rung and leaves the forces as they are
+    closed() = (OpenClose(3; sector_weight = 1.0e-12),)
+    t = Tempering([a, b], [closed(), closed()])
+    thermalise!(t; steps = 2, swap_every = 1)
+    @test nparticles(t[1]) == nparticles(t[2]) == 1
+    @test swap_rates(t) == [1.0]
+    @test all(check_invariants(t[i]) for i in eachindex(t))
 end
 
 @testset "Grand-canonical μ ladder stationarity against exact finite-M" begin
@@ -347,7 +381,7 @@ end
     systems = [
         System(
             HarmonicTrap(1.0), HarmonicInteraction(κ);
-            N = 2, M, β, L = 16.0, dim, action = Chin(; α), seed = 800 + i, initial_extent = 2.0,
+            N = 2, M, β, L = 16.0, dim, action = Chin(; α), seed = 810 + i, initial_extent = 2.0,
         )
             for (i, β) in enumerate(βs)
     ]

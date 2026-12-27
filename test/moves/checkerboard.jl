@@ -2,7 +2,7 @@
 # argument and boundary validation, and exact finite-M harmonic-trap stationarity.
 # (KernelAbstractions.CPU() parity is in test/gpu/smoke.jl and test/gpu/checkerboard.jl.)
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: HostLoop, check_invariants, pool!
+using PathIntegralMonteCarlo: HostLoop, check_invariants, pool!, replica_moves
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "CheckerboardEx argument and boundary validation" begin
@@ -232,6 +232,19 @@ end
 # On a box too small for four worldline cells, or for a permutation window, the passes are
 # skipped, so a fixture must be large enough: a chain with the worldline pass differs from one
 # without it, and the permutation pass puts weight on cycles longer than 1.
+@testset "CheckerboardEx(HostLoop()) counts k exchanges in a cell of k particles" begin
+    # three particles in a cluster far narrower than a cell of a box of four cells: every permutation pass of one slice
+    # finds the three in one cell and proposes three exchanges, the bead pass regrows each of the N M beads once a sweep
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 1, permute_slices = 1)
+    s = System(NoPotential(), NoInteraction(); N = 3, M = 4, β = 0.01, L = 400.0, dim = 1, seed = 7, initial_extent = 0.01, cache_pairs = false)
+    r = Replicas(s, (Displace(1.0e-3), Reshape(2), Permute(2)); count = 1, executor = ex)
+    measure!(r, (ThermodynamicEnergy(s),); steps = 10, every = 1, executor = ex)
+    d, b, p = replica_moves(r, 1)
+    @test attempts(b) == 3 * 4 * 10
+    @test attempts(p) == 3 * 10
+    @test attempts(d) == 0
+end
+
 @testset "CheckerboardEx(HostLoop()) worldline and permutation passes run and sample exactly" begin
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     function box(; ws, ps, seed = 101)
@@ -251,6 +264,21 @@ end
     @test sum(distribution(o_on[2]).mean[2:end]) > 0
     @test sum(distribution(o_noperm[2]).mean[2:end]) == 0
     @test check_invariants(r_on)
+    # the passes count in the moves they stand for: each bead once a sweep in Reshape, the worldline shifts in
+    # Displace (each worldline at most once a pass) and the exchanges in Permute, over the 80 sweeps of thermalise!
+    # and measure!
+    for i in 1:2
+        d, b, p = replica_moves(r_on, i)
+        @test attempts(b) == 64 * 8 * 80
+        @test 0 < attempts(d) <= 64 * 80 && attempts(p) > 0
+        @test all(m -> 0 < acceptance_rate(m) < 1, (d, b, p))
+    end
+
+    # the counts go to the totals of the moves, not to their tuning windows: a thermalisation with fewer attempts of each
+    # move than a tuning window holds leaves every size where the checkerboard left it
+    sizes = map(move_size, replica_moves(r_on, 1))
+    thermalise!(r_on; steps = 60, executor = SerialEx())
+    @test map(move_size, replica_moves(r_on, 1)) == sizes
 
     # the passes sample the exact finite-M energy of ideal particles in a trap
     ex = CheckerboardEx(HostLoop(); worldline_sweeps = 1)

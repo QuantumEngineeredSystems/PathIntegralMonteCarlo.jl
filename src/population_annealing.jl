@@ -115,7 +115,7 @@ end
 
 function pa_log_weights!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, logw::Vector{Float64}, b::Chains, τ_new::Float64)
     Threads.@threads for c in 1:nchains(b)
-        logw[c] = log_weight_ratio(chain(b, c), τ_new)
+        logw[c] = cached_log_weight_ratio(chain(b, c), τ_new, true)
     end
     return logw
 end
@@ -163,7 +163,7 @@ function check_anneal(r::Replicas, sched::Vector{Float64}, steps_per_stage::Int,
     check_thermalise(s, first(r.moves))
     check_measure(s, first(r.moves), ())
     if executor isa KernelEx
-        check_batchable(r, ())
+        check_batchable(r)
     end
     return nothing
 end
@@ -242,7 +242,7 @@ function anneal_replicas!(
     for k in 1:nstages
         β_new = sched[k + 1]
         τ_new = β_new / M
-        foreach_replica(c -> (logw[c] = log_weight_ratio(r.systems[c], τ_new)), executor, R)
+        foreach_replica(c -> (logw[c] = cached_log_weight_ratio(r.systems[c], τ_new, true)), executor, R)
         log_Q, rs, rt = pa_resample_step!(logw, parents, ancestors, new_ancestors, counts, resample_rng)
         stage_log_Q[k] = log_Q
         rho_s[k] = rs

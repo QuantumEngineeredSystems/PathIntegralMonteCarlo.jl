@@ -6,15 +6,6 @@
 # ---------------------------------------------------------------------------------------------
 # Streams
 
-# One step of SplitMix64 (Steele, Lea and Flood, OOPSLA 2014) from the state `x`: a bijection
-# of UInt64 with full avalanche, fixed by its constants and so stable across Julia versions.
-function splitmix64(x::UInt64)
-    z = x + 0x9e3779b97f4a7c15
-    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
-    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
-    return z ⊻ (z >> 31)
-end
-
 """
     replica_seed(seed::Integer, r::Integer) -> Int128
 
@@ -249,10 +240,16 @@ rank in strict replica order `1:length(r)` before pooling, so [`estimate`](@ref)
 [`distribution`](@ref), and [`replica_error`](@ref) are bit-identical to [`SerialEx`](@ref)
 and [`ThreadedEx`](@ref).
 
-For [`Tempering`](@ref), `MPI.Comm_size(comm)` must equal `length(t)`: rank `r` owns replica
-`r + 1`, paired neighbor ranks exchange configurations directly via `MPI.Sendrecv!` on each
-DEO swap round, and `measure!` gathers the per-replica observables and swap statistics onto
-every rank.
+For [`Tempering`](@ref), `MPI.Comm_size(comm)` may be any number up to `length(t)`: the rungs
+are partitioned into contiguous blocks across the ranks, a swap inside a block runs as on one
+process, and the two ranks of a pair across blocks decide it from the same numbers and exchange
+the configuration directly via `MPI.Sendrecv!`. Every call leaves the swap statistics, and
+`measure!` the per-replica observables, on every rank, and the chain is bit-identical to
+[`SerialEx`](@ref) for any number of ranks. At the end of every call each rank sends its rungs to
+the others, so that every rank holds the whole ladder of `SerialEx`: `t[i]`, a checkpoint
+([`write_state`](@ref)) and the rungs rebuilt at adapted points are the same on every rank. An
+exception inside a call aborts the communicator (`MPI.Abort`), since the other ranks would wait on
+the failed one; the checks of the arguments run first, on every rank alike, and throw as usual.
 """
 struct MPIEx{C, E <: AbstractExecutor} <: AbstractExecutor
     comm::C

@@ -67,7 +67,9 @@ end
     cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, grid.ncells, Val(D))
     # bounds: shifts has size (3, R), c ∈ 1:R
     ξ = @inbounds PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
-    PathIntegralMonteCarlo.cb_update_bead_cell!(s, cb.head, cb.next, j, c, cell, grid, ξ, stream)
+    att, acc = PathIntegralMonteCarlo.cb_update_bead_cell!(s, cb.head, cb.next, j, c, cell, grid, ξ, stream)
+    # bounds: cell_in_col ∈ 1:ncells_color, k_slice ∈ 1:glen ⊆ 1:max(1, M >> 1), c ∈ 1:R, the shape of counts
+    att > 0 && @inbounds PathIntegralMonteCarlo.cb_count!(cb.counts, cell_in_col + ncells_color * (k_slice - 1), 1, c, att, acc)
 end
 
 @kernel function cb_refresh_radii_kernel!(b, N::Int)
@@ -163,6 +165,8 @@ end
             att, acc = PathIntegralMonteCarlo.cb_update_wl_cell!(
                 s, cb.wl_head, cb.wl_next, c, cell, wl_grid, ξ, stream, pass_idx, st,
             )
+            # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
+            att > 0 && @inbounds PathIntegralMonteCarlo.cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
             if tune
                 # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
                 @inbounds begin
@@ -255,10 +259,12 @@ end
     cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, grid.ncells, Val(D))
     # bounds: shifts has size (3, R), c ∈ 1:R
     @inbounds ξ = PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
-    PathIntegralMonteCarlo.cb_update_permute_cell!(
+    att, acc = PathIntegralMonteCarlo.cb_update_permute_cell!(
         s, cb.head, cb.next, cb.perm_buf, cb.perm_pot,
         cell_in_col, c, cell, grid, pm, ξ, stream, pass_idx,
     )
+    # bounds: cell_in_col ∈ 1:ncells_color, c ∈ 1:R, the shape of counts
+    att > 0 && @inbounds PathIntegralMonteCarlo.cb_count!(cb.counts, cell_in_col, 3, c, att, acc)
 end
 
 @kernel function cb_winding_particle_kernel!(b, cb, N::Int, ::Val{D}) where {D}
@@ -547,7 +553,7 @@ end
     PathIntegralMonteCarlo.cells_active(s) && PathIntegralMonteCarlo.refresh_bounds_and_cells!(s)
 end
 
-function cb_launch_observable!(backend, b_state, cb, obs::ThermodynamicEnergy, ::Val{D}) where {D}
+function cb_launch_observable!(backend, b_state, cb, obs::ThermodynamicEnergy, ::Val{D}, ::Int) where {D}
     R = PathIntegralMonteCarlo.nchains(b_state)
     M = b_state.setup.M
     ntotal = size(cb.head, 1)
@@ -557,7 +563,7 @@ function cb_launch_observable!(backend, b_state, cb, obs::ThermodynamicEnergy, :
 end
 
 function cb_launch_observable!(
-        backend, b_state, cb, obs::WindingSuperfluidFraction{PathIntegralMonteCarlo.GlobalWinding}, ::Val{D},
+        backend, b_state, cb, obs::WindingSuperfluidFraction{PathIntegralMonteCarlo.GlobalWinding}, ::Val{D}, ::Int,
     ) where {D}
     R = PathIntegralMonteCarlo.nchains(b_state)
     N = size(cb.next, 1)
@@ -566,7 +572,7 @@ function cb_launch_observable!(
     return nothing
 end
 
-function cb_launch_observable!(backend, b_state, cb, obs::WindingNumber, ::Val{D}) where {D}
+function cb_launch_observable!(backend, b_state, cb, obs::WindingNumber, ::Val{D}, ::Int) where {D}
     R = PathIntegralMonteCarlo.nchains(b_state)
     N = size(cb.next, 1)
     cb_winding_particle_kernel!(backend)(b_state, cb, N, Val(D); ndrange = R * N)
@@ -574,7 +580,7 @@ function cb_launch_observable!(backend, b_state, cb, obs::WindingNumber, ::Val{D
     return nothing
 end
 
-function cb_launch_observable!(backend, b_state, cb, obs::CentroidVirialEnergy, ::Val{D}) where {D}
+function cb_launch_observable!(backend, b_state, cb, obs::CentroidVirialEnergy, ::Val{D}, ::Int) where {D}
     R = PathIntegralMonteCarlo.nchains(b_state)
     M = b_state.setup.M
     ntotal = size(cb.head, 1)
@@ -584,7 +590,7 @@ function cb_launch_observable!(backend, b_state, cb, obs::CentroidVirialEnergy, 
     return nothing
 end
 
-function cb_launch_observable!(backend, b_state, cb, obs::PairCorrelation, ::Val{D}) where {D}
+function cb_launch_observable!(backend, b_state, cb, obs::PairCorrelation, ::Val{D}, ::Int) where {D}
     R = PathIntegralMonteCarlo.nchains(b_state)
     M = b_state.setup.M
     ntotal = size(cb.head, 1)
@@ -598,7 +604,7 @@ function cb_launch_observable!(backend, b_state, cb, obs::PairCorrelation, ::Val
     return nothing
 end
 
-function cb_launch_observable!(backend, b_state, cb, obs::DensityITCF, ::Val{D}) where {D}
+function cb_launch_observable!(backend, b_state, cb, obs::DensityITCF, ::Val{D}, ::Int) where {D}
     R = PathIntegralMonteCarlo.nchains(b_state)
     N = size(cb.next, 1)
     M = b_state.setup.M
@@ -613,15 +619,28 @@ function cb_launch_observable!(backend, b_state, cb, obs::DensityITCF, ::Val{D})
     return nothing
 end
 
-function cb_launch_observable!(backend, b_state, cb, obs, ::Val{D}) where {D}
-    observe_kernel!(backend)(b_state, obs; ndrange = PathIntegralMonteCarlo.nchains(b_state))
+# Any other observable in the observe kernel, with the observer stream of its position `p` (`sample!`).
+function cb_launch_observable!(backend, b_state, cb, obs, ::Val{D}, p::Int) where {D}
+    observe_kernel!(backend)(b_state, obs, p; ndrange = PathIntegralMonteCarlo.nchains(b_state))
     return nothing
 end
 
-cb_launch_observables!(backend, b_state, cb, ::Tuple{}, ::Val{D}) where {D} = nothing
-function cb_launch_observables!(backend, b_state, cb, observables::Tuple, ::Val{D}) where {D}
-    cb_launch_observable!(backend, b_state, cb, first(observables), Val(D))
-    return cb_launch_observables!(backend, b_state, cb, Base.tail(observables), Val(D))
+# the copies of an observable that is not measured in a kernel are observed on the host (`cb_observe!`)
+cb_launch_observable!(backend, b_state, cb, ::PathIntegralMonteCarlo.ChainCopies, ::Val{D}, ::Int) where {D} = nothing
+
+cb_launch_observables!(backend, b_state, cb, ::Tuple{}, ::Val{D}, ::Int) where {D} = nothing
+function cb_launch_observables!(backend, b_state, cb, observables::Tuple, ::Val{D}, p::Int) where {D}
+    cb_launch_observable!(backend, b_state, cb, first(observables), Val(D), p)
+    return cb_launch_observables!(backend, b_state, cb, Base.tail(observables), Val(D), p + 1)
+end
+
+# The observables at a sample time: those measured in a kernel by their kernels, and then the copies of the others
+# (`ChainCopies`) on the host, once the device has finished and the batch has been copied to the host. The passes do
+# not keep the cell lists of the chains, so the host rebuilds them before observing, as `cb_observe_host!` does.
+function cb_observe!(backend, b_state, cb, observables::Tuple, ::Val{D}) where {D}
+    cb_launch_observables!(backend, b_state, cb, observables, Val(D), 1)
+    finish_observation!(backend, b_state, observables, true)
+    return nothing
 end
 
 function sweep_checkerboard_backend!(
@@ -712,7 +731,7 @@ function sweep_checkerboard_backend!(
             if need_sys_cells
                 refresh_sys_cells!(b_state; ndrange = R)
             end
-            cb_launch_observables!(backend, b_state, cb, b.observables, Val(D))
+            cb_observe!(backend, b_state, cb, b.observables, Val(D))
         end
     end
     synchronize(backend)

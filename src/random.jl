@@ -4,6 +4,32 @@
 # replaces. For a generator of the standard library they are `rand` and `randn`, so a
 # `System` of its own draws exactly what it drew before.
 
+# One step of SplitMix64 (Steele, Lea and Flood, OOPSLA 2014) from the state `x`: a bijection
+# of UInt64 with full avalanche, fixed by its constants and so stable across Julia versions.
+function splitmix64(x::UInt64)
+    z = x + 0x9e3779b97f4a7c15
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return z ⊻ (z >> 31)
+end
+
+# The stream labels of the observers (`sample!`): the observable at position p of its tuple draws from
+# `OBSERVER_STREAMS | p` of the observer key of its system, which also mixes this constant into the seed.
+#
+# The Philox streams of the package, as (key, label): a block is drawn twice only when key, label and
+# counter all agree, and the labels keep the families apart whatever the keys.
+#   label < 2^62          the moves of chain c (label c, key of the batch), and the swaps of a ladder: pair i of
+#                         a `Tempering` (key `ladder_key` of the ladder seed) and pair (l, k) of a `TemperingBatch`
+#                         (key `swap_key`, from the replica seed after the last chain)
+#   bit 62 set            the observers: `OBSERVER_STREAMS | p` under `observer_key` of the system's seed, which a
+#                         chain of a batch receives from its replica
+#   bit 63 set            the move choices of chain c that does not share them (`OWN_CHOICES | c`)
+# The budgets of the event chain are not Philox blocks: each segment draws one 64-bit key from the generator of its
+# chain (host loop or lane alike), and every budget is a SplitMix64 draw g(x, i) = mix64(x + γ i) from seeds
+# derived from that key alone (docs/derivations.md §27, "Budgets keyed by candidate"), so they meet no stream above
+# and no other segment unless two 64-bit seeds differ by γ times a difference of two indices in use.
+const OBSERVER_STREAMS = UInt64(1) << 62
+
 """
     uniform(rng) -> Float64
 
@@ -93,13 +119,17 @@ The integers, uniforms and fast-path normal deviates are bit-identical on every 
 wedge or tail normal deviate passes through `exp` or `log`, which a GPU evaluates with its
 own library: those rare deviates can differ in the last bits across devices.
 """
-struct PhiloxStream{C} <: AbstractRNG
+struct PhiloxStream{C, S} <: AbstractRNG
     key::UInt64
-    stream::UInt64
+    stream::S
     counter::C
+    PhiloxStream{C, S}(key::UInt64, stream::S, counter::C) where {C, S} = new{C, S}(key, stream, counter)
 end
 
-PhiloxStream(key::Integer, stream::Integer, counter) = PhiloxStream(UInt64(key), UInt64(stream), counter)
+PhiloxStream(key::Integer, stream::Integer, counter) = PhiloxStream{typeof(counter), UInt64}(UInt64(key), UInt64(stream), counter)
+
+# The 64-bit label of a stream: the number itself, or the label a cell holds (the observer streams, `sample!`).
+@inline stream_label(x::UInt64) = x
 
 """
     CellStream(key, c1, sweep, c3, counter)
@@ -130,7 +160,7 @@ every draw of a [`PhiloxStream`](@ref) or a [`CellStream`](@ref) is made.
     n = r.counter[]
     r.counter[] = n + 1
     lo, hi = split64(n)
-    slo, shi = split64(r.stream)
+    slo, shi = split64(stream_label(r.stream))
     return philox4x32((lo, hi, slo, shi), split64(r.key)), r
 end
 
