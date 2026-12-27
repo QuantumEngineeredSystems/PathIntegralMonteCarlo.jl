@@ -3,16 +3,17 @@
 # Each workload returns a seeded system, its move tuple and its measurement tuple; every
 # exported potential, interaction, action, move and measurement appears in at least one of them.
 using PathIntegralMonteCarlo
-using PathIntegralMonteCarlo: BinningAccumulator, ChainLayout
+using PathIntegralMonteCarlo: BinningAccumulator, ChainLayout, generator, uniform
 
 # Two observables of the user's own, through the public `observe!`: one measured on the host on a batch executor (the
-# sum of the squared bead coordinates), and one that declares `kernel_observable` and is measured in the kernels (the
-# number of particles), with its batched storage made of public names.
+# sum of the squared bead coordinates plus a uniform drawn from the generator it is handed), and one that declares
+# `kernel_observable` and is measured in the kernels (the number of particles), with its batched storage made of
+# public names.
 struct SquaredCoordinates
     acc::BinningAccumulator{Vector{Float64}, Vector{Int}}
 end
 SquaredCoordinates() = SquaredCoordinates(BinningAccumulator())
-PathIntegralMonteCarlo.observe!(o::SquaredCoordinates, s::System) = (push!(o.acc, sum(abs2, positions(s))); nothing)
+PathIntegralMonteCarlo.observe!(o::SquaredCoordinates, s::System) = (push!(o.acc, sum(abs2, positions(s)) + uniform(generator(s))); nothing)
 PathIntegralMonteCarlo.estimate(o::SquaredCoordinates) = estimate(o.acc)
 PathIntegralMonteCarlo.sample_count(o::SquaredCoordinates) = length(o.acc)
 

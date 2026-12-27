@@ -358,14 +358,6 @@ function observe_copy!(o::ChainCopies, s::System, c::Int, p::Int)
     return nothing
 end
 
-# The end of a sample time of every chain of `h` (`end_observation!`).
-function end_observations!(h::Chains)
-    for c in 1:nchains(h)
-        end_observation!(chain_view(h.layout, h.arrays.state, c))
-    end
-    return nothing
-end
-
 # Whether a batch holds one of `observables` as copies, observed on the host.
 has_chain_copies(observables::Tuple) = any(o -> o isa ChainCopies, observables)
 

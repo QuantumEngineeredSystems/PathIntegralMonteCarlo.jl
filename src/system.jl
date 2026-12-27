@@ -362,6 +362,10 @@ function check_state(w::AbstractVector{Int})
     return nothing
 end
 
+# The integer state of `src` in `dst`, the observer counter included. Its one caller, `copy_system!`, copies between a
+# replica and its own chain of a batch (into the batch, back to the replica, and back after `anneal!`, whose
+# resampling moves positions between chains, not their states), so the counter goes on in the streams of the one key
+# it counts. Copying it to a system of another key would make that system draw again blocks it may have drawn.
 function copy_state!(dst, src)
     set_state_count!(dst, state_count(src))
     set_state_worm!(dst, state_head(src), state_slice(src), state_gap(src), state_limit(src))

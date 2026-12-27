@@ -4,7 +4,7 @@
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
 using PathIntegralMonteCarlo: pool!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
-using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis, generator, replica_moves
+using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis, generator, replica_moves, BinningAccumulator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 # A log-ratio that is zero in exact arithmetic comes out as rounding noise of either sign, and
@@ -409,6 +409,47 @@ PathIntegralMonteCarlo.observe!(o::Uniforms, s::System) = (push!(o.draws, unifor
     read_state!(io, y, my)
     measure!(y, my, (w,); steps = 3, every = 1)
     @test v.draws == w.draws && positions(x) == positions(y)
+end
+
+# The mean of the uniforms an observable draws, sampled in the Z sector.
+struct UniformMean{A}
+    acc::A
+end
+PathIntegralMonteCarlo.observe!(o::UniformMean, s::System) = (push!(o.acc, uniform(generator(s))); nothing)
+PathIntegralMonteCarlo.estimate(o::UniformMean) = estimate(o.acc)
+PathIntegralMonteCarlo.sample_count(o::UniformMean) = length(o.acc)
+
+@testset "a batch draws for its observables what systems of the same seeds draw on their own" begin
+    # Two replicas, one with an open worm, whose moves leave the configuration as it is (a displacement too small to
+    # change a coordinate, the worm move at a weight too small to be drawn): systems of the same seeds, copied before
+    # the batch runs and counting their own observer streams, see the same configurations, so the uniforms of the
+    # user's observable and the regrown ends of the Green's function are those of the batch, call after call.
+    g = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 6.0, dim = 1, ensemble = GrandCanonical(0.5; capacity = 4), seed = 9)
+    frozen = (Displace(1.0e-300), OpenClose(1; sector_weight = 0.8, weight = 1.0e-300))
+    for ex in (KernelEx(HostLoop()), ThreadedEx())
+        r = Replicas(g, frozen; count = 2, executor = ex)
+        live = [(Displace(0.5), OpenClose(1; sector_weight = 0.8)) for _ in 1:2]
+        for (i, wanted) in ((1, Sector.G), (2, Sector.Z))
+            for _ in 1:2000
+                sector(r[i]) == wanted && break
+                thermalise!(r[i], live[i]; steps = 1)
+            end
+        end
+        @test sector(r[1]) == Sector.G && sector(r[2]) == Sector.Z
+        alone = [deepcopy(r[i]) for i in 1:2]
+        moves = [deepcopy(replica_moves(r, i)) for i in 1:2]
+        batch = (UniformMean(BinningAccumulator()), GreensFunction(r[1], replica_moves(r, 1); nmax = 1))
+        own = [(UniformMean(BinningAccumulator()), GreensFunction(alone[i], moves[i]; nmax = 1)) for i in 1:2]
+        for _ in 1:3
+            measure!(r, batch; steps = 6, every = 2, executor = ex)
+            foreach(i -> measure!(alone[i], moves[i], own[i]; steps = 6, every = 2), 1:2)
+        end
+        foreach(pool!, own[1], own[2])
+        @test sample_count(batch[1]) == sample_count(own[1][1]) == 9
+        @test isapprox(estimate(batch[1]).mean, estimate(own[1][1]).mean; rtol = 1.0e-12)
+        @test sample_count(batch[2]) == sample_count(own[1][2]) == 18
+        @test isapprox(distribution(batch[2]).mean, distribution(own[1][2]).mean; rtol = 1.0e-12)
+    end
 end
 
 @testset "multi-device KernelEx shards replicas and pools in order" begin
