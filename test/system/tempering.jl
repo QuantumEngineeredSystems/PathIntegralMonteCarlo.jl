@@ -172,6 +172,23 @@ end
     @test all(>(0.0), swap_rates(t_k))
 end
 
+# A swap carries the force-cache tolerance of a slice with its forces: the chain at seed 33 falls to one particle at
+# step 23 and keeps, in its slices, the rounding of the pair forces of the particles that left, which only the terms
+# that passed through the slices bound. With one particle on both rungs of a μ ladder, every swap is accepted.
+@testset "A swap moves the force-cache tolerance with the forces" begin
+    gc(μ, N, seed) = System(NoPotential(), HarmonicInteraction(1.0); N, M = 8, β = 1.0, L = 10.0, λ = 0.5, action = TakahashiImada(), ensemble = GrandCanonical(μ; capacity = 4), seed)
+    a, b = gc(0.0, 2, 33), gc(0.5, 1, 34)
+    thermalise!(a, (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3)); steps = 23)
+    @test nparticles(a) == nparticles(b) == 1
+    # a worm that never opens keeps one particle on each rung and leaves the forces as they are
+    closed() = (OpenClose(3; sector_weight = 1.0e-12),)
+    t = Tempering([a, b], [closed(), closed()])
+    thermalise!(t; steps = 2, swap_every = 1)
+    @test nparticles(t[1]) == nparticles(t[2]) == 1
+    @test swap_rates(t) == [1.0]
+    @test all(check_invariants(t[i]) for i in eachindex(t))
+end
+
 @testset "Grand-canonical μ ladder stationarity against exact finite-M" begin
     β, M, dim, cap = 1.0, 8, 2, 14
     μs = [0.2, 0.8, 1.4, 2.0]
