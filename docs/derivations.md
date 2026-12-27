@@ -4336,9 +4336,10 @@ each the output of a mix, differ by γ times the difference of two indices in us
 a fresh key per segment makes them independent of every earlier segment: the joint law of the
 budgets is the one the balance argument assumes. What changes is that the draws of a factor no longer
 depend on any other factor. The seed of a pair is computed at its first link that can have an event,
-and the draw of a link is skipped where it cannot have one (out of range, or a harmonic or tabulated
-link whose energy only falls on the ray): such a link has no event whatever its budget, so skipping
-its draw changes no event.
+and the draw of a link is skipped where it cannot have one before the horizon (out of range, or a
+harmonic, primitive Aziz or tabulated link whose energy only falls on its segment of the ray): such a
+link has no event there whatever its budget, and a budget keyed by the link is the same whichever
+horizon draws it, so skipping its draw changes no event.
 
 The horizon must not change the event of a factor either. A factor is searched up to the current
 s_best only, and its answer must be the same for every horizon h at which its event lies before h:
