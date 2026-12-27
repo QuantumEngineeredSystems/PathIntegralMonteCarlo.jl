@@ -30,7 +30,9 @@ Every chain has a stream, the 128-bit key of the generator whose samples it is m
 [`rng_seed`](@ref) of the system measured, which for a replica is its [`replica_seed`](@ref). A measurement
 continues the chain of the stream of its system and opens a new chain for a stream the accumulator has not
 seen, so that a chain is never continued by the samples of another, whatever the order of the calls. The
-samples pushed with `push!` belong to the stream `stream`, 0 unless given; [`measure!`](@ref) sets it.
+samples pushed with `push!` belong to the stream `stream`, 0 unless given; [`measure!`](@ref) sets it. The default 0
+is a stream like any other, not an absence: two accumulators built without `stream` and filled with `push!` hold
+chains of the same stream, which [`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses to pool.
 """
 struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
     deviations::V
@@ -358,13 +360,23 @@ a call of `measure!` gave no steps has no chain until a later call gives it samp
 Every chain has a stream (see [`BinningAccumulator`](@ref)), and the chains of one stream are not independent: two
 accumulators that both hold a chain of the same stream were filled by copies of one generator, the same samples
 counted twice, or by one generator at different times, a chain cut in two whose halves are not independent either.
-`pool!` therefore throws an `ArgumentError`, before it changes `dest`, when `dest` and `src` hold a chain of the same
-stream, and for `pool!(a, a)`. Accumulators filled with `push!` by hand are pooled when they were given different streams.
+`pool!` therefore throws an `ArgumentError` when `dest` and `src` hold a chain of the same stream, and for `pool!(a, a)`.
+Accumulators filled with `push!` by hand are pooled when they were given different streams. Every refusal, these and a
+mismatch of types or shapes, is found by one pass over every field of `src` and `dest` that only reads, before
+anything is pooled: a call that throws leaves `dest` as it was.
 
 [`measure!`](@ref) of [`Replicas`](@ref) does not pool: it measures each replica as the chain of its stream, and a
 second call goes on with the same chains.
 """
-function pool!(dest::BinningAccumulator, src::BinningAccumulator)
+function pool!(dest, src)
+    check_pool(dest, src)
+    add_pool!(dest, src)
+    return dest
+end
+
+# The refusals of `pool!`, found without changing anything, and the pooling itself once none applies. Both walk an
+# observable field by field (`src/replicas.jl`).
+function check_pool(dest::BinningAccumulator, src::BinningAccumulator)
     dest === src && throw(ArgumentError("cannot pool an accumulator into itself"))
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 || continue
@@ -372,6 +384,9 @@ function pool!(dest::BinningAccumulator, src::BinningAccumulator)
         find_chain(dest, key) == 0 ||
             throw(ArgumentError("both accumulators hold a chain of stream $key, which is not an independent chain: pool chains of different streams"))
     end
+    return nothing
+end
+function add_pool!(dest::BinningAccumulator, src::BinningAccumulator)
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 && copy_chain!(dest, new_chain(dest), src, j)
     end
@@ -715,7 +730,8 @@ chi_score(q::Float64, ν::Int) = (cbrt(q) - (1 - 2 / (9ν))) / sqrt(2 / (9ν))
     RatioAccumulator(; stream = 0)
 
 Blocking analysis of the ratio ⟨a⟩/⟨b⟩ of the means of two series sampled together, of the stream `stream`
-(see [`BinningAccumulator`](@ref)), for an
+(see [`BinningAccumulator`](@ref): the default 0 is an ordinary stream, which two default-built accumulators share
+and [`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses to pool), for an
 estimator that is a quotient of two averages. Its error is that of the linearised series
 (a - R b)/⟨b⟩ with R the ratio (delta method), taken by the same blocking as
 [`BinningAccumulator`](@ref): at each level the variance of a - R b follows from the block
@@ -741,10 +757,16 @@ end
 
 Base.length(acc::RatioAccumulator) = length(acc.numerator)
 
-function pool!(dest::RatioAccumulator, src::RatioAccumulator)
-    pool!(dest.numerator, src.numerator)
-    pool!(dest.denominator, src.denominator)
-    pool!(dest.sum, src.sum)
+function check_pool(dest::RatioAccumulator, src::RatioAccumulator)
+    check_pool(dest.numerator, src.numerator)
+    check_pool(dest.denominator, src.denominator)
+    check_pool(dest.sum, src.sum)
+    return nothing
+end
+function add_pool!(dest::RatioAccumulator, src::RatioAccumulator)
+    add_pool!(dest.numerator, src.numerator)
+    add_pool!(dest.denominator, src.denominator)
+    add_pool!(dest.sum, src.sum)
     return dest
 end
 
@@ -974,10 +996,13 @@ function blocks_at(acc::HistogramAccumulator, length::Int)
     return coarsen(acc.numerators, ncols, g), coarsen(acc.denominators, ncols, g)
 end
 
-function pool!(dest::HistogramAccumulator, src::HistogramAccumulator)
+function check_pool(dest::HistogramAccumulator, src::HistogramAccumulator)
     dest === src && throw(ArgumentError("cannot pool an accumulator into itself"))
     size(dest.numerators) == size(src.numerators) && size(dest.denominators) == size(src.denominators) ||
         throw(ArgumentError("cannot pool histograms of different shapes"))
+    return nothing
+end
+function add_pool!(dest::HistogramAccumulator, src::HistogramAccumulator)
     src.state[HIST_SAMPLES] == 0 && return dest
     if dest.state[HIST_SAMPLES] == 0
         copyto!(dest.numerators, src.numerators)

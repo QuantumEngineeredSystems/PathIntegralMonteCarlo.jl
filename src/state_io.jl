@@ -673,6 +673,39 @@ function read_obs_tuple!(io::IO, obs::Tuple)
     return read_obs_tuple!(io, Base.tail(obs))
 end
 
+# The refusals of pooling the observables of a stream into `obs`, read from the stream without changing `obs`.
+function check_obs_field(io::IO, acc::BinningAccumulator)
+    tmp = BinningAccumulator()
+    read_binning!(io, tmp)
+    return check_pool(acc, tmp)
+end
+function check_obs_field(io::IO, acc::RatioAccumulator)
+    tmp = RatioAccumulator()
+    read_ratio!(io, tmp)
+    return check_pool(acc, tmp)
+end
+function check_obs_field(io::IO, acc::HistogramAccumulator)
+    tmp = HistogramAccumulator(npoints(acc); denominators = size(acc.denominators, 1))
+    read_histogram!(io, tmp)
+    return check_pool(acc, tmp)
+end
+check_obs_field(io::IO, d::ParameterDerivative) = check_obs_field(io, d.moments)
+check_obs_field(::IO, ::AbstractArray) = nothing
+check_obs_field(::IO, ::OpenClose) = nothing
+@generated function check_obs_field(io::IO, x::T) where {T}
+    isbitstype(T) && return :nothing
+    return quote
+        $((:(check_obs_field(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
+        return nothing
+    end
+end
+
+check_obs_tuple(::IO, ::Tuple{}) = nothing
+function check_obs_tuple(io::IO, obs::Tuple)
+    check_obs_field(io, first(obs))
+    return check_obs_tuple(io, Base.tail(obs))
+end
+
 pool_obs_tuple!(::IO, ::Tuple{}) = nothing
 function pool_obs_tuple!(io::IO, obs::Tuple)
     pool_obs_field!(io, first(obs))
@@ -692,9 +725,15 @@ function read_observables_payload!(io::IO, obs::Tuple)
     return obs
 end
 
+# Every refusal is found in a first pass that only reads, and the stream is pooled in a second, so that a refusal
+# leaves `obs` as it was.
 function pool_observables_payload!(io::IO, obs::Tuple)
+    start = position(io)
     nobs = Int(read_scalar(io, Int64))
     nobs == length(obs) || throw(ArgumentError("state holds $nobs observables, expected $(length(obs))"))
+    check_obs_tuple(io, obs)
+    seek(io, start)
+    read_scalar(io, Int64)
     pool_obs_tuple!(io, obs)
     return obs
 end
@@ -825,7 +864,8 @@ read_observables!(io::IO, observables::NamedTuple) = read_observables!(io, value
 Read the observables section from a saved state stream or file and pool its accumulators into
 `observables` (a `Tuple` or `NamedTuple`) via [`PathIntegralMonteCarlo.pool!`](@ref), preserving blocked errors
 and between-replica moments for [`replica_error`](@ref). As `pool!`, throws an `ArgumentError` when the file holds a
-chain of a stream that `observables` hold already, such as the same file pooled twice. Skips any system or moves sections
+chain of a stream that `observables` hold already, such as the same file pooled twice, and every refusal is found
+before anything is pooled, so that `observables` are left as they were; `io` must therefore be seekable. Skips any system or moves sections
 in the file, so independent cluster tasks can be merged offline without constructing a
 [`System`](@ref) or moves for each file. Returns `observables`.
 """
