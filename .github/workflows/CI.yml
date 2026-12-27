@@ -27,9 +27,10 @@ concurrency:
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
   # The suite in three jobs by directory (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md): one job of
-  # four workers takes about 4000 worker seconds, three take about 1500 each.
+  # four workers takes about 4000 worker seconds, three take about 1500 each. The system group, about
+  # 2700 worker seconds, runs in two shards (`PIMC_SHARD`, every other file by name).
   test:
-    name: Julia ${{ matrix.version }} (${{ matrix.group }})
+    name: Julia ${{ matrix.version }} (${{ matrix.group }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -40,12 +41,18 @@ jobs:
       # are accepted on another without recompiling all dependencies.
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
       PIMC_TEST_GROUP: ${{ matrix.group }}
+      PIMC_SHARD: ${{ matrix.shard }}
       PIMC_TEST_PULLS: ${{ github.workspace }}/pulls
     strategy:
       fail-fast: false
       matrix:
         version: ['1.13']
         group: [moves, system, other]
+        exclude:
+          - group: system
+        include:
+          - {version: '1.13', group: system, shard: 1/2}
+          - {version: '1.13', group: system, shard: 2/2}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -87,7 +94,7 @@ jobs:
           key: ${{ steps.depot.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         with:
-          name: pulls-${{ matrix.group }}
+          name: pulls-${{ matrix.group }}-${{ strategy.job-index }}
           path: pulls
           if-no-files-found: error
   # The combined test of the pulls of all groups (docs/architecture/decisions/0036-combined-pull-test.md),

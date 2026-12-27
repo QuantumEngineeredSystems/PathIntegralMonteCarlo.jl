@@ -79,6 +79,7 @@ In `test/trim/gate.jl`, measured on the desktop: the recording of the public cal
 - **The trim gate in two shards.** `test/trim/public_calls.jl` walks every n-th workload and every n-th system of the pairwise cover in shard n, and every shard makes the other calls. The two shards record 2801 and 2866 signatures, and their union is the 4203 of the whole file, compared one by one; each shard compiles its own with `--trim=safe`.
 - **The recording of the trim gate under `-O0`.** It runs the calls once only to see their types, so its speed does not matter. With `julia_args = ["-O0"]` it records the same 4203 signatures (compared one by one) in 183 s instead of 465 s; the whole gate took 6 min 5 s instead of 11 min 34 s on the desktop, and passed. The compile with `--trim=safe`, which is the check, keeps its flags.
 - **No precompilation of the test environment for the trim gate.** The recording loads the package, `Test` and `Random` from it, nothing else; `make trim` instantiates it with `JULIA_PKG_PRECOMPILE_AUTO=0`, which saves the 146 s on a cache miss.
+- **The system test group in two shards.** The matrix of `CI.yml` runs `system` as `1/2` and `2/2` with `PIMC_SHARD` on top of `PIMC_TEST_GROUP`; each shard uploads its pulls under its own name, and `Pulls of all groups` downloads all of them. The other groups stay one job each.
 - **The inference gate in two shards.** Each takes every other workload on both executors; shard 1 also the checks of single features.
 
 #### Measured
@@ -90,6 +91,8 @@ The first push of this pass (dd103cee, with the depot cache of the run before; f
 | `Kernels on the CPU backend` | 39 m 8 s | 7 m 12 s to 11 m 43 s (4 shards) | 115 s to the first test (stale package images of the cached depot, both flavours); 1106 to 1689 worker seconds per shard; the slowest shard ran `gpu/sparse_pairs` (324 s, the longest file) last |
 | `Public API under --trim=safe` | 17 m 32 s | 13 m 28 s | 60 s of setup; recording 268 s; compile with `--trim=safe` 448 s |
 | `inference` | 9 m 38 s | 5 m 30 s and 4 m 46 s (2 shards) | the workloads |
+
+The second push (fc1ea290): Kernels 5 m 10 s to 8 m 41 s over six shards and 39 s for the combined pulls, 858 assertions as before; trim 6 m 47 s and 9 m 43 s (shard 2: 191 s recording, 304 s compile); inference 6 m 3 s and 5 m 56 s. The last test job above the budget was `Julia 1.13 (system)` at 13 m 10 s: 49 files, 2664 worker seconds, 116212 assertions, tests 11 m 27 s on 4 workers. Two shards by name hold 1071 and 1592 worker seconds; the floor is `system/matrix_executors_ka`, 431 s.
 
 The shard of 1689 worker seconds set the Kernels wall. Over the measured seconds of the 35 files, the shards by name hold at most 1689 (four), 1474 (five) and 1159 (six) worker seconds, hence six shards. The trim gate kept the compile of 4203 signatures in one job, hence the two shards above: on the desktop shard 1 recorded its 2801 signatures in 109 s and compiled them in 116 s (183 s and 177 s for the whole file), 3 min 51 s in all against 6 min 5 s, and passed.
 
