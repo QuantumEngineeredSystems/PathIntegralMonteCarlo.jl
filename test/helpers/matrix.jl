@@ -971,20 +971,21 @@ checkerboard_beads() = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps =
 # ---- observables on the executors -----------------------------------------------------------
 
 # The observable axis on the executors: every pair of an executor and an observable (the full product of the two axes,
-# 7 × 33 with an observable of the user's own), each on the first system of `OBSERVABLE_EXECUTOR_SYSTEMS` whose observable constructor accepts it (a trap
-# for the virial and area estimators, a free box for the winding, the grand canonical ensemble with the worm for the
-# estimators of the number and of the G sector, a pair potential alone for the pressure and the specific heat). The
-# observables of one executor and one system are measured in one call, so that a system and an executor compile once; a
-# declared refusal is called alone. The moves leave the configuration fixed (`observable_executor_moves`), so the
+# 7 × 33 with an observable of the user's own), each on the first system of `OBSERVABLE_EXECUTOR_SYSTEMS` whose observable constructor accepts it (the
+# sum in a trap for most, a pair potential alone in a free box for the winding, the pressure and the specific heat, the
+# grand canonical ensemble with the worm for the estimators of the number and of the G sector). The observables of one
+# executor and one system are measured in one call, so that a system and an executor compile once, and the order of the
+# systems leaves three of them, the cost of the axis being one compile per system and executor; a declared refusal is
+# called alone. The checkerboard with the permute sweeps stands for both checkerboards: the two take their samples
+# through one code path, and the one with the sweeps also samples exchanged worldlines. The moves leave the configuration fixed (`observable_executor_moves`), so the
 # `SAMPLES_PER_CELL` samples of the call are of one configuration, which the host then observes as often with an
 # observable of its own: the two means are equal to rounding (`OBSERVABLE_EXECUTOR_RTOL`), the same samples taken by
 # another code path. No statistics enter. The worm stays closed, so a G-sector estimator is compared on its closed
 # configurations alone.
 const OBSERVABLE_EXECUTOR_SYSTEMS = (
-    ("InteractionSum (contact + tabulated)", "NoPotential", "Primitive", "Canonical"),
     ("InteractionSum (contact + tabulated)", "HarmonicTrap", "Primitive", "Canonical"),
-    ("NoInteraction", "NoPotential", "Primitive", "GrandCanonical"),
     ("PrimitivePairInteraction (Tabulated)", "NoPotential", "Primitive", "Canonical"),
+    ("NoInteraction", "NoPotential", "Primitive", "GrandCanonical"),
 )
 # the box of a system of the observable axis: that of its member, wider for the pair potential alone, so that the
 # checkerboard holds four cells of its cutoff
