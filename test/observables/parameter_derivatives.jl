@@ -282,6 +282,20 @@ end
     end
 end
 
+# A user anisotropic pair potential κ|dr|²/2 that declares a parameter derivative but not that of its vector gradient.
+struct AnisotropicWithoutVectorDerivative <: PathIntegralMonteCarlo.AbstractInteraction
+    κ::Float64
+end
+PathIntegralMonteCarlo.is_anisotropic(::AnisotropicWithoutVectorDerivative) = true
+PathIntegralMonteCarlo.has_bead_terms(::AnisotropicWithoutVectorDerivative) = true
+PathIntegralMonteCarlo.has_vector_gradient(::AnisotropicWithoutVectorDerivative) = true
+PathIntegralMonteCarlo.has_parameter_derivative(::AnisotropicWithoutVectorDerivative) = true
+PathIntegralMonteCarlo.bead_term_vec(U::AnisotropicWithoutVectorDerivative, dx::Float64, dy::Float64, dz::Float64) = U.κ * (dx^2 + dy^2 + dz^2) / 2
+PathIntegralMonteCarlo.pair_value_and_gradient_vec(U::AnisotropicWithoutVectorDerivative, dx::Float64, dy::Float64, dz::Float64) =
+    (U.κ * (dx^2 + dy^2 + dz^2) / 2, U.κ * dx, U.κ * dy, U.κ * dz)
+PathIntegralMonteCarlo.bead_pair_action(::AnisotropicWithoutVectorDerivative, g, g′, τ) = -τ / 2 * (g + g′)
+PathIntegralMonteCarlo.bead_pair_action_derivative(::AnisotropicWithoutVectorDerivative, g, g′, τ) = -(g + g′) / 2
+
 @testset "Error validation" begin
     s_free = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, dim = 2, seed = 1)
     @test_throws ArgumentError FreeEnergyDerivative(s_free; parameter = Parameter.Interaction)
@@ -307,6 +321,9 @@ end
 
     s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, action = Chin(; α = 0.2), seed = 1, initial_extent = 2.0)
     @test ParameterDerivative(s_chin, RotationalSuperfluidFraction(s_chin; rmax = 4.0); parameter = Parameter.Interaction) isa ParameterDerivative
+
+    s_aniso = System(HarmonicTrap(1.0), AnisotropicWithoutVectorDerivative(1.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 3, action = TakahashiImada(), seed = 1, initial_extent = 2.0)
+    @test_throws "needs the derivative of the vector pair gradient" FreeEnergyDerivative(s_aniso; parameter = Parameter.Interaction)
 end
 
 @testset "Exact finite-M PIMC parameter derivatives" begin

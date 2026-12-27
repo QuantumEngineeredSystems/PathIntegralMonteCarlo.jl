@@ -8,30 +8,30 @@ type with a method of this function.
 function observe! end
 
 """
-Throw an `ArgumentError` unless observable `o`, built for one system, fits `s`. Observables
-that size buffers from their system implement it; [`measure!`](@ref) calls it once.
+Throw an `ArgumentError` unless observable `o`, built for one system, fits the system with
+the facts `f` (`SystemFacts`). Observables that size buffers from their system implement
+it; [`measure!`](@ref) calls it once.
 """
-check_observable(o, s::System) = nothing
+check_observable(o, ::SystemFacts) = nothing
 
 # Estimators per particle or per pair (docs/derivations.md §12.9). Each sample is a pair
 # (a, b), with b a function of N, and the estimate is ⟨a⟩/⟨b⟩. In the canonical ensemble b is
 # fixed, so the ratio of the means is the mean of the per-sample ratios a/b, which a
 # `BinningAccumulator` takes. In the grand-canonical ensemble a `RatioAccumulator` takes the
-# two series and divides their means. The ensemble type selects the accumulator.
+# two series and divides their means. Whether the particle number is fixed selects the accumulator.
 
-"""Type of the accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator b depends on the particle number."""
-per_particle_accumulator_type(::Canonical) = BinningAccumulator
-per_particle_accumulator_type(::GrandCanonical) = RatioAccumulator
+"""Type of the accumulator of an estimator ⟨a⟩/⟨b⟩ whose denominator b depends on the particle number, which is fixed when `canonical`."""
+per_particle_accumulator_type(canonical::Bool) = canonical ? BinningAccumulator : RatioAccumulator
 
 """Accumulator of an estimator ⟨a⟩/⟨b⟩ in ensemble `e`."""
-per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e)()
+per_particle_accumulator(e::AbstractEnsemble) = per_particle_accumulator_type(e isa Canonical)()
 
 """Add the sample (a, b) to an accumulator of `per_particle_accumulator`."""
 push_ratio!(acc::BinningAccumulator, a::Float64, b::Float64) = push!(acc, a / b)
 push_ratio!(acc::RatioAccumulator, a::Float64, b::Float64) = push!(acc, a, b)
 
-"""Whether `acc` is the accumulator that `per_particle_accumulator` gives for the ensemble of `s`."""
-fits_ensemble(acc, s::System) = acc isa per_particle_accumulator_type(s.ensemble)
+"""Whether `acc` is the accumulator that `per_particle_accumulator` gives for the ensemble of the system with facts `f`."""
+fits_ensemble(acc, f::SystemFacts) = f.canonical ? acc isa per_particle_accumulator_type(true) : acc isa per_particle_accumulator_type(false)
 
 """
     ThermodynamicEnergy(s)
@@ -82,9 +82,10 @@ struct VirialEnergy{A <: BinningAccumulator}
     acc::A
 end
 
-function VirialEnergy(s::System)
+VirialEnergy(s::System) = VirialEnergy(SystemFacts(s))
+@noinline function VirialEnergy(f::SystemFacts)
     e = VirialEnergy(BinningAccumulator())
-    check_observable(e, s)
+    check_observable(e, f)
     return e
 end
 
@@ -156,19 +157,20 @@ struct CentroidVirialEnergy{A <: BinningAccumulator, B <: AbstractArray{Bool}, F
     window::Int
 end
 
-function CentroidVirialEnergy(s::System; window::Integer = 0)
+CentroidVirialEnergy(s::System; window::Integer = 0) = CentroidVirialEnergy(SystemFacts(s); window)
+@noinline function CentroidVirialEnergy(f::SystemFacts; window::Integer = 0)
     w = Int(window)
-    cap = capacity(s)
+    cap = f.capacity
     e = CentroidVirialEnergy(
         BinningAccumulator(),
         fill(false, cap),
-        zeros(s.dim, s.M, cap),
-        zeros(s.dim),
-        zeros(s.dim),
-        zeros(2 * s.M),
+        zeros(f.dim, f.M, cap),
+        zeros(f.dim),
+        zeros(f.dim),
+        zeros(2 * f.M),
         w,
     )
-    check_observable(e, s)
+    check_observable(e, f)
     return e
 end
 
@@ -183,52 +185,81 @@ observe!(e::ThermodynamicEnergy, s::System) = (push!(e.acc, thermodynamic_energy
 const CLOUD_MARGIN = 6.0
 
 """
-Throw an `ArgumentError` unless the potential of `s` confines and the thermal cloud of one
-particle stays `CLOUD_MARGIN` sizes away from the faces of the box, which `estimator` needs.
+Throw an `ArgumentError` unless the potential of the system with facts `f` confines and the
+thermal cloud of one particle stays `CLOUD_MARGIN` sizes away from the faces of the box, which
+`estimator` needs.
 """
-function check_cloud_in_box(s::System, estimator::String)
-    is_confining(s.potential) || throw(ArgumentError("the $estimator needs a confining potential (is_confining is false)"))
-    size = cloud_size(s.potential, s.λ, s.β)
+function check_cloud_in_box(f::SystemFacts, estimator::String)
+    f.confining || throw(ArgumentError("the $estimator needs a confining potential (is_confining is false)"))
+    size = f.cloud_size
     isfinite(size) || throw(ArgumentError("the $estimator needs cloud_size of the potential, to compare the cloud with the box"))
-    s.L / 2 >= CLOUD_MARGIN * size ||
-        throw(ArgumentError("the box is too small for the $estimator: L/2 = $(s.L / 2) is below $CLOUD_MARGIN cloud sizes of $size, so the cloud reaches the faces of the box"))
+    f.L / 2 >= CLOUD_MARGIN * size ||
+        throw(ArgumentError("the box is too small for the $estimator: L/2 = $(f.L / 2) is below $CLOUD_MARGIN cloud sizes of $size, so the cloud reaches the faces of the box"))
     return nothing
 end
 
-function check_observable(::VirialEnergy, s::System)
-    check_cloud_in_box(s, "virial estimator")
-    check_virial(s.action, s.potential, s.interaction)
-    has_virial(s.interaction) || throw(ArgumentError("the interaction has no pair virial (has_virial is false)"))
-    check_virial_boundary(s.interaction)
+"""
+Throw an `ArgumentError` when the virial estimator of the action of a system with facts `f`
+cannot be evaluated for its potential and interaction. Called by the [`VirialEnergy`](@ref) and
+[`CentroidVirialEnergy`](@ref) checks.
+"""
+function check_virial(f::SystemFacts)
+    f.primitive && return nothing
+    f.potential_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) needs the Hessian of the potential: implement PathIntegralMonteCarlo.hessian! and declare PathIntegralMonteCarlo.has_hessian(V) = true"))
+    # The virial of the force term needs r ⋅ ∇∇U(r) (F_p - F_q) (docs/derivations.md §17): for an isotropic
+    # potential the scalar `pair_hessian`, for an anisotropic one the Hessian tensor, which no interaction provides.
+    f.coupled_forces || return nothing
+    f.anisotropic && throw(ArgumentError("the virial estimators under $(nameof(f.action_type)) with the anisotropic pair potential $(nameof(f.interaction_type)) need the Hessian tensor of the pair potential, which is not implemented (pair_hessian is the radial Hessian of an isotropic potential)"))
+    f.interaction_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) with a pair potential needs its Hessian: implement PathIntegralMonteCarlo.pair_hessian and declare PathIntegralMonteCarlo.has_hessian(U) = true"))
     return nothing
 end
 
-function check_observable(e::CentroidVirialEnergy, s::System)
-    (e.window == 0 || 1 <= e.window <= s.M) ||
-        throw(ArgumentError("CentroidVirialEnergy window must be 0 (full cycle) or in 1:$(s.M), got $(e.window)"))
-    size(e.delta, 1) == s.dim && size(e.delta, 2) == s.M && size(e.delta, 3) >= capacity(s) &&
-        length(e.visited) >= capacity(s) && length(e.pos) == s.dim && length(e.mean_u) == s.dim && length(e.links) == 2 * s.M ||
+# A tabulated pair propagator must vanish continuously at its outer cutoff rmax, or the
+# integration by parts of the virial estimators leaves out a boundary delta (`virial_boundary_jump`).
+function check_virial_boundary(f::SystemFacts)
+    f.virial_boundary_jump <= VIRIAL_BOUNDARY_TOL || throw(
+        ArgumentError(
+            "$(nameof(f.interaction_type)) has a discontinuity of $(f.virial_boundary_jump) at its outer cutoff rmax " *
+                "(limit $VIRIAL_BOUNDARY_TOL), which would bias virial estimators; increase rmax, or use cutoff = CutoffMode.ShiftedForce " *
+                "where the interaction takes one, so that the pair action vanishes at the table boundary",
+        ),
+    )
+    return nothing
+end
+
+function check_observable(::VirialEnergy, f::SystemFacts)
+    check_cloud_in_box(f, "virial estimator")
+    check_virial(f)
+    f.virial || throw(ArgumentError("the interaction has no pair virial (has_virial is false)"))
+    check_virial_boundary(f)
+    return nothing
+end
+
+function check_observable(e::CentroidVirialEnergy, f::SystemFacts)
+    (e.window == 0 || 1 <= e.window <= f.M) ||
+        throw(ArgumentError("CentroidVirialEnergy window must be 0 (full cycle) or in 1:$(f.M), got $(e.window)"))
+    size(e.delta, 1) == f.dim && size(e.delta, 2) == f.M && size(e.delta, 3) >= f.capacity &&
+        length(e.visited) >= f.capacity && length(e.pos) == f.dim && length(e.mean_u) == f.dim && length(e.links) == 2 * f.M ||
         throw(ArgumentError("CentroidVirialEnergy was built for a different dimension, bead count or capacity"))
-    has_gradient(s.potential) || throw(ArgumentError("the centroid virial estimator needs the gradient of the potential (has_gradient is false)"))
-    !interacting(s.interaction) || has_centroid_virial_gradient(s.interaction) ||
+    f.potential_gradient || throw(ArgumentError("the centroid virial estimator needs the gradient of the potential (has_gradient is false)"))
+    !f.interacting || f.centroid_virial_gradient ||
         throw(ArgumentError("the centroid virial estimator needs a smooth primitive pair potential with pair_gradient (has_gradient is false), an anisotropic interaction with pair_value_and_gradient_vec (has_vector_gradient is false), or an exact pair propagator with pair_action_gradients (has_pair_action_gradients is false)"))
-    check_virial_boundary(s.interaction)
-    check_virial(s.action, s.potential, s.interaction)
-    check_force_continuity(s)
+    check_virial_boundary(f)
+    check_virial(f)
+    check_force_continuity(f)
     return nothing
 end
 
 # Under coupled pair forces the squared total force on a particle jumps where a pair separation crosses L/2 unless the
 # pair potential has vanished by then, and the integration by parts of the centroid virial has a boundary term (§9.1).
 # Its weight is that of a pair at L/2, which only a box of PAIR_PROPAGATOR_BOX link widths makes negligible.
-function check_force_continuity(s::System)
-    U = s.interaction
-    coupled_forces(s.action, U) && interacting(U) || return nothing
-    pair_cutoff(U) < s.L / 2 && return nothing
-    Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * s.λ * s.τ)
-    s.L >= Lmin && return nothing
-    action = s.action isa TakahashiImada ? "TakahashiImada" : "Chin"
-    throw(ArgumentError("the centroid virial estimator under " * action * " needs L ≥ 8√(2λτ) = $Lmin for an interaction that does not vanish before L/2 (its cutoff is $(pair_cutoff(U)), L/2 = $(s.L / 2)): the squared force jumps where a pair separation crosses half the box, which leaves a boundary term (docs/derivations.md §9.1)"))
+function check_force_continuity(f::SystemFacts)
+    f.coupled_forces && f.interacting || return nothing
+    f.pair_cutoff < f.L / 2 && return nothing
+    Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * f.λ * f.τ)
+    f.L >= Lmin && return nothing
+    action = String(nameof(f.action_type))
+    throw(ArgumentError("the centroid virial estimator under " * action * " needs L ≥ 8√(2λτ) = $Lmin for an interaction that does not vanish before L/2 (its cutoff is $(f.pair_cutoff), L/2 = $(f.L / 2)): the squared force jumps where a pair separation crosses half the box, which leaves a boundary term (docs/derivations.md §9.1)"))
 end
 
 observe!(e::VirialEnergy, s::System) = (push!(e.acc, virial_energy(s)); nothing)
@@ -438,8 +469,8 @@ next particles of the permutation and is evaluated with it.
     checkbounds(r, 1:D, 1:M, q)
     # bounds: buffers and r indices checked above for j, j + 1 ∈ 1:M and p, q
     @inbounds for j in 1:(M - 1)
-        rr, rr′, dd = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
-        total += slice_pair_action_derivative(s, rr, rr′, dd, j)
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
+        total += slice_pair_action_derivative(s, link, j)
     end
     return total
 end
@@ -485,18 +516,18 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
         worldline_separations!(sx, sy, sz, rr_buf, s.r, p, s.r, q, s.L, M, dim)
         total = add_worldline_derivatives(s, sx, sy, sz, rr_buf, p, q, total)
         p′, q′ = @inbounds s.next[p], s.next[q]
-        rr, rr′, dd = @inbounds link_geometry(
+        link = @inbounds link_geometry(
             U, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), NoShift(), s.L,
         )
-        return total + slice_pair_action_derivative(s, rr, rr′, dd, M)
+        return total + slice_pair_action_derivative(s, link, M)
     end
     @inbounds for j in 1:M
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
-        rr, rr′, dd = link_geometry(
+        link = link_geometry(
             U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
         )
-        total += slice_pair_action_derivative(s, rr, rr′, dd, j)
+        total += slice_pair_action_derivative(s, link, j)
     end
     return total
 end
@@ -561,8 +592,12 @@ function link_image_sums(s::System)
     return square, excess, spread
 end
 
-function add_pair_virials(s::System, p::Int, q::Int, total::Float64)
-    U = s.interaction
+# `total` plus the virial of the pair (p, q) under the interaction `U` (that of `s` by default), one term at a time
+add_pair_virials(s::System, p::Int, q::Int, total::Float64) = add_pair_virials(s, s.interaction, p, q, total)
+add_pair_virials(s::System, U::AbstractInteraction, p::Int, q::Int, total::Float64) =
+    fold_terms((acc, t) -> add_term_virials(s, t, p, q, acc), total, U)
+
+function add_term_virials(s::System, U::AbstractInteraction, p::Int, q::Int, total::Float64)
     # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
     if has_pair_action_virial(U)
         @inbounds for j in 1:s.M
@@ -824,13 +859,18 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_term(
     return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
 end
 
-function add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
-    U, M, dim, L, τ, λ = s.interaction, s.M, s.dim, s.L, s.τ, s.λ
+# `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default), the terms of a
+# sum each with its own reading of the links
+add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64) =
+    add_centroid_pair_virials(s, s.interaction, delta, p, q, total)
+function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
+    M, dim, L, τ, λ = s.M, s.dim, s.L, s.τ, s.λ
     invL = inv(L)
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     # bounds: delta checked above; s.r and s.next follow the System shape invariant with p, q ∈ 1:N, j ∈ 1:M
     @inbounds for j in 1:M
-        total += centroid_pair_virial_term(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, slice_position_weight(s, j))
+        wj = slice_position_weight(s, j)
+        total += sum_terms(t -> centroid_pair_virial_term(t, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
     end
     return total
 end
@@ -1089,14 +1129,15 @@ end
 """Default bins per axis of `Density`: at most 100, and at most 10⁴ points in `dim` dimensions."""
 default_density_bins(dim::Int) = min(100, floor(Int, 1.0e4^(1 / dim)))
 
-function Density(s::System; nbins::Integer = default_density_bins(s.dim))
-    h = Density(Int(nbins), s.dim, s.L, s.M, HistogramAccumulator(grid_points(nbins, s.dim)))
-    check_observable(h, s)
+Density(s::System; kwargs...) = Density(SystemFacts(s); kwargs...)
+@noinline function Density(f::SystemFacts; nbins::Integer = default_density_bins(f.dim))
+    h = Density(Int(nbins), f.dim, f.L, f.M, HistogramAccumulator(grid_points(nbins, f.dim)))
+    check_observable(h, f)
     return h
 end
 
-function check_observable(h::Density, s::System)
-    h.dim == s.dim && h.M == s.M && h.L == s.L ||
+function check_observable(h::Density, f::SystemFacts)
+    h.dim == f.dim && h.M == f.M && h.L == f.L ||
         throw(ArgumentError("Density was built for a different box, dimension or bead count"))
     return nothing
 end
@@ -1250,17 +1291,19 @@ struct PairDistance{H <: HistogramAccumulator, A}
     acc::A
 end
 
-function PairDistance(s::System; nbins::Integer = 100, rmax::Real = s.L / 2)
+# The accumulator type depends on the ensemble, so the method of the System passes the accumulator.
+PairDistance(s::System; kwargs...) = PairDistance(SystemFacts(s), per_particle_accumulator(s.ensemble); kwargs...)
+@noinline function PairDistance(f::SystemFacts, acc; nbins::Integer = 100, rmax::Real = f.L / 2)
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
     rmax > 0 || throw(ArgumentError("rmax must be positive"))
-    g = PairDistance(Float64(rmax), HistogramAccumulator(Int(nbins)), per_particle_accumulator(s.ensemble))
-    check_observable(g, s)
+    g = PairDistance(Float64(rmax), HistogramAccumulator(Int(nbins)), acc)
+    check_observable(g, f)
     return g
 end
 
-function check_observable(g::PairDistance, s::System)
-    capacity(s) >= 2 || throw(ArgumentError("pair correlations need at least two particles"))
-    fits_ensemble(g.acc, s) || throw(ArgumentError("PairDistance was built for a different ensemble"))
+function check_observable(g::PairDistance, f::SystemFacts)
+    f.capacity >= 2 || throw(ArgumentError("pair correlations need at least two particles"))
+    fits_ensemble(g.acc, f) || throw(ArgumentError("PairDistance was built for a different ensemble"))
     return nothing
 end
 
@@ -1345,17 +1388,18 @@ struct PairCorrelation{H <: HistogramAccumulator}
     profile::H   # nbins points over one shared denominator: M * N * (N - 1)
 end
 
-function PairCorrelation(s::System; nbins::Integer = 100, rmax::Real = s.L / 2)
+PairCorrelation(s::System; kwargs...) = PairCorrelation(SystemFacts(s); kwargs...)
+@noinline function PairCorrelation(f::SystemFacts; nbins::Integer = 100, rmax::Real = f.L / 2)
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
-    0 < rmax <= s.L / 2 || throw(ArgumentError("rmax must satisfy 0 < rmax <= L / 2, got $rmax"))
-    g = PairCorrelation(Float64(rmax), s.dim, s.L, HistogramAccumulator(Int(nbins)))
-    check_observable(g, s)
+    0 < rmax <= f.L / 2 || throw(ArgumentError("rmax must satisfy 0 < rmax <= L / 2, got $rmax"))
+    g = PairCorrelation(Float64(rmax), f.dim, f.L, HistogramAccumulator(Int(nbins)))
+    check_observable(g, f)
     return g
 end
 
-function check_observable(g::PairCorrelation, s::System)
-    capacity(s) >= 2 || throw(ArgumentError("pair correlations need at least two particles"))
-    g.dim == s.dim && g.L == s.L ||
+function check_observable(g::PairCorrelation, f::SystemFacts)
+    f.capacity >= 2 || throw(ArgumentError("pair correlations need at least two particles"))
+    g.dim == f.dim && g.L == f.L ||
         throw(ArgumentError("PairCorrelation was built for a different box or dimension"))
     return nothing
 end
@@ -1538,14 +1582,15 @@ struct PermutationCycles{H <: HistogramAccumulator, A, B <: AbstractArray{Bool}}
     visited::B
 end
 
-function PermutationCycles(s::System)
-    c = PermutationCycles(HistogramAccumulator(capacity(s)), per_particle_accumulator(s.ensemble), fill(false, capacity(s)))
-    check_observable(c, s)
+PermutationCycles(s::System) = PermutationCycles(SystemFacts(s), per_particle_accumulator(s.ensemble))
+@noinline function PermutationCycles(f::SystemFacts, acc)
+    c = PermutationCycles(HistogramAccumulator(f.capacity), acc, fill(false, f.capacity))
+    check_observable(c, f)
     return c
 end
 
-function check_observable(c::PermutationCycles, s::System)
-    length(c.visited) == npoints(c.profile) == capacity(s) && fits_ensemble(c.acc, s) ||
+function check_observable(c::PermutationCycles, f::SystemFacts)
+    length(c.visited) == npoints(c.profile) == f.capacity && fits_ensemble(c.acc, f) ||
         throw(ArgumentError("PermutationCycles was built for a different particle number or ensemble"))
     return nothing
 end
@@ -1705,16 +1750,17 @@ Length of the buffers that hold the distribution of W - W⁰ given the beads: ea
 links of one coordinate moves it by at most the image reach of the box, so it lies within
 ± N M reach.
 """
-winding_span(s::System) = 2 * capacity(s) * s.M * image_reach(s.L, 1 / (4 * s.λ * s.τ)) + 1
+winding_span(f::SystemFacts) = 2 * f.capacity * f.M * image_reach(f.L, 1 / (4 * f.λ * f.τ)) + 1
 
-function WindingNumber(s::System; wmax::Integer = 8)
+WindingNumber(s::System; kwargs...) = WindingNumber(SystemFacts(s); kwargs...)
+@noinline function WindingNumber(f::SystemFacts; wmax::Integer = 8)
     wmax >= 0 || throw(ArgumentError("wmax must be non-negative"))
-    span = winding_span(s)
-    return WindingNumber(Int(wmax), HistogramAccumulator(2 * Int(wmax) + 1), zeros(s.dim), zeros(span), zeros(span), BinningAccumulator())
+    span = winding_span(f)
+    return WindingNumber(Int(wmax), HistogramAccumulator(2 * Int(wmax) + 1), zeros(f.dim), zeros(span), zeros(span), BinningAccumulator())
 end
 
-function check_observable(w::WindingNumber, s::System)
-    length(w.total) == s.dim && length(w.work) >= winding_span(s) ||
+function check_observable(w::WindingNumber, f::SystemFacts)
+    length(w.total) == f.dim && length(w.work) >= winding_span(f) ||
         throw(ArgumentError("WindingNumber was built for a different dimension, particle number, bead count or box"))
     return nothing
 end
@@ -1869,31 +1915,34 @@ struct LocalWinding{H <: HistogramAccumulator, F1 <: AbstractArray{Float64}, F2 
     bin::Z              # capacity M: the bin of the first bead of each link
 end
 
-function LocalWinding(s::System, cells::Cells)
-    bins, links = grid_points(cells.nbins, s.dim), capacity(s) * s.M
+@noinline function LocalWinding(f::SystemFacts, cells::Cells)
+    bins, links = grid_points(cells.nbins, f.dim), f.capacity * f.M
     return LocalWinding(
-        cells.nbins, s.L, HistogramAccumulator(bins; denominators = bins), zeros(s.dim), zeros(s.dim, links), zeros(links), zeros(Int, links),
+        cells.nbins, f.L, HistogramAccumulator(bins; denominators = bins), zeros(f.dim), zeros(f.dim, links), zeros(links), zeros(Int, links),
     )
 end
 
-WindingSuperfluidFraction(s::System) = winding_superfluid_fraction(s, GlobalWinding())
-WindingSuperfluidFraction(s::System, cells::Cells) = winding_superfluid_fraction(s, LocalWinding(s, cells))
+WindingSuperfluidFraction(s::System) = winding_superfluid_fraction(SystemFacts(s), GlobalWinding(), per_particle_accumulator(s.ensemble))
+function WindingSuperfluidFraction(s::System, cells::Cells)
+    f = SystemFacts(s)
+    return winding_superfluid_fraction(f, LocalWinding(f, cells), per_particle_accumulator(s.ensemble))
+end
 
-function winding_superfluid_fraction(s::System, profile)
-    f = WindingSuperfluidFraction(zeros(s.dim), profile, per_particle_accumulator(s.ensemble))
-    check_observable(f, s)
+@noinline function winding_superfluid_fraction(facts::SystemFacts, profile, acc)
+    f = WindingSuperfluidFraction(zeros(facts.dim), profile, acc)
+    check_observable(f, facts)
     return f
 end
 
-function check_observable(f::WindingSuperfluidFraction, s::System)
-    is_confining(s.potential) && throw(ArgumentError("the winding estimator needs paths free to go round the box (confining is true)"))
-    length(f.total) == s.dim && fits(f.profile, s) && fits_ensemble(f.acc, s) ||
+function check_observable(f::WindingSuperfluidFraction, facts::SystemFacts)
+    facts.confining && throw(ArgumentError("the winding estimator needs paths free to go round the box (confining is true)"))
+    length(f.total) == facts.dim && fits(f.profile, facts) && fits_ensemble(f.acc, facts) ||
         throw(ArgumentError("WindingSuperfluidFraction was built for a different dimension, particle number, bead count, box or ensemble"))
     return nothing
 end
-fits(::GlobalWinding, ::System) = true
-fits(h::LocalWinding, s::System) =
-    h.L == s.L && npoints(h.profile) == h.nbins^s.dim && size(h.first) == (s.dim, capacity(s) * s.M)
+fits(::GlobalWinding, ::SystemFacts) = true
+fits(h::LocalWinding, f::SystemFacts) =
+    h.L == f.L && npoints(h.profile) == h.nbins^f.dim && size(h.first) == (f.dim, f.capacity * f.M)
 
 observe!(f::WindingSuperfluidFraction{GlobalWinding}, s::System) = record_winding!(f, s, winding_sum!(f.total, s))
 
@@ -2036,18 +2085,19 @@ struct RotationalSuperfluidFraction{H <: HistogramAccumulator, A <: RatioAccumul
     acc::A
 end
 
-function RotationalSuperfluidFraction(s::System; nbins::Integer = 50, rmax::Real = s.L / 2)
+RotationalSuperfluidFraction(s::System; kwargs...) = RotationalSuperfluidFraction(SystemFacts(s); kwargs...)
+@noinline function RotationalSuperfluidFraction(facts::SystemFacts; nbins::Integer = 50, rmax::Real = facts.L / 2)
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
     rmax > 0 || throw(ArgumentError("rmax must be positive"))
     f = RotationalSuperfluidFraction(Float64(rmax), HistogramAccumulator(Int(nbins); denominators = Int(nbins)), RatioAccumulator())
-    check_observable(f, s)
+    check_observable(f, facts)
     return f
 end
 
-function check_observable(::RotationalSuperfluidFraction, s::System)
-    check_cloud_in_box(s, "area estimator")
-    s.dim >= 2 || throw(ArgumentError("a rotation needs at least two dimensions"))
-    is_rotation_invariant(s.potential) || throw(ArgumentError("the area estimator needs a potential invariant under rotation about the origin"))
+function check_observable(::RotationalSuperfluidFraction, f::SystemFacts)
+    check_cloud_in_box(f, "area estimator")
+    f.dim >= 2 || throw(ArgumentError("a rotation needs at least two dimensions"))
+    f.rotation_invariant || throw(ArgumentError("the area estimator needs a potential invariant under rotation about the origin"))
     return nothing
 end
 
@@ -2155,14 +2205,15 @@ struct ParticleNumber{H <: HistogramAccumulator, A <: BinningAccumulator}
     acc::A
 end
 
-function ParticleNumber(s::System)
-    n = ParticleNumber(HistogramAccumulator(capacity(s) + 1), BinningAccumulator())
-    check_observable(n, s)
+ParticleNumber(s::System) = ParticleNumber(SystemFacts(s))
+@noinline function ParticleNumber(f::SystemFacts)
+    n = ParticleNumber(HistogramAccumulator(f.capacity + 1), BinningAccumulator())
+    check_observable(n, f)
     return n
 end
 
-function check_observable(n::ParticleNumber, s::System)
-    npoints(n.profile) == capacity(s) + 1 || throw(ArgumentError("ParticleNumber was built for a different capacity"))
+function check_observable(n::ParticleNumber, f::SystemFacts)
+    npoints(n.profile) == f.capacity + 1 || throw(ArgumentError("ParticleNumber was built for a different capacity"))
     return nothing
 end
 
@@ -2336,15 +2387,16 @@ struct Compressibility{A <: RatioAccumulator}
     moments::A # the joint series N² and N
 end
 
-function Compressibility(s::System)
-    k = Compressibility(s.β * s.L^s.dim, RatioAccumulator())
-    check_observable(k, s)
+Compressibility(s::System) = Compressibility(SystemFacts(s))
+@noinline function Compressibility(f::SystemFacts)
+    k = Compressibility(f.β * f.L^f.dim, RatioAccumulator())
+    check_observable(k, f)
     return k
 end
 
-function check_observable(k::Compressibility, s::System)
-    fixed_particle_number(s) && throw(ArgumentError("the compressibility needs the grand-canonical ensemble, where N fluctuates"))
-    k.βV == s.β * s.L^s.dim || throw(ArgumentError("Compressibility was built for a different box or temperature"))
+function check_observable(k::Compressibility, f::SystemFacts)
+    f.canonical && throw(ArgumentError("the compressibility needs the grand-canonical ensemble, where N fluctuates"))
+    k.βV == f.β * f.L^f.dim || throw(ArgumentError("Compressibility was built for a different box or temperature"))
     return nothing
 end
 
@@ -2385,30 +2437,51 @@ observes(o, sector::Sector.T) = sector == Sector.Z
 observes(::GSectorEstimator, ::Sector.T) = true
 
 """
-Throw an `ArgumentError` unless observable `o` fits `s` and the moves it is measured with.
-Only the G-sector estimators depend on the moves.
+The facts of a move tuple that the G-sector estimators check, read once so that the checks of
+the observables are not specialised on the type of the moves: whether the tuple holds an
+[`OpenClose`](@ref), and the `worm_identity` of that move.
 """
-check_observable(o, s::System, ::Tuple) = check_observable(o, s)
-function check_observable(o::GSectorEstimator, s::System, moves::Tuple)
-    check_observable(o, s)
-    return check_worm(o.worm, s, moves)
+struct WormFacts
+    present::Bool
+    id::UInt
+end
+WormFacts(::Tuple{}) = WormFacts(false, UInt(0))
+WormFacts(moves::Tuple{OpenClose, Vararg}) = WormFacts(true, worm_identity(first(moves)))
+WormFacts(moves::Tuple) = WormFacts(Base.tail(moves))
+
+# The `objectid` of the sector weights of `worm`, an array that each OpenClose owns. Of a
+# mutable array it is the address, so it identifies the move without boxing it.
+worm_identity(worm::OpenClose) = objectid(worm.weights)
+
+"""
+Throw an `ArgumentError` unless observable `o` fits `s` and the moves it is measured with, read
+through their `WormFacts`. Only the G-sector estimators depend on the moves.
+"""
+check_observable(o, f::SystemFacts, ::WormFacts) = check_observable(o, f)
+function check_observable(o::GSectorEstimator, f::SystemFacts, w::WormFacts)
+    check_observable(o, f)
+    return check_worm(o.worm, f, w)
 end
 
+no_worm_error() = ArgumentError("a G-sector estimator needs the moves to hold an OpenClose, which defines the G sector")
+
 """The [`OpenClose`](@ref) of a move tuple, which defines the G sector; throws when it holds none."""
-worm_move(::Tuple{}) = throw(ArgumentError("a G-sector estimator needs the moves to hold an OpenClose, which defines the G sector"))
+worm_move(::Tuple{}) = throw(no_worm_error())
 worm_move(moves::Tuple{OpenClose, Vararg}) = first(moves)
 worm_move(moves::Tuple) = worm_move(Base.tail(moves))
 
 """
 Throw an `ArgumentError` unless `worm`, the [`OpenClose`](@ref) a G-sector estimator was
-built with, is the one among `moves`, and a worm open in `s` has its largest gap. Otherwise
-the estimator would divide by the constant C of another extended ensemble than the one sampled.
+built with, is the one among the moves with `WormFacts` `w`, and a worm open in `s` has its
+largest gap. Otherwise the estimator would divide by the constant C of another extended
+ensemble than the one sampled.
 """
-function check_worm(worm::OpenClose, s::System, moves::Tuple)
-    worm_move(moves) === worm ||
+function check_worm(worm::OpenClose, f::SystemFacts, w::WormFacts)
+    w.present || throw(no_worm_error())
+    w.id == worm_identity(worm) ||
         throw(ArgumentError("the G-sector estimator was built with another OpenClose than the one among the moves"))
-    worm_open(s) && worm_state(s).limit != largest_gap(worm, s) &&
-        throw(ArgumentError("the open worm has the largest gap $(worm_state(s).limit) and the OpenClose of the estimator $(largest_gap(worm, s)); bring the system to Sector.Z with the moves that opened it (to_sector!)"))
+    f.sector == Sector.G && f.worm_limit != largest_gap(worm, f) &&
+        throw(ArgumentError("the open worm has the largest gap $(f.worm_limit) and the OpenClose of the estimator $(largest_gap(worm, f)); bring the system to Sector.Z with the moves that opened it (to_sector!)"))
     return nothing
 end
 
@@ -2560,16 +2633,16 @@ vectors of a sample, holds at most 10⁴ of them, (2nmax + 1)^d ≤ 10⁴.
 """
 largest_nmax(d::Int) = (floor(Int, 1.0e4^(1 / d)) - 1) ÷ 2
 
-function GreensFunction(
-        s::System, moves::Tuple, momenta::AbstractMomenta = MomentumShells(); nmax::Integer = 0, regrowths::Integer = 4,
-    )
-    0 <= nmax <= largest_nmax(s.dim) ||
-        throw(ArgumentError("nmax must lie in 0..$(largest_nmax(s.dim)) in $(s.dim) dimensions, got $nmax"))
+GreensFunction(s::System, moves::Tuple, momenta::AbstractMomenta = MomentumShells(); kwargs...) =
+    GreensFunction(SystemFacts(s), moves, momenta; kwargs...)
+@noinline function GreensFunction(f::SystemFacts, moves::Tuple, momenta::AbstractMomenta; nmax::Integer = 0, regrowths::Integer = 4)
+    0 <= nmax <= largest_nmax(f.dim) ||
+        throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
     n = Int(nmax)
     worm = worm_move(moves)
-    vectors, row, multiplicity, k = momentum_rows(s.dim, n, s.L, momenta)
-    rows, mbar = length(multiplicity), largest_gap(worm, s)
+    vectors, row, multiplicity, k = momentum_rows(f.dim, n, f.L, momenta)
+    rows, mbar = length(multiplicity), largest_gap(worm, f)
     rows * mbar <= MAX_POINTS || throw(
         ArgumentError(
             "GreensFunction at nmax = $n has $rows rows of momenta at each of $mbar gaps, more than the $MAX_POINTS points " *
@@ -2579,8 +2652,8 @@ function GreensFunction(
     # the uniform mode does not depend on the ends, so it alone needs no candidates
     candidates = n == 0 ? 1 : Int(regrowths) + 1
     return GreensFunction(
-        momenta, worm, s.τ, s.L, s.L^s.dim, vectors, row, multiplicity, k, EndCandidates(s.dim, candidates - 1),
-        zeros(ComplexF64, 2n + 1, s.dim, candidates), zeros(ComplexF64, 2n + 1, s.dim, candidates), zeros(rows),
+        momenta, worm, f.τ, f.L, f.L^f.dim, vectors, row, multiplicity, k, EndCandidates(f.dim, candidates - 1),
+        zeros(ComplexF64, 2n + 1, f.dim, candidates), zeros(ComplexF64, 2n + 1, f.dim, candidates), zeros(rows),
         HistogramAccumulator(rows * mbar),
     )
 end
@@ -2613,9 +2686,9 @@ end
 """Component `a` of the vector of the cube |n_a| ≤ `nmax` at the 0-based `index`, the first component fastest."""
 cube_component(index::Int, a::Int, nmax::Int) = mod(div(index, (2nmax + 1)^(a - 1)), 2nmax + 1) - nmax
 
-function check_observable(o::GreensFunction, s::System)
-    o.τ == s.τ && o.L == s.L && size(o.vectors, 1) == s.dim &&
-        npoints(o.profile) == length(o.multiplicity) * largest_gap(o.worm, s) ||
+function check_observable(o::GreensFunction, f::SystemFacts)
+    o.τ == f.τ && o.L == f.L && size(o.vectors, 1) == f.dim &&
+        npoints(o.profile) == length(o.multiplicity) * largest_gap(o.worm, f) ||
         throw(ArgumentError("GreensFunction was built for a different time step, box, dimension or largest gap"))
     return nothing
 end
@@ -2755,13 +2828,14 @@ struct DensityITCF{
     profile::H                      # rows × lags points (row fastest), shared denominator M * N
 end
 
-function DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); nmax::Integer = 1)
-    0 <= nmax <= largest_nmax(s.dim) ||
-        throw(ArgumentError("nmax must lie in 0..$(largest_nmax(s.dim)) in $(s.dim) dimensions, got $nmax"))
+DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) = DensityITCF(SystemFacts(s), momenta; kwargs...)
+@noinline function DensityITCF(f::SystemFacts, momenta::AbstractMomenta; nmax::Integer = 1)
+    0 <= nmax <= largest_nmax(f.dim) ||
+        throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     n = Int(nmax)
-    vectors, row, multiplicity, q = momentum_rows(s.dim, n, s.L, momenta)
+    vectors, row, multiplicity, q = momentum_rows(f.dim, n, f.L, momenta)
     rows = length(multiplicity)
-    lags = s.M ÷ 2 + 1
+    lags = f.M ÷ 2 + 1
     rows * lags <= MAX_POINTS || throw(
         ArgumentError(
             "DensityITCF at nmax = $n has $rows rows of momenta at each of $lags time lags, more than the $MAX_POINTS points " *
@@ -2769,20 +2843,20 @@ function DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); nma
         ),
     )
     o = DensityITCF(
-        momenta, s.M, s.τ, s.L, vectors, row, multiplicity, q,
-        zeros(ComplexF64, 2n + 1, s.dim),
-        zeros(ComplexF64, size(vectors, 2), s.M),
+        momenta, f.M, f.τ, f.L, vectors, row, multiplicity, q,
+        zeros(ComplexF64, 2n + 1, f.dim),
+        zeros(ComplexF64, size(vectors, 2), f.M),
         zeros(rows),
         HistogramAccumulator(rows * lags),
     )
-    check_observable(o, s)
+    check_observable(o, f)
     return o
 end
 
-function check_observable(o::DensityITCF, s::System)
-    s.action isa Chin && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags: the weighted average over the first slice is fourth order at even lags only (docs/architecture/decisions/0133-one-formula-for-the-centroid-virial.md)"))
-    o.M == s.M && o.τ == s.τ && o.L == s.L && size(o.vectors, 1) == s.dim &&
-        npoints(o.profile) == length(o.multiplicity) * (s.M ÷ 2 + 1) ||
+function check_observable(o::DensityITCF, f::SystemFacts)
+    f.alternating_slices && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags: the weighted average over the first slice is fourth order at even lags only (docs/architecture/decisions/0133-one-formula-for-the-centroid-virial.md)"))
+    o.M == f.M && o.τ == f.τ && o.L == f.L && size(o.vectors, 1) == f.dim &&
+        npoints(o.profile) == length(o.multiplicity) * (f.M ÷ 2 + 1) ||
         throw(ArgumentError("DensityITCF was built for a different bead count, time step, box or dimension"))
     return nothing
 end
@@ -2958,15 +3032,16 @@ struct OneBodyDensityMatrix{W <: OpenClose, E <: EndCandidates, H <: HistogramAc
     profile::H          # nbins points: Σ over the candidate pairs (i, j) in the bin of aᵢbⱼ/(C M shell) of the G samples with gap 1, over N of the Z samples
 end
 
-function OneBodyDensityMatrix(s::System, moves::Tuple; nbins::Integer = 50, rmax::Real = s.L / 2, regrowths::Integer = 4)
+OneBodyDensityMatrix(s::System, moves::Tuple; kwargs...) = OneBodyDensityMatrix(SystemFacts(s), moves; kwargs...)
+@noinline function OneBodyDensityMatrix(f::SystemFacts, moves::Tuple; nbins::Integer = 50, rmax::Real = f.L / 2, regrowths::Integer = 4)
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
-    0 < rmax <= s.L / 2 || throw(ArgumentError("rmax must lie in (0, L/2], the radius the minimum-image cell holds, got $rmax"))
+    0 < rmax <= f.L / 2 || throw(ArgumentError("rmax must lie in (0, L/2], the radius the minimum-image cell holds, got $rmax"))
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
-    return OneBodyDensityMatrix(worm_move(moves), s.dim, s.L, Float64(rmax), EndCandidates(s.dim, Int(regrowths)), HistogramAccumulator(Int(nbins)))
+    return OneBodyDensityMatrix(worm_move(moves), f.dim, f.L, Float64(rmax), EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(Int(nbins)))
 end
 
-function check_observable(o::OneBodyDensityMatrix, s::System)
-    o.dim == s.dim && o.L == s.L || throw(ArgumentError("OneBodyDensityMatrix was built for a different box or dimension"))
+function check_observable(o::OneBodyDensityMatrix, f::SystemFacts)
+    o.dim == f.dim && o.L == f.L || throw(ArgumentError("OneBodyDensityMatrix was built for a different box or dimension"))
     return nothing
 end
 
@@ -3189,19 +3264,22 @@ end
 
 RegionDensityMatrix(s::System, moves::Tuple; regrowths::Integer = 4) =
     RegionDensityMatrix(s, moves, Cells(default_cell_count(s.dim)); regrowths)
-RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4) = region_density_matrix(s, moves, regions, regrowths)
+RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4) = region_density_matrix(SystemFacts(s), moves, regions, regrowths)
 RegionDensityMatrix(s::System, moves::Tuple, regions::AbstractVector{<:Shell}; regrowths::Integer = 4) =
-    region_density_matrix(s, moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths)
-RegionDensityMatrix(s::System, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4) = region_density_matrix(s, moves, PreparedOscillator(basis, s), regrowths)
+    region_density_matrix(SystemFacts(s), moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths)
+function RegionDensityMatrix(s::System, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4)
+    f = SystemFacts(s)
+    return region_density_matrix(f, moves, PreparedOscillator(basis, f), regrowths)
+end
 
-function region_density_matrix(s::System, moves::Tuple, regions, regrowths::Integer)
+@noinline function region_density_matrix(f::SystemFacts, moves::Tuple, regions, regrowths::Integer)
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
-    check_regions(regions, s)
-    K = region_count(regions, s.dim)
+    check_regions(regions, f)
+    K = region_count(regions, f.dim)
     K * (K + 1) ÷ 2 <= MAX_POINTS ||
         throw(ArgumentError("$K regions make a matrix of $(K * (K + 1) ÷ 2) points, beyond the $MAX_POINTS a histogram holds"))
-    scale = region_scale(regions, K, s)
-    return RegionDensityMatrix(worm_move(moves), s.dim, s.L, regions, scale, EndCandidates(s.dim, Int(regrowths)), HistogramAccumulator(K * (K + 1) ÷ 2))
+    scale = region_scale(regions, K, f)
+    return RegionDensityMatrix(worm_move(moves), f.dim, f.L, regions, scale, EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(K * (K + 1) ÷ 2))
 end
 
 # The oscillator basis prepared for one RegionDensityMatrix: the Gram matrix of its functions
@@ -3215,11 +3293,11 @@ struct PreparedOscillator{B <: OscillatorBasis, O <: AbstractArray{Float64}, A <
     tail::V                       # K: Σⱼ bⱼ φ(tailⱼ) over the tail candidates
 end
 
-function PreparedOscillator(basis::OscillatorBasis, s::System)
-    s.dim == 3 || throw(ArgumentError("OscillatorBasis requires a three-dimensional system"))
+@noinline function PreparedOscillator(basis::OscillatorBasis, f::SystemFacts)
+    f.dim == 3 || throw(ArgumentError("OscillatorBasis requires a three-dimensional system"))
     K, n = length(basis.quantum_numbers), basis.nmax
     column = zeros(n + 1)
-    S1 = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -s.L / 2, s.L / 2; rtol = 1.0e-12)[1] for i in 1:(n + 1), j in 1:(n + 1)]
+    S1 = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -f.L / 2, f.L / 2; rtol = 1.0e-12)[1] for i in 1:(n + 1), j in 1:(n + 1)]
     q = basis.quantum_numbers
     S = [S1[q[i][1] + 1, q[j][1] + 1] * S1[q[i][2] + 1, q[j][2] + 1] * S1[q[i][3] + 1, q[j][3] + 1] for i in 1:K, j in 1:K]
     λmin, λmax = extrema(eigvals(Symmetric(S)))
@@ -3253,8 +3331,8 @@ function oscillator_values!(p::PreparedOscillator, x::AbstractVector{Float64})
     return p.values
 end
 
-region_scale(regions, K::Int, s::System) = [1 / sqrt(region_volume(regions, k, s.dim, s.L)) for k in 1:K]
-region_scale(::PreparedOscillator, K::Int, ::System) = ones(K)
+region_scale(regions, K::Int, f::SystemFacts) = [1 / sqrt(region_volume(regions, k, f.dim, f.L)) for k in 1:K]
+region_scale(::PreparedOscillator, K::Int, ::SystemFacts) = ones(K)
 
 region_count(c::Cells, dim::Int) = grid_points(c.nbins, dim)
 region_count(shells::AbstractVector{<:Shell}, ::Int) = length(shells)
@@ -3263,23 +3341,23 @@ region_count(p::PreparedOscillator, ::Int) = length(p.basis.quantum_numbers)
 region_volume(c::Cells, ::Int, dim::Int, L::Float64) = (L / c.nbins)^dim
 region_volume(shells::AbstractVector{<:Shell}, k::Int, dim::Int, ::Float64) = unit_ball_volume(dim) * (shells[k].rmax^dim - shells[k].rmin^dim)
 
-check_regions(::Cells, ::System) = nothing
-check_regions(::PreparedOscillator, ::System) = nothing
+check_regions(::Cells, ::SystemFacts) = nothing
+check_regions(::PreparedOscillator, ::SystemFacts) = nothing
 
 """
 Throw an `ArgumentError` unless the shells are a non-empty set of disjoint regions of the box
-of `s`: of its dimension, each within the minimum-image cell of its centre (rmax ≤ L/2), and
+of the system with facts `f`: of its dimension, each within the minimum-image cell of its centre (rmax ≤ L/2), and
 each pair either apart (centres at least the sum of their outer radii apart) or one inside
 the hole of the other.
 """
-function check_regions(shells::AbstractVector{<:Shell}, s::System)
+function check_regions(shells::AbstractVector{<:Shell}, f::SystemFacts)
     isempty(shells) && throw(ArgumentError("a RegionDensityMatrix needs at least one region"))
     for (k, a) in enumerate(shells)
-        length(a.centre) == s.dim || throw(ArgumentError("shell $k has $(length(a.centre)) coordinates, the system $(s.dim)"))
-        a.rmax <= s.L / 2 || throw(ArgumentError("shell $k has rmax = $(a.rmax) beyond L/2 = $(s.L / 2), where it would overlap its own image"))
+        length(a.centre) == f.dim || throw(ArgumentError("shell $k has $(length(a.centre)) coordinates, the system $(f.dim)"))
+        a.rmax <= f.L / 2 || throw(ArgumentError("shell $k has rmax = $(a.rmax) beyond L/2 = $(f.L / 2), where it would overlap its own image"))
         for l in 1:(k - 1)
             b = shells[l]
-            d = sqrt(squared_distance(a.centre, b.centre, s.L))
+            d = sqrt(squared_distance(a.centre, b.centre, f.L))
             d >= a.rmax + b.rmax || d + a.rmax <= b.rmin || d + b.rmax <= a.rmin ||
                 throw(ArgumentError("shells $l and $k overlap; the regions must be disjoint"))
         end
@@ -3301,8 +3379,8 @@ function region_of(shells::AbstractVector{<:Shell}, x::AbstractMatrix{Float64}, 
     return 0
 end
 
-function check_observable(o::RegionDensityMatrix, s::System)
-    o.dim == s.dim && o.L == s.L || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
+function check_observable(o::RegionDensityMatrix, f::SystemFacts)
+    o.dim == f.dim && o.L == f.L || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
     return nothing
 end
 
@@ -3502,14 +3580,15 @@ struct CondensateFraction{W <: OpenClose, A <: RatioAccumulator} <: GSectorEstim
     acc::A
 end
 
-function CondensateFraction(s::System, moves::Tuple)
+CondensateFraction(s::System, moves::Tuple) = CondensateFraction(SystemFacts(s), moves)
+@noinline function CondensateFraction(facts::SystemFacts, moves::Tuple)
     f = CondensateFraction(worm_move(moves), RatioAccumulator())
-    check_observable(f, s)
+    check_observable(f, facts)
     return f
 end
 
-function check_observable(::CondensateFraction, s::System)
-    is_confining(s.potential) && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a periodic box (confining is true)"))
+function check_observable(::CondensateFraction, f::SystemFacts)
+    f.confining && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a periodic box (confining is true)"))
     return nothing
 end
 
@@ -3564,11 +3643,12 @@ struct StructureFactor{
     profile::H                      # 3 vectors + 1 points, each over its own denominator: |ρ_q|²/M over N, Re ρ_q/M and Im ρ_q/M over 1, then N over 1
 end
 
-function StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells(); nmax::Integer = 4)
-    0 <= nmax <= largest_nmax(s.dim) ||
-        throw(ArgumentError("nmax must lie in 0..$(largest_nmax(s.dim)) in $(s.dim) dimensions, got $nmax"))
+StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) = StructureFactor(SystemFacts(s), momenta; kwargs...)
+@noinline function StructureFactor(f::SystemFacts, momenta::AbstractMomenta; nmax::Integer = 4)
+    0 <= nmax <= largest_nmax(f.dim) ||
+        throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     n = Int(nmax)
-    vectors, row, multiplicity, q = momentum_rows(s.dim, n, s.L, momenta)
+    vectors, row, multiplicity, q = momentum_rows(f.dim, n, f.L, momenta)
     points = 3 * size(vectors, 2) + 1
     index = Dict(vectors[:, v] => v for v in axes(vectors, 2))
     partner = [index[-vectors[:, v]] for v in axes(vectors, 2)]
@@ -3578,13 +3658,13 @@ function StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells();
         ),
     )
     return StructureFactor(
-        momenta, s.L, s.M, vectors, row, multiplicity, q, partner, zeros(ComplexF64, size(vectors, 2)), zeros(ComplexF64, 2n + 1, s.dim, capacity(s)),
+        momenta, f.L, f.M, vectors, row, multiplicity, q, partner, zeros(ComplexF64, size(vectors, 2)), zeros(ComplexF64, 2n + 1, f.dim, f.capacity),
         HistogramAccumulator(points; denominators = points),
     )
 end
 
-function check_observable(o::StructureFactor, s::System)
-    o.L == s.L && o.M == s.M && size(o.vectors, 1) == s.dim && size(o.waves, 3) == capacity(s) ||
+function check_observable(o::StructureFactor, f::SystemFacts)
+    o.L == f.L && o.M == f.M && size(o.vectors, 1) == f.dim && size(o.waves, 3) == f.capacity ||
         throw(ArgumentError("StructureFactor was built for a different box, bead count, dimension or capacity"))
     return nothing
 end
@@ -3779,9 +3859,10 @@ struct Pressure{A <: BinningAccumulator}
     acc::A
 end
 
-function Pressure(s::System)
+Pressure(s::System) = Pressure(SystemFacts(s))
+@noinline function Pressure(f::SystemFacts)
     p = Pressure(BinningAccumulator())
-    check_observable(p, s)
+    check_observable(p, f)
     return p
 end
 
@@ -3789,19 +3870,18 @@ estimate(p::Pressure) = estimate(p.acc)
 sample_count(p::Pressure) = length(p.acc)
 replica_error(p::Pressure) = replica_error(p.acc)
 
-function check_observable(::Pressure, s::System)
-    fixed_particle_number(s) || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
-    s.potential isa NoPotential ||
+function check_observable(::Pressure, f::SystemFacts)
+    f.canonical || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
+    f.no_potential ||
         throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
-    U = s.interaction
-    interacting(U) || return nothing
-    is_exact_propagator(U) &&
+    f.interacting || return nothing
+    f.exact_propagator &&
         throw(ArgumentError("the pressure estimator is not supported for exact pair propagators: the volume derivative of their link action is not part of this estimator"))
-    is_anisotropic(U) && throw(ArgumentError("the pressure estimator is not supported for anisotropic interactions (Ewald): the volume derivative of the lattice sums is not part of this estimator"))
-    has_gradient(U) ||
+    f.anisotropic && throw(ArgumentError("the pressure estimator is not supported for anisotropic interactions (Ewald): the volume derivative of the lattice sums is not part of this estimator"))
+    f.interaction_gradient ||
         throw(ArgumentError("the pressure estimator needs a primitive pair potential with pair_gradient (has_gradient is false)"))
-    coupled_forces(s) && !has_hessian(U) &&
-        throw(ArgumentError("the pressure estimator under $(nameof(typeof(s.action))) with a pair potential needs pair_hessian (has_hessian is false)"))
+    f.coupled_forces && !f.interaction_hessian &&
+        throw(ArgumentError("the pressure estimator under $(nameof(f.action_type)) with a pair potential needs pair_hessian (has_hessian is false)"))
     return nothing
 end
 
@@ -3893,19 +3973,19 @@ struct SpecificHeat{A <: RatioAccumulator}
     moments::A # the joint series ε² - ∂ε/∂β and ε
 end
 
-function SpecificHeat(s::System)
-    c = SpecificHeat(s.β, RatioAccumulator())
-    check_observable(c, s)
+SpecificHeat(s::System) = SpecificHeat(SystemFacts(s))
+@noinline function SpecificHeat(f::SystemFacts)
+    c = SpecificHeat(f.β, RatioAccumulator())
+    check_observable(c, f)
     return c
 end
 
-function check_observable(c::SpecificHeat, s::System)
-    fixed_particle_number(s) || throw(ArgumentError("the specific heat needs the canonical ensemble"))
-    c.β == s.β || throw(ArgumentError("SpecificHeat was built for a different temperature"))
-    U = s.interaction
-    interacting(U) || return nothing
-    is_anisotropic(U) && throw(ArgumentError("the specific heat is not supported for anisotropic interactions (Ewald): it is not validated against an exact reference"))
-    !is_exact_propagator(U) && (has_bead_terms(U) || has_gradient(U)) ||
+function check_observable(c::SpecificHeat, f::SystemFacts)
+    f.canonical || throw(ArgumentError("the specific heat needs the canonical ensemble"))
+    c.β == f.β || throw(ArgumentError("SpecificHeat was built for a different temperature"))
+    f.interacting || return nothing
+    f.anisotropic && throw(ArgumentError("the specific heat is not supported for anisotropic interactions (Ewald): it is not validated against an exact reference"))
+    !f.exact_propagator && (f.bead_terms || f.interaction_gradient) ||
         throw(ArgumentError("the specific heat is not supported for exact pair propagators: their second τ derivative is not available; use a primitive pair potential"))
     return nothing
 end

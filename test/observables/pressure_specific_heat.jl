@@ -23,7 +23,7 @@ pressure_from(lnz, β, L, d; h = 0.01) = (lnz(L + h) - lnz(L - h)) / 2h / (β * 
     @test_throws ArgumentError Pressure(lattice)
     # exact pair propagators, which the estimators do not cover
     rods = System(NoPotential(), HardRodInteraction(0.2); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, seed = 1)
-    @test_throws ArgumentError Pressure(rods)
+    @test_throws "not supported for exact pair propagators" Pressure(rods)
     @test_throws ArgumentError SpecificHeat(rods)
     contact = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 1)
     @test_throws ArgumentError Pressure(contact)
