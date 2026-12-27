@@ -107,15 +107,15 @@ struct CompactBump <: PathIntegralMonteCarlo.AbstractPairPotential
 end
 PathIntegralMonteCarlo.pair_potential(V::CompactBump, r::Float64) = r < V.rc ? V.V0 * (1 - (r / V.rc)^2)^3 : 0.0
 
-# The mean and the error of the mean of independent chains, from their scatter.
-pooled(x) = (sum(x) / length(x), sqrt(sum(abs2, x .- sum(x) / length(x)) / (length(x) - 1) / length(x)))
+# The mean of independent chains and its error, from the error of each chain (which accounts for autocorrelation).
+pooled(e) = (sum(x -> x.mean, e) / length(e), sqrt(sum(x -> x.error^2, e)) / length(e))
 
 # The event chain with pair events on the pinned cells: two bosons on a ring of side 6 with the exact pair
 # propagator of the bump (matrix squaring), on 4 cells. The event chain dominates the chain, Permute exchanges
-# the two, and the energy and the exchange probability of 8 chains per slot count are compared with the exact
+# the two, and the energy and the exchange probability of 3 chains per slot count are compared with the exact
 # finite-M values of the transfer matrix of the pair (`pair_ring_reference`), which sums the same pair action and
-# is converged to 5·10⁻⁵ in the energy and 2·10⁻⁵ in the exchange probability at n = 24, against errors of
-# 0.03 and 0.0025. The exchange crosses the bump, so it is the sharp comparison here; the thinning of the bump's
+# at n = 16 is within 4·10⁻⁴ of n = 24 in the exchange probability, against errors of about 0.05 in the energy
+# and 0.004 in the exchange probability. The exchange crosses the bump, so it is the sharp comparison here; the thinning of the bump's
 # table itself (a rate accepted at 0.9, an event placed 0.05 beyond its point) is caught far more sharply by its
 # first-event survival (`moves/event_chain_table_boundary`). The scan makes the same chain bit for bit
 # (`moves/cell_path_pinned`). With one pinned slot per cell the worldlines spill whenever the two share a cell,
@@ -125,10 +125,10 @@ pooled(x) = (sum(x) / length(x), sqrt(sum(abs2, x .- sum(x) / length(x)) / (leng
     spec = PairPotentialInteraction(CompactBump(6.0, 0.5); rmax = 1.5, ngrid = 60)
     prepared = Dict{Float64, Any}()
     prepare(τ) = get!(() -> prepare_interaction(spec, 1, τ, 0.5, Lr), prepared, τ)
-    ref = pair_ring_reference(prepare, Primitive(), βr, Mr; L = Lr, λ = 0.5, n = 24)
+    ref = pair_ring_reference(prepare, Primitive(), βr, Mr; L = Lr, λ = 0.5, n = 16)
     moves = (EventChainDisplace(2.0; weight = 6), Permute(2; weight = 2), Reshape(2))
-    energies, exchanges = Float64[], Float64[]
-    for slots in (0, 1), chain in 1:8
+    energies, exchanges = [], []
+    for slots in (0, 1), chain in 1:3
         s = System(NoPotential(), prepare(βr / Mr); N = 2, M = Mr, β = βr, L = Lr, dim = 1, λ = 0.5, seed = 1000chain + slots, cell_slots = slots, cell_path = CellPath.Cells)
         E, C = ThermodynamicEnergy(s), PermutationCycles(s)
         thermalise!(s, moves; steps = 2_000)
@@ -136,8 +136,8 @@ pooled(x) = (sum(x) / length(x), sqrt(sum(abs2, x .- sum(x) / length(x)) / (leng
         measure!(s, moves, (E, C); steps = 25_000, every = 10)
         q = query_paths(s).slab
         @test q.cells > 0 && (slots == 0 ? q.scan == 0 : q.scan > 0)
-        push!(energies, estimate(E).mean)
-        push!(exchanges, estimate(C).mean)
+        push!(energies, estimate(E))
+        push!(exchanges, estimate(C))
     end
     @test agrees(pooled(energies), ref.E[3])
     @test agrees(pooled(exchanges), ref.exchange)

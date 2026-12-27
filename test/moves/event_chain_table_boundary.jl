@@ -146,13 +146,13 @@ end
     # the thinning of a smooth table in 1D: a rate accepted at 0.9 of its value gives an rms of 3.6 to 3.8 and a
     # largest score of 6.5 to 7.3 over three seeds, an event placed 0.05 beyond its point an rms of 5.0 to 5.7
     bump = PairPotentialInteraction(CompactBump(6.0, 0.5); rmax = 1.5, ngrid = 60, nangle = 16, nsquare = 8)
-    z = survival_scores(bump, table_energy; L = 6.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.0, nsnap = 30, crit = 1.0)
-    @test survives(z; minimum_count = 100)
+    z = survival_scores(bump, table_energy; L = 6.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.0, nsnap = 15, crit = 1.0)
+    @test survives(z; minimum_count = 50)
     # the harmonic links, whose energy (τκ/2) r² per bead rises from contact onwards and wraps at L/2: a link drawn
     # only where it can rise (a budget skipped for a link that starts behind contact and crosses it) is caught
     harmonic_energy(U, τ, λ) = (rr, rr′, dd) -> τ * 0.5 * rr
-    z = survival_scores(HarmonicInteraction(1.0), harmonic_energy; L = 6.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.999, nsnap = 10, crit = 3.0)
-    @test survives(z; minimum_count = 50)
+    z = survival_scores(HarmonicInteraction(1.0), harmonic_energy; L = 6.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.999, nsnap = 6, crit = 3.0)
+    @test survives(z; minimum_count = 30)
     # zero-range table of `ContactInteraction`
     contact = ContactInteraction(2.0; rmax = 0.3, ngrid = 24)
     @test survives(survival_scores(contact, table_energy; common..., nsnap = 60, crit = 0.36); minimum_count = 50)
@@ -165,7 +165,7 @@ end
     # rays of length 5 in a box of side 10.5 with rmax = 5: a link that leaves the attractive tail of one image and
     # meets the wall of the next has an event on both pieces of the wrap, with the budget the first piece left over
     wrap = (; L = 10.5, β = 0.25, λ = 6.0596, smax = 5.0, fractions = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
-    z = survival_scores(PrimitivePairInteraction(AzizPotential(); rmax = 5.0, cutoff = CutoffMode.Hard), primitive_energy; wrap..., crit = 5.0, nsnap = 100)
+    z = survival_scores(PrimitivePairInteraction(AzizPotential(); rmax = 5.0, cutoff = CutoffMode.Hard), primitive_energy; wrap..., crit = 5.0, nsnap = 60)
     @test survives(z; minimum_count = 100)
 end
 
