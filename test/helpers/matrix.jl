@@ -275,6 +275,13 @@ const DECLARED_OBSERVABLES = (
     (cell = (("DensityITCF (shells)", "DensityITCF (grid)"), "*", "*", "Chin", "*"), message = "not supported for the Chin action", why = debt(344, "DensityITCF under Chin at odd lags")),
 )
 
+# An anisotropic interaction of the user's own, which declares its bead terms: the check of the bead terms
+# (`check_bead_terms`, through `check_system`) refuses it outside three dimensions, a check that the anisotropic
+# interactions of the package meet in their own preparation first.
+struct UserAnisotropic <: PathIntegralMonteCarlo.AbstractInteraction end
+PathIntegralMonteCarlo.is_anisotropic(::UserAnisotropic) = true
+PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
+
 # Refusals of interactions that are not members of `INTERACTIONS`: a sum that every system refuses, and refusals that a
 # member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
 # `outside_refusals` reads its refusal on the facts and on the built system.
@@ -290,6 +297,30 @@ const DECLARED_OUTSIDE = (
         make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
         dim = 3, V = "HarmonicTrap", L = 6.0, β = 1.0, λ = 0.5, action = "TakahashiImada", call = VirialEnergy,
         message = "anisotropic pair potential", why = debt(372, "the virial of a fourth-order action with an anisotropic term"),
+    ),
+    (
+        name = "LiebLinigerInteraction (box below 8√(2λτ))",
+        make = () -> LiebLinigerInteraction(2.0),
+        dim = 1, V = "NoPotential", L = 3.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
+        message = "is too small for a pair propagator", why = physical("a pair propagator needs a box of 8√(2λτ), where the images its pair links leave out weigh below e⁻⁸"),
+    ),
+    (
+        name = "UserAnisotropic (two dimensions)",
+        make = () -> UserAnisotropic(),
+        dim = 2, V = "NoPotential", L = 12.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
+        message = "an anisotropic interaction needs dim = 3", why = physical("an anisotropic interaction reads the three components of the separation"),
+    ),
+    (
+        name = "InteractionSum (Ewald dipolar with core + Aziz)",
+        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = CentroidVirialEnergy,
+        message = "needs a smooth primitive pair potential", why = physical("the weight of the dipolar term jumps at its core, a surface term of docs/derivations.md §18.1 that no configuration carries; every term of a sum must have the gradient"),
+    ),
+    (
+        name = "InteractionSum (Ewald dipolar without core + Aziz)",
+        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Chin", call = nothing,
+        message = "does not bound the attractive channel", why = debt(337, "an attractive channel without bound in any term of a sum, under an action that cannot normalise its weight"),
     ),
     (
         name = "ScaledInteraction (sum with a hard core, scale 0)",
@@ -897,11 +928,13 @@ end
 # box of 12). The exact term reads that link jointly and the pair-potential term at its two minimum-image ends, so a fold
 # that hands every term the joint reading changes the energy. In the second configuration the pair leaves the cutoff
 # at slice 5 and returns at slice 6, where the energy of a pair-potential term read at both ends of a link would lose a
-# half. The checkerboard energy of a configuration is compared with ThermodynamicEnergy of the host on the same one;
+# half. In the third the two worldlines are one exchange cycle, so the fold reads the link M → 1 through the permutation. The checkerboard energy of a configuration is compared with ThermodynamicEnergy of the host on the same one;
 # the moves of the checkerboard pass act between the two samples, which is why the host reads every configuration.
 const SUM_LINK_CONFIGURATIONS = (
-    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6]),
-    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, -4.0, -2.6, -1.2, 0.4]),
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6], next = [1, 2]),
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, -4.0, -2.6, -1.2, 0.4], next = [1, 2]),
+    # the two worldlines exchanged: the link M → 1 of each particle ends on the other
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 1.2], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6], next = [2, 1]),
 )
 #
 # The same comparison holds for the centroid virial, whose fold reads every term of the sum in its own form
@@ -917,7 +950,7 @@ function sum_link_values(ex, O; action = "Primitive")
         x = zeros(2, M_CELL, 2)
         x[1, :, 1] .= conf.a
         x[1, :, 2] .= conf.b
-        copy_configuration!(r[1], x, [1, 2])
+        copy_configuration!(r[1], x, conf.next)
         E = O(r[1])
         host = 0.0
         for _ in 1:2

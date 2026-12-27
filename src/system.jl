@@ -541,6 +541,7 @@ function check_system(
         N::Integer, seed::Integer, dim::Integer, β::Real, L::Real, M::Integer, τ::Real, λ::Real, initial_extent::Real, cell_slots::Integer,
     )
     cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
+    cell_slots <= typemax(Int) || throw(ArgumentError("cell_slots must fit in an Int, got $cell_slots"))
     check_particle_number(ensemble, N)
     dim, β, L, λ = Int(dim), Float64(β), Float64(L), Float64(λ)
     beads, step = check_box_and_beads(dim, β, L, λ, Int(M), Float64(τ), Float64(initial_extent), seed)
