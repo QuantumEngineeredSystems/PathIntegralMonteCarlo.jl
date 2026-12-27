@@ -1334,7 +1334,8 @@ function observe!(g::PairDistance, s::System)
     total, counted = 0.0, 0.0
     n, dim = nparticles(s), s.dim
     use_cells = pair_histogram_uses_cells(g.rmax, s)
-    # the histogram of one pair at squared distance rr and slice weight w
+    # the histogram of one pair at squared distance rr and slice weight w; the folds are inlined so that the closure,
+    # which holds the histogram, is not copied to memory for the call
     bin! = function (counted, rr, w)
         i = floor(Int, sqrt(rr) / Δ) + 1
         if i <= nbins
@@ -1347,9 +1348,9 @@ function observe!(g::PairDistance, s::System)
         x = observed_slice(s, j)
         w = slice_position_weight(s, j)
         total += w * sum_pair_squared_distances!(s.work.pair_rr, x, n, s.L, dim)
-        use_cells || (counted = fold_slice_pairs(bin!, x, n, s.L, dim, s.work.pair_rr, rr_max, w, counted))
+        use_cells || (counted = @inline fold_slice_pairs(bin!, x, n, s.L, dim, s.work.pair_rr, rr_max, w, counted))
     end
-    use_cells && (counted = fold_cell_pairs(bin!, s, g.rmax, rr_max, counted))
+    use_cells && (counted = @inline fold_cell_pairs(bin!, s, g.rmax, rr_max, counted))
     add_denominator!(g.profile, 1, counted)
     end_sample!(g.profile)
     push_ratio!(g.acc, total, Float64(s.M * n * (n - 1) ÷ 2))
@@ -1556,17 +1557,18 @@ function observe!(g::PairCorrelation, s::System)
     n, dim = nparticles(s), s.dim
     twoV = 2.0 * s.L^dim
     # the histogram of one pair at squared distance rr and slice weight w; the accumulator of
-    # the fold is not needed
+    # the fold is not needed. The folds are inlined so that the closure, which holds the histogram, is not copied to
+    # memory for the call (174 pointers of its projections, 300 ns a sample).
     bin! = function (acc, rr, w)
         i = floor(Int, sqrt(rr) / Δ) + 1
         i <= nbins && add_numerator!(g.profile, i, w * twoV / radial_shell_volume(dim, Δ, i))
         return acc
     end
     if pair_histogram_uses_cells(g.rmax, s)
-        fold_cell_pairs(bin!, s, g.rmax, rr_max, 0.0)
+        @inline fold_cell_pairs(bin!, s, g.rmax, rr_max, 0.0)
     else
         for j in 1:s.M
-            fold_slice_pairs(bin!, observed_slice(s, j), n, s.L, dim, s.work.pair_rr, rr_max, slice_position_weight(s, j), 0.0)
+            @inline fold_slice_pairs(bin!, observed_slice(s, j), n, s.L, dim, s.work.pair_rr, rr_max, slice_position_weight(s, j), 0.0)
         end
     end
     add_denominator!(g.profile, 1, Float64(s.M * n * (n - 1)))
