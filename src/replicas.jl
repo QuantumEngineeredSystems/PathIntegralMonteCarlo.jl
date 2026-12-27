@@ -155,6 +155,7 @@ select_stream!(d::ParameterDerivative, key::Int128) = select_stream!(d.moments, 
 @generated function select_stream!(x::T, key::Int128) where {T}
     isbitstype(T) && return :nothing
     return quote
+        $(Expr(:meta, :inline))
         $((:(select_stream!(getfield(x, $i), key)) for i in 1:fieldcount(T))...)
         return nothing
     end

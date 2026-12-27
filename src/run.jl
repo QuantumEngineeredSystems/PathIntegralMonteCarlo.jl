@@ -65,10 +65,10 @@ function check_ensemble(f::SystemFacts, moves::Tuple)
     return nothing
 end
 
-check_all(::Tuple{}, ::SystemFacts, ::WormFacts) = nothing
-function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
-    check_observable(first(observables), f, w)
-    return check_all(Base.tail(observables), f, w)
+# Unrolled over the tuple by index, as `observe_all!` is.
+@generated function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
+    calls = (:(check_observable(observables[$i], f, w)) for i in 1:fieldcount(observables))
+    return :($(calls...); nothing)
 end
 
 settle_all!(::Tuple{}) = nothing
@@ -89,12 +89,12 @@ function check_tuned_all(moves::Tuple)
     return check_tuned_all(Base.tail(moves))
 end
 
-# Each observable takes the sample if it observes the current sector (`observes`).
-observe_all!(::Tuple{}, ::System, ::Sector.T) = nothing
-function observe_all!(observables::Tuple, s::System, current::Sector.T)
-    o = first(observables)
-    observes(o, current) && observe!(o, s)
-    return observe_all!(Base.tail(observables), s, current)
+# Each observable takes the sample if it observes the current sector (`observes`). Unrolled over the tuple by index: a
+# recursion on `Base.tail` builds a new tuple of the remaining observables at every level, and copies the histograms
+# among them, which hold their thirteen projections in line.
+@generated function observe_all!(observables::Tuple, s::System, current::Sector.T)
+    calls = (:(observes(observables[$i], current) && observe!(observables[$i], s)) for i in 1:fieldcount(observables))
+    return :($(calls...); nothing)
 end
 
 # The steps of `thermalise!` and `measure!` after their entry: `steps` moves picked by

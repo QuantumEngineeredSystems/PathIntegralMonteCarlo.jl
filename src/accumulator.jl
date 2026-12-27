@@ -205,7 +205,11 @@ end
 # Make the first chain of `acc`, the one `push!` fills, the chain of the stream `key`: the chain of that stream changes
 # place with the first, or, when `acc` has none, the first chain moves behind the others and an empty one of `key` takes
 # its place. The chains keep their blocks; only their order changes.
-function select_stream!(acc::BinningAccumulator, key::Int128)
+# The first chain is of `key` already when it holds the samples of that stream, or when it is empty and labelled with it,
+# and then no other chain holds them, since every way a chain enters fills an empty first chain first. That check is in
+# line: a histogram makes it for each of its projections at every call of `measure!`.
+@inline select_stream!(acc::BinningAccumulator, key::Int128) = chain_stream(acc, 1) == key ? nothing : reorder_chains!(acc, key)
+@noinline function reorder_chains!(acc::BinningAccumulator, key::Int128)
     j = find_chain(acc, key)
     j == 1 && return nothing
     n = nchains(acc) + 1
@@ -1347,12 +1351,16 @@ function check_pool(dest::HistogramAccumulator, src::HistogramAccumulator)
         find_chain(dest, key) == 0 ||
             throw(ArgumentError("both accumulators hold a chain of stream $key, which is not an independent chain: pool chains of different streams"))
     end
-    foreach(check_pool, dest.projections, src.projections)
+    for q in eachindex(dest.projections)
+        check_pool(dest.projections[q], src.projections[q])
+    end
     return nothing
 end
 function add_pool!(dest::HistogramAccumulator, src::HistogramAccumulator)
     add_chains!(dest, src)
-    foreach(add_pool!, dest.projections, src.projections)
+    for q in eachindex(dest.projections)
+        add_pool!(dest.projections[q], src.projections[q])
+    end
     return add_blocks!(dest, src)
 end
 
@@ -1393,12 +1401,16 @@ function load_chains!(dest::HistogramAccumulator, src::HistogramAccumulator, str
     set_chain_stream!(dest, 1, key)
     i = find_chain(src, key)
     continue_chain!(dest, i == 0 ? 0 : chain_samples(src, i))
-    foreach((d, s) -> load_chains!(d, s, streams), dest.projections, src.projections)
+    for q in eachindex(dest.projections)
+        load_chains!(dest.projections[q], src.projections[q], streams)
+    end
     return nothing
 end
 function store_chains!(dest::HistogramAccumulator, src::HistogramAccumulator)
     add_chains!(dest, src)
-    foreach(store_chains!, dest.projections, src.projections)
+    for q in eachindex(dest.projections)
+        store_chains!(dest.projections[q], src.projections[q])
+    end
     add_blocks!(dest, src)
     return nothing
 end
@@ -1406,9 +1418,17 @@ end
 # Make the first chain, the one the blocks add to, the chain of the stream `key`: its sums change place with those of the
 # first chain, or, when `acc` has none, the first chain is appended with its sums and the stream `key` takes its place.
 # The next read sample is that of the chain of `key`; a first chain without samples, such as a part placed by
-# `load_chains!`, keeps its blocks and its next read sample.
-function select_stream!(acc::HistogramAccumulator, key::Int128)
-    foreach(p -> select_stream!(p, key), acc.projections)
+# `load_chains!`, keeps its blocks and its next read sample. The first chain is of `key` already when it is labelled with
+# it, as for a `BinningAccumulator`. The checks are in line, down from the tuple of observables: a histogram passed to a
+# call that is not inlined is copied, its projections with it.
+@inline function select_stream!(acc::HistogramAccumulator, key::Int128)
+    for p in acc.projections
+        select_stream!(p, key)
+    end
+    chain_stream(acc, 1) == key || reorder_chains!(acc, key)
+    return nothing
+end
+@noinline function reorder_chains!(acc::HistogramAccumulator, key::Int128)
     j = find_chain(acc, key)
     j == 1 && return nothing
     if j == 0
