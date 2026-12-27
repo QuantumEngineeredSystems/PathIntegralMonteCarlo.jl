@@ -2350,6 +2350,126 @@ and its error is the error of 32 to 63 nearly independent block means at most. I
 therefore near 32 to 64, whatever the true s, while a converged run reports n/s. A small
 n_eff is the signal that the error cannot be trusted; it is not a correction of the error.
 
+A mode slower than the longest admitted block, about n/32 samples, is invisible to the error and
+to n_eff: both are read from the blocks it does not resolve, so it lowers them together. The
+levels with k = 2 to 31 blocks still carry it. For a stationary series on its plateau the
+block means of a level are nearly independent with the variance σ_l², and the unbiased variance
+of k of them follows σ_l² χ²(k - 1)/(k - 1). With n the number of samples, b the block length of the level and e the reported error, the squared standard
+error of the mean of all n samples that the level reads is e_l² = σ_l² b/n: the k blocks cover b k ≤ n samples, and σ_l²/k
+alone would exceed it by n/(b k), between 1 and 2. Then e_l²/e² is a χ²(k - 1)/(k - 1) variable of mean 1 up to the
+bias of the maximum in e, as an approximation: the blocks are Gaussian and independent only when they are
+longer than the autocorrelation time, and the 32 blocks the plateau is read from are not independent of it. Its Wilson-Hilferty normal score
+
+    z_l = [ (e_l²/e²)^(1/3) - (1 - 2/(9ν)) ] / √(2/(9ν)),    ν = k - 1,
+
+is approximately standard normal, with ν capped at 31: a stated tolerance, which gives a pooled level the sensitivity of the level of a single chain,
+since the plateau is a maximum over levels of few blocks and sits about 19 % below the error where blocks are about 5 τ long, a gap that a level of many pooled blocks, uncapped,
+scores as a slow mode (AR(1) of τ = 100, 16 chains of 20000 samples: 19.6 % flagged uncapped, 6.1 % capped; 38.5 % and 2.2 % at 32767). The excess is `slow_excess` = max(0, max_l z_l) over those
+levels, and `estimate` states `plateau` when it is at most 2.5 and n_eff is at least 200. For one chain and for 2 or 3 pooled chains the levels with 2R to 32R - 1 blocks of all chains
+are read in the same way, with the plateau error taken over the levels of at least 32R blocks (4 or more chains are tested differently, below).
+The level with two blocks compares the mean of the first half with that of the second (the
+Geweke comparison of segments, with the error of the blocks in place of a spectral estimate on
+each segment), the others the means of thirds, quarters and so on, up to the largest whole
+powers of two. A drift or a transient raises e_l with the block length instead of leaving it at
+its plateau. The threshold is set on stationary AR(1) series: it is exceeded in 0 to 1.7 % of
+them at n_eff above 200, for run lengths of 2·10⁴ and 32767 samples (τ = 1 and 10), for one chain (0.3 % at τ = 100 and n_eff below the floor, 0.2 to 0.5 % at τ = 1 and 10; the tables are in ADR 0139). Pooled chains of 4 or more are read by the tests below. The test uses the same
+variances as the error, so it costs nothing beyond the estimate, and its power is limited by
+the few degrees of freedom of the coarse levels (ADR 0139).
+
+Pooled chains carry stronger tests, since their means are independent. Let chain i hold n_i samples with mean m_i, N = Σ n_i and
+m̄ the mean of all samples. For R independent chains of one distribution whose means have the variances v/n_i,
+
+    Var(m̄) = T/((R - 1) N),    T = Σ n_i (m_i - m̄)²,
+
+estimates Var(m̄) = v/N without bias, and T/v is χ²(R - 1) for normal means: with z_i = √n_i (m_i - μ)/√v, T/v = Σ z_i² - (Σ √n_i z_i)²/N
+is a projection of rank R - 1. Here v = n_i Var(m_i) is the variance per sample of a chain, 2τ_int σ² for a chain much longer than τ
+and less for a shorter one. This is `replica_error`. It needs no model of the correlation inside a chain, but it is the error of the
+pool only if every chain starts from a draw of the target distribution or has forgotten its start: chains stuck near different
+starting values scatter, but about the mean of their starts. The error of the estimate is the larger of it and the blocked error of
+the pooled blocks, since for R = 4 the scatter alone covers 61 % for ±1 standard error (P(|t₃| ≤ 1) = 0.609) and the blocked error is
+the better of the two where the blocks are long. The larger of the two is biased high, by 11 to 16 % at R = 4 and 2 to 3 % at
+R = 256 (ADR 0141).
+
+The drift of the pool is read from the same independence. Per chain and level l the accumulator keeps the mean y of the first block
+(of b = 2^(l-1) samples, from the start of the chain, about the shift of the chain); with the sum of the chain's deviations it gives
+the contrast of the first block against the rest,
+
+    d_i = y - (Σ_k (x_k - shift) - b y)/(n_i - b) = (n_i y - Σ_k (x_k - shift))/(n_i - b).
+
+For a stationary chain E[d_i] = 0 for any τ, and once b is longer than the correlation time Var(d_i) = v w_i with
+w_i = 1/b + 1/(n_i - b); for chains independent of each other the d_i are independent, and a chain that continues across calls of
+`measure!` has the same first block as one that did not stop. Against the comparison of the first block with the second, the rest
+holds n_i - b instead of b samples, so the contrast has the smaller variance, and every sample of the chain enters it, whatever n_i.
+With R_l chains of at least 2b samples at level l, weights u_i = 1/w_i, the weighted mean d̄ = Σ u_i d_i/Σ u_i and
+s² = Σ u_i (d_i - d̄)²/(R_l - 1),
+
+    t = d̄ / √(s²/Σ u_i)
+
+is Student's t with ν = R_l - 1 degrees of freedom for normal contrasts of the variances v w_i; for chains of equal length it is the
+plain t of the d_i. With b shorter than the correlation time the w_i are approximate for chains of unequal length (four chains of
+which one is ten times shorter, τ = 10, and chains of 3000 to 20000 samples: the null rates are in ADR 0141). A bias that all chains
+share (a transient of a common start, a drift) makes the d_i one-signed, so that d̄ grows against s/√R_l as √R; how far d̄ stands out
+of the scatter of one d_i depends on τ through v. `estimate` reads two long levels: the longest at which the chains holding two
+blocks carry at least half of all samples, where b lies between n/4 and n/2 for chains of n samples, and the one below. A chain
+with fewer than 2b samples is left out of a level, and a level of fewer than R_min = 4 chains is not read: R_min = 4 is the least
+with a usable t, the two-sided 1 % point is 5.84 at ν = 3 and 9.92 at ν = 2. When neither long level is read (`chains = 0`) the
+pooled blocks are tested as for the R chains that hold two blocks of the longest level, with the levels of 2R to 32R - 1 blocks
+above: a chain too short to be read neither enters the contrast nor changes the levels. The t is scored as the normal variable z
+with z² = (ν - 1/2) ln(1 + t²/ν), the normal score of the t-variable (within 3 % of the normal quantile of the same tail from ν = 3:
+1.92 against 1.96 at t = 3.182, 2.51 against 2.576 at t = 5.841); the score of the long levels is the larger of the two, `Inf`
+when every d_i is the same and non-zero (no scatter), and 0 when all are 0.
+
+The long levels dilute a transient shorter than the run. A start x₀ off target, decaying as x₀ e^(-k/τ), shifts the first block
+by x₀ τ/b for b ≫ τ, against a scatter of √(2τ/b) per chain, so that t ≈ x₀ √(R τ/(2b)): at b = n/4 the contrast loses √(n/(4τ))
+against a level of b ≈ τ. The bias it leaves in the mean of the pool is x₀ τ/n against an error √(2τ/(nR)), the ratio
+x₀ √(Rτ/(2n)), which grows with R; a test of the long levels alone misses it once R is large (AR(1) of τ = 100, x₀ = 1, chains of
+20000 samples, R = 256: `plateau` true in 78 % of the series with a coverage of 0.57). `estimate` therefore also reads the short
+levels, every level of b ≥ 2 below the long ones that 4 chains hold. For b ≪ τ the first block is about x₀ and t ≈ x₀ √R, so the
+best contrast over levels has √(2n/τ) times the bias over the error, and with a threshold near 3 no level sees a bias below about
+3/√(2n/τ) errors: 0.5 at n = 20 τ, 0.15 at n = 200 τ (the limit in ADR 0141). The first block of a short level holds few samples and need not be
+normal; for a rare event of a 0/1 observable it is 0 in most chains, the d_i are then nearly equal and s² collapses. The scatter
+of a short level is therefore read as max(s², b s_l²/4), s_l² the variance of the pooled block means of the level: once b is short
+against the chain, Var(d_i) = Var(y) + Var(rest) - 2 Cov(y, rest) ≈ b Var(y) w_i up to O(τ/n), so b s_l² is the per-sample scale of
+the contrasts that s² estimates, and the floor binds for a normal null only when s² is below a quarter of it (14 % of the series
+at R = 4, 0.2 % at R = 16). With the largest score z over the L short levels read, the short score is √(max(z² - 2 ln L, 0)): with
+the tail p(z) ≈ 2φ(z)/z, the normal score z' of L p(z) satisfies z'² = z² - 2 ln L + 2 ln(z/z'), so √(z² - 2 ln L) ≤ z', a
+Bonferroni bound, and conservative since neighbouring levels share samples. The drift score is the larger of the long and the
+short score. Reading all levels under one bound is not adopted: at R = 4 the score of t₃ grows as √(ln t), and the bound of 13
+levels needs t ≈ 17 where 5.8 sufficed, which loses the long drifts that the long levels see (ADR 0141).
+
+The scatter of the chain means is also read against the chains' own blocks. At level l the block means of chain i, k_i of them,
+have the sum of squares q_i about their own mean; pooled over the chains with k_i ≥ 2, s_w² = Σ q_i/ν_w with ν_w = Σ (k_i - 1), and
+b s_w² estimates v once b is longer than the correlation time, as the error of a single chain does. Then
+
+    F = [T/(R - 1)] / (b s_w²)
+
+is F(R - 1, ν_w) for independent chains started in the target, the ratio of the between-chain and within-chain variances of
+Gelman and Rubin's diagnostic. `estimate` reads the longest level with ν_w ≥ 32 and scores F by the Wilson-Hilferty transformation
+of both χ² variables (Paulson),
+
+    z = [(1 - 2/(9ν₂)) F^(1/3) - (1 - 2/(9ν₁))] / √(2/(9ν₁) + F^(2/3) · 2/(9ν₂)),    ν₁ = R - 1,  ν₂ = min(ν_w, 31),
+
+which is the score `chi_score` of F for ν₂ → ∞. The cap is the stated tolerance of the levels above: b s_w² is low by a relative
+O(τ/b) for blocks a few times the correlation time, and with ν_w in the thousands that bias alone would be scored (4096 chains of 64
+samples of AR(1) with ϕ = 0.5: `plateau` false in 16 % uncapped and 3.5 % capped). Chains frozen at different values have s_w = 0 and
+z = ∞. Chains much shorter than τ give the same verdict when their starts are drawn from the target, since s_w² is then far below v:
+the data cannot tell such a pool from one that has not mixed. `slow_excess` of a pool of R ≥ 4 is the largest of the score of the long levels
+(or the pooled-block score when they did not run), the short score and z, compared with 2.5 as for the other levels; its null rate on
+stationary AR(1) chains of 20000 samples is 1.9 to 5.1 % for R = 4 to 256 and τ = 1 to 1000 (8.0 % at τ = 1000 and R = 4, chains of
+20 τ; ADR 0141). The power on a shared transient of one standard deviation decaying in a tenth of the run, AR(1) noise of τ = 100,
+chains of 20000: `plateau` is true in 65 % of series at R = 4, 6.8 % at 8 and 0 % from 16. With every chain started at x₀ = 0.5 to 2
+standard deviations (τ = 10 to 1000, R = 16 to 1024), `plateau` is true in more than 10 % of the series only at bias / error 0.03 and
+0.10, with coverage 0.76 and 0.79 among them; at n = 20 τ, x₀ = 0.5 and R = 16 (bias 0.32 errors, below the limit of 0.5 above) it
+passes in 9.8 % of the series at a coverage of 0.39 among them. The chains are the objects pooled: the accumulator holds
+the whole blocking hierarchy of each chain (deviations, squares, counts, the pending block and the first block per level and the two
+sums, 5·40 + 2 numbers per chain, no series), `pool!` adds the chains of another accumulator as new chains, and `measure!` of
+`Replicas` hands replica i the hierarchy of chain i and takes it back, so a chain measured in several calls is one chain whose
+blocks span the calls and the estimate of k calls is that of one call over the same samples, to rounding. The pooled level l is
+derived at read time by merging the chains' levels (each in its own shift, then reshifted), and a spread of means of segments of one
+chain, which are correlated, never enters. Chains of different lengths enter T with their n_i. A ratio of averages is read through
+the linearised series (a - r b)/b̄, whose chain means, contrasts and within-chain sums of squares are the same combination of those
+of a, b and a + b, as its block variances are.
+
 Every level accumulates deviations from the first sample, so the variances carry no
 cancellation between a large mean and small fluctuations, and a constant series has the
 variances 0 exactly. There n_eff is defined as 0: the run holds no information about its
@@ -3575,6 +3695,87 @@ slot 1 increments `round_trips` and flips back to Up; an Unlabelled walker arriv
 is labelled Up. Every increment of `round_trips` therefore records a completed 1 -> K -> 1
 traversal of the ladder.
 
+**Communication barrier and the adapted schedule** (Syed et al., arXiv:1905.02939; `adapted_ladder`,
+`rejection_rates`, `communication_barrier`). Let the rungs sit at the coordinates x_1, ..., x_K of
+any one-parameter family π_x of Hamiltonians, with the swap ratio Δ of §21 for the pair (x_i,
+x_{i+1}) and its rejection rate r_i = 1 - E[min(1, e^Δ)], the mean over X_i ~ π_{x_i} and
+X_{i+1} ~ π_{x_{i+1}}. The estimator averages the acceptance probability min(1, e^Δ) of every
+attempt, not the accept indicator, which is its conditional expectation and has the lower
+variance. For small δ = x_{i+1} - x_i, Δ = δ [f(X_{i+1}) - f(X_i)] + O(δ²) with f = ∂_x ln w_x the
+derivative of the unnormalised log weight (the normalisations cancel in Δ), so
+
+    r(x, x + δ) = λ(x) δ + O(δ²),    λ(x) = (1/2) E|f(X) - f(X')|,   X, X' ~ π_x iid.
+
+The cumulative barrier is Λ(x) = ∫^x λ and the global barrier Λ = Λ(x_K). A ladder of K rungs has
+Λ ≈ Σ_i r_i (exact as δ → 0), which is the estimate `communication_barrier`. For the DEO
+schedule with local exploration that decorrelates between swap rounds, a configuration that
+starts at rung 1 returns there after a round trip, and the round trips per swap round are
+(Syed et al., Prop. 2) 1 / (2 + 2 Σ_i r_i / (1 - r_i)), which tends to 1 / (2 + 2Λ) as K grows
+(`predicted_round_trip_rate`). For a fixed K this rate is largest when all r_i are equal, because
+Σ r_i / (1 - r_i) is convex in the r_i at fixed Σ r_i. The ladder of equal rejection rates is
+x_k = Λ⁻¹((k - 1) Λ_K / (K - 1)) with Λ_K = Σ_i r_i, and `adapted_ladder` computes it from the
+measured rates with Λ interpolated linearly through (Λ_k, x_k), Λ_k = Σ_{i<k} r_i. The end points
+stay, the order is kept, and a ladder with equal rejection rates is a fixed point whatever the
+interpolation, so the iteration moves a ladder only as far as its rates differ.
+
+*Why the frozen chain is exact.* `thermalise!(...; adapt = A)` runs A stages, and after stage a it
+replaces the interior points by the x^{(a)} computed from the swap statistics of that stage and
+resets the statistics. The adaptation changes the Hamiltonians the chain is evaluated under, so the
+states it passes through are not distributed as π_x of the final ladder, and no estimate is taken
+from them. After the last move the points x^{(A)} are a fixed number, determined by the history
+of the adaptation phase, which `measure!` never touches (it has no keyword to move them, and
+`thermalise!` with `adapt > 0` after it is refused). Conditional on x^{(A)}, the sampler of the
+second half of `thermalise!` and of `measure!` is the kernel of §21 for the fixed product π =
+Π_i π_{x_i^{(A)}}, which satisfies global balance for π̃ whatever its initial state. The state at the
+start of the measurement is the output of the earlier stages, so the distribution of the chain
+converges to π̃ as that of any equilibrating chain does, and the second half of `thermalise!` on the
+final ladder is the burn-in that discards the dependence on the initial state, with move sizes
+tuned. Adapting during `measure!` would instead make each kernel depend on the earlier samples, a
+non-Markov chain whose stationary distribution is not π, which is the case the rule excludes. A
+rung rebuilt at a new coordinate takes over the configuration of the rung it replaces, and the
+caches are rebuilt under its own Hamiltonian, so the configurations are legal states of the new
+rung (positions and permutation are independent of the coordinate, except that a grand canonical
+worm keeps its recorded gap).
+
+*What the schedule optimises.* The rate 1 / (2 + 2 Σ_i r_i / (1 - r_i)) of Syed et al. holds when the
+rung at the end of the ladder that the configurations leave and re-enter draws, between swap rounds,
+a sample independent of its past and distributed as its target: the walk of a configuration is then
+a deterministic drift through the ladder with one fresh draw at each end, and the rejection rates are
+the only obstruction. A PIMC rung is a Markov chain of local moves, so the hot rung's samples are
+correlated over its own autocorrelation time, and the round trip time is the DEO drift time plus
+the time the hot rung needs to decorrelate. `adapted_ladder` minimises the first term alone. It
+equalises the rates and so spends rungs where the barrier per unit of the coordinate is largest,
+whatever the cost of each rung or the decorrelation it delivers: on a ladder in β over a wide range
+it puts most rungs at the hot end, which the cold rung does not need, while the quantity a user reads
+is usually the energy or a structure factor of the cold rung. The schedule therefore equals the
+cost-optimal ladder only when the hot-end assumption holds and the round trips limit the
+cold-rung error. The measured comparison on one particle in two incoherent standing waves is in
+ADR 0143: the schedule gains by a factor two to five where the equal ladder has a bottleneck pair and makes no round trip, and loses by a factor three to seven from a geometric ladder that already makes round trips, with the same round trip counts, which the rejection rates do not explain. The objective that accounts for a hot end that is not an independent sampler is #387.
+
+*What a rebuilt rung keeps.* A rung rebuilt at a new coordinate takes over the configuration of
+the rung it replaces and the state of its generator, and the ladder keeps its
+tuned move sizes, which belong to the move tuples and not to the system. Hence a rebuild leaves the
+trajectory of the ladder unchanged when the Hamiltonian does not depend on the coordinate (the
+test of `test/system/adaptive_tempering.jl`), and changes it only through the weights. The
+statistics restart with the points: the counts, the direction labels and the names of the
+configurations are reset, so that a configuration in the middle of a trip when the points move is
+not credited with a trip on the new ladder, and the diagnostics describe the ladder as it is.
+`adapted_ladder` interpolates linearly in the coordinate it is given: a ladder in β and the same
+ladder in ln β give different iterates and the same fixed point.
+
+*A model with a known barrier* (`test/system/adaptive_tempering.jl`). One particle in a one
+dimensional trap V = kx²/2 with M = 3 beads is a three-dimensional Gaussian ½ rᵀ A r, A the
+circulant of the kinetic links plus τk, with Fourier eigenvalues μ_m = (2 - 2 cos 2πm/M)/(2λτ) +
+τk, m = 0, 1, 2 (images vanish at L = 40). Ladders in k at fixed τ and in β = Mτ are both of this
+form. For rungs a and b the swap ratio is Δ = (1/2) Σ_m D_m (g_m² / μ_m^a - g'_m² / μ_m^b) with
+D_m = μ_m^a - μ_m^b and g, g' independent standard normals. Swap proposals between two
+independent Gaussians are symmetric, so P(accept) = P(Δ > 0) + E[e^Δ; Δ < 0] = 2 P(Δ > 0) (the
+second term equals P(Δ > 0) under the exchange of the roles of a and b, which flips the sign of Δ).
+By the Gil-Pelaez formula P(Δ > 0) = 1/2 + (1/π) ∫_0^∞ Im φ(t) / t dt with
+φ(t) = Π_m (1 - i t D_m / μ_m^a)^{-1/2} (1 + i t D_m / μ_m^b)^{-1/2}. This gives the exact rejection
+rate of every pair, hence Λ_K, the exact round trip rate of the ladder, and the barrier
+Λ = ∫ λ dk as the limit of fine ladders.
+
 **Validated by** `test/system/tempering.jl` (boundary checks, `SerialEx` vs `ThreadedEx`
 bit-identity, `check_invariants` across `Primitive`, `TakahashiImada` with coupled and
 uncoupled forces, and canonical and grand-canonical ensembles, and exact finite-M stationarity
@@ -4751,3 +4952,43 @@ For $N = M = 1$ without potential, $\varepsilon = d/2\beta$, $\partial_\beta\var
 
 - Specific heat: $-\beta^2\partial_\beta E_M(\beta)$ at fixed $M$, from the exact energies of `trapped_bosons`, `ti_energy_2`, `chin_energy_2` (§11, §17, §23) and `free_bosons` (free particles on the torus are sampled exactly for every $M$), differentiated by a central difference in $\beta$ with $\tau = \beta/M$.
 - Pressure: $(\beta d L^{d-1})^{-1}\partial_L \ln Z$ from the exact $Z_N(L)$ of free bosons on the torus, $Z_N = \frac{1}{N}\sum_k z_k Z_{N-k}$ (§11), and from the transfer matrix of two particles on a ring (`pair_ring_lnz`, one factor $K D_j$ per slice with the weights of the action and, for bosons, the swapped closure $\mathrm{Tr}(S\prod_j K D_j)$), differentiated by a central difference in $L$. Free links are sampled exactly, so the free test checks the image sum, and the pair test checks the pair scaling and, under `TakahashiImada` and `Chin`, the force scaling $Q_j$ with the alternating slice weights.
+
+## 36. A sum of interactions (`InteractionSum`)
+
+### The weight
+
+Let the interaction be $U = U_1 + \dots + U_K$ with terms $k \in \mathcal{E}$ (exact pair propagators) or $k \in \mathcal{P}$ (pair potentials, with or without bead terms). The link weight of a pair is
+$$\rho_0(r, r'; \tau)\, \exp\Big(\sum_k u_k(r, r'; \tau)\Big),$$
+with $u_k = \ln(\rho_k/\rho_0)$ for $k \in \mathcal{E}$ and $u_k = -\tfrac{\tau}{2}\,(U_k(r) + U_k(r'))$ for $k \in \mathcal{P}$. The weight of a closed path of a system of $N$ particles is the product of the free links, the pair weights of every pair at every slice, and the slice terms of the action. Each factor of the product over terms is the weight that the term alone would give, so the sum needs no term of its own: `pair_action` of the sum is $\sum_k u_k$, and every quantity that is linear in the pair action (the slice action, its $\tau$ derivative, the bead term $-\tfrac{\tau}{2}(g + g')$, the virial of the link, the self-energy) is the sum over the terms. A sum of pair potentials is the pair potential $\sum_k U_k$.
+
+### Fourth-order actions
+
+The slice term of bead $j$ is $\tau\,[c_j (V + \sum_{p<q}\sum_{k\in\mathcal{P}} U_k(x_p - x_q)) + d_j \tau^2 \lambda \sum_p |F_p|^2]$ with the total force of the potentials,
+$$F_p = \nabla V(x_p) + \sum_{q \neq p}\sum_{k \in \mathcal{P}} \nabla U_k(x_p - x_q).$$
+The gradient of a sum is the sum of the gradients, and the square of a sum has cross terms: with $G_p^{k} = \sum_{q\neq p}\nabla U_k(x_p - x_q)$,
+$$|F_p|^2 = |\nabla V|^2 + 2\nabla V\cdot\sum_k G_p^k + \sum_k |G_p^k|^2 + 2\sum_{k<l} G_p^k\cdot G_p^l.$$
+The cross terms $G^k\cdot G^l$ between two potentials are present because the package builds $F_p$ from the summed gradient and then squares it. The exact propagators are not part of $F_p$, as for a single exact interaction: their weight is a factor of the link at every slice, whatever the action. Under `Chin` the slice weights $c_j, d_j$ apply to the potential terms alone, so the $\mathcal{P}$ part of the pair action at slice $j$ is $c_j$ times that of the primitive action and the $\mathcal{E}$ part is not weighted. The oracle `log_weight` evaluates this term by term from the interface, independently of the cached forces of the sampler, and the derivative matrix compares every estimator with its central difference.
+
+### Image conventions in a periodic cell
+
+In a periodic cell of side $L$ each factor of the link weight is the one its term has on its own, so each term reads the link with its own image convention. An exact propagator reads the relative link jointly (§18, `link_geometry`): with $r, r'$ the minimum images of the separation at the two slices and $D = \Delta a - \Delta b$ the difference of the minimum-image links of the two particles, the end nearer to contact keeps its minimum image and the other end is $r + D$ (or $r' - D$). A pair potential alone is periodic through the minimum image of each bead, $-\tfrac{\tau}{2}(U_k(|r|) + U_k(|r'|))$. The finite-$M$ link weight of the sum under the primitive action is therefore
+$$\rho_0\,\prod_{k\in\mathcal{E}} \frac{\rho_k(r, r + D; \tau)}{\rho_0(r, r + D; \tau)}\;\exp\Big(-\frac{\tau}{2}\sum_{k\in\mathcal{P}} \big(U_k(|r|) + U_k(|r'|)\big)\Big),$$
+and under the fourth-order actions the $\mathcal{P}$ factor is the slice term above, which reads the minimum images on each slice. The two readings differ only on a link through the antipode, $D \neq r' - r$, where $r + D$ and $r'$ are a lattice vector apart, so $|r + D| \geq L/2$ along that axis while $|r'| \leq L/2$. A potential read at $r + D$ would then take a value other than its own: for a harmonic pair potential $\tfrac{\kappa}{2}(|r+D|^2 - |r'|^2)$, not small, on every link through the antipode. The pair loops therefore pass a sum the reading $(r^2, r'^2_{\text{joint}}, D^2)$ of its exact propagators together with the minimum-image ends $(|r|^2, |r'|^2)$, and each term takes its own (`link_reading`, `term_link`); a pair potential reads only the two ends. For any other interaction the reading is the three numbers alone. A single interaction reads one convention throughout: an exact propagator the joint one by definition, a pair potential the minimum image, in the moves, the estimators and the event chain alike.
+
+The test is two bosons on a ring of side $L = 10\sqrt{2\lambda\tau}$ with the Lieb-Liniger propagator (`LiebLinigerInteraction(2.0)`) and a harmonic pair potential ($\kappa = 0.3$) at $\beta = 1$, $M = 4$, $\lambda = 1/2$, whose exact finite-$M$ energy from the transfer matrix of the pair on the torus, each term with its own reading, is $1.4497$; with the potential read jointly it would be $1.4700$.
+
+### Reach
+
+A pair is outside the reach of the sum when it is outside the reach of every term, so the range, the cutoff and the core radius of the sum are the largest of the terms: the cell list and the pruning of the pair loops are built for the largest range, and a term with a shorter range evaluates to zero outside its own.
+
+### The event rate of the event chain
+
+The weight of the sum is the product of the factors of its terms, so the event chain uses the factorised filter of Michel, Kapfer and Krauth (J. Chem. Phys. 140, 054116): each term $k$ of a pair has its own exponential budget, drawn independently with the rate of the term, and the first event of all budgets is the event of the sum. The events of a pair are those of the superposition of the Poisson processes of the factors, with rate $\sum_k \max(0, -\partial_s u_k)$ along the displacement $s$, which is at least the rate $\max(0, -\sum_k \partial_s u_k)$ of the filter on the sum. Global balance of the lifted chain holds factor by factor: an event of term $k$ lifts the motion to the partner $q$ of the pair, and the flow out of a configuration through the events of term $k$ less the flow into it through the reversed events of term $k$ is $\max(0, -\partial_s u_k) - \max(0, \partial_s u_k) = -\partial_s u_k$, so the net flow summed over the terms is $-\partial_s \sum_k u_k$, the change of the weight of the sum along the motion, which is the condition for the weight of the sum to be stationary. The code gives each term the distance found so far as its upper limit, which shortens the search and does not change the first event. The move is available when every term has an event rate.
+
+### The parameter derivative
+
+`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. For `ScaledInteraction(S, α)` of a sum the same holds at every $\alpha$, including $\alpha = 0$: the weight is $\alpha \sum_k u_k$ and its derivative $\sum_k u_k$, the quantity of the unscaled sum. The strength of one term alone is not offered.
+
+### What a sum refuses
+
+- A sum with an anisotropic term (Ewald) and a term without bead terms (an exact propagator, a harmonic pair potential) is refused: the anisotropic link action reads the displacement vector and does not separate into $(r^2, r'^2, d^2)$.

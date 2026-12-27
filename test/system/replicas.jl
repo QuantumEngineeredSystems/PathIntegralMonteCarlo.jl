@@ -120,7 +120,7 @@ end
 @testset "Pooling accumulators" begin
     series(seed, n; offset = 0.0) = (rng = Xoshiro(seed); [offset + sin(k / 7) + randn(rng) for k in 1:n])
     function binning(seed, n; offset = 0.0)
-        acc = BinningAccumulator()
+        acc = BinningAccumulator(; stream = seed)
         foreach(x -> push!(acc, x), series(seed, n; offset))
         return acc
     end
@@ -147,7 +147,7 @@ end
     @test replica_error(left) ≈ sqrt(sum(abs2, means .- sum(means) / 4) / 3 / 4) rtol = 1.0e-10
 
     # ratios
-    ratio(seed, n) = (acc = RatioAccumulator(); rng = Xoshiro(seed); foreach(_ -> push!(acc, 1 + randn(rng), 2 + 0.1 * randn(rng)), 1:n); acc)
+    ratio(seed, n) = (acc = RatioAccumulator(; stream = seed); rng = Xoshiro(seed); foreach(_ -> push!(acc, 1 + randn(rng), 2 + 0.1 * randn(rng)), 1:n); acc)
     r1, r2, r3 = ratio(1, 4_000), ratio(2, 4_000), ratio(3, 4_000)
     @test isequal(estimate(pool!(RatioAccumulator(), r1)), estimate(r1))
     p = pool!(pool!(RatioAccumulator(), r1), pool!(ratio(2, 4_000), ratio(3, 4_000)))
@@ -181,6 +181,142 @@ end
     @test estimate(u).mean ≈ [1.0, 2.0, 3.0] atol = 0.2
     @test all(0.5 .< estimate(u).error ./ estimate(p).error .< 2)
     @test_throws ArgumentError pool!(HistogramAccumulator(3), HistogramAccumulator(4))
+end
+
+# A chain is a replica, and a second call of `measure!` goes on with it: its blocking hierarchy is that of
+# the samples of all the calls as one series, so everything `estimate` reports is that of one call over the same samples
+# (the replicas keep their generators, so the samples of k calls and of one call are the same).
+@testset "The calls of measure! are one chain per replica" begin
+    function calls_of(executor, calls; count = 4)
+        s = pair(23)
+        r = Replicas(s, PAIR_MOVES; count)
+        thermalise!(r; steps = 2_000, executor)
+        o = (ThermodynamicEnergy(s), WindingNumber(s))
+        foreach(steps -> measure!(r, o; steps, executor), calls)
+        return o
+    end
+    for executor in (SerialEx(), ThreadedEx())
+        once = calls_of(executor, (6_000,))
+        for calls in ((3_000, 3_000), (2_000, 2_000, 2_000), (1_000, 1_000, 1_000, 3_000))
+            many = calls_of(executor, calls)
+            @test sample_count(many[1]) == sample_count(once[1]) == 4 * 600
+            @test isequal(estimate(many[1]), estimate(once[1]))
+            @test replica_error(many[1]) === replica_error(once[1])
+            @test isequal(estimate(many[2]), estimate(once[2]))
+        end
+        e = estimate(once[1])
+        # the pool holds four chains however the calls were made: a pool of the same four chains made apart
+        @test replica_error(once[1]) > 0
+    end
+    # a chain is told by its replica: replicas that are not in the first positions still go on with their own
+    one, three = calls_of(SerialEx(), (1_000, 2_000); count = 3), calls_of(SerialEx(), (3_000,); count = 3)
+    @test isequal(estimate(one[1]), estimate(three[1]))
+end
+
+# An observable of a histogram and then an accumulator, as `pool!` walks it field by field.
+struct HistogramThenSeries{H, B}
+    histogram::H
+    series::B
+end
+
+# A refused `pool!` or `pool_state!` leaves `dest` as it was: every field of every observable is checked before any is pooled.
+@testset "A refused pool changes nothing" begin
+    function series(stream, n)
+        acc, rng = BinningAccumulator(; stream), Xoshiro(stream)
+        foreach(_ -> push!(acc, randn(rng)), 1:n)
+        return acc
+    end
+    function histogram(seed, n)
+        h, rng = HistogramAccumulator(3), Xoshiro(seed)
+        for _ in 1:n
+            add_numerator!(h, rand(rng, 1:3), 1.0)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    observed(o::BinningAccumulator) = (estimate(o), length(o), replica_error(o))
+    observed(o::HistogramThenSeries) = (estimate(o.histogram), length(o.histogram), estimate(o.series), length(o.series))
+    snapshot(dest) = map(observed, dest)
+    # a tuple of two observables, only the second of which holds a stream of `dest`
+    dest = (pool!(series(1, 500), series(2, 400)), pool!(series(3, 500), series(4, 300)))
+    src = (series(5, 200), series(4, 200))
+    before = snapshot(dest)
+    @test_throws ArgumentError pool!(dest, src)
+    @test isequal(snapshot(dest), before)
+    # and through a state file
+    mktempdir() do dir
+        path = joinpath(dir, "src.bin")
+        save_state(path, src)
+        @test_throws ArgumentError pool_state!(dest, path)
+        @test isequal(snapshot(dest), before)
+    end
+    # a histogram before the accumulator that clashes
+    held = (HistogramThenSeries(histogram(1, 300), pool!(series(6, 400), series(7, 400))),)
+    clash = (HistogramThenSeries(histogram(2, 300), series(7, 100)),)
+    before = snapshot(held)
+    @test_throws ArgumentError pool!(held, clash)
+    @test isequal(snapshot(held), before)
+    # without the clash both fields are pooled
+    pool!(held, (HistogramThenSeries(histogram(3, 300), series(8, 100)),))
+    @test length(held[1].histogram) == 600 && length(held[1].series) == 900
+end
+
+# A chain is told by its stream, not by its place: the batches of a further `offset` are new chains in whatever order they
+# come, the same replicas measured twice are one set of chains, and a system measured into a pool is a chain of its own.
+@testset "A chain is told by its stream" begin
+    s = pair(23)
+    batch(offset) = (r = Replicas(s, PAIR_MOVES; count = 2, offset); thermalise!(r; steps = 2_000, executor = SerialEx()); r)
+    forward, backward = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
+    foreach(offset -> measure!(batch(offset), forward; steps = 3_000, executor = SerialEx()), (0, 2))
+    foreach(offset -> measure!(batch(offset), backward; steps = 3_000, executor = SerialEx()), (2, 0))
+    @test sample_count(forward[1]) == sample_count(backward[1]) == 4 * 300
+    @test estimate(forward[1]).mean ≈ estimate(backward[1]).mean rtol = 1.0e-12
+    @test replica_error(forward[1]) ≈ replica_error(backward[1]) rtol = 1.0e-10
+    # copies of the same replicas from the same start: the same chains, which `pool!` refuses to count twice
+    twice = (ThermodynamicEnergy(s),)
+    measure!(batch(0), twice; steps = 3_000, executor = SerialEx())
+    @test_throws ArgumentError pool!(twice, forward)
+    # a system measured in two calls into the pool is one more chain, as the same system pooled after one call
+    function lone()
+        one, moves = pair(77), (Displace(1.0), Reshape(5), Permute(5))
+        thermalise!(one, moves; steps = 2_000)
+        return one, moves
+    end
+    one, moves = lone()
+    foreach(_ -> measure!(one, moves, forward; steps = 3_000, every = 10), 1:2)
+    alone = (ThermodynamicEnergy(s),)
+    measure!(lone()..., alone; steps = 6_000, every = 10)
+    pool!(backward, alone)
+    @test sample_count(forward[1]) == sample_count(backward[1]) == 4 * 300 + 600
+    @test estimate(forward[1]).mean ≈ estimate(backward[1]).mean rtol = 1.0e-12
+    @test replica_error(forward[1]) ≈ replica_error(backward[1]) rtol = 1.0e-10
+end
+
+# A replica given no steps leaves its chain without samples. Such a chain is not a chain: `estimate` and `replica_error` are
+# those of the pool without it.
+@testset "A chain without samples is skipped" begin
+    s = pair(31)
+    function chain_of(i)
+        si = pair(40 + i)
+        r = Replicas(si, PAIR_MOVES; count = 1)
+        thermalise!(r; steps = 2_000, executor = SerialEx())
+        pre = (ThermodynamicEnergy(si),)
+        measure!(r, pre; steps = 60_000 + 1_000i, every = 10, executor = SerialEx())
+        return pre
+    end
+    plain = (ThermodynamicEnergy(s),)
+    gapped = (ThermodynamicEnergy(s),)
+    # two replicas that did nothing leave no chain, and the chains pooled after them are all there is
+    measure!(Replicas(s, PAIR_MOVES; count = 2), gapped; steps = 0, executor = SerialEx())
+    for i in 1:4
+        pool!(plain, chain_of(i))
+        pool!(gapped, chain_of(i))
+    end
+    @test sample_count(gapped[1]) == sample_count(plain[1])
+    @test estimate(plain[1]).chains == 4
+    @test isequal(estimate(gapped[1]), estimate(plain[1]))
+    @test replica_error(gapped[1]) === replica_error(plain[1])
 end
 
 @testset "Arguments are checked where they enter" begin

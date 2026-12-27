@@ -343,8 +343,7 @@ end
         end
         return slice_bead_pair_action(s, g, g′, j)
     end
-    rr, rr′, dd = link_geometry(s.interaction, a, a′, b, b′, δ, s.L)
-    return slice_pair_action(s, rr, rr′, dd, j)
+    return slice_pair_action(s, link_geometry(s.interaction, a, a′, b, b′, δ, s.L), j)
 end
 
 """
@@ -448,12 +447,13 @@ function pair_sum_trial!(
                     continue
                 end
                 rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
+                link = link_reading(U, (rr, rr′, dd), rr, rr′)
                 if exact && rr <= R2 && rr′ <= R2
-                    rr, rr′, dd = joint_link(
-                        a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd,
+                    link = link_reading(
+                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd), rr, rr′,
                     )
                 end
-                u = slice_pair_action(s, rr, rr′, dd, j)
+                u = slice_pair_action(s, link, j)
                 u == -Inf && return -Inf
                 cached && (trial[q, i, slot] = u)
                 total += u
@@ -516,12 +516,13 @@ function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
                 q = near[k]
                 (q == p || q == skip || (open && !link_present(s, q, j))) && continue
                 rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
+                link = link_reading(U, (rr, rr′, dd), rr, rr′)
                 if exact && rr <= R2 && rr′ <= R2
-                    rr, rr′, dd = joint_link(
-                        a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd,
+                    link = link_reading(
+                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd), rr, rr′,
                     )
                 end
-                total += slice_pair_action(s, rr, rr′, dd, j)
+                total += slice_pair_action(s, link, j)
             end
             return total
         end
@@ -586,12 +587,13 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
                     q = near[k]
                     (q == p || (open && !link_present(s, q, j))) && continue
                     rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
+                    link = link_reading(U, (rr, rr′, dd), rr, rr′)
                     if exact && rr <= R2 && rr′ <= R2
-                        rr, rr′, dd = joint_link(
-                            a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd,
+                        link = link_reading(
+                            U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd), rr, rr′,
                         )
                     end
-                    total += slice_pair_action(s, rr, rr′, dd, j)
+                    total += slice_pair_action(s, link, j)
                 end
             else
                 for k in 1:n
@@ -889,8 +891,8 @@ is_applicable(::Displace, ::Sector.T) = true
     M, L = s.M, s.L
     U = s.interaction
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N, c, e ∈ 1:ncycle
-        rr, rr′, dd = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, L, Val(D))
-        u = slice_pair_action(s, rr, rr′, dd, j)
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, L, Val(D))
+        u = slice_pair_action(s, link, j)
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         w.pair_trial[q, j, c] = present ? u : 0.0
         e > 0 && (w.pair_trial[p, j, e] = present ? u : 0.0)
@@ -925,8 +927,8 @@ end
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N, c ∈ 1:ncycle
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
-        rr, rr′, dd = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, L, Val(D))
-        u = slice_pair_action(s, rr, rr′, dd, j)
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, L, Val(D))
+        u = slice_pair_action(s, link, j)
         u == -Inf && return -Inf
         u_new[j] = u
     end
@@ -934,8 +936,8 @@ end
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
-        rr, rr′, dd = worldline_link_geometry(U, sx, sy, sz, rr_buf, s.r, p, s.r, q, j, L, Val(D))
-        u_old = slice_pair_action(s, rr, rr′, dd, j)
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, s.r, p, s.r, q, j, L, Val(D))
+        u_old = slice_pair_action(s, link, j)
         logratio += u_new[j] - u_old
     end
     return logratio
@@ -2036,8 +2038,8 @@ function check_tuned(move::OpenClose)
     )
 end
 
-"""Largest gap m̄ of the worms that `move` opens in `s`: its `slices`, at most M - 1."""
-largest_gap(move::OpenClose, s::System) = clamp(move.slices, 1, s.M - 1)
+"""Largest gap m̄ of the worms that `move` opens in `s`, a `System` or its `SystemFacts`: its `slices`, at most M - 1."""
+largest_gap(move::OpenClose, s) = clamp(move.slices, 1, s.M - 1)
 
 """
 ln[ρ_T(h, t; gτ)/(C(n) n M m̄)], the close acceptance factor, with logρ the exponent of the
