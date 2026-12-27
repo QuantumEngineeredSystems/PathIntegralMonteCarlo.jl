@@ -611,8 +611,9 @@ function read_histogram!(io::IO, acc::HistogramAccumulator)
     samples >= 0 || throw(ArgumentError("invalid HistogramAccumulator sample count $samples"))
     state[HIST_STRIDE] == acc.state[HIST_STRIDE] && state[HIST_N1] == acc.state[HIST_N1] && state[HIST_N2] == acc.state[HIST_N2] ||
         throw(ArgumentError("state HistogramAccumulator has another shape"))
-    1 <= state[HIST_COUNTDOWN] <= state[HIST_STRIDE] || throw(ArgumentError("invalid HistogramAccumulator countdown $(state[HIST_COUNTDOWN])"))
-    state[HIST_BEFORE] == (state[HIST_COUNTDOWN] == 1 ? NBLOCKS : complete) ||
+    1 <= state[HIST_NEXT_READ] - samples <= state[HIST_STRIDE] ||
+        throw(ArgumentError("invalid HistogramAccumulator next read $(state[HIST_NEXT_READ])"))
+    state[HIST_BEFORE] == (state[HIST_NEXT_READ] == samples + 1 ? NBLOCKS : complete) ||
         throw(ArgumentError("invalid HistogramAccumulator column $(state[HIST_BEFORE] + 1)"))
     num_buf = Matrix{Float64}(undef, np, nb)
     den_buf = Matrix{Float64}(undef, nden, nb)

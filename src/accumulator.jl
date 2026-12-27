@@ -971,8 +971,8 @@ struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}
     numerators::M
     denominators::M  # 1 or npoints × (NBLOCKS + 1), as `numerators`
     # HIST_STATE_ENTRIES: block length, complete blocks, samples of the block being filled, samples, the columns before the
-    # one a sample adds to (the complete blocks, or NBLOCKS for a read sample), the samples of the first chain up to its next
-    # read sample, the stride of the reads, and n₁, n₂ of the shape. The column is held less one, as the complete blocks
+    # one a sample adds to (the complete blocks, or NBLOCKS for a read sample), the sample count at which the next read
+    # sample closes, the stride of the reads, and n₁, n₂ of the shape. The column is held less one, as the complete blocks
     # are, so that `add_numerator!` indexes as with them; held as the column, it cost Density 18 % (a register spilled in
     # its loop).
     state::Z
@@ -986,7 +986,7 @@ struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}
 end
 
 const HIST_BLOCK_LENGTH, HIST_COMPLETE, HIST_FILLING, HIST_SAMPLES = 1, 2, 3, 4
-const HIST_BEFORE, HIST_COUNTDOWN, HIST_STRIDE, HIST_N1, HIST_N2 = 5, 6, 7, 8, 9
+const HIST_BEFORE, HIST_NEXT_READ, HIST_STRIDE, HIST_N1, HIST_N2 = 5, 6, 7, 8, 9
 const HIST_STATE_ENTRIES = 9
 const SPARE_COLUMN = NBLOCKS + 1
 
@@ -1126,14 +1126,31 @@ Close the current sample: what [`add_numerator!`](@ref PathIntegralMonteCarlo.ad
 [`add_denominator!`](@ref PathIntegralMonteCarlo.add_denominator!) added since the last call is one sample. A
 sample may add nothing, and then counts with zero numerators and denominators.
 """
+# The schedule of the reads compares the sample count, which a sample updates anyway, with the count at which the next
+# read sample closes: a sample that is not read stores nothing more than the count and the filling of its block, and
+# the column it adds to changes only when a block completes or a read sample is next.
 function end_sample!(acc::HistogramAccumulator)
     st = acc.state
-    countdown = st[HIST_COUNTDOWN] - 1
-    countdown == 0 && project_sample!(acc)
-    end_block_sample!(acc)
-    countdown == 0 && (countdown = st[HIST_STRIDE])
-    st[HIST_COUNTDOWN] = countdown
-    st[HIST_BEFORE] = countdown == 1 ? NBLOCKS : st[HIST_COMPLETE]
+    n = st[HIST_SAMPLES] + 1
+    n == st[HIST_NEXT_READ] && return read_sample!(acc)
+    st[HIST_SAMPLES] = n
+    filling = st[HIST_FILLING] + 1
+    st[HIST_FILLING] = filling
+    filling == st[HIST_BLOCK_LENGTH] && complete_block!(acc)
+    n + 1 == st[HIST_NEXT_READ] && (st[HIST_BEFORE] = NBLOCKS)
+    return nothing
+end
+
+# A read sample closes: its projections, then the blocks, and the next read S samples on. S ≥ 64, so the sample after
+# a read sample is not one.
+@noinline function read_sample!(acc::HistogramAccumulator)
+    st = acc.state
+    project_sample!(acc)
+    st[HIST_SAMPLES] += 1
+    st[HIST_FILLING] += 1
+    st[HIST_FILLING] == st[HIST_BLOCK_LENGTH] && complete_block!(acc)
+    st[HIST_NEXT_READ] += st[HIST_STRIDE]
+    st[HIST_BEFORE] = st[HIST_COMPLETE]
     return nothing
 end
 
@@ -1203,16 +1220,14 @@ end
 # u = (i - c) r of position i, so that u and u² - s have zero mean over the axis.
 axis_weights(n::Int) = ((n + 1) / 2, 1 / n, (n^2 - 1) / (12 * n^2))
 
-# `end_sample!` of the blocks.
+# The block being filled is complete: the next one is filled, after a merge when all are complete.
 # Returns nothing: the accumulator is a wide struct, which a call that is not inlined would return through memory.
-function end_block_sample!(acc::HistogramAccumulator)
+@noinline function complete_block!(acc::HistogramAccumulator)
     st = acc.state
-    st[HIST_SAMPLES] += 1
-    st[HIST_FILLING] += 1
-    st[HIST_FILLING] == st[HIST_BLOCK_LENGTH] || return nothing
     st[HIST_FILLING] = 0
     st[HIST_COMPLETE] += 1
     st[HIST_COMPLETE] == NBLOCKS && merge_blocks!(acc)
+    st[HIST_BEFORE] = st[HIST_COMPLETE]
     return nothing
 end
 
@@ -1231,8 +1246,8 @@ extent(acc::HistogramAccumulator) = acc.state[HIST_BLOCK_LENGTH] * acc.state[HIS
 # The next read sample of the first chain of `acc` when that chain holds `n` samples: the one a single run of it reads.
 function set_phase!(acc::HistogramAccumulator, n::Int)
     st = acc.state
-    st[HIST_COUNTDOWN] = st[HIST_STRIDE] - n % st[HIST_STRIDE]
-    st[HIST_BEFORE] = st[HIST_COUNTDOWN] == 1 ? NBLOCKS : st[HIST_COMPLETE]
+    st[HIST_NEXT_READ] = st[HIST_SAMPLES] + st[HIST_STRIDE] - n % st[HIST_STRIDE]
+    st[HIST_BEFORE] = st[HIST_NEXT_READ] == st[HIST_SAMPLES] + 1 ? NBLOCKS : st[HIST_COMPLETE]
     return acc
 end
 
