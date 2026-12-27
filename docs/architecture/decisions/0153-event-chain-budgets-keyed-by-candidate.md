@@ -46,6 +46,20 @@ short horizon; the chains part over tens of steps); the slab walk keeps its earl
 the per-lane counters of the kernel (`lane_ctr`) are gone. The golden references of the event chain
 were re-recorded once for the new draw order.
 
+A budget is the Exp(1) deviate `keyed_exponential(w)` of its word w (`src/random.jl`): the 256-layer
+Marsaglia-Tsang ziggurat of e^{-x}, built by the same `ziggurat_tables` as the normal deviates. The fast
+path, 98.9 % of words, is a table lookup and a multiply; a refused word continues on the SplitMix64
+stream of seed w, so the budget remains a function of its key. The logarithm of -ln(1 - u) was 19.6 % of
+an event-chain step of primitive Aziz N = 64 and the larger part of the cost of the keyed draws. Host
+and 1-lane kernel chains of harmonic links now agree bit for bit over 640 steps (they parted in the
+last bit within 20 before); chains whose action calls `exp` or `log` (primitive Aziz, the hard-core
+wall) still part over a hundred or more steps.
+
+The thinning of a table bounds the rate max(0, -dv/ds) of a step from the extreme node differences
+along each axis, the derivative weights of the cubic stencil and the interval of the ray slope x/r
+(`propagator_table_bound`, derivations §27 item 3): a receding link on a monotone table draws no
+proposal, and the constants are those of the middle interval of the stencil unless it is clamped.
+
 ## Not adopted
 
 - **Sort the candidates by label on both paths.** Path-independent, but the walk must then visit
@@ -71,3 +85,9 @@ were re-recorded once for the new draw order.
   image above the draw count). One mix fewer per factor, but the fields bound the slice count and the
   number of terms, which the boundary must then check, and the streams of the factors of a pair differ
   by structured offsets of the index.
+- **Inverse transform -ln(1 - u) for the budgets.** Exact and short, but one logarithm per budget, and
+  the device library of the kernel evaluates it to its own rounding.
+- **Per-cell precomputed Lipschitz tables for the thinning (ADR 0112).** One bound per grid cell read
+  in place of the scan of the stencil nodes; it doubles the memory of the table and its bound is the
+  modulus of the derivative over the whole cell, without the sign of the ray slope that removes the
+  proposals of a receding link.
