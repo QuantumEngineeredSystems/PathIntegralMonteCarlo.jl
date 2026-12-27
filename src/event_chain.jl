@@ -516,6 +516,16 @@ end
     return Inf, ΔE
 end
 
+# Whether the energy E(x) = τ V(√(r⊥² + x²)) of a primitive Aziz bead can rise on [x_a, x_b], as
+# `prim_aziz_segment_event` reads it: it rises on the wall x ∈ [-h_min, 0] and on the tail [h_min, h_max], at the
+# entry jump at -h_max for v_cut > 0 and at the exit jump at h_max for v_cut < 0, and only falls on [-h_max, -h_min]
+# and [0, h_min] (h_min ≤ h_max, since rmin ≤ rmax).
+@inline function prim_rises(x_a::Float64, x_b::Float64, h_min::Float64, h_max::Float64, v_cut::Float64)
+    (x_b <= -h_max || x_a >= h_max) && return false
+    x_b <= -h_min && return v_cut > 0.0 && x_a < -h_max
+    return !(x_a >= 0.0 && x_b <= h_min)
+end
+
 function pair_event_distance(
         U::PrimitivePairInteraction{AzizPotential}, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple{Float64, Float64},
@@ -524,6 +534,7 @@ function pair_event_distance(
     τ_scale == 0.0 && return Inf
     rmax2 = U.rmax * U.rmax
     rmin, v_cut = ctx
+    rmin2 = rmin * rmin
     L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
     s_best = s_max
     seed, seeded = UInt64(0), false
@@ -531,17 +542,18 @@ function pair_event_distance(
         x0, rperp2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         rperp2 >= rmax2 && continue
         h_max = sqrt(rmax2 - rperp2)
+        h_min = rperp2 < rmin2 ? sqrt(rmin2 - rperp2) : 0.0
         s_wrap = halfL - x0
-        # A link whose segment of the ray stays outside the range |x| < h_max has no event before s_best; its budget,
-        # keyed by the link, is drawn only for a segment that meets the range, so the event does not depend on s_best.
+        # A link whose segment of the ray only falls has no event before s_best; its budget, keyed by the link, is
+        # drawn only for a segment on which the energy can rise, so the event does not depend on s_best.
         if s_wrap >= s_best
-            (x0 >= h_max || x0 + s_best <= -h_max) && continue
+            prim_rises(x0, x0 + s_best, h_min, h_max, v_cut) || continue
             seeded || (seed = pair_seed(k, p, q); seeded = true)
             s_ev, _ = prim_aziz_segment_event(U, rperp2, rmin, 0.0, x0, x0 + s_best, link_budget(seed, j), τ_scale, v_cut)
             s_ev < s_best && (s_best = s_ev)
         else
             x_end = -halfL + (s_best - s_wrap)
-            (x0 >= h_max && x_end <= -h_max) && continue
+            (prim_rises(x0, halfL, h_min, h_max, v_cut) || prim_rises(-halfL, x_end, h_min, h_max, v_cut)) || continue
             seeded || (seed = pair_seed(k, p, q); seeded = true)
             ΔE = link_budget(seed, j)
             s_ev, ΔE = prim_aziz_segment_event(U, rperp2, rmin, 0.0, x0, halfL, ΔE, τ_scale, v_cut)
