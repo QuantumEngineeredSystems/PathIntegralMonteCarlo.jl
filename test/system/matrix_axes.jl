@@ -172,18 +172,22 @@ end
 # the worldlines. Their lowered code, with that of the keyword bodies it calls, names only the forwarding below (and
 # for the constructor its defaults and buffers); an `ArgumentError` or a call to a new check there fails this test. It reads the lowered code through the language, not the
 # source text.
-const SHELL_CALLS = Set([
-    :SystemFacts, :per_particle_accumulator, :getproperty, :getfield, :NamedTuple, :pairs, :merge, :isempty, :kwcall,
-    :apply_type, :tuple, :indexed_iterate, :MomentumShells, :BinningAccumulator, :Cells, :default_cell_count,
-])
-const CONSTRUCTOR_CALLS = Set([
-    :check_system, :initialise_paths!, :system_buffers, :stored_particles, :coupled_forces, :interacting, :has_bead_terms,
-    :interaction_range, :isfinite, :own, :Float64, :Int, :Int128, :System, :getfield, :getproperty, :indexed_iterate,
-    :apply_type, :NoInteraction, :Canonical, :Primitive, :CellPath, :UInt64, :RandomDevice, :rand, :min, :*, :/,
-    :cloud_size, :default_cache_pairs,
-    # a required keyword that is missing: the language's own refusal
-    :throw, :UndefKeywordError,
-])
+const SHELL_CALLS = Set(
+    [
+        :SystemFacts, :per_particle_accumulator, :getproperty, :getfield, :NamedTuple, :pairs, :merge, :isempty, :kwcall,
+        :apply_type, :tuple, :indexed_iterate, :MomentumShells, :BinningAccumulator, :Cells, :default_cell_count,
+    ]
+)
+const CONSTRUCTOR_CALLS = Set(
+    [
+        :check_system, :initialise_paths!, :system_buffers, :stored_particles, :coupled_forces, :interacting, :has_bead_terms,
+        :interaction_range, :isfinite, :own, :Float64, :Int, :Int128, :System, :getfield, :getproperty, :indexed_iterate,
+        :apply_type, :NoInteraction, :Canonical, :Primitive, :CellPath, :UInt64, :RandomDevice, :rand, :min, :*, :/,
+        :cloud_size, :default_cache_pairs,
+        # a required keyword that is missing: the language's own refusal
+        :throw, :UndefKeywordError,
+    ]
+)
 function lowered_calls(m::Method, seen = Set{Method}())
     m in seen && return Set{Symbol}()
     push!(seen, m)
