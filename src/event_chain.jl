@@ -730,15 +730,17 @@ end
     max_dk = 0.0
     @inbounds for j in j_lo:j_hi, i in i_lo:i_hi, k in k_lo:k_hi # bounds: clamped above to table axes
         v = table[k, i, j]
+        # plain comparisons: `min` and `max` also order NaN and signed zeros, which this scan, run at every step of
+        # the thinning, does not need and which made it the larger part of an event-chain step
         if i < i_hi
             d = table[k, i + 1, j] - v
-            di_min = min(di_min, d)
-            di_max = max(di_max, d)
+            d < di_min && (di_min = d)
+            d > di_max && (di_max = d)
         end
         if j < j_hi
             d = table[k, i, j + 1] - v
-            dj_min = min(dj_min, d)
-            dj_max = max(dj_max, d)
+            d < dj_min && (dj_min = d)
+            d > dj_max && (dj_max = d)
         end
         if k < k_hi
             d = abs(table[k + 1, i, j] - v)
