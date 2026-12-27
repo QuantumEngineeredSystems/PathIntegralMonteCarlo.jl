@@ -7,8 +7,9 @@
 # (i) First-event survival of `pair_event_distance` for a fixed configuration and a ray against the exact
 # survival exp(-Σ_j V_j(s)), V_j the positive variation of the link energy E_j(s) on [0, s] with the jumps
 # included, on a fine grid. Entry and exit, barrier and well, both ends in one chord, ranges beyond L/4, the
-# contact table and the hard-cut Aziz primitive action each have a case; every mismatch of order one in the
-# budget of a jump shows as a z score of the sampled survival in the tens.
+# thinning of a smooth table, harmonic links, the contact table and the hard-cut Aziz primitive action each
+# have a case; every mismatch of order one in the budget of a jump shows as a z score of the sampled survival
+# in the tens.
 # (ii) One sampled case: an attractive well in 2D against the exact finite-M mean square separation from the
 # angular-momentum decomposition of the transfer operator (test/helpers/partial_waves.jl).
 using PathIntegralMonteCarlo, Test, Random
@@ -21,6 +22,14 @@ struct SquareWell <: PathIntegralMonteCarlo.AbstractPairPotential
     V0::Float64
 end
 PathIntegralMonteCarlo.pair_potential(V::SquareWell, r::Float64) = V.V0
+
+# A repulsive bump V₀ (1 - r²/r_c²)³, zero with its first two derivatives at r_c: a smooth table whose events
+# come from the thinning alone.
+struct CompactBump <: PathIntegralMonteCarlo.AbstractPairPotential
+    V0::Float64
+    rc::Float64
+end
+PathIntegralMonteCarlo.pair_potential(V::CompactBump, r::Float64) = r < V.rc ? V.V0 * (1 - (r / V.rc)^2)^3 : 0.0
 
 # A core of height 3 inside r1 and an attractive shell of depth 3 out to the end of the table.
 struct StepShell <: PathIntegralMonteCarlo.AbstractPairPotential
@@ -108,8 +117,8 @@ end
 
 # The scores are N(0, 1) when the sampler is exact; a lost or doubled jump moves the rms to 5 or more. The five
 # scores of one ray share their draws and are correlated, which widens the distribution of the rms but not its
-# mean. The seeds are fixed, so the outcome is deterministic: the rms on the fixed code is 0.64 to 1.07 over the
-# ten cases against the threshold 1.3, and every mutant of the clips of the jumps gives an rms of 5 or more or a
+# mean. The seeds are fixed, so the outcome is deterministic: the rms on the fixed code is 0.64 to 1.18 over the
+# twelve cases against the threshold 1.3, and every mutant of the clips of the jumps gives an rms of 5 or more or a
 # largest score of 16 or more.
 function survives(z; minimum_count)
     return length(z) >= minimum_count && sqrt(sum(abs2, z) / length(z)) < 1.3 && maximum(abs, z) < 5.5
@@ -134,6 +143,11 @@ end
     shell = PairPotentialInteraction(StepShell(1.0); rmax = 2.25, ngrid = 31, nangle = 16, nsquare = 8)
     z = survival_scores(shell, table_energy; L = 5.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.499, nsnap = 30, crit = 2.25, fractions = [0.5, 0.65, 0.8, 0.9, 1.0])
     @test survives(z; minimum_count = 50)
+    # the thinning of a smooth table in 1D: a rate accepted at 0.9 of its value gives an rms of 3.6 to 3.8 and a
+    # largest score of 6.5 to 7.3 over three seeds, an event placed 0.05 beyond its point an rms of 5.0 to 5.7
+    bump = PairPotentialInteraction(CompactBump(6.0, 0.5); rmax = 1.5, ngrid = 60, nangle = 16, nsquare = 8)
+    z = survival_scores(bump, table_energy; L = 6.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.0, nsnap = 30, crit = 1.0)
+    @test survives(z; minimum_count = 100)
     # the harmonic links, whose energy (τκ/2) r² per bead rises from contact onwards and wraps at L/2: a link drawn
     # only where it can rise (a budget skipped for a link that starts behind contact and crosses it) is caught
     harmonic_energy(U, τ, λ) = (rr, rr′, dd) -> τ * 0.5 * rr
