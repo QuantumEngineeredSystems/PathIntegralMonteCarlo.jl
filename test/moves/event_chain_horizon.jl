@@ -33,11 +33,11 @@ end
 
 @testset "the event of a pair is the same for every horizon beyond it" begin
     cases = (
-        ("pair-potential table", PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.2, ngrid = 30, nangle = 10, nsquare = 8), 2, 6.0, 0.5),
-        ("contact table", ContactInteraction(2.0; rmax = 0.6, ngrid = 24), 2, 6.0, 0.5),
+        ("pair-potential table", PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.2, ngrid = 16, nangle = 6, nsquare = 6), 2, 6.0, 0.5),
+        ("contact table", ContactInteraction(2.0; rmax = 0.6, ngrid = 12), 2, 6.0, 0.5),
         ("primitive Aziz", PrimitivePairInteraction(AzizPotential(); rmax = 5.0, cutoff = CutoffMode.ShiftedForce), 3, 12.0, 6.0596),
         ("harmonic", HarmonicInteraction(0.5), 2, 6.0, 0.5),
-        ("sum", InteractionSum(ContactInteraction(2.0; rmax = 0.6, ngrid = 24), HarmonicInteraction(0.5)), 2, 6.0, 0.5),
+        ("sum", InteractionSum(ContactInteraction(2.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.5)), 2, 6.0, 0.5),
     )
     for (name, U, dim, L, λ) in cases
         @testset "$name" begin
