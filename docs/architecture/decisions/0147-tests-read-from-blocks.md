@@ -110,6 +110,10 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   difference of two block sums also carried their rounding, which the tests scored when the combination was constant (null
   pools passed 79 to 81 %). The moments, the alternating sum and the sums of numerators and denominators see these modes
   wherever they lie (tables below), and a read of the spare column is exact.
+- **One accumulator of ten components with one count for the projections.** The ten are always pushed together, so
+  their counts and carries agree, and one count would make a push one counter update and ten adds. With no push at all
+  (job `bench5_1227174117_1641921`) the worm observables were still +2.0, +14.9 and +6.6 % against base; the pushes were
+  not where their cost was, and the sample-count schedule removed it with the ten accumulators kept.
 - **A stratified subset of the points.** Any subset of a 64² grid small enough to read often misses a cloud of a few bins, and
   its series is then constant and uninformative: the cloud passes. Moments need every point.
 - **Reading every point with the stride of 16.** A pass over 4096 points costs 7 µs, 0.4 µs a sample at a stride of 16,
@@ -288,12 +292,18 @@ superfluid fractions and `measure!` (+1.2 %, quartiles +0.8 to +1.7 %); faster f
 (-6.4 %, -1.4 %), whose folds are now inlined. **Over budget at that commit:** GreensFunction +21 % (12.6 to 15.3 ns), OneBodyDensityMatrix
 +34 % (11.4 to 15.3 ns), RegionDensityMatrix +22 % (11.0 to 13.4 ns), p ≤ 0.012: in the closed worm these add one denominator
 and close the sample, and the pass over their points every S samples was most of the difference. With the read of a zero
-column skipped (job `bench4_1227170035_1599064`, same protocol): GreensFunction +7.9 % (12.7 to 13.7 ns), OneBodyDensityMatrix
-+19.9 % (11.6 to 13.9 ns), RegionDensityMatrix +12.2 % (11.0 to 12.3 ns), all 11 of 11 rounds slower; the rest is the ten
-pushes of a read sample into the projections (about 60 ns every S = 64 samples) and the countdown of `end_sample!`, about
-1 to 2 ns a sample. Bringing them under 2 % needs fewer reads (a stride of 4 S, a floor of 800 S samples and a new
-calibration) or a push of a zero sample cheaper than that of a value (issue 417). That run's node was noisier: Density +2.5 to
-+3.3 % at p ≥ 0.065 on a path that bench2 measured at -0.1 to +0.9 % and that has not changed since.
+column skipped (job `bench4_1227170035_1599064`): +7.9, +19.9 and +12.2 %. A bound (job `bench5_1227174117_1641921`, the
+tip without any push of the projections, and without any read) put most of the rest in the countdown that `end_sample!`
+decremented and stored on every sample: without any read, OneBodyDensityMatrix was still +10.8 %. The reads are now
+scheduled by the sample count, which a sample updates anyway, against the count at which the next read closes; a sample
+that is not read stores nothing more than base did, and the column a sample adds to is stored only when a block completes
+or a read sample is next. Final (job `bench6_1227180656_1677661`, scc121, one pinned core, 11 alternating rounds against
+`872c4cd3`, node load 18.7 to 19.0 on 24 cores throughout, controls Density lattice +0.0 % and WindingNumber -0.2 %):
+GreensFunction -24.3 % (13.3 to 10.1 ns), OneBodyDensityMatrix -7.0 % (11.5 to 10.7 ns), RegionDensityMatrix -14.6 %
+(11.1 to 9.4 ns), PermutationCycles -2.4 % and -6.2 %, Density of the trap -2.2 %, `measure!` of `trap_N1_M10` +1.2 %
+(quartiles +0.4 to +2.1 %, p = 0.065). Every histogram observable measured is within 2 % of base or faster; issue 417
+owns what remains of the per-sample cost (the reads every S samples, about 1 ns a sample on the observables that add
+little else, and `measure!` at +1.2 %).
 
 Cost: `push!` of a `BinningAccumulator`, cluster node, one job, six alternating rounds (job `b391_1227111810_1000296`): 8.99 ns
 before the first blocks were kept, 9.19 ns with them, 6.34 ns with them and inlined; `measure!` per step of the trap workload
