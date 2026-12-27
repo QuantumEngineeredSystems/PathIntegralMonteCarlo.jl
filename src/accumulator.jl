@@ -963,7 +963,8 @@ the shape, a sum with signs alternating between neighbouring points, and a sum w
 per point. They are scalar series that a change of the
 total weight, the position, the width or any other part of the shape moves, with the blocking and
 chain analysis of a scalar, from which `estimate` reads the drift test of the chains and the floor of
-effective samples (see `estimate`). Reading a sample costs a pass over the points per `S` samples.
+effective samples (see `estimate`). Reading a sample costs a pass over the points per `S` samples, and a scan of
+them when no numerator was added to it.
 """
 struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}, V <: AbstractArray{Float64}, B <: BinningAccumulator}
     # npoints × (NBLOCKS + 1): numerator sums of each block, and in column SPARE_COLUMN the sample being read
@@ -1145,34 +1146,39 @@ end
     n3 = size(A, 1) ÷ (n1 * n2)
     total, signed, alternating, m1, q1, m2, q2, m3, q3 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     (c1, r1, s1), (c2, r2, s2), (c3, r3, s3) = axis_weights(n1), axis_weights(n2), axis_weights(n3)
-    k = 0
-    for i3 in 1:n3
-        plane = 0.0
-        for i2 in 1:n2
-            row, rm, rq = 0.0, 0.0, 0.0
-            for i1 in 1:n1
-                k += 1
-                a = A[k, SPARE_COLUMN]
-                A[k, l] += a
-                A[k, SPARE_COLUMN] = 0.0
-                u = (i1 - c1) * r1
-                row += a
-                rm += u * a
-                rq += (u * u - s1) * a
-                signed += projection_sign(k) * a
-                alternating += isodd(i1 + i2 + i3) ? -a : a
+    # A sample whose column is zero, one to which no numerator was added, has zero numerator projections: the sums over
+    # its points, which would add zeros to the block, are not taken. A scan for a nonzero point stops at the first, and
+    # costs a fraction of the sums; a flag set by `add_numerator!` cost PermutationCycles 12 % in its stores.
+    if !all(iszero, view(A, :, SPARE_COLUMN))
+        k = 0
+        for i3 in 1:n3
+            plane = 0.0
+            for i2 in 1:n2
+                row, rm, rq = 0.0, 0.0, 0.0
+                for i1 in 1:n1
+                    k += 1
+                    a = A[k, SPARE_COLUMN]
+                    A[k, l] += a
+                    A[k, SPARE_COLUMN] = 0.0
+                    u = (i1 - c1) * r1
+                    row += a
+                    rm += u * a
+                    rq += (u * u - s1) * a
+                    signed += projection_sign(k) * a
+                    alternating += isodd(i1 + i2 + i3) ? -a : a
+                end
+                m1 += rm
+                q1 += rq
+                u = (i2 - c2) * r2
+                m2 += u * row
+                q2 += (u * u - s2) * row
+                plane += row
             end
-            m1 += rm
-            q1 += rq
-            u = (i2 - c2) * r2
-            m2 += u * row
-            q2 += (u * u - s2) * row
-            plane += row
+            u = (i3 - c3) * r3
+            m3 += u * plane
+            q3 += (u * u - s3) * plane
+            total += plane
         end
-        u = (i3 - c3) * r3
-        m3 += u * plane
-        q3 += (u * u - s3) * plane
-        total += plane
     end
     weight = 0.0
     for j in axes(B, 1)
