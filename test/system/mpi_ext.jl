@@ -140,9 +140,9 @@ end
         @test round_trip_rate(t) == round_trips(t) / rounds
     end
 
-    # The gather of a tempering run serialises the accumulator of the user whole, which can hold several chains: the chains of
-    # 10, 20 and 30 samples that the observables hold before the call arrive with the samples of the run, whichever rank
-    # measured them.
+    # The gather of a tempering run serialises the accumulator of each rung whole, whichever rank measured it, and the
+    # observables of a rung, which hold the chain of its system alone, pool afterwards with chains of 10, 20 and 30
+    # samples measured apart.
     @testset "Tempering gather carries the chains of an accumulator" begin
         M, dim, κ = 4, 2, 2.0
         βs = [1.0, 1.5, 2.2, 3.2]
@@ -152,13 +152,13 @@ end
         ex = MPIEx(comm)
         thermalise!(t; steps = 500, swap_every = 5, executor = ex)
         obs = [(; E = ThermodynamicEnergy(s)) for s in systems]
+        measure!(t, obs; steps = 500, swap_every = 5, every = 10, executor = ex)
         for (i, β) in enumerate(βs), j in 1:3
             other = make(β, 500 + 10i + j)
             pre = (; E = ThermodynamicEnergy(other))
             measure!(Replicas(other, canonical_moves(other); count = 1), pre; steps = 100j, every = 10, executor = SerialEx())
             pool!(obs[i], pre)
         end
-        measure!(t, obs; steps = 500, swap_every = 5, every = 10, executor = ex)
         for i in eachindex(βs)
             @test sample_count(obs[i].E) == 10 + 20 + 30 + 50
             @test replica_error(obs[i].E) > 0

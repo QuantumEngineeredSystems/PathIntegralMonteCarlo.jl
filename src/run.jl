@@ -319,9 +319,17 @@ end
 
 Apply `steps` moves with frozen move sizes, each chosen with probability proportional to its
 weight, and take one sample of every observable after each `every` moves. By default
-`every` is the [`sampling_interval`](@ref) that [`thermalise!`](@ref) chose for `s`. `observables` is a
+`every` is the [`sampling_interval`](@ref) that [`thermalise!`](@ref) chose for `s`. The count of
+`every` moves starts at each call, so calls whose `steps` are multiples of `every` take the samples
+of one call of the same total, and give the same estimates, errors and diagnostics; the last
+`steps % every` moves of a call are not sampled. `observables` is a
 tuple or a named tuple, so results can be read by name; each must have been built for a
-system of the same shape as `s`. Pass `()` to advance the chain without observing.
+system of the same shape as `s`. Pass `()` to advance the chain without observing. The observables
+hold the samples of one system: this throws an `ArgumentError` for observables that hold samples of
+another system or the chains of a pool. Samples added without a system's stream (by
+[`observe!`](@ref PathIntegralMonteCarlo.observe!), [`measure_sweeps!`](@ref PathIntegralMonteCarlo.measure_sweeps!)
+or by hand, stream 0 unless the accumulator was built with another) are taken to be those of `s`. Measure each system into observables of its own and
+[`pool!`](@ref PathIntegralMonteCarlo.pool!) them, or measure [`Replicas`](@ref).
 
 Observables of closed configurations take their samples in the Z sector only: while a worm
 is open ([`sector`](@ref)) their scheduled sample is skipped. The G-sector estimators, those

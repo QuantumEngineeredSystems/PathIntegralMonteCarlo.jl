@@ -410,14 +410,14 @@ function batched(acc::HistogramAccumulator, layout::ChainLayout, R::Int)
         batched(layout, histogram_state(npoints(acc), acc.state[HIST_N1], acc.state[HIST_N2]), R),
         batched(layout, similar(acc.chains, 0), R),
         batched(layout, fill!(similar(acc.streams, STREAM_WORDS), 0), R),
-        map(p -> batched(p, layout, R), acc.projections),
+        ntuple(q -> batched(acc.projections[q], layout, R), Val(NPROJECTIONS)),
     )
 end
 @inline function chain_view(acc::HistogramAccumulator, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
     return HistogramAccumulator(
         v(acc.numerators), v(acc.denominators), v(acc.state), v(acc.chains), v(acc.streams),
-        map(p -> chain_view(p, layout, c), acc.projections),
+        ntuple(q -> chain_view(acc.projections[q], layout, c), Val(NPROJECTIONS)),
     )
 end
 

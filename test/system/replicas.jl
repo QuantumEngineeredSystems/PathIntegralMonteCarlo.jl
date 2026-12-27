@@ -221,41 +221,28 @@ end
     @test isequal(estimate(one[1]), estimate(three[1]))
 end
 
-# Two systems that measure into the same observables in turn are two chains, each call going on with the chain of its
-# system: the histogram and its projections take that chain first, and the read samples follow its sample count, so the
-# points and the projections hold what the two chains measured apart and pooled hold. Calls of 64 samples, the stride of
-# the reads of an 8-point histogram, switch chains where a read is due. The blocks of the points of one observable follow
-# the calls in time, so its errors are not those of the pool.
-@testset "Systems that measure in turn are a chain each" begin
-    # each system with moves of its own, whose step sizes its thermalisation tunes
-    function systems()
-        runs = map(seed -> (pair(seed), (Displace(1.0), Reshape(5), Permute(5))), (31, 32))
-        foreach(((s, m),) -> thermalise!(s, m; steps = 2_000), runs)
-        return runs
+# A system measured in calls of multiples of `every` steps takes the samples of one call, and its observables report the
+# same to the bit. Observables that hold the samples of another system are refused: two systems are measured into
+# observables of their own and pooled, as `Replicas` does.
+@testset "The calls of measure! of a system are one chain" begin
+    function run(calls; seed = 31)
+        s, m = pair(seed), (Displace(1.0), Reshape(5), Permute(5))
+        thermalise!(s, m; steps = 2_000)
+        # the observables of the replicas above, whose measurement is compiled
+        o = (ThermodynamicEnergy(s), WindingNumber(s), ParameterDerivative(s, ThermodynamicEnergy(s)), Density(s; nbins = 8))
+        foreach(steps -> measure!(s, m, o; steps, every = 10), calls)
+        return s, m, o
     end
-    measured!((s, m), x, steps) = measure!(s, m, (x,); steps, every = 10)
-    (a, b), (a1, b1) = systems(), systems()
-    o, oa, ob = Density(a[1]; nbins = 8), Density(a[1]; nbins = 8), Density(a[1]; nbins = 8)
-    for _ in 1:200
-        foreach(((r, x),) -> measured!(r, x, 640), ((a, o), (b, o), (a1, oa), (b1, ob)))
-    end
-    h, h1 = distribution(o), distribution(pool!(oa, ob))
-    @test h.mean ≈ h1.mean rtol = 1.0e-12
-    @test h.slow_excess ≈ h1.slow_excess rtol = 1.0e-10
-    @test h.chains == h1.chains && h.plateau == h1.plateau
-    # a pool into an empty observable takes the first chain of the source that has samples, here not the first, and the
-    # samples added to it next are read as that chain reads them without the pool
-    (a, b), (a1, _) = systems(), systems()
-    o, once = Density(a[1]; nbins = 8), Density(a[1]; nbins = 8)
-    measured!(a, o, 1_000)
-    measured!(b, o, 0)
-    p = pool!(Density(a[1]; nbins = 8), o)
-    measured!(a, p, 63_000)
-    foreach(steps -> measured!(a1, once, steps), (1_000, 63_000))
-    h, h1 = distribution(p), distribution(once)
-    @test h.mean ≈ h1.mean rtol = 1.0e-12
-    @test h.error ≈ h1.error rtol = 1.0e-10
-    @test h.slow_excess ≈ h1.slow_excess rtol = 1.0e-10
+    once = run((12_800,))[3]
+    s, m, split = run((3_200, 6_400, 3_200))
+    @test isequal(estimate(split[1]), estimate(once[1]))
+    @test isequal(estimate(split[3]), estimate(once[3]))
+    @test isequal(distribution(split[4]), distribution(once[4]))
+    @test_throws ArgumentError measure!(pair(32), m, split; steps = 10, every = 10)
+    @test sample_count(split[1]) == sample_count(once[1])
+    # the stream a histogram takes is that of its projections too, so that the chains of two systems pool
+    other = run((640,); seed = 32)[3]
+    @test sample_count(pool!(pool!(Density(s; nbins = 8), split[4]), other[4])) == 1_344
 end
 
 # An observable of a histogram and then an accumulator, as `pool!` walks it field by field.
@@ -322,16 +309,19 @@ end
     twice = (ThermodynamicEnergy(s),)
     measure!(batch(0), twice; steps = 3_000, executor = SerialEx())
     @test_throws ArgumentError pool!(twice, forward)
-    # a system measured in two calls into the pool is one more chain, as the same system pooled after one call
+    # a system measured into the pool is refused; measured in two calls into observables of its own and pooled, it is one
+    # more chain, as the same system pooled after one call
     function lone()
         one, moves = pair(77), (Displace(1.0), Reshape(5), Permute(5))
         thermalise!(one, moves; steps = 2_000)
         return one, moves
     end
     one, moves = lone()
-    foreach(_ -> measure!(one, moves, forward; steps = 3_000, every = 10), 1:2)
-    alone = (ThermodynamicEnergy(s),)
+    @test_throws ArgumentError measure!(one, moves, forward; steps = 3_000, every = 10)
+    apart, alone = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
+    foreach(_ -> measure!(one, moves, apart; steps = 3_000, every = 10), 1:2)
     measure!(lone()..., alone; steps = 6_000, every = 10)
+    pool!(forward, apart)
     pool!(backward, alone)
     @test sample_count(forward[1]) == sample_count(backward[1]) == 4 * 300 + 600
     @test estimate(forward[1]).mean ≈ estimate(backward[1]).mean rtol = 1.0e-12

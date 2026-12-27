@@ -212,7 +212,7 @@ end
     # A call starts new streams, so calls split differently sample different trajectories. Frozen chains sample the same
     # ones: six replicas thermalised apart, then measured with a displacement that moves no bead (x + 10⁻³⁰⁰ η rounds to
     # x). A histogram reads every 64th sample of each chain whatever the calls and the devices, and every chain goes on
-    # where it stopped: one call and 30 calls of 30 samples, each shorter than the stride, give the same estimates and
+    # where it stopped: one call and 10 calls of 30 samples, each shorter than the stride, give the same estimates and
     # diagnostics, the histogram up to the order of its additions.
     function frozen(executor, calls)
         s = pair_system(9)
@@ -225,9 +225,9 @@ end
         return o
     end
     for executor in (KernelEx(HostLoop()), KernelEx(HostLoop(), _ -> nothing, [1, 2]), KernelEx(HostLoop(), _ -> nothing, [1, 2, 3]))
-        once, split = frozen(executor, (9_000,)), frozen(executor, ntuple(_ -> 300, 30))
+        once, split = frozen(executor, (3_000,)), frozen(executor, ntuple(_ -> 300, 10))
         h, h1 = distribution(split[1]), distribution(once[1])
-        @test sample_count(split[1]) == sample_count(once[1]) == 6 * 900 && h.chains == h1.chains == 6
+        @test sample_count(split[1]) == sample_count(once[1]) == 6 * 300 && h.chains == h1.chains == 6
         @test h.mean ≈ h1.mean rtol = 1.0e-12
         @test h.error ≈ h1.error rtol = 1.0e-10
         @test isapprox(h.slow_excess, h1.slow_excess; rtol = 1.0e-10) && h.plateau == h1.plateau

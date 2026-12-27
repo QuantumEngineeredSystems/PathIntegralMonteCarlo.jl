@@ -29,10 +29,13 @@ blocking hierarchy of each of them whole, the first in those fields and the othe
 goes on where it stopped when it is measured again, and `estimate` derives what is pooled when it is read.
 
 Every chain has a stream, the 128-bit key of the generator whose samples it is made of: the seed
-[`rng_seed`](@ref) of the system measured, which for a replica is its [`replica_seed`](@ref). A measurement
-continues the chain of the stream of its system and opens a new chain for a stream the accumulator has not
-seen, so that a chain is never continued by the samples of another, whatever the order of the calls. The
-samples pushed with `push!` belong to the stream `stream`, 0 unless given; [`measure!`](@ref) sets it. The default 0
+[`rng_seed`](@ref) of the system measured, which for a replica is its [`replica_seed`](@ref). [`measure!`](@ref)
+of [`Replicas`](@ref) continues the chain of the stream of each replica and opens a new chain for a stream the
+accumulator has not seen, so that a chain is never continued by the samples of another, whatever the order of the
+calls. [`measure!`](@ref) of a system pushes to an accumulator that holds no samples or the samples of its stream
+alone, and refuses one that holds another stream or a pool. The samples pushed with `push!` belong to the stream
+`stream`, 0 unless given; [`measure!`](@ref) sets it, and takes over the samples of stream 0 of an accumulator that
+holds no other chain. The default 0
 is a stream like any other, not an absence: two accumulators built without `stream` and filled with `push!` hold
 chains of the same stream, which [`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses to pool.
 """
@@ -202,29 +205,21 @@ function store_chains!(dest::BinningAccumulator, src::BinningAccumulator)
     return nothing
 end
 
-# Make the first chain of `acc`, the one `push!` fills, the chain of the stream `key`: the chain of that stream changes
-# place with the first, or, when `acc` has none, the first chain moves behind the others and an empty one of `key` takes
-# its place. The chains keep their blocks; only their order changes.
-# The first chain is of `key` already when it holds the samples of that stream, or when it is empty and labelled with it,
-# and then no other chain holds them, since every way a chain enters fills an empty first chain first. That check is in
-# line: a histogram makes it for each of its projections at every call of `measure!`.
-@inline select_stream!(acc::BinningAccumulator, key::Int128) = chain_stream(acc, 1) == key ? nothing : reorder_chains!(acc, key)
-@noinline function reorder_chains!(acc::BinningAccumulator, key::Int128)
-    j = find_chain(acc, key)
-    j == 1 && return nothing
-    n = nchains(acc) + 1
-    if j == 0
-        chain_samples(acc, 1) > 0 && copy_chain!(acc, n, acc, 1)
-        copy_chain!(acc, 1, acc, 0)
-        set_chain_stream!(acc, 1, key)
-    else
-        copy_chain!(acc, n, acc, 1)
-        copy_chain!(acc, 1, acc, j)
-        copy_chain!(acc, j, acc, n)
-        resize!(acc.chains, (n - 2) * CHAIN_STRIDE)
-    end
+# The stream of the samples `measure!` of a system pushes: the first chain of `acc` becomes that of `key` when it is the
+# only chain and holds no samples or those of stream 0, the samples added without a stream (by hand, `observe!`,
+# `measure_sweeps!`), and it already is when it is labelled with `key` and alone. An accumulator that holds the samples
+# of another stream, or the chains of a pool, is refused: a chain of a pool is continued by `measure!` of `Replicas`,
+# which measures it in a part of its own (`load_chains!`, `store_chains!`). The check is in line and reads the label.
+@inline select_stream!(acc::BinningAccumulator, key::Int128) =
+    chain_stream(acc, 1) == key && nchains(acc) == 1 ? nothing : take_stream!(acc, key)
+@noinline function take_stream!(acc::BinningAccumulator, key::Int128)
+    nchains(acc) == 1 && (chain_samples(acc, 1) == 0 || chain_stream(acc, 1) == 0) || throw(foreign_samples(key))
+    set_chain_stream!(acc, 1, key)
     return nothing
 end
+foreign_samples(key::Int128) = ArgumentError(
+    "the observables hold samples that are not of the stream $key of the system measured (another system's, or a pool): measure each system into observables of its own and pool! them, or measure Replicas"
+)
 
 function Base.length(acc::BinningAccumulator)
     n = 0
@@ -959,8 +954,9 @@ holds the same stretch of every chain, and every chain beyond the first also kee
 numerators and denominators of every point and its sample count, 8 bytes per point and denominator, so
 that `estimate` reads the scatter of the chain means. Every chain has a stream, as in
 [`BinningAccumulator`](@ref): a measurement adds to the chain of the stream of its system and goes on
-from where that chain stopped, and [`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses two accumulators
-that hold a chain of the same stream. The samples added by hand belong to the stream `stream`, 0 unless
+from where that chain stopped, [`measure!`](@ref) of a system refuses a histogram that holds another
+stream or a pool, and [`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses two accumulators that hold a
+chain of the same stream. The samples added by hand belong to the stream `stream`, 0 unless
 given.
 
 Every `S`-th sample of each chain, `S = 64⌈npoints/64⌉`, is also read whole, and thirteen weighted
@@ -978,7 +974,7 @@ certify it: measure at least four chains, whose scatter `estimate` tests point b
 point. Reading a sample costs a pass over the points per `S` samples, and a scan of them when no
 numerator was added to it.
 """
-struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}, V <: AbstractArray{Float64}, B <: BinningAccumulator}
+struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}, V <: AbstractArray{Float64}, P}
     # npoints × (NBLOCKS + 1): numerator sums of each block, and in column SPARE_COLUMN the sample being read
     numerators::M
     denominators::M  # 1 or npoints × (NBLOCKS + 1), as `numerators`
@@ -994,15 +990,44 @@ struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}
     chains::V
     # The stream of every chain, the first one and then those of `chains`, STREAM_WORDS numbers each.
     streams::Z
-    projections::NTuple{NPROJECTIONS, B}
+    # The accumulators of the projections, `projections[q]` that of projection q: a `ProjectionStore` for a histogram of
+    # its own, a tuple of views for a chain of a batch.
+    projections::P
 end
+
+# The projection accumulators of a histogram, held as the eight fields of a `BinningAccumulator` for each of them in eight
+# vectors, and `store[q]` the accumulator of projection q, built on the vectors of q. A histogram that held the thirteen
+# accumulators in line held 104 references, and every call that passes the observables, and every dynamic call such as
+# `measure!` from global scope, copies them: the store keeps a histogram at the size of a scalar observable.
+struct ProjectionStore
+    deviations::Vector{Vector{Float64}}
+    squares::Vector{Vector{Float64}}
+    counts::Vector{Vector{Int}}
+    pending::Vector{Vector{Float64}}
+    sums::Vector{Vector{Float64}}
+    first_blocks::Vector{Vector{Float64}}
+    chains::Vector{Vector{Float64}}
+    streams::Vector{Vector{Int}}
+end
+function ProjectionStore(accs::NTuple{NPROJECTIONS, OwnBinningAccumulator})
+    return ProjectionStore(
+        [a.deviations for a in accs], [a.squares for a in accs], [a.counts for a in accs], [a.pending for a in accs],
+        [a.sums for a in accs], [a.first_blocks for a in accs], [a.chains for a in accs], [a.streams for a in accs],
+    )
+end
+@inline Base.getindex(s::ProjectionStore, q::Int) = BinningAccumulator(
+    s.deviations[q], s.squares[q], s.counts[q], s.pending[q], s.sums[q], s.first_blocks[q], s.chains[q], s.streams[q],
+)
+Base.length(::ProjectionStore) = NPROJECTIONS
+Base.eachindex(::ProjectionStore) = Base.OneTo(NPROJECTIONS)
+@inline Base.iterate(s::ProjectionStore, q::Int = 1) = q > NPROJECTIONS ? nothing : (s[q], q + 1)
 
 const HIST_BLOCK_LENGTH, HIST_COMPLETE, HIST_FILLING, HIST_SAMPLES = 1, 2, 3, 4
 const HIST_BEFORE, HIST_NEXT_READ, HIST_STRIDE, HIST_N1, HIST_N2 = 5, 6, 7, 8, 9
 const HIST_STATE_ENTRIES = 9
 const SPARE_COLUMN = NBLOCKS + 1
 
-const OwnHistogramAccumulator = HistogramAccumulator{Matrix{Float64}, Vector{Int}, Vector{Float64}, OwnBinningAccumulator}
+const OwnHistogramAccumulator = HistogramAccumulator{Matrix{Float64}, Vector{Int}, Vector{Float64}, ProjectionStore}
 
 HistogramAccumulator(npoints::Integer; denominators::Integer = 1, stream::Integer = 0) =
     HistogramAccumulator((Int(npoints),); denominators, stream)
@@ -1016,7 +1041,7 @@ function HistogramAccumulator(shape::Dims; denominators::Integer = 1, stream::In
     n1, n2 = get(shape, 1, 1), get(shape, 2, 1)
     return HistogramAccumulator(
         zeros(npoints, SPARE_COLUMN), zeros(denominators, SPARE_COLUMN), histogram_state(npoints, n1, n2), zeros(0),
-        stream_words(Int128(stream)), ntuple(_ -> BinningAccumulator(; stream), Val(NPROJECTIONS)),
+        stream_words(Int128(stream)), ProjectionStore(ntuple(_ -> BinningAccumulator(; stream), Val(NPROJECTIONS))),
     )
 end
 
@@ -1361,7 +1386,9 @@ function add_pool!(dest::HistogramAccumulator, src::HistogramAccumulator)
     for q in eachindex(dest.projections)
         add_pool!(dest.projections[q], src.projections[q])
     end
-    return add_blocks!(dest, src)
+    add_blocks!(dest, src)
+    label_projections!(dest)
+    return dest
 end
 
 # The blocks of `src` added to those of `dest`. Every chain starts at the first block, so block l of each holds the same
@@ -1412,34 +1439,31 @@ function store_chains!(dest::HistogramAccumulator, src::HistogramAccumulator)
         store_chains!(dest.projections[q], src.projections[q])
     end
     add_blocks!(dest, src)
+    return label_projections!(dest)
+end
+
+# The stream of the samples `measure!` of a system adds, as for a `BinningAccumulator`, read from the label of the
+# histogram alone: a histogram of one chain that takes a stream gives it to its projections, whose chains are then of
+# that one chain, and a pool or a part stored labels the empty first chain of a projection with that of the histogram
+# (`label_projections!`), so nothing about a later call depends on the number of projections.
+@inline select_stream!(acc::HistogramAccumulator, key::Int128) =
+    chain_stream(acc, 1) == key && nchains(acc) == 1 ? nothing : take_stream!(acc, key)
+@noinline function take_stream!(acc::HistogramAccumulator, key::Int128)
+    nchains(acc) == 1 && (acc.state[HIST_SAMPLES] == 0 || chain_stream(acc, 1) == 0) || throw(foreign_samples(key))
+    set_chain_stream!(acc, 1, key)
+    for p in acc.projections
+        set_chain_stream!(p, 1, key)
+    end
     return nothing
 end
 
-# Make the first chain, the one the blocks add to, the chain of the stream `key`: its sums change place with those of the
-# first chain, or, when `acc` has none, the first chain is appended with its sums and the stream `key` takes its place.
-# The next read sample is that of the chain of `key`; a first chain without samples, such as a part placed by
-# `load_chains!`, keeps its blocks and its next read sample. The first chain is of `key` already when it is labelled with
-# it, as for a `BinningAccumulator`. The checks are in line, down from the tuple of observables: a histogram passed to a
-# call that is not inlined is copied, its projections with it.
-@inline function select_stream!(acc::HistogramAccumulator, key::Int128)
+# The label of the first chain of `acc` on every projection whose first chain is empty, so that the samples read next
+# are pushed to a chain of the stream they belong to. A histogram calls it whenever its first chain may change.
+function label_projections!(acc::HistogramAccumulator)
+    key = chain_stream(acc, 1)
     for p in acc.projections
-        select_stream!(p, key)
+        nchains(p) == 1 && chain_samples(p, 1) == 0 && set_chain_stream!(p, 1, key)
     end
-    chain_stream(acc, 1) == key || reorder_chains!(acc, key)
-    return nothing
-end
-@noinline function reorder_chains!(acc::HistogramAccumulator, key::Int128)
-    j = find_chain(acc, key)
-    j == 1 && return nothing
-    if j == 0
-        chain_samples(acc, 1) > 0 || (set_chain_stream!(acc, 1, key); return nothing)
-        append_chain!(acc, acc, 1)
-    else
-        copyto!(acc.chains, (j - 2) * chain_stride(acc) + 1, chain_sums(acc, 1), 1, chain_stride(acc))
-        set_chain_stream!(acc, j, chain_stream(acc, 1))
-    end
-    set_chain_stream!(acc, 1, key)
-    set_phase!(acc, chain_samples(acc, 1))
     return nothing
 end
 

@@ -627,7 +627,7 @@ function read_histogram!(io::IO, acc::HistogramAccumulator)
     for w in eachindex(streams)
         streams[w] = Int(read_scalar(io, Int64))
     end
-    projections = map(_ -> BinningAccumulator(), acc.projections)
+    projections = ntuple(_ -> BinningAccumulator(), Val(NPROJECTIONS))
     foreach(p -> read_binning!(io, p), projections)
     copyto!(acc.numerators, num_buf)
     copyto!(acc.denominators, den_buf)

@@ -186,6 +186,19 @@ end
         return h
     end
     @test !any(seed -> estimate(tilting(seed)).plateau, 1:4)
+    # a chain pooled into an empty histogram, and continued, reads the samples one run of it reads: a constant histogram of
+    # twice the stride of the reads passes with its two read samples, also when it is pooled after 100 samples
+    function constant(pooled_at)
+        h = HistogramAccumulator(1; stream = 63)
+        for t in 1:128
+            t == pooled_at && (h = pool!(HistogramAccumulator(1; stream = 63), h))
+            add_numerator!(h, 1, 1.0)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return estimate(h)
+    end
+    @test constant(0).plateau && constant(101).plateau
     # one point fluctuating about a large mean, an AR(1) series of τ = 100 on 10¹²: its projections are kept by the
     # rounding of their sums, not dropped as a fraction of the mean, so the floor fails as it does without the offset,
     # and white noise on the same mean passes, tested by its projections

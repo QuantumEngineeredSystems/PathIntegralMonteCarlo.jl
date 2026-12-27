@@ -115,9 +115,9 @@ end
 # of the chain of the replica's stream (`load_chains!`, an empty chain of that stream when there is none) and
 # afterwards hands it back (`store_chains!`, over the chain of its stream or as a new chain), so that a chain goes
 # on where it stopped whatever the number and the order of the calls, and a stream new to the observables, such as
-# a replica of a further `offset`, is a new chain. `measure!` of a system makes the chain of its stream the one it
-# pushes to (`select_stream!`). A histogram part starts empty and adds its blocks, and its chain sums to the chain of its
-# stream (`src/accumulator.jl`). All three walk an
+# a replica of a further `offset`, is a new chain. `measure!` of a system, which a part is measured with, pushes to
+# the chain of its stream and refuses observables that hold another (`select_stream!`). A histogram part starts empty
+# and adds its blocks, and its chain sums to the chain of its stream (`src/accumulator.jl`). All three walk an
 # observable field by field like `pool!`; buffers, `OpenClose` references and setup are not touched.
 load_chains!(::AbstractArray, ::AbstractArray, streams) = nothing
 load_chains!(::OpenClose, ::OpenClose, streams) = nothing
