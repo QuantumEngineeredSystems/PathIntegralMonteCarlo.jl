@@ -134,6 +134,11 @@ end
     shell = PairPotentialInteraction(StepShell(1.0); rmax = 2.25, ngrid = 31, nangle = 16, nsquare = 8)
     z = survival_scores(shell, table_energy; L = 5.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.499, nsnap = 30, crit = 2.25, fractions = [0.5, 0.65, 0.8, 0.9, 1.0])
     @test survives(z; minimum_count = 50)
+    # the harmonic links, whose energy (τκ/2) r² per bead rises from contact onwards and wraps at L/2: a link drawn
+    # only where it can rise (a budget skipped for a link that starts behind contact and crosses it) is caught
+    harmonic_energy(U, τ, λ) = (rr, rr′, dd) -> τ * 0.5 * rr
+    z = survival_scores(HarmonicInteraction(1.0), harmonic_energy; L = 6.0, β = 1.0, λ = 0.5, dim = 1, smax = 2.999, nsnap = 10, crit = 3.0)
+    @test survives(z; minimum_count = 50)
     # zero-range table of `ContactInteraction`
     contact = ContactInteraction(2.0; rmax = 0.3, ngrid = 24)
     @test survives(survival_scores(contact, table_energy; common..., nsnap = 60, crit = 0.36); minimum_count = 50)

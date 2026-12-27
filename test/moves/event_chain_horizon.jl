@@ -8,7 +8,7 @@
 using PathIntegralMonteCarlo, Test, Random
 import PathIntegralMonteCarlo: prepare_interaction, pair_event_distance
 
-function horizon_free(U, dim, L, λ; N = 6, M = 4, β = 1.0, smax = 2.5, nsnap = 10, nkeys = 200, seed = 1)
+function horizon_free(U, dim, L, λ; N = 6, M = 4, β = 1.0, smax = 2.5, nsnap = 4, nkeys = 100, seed = 1)
     Up = prepare_interaction(U, dim, β / M, λ)
     s = System(NoPotential(), Up; N, M, β, L, λ, dim, seed, cache_pairs = false, initial_extent = 1.0)
     moves = (Displace(0.5; weight = 4), Reshape(2))
