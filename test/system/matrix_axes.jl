@@ -17,11 +17,13 @@ const P = PathIntegralMonteCarlo
 
 typename(T) = Base.unwrap_unionall(T).name
 
+# The concrete subtypes that the package defines. A test file that ran before this one in the same worker may have
+# defined subtypes of its own (a test potential, a test interaction), which `subtypes` also returns.
 function concrete_subtypes(T)
     found = Set{Core.TypeName}()
     function walk(S)
         for U in subtypes(S)
-            isabstracttype(U) ? walk(U) : push!(found, typename(U))
+            isabstracttype(U) ? walk(U) : Base.moduleroot(parentmodule(U)) === P && push!(found, typename(U))
         end
         return nothing
     end
