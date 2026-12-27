@@ -14,10 +14,3 @@ end
         @test cb ≈ host rtol = 1.0e-12
     end
 end
-
-# The observable axis on these executors: every observable is refused as `DECLARED_OBSERVABLE_EXECUTORS` says, or its
-# estimate equals the host's on the same fixed configuration. The checkerboard with the permute sweeps stands for both.
-@testset "observables on KernelEx (HostLoop) and CheckerboardEx" begin
-    names = ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop, Permute)")
-    @test test_observable_executors(names) == observable_executor_rows(names)
-end

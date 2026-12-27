@@ -151,7 +151,6 @@ function configuration_log_weight(
     link, bead = present_beads_and_links(s)
     succ(p, j) = j < M ? (p, j + 1) : (s.next[p], 1)
     coupled = coupled_forces(s.action, U)
-    anisotropic = is_anisotropic(U)
     logw = -0.5 * dim * count(link) * log(4π * λ * τ)
     for p in 1:n, j in 1:M
         link[j, p] || continue
@@ -206,24 +205,22 @@ function configuration_log_weight(
                 q′, _ = succ(q, j)
                 c1, _ = action_slice_weights(s.action, j)
                 c2, _ = action_slice_weights(s.action, j + 1)
-                u = if anisotropic
-                    a = view(x, :, j, p)
-                    b = view(x, :, j, q)
-                    a′ = view(x, :, j′, p′)
-                    b′ = view(x, :, j′, q′)
-                    g1 = bead_term_vec(U, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
-                    g2 = bead_term_vec(U, min_image(a′[1] - b′[1], L), min_image(a′[2] - b′[2], L), min_image(a′[3] - b′[3], L))
-                    coupled && s.action isa Chin ? 0.5 * (c1 * bead_pair_action(U, g1, g1, τ) + c2 * bead_pair_action(U, g2, g2, τ)) :
-                        bead_pair_action(U, g1, g2, τ)
-                else
-                    # one term at a time, each read with the link geometry it has on its own: the slice weights of a
-                    # Chin action belong to the pair potentials, the force-coupled terms, and not to an exact propagator
-                    sum(interaction_terms(U)) do t
+                # one term at a time, each read with the link geometry it has on its own: an anisotropic term from the
+                # separation vectors of the two ends, any other from `link_geometry` of the term alone. The slice weights
+                # of a Chin action belong to the pair potentials, the force-coupled terms, and not to an exact propagator.
+                u = sum(interaction_terms(U)) do t
+                    chin = coupled_forces(s.action, t) && s.action isa Chin
+                    if is_anisotropic(t)
+                        a, b = view(x, :, j, p), view(x, :, j, q)
+                        a′, b′ = view(x, :, j′, p′), view(x, :, j′, q′)
+                        g1 = bead_term_vec(t, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
+                        g2 = bead_term_vec(t, min_image(a′[1] - b′[1], L), min_image(a′[2] - b′[2], L), min_image(a′[3] - b′[3], L))
+                        chin ? 0.5 * (c1 * bead_pair_action(t, g1, g1, τ) + c2 * bead_pair_action(t, g2, g2, τ)) : bead_pair_action(t, g1, g2, τ)
+                    else
                         rr, rr′, dd = link_geometry(
                             t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
                         )
-                        coupled_forces(s.action, t) && s.action isa Chin ? 0.5 * (c1 * pair_action(t, rr, rr, 0.0, τ, λ) + c2 * pair_action(t, rr′, rr′, 0.0, τ, λ)) :
-                            pair_action(t, rr, rr′, dd, τ, λ)
+                        chin ? 0.5 * (c1 * pair_action(t, rr, rr, 0.0, τ, λ) + c2 * pair_action(t, rr′, rr′, 0.0, τ, λ)) : pair_action(t, rr, rr′, dd, τ, λ)
                     end
                 end
                 u == -Inf && return -Inf

@@ -15,6 +15,17 @@ end
 
 # The stream labels of the observers (`sample!`): the observable at position p of its tuple draws from
 # `OBSERVER_STREAMS | p` of the observer key of its system, which also mixes this constant into the seed.
+#
+# The Philox streams of the package, as (key, label): a block is drawn twice only when key, label and
+# counter all agree, and the labels keep the families apart whatever the keys.
+#   label < 2^62          the moves of chain c (label c, key of the batch), and the swaps of a ladder: pair i of
+#                         a `Tempering` (key `ladder_key` of the ladder seed) and pair (l, k) of a `TemperingBatch`
+#                         (key `swap_key`, from the replica seed after the last chain)
+#   bit 62 set            the observers: `OBSERVER_STREAMS | p` under `observer_key` of the system's seed, which a
+#                         chain of a batch receives from its replica
+#   bit 63 set            the move choices of chain c that does not share them (`OWN_CHOICES | c`)
+# The lanes of an event chain in a workgroup draw under a key and label drawn from the chain's own stream, which
+# meet another stream only if a 64-bit key matches.
 const OBSERVER_STREAMS = UInt64(1) << 62
 
 """

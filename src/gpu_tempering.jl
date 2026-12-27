@@ -134,8 +134,8 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     s1 = chain(b, c1)
     s2 = chain(b, c2)
     τ1, τ2 = s1.τ, s2.τ
-    Δ1 = log_weight_ratio(s1, τ2, false)
-    Δ = Δ1 == -Inf ? -Inf : Δ1 + log_weight_ratio(s2, τ1, false)
+    Δ1 = cached_log_weight_ratio(s1, τ2, false)
+    Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, τ1, false)
     stream_id = UInt64((l - 1) * (ts.K - 1) + k)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     accepted = metropolis(rng, Δ)
@@ -283,6 +283,47 @@ function install_rungs!(tb::TemperingBatch, rungs::Vector, betas::Vector{Float64
     return nothing
 end
 
+# The ladder scalars of a checkpoint (state_io.jl): the inverse temperatures as adapted so far,
+# the parity, round count and frozen flag, and the Philox counters of the swap streams.
+function write_ladder(io::IO, tb::TemperingBatch)
+    write_scalar(io, LADDER_BATCH)
+    write_scalar(io, Int64(length(tb.betas)))
+    write_scalar(io, Int64(tb.ladders))
+    write_scalar(io, tb.swap_key)
+    write_array(io, tb.betas)
+    write_scalar(io, Int64(tb.parity))
+    write_scalar(io, Int64(tb.rounds))
+    write_flag(io, tb.frozen)
+    write_array(io, tb.swap_counters)
+    return nothing
+end
+
+function read_ladder!(io::IO, tb::TemperingBatch)
+    read_scalar(io, UInt8) == LADDER_BATCH || throw(ArgumentError("the state is not of a TemperingBatch"))
+    K = Int(read_scalar(io, Int64))
+    L = Int(read_scalar(io, Int64))
+    K == length(tb.betas) && L == tb.ladders ||
+        throw(ArgumentError("the state holds $L ladders of $K rungs, the batch $(tb.ladders) of $(length(tb.betas))"))
+    key = read_scalar(io, UInt64)
+    key == tb.swap_key || throw(ArgumentError("the state was written by a batch of another seed: build it from the system of the same seed"))
+    betas = read_array!(io, similar(tb.betas))
+    check_points(betas)
+    betas[1] === tb.betas[1] && betas[end] === tb.betas[end] ||
+        throw(ArgumentError("the state has the end points $(betas[1]) and $(betas[end]), the batch $(tb.betas[1]) and $(tb.betas[end])"))
+    parity = Int(read_scalar(io, Int64))
+    parity in (0, 1) || throw(ArgumentError("invalid swap parity $parity in the ladder state"))
+    rounds = Int(read_scalar(io, Int64))
+    rounds >= 0 || throw(ArgumentError("invalid swap round count $rounds in the ladder state"))
+    frozen = read_flag(io)
+    counters = read_ladder_counters(io, tb.swap_counters)
+    isequal(betas, tb.betas) || install_rungs!(tb, rebuilt_rungs(tb, betas), betas)
+    tb.parity = parity
+    tb.rounds = rounds
+    tb.frozen = frozen
+    copyto!(tb.swap_counters, counters)
+    return nothing
+end
+
 """
     thermalise!(tb::TemperingBatch; steps, swap_every = 10, executor = KernelEx(HostLoop()), adapt = 0)
 
@@ -355,6 +396,26 @@ function measure!(
         store_chains!(observables_per_temp[k], chain_observables(h, c))
     end
     return nothing
+end
+
+function run_checkpointed!(
+        path::AbstractString,
+        tb::TemperingBatch,
+        observables_per_temp::AbstractVector;
+        total_steps::Integer,
+        chunk_steps::Integer,
+        swap_every::Integer = 10,
+        every::Integer = 10,
+        wall_seconds::Real = Inf,
+        completed_steps::Integer = 0,
+        executor::AbstractExecutor = KernelEx(HostLoop()),
+    )
+    check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
+    check_swap_chunks(chunk_steps, swap_every)
+    return checkpointed_loop(
+        n -> measure!(tb, observables_per_temp; steps = n, every, swap_every, executor), () -> save_state(path, tb, observables_per_temp), identity,
+        Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
+    )
 end
 
 function measure!(

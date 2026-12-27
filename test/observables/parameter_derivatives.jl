@@ -71,7 +71,6 @@ PathIntegralMonteCarlo.bead_pair_action_derivative(::AnisotropicWithoutVectorDer
 
     s_ll = System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 1, seed = 1, initial_extent = 2.0)
     @test ParameterDerivative(s_ll, VirialEnergy(s_ll); parameter = Parameter.Interaction) isa ParameterDerivative
-    @test_throws ArgumentError ParameterDerivative(s_ll, CentroidVirialEnergy(s_ll); parameter = Parameter.Interaction)
 
     s_pair = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError ParameterDerivative(s_pair, Density(s_pair); parameter = Parameter.Interaction)

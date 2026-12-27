@@ -76,6 +76,16 @@ end
     end
 end
 
+# The rounding that the incremental force updates leave in a slice is bounded by the terms that passed through it, also
+# when none of them remains: at seed 33 the particle number of this chain falls to one at step 23, where the slices hold
+# the rounding of the pair forces of the particles that left and no pair force is left to compare it with.
+@testset "force cache after the particle number falls to one" begin
+    s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 10.0, λ = 0.5, action = TakahashiImada(), ensemble = GrandCanonical(0.0; capacity = 4), seed = 33)
+    thermalise!(s, (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3)); steps = 23)
+    @test nparticles(s) == 1
+    @test PathIntegralMonteCarlo.check_invariants(s)
+end
+
 # The corpus promise of workloads.jl: every exported model type appears in a workload.
 @testset "Workloads cover every exported potential, interaction, action, move and measurement" begin
     exported(T) = Set(

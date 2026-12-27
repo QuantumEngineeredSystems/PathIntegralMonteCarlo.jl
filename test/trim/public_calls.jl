@@ -151,6 +151,24 @@ function exercise_state_io(s, moves, observables, blank)
     return nothing
 end
 
+# The checkpoint of a tempering ladder: stream and file, with and without observables, and a checkpointed run.
+function exercise_ladder_state(o, obs; swap_every, every, executor)
+    buf = IOBuffer()
+    write_state(buf, o, obs)
+    seekstart(buf)
+    read_state!(buf, o)
+    seekstart(buf)
+    read_state!(buf, o, obs)
+    mktempdir() do dir
+        path = joinpath(dir, "ladder.bin")
+        save_state(path, o)
+        load_state!(path, o)
+        run_checkpointed!(path, o, obs; total_steps = 20, chunk_steps = 10, swap_every, every, executor)
+        load_state!(path, o, obs)
+    end
+    return nothing
+end
+
 # Representative workloads for `Until` and `Replicas` (`SerialEx`/`ThreadedEx`), covering every
 # ensemble, action and observable accumulator family without multiplying every workload's
 # `measure!` signature across executors.
@@ -219,6 +237,8 @@ for executor in (SerialEx(), ThreadedEx())
     obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
     measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
     ladder_points(t), rejection_rates(t), communication_barrier(t), round_trip_rate(t), PathIntegralMonteCarlo.predicted_round_trip_rate(t), replica_round_trips(t)
+    PathIntegralMonteCarlo.swap_uniform(t, 1)
+    exercise_ladder_state(t, obs; swap_every = 10, every = 10, executor)
 end
 let
     tb = TemperingBatch(rung(1.0, Int128(22)), (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; ladders = 2)
@@ -226,6 +246,7 @@ let
     obs = [(ThermodynamicEnergy(rung(1.0, Int128(22))),) for _ in 1:3]
     measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
     ladder_points(tb), rejection_rates(tb), communication_barrier(tb), round_trip_rate(tb), PathIntegralMonteCarlo.predicted_round_trip_rate(tb), replica_round_trips(tb)
+    exercise_ladder_state(tb, obs; swap_every = 10, every = 10, executor = KernelEx(HostLoop()))
 end
 for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
     s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, L = 16.0, seed = 12, initial_extent = 2.0)

@@ -90,6 +90,8 @@ const INTERACTIONS = (
     (name = "EwaldCoulombInteraction", make = () -> EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "EwaldDipolarInteraction", make = () -> EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "EwaldDipolarInteraction (rcore 0)", make = () -> EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
+    # an anisotropic term with a term without bead terms: the links carry the separation vectors of their ends
+    (name = "InteractionSum (Ewald Coulomb + harmonic)", make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3)), dim = 3, V = "HarmonicTrap", L = 6.0, β = 1.0, λ = 0.5),
 )
 
 # The (interaction, potential) pairs of the matrix: every interaction in free space and in a trap, and the
@@ -116,6 +118,8 @@ const MOVES = (
 # The estimators of the G sector take the moves.
 per_particle(T, s::System, c; kwargs...) = T(s; kwargs...)
 per_particle(T, f::SystemFacts, c; kwargs...) = T(f, per_particle_accumulator(c.ensemble); kwargs...)
+# whether the cells of the observable `O` take the interaction named `name` (every interaction unless `O.interactions` says)
+applies(O, name) = get(O, :interactions, _ -> true)(name)
 const OBSERVABLES = (
     (name = "ThermodynamicEnergy", make = (s, m, c) -> ThermodynamicEnergy(s)),
     (name = "VirialEnergy", make = (s, m, c) -> VirialEnergy(s)),
@@ -142,6 +146,9 @@ const OBSERVABLES = (
     (name = "RegionDensityMatrix (shells)", make = (s, m, c) -> RegionDensityMatrix(s, m, [Shell(zeros(c.dim); rmax = 1.0)])),
     (name = "RegionDensityMatrix (oscillator)", make = (s, m, c) -> RegionDensityMatrix(s, m, OscillatorBasis(; length = 1.0, nmax = 2))),
     (name = "FreeEnergyDerivative (interaction)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Interaction)),
+    # the first term of a sum; on an interaction that is not a sum the term is the interaction, the path of
+    # `Parameter.Interaction`, so the cells take the sums alone (`applies`)
+    (name = "FreeEnergyDerivative (interaction term)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(1)), interactions = startswith("InteractionSum")),
     (name = "FreeEnergyDerivative (potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Potential)),
     (name = "FreeEnergyDerivative (chemical potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.ChemicalPotential)),
     (name = "ParameterDerivative (interaction)", make = (s, m, c) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)),
@@ -212,15 +219,15 @@ physical(reason) = (; kind = :physical, issue = 0, reason)
 
 # The cells of a move: (interaction, potential, action, ensemble, move).
 const NOT_PRIMITIVE = !=("Primitive")
-const EWALD = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)")
+const EWALD = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
 const DECLARED_MOVES = (
     (
         cell = ("EwaldDipolarInteraction", "*", ("TakahashiImada", "Chin"), "*", "*"), message = "jumps at the hard core",
         why = debt(324, "item 1: the fourth-order force terms of an anisotropic interaction with a core"),
     ),
     (
-        cell = ("EwaldDipolarInteraction (rcore 0)", "*", "Chin", "*", "*"), message = "does not bound the attractive channel",
-        why = debt(337, "an interaction with an unbounded attractive channel under an action that cannot normalise its weight"),
+        cell = ("EwaldDipolarInteraction (rcore 0)", "*", ("Primitive", "Chin"), "*", "*"), message = "does not bound the attractive channel",
+        why = physical("the attraction -2D/r³ of coreless dipoles is not integrable at r = 0 on a slice without the force term (every slice of Primitive, the odd or even slices of Chin at α = 0 or 1), so the weight is not normalisable (docs/derivations.md §17)"),
     ),
     (
         cell = ("*", "*", "*", "Canonical", ("AdvanceRecede", "Swap")), message = "no move acts in the current sector",
@@ -247,14 +254,14 @@ const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
 const CENTROIDS = ("CentroidVirialEnergy", "ParameterDerivative (centroid virial)")
 const EXACT_PROPAGATORS = ("ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
-const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)")
+const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
 const NOT_TRAP = !=("HarmonicTrap")
 const DECLARED_OBSERVABLES = (
     # the ensemble and the external potential decide first
     (cell = (("Pressure", "SpecificHeat"), "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
     (cell = ("Compressibility", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility is the fluctuation of N")),
     (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
-    (cell = (("FreeEnergyDerivative (interaction)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
+    (cell = (("FreeEnergyDerivative (interaction)", "FreeEnergyDerivative (interaction term)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
     (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
     (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
@@ -263,12 +270,9 @@ const DECLARED_OBSERVABLES = (
     (cell = ("RegionDensityMatrix (oscillator)", ("ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
     (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
     # the interaction decides next
-    (cell = ("ParameterDerivative (centroid virial)", ("HardRodInteraction", "InverseSquareInteraction"), "*", "*", "*"), message = "is not supported for", why = debt(344, "the parameter derivative of the pair gradients is not derived")),
-    (cell = ("ParameterDerivative (centroid virial)", "LiebLinigerInteraction", "*", "*", "*"), message = "is not supported for", why = debt(344, "LiebLinigerInteraction gradients")),
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ((VIRIALS..., CENTROIDS...), ANISOTROPIC, "*", ("TakahashiImada", "Chin"), "*"), message = "anisotropic pair potential", why = debt(324, "item 1: the Hessian of the pair potential in the virial of the fourth-order actions")),
-    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff: #330")),
+    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
     (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
     (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
@@ -282,21 +286,27 @@ struct UserAnisotropic <: PathIntegralMonteCarlo.AbstractInteraction end
 PathIntegralMonteCarlo.is_anisotropic(::UserAnisotropic) = true
 PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
 
-# Refusals of interactions that are not members of `INTERACTIONS`: a sum that every system refuses, and refusals that a
+# Refusals of interactions that are not members of `INTERACTIONS`: refusals that a
 # member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
 # `outside_refusals` reads its refusal on the facts and on the built system.
 const DECLARED_OUTSIDE = (
     (
-        name = "InteractionSum (Ewald dipolar + harmonic)",
-        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)),
-        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
-        message = "an anisotropic term cannot be summed", why = debt(370, "an anisotropic term with a term without bead terms"),
+        name = "ContactInteraction (g0 = 2), free-energy derivative",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> FreeEnergyDerivative(s; parameter = Parameter.Interaction),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
     ),
     (
-        name = "InteractionSum (Ewald Coulomb + Aziz)",
-        make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
-        dim = 3, V = "HarmonicTrap", L = 6.0, β = 1.0, λ = 0.5, action = "TakahashiImada", call = VirialEnergy,
-        message = "anisotropic pair potential", why = debt(372, "the virial of a fourth-order action with an anisotropic term"),
+        name = "ContactInteraction (g0 = 2), energy derivative",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
+    (
+        name = "InteractionSum (contact g0 = 2 + harmonic), free-energy derivative of the contact term",
+        make = () -> InteractionSum(ContactInteraction(2.0; rmax = 2.4, ngrid = 8), HarmonicInteraction(0.3)),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(1)),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
     ),
     (
         name = "LiebLinigerInteraction (box below 8√(2λτ))",
@@ -320,7 +330,13 @@ const DECLARED_OUTSIDE = (
         name = "InteractionSum (Ewald dipolar without core + Aziz)",
         make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
         dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Chin", call = nothing,
-        message = "does not bound the attractive channel", why = debt(337, "an attractive channel without bound in any term of a sum, under an action that cannot normalise its weight"),
+        message = "does not bound the attractive channel", why = physical("a bounded term does not cancel the divergence of the attraction of the coreless dipolar term on a slice without the force term (docs/derivations.md §17)"),
+    ),
+    (
+        name = "InteractionSum (Ewald dipolar without core + Aziz, primitive)",
+        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
+        message = "does not bound the attractive channel", why = physical("a bounded term does not cancel the divergence of the attraction of the coreless dipolar term, and Primitive has no force term (docs/derivations.md §17)"),
     ),
     (
         name = "ScaledInteraction (sum with a hard core, scale 0)",
@@ -555,7 +571,7 @@ const SYSTEM_SET = Set(SYSTEMS)
 const MATRIX_GROUPS = (
     a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction"),
     b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)"),
-    c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+    c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"),
 )
 
 group_of_file(path) = getfield(MATRIX_GROUPS, Symbol(match(r"_([abc])\.jl$", basename(path))[1]))
@@ -725,7 +741,7 @@ const INTERACTION_CLASSES = (
         "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "InteractionSum (contact + tabulated)",
     ),
     propagator = ("LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction"),
-    ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+    ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"),
 )
 
 # The systems that the package builds: the construction refusals are those of `DECLARED_MOVES` with `move = "*"`.
@@ -747,7 +763,7 @@ function observable_cells()
     # the members of a class that a cell can take, those of a system that a move cell steps first (its compile is paid)
     function members(o, c, v, a, e)
         V, A, E = POTENTIALS[v].name, ACTIONS[a].name, ENSEMBLES[e].name
-        m = [i for i in classes[c] if (i, V) in SYSTEM_SET && (i, V, A, E) in built && declared_row(DECLARED_OBSERVABLES, observable_key(o, i, V, a, e)) === nothing]
+        m = [i for i in classes[c] if applies(OBSERVABLES[o], i) && (i, V) in SYSTEM_SET && (i, V, A, E) in built && declared_row(DECLARED_OBSERVABLES, observable_key(o, i, V, a, e)) === nothing]
         shared = filter(i -> (i, V, A, E) in stepped, m)
         return isempty(shared) ? m : shared
     end
@@ -1194,15 +1210,27 @@ function runlevel_cell(driver, ex, key)
         return swap_rates(t)
     elseif driver == "Tempering (adaptive)"
         moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
-        t = Tempering((β, seed) -> system(I, A, E, key[2]; N = 4, seed, β), moves, [I.β, 1.15 * I.β, β2]; seed = 3)
+        build = (β, seed) -> system(I, A, E, key[2]; N = 4, seed, β)
+        t = Tempering(build, moves, [I.β, 1.15 * I.β, β2]; seed = 3)
         thermalise!(t; steps = 80, swap_every = 10, executor = ex, adapt = 1)
         @test all(i -> check_invariants(t[i]), eachindex(t))
         @test issorted(ladder_points(t)) && ladder_points(t)[[1, 3]] == [I.β, β2]
+        # the checkpoint of the adapted ladder, read into a ladder built the same way, holds its points and rungs
+        buf = IOBuffer()
+        write_state(buf, t)
+        t2 = Tempering(build, moves, [I.β, 1.15 * I.β, β2]; seed = 3)
+        read_state!(seekstart(buf), t2)
+        @test ladder_points(t2) == ladder_points(t) && all(i -> positions(t2[i]) == positions(t[i]), eachindex(t))
         return swap_rates(t)
     elseif driver == "TemperingBatch"
         tb = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
         thermalise!(tb; steps = 60, swap_every = 10, executor = ex)
         @test all(c -> check_invariants(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
+        buf = IOBuffer()
+        write_state(buf, tb)
+        tb2 = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
+        read_state!(seekstart(buf), tb2)
+        @test all(c -> positions(PathIntegralMonteCarlo.chain(tb2, c)) == positions(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         return swap_rates(tb)
     end
     moves = E.name == "GrandCanonical" ? worm_moves(sa) : (Displace(0.5), Reshape(3))
