@@ -85,7 +85,14 @@ const MATRIX_INTERACTIONS = (
     (name = "InverseSquareInteraction (3D)", U = InverseSquareInteraction(1.0), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
-    (name = "InteractionSum (contact + tabulated)", U = contact_tabulated_sum(), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(contact_tabulated_sum(), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf),
+    (
+        name = "InteractionSum (contact + tabulated)", U = contact_tabulated_sum(), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(contact_tabulated_sum(), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf,
+        # the parameter of each term alone (`Parameter.InteractionTerm`): ln a of the contact table, the strength of the tabulated potential
+        terms = (
+            (make = θ -> InteractionSum(ContactInteraction(-2π / θ; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)), θ0 = -2π, table = true),
+            (make = θ -> InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), ScaledInteraction(PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce), θ)), θ0 = 1.0, table = false),
+        ),
+    ),
     (name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
@@ -116,8 +123,9 @@ const REFUSALS = (
     ("the area estimator needs a confining potential", "physical: the rotational superfluid fraction is defined about the centre of a trap"),
     ("the winding estimator needs paths free to go round the box", "physical: no winding in a confining trap"),
     ("a rotation needs at least two dimensions", "physical: the rotational superfluid fraction needs two axes"),
-    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative (#344, #330)"),
-    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: no interaction derivative of the centroid virial for the contact table (#330) and no derivative of the pair gradients of HardRodInteraction and InverseSquarePropagator with respect to the parameter (#344)"),
+    # (of the whole interaction, or of one term: the contact term of a sum)
+    ("ParameterDerivative of VirialEnergy with Parameter.Interaction", "debt: the virial of a tabulated contact propagator has no interaction derivative (#344, #330)"),
+    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction", "debt: no interaction derivative of the centroid virial for the contact table (#330) and no derivative of the pair gradients of HardRodInteraction and InverseSquarePropagator with respect to the parameter (#344)"),
     ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
     ("the box side L", "physical: a pair propagator needs a box of 8√(2λτ), where the images of its pair links weigh below e⁻⁸"),
     ("the centroid virial estimator under", "physical: the squared force jumps where a pair separation crosses L/2 for an interaction that does not vanish before it, and the boundary term is negligible only from 8√(2λτ)"),
@@ -358,11 +366,30 @@ function near_face(s, L)
     return false
 end
 
+# The interaction of a cell at the parameter θ of `direction`, the key of its prepared table and the value θ0 of the cell:
+# the interaction itself for a parameter that is not of the interaction, and for `Parameter.InteractionTerm(k)` that of
+# the entry k of the `terms` of the interaction.
+function interaction_at(spec, direction, θ)
+    direction == Parameter.Interaction && return spec.make(θ), (spec.name, θ)
+    for k in eachindex(get(spec, :terms, ()))
+        direction == Parameter.InteractionTerm(k) && return spec.terms[k].make(θ), (spec.name, k, θ)
+    end
+    return spec.U, (spec.name, nothing)
+end
+function interaction_value(spec, direction)
+    direction == Parameter.Interaction && return spec.θ0
+    for k in eachindex(get(spec, :terms, ()))
+        direction == Parameter.InteractionTerm(k) && return spec.terms[k].θ0
+    end
+    return NaN
+end
+# the name of a direction in the rows: "Interaction", "InteractionTerm(2)", "Potential", "ChemicalPotential"
+direction_name(direction) = replace(string(direction), "Parameter." => "")
+
 # The system with its parameter θ of `direction` replaced, holding the configuration of `s`.
 function system_at(s, spec, pot, action, ensemble, L, direction, θ; N = N_CELL)
     Vobj = direction == Parameter.Potential ? pot.make(θ) : pot.V
-    Ufun = direction == Parameter.Interaction ? spec.make(θ) : spec.U
-    key = direction == Parameter.Interaction ? (spec.name, θ) : (spec.name, nothing)
+    Ufun, key = interaction_at(spec, direction, θ)
     return copy_configuration!(build(spec, pot, action, ensemble, L; Ufun, Vobj, key, N), s)
 end
 
@@ -398,28 +425,30 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
         end
     else
         push!(directions, Parameter.Interaction)
+        append!(directions, Parameter.InteractionTerm.(eachindex(get(spec, :terms, ()))))
     end
     pot.make === nothing || push!(directions, Parameter.Potential)
     ensemble isa GrandCanonical && push!(directions, Parameter.ChemicalPotential)
     for direction in directions
-        θ0 = direction == Parameter.Interaction ? spec.θ0 : direction == Parameter.Potential ? pot.θ0 : 0.5
+        θ0 = direction == Parameter.Potential ? pot.θ0 : direction == Parameter.ChemicalPotential ? 0.5 : interaction_value(spec, direction)
         h = DERIVATIVE_STEP * abs(θ0)
-        name = string(direction)
-        table = spec.name == "ContactInteraction" && direction == Parameter.Interaction
+        name = direction_name(direction)
+        # the rows that differentiate a contact table carry its error (TABLE_RTOL above)
+        table = spec.name == "ContactInteraction" && direction == Parameter.Interaction ||
+            any(k -> spec.terms[k].table && direction == Parameter.InteractionTerm(k), eachindex(get(spec, :terms, ())))
         # ∂_θ S = -∂_θ ln W
         function lnw(θ)
             direction == Parameter.ChemicalPotential &&
                 return weight(Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED); μ = θ)
             V = direction == Parameter.Potential ? pot.make(θ) : pot.V
-            Ufun = direction == Parameter.Interaction ? spec.make(θ) : spec.U
-            key = direction == Parameter.Interaction ? (spec.name, θ) : (spec.name, nothing)
+            Ufun, key = interaction_at(spec, direction, θ)
             return weight(Derivatives(s, set, V, Ufun, key, PREPARED))
         end
         try
             FreeEnergyDerivative(s; parameter = direction)
             fd = -richardson(lnw, θ0, h)
             row = "FreeEnergyDerivative/$name"
-            compare!(cell, row, action_parameter_derivative(s, direction), fd, abs(fd); rtol = table && row in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
+            compare!(cell, row, action_parameter_derivative(s, direction), fd, abs(fd); rtol = table && replace(row, name => "Interaction") in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
         catch err
             refusal!(cell, "FreeEnergyDerivative/$name", err)
         end
@@ -436,7 +465,7 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
                     v = [x[k] for x in samples]
                     fd = (4 * (v[3] - v[2]) / h - (v[4] - v[1]) / (2h)) / 3
                     row = quantity * "/∂" * what
-                    compare!(cell, row, analytic, fd, max(abs(analytic), abs(A), abs(B)); rtol = table && row in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
+                    compare!(cell, row, analytic, fd, max(abs(analytic), abs(A), abs(B)); rtol = table && replace(row, name => "Interaction") in TABLE_ROWS ? TABLE_RTOL : DERIVATIVE_RTOL)
                 end
             catch err
                 refusal!(cell, quantity, err)

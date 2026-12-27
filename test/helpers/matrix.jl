@@ -142,6 +142,8 @@ const OBSERVABLES = (
     (name = "RegionDensityMatrix (shells)", make = (s, m, c) -> RegionDensityMatrix(s, m, [Shell(zeros(c.dim); rmax = 1.0)])),
     (name = "RegionDensityMatrix (oscillator)", make = (s, m, c) -> RegionDensityMatrix(s, m, OscillatorBasis(; length = 1.0, nmax = 2))),
     (name = "FreeEnergyDerivative (interaction)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Interaction)),
+    # the first term of every interaction: the interaction itself, the first term of a sum
+    (name = "FreeEnergyDerivative (interaction term)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(1))),
     (name = "FreeEnergyDerivative (potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.Potential)),
     (name = "FreeEnergyDerivative (chemical potential)", make = (s, m, c) -> FreeEnergyDerivative(s; parameter = Parameter.ChemicalPotential)),
     (name = "ParameterDerivative (interaction)", make = (s, m, c) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)),
@@ -254,7 +256,7 @@ const DECLARED_OBSERVABLES = (
     (cell = (("Pressure", "SpecificHeat"), "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
     (cell = ("Compressibility", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility is the fluctuation of N")),
     (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
-    (cell = (("FreeEnergyDerivative (interaction)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
+    (cell = (("FreeEnergyDerivative (interaction)", "FreeEnergyDerivative (interaction term)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
     (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
     (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),

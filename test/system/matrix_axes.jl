@@ -66,7 +66,6 @@ const NOT_AXIS = (
 # The enumerations: the instances that the axes use. A new instance fails the test until an axis uses it.
 const ENUM_USES = (
     CutoffMode = Set(["Hard", "ShiftedForce"]),
-    Parameter = Set(["Interaction", "Potential", "ChemicalPotential"]),
     CellPath = Set(["Auto", "Cells", "Scan"]),
     Sector = Set(["Z", "G"]),
     QueryKind = Set(["Near", "Partner", "Slab", "Pairs"]),
@@ -180,7 +179,6 @@ end
     end
     cutoffs = Set(string(I.cutoff) for I in INTERACTIONS if haskey(I, :cutoff))
     @test cutoffs == ENUM_USES.CutoffMode
-    @test Set(string(p) for p in (Parameter.Interaction, Parameter.Potential, Parameter.ChemicalPotential)) == ENUM_USES.Parameter
 end
 
 @testset "the declared refusals concern cells of the product" begin

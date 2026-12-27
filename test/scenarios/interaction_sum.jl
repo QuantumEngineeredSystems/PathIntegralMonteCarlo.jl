@@ -17,7 +17,7 @@ using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, pair_cutoff, core_radius, pair_action, pair_action_derivative,
     pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator, potential_range,
     bead_term_vec, pair_value_and_gradient_vec, interaction_self_energy, pair_action_virial, has_pair_action_virial, pair_action_parameter_derivative,
-    bead_term, pair_action_gradients, has_pair_action_gradients, copy_configuration!, propose!, accept!, log_ratios, is_possible, Solo,
+    bead_term, pair_action_gradients, has_pair_action_gradients, copy_configuration!, propose!, accept!, log_ratios, is_possible, Solo, log_weight_difference,
     action_parameter_derivative, observable_sample_and_derivative
 using Random: Xoshiro, randn
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
@@ -294,6 +294,57 @@ end
     # at α = 0 the derivative is undefined behind the hard core of a term, as for a single interaction
     rods = ring_system(ScaledInteraction(InteractionSum(HardRodInteraction(0.2), HarmonicInteraction(0.3)), 0.0))
     @test_throws ArgumentError FreeEnergyDerivative(rods; parameter = Parameter.Interaction)
+end
+
+# (i) The parameter of one term, `Parameter.InteractionTerm(k)`: the parameter of `Parameter.Interaction` of the term k
+# of `interaction_terms` alone. A term of `ScaledInteraction(S, α)` of a sum is `ScaledInteraction(Sₖ, α)`, whose weight
+# is linear in its own scale, so the derivative is ln W at that scale 1 less ln W at 0, the other terms held at α; a term
+# of a nested sum is a term of the flattened sum. The values of every estimator of the derivative under every action are
+# checked against the oracle in system/derivative_matrix_b.jl. The swap of a tempering ladder whose rungs differ in one
+# term, and of a ladder in the scale of a shared sum, against the four weights of the oracle.
+@testset "Parameter.InteractionTerm differentiates one term" begin
+    x = reshape(0.6 .* randn(Xoshiro(43), 2 * RING.M), 1, RING.M, 2)
+    trap(U; action = Primitive()) = copy_configuration!(System(HarmonicTrap(1.0), U; N = 2, RING.M, RING.β, L = 16.0, dim = 1, λ, seed = 5, initial_extent = 1.0, action), x, [1, 2])
+    LL, H = interaction_terms(S_RING)
+    s = trap(ScaledInteraction(S_RING, 0.5))
+    @test interaction_terms(ScaledInteraction(S_RING, 0.5)) == (ScaledInteraction(LL, 0.5), ScaledInteraction(H, 0.5))
+    linear = log_weight(trap(InteractionSum(ScaledInteraction(LL, 0.5), ScaledInteraction(H, 1.0)))) -
+        log_weight(trap(InteractionSum(ScaledInteraction(LL, 0.5), ScaledInteraction(H, 0.0))))
+    @test action_parameter_derivative(s, Parameter.InteractionTerm(2)) ≈ -linear rtol = 1.0e-10
+    # the terms of the scaled sum add up to the derivative with respect to the common scale
+    @test action_parameter_derivative(s, Parameter.InteractionTerm(1)) + action_parameter_derivative(s, Parameter.InteractionTerm(2)) ≈
+        action_parameter_derivative(s, Parameter.Interaction) rtol = 1.0e-10
+    # a term of a nested sum, under the Chin action, whose slice weights belong to the pair potentials
+    nested = InteractionSum(InteractionSum(LL, HarmonicInteraction(0.2)), H)
+    flat = InteractionSum(LL, HarmonicInteraction(0.2), H)
+    for k in 1:3
+        @test action_parameter_derivative(trap(nested; action = Chin()), Parameter.InteractionTerm(k)) ==
+            action_parameter_derivative(trap(flat; action = Chin()), Parameter.InteractionTerm(k))
+    end
+    # an interaction that is not a sum is its one term
+    single = trap(HarmonicInteraction(0.3); action = TakahashiImada())
+    @test action_parameter_derivative(single, Parameter.InteractionTerm(1)) == action_parameter_derivative(single, Parameter.Interaction)
+    @test_throws "has 2 term(s)" FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(3))
+    @test_throws "has 1 term(s)" ParameterDerivative(single, ThermodynamicEnergy(single); parameter = Parameter.InteractionTerm(2))
+    @test_throws ArgumentError Parameter.InteractionTerm(0)
+
+    # Tempering: rungs that differ in the scale of one term take the generic swap, rungs of a ladder in the scale of one
+    # prepared sum the cached pair sums; both against the oracle.
+    S = prepare_interaction(S_RING, 1, RING.β / RING.M, λ, RING.L)
+    rungs = (
+        (InteractionSum(LL, ScaledInteraction(H, 0.4)), InteractionSum(LL, ScaledInteraction(H, 1.0))),
+        (ScaledInteraction(S, 0.4), ScaledInteraction(S, 1.0)),
+    )
+    rng = Xoshiro(47)
+    for (Ua, Ub) in rungs
+        a, b = ring_system(Ua; N = 6, seed = 3), ring_system(Ub; N = 6, seed = 4)
+        xa, xb = antipodal_configuration(rng, RING.M, RING.L; N = 6), antipodal_configuration(rng, RING.M, RING.L; N = 6)
+        copy_configuration!(a, xa, collect(1:6))
+        copy_configuration!(b, xb, collect(1:6))
+        cross(U, y) = log_weight(copy_configuration!(ring_system(U; N = 6), y, collect(1:6)))
+        exact = cross(Ua, xb) + cross(Ub, xa) - log_weight(a) - log_weight(b)
+        @test log_weight_difference(a, canonical_moves(a), b, canonical_moves(b)) ≈ exact rtol = 1.0e-10
+    end
 end
 
 # (f) The refusals of the boundary.

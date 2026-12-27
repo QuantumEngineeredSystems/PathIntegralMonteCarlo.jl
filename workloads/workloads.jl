@@ -466,7 +466,7 @@ end
 
 # A sum of interactions is one interaction type (docs/derivations.md §36): an exact contact propagator with a
 # finite-range pair potential, whose link weight is the contact factor times the pair-potential action, under the
-# primitive action with the virial estimators and the parameter derivative of the common strength.
+# primitive action with the virial estimators and the parameter derivatives of the common strength and of one term.
 function sum_contact_tabulated_N4_M10(; seed::Integer = 1234)
     r = collect(range(0.4, 3.0; length = 40))
     V = PrimitivePairInteraction(TabulatedPairPotential(r, 2.0 .* exp.(-3.0 .* r)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
@@ -474,17 +474,21 @@ function sum_contact_tabulated_N4_M10(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 2.0, L = 16.0, λ = 0.5, seed, initial_extent = 2.0)
     return s, (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
-            FreeEnergyDerivative(s; parameter = Parameter.Interaction),
+            FreeEnergyDerivative(s; parameter = Parameter.Interaction), FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(2)),
         )
 end
 
 # Two pair potentials under the fourth-order action with the worm moves: the force term is built from the
-# summed gradient, whose square has the cross terms of the two potentials.
+# summed gradient, whose square has the cross terms of the two potentials, and so has the derivative with respect to
+# the scale of one term.
 function sum_takahashi_worm_N3_M8(; seed::Integer = 1234)
     U = InteractionSum(HarmonicInteraction(0.6), ScaledInteraction(HarmonicInteraction(0.5), 0.8))
     s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.0, L = 16.0, seed, initial_extent = 2.0, action = TakahashiImada())
     moves = (Displace(1.0), Reshape(4), Permute(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
-    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves))
+    return s, moves, (
+        ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves),
+        ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(2)),
+    )
 end
 
 # Every interaction the package exports, in each dimension where its pair action takes its own

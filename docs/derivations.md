@@ -4993,7 +4993,11 @@ The weight of the sum is the product of the factors of its terms, so the event c
 
 ### The parameter derivative
 
-`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. For `ScaledInteraction(S, α)` of a sum the same holds at every $\alpha$, including $\alpha = 0$: the weight is $\alpha \sum_k u_k$ and its derivative $\sum_k u_k$, the quantity of the unscaled sum. The strength of one term alone is not offered.
+`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. For `ScaledInteraction(S, α)` of a sum the same holds at every $\alpha$, including $\alpha = 0$: the weight is $\alpha \sum_k u_k$ and its derivative $\sum_k u_k$, the quantity of the unscaled sum.
+
+`Parameter.InteractionTerm(k)` differentiates the parameter $\theta_k$ of the term $k$ alone, the parameter that `Parameter.Interaction` has for $U_k$ on its own, the other terms fixed. The weight is a product over the terms, so on the links $\partial_{\theta_k} \ln W$ is the derivative of the factor of term $k$, read in the convention of that term on every link and with the slice weights $c_j$ where $U_k$ is a pair potential under `Chin`. The force term does not factorise: with the total force $F_p = \nabla V + \sum_l G_p^l$,
+$$\partial_{\theta_k} |F_p|^2 = 2\, F_p \cdot \partial_{\theta_k} G_p^k,$$
+which holds the cross terms of term $k$ with every other potential and vanishes for an exact propagator, which is not part of $F_p$. The virial and centroid-virial derivatives take the same form with term $k$ in place of the interaction in every derivative of the pair potential and $F_p$, $\nabla\nabla U$ of the sum elsewhere. For a sum whose terms each carry a strength, $\sum_k \partial_{\theta_k} = \partial_\alpha$ at $\alpha = 1$; a term of `ScaledInteraction(S, α)` is $\alpha U_k$, whose parameter is its own scale.
 
 ### What a sum refuses
 

@@ -23,7 +23,7 @@ term by term with the scale on every term, and its parameter is α, as for any o
 Every estimator and move of the package acts on the sum as on any other interaction, the pair action
 summed over the terms. [`interaction_range`](@ref PathIntegralMonteCarlo.interaction_range) is the largest range of the
 terms. The derivative of `Parameter.Interaction` is that with respect to the common strength α of the sum, `α Σₖ uₖ`
-at α = 1. A sum of pair potentials of which some are anisotropic needs `dim = 3`; an anisotropic term
+at α = 1, and that of `Parameter.InteractionTerm(k)` with respect to the parameter of the term `k` alone. A sum of pair potentials of which some are anisotropic needs `dim = 3`; an anisotropic term
 cannot be summed with an exact propagator or a pair potential without bead terms (`ArgumentError` when the
 [`System`](@ref) is built).
 """

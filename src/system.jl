@@ -724,12 +724,15 @@ struct SystemFacts
     centroid_virial_gradient::Bool  # every term has the gradient of the centroid virial
     pair_cutoff::Float64            # the largest cutoff of the terms
     virial_boundary_jump::Float64   # the largest weighted jump of a pair table at its outer cutoff
-    interaction_parameter_derivative::Bool
-    vector_gradient_parameter_derivative::Bool
-    pair_action_mixed_derivative::Bool
-    pair_virial_parameter_derivative::Bool
-    centroid_virial_parameter_derivative::Bool
-    scaled_away_core::Bool          # a ScaledInteraction at scale 0 of an interaction (or sum) with a hard core
+    # The derivative facts of the parameters of the interaction, one bit each (`term_facts`): bit 0 for
+    # Parameter.Interaction, bit k for Parameter.InteractionTerm(k), read with `selected`.
+    interaction_terms::Int          # the number of terms, 1 for an interaction that is not a sum
+    interaction_parameter_derivative::UInt64
+    vector_force_parameter_derivative::UInt64   # isotropic, or the derivative of the vector gradient
+    pair_action_mixed_derivative::UInt64
+    pair_virial_parameter_derivative::UInt64
+    centroid_virial_parameter_derivative::UInt64
+    scaled_away_core::UInt64        # a ScaledInteraction at scale 0 of an interaction (or sum) with a hard core
     event_chain::Bool               # event_chain_supported by every term
     action_type::DataType
     primitive::Bool
@@ -755,12 +758,26 @@ function SystemFacts(
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
-        has_parameter_derivative(U), has_vector_gradient_parameter_derivative(U), has_pair_action_mixed_derivative(U),
-        has_pair_virial_parameter_derivative(U), has_centroid_virial_parameter_derivative(U), scaled_away_core(U),
+        length(interaction_terms(U)), term_facts(has_parameter_derivative, U),
+        term_facts(t -> !is_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),
+        term_facts(has_pair_action_mixed_derivative, U), term_facts(has_pair_virial_parameter_derivative, U),
+        term_facts(has_centroid_virial_parameter_derivative, U), term_facts(scaled_away_core, U),
         event_chain_supported(U),
         typeof(A), A isa Primitive, A isa Chin, coupled_forces(A, U),
     )
 end
+
+# The trait `f` of `U` in bit 0 and of its term k (`interaction_terms`) in bit k, for the parameters of the interaction.
+function term_facts(f::F, U::AbstractInteraction) where {F}
+    terms = interaction_terms(U)
+    length(terms) < 64 || throw(ArgumentError("an interaction of $(length(terms)) terms has more than the 63 that the facts of its parameters hold"))
+    return term_bits(f, terms, 1, UInt64(f(U)))
+end
+term_bits(f::F, ::Tuple{}, ::Int, bits::UInt64) where {F} = bits
+term_bits(f::F, t::Tuple, k::Int, bits::UInt64) where {F} = term_bits(f, Base.tail(t), k + 1, bits | UInt64(f(first(t))) << k)
+
+# whether the fact of the parameter `term` (0 for the whole interaction) holds
+selected(bits::UInt64, term::Int) = (bits >> term) & 0x1 == 0x1
 
 # bounds: `state` has STATE_ENTRIES entries (shape invariant below), and COUNT and GAP lie in
 # 1:STATE_ENTRIES
