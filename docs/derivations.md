@@ -4268,6 +4268,46 @@ segment, every factor proposes an independent event distance s_f:
    stationary distribution that has too many pairs inside the range of a repulsion, and too
    few inside that of an attraction.
 
+**Images of a link.** A link j of the pair (p, q) joins the separations r = r_p,j - r_q,j and
+r′ = r_p′,j′ - r_q′,j′ on two slices through the relative displacement D = Δ_p - Δ_q of the two
+link displacements, each taken at its minimum image. The action reads the link from its end
+nearer contact, at the minimum image of that end, and puts the other end at D from it
+(`link_geometry`): (r, r + D) when |r| ≤ |r′|, (r′ - D, r′) otherwise. For a finite range R < L/2
+the link energy is nonzero only where both ends of that reading lie inside R. An end inside R
+is the minimum image of its separation, so a reading inside the range has D = r′ - r on every
+axis, and a link whose minimum images differ from D by L on some axis has a far end at distance
+at least L - R > R: its energy is zero.
+
+Along the ray v = dir e_α the transverse coordinates of r, r′ and D are fixed, so a link with
+D_d ≠ r′_d - r_d on an axis d ≠ α has zero energy on the whole segment and no event. This is
+possible only when |r_d| + |r′_d| ≥ L - |D_d|, that is in practice when 2R > L/2: for R > L/4
+the minimum images of the two ends can lie inside the range on opposite sides of the box while
+the link itself crosses the antipode. An event code that reads such a link at the two minimum
+images places both ends inside the range and samples events of an energy the action does not
+have.
+
+On the axis α the separation of slice j moves as x(s) = x_0 + s, and the segment s ≤ L/2 meets
+at most two images of it: x_0 and x_0 - L, x_0 the coordinate of the minimum image along v at
+s = 0. Each image k ∈ {0, -L} carries its own link (x_0 + k + s, x_0 + k + D_α + s) with an energy
+E_jk(s) that is nonzero only on the active interval where both ends lie inside the range; by
+the argument above, the reading of the action equals E_j0 or E_j,-L wherever it is nonzero, and
+the two active intervals do not overlap, since an end cannot lie inside R < L/2 at two images at
+once. The link energy is therefore the sum E_j = E_j0 + E_j,-L, a sum of two factors with
+disjoint supports, and its positive variation along the ray is the sum of theirs. The first
+event of the link is the minimum over the two images of independent first events, each image
+with its own Exp(1) budget (the stream `link_stream(seed, j, image)` of §27 "Budgets keyed by
+candidate"); a budget shared by the two images would make their events comonotone and the
+survival of the link exp(-max(V_j0, V_j,-L)) instead of exp(-V_j0 - V_j,-L). Both images of a
+partner are evaluated inside one call of `pair_event_distance`, so a partner met at either image
+has both, and a second visit returns the same distance because the budgets are keyed by the
+candidate. For R > L/4 the cells are at least R wide, fewer than four fit on a side, and the cell
+list is not built (`CellList`): the partners come from the scan, which visits each once.
+
+The same holds for every family. The primitive actions (Aziz, harmonic, hard rods) are sums
+of bead terms read at the minimum image of one separation, with no link to cross the antipode;
+the tabulated pair and contact propagators, and hard cores through them, share the image loop
+above; a sum of interactions is a sum of factors with independent keys.
+
 When `CellList` is active, partner search sweeps cell slabs along v within the transverse
 interaction tube and stops as soon as the next slab's minimum possible longitudinal approach
 exceeds the current earliest event s*.
