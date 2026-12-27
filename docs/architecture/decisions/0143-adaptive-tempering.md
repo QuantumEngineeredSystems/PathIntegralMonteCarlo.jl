@@ -57,7 +57,7 @@ The depth ladder range (V0 from 0 to 40 at β = 1) and the fourth, geometric cas
 ## Consequences
 
 - An adapted ladder replaces the `System` objects of its interior rungs: `t[i]` and observables are read after `thermalise!`.
-- `Tempering` and `TemperingBatch` have no checkpoint support, so a frozen adapted ladder (the points, the swap generator, the diagnostics) is not persisted and a restart adapts again: #386.
+- `Tempering` and `TemperingBatch` are checkpointed whole by `write_state`, `read_state!` and `run_checkpointed!` (the points, the frozen flag, the swap counters and parity, the diagnostics), and a restart of a frozen ladder does not adapt again (#386).
 - `MPIEx` runs a ladder and its diagnostics are tested on four ranks (`test/system/mpi_ext.jl`), but it does not adapt (#375). `TemperingBatch` adapts β only, the one coordinate it has, on the host loop and the KernelAbstractions backends through the same swap code; other coordinates on the device are #376.
 - `build` errors for an interior coordinate (box too small, an interaction prepared for another τ) surface from `thermalise!` and leave the ladder unchanged; the end points are checked at construction.
 - The schedule for the cold-rung efficiency, its objective and the choice of the hot end and K are #387.

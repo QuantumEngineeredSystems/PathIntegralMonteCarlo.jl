@@ -77,6 +77,20 @@ skipped. `pool_state!` reads each accumulator into a temporary accumulator and c
 paths live in the same directory, the rename is atomic on POSIX filesystems, so a job killed
 mid-write never corrupts an existing checkpoint.
 
+**Tempering ladders (version 6).** A `Tempering` or `TemperingBatch` is written whole under a fourth
+section flag, `SECTION_LADDER = 8`: the ladder section (kind, number of rungs and ladders, the ladder
+seed or swap key, the seed of the rungs and the points of a ladder built from a rung constructor or
+the inverse temperatures of a batch, parity, round count, frozen flag, the Philox counters of the
+swap streams, and the swap statistics), then one system payload and one move payload per rung in the
+system and moves sections, and one observables payload per entry of the observables vector. The
+caller builds the ladder the same way, as for a `System`; a ladder whose interior points moved is
+rebuilt at the stored points before its rungs are read, so each rung has the Hamiltonian its
+configuration was drawn with, and its observables are made from the rungs after a first
+`read_state!` of the ladder. The same-seed rule holds for the ladder seed and the seed of the rungs.
+The single-system readers, `read_observables!` and `pool_state!` refuse a ladder state.
+`run_checkpointed!` of a ladder shares the loop of the single system and needs chunks that are
+multiples of `swap_every` as well as of `every`.
+
 **Errors at the boundary.** Invalid magic bytes, unsupported versions, unknown section
 flags, missing sections, truncated streams (`EOFError`), dimension/parameter mismatches,
 corrupt counts, and mismatched move or observable types all throw `ArgumentError`.

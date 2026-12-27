@@ -159,7 +159,8 @@ systems of its interior rungs, so read `t[i]` and build observables after [`ther
 The diagnostics describe the ladder as it is now (since construction, or since the last move of the
 points): [`swap_rates`](@ref), [`rejection_rates`](@ref), [`communication_barrier`](@ref),
 [`round_trips`](@ref), [`replica_round_trips`](@ref), [`round_trip_rate`](@ref) and
-[`swap_rounds`](@ref). `Tempering` keeps no checkpoint: a frozen adapted ladder is not persisted.
+[`swap_rounds`](@ref). [`write_state`](@ref) and [`read_state!`](@ref) checkpoint the whole ladder, its
+adapted points and frozen flag included.
 """
 mutable struct Tempering{S <: System, M <: Tuple, R} <: AbstractLadder
     const systems::Vector{S}
