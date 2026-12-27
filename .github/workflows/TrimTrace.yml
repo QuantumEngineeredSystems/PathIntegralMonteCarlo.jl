@@ -35,10 +35,19 @@ concurrency:
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
 jobs:
+  # Two shards (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md):
+  # each walks every other workload and system of the cover and makes the other calls, so that
+  # the two record every signature of test/trim/public_calls.jl between them.
   trimtrace:
-    name: Public API under --trim=safe
+    name: Public API under --trim=safe ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    env:
+      PIMC_SHARD: ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -71,5 +80,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: trimtrace
+          name: trimtrace-${{ strategy.job-index }}
           path: build/trimtrace

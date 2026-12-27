@@ -19,6 +19,10 @@ using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accum
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
+# CI splits the gate over jobs (TrimTrace.yml): the shard `PIMC_SHARD` walks every n-th workload
+# and every n-th system of the cover, and every shard makes the other calls, so that the shards
+# together record every signature of the whole file.
+include(joinpath(@__DIR__, "..", "helpers", "shard.jl"))
 
 # The read-out `f(o)`, or nothing when it refuses with an `ArgumentError` the samples taken so
 # far: fewer than two, or none in the sector of its denominator. A short chain on a system
@@ -154,7 +158,8 @@ const REPLICA_WORKLOADS = (
     :pair_N2_M10, :worm_N4_M16, :grand_canonical_N2_M10,
     :takahashi_worm_pair_N3_M8, :chin_grand_canonical_pair_N2_M8, :ewald_coulomb_N4_M8,
 )
-for (name, build) in pairs(WORKLOADS)
+for (i, (name, build)) in enumerate(pairs(WORKLOADS))
+    in_shard(i) || continue
     rep = name in REPLICA_WORKLOADS
     exercise(build(; seed = 1)...; until = rep)
     rep && exercise_replicas(build(; seed = 1)...)
@@ -332,7 +337,8 @@ pairwise_cover((length(potentials), length(prepared_cases), length(actions), len
     push!(built, (s, default(s)))
     return true
 end
-for (s, moves) in built
+for (i, (s, moves)) in enumerate(built)
+    in_shard(i) || continue
     exercise(s, moves, accepted(cover_builders(moves), s); steps = 200)
 end
 

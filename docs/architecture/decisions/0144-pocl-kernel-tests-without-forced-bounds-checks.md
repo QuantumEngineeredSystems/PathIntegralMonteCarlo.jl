@@ -65,7 +65,7 @@ The run of #385 at 3a0c15e0, after the first decision, held three jobs above the
 
 | job | wall | where the minutes go |
 |---|---:|---|
-| `Kernels on the CPU backend` | KERNELS_BEFORE | no cache: about 230 s for each of the two precompiled flavours, then 4 workers over 4800 to 5500 worker seconds of PoCL compiles; `gpu/centroid_virial_and_gr` alone 1030 to 1115 s, `gpu/worm_warp_multitry` 583 to 808 s |
+| `Kernels on the CPU backend` | 39 m 8 s | no cache: 292 and 275 s for the two of the two precompiled flavours, then 4 workers over 4800 to 5500 worker seconds of PoCL compiles; `gpu/centroid_virial_and_gr` alone 1030 to 1115 s, `gpu/worm_warp_multitry` 583 to 808 s |
 | `Public API under --trim=safe` | 17 m 32 s | no cache: 146 s precompiling the 105 dependencies of the test environment, 33 s for the TrimTrace environment, 834 s in `test/trim/gate.jl` |
 | `benchmark` | 20 m 18 s | no cache: base 10 min and head 9 min, each its instantiation and the suite |
 | `inference` | 9 m 38 s | 28 s of setup with the cache; 106 test sets over the workloads on two executors |
@@ -75,15 +75,28 @@ In `test/trim/gate.jl`, measured on the desktop: the recording of the public cal
 #### Decision
 
 - **One shard variable.** `PIMC_SHARD = "k/n"` (`test/helpers/shard.jl`) keeps every n-th entry of a list in a fixed order from the k-th: the workloads of the allocation and inference gates, the test files of `test/runtests.jl` in the order of their names. It replaces `PIMC_GATE_SHARD`, so that one rule splits every check that is a list of independent entries.
-- **The Kernels job in four shards, and no file above about five minutes.** The matrix runs `gpu` as `1/4` to `4/4`. The files that took longer were split along their sections, which were already independent (each builds its own systems and executors): `centroid_virial_and_gr` into `centroid_virial_{lattice,trap,helium}` and `pair_correlation_{contact,worm,helium,fourth_order}`, `worm_warp_multitry` into `worm_warp_{trap,gas,helium,exact}` and `multitry_{dense,agreement,exact}`, `event_chain` into `event_chain_agreement`, `event_chain_workgroup` and `event_chain_workgroup_bulk`, `chains` into `chains`, `chains_lattice` and `chains_hard_core`, and `warp_per_chain`, `matrix_observables_ka` and `bounds_checked_moves` in two each. No assertion was removed: every split file holds the `@test` lines of its sections, and the counts agree with the files they came from. Consecutive parts of one split file get consecutive names and so land in different shards. The shards share one depot cache, since they precompile the same environment; each uploads its pulls, and the job `Kernel pulls of all shards` tests them together (ADR 0036), as `Pulls of all groups` does for the test groups.
+- **The Kernels job in six shards, and no file above about five minutes.** The matrix runs `gpu` as `1/6` to `6/6`. The files that took longer were split along their sections, which were already independent (each builds its own systems and executors): `centroid_virial_and_gr` into `centroid_virial_{lattice,trap,helium}` and `pair_correlation_{contact,worm,helium,fourth_order}`, `worm_warp_multitry` into `worm_warp_{trap,gas,helium,exact}` and `multitry_{dense,agreement,exact}`, `event_chain` into `event_chain_agreement`, `event_chain_workgroup` and `event_chain_workgroup_bulk`, `chains` into `chains`, `chains_lattice` and `chains_hard_core`, and `warp_per_chain`, `matrix_observables_ka` and `bounds_checked_moves` in two each. No assertion was removed: every split file holds the `@test` lines of its sections, and the counts agree with the files they came from. Consecutive parts of one split file get consecutive names and so land in different shards. The shards share one depot cache, since they precompile the same environment; each uploads its pulls, and the job `Kernel pulls of all shards` tests them together (ADR 0036), as `Pulls of all groups` does for the test groups.
+- **The trim gate in two shards.** `test/trim/public_calls.jl` walks every n-th workload and every n-th system of the pairwise cover in shard n, and every shard makes the other calls. The two shards record 2801 and 2866 signatures, and their union is the 4203 of the whole file, compared one by one; each shard compiles its own with `--trim=safe`.
 - **The recording of the trim gate under `-O0`.** It runs the calls once only to see their types, so its speed does not matter. With `julia_args = ["-O0"]` it records the same 4203 signatures (compared one by one) in 183 s instead of 465 s; the whole gate took 6 min 5 s instead of 11 min 34 s on the desktop, and passed. The compile with `--trim=safe`, which is the check, keeps its flags.
 - **No precompilation of the test environment for the trim gate.** The recording loads the package, `Test` and `Random` from it, nothing else; `make trim` instantiates it with `JULIA_PKG_PRECOMPILE_AUTO=0`, which saves the 146 s on a cache miss.
 - **The inference gate in two shards.** Each takes every other workload on both executors; shard 1 also the checks of single features.
 
+#### Measured
+
+The first push of this pass (dd103cee, with the depot cache of the run before; four Kernels shards, the trim gate in one job):
+
+| job | before | after | where the minutes go now |
+|---|---:|---:|---|
+| `Kernels on the CPU backend` | 39 m 8 s | 7 m 12 s to 11 m 43 s (4 shards) | 115 s to the first test (stale package images of the cached depot, both flavours); 1106 to 1689 worker seconds per shard; the slowest shard ran `gpu/sparse_pairs` (324 s, the longest file) last |
+| `Public API under --trim=safe` | 17 m 32 s | 13 m 28 s | 60 s of setup; recording 268 s; compile with `--trim=safe` 448 s |
+| `inference` | 9 m 38 s | 5 m 30 s and 4 m 46 s (2 shards) | the workloads |
+
+The shard of 1689 worker seconds set the Kernels wall. Over the measured seconds of the 35 files, the shards by name hold at most 1689 (four), 1474 (five) and 1159 (six) worker seconds, hence six shards. The trim gate kept the compile of 4203 signatures in one job, hence the two shards above: on the desktop shard 1 recorded its 2801 signatures in 109 s and compiled them in 116 s (183 s and 177 s for the whole file), 3 min 51 s in all against 6 min 5 s, and passed.
+
 #### Considered and not adopted
 
 - **Removing kernel compilations that prove nothing new.** Candidates are the same kernel compiled at 4 and at 8 lanes (`worm_warp_trap`, `multitry_dense`, `warp_per_chain`), where the 8-lane case covers more lanes than particles. Each removal needs a named remaining owner and a mutant that still dies; the lossless split and the shards reach the budget without them, so they are left to a change that owns those files.
-- **Sharding the trim gate by signature.** Each shard would record every call again (the recording is a single run of `public_calls.jl`) and compile part of them; after the `-O0` recording the compile is about half of the gate and one job fits the budget.
+- **Sharding the trim gate by signature.** Each shard would still record every call (the recording is one run of `public_calls.jl`, 268 s of the job) and compile part of them; sharding the walk splits both.
 - **Base and head of the benchmark in two jobs.** The comparison needs both on one machine; two runners differ by more than the changes it reports. Fewer samples would change the settings that pull requests share with the tracker.
 - **One cache per Kernels shard.** It would keep each shard's recorded durations, but adds three caches of about 500 MB to a repository over its quota; with no file above five minutes the order within a shard matters little.
 
