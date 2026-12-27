@@ -464,7 +464,7 @@ for build in (BinningAccumulator, RatioAccumulator)
 end
 pooled = HistogramAccumulator(4)
 for p in 1:2
-    histogram = HistogramAccumulator(4)
+    histogram = HistogramAccumulator(4; stream = p)
     for k in 1:(100 * p)
         add_numerator!(histogram, mod1(k, 4), sin(k))
         add_denominator!(histogram, 1, 2.0)

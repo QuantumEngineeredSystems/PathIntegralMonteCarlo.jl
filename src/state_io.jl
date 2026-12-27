@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(5)
+const STATE_VERSION = UInt32(6)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -569,6 +569,11 @@ function write_histogram(io::IO, acc::HistogramAccumulator)
     write_scalar(io, Int64(acc.state[HIST_SAMPLES]))
     write_array(io, acc.numerators)
     write_array(io, acc.denominators)
+    write_scalar(io, Int64(nchains(acc) - 1))
+    write_array(io, acc.chains)
+    for w in 1:(STREAM_WORDS * nchains(acc))
+        write_scalar(io, Int64(acc.streams[w]))
+    end
     return nothing
 end
 
@@ -593,12 +598,24 @@ function read_histogram!(io::IO, acc::HistogramAccumulator)
     den_buf = Matrix{Float64}(undef, nden, nb)
     read_array!(io, num_buf)
     read_array!(io, den_buf)
+    nchains = Int(read_scalar(io, Int64))
+    nchains >= 0 || throw(ArgumentError("negative chain count $nchains in HistogramAccumulator"))
+    chains = Vector{Float64}(undef, chain_stride(acc) * nchains)
+    read_array!(io, chains)
+    streams = Vector{Int}(undef, STREAM_WORDS * (nchains + 1))
+    for w in eachindex(streams)
+        streams[w] = Int(read_scalar(io, Int64))
+    end
     copyto!(acc.numerators, num_buf)
     copyto!(acc.denominators, den_buf)
     acc.state[HIST_BLOCK_LENGTH] = block_length
     acc.state[HIST_COMPLETE] = complete
     acc.state[HIST_FILLING] = filling
     acc.state[HIST_SAMPLES] = samples
+    resize!(acc.chains, length(chains))
+    copyto!(acc.chains, chains)
+    length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
+    copyto!(acc.streams, streams)
     return acc
 end
 

@@ -159,7 +159,7 @@ end
 
     # histograms add block by block and keep the count of the samples
     function histogram(seed, n)
-        h = HistogramAccumulator(3)
+        h = HistogramAccumulator(3; stream = seed)
         rng = Xoshiro(seed)
         for _ in 1:n
             foreach(i -> add_numerator!(h, i, i + randn(rng)), 1:3)
@@ -191,7 +191,7 @@ end
         s = pair(23)
         r = Replicas(s, PAIR_MOVES; count)
         thermalise!(r; steps = 2_000, executor)
-        o = (ThermodynamicEnergy(s), WindingNumber(s))
+        o = (ThermodynamicEnergy(s), WindingNumber(s), ParameterDerivative(s, ThermodynamicEnergy(s)))
         foreach(steps -> measure!(r, o; steps, executor), calls)
         return o
     end
@@ -203,6 +203,8 @@ end
             @test isequal(estimate(many[1]), estimate(once[1]))
             @test replica_error(many[1]) === replica_error(once[1])
             @test isequal(estimate(many[2]), estimate(once[2]))
+            # a histogram and a jackknife hold one chain per replica too, whatever the calls
+            @test distribution(many[2]).chains == estimate(many[3]).chains == 4
         end
         e = estimate(once[1])
         # the pool holds four chains however the calls were made: a pool of the same four chains made apart
@@ -227,7 +229,7 @@ end
         return acc
     end
     function histogram(seed, n)
-        h, rng = HistogramAccumulator(3), Xoshiro(seed)
+        h, rng = HistogramAccumulator(3; stream = seed), Xoshiro(seed)
         for _ in 1:n
             add_numerator!(h, rand(rng, 1:3), 1.0)
             add_denominator!(h, 1, 1.0)

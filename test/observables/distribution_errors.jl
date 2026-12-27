@@ -8,9 +8,9 @@
 # chains with exact finite-M references. Errors that ignore the autocorrelation are too small,
 # and the same test rejects them.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, observe!
+using PathIntegralMonteCarlo: HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, observe!, pool!
 using LinearAlgebra: diag
-using Random: Xoshiro, randn
+using Random: Xoshiro, randn, rand
 using SpecialFunctions: erf
 include(joinpath(@__DIR__, "..", "helpers", "distributions.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "worm_references.jl"))
@@ -41,7 +41,7 @@ include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
     end
     @test length(acc) == 1000
     e = estimate(acc)
-    @test keys(e) == (:mean, :error)
+    @test keys(e) == (:mean, :error, :slow_excess, :chains, :plateau)
     @test e.mean ≈ [1.5, 1001 / 4] rtol = 1.0e-14
     @test e.error[1] == 0
     @test e.error[2] > 0
@@ -74,6 +74,61 @@ include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
     @test_throws ArgumentError Density(s; nbins = 101)
     @test_throws ArgumentError WindingSuperfluidFraction(s, Cells(101))
     @test_throws ArgumentError Density(s; nbins = typemax(Int) ÷ 2)
+end
+
+# The tests of `estimate` read from the blocks of a histogram (ADR 0147). With 4 or more pooled chains the error of a point
+# is at least the scatter of its chain means, computed here from the chain sums by hand; chains stuck at different values
+# are flagged; a step in the middle of one run is a slow mode of its blocks; a state file keeps the chains.
+@testset "Tests of a histogram estimate" begin
+    # chain c of n samples: point 1 a 0/1 event of probability p + offset, point 2 a normal variable shifted by offset
+    function run(stream, n; offset = 0.0, step = 0.0)
+        h, rng = HistogramAccumulator(2; stream), Xoshiro(stream)
+        for t in 1:n
+            shift = offset + (t > n ÷ 2 ? step : 0.0)
+            add_numerator!(h, 1, Float64(rand(rng) < 0.3 + shift))
+            add_numerator!(h, 2, randn(rng) + 10 * shift)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    single = estimate(run(1, 5_000))
+    @test keys(single) == (:mean, :error, :slow_excess, :chains, :plateau)
+    @test single.chains == 0 && single.plateau
+    # a step of 0.2 in the event probability and 2 standard deviations in the variable halfway; the level of two blocks
+    # has one degree of freedom and the plateau holds the step, so the score of one run stays moderate (3.9 here, null
+    # runs of this length 0 to 1.8 over 20 seeds; the fixed seeds make both checks deterministic)
+    stepped = estimate(run(2, 5_000; step = 0.2))
+    @test stepped.slow_excess > 2.5 && !stepped.plateau
+    # three chains are not read against each other
+    three = foldl(pool!, (run(4, 3_000), run(5, 3_000)); init = run(3, 3_000))
+    @test estimate(three).chains == 0
+    # four chains of unequal length stuck at offsets far apart
+    offsets, lengths = (0.0, 0.1, -0.1, 0.2), (3_000, 2_000, 4_000, 1_000)
+    parts = [run(10 + c, lengths[c]; offset = offsets[c]) for c in 1:4]
+    stuck = foldl(pool!, parts[2:end]; init = run(10 + 1, lengths[1]; offset = offsets[1]))
+    e = estimate(stuck)
+    @test e.chains == 4 && !e.plateau && e.slow_excess > 2.5
+    N = sum(lengths)
+    for i in 1:2
+        means = [estimate(part).mean[i] for part in parts]
+        T = sum(lengths .* (means .- e.mean[i]) .^ 2)
+        @test e.error[i] ≈ sqrt(T / (3 * N)) rtol = 1.0e-10
+    end
+    # agreeing chains keep the blocked error where it is the larger, and pass
+    agreeing = foldl(pool!, [run(20 + c, 4_000) for c in 2:8]; init = run(21, 4_000))
+    a = estimate(agreeing)
+    @test a.chains == 8 && a.plateau
+    # a pool is one chain per stream, and pooling a stream twice is refused
+    @test_throws ArgumentError pool!(agreeing, run(21, 100))
+    # a state file holds the chains: the estimate read back is the same
+    mktempdir() do dir
+        path = joinpath(dir, "h.bin")
+        save_state(path, (stuck,))
+        back = (HistogramAccumulator(2),)
+        open(io -> read_observables!(io, back), path, "r")
+        @test isequal(estimate(back[1]), e)
+    end
 end
 
 @testset "Histogram covariance" begin

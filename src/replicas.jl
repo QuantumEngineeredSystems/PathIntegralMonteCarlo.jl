@@ -116,12 +116,12 @@ end
 # afterwards hands it back (`store_chains!`, over the chain of its stream or as a new chain), so that a chain goes
 # on where it stopped whatever the number and the order of the calls, and a stream new to the observables, such as
 # a replica of a further `offset`, is a new chain. `measure!` of a system makes the chain of its stream the one it
-# pushes to (`select_stream!`). A histogram has no chains: its part starts empty and adds to it. All three walk an
+# pushes to (`select_stream!`). A histogram part starts empty and adds its blocks, and its chain sums to the chain of its
+# stream (`src/accumulator.jl`). All three walk an
 # observable field by field like `pool!`; buffers, `OpenClose` references and setup are not touched.
 load_chains!(::AbstractArray, ::AbstractArray, streams) = nothing
 load_chains!(::OpenClose, ::OpenClose, streams) = nothing
-load_chains!(::HistogramAccumulator, ::HistogramAccumulator, streams) = nothing
-load_chains!(::ParameterDerivative, ::ParameterDerivative, streams) = nothing
+load_chains!(dest::ParameterDerivative, src::ParameterDerivative, streams) = load_chains!(dest.moments, src.moments, streams)
 @generated function load_chains!(dest::T1, src::T2, streams) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot load $(typeof(dest)) from $(typeof(src))")))
@@ -134,10 +134,9 @@ end
 
 store_chains!(::AbstractArray, ::AbstractArray) = nothing
 store_chains!(::OpenClose, ::OpenClose) = nothing
-store_chains!(dest::HistogramAccumulator, src::HistogramAccumulator) = (pool!(dest, src); nothing)
 function store_chains!(dest::ParameterDerivative, src::ParameterDerivative)
     same_derivative(dest, src)
-    pool!(dest.moments, src.moments)
+    store_chains!(dest.moments, src.moments)
     return nothing
 end
 @generated function store_chains!(dest::T1, src::T2) where {T1, T2}
@@ -152,8 +151,7 @@ end
 
 select_stream!(::AbstractArray, ::Int128) = nothing
 select_stream!(::OpenClose, ::Int128) = nothing
-select_stream!(::HistogramAccumulator, ::Int128) = nothing
-select_stream!(::ParameterDerivative, ::Int128) = nothing
+select_stream!(d::ParameterDerivative, key::Int128) = select_stream!(d.moments, key)
 @generated function select_stream!(x::T, key::Int128) where {T}
     isbitstype(T) && return :nothing
     return quote

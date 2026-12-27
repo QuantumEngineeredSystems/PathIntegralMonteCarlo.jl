@@ -1252,12 +1252,14 @@ function radial_bin_centres(rmax::Float64, nbins::Int)
 end
 
 """
-    distribution(o) -> (; axis, mean, error)
+    distribution(o) -> (; axis, mean, error, slow_excess, chains, plateau)
 
 The histogram or profile an observable has accumulated: the axis of its points (bin
 centres, times, lengths), the normalised value at each point, and the standard error of each
 value, corrected for autocorrelation by batch means over 32 to 63 blocks of the run
-(`HistogramAccumulator`). A value that is a ratio of two averages, a histogram normalised by
+(`HistogramAccumulator`), with the tests of the whole histogram that `estimate` of a
+`HistogramAccumulator` states: `slow_excess`, `chains` and `plateau` are scalars, and the
+error of each point is at least the scatter of its chain means when 4 or more chains are pooled. A value that is a ratio of two averages, a histogram normalised by
 its total or a profile by a density, has the error of the ratio, covariance included. The
 errors of different points are correlated through the shared configurations and the
 normalisation. Destructuring into two names reads the axis and the values. Throws an
@@ -1285,8 +1287,8 @@ the `nbins^dim` grid as a vector in column-major order, with its error, so that
 that its integral over the box is the particle number.
 """
 function distribution(h::Density)
-    mean, error = estimate(h.acc)
-    return (; axis = box_bin_centres(h.L, h.nbins), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(h.acc)
+    return (; axis = box_bin_centres(h.L, h.nbins), mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -1367,8 +1369,8 @@ of pairs. On the torus distances reach L√dim/2, so the default `rmax = L/2` cu
 corners of the box. Throws an `ArgumentError` when no pair was ever closer than `rmax`.
 """
 function distribution(g::PairDistance)
-    mean, error = estimate(g.profile)
-    return (; axis = radial_bin_centres(g.rmax, npoints(g.profile)), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(g.profile)
+    return (; axis = radial_bin_centres(g.rmax, npoints(g.profile)), mean, error, slow_excess, chains, plateau)
 end
 
 # Spherical shell volume V_shell(i) = ω_d ((i Δ)^d - ((i - 1) Δ)^d) for bin i of width Δ.
@@ -1580,8 +1582,8 @@ uniform gas) with its error. Throws an `ArgumentError` when the total pair denom
 zero (for example, in a grand-canonical run that never visited N ≥ 2).
 """
 function distribution(g::PairCorrelation)
-    mean, error = estimate(g.profile)
-    return (; axis = radial_bin_centres(g.rmax, npoints(g.profile)), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(g.profile)
+    return (; axis = radial_bin_centres(g.rmax, npoints(g.profile)), mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -1645,8 +1647,8 @@ samples divided by their sum, with its error. Throws an `ArgumentError` when no 
 a particle.
 """
 function distribution(c::PermutationCycles)
-    mean, error = estimate(c.profile)
-    return (; axis = 1:npoints(c.profile), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(c.profile)
+    return (; axis = 1:npoints(c.profile), mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -1852,8 +1854,8 @@ is isotropic; otherwise it mixes coordinates whose windings differ. Throws an
 `ArgumentError` when no winding within -wmax..wmax was ever sampled.
 """
 function distribution(w::WindingNumber)
-    mean, error = estimate(w.profile)
-    return (; axis = (-w.wmax):w.wmax, mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(w.profile)
+    return (; axis = (-w.wmax):w.wmax, mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -2057,8 +2059,8 @@ and this function has no method for it.
 """
 function distribution(f::WindingSuperfluidFraction{<:LocalWinding})
     h = f.profile
-    mean, error = estimate(h.profile)
-    return (; axis = box_bin_centres(h.L, h.nbins), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(h.profile)
+    return (; axis = box_bin_centres(h.L, h.nbins), mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -2204,8 +2206,8 @@ fraction ρ_s(r)/ρ(r) in each, with the error of that ratio; zero in a bin no b
 reached.
 """
 function distribution(f::RotationalSuperfluidFraction)
-    mean, error = estimate(f.profile)
-    return (; axis = radial_bin_centres(f.rmax, npoints(f.profile)), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(f.profile)
+    return (; axis = radial_bin_centres(f.rmax, npoints(f.profile)), mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -2250,8 +2252,8 @@ estimate(n::ParticleNumber) = estimate(n.acc)
 The particle numbers 0..capacity and the fraction of the samples with each, with its error.
 """
 function distribution(n::ParticleNumber)
-    mean, error = estimate(n.profile)
-    return (; axis = 0:(npoints(n.profile) - 1), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(n.profile)
+    return (; axis = 0:(npoints(n.profile) - 1), mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -2792,11 +2794,11 @@ closed samples. Throws an `ArgumentError` before the first sample of a closed co
 which the normalisation needs.
 """
 function distribution(o::GreensFunction)
-    mean, error = estimate(o.profile)
+    (; mean, error, slow_excess, chains, plateau) = estimate(o.profile)
     rows = length(o.multiplicity)
     times = npoints(o.profile) ÷ rows
     t = range(o.τ; step = o.τ, length = times)
-    return (; axis = (copy(o.k), t), mean = reshape(mean, rows, times), error = reshape(error, rows, times))
+    return (; axis = (copy(o.k), t), mean = reshape(mean, rows, times), error = reshape(error, rows, times), slow_excess, chains, plateau)
 end
 
 """
@@ -2978,11 +2980,11 @@ F((q[i₁], …, q[i_d]), kτ). Throws an `ArgumentError` when the total denomin
 (for example, before two samples or in a grand-canonical run that only visited N = 0).
 """
 function distribution(o::DensityITCF)
-    mean, error = estimate(o.profile)
+    (; mean, error, slow_excess, chains, plateau) = estimate(o.profile)
     rows = length(o.multiplicity)
     lags = o.M ÷ 2 + 1
     t = range(0.0; step = o.τ, length = lags)
-    return (; axis = (copy(o.q), t), mean = reshape(mean, rows, lags), error = reshape(error, rows, lags))
+    return (; axis = (copy(o.q), t), mean = reshape(mean, rows, lags), error = reshape(error, rows, lags), slow_excess, chains, plateau)
 end
 
 """Volume of the unit ball in `d` dimensions."""
@@ -3180,8 +3182,8 @@ the particle number summed over the closed samples. Throws an `ArgumentError` be
 first sample of a closed configuration with particles, which the normalisation needs.
 """
 function distribution(o::OneBodyDensityMatrix)
-    mean, error = estimate(o.profile)
-    return (; axis = radial_bin_centres(o.rmax, npoints(o.profile)), mean, error)
+    (; mean, error, slow_excess, chains, plateau) = estimate(o.profile)
+    return (; axis = radial_bin_centres(o.rmax, npoints(o.profile)), mean, error, slow_excess, chains, plateau)
 end
 
 """
@@ -3486,9 +3488,9 @@ Throws an
 `ArgumentError` before the first sample of a closed configuration with particles.
 """
 function distribution(o::RegionDensityMatrix)
-    mean, error = estimate(o.matrix)
+    (; mean, error, slow_excess, chains, plateau) = estimate(o.matrix)
     K = length(o.scale)
-    return (; axis = region_axis(o.regions, o.L), mean = unpacked(mean, K), error = unpacked(error, K), overlap = basis_overlap(o.regions, K))
+    return (; axis = region_axis(o.regions, o.L), mean = unpacked(mean, K), error = unpacked(error, K), overlap = basis_overlap(o.regions, K), slow_excess, chains, plateau)
 end
 
 # Indicator functions are orthonormal; the oscillator functions restricted to the box have the
@@ -3534,7 +3536,7 @@ function natural_orbital(o::RegionDensityMatrix)
 end
 
 """
-    occupations(ρ::RegionDensityMatrix) -> (; mean, error)
+    occupations(ρ::RegionDensityMatrix) -> (; mean, error, slow_excess, chains, plateau)
 
 All eigenvalues of the matrix returned by `distribution(ρ)`, in descending order, and their
 delete-one-block jackknife errors. Each eigenvalue is bias-corrected by its jackknife. Errors
@@ -3548,7 +3550,7 @@ function occupations(o::RegionDensityMatrix)
 end
 
 """
-    coherence(ρ::RegionDensityMatrix, k, l) -> (; mean, error)
+    coherence(ρ::RegionDensityMatrix, k, l) -> (; mean, error, slow_excess, chains, plateau)
 
 The phase coherence ρₖₗ/√(ρₖₖρₗₗ) between regions `k` and `l`, and its delete-one-block
 jackknife error. Region indices must be between one and the number of regions; equal indices
@@ -3558,7 +3560,7 @@ diagonal element is not positive, in the full estimate or in any delete-one-bloc
 function coherence(o::RegionDensityMatrix, k::Integer, l::Integer)
     K = length(o.scale)
     1 <= k <= K && 1 <= l <= K || throw(ArgumentError("region indices must be between 1 and $K, got ($k, $l)"))
-    k == l && return (; mean = 1.0, error = 0.0)
+    k == l && return (; mean = 1.0, error = 0.0, slow_excess = 0.0, chains = 0, plateau = false)
     result = jackknife(o.matrix) do ratios
         ρ = unpacked(ratios, K)
         product = ρ[k, k] * ρ[l, l]
@@ -3771,7 +3773,7 @@ function distribution(o::StructureFactor)
     r = jackknife(R -> structure_factors(o, R), o.profile)
     return (;
         axis = copy(o.q), mean = r.mean[1:rows], error = r.error[1:rows],
-        connected = r.mean[(rows + 1):end], connected_error = r.error[(rows + 1):end],
+        connected = r.mean[(rows + 1):end], connected_error = r.error[(rows + 1):end], r.slow_excess, r.chains, r.plateau,
     )
 end
 

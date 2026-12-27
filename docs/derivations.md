@@ -2530,6 +2530,35 @@ deleted is of the same length. For f = Rᵢ the error agrees with the batch-mean
 first order. Validated by the mean square pull of the jackknife errors of 24 replicas in
 `test/observables/region_density_matrix.jl`, 0.6 to 1.6 per case.
 
+**Tests read from blocks (histograms and the jackknife, ADR 0147).** A histogram keeps the
+block sums Z_l of the numerators and denominators of each point and no level finer than its
+blocks, so the tests of a scalar are read from the block series of the linearised series of a
+point, z_l = A_{il} - Rᵢ B_{jl}, or for a function f of the points from its pseudo-values
+p_l = k θ - (k - 1) θ₍ₗ₎, which are the block means of the linearised series of f to first order.
+Treating the k complete blocks as the samples of one chain, merging 2^{m-1} consecutive blocks
+gives level m with k_m = ⌊k/2^{m-1}⌋ blocks, and the slow test is that of one chain above:
+e_m² = Var_m 2^{m-1}/k against the plateau e_1², scored as χ²(k_m - 1)/(k_m - 1) for every level
+with 2 ≤ k_m < 32. Pooled chains add their blocks index by index, so block l holds the l-th
+stretch of every chain: a drift or transient they share moves the first merged blocks of all of
+them together, and the slow test of the added blocks sees it.
+
+For chains, every chain c keeps the sums a_c, b_c of every point and its samples n_c (the first
+chain is the remainder of the blocks). The chain mean of the linearised series of point i is
+m_c = (a_{ci} - Rᵢ b_{cj})/n_c · n/b_j, whose spread T = Σ_c n_c m_c² is the T of a scalar
+(above), and the error is at least √(T/((R - 1) n)) for R ≥ 4. For a function f, deleting chain c
+gives θ₍c₎ = f(R₍c₎), and to first order θ - θ₍c₎ = g·(a_c - R b_c)/(b - b_c) for the gradient g,
+so m_c = (θ - θ₍c₎)(n - n_c)/n_c is the chain mean of its linearised series with the mean
+denominator of the other chains in place of that of all, equal to first order. The added blocks
+do not hold the within-chain variance about each chain's own mean, but they need not: an offset
+δ_c of chain c adds b δ_c to its block l for every l, so it adds the same constant to every added
+block and leaves their spread alone. The ratio of T/(R - 1) to n e_m², e_m the error that level m
+implies, is then F(R - 1, k_m - 1) for chains that agree and blocks longer than the correlation
+time. Added blocks have k_m - 1 degrees of freedom whatever R, where the chains of a scalar add
+theirs, so the level is the longest of 8 to 15 blocks (`REFERENCE_BLOCKS`): blocks four to eight
+times the base length, whose relative bias O(τ/b) the score would otherwise read as a disagreement.
+The scores of the P points with fluctuations of one histogram (or the elements of a vector f)
+combine as √(z_max² - 2 ln P), the bound used for the short levels of the drift test.
+
 **Sampling interval (`sampling_interval`).** Let a stationary series have variance σ² and
 autocorrelation ρ(t) = e^{-t/τ} at a lag of t steps, and let it be sampled every k steps over
 a run of T steps, n = T/k samples. The samples form a series with lag-one correlation
