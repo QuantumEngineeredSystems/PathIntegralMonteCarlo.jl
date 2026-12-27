@@ -163,6 +163,13 @@ end
     isempty(q.differ) || @info "cells whose facts and system verdicts differ" q.differ
 end
 
+# The refusals of the interactions outside the product, on the facts and on the built system alike.
+@testset "the refusals outside the product" begin
+    wrong = outside_refusals()
+    @test isempty(wrong)
+    isempty(wrong) || @info "rows of DECLARED_OUTSIDE whose outcome differs" wrong
+end
+
 @testset "the enumerations are used" begin
     for (name, used) in pairs(ENUM_USES)
         m = getfield(P, name)

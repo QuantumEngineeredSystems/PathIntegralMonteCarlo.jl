@@ -85,6 +85,7 @@ const INTERACTIONS = (
 const NOT_IN_STATIONARITY = (
     ("PrimitivePairInteraction (Tabulated)", 378),
     ("PairPotentialInteraction (Aziz)", 378),
+    ("InteractionSum (contact + tabulated)", 378),
 )
 
 const BOX = 16.0     # of the trap systems

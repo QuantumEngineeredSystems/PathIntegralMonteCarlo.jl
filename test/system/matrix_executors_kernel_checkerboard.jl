@@ -7,3 +7,11 @@ include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
 @testset "matrix executors (KernelEx host, CheckerboardEx)" begin
     test_executor_cells(filter(c -> !(c[1] in ("SerialEx", "ThreadedEx")), executor_cells()))
 end
+
+# The checkerboard energy of a sum reads each term in its own convention (#396): against ThermodynamicEnergy of the host on
+# the same configurations, a link of the relative coordinate round the box and a pair that leaves the cutoff for a slice.
+@testset "CheckerboardEx energy of a sum, link through the antipode" begin
+    for (cb, host) in checkerboard_sum_energies()
+        @test cb ≈ host rtol = 1.0e-12
+    end
+end

@@ -73,6 +73,8 @@ const ENSEMBLES = (
 # acts and `contact` the distance that counts as near contact of a hard core (`Inf` without one). Impenetrable
 # rods on a ring have no exchange cycle that the moves reach (`exchange = false`): their cells carry no cycle
 # longer than one, a named gap of the check.
+# the sum of the composition matrix, with the contact table of the contact cells
+contact_tabulated_sum() = InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce))
 const MATRIX_INTERACTIONS = (
     (name = "NoInteraction", U = NoInteraction(), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
@@ -83,6 +85,7 @@ const MATRIX_INTERACTIONS = (
     (name = "InverseSquareInteraction (3D)", U = InverseSquareInteraction(1.0), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
+    (name = "InteractionSum (contact + tabulated)", U = contact_tabulated_sum(), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(contact_tabulated_sum(), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf),
     (name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
@@ -134,6 +137,7 @@ const REFUSALS = (
 const EXCLUSIONS = (
     ("ContactInteraction", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
     ("PairPotentialInteraction (Aziz)", "log_weight_ratio", "the table is built for one τ (prepare_interaction refuses another)"),
+    ("InteractionSum (contact + tabulated)", "log_weight_ratio", "the contact table of the sum is built for one τ (prepare_interaction refuses another)"),
 )
 
 # The derivative of the 2D contact action with respect to ln a differentiates the exact pair propagator, whereas
@@ -151,7 +155,7 @@ const TABLE_ROWS = ("FreeEnergyDerivative/Interaction", "ParameterDerivative/Int
 # file of `NoInteraction`).
 const DERIVATIVE_GROUPS = (
     a = ("NoInteraction", "ContactInteraction"),
-    b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction"),
+    b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction", "InteractionSum (contact + tabulated)"),
     c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)"),
     d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction"),
     e = ("HarmonicInteraction",),

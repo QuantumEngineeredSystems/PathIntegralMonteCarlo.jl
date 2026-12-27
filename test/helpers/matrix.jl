@@ -72,6 +72,12 @@ const INTERACTIONS = (
         dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.ShiftedForce,
     ),
     (
+        # an exact propagator and a pair potential, each reading a link in its own convention
+        name = "InteractionSum (contact + tabulated)",
+        make = () -> InteractionSum(ContactInteraction(1.0; rmax = 1.2, ngrid = 8), PrimitivePairInteraction(TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 2, V = "HarmonicTrap", L = 12.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.ShiftedForce,
+    ),
+    (
         name = "PairPotentialInteraction (Aziz)",
         make = () -> PairPotentialInteraction(AzizPotential(); rmax = AZIZ_RMAX, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce),
         dim = 3, V = "NoPotential", L = 9.0, β = 0.5, λ = 6.0596, cutoff = CutoffMode.ShiftedForce,
@@ -230,7 +236,7 @@ const DECLARED_MOVES = (
     ),
     (
         cell = (
-            ("LiebLinigerInteraction", "InverseSquareInteraction", "PrimitivePairInteraction (Tabulated)", EWALD...), "*", "*", "*", "EventChainDisplace",
+            ("LiebLinigerInteraction", "InverseSquareInteraction", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)", EWALD...), "*", "*", "*", "EventChainDisplace",
         ),
         message = "does not support interaction", why = debt(324, "item 6: the event rate of the exact propagators, tabulated primitive pair potentials and Ewald sums"),
     ),
@@ -240,6 +246,7 @@ const DECLARED_MOVES = (
 const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
 const CENTROIDS = ("CentroidVirialEnergy", "ParameterDerivative (centroid virial)")
 const EXACT_PROPAGATORS = ("ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)")
+const SUMS = ("InteractionSum (contact + tabulated)",)
 const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)")
 const NOT_TRAP = !=("HarmonicTrap")
 const DECLARED_OBSERVABLES = (
@@ -253,7 +260,7 @@ const DECLARED_OBSERVABLES = (
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
     (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
-    (cell = ("RegionDensityMatrix (oscillator)", ("ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction"), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
+    (cell = ("RegionDensityMatrix (oscillator)", ("ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
     (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
     # the interaction decides next
     (cell = ("ParameterDerivative (centroid virial)", ("HardRodInteraction", "InverseSquareInteraction"), "*", "*", "*"), message = "is not supported for", why = debt(344, "the parameter derivative of the pair gradients is not derived")),
@@ -261,11 +268,52 @@ const DECLARED_OBSERVABLES = (
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ((VIRIALS..., CENTROIDS...), ANISOTROPIC, "*", ("TakahashiImada", "Chin"), "*"), message = "anisotropic pair potential", why = debt(324, "item 1: the Hessian of the pair potential in the virial of the fourth-order actions")),
-    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff: #330")),
+    (cell = ((VIRIALS..., CENTROIDS...), ("ContactInteraction", SUMS...), "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff, and a sum takes the jump of its worst term: #330")),
+    (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
     (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
     (cell = (("DensityITCF (shells)", "DensityITCF (grid)"), "*", "*", "Chin", "*"), message = "not supported for the Chin action", why = debt(344, "DensityITCF under Chin at odd lags")),
 )
+
+# Refusals of interactions that are not members of `INTERACTIONS`: a sum that every system refuses, and refusals that a
+# member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
+# `outside_refusals` reads its refusal on the facts and on the built system.
+const DECLARED_OUTSIDE = (
+    (
+        name = "InteractionSum (Ewald dipolar + harmonic)",
+        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)),
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
+        message = "an anisotropic term cannot be summed", why = debt(370, "an anisotropic term with a term without bead terms"),
+    ),
+    (
+        name = "InteractionSum (Ewald Coulomb + Aziz)",
+        make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 3, V = "HarmonicTrap", L = 6.0, β = 1.0, λ = 0.5, action = "TakahashiImada", call = VirialEnergy,
+        message = "anisotropic pair potential", why = debt(372, "the virial of a fourth-order action with an anisotropic term"),
+    ),
+    (
+        name = "ScaledInteraction (sum with a hard core, scale 0)",
+        make = () -> ScaledInteraction(InteractionSum(HardRodInteraction(0.3), HarmonicInteraction(0.5)), 0.0),
+        dim = 1, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = x -> FreeEnergyDerivative(x; parameter = Parameter.Interaction),
+        message = "at scale = 0 is undefined", why = physical("the derivative with respect to the scale of a hard core at zero strength does not exist"),
+    ),
+)
+
+# The refusal of every row of `DECLARED_OUTSIDE` on the facts and on the built system, and the rows whose outcome differs
+# from the row.
+function outside_refusals()
+    wrong = String[]
+    for row in DECLARED_OUTSIDE
+        A = by_name(ACTIONS, row.action)
+        for built in (false, true)
+            x = nothing
+            result = outcome(() -> (x = built ? system(row, A, ENSEMBLES[1], row.V) : facts(row, A, ENSEMBLES[1], row.V); row.call === nothing || row.call(x)))
+            result !== nothing && occursin(row.message, result) ||
+                push!(wrong, "$(row.name) ($(built ? "system" : "facts")): $(repr(result)), the row says $(row.message)")
+        end
+    end
+    return wrong
+end
 
 # ---- outcomes -----------------------------------------------------------------------------
 
@@ -475,7 +523,7 @@ const SYSTEM_SET = Set(SYSTEMS)
 # interactions and that each group has its file.
 const MATRIX_GROUPS = (
     a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction"),
-    b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)"),
+    b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)"),
     c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
 )
 
@@ -584,7 +632,7 @@ end
 
 # ---- executors ----------------------------------------------------------------------------
 
-using PathIntegralMonteCarlo: HostLoop, replica_moves
+using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!
 
 # The executors that run in a test process. `DistributedEx` and `MPIEx` need worker processes and a launcher, so
 # they are named in `EXECUTORS_NOT_RUN` with the issue that owns running them in the matrix.
@@ -620,6 +668,7 @@ const EXECUTOR_SYSTEMS = (
     ("ContactInteraction", "NoPotential", "Primitive", "Canonical"),
     ("ContactInteraction", "NoPotential", "Chin", "GrandCanonical"),
     ("LiebLinigerInteraction", "NoPotential", "Primitive", "Canonical"),
+    ("InteractionSum (contact + tabulated)", "NoPotential", "Primitive", "Canonical"),
 )
 
 # A grand-canonical system needs OpenClose among its moves.
@@ -642,7 +691,7 @@ const INTERACTION_CLASSES = (
     smooth = ("HarmonicInteraction", "ScaledInteraction"),
     table = (
         "ContactInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)",
-        "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)",
+        "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "InteractionSum (contact + tabulated)",
     ),
     propagator = ("LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction"),
     ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
@@ -735,7 +784,7 @@ const KERNEL_CPU = ("KernelEx (CPU, 1 lane)", "KernelEx (CPU, 4 lanes)")
 const DECLARED_EXECUTORS = (
     (cell = ("*", "*", !=("NoPotential"), "*", "*", "event chain"), message = "requires NoPotential", why = debt(324, "item 6: EventChainDisplace for every external potential")),
     (cell = ("*", "*", "*", NOT_PRIMITIVE, "*", "event chain"), message = "requires Primitive() action", why = debt(324, "item 6: EventChainDisplace for every action")),
-    (cell = ("*", ("LiebLinigerInteraction", "InverseSquareInteraction"), "*", "*", "*", "event chain"), message = "does not support interaction", why = debt(324, "item 6: the event rate of the exact propagators")),
+    (cell = ("*", ("LiebLinigerInteraction", "InverseSquareInteraction", SUMS...), "*", "*", "*", "event chain"), message = "does not support interaction", why = debt(324, "item 6: the event rate of the exact propagators, also as a term of a sum")),
     (cell = (CHECKERBOARDS, "*", "*", "*", "GrandCanonical", "*"), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
     (cell = (CHECKERBOARDS, "*", "*", NOT_PRIMITIVE, "*", "*"), message = "requires the Primitive action", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it every action")),
     (cell = (CHECKERBOARDS, "*", "*", "*", "*", ("multi-try", "event chain")), message = "accepts only Displace, Reshape and Permute", why = debt(353, "MultiTryDisplace and EventChainDisplace on a cell region")),
@@ -843,13 +892,52 @@ function test_executor_cells(cells)
     return (; energies, used, ran)
 end
 
+# The link reading of a sum under `CheckerboardEx` (#396): two worldlines that are close by minimum image at every
+# slice while their relative coordinate goes once round the box on the link 1 → 2 (a moves +5.9 and b -5.9 along x in a
+# box of 12). The exact term reads that link jointly and the pair-potential term at its two minimum-image ends, so a fold
+# that hands every term the joint reading changes the energy. In the second configuration the pair leaves the cutoff
+# at slice 5 and returns at slice 6, where the energy of a pair-potential term read at both ends of a link would lose a
+# half. The checkerboard energy of a configuration is compared with ThermodynamicEnergy of the host on the same one;
+# the moves of the checkerboard pass act between the two samples, which is why the host reads every configuration.
+const SUM_LINK_CONFIGURATIONS = (
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6]),
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, -4.0, -2.6, -1.2, 0.4]),
+)
+function checkerboard_sum_energies()
+    key = ("InteractionSum (contact + tabulated)", "NoPotential", "Primitive", "Canonical")
+    # the bead passes alone, so that the two worldlines keep their arrangement between the samples
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 0)
+    out = NTuple{2, Float64}[]
+    for conf in SUM_LINK_CONFIGURATIONS
+        s = executor_system(key; N = 2)
+        r = Replicas(s, (Displace(0.3), Reshape(2)); count = 1, executor = ex)
+        x = zeros(2, M_CELL, 2)
+        x[1, :, 1] .= conf.a
+        x[1, :, 2] .= conf.b
+        copy_configuration!(r[1], x, [1, 2])
+        E = ThermodynamicEnergy(r[1])
+        host = 0.0
+        for _ in 1:2
+            measure!(r, (E,); steps = 1, every = 1, executor = ex)
+            H = ThermodynamicEnergy(r[1])
+            observe!(H, r[1])
+            observe!(H, r[1])
+            host += estimate(H).mean / 2
+        end
+        push!(out, (estimate(E).mean, host))
+    end
+    return out
+end
+
 # ---- run-level machinery ----------------------------------------------------------------------
 
 # The cells of a run-level driver: (driver, executor, interaction, potential, action, ensemble). A driver runs the
-# systems of its ladder, schedule or batch: `Tempering` on two systems that differ in β, `TemperingBatch` on a batch of
-# two ladders, `anneal!` on four replicas.
+# systems of its ladder, schedule or batch: `Tempering` on two systems that differ in β, `Tempering (adaptive)` on a
+# ladder of three rungs built from a rung constructor whose interior point `thermalise!` adapts, `TemperingBatch` on a
+# batch of two ladders, `anneal!` on four replicas.
 const RUNLEVEL = (
     (name = "Tempering", executors = ("SerialEx", "ThreadedEx", "KernelEx (HostLoop)", "CheckerboardEx (HostLoop)")),
+    (name = "Tempering (adaptive)", executors = ("SerialEx", "ThreadedEx", "KernelEx (HostLoop)", "CheckerboardEx (HostLoop)")),
     (name = "TemperingBatch", executors = ("KernelEx (HostLoop)",)),
     (name = "anneal!", executors = ("SerialEx", "ThreadedEx", "KernelEx (HostLoop)", "CheckerboardEx (HostLoop)")),
 )
@@ -859,7 +947,7 @@ const RUNLEVEL_SYSTEMS = EXECUTOR_SYSTEMS[[1, 2, 3, 5]]
 const DECLARED_RUNLEVEL = (
     (cell = ("*", "*", "ContactInteraction", "*", "*", "*"), message = "was tabulated for", why = debt(324, "item 11: pair tables at several τ, which a β ladder or schedule needs")),
     (cell = ("anneal!", "CheckerboardEx (HostLoop)", "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: anneal! on the checkerboard")),
-    (cell = ("Tempering", ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop)"), "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: Tempering on the kernel and checkerboard executors")),
+    (cell = (("Tempering", "Tempering (adaptive)"), ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop)"), "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: Tempering on the kernel and checkerboard executors")),
     (cell = ("TemperingBatch", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in a tempering batch")),
     (cell = ("anneal!", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in population annealing")),
 )
@@ -875,6 +963,13 @@ function runlevel_cell(driver, ex, key)
         t = Tempering([sa, sb], moves)
         thermalise!(t; steps = 60, swap_every = 10, executor = ex)
         @test check_invariants(sa) && check_invariants(sb)
+        return swap_rates(t)
+    elseif driver == "Tempering (adaptive)"
+        moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
+        t = Tempering((β, seed) -> system(I, A, E, key[2]; N = 4, seed, β), moves, [I.β, 1.15 * I.β, β2]; seed = 3)
+        thermalise!(t; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+        @test all(i -> check_invariants(t[i]), eachindex(t))
+        @test issorted(ladder_points(t)) && ladder_points(t)[[1, 3]] == [I.β, β2]
         return swap_rates(t)
     elseif driver == "TemperingBatch"
         tb = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)

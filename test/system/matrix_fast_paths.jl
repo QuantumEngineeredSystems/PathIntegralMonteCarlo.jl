@@ -14,6 +14,7 @@ const SCAN_ONLY = Dict(
     "NoInteraction" => debt(325, "item 3: a search cutoff separate from the range opens the cells of an ideal gas"),
     "PrimitivePairInteraction (Aziz)" => debt(325, "item 3: the bead terms give the primitive pair interaction an infinite range"),
     "PrimitivePairInteraction (Tabulated)" => debt(325, "item 3: the bead terms give the primitive pair interaction an infinite range"),
+    "InteractionSum (contact + tabulated)" => debt(325, "item 3: a sum takes the largest range of its terms, here the infinite one of its primitive pair term"),
     "HarmonicInteraction" => physical("the interaction has no range"),
     "ScaledInteraction" => physical("the scaled harmonic interaction has no range"),
     "LiebLinigerInteraction" => physical("the interaction has no range"),
