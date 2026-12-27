@@ -15,8 +15,10 @@ The contract: two values that define the same weight give the same hash on every
 two that define different weights give different hashes. The generic method covers an
 immutable struct by its type name and its fields in order, numbers by their bits, arrays by their
 shape and elements, and tuples by their entries, all resolved at compile time. A type whose
-fields hold something other than its defining parameters (a table computed from them, a buffer
-that changes during a run) implements `parameter_hash` over its defining parameters instead.
+fields hold values computed from its arguments (a prepared table, Ewald sums, a spline fit, wave
+vectors from beam angles) stores the `parameter_hash` of those arguments as a `UInt64` at
+construction and returns it, so that no floating-point result enters a hash and the hash never
+depends on how a machine rounds.
 """
 function parameter_hash end
 
@@ -60,19 +62,22 @@ end
     return Expr(:block, body..., :(return h))
 end
 
-# Prepared tables: the parameters they were computed from, not the computed arrays, whose last bits
-# may differ between machines.
-parameter_hash(g::PairTableGrid, h::UInt64) =
-    parameter_hash((g.τ, g.λ, g.a, g.Δr, g.rmax2), name_hash("PairTableGrid", h))
-parameter_hash(U::ContactPropagator, h::UInt64) = parameter_hash(U.grid, name_hash("ContactPropagator", h))
-# A pair-potential table does not keep the potential it was computed from: its grid and the sum of
-# its action, rounded to eight significant digits, stand for it.
-parameter_hash(U::PairPotentialPropagator, h::UInt64) =
-    parameter_hash((U.dim, U.grid, U.rmax, round(sum(U.action); sigdigits = 8)), name_hash("PairPotentialPropagator", h))
-parameter_hash(U::EwaldCoulomb, h::UInt64) =
-    parameter_hash((U.g, U.L, U.α, U.rcut2, U.nmax), name_hash("EwaldCoulomb", h))
-parameter_hash(U::EwaldDipolar, h::UInt64) =
-    parameter_hash((U.D, U.nx, U.ny, U.nz, U.rcore, U.L, U.α, U.rcut2, U.nmax), name_hash("EwaldDipolar", h))
+# A value computed from its arguments (a prepared table, Ewald sums, spline coefficients, wave
+# vectors from beam angles) stores the hash of those arguments at construction and returns it:
+# no floating-point result enters a hash, so a hash never depends on how a machine rounds.
+parameter_hash(x::OpticalLattice, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::StandingWaves, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::TabulatedPairPotential, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::ContactPropagator, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::PairPotentialPropagator, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::EwaldCoulomb, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::EwaldDipolar, h::UInt64) = mix_hash(h, x.source)
+
+# The derived V(rmax) and V′(rmax) of a cutoff are left out.
+parameter_hash(U::PrimitivePairInteraction, h::UInt64) =
+    parameter_hash((U.potential, U.rmax, U.cutoff), name_hash("PrimitivePairInteraction", h))
+parameter_hash(U::PairPotentialInteraction, h::UInt64) =
+    parameter_hash((U.potential, U.rmax, U.ngrid, U.nangle, U.nsquare, U.cutoff), name_hash("PairPotentialInteraction", h))
 
 """The hash of the Hamiltonian of `s`: every parameter that enters the weight of a configuration."""
 hamiltonian_hash(s::System) =

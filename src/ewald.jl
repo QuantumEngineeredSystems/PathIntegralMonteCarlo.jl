@@ -78,6 +78,7 @@ struct EwaldCoulomb{V <: AbstractVector{Float64}} <: AbstractInteraction
     ky::V
     kz::V
     wk::V
+    source::UInt64   # `parameter_hash` of the interaction and box side the sums were computed from
 end
 
 function prepare_interaction(::EwaldCoulombInteraction, ::Int, ::Float64, ::Float64)
@@ -140,7 +141,7 @@ function prepare_interaction(U::EwaldCoulombInteraction, dim::Int, τ::Float64, 
     end
     bg = -U.g * π / (α * α * L * L * L)
     v_self = 0.5 * (U.g * real_sum_0 + recip_sum_0 - 2.0 * U.g * α * INV_SQRT_PI + bg)
-    return EwaldCoulomb(U.g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk)
+    return EwaldCoulomb(U.g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, parameter_hash((U, L), UInt64(0)))
 end
 
 function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64)
@@ -347,6 +348,7 @@ struct EwaldDipolar{V <: AbstractVector{Float64}} <: AbstractInteraction
     ky::V
     kz::V
     wk::V
+    source::UInt64   # `parameter_hash` of the interaction and box side the sums were computed from
 end
 
 function prepare_interaction(::EwaldDipolarInteraction, ::Int, ::Float64, ::Float64)
@@ -422,7 +424,7 @@ function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, 
     end
     surface = U.D * (4π / (3.0 * L * L * L))
     v_self = 0.5 * (U.D * real_sum_0 + recip_sum_0 - U.D * (4.0 * α * α * α / 3.0) * INV_SQRT_PI + surface)
-    return EwaldDipolar(U.D, dnx, dny, dnz, U.rcore, U.rcore * U.rcore, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk)
+    return EwaldDipolar(U.D, dnx, dny, dnz, U.rcore, U.rcore * U.rcore, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, parameter_hash((U, L), UInt64(0)))
 end
 
 function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64)

@@ -101,14 +101,23 @@ hash is O(1) in the configuration. It is built by the public `parameter_hash(x, 
 bits, arrays by shape and elements, tuples by entries, and any other struct by its type name and its
 fields in order, through a `@generated` method that unrolls the fields of the concrete type at compile
 time, so it is resolved statically and compiles under `--trim=safe` (no runtime reflection over
-`fieldnames`, no `Base.hash`, whose values are not promised across versions). Its inputs are bits the
-user gave or that the package derives by the same scalar arithmetic on every machine, so a file moves
-between machines. The prepared tables are hashed by what they were computed from, not their arrays,
-whose last bits can depend on the machine: a contact propagator by its grid, Ewald sums by their scalar
-parameters, a pair-potential table (which does not keep its potential) by its grid and the sum of its
-action rounded to eight significant digits. A user's potential or interaction gets the generic method;
-one whose fields hold a computed table or a buffer that changes during a run implements
-`parameter_hash` over its defining parameters (the extension interface says so). Not adopted: the log
+`fieldnames`, no `Base.hash`, whose values are not promised across versions). No floating-point
+result enters a hash: its inputs are the bits the user gave, so a file moves between machines however
+they round. The one derived input is the dipole axis of `EwaldDipolarInteraction`, normalised by a
+square root and a division, which IEEE 754 rounds correctly and so alike on every machine. A value computed from its arguments stores, at construction, one `UInt64`, the
+`parameter_hash` of those arguments, and its `parameter_hash` returns it: a contact propagator or
+pair-potential table the hash of its interaction (with the potential, grid, rmax, tolerances and
+cutoff mode), dim, τ and λ; Ewald sums that of their interaction and box side; a tabulated pair
+potential that of the r, u and core it was fitted to; an optical lattice or standing waves that of
+the depth and angles (with scale or spacing) or the wave vectors they were built from. A primitive pair
+interaction or a pair-potential interaction leaves out the V(rmax) and V′(rmax) it derives for its cutoff. The field is
+a bits value, so the structs stay concrete and pass through `Adapt` to a device unchanged. One
+consequence: the same lattice built from angles and from the wave vectors they give has two hashes, so
+a file is continued only by a system built the same way. A user's potential or interaction gets the
+generic method; one whose fields hold values computed from its arguments stores the hash of those
+arguments the same way (the extension interface says so). Not adopted: a fingerprint of the computed
+table (its grid and the sum of its action rounded to a number of digits), which would refuse a valid
+file whenever two machines round the sum across a digit boundary. Not adopted either: the log
 weight of the stored configuration recomputed on reading, which needs no per-model code but is the
 reference O(N²M) evaluation per rung on every write and read (seconds and GiB per rung at N = 1024 under
 Chin, ADR 0150), and needs a tolerance on a difference of large terms.
