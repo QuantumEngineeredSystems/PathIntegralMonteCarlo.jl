@@ -1,19 +1,36 @@
 # The Monte Carlo driver: move selection, observable scheduling and the public entry points.
 # It depends on moves.jl and observables.jl and nothing depends on it.
 
-@inline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Solo)
+# How a step is reached: a system of its own crosses the compilation boundaries of `advance!` and
+# `step!`, and the chains of a batch inline their bodies (`Inlined`).
+abstract type StepCall end
+struct AcrossBoundary <: StepCall end
+struct Inlined <: StepCall end
+@inline take_step!(::AcrossBoundary, s::System, moves::Tuple, cumulative::Tuple, tune::Bool) =
+    advance!(s, moves, cumulative, tune)
+# The chains of a batch, whose arrays are views, inline both bodies at these call sites: crossing the
+# two boundaries costs the loop of the chains about 2 % of its steps on `KernelEx(HostLoop())`
+# (docs/architecture/decisions/0145-precompile-workload-and-compilation-boundaries.md).
+@inline take_step!(::Inlined, s::System, moves::Tuple, cumulative::Tuple, tune::Bool) =
+    @inline advance!(s, moves, cumulative, tune, Inlined())
+@inline take_move!(::AcrossBoundary, move::AbstractMove, s::System, tune::Bool, ctx::Solo) = step!(move, s, tune, ctx)
+@inline take_move!(::Inlined, move::AbstractMove, s::System, tune::Bool, ctx::Solo) = @inline step!(move, s, tune, ctx)
+
+# A compilation boundary per move: the step of one move is compiled once per system and shared by
+# every tuple that holds that move, so that a tuple of moves costs a chain of calls.
+@noinline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Solo)
     is_applicable(move, sector(s)) || return nothing
     record!(move.stats, attempt!(move, s, ctx))
     tune && tune!(move, s)
     return nothing
 end
 
-@inline select_and_step!(::Tuple{}, ::Tuple{}, u::Float64, s::System, tune::Bool, ::Solo) = nothing
-@inline function select_and_step!(moves::Tuple, cumulative::Tuple, u::Float64, s::System, tune::Bool, ctx::Solo)
+@inline select_and_step!(::Tuple{}, ::Tuple{}, u::Float64, s::System, tune::Bool, ::Solo, call::StepCall = AcrossBoundary()) = nothing
+@inline function select_and_step!(moves::Tuple, cumulative::Tuple, u::Float64, s::System, tune::Bool, ctx::Solo, call::StepCall = AcrossBoundary())
     if u <= first(cumulative) || length(moves) == 1
-        step!(first(moves), s, tune, ctx)
+        take_move!(call, first(moves), s, tune, ctx)
     else
-        select_and_step!(Base.tail(moves), Base.tail(cumulative), u, s, tune, ctx)
+        select_and_step!(Base.tail(moves), Base.tail(cumulative), u, s, tune, ctx, call)
     end
     return nothing
 end
@@ -85,12 +102,24 @@ end
 # tuned when `tune`. After each step `refit_cells!` stores again a worldline that a step spilled from a full
 # cell, so that the queries do not scan until the next call; every loop that steps a system does the same.
 # It makes no check and allocates nothing; the host loop of the chains of a batch runs this loop.
-function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
+# `call` says how a step is reached: across the boundary of `advance!`, or with its body inlined.
+function sweep!(
+        s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool,
+        call::StepCall = AcrossBoundary(),
+    )
     for step in 1:steps
-        select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
-        refit_cells!(s)
+        take_step!(call, s, moves, cumulative, tune)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
+    return nothing
+end
+
+# One step of `sweep!`. It is a compilation boundary: the moves of one tuple are compiled once
+# per system and shared by every loop over that tuple, whatever the observables and whichever
+# of `thermalise!`, its probe and `measure!` runs it, and the loop itself is a few calls.
+@noinline function advance!(s::System, moves::Tuple, cumulative::Tuple, tune::Bool, call::StepCall = AcrossBoundary())
+    select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo(), call)
+    refit_cells!(s)
     return nothing
 end
 
