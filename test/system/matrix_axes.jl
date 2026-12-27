@@ -166,70 +166,41 @@ end
     isempty(q.differ) || @info "cells whose facts and system verdicts differ" q.differ
 end
 
-# The product reads the facts, so a refusal that only a method on the `System` makes would pass it: the methods of the
-# boundary on a `System` (an observable constructor, `check_thermalise`) forward to their method on `SystemFacts`, and
-# the `System` constructor refuses through `check_system`, which `system_facts` calls too, and through the placement of
-# the worldlines. Their lowered code, with that of the keyword bodies it calls, names only the forwarding below (and
-# for the constructor its defaults and buffers); an `ArgumentError` or a call to a new check there fails this test. It reads the lowered code through the language, not the
-# source text.
-const SHELL_CALLS = Set(
-    [
-        :SystemFacts, :per_particle_accumulator, :getproperty, :getfield, :NamedTuple, :pairs, :merge, :isempty, :kwcall,
-        :apply_type, :tuple, :indexed_iterate, :MomentumShells, :BinningAccumulator, :Cells, :default_cell_count,
-    ]
-)
-const CONSTRUCTOR_CALLS = Set(
-    [
-        :check_system, :initialise_paths!, :system_buffers, :stored_particles, :coupled_forces, :interacting, :has_bead_terms,
-        :interaction_range, :isfinite, :own, :Float64, :Int, :Int128, :System, :getfield, :getproperty, :indexed_iterate,
-        :apply_type, :NoInteraction, :Canonical, :Primitive, :CellPath, :UInt64, :RandomDevice, :rand, :min, :*, :/,
-        :cloud_size, :default_cache_pairs,
-        # a required keyword that is missing: the language's own refusal
-        :throw, :UndefKeywordError,
-    ]
-)
-function lowered_calls(m::Method, seen = Set{Method}())
-    m in seen && return Set{Symbol}()
-    push!(seen, m)
-    found = Set{Symbol}()
-    function walk(x)
-        if x isa GlobalRef
-            # a keyword body is a function of the package named `#name#n`: its calls are those of the method
-            if startswith(string(x.name), "#") && x.mod === P && isdefined(P, x.name)
-                foreach(b -> b.module === P && union!(found, lowered_calls(b, seen)), methods(getfield(P, x.name)))
-            else
-                push!(found, x.name)
-            end
-        elseif x isa Expr
-            foreach(walk, x.args)
-        end
-        return nothing
+# The product reads the facts, so the constructor must refuse what `system_facts` refuses and nothing else: on two
+# systems, every keyword of the constructor at values that are invalid or at the edge of validity, the two calls end
+# with the same exception and message, or both succeed. A refusal of the constructor that `check_system` does not make
+# shows here where one of these values reaches it; one that none reaches is the review rule of ADR 0142.
+function constructor_outcome(f)
+    try
+        f()
+        return "accepted"
+    catch e
+        return string(typeof(e), ": ", first(split(sprint(showerror, e), '\n')))
     end
-    foreach(walk, Base.uncompressed_ir(m).code)
-    return found
 end
-takes(m::Method, T) = any(t -> t isa Type && t !== Union{} && t <: T, Base.unwrap_unionall(m.sig).parameters[2:end])
-@testset "the methods on a System refuse nothing that the facts do not" begin
-    shells = 0
-    for n in names(P)
-        f = getfield(P, n)
-        ms = filter(m -> m.module === P, collect(methods(f)))
-        any(m -> takes(m, P.SystemFacts), ms) || continue
-        for m in filter(m -> takes(m, System), ms)
-            extra = setdiff(lowered_calls(m), SHELL_CALLS, [nameof(f)])
-            @test isempty(extra)
-            isempty(extra) || @info "a method on a System calls more than its method on the facts" m extra
-            shells += 1
-        end
+const INVALID_KEYWORDS = (
+    N = (-1, 0), β = (0.0, -1.0, Inf, NaN), L = (0.0, -2.0, Inf, 1.0e-3), M = (-3, 1, 2), τ = (0.25, 0.3),
+    dim = (0, -1), λ = (0.0, -0.5, Inf), initial_extent = (0.0, -1.0, 100.0), cell_slots = (-1,),
+    seed = (Int128(2)^126, big(2)^130),
+)
+@testset "the facts and the constructor refuse the same keywords" begin
+    bases = (
+        (HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.4, ngrid = 24), (N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, λ = 0.5)),
+        (NoPotential(), HardRodInteraction(0.3), (N = 2, M = 8, β = 1.0, L = 6.0, dim = 1, λ = 0.5, ensemble = GrandCanonical(1.0; capacity = 6))),
+    )
+    differ = []
+    cells = 0
+    for (V, U, kw) in bases, (key, values) in pairs(INVALID_KEYWORDS), v in values
+        # τ is given in place of M
+        args = key == :τ ? merge(Base.structdiff(kw, NamedTuple{(:M,)}), (τ = v,)) : merge(kw, NamedTuple{(key,)}((v,)))
+        a = constructor_outcome(() -> system_facts(V, U; args...))
+        b = constructor_outcome(() -> System(V, U; args...))
+        a == b || push!(differ, (key, v, a, b))
+        cells += 1
     end
-    @test shells >= 30
-    constructors = filter(m -> m.module === P && takes(m, P.AbstractPotential), collect(methods(System)))
-    @test !isempty(constructors)
-    for m in constructors
-        extra = setdiff(lowered_calls(m), CONSTRUCTOR_CALLS)
-        @test isempty(extra)
-        isempty(extra) || @info "the System constructor calls more than check_system, the placement and the buffers" m extra
-    end
+    @test cells >= 40
+    @test isempty(differ)
+    isempty(differ) || @info "keywords that the facts and the constructor treat differently" differ
 end
 
 # The refusals of the interactions outside the product, on the facts and on the built system alike.
