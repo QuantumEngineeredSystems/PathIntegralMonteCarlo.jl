@@ -928,25 +928,6 @@ end
 @inline propagator_rmax(U::PairPotentialPropagator) = (U.rmax, U.rmax * U.rmax)
 @inline propagator_rmax(U::ContactPropagator) = (sqrt(U.grid.rmax2), U.grid.rmax2)
 
-# Whether the link (j, j′) of the pair (p, q) passes the antipode on an axis other than α: its relative displacement
-# D = Δp - Δq differs there from r′ - r of the minimum images by L. `link_geometry` reads such a link jointly, from
-# the end nearer contact with the other end at a distance of at least L - R > R, so its action is zero, and it stays
-# zero on the whole ray, which leaves the transverse coordinates unchanged: the link has no event (derivations §27,
-# "Images of a link"). Possible only for a range R > L/4, where both minimum images can lie inside the range on
-# opposite sides of the box.
-@inline function passes_antipode(s::System, p::Int, q::Int, j::Int, j′::Int, p′::Int, q′::Int, α::Int)
-    L, invL = s.L, inv(s.L)
-    crosses = false
-    @inbounds for d in 1:s.dim # bounds: s.dim == size(s.r, 1), j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
-        d == α && continue
-        D = min_image_inv(s.r[d, j′, p′] - s.r[d, j, p], L, invL) - min_image_inv(s.r[d, j′, q′] - s.r[d, j, q], L, invL)
-        r = min_image_inv(s.r[d, j, p] - s.r[d, j, q], L, invL)
-        r′ = min_image_inv(s.r[d, j′, p′] - s.r[d, j′, q′], L, invL)
-        crosses |= abs(D - (r′ - r)) > 0.5 * L
-    end
-    return crosses
-end
-
 @noinline function tabulated_propagator_event_distance(
         U, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64,
@@ -954,6 +935,7 @@ end
     R, R2 = propagator_rmax(U)
     a = U.grid.a
     L, invL = s.L, inv(s.L)
+    D_gate = 0.999 * (L - 2R)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -978,18 +960,30 @@ end
         end
         (rperp0_2 >= R2 || rperp1_2 >= R2) && continue
 
-        # Compute invariant relative link displacement D = Δa - Δb and dd = |D|².
+        # Compute invariant relative link displacement D = Δa - Δb and dd = |D|². A link that passes the antipode on an
+        # axis d other than α, where D differs from r′ - r of the minimum images by L, is read jointly by
+        # `link_geometry`, from the end nearer contact with the other end at a distance of at least L - R > R: its
+        # action is zero on the whole ray, which leaves the transverse coordinates unchanged, and it has no event
+        # (derivations §27, "Images of a link"). Both ends lie within R here, |r_d|, |r′_d| < R, so the link can
+        # pass the antipode on axis d only for |D_d| > L - 2R, and only then (with a margin for rounding, `D_gate`)
+        # are r_d and r′_d read.
         dd = 0.0
         D_α = 0.0
+        antipodal = false
         @inbounds for d in 1:s.dim # bounds: s.dim == size(s.r, 1), j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
             da = min_image_inv(s.r[d, j′, p′] - s.r[d, j, p], L, invL)
             db = min_image_inv(s.r[d, j′, q′] - s.r[d, j, q], L, invL)
             Dd = da - db
             dd += Dd * Dd
-            d == α && (D_α = dir * Dd)
+            if d == α
+                D_α = dir * Dd
+            elseif abs(Dd) >= D_gate
+                rd = min_image_inv(s.r[d, j, p] - s.r[d, j, q], L, invL)
+                rd′ = min_image_inv(s.r[d, j′, p′] - s.r[d, j′, q′], L, invL)
+                antipodal |= abs(Dd - (rd′ - rd)) > 0.5 * L
+            end
         end
-        # 0 until asked, then 1 for a link that passes the antipode on a transverse axis, 2 otherwise
-        transverse = 0
+        antipodal && continue
 
         # Since R < L/2 and s_best ≤ L/2, the active interval where BOTH |r_j(s)| ≤ R and
         # |r_{j+1}(s)| ≤ R lies around a single periodic image of contact: either the current
@@ -1002,12 +996,7 @@ end
             x1 = x0 + D_α
             s_enter, s_table, s_core = active_link_interval(x0, x1, rperp0_2, rperp1_2, a, R, Inf)
             s_exit = min(s_table, s_core)
-            active = s_enter < min(s_exit, s_best)
-            if active || s_core < s_best
-                transverse == 0 && (transverse = passes_antipode(s, p, q, j, j′, p′, q′, α) ? 1 : 2)
-                transverse == 1 && break
-            end
-            if active
+            if s_enter < min(s_exit, s_best)
                 seeded || (seed = pair_seed(k, p, q); seeded = true)
                 entered = s_enter > 0.0
                 exits = s_table < s_core && s_table < s_best
