@@ -51,7 +51,8 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   and that pools, stores, selects streams and batches with it: the sum of the numerators; the sum of the denominators; the
   centred first and second moments of the numerators along each axis of the histogram's shape, u_d = (i_d - (n_d + 1)/2)/n_d
   and u_d² less its mean over the axis; the alternating sum (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and
-  a pseudo-random sign per point (the parity of the bits of a multiplicative hash of k). The shape is an argument of the
+  a pseudo-random sign per point (the top bit of the SplitMix64 finalizer of k; the parity of the bits of k·C, a cheaper
+  hash, alternates on the first eight points and duplicated the alternating sum on small histograms). The shape is an argument of the
   constructor (`HistogramAccumulator(shape)`, `npoints` meaning `(npoints,)`), given by `Density`, `LocalWinding`,
   `GreensFunction` and `DensityITCF`; an axis of one point has no moments and its two series are not pushed. The writers of
   the points add the read sample to a spare column of the blocks (the 65th), so `add_numerator!` does nothing more and the
@@ -219,23 +220,25 @@ numbers below.
 
 **Projections of the whole sample (adopted).** The scripts of the review (`calibA.jl`, `calibB.jl`, `calibC.jl`, PR 409,
 with the cloud given its 64 × 64 shape) and `calib407.jl`, chains of 20000 samples, jobs `c2B_*_1227151808` to `_1815`,
-`c2A_1227151816_1477759`, `c2_407_1227151818_1477954`, `cC_1227150759_1462704`. `plateau` in percent, and the coverage of
+`c2A_1227151816_1477759`, `c2_407_1227151818_1477954`, `cC_1227150759_1462704`; calibB and calibA rerun at the final
+sign, jobs `c3B_*_12271557*` and `c3A_1227155723_1528866` (calibA bit-identical, calibB within 1 point except the
+exchange between points 1 and 2 at τ = 1000, R = 1: 19.8 % before the SplitMix64 sign, 13.4 % now). `plateau` in percent, and the coverage of
 mean ± error among the pools that pass ("none" when none passes); before: the first form, from the review.
 
 | series (calibB, 500 pools) | τ | R = 1 before | R = 1 now | R = 4 now | R = 16 now |
 |---|---|---|---|---|---|
-| shift of an 8-point profile | 100 | 98.6 at 0.55 | 0.0 | 97.6 at 0.72 | 96.6 at 0.73 |
-| shift of an 8-point profile | 1000 | | 0.0 | 0.0 | 29.6 at 0.64 |
-| width of an 8-point profile | 100, 1000 | | 0.0, 0.0 | 98.4 at 0.73, 0.0 | 96.6 at 0.73, 29.0 at 0.63 |
+| shift of an 8-point profile | 100 | 98.6 at 0.55 | 0.0 | 97.2 at 0.72 | 96.4 at 0.73 |
+| shift of an 8-point profile | 1000 | | 0.0 | 0.0 | 29.4 at 0.63 |
+| width of an 8-point profile | 100, 1000 | | 0.0, 0.0 | 98.4 at 0.73, 0.0 | 96.2 at 0.73, 28.2 at 0.64 |
 | cloud on 64 × 64 | 100, 1000 | 93.6 at 0.38 (τ = 1000) | 0.0, 0.0 | 0.0, 0.0 | 0.0, 0.0 |
 | denominator alone | 100, 1000 | 59 to 70 at 0.13 to 0.28 | 0.0, 0.0 | 97.8 at 0.66, 0.0 | 97.0 at 0.70, 19.6 at 0.63 |
-| shared transient, profile | 100 | | 0.0 | 14.2 at 0.01 | 0.0 |
+| shared transient, profile | 100 | | 0.0 | 13.4 at 0.00 | 0.0 |
 | shared transient, cloud | 100 | 9.6 (R = 16) | 0.0 | 0.0 | 0.0 |
 | shared transient, denominator | 100 | | 0.0 | 3.4 at 0.00 | 0.0 |
-| exchange between neighbours 12, 13 of 16 | 100 | | 89.0 at 0.66 | 96.2 at 0.72 | 97.0 at 0.70 |
-| exchange between neighbours 12, 13 of 16 | 1000 | | 32.2 at 0.35 | 83.8 at 0.60 | 82.0 at 0.69 |
-| exchange between points 1, 2 of 16 | 1000 | | 19.8 at 0.31 | 84.4 at 0.60 | 83.4 at 0.69 |
-| transient, neighbours 12, 13 | 100 | 65 (R = 4) | 68.8 at 0.15 | 60.6 at 0.01 | 0.0 |
+| exchange between neighbours 12, 13 of 16 | 100 | | 88.8 at 0.65 | 97.4 at 0.72 | 97.2 at 0.70 |
+| exchange between neighbours 12, 13 of 16 | 1000 | | 32.2 at 0.35 | 84.0 at 0.60 | 82.4 at 0.69 |
+| exchange between points 1, 2 of 16 | 1000 | | 13.4 at 0.31 | 83.2 at 0.60 | 83.8 at 0.69 |
+| transient, neighbours 12, 13 | 100 | 65 (R = 4) | 68.8 at 0.15 | 60.4 at 0.01 | 0.0 |
 
 | calibA (500 pools) | τ | R | histogram point | ratio point | jackknife f | derivative | binning |
 |---|---|---|---|---|---|---|---|
@@ -260,7 +263,7 @@ first form passed every run of n = 8 at a coverage of 0.07 to 0.46; the binning 
 What the tables say.
 
 - The R = 1 pass rate is that of the binning, 0 to 0.4 %, for every slow mode of the review except the two exchanges between
-  two points among 16 of unit noise at τ = 1000 (32 and 20 %, coverage 0.31 to 0.35): a mode of two points of opposite sign is
+  two points among 16 of unit noise at τ = 1000 (32 and 13 %, coverage 0.31 to 0.35): a mode of two points of opposite sign is
   orthogonal to the moments and reaches the alternating and signed sums diluted by the noise of all 16 points (14 % of their
   variance). **Limit**, kept with these numbers; the neighbour exchange passed 87 % before the alternating sum was added.
 - The cloud of four particles on 64 × 64 never passes at 20000 samples per chain, even at R = 16 with τ = 100, where the error
@@ -271,6 +274,17 @@ What the tables say.
 - **Limits.** The shared transient of the 16-point exchange at τ = 100 passes 61 % at R = 4 (binning of such a series about
   70 %, the drift test of 4 chains); the transient at τ = 10, R = 1 passes 39 % against 26 % for the binning; the derivative,
   a covariance, keeps the weaker power of the first table.
+
+Cost of the projections (job `bench2_1227155713_1527491`, one pinned core of one node, 11 alternating rounds against the
+base `872c4cd3`, warm `observe!` of every histogram observable of the workloads and `measure!` of `trap_N1_M10`; medians,
+quartiles of the per-round ratio, sign test): within 2 % for the Density workloads (-0.1 to +0.9 %), PermutationCycles
+(-1.1, +0.4 %), StructureFactor (+0.3 %), DensityITCF (+0.5 %), WindingNumber, ParameterDerivative (+0.6 %), the
+superfluid fractions and `measure!` (+1.2 %, quartiles +0.8 to +1.7 %); faster for PairCorrelation (-42 %) and PairDistance
+(-6.4 %, -1.4 %), whose folds are now inlined. **Over budget:** GreensFunction +21 % (12.6 to 15.3 ns), OneBodyDensityMatrix
++34 % (11.4 to 15.3 ns), RegionDensityMatrix +22 % (11.0 to 13.4 ns), p ≤ 0.012: in the closed worm these add one denominator
+and close the sample, and the pass over their points every S samples, about 2 ns a point and P/S ≤ 1 point a sample, is the
+whole difference. Their cost is that of a step's bookkeeping, not of a sweep; a stride of 4 S would bring it under 1 ns at
+the price of a floor of 800 S samples (issue 417).
 
 Cost: `push!` of a `BinningAccumulator`, cluster node, one job, six alternating rounds (job `b391_1227111810_1000296`): 8.99 ns
 before the first blocks were kept, 9.19 ns with them, 6.34 ns with them and inlined; `measure!` per step of the trap workload

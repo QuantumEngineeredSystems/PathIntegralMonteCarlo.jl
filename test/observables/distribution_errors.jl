@@ -8,7 +8,7 @@
 # chains with exact finite-M references. Errors that ignore the autocorrelation are too small,
 # and the same test rejects them.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, observe!, pool!
+using PathIntegralMonteCarlo: HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jackknife, observe!, pool!
 using LinearAlgebra: diag
 using Random: Xoshiro, randn, rand
 using SpecialFunctions: erf
@@ -125,6 +125,8 @@ end
         T = sum(lengths .* (means .- e.mean[i]) .^ 2)
         @test e.error[i] ≈ sqrt(T / (3 * N)) rtol = 1.0e-10
     end
+    # the jackknife of the ratios reads the same chain means, from the values of f without each chain
+    @test jackknife(R -> R, stuck).error ≈ e.error rtol = 1.0e-10
     # agreeing chains keep the blocked error where it is the larger, and pass
     agreeing = foldl(pool!, [run(20 + c, 4_000) for c in 2:8]; init = run(21, 4_000))
     a = estimate(agreeing)
@@ -152,6 +154,53 @@ end
     slow = estimate(shifted(40, 20_000; τ = 100.0))
     @test slow.slow_excess <= 2.5 && !slow.plateau
     @test estimate(shifted(41, 20_000)).plateau
+    # a slow mode that only one projection sees (exactly orthogonal to the others on 8 points): the first moment, or the
+    # alternating sum; one chain of τ = 300 fails the floor of that projection (none of 8 seeds passes, 7 and 8 of 8 do
+    # without it)
+    function moded(v, stream, n; τ = 300.0)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        a, x = 1 - 1 / τ, randn(rng)
+        for t in 1:n
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            foreach(i -> add_numerator!(h, i, 1.0 + randn(rng) + 0.5 * x * v[i]), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    for v in ([-48, -61, -19, -7, 18, 13, 49, 55] ./ 61, [-168, 323, -139, 77, -198, 205, -191, 91] ./ 323)
+        @test !any(seed -> estimate(moded(v, seed, 20_000)).plateau, 1:4)
+    end
+    # eight chains stuck at offsets of 12 standard errors along a direction that every projection is blind to: the F test of
+    # the scatter of the point means fails, where the blocks, added across the chains, and the drift tests see nothing
+    w = [0, -1, 2, 0, -2, 1, 0, 0]
+    function along(stream, offset)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        for t in 1:4_000
+            foreach(i -> add_numerator!(h, i, 1.0 + randn(rng) + offset * w[i]), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    apart = estimate(foldl(pool!, [along(50 + c, 0.1 * (c % 3 - 1)) for c in 2:8]; init = along(51, 0.0)))
+    @test apart.chains == 8 && apart.slow_excess > 2.5 && !apart.plateau
+    # probabilities normalised in every sample: their sum is 1 to rounding, a projection that does not fluctuate and is
+    # left out; scored, its rounding gives these two pools an infinite score
+    function normalised(stream)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        w = zeros(8)
+        for t in 1:5_000
+            w .= rand(rng, 8) .* 10.0^rand(rng, -3:3)
+            foreach(i -> add_numerator!(h, i, w[i] / sum(w)), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    for s in (10, 17)
+        @test estimate(foldl(pool!, [normalised(100s + c) for c in 2:4]; init = normalised(100s + 1))).plateau
+    end
     # a pool is one chain per stream, and pooling a stream twice is refused
     @test_throws ArgumentError pool!(agreeing, run(21, 100))
     # a state file holds the chains: the estimate read back is the same

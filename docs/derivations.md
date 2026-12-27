@@ -2560,11 +2560,11 @@ The scores of the P points with fluctuations of one histogram (or the elements o
 combine as √(z_max² - 2 ln P), the bound used for the short levels of the drift test.
 
 What the blocks cannot give, the drift test of each chain and a floor of effective samples, is
-read from nine scalar series, the projections y_t^{(q)} = Σ_k w_k^{(q)} a_{tk} (and Σ_j b_{tj} for the
+read from ten scalar series, the projections y_t^{(q)} = Σ_k w_k^{(q)} a_{tk} (and Σ_j b_{tj} for the
 denominators) of every S-th sample t of each chain, S = 64⌈P/64⌉, with the weights of point k at
 the grid position (i₁, i₂, i₃) of the histogram's shape: 1; the centred coordinate
 u_d = (i_d - (n_d + 1)/2)/n_d of each axis; v_d = u_d² - (n_d² - 1)/(12 n_d²), whose mean over the
-axis is zero; and a pseudo-random sign s_k. Each is linear in the sample, so a stationary
+axis is zero; the alternating sign (-1)^(i₁ + i₂ + i₃); and a pseudo-random sign s_k. Each is linear in the sample, so a stationary
 histogram gives stationary projections with every chain whole, and the tests of a scalar (drift
 test, scatter against the chains' own blocks, slow levels, floor on the effective samples of its
 blocked error) apply to each unchanged. A slow change Δ of the histogram moves projection q by
@@ -2572,9 +2572,10 @@ blocked error) apply to each unchanged. A slow change Δ of the histogram moves 
 total weight, a shift of its centre (Σ_k u_k Δ_k = N δx/n for N counts shifted by δx bins) and a
 change of its width move them by the full amount, wherever the profile lies and whatever its
 symmetry, where a combination of a few fixed points sees a change only at those points. The sum of
-the denominators sees a drift of the normalisation that leaves the numerators alone. The signed
-sum sees a change orthogonal to the low moments with a weight of size ‖Δ‖₂, against noise of size
-‖σ‖₂ over all points. A projection whose blocked error is below 10⁻¹⁰ of its mean does not
+the denominators sees a drift of the normalisation that leaves the numerators alone. The
+alternating sum sees a change of opposite sign on neighbouring points, which the moments, smooth
+over the grid, do not. The signed sum sees a change orthogonal to the low moments with a weight of
+size ‖Δ‖₂, against noise of size ‖σ‖₂ over all points. A projection whose blocked error is below 10⁻¹⁰ of its mean does not
 fluctuate (a total weight fixed by construction, or an axis of one point) and tells nothing; it is
 left out. The scores of the projections that fluctuate combine as those of the points, and every
 one of them must meet the floor.

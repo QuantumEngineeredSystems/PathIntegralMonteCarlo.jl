@@ -907,14 +907,20 @@ const MAX_POINTS = 10^6
 # from every `projection_stride`-th sample of each chain. The weights of point k at the grid position (i₁, i₂, i₃) of the
 # histogram's shape (n₁, n₂, n₃) are 1 for the numerators and, separately, for the denominators; the centred coordinate
 # u_d = (i_d - (n_d + 1)/2)/n_d of every axis; v_d = u_d² - (n_d² - 1)/(12 n_d²), the centred second moment; the
-# alternating sign (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and a pseudo-random sign s_k, the parity of
-# the bits of a multiplicative hash of k. An axis of length 1 has no moments, and its two projections are not read.
+# alternating sign (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and a pseudo-random sign s_k, the top bit
+# of the SplitMix64 finalizer of k, which is not alternating on any run of consecutive points (the parity of the bits of
+# a single product k·C is, on the first eight). An axis of length 1 has no moments, and its two projections are not read.
 const NPROJECTIONS = 10
 # The stride grows with the points, so that reading a sample costs a bounded time per sample whatever the shape.
 const PROJECTION_STRIDE = 64
 const PROJECTION_POINTS = 64
 projection_stride(P::Int) = PROJECTION_STRIDE * cld(P, PROJECTION_POINTS)
-@inline projection_sign(k::Int) = isodd(count_ones(UInt64(k) * 0x9e3779b97f4a7c15)) ? -1.0 : 1.0
+@inline function projection_sign(k::Int)
+    z = UInt64(k) * 0x9e3779b97f4a7c15
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return (z ⊻ (z >> 31)) >> 63 == 0 ? 1.0 : -1.0
+end
 
 """
     HistogramAccumulator(npoints; denominators = 1, stream = 0)
@@ -950,10 +956,11 @@ from where that chain stopped, and [`pool!`](@ref PathIntegralMonteCarlo.pool!) 
 that hold a chain of the same stream. The samples added by hand belong to the stream `stream`, 0 unless
 given.
 
-Every `S`-th sample of each chain, `S = 64⌈npoints/64⌉`, is also read whole, and nine weighted sums
+Every `S`-th sample of each chain, `S = 64⌈npoints/64⌉`, is also read whole, and ten weighted sums
 of it, its projections, are pushed to a [`BinningAccumulator`](@ref) each: the sum of the numerators,
 the sum of the denominators, the centred first and second moments of the numerators along each axis of
-the shape, and a sum with a pseudo-random sign per point. They are scalar series that a change of the
+the shape, a sum with signs alternating between neighbouring points, and a sum with a pseudo-random sign
+per point. They are scalar series that a change of the
 total weight, the position, the width or any other part of the shape moves, with the blocking and
 chain analysis of a scalar, from which `estimate` reads the drift test of the chains and the floor of
 effective samples (see `estimate`). Reading a sample costs a pass over the points per `S` samples.
@@ -1409,7 +1416,7 @@ have as many as blocks whatever R). The largest score z of a point over the P po
 fluctuations is reduced to √(z² - 2 ln P) (at least 0), a Bonferroni bound over the points, which
 share configurations and are positively dependent.
 
-The nine projections of the histogram (see [`HistogramAccumulator`](@ref)) are scalar series of every
+The ten projections of the histogram (see [`HistogramAccumulator`](@ref)) are scalar series of every
 `S`-th sample of each chain, the chains whole however many calls measured them, and their `estimate`s add
 what the blocks cannot give: the drift test of the first blocks of each chain at every level, the scatter
 of the chain means against the chains' own blocks, and the slow levels of the samples, below the block
