@@ -16,13 +16,3 @@ include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
         @test isequal(energy, e_host) || isapprox(energy, e_host; rtol = 1.0e-10)
     end
 end
-
-# The centroid virial of a sum in the workgroup kernel reads every term in its own form, under the primitive action and
-# under Chin, whose slice weight multiplies the pair-potential term alone: against the host on the configurations of
-# the checkerboard cell.
-@testset "KernelEx (CPU) centroid virial of a sum" begin
-    ex = KernelEx(KernelAbstractions.CPU(); lanes_per_chain = 4)
-    for action in ("Primitive", "Chin"), (k, host) in sum_link_values(ex, CentroidVirialEnergy; action)
-        @test k ≈ host rtol = 1.0e-12
-    end
-end

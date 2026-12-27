@@ -971,7 +971,7 @@ checkerboard_beads() = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps =
 # ---- observables on the executors -----------------------------------------------------------
 
 # The observable axis on the executors: every pair of an executor and an observable (the full product of the two axes,
-# 7 × 33 with an observable of the user's own), each on the first system of `OBSERVABLE_EXECUTOR_SYSTEMS` whose observable constructor accepts it (the
+# 6 × 33 with an observable of the user's own), each on the first system of `OBSERVABLE_EXECUTOR_SYSTEMS` whose observable constructor accepts it (the
 # sum in a trap for most, a pair potential alone in a free box for the winding, the pressure and the specific heat, the
 # grand canonical ensemble with the worm for the estimators of the number and of the G sector). The observables of one
 # executor and one system are measured in one call, so that a system and an executor compile once, and the order of the
