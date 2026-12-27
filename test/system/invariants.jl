@@ -76,6 +76,24 @@ end
     end
 end
 
+# A grand-canonical chain under the fourth-order actions whose particle number falls to one: the forces left by the
+# incremental updates of the particles that left are recomputed, so that the invariant holds (seed 33 reaches N = 1 at
+# step 23 and failed there while the residue of those updates stayed in the cache).
+@testset "force cache after the particle number falls to one" begin
+    for action in (TakahashiImada(), Chin())
+        s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 10.0, λ = 0.5, action, ensemble = GrandCanonical(0.0; capacity = 4), seed = 33)
+        moves = (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3))
+        holds, lowest = true, nparticles(s)
+        for _ in 1:30
+            thermalise!(s, moves; steps = 1)
+            lowest = min(lowest, nparticles(s))
+            holds &= PathIntegralMonteCarlo.check_invariants(s)
+        end
+        @test lowest == 1
+        @test holds
+    end
+end
+
 # The corpus promise of workloads.jl: every exported model type appears in a workload.
 @testset "Workloads cover every exported potential, interaction, action, move and measurement" begin
     exported(T) = Set(

@@ -51,9 +51,11 @@ end
                 A.name == "Primitive" ? @test(qm.pairs.cells > 0 && qm.pairs.scan == 0) : @test(qm.pairs.cells == 0 && qm.pairs.scan > 0)
             end
         else
-            # no cell list is built, so the scan answers every query; a sweep would show only that
+            # no cell list is built, so the scan answers every query; a sweep would show only that. The system is that of the
+            # first action the package builds it under (the coreless dipoles refuse `Primitive`, a row of `DECLARED_MOVES`)
             row = SCAN_ONLY[I.name]
-            s = system(I, ACTIONS[1], ENSEMBLES[1], "NoPotential"; N = 6, L = I.L, cell_path = CellPath.Cells, seed = 3)
+            A = first(A for A in ACTIONS if declared_row(DECLARED_MOVES, (I.name, "NoPotential", A.name, ENSEMBLES[1].name, "*")) === nothing)
+            s = system(I, A, ENSEMBLES[1], "NoPotential"; N = 6, L = I.L, cell_path = CellPath.Cells, seed = 3)
             @test !cells_ready(s)
             @test row.kind == :physical || row.issue > 0
         end

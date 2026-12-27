@@ -1880,6 +1880,16 @@ function relabel_last!(s::System, p::Int)
                 c.proposal_forces[d, j, last] = 0.0
             end
         end
+        # The incremental updates leave in the cached forces, and in the candidates of a staged proposal, the
+        # rounding of the pair terms that passed through them. With one particle left no pair term remains to bound
+        # it (`check_invariants`), so the candidates are dropped and the slices recomputed when next read, at the
+        # cost of one bead per slice.
+        if last <= 2
+            for j in 1:s.M
+                c.proposed[j] = false
+                c.stale[j] = true
+            end
+        end
     end
     return nothing
 end
@@ -2833,21 +2843,30 @@ function pair_action_swap_delta(s_a::System, s_b::System)
 end
 
 """
-    log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true) -> Float64
+    log_weight_ratio(s::System, τ_new::Real) -> Float64
 
 The importance log-weight ratio ln[W(X; τ_new) / W(X; τ)] of the configuration X of `s` at
 fixed bead count, for [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref), from
 the caches of `s`: the incremental form of `log_weight(s; τ = τ_new) - log_weight(s)`
 ([`log_weight`](@ref)), which it is checked against. It excludes the τ dependence of the
-worm constant of an open worm, and with `include_norm = false` the normalisation of the links.
+worm constant of an open worm.
 The pair action is evaluated at `τ_new` by the interaction of `s`, which is prepared for the
-τ of `s`: a tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator) and the
-like) does not apply at another τ, and this function does not refuse it, since it also runs inside device
-kernels where an error cannot be thrown. `anneal!` and `Tempering` refuse such tables before they call it
-(`prepare_interaction`); a direct call has to do the same. GPU-safe positional form:
-it fuses the kinetic and uncached pair-action loops into one geometry pass per pair.
+τ of `s`. A tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator),
+the table of a [`PairPotentialInteraction`](@ref)) holds one τ, so the ratio at another τ throws an
+`ArgumentError` (the check of `prepare_interaction`), as does a `τ_new` that is not positive and finite.
 """
-function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
+function log_weight_ratio(s::System, τ_new::Real)
+    τ = Float64(τ_new)
+    0 < τ < Inf || throw(ArgumentError("τ_new must be positive and finite, got $τ_new"))
+    τ == s.τ || prepare_interaction(s.interaction, s.dim, τ, s.λ, s.L)
+    return cached_log_weight_ratio(s, τ, true)
+end
+
+# The ratio of `log_weight_ratio` from the caches, without the checks of its boundary, so that it runs inside device
+# kernels; `anneal!` and `Tempering` make those checks for every τ of their schedule before they call it. With
+# `include_norm = false` it leaves out the normalisation of the links. It fuses the kinetic and uncached pair-action
+# loops into one geometry pass per pair.
+function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
     τ_old = s.τ
     τ_new == τ_old && return 0.0
     n = nparticles(s)

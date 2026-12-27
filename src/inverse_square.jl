@@ -326,8 +326,7 @@ end
 # (docs/derivations.md §19.1). The c derivative of A e^{z(1 - c)} Σ_ℓ w_ℓ Q_ℓ(c) Ĩ_νℓ(z) is
 # A e^{z(1 - c)} (Σ_ℓ w_ℓ Q′_ℓ(c) Ĩ_νℓ(z) - z Σ_ℓ w_ℓ Q_ℓ(c) Ĩ_νℓ(z)); Q′_ℓ follows the recurrences of Q_ℓ
 # differentiated. In one dimension the ratio does not depend on c.
-function inverse_square_ratio_gradient(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
-    γ = U.g / (2λ)
+function inverse_square_ratio_gradient(U::InverseSquarePropagator, γ::Float64, rr, rr′, dd, τ, λ)
     z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
     z > 0 || return 0.0, 0.0, 0.0
     if U.dim == 1
@@ -366,8 +365,10 @@ end
 # ∇ᵣu = A r + C r′ and ∇ᵣ′u = B r′ + C r with A = (z u_z - c u_c)/rr, B = (z u_z - c u_c)/rr′ and
 # C = u_c/√(rr rr′), u_z and u_c the logarithmic derivatives of ρ/ρ₀ in z at fixed c and in c at fixed z
 # (docs/derivations.md §19.1). 0 where the ratio is held at 1 (the action is constant there) or the link has zero weight.
-function pair_action_gradients(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
-    F, dF, dcF = inverse_square_ratio_gradient(U, rr, rr′, dd, τ, λ)
+pair_action_gradients(U::InverseSquarePropagator, rr, rr′, dd, τ, λ) = inverse_square_gradients(U, U.g / (2λ), rr, rr′, dd, τ, λ)
+
+function inverse_square_gradients(U::InverseSquarePropagator, γ::Float64, rr, rr′, dd, τ, λ)
+    F, dF, dcF = inverse_square_ratio_gradient(U, γ, rr, rr′, dd, τ, λ)
     0 < F < 1 || return 0.0, 0.0, 0.0
     z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
     c = clamp(1 - spread / z, -1.0, 1.0)
@@ -414,6 +415,8 @@ end
 has_parameter_derivative(::InverseSquarePropagator) = true
 has_pair_action_mixed_derivative(::InverseSquarePropagator) = true
 has_pair_virial_parameter_derivative(::InverseSquarePropagator) = true   # the link virial is 0 for every g
+has_pair_action_gradients_parameter_derivative(::InverseSquarePropagator) = true
+has_centroid_virial_parameter_derivative(::InverseSquarePropagator) = true
 
 # ∂_g ln F = ∂_g F/F, 0 where the ratio is held at 1 or the link has zero weight (as `pair_action`).
 function pair_action_parameter_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
@@ -431,4 +434,21 @@ function pair_action_mixed_derivative(U::InverseSquarePropagator, rr, rr′, dd,
     dgF, dgdF = inverse_square_coupling_slopes(U, rr, rr′, dd, τ, λ)
     z, _ = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
     return -(z / τ) * (dgdF / F - dF * dgF / F^2)
+end
+
+# ∂_g of the link coefficients (∂_τu, A, B, C) of the centroid virial: ∂_g ∂_τu is `pair_action_mixed_derivative`, and
+# ∂_g of the gradients the five-point central difference of `inverse_square_gradients` in γ = g/(2λ), with the step and
+# the error of `inverse_square_coupling_slopes` (10⁻¹¹ of the gradient for γ of order one).
+function pair_action_derivative_and_gradients_parameter_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    γ = U.g / (2λ)
+    h = INVERSE_SQUARE_COUPLING_STEP * γ
+    A₋₂, B₋₂, C₋₂ = inverse_square_gradients(U, γ - 2h, rr, rr′, dd, τ, λ)
+    A₋₁, B₋₁, C₋₁ = inverse_square_gradients(U, γ - h, rr, rr′, dd, τ, λ)
+    A₊₁, B₊₁, C₊₁ = inverse_square_gradients(U, γ + h, rr, rr′, dd, τ, λ)
+    A₊₂, B₊₂, C₊₂ = inverse_square_gradients(U, γ + 2h, rr, rr′, dd, τ, λ)
+    c = 1 / (12h * 2λ)     # ∂_g = ∂_γ/(2λ)
+    return (
+        pair_action_mixed_derivative(U, rr, rr′, dd, τ, λ),
+        c * (A₋₂ - 8A₋₁ + 8A₊₁ - A₊₂), c * (B₋₂ - 8B₋₁ + 8B₊₁ - B₊₂), c * (C₋₂ - 8C₋₁ + 8C₊₁ - C₊₂),
+    )
 end

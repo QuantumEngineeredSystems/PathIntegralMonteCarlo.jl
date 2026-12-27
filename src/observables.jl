@@ -772,11 +772,13 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead(
     return u + 0.5 * g * dRr
 end
 
+# `coefficients` gives (∂_τu, A, B, C) of the link; the parameter derivative of the term passes their derivatives
+# (`pair_action_derivative_and_gradients_parameter_derivative`).
 Base.@propagate_inbounds @inline function centroid_pair_virial_link(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-        L::Float64, invL::Float64, τ::Float64, λ::Float64,
-    )
+        L::Float64, invL::Float64, τ::Float64, λ::Float64, coefficients::F = pair_action_derivative_and_gradients,
+    ) where {F}
     if j < M
         j′, p′, q′ = j + 1, p, q
     else
@@ -848,7 +850,7 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
             r_dot_drp += r_d * drp_d
         end
     end
-    du_dτ, A, B, C = pair_action_derivative_and_gradients(U, rr_eff, rrp_eff, dd_eff, τ, λ)
+    du_dτ, A, B, C = coefficients(U, rr_eff, rrp_eff, dd_eff, τ, λ)
     grad_dot = A * r_dot_dr + B * rp_dot_drp + C * (rp_dot_dr + r_dot_drp)
     return -du_dτ - grad_dot / (2 * τ)
 end

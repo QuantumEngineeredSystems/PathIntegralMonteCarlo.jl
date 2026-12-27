@@ -690,6 +690,10 @@ function add_centroid_pair_virial_derivatives(s::System, delta::AbstractArray{Fl
             acc += centroid_pair_virial_link(U_base, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ)
         end
         total += factor * acc
+    elseif has_pair_action_gradients_parameter_derivative(U)
+        @inbounds for j in 1:M # bounds: delta checked above; s.r, s.next by System shape invariant
+            total += centroid_pair_virial_link(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, pair_action_derivative_and_gradients_parameter_derivative)
+        end
     else
         @inbounds for j in 1:M # bounds: delta checked above; s.r by System shape invariant
             total += slice_position_weight(s, j) * centroid_pair_virial_bead_derivative(U, s.r, delta, p, q, j, dim, L, invL, τ, λ)

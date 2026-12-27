@@ -20,7 +20,7 @@ using EnumX: @enumx
 using LinearAlgebra: I, Symmetric, eigen, eigvals
 using QuadGK: quadgk
 using Random: Random, AbstractRNG, RandomDevice, Xoshiro
-using SpecialFunctions: besselj0, bessely0
+using SpecialFunctions: besselj0, besselj1, bessely0, bessely1
 
 export System, nparticles, nslices, positions, permutation, timestep, rng_seed, Sector, sector
 export worm_head, worm_tail, worm_gap
