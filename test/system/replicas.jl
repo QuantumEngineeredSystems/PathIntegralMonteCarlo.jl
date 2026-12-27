@@ -213,6 +213,55 @@ end
     @test isequal(estimate(one[1]), estimate(three[1]))
 end
 
+# An observable of a histogram and then an accumulator, as `pool!` walks it field by field.
+struct HistogramThenSeries{H, B}
+    histogram::H
+    series::B
+end
+
+# A refused `pool!` or `pool_state!` leaves `dest` as it was: every field of every observable is checked before any is pooled.
+@testset "A refused pool changes nothing" begin
+    function series(stream, n)
+        acc, rng = BinningAccumulator(; stream), Xoshiro(stream)
+        foreach(_ -> push!(acc, randn(rng)), 1:n)
+        return acc
+    end
+    function histogram(seed, n)
+        h, rng = HistogramAccumulator(3), Xoshiro(seed)
+        for _ in 1:n
+            add_numerator!(h, rand(rng, 1:3), 1.0)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    observed(o::BinningAccumulator) = (estimate(o), length(o), replica_error(o))
+    observed(o::HistogramThenSeries) = (estimate(o.histogram), length(o.histogram), estimate(o.series), length(o.series))
+    snapshot(dest) = map(observed, dest)
+    # a tuple of two observables, only the second of which holds a stream of `dest`
+    dest = (pool!(series(1, 500), series(2, 400)), pool!(series(3, 500), series(4, 300)))
+    src = (series(5, 200), series(4, 200))
+    before = snapshot(dest)
+    @test_throws ArgumentError pool!(dest, src)
+    @test isequal(snapshot(dest), before)
+    # and through a state file
+    mktempdir() do dir
+        path = joinpath(dir, "src.bin")
+        save_state(path, src)
+        @test_throws ArgumentError pool_state!(dest, path)
+        @test isequal(snapshot(dest), before)
+    end
+    # a histogram before the accumulator that clashes
+    held = (HistogramThenSeries(histogram(1, 300), pool!(series(6, 400), series(7, 400))),)
+    clash = (HistogramThenSeries(histogram(2, 300), series(7, 100)),)
+    before = snapshot(held)
+    @test_throws ArgumentError pool!(held, clash)
+    @test isequal(snapshot(held), before)
+    # without the clash both fields are pooled
+    pool!(held, (HistogramThenSeries(histogram(3, 300), series(8, 100)),))
+    @test length(held[1].histogram) == 600 && length(held[1].series) == 900
+end
+
 # A chain is told by its stream, not by its place: the batches of a further `offset` are new chains in whatever order they
 # come, the same replicas measured twice are one set of chains, and a system measured into a pool is a chain of its own.
 @testset "A chain is told by its stream" begin
