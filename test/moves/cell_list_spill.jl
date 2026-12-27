@@ -56,6 +56,7 @@ const CHAINS = 8
     ref = reduce(vcat, [permutedims(first(chunked_run(make(300 + k, 0), ref_moves; chunks = 75, steps = 200))) for k in 1:CHAINS])
     # the event chain costs ten times a Displace sweep: it runs 60 steps per call against 200 of the Displace chain
     for (moves, steps) in (((EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 2)), 60), (ref_moves, 200))
+        near_scans = 0
         runs = map(1:CHAINS) do k
             tight = make(400 + k, 3)
             @test cells_ready(tight)
@@ -63,12 +64,16 @@ const CHAINS = 8
             @test closest >= 0.3   # the hard core was never overlapped
             @test PathIntegralMonteCarlo.check_invariants(tight)
             # the pinned cells answered while every worldline fitted, and the scan answered the rest, so the
-            # chain spilled; the event chain reads the slabs, Displace the near lists
+            # chain spilled; the event chain reads the slabs, Displace the near lists. The near lists of an
+            # event chain are read by its Reshape alone, in the few steps between a spill and the refit, so
+            # their scans are counted over all chains.
             q = query_paths(tight)
-            @test q.near.cells > 0 && q.near.scan > 0
-            moves[1] isa EventChainDisplace && @test q.slab.cells > 0 && q.slab.scan > 0
+            near_scans += q.near.scan
+            @test q.near.cells > 0
+            moves[1] isa EventChainDisplace ? (@test q.slab.cells > 0 && q.slab.scan > 0) : (@test q.near.scan > 0)
             return permutedims(means)
         end
+        @test near_scans > 0
         @test vanishes(ref .- reduce(vcat, runs); nσ = 3.5)
     end
 end

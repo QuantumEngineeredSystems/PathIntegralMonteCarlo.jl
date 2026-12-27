@@ -4272,10 +4272,76 @@ When `CellList` is active, partner search sweeps cell slabs along v within the t
 interaction tube and stops as soon as the next slab's minimum possible longitudinal approach
 exceeds the current earliest event s*.
 
-**Validated by** `test/moves/event_chain_table_boundary.jl` (first-event survival of
+### Budgets keyed by candidate
+
+The first event of a segment is s* = min over the candidates q (and the members p of the active
+cycle, the links j, the terms of a sum) of the first event s_f of each factor f, with independent
+Exp(1) budgets; the minimum of independent first events of the factors is the first event of
+their product, which is what global balance needs (factorised Metropolis filter, above). Nothing
+in this argument fixes where the budgets come from, only that they are independent of each other
+and of the past. Drawn in sequence from one generator, the budget of a factor depends on how many
+draws the candidates visited before it consumed, which depends on the order of the visit and on
+the horizon s_best at which earlier candidates stopped (the slab walk stops early, the scan does
+not, a lane of a kernel has its own order). Each path is then a valid chain, but a different one.
+
+Every segment therefore draws one 64-bit key k from the generator of the system. Write
+g(x, i) = mix64(x + γ i) for draw i ≥ 1 of the SplitMix64 stream of the seed x, itself a seed. Term t
+of a sum has the key g(k, t), the pair (p, q) the seed σ = g(g(k_t, p), q), a link j whose event is an
+exact inversion the single budget -ln(1 - U(g(σ, j))), and the draws of the thinning on link j and
+periodic image i ∈ {0, 1} are the stream of the seed g(σ, 2(j - 1) + i + 1), one index per draw.
+Every index is a small consecutive integer, so no particle number, slice count, term count or draw
+count can overflow a field of the index; two streams share a draw only if two of the 64-bit seeds,
+each the output of a mix, differ by γ times the difference of two indices in use, a chance of order
+(draws per segment)² 2⁻⁶⁴. The draws are then independent uniforms to the quality of SplitMix64, and
+a fresh key per segment makes them independent of every earlier segment: the joint law of the
+budgets is the one the balance argument assumes. What changes is that the draws of a factor no longer
+depend on any other factor. The seed of a pair is computed at its first link that can have an event,
+and the draw of a link is skipped where it cannot have one (out of range, or a harmonic or tabulated
+link whose energy only falls on the ray): such a link has no event whatever its budget, so skipping
+its draw changes no event.
+
+The horizon must not change the event of a factor either. A factor is searched up to the current
+s_best only, and its answer must be the same for every horizon h at which its event lies before h:
+s_f(h) = s_f(∞) if s_f(∞) < h and s_f(h) ≥ h otherwise. Then the minimum over the candidates, and the
+candidate that attains it, are the same in any order and with any early stop that only skips
+candidates whose events cannot lie before s_best. The exact inversions satisfy this directly:
+the root of ∫ max(0, E') ds = ΔE does not depend on where the search ends, provided the bracket of
+the Newton-bisection of the Aziz action is the whole monotone piece [lo, i_hi], not the piece cut at
+the horizon. The thinning of the tables walks the active interval [s_in, s_out] of the link with
+steps Δs and bounds M_local computed from s_out, never from the horizon, and the horizon only ends
+the walk: a candidate point beyond h is no event before h, and a bound over a step that reaches
+beyond h is still a bound over the part before it, so the thinning stays exact. The sequence of
+candidate points and their acceptances is thus the same for every horizon up to h. The exit jump
+at s_out is tested only when s_out < h. The exact inversions first compare the rise of the energy on a
+piece with the budget; for a horizon within the precision of the root (the rounding of the energy over
+its slope, up to 10⁻⁹ where the Aziz action is flat) that comparison can round either way, so the
+identity holds for every horizon beyond s_f by more than that precision, and an event of another
+candidate that close to s_f is a tie in floating point: the paths may then part, each a valid chain.
+
+Consequences: the slab walk and the scan find the same event and partner, so the chain does not
+depend on the path of the cell queries, while the early stop of the slab walk at the shrinking
+horizon stays. The lanes of the workgroup kernel draw the same budgets and find the same partner,
+but the kernel evaluates `exp` and `log` with the library of its device (on the PoCL backend of
+`KernelAbstractions.CPU()` about one value in ten differs from Julia's in the last bit), so a kernel
+chain agrees with the host chain to rounding and parts from it over tens of steps, each a valid
+chain. Ties between candidates
+(equal s_f) have probability zero except for equal deterministic contact distances, which a
+continuous configuration does not produce.
+
+**Validated by** `test/moves/cell_path_pinned.jl` (the event chain is the same chain bit for bit on
+the pinned cells, the scan and the cost decision, for both tables and a sum of two),
+`test/moves/event_chain_horizon.jl` (the event of a pair is the same for every horizon beyond it, for
+the tables, the primitive Aziz action, the harmonic links and a sum; the joint survival of the events
+of one particle against two partners is the product of their survivals),
+`test/gpu/event_chain_workgroup.jl` and `test/gpu/event_chain_workgroup_bulk.jl` (four lanes per chain
+follow the chain of the host loop to rounding over a short horizon, and have its stationary averages
+over long runs), `test/moves/cell_path_stationarity.jl` (two bosons on a ring with the table of a compact bump on the
+pinned cells, 16 chains with and 16 without spilled worldlines, against the exact finite-M energy and
+exchange probability of a transfer matrix converged far below the errors), `test/moves/event_chain_table_boundary.jl` (first-event survival of
 `pair_event_distance` against the exact survival, with the jumps at the entry and the exit,
 for a repulsive and an attractive `PairPotentialPropagator`, `ContactPropagator`, and the
-hard-cut `AzizPotential` on both sides of r_min, and a sampled 2D well against the exact
+hard-cut `AzizPotential` on both sides of r_min and on a link that wraps with an event on both of its
+pieces, and a sampled 2D well against the exact
 finite-M mean square separation from the angular-momentum decomposition), `test/moves/event_chain.jl`
 and `test/quality/inference.jl`: exact finite-M
 stationarity with `EventChainDisplace` dominating the chain against `Displace` on 2D/3D

@@ -164,6 +164,28 @@ end
 
 @inline uniform(r::PhiloxStream) = first(draw_uniform(r))
 
+# SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): draw n ≥ 1 of the stream of seed x is mix64(x + γ n), so any
+# draw is reached directly from the seed and its index. A mix costs two 64-bit multiplications against the twenty
+# 32-bit ones of a Philox block, for the loops whose draws cost as much as the work between them (the event chain).
+const SPLITMIX_GAMMA = 0x9e3779b97f4a7c15
+
+@inline function mix64(z::UInt64)
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return z ⊻ (z >> 31)
+end
+
+# An immutable SplitMix64 stream: the seed and the index of the last draw.
+struct SplitMixStream
+    seed::UInt64
+    counter::UInt64
+end
+
+@inline function draw_uniform(s::SplitMixStream)
+    n = s.counter + UInt64(1)
+    return unit_interval(mix64(s.seed + SPLITMIX_GAMMA * n)), SplitMixStream(s.seed, n)
+end
+
 # 256-layer Marsaglia-Tsang ziggurat tables for standard normal deviates in Float64.
 # 98.9 % of draws take one Philox block, one table lookup and one multiply with no
 # transcendental function, so they are bit-identical across CPU and GPU backends.

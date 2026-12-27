@@ -9,10 +9,10 @@ using PathIntegralMonteCarlo, Test, KernelAbstractions
 using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
 
-@testset "workgroup kernel with bounds checks: $name" for (name, make_system, moves, exact) in (
-        ("OpenClose", worm(), s -> (OpenClose(2), Reshape(2)), true),
-        ("AdvanceRecede", worm(), s -> (AdvanceRecede(2), OpenClose(2)), true),
-        ("Swap", worm(), s -> (Swap(2), OpenClose(2), AdvanceRecede(2)), true),
+@testset "workgroup kernel with bounds checks: $name" for (name, make_system, moves) in (
+        ("OpenClose", worm(), s -> (OpenClose(2), Reshape(2))),
+        ("AdvanceRecede", worm(), s -> (AdvanceRecede(2), OpenClose(2))),
+        ("Swap", worm(), s -> (Swap(2), OpenClose(2), AdvanceRecede(2))),
     )
-    @test agrees_with_host(make_system, moves; lanes_per_chain = 4, exact)
+    @test agrees_with_host(make_system, moves; lanes_per_chain = 4)
 end

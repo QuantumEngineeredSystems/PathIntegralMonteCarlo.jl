@@ -26,7 +26,11 @@ Global balance holds identically without discretization error (`docs/derivations
 analytically monotone / quadratic pair potentials use exact inversion, and tabulated pair
 propagators use exact hard-core collision bounds, exact boundary-jump accounting, and
 Lewis-Shedler thinning with rigorous local derivative bounds. When `CellList` is active,
-partner search traverses cell slabs along σ e_α with early termination.
+partner search traverses cell slabs along σ e_α with early termination. The budgets of a pair
+are keyed by the pair (ADR 0153), so the chain is the same whichever path the partner search
+takes (cells or scan), bit for bit. The lanes of a kernel draw the same budgets and find the same
+partner, but evaluate `exp` and `log` with the library of the device, so a kernel chain follows
+the host chain to rounding and parts from it over tens of steps.
 """
 struct EventChainDisplace{S <: MoveStats} <: AbstractMove
     chain_length::Float64
@@ -81,11 +85,40 @@ end
 # ---------------------------------------------------------------------------------------------
 # Helper primitives (zero allocations, no @fastmath)
 
-# Strict positive uniform draw in (0, 1], so -log(u) is always finite and non-negative.
-@inline function exp_budget(rng)
-    u = 1.0 - uniform(rng)
-    return -log(u)
+# An Exp(1) budget from a uniform in (0, 1], so -log(u) is always finite and non-negative, and the stream after it.
+@inline function exp_budget(st)
+    u, st = draw_uniform(st)
+    return -log(1.0 - u), st
 end
+
+# The budgets of the event chain are keyed by candidate (docs/derivations.md §27, ADR 0153). Every event segment
+# draws one 64-bit key from the generator of the system. Each level below takes draw i of the SplitMix64 stream of
+# the seed above it, mix64(seed + γ i), as a seed of its own, so every index is a small consecutive integer and
+# no two streams differ by a structured offset: term t of a sum takes draw t of the key, the pair (p, q) draw q of
+# draw p of that, a link j whose event is an exact inversion takes draw j of the pair as its single budget, and
+# the draws of link j and periodic image `image` (0 or 1) of a table are the stream of the seed at draw
+# 2(j - 1) + image + 1 of the pair. The event of a pair is then a function of the key and the pair alone, not of
+# the candidates visited before it, so the slab walk with its shrinking horizon and the scan find the same first
+# event (the lanes of a kernel too, to the rounding of the device's `exp` and `log`); the draws are taken only
+# where a link can have an event.
+struct EventKey
+    key::UInt64
+end
+
+# Draw i ≥ 1 of the SplitMix64 stream of `seed`, a seed in its own right.
+@inline splitmix_draw(seed::UInt64, i::Integer) = mix64(seed + SPLITMIX_GAMMA * UInt64(i))
+
+# The key of term `t` of a sum.
+@inline term_key(k::EventKey, t::Int) = EventKey(splitmix_draw(k.key, t))
+
+# The seed of the draws of the pair (p, q).
+@inline pair_seed(k::EventKey, p::Int, q::Int) = splitmix_draw(splitmix_draw(k.key, p), q)
+
+# The stream of the draws on link `j` and periodic image `image` of the pair of seed `seed`.
+@inline link_stream(seed::UInt64, j::Int, image::Int) = SplitMixStream(splitmix_draw(seed, 2 * (j - 1) + image + 1), UInt64(0))
+
+# The single budget of link `j` of the pair of seed `seed`, for a link whose event is an exact inversion.
+@inline link_budget(seed::UInt64, j::Int) = -log(1.0 - unit_interval(splitmix_draw(seed, j)))
 
 # Random integer in 1:n drawn from `uniform(rng)` (trim-safe and GPU-compatible).
 @inline function ec_rand_int(rng, n::Int)
@@ -135,44 +168,49 @@ end
 # Exact event solvers by interaction type
 
 """
-    pair_event_distance(U, sys, p, q, α, dir, s_max, rng, scale) -> Float64
+    pair_event_distance(U, sys, p, q, α, dir, s_max, key::UInt64, scale) -> Float64
 
 Displacement `d` along the axis `α` in direction `dir` (`±1.0`) at which the first event between the
 worldlines of `p` and `q` occurs when `p` is moved rigidly and `q` is held. The result is `d < s_max` when an
 event occurs before `s_max`, and a value `≥ s_max` (`s_max` or `Inf`) when none does. With `E_j(d) = -pair_action`
 of link `j` at displacement `d` and `scale` multiplying every energy, the survival `P(distance > d)` is
 `exp(-scale Σ_j V_j(d))` with `V_j` the positive variation of `E_j` on `[0, d]`, jumps included: a jump of `E_j`
-by `ΔE` is an event with probability `1 - exp(-max(0, ΔE))`. The budgets are drawn from `rng`.
+by `ΔE` is an event with probability `1 - exp(-max(0, ΔE))`. The budgets are a function of `key`, `p`, `q` and
+the link alone, so for two horizons `s_max′ < s_max` the event found under `s_max′` is the one found under
+`s_max` whenever it lies before `s_max′`: the result does not depend on the order in which the event chain
+visits the candidates. Independent keys give independent distances.
 """
-function pair_event_distance(U::AbstractInteraction, sys::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, rng, scale::Float64)
-    return pair_event_distance(U, sys, p, q, α, dir, s_max, rng, scale, ec_context(U))
+function pair_event_distance(U::AbstractInteraction, sys::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, key::UInt64, scale::Float64)
+    return pair_event_distance(U, sys, p, q, α, dir, s_max, EventKey(key), scale, ec_context(U))
 end
 
-pair_event_distance(::NoInteraction, ::System, ::Int, ::Int, ::Int, ::Float64, ::Float64, ::Any, ::Float64, ::Tuple{Float64, Float64}) = Inf
+pair_event_distance(::NoInteraction, ::System, ::Int, ::Int, ::Int, ::Float64, ::Float64, ::EventKey, ::Float64, ::Tuple{Float64, Float64}) = Inf
 
 # ScaledInteraction: scales all energies and event rates by `U.scale`.
 @inline function pair_event_distance(
-        U::ScaledInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ctx::Tuple{Float64, Float64},
+        U::ScaledInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx,
     )
     eff_scale = scale * U.scale
     eff_scale == 0.0 && return s_max
-    return pair_event_distance(U.interaction, s, p, q, α, dir, s_max, rng, eff_scale, ctx)
+    return pair_event_distance(U.interaction, s, p, q, α, dir, s_max, k, eff_scale, ctx)
 end
 
 # InteractionSum: the weight of a sum is the product of the factors of its terms, so the events are those of the
 # factors of every term, each with its own budget, and the first of all of them is the event of the sum (the
 # minimum of independent exponential budgets is the first event of the product). Each term gets the distance
-# found so far as its upper limit, which only shortens the search.
+# found so far as its upper limit, which only shortens the search, and budgets of its own (`term_key`).
 function pair_event_distance(
-        S::InteractionSum, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ctx::Tuple,
+        S::InteractionSum, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple,
     )
-    return first_term_event(S.terms, ctx, s, p, q, α, dir, s_max, rng, scale)
+    return first_term_event(S.terms, ctx, s, p, q, α, dir, s_max, k, 1, scale)
 end
 
-@inline first_term_event(::Tuple{}, ::Tuple{}, ::System, ::Int, ::Int, ::Int, ::Float64, s_best::Float64, rng, ::Float64) = s_best
-@inline function first_term_event(terms::Tuple, ctx::Tuple, s::System, p::Int, q::Int, α::Int, dir::Float64, s_best::Float64, rng, scale::Float64)
-    d = pair_event_distance(first(terms), s, p, q, α, dir, s_best, rng, scale, first(ctx))
-    return first_term_event(Base.tail(terms), Base.tail(ctx), s, p, q, α, dir, ifelse(d < s_best, d, s_best), rng, scale)
+@inline first_term_event(::Tuple{}, ::Tuple{}, ::System, ::Int, ::Int, ::Int, ::Float64, s_best::Float64, ::EventKey, ::Int, ::Float64) = s_best
+@inline function first_term_event(
+        terms::Tuple, ctx::Tuple, s::System, p::Int, q::Int, α::Int, dir::Float64, s_best::Float64, k::EventKey, t::Int, scale::Float64,
+    )
+    d = pair_event_distance(first(terms), s, p, q, α, dir, s_best, term_key(k, t), scale, first(ctx))
+    return first_term_event(Base.tail(terms), Base.tail(ctx), s, p, q, α, dir, ifelse(d < s_best, d, s_best), k, t + 1, scale)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -182,17 +220,21 @@ end
 # E_{pq}(s) = Σ_{j=1}^M (τ κ / 2) (r_{⊥,j}² + x_j(s)²).
 
 function pair_event_distance(
-        U::HarmonicInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ::Tuple{Float64, Float64},
+        U::HarmonicInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
     )
     c = 0.5 * s.τ * U.κ * scale
     c == 0.0 && return Inf
     L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
     s_best = s_max
+    seed, seeded = UInt64(0), false
     for j in 1:s.M
         x0, _ = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
-        ΔE = exp_budget(rng)
-        # Split [0, s_best] at the single periodic wrap x = +L/2 (if any, since s_best ≤ L/2).
+        # Split [0, s_best] at the single periodic wrap x = +L/2 (if any, since s_best ≤ L/2). The budget is drawn
+        # only for a link whose energy rises somewhere on the ray: E = c x² rises on x > 0 for c > 0 (x < 0 for c < 0).
         s_wrap = halfL - x0
+        (s_wrap >= s_best && (c > 0.0 ? x0 + s_best <= 0.0 : x0 >= 0.0)) && continue
+        seeded || (seed = pair_seed(k, p, q); seeded = true)
+        ΔE = link_budget(seed, j)
         if s_wrap < s_best
             # Segment 1: s ∈ [0, s_wrap], x ∈ [x0, halfL]
             s_ev, ΔE = harmonic_segment_event(c, 0.0, x0, halfL, ΔE)
@@ -246,12 +288,13 @@ end
 # E_{pq,j}(s) = -ln(1 - exp(-w(s))),  w(s) = (|x_j(s)| - a)(|x_{j+1}(s)| - a) / σ.
 
 function pair_event_distance(
-        U::HardRodInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ::Tuple{Float64, Float64},
+        U::HardRodInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
     )
     a = U.a
     σ = 2 * s.λ * s.τ
     L, invL = s.L, inv(s.L)
     s_best = s_max
+    seed = pair_seed(k, p, q)
     for j in 1:s.M
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
@@ -273,15 +316,16 @@ function pair_event_distance(
         end
         # In 1D, moving in +s approaches the hard core at x = -a from below (x < -a) or wraps
         # around the ring to approach x = L - a from below (x > a).
-        s_ev = hard_rod_link_event(x0, x1, a, σ, L, s_best, scale, rng)
+        s_ev = hard_rod_link_event(x0, x1, a, σ, L, s_best, scale, link_budget(seed, j))
         s_ev < s_best && (s_best = s_ev)
     end
     return s_best
 end
 
-# Exact event distance for one 1D hard-rod link starting at (x0, x1) with x(s) = x0 + s, x'(s) = x1 + s.
+# Exact event distance for one 1D hard-rod link starting at (x0, x1) with x(s) = x0 + s, x'(s) = x1 + s, for the
+# Exp(1) budget `budget`.
 function hard_rod_link_event(
-        x0::Float64, x1::Float64, a::Float64, σ::Float64, L::Float64, s_max::Float64, scale::Float64, rng,
+        x0::Float64, x1::Float64, a::Float64, σ::Float64, L::Float64, s_max::Float64, scale::Float64, budget::Float64,
     )
     # Two rods on a ring of length L cannot cross: as x increases, the nearest core ahead is
     # at -a (when x0, x1 < -a) or at L - a (when x0, x1 > a).
@@ -304,7 +348,7 @@ function hard_rod_link_event(
     # (|x| = L/2), where exp(-(L/2 - a)^2 / σ) < e^-16 (L - 2a ≥ 8√σ); using the exact wall
     # ahead gives exact inversion on the active approaching branch.
     w0 = u0 * u1 / σ
-    ΔE = exp_budget(rng) / scale
+    ΔE = budget / scale
     # Solve -ln(1 - exp(-w*)) = -ln(1 - exp(-w0)) + ΔE
     # => 1 - exp(-w*) = (1 - exp(-w0)) * exp(-ΔE)
     # => exp(-w*) = 1 - (1 - exp(-w0)) * exp(-ΔE) = exp(-w0) * exp(-ΔE) + (1 - exp(-ΔE))
@@ -405,7 +449,9 @@ end
     return 0.5 * (a + b)
 end
 
-# Process one strictly increasing interval [i_lo, i_hi] clipped to [x_a, x_b] along a linear segment.
+# Process one strictly increasing interval [i_lo, i_hi] clipped to [x_a, x_b] along a linear segment. The root
+# is bracketed on [lo, i_hi], not on the clipped [lo, hi]: x_b is the horizon of the search, and the event
+# found must not depend on it when it lies before it (the root is unique on the monotone interval).
 @inline function prim_increasing_interval(
         U::PrimitivePairInteraction, rperp2::Float64, s_a::Float64, x_a::Float64, x_b::Float64,
         i_lo::Float64, i_hi::Float64, ΔE::Float64, τ_scale::Float64,
@@ -418,7 +464,7 @@ end
     dE_seg = E_hi - E_lo
     dE_seg <= 0.0 && return Inf, ΔE
     if ΔE <= dE_seg
-        x_star = invert_monotone_prim(U, rperp2, lo, hi, E_lo + ΔE, τ_scale)
+        x_star = invert_monotone_prim(U, rperp2, lo, i_hi, E_lo + ΔE, τ_scale)
         return s_a + (x_star - x_a), 0.0
     end
     return Inf, ΔE - dE_seg
@@ -472,7 +518,7 @@ end
 
 function pair_event_distance(
         U::PrimitivePairInteraction{AzizPotential}, s::System, p::Int, q::Int,
-        α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ctx::Tuple{Float64, Float64},
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple{Float64, Float64},
     )
     τ_scale = s.τ * scale
     τ_scale == 0.0 && return Inf
@@ -480,20 +526,20 @@ function pair_event_distance(
     rmin, v_cut = ctx
     L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
     s_best = s_max
+    seed, seeded = UInt64(0), false
     for j in 1:s.M
         x0, rperp2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         rperp2 >= rmax2 && continue
-        h_max = sqrt(rmax2 - rperp2)
         s_wrap = halfL - x0
+        # the pair seed is computed at the first link within range; nearly every such link rises somewhere on the
+        # ray (the tail when receding, the wall when approaching), so its budget is drawn without a test
+        seeded || (seed = pair_seed(k, p, q); seeded = true)
+        ΔE = link_budget(seed, j)
         if s_wrap >= s_best
-            (x0 >= h_max || x0 + s_best <= -h_max) && continue
-            ΔE = exp_budget(rng)
             s_ev, _ = prim_aziz_segment_event(U, rperp2, rmin, 0.0, x0, x0 + s_best, ΔE, τ_scale, v_cut)
             s_ev < s_best && (s_best = s_ev)
         else
             x_end = -halfL + (s_best - s_wrap)
-            (x0 >= h_max && x_end <= -h_max) && continue
-            ΔE = exp_budget(rng)
             s_ev, ΔE = prim_aziz_segment_event(U, rperp2, rmin, 0.0, x0, halfL, ΔE, τ_scale, v_cut)
             if s_ev < s_best
                 s_best = s_ev
@@ -684,12 +730,15 @@ end
     return bound
 end
 
-# Exact Lewis-Shedler thinning on an active interval [s_a, s_b] where both ends of the link
-# lie inside (a, rmax] and the ray does not wrap.
+# Exact Lewis-Shedler thinning on an active interval [s_a, s_b] where both ends of the link lie inside (a, rmax]
+# and the ray does not wrap, searched up to the horizon `s_hor` with the draws of the stream `st` (s_a < s_hor).
+# The steps and their rate bounds are those of the whole interval [s_a, s_b], whatever the horizon, and the horizon
+# only ends the walk: a bound over a step that reaches beyond the horizon is still a bound, so the thinning stays
+# exact, and the event found before a horizon is the one found before any later horizon (`pair_event_distance`).
 function propagator_interval_event(
         U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
-        x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64,
-        scale::Float64, rng, entered::Bool, exits::Bool,
+        x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64, s_hor::Float64,
+        scale::Float64, st::SplitMixStream, entered::Bool, exits::Bool,
     )
     g = U.grid
     # 1. Upward jump at table entry s_a (from E = 0 outside to E(s_a^+) inside), ΔE = E(s_a^+): the event
@@ -697,13 +746,15 @@ function propagator_interval_event(
     if entered
         E_in = propagator_edge_energy(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale)
         if E_in > 0.0
-            exp_budget(rng) <= E_in && return s_a
+            b, st = exp_budget(st)
+            b <= E_in && return s_a
         end
     end
 
-    # 2. Exact Lewis-Shedler thinning over (s_a, s_b)
+    # 2. Exact Lewis-Shedler thinning over (s_a, min(s_b, s_hor))
     s = s_a
-    while s < s_b
+    s_end = min(s_b, s_hor)
+    while s < s_end
         ds_rem = s_b - s
         x = x0_a + (s - s_a)
         x′ = x1_a + (s - s_a)
@@ -806,30 +857,35 @@ function propagator_interval_event(
             continue
         end
 
-        δs = exp_budget(rng) / M_local
+        b, st = exp_budget(st)
+        δs = b / M_local
         if δs >= Δs
             s += Δs
             continue
         end
         s += δs
+        s >= s_hor && return Inf
         xt = x0_a + (s - s_a)
         x′t = x1_a + (s - s_a)
         _, dE_ds = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, xt, x′t, dd, scale)
         λ_true = max(0.0, dE_ds)
         # Accept thinned event with exact probability λ_true / M_local
-        if λ_true > 0.0 && uniform(rng) * M_local < λ_true
+        u, st = draw_uniform(st)
+        if λ_true > 0.0 && u * M_local < λ_true
             return s
         end
     end
 
     # 3. Upward jump at table exit s_b (from E(s_b^-) inside to E = 0 outside, for attractive tails), ΔE = -E(s_b^-):
-    #    the event occurs there with probability 1 - exp(-max(0, ΔE)), i.e. when the budget Exp(1) is at most ΔE
+    #    the event occurs there with probability 1 - exp(-max(0, ΔE)), i.e. when the budget Exp(1) is at most ΔE.
+    #    `exits` holds s_b < s_hor.
     if exits
         x_end = x0_a + (s_b - s_a)
         x′_end = x1_a + (s_b - s_a)
         E_out = propagator_edge_energy(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale)
         if E_out < 0.0
-            exp_budget(rng) <= -E_out && return s_b
+            b, st = exp_budget(st)
+            b <= -E_out && return s_b
         end
     end
 
@@ -870,12 +926,13 @@ end
 
 @noinline function tabulated_propagator_event_distance(
         U, s::System, p::Int, q::Int,
-        α::Int, dir::Float64, s_max::Float64, rng, scale::Float64,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64,
     )
     R, R2 = propagator_rmax(U)
     a = U.grid.a
     L, invL = s.L, inv(s.L)
     s_best = s_max
+    seed, seeded = UInt64(0), false
     for j in 1:s.M
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
@@ -912,21 +969,21 @@ end
         # Since R < L/2 and s_best ≤ L/2, the active interval where BOTH |r_j(s)| ≤ R and
         # |r_{j+1}(s)| ≤ R lies around a single periodic image of contact: either the current
         # minimum image (x0_min, x0_min + D_α) or the image shifted by -L (approached from below
-        # as s increases).
+        # as s increases). The interval is that of the whole ray, s_exit = min(table exit, core), and the horizon
+        # s_best only ends its walk, so that its event does not depend on the horizon.
         for shift_idx in 0:1
             shift = shift_idx == 0 ? 0.0 : -L
             x0 = x0_min + shift
             x1 = x0 + D_α
-            s_enter, s_exit, s_core = active_link_interval(x0, x1, rperp0_2, rperp1_2, a, R, s_best)
-            if s_core < s_best
-                s_exit = min(s_exit, s_core)
-            end
-            if s_enter < s_exit
+            s_enter, s_table, s_core = active_link_interval(x0, x1, rperp0_2, rperp1_2, a, R, Inf)
+            s_exit = min(s_table, s_core)
+            if s_enter < min(s_exit, s_best)
+                seeded || (seed = pair_seed(k, p, q); seeded = true)
                 entered = s_enter > 0.0
-                exits = s_exit < s_best && s_exit < s_core
+                exits = s_table < s_core && s_table < s_best
                 s_ev = propagator_interval_event(
                     U, rperp0_2, rperp1_2, x0 + s_enter, x1 + s_enter, dd,
-                    s_enter, s_exit, scale, rng, entered, exits,
+                    s_enter, s_exit, s_best, scale, link_stream(seed, j, shift_idx), entered, exits,
                 )
                 s_ev < s_best && (s_best = s_ev)
             end
@@ -939,8 +996,8 @@ end
 
 pair_event_distance(
     U::PairPotentialPropagator, s::System, p::Int, q::Int,
-    α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ::Tuple{Float64, Float64},
-) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, rng, scale)
+    α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
+) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, k, scale)
 
 # ---------------------------------------------------------------------------------------------
 # 5. ContactPropagator (2D s-wave contact):
@@ -1026,10 +1083,11 @@ end
     return ((max_dR_dr + max_dR_dr′) * inv_dr + max_absR * (r_hi + r′_hi) / g.σ) * G_max
 end
 
+# As the method for `PairPotentialPropagator`: the steps are those of [s_a, s_b] and the horizon `s_hor` ends the walk.
 function propagator_interval_event(
         U::ContactPropagator, rperp0_2::Float64, rperp1_2::Float64,
-        x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64,
-        scale::Float64, rng, entered::Bool, exits::Bool,
+        x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64, s_hor::Float64,
+        scale::Float64, st::SplitMixStream, entered::Bool, exits::Bool,
     )
     g = U.grid
     rmax = sqrt(g.rmax2)
@@ -1037,13 +1095,15 @@ function propagator_interval_event(
     if entered
         # event at the entry jump with probability 1 - exp(-max(0, E_in)), E_in = E(s_a⁺)
         E_in = contact_edge_energy(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale)
-        if E_in > 0.0 && exp_budget(rng) <= E_in
-            s_hit = s_a
+        if E_in > 0.0
+            b, st = exp_budget(st)
+            b <= E_in && (s_hit = s_a)
         end
     end
 
     s = s_a
-    while s < s_b && !isfinite(s_hit)
+    s_end = min(s_b, s_hor)
+    while s < s_end && !isfinite(s_hit)
         ds_rem = s_b - s
         x = x0_a + (s - s_a)
         x′ = x1_a + (s - s_a)
@@ -1088,16 +1148,19 @@ function propagator_interval_event(
                         end
                     else
                         M_local = scale * (2.0 * L_rg / denom)
-                        δs = exp_budget(rng) / M_local
+                        b, st = exp_budget(st)
+                        δs = b / M_local
                         if δs >= Δs
                             s += Δs
                         else
                             s += δs
+                            s >= s_hor && return Inf
                             xt = x0_a + (s - s_a)
                             x′t = x1_a + (s - s_a)
                             _, dE_ds = contact_energy_and_deriv(U, rperp0_2, rperp1_2, xt, x′t, dd, scale)
                             λ_true = max(0.0, dE_ds)
-                            if λ_true > 0.0 && uniform(rng) * M_local < λ_true
+                            u, st = draw_uniform(st)
+                            if λ_true > 0.0 && u * M_local < λ_true
                                 s_hit = s
                             end
                         end
@@ -1110,10 +1173,11 @@ function propagator_interval_event(
     if !isfinite(s_hit) && exits
         x_end = x0_a + (s_b - s_a)
         x′_end = x1_a + (s_b - s_a)
-        # event at the exit jump with probability 1 - exp(-max(0, -E_out)), E_out = E(s_b⁻)
+        # event at the exit jump with probability 1 - exp(-max(0, -E_out)), E_out = E(s_b⁻); `exits` holds s_b < s_hor
         E_out = contact_edge_energy(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale)
-        if E_out < 0.0 && exp_budget(rng) <= -E_out
-            s_hit = s_b
+        if E_out < 0.0
+            b, st = exp_budget(st)
+            b <= -E_out && (s_hit = s_b)
         end
     end
     return s_hit
@@ -1121,8 +1185,8 @@ end
 
 pair_event_distance(
     U::ContactPropagator, s::System, p::Int, q::Int,
-    α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ::Tuple{Float64, Float64},
-) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, rng, scale)
+    α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
+) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, k, scale)
 
 # ---------------------------------------------------------------------------------------------
 # Cell list slab traversal along ray (α, dir) with early termination
@@ -1197,12 +1261,11 @@ end
 # keeps GPU/SPIR-V/PoCL kernel IR compact.
 function ec_find_partner(
         s::System, p::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
-        ctx::Tuple,
+        key::EventKey, ctx::Tuple,
     )
     cl = s.cells
     w = s.work
     U = s.interaction
-    rng = s.rng
     near = w.near
     is_pruned = pruned(s)
     jc = centre_slice(s)
@@ -1224,10 +1287,11 @@ function ec_find_partner(
     end
 
     # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at the
-    # first slab whose nearest point is beyond it; the scan visits 1:N. Each path is a valid chain, since
-    # the first event is the minimum over the candidates of inf{s : E_pq(s) ≥ ΔE_q} with independent
-    # Exp(1) budgets, whatever the order, but the budgets come from one sequential stream, so the chain
-    # depends on the path that the cost decision took (issue #348).
+    # first slab whose nearest point is beyond it; the scan visits 1:N. The first event is the minimum over
+    # the candidates of their first events, and the event of a candidate is a function of the key of the
+    # segment and the pair alone, found whatever the horizon when it lies before it (`pair_event_distance`),
+    # so both paths, in either order, find the same event and the same partner: the chain does not depend on
+    # the path that the cost decision took.
     N = nparticles(s)
     for m in ms
         n_cand = N
@@ -1241,7 +1305,7 @@ function ec_find_partner(
                 w.incycle[q] && continue
                 is_pruned && transverse_apart(s, p, q, α, jc, invL) && continue
             end
-            s_ev = pair_event_distance(U, s, p, q, α, dir, s_best, rng, 1.0, ctx)
+            s_ev = pair_event_distance(U, s, p, q, α, dir, s_best, key, 1.0, ctx)
             if s_ev < s_best
                 s_best = s_ev
                 winner = q
@@ -1389,12 +1453,14 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
         ncycle = collect_cycle!(w, s, active_rep, true)
 
         # Cap each ray segment at L/2 so every bead wraps across ±L/2 at most once; by
-        # memorylessness of the inhomogeneous Poisson event process this is exact.
+        # memorylessness of the inhomogeneous Poisson event process this is exact. The budgets of the
+        # segment are keyed by one draw (`EventKey`), fresh for every segment.
         s_best = min(ℓ_rem, halfL)
         winner = 0
+        key = EventKey(rand(rng, UInt64))
         @inbounds for c in 1:ncycle # bounds: 1 ≤ c ≤ ncycle ≤ N
             p = w.cycle[c]
-            s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, ctx)
+            s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, key, ctx)
         end
 
         ec_advance_cycle!(s, ncycle, α, dir * s_best)

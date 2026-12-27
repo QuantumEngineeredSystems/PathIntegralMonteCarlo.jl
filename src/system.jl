@@ -380,9 +380,8 @@ memory of the list. A cell that fills beyond its slots is not an error either wa
 while `spilled_worldlines` is positive, and answer exactly the same. `cell_path` ([`CellPath`](@ref
 PathIntegralMonteCarlo.CellPath)) pins the choice between cells and scan of every query, which a
 test uses to compare the two; `query_paths` reports how the queries were answered. Every move makes the
-same chain on every path except [`EventChainDisplace`](@ref): its budgets come from one sequential
-stream, so the order in which the slabs and the scan visit the candidates changes the chain (each path
-is a valid chain; issue #348 keys the budgets by candidate).
+same chain on every path, [`EventChainDisplace`](@ref) included, whose budgets are keyed by candidate
+(ADR 0153).
 A compact start matters for a trap in a large
 box: particles placed on opposite sides are close through the periodic boundary, and a pair
 potential that grows with distance can hold them there. For two particles in
