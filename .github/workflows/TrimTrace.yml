@@ -61,14 +61,15 @@ jobs:
             ~/.julia/packages
             ~/.julia/compiled
             ~/.julia/scratchspaces
-          key: depot-TrimTrace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-${{ github.run_id }}
+          key: depot-TrimTrace-generic-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-${{ github.run_id }}
           restore-keys: |
-            depot-TrimTrace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
-            depot-TrimTrace-${{ runner.os }}-${{ runner.arch }}-
+            depot-TrimTrace-generic-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
+            depot-TrimTrace-generic-${{ runner.os }}-${{ runner.arch }}-
       - name: Record the public calls and check them with --trim=safe
         run: make trim
       - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        # a failed run does not save: its depot may hold the images that made it fail
+        if: ${{ success() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
         with:
           path: |
             ~/.julia/artifacts
