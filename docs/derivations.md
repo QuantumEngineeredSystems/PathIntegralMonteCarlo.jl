@@ -2806,11 +2806,15 @@ interaction declares such a channel with `has_unbounded_attraction`, and `Chin` 
 α = 0 and α = 1 at construction, so the condition is 0 < α < 1 at both ends. The primitive
 action carries no force term at all and has the same divergence for such an interaction.
 
-*What the vector gradient does not give.* The virial estimators of §9 and §9.1 need
-r_pq·∇∇U(r_pq)(F_p - F_q) in Q_j, the Hessian tensor of U acting on a vector. For an
-isotropic U this is U″(r) r·(F_p - F_q), the scalar `pair_hessian`; for an anisotropic U it is
-the tensor, which no interaction provides, so `VirialEnergy` and `CentroidVirialEnergy` under
-the fourth-order actions are refused for an anisotropic interaction.
+*The Hessian tensor in the virial estimators.* The virial estimators of §9 and §9.1 need
+r_pq·∇∇U(r_pq)(F_p - F_q) in Q_j, and δR_pq·∇∇U(r_pq)(F_p - F_q) for the centroid flow: the Hessian
+tensor of U acting on two vectors. For an isotropic U, ∇∇U(r) = g 1 + (h - g) r r/r² with
+g = U′/r (`pair_gradient`) and h = U″ (`pair_hessian`), so r·∇∇U w = h r·w and the scalar `pair_hessian`
+suffices. For an anisotropic U the tensor has no such form, and the interaction provides its six
+components (`pair_hessian_vec`, declared by `has_vector_hessian`; §30.5 for the Ewald sums). The
+estimators then read u·∇∇U(r_pq) w = Σ_ab u_a H_ab w_b at the minimum-image separation, with the
+same pair loop. Its parameter derivative ∂_θ∇∇U is the tensor of the base interaction times the
+factor of a linear coupling (§33). An anisotropic interaction without the tensor is refused.
 
 *Exact reference.* The pair potential U(r) = Σ_a κ_a r_a²/2 has the non-radial gradient
 (κ_a r_a). With V = k|x|²/2, R = (x₁ + x₂)/2 and r = x₁ - x₂, V(x₁) + V(x₂) = k R² + k r²/4 and
@@ -4576,6 +4580,14 @@ neutralising background depend on $L$ alone and do not change. With the vector g
 $$V_{\text{per}}(\mathbf r) + \tfrac12\,\mathbf r\cdot\nabla V_{\text{per}}(\mathbf r),$$
 the same bead term as the centroid virial with $\delta\mathbf R_{p} - \delta\mathbf R_q$ replaced by $\mathbf r_{pq}$ (§9.1), weighted by $c_j$ under `Chin`. For `EwaldDipolarInteraction` with `rcore > 0` the weight jumps at the core and the surface term of §18.1 applies, so `has_virial` is false there.
 
+### 30.5 Hessian tensor of the periodic sums (`pair_hessian_vec`)
+
+The virial estimators under the fourth-order actions contract the Hessian tensor $\partial_a\partial_b V_{\text{per}}$ with two vectors (§17). It is the derivative of the gradients of §30.1 and §30.2, term by term over the same images (the real-space cutoff $r_{\text{cut}}$) and the same reciprocal vectors, so that it is the exact derivative of the truncated gradient. With $B_0 = \operatorname{erfc}(\alpha R)/R$ and $B_{l+1} = -B_l'(R)/R$, the functions $B = B_1$, $C = B_2$, $D_{\mathrm{ew}} = B_3$ of §30.1 and §30.2 and the next one obey
+$$B_l(R) = \frac{(2l - 1)\,B_{l-1}(R) + (2\alpha^2)^l\,e^{-\alpha^2R^2}/(\alpha\sqrt\pi)}{R^2}, \qquad E = B_4 = \frac{7 D_{\mathrm{ew}}}{R^2} + \frac{16\alpha^7}{\sqrt\pi}\frac{e^{-\alpha^2R^2}}{R^2}.$$
+Since $\partial_a B_l = -B_{l+1} R_a$, an image $\mathbf R = \mathbf r + \mathbf nL$ adds to the Coulomb tensor $g\,(C R_a R_b - B\,\delta_{ab})$, and with $\rho = \hat{\mathbf n}\cdot\mathbf R$ to the dipolar tensor
+$$D\big[(\rho^2 D_{\mathrm{ew}} - C)\,\delta_{ab} + (D_{\mathrm{ew}} - \rho^2 E)\,R_aR_b + 2\rho D_{\mathrm{ew}}\,(\hat n_a R_b + R_a \hat n_b) - 2C\,\hat n_a\hat n_b\big],$$
+the derivative of $\partial_b[B - \rho^2 C] = (\rho^2 D_{\mathrm{ew}} - C)R_b - 2\rho C\,\hat n_b$. A reciprocal vector of weight $w_{\mathbf k}$ adds $-w_{\mathbf k}\cos(\mathbf k\cdot\mathbf r)\,k_ak_b$. The tensor is even in $\mathbf r$. For `EwaldDipolarInteraction` with `rcore > 0` the force jumps at the core and the tensor carries a surface delta there, so `has_vector_hessian` is false. **Validated by** `test/system/ewald.jl` against fourth-order central differences of the gradient to $10^{-8}$ of the largest component, inside the cell and near its faces, and by the virial estimators against `log_weight` in the derivative matrix (§34).
+
 ## 31. Density imaginary-time correlation function (`DensityITCF`)
 
 In a $d$-dimensional periodic box of side $L$ at inverse temperature $\beta = M \tau$, the Fourier density operator at reciprocal-lattice wavevector $\mathbf{q} = \frac{2\pi}{L}\mathbf{n}$ ($\mathbf{n} \in \mathbb{Z}^d$) is
@@ -4967,7 +4979,7 @@ The slice term of bead $j$ is $\tau\,[c_j (V + \sum_{p<q}\sum_{k\in\mathcal{P}} 
 $$F_p = \nabla V(x_p) + \sum_{q \neq p}\sum_{k \in \mathcal{P}} \nabla U_k(x_p - x_q).$$
 The gradient of a sum is the sum of the gradients, and the square of a sum has cross terms: with $G_p^{k} = \sum_{q\neq p}\nabla U_k(x_p - x_q)$,
 $$|F_p|^2 = |\nabla V|^2 + 2\nabla V\cdot\sum_k G_p^k + \sum_k |G_p^k|^2 + 2\sum_{k<l} G_p^k\cdot G_p^l.$$
-The cross terms $G^k\cdot G^l$ between two potentials are present because the package builds $F_p$ from the summed gradient and then squares it. The exact propagators are not part of $F_p$, as for a single exact interaction: their weight is a factor of the link at every slice, whatever the action. Under `Chin` the slice weights $c_j, d_j$ apply to the potential terms alone, so the $\mathcal{P}$ part of the pair action at slice $j$ is $c_j$ times that of the primitive action and the $\mathcal{E}$ part is not weighted. The oracle `log_weight` evaluates this term by term from the interface, independently of the cached forces of the sampler, and the derivative matrix compares every estimator with its central difference.
+The cross terms $G^k\cdot G^l$ between two potentials are present because the package builds $F_p$ from the summed gradient and then squares it. The virial estimators contract the Hessian of the same sum (§17), $\nabla\nabla\sum_{k\in\mathcal P}U_k = \sum_{k\in\mathcal P}\nabla\nabla U_k$: with an anisotropic term the tensor of the sum adds the tensors of the anisotropic terms (`pair_hessian_vec`) and $g_k\,\delta_{ab} + (h_k - g_k)\,r_ar_b/r^2$ of each isotropic one, so the sum has the tensor when every potential term has its Hessian. The exact propagators are not part of $F_p$, as for a single exact interaction: their weight is a factor of the link at every slice, whatever the action. Under `Chin` the slice weights $c_j, d_j$ apply to the potential terms alone, so the $\mathcal{P}$ part of the pair action at slice $j$ is $c_j$ times that of the primitive action and the $\mathcal{E}$ part is not weighted. The oracle `log_weight` evaluates this term by term from the interface, independently of the cached forces of the sampler, and the derivative matrix compares every estimator with its central difference.
 
 ### Image conventions in a periodic cell
 

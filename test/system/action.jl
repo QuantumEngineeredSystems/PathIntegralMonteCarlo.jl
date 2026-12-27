@@ -119,7 +119,7 @@ PathIntegralMonteCarlo.has_parameter_derivative(::UserParameterPair) = true
         @test_throws ArgumentError VirialEnergy(g)
     end
     # a user type that declares the radial Hessian is not trusted for the tensor: the virial estimators
-    # under a fourth-order action refuse an anisotropic interaction whatever it declares
+    # under a fourth-order action refuse an anisotropic interaction without has_vector_hessian
     for action in (TakahashiImada(), Chin())
         h = build(UserAnisotropicHessianPair(1.0), action)
         @test_throws (action isa Chin ? ArgumentError : "Hessian tensor") CentroidVirialEnergy(h)

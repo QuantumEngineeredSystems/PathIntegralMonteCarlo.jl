@@ -721,6 +721,7 @@ struct SystemFacts
     anisotropic::Bool               # some term is anisotropic
     interaction_gradient::Bool      # isotropic, and every pair-potential term has pair_gradient
     interaction_hessian::Bool       # isotropic, and every pair-potential term has pair_hessian
+    vector_hessian::Bool            # anisotropic, and every pair-potential term has its Hessian tensor
     bead_terms::Bool                # every term has bead terms
     virial::Bool                    # every term has a pair virial (has_virial)
     centroid_virial_gradient::Bool  # every term has the gradient of the centroid virial
@@ -758,7 +759,7 @@ function SystemFacts(
         dim, M, β, τ, L, λ, capacity, canonical, sector, worm_limit,
         typeof(V), V isa NoPotential, is_confining(V), cloud_size(V, λ, β), has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
-        typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U),
+        typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
         length(interaction_terms(U)), term_facts(has_parameter_derivative, U),
         term_facts(t -> !is_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),

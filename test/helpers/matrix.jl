@@ -271,7 +271,6 @@ const DECLARED_OBSERVABLES = (
     (cell = ("ParameterDerivative (centroid virial)", "LiebLinigerInteraction", "*", "*", "*"), message = "is not supported for", why = debt(344, "LiebLinigerInteraction gradients")),
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ((VIRIALS..., CENTROIDS...), ANISOTROPIC, "*", ("TakahashiImada", "Chin"), "*"), message = "anisotropic pair potential", why = debt(324, "item 1: the Hessian of the pair potential in the virial of the fourth-order actions")),
     (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff: #330")),
     (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
@@ -286,16 +285,10 @@ struct UserAnisotropic <: PathIntegralMonteCarlo.AbstractInteraction end
 PathIntegralMonteCarlo.is_anisotropic(::UserAnisotropic) = true
 PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
 
-# Refusals of interactions that are not members of `INTERACTIONS`: a sum that every system refuses, and refusals that a
+# Refusals of interactions that are not members of `INTERACTIONS`: refusals that a
 # member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
 # `outside_refusals` reads its refusal on the facts and on the built system.
 const DECLARED_OUTSIDE = (
-    (
-        name = "InteractionSum (Ewald Coulomb + Aziz)",
-        make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
-        dim = 3, V = "HarmonicTrap", L = 6.0, β = 1.0, λ = 0.5, action = "TakahashiImada", call = VirialEnergy,
-        message = "anisotropic pair potential", why = debt(372, "the virial of a fourth-order action with an anisotropic term"),
-    ),
     (
         name = "LiebLinigerInteraction (box below 8√(2λτ))",
         make = () -> LiebLinigerInteraction(2.0),
@@ -553,7 +546,7 @@ const SYSTEM_SET = Set(SYSTEMS)
 const MATRIX_GROUPS = (
     a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction"),
     b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)"),
-    c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"),
+    c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"),
 )
 
 group_of_file(path) = getfield(MATRIX_GROUPS, Symbol(match(r"_([abc])\.jl$", basename(path))[1]))

@@ -40,7 +40,8 @@ it implements
   enables the [`TakahashiImada`](@ref) action;
 - optionally `pair_hessian(U, rr)` together with `has_hessian(U) = true`, for a pair potential
   with `pair_gradient`, which enables [`VirialEnergy`](@ref) under the
-  [`TakahashiImada`](@ref) action;
+  [`TakahashiImada`](@ref) action, or `pair_hessian_vec(U, dx, dy, dz)` together with
+  `has_vector_hessian(U) = true` for an anisotropic one;
 - optionally `prepare_interaction(U, dim, τ, λ)`, which validates `U` for a system and
   returns `U` itself (the default); a prepared interaction tied to one time step (such as a
   tabulated propagator) throws here when the system's τ or λ differ from its own.
@@ -133,6 +134,33 @@ Fused pair potential and 3D spatial gradient `(V, ∂V/∂x, ∂V/∂y, ∂V/∂
 separation `(dx, dy, dz)` for an anisotropic interaction with `has_vector_gradient(U) = true`.
 """
 function pair_value_and_gradient_vec end
+
+"""
+    has_vector_hessian(U::AbstractInteraction) -> Bool
+
+Whether an anisotropic interaction with `has_vector_gradient(U) = true` implements
+[`pair_hessian_vec`](@ref PathIntegralMonteCarlo.pair_hessian_vec)`(U, dx, dy, dz)`, which
+[`VirialEnergy`](@ref) and [`CentroidVirialEnergy`](@ref) under [`TakahashiImada`](@ref) and [`Chin`](@ref)
+need. Default `false`.
+"""
+has_vector_hessian(::AbstractInteraction) = false
+
+"""
+    pair_hessian_vec(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) -> NTuple{6, Float64}
+
+The Hessian tensor ∂_a ∂_b U of an anisotropic pair potential at the minimum-image separation `(dx, dy, dz)`,
+as its six independent components `(xx, yy, zz, xy, xz, yz)`: the derivative of the gradient of
+[`pair_value_and_gradient_vec`](@ref PathIntegralMonteCarlo.pair_value_and_gradient_vec). The virial estimators
+under the fourth-order actions contract it with the separation and the difference of the total forces of a pair,
+r·∇∇U(r)·(F_p - F_q) (`docs/derivations.md` §17). Implemented together with `has_vector_hessian(U) = true`.
+"""
+function pair_hessian_vec end
+
+# u·H·w for the symmetric tensor H = (xx, yy, zz, xy, xz, yz) of `pair_hessian_vec`.
+@inline function hessian_form(H::NTuple{6, Float64}, ux::Float64, uy::Float64, uz::Float64, wx::Float64, wy::Float64, wz::Float64)
+    xx, yy, zz, xy, xz, yz = H
+    return ux * (xx * wx + xy * wy + xz * wz) + uy * (xy * wx + yy * wy + yz * wz) + uz * (xz * wx + yz * wy + zz * wz)
+end
 
 """
     interaction_self_energy(U::AbstractInteraction) -> Float64
@@ -1676,6 +1704,7 @@ virial_boundary_jump(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : virial_bound
 scaled_away_core(S::ScaledInteraction) = S.scale == 0.0 && core_radius(S.interaction) > 0.0
 has_gradient(S::ScaledInteraction) = has_gradient(S.interaction)
 has_hessian(S::ScaledInteraction) = has_hessian(S.interaction)
+has_vector_hessian(S::ScaledInteraction) = has_vector_hessian(S.interaction)
 has_parameter_derivative(S::ScaledInteraction) = interacting(S.interaction)
 has_linear_parameter_derivative(S::ScaledInteraction) = interacting(S.interaction)
 @inline derivative_interaction(S::ScaledInteraction) = (S.interaction, 1.0)
@@ -1757,6 +1786,11 @@ end
 @inline function pair_hessian(S::ScaledInteraction, rr)
     S.scale == 0.0 && return 0.0
     return S.scale * pair_hessian(S.interaction, rr)
+end
+
+@inline function pair_hessian_vec(S::ScaledInteraction, dx::Float64, dy::Float64, dz::Float64)
+    S.scale == 0.0 && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    return map(h -> S.scale * h, pair_hessian_vec(S.interaction, dx, dy, dz))
 end
 
 @inline pair_action_parameter_derivative(S::ScaledInteraction, rr, rr′, dd, τ, λ) =

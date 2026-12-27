@@ -37,4 +37,4 @@ The oracle `log_weight` evaluates a sum term by term, independently of the sampl
 
 ## Consequences
 
-Every pair of interactions of the package combines, subject to the refusals and approximations listed in the pull request: #372 (virials of the fourth-order actions with an anisotropic term, pressure and specific heat with an exact term). The derivative of one term is `Parameter.InteractionTerm` (ADR 0148). The shared workloads and the interface contract include sums; the composition matrix of the tests does not yet.
+Every pair of interactions of the package combines, subject to the refusals and approximations listed in the pull request: #372 (pressure and specific heat with an exact term). The virials of the fourth-order actions with an anisotropic term read the Hessian tensor of the sum (ADR 0149). The derivative of one term is `Parameter.InteractionTerm` (ADR 0148). The shared workloads and the interface contract include sums; the composition matrix of the tests does not yet.

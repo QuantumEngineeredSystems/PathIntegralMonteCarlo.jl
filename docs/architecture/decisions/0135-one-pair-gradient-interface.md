@@ -48,7 +48,7 @@ force term (aligned dipoles without a core). `Chin` refuses it for the α at whi
 and α = 1 (docs/derivations.md §17). The same trait would refuse `Primitive` with such an interaction, which carries
 no force term at all and collapses the same way; that refusal is not part of this record.
 
-The virial estimators under a fourth-order action refuse an anisotropic interaction: they need the Hessian tensor.
+The virial estimators under a fourth-order action read the Hessian tensor of an anisotropic interaction (ADR 0149).
 
 ## Not adopted
 
@@ -65,6 +65,5 @@ The virial estimators under a fourth-order action refuse an anisotropic interact
 ## Consequences
 
 Closed cells that remain: `VirialEnergy` for any anisotropic interaction (no anisotropic virial
-interface), `CentroidVirialEnergy` for an anisotropic one under the fourth-order actions (needs
-the Hessian tensor, only the scalar `pair_hessian` exists), `CheckerboardEx` (Primitive, finite
+interface), `CheckerboardEx` (Primitive, finite
 range, isotropic only), and `EwaldDipolar` with `rcore > 0`.

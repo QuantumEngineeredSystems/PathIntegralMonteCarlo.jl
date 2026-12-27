@@ -143,10 +143,9 @@ const REFUSALS = (
     ("the centroid virial estimator needs a smooth primitive pair potential", "LiebLinigerInteraction", "debt: the gradients of LiebLinigerInteraction are on b7-lieb-liniger-reference (#344)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
-    ("TakahashiImada takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
-    ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
-    ("the virial estimators under TakahashiImada with the anisotropic pair potential", "debt: the Hessian tensor of the anisotropic pair potential (#372)"),
-    ("the virial estimators under Chin with the anisotropic pair potential", "debt: the Hessian tensor of the anisotropic pair potential (#372)"),
+    ("TakahashiImada needs the force of the pair potential, which jumps at the hard core", "debt: the fourth-order force terms of an anisotropic interaction with a core (#324 item 1)"),
+    ("Chin needs the force of the pair potential, which jumps at the hard core", "debt: the fourth-order force terms of an anisotropic interaction with a core (#324 item 1)"),
+    ("Chin with α = 0.0 has slices without the force term", "debt: an attractive channel without bound under an action that cannot normalise its weight (#337)"),
 )
 
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
@@ -626,6 +625,14 @@ function winding_system(spec, pot, action, ensemble, L)
     return t, canonical_moves(t)
 end
 
+# The sum of the Coulomb Ewald interaction and the Aziz pair potential, with its pairs at the distance where both act. It
+# runs in the file of the Coulomb interaction, outside the design: the composition matrix has no row for it.
+ewald_aziz_sum() = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce))
+const EWALD_SUM_SPEC = (
+    name = "InteractionSum (Ewald Coulomb + Aziz)", U = ewald_aziz_sum(), dim = 3, L = 6.0, β = 1.0, λ = 0.5,
+    make = θ -> ScaledInteraction(ewald_aziz_sum(), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf,
+)
+
 # The cells at the smallest boxes, where the periodic images of the links weigh: a Brownian configuration with an
 # exchange cycle (`exchange_system`) in a box of `width` link widths √(2λτ). The primitive pair potential
 # under the primitive action sits at the smallest box that a pair propagator admits, 8√(2λτ); the free cell and the
@@ -680,11 +687,14 @@ const NOT_IN_ORACLE = (
     ("PairPotentialInteraction (HardCore)", 378),
 )
 
-# The Ewald interactions under the fourth-order actions are not cells of the design: their estimators are refused for the
-# Hessian of the anisotropic pair potential (rows of `REFUSALS`, #324 item 1), so that a cell carries no value to compare;
-# the optical lattice is two-dimensional, and a system of another dimension refuses it at construction.
+# The cells whose system is refused at construction carry no value to compare and are not cells of the design (rows of
+# `REFUSALS`): the dipolar interaction with a core under the fourth-order actions, whose force jumps at the core, and
+# without one under Chin at α = 0, where a slice without the force term does not bound its attraction. The optical
+# lattice is two-dimensional, and a system of another dimension refuses it.
 live_cell(spec, pot, action, ensemble) =
-    !(startswith(spec.name, "Ewald") && action != "Primitive") && !(pot.name == "OpticalLattice" && spec.dim != 2)
+    !(spec.name == "EwaldDipolarInteraction" && action != "Primitive") &&
+    !(spec.name == "EwaldDipolarInteraction (rcore 0)" && action == "Chin") &&
+    !(pot.name == "OpticalLattice" && spec.dim != 2)
 
 # What an estimator sees of an interaction is its class (`INTERACTION_CLASSES` of the composition matrix); the design is a
 # pairwise cover of class × potential × action × ensemble, whose cells take the members of the class in turn, and every
@@ -750,6 +760,13 @@ end
         # the images: a winding worldline in a small box
         let spec = IMAGE_SPEC, pot = POTENTIALS[1]
             check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
+        end
+    end
+    # a sum with an anisotropic term in a trap under the fourth-order actions, where the Hessian tensor of the force term
+    # composes over the terms (docs/derivations.md §36)
+    if in_group("EwaldCoulombInteraction")
+        for (aname, action) in ACTIONS[2:3]
+            check_cell!((EWALD_SUM_SPEC.name, "HarmonicTrap", aname, "Canonical"), EWALD_SUM_SPEC, POTENTIALS[2], action, Canonical())
         end
     end
     for cell in SMALLEST_BOX_CELLS

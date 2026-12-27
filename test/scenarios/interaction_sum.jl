@@ -385,11 +385,8 @@ const HYBRID_CORE = InteractionSum(
         check_move_ratios(s, (Displace(1.0), Reshape(3), Permute(3), MultiTryDisplace(1.0; trials = 3)), configure!; trials = 6)
         check_move_ratios(hybrid_system(; action, seed = 6, cache_pairs = false), (Reshape(3), Permute(3)), configure!; trials = 6)
         configure!(s)
-        @test log_weight_ratio(s, 1.1 * timestep(s)) ≈ log_weight(s; τ = 1.1 * timestep(s)) - log_weight(s) rtol = 1.0e-10
-        D = Derivatives(s, Setting(3, 6.0, λ, false), HarmonicTrap(6.0), HYBRID, (:hybrid, action), Dict{Any, Any}())
-        @test sample(ThermodynamicEnergy(s), s) ≈ -D(TimeStep) / nslices(s) atol = DERIVATIVE_RTOL * abs(D(TimeStep)) / nslices(s)
+        check_reading(s, Setting(3, 6.0, λ, false), HarmonicTrap(6.0), HYBRID, :hybrid; confined = true)
         if action isa Primitive
-            check_reading(s, Setting(3, 6.0, λ, false), HarmonicTrap(6.0), HYBRID, :hybrid; confined = true)
             # X_sum = X_A + X_B - X_free for the weight and the estimators linear in it; the force term of the
             # fourth-order actions is quadratic in the summed gradient and has cross terms
             A, B = interaction_terms(HYBRID)

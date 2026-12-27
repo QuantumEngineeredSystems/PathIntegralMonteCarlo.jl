@@ -179,6 +179,29 @@ end
     return vector_value_and_gradient(S.terms, dx, dy, dz, (dx * dx + dy * dy) + dz * dz)
 end
 
+# The Hessian tensor of a sum with an anisotropic term is the sum of the tensors of its pair potentials (§36): an
+# anisotropic term gives its own, an isotropic one ∂_a ∂_b U = g δ_ab + (h - g) r_a r_b / r² with g = U′/r
+# (`pair_gradient`) and h = U″ (`pair_hessian`). The exact propagators are not part of the force term, and an
+# anisotropic sum has none (`check_sum`).
+has_vector_hessian(S::InteractionSum) =
+    is_anisotropic(S) && potential_all(t -> is_anisotropic(t) ? has_vector_hessian(t) : has_hessian(t), S.terms)
+
+@inline function vector_hessian(t::AbstractInteraction, dx, dy, dz, rr)
+    is_anisotropic(t) && return pair_hessian_vec(t, dx, dy, dz)
+    g = pair_gradient(t, rr)
+    k = rr > 0.0 ? (pair_hessian(t, rr) - g) / rr : 0.0
+    return (g + k * dx * dx, g + k * dy * dy, g + k * dz * dz, k * dx * dy, k * dx * dz, k * dy * dz)
+end
+@inline vector_hessian(::Tuple{}, dx, dy, dz, rr) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+@inline function vector_hessian(t::Tuple, dx, dy, dz, rr)
+    rest = vector_hessian(Base.tail(t), dx, dy, dz, rr)
+    is_exact_propagator(first(t)) && return rest
+    return map(+, vector_hessian(first(t), dx, dy, dz, rr), rest)
+end
+
+@inline pair_hessian_vec(S::InteractionSum, dx::Float64, dy::Float64, dz::Float64) =
+    vector_hessian(S.terms, dx, dy, dz, (dx * dx + dy * dy) + dz * dz)
+
 # ---- virials --------------------------------------------------------------------------------------
 
 has_virial(S::InteractionSum) = term_all(has_virial, S.terms)

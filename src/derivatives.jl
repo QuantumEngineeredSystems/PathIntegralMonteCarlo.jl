@@ -516,6 +516,20 @@ function add_pair_virial_derivatives(s::System, D::AbstractInteraction, p::Int, 
     return total
 end
 
+# ∂_θ of the Hessian tensor of the differentiated interaction `D` (the whole interaction or one term): factor × the tensor
+# of its base for an anisotropic `D`, linear in θ, and g′ δ + (h′ - g′) r r / r² from the parameter derivatives of the
+# radial gradient and Hessian for an isotropic one
+@inline function pair_hessian_vec_parameter_derivative(D::AbstractInteraction, rx::Float64, ry::Float64, rz::Float64)
+    if is_anisotropic(D)
+        U0, factor = derivative_interaction(D)
+        return map(h -> factor * h, pair_hessian_vec(U0, rx, ry, rz))
+    end
+    rr = (rx * rx + ry * ry) + rz * rz
+    g = pair_gradient_parameter_derivative(D, rr)
+    k = rr > 0.0 ? (pair_hessian_parameter_derivative(D, rr) - g) / rr : 0.0
+    return (g + k * rx * rx, g + k * ry * ry, g + k * rz * rz, k * rx * ry, k * rx * rz, k * ry * rz)
+end
+
 function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
     x, F, H = s.work.trial, s.work.forces, s.work.hessian
     n, dim, L = nparticles(s), s.dim, s.L
@@ -537,8 +551,16 @@ function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::
         end
     end
     dQ = fold_interacting_pairs(s, dQ) do acc, p, q
-        # bounds: p, q ∈ 1:n ≤ capacity, a ∈ 1:dim on x, F, dF under the System shape invariant
+        # bounds: p, q ∈ 1:n ≤ capacity, a ∈ 1:dim on x, F, dF under the System shape invariant, and dim = 3 for an
+        # anisotropic interaction (`check_bead_terms`)
         @inbounds begin
+            if is_anisotropic(s.interaction)
+                # r·H·(dF_p - dF_q) + r·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
+                rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+                acc += hessian_form(pair_hessian_vec(s.interaction, rx, ry, rz), rx, ry, rz, dF[1, p] - dF[1, q], dF[2, p] - dF[2, q], dF[3, p] - dF[3, q])
+                is_potential || (acc += hessian_form(pair_hessian_vec_parameter_derivative(D, rx, ry, rz), rx, ry, rz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q]))
+                return acc
+            end
             rr, rF, r_dF = 0.0, 0.0, 0.0
             for a in 1:dim
                 Δ = min_image(x[a, p] - x[a, q], L)
@@ -682,6 +704,14 @@ Base.@propagate_inbounds @inline function centroid_coupled_pair_derivative_term(
         s::System, D::AbstractInteraction, x::AbstractMatrix{Float64}, F::AbstractMatrix{Float64}, dF::AbstractMatrix{Float64},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, dim::Int, L::Float64, is_potential::Bool,
     )
+    if is_anisotropic(s.interaction)
+        # δR_pq·H·(dF_p - dF_q) + δR_pq·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
+        rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+        ux, uy, uz = delta[1, j, p] - delta[1, j, q], delta[2, j, p] - delta[2, j, q], delta[3, j, p] - delta[3, j, q]
+        term = hessian_form(pair_hessian_vec(s.interaction, rx, ry, rz), ux, uy, uz, dF[1, p] - dF[1, q], dF[2, p] - dF[2, q], dF[3, p] - dF[3, q])
+        is_potential || (term += hessian_form(pair_hessian_vec_parameter_derivative(D, rx, ry, rz), ux, uy, uz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q]))
+        return term
+    end
     rr, dRdF, dRd_dF, dRr, dFr, d_dFr = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for a in 1:dim
         r_a = min_image(x[a, p] - x[a, q], L)
