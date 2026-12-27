@@ -2,7 +2,7 @@
 # SerialEx and ThreadedEx, invariants across actions and ensembles, swap rates, round trips,
 # and exact finite-M stationarity on grand-canonical μ, canonical β, and coupling κ ladders.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pair_action, prepare_interaction
+using PathIntegralMonteCarlo: check_invariants, pair_action, prepare_interaction, log_weight, log_weight_difference, copy_configuration!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "Boundary checks" begin
@@ -104,6 +104,23 @@ end
     @test isequal(ga.N, gb.N)
     @test isequal(ga.rates, gb.rates)
     @test ga.trips == gb.trips
+end
+
+# A swap between an open and a closed worm is the one where the worm constants of the two rungs do not cancel (their
+# sector weights, largest gaps and time steps differ here): the log ratio against the four weights of `log_weight`.
+@testset "Swap of an open and a closed worm against log_weight" begin
+    rung(μ, β, seed) = System(HarmonicTrap(1.0); N = 2, M = 8, β, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    worm(slices, w) = (Displace(1.0), Reshape(4), OpenClose(slices; sector_weight = w), AdvanceRecede(3), Swap(4))
+    sa, sb = rung(0.5, 1.0, 1), rung(1.2, 1.3, 2)
+    ma, mb = worm(6, 0.3), worm(5, 0.7)
+    to_sector!(sb, mb, Sector.G)
+    @test sector(sa) == Sector.Z && sector(sb) == Sector.G
+    ta = copy_configuration!(rung(0.5, 1.0, 3), sb)   # X_b under the Hamiltonian of a
+    tb = copy_configuration!(rung(1.2, 1.3, 4), sa)   # X_a under the Hamiltonian of b
+    lw(s, w, g) = log_weight(s; sector_weight = w, largest_gap = g)
+    exact = lw(ta, 0.3, 6) + lw(tb, 0.7, 5) - lw(sa, 0.3, 6) - lw(sb, 0.7, 5)
+    @test log_weight_difference(sa, ma, sb, mb) ≈ exact rtol = 1.0e-10
+    @test log_weight_difference(sb, mb, sa, ma) ≈ exact rtol = 1.0e-10
 end
 
 @testset "Invariants hold after tempering across actions and ensembles" begin
@@ -347,7 +364,7 @@ end
     systems = [
         System(
             HarmonicTrap(1.0), HarmonicInteraction(κ);
-            N = 2, M, β, L = 16.0, dim, action = Chin(; α), seed = 800 + i, initial_extent = 2.0,
+            N = 2, M, β, L = 16.0, dim, action = Chin(; α), seed = 810 + i, initial_extent = 2.0,
         )
             for (i, β) in enumerate(βs)
     ]

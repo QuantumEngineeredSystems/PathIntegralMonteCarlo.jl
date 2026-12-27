@@ -1947,6 +1947,10 @@ Current weight w of the G sector relative to the Z sector (see [`OpenClose`](@re
 """
 sector_weight(m::OpenClose) = m.weights[OC_WEIGHT]
 
+# The weight of the copy of a rung that another MPI rank holds, set to the weight its own rank tuned:
+# the swap evaluates a configuration under the sector weight of the partner rung.
+set_sector_weight!(m::OpenClose, w::Float64) = (m.weights[OC_WEIGHT] = w; nothing)
+
 # Tuning pulls the weight into this range, a factor 10^±100.
 const SECTOR_RANGE = 1.0e100
 # Fraction of the attempts that should find a worm open. The cost of the exchange fraction

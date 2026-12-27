@@ -2544,74 +2544,114 @@ function copy_configuration!(dst::System, r_src::AbstractArray{Float64, 3}, next
     return refresh_caches!(dst)
 end
 
-# Canonical configuration exchange between `s_a` and `s_b` (GPU-safe positional form).
-# Exchanges positions, permutations, particle counts, and worm state (applying `limit_a` /
-# `limit_b` when positive), then swaps matching caches or refreshes them.
+# What a configuration exchange between `s_a` and `s_b` moves besides the configuration (positions,
+# permutation, particle count and worm): a cache moves when both systems hold it and it means the same
+# under both Hamiltonians, and the receiving system rebuilds every other cache (`settle_received!`).
+struct MovedCaches
+    potential::Bool   # the bead potentials: the same potential, action and τ
+    bounds::Bool      # the worldline bounds: both systems prune
+    cells::Bool       # the cell list: both prune and their cell lists have the same shape
+    pairs::Bool       # the link pair actions: both cache them, the same interaction and τ
+    forces::Bool      # the total forces: the same potential and interaction
+end
+
+function moved_caches(s_a::System, s_b::System, same_pot::Bool, same_int::Bool)
+    bounds = pruned(s_a) && pruned(s_b)
+    cells = bounds && cells_active(s_a) && cells_active(s_b) &&
+        s_a.cells.ncells == s_b.cells.ncells && length(s_a.cells.label) == length(s_b.cells.label)
+    pairs = pair_cached(s_a) && pair_cached(s_b) && same_int
+    forces = coupled_forces(s_a) && same_pot && same_int
+    return MovedCaches(same_pot, bounds, cells, pairs, forces)
+end
+
+# The scalars of the configuration and of the moved cell list that an exchange carries.
+struct MovedScalars
+    count::Int
+    head::Int
+    slice::Int
+    gap::Int
+    limit::Int
+    max_radius::Float64
+    spilled::Int
+end
+
+function moved_scalars(s::System)
+    st = s.state
+    return MovedScalars(
+        state_count(st), state_head(st), state_slice(st), state_gap(st), state_limit(st),
+        s.cells.max_radius[], s.cells.spilled[],
+    )
+end
+
+# `f(a, b)` on every array pair that an exchange of `mv` moves between `s_a` and `s_b`, in one fixed
+# order: the one list of what travels, for the swap in memory (`swap_arrays!`) and across MPI ranks.
+@inline function foreach_moved_array(f::F, s_a::System, s_b::System, mv::MovedCaches) where {F}
+    f(s_a.r, s_b.r)
+    f(s_a.next, s_b.next)
+    f(s_a.prev, s_b.prev)
+    mv.potential && f(s_a.pot, s_b.pot)
+    if mv.bounds
+        f(s_a.radius, s_b.radius)
+        if mv.cells
+            ca, cb = s_a.cells, s_b.cells
+            f(ca.occupancy, cb.occupancy)
+            f(ca.label, cb.label)
+            f(ca.centre, cb.centre)
+            f(ca.radius, cb.radius)
+            f(ca.cell_radius, cb.cell_radius)
+            f(ca.cell, cb.cell)
+            f(ca.slot, cb.slot)
+        end
+    end
+    mv.pairs && f(s_a.pairs, s_b.pairs)
+    if mv.forces
+        f(s_a.force_cache.forces, s_b.force_cache.forces)
+        f(s_a.force_cache.sums, s_b.force_cache.sums)
+        f(s_a.force_cache.stale, s_b.force_cache.stale)
+    end
+    return nothing
+end
+
+# Finish the receiving side of an exchange: `s` holds the moved arrays of the other system, whose
+# scalars are `x`, and rebuilds every cache that did not move. An open worm takes the largest gap
+# `limit` of the receiving rung when it is positive.
+function settle_received!(s::System, x::MovedScalars, limit::Int, mv::MovedCaches)
+    set_state_count!(s.state, x.count)
+    open = x.gap != 0
+    set_state_worm!(s.state, open ? x.head : 0, open ? x.slice : 0, x.gap, open ? (limit > 0 ? limit : x.limit) : 0)
+    mv.potential || refresh_potential!(s)
+    if mv.bounds
+        if mv.cells
+            s.cells.max_radius[] = x.max_radius
+            s.cells.spilled[] = x.spilled
+            s.cells.freed[] = 1
+        else
+            cells_active(s) && rebuild_cells!(s)
+        end
+    else
+        refresh_bounds_and_cells!(s)
+    end
+    mv.pairs || refresh_pairs!(s)
+    if coupled_forces(s) && !mv.forces
+        invalidate_forces!(s)
+        fill!(s.force_cache.forces, 0.0)
+        fill!(s.force_cache.proposed, false)
+    end
+    return nothing
+end
+
+# Canonical configuration exchange between `s_a` and `s_b` (GPU-safe positional form): the moved
+# arrays change places, and each side settles with the scalars of the other, applying `limit_a` /
+# `limit_b` to an open worm when positive.
 function swap_configurations!(
         s_a::System, s_b::System,
         limit_a::Int = 0, limit_b::Int = 0, same_pot::Bool = false, same_int::Bool = false,
     )
-    swap_arrays!(s_a.r, s_b.r)
-    swap_arrays!(s_a.next, s_b.next)
-    swap_arrays!(s_a.prev, s_b.prev)
-    ca, cb = state_count(s_a.state), state_count(s_b.state)
-    ha, sa, ga, la = state_head(s_a.state), state_slice(s_a.state), state_gap(s_a.state), state_limit(s_a.state)
-    hb, sb, gb, lb = state_head(s_b.state), state_slice(s_b.state), state_gap(s_b.state), state_limit(s_b.state)
-    set_state_count!(s_a.state, cb)
-    set_state_count!(s_b.state, ca)
-    set_state_worm!(s_a.state, gb == 0 ? 0 : hb, gb == 0 ? 0 : sb, gb, gb == 0 ? 0 : (limit_a > 0 ? limit_a : lb))
-    set_state_worm!(s_b.state, ga == 0 ? 0 : ha, ga == 0 ? 0 : sa, ga, ga == 0 ? 0 : (limit_b > 0 ? limit_b : la))
-
-    if same_pot
-        swap_arrays!(s_a.pot, s_b.pot)
-    else
-        refresh_potential!(s_a)
-        refresh_potential!(s_b)
-    end
-
-    if pruned(s_a) && pruned(s_b)
-        swap_arrays!(s_a.radius, s_b.radius)
-        if cells_active(s_a) && cells_active(s_b) && s_a.cells.ncells == s_b.cells.ncells && length(s_a.cells.label) == length(s_b.cells.label)
-            swap_arrays!(s_a.cells.occupancy, s_b.cells.occupancy)
-            swap_arrays!(s_a.cells.label, s_b.cells.label)
-            swap_arrays!(s_a.cells.centre, s_b.cells.centre)
-            swap_arrays!(s_a.cells.radius, s_b.cells.radius)
-            swap_arrays!(s_a.cells.cell_radius, s_b.cells.cell_radius)
-            swap_arrays!(s_a.cells.cell, s_b.cells.cell)
-            swap_arrays!(s_a.cells.slot, s_b.cells.slot)
-            s_a.cells.max_radius[], s_b.cells.max_radius[] = s_b.cells.max_radius[], s_a.cells.max_radius[]
-            s_a.cells.spilled[], s_b.cells.spilled[] = s_b.cells.spilled[], s_a.cells.spilled[]
-            s_a.cells.freed[] = s_b.cells.freed[] = 1
-        else
-            cells_active(s_a) && rebuild_cells!(s_a)
-            cells_active(s_b) && rebuild_cells!(s_b)
-        end
-    else
-        refresh_bounds_and_cells!(s_a)
-        refresh_bounds_and_cells!(s_b)
-    end
-
-    if pair_cached(s_a) && pair_cached(s_b) && same_int
-        swap_arrays!(s_a.pairs, s_b.pairs)
-    else
-        refresh_pairs!(s_a)
-        refresh_pairs!(s_b)
-    end
-
-    if coupled_forces(s_a)
-        if same_pot && same_int
-            swap_arrays!(s_a.force_cache.forces, s_b.force_cache.forces)
-            swap_arrays!(s_a.force_cache.sums, s_b.force_cache.sums)
-            swap_arrays!(s_a.force_cache.stale, s_b.force_cache.stale)
-        else
-            invalidate_forces!(s_a)
-            fill!(s_a.force_cache.forces, 0.0)
-            fill!(s_a.force_cache.proposed, false)
-            invalidate_forces!(s_b)
-            fill!(s_b.force_cache.forces, 0.0)
-            fill!(s_b.force_cache.proposed, false)
-        end
-    end
+    mv = moved_caches(s_a, s_b, same_pot, same_int)
+    x_a, x_b = moved_scalars(s_a), moved_scalars(s_b)
+    foreach_moved_array(swap_arrays!, s_a, s_b, mv)
+    settle_received!(s_a, x_b, limit_a, mv)
+    settle_received!(s_b, x_a, limit_b, mv)
     return nothing
 end
 
@@ -2800,36 +2840,29 @@ function cross_weighted_force_sum(s_eval::System, s_cfg::System)
     return total
 end
 
-# Pair-action contribution u_a(X_b) + u_b(X_a) - u_a(X_a) - u_b(X_b) to the swap log ratio.
-# When both replicas wrap the same base interaction in `ScaledInteraction` at the same τ,
-# positive scales read the ratio directly from the cached pair sums without re-evaluating
-# `pair_action`, while a zero-scale ideal-gas rung skips its own zero cross sum and still
-# checks the interacting rung for hard-core overlaps.
-function pair_action_swap_delta(s_a::System, s_b::System)
-    u_a, u_b = s_a.interaction, s_b.interaction
-    if u_a isa ScaledInteraction && u_b isa ScaledInteraction &&
-            s_a.τ == s_b.τ && u_a.interaction == u_b.interaction
-        α_a, α_b = u_a.scale, u_b.scale
-        if α_a == 0.0 && α_b == 0.0
+# Pair-action contribution u_o(X_s) - u_s(X_s) of the configuration X of `s` to the swap log ratio
+# (`log_weight_ratio`). When both replicas wrap the same base interaction in `ScaledInteraction` at
+# the same τ, positive scales read it from the cached pair sum of `s` without evaluating `pair_action`,
+# a zero scale of `o` leaves -u_s(X_s), and a zero scale of `s` still checks the interacting rung `o`
+# for hard-core overlaps.
+function pair_action_ratio(s::System, o::System)
+    u_s, u_o = s.interaction, o.interaction
+    if u_s isa ScaledInteraction && u_o isa ScaledInteraction &&
+            s.τ == o.τ && u_s.interaction == u_o.interaction
+        α_s, α_o = u_s.scale, u_o.scale
+        if α_s == 0.0 && α_o == 0.0
             return 0.0
-        elseif α_a > 0.0 && α_b > 0.0
-            return (α_a / α_b - 1.0) * cached_pair_action_sum(s_b) +
-                (α_b / α_a - 1.0) * cached_pair_action_sum(s_a)
-        elseif α_a == 0.0
-            u_b_on_a = cross_pair_action_sum(s_b, s_a)
-            u_b_on_a == -Inf && return -Inf
-            return u_b_on_a - cached_pair_action_sum(s_b)
+        elseif α_s > 0.0 && α_o > 0.0
+            return (α_o / α_s - 1.0) * cached_pair_action_sum(s)
+        elseif α_o == 0.0
+            return -cached_pair_action_sum(s)
         else
-            u_ab = cross_pair_action_sum(s_a, s_b)
-            u_ab == -Inf && return -Inf
-            return u_ab - cached_pair_action_sum(s_a)
+            return cross_pair_action_sum(o, s)
         end
     end
-    u_ab = cross_pair_action_sum(s_a, s_b)
-    u_ab == -Inf && return -Inf
-    u_b_on_a = cross_pair_action_sum(s_b, s_a)
-    u_b_on_a == -Inf && return -Inf
-    return u_ab + u_b_on_a - cached_pair_action_sum(s_a) - cached_pair_action_sum(s_b)
+    u = cross_pair_action_sum(o, s)
+    u == -Inf && return -Inf
+    return u - cached_pair_action_sum(s)
 end
 
 """

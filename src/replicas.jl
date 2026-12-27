@@ -249,10 +249,13 @@ rank in strict replica order `1:length(r)` before pooling, so [`estimate`](@ref)
 [`distribution`](@ref), and [`replica_error`](@ref) are bit-identical to [`SerialEx`](@ref)
 and [`ThreadedEx`](@ref).
 
-For [`Tempering`](@ref), `MPI.Comm_size(comm)` must equal `length(t)`: rank `r` owns replica
-`r + 1`, paired neighbor ranks exchange configurations directly via `MPI.Sendrecv!` on each
-DEO swap round, and `measure!` gathers the per-replica observables and swap statistics onto
-every rank.
+For [`Tempering`](@ref), `MPI.Comm_size(comm)` may be any number up to `length(t)`: the rungs
+are partitioned into contiguous blocks across the ranks, a swap inside a block runs as on one
+process, and the two ranks of a pair across blocks decide it from the same numbers and exchange
+the configuration directly via `MPI.Sendrecv!`. Every call leaves the swap statistics, and
+`measure!` the per-replica observables, on every rank, and the chain is bit-identical to
+[`SerialEx`](@ref) for any number of ranks. Only the systems of a rank's own block hold its
+rungs: read `t[i]` on the rank that holds rung `i`.
 """
 struct MPIEx{C, E <: AbstractExecutor} <: AbstractExecutor
     comm::C

@@ -5,7 +5,6 @@ module PIMCMPIExt
 
 using MPI: MPI
 using PathIntegralMonteCarlo: PathIntegralMonteCarlo, MPIEx, SerialEx, Tempering, ThreadedEx, measure!, thermalise!
-using Random: Xoshiro
 
 # ---------------------------------------------------------------------------------------------
 # Boundary validation and rank partitioning
@@ -76,197 +75,189 @@ end
 
 # ---------------------------------------------------------------------------------------------
 # Coupled non-reversible parallel tempering (DEO) on MPIEx
+#
+# Each rank holds a contiguous block of rungs (`rank_replicas`) and keeps a copy of every other rung's
+# Hamiltonian and moves. A pair inside a block swaps as on one process (`swap_pair!`). A pair across
+# two blocks is decided by both of its ranks from the same numbers, so the chain is the one of
+# `SerialEx` for any number of ranks: each rank evaluates its own configuration under the partner's
+# Hamiltonian (`log_weight_ratio`, after taking the partner's tuned sector weight), the two ratios are
+# exchanged and summed lower rung first as in `log_weight_difference`, and the decision is drawn from
+# the keyed Philox stream of the pair (`swap_accepted`). An accepted swap carries what the in-memory
+# swap moves (`foreach_moved_array`, received into the copy of the partner rung and copied in), and the
+# receiving rank rebuilds the rest (`settle_received!`).
 
-# Partner replica index in `1:K` for 1-based replica `idx` on a DEO round, or `0` if unpaired.
-function mpi_partner(idx::Int, K::Int, even::Bool)
-    if even
-        return isodd(idx) ? (idx < K ? idx + 1 : 0) : idx - 1
-    else
-        return iseven(idx) ? (idx < K ? idx + 1 : 0) : (idx > 1 ? idx - 1 : 0)
-    end
+struct SwapBuffers
+    ratio_send::Vector{Float64}
+    ratio_recv::Vector{Float64}
+    meta_send::Vector{Int}
+    meta_recv::Vector{Int}
 end
 
-function pack_config_meta!(buf::Vector{Int}, s::PathIntegralMonteCarlo.System, dir::Int8, walker::Int)
-    cap = length(s.next)
-    @inbounds for i in 1:cap # bounds: buf has length cap + 7
-        buf[i] = s.next[i]
-    end
-    buf[cap + 1] = PathIntegralMonteCarlo.nparticles(s)
-    (; head, slice, gap, limit) = PathIntegralMonteCarlo.worm_state(s)
-    buf[cap + 2] = head
-    buf[cap + 3] = slice
-    buf[cap + 4] = gap
-    buf[cap + 5] = limit
-    buf[cap + 6] = Int(dir)
-    buf[cap + 7] = walker
+SwapBuffers() = SwapBuffers(zeros(1), zeros(1), zeros(Int, 10), zeros(Int, 10))
+
+function pack_meta!(buf::Vector{Int}, s::PathIntegralMonteCarlo.System, direction::Int, walker::Int)
+    x = PathIntegralMonteCarlo.moved_scalars(s)
+    buf[1] = x.count
+    buf[2] = x.head
+    buf[3] = x.slice
+    buf[4] = x.gap
+    buf[5] = x.limit
+    buf[6] = reinterpret(Int, x.max_radius)
+    buf[7] = x.spilled
+    buf[8] = length(s.cells.label)
+    buf[9] = direction
+    buf[10] = walker
     return nothing
 end
 
-function unpack_config_meta!(s::PathIntegralMonteCarlo.System, buf::Vector{Int})
-    cap = length(s.next)
-    PathIntegralMonteCarlo.set_topology!(
-        s, buf, buf[cap + 1], buf[cap + 2], buf[cap + 3], buf[cap + 4], buf[cap + 5],
-    )
-    return Int8(buf[cap + 6]), buf[cap + 7]
+unpack_scalars(buf::Vector{Int}) =
+    PathIntegralMonteCarlo.MovedScalars(buf[1], buf[2], buf[3], buf[4], buf[5], reinterpret(Float64, buf[6]), buf[7])
+
+# The swap of pair `(i, i + 1)` across ranks, seen from rung `self` (`i` or `i + 1`) whose partner rung
+# `other` lives on `partner`. Both ranks run it with the same `i` and reach the same decision.
+function cross_swap!(t::Tempering, i::Int, self::Int, other::Int, partner::Int, comm::MPI.Comm, buf::SwapBuffers)
+    s, m = t.systems[self], t.moves[self]
+    o, mo = t.systems[other], t.moves[other]
+    if PathIntegralMonteCarlo.has_worm(m)
+        buf.ratio_send[1] = PathIntegralMonteCarlo.sector_weight(PathIntegralMonteCarlo.worm_move(m))
+        MPI.Sendrecv!(buf.ratio_send, buf.ratio_recv, comm; dest = partner, source = partner, sendtag = 0, recvtag = 0)
+        PathIntegralMonteCarlo.set_sector_weight!(PathIntegralMonteCarlo.worm_move(mo), buf.ratio_recv[1])
+    end
+    mine = PathIntegralMonteCarlo.log_weight_ratio(s, m, o, mo)
+    buf.ratio_send[1] = mine
+    MPI.Sendrecv!(buf.ratio_send, buf.ratio_recv, comm; dest = partner, source = partner, sendtag = 1, recvtag = 1)
+    Δ = self == i ? mine + buf.ratio_recv[1] : buf.ratio_recv[1] + mine
+    accepted = PathIntegralMonteCarlo.swap_accepted(t, i, Δ)
+    if accepted
+        st = t.stats
+        pack_meta!(buf.meta_send, s, st.direction[self, 1], st.walker[self, 1])
+        MPI.Sendrecv!(buf.meta_send, buf.meta_recv, comm; dest = partner, source = partner, sendtag = 2, recvtag = 2)
+        st.direction[other, 1] = buf.meta_recv[9]
+        st.walker[other, 1] = buf.meta_recv[10]
+        # the copy of the partner rung takes the partner's cell slots, so that both ranks see one shape
+        label = buf.meta_recv[8]
+        if PathIntegralMonteCarlo.cells_growable(o.cells) && length(o.cells.label) != label
+            PathIntegralMonteCarlo.grow_cells!(o.cells, o.dim, label ÷ length(o.cells.occupancy))
+        end
+        mv = PathIntegralMonteCarlo.moved_caches(s, o, PathIntegralMonteCarlo.same_potential(s, o), PathIntegralMonteCarlo.same_interaction(s, o))
+        PathIntegralMonteCarlo.foreach_moved_array(s, o, mv) do mine_array, received
+            MPI.Sendrecv!(mine_array, received, comm; dest = partner, source = partner, sendtag = 3, recvtag = 3)
+            copyto!(mine_array, received)
+        end
+        limit = PathIntegralMonteCarlo.has_worm(m) ? PathIntegralMonteCarlo.largest_gap(PathIntegralMonteCarlo.worm_move(m), s) : 0
+        PathIntegralMonteCarlo.settle_received!(s, unpack_scalars(buf.meta_recv), limit, mv)
+    end
+    PathIntegralMonteCarlo.record_swap!(t.stats, 1, i, PathIntegralMonteCarlo.acceptance_probability(Δ), accepted)
+    return nothing
 end
 
-function mpi_swap_round!(
-        t::Tempering, idx::Int, K::Int, comm::MPI.Comm,
-        send_meta::Vector{Int}, recv_meta::Vector{Int},
-        half_send::Vector{Float64}, half_recv::Vector{Float64},
-        dir_ref::Base.RefValue{Int8}, walker_ref::Base.RefValue{Int}, trips::Vector{Int},
-        local_attempts_ref::Base.RefValue{Int}, local_accepts_ref::Base.RefValue{Int},
-        local_probability_ref::Base.RefValue{Float64},
-    )
-    partner = mpi_partner(idx, K, t.even)
-    round_num = t.rounds + 1
-    if partner != 0
-        pair_idx = min(idx, partner)
-        partner_rank = partner - 1
-        s_self, m_self = t.systems[idx], t.moves[idx]
-        s_partner, m_partner = t.systems[partner], t.moves[partner]
-
-        pack_config_meta!(send_meta, s_self, dir_ref[], walker_ref[])
-        MPI.Sendrecv!(s_self.r, s_partner.r, comm; dest = partner_rank, source = partner_rank, sendtag = 0, recvtag = 0)
-        MPI.Sendrecv!(send_meta, recv_meta, comm; dest = partner_rank, source = partner_rank, sendtag = 1, recvtag = 1)
-        partner_dir, partner_walker = unpack_config_meta!(s_partner, recv_meta)
-
-        my_half = PathIntegralMonteCarlo.half_log_weight_difference(s_self, m_self, s_partner, m_partner)
-        half_send[1] = my_half
-        MPI.Sendrecv!(half_send, half_recv, comm; dest = partner_rank, source = partner_rank, sendtag = 2, recvtag = 2)
-        Δ = idx < partner ? (my_half + half_recv[1]) : (half_recv[1] + my_half)
-
-        pair_rng = Xoshiro(PathIntegralMonteCarlo.pair_swap_seed(t.seed, round_num, pair_idx))
-        idx == pair_idx && (local_attempts_ref[] += 1)
-        idx == pair_idx && (local_probability_ref[] += PathIntegralMonteCarlo.acceptance_probability(Δ))
-        if PathIntegralMonteCarlo.metropolis(pair_rng, Δ)
-            PathIntegralMonteCarlo.copy_configuration!(s_self, s_partner)
-            if PathIntegralMonteCarlo.has_worm(m_self)
-                mbar = PathIntegralMonteCarlo.largest_gap(PathIntegralMonteCarlo.worm_move(m_self), s_self)
-                hb, sb, gb = PathIntegralMonteCarlo.worm_state(s_partner)
-                if gb == 0
-                    PathIntegralMonteCarlo.set_worm!(s_self, 0, 0, 0, 0)
-                else
-                    PathIntegralMonteCarlo.set_worm!(s_self, hb, sb, gb, mbar)
-                end
-            end
-            dir_ref[] = partner_dir
-            walker_ref[] = partner_walker
-            idx == pair_idx && (local_accepts_ref[] += 1)
+# One DEO round on the block `rungs` of rank `rank`: the pairs inside the block, then the pairs across
+# the block boundaries, those after even ranks first and after odd ranks second, so that every rank
+# takes part in at most one exchange at a time and none waits on a chain of others.
+function mpi_swap_round!(t::Tempering, rungs::UnitRange{Int}, rank::Int, nprocs::Int, comm::MPI.Comm, buf::SwapBuffers)
+    K = length(t)
+    active(i) = isodd(i) == t.even
+    for i in first(rungs):(last(rungs) - 1)
+        active(i) && PathIntegralMonteCarlo.swap_pair!(t, i)
+    end
+    for phase in 0:1
+        if rank < nprocs - 1 && rank % 2 == phase
+            i = last(rungs)
+            active(i) && cross_swap!(t, i, i, i + 1, rank + 1, comm, buf)
         end
-    end
-    if idx == K && dir_ref[] == Int8(1)
-        dir_ref[] = Int8(-1)
-    end
-    if idx == 1
-        if dir_ref[] == Int8(-1)
-            trips[walker_ref[]] += 1
-            dir_ref[] = Int8(1)
-        elseif dir_ref[] == Int8(0)
-            dir_ref[] = Int8(1)
+        if rank > 0 && (rank - 1) % 2 == phase
+            i = first(rungs) - 1
+            active(i) && cross_swap!(t, i, i + 1, i, rank - 1, comm, buf)
         end
     end
     t.even = !t.even
-    t.rounds = round_num
+    t.rounds += 1
     return nothing
 end
 
-function sync_tempering_stats!(
-        t::Tempering, K::Int, comm::MPI.Comm,
-        dir_val::Int8, walker_val::Int, trips::Vector{Int},
-        local_attempts::Int, local_accepts::Int, local_probability::Float64,
-    )
-    all_attempts = MPI.Allgather(local_attempts, comm)
-    all_accepts = MPI.Allgather(local_accepts, comm)
-    all_probability = MPI.Allgather(local_probability, comm)
+# The shared statistics and swap counters on every rank after a call: each entry comes from the rank
+# that keeps it current (a pair from the rank of its lower rung, the label of a rung from its own rank,
+# the round trips, counted at pair 1, from the rank of rung 1), the others contribute zero to the sum.
+function sync_ladder!(t::Tempering, rungs::UnitRange{Int}, rank::Int, comm::MPI.Comm)
+    K = length(t)
+    st = t.stats
     for i in 1:(K - 1)
-        t.stats.attempts[i, 1] += all_attempts[i]
-        t.stats.accepts[i, 1] += all_accepts[i]
-        t.stats.probability[i, 1] += all_probability[i]
+        i in rungs && continue
+        st.attempts[i, 1] = 0
+        st.accepts[i, 1] = 0
+        st.probability[i, 1] = 0.0
+        t.swap_counters[i] = 0
     end
-    copyto!(t.stats.trips, MPI.bcast(trips, 0, comm))
-    copyto!(t.stats.direction, MPI.Allgather(Int(dir_val), comm))
-    copyto!(t.stats.walker, MPI.Allgather(walker_val, comm))
+    for k in 1:K
+        k in rungs && continue
+        st.direction[k, 1] = 0
+        st.walker[k, 1] = 0
+    end
+    rank == 0 || fill!(st.trips, 0)
+    MPI.Allreduce!(st.attempts, +, comm)
+    MPI.Allreduce!(st.accepts, +, comm)
+    MPI.Allreduce!(st.probability, +, comm)
+    MPI.Allreduce!(st.direction, +, comm)
+    MPI.Allreduce!(st.walker, +, comm)
+    MPI.Allreduce!(st.trips, +, comm)
+    MPI.Allreduce!(t.swap_counters, +, comm)
     return nothing
 end
 
 function check_mpi_tempering(t::Tempering, executor::MPIEx)
     comm, nprocs, rank = check_mpi(executor)
     K = length(t)
-    nprocs == K || throw(ArgumentError("MPIEx tempering requires MPI.Comm_size(comm) == length(t), got $nprocs ranks for $K replicas"))
-    return comm, K, rank + 1
+    nprocs <= K || throw(ArgumentError("MPIEx tempering needs at most one rank per replica, got $nprocs ranks for $K replicas"))
+    return comm, rank_replicas(K, nprocs, rank), rank, nprocs
 end
 
 function PathIntegralMonteCarlo.run_tempering_thermalise!(t::Tempering, steps::Int, swap_every::Int, executor::MPIEx)
-    comm, K, idx = check_mpi_tempering(t, executor)
-    s_self, m_self = t.systems[idx], t.moves[idx]
-    cumulative = PathIntegralMonteCarlo.check_thermalise(s_self, m_self)
-    PathIntegralMonteCarlo.resume_all!(m_self)
-
-    cap = length(s_self.next)
-    send_meta = Vector{Int}(undef, cap + 7)
-    recv_meta = Vector{Int}(undef, cap + 7)
-    half_send = Vector{Float64}(undef, 1)
-    half_recv = Vector{Float64}(undef, 1)
-    dir_ref = Ref(Int8(t.stats.direction[idx, 1]))
-    walker_ref = Ref(t.stats.walker[idx, 1])
-    trips = vec(copy(t.stats.trips))
-    local_attempts_ref = Ref(0)
-    local_accepts_ref = Ref(0)
-    local_probability_ref = Ref(0.0)
-
+    comm, rungs, rank, nprocs = check_mpi_tempering(t, executor)
+    cumulatives = [PathIntegralMonteCarlo.check_thermalise(t.systems[i], t.moves[i]) for i in rungs]
+    for i in rungs
+        PathIntegralMonteCarlo.resume_all!(t.moves[i])
+    end
+    buf = SwapBuffers()
+    offset = first(rungs) - 1
     done = 0
     while done < steps
         chunk = min(swap_every, steps - done)
-        PathIntegralMonteCarlo.fit_cells!(s_self)
-        PathIntegralMonteCarlo.sweep!(s_self, m_self, cumulative, chunk, (), typemax(Int), true)
-        done += chunk
-        if chunk == swap_every
-            mpi_swap_round!(
-                t, idx, K, comm, send_meta, recv_meta, half_send, half_recv,
-                dir_ref, walker_ref, trips, local_attempts_ref, local_accepts_ref, local_probability_ref,
-            )
+        run_local_range(executor.local_executor, rungs) do i
+            PathIntegralMonteCarlo.fit_cells!(t.systems[i])
+            PathIntegralMonteCarlo.sweep!(t.systems[i], t.moves[i], cumulatives[i - offset], chunk, (), typemax(Int), true)
         end
+        done += chunk
+        chunk == swap_every && mpi_swap_round!(t, rungs, rank, nprocs, comm, buf)
     end
-    PathIntegralMonteCarlo.settle_all!(m_self)
-    sync_tempering_stats!(t, K, comm, dir_ref[], walker_ref[], trips, local_attempts_ref[], local_accepts_ref[], local_probability_ref[])
+    for i in rungs
+        PathIntegralMonteCarlo.settle_all!(t.moves[i])
+    end
+    sync_ladder!(t, rungs, rank, comm)
     return nothing
 end
 
 function PathIntegralMonteCarlo.run_tempering_measure!(
         t::Tempering, obs::Vector{O}, steps::Int, swap_every::Int, every::Int, executor::MPIEx,
     ) where {O <: Tuple}
-    comm, K, idx = check_mpi_tempering(t, executor)
-    s_self, m_self, obs_self = t.systems[idx], t.moves[idx], obs[idx]
-    cumulative = PathIntegralMonteCarlo.check_measure(s_self, m_self, obs_self)
-    PathIntegralMonteCarlo.select_stream!(obs_self, PathIntegralMonteCarlo.rng_seed(s_self))
-
-    cap = length(s_self.next)
-    send_meta = Vector{Int}(undef, cap + 7)
-    recv_meta = Vector{Int}(undef, cap + 7)
-    half_send = Vector{Float64}(undef, 1)
-    half_recv = Vector{Float64}(undef, 1)
-    dir_ref = Ref(Int8(t.stats.direction[idx, 1]))
-    walker_ref = Ref(t.stats.walker[idx, 1])
-    trips = vec(copy(t.stats.trips))
-    local_attempts_ref = Ref(0)
-    local_accepts_ref = Ref(0)
-    local_probability_ref = Ref(0.0)
-
+    comm, rungs, rank, nprocs = check_mpi_tempering(t, executor)
+    cumulatives = [PathIntegralMonteCarlo.check_measure(t.systems[i], t.moves[i], obs[i]) for i in rungs]
+    for i in rungs
+        PathIntegralMonteCarlo.select_stream!(obs[i], PathIntegralMonteCarlo.rng_seed(t.systems[i]))
+    end
+    buf = SwapBuffers()
+    offset = first(rungs) - 1
     done = 0
     while done < steps
         chunk = min(swap_every, steps - done)
-        PathIntegralMonteCarlo.sweep_from!(s_self, m_self, cumulative, done, chunk, obs_self, every, false)
-        done += chunk
-        if chunk == swap_every
-            mpi_swap_round!(
-                t, idx, K, comm, send_meta, recv_meta, half_send, half_recv,
-                dir_ref, walker_ref, trips, local_attempts_ref, local_accepts_ref, local_probability_ref,
-            )
+        start = done
+        run_local_range(executor.local_executor, rungs) do i
+            PathIntegralMonteCarlo.sweep_from!(t.systems[i], t.moves[i], cumulatives[i - offset], start, chunk, obs[i], every, false)
         end
+        done += chunk
+        chunk == swap_every && mpi_swap_round!(t, rungs, rank, nprocs, comm, buf)
     end
-    sync_tempering_stats!(t, K, comm, dir_ref[], walker_ref[], trips, local_attempts_ref[], local_accepts_ref[], local_probability_ref[])
-    gather_observable_parts!(obs, idx:idx, comm)
+    sync_ladder!(t, rungs, rank, comm)
+    gather_observable_parts!(obs, rungs, comm)
     return nothing
 end
 
