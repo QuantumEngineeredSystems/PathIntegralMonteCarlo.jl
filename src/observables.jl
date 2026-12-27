@@ -3,7 +3,8 @@
 
 Accumulate one sample of observable `o` from the current configuration of `s`.
 [`measure!`](@ref) calls it for every observable it is given. A user-defined observable is a
-type with a method of this function.
+type with a method of this function for every `System` (`s::System`); `measure!` refuses an
+observable without one with an `ArgumentError` on every executor.
 """
 function observe! end
 

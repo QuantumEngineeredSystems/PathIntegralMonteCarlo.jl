@@ -367,6 +367,16 @@ end
 struct UnknownMove <: PathIntegralMonteCarlo.AbstractMove
     weight::Float64
 end
+struct NoObservation end
+
+@testset "an observable without observe! is refused at the boundary on every executor" begin
+    s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, L = 12.0, dim = 2, seed = 3, cache_pairs = false)
+    for ex in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()), CheckerboardEx(HostLoop()))
+        r = Replicas(s, (Displace(0.5), Reshape(2)); count = 2, executor = ex)
+        @test_throws "has no method observe!" measure!(r, (NoObservation(),); steps = 2, executor = ex)
+    end
+    @test_throws "has no method observe!" measure!(s, (Displace(0.5), Reshape(2)), (NoObservation(),); steps = 2)
+end
 
 @testset "multi-device KernelEx shards replicas and pools in order" begin
     @test_throws ArgumentError KernelEx(HostLoop(), identity, Int[])

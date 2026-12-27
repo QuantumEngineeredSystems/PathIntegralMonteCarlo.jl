@@ -3,7 +3,7 @@
 # agreement with HostLoop, positive swap rates and round trips, configuration invariants across
 # Primitive and TakahashiImada actions, and boundary ArgumentError checks.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants, pool!
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants, pool!, BinningAccumulator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "4-temperature harmonic-pair ladder matches exact finite-M energies" begin
@@ -112,6 +112,33 @@ end
         for c in 1:nchains(tb)
             @test check_invariants(chain(tb, c))
         end
+    end
+end
+
+# An observable of the user's own that holds the inverse temperature it is made for, measured on the host.
+struct BetaOffset{A}
+    β::Float64
+    acc::A
+end
+PathIntegralMonteCarlo.observe!(o::BetaOffset, s::System) = (push!(o.acc, o.β - s.β); nothing)
+PathIntegralMonteCarlo.estimate(o::BetaOffset) = estimate(o.acc)
+PathIntegralMonteCarlo.sample_count(o::BetaOffset) = length(o.acc)
+
+@testset "observables measured on the host at each temperature match HostLoop" begin
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
+    function run(ex)
+        tb = TemperingBatch(s, canonical_moves(s), [1.0, 2.0]; ladders = 2)
+        thermalise!(tb; steps = 100, executor = ex)
+        obs = [(BetaOffset(β, BinningAccumulator()), SpecificHeat(chain(tb, k)), ThermodynamicEnergy(chain(tb, k))) for (k, β) in enumerate((1.0, 2.0))]
+        measure!(tb, obs; steps = 200, every = 5, executor = ex)
+        return obs
+    end
+    host = run(KernelEx(HostLoop()))
+    ka = run(KernelEx(KernelAbstractions.CPU()))
+    for k in 1:2
+        @test sample_count(ka[k][1]) == 2 * 40 && estimate(ka[k][1]).mean == 0
+        @test isapprox(estimate(ka[k][2]).mean, estimate(host[k][2]).mean; rtol = 1.0e-10)
+        @test isapprox(estimate(ka[k][3]).mean, estimate(host[k][3]).mean; rtol = 1.0e-10)
     end
 end
 

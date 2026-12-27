@@ -665,6 +665,14 @@ function reseeded(s::System, β::Float64, seed::Int128)
     return copy_s
 end
 
+# A `System` view sharing the mutable arrays of `s`, drawing its random numbers from `rng`.
+function with_rng(s::System, rng::AbstractRNG)
+    return System(
+        s.dim, s.M, s.β, s.τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble,
+        s.r, s.pot, s.radius, s.pairs, s.next, s.prev, s.state, s.seed, rng, s.choices, s.probe, s.work, s.force_cache, s.cells,
+    )
+end
+
 # A `System` view sharing the mutable arrays and RNG of `s` at inverse temperature `β` and time step `τ`.
 function with_temperature(s::System, β::Float64, τ::Float64)
     return System(

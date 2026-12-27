@@ -1603,7 +1603,7 @@ function cb_observe_host_one!(
 end
 
 cb_observe_host_one!(o, s::System, ::CheckerboardState, ::Int, ::Val) =
-    observe!(o, s)
+    sample!(o, s)
 
 cb_observe_host_tuple!(::Tuple{}, ::System, ::CheckerboardState, ::Int, ::Val{D}) where {D} = nothing
 function cb_observe_host_tuple!(obs::Tuple, s::System, cb::CheckerboardState, c::Int, ::Val{D}) where {D}
@@ -1617,7 +1617,7 @@ function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     for c in 1:R
         s = chain(b, c)
         need_sys_cells && cells_active(s) && refresh_bounds_and_cells!(s)
-        cb_observe_host_tuple!(chain_observables(b, c), s, cb, c, Val(D))
+        cb_observe_host_tuple!(chain_observers(b, c), s, cb, c, Val(D))
     end
     return nothing
 end

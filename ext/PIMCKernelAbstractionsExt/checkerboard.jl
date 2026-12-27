@@ -634,10 +634,11 @@ function cb_launch_observables!(backend, b_state, cb, observables::Tuple, ::Val{
 end
 
 # The observables at a sample time: those measured in a kernel by their kernels, and then the copies of the others
-# (`ChainCopies`) on the host, once the device has finished and the batch has been copied to the host.
+# (`ChainCopies`) on the host, once the device has finished and the batch has been copied to the host. The passes do
+# not keep the cell lists of the chains, so the host rebuilds them before observing, as `cb_observe_host!` does.
 function cb_observe!(backend, b_state, cb, observables::Tuple, ::Val{D}) where {D}
     cb_launch_observables!(backend, b_state, cb, observables, Val(D))
-    observe_copies_on_host!(backend, b_state, observables)
+    observe_copies_on_host!(backend, b_state, observables, true)
     return nothing
 end
 

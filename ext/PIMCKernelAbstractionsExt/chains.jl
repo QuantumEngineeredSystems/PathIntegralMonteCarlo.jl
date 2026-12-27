@@ -31,16 +31,18 @@ end
 # The observables of a batch at a sample time: those measured in a kernel by their kernels, and then the copies of
 # the others (`ChainCopies`, `kernel_observable`) on the host, once the device has finished and the batch has been
 # copied to the host.
+# A copy draws from a stream of its own (`ChainCopies`), so observing it after the kernels gives what observing the
+# tuple in its order on `HostLoop` gives. `refresh_cells` as in `observe_chain_copies!`.
 function launch_observables!(backend, b_state, observables::Tuple, n::Int, ::Val{W}) where {W}
     launch_kernel_observables!(backend, b_state, observables, n, Val(W))
-    observe_copies_on_host!(backend, b_state, observables)
+    observe_copies_on_host!(backend, b_state, observables, false)
     return nothing
 end
 
-function observe_copies_on_host!(backend, b_state, observables::Tuple)
+function observe_copies_on_host!(backend, b_state, observables::Tuple, refresh_cells::Bool)
     PathIntegralMonteCarlo.has_chain_copies(observables) || return nothing
     synchronize(backend)
-    PathIntegralMonteCarlo.observe_chain_copies!(adapt(Array, b_state), observables)
+    PathIntegralMonteCarlo.observe_chain_copies!(adapt(Array, b_state), observables, refresh_cells)
     return nothing
 end
 

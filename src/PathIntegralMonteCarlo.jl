@@ -64,7 +64,7 @@ public tuned_step, CellStream, draw_block, draw_uniform, draw_normal, draw_image
 public LinkImages, image_link
 public log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!
 public adapted_ladder, adapt_ladder!, predicted_round_trip_rate, swap_rounds, swap_attempts
-public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains, kernel_observable, batched, chain_observable
+public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains, kernel_observable, batched, chain_observable, chain_view
 
 include("random.jl")
 include("geometry.jl")

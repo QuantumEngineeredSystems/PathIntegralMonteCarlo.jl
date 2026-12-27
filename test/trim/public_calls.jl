@@ -241,6 +241,24 @@ let
     measure!(r, o; steps = 40, every = 4, executor = ex)
     estimate(o[1]), replica_error(o[1])
 end
+# Observables of the user's own on the batch executors: one measured on the host from a copy per chain, one declaring
+# `kernel_observable`, next to one of the package measured on the host.
+for ex in (KernelEx(HostLoop()), CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2))
+    s = System(NoPotential(), NoInteraction(); N = 3, M = 8, β = 1.0, L = 8.0, dim = 2, seed = 16)
+    r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 2, executor = ex)
+    o = (SquaredCoordinates(), ParticleCount(), SpecificHeat(s))
+    thermalise!(r; steps = 40, executor = ex)
+    measure!(r, o; steps = 40, every = 4, executor = ex)
+    estimate(o[1]), estimate(o[2]), estimate(o[3])
+end
+let
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 17, initial_extent = 2.0)
+    tb = TemperingBatch(s, (Displace(1.0), Reshape(4), Permute(4)), [0.8, 1.2]; ladders = 2)
+    thermalise!(tb; steps = 100, swap_every = 10)
+    obs = [(SquaredCoordinates(), ParticleCount(), SpecificHeat(PathIntegralMonteCarlo.chain(tb, k))) for k in 1:2]
+    measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
+    estimate(obs[1][1]), estimate(obs[2][2])
+end
 let
     s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 14, initial_extent = 2.0)
     moves = (MultiTryDisplace(1.0; trials = 4), Reshape(4), Permute(4))

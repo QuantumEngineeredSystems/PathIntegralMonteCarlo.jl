@@ -147,7 +147,8 @@ end
 # ---------------------------------------------------------------------------------------------
 # Batching, host loop, and public drivers
 
-function tempering_chains(tb::TemperingBatch, observables::Tuple, executor::KernelEx)
+# The chain of ladder l at temperature k measures copies of the observables `per_temp[k]` of its temperature.
+function tempering_chains(tb::TemperingBatch, per_temp::AbstractVector{<:Tuple}, executor::KernelEx)
     s = first(tb.systems)
     K, L = length(tb.betas), tb.ladders
     R = L * K
@@ -158,7 +159,7 @@ function tempering_chains(tb::TemperingBatch, observables::Tuple, executor::Kern
         betas_all[c] = tb.betas[k]
         taus_all[c] = tb.betas[k] / s.M
     end
-    return build_chains(tb.systems, tb.moves, observables, executor, betas_all, taus_all)
+    return build_chains(tb.systems, tb.moves, [per_temp[mod1(c, K)] for c in 1:R], executor, betas_all, taus_all)
 end
 
 function tempering_state(tb::TemperingBatch)
@@ -178,7 +179,7 @@ end
 function observe_host!(b::Chains)
     Threads.@threads for c in 1:nchains(b)
         s = chain(b, c)
-        observe_all!(chain_observables(b, c), s, sector(s))
+        observe_all!(chain_observers(b, c), s, sector(s))
     end
     return nothing
 end
@@ -231,18 +232,18 @@ function check_tempering_executor(executor::AbstractExecutor)
 end
 
 function run_tempering!(
-        tb::TemperingBatch, observables::Tuple, per_temp::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
+        tb::TemperingBatch, per_temp::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
         steps::Int, every::Int, swap_every::Int, tune::Bool,
     )
-    host = tempering_chains(tb, observables, executor)
+    host = tempering_chains(tb, per_temp, executor)
     K = length(tb.betas)
     # the chain of ladder l at temperature k goes on with the chain of its stream in the observables of that temperature
     for c in 1:nchains(host)
-        isempty(per_temp) || load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (rng_seed(tb.systems[c]),))
+        load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (rng_seed(tb.systems[c]),))
     end
     b = to_device(executor, host)
     ts = to_device(executor, tempering_state(tb))
-    parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, !isempty(observables), tb.parity)
+    parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, !isempty(first(per_temp)), tb.parity)
     h = to_host(executor, b)
     ts_host = to_host(executor, ts)
     for c in 1:nchains(tb)
@@ -308,7 +309,7 @@ function thermalise!(
     adapt >= 0 || throw(ArgumentError("adapt must be non-negative"))
     check_tempering_executor(executor)
     check_thermalise(first(tb.systems), first(tb.moves))
-    run_stage(n) = run_tempering!(tb, (), Tuple{}[], executor, n, typemax(Int), Int(swap_every), true)
+    run_stage(n) = run_tempering!(tb, fill((), length(tb.betas)), executor, n, typemax(Int), Int(swap_every), true)
     adapt == 0 ? run_stage(Int(steps)) : thermalise_adapting!(run_stage, tb, Int(steps), Int(swap_every), Int(adapt))
     return nothing
 end
@@ -317,6 +318,8 @@ function check_tempering_observables(tb::TemperingBatch, observables_per_temp::A
     K = length(tb.betas)
     length(observables_per_temp) == K ||
         throw(ArgumentError("expected $K observable tuples (one per temperature), got $(length(observables_per_temp))"))
+    isconcretetype(eltype(observables_per_temp)) ||
+        throw(ArgumentError("the observable tuples of the temperatures must be of one type, position by position"))
     for k in 1:K
         obs = values(observables_per_temp[k])
         any(o -> o isa DensityITCF, obs) &&
@@ -348,7 +351,7 @@ function measure!(
     check_tempering_executor(executor)
     check_tempering_observables(tb, observables_per_temp, executor)
     tb.frozen = true
-    h = run_tempering!(tb, first(observables_per_temp), observables_per_temp, executor, Int(steps), Int(every), Int(swap_every), false)
+    h = run_tempering!(tb, observables_per_temp, executor, Int(steps), Int(every), Int(swap_every), false)
     K = length(tb.betas)
     for k in 1:K, l in 1:(tb.ladders)
         c = (l - 1) * K + k

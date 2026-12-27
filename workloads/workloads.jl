@@ -3,6 +3,29 @@
 # Each workload returns a seeded system, its move tuple and its measurement tuple; every
 # exported potential, interaction, action, move and measurement appears in at least one of them.
 using PathIntegralMonteCarlo
+using PathIntegralMonteCarlo: BinningAccumulator, ChainLayout
+
+# Two observables of the user's own, through the public `observe!`: one measured on the host on a batch executor (the
+# sum of the squared bead coordinates), and one that declares `kernel_observable` and is measured in the kernels (the
+# number of particles), with its batched storage made of public names.
+struct SquaredCoordinates
+    acc::BinningAccumulator{Vector{Float64}, Vector{Int}}
+end
+SquaredCoordinates() = SquaredCoordinates(BinningAccumulator())
+PathIntegralMonteCarlo.observe!(o::SquaredCoordinates, s::System) = (push!(o.acc, sum(abs2, positions(s))); nothing)
+PathIntegralMonteCarlo.estimate(o::SquaredCoordinates) = estimate(o.acc)
+PathIntegralMonteCarlo.sample_count(o::SquaredCoordinates) = length(o.acc)
+
+struct ParticleCount{A <: BinningAccumulator}
+    acc::A
+end
+ParticleCount() = ParticleCount(BinningAccumulator())
+PathIntegralMonteCarlo.observe!(o::ParticleCount, s::System) = (push!(o.acc, Float64(nparticles(s))); nothing)
+PathIntegralMonteCarlo.estimate(o::ParticleCount) = estimate(o.acc)
+PathIntegralMonteCarlo.sample_count(o::ParticleCount) = length(o.acc)
+PathIntegralMonteCarlo.kernel_observable(::ParticleCount) = true
+PathIntegralMonteCarlo.batched(o::ParticleCount, layout::ChainLayout, R::Int) = ParticleCount(PathIntegralMonteCarlo.batched(o.acc, layout, R))
+PathIntegralMonteCarlo.chain_observable(o::ParticleCount, layout::ChainLayout, c::Int) = ParticleCount(PathIntegralMonteCarlo.chain_view(o.acc, layout, c))
 
 function trap_N1_M10(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L = 16.0, seed, initial_extent = 2.0)
@@ -47,6 +70,7 @@ function free_N4_M16(; seed::Integer = 1234)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 16), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
             DensityITCF(s; nmax = 2), DensityITCF(s, MomentumGrid(); nmax = 2), StructureFactor(s), Pressure(s), SpecificHeat(s),
+            SquaredCoordinates(), ParticleCount(),
         )
 end
 

@@ -67,7 +67,10 @@ end
 
 check_all(::Tuple{}, ::SystemFacts, ::WormFacts) = nothing
 function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
-    check_observable(first(observables), f, w)
+    o = first(observables)
+    hasmethod(observe!, Tuple{typeof(o), System}) ||
+        throw(ArgumentError("an observable has no method observe!(o, s::System) and cannot be measured"))
+    check_observable(o, f, w)
     return check_all(Base.tail(observables), f, w)
 end
 
@@ -90,10 +93,13 @@ function check_tuned_all(moves::Tuple)
 end
 
 # Each observable takes the sample if it observes the current sector (`observes`).
+# One sample of the observable `o` of `s`; a batch adds a method for a copy that draws from a stream of its own.
+@inline sample!(o, s::System) = observe!(o, s)
+
 observe_all!(::Tuple{}, ::System, ::Sector.T) = nothing
 function observe_all!(observables::Tuple, s::System, current::Sector.T)
     o = first(observables)
-    observes(o, current) && observe!(o, s)
+    observes(o, current) && sample!(o, s)
     return observe_all!(Base.tail(observables), s, current)
 end
 

@@ -188,10 +188,11 @@ end
         @test isapprox(distribution(o_bh[5]).mean, distribution(o_bk[5]).mean; rtol = 1.0e-12)
         @test isapprox(distribution(o_bh[6]).mean, distribution(o_bk[6]).mean; rtol = 1.0e-12)
         # the passes count the same attempts and acceptances in the moves on both backends: each bead once a sweep,
-        # and exchanges; the worldline cells would be narrower than these worldlines allow, so Displace takes none
+        # and exchanges; the worldline cells would be narrower than these worldlines allow, so Displace takes none (#408)
         for i in 1:2
             @test map(attempts, replica_moves(r_bh, i)) == map(attempts, replica_moves(r_bk, i))
             @test map(acceptance_rate, replica_moves(r_bh, i)) == map(acceptance_rate, replica_moves(r_bk, i))
+            @test attempts(replica_moves(r_bk, i)[1]) == 0
             @test attempts(replica_moves(r_bk, i)[2]) == 16 * 8 * 45 && attempts(replica_moves(r_bk, i)[3]) > 0
         end
         @test check_invariants(r_bh)
