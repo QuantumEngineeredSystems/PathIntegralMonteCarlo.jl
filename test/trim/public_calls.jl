@@ -237,6 +237,7 @@ for executor in (SerialEx(), ThreadedEx())
     obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
     measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
     ladder_points(t), rejection_rates(t), communication_barrier(t), round_trip_rate(t), PathIntegralMonteCarlo.predicted_round_trip_rate(t), replica_round_trips(t)
+    PathIntegralMonteCarlo.swap_uniform(t, 1)
     exercise_ladder_state(t, obs; swap_every = 10, every = 10, executor)
 end
 let

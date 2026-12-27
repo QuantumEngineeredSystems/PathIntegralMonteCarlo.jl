@@ -1,11 +1,12 @@
 # MPIEx weak-dependency extension (PIMCMPIExt): missing-extension and uninitialised-MPI
 # boundary checks, and Replicas and coupled non-reversible parallel tempering bit-identical to
-# SerialEx across 4, 2 and 1 MPI ranks.
+# SerialEx across 4, 2 and 1 MPI ranks, with every rung on every rank after a call and checkpoints written and
+# resumed across MPIEx and SerialEx.
 using PathIntegralMonteCarlo, MPI, Test
 
 const WORKER_SCRIPT = raw"""
 using PathIntegralMonteCarlo, MPI, Test
-using PathIntegralMonteCarlo: swap_rounds, swap_attempts, pool!
+using PathIntegralMonteCarlo: swap_rounds, swap_attempts, swap_uniform, pool!, check_invariants
 include(joinpath(ARGS[1], "workloads", "workloads.jl"))
 
 # Each rank is a fresh process, so it checks the boundary before MPI.Init. The test worker cannot:
@@ -116,7 +117,7 @@ end
     # the first.
     function run_tempering(make, executor; adapt = 0)
         t = make(0)
-        thermalise!(t; steps = 600, swap_every = 10, executor, adapt)
+        thermalise!(t; steps = 800, swap_every = 10, executor, adapt)
         observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in eachindex(t)]
         obs = observe(t)
         other = make(10)
@@ -129,6 +130,36 @@ end
             estimates = [(estimate(o.E), estimate(o.N), sample_count(o.E), sample_count(o.N)) for o in obs],
             rates = swap_rates(t), rejection = rejection_rates(t), attempts = swap_attempts(t), rounds = swap_rounds(t),
             trips = replica_round_trips(t), round_trips = round_trips(t), points = adapt > 0 ? ladder_points(t) : Float64[],
+            rungs = rung_record(t),
+        )
+    end
+
+    # Every rung on every rank: after a call each rank holds the whole ladder of SerialEx, its rungs' configurations,
+    # caches (`check_invariants`) and swap streams included.
+    rung_record(t) = (
+        positions = [positions(t[i]) for i in eachindex(t)], counts = [nparticles(t[i]) for i in eachindex(t)],
+        invariants = all(i -> check_invariants(t[i]), eachindex(t)), uniforms = [swap_uniform(t, i) for i in 1:(length(t) - 1)],
+    )
+
+    # A checkpoint written after a run under `write_ex` (by `run_checkpointed!`, from rank 0 under MPIEx) and resumed
+    # under `read_ex` continues the uninterrupted SerialEx chain. The checkpoint falls after an odd number of rounds.
+    function run_resumed(make, write_ex, read_ex, path, comm; adapt = 0)
+        observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in eachindex(t)]
+        a = make(0)
+        thermalise!(a; steps = 810, swap_every = 10, executor = write_ex, adapt)
+        obs_a = observe(a)
+        run_checkpointed!(path, a, obs_a; total_steps = 1_000, chunk_steps = 250, swap_every = 10, every = 5, executor = write_ex)
+        MPI.Barrier(comm)
+        b = make(0)
+        load_state!(path, b)
+        obs_b = observe(b)
+        load_state!(path, b, obs_b)
+        MPI.Barrier(comm)
+        measure!(b, obs_b; steps = 500, swap_every = 10, every = 5, executor = read_ex)
+        return (
+            estimates = [(estimate(o.E), estimate(o.N), sample_count(o.E), sample_count(o.N)) for o in obs_b],
+            rejection = rejection_rates(b), attempts = swap_attempts(b), rounds = swap_rounds(b), trips = replica_round_trips(b),
+            points = adapt > 0 ? ladder_points(b) : Float64[], rungs = rung_record(b),
         )
     end
 
@@ -144,6 +175,18 @@ end
         end
         # hybrid: ThreadedEx inside each rank
         size == 2 && @test isequal(run_tempering(tempering_ladders.chin_mu, MPIEx(sub; local_executor = ThreadedEx())), run_tempering(tempering_ladders.chin_mu, SerialEx()))
+        # checkpoints: written and resumed under MPIEx, and either side under SerialEx, against the SerialEx chain
+        if size > 1
+            for name in (:chin_mu, :chin_adapted)
+                make = tempering_ladders[name]
+                path = joinpath(ARGS[2], "ladder_$(name)_$(size)_$(rank ÷ size).bin")
+                serial = run_resumed(make, SerialEx(), SerialEx(), path * ".serial", sub; adapt = adapt[name])
+                for (write_ex, read_ex) in ((MPIEx(sub), MPIEx(sub)), (MPIEx(sub), SerialEx()), (SerialEx(), MPIEx(sub)))
+                    @test isequal(run_resumed(make, write_ex, read_ex, path, sub; adapt = adapt[name]), serial)
+                end
+                @test serial.rungs.invariants
+            end
+        end
         MPI.free(sub)
     end
 end
@@ -170,13 +213,14 @@ end
 
 @testset "MPIEx 4-rank execution" begin
     repo_root = normpath(joinpath(@__DIR__, "..", ".."))
-    mktemp() do path, io
-        write(io, WORKER_SCRIPT)
-        close(io)
-        cmd = `$(MPI.mpiexec()) -n 4 $(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no $path $repo_root`
-        # two ranks that disagree on a swap wait for each other forever: a hang fails the test instead of the job
+    mktempdir() do dir
+        path = joinpath(dir, "worker.jl")
+        write(path, WORKER_SCRIPT)
+        cmd = `$(MPI.mpiexec()) -n 4 $(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no $path $repo_root $dir`
+        # an exception inside a call aborts every rank; a hang the code does not foresee fails the test at about
+        # twice the normal run time instead of holding the job
         p = run(pipeline(cmd; stdout = stdout, stderr = stderr); wait = false)
-        timedwait(() -> !process_running(p), 900.0)
+        timedwait(() -> !process_running(p), 300.0)
         process_running(p) && kill(p)
         @test success(p)
     end

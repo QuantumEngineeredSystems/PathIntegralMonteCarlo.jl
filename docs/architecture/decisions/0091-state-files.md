@@ -89,7 +89,21 @@ configuration was drawn with, and its observables are made from the rungs after 
 `read_state!` of the ladder. The same-seed rule holds for the ladder seed and the seed of the rungs.
 The single-system readers, `read_observables!` and `pool_state!` refuse a ladder state.
 `run_checkpointed!` of a ladder shares the loop of the single system and needs chunks that are
-multiples of `swap_every` as well as of `every`.
+multiples of `swap_every` as well as of `every`. Under `MPIEx` every rank holds the whole ladder after
+a call (ADR 0150), so rank 0 writes the checkpoint of the run and it is the `SerialEx` one.
+
+**The Hamiltonian of a system payload (version 6).** The system payload ends with the log weight of
+its configuration under the Hamiltonian that wrote it (sector weight 1 for an open worm), recomputed
+on reading: a state read into a system of another chemical potential, interaction or potential, or
+into a rung of a ladder of other coordinates, is refused. The check covers every model the package
+has without a per-model list of parameters. Not adopted: writing the parameters themselves, which
+needs an encoding per potential and interaction and misses whatever a model adds later.
+
+**Atomic reads.** Every `read_state!` of a system or a ladder first writes the state of its targets
+to a buffer and, when the read is refused, reads that buffer back, which restores them bit for bit,
+so that a refused read leaves them as they were (as `pool_state!` does). Not adopted: reading into
+copies first, since `deepcopy` does not compile under `--trim=safe`, and a parse into staged payloads
+cannot check the Hamiltonian of a configuration without a system to hold it.
 
 **Errors at the boundary.** Invalid magic bytes, unsupported versions, unknown section
 flags, missing sections, truncated streams (`EOFError`), dimension/parameter mismatches,

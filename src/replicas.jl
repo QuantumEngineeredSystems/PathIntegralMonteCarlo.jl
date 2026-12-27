@@ -254,8 +254,11 @@ are partitioned into contiguous blocks across the ranks, a swap inside a block r
 process, and the two ranks of a pair across blocks decide it from the same numbers and exchange
 the configuration directly via `MPI.Sendrecv!`. Every call leaves the swap statistics, and
 `measure!` the per-replica observables, on every rank, and the chain is bit-identical to
-[`SerialEx`](@ref) for any number of ranks. Only the systems of a rank's own block hold its
-rungs: read `t[i]` on the rank that holds rung `i`.
+[`SerialEx`](@ref) for any number of ranks. At the end of every call each rank sends its rungs to
+the others, so that every rank holds the whole ladder of `SerialEx`: `t[i]`, a checkpoint
+([`write_state`](@ref)) and the rungs rebuilt at adapted points are the same on every rank. An
+exception inside a call aborts the communicator (`MPI.Abort`), since the other ranks would wait on
+the failed one; the checks of the arguments run first, on every rank alike, and throw as usual.
 """
 struct MPIEx{C, E <: AbstractExecutor} <: AbstractExecutor
     comm::C

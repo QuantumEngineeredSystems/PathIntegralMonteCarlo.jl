@@ -76,24 +76,31 @@ end
 # ---------------------------------------------------------------------------------------------
 # Coupled non-reversible parallel tempering (DEO) on MPIEx
 #
-# Each rank holds a contiguous block of rungs (`rank_replicas`) and keeps a copy of every other rung's
-# Hamiltonian and moves. A pair inside a block swaps as on one process (`swap_pair!`). A pair across
-# two blocks is decided by both of its ranks from the same numbers, so the chain is the one of
-# `SerialEx` for any number of ranks: each rank evaluates its own configuration under the partner's
-# Hamiltonian (`log_weight_ratio`, after taking the partner's tuned sector weight), the two ratios are
-# exchanged and summed lower rung first as in `log_weight_difference`, and the decision is drawn from
-# the keyed Philox stream of the pair (`swap_accepted`). An accepted swap carries what the in-memory
-# swap moves (`foreach_moved_array`, received into the copy of the partner rung and copied in), and the
-# receiving rank rebuilds the rest (`settle_received!`).
+# Each rank runs a contiguous block of rungs (`rank_replicas`) and keeps a copy of every other rung.
+# A pair inside a block swaps as on one process (`swap_pair!`). A pair across two blocks is decided by
+# both of its ranks from the same numbers, so the chain is the one of `SerialEx` for any number of
+# ranks: each rank evaluates its own configuration under the partner's Hamiltonian
+# (`log_weight_ratio`, after taking the partner's tuned sector weight), the two ratios are exchanged
+# and summed lower rung first as in `log_weight_difference`, and the decision is drawn from the keyed
+# Philox stream of the pair (`swap_accepted`). The two ranks exchange their decisions and throw if they
+# differ. An accepted swap carries what the in-memory swap moves (`foreach_moved_array`, received into
+# the copy of the partner rung and copied in), and the receiving rank rebuilds the rest
+# (`settle_received!`). At the end of every call each rank sends its rungs, with their moves, to every
+# other rank as a state file holds them (`share_rungs!`), so that every rank holds the whole ladder
+# of `SerialEx` between calls: `t[i]`, a checkpoint, and the rebuild of the rungs at adapted points read
+# current rungs on every rank. An exception inside a call aborts the communicator, so that no rank
+# waits on a partner that has stopped.
 
 struct SwapBuffers
     ratio_send::Vector{Float64}
     ratio_recv::Vector{Float64}
     meta_send::Vector{Int}
     meta_recv::Vector{Int}
+    decision_send::Vector{Int}
+    decision_recv::Vector{Int}
 end
 
-SwapBuffers() = SwapBuffers(zeros(1), zeros(1), zeros(Int, 10), zeros(Int, 10))
+SwapBuffers() = SwapBuffers(zeros(1), zeros(1), zeros(Int, 10), zeros(Int, 10), zeros(Int, 1), zeros(Int, 1))
 
 function pack_meta!(buf::Vector{Int}, s::PathIntegralMonteCarlo.System, direction::Int, walker::Int)
     x = PathIntegralMonteCarlo.moved_scalars(s)
@@ -128,6 +135,10 @@ function cross_swap!(t::Tempering, i::Int, self::Int, other::Int, partner::Int, 
     MPI.Sendrecv!(buf.ratio_send, buf.ratio_recv, comm; dest = partner, source = partner, sendtag = 1, recvtag = 1)
     Δ = self == i ? mine + buf.ratio_recv[1] : buf.ratio_recv[1] + mine
     accepted = PathIntegralMonteCarlo.swap_accepted(t, i, Δ)
+    buf.decision_send[1] = Int(accepted)
+    MPI.Sendrecv!(buf.decision_send, buf.decision_recv, comm; dest = partner, source = partner, sendtag = 4, recvtag = 4)
+    buf.decision_recv[1] == Int(accepted) ||
+        error("the two ranks of swap pair $i reached different decisions: the ladders of the ranks differ")
     if accepted
         st = t.stats
         pack_meta!(buf.meta_send, s, st.direction[self, 1], st.walker[self, 1])
@@ -155,7 +166,6 @@ end
 # the block boundaries, those after even ranks first and after odd ranks second, so that every rank
 # takes part in at most one exchange at a time and none waits on a chain of others.
 function mpi_swap_round!(t::Tempering, rungs::UnitRange{Int}, rank::Int, nprocs::Int, comm::MPI.Comm, buf::SwapBuffers)
-    K = length(t)
     active(i) = isodd(i) == t.even
     for i in first(rungs):(last(rungs) - 1)
         active(i) && PathIntegralMonteCarlo.swap_pair!(t, i)
@@ -204,6 +214,34 @@ function sync_ladder!(t::Tempering, rungs::UnitRange{Int}, rank::Int, comm::MPI.
     return nothing
 end
 
+# Every rung and its moves on every rank: each rank sends its block as a state file holds it
+# (`write_system`, `write_moves`) and reads the blocks of the others into its copies, so that a copy is
+# the rung itself, generator state and caches included.
+function share_rungs!(t::Tempering, rungs::UnitRange{Int}, nprocs::Int, comm::MPI.Comm)
+    io = IOBuffer()
+    for i in rungs
+        PathIntegralMonteCarlo.write_system(io, t.systems[i])
+        PathIntegralMonteCarlo.write_moves(io, t.moves[i])
+    end
+    local_bytes = take!(io)
+    counts = MPI.Allgather(Cint(length(local_bytes)), comm)
+    recvbuf = Vector{UInt8}(undef, sum(Int, counts))
+    MPI.Allgatherv!(local_bytes, MPI.VBuffer(recvbuf, counts), comm)
+    rio = IOBuffer(recvbuf)
+    for r in 0:(nprocs - 1)
+        block = rank_replicas(length(t), nprocs, r)
+        if block == rungs
+            skip(rio, length(local_bytes))
+            continue
+        end
+        for i in block
+            PathIntegralMonteCarlo.read_system!(rio, t.systems[i])
+            PathIntegralMonteCarlo.read_moves!(rio, t.moves[i])
+        end
+    end
+    return nothing
+end
+
 function check_mpi_tempering(t::Tempering, executor::MPIEx)
     comm, nprocs, rank = check_mpi(executor)
     K = length(t)
@@ -211,28 +249,44 @@ function check_mpi_tempering(t::Tempering, executor::MPIEx)
     return comm, rank_replicas(K, nprocs, rank), rank, nprocs
 end
 
+# The body of a call after its checks: an exception on one rank aborts the communicator, since its
+# partners would otherwise wait on it for ever.
+function abort_on_error(f::F, comm::MPI.Comm) where {F}
+    try
+        f()
+    catch err
+        showerror(stderr, err, catch_backtrace())
+        println(stderr)
+        MPI.Abort(comm, 1)
+    end
+    return nothing
+end
+
 function PathIntegralMonteCarlo.run_tempering_thermalise!(t::Tempering, steps::Int, swap_every::Int, executor::MPIEx)
     comm, rungs, rank, nprocs = check_mpi_tempering(t, executor)
-    cumulatives = [PathIntegralMonteCarlo.check_thermalise(t.systems[i], t.moves[i]) for i in rungs]
-    for i in rungs
-        PathIntegralMonteCarlo.resume_all!(t.moves[i])
-    end
-    buf = SwapBuffers()
-    offset = first(rungs) - 1
-    done = 0
-    while done < steps
-        chunk = min(swap_every, steps - done)
-        run_local_range(executor.local_executor, rungs) do i
-            PathIntegralMonteCarlo.fit_cells!(t.systems[i])
-            PathIntegralMonteCarlo.sweep!(t.systems[i], t.moves[i], cumulatives[i - offset], chunk, (), typemax(Int), true)
+    # every rank checks every rung, in the order of `SerialEx`, so that all of them refuse together
+    cumulatives = [PathIntegralMonteCarlo.check_thermalise(t.systems[i], t.moves[i]) for i in eachindex(t)]
+    abort_on_error(comm) do
+        for i in rungs
+            PathIntegralMonteCarlo.resume_all!(t.moves[i])
         end
-        done += chunk
-        chunk == swap_every && mpi_swap_round!(t, rungs, rank, nprocs, comm, buf)
+        buf = SwapBuffers()
+        done = 0
+        while done < steps
+            chunk = min(swap_every, steps - done)
+            run_local_range(executor.local_executor, rungs) do i
+                PathIntegralMonteCarlo.fit_cells!(t.systems[i])
+                PathIntegralMonteCarlo.sweep!(t.systems[i], t.moves[i], cumulatives[i], chunk, (), typemax(Int), true)
+            end
+            done += chunk
+            chunk == swap_every && mpi_swap_round!(t, rungs, rank, nprocs, comm, buf)
+        end
+        for i in rungs
+            PathIntegralMonteCarlo.settle_all!(t.moves[i])
+        end
+        sync_ladder!(t, rungs, rank, comm)
+        share_rungs!(t, rungs, nprocs, comm)
     end
-    for i in rungs
-        PathIntegralMonteCarlo.settle_all!(t.moves[i])
-    end
-    sync_ladder!(t, rungs, rank, comm)
     return nothing
 end
 
@@ -240,25 +294,31 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
         t::Tempering, obs::Vector{O}, steps::Int, swap_every::Int, every::Int, executor::MPIEx,
     ) where {O <: Tuple}
     comm, rungs, rank, nprocs = check_mpi_tempering(t, executor)
-    cumulatives = [PathIntegralMonteCarlo.check_measure(t.systems[i], t.moves[i], obs[i]) for i in rungs]
-    for i in rungs
-        PathIntegralMonteCarlo.select_stream!(obs[i], PathIntegralMonteCarlo.rng_seed(t.systems[i]))
-    end
-    buf = SwapBuffers()
-    offset = first(rungs) - 1
-    done = 0
-    while done < steps
-        chunk = min(swap_every, steps - done)
-        start = done
-        run_local_range(executor.local_executor, rungs) do i
-            PathIntegralMonteCarlo.sweep_from!(t.systems[i], t.moves[i], cumulatives[i - offset], start, chunk, obs[i], every, false)
+    cumulatives = [PathIntegralMonteCarlo.check_measure(t.systems[i], t.moves[i], obs[i]) for i in eachindex(t)]
+    abort_on_error(comm) do
+        for i in rungs
+            PathIntegralMonteCarlo.select_stream!(obs[i], PathIntegralMonteCarlo.rng_seed(t.systems[i]))
         end
-        done += chunk
-        chunk == swap_every && mpi_swap_round!(t, rungs, rank, nprocs, comm, buf)
+        buf = SwapBuffers()
+        done = 0
+        while done < steps
+            chunk = min(swap_every, steps - done)
+            start = done
+            run_local_range(executor.local_executor, rungs) do i
+                PathIntegralMonteCarlo.sweep_from!(t.systems[i], t.moves[i], cumulatives[i], start, chunk, obs[i], every, false)
+            end
+            done += chunk
+            chunk == swap_every && mpi_swap_round!(t, rungs, rank, nprocs, comm, buf)
+        end
+        sync_ladder!(t, rungs, rank, comm)
+        share_rungs!(t, rungs, nprocs, comm)
+        gather_observable_parts!(obs, rungs, comm)
     end
-    sync_ladder!(t, rungs, rank, comm)
-    gather_observable_parts!(obs, rungs, comm)
     return nothing
 end
+
+# A checkpoint of a run under MPIEx is written by rank 0: after every call each rank holds the whole
+# ladder, so one writer suffices.
+PathIntegralMonteCarlo.writes_checkpoint(executor::MPIEx) = check_mpi(executor)[3] == 0
 
 end

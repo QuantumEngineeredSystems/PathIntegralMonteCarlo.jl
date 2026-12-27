@@ -253,12 +253,33 @@ ladder_points(t::Tempering) = copy(t.rungs.points)
 replica_round_trips(t::Tempering) = vec(copy(t.stats.trips))
 
 # The swap decision of adjacent pair `(i, i + 1)`: the Metropolis test of `Δ` on the next uniform of
-# the Philox stream of the pair, block `swap_counters[i]` of stream `i` under the key of the ladder seed.
-# Every executor, and every rank of `MPIEx`, draws the decision of a pair from this stream, so the
-# chain is the same whichever executor runs it.
-function swap_accepted(t::Tempering, i::Int, Δ::Float64)
-    key = reinterpret(UInt128, t.seed) % UInt64
-    return metropolis(PhiloxStream(key, i, view(t.swap_counters, i)), Δ)
+# the Philox stream of the pair, block `swap_counters[i]` of stream `i` under the key of the ladder seed
+# (all 128 bits of it, mixed as `replica_seed` mixes them). Every executor, and every rank of `MPIEx`,
+# draws the decision of a pair from this stream, so the chain is the same whichever executor runs it;
+# distinct pairs and successive rounds of one pair draw from distinct blocks, so no two decisions share
+# a uniform.
+swap_accepted(t::Tempering, i::Int, Δ::Float64) = metropolis(swap_stream(t, i, view(t.swap_counters, i)), Δ)
+
+swap_stream(t::Tempering, i::Int, counter) = PhiloxStream(ladder_key(t.seed), i, counter)
+
+"""
+    swap_uniform(t::Tempering, i::Int) -> Float64
+
+The uniform in [0, 1) that the next swap attempt of the adjacent pair `(i, i + 1)` compares with
+`exp(Δ)`, read without drawing it: block `n` of the Philox stream `i` under the key of the ladder
+seed, where `n` counts the attempts of that pair so far. Distinct pairs, and successive attempts of
+one pair, draw distinct blocks. The count is part of the ladder state: it survives the moves of the
+points by [`adapt_ladder!`](@ref) and a checkpoint ([`write_state`](@ref)), and under [`MPIEx`](@ref)
+every rank holds it after a call. Throws an `ArgumentError` unless `1 <= i < length(t)`.
+"""
+function swap_uniform(t::Tempering, i::Int)
+    1 <= i < length(t) || throw(ArgumentError("pair index $i is outside 1:$(length(t) - 1)"))
+    return uniform(swap_stream(t, i, Ref(t.swap_counters[i])))
+end
+
+function ladder_key(seed::Int128)
+    bits = reinterpret(UInt128, seed)
+    return splitmix64(splitmix64(UInt64(bits & typemax(UInt64))) ⊻ UInt64(bits >> 64))
 end
 
 # The swap of adjacent pair `(i, i + 1)` with both rungs in memory: the log ratio as the sum of the two
@@ -384,8 +405,8 @@ hand-set ladder, geometric for β, on the quantity you want before relying on it
 schedule that targets the error of the cold rung. The adaptation is a thermalisation device only: `measure!` never moves the points,
 and `thermalise!` with `adapt > 0` after a `measure!` throws an `ArgumentError`. Needs
 `steps >= 4 (2^A - 1) swap_every`. Under `MPIEx` every rank holds the same swap statistics after
-each stage, computes the same points and rebuilds every interior rung (its own block and its copies
-of the others), so an adapted ladder is the `SerialEx` one to the bit.
+each stage and every rung, computes the same points and rebuilds every interior rung from the same
+configurations, so an adapted ladder is the `SerialEx` one to the bit.
 """
 function thermalise!(
         t::Tempering; steps::Integer, swap_every::Integer = 100,

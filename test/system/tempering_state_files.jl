@@ -2,9 +2,12 @@
 # grand-canonical systems with worms) and an adapted `TemperingBatch` are written after a first measurement and read
 # into a ladder built the same way, and the resumed run is bit-identical to the uninterrupted one: rungs, moves,
 # observables, ladder points, swap statistics and swap streams. A restart of a measured ladder keeps it frozen, and
-# `run_checkpointed!` of a ladder equals one `measure!` call. Mismatched ladders and single-system readers refuse.
+# `run_checkpointed!` of a ladder equals one `measure!` call. Mismatched ladders and single-system readers refuse, and a
+# refused read leaves the ladder as it was. Every checkpoint falls after an odd number of swap rounds, so that the
+# parity of the next round is part of what is compared. The swap streams draw a distinct uniform for every pair and
+# every attempt, across the moves of the points and a restart.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, HostLoop, chain, nchains
+using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, swap_uniform, HostLoop, chain, nchains
 
 rungs_of(o) = o isa TemperingBatch ? [chain(o, c) for c in 1:nchains(o)] : [o[i] for i in 1:length(o)]
 
@@ -63,7 +66,7 @@ const MOVES = canonical_moves(BUILD(1.0, Int128(1)))
     observe(t) = [(; E = ThermodynamicEnergy(t[i])) for i in 1:length(t)]
     therm!(t) = thermalise!(t; steps = 2_800, swap_every = 10, adapt = 2, executor = SerialEx())
     run!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 10, every = 5, executor = SerialEx())
-    b = test_ladder_resume(make, observe, therm!, run!; first_steps = 600, second_steps = 600)
+    b = test_ladder_resume(make, observe, therm!, run!; first_steps = 610, second_steps = 600)
     @test ladder_points(b) != [0.4, 0.7, 1.1, 1.6]
     points = ladder_points(b)
     @test_throws ArgumentError thermalise!(b; steps = 2_800, swap_every = 10, adapt = 1, executor = SerialEx())
@@ -78,7 +81,86 @@ end
     observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in 1:length(t)]
     therm!(t) = thermalise!(t; steps = 1_000, swap_every = 10, executor = SerialEx())
     run!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 10, every = 5, executor = SerialEx())
-    test_ladder_resume(make, observe, therm!, run!; first_steps = 500, second_steps = 500)
+    test_ladder_resume(make, observe, therm!, run!; first_steps = 510, second_steps = 500)
+end
+
+@testset "A refused read leaves the ladder as it was" begin
+    gc(μs) = (ss = [System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed = 100 + i) for (i, μ) in enumerate(μs)]; Tempering(ss, [worm_moves(s) for s in ss]))
+    observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in 1:length(t)]
+    a = gc([0.4, 1.0, 1.6])
+    thermalise!(a; steps = 310, swap_every = 10, executor = SerialEx())
+    obs_a = observe(a)
+    measure!(a, obs_a; steps = 200, swap_every = 10, every = 5, executor = SerialEx())
+    buf = IOBuffer()
+    write_state(buf, a, obs_a)
+    # rungs of other chemical potentials (the last one only, found after the first two are read), and an observables
+    # vector of another length (found after every rung is read)
+    for (b, obs_b) in ((gc([0.4, 1.0, 1.7]), nothing), (gc([0.5, 1.1, 1.7]), nothing), (gc([0.4, 1.0, 1.6]), :short))
+        thermalise!(b; steps = 110, swap_every = 10, executor = SerialEx())
+        obs = observe(b)
+        measure!(b, obs; steps = 500, swap_every = 10, every = 5, executor = SerialEx())
+        before = ladder_record(b, obs)
+        seekstart(buf)
+        if obs_b === :short
+            @test_throws ArgumentError read_state!(buf, b, obs[1:2])
+        else
+            @test_throws ArgumentError read_state!(buf, b)
+        end
+        @test isequal(ladder_record(b, obs), before)
+        @test all(check_invariants, rungs_of(b))
+    end
+    # a single system of another chemical potential or interaction
+    sys(μ, g) = System(HarmonicTrap(1.0), HarmonicInteraction(g); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed = 3)
+    s = sys(2.0, 1.0)
+    m = worm_moves(s)
+    thermalise!(s, m; steps = 100)
+    @test nparticles(s) >= 2
+    io = IOBuffer()
+    write_state(io, s, m)
+    for other in (sys(2.1, 1.0), sys(2.0, 1.1))
+        r = positions(other)
+        @test_throws ArgumentError read_state!(seekstart(io), other, worm_moves(other))
+        @test positions(other) == r
+    end
+    t = sys(2.0, 1.0)
+    read_state!(seekstart(io), t, worm_moves(t))
+    @test positions(t) == positions(s)
+end
+
+@testset "Every pair and every attempt draws its own swap uniform" begin
+    make() = Tempering(BUILD, MOVES, [0.4, 0.7, 1.1, 1.6]; seed = 13)
+    t = make()
+    @test_throws ArgumentError swap_uniform(t, 0)
+    @test_throws ArgumentError swap_uniform(t, 4)
+    # the uniform of a pair changes only when the pair is attempted; every new one must be new to every pair
+    seen, last = Float64[], fill(NaN, 3)
+    function record!(t)
+        for i in 1:3
+            u = swap_uniform(t, i)
+            u == last[i] && continue
+            push!(seen, u)
+            last[i] = u
+        end
+        return allunique(seen)
+    end
+    @test record!(t)
+    # one round a call: every count of every pair up to 20 is seen, more than the rounds after the last move of the
+    # points below, so a count that restarted there would draw a uniform seen here
+    for _ in 1:40
+        thermalise!(t; steps = 10, swap_every = 10, executor = SerialEx())
+        @test record!(t)
+    end
+    thermalise!(t; steps = 280, swap_every = 10, adapt = 1, executor = SerialEx())
+    @test ladder_points(t) != [0.4, 0.7, 1.1, 1.6]
+    @test record!(t)
+    buf = IOBuffer()
+    write_state(buf, t)
+    b = make()
+    read_state!(seekstart(buf), b)
+    @test [swap_uniform(b, i) for i in 1:3] == [swap_uniform(t, i) for i in 1:3]
+    obs = [(ThermodynamicEnergy(b[i]),) for i in 1:length(b)]
+    measure!(b, obs; steps = 30, swap_every = 10, every = 5, executor = SerialEx())
+    @test record!(b)
 end
 
 @testset "Adapted TemperingBatch resumes bit-identically" begin
@@ -104,7 +186,7 @@ end
     obs_a = observe(a)
     mktempdir() do dir
         path = joinpath(dir, "ladder.bin")
-        @test run_checkpointed!(path, a, obs_a; total_steps = 1_000, chunk_steps = 300, swap_every = 10, every = 5, executor = SerialEx()) == 1_000
+        @test run_checkpointed!(path, a, obs_a; total_steps = 1_000, chunk_steps = 250, swap_every = 10, every = 5, executor = SerialEx()) == 1_000
         @test isequal(ladder_record(a, obs_a), ladder_record(ref, obs_ref))
         b = make()
         load_state!(path, b)

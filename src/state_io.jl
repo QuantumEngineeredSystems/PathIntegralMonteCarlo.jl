@@ -155,8 +155,17 @@ function write_system(io::IO, s::System)
         write_scalar(io, Int64(s.next[p]))
     end
     write_array(io, view(s.r, :, :, 1:N))
+    write_scalar(io, hamiltonian_probe(s))
     return nothing
 end
+
+# The log weight of the configuration of `s` under its own Hamiltonian (sector weight 1 for an open
+# worm), written with the configuration and recomputed on reading: a state read into a system of
+# another chemical potential, interaction or potential gives another value and is refused. The two
+# evaluations run the same code on the same numbers; the tolerance only allows for another machine.
+hamiltonian_probe(s::System) = log_weight(s; sector_weight = 1.0)
+
+same_probe(a::Float64, b::Float64) = isequal(a, b) || abs(a - b) <= 1.0e-10 * max(1.0, abs(a))
 
 function read_system!(io::IO, s::System)
     dim = Int(read_scalar(io, Int64))
@@ -220,9 +229,14 @@ function read_system!(io::IO, s::System)
             throw(ArgumentError("state bead coordinate $x lies outside [-L/2, L/2)"))
     end
 
+    probe = read_scalar(io, Float64)
+
     # Commit validated state and recompute all derived caches via system.jl.
     set_rng_state!(s, s0, s1, s2, s3, s4)
     load_configuration!(s, r_buf, next_buf, N, head, slice, gap, limit)
+    here = hamiltonian_probe(s)
+    same_probe(probe, here) ||
+        throw(ArgumentError("the state was written by a system of another Hamiltonian (chemical potential, interaction or potential): its configuration has log weight $probe there and $here here"))
     return s
 end
 
@@ -804,7 +818,30 @@ function write_ladder_state(io::IO, o::AbstractLadder, observables::AbstractVect
     return nothing
 end
 
+# A read that is refused leaves its targets as they were: their state is written to a buffer first and
+# read back, which reproduces it bit for bit, when the read throws.
+function read_or_restore!(f::F, io::IO, targets::Tuple) where {F}
+    snapshot = IOBuffer()
+    write_state(snapshot, targets...)
+    try
+        f(io, targets...)
+    catch
+        f(seekstart(snapshot), targets...)
+        rethrow()
+    end
+    return nothing
+end
+
 function read_ladder_state!(io::IO, o::AbstractLadder, observables::AbstractVector, with_observables::Bool)
+    if with_observables
+        read_or_restore!((io, o, obs) -> read_ladder_state_unchecked!(io, o, obs, true), io, (o, observables))
+    else
+        read_or_restore!((io, o) -> read_ladder_state_unchecked!(io, o, observables, false), io, (o,))
+    end
+    return nothing
+end
+
+function read_ladder_state_unchecked!(io::IO, o::AbstractLadder, observables::AbstractVector, with_observables::Bool)
     flags = read_header(io)
     (flags & SECTION_LADDER) != 0 || throw(ArgumentError("state stream does not contain a tempering ladder"))
     (flags & SECTION_MOVES) != 0 || throw(ArgumentError("state stream does not contain a moves section"))
@@ -851,8 +888,9 @@ reproduces the uninterrupted chain bit for bit. Returns `nothing`.
 A tempering `ladder` ([`Tempering`](@ref) or [`TemperingBatch`](@ref)) is written whole: every rung
 with its moves, the ladder points (as adapted so far), whether they are frozen, the swap parity,
 round count and swap stream counters, the swap statistics, and with `observables` the vector of
-observable tuples (or named tuples) that `measure!` of the ladder takes. The ladder must hold every
-rung in memory: a ladder run under [`MPIEx`](@ref) holds only the block of its rank (#411).
+observable tuples (or named tuples) that `measure!` of the ladder takes. Under [`MPIEx`](@ref) every
+rank holds the whole ladder after a call, so the checkpoint of any rank is the one of `SerialEx`;
+[`run_checkpointed!`](@ref) writes it from rank 0.
 """
 function write_state(io::IO, s::System)
     write_header(io, SECTION_SYSTEM)
@@ -904,7 +942,9 @@ parameters, move types and accumulator shapes, throwing an `ArgumentError` on an
 truncation, and recomputes all derived caches of `s` so [`PathIntegralMonteCarlo.check_invariants`](@ref)
 passes. A system section is read only into a system of the seed ([`rng_seed`](@ref)) that wrote it, since its
 generator goes on with the stream of that seed, which names the chains its measurements continue; another seed
-throws an `ArgumentError`. The accumulators keep the stream of each chain. Returns `nothing`.
+throws an `ArgumentError`, and so does a system of another Hamiltonian (chemical potential, interaction
+or potential), found from the log weight of the stored configuration. A refused read leaves the
+targets as they were. The accumulators keep the stream of each chain. Returns `nothing`.
 
 A tempering `ladder` is read from the state that [`write_state`](@ref) wrote of a ladder built the same
 way: the same number of rungs (and ladders of a [`TemperingBatch`](@ref)), the same seed of the ladder
@@ -913,7 +953,11 @@ stored points first, and the stored frozen flag holds, so that `thermalise!(...;
 restart of a measured ladder throws as it would have before. A state of a ladder is not read into a
 single system, nor its observables by [`read_observables!`](@ref) or [`pool_state!`](@ref).
 """
-function read_state!(io::IO, s::System)
+read_state!(io::IO, s::System) = read_or_restore!(read_system_state!, io, (s,))
+read_state!(io::IO, s::System, moves::Tuple) = read_or_restore!(read_system_state!, io, (s, moves))
+read_state!(io::IO, s::System, moves::Tuple, observables::Tuple) = read_or_restore!(read_system_state!, io, (s, moves, observables))
+
+function read_system_state!(io::IO, s::System)
     flags = read_header(io)
     check_not_ladder(flags)
     (flags & SECTION_SYSTEM) != 0 || throw(ArgumentError("state stream does not contain a system section"))
@@ -922,7 +966,7 @@ function read_state!(io::IO, s::System)
     return nothing
 end
 
-function read_state!(io::IO, s::System, moves::Tuple)
+function read_system_state!(io::IO, s::System, moves::Tuple)
     flags = read_header(io)
     check_not_ladder(flags)
     (flags & SECTION_SYSTEM) != 0 || throw(ArgumentError("state stream does not contain a system section"))
@@ -934,7 +978,7 @@ function read_state!(io::IO, s::System, moves::Tuple)
     return nothing
 end
 
-function read_state!(io::IO, s::System, moves::Tuple, observables::Tuple)
+function read_system_state!(io::IO, s::System, moves::Tuple, observables::Tuple)
     flags = read_header(io)
     check_not_ladder(flags)
     (flags & SECTION_SYSTEM) != 0 || throw(ArgumentError("state stream does not contain a system section"))
@@ -1100,7 +1144,8 @@ completed steps (`< total_steps`); otherwise it runs to `total_steps` and return
 A tempering `ladder` ([`Tempering`](@ref) or [`TemperingBatch`](@ref)) is measured the same way with
 its `measure!` (`swap_every` and `executor` with the defaults of that `measure!`), and checkpointed
 whole (see [`write_state`](@ref)); `chunk_steps` must also be a multiple of `swap_every`, so that
-the swap rounds fall where they fall in one uninterrupted call.
+the swap rounds fall where they fall in one uninterrupted call. Under [`MPIEx`](@ref) rank 0 writes
+the file, which is the checkpoint of the same run under `SerialEx`, and every rank resumes from it.
 """
 function run_checkpointed!(
         path::AbstractString,
@@ -1148,10 +1193,14 @@ function run_checkpointed!(
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_swap_chunks(chunk_steps, swap_every)
     return checkpointed_loop(
-        n -> measure!(t, observables; steps = n, swap_every, every, executor), () -> save_state(path, t, observables),
+        n -> measure!(t, observables; steps = n, swap_every, every, executor), () -> (writes_checkpoint(executor) && save_state(path, t, observables); nothing),
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
     )
 end
+
+# Whether this process writes the checkpoints of a run under `executor`: every process does, except
+# that under `MPIEx`, whose ranks all hold the whole ladder after a call, rank 0 alone does.
+writes_checkpoint(::AbstractExecutor) = true
 
 function check_checkpointed(total_steps::Integer, chunk_steps::Integer, every::Integer, wall_seconds::Real, completed_steps::Integer)
     total_steps >= 0 || throw(ArgumentError("total_steps must be non-negative, got $total_steps"))
