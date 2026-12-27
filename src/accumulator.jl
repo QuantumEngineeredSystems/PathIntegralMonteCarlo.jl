@@ -46,7 +46,7 @@ struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
     # of every level, then TOTAL and SHIFT, as for the first chain above.
     chains::V
     # The stream of every chain, the first one and then those of `chains`, STREAM_WORDS numbers each: the high and
-    # the low 64 bits of its key.
+    # the low 64 bits of its key. Words beyond the chains are room kept for them, so that emptying allocates nothing.
     streams::W
 end
 
@@ -145,7 +145,7 @@ function reserve_chains!(acc::BinningAccumulator, i::Int)
     if old < need
         resize!(acc.chains, need)
         fill!(view(acc.chains, (old + 1):need), 0.0)
-        resize!(acc.streams, STREAM_WORDS * i)
+        length(acc.streams) < STREAM_WORDS * i && resize!(acc.streams, STREAM_WORDS * i)
         fill!(view(acc.streams, (STREAM_WORDS * (old ÷ CHAIN_STRIDE + 1) + 1):(STREAM_WORDS * i)), 0)
     end
     return acc
@@ -211,7 +211,6 @@ function select_stream!(acc::BinningAccumulator, key::Int128)
         copy_chain!(acc, 1, acc, j)
         copy_chain!(acc, j, acc, n)
         resize!(acc.chains, (n - 2) * CHAIN_STRIDE)
-        resize!(acc.streams, STREAM_WORDS * (n - 1))
     end
     return nothing
 end
@@ -231,7 +230,7 @@ function Base.empty!(acc::BinningAccumulator)
     fill!(acc.pending, 0.0)
     fill!(acc.sums, 0.0)
     fill!(acc.first_blocks, 0.0)
-    isempty(acc.chains) || (empty!(acc.chains); resize!(acc.streams, STREAM_WORDS))
+    isempty(acc.chains) || empty!(acc.chains)
     return acc
 end
 
