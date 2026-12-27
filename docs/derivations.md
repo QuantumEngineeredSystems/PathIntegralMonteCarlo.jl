@@ -1434,7 +1434,7 @@ torus of side 3 at β = 3, M = 6 (R_max = 52 at w = 1, with V_max = dL²/8 in th
 the cell) and free bosons on a torus of side 2.5 at β = 1, M = 4 (R_max = 22 at w = 0.5). A
 free torus of side 4 at M = 16 has R_max ~ 5·10²⁵, where the bound guarantees nothing.
 
-**Validated by** `test/moves/worm_normalisation.jl` (the G-sector fraction of one to three
+**Validated by** `test/moves/worm_ring_trap.jl` (the G-sector fraction of one to three
 particles, bosons and distinguishable, in the trap on the torus and free, at sector weights
 0.05 to 1), `test/helpers/stationarity.jl`, and `test/moves/worm_references.jl`, which checks
 the references of `test/helpers/worm_references.jl`. `examples/thesis_worm_energies.jl`
@@ -1466,7 +1466,7 @@ because longer head cycles carry longer chains.
 `test/moves/worm_references.jl` checks them against the Gaussian chains on a wide ring and
 against the free closed forms.
 
-**Validated by** `test/moves/worm_head_tail.jl`: P(g | G) and c_q(g) of one to three bosons
+**Validated by** `test/moves/worm_ring_trap.jl`: P(g | G) and c_q(g) of one to three bosons
 in the trap and free on the torus of §12.5, against the exact values over 24 replicas.
 
 ### 12.7 G-sector estimators
@@ -1715,7 +1715,7 @@ and n(r), with the end regrowth at K = 4, of one to three bosons in the trap on 
 of the grid), with pair interactions and under `TakahashiImada`, against
 `test/helpers/worm_references.jl` over 24 replicas. Dropping the pair weights shifts n(r) by
 up to 26 errors and G(k, τ) by 44; uniform candidate weights fail G(k, gτ) by up to 42.
-`test/observables/region_density_matrix_cells.jl` and `region_density_matrix_shells.jl` compare `RegionDensityMatrix` and its largest
+`test/observables/region_density_matrix.jl` compares `RegionDensityMatrix` and its largest
 eigenvalue with the exact finite-M matrix of ideal bosons (`region_matrix_reference`) on cells
 and shells, canonical and grand canonical; on the free ring and torus the eigenvalue equals
 `CondensateFraction` chain by chain.
@@ -2528,7 +2528,7 @@ k - 1 blocks, error² = (k - 1)/k Σ_l (θ₍ₗ₎ - θ̄)², and the bias-corr
 k f(R) - (k - 1) θ̄. The samples of the block being filled are left out, so that every block
 deleted is of the same length. For f = Rᵢ the error agrees with the batch-means error above to
 first order. Validated by the mean square pull of the jackknife errors of 24 replicas in
-`test/observables/region_density_matrix_cells.jl` and `region_density_matrix_shells.jl`, 0.6 to 1.6 per case.
+`test/observables/region_density_matrix.jl`, 0.6 to 1.6 per case.
 
 **Sampling interval (`sampling_interval`).** Let a stationary series have variance σ² and
 autocorrelation ρ(t) = e^{-t/τ} at a lag of t steps, and let it be sampled every k steps over

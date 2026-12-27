@@ -18,7 +18,7 @@
 # in the G sector. Both are bounded, and their period L makes them independent of the image
 # the head-tail displacement is taken in. On a head cycle of k particles c_q(g) is the Fourier
 # transform of the finite-M density matrix of the open chain, ρ(h, t; (kM - g)τ) with the
-# potential on its beads, averaged over k. test/moves/worm_head_tail.jl samples them.
+# potential on its beads, averaged over k. test/moves/worm_ring_trap.jl samples them.
 #
 # The references use `canonical_partition_functions` and `free_cycle` of references.jl, which
 # the including file loads.
