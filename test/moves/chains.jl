@@ -4,7 +4,7 @@
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
 using PathIntegralMonteCarlo: pool!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
-using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
+using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis, generator, replica_moves
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 # A log-ratio that is zero in exact arithmetic comes out as rounding noise of either sign, and
@@ -376,6 +376,39 @@ struct NoObservation end
         @test_throws "has no method observe!" measure!(r, (NoObservation(),); steps = 2, executor = ex)
     end
     @test_throws "has no method observe!" measure!(s, (Displace(0.5), Reshape(2)), (NoObservation(),); steps = 2)
+end
+
+# An observable that keeps the uniforms it draws from the generator it is handed.
+struct Uniforms
+    draws::Vector{Float64}
+end
+PathIntegralMonteCarlo.observe!(o::Uniforms, s::System) = (push!(o.draws, uniform(generator(s))); nothing)
+
+@testset "an observable draws from the observer stream of its chain and position" begin
+    s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, L = 12.0, dim = 2, seed = 3, cache_pairs = false)
+    r = Replicas(s, (Displace(0.5), Reshape(2)); count = 2, executor = SerialEx())
+    u = [Uniforms(Float64[]) for _ in 1:2]
+    foreach(i -> measure!(r[i], replica_moves(r, i), (u[i],); steps = 4, every = 1), 1:2)
+    # two chains, two samples, and two positions of one chain draw different numbers
+    @test length(u[1].draws) == 4 && allunique(u[1].draws) && u[1].draws != u[2].draws
+    a, b = Uniforms(Float64[]), Uniforms(Float64[])
+    t = deepcopy(r[1])
+    measure!(t, replica_moves(r, 1), (a, b); steps = 2, every = 1)
+    @test a.draws != b.draws
+    # the chain is the same whatever is measured, and a resumed chain draws what the uninterrupted one draws
+    x, y = deepcopy(r[1]), deepcopy(r[1])
+    mx, my = deepcopy(replica_moves(r, 1)), deepcopy(replica_moves(r, 1))
+    measure!(x, mx, (Uniforms(Float64[]),); steps = 20, every = 1)
+    measure!(y, my, (ThermodynamicEnergy(y),); steps = 20, every = 1)
+    @test positions(x) == positions(y)
+    io = IOBuffer()
+    write_state(io, x, mx)
+    v, w = Uniforms(Float64[]), Uniforms(Float64[])
+    measure!(x, mx, (v,); steps = 3, every = 1)
+    seekstart(io)
+    read_state!(io, y, my)
+    measure!(y, my, (w,); steps = 3, every = 1)
+    @test v.draws == w.draws && positions(x) == positions(y)
 end
 
 @testset "multi-device KernelEx shards replicas and pools in order" begin

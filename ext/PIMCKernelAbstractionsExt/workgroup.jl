@@ -1598,7 +1598,7 @@ end
     end
 end
 
-function launch_wg_observable!(backend, b_state, obs::ThermodynamicEnergy, n::Int, ::Val{W}) where {W}
+function launch_wg_observable!(backend, b_state, obs::ThermodynamicEnergy, n::Int, ::Val{W}, ::Int) where {W}
     observe_energy_workgroup_kernel!(backend, W)(b_state, obs, Val(W); ndrange = n * W)
     return nothing
 end
@@ -1703,7 +1703,7 @@ end
     end
 end
 
-function launch_wg_observable!(backend, b_state, obs::CentroidVirialEnergy, n::Int, ::Val{W}) where {W}
+function launch_wg_observable!(backend, b_state, obs::CentroidVirialEnergy, n::Int, ::Val{W}, ::Int) where {W}
     observe_centroid_virial_workgroup_kernel!(backend, W)(b_state, obs, Val(W); ndrange = n * W)
     return nothing
 end
@@ -1876,8 +1876,8 @@ end
     end
 end
 
-function launch_wg_observable!(backend, b_state, obs::PairCorrelation, n::Int, ::Val{W}) where {W}
+function launch_wg_observable!(backend, b_state, obs::PairCorrelation, n::Int, ::Val{W}, ::Int) where {W}
     observe_pair_correlation_workgroup_kernel!(backend, W)(b_state, obs, Val(W), Val(4096 ÷ W); ndrange = n * W)
     return nothing
 end
-launch_wg_observable!(backend, b_state, obs, n::Int, ::Val{W}) where {W} = (observe_kernel!(backend)(b_state, obs; ndrange = n); nothing)
+launch_wg_observable!(backend, b_state, obs, n::Int, ::Val{W}, p::Int) where {W} = (observe_kernel!(backend)(b_state, obs, p; ndrange = n); nothing)

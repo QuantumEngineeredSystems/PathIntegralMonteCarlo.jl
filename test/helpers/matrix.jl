@@ -663,7 +663,7 @@ end
 
 # ---- executors ----------------------------------------------------------------------------
 
-using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!, BinningAccumulator, pool!
+using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!, BinningAccumulator, pool!, generator, uniform
 
 # The executors that run in a test process. `DistributedEx` and `MPIEx` need worker processes and a launcher, so
 # they are named in `EXECUTORS_NOT_RUN` with the issue that owns running them in the matrix.
@@ -1007,22 +1007,18 @@ const DECLARED_OBSERVABLE_EXECUTORS = (
 struct UserObservable{A}
     acc::A
 end
-PathIntegralMonteCarlo.observe!(o::UserObservable, s::System) = (push!(o.acc, sum(abs2, positions(s))); nothing)
+# It draws, as an observable may, from the generator it is handed.
+PathIntegralMonteCarlo.observe!(o::UserObservable, s::System) = (push!(o.acc, sum(abs2, positions(s)) + uniform(generator(s))); nothing)
 PathIntegralMonteCarlo.estimate(o::UserObservable) = estimate(o.acc)
 PathIntegralMonteCarlo.sample_count(o::UserObservable) = length(o.acc)
-# On the executors the estimators of the G sector that regrow the ends of the worm take them as they are
-# (`regrowths = 0`): they then draw no random number, and `SerialEx`, which draws from the generator of the replica,
-# observes the same samples. The shells cover most of the box of the grand canonical system (L = 6) in two parts, so
-# that the open worm of every chain adds to the matrix with the sector weight of its own replica.
-const WITHOUT_REGROWTHS = (
-    (name = "GreensFunction (shells)", make = (s, m, c) -> GreensFunction(s, m, MomentumShells(); nmax = 1, regrowths = 0)),
-    (name = "GreensFunction (grid)", make = (s, m, c) -> GreensFunction(s, m, MomentumGrid(); nmax = 1, regrowths = 0)),
-    (name = "OneBodyDensityMatrix", make = (s, m, c) -> OneBodyDensityMatrix(s, m; nbins = 8, rmax = 2.0, regrowths = 0)),
-    (name = "RegionDensityMatrix (cells)", make = (s, m, c) -> RegionDensityMatrix(s, m, Cells(4); regrowths = 0)),
-    (name = "RegionDensityMatrix (shells)", make = (s, m, c) -> RegionDensityMatrix(s, m, [Shell(zeros(c.dim); rmax = 1.5), Shell(zeros(c.dim); rmin = 1.5, rmax = 3.0)]; regrowths = 0)),
+# On the executors the shells cover most of the box of the grand canonical system (L = 6) in two parts, so that the
+# open worm of every chain adds to the matrix, regrown with the observer stream of its chain, with the sector weight
+# of its own replica.
+const ON_EXECUTORS = (
+    (name = "RegionDensityMatrix (shells)", make = (s, m, c) -> RegionDensityMatrix(s, m, [Shell(zeros(c.dim); rmax = 1.5), Shell(zeros(c.dim); rmin = 1.5, rmax = 3.0)])),
 )
-without_regrowths(O) = (k = findfirst(W -> W.name == O.name, WITHOUT_REGROWTHS); k === nothing ? O : WITHOUT_REGROWTHS[k])
-const EXECUTOR_OBSERVABLES = (map(without_regrowths, OBSERVABLES)..., (name = "UserObservable", make = (s, m, c) -> UserObservable(BinningAccumulator())))
+on_executors(O) = (k = findfirst(W -> W.name == O.name, ON_EXECUTORS); k === nothing ? O : ON_EXECUTORS[k])
+const EXECUTOR_OBSERVABLES = (map(on_executors, OBSERVABLES)..., (name = "UserObservable", make = (s, m, c) -> UserObservable(BinningAccumulator())))
 
 # The moves of an executor on a system of the observable axis, with the moves that the system or the executor requires.
 # The worm opens one link, so that the estimators that read the ends of a worm one link apart (the regions) sample it.
@@ -1077,14 +1073,21 @@ function run_observable_executor(exname, key, names; compare = true)
     host = [Tuple(make(n)(r[i], hmoves[i], c) for n in names) for i in 1:CHAINS_PER_CELL]
     steps = exname in CHECKERBOARDS ? 1 : 2
     opened = 0
+    unmoved = true
     for _ in 1:SAMPLES_PER_CELL
+        # the twin makes the same moves with an observable that draws nothing: the chains are those of `r`, whatever
+        # it measures, and their observer counters those of its sample time, at which SerialEx observes each chain
+        twin = deepcopy(r)
         result = outcome(() -> measure!(r, obs; steps, every = steps, executor = ex))
         result === nothing || return result
+        measure!(twin, (ThermodynamicEnergy(twin[1]),); steps, every = steps, executor = ex)
         for i in 1:CHAINS_PER_CELL
+            unmoved &= positions(twin[i]) == positions(r[i])
             opened += sector(r[i]) == Sector.G
-            host_sample!(r, i, key, hmoves[i], host[i])
+            host_sample!(twin, i, key, hmoves[i], host[i])
         end
     end
+    @test unmoved
     compare || return nothing
     # the chains differ, and in the grand canonical ensemble a worm was open at a sample and the sector weights differ
     @test positions(r[1]) != positions(r[2])

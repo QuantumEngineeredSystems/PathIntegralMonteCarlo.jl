@@ -281,8 +281,16 @@ end
 # positions and potentials. `gap == 0` is the Z sector. The G sector holds the worms with
 # `gap ≤ limit`, the largest gap of the move that opened the worm, and `limit < M`, so the
 # absent links lie on distinct slices.
+#
+# The observers of a configuration draw from streams of their own (`sample!`): the observable at position p of the
+# tuple from the Philox stream `OBSERVER_STREAMS | p` of the observer key, from block `base` on, at every sample
+# time. `position` is the position being observed, `next` the counter of its stream, `stop` the largest block
+# reached in the sample, and `base` moves to `stop` when the sample ends, so every position draws blocks no earlier
+# sample drew, whatever the order and the number of the observables. Between samples `stop == base`. A system of
+# its own derives its observer key from its seed; a chain of a batch holds the key of its system.
 const COUNT, HEAD, SLICE, GAP, LIMIT, INTERVAL = 1, 2, 3, 4, 5, 6
-const STATE_ENTRIES = 6
+const OBSERVER_KEY, OBSERVER_BASE, OBSERVER_NEXT, OBSERVER_STOP, OBSERVER_POSITION = 7, 8, 9, 10, 11
+const STATE_ENTRIES = 11
 
 # The integer state of a `System` of its own: a mutable struct so its fields have their own
 # alias class and stay in registers across stores to the system's arrays. A chain of a batch
@@ -294,8 +302,12 @@ mutable struct IntegerState
     gap::Int
     limit::Int
     interval::Int
+    observer_base::UInt64
+    observer_next::UInt64
+    observer_stop::UInt64
+    observer_position::Int
 end
-IntegerState(N::Int, interval::Int = 1) = IntegerState(N, 0, 0, 0, 0, interval)
+IntegerState(N::Int, interval::Int = 1) = IntegerState(N, 0, 0, 0, 0, interval, UInt64(0), UInt64(0), UInt64(0), 0)
 
 @inline state_count(w::IntegerState) = w.count
 @inline state_head(w::IntegerState) = w.head
@@ -310,6 +322,16 @@ IntegerState(N::Int, interval::Int = 1) = IntegerState(N, 0, 0, 0, 0, interval)
     return nothing
 end
 @inline set_state_interval!(w::IntegerState, k::Int) = (w.interval = k)
+@inline observer_base(w::IntegerState) = w.observer_base
+@inline observer_next(w::IntegerState) = w.observer_next
+@inline observer_stop(w::IntegerState) = w.observer_stop
+@inline set_observer_base!(w::IntegerState, n::UInt64) = (w.observer_base = n)
+@inline set_observer_next!(w::IntegerState, n::UInt64) = (w.observer_next = n)
+@inline set_observer_stop!(w::IntegerState, n::UInt64) = (w.observer_stop = n)
+@inline observer_position(w::IntegerState) = w.observer_position
+@inline set_observer_position!(w::IntegerState, p::Int) = (w.observer_position = p)
+# A system of its own keeps no key: it is a function of its seed.
+@inline set_observer_key!(::IntegerState, ::UInt64) = nothing
 check_state(::IntegerState) = nothing
 
 # bounds: a state vector has STATE_ENTRIES entries (enforced by check_state and Chains)
@@ -326,6 +348,15 @@ check_state(::IntegerState) = nothing
     return nothing
 end
 @inline set_state_interval!(w::AbstractVector{Int}, k::Int) = (@inbounds w[INTERVAL] = k)
+@inline observer_base(w::AbstractVector{Int}) = reinterpret(UInt64, @inbounds w[OBSERVER_BASE])
+@inline observer_next(w::AbstractVector{Int}) = reinterpret(UInt64, @inbounds w[OBSERVER_NEXT])
+@inline observer_stop(w::AbstractVector{Int}) = reinterpret(UInt64, @inbounds w[OBSERVER_STOP])
+@inline set_observer_base!(w::AbstractVector{Int}, n::UInt64) = (@inbounds w[OBSERVER_BASE] = reinterpret(Int, n))
+@inline set_observer_next!(w::AbstractVector{Int}, n::UInt64) = (@inbounds w[OBSERVER_NEXT] = reinterpret(Int, n))
+@inline set_observer_stop!(w::AbstractVector{Int}, n::UInt64) = (@inbounds w[OBSERVER_STOP] = reinterpret(Int, n))
+@inline set_observer_key!(w::AbstractVector{Int}, k::UInt64) = (@inbounds w[OBSERVER_KEY] = reinterpret(Int, k))
+@inline observer_position(w::AbstractVector{Int}) = @inbounds w[OBSERVER_POSITION]
+@inline set_observer_position!(w::AbstractVector{Int}, p::Int) = (@inbounds w[OBSERVER_POSITION] = p)
 function check_state(w::AbstractVector{Int})
     length(w) == STATE_ENTRIES || error("the state vector does not hold $STATE_ENTRIES entries")
     return nothing
@@ -335,8 +366,24 @@ function copy_state!(dst, src)
     set_state_count!(dst, state_count(src))
     set_state_worm!(dst, state_head(src), state_slice(src), state_gap(src), state_limit(src))
     set_state_interval!(dst, state_interval(src))
+    set_observer_base!(dst, observer_base(src))
+    set_observer_stop!(dst, observer_stop(src))
     return dst
 end
+
+# The counter cell of the stream of the observable being observed (`observer_next`), as a `PhiloxStream` reads it.
+struct ObserverCounter{W}
+    state::W
+end
+@inline Base.getindex(c::ObserverCounter) = observer_next(c.state)
+@inline Base.setindex!(c::ObserverCounter, n::UInt64) = (set_observer_next!(c.state, n); c)
+
+# The label of the stream of the observable being observed (`observer_position`), as a `PhiloxStream` reads it.
+struct ObserverLabel{W}
+    state::W
+end
+@inline stream_label(l::ObserverLabel) = OBSERVER_STREAMS | UInt64(observer_position(l.state))
+PhiloxStream(key::UInt64, label::ObserverLabel, counter::ObserverCounter) = PhiloxStream{typeof(counter), typeof(label)}(key, label, counter)
 
 # Sentinel for batched device `System` views that do not own a host thermalisation probe.
 struct NoProbe end
@@ -664,6 +711,27 @@ function reseeded(s::System, β::Float64, seed::Int128)
     refresh_caches!(copy_s)
     return copy_s
 end
+
+"""
+    generator(s::System) -> AbstractRNG
+
+The random number generator of `s`. A move draws from it; inside `observe!` it is the observer stream of the
+chain and of the position of the observable in its tuple, from which an observable that draws takes its numbers.
+"""
+generator(s::System) = s.rng
+
+# The key of the observer streams of `s` (`sample!`): a function of the seed for a system of its own, the key its
+# system handed to a chain of a batch (`copy_system!`).
+@inline observer_key(s::System) = observer_key(s.state, s.seed)
+@inline observer_key(::IntegerState, seed::NTuple{2, UInt64}) = observer_key(seed)
+@inline observer_key(w::AbstractVector{Int}, ::NTuple{2, UInt64}) = reinterpret(UInt64, @inbounds w[OBSERVER_KEY])
+# SplitMix64 of the seed words, apart from the replica seeds (`replica_seed`) by the first word of the mix.
+@inline observer_key(seed::NTuple{2, UInt64}) = splitmix64(splitmix64(splitmix64(OBSERVER_STREAMS ⊻ seed[1]) ⊻ seed[2]))
+
+# The view of `s` that its observables see (`sample!`): its random numbers come from the observer stream of the
+# position being observed. One view serves every sample of a loop, since the position and the counter are cells of
+# the integer state.
+@inline observing(s::System) = with_rng(s, PhiloxStream(observer_key(s), ObserverLabel(s.state), ObserverCounter(s.state)))
 
 # A `System` view sharing the mutable arrays of `s`, drawing its random numbers from `rng`.
 function with_rng(s::System, rng::AbstractRNG)
@@ -2496,6 +2564,7 @@ function copy_system!(dst::System, src::System)
     copyto!(dst.next, src.next)
     copyto!(dst.prev, src.prev)
     copy_state!(dst.state, src.state)
+    set_observer_key!(dst.state, observer_key(src))
     if cells_active(dst)
         if cells_active(src) && dst.cells.ncells == src.cells.ncells && length(dst.cells.label) == length(src.cells.label)
             copyto!(dst.cells.occupancy, src.cells.occupancy)

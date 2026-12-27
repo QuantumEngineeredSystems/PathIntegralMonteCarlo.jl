@@ -1542,7 +1542,7 @@ function cb_build_wl_cells_host!(b::Chains, cb::CheckerboardState, ::Val{D}) whe
 end
 
 function cb_observe_host_one!(
-        o::ThermodynamicEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D},
+        o::ThermodynamicEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, ::Int,
     ) where {D}
     M = s.M
     grid = CheckerboardGrid{D}(cb)
@@ -1574,14 +1574,14 @@ function cb_observe_winding_host!(o, s::System, ::Val{D}) where {D}
     return nothing
 end
 
-cb_observe_host_one!(o::WindingNumber, s::System, ::CheckerboardState, ::Int, ::Val{D}) where {D} =
+cb_observe_host_one!(o::WindingNumber, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} =
     cb_observe_winding_host!(o, s, Val(D))
 
-cb_observe_host_one!(o::WindingSuperfluidFraction{GlobalWinding}, s::System, ::CheckerboardState, ::Int, ::Val{D}) where {D} =
+cb_observe_host_one!(o::WindingSuperfluidFraction{GlobalWinding}, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} =
     cb_observe_winding_host!(o, s, Val(D))
 
 function cb_observe_host_one!(
-        o::CentroidVirialEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D},
+        o::CentroidVirialEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, ::Int,
     ) where {D}
     M = s.M
     N = nparticles(s)
@@ -1602,13 +1602,13 @@ function cb_observe_host_one!(
     return nothing
 end
 
-cb_observe_host_one!(o, s::System, ::CheckerboardState, ::Int, ::Val) =
-    sample!(o, s)
+# Any other observable is observed as on every executor, with the observer stream of its position `p` (`sample!`).
+cb_observe_host_one!(o, s::System, ::CheckerboardState, ::Int, ::Val, p::Int) = sample!(o, s, p)
 
-cb_observe_host_tuple!(::Tuple{}, ::System, ::CheckerboardState, ::Int, ::Val{D}) where {D} = nothing
-function cb_observe_host_tuple!(obs::Tuple, s::System, cb::CheckerboardState, c::Int, ::Val{D}) where {D}
-    cb_observe_host_one!(first(obs), s, cb, c, Val(D))
-    return cb_observe_host_tuple!(Base.tail(obs), s, cb, c, Val(D))
+cb_observe_host_tuple!(::Tuple{}, ::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} = nothing
+function cb_observe_host_tuple!(obs::Tuple, s::System, cb::CheckerboardState, c::Int, ::Val{D}, p::Int) where {D}
+    cb_observe_host_one!(first(obs), s, cb, c, Val(D), p)
+    return cb_observe_host_tuple!(Base.tail(obs), s, cb, c, Val(D), p + 1)
 end
 
 function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
@@ -1617,7 +1617,8 @@ function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     for c in 1:R
         s = chain(b, c)
         need_sys_cells && cells_active(s) && refresh_bounds_and_cells!(s)
-        cb_observe_host_tuple!(chain_observers(b, c), s, cb, c, Val(D))
+        cb_observe_host_tuple!(chain_observables(b, c), observing(s), cb, c, Val(D), 1)
+        end_observation!(s.state)
     end
     return nothing
 end

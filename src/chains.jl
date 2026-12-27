@@ -52,9 +52,6 @@ The part of an array `A` batched by `batched(layout, a, R)` that belongs to chai
 
 # The stream label of the choices of chain c when it does not share them: above every chain.
 const OWN_CHOICES = UInt64(1) << 63
-# The stream labels of the observables measured on the host (`ChainCopies`): chain c draws for the observable at
-# position i of the tuple from `OBSERVER_STREAMS | i << 32 | c`, apart from the chains, their choices and each other.
-const OBSERVER_STREAMS = UInt64(1) << 62
 
 # The fields of a struct of arrays, as a tuple, to batch and to view them one by one.
 fields(x) = ntuple(i -> getfield(x, i), Val(nfields(x)))
@@ -269,10 +266,11 @@ observables these are [`Pressure`](@ref), [`SpecificHeat`](@ref), [`RegionDensit
 [`Shell`](@ref) or [`OscillatorBasis`](@ref) regions, and a [`ParameterDerivative`](@ref) of one of
 them; every other observable of the package declares `true`.
 
-Such a copy draws its random numbers from a stream of its own, labelled by its chain and its position
-in the tuple of observables, so the chains and the estimates are the same on every backend and for
-every order of the observables. On a [`TemperingBatch`](@ref) the copy of a chain is made from the
-observable of its temperature. The copies hand their samples back through their accumulators
+Whichever path it takes, an observable draws its random numbers from the observer stream of its chain
+and of its position in the tuple of observables, as on every executor (`observe!`), so the chains do
+not depend on what is measured and the estimates are the same on every backend and those of
+`SerialEx` on the same configurations. On a [`TemperingBatch`](@ref) the copy of a chain is made from
+the observable of its temperature. The copies hand their samples back through their accumulators
 ([`BinningAccumulator`](@ref PathIntegralMonteCarlo.BinningAccumulator) and the others), so an
 observable of the user's own keeps its samples in them.
 
@@ -308,13 +306,10 @@ kernel_observable(::FreeEnergyDerivative) = true
 kernel_observable(o::ParameterDerivative) = kernel_observable(o.observable)
 
 # An observable that is not measured in a kernel (`kernel_observable` false), held in a batch as one copy per chain:
-# `copies[c]` is observed on `chain(b, c)` by the host. What it draws comes from a stream of its own, labelled
-# `stream | c` and counted in `counters[c]`, not from the generator of the chain: the draws of the chains and of
-# every observable are then the same on every backend and for every order of the observables.
+# `copies[c]` is observed on `chain(b, c)` by the host, with the observer stream of its chain and position
+# (`sample!`), as every observable is.
 struct ChainCopies{O}
     copies::Vector{O}
-    stream::UInt64
-    counters::Vector{UInt64}
 end
 
 # The observables at the positions of the tuples `observables[c]` (one per chain) as a batch holds them, position by
@@ -334,45 +329,40 @@ function batch_observable(column::AbstractVector, i::Int, layout::ChainLayout, b
     o = first(column)
     kernel_observable(o) && return batched(o, layout, length(moves), batched_moves)
     copies = [fresh(column[c], moves[c]) for c in eachindex(moves)]
-    return ChainCopies(copies, OBSERVER_STREAMS | UInt64(i) << 32, zeros(UInt64, length(moves)))
+    return ChainCopies(copies)
 end
 
 @inline chain_observable(o::ChainCopies, ::ChainLayout, c::Int) = o.copies[c]
 
-# Copy c of a `ChainCopies` as its chain observes it: with the stream of its own.
-struct ObservedCopy{O, G}
-    observable::O
-    rng::G
-end
-@inline observes(x::ObservedCopy, current::Sector.T) = observes(x.observable, current)
-@inline sample!(x::ObservedCopy, s::System) = observe!(x.observable, with_rng(s, x.rng))
-
-"""The observables of chain `c` of `b` as its chain observes them: a copy measured on the host with its own stream."""
-@inline chain_observers(b::Chains, c::Int) = map(o -> chain_observer(o, b, c), b.observables)
-@inline chain_observer(o, b::Chains, c::Int) = chain_observable(o, b.layout, c)
-@inline chain_observer(o::ChainCopies, b::Chains, c::Int) =
-    ObservedCopy(o.copies[c], PhiloxStream(b.key, o.stream | UInt64(c), view(o.counters, c)))
-
 # The copies among `observables` observed on the chains of the host batch `h`, once the kernels of a device backend
-# stopped at a sample time; the observables measured in a kernel are not touched. `refresh_cells` rebuilds the cell
-# list of each chain first, for an executor that does not keep it (`CheckerboardEx`).
+# stopped at a sample time, each with the observer stream of its position; the observables measured in a kernel are
+# not touched. `refresh_cells` rebuilds the cell list of each chain first, for an executor that does not keep it
+# (`CheckerboardEx`).
 function observe_chain_copies!(h::Chains, observables::Tuple, refresh_cells::Bool)
     for c in 1:nchains(h)
         s = chain(h, c)
         refresh_cells && cells_active(s) && refresh_bounds_and_cells!(s)
-        observe_copies!(observables, s, h, c)
+        observe_copies!(observables, observing(s), c, 1)
     end
     return nothing
 end
-observe_copies!(::Tuple{}, ::System, ::Chains, ::Int) = nothing
-function observe_copies!(observables::Tuple, s::System, h::Chains, c::Int)
-    observe_copy!(first(observables), s, h, c)
-    return observe_copies!(Base.tail(observables), s, h, c)
+observe_copies!(::Tuple{}, ::System, ::Int, ::Int) = nothing
+function observe_copies!(observables::Tuple, s::System, c::Int, p::Int)
+    observe_copy!(first(observables), s, c, p)
+    return observe_copies!(Base.tail(observables), s, c, p + 1)
 end
-observe_copy!(::Any, ::System, ::Chains, ::Int) = nothing
-function observe_copy!(o::ChainCopies, s::System, h::Chains, c::Int)
-    x = chain_observer(o, h, c)
-    observes(x, sector(s)) && sample!(x, s)
+observe_copy!(::Any, ::System, ::Int, ::Int) = nothing
+function observe_copy!(o::ChainCopies, s::System, c::Int, p::Int)
+    x = o.copies[c]
+    observes(x, sector(s)) && sample!(x, s, p)
+    return nothing
+end
+
+# The end of a sample time of every chain of `h` (`end_observation!`).
+function end_observations!(h::Chains)
+    for c in 1:nchains(h)
+        end_observation!(chain_view(h.layout, h.arrays.state, c))
+    end
     return nothing
 end
 
@@ -759,7 +749,7 @@ end
 # Either way the chain is `chain(b, c)` and its sweep is `sweep!`.
 function sweep_chains!(::SingleDeviceKernelEx{HostLoop}, b::Chains, cumulative::Tuple, steps::Int, every::Int, tune::Bool, observe::Bool)
     Threads.@threads for c in 1:nchains(b)
-        observables = observe ? chain_observers(b, c) : ()
+        observables = observe ? chain_observables(b, c) : ()
         sweep!(chain(b, c), chain_moves(b, c), cumulative, steps, observables, every, tune, Inlined())
     end
     return nothing

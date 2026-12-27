@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(5)
+const STATE_VERSION = UInt32(6)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -147,6 +147,8 @@ function write_system(io::IO, s::System)
     write_scalar(io, Int64(slice))
     write_scalar(io, Int64(gap))
     write_scalar(io, Int64(limit))
+    # the block from which the observers of the next sample draw (`sample!`); their key is a function of the seed
+    write_scalar(io, observer_base(s.state))
     for p in 1:N
         write_scalar(io, Int64(s.next[p]))
     end
@@ -199,6 +201,7 @@ function read_system!(io::IO, s::System)
         1 <= head <= N && 1 <= slice <= M ||
             throw(ArgumentError("worm head ($head, $slice) lies outside system (N = $N, M = $M)"))
     end
+    observed = read_scalar(io, UInt64)
 
     next_buf = Vector{Int}(undef, N)
     seen = fill(false, N)
@@ -219,6 +222,8 @@ function read_system!(io::IO, s::System)
     # Commit validated state and recompute all derived caches via system.jl.
     set_rng_state!(s, s0, s1, s2, s3, s4)
     load_configuration!(s, r_buf, next_buf, N, head, slice, gap, limit)
+    set_observer_base!(s.state, observed)
+    set_observer_stop!(s.state, observed)
     return s
 end
 

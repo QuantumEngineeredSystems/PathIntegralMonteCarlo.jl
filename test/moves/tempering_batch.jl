@@ -82,6 +82,24 @@ struct NoObservation end
     @test_throws ArgumentError measure!(tb, [(NoObservation(),), (NoObservation(),)]; steps = 10, executor = ex)
 end
 
+@testset "DensityITCF at each temperature is what SerialEx observes on its rung" begin
+    # the kernel observable of a batch takes its setup from the first temperature; its samples do not read the time
+    # step, which the observable of each temperature applies when it is read. The configurations stay fixed (a
+    # displacement too small to change a coordinate, no swap), so SerialEx observes the same ones on each rung.
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
+    frozen = (Displace(1.0e-300),)
+    tb = TemperingBatch(s, frozen, [1.0, 2.0])
+    obs = [(DensityITCF(chain(tb, k); nmax = 1),) for k in 1:2]
+    measure!(tb, obs; steps = 4, every = 2, swap_every = 1000, executor = KernelEx(HostLoop()))
+    for k in 1:2
+        h = DensityITCF(chain(tb, k); nmax = 1)
+        measure!(chain(tb, k), frozen, (h,); steps = 2, every = 1)
+        a, b = distribution(only(obs[k])), distribution(h)
+        @test sample_count(only(obs[k])) == sample_count(h) == 2
+        @test a.axis[2] == b.axis[2] == range(0.0; step = k / 8, length = 5) && isapprox(a.mean, b.mean; rtol = 1.0e-12)
+    end
+end
+
 @testset "boundary ArgumentError checks" begin
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
     moves = canonical_moves(s)
@@ -116,7 +134,6 @@ end
         @test_throws ArgumentError measure!(tb, [(E = ThermodynamicEnergy(s),), (E = ThermodynamicEnergy(s),)]; steps = 10, executor = bad_ex)
     end
     @test_throws ArgumentError measure!(tb, [(ThermodynamicEnergy(s),)]; steps = 10, executor = ex)
-    @test_throws ArgumentError measure!(tb, [(DensityITCF(chain(tb, 1)),), (DensityITCF(chain(tb, 2)),)]; steps = 10, executor = ex)
     @test_throws ArgumentError measure!(tb, [(ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)]; steps = 10, every = 0, executor = ex)
     @test_throws ArgumentError measure!(tb, [(ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)]; steps = 10, swap_every = 0, executor = ex)
 end

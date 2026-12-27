@@ -44,9 +44,9 @@ using PathIntegralMonteCarlo: ChainFirst, HostLoop, replica_moves
 end
 
 @testset "RegionDensityMatrix regions on KernelAbstractions.CPU() match HostLoop in any order of the observables" begin
-    # the shells and the oscillator basis are observed on the host from streams of their own, the cells in a kernel from
-    # the stream of the chain: the estimates are the same on both backends for either order, and the chains and the
-    # cells do not depend on the order. The replicas are thermalised by SerialEx, which leaves their sector weights apart.
+    # the shells and the oscillator basis are observed on the host, the cells in a kernel, each from the observer stream
+    # of its chain and position: the estimates are the same on both backends for either order, and the chains do not
+    # depend on the order. The replicas are thermalised by SerialEx, which leaves their sector weights apart.
     g = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, L = 12.0, dim = 3, seed = 5, initial_extent = 1.0)
     wm = worm_moves(g)
     regions = (
@@ -73,5 +73,4 @@ end
         (host, pos_host)
     end
     @test results[1][2] == results[2][2]
-    @test results[1][1].cells == results[2][1].cells
 end

@@ -179,7 +179,7 @@ end
 function observe_host!(b::Chains)
     Threads.@threads for c in 1:nchains(b)
         s = chain(b, c)
-        observe_all!(chain_observers(b, c), s, sector(s))
+        observe_all!(chain_observables(b, c), observing(s), sector(s))
     end
     return nothing
 end
@@ -321,10 +321,7 @@ function check_tempering_observables(tb::TemperingBatch, observables_per_temp::A
     isconcretetype(eltype(observables_per_temp)) ||
         throw(ArgumentError("the observable tuples of the temperatures must be of one type, position by position"))
     for k in 1:K
-        obs = values(observables_per_temp[k])
-        any(o -> o isa DensityITCF, obs) &&
-            throw(ArgumentError("a tempering batch does not support DensityITCF (its time lag τ varies across temperatures)"))
-        check_measure(tb.systems[k], tb.moves[k], obs)
+        check_measure(tb.systems[k], tb.moves[k], values(observables_per_temp[k]))
     end
     return nothing
 end
