@@ -4255,7 +4255,26 @@ segment, every factor proposes an independent event distance s_f:
    ray derivatives dE/ds are thinned against provable local upper bounds M_local on
    [s, s + Δs] derived from directional finite differences of the cubic/bilinear table and
    exact core-gap bounds on `wall_log_weight` (or 1 + R G for `ContactPropagator`), giving
-   zero discretization error. The table is the pair action inside r ≤ r_max and zero beyond,
+   zero discretization error. For `PairPotentialPropagator` the action v is the tensor product of
+   4-point cubic Lagrange stencils in the grid coordinates of r, r′ and η, and the rate of a link is
+   max(0, -dv/ds) with -dv/ds = -(p′_r r_s + p′_r′ r′_s)/Δr - ∂_η v η_s, r_s = dr/ds = x/r. Along the
+   r axis p′_r = ∑ₘ βₘ(y) Dₘ, m = 1, 2, 3, where Dₘ interpolates the node differences Δ_r v over the
+   other axes. Those weights sum to 1 and in modulus to at most Λ_r′ Λ_η, so their negative part is at
+   most c = (Λ_r′ Λ_η - 1)/2 and every Dₘ lies in [Lo, Hi] = [Δmin - c w₀, Δmax + c w₀], with Δmin and
+   Δmax the extreme differences over the nodes that the stencils of the step reach and w₀ = Δmax - Δmin.
+   Since ∑ₘ βₘ = 1 (a linear function has the slope of its differences), writing Dₘ = Lo + eₘ or
+   Dₘ = Hi - fₘ with eₘ, fₘ ∈ [0, w], w = Hi - Lo, gives Lo - B w ≤ p′_r ≤ Lo + A w and
+   Hi - A w ≤ p′_r ≤ Hi + B w, with A = ∑ₘ max βₘ⁺ and B = ∑ₘ max βₘ⁻ over the stencil coordinates the
+   step can take; |p′_r| ≤ D Λ_r′ Λ_η max|Δ_r v| with D = max ∑ₘ |βₘ| holds as well, and the tightest
+   of these is used. On the middle interval y ∈ [1, 2] of an unclamped stencil β₁, β₃ ∈ [-1/6, 1/3] and
+   β₂ ∈ [5/6, 13/12], so A = 7/4, B = 1/3, D = 4/3 and Λ = 5/4; on a stencil clamped at an edge of the
+   table y ∈ [0, 3], where A = 19/4, B = 3/2, D = 10/3 and Λ = 1.6311. The ray slope r_s = x/r
+   increases with x, so over a step [x, x + Δs] it lies between its values at the two ends, and the
+   term -p′_r r_s is bounded by the largest product at the corners of the two intervals. The η term is
+   bounded in modulus by D Λ_r Λ_r′ max|Δ_η v| (nη - 1) times the bound of |dη/ds|. The sum of the three
+   bounds, clipped at zero, bounds the rate at every point of the step, so the thinning stays exact; on
+   a monotone table a link that recedes along a repulsion has a bound of zero and draws no proposal.
+   The table is the pair action inside r ≤ r_max and zero beyond,
    so the energy E of a link jumps at the entry s_in and at the exit s_out of its active
    interval, where an end crosses r = r_max. The jump is read as the limit from inside the
    table, E(s_in⁺) and E(s_out⁻), which is the value of E at the boundary with the squared

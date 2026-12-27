@@ -695,14 +695,20 @@ end
     return -scale * u, -scale * du_ds
 end
 
-# Rigorous directional upper bound on |dv/ds| over any point with r ∈ [r_lo, r_hi],
-# r′ ∈ [r′_lo, r′_hi], η ∈ [η_lo, η_hi], using directional finite differences of the cubic
-# Lagrange stencil: for 4 equispaced nodes, |∑ w'_m v_m| ≤ (10/3) max |v_{m+1} - v_m|, and
-# the 2D tensor Lebesgue constant is ≤ 1.65^2, giving factor (10/3)*1.65^2 < 9.15 per axis.
-# Separating radial and angular variations keeps the bound tight when v depends weakly on η.
+# Rigorous upper bound on the rate max(0, -dv/ds) of the table over every point of the ray with r ∈ [r_lo, r_hi],
+# r′ ∈ [r′_lo, r′_hi], η ∈ [η_lo, η_hi], dr/ds ∈ [rs_lo, rs_hi] and dr′/ds ∈ [r′s_lo, r′s_hi] (docs/derivations.md
+# §27, "Thinning bound of a table"). The interpolant is a tensor product of 4-point cubic Lagrange stencils. Along
+# the r axis its derivative in grid units is p′ = ∑ₘ βₘ(y) Dₘ, where Dₘ = ∑ w Δ_r v interpolates the node
+# differences Δ_r v over the other axes with weights of sum 1 and modulus sum at most Λ_r′ Λ_η, so every Dₘ lies in
+# [Lo, Hi] = [Δmin - c w₀, Δmax + c w₀] with w₀ = Δmax - Δmin, c = (Λ_r′ Λ_η - 1)/2 and Δmin, Δmax the extreme
+# differences over the nodes the stencils of the step reach. Since ∑ₘ βₘ = 1, p′ ≤ min(Lo + A w, Hi + B w) and
+# -p′ ≤ min(B w - Lo, A w - Hi) with w = Hi - Lo, A = ∑ₘ max βₘ⁺ and B = ∑ₘ max βₘ⁻ over the stencil coordinates
+# the step can take (`stencil_constants`). The r and r′ terms of -dv/ds = -(p′_r r_s + p′_r′ r′_s)/Δr - ∂_η v η_s
+# are bounded at the corners of their intervals of p′ and r_s; the η term by D Λ_r Λ_r′ max |Δ_η v| (nη - 1) times
+# the bound of |dη/ds|, where D bounds ∑ₘ |βₘ|.
 @noinline function propagator_table_bound(
         U::PairPotentialPropagator, r_lo::Float64, r_hi::Float64, r′_lo::Float64, r′_hi::Float64,
-        η_lo::Float64, η_hi::Float64,
+        η_lo::Float64, η_hi::Float64, rs_lo::Float64, rs_hi::Float64, r′s_lo::Float64, r′s_hi::Float64,
     )
     table = U.action
     g = U.grid
@@ -719,32 +725,67 @@ end
         k_lo = clamp(floor(Int, η_lo * (nη - 1)) - 1, 0, nη - 4) + 1
         k_hi = clamp(floor(Int, η_hi * (nη - 1)) - 1, 0, nη - 4) + 4
     end
-    max_di = 0.0
-    max_dj = 0.0
+    di_min, di_max = Inf, -Inf
+    dj_min, dj_max = Inf, -Inf
     max_dk = 0.0
     @inbounds for j in j_lo:j_hi, i in i_lo:i_hi, k in k_lo:k_hi # bounds: clamped above to table axes
         v = table[k, i, j]
         if i < i_hi
-            d = abs(table[k, i + 1, j] - v)
-            d > max_di && (max_di = d)
+            d = table[k, i + 1, j] - v
+            di_min = min(di_min, d)
+            di_max = max(di_max, d)
         end
         if j < j_hi
-            d = abs(table[k, i, j + 1] - v)
-            d > max_dj && (max_dj = d)
+            d = table[k, i, j + 1] - v
+            dj_min = min(dj_min, d)
+            dj_max = max(dj_max, d)
         end
         if k < k_hi
             d = abs(table[k + 1, i, j] - v)
             d > max_dk && (max_dk = d)
         end
     end
-    bound = 9.15 * (max_di + max_dj) * inv_dr
-    if U.dim > 1 && max_dk > 0.0
-        nη = size(table, 1)
-        dη_bound = 0.5 * (inv(r_lo) + inv(r′_lo))
-        bound += 9.15 * max_dk * Float64(nη - 1) * dη_bound
+    ci = stencil_constants((r_lo - g.a) * inv_dr, (r_hi - g.a) * inv_dr, nr)
+    cj = stencil_constants((r′_lo - g.a) * inv_dr, (r′_hi - g.a) * inv_dr, nr)
+    if U.dim == 1
+        # The 1D table has one row for each ordering of the ends, chosen and not interpolated.
+        return max(0.0, (axis_rate(di_min, di_max, ci, cj.Λ, rs_lo, rs_hi) + axis_rate(dj_min, dj_max, cj, ci.Λ, r′s_lo, r′s_hi)) * inv_dr)
     end
-    return bound
+    nη = size(table, 1)
+    ck = stencil_constants(η_lo * (nη - 1), η_hi * (nη - 1), nη)
+    rate = (axis_rate(di_min, di_max, ci, cj.Λ * ck.Λ, rs_lo, rs_hi) + axis_rate(dj_min, dj_max, cj, ci.Λ * ck.Λ, r′s_lo, r′s_hi)) * inv_dr
+    if max_dk > 0.0
+        dη_bound = 0.5 * (inv(r_lo) + inv(r′_lo))
+        rate += ci.Λ * cj.Λ * ck.D * max_dk * Float64(nη - 1) * dη_bound
+    end
+    return max(0.0, rate)
 end
+
+# Bound on -p′ r_s for one axis: node differences in [Δmin, Δmax], the constants `c` of its stencil, the
+# Lebesgue constant Λo of the other axes and r_s ∈ [rs_lo, rs_hi].
+@inline function axis_rate(Δmin::Float64, Δmax::Float64, c, Λo::Float64, rs_lo::Float64, rs_hi::Float64)
+    w0 = Δmax - Δmin
+    lo = Δmin - 0.5 * (Λo - 1.0) * w0
+    hi = Δmax + 0.5 * (Λo - 1.0) * w0
+    w = hi - lo
+    m = c.D * Λo * max(abs(Δmin), abs(Δmax))
+    p_hi = min(lo + c.A * w, hi + c.B * w, m)
+    p_lo = max(lo - c.B * w, hi - c.A * w, -m)
+    return max(-p_lo * rs_lo, -p_lo * rs_hi, -p_hi * rs_lo, -p_hi * rs_hi)
+end
+
+# The constants of the 4-point cubic Lagrange stencil for grid coordinates in [x_lo, x_hi] on n nodes, over the
+# local coordinate y the stencil can take, with the derivative of the interpolant ∑ₘ βₘ(y) (v_{m+1} - v_m):
+# Λ = max ∑|w_c|, D = max ∑ₘ |βₘ|, A = ∑ₘ max βₘ⁺ and B = ∑ₘ max βₘ⁻. For x ∈ [1, n - 2) the stencil is not
+# clamped and y ∈ [1, 2], with β₁, β₃ ∈ [-1/6, 1/3] and β₂ ∈ [5/6, 13/12]: Λ = 5/4 (at y = 3/2), D = 4/3 (at y = 1
+# and 2), A = 7/4 and B = 1/3. Otherwise y ∈ [0, 3], with β₁, β₃ ∈ [-1/6, 11/6] and β₂ ∈ [-7/6, 13/12]: Λ = 1.63113,
+# D = 10/3, A = 19/4 and B = 3/2.
+@inline stencil_constants(x_lo::Float64, x_hi::Float64, n::Int) =
+    (x_lo >= 1.0 && x_hi < Float64(n - 2)) ? (Λ = 1.25, D = 4 / 3, A = 7 / 4, B = 1 / 3) :
+    (Λ = 1.6312, D = 10 / 3, A = 19 / 4, B = 3 / 2)
+
+# dr/ds = x/r at the ray coordinate x of an end at squared transverse distance rperp2; it increases with x.
+@inline ray_slope(rperp2::Float64, x::Float64) = (r = sqrt(rperp2 + x * x); r > 0.0 ? x / r : 0.0)
 
 # Exact Lewis-Shedler thinning on an active interval [s_a, s_b] where both ends of the link lie inside (a, rmax]
 # and the ray does not wrap, searched up to the horizon `s_hor` with the draws of the stream `st` (s_a < s_hor).
@@ -868,7 +909,14 @@ function propagator_interval_event(
             η_lo, η_hi = 0.0, 0.0
             need_tab = true
         end
-        M_tab = need_tab ? propagator_table_bound(U, r_lo, r_hi, r′_lo, r′_hi, η_lo, η_hi) : 1.0e6
+        M_tab = if need_tab
+            propagator_table_bound(
+                U, r_lo, r_hi, r′_lo, r′_hi, η_lo, η_hi,
+                ray_slope(rperp0_2, x), ray_slope(rperp0_2, x + Δs), ray_slope(rperp1_2, x′), ray_slope(rperp1_2, x′ + Δs),
+            )
+        else
+            1.0e6
+        end
 
         M_local = scale * (M_wall + M_tab)
         if M_local <= 0.0
