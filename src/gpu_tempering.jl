@@ -170,7 +170,7 @@ end
 
 function sweep_host!(b::Chains, cumulative::Tuple, rem::Int, tune::Bool)
     Threads.@threads for c in 1:nchains(b)
-        sweep!(chain(b, c), chain_moves(b, c), cumulative, rem, (), typemax(Int), tune)
+        sweep!(chain(b, c), chain_moves(b, c), cumulative, rem, (), typemax(Int), tune, Inlined())
     end
     return nothing
 end
