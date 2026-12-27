@@ -125,7 +125,9 @@ function exercise_replicas(s, moves, observables)
     return nothing
 end
 
-function exercise_state_io(s, moves, observables)
+# `blank()` makes observables of the shape of `observables` without samples, to pool the state into: the chains of a
+# state are not pooled into the observables that hold them already.
+function exercise_state_io(s, moves, observables, blank)
     buf = IOBuffer()
     write_state(buf, s, moves, observables)
     seekstart(buf)
@@ -133,12 +135,12 @@ function exercise_state_io(s, moves, observables)
     seekstart(buf)
     read_observables!(buf, observables)
     seekstart(buf)
-    pool_state!(observables, buf)
+    pool_state!(blank(), buf)
     mktempdir() do dir
         path = joinpath(dir, "state.bin")
         save_state(path, s, moves, observables)
         load_state!(path, s, moves, observables)
-        pool_state!(observables, path)
+        pool_state!(blank(), path)
         run_checkpointed!(path, s, moves, observables; total_steps = 20, chunk_steps = 10, every = 5, wall_seconds = 60.0)
     end
     return nothing
@@ -158,13 +160,14 @@ for (name, build) in pairs(WORKLOADS)
 end
 let (s, moves, observables) = pair_N2_M10(; seed = 1)
     measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((observables[1], observables[4])); steps = 100)
-    exercise_state_io(s, moves, observables)
-    exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])))
+    blank() = pair_N2_M10(; seed = 2)[3]
+    exercise_state_io(s, moves, observables, blank)
+    exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
 end
 let (s, moves, observables) = grand_canonical_N2_M10(; seed = 1)
     thermalise!(s, moves; steps = 200)
     measure!(s, moves, observables; steps = 100, every = 5)
-    exercise_state_io(s, moves, observables)
+    exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
 end
 
 # The replicas run as a batch of chains by KernelEx on the CPU threads, in both layouts, with
@@ -201,6 +204,22 @@ for executor in (SerialEx(), ThreadedEx())
     measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
     swap_rates(t), round_trips(t)
     estimate(obs[1][1])
+end
+# A ladder with adapted interior points, host and device, and the diagnostics a user reads.
+rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, L = 16.0, seed, initial_extent = 2.0)
+for executor in (SerialEx(), ThreadedEx())
+    t = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
+    thermalise!(t; steps = 400, swap_every = 10, executor, adapt = 2)
+    obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
+    measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
+    ladder_points(t), rejection_rates(t), communication_barrier(t), round_trip_rate(t), PathIntegralMonteCarlo.predicted_round_trip_rate(t), replica_round_trips(t)
+end
+let
+    tb = TemperingBatch(rung(1.0, Int128(22)), (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; ladders = 2)
+    thermalise!(tb; steps = 400, swap_every = 10, adapt = 2)
+    obs = [(ThermodynamicEnergy(rung(1.0, Int128(22))),) for _ in 1:3]
+    measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
+    ladder_points(tb), rejection_rates(tb), communication_barrier(tb), round_trip_rate(tb), PathIntegralMonteCarlo.predicted_round_trip_rate(tb), replica_round_trips(tb)
 end
 for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
     s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, L = 16.0, seed = 12, initial_extent = 2.0)
@@ -422,7 +441,7 @@ end
 # Pooling and the error between replicas of the bare accumulators.
 for build in (BinningAccumulator, RatioAccumulator)
     parts = map(1:3) do p
-        acc = build()
+        acc = build(; stream = p)
         for k in 1:100
             build === BinningAccumulator ? push!(acc, sin(k * p)) : push!(acc, sin(k * p), 2.0 + cos(k))
         end

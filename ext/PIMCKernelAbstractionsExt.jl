@@ -17,6 +17,7 @@ using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccu
 Adapt.@adapt_structure Chains
 Adapt.@adapt_structure GrandCanonical
 Adapt.@adapt_structure PathIntegralMonteCarlo.CheckerboardState
+Adapt.@adapt_structure PathIntegralMonteCarlo.SwapStatistics
 Adapt.@adapt_structure PathIntegralMonteCarlo.TemperingState
 Adapt.@adapt_structure PathIntegralMonteCarlo.CellList
 Adapt.@adapt_structure OpticalLattice
@@ -24,6 +25,8 @@ Adapt.@adapt_structure StandingWaves
 Adapt.@adapt_structure ContactPropagator
 Adapt.@adapt_structure PairPotentialPropagator
 Adapt.@adapt_structure ScaledInteraction
+# the checked constructor of the sum, on the adapted terms
+Adapt.adapt_structure(to, S::PathIntegralMonteCarlo.InteractionSum) = PathIntegralMonteCarlo.InteractionSum(map(t -> Adapt.adapt(to, t), S.terms)...)
 Adapt.@adapt_structure TabulatedPairPotential
 Adapt.@adapt_structure PrimitivePairInteraction
 Adapt.@adapt_structure PathIntegralMonteCarlo.EwaldCoulomb

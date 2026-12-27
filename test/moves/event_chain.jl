@@ -38,7 +38,7 @@ using Test
     buf = IOBuffer()
     write_state(buf, s_io, moves_io)
     seekstart(buf)
-    s_io2 = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, seed = 99)
+    s_io2 = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, seed = 7)
     moves_io2 = (EventChainDisplace(2.0; weight = 4), Reshape(2))
     read_state!(buf, s_io2, moves_io2)
     @test positions(s_io2) == positions(s_io)

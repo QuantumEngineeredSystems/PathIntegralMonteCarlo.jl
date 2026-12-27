@@ -110,6 +110,33 @@ end
     end
 end
 
+@testset "inference: adaptive tempering" begin
+    rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β, L = 16.0, seed, initial_extent = 2.0)
+    moves = canonical_moves(rung(1.0, Int128(1)))
+    points = [0.6, 0.9, 1.5]
+    t = Tempering(rung, moves, points; seed = 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) Tempering(rung, moves, points; seed = 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) Tempering(rung, moves, points; seed = 1)
+    for executor in (SerialEx(), ThreadedEx())
+        @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(t; steps = 200, swap_every = 10, executor, adapt = 2)
+        @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(t; steps = 200, swap_every = 10, executor, adapt = 2)
+    end
+    for f in (rejection_rates, communication_barrier, round_trip_rate, PathIntegralMonteCarlo.predicted_round_trip_rate, replica_round_trips, ladder_points)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) f(t)
+        @test_call target_modules = (PathIntegralMonteCarlo,) f(t)
+    end
+    s = rung(1.0, Int128(2))
+    betas = [0.8, 1.2, 1.6]
+    ex = KernelEx(HostLoop())
+    tb = TemperingBatch(s, canonical_moves(s), betas; ladders = 2)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(tb; steps = 200, swap_every = 10, executor = ex, adapt = 2)
+    @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(tb; steps = 200, swap_every = 10, executor = ex, adapt = 2)
+    for f in (rejection_rates, communication_barrier, round_trip_rate, PathIntegralMonteCarlo.predicted_round_trip_rate, replica_round_trips, ladder_points)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) f(tb)
+        @test_call target_modules = (PathIntegralMonteCarlo,) f(tb)
+    end
+end
+
 # The replicas of every workload that a batch takes, run by KernelEx on the CPU threads.
 @testset "inference, KernelEx of $name" for (name, build) in pairs(WORKLOADS)
     s, moves, measurements = build()
