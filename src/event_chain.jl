@@ -530,16 +530,20 @@ function pair_event_distance(
     for j in 1:s.M
         x0, rperp2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         rperp2 >= rmax2 && continue
+        h_max = sqrt(rmax2 - rperp2)
         s_wrap = halfL - x0
-        # the pair seed is computed at the first link within range; nearly every such link rises somewhere on the
-        # ray (the tail when receding, the wall when approaching), so its budget is drawn without a test
-        seeded || (seed = pair_seed(k, p, q); seeded = true)
-        ΔE = link_budget(seed, j)
+        # A link whose segment of the ray stays outside the range |x| < h_max has no event before s_best; its budget,
+        # keyed by the link, is drawn only for a segment that meets the range, so the event does not depend on s_best.
         if s_wrap >= s_best
-            s_ev, _ = prim_aziz_segment_event(U, rperp2, rmin, 0.0, x0, x0 + s_best, ΔE, τ_scale, v_cut)
+            (x0 >= h_max || x0 + s_best <= -h_max) && continue
+            seeded || (seed = pair_seed(k, p, q); seeded = true)
+            s_ev, _ = prim_aziz_segment_event(U, rperp2, rmin, 0.0, x0, x0 + s_best, link_budget(seed, j), τ_scale, v_cut)
             s_ev < s_best && (s_best = s_ev)
         else
             x_end = -halfL + (s_best - s_wrap)
+            (x0 >= h_max && x_end <= -h_max) && continue
+            seeded || (seed = pair_seed(k, p, q); seeded = true)
+            ΔE = link_budget(seed, j)
             s_ev, ΔE = prim_aziz_segment_event(U, rperp2, rmin, 0.0, x0, halfL, ΔE, τ_scale, v_cut)
             if s_ev < s_best
                 s_best = s_ev
