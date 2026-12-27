@@ -6,7 +6,7 @@
 # property. Each family of pair events has a case: the thinning of the tables, the inversion of the primitive Aziz
 # action, the harmonic links and a sum of two terms.
 using PathIntegralMonteCarlo, Test, Random
-import PathIntegralMonteCarlo: prepare_interaction, pair_event_distance
+import PathIntegralMonteCarlo: prepare_interaction, pair_event_distance, keyed_exponential
 
 function horizon_free(U, dim, L, λ; N = 6, M = 4, β = 1.0, smax = 2.5, nsnap = 4, nkeys = 100, seed = 1)
     Up = prepare_interaction(U, dim, β / M, λ)
@@ -76,4 +76,24 @@ end
     end
     @test length(z) >= 30
     @test maximum(abs, z) < 4.5
+end
+
+# The budgets are Exp(1) deviates drawn from one 64-bit word each by the ziggurat of `keyed_exponential`. On 10⁷
+# uniform words: the raw moments E[xᵏ] = k! for k ≤ 4 within 4.5 standard errors, the counts beyond the edge R of the
+# base layer (the tail branch) and beyond R + 3 against n e⁻ᵗ, and the Kolmogorov-Smirnov distance below its 0.1 %
+# quantile.
+@testset "a keyed budget is Exp(1)" begin
+    n = 10^7
+    rng = Xoshiro(11)
+    x = [keyed_exponential(rand(rng, UInt64)) for _ in 1:n]
+    for k in 1:4
+        @test abs(sum(y -> y^k, x) / n - factorial(k)) < 4.5 * sqrt(factorial(2k) - factorial(k)^2) / sqrt(n)
+    end
+    for t in (7.697117470131487, 10.697117470131487)
+        expected = n * exp(-t)
+        @test abs(count(>(t), x) - expected) < 4.5 * sqrt(expected)
+    end
+    sort!(x)
+    D = maximum(i -> max(i / n + expm1(-x[i]), -expm1(-x[i]) - (i - 1) / n), 1:n)
+    @test sqrt(n) * D < 1.95
 end

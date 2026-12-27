@@ -4327,8 +4327,16 @@ not, a lane of a kernel has its own order). Each path is then a valid chain, but
 Every segment therefore draws one 64-bit key k from the generator of the system. Write
 g(x, i) = mix64(x + γ i) for draw i ≥ 1 of the SplitMix64 stream of the seed x, itself a seed. Term t
 of a sum has the key g(k, t), the pair (p, q) the seed σ = g(g(k_t, p), q), a link j whose event is an
-exact inversion the single budget -ln(1 - U(g(σ, j))), and the draws of the thinning on link j and
+exact inversion the single budget e(g(σ, j)), and the draws of the thinning on link j and
 periodic image i ∈ {0, 1} are the stream of the seed g(σ, 2(j - 1) + i + 1), one index per draw.
+A budget e(w) is an Exp(1) deviate that is a function of one word w alone (`keyed_exponential`): the
+256-layer Marsaglia-Tsang ziggurat of the density e^{-x}, whose low 8 bits of w choose a layer and
+whose top 56 bits give the abscissa. A word accepted at once (98.9 %) costs a table lookup and a
+multiply; a refused one goes on with the words g(w, 1), g(w, 2), … of its own stream, through the
+wedge test of the layer and the tail beyond R = 7.697, where R plus a fresh deviate is exact because
+Exp(1) is memoryless. The ziggurat is an exact rejection sampler of Exp(1), so e(w) of a uniform
+word is Exp(1) up to the 56-bit resolution of the abscissa, and the stream g(w, ·) is a function of w,
+so the budget stays keyed.
 Every index is a small consecutive integer, so no particle number, slice count, term count or draw
 count can overflow a field of the index; two streams share a draw only if two of the 64-bit seeds,
 each the output of a mix, differ by γ times the difference of two indices in use, a chance of order

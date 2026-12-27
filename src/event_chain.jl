@@ -85,10 +85,10 @@ end
 # ---------------------------------------------------------------------------------------------
 # Helper primitives (zero allocations, no @fastmath)
 
-# An Exp(1) budget from a uniform in (0, 1], so -log(u) is always finite and non-negative, and the stream after it.
-@inline function exp_budget(st)
-    u, st = draw_uniform(st)
-    return -log(1.0 - u), st
+# An Exp(1) budget from the next word of the stream `st`, and the stream after it.
+@inline function exp_budget(st::SplitMixStream)
+    w, st = draw_word(st)
+    return keyed_exponential(w), st
 end
 
 # The budgets of the event chain are keyed by candidate (docs/derivations.md §27, ADR 0153). Every event segment
@@ -118,7 +118,7 @@ end
 @inline link_stream(seed::UInt64, j::Int, image::Int) = SplitMixStream(splitmix_draw(seed, 2 * (j - 1) + image + 1), UInt64(0))
 
 # The single budget of link `j` of the pair of seed `seed`, for a link whose event is an exact inversion.
-@inline link_budget(seed::UInt64, j::Int) = -log(1.0 - unit_interval(splitmix_draw(seed, j)))
+@inline link_budget(seed::UInt64, j::Int) = keyed_exponential(splitmix_draw(seed, j))
 
 # Random integer in 1:n drawn from `uniform(rng)` (trim-safe and GPU-compatible).
 @inline function ec_rand_int(rng, n::Int)
