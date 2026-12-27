@@ -777,7 +777,10 @@ function propagator_interval_event(
         r = sqrt(rperp0_2 + x * x)
         r′ = sqrt(rperp1_2 + x′ * x′)
 
-        # Safe sub-interval Δs keeping r, r′ strictly above core (or 0) and within ~2 grid steps.
+        # Safe sub-interval Δs keeping r, r′ strictly above core (or 0) and within one grid step (two while both
+        # recede). The steps tile the whole active interval, whatever the horizon, so the last one before the horizon
+        # is a full step: one grid step balances the cost of a bound per step against the proposals of a looser bound
+        # (half a step costs 28 % on He-4 and 60 % on contact, two steps 16 % on He-4, against one).
         if g.a > 0.0
             a2 = g.a * g.a
             # Only shrink Δs toward the hard core if the ray actually intersects r = a (rperp^2 < a^2).
@@ -810,7 +813,7 @@ function propagator_interval_event(
                 else
                     Inf
                 end
-                Δs = min(ds_rem, 0.5 * s_core_rem, sg0, sg1, 2.0 * g.Δr)
+                Δs = min(ds_rem, 0.5 * s_core_rem, sg0, sg1, g.Δr)
                 x_end_sub = x + Δs
                 x′_end_sub = x′ + Δs
                 r_lo = if x >= 0.0
@@ -846,7 +849,7 @@ function propagator_interval_event(
         else
             r_min_curr = min(r, r′)
             # For soft core (a = 0), keep r_lo > 0 when dim > 1 so 1/r_lo stays finite.
-            Δs = min(ds_rem, max(0.5 * r_min_curr, 1.0e-6), 0.5 * g.Δr)
+            Δs = min(ds_rem, max(0.5 * r_min_curr, 1.0e-6), g.Δr)
             r_lo = max(sqrt(rperp0_2), r - Δs)
             r′_lo = max(sqrt(rperp1_2), r′ - Δs)
             r_hi = min(U.rmax, r + Δs)
@@ -1158,7 +1161,7 @@ function propagator_interval_event(
                     s += min(ds_rem, 1.0e-9)
                 end
             else
-                Δs = isfinite(gap_approach) ? min(ds_rem, 0.5 * gap_approach, 0.5 * g.Δr) : min(ds_rem, 0.5 * g.Δr)
+                Δs = isfinite(gap_approach) ? min(ds_rem, 0.5 * gap_approach, g.Δr) : min(ds_rem, g.Δr)
                 r_lo = max(g.a, r - Δs)
                 r′_lo = max(g.a, r′ - Δs)
                 r_hi = min(rmax, r + Δs)
