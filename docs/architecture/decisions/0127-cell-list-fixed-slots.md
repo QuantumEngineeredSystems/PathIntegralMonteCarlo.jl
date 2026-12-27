@@ -196,8 +196,8 @@ against 4.7 and 0.56 µs (compact array); partner query He-4 19.5 → 9.2 µs.
    `reach` of the point has its centre within `reach + cell_radius[c]` of it; a cell at offset
    `off` from the cell of the point is at least `(off - 1)` widths away, and `(off - 1) w ≥ k w >
    reach + max_radius` for `off > k` (and the cell test uses its own bound with a pad of 10⁻⁹ cell
-   widths for the rounding of the cell borders). `test/system/cell_list_slots.jl` checks the sets
-   against brute force on grids of 5 to 6 cells per axis with windows wider than the grid, one
+   widths for the rounding of the cell borders). `test/system/cell_queries.jl` checks the sets
+   against the scan on grids of 4 to 7 cells per axis with windows wider than the grid, one
    extended worldline among compact ones, and spilled worldlines (pinned slots); it fails when the
    per-cell bound is left out of the reach.
 6. **Public surface.** `cell_window`, `near_worldlines(s, centre; radius)`, `partner_candidates(s, origin;
@@ -400,9 +400,8 @@ full are scanned (`spilled_worldlines`).
   growth, called at the entry of every run-level path.
 - `near_worldlines`, `partner_candidates`, `cells_ready` and `spilled_worldlines` are `public`,
   so that the neighbour sets can be tested against a brute-force scan through the public
-  interface (`test/system/cell_list_slots.jl`: one, two and three dimensions, random and
-  clustered configurations, grand-canonical inserts and removes, a batch with a full cell, a
-  pinned list); `test/moves/cell_list_spill.jl` runs the event chain with spills and
+  interface (`test/system/cell_queries.jl`: one, two and three dimensions, with room and with
+  spilled worldlines, a clustered start, grand-canonical inserts and removes, a pinned list); `test/moves/cell_list_spill.jl` runs the event chain with spills and
   `test/moves/chains.jl` the host loop against the workgroup kernel through a spill.
 - The state of a worldline held twice (in `r` and `radius`, and in its slot) has one writer,
   `refresh_bounds!`; `check_invariants` compares the slot with the live values bit for bit.

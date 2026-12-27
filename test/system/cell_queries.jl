@@ -4,8 +4,10 @@
 # periodic), on grids of 4 to 7 cells per axis in one to three dimensions, with room and with spilled
 # worldlines, and with one worldline much more extended than the rest. Each system pins
 # `CellPath.Cells` or `CellPath.Scan`, and the counters of `query_paths` say which path answered.
+# A clustered start fills cells beyond their slots, and the host gives them room at the entry of the
+# next `thermalise!`; grand-canonical inserts and removes keep the cells equal to the scan.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: CellPath, prepare_interaction, query_paths, reset_query_paths!, spilled_worldlines, cells_ready, near_worldlines, partner_candidates, slab_candidates, cell_window
+using PathIntegralMonteCarlo: CellPath, prepare_interaction, query_paths, reset_query_paths!, spilled_worldlines, cells_ready, near_worldlines, partner_candidates, slab_candidates, cell_window, default_slots
 using Random: Xoshiro
 
 struct SoftPair <: PathIntegralMonteCarlo.AbstractPairPotential
@@ -58,11 +60,28 @@ end
 
 # one system of the scenario for each path, thermalised alike: the moves read the queries, so the
 # configurations are the same on every path
-function build(dim, N, L, M, β, slots, path; rmax = 1.5)
+function build(dim, N, L, M, β, slots, path; rmax = 1.5, steps = 400, kwargs...)
     U = prepare_interaction(PairPotentialInteraction(SoftPair(2.0, 0.5); rmax, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
-    s = System(NoPotential(), U; dim, N, M, β, L, seed = 11, cache_pairs = false, cell_slots = slots, cell_path = path)
-    thermalise!(s, (Displace(0.9; weight = 2), Reshape(4), Permute(3)); steps = 400)
+    s = System(NoPotential(), U; dim, N, M, β, L, seed = 11, cache_pairs = false, cell_slots = slots, cell_path = path, kwargs...)
+    steps > 0 && thermalise!(s, (Displace(0.9; weight = 2), Reshape(4), Permute(3)); steps)
     return s
+end
+
+# the near and partner sets of `cells` equal those of `scan` at the centre bead of every worldline
+function check_same_sets(cells, scan)
+    X, M = positions(cells), size(positions(cells), 2)
+    for p in 1:nparticles(cells)
+        x = X[:, (M + 1) ÷ 2, p]
+        for radius in (0.0, 0.6, 1.4)
+            @test near_worldlines(cells, x; radius) == near_worldlines(scan, x; radius)
+        end
+        for slice in (1, M + 2)
+            a = partner_candidates(cells, x; slice, time = 0.2, radius = 1.2)
+            b = partner_candidates(scan, x; slice, time = 0.2, radius = 1.2)
+            @test a.labels == b.labels && a.logweights == b.logweights
+        end
+    end
+    return nothing
 end
 
 # the slab walk: both paths list every worldline that the enumeration over the images finds
@@ -203,4 +222,69 @@ end
     check_slabs(cells, scan, auto, dim, N, L, 0.5)
     @test query_paths(cells).slab.cells > 0 && query_paths(cells).slab.scan == 0
     @test 2 * cell_window(cells, zeros(dim), 0.5 + 0.6) + 1 < nc
+end
+
+# a clustered start fills cells beyond their slots: the queries scan while the cells wait, and the entry
+# of the next `thermalise!` gives the cells room, unless the slots are pinned
+@testset "a clustered start spills, and the host gives the cells room" begin
+    cells = build(2, 48, 9.0, 8, 2.0, 0, CellPath.Auto; steps = 0, initial_extent = 1.0)
+    scan = build(2, 48, 9.0, 8, 2.0, 0, CellPath.Scan; steps = 0, initial_extent = 1.0)
+    @test !cells_ready(cells) && spilled_worldlines(cells) > 0
+    check_same_sets(cells, scan)
+    moves = (Displace(0.9; weight = 2), Reshape(4), Permute(3))
+    thermalise!(cells, moves; steps = 5)
+    thermalise!(scan, moves; steps = 5)
+    @test positions(cells) == positions(scan)
+    @test spilled_worldlines(cells) == 0 && cells_ready(cells)
+    check_same_sets(cells, scan)
+    pinned = build(2, 48, 9.0, 8, 2.0, 2, CellPath.Auto; steps = 200, initial_extent = 1.0)
+    @test spilled_worldlines(pinned) > 0 && !cells_ready(pinned)
+end
+
+@testset "cell queries against the scan after grand-canonical inserts and removes" begin
+    dim, M, β, L = 2, 8, 2.0, 9.0
+    U = prepare_interaction(PairPotentialInteraction(SoftPair(2.0, 0.5); rmax = 1.5, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
+    make(path) = System(
+        NoPotential(), U; dim, N = 24, M, β, L, seed = 7, cache_pairs = false, cell_path = path,
+        ensemble = GrandCanonical(0.3; capacity = 80),
+    )
+    cells, scan = make(CellPath.Cells), make(CellPath.Scan)
+    moves() = (Displace(0.8; weight = 2), Reshape(3), OpenClose(4; sector_weight = 0.4), AdvanceRecede(3), Swap(3))
+    mc, ms = moves(), moves()
+    counts = Set{Int}()
+    for _ in 1:12
+        thermalise!(cells, mc; steps = 150)
+        thermalise!(scan, ms; steps = 150)
+        @test positions(cells) == positions(scan) && nparticles(cells) == nparticles(scan)
+        push!(counts, nparticles(cells))
+        @test PathIntegralMonteCarlo.check_invariants(cells)
+        nparticles(cells) >= 2 && check_same_sets(cells, scan)
+    end
+    @test length(counts) > 1
+end
+
+@testset "the queries check their arguments" begin
+    s = build(2, 40, 7.5, 8, 2.0, 0, CellPath.Auto)
+    @test_throws ArgumentError near_worldlines(s, [0.0, 0.0, 0.0])
+    @test_throws ArgumentError near_worldlines(s, [0.0, 0.0]; radius = -1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0]; slice = 1, time = 0.1, radius = 1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 17, time = 0.1, radius = 1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.0, radius = 1.0)
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.1, radius = 1.0, skip = (1, 2, 3))
+    @test_throws ArgumentError partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.1, radius = 1.0, skip = (41,))
+    # every worldline within reach of a huge radius, and no particle twice, with the skips left out
+    found = partner_candidates(s, [0.0, 0.0]; slice = 1, time = 0.1, radius = 100.0, skip = (3, 3))
+    @test sort(found.labels) == setdiff(1:40, 3)
+    @test_throws ArgumentError build(2, 4, 7.5, 8, 2.0, -1, CellPath.Auto)
+end
+
+# The default slots per cell are the least s with cells * P(X > s) <= 1e-3 for a Poisson count of mean n / cells.
+# The tail is summed here term by term, and the slots are stated as numbers: n = 64 worldlines in 16 cells
+# (mean 4) take 14, the contact gas at N = 4096 in 7225 cells 8, and N = 65536 in 65536 cells 10.
+@testset "Default slots per cell: the union bound over the cells" begin
+    overfull(n, cells, s) = cells * (1 - sum(exp(-n / cells) * (n / cells)^k / factorial(k) for k in 0:s))
+    for (n, cells, slots) in ((64, 16, 14), (4096, 7225, 8), (65536, 65536, 10))
+        @test default_slots(n, cells) == slots
+        @test overfull(n, cells, slots) <= 1.0e-3 < overfull(n, cells, slots - 1)
+    end
 end

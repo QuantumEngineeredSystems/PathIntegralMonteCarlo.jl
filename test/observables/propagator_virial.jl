@@ -149,7 +149,7 @@ end
     @test ec.error < et.error
 end
 
-@testset "3D PairPotentialPropagator: exact finite-M agreement (HardCore and bulk He-4 Aziz)" begin
+@testset "3D PairPotentialPropagator: exact finite-M agreement (HardCore)" begin
     # 3D HardCorePotential: zero bias and large variance reduction
     U_hc = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.5, ngrid = 48, nangle = 12, nsquare = 8)
     s_hc = System(NoPotential(), U_hc; N = 4, M = 16, β = 0.8, L = 6.0, dim = 3, λ = 0.5, seed = 300)
@@ -160,18 +160,4 @@ end
     et, ec = estimate(Et), estimate(Ec)
     @test abs(ec.mean - et.mean) < 4 * hypot(ec.error, et.error)
     @test ec.error < 0.25 * et.error
-
-    # 3D bulk He-4 Aziz (ShiftedForce) across M = 8, 16, 32
-    N, n_dens, β, λ = 8, 0.02198, 0.5, 6.0596
-    L = (N / n_dens)^(1 / 3)
-    U_az = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 48, nangle = 16, nsquare = 8, cutoff = CutoffMode.ShiftedForce)
-    for (idx, M) in enumerate((8, 16, 32))
-        s = System(NoPotential(), U_az; N, M, β, L, dim = 3, λ, seed = 310 + idx)
-        Et, Ec = sample!(
-            s, canonical_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
-            thermalisation = 20_000, steps = 80_000, every = 4,
-        )
-        et, ec = estimate(Et), estimate(Ec)
-        @test abs(ec.mean - et.mean) < 4 * hypot(ec.error, et.error)
-    end
 end

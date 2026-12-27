@@ -84,13 +84,13 @@ has_hessian(w::UnprunedInteraction) = has_hessian(w.U)
     # enough that the partners of Swap are found through the cells. Swap dominates the move weights so any detailed
     # balance error in candidate selection, reverse-membership rejection, or wrap-around
     # predecessor lookup biases both the energy and the permutation cycle distribution.
-    # At the default cutoff of 6σ the dropped propagators are below e⁻¹⁸ of their maximum and no
-    # test resolves them. At 1.5σ they are e^{-9/8} of it, so the rejection of an exchange whose reverse
-    # could not be proposed carries the detailed balance.
+    # At 1.5σ the dropped propagators are e^{-9/8} of their maximum, so the rejection of an exchange
+    # whose reverse could not be proposed carries the detailed balance. The default cutoff of 6σ, where
+    # no test resolves them, is the Swap case of moves/cell_path_stationarity.jl.
     @testset "$(dim)D harmonic trap (N = $N, M = $M, β = $β), cutoff = $(cutoff)σ" for (dim, N, M, β, L, m_swap) in (
                 (1, 8, 12, 2.0, 48.0, 2),
                 (2, 16, 12, 1.5, 40.0, 2),
-            ), cutoff in (6.0, 1.5)
+            ), cutoff in (1.5,)
         U = ZeroRangeInteraction(1.0)
         s = System(HarmonicTrap(1.0), U; N, M, β, L, dim, λ = 0.5, seed = 700 + dim, cache_pairs = false)
         moves = (
