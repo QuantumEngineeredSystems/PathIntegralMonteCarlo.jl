@@ -66,11 +66,12 @@ const NOT_AXIS = (
 # The enumerations: the instances that the axes use. A new instance fails the test until an axis uses it.
 const ENUM_USES = (
     CutoffMode = Set(["Hard", "ShiftedForce"]),
-    Parameter = Set(["Interaction", "Potential", "ChemicalPotential"]),
     CellPath = Set(["Auto", "Cells", "Scan"]),
     Sector = Set(["Z", "G"]),
     QueryKind = Set(["Near", "Partner", "Slab", "Pairs"]),
     Centre = Set(["Origin", "Centroids"]),
+    # `Parameter.Kind`, the kind of a `Parameter.T`
+    ParameterKind = Set(["Interaction", "Potential", "ChemicalPotential"]),
 )
 
 @testset "every exported type is covered" begin
@@ -166,6 +167,43 @@ end
     isempty(q.differ) || @info "cells whose facts and system verdicts differ" q.differ
 end
 
+# The product reads the facts, so the constructor must refuse what `system_facts` refuses and nothing else: on two
+# systems, every keyword of the constructor at values that are invalid or at the edge of validity, the two calls end
+# with the same exception and message, or both succeed. A refusal of the constructor that `check_system` does not make
+# shows here where one of these values reaches it; one that none reaches is the review rule of ADR 0142.
+function constructor_outcome(f)
+    try
+        f()
+        return "accepted"
+    catch e
+        return string(typeof(e), ": ", first(split(sprint(showerror, e), '\n')))
+    end
+end
+const INVALID_KEYWORDS = (
+    N = (-1, 0), β = (0.0, -1.0, Inf, NaN), L = (0.0, -2.0, Inf, 1.0e-3), M = (-3, 1, 2), τ = (0.25, 0.3),
+    dim = (0, -1), λ = (0.0, -0.5, Inf), initial_extent = (0.0, -1.0, 100.0), cell_slots = (-1,),
+    seed = (Int128(2)^126, big(2)^130),
+)
+@testset "the facts and the constructor refuse the same keywords" begin
+    bases = (
+        (HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.4, ngrid = 24), (N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, λ = 0.5)),
+        (NoPotential(), HardRodInteraction(0.3), (N = 2, M = 8, β = 1.0, L = 6.0, dim = 1, λ = 0.5, ensemble = GrandCanonical(1.0; capacity = 6))),
+    )
+    differ = []
+    cells = 0
+    for (V, U, kw) in bases, (key, values) in pairs(INVALID_KEYWORDS), v in values
+        # τ is given in place of M
+        args = key == :τ ? merge(Base.structdiff(kw, NamedTuple{(:M,)}), (τ = v,)) : merge(kw, NamedTuple{(key,)}((v,)))
+        a = constructor_outcome(() -> system_facts(V, U; args...))
+        b = constructor_outcome(() -> System(V, U; args...))
+        a == b || push!(differ, (key, v, a, b))
+        cells += 1
+    end
+    @test cells >= 40
+    @test isempty(differ)
+    isempty(differ) || @info "keywords that the facts and the constructor treat differently" differ
+end
+
 # The refusals of the interactions outside the product, on the facts and on the built system alike.
 @testset "the refusals outside the product" begin
     wrong = outside_refusals()
@@ -175,12 +213,14 @@ end
 
 @testset "the enumerations are used" begin
     for (name, used) in pairs(ENUM_USES)
-        m = getfield(P, name)
+        m = name == :ParameterKind ? P.Parameter.Kind : getfield(P, name)
         @test Set(string.(instances(m.T))) == used
     end
+    # every kind of parameter is a value the observable axis takes
+    @test Set(string(p.kind) for p in (Parameter.Interaction, Parameter.InteractionTerm(1), Parameter.Potential, Parameter.ChemicalPotential)) ==
+        ENUM_USES.ParameterKind
     cutoffs = Set(string(I.cutoff) for I in INTERACTIONS if haskey(I, :cutoff))
     @test cutoffs == ENUM_USES.CutoffMode
-    @test Set(string(p) for p in (Parameter.Interaction, Parameter.Potential, Parameter.ChemicalPotential)) == ENUM_USES.Parameter
 end
 
 @testset "the declared refusals concern cells of the product" begin
@@ -234,7 +274,7 @@ end
     built = constructible()
     live_obs = [
         t for t in Iterators.product(1:length(OBSERVABLES), 1:length(INTERACTIONS), 1:length(POTENTIALS), 1:length(ACTIONS), 1:length(ENSEMBLES)) if
-            (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name) in built &&
+            (INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name) in built && applies(OBSERVABLES[t[1]], INTERACTIONS[t[2]].name) &&
             declared_row(DECLARED_OBSERVABLES, (OBSERVABLES[t[1]].name, INTERACTIONS[t[2]].name, POTENTIALS[t[3]].name, ACTIONS[t[4]].name, ENSEMBLES[t[5]].name)) === nothing
     ]
     # the cells that run hold every pair of members that a live cell holds

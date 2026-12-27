@@ -6,7 +6,8 @@
 
 Model parameter with respect to which [`FreeEnergyDerivative`](@ref),
 [`ParameterDerivative`](@ref) and [`action_parameter_derivative`](@ref
-PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead count `M`:
+PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead count `M`, a value of type
+`Parameter.T`:
 
 - `Parameter.Interaction`: the primary coupling parameter of the system's pair interaction
   (`κ` for [`HarmonicInteraction`](@ref), `g` for [`LiebLinigerInteraction`](@ref),
@@ -15,59 +16,109 @@ PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead 
   [`HardRodInteraction`](@ref), `g` for [`InverseSquareInteraction`](@ref), and `scale` for
   [`ScaledInteraction`](@ref)). An interaction without a coupling of its own (a primitive pair potential or a
   tabulated pair propagator, `has_strength_parameter`) has the strength α of `ScaledInteraction(U, α)` at
-  α = 1. [`NoInteraction`](@ref) has no parameter and is refused;
+  α = 1, and an [`InteractionSum`](@ref) the common strength α of `α Σₖ uₖ` at α = 1.
+  [`NoInteraction`](@ref) has no parameter and is refused;
+- `Parameter.InteractionTerm(k)`: the parameter of `Parameter.Interaction` of the term `k` of
+  [`interaction_terms`](@ref PathIntegralMonteCarlo.interaction_terms)`(U)` alone, the other terms held fixed: the
+  dipole strength `D` of `InteractionSum(ContactInteraction(g0), EwaldDipolarInteraction(D))` with `k = 2`. A term
+  of a nested sum is a term of the flattened sum, and a term of `ScaledInteraction(S, α)` of a sum `S` is
+  `ScaledInteraction(Sₖ, α)`, whose parameter is its own scale. An interaction that is not a sum is its one
+  term, `Parameter.InteractionTerm(1)` is then `Parameter.Interaction`;
 - `Parameter.Potential`: the primary amplitude parameter of the external potential
   (`k` for [`HarmonicTrap`](@ref), `depth` for [`OpticalLattice`](@ref), and overall
   amplitude scale `α` at `α = 1` for [`StandingWaves`](@ref));
 - `Parameter.ChemicalPotential`: the chemical potential `μ` in the [`GrandCanonical`](@ref)
   ensemble.
 """
-@enumx Parameter Interaction Potential ChemicalPotential
+module Parameter
+    using EnumX: @enumx
+    # the kind of parameter; `T` adds the term of the interaction, 0 for the whole of it
+    @enumx Kind Interaction Potential ChemicalPotential
+    # a term (≥ 1) only for the interaction; the potential and the chemical potential have term 0
+    struct T
+        kind::Kind.T
+        term::Int
+        function T(kind::Kind.T, term::Integer)
+            term >= 0 || throw(ArgumentError("a parameter term is ≥ 0 (0 for the whole interaction), got $term"))
+            kind == Kind.Interaction || term == 0 ||
+                throw(ArgumentError("only Parameter.Interaction has terms; $kind has term 0, got $term"))
+            return new(kind, Int(term))
+        end
+    end
+    const Interaction = T(Kind.Interaction, 0)
+    const Potential = T(Kind.Potential, 0)
+    const ChemicalPotential = T(Kind.ChemicalPotential, 0)
+    function InteractionTerm(k::Integer)
+        k >= 1 || throw(ArgumentError("Parameter.InteractionTerm(k) needs a term k ≥ 1, got $k"))
+        return T(Kind.Interaction, Int(k))
+    end
+    function Base.show(io::IO, p::T)
+        p.term == 0 ? print(io, "Parameter.", p.kind) : print(io, "Parameter.InteractionTerm(", p.term, ")")
+        return nothing
+    end
+end
+
+# whether `parameter` is a parameter of the interaction, of the whole or of one term
+is_interaction(parameter::Parameter.T) = parameter.kind == Parameter.Kind.Interaction
+
+# `f(D)` with D the interaction whose parameter `term` of `Parameter.T` is: `U` itself for 0, its term `term` otherwise.
+# The terms are a tuple of concrete types, unrolled here, so that `f` is compiled for each and the call is inferred.
+# A term beyond the terms of `U` is refused: every public entry that takes a `Parameter.T` reaches the interaction here.
+# The message is a constant, since the kernels compile this function through `observe!`.
+@inline function with_differentiated(f::F, U::AbstractInteraction, term::Int) where {F}
+    term == 0 && return f(U)
+    return with_term(f, interaction_terms(U), term)
+end
+@inline with_term(f::F, t::Tuple, k::Int) where {F} = k == 1 ? f(first(t)) : with_term(f, Base.tail(t), k - 1)
+with_term(::F, ::Tuple{}, ::Int) where {F} = throw_missing_term()
+@noinline throw_missing_term() = throw(ArgumentError("Parameter.InteractionTerm(k) names a term the interaction does not have"))
 
 # ---------------------------------------------------------------------------------------------
 # Action and thermodynamic-energy parameter derivatives (exact at finite M)
 
-# Pair-link ∂_θ u with Chin slice weights c_j, c_{j+1} when coupled forces apply.
-@inline function slice_pair_action_parameter_derivative(s::System, link::Tuple, j::Int)
+# Pair-link ∂_θ u of the differentiated interaction `D` (`with_differentiated`) on the reading `link` of the interaction of
+# `s`, which D takes in its own convention (`term_link`), with the Chin slice weights c_j, c_{j+1} where D is a pair
+# potential whose force term couples the slice.
+@inline function slice_pair_action_parameter_derivative(s::System, D::AbstractInteraction, link::Tuple, j::Int)
     # the weight of a sum is linear in its strength: the derivative is the pair action of the base interaction
-    if summed(s.interaction)
-        U0, factor = derivative_interaction(s.interaction)
+    if summed(D)
+        U0, factor = derivative_interaction(D)
         return factor * slice_pair_action_at(s, U0, link, s.τ, j)
     end
-    rr, rr′, dd = link
-    if s.action isa Chin && coupled_forces(s)
+    rr, rr′, dd = term_link(D, link)
+    if s.action isa Chin && coupled_forces(s.action, D)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
-        u1 = pair_action_parameter_derivative(s.interaction, rr, rr, 0.0, s.τ, s.λ)
-        u2 = pair_action_parameter_derivative(s.interaction, rr′, rr′, 0.0, s.τ, s.λ)
+        u1 = pair_action_parameter_derivative(D, rr, rr, 0.0, s.τ, s.λ)
+        u2 = pair_action_parameter_derivative(D, rr′, rr′, 0.0, s.τ, s.λ)
         return 0.5 * (c1 * u1 + c2 * u2)
     end
-    return pair_action_parameter_derivative(s.interaction, rr, rr′, dd, s.τ, s.λ)
+    return pair_action_parameter_derivative(D, rr, rr′, dd, s.τ, s.λ)
 end
 
-# Pair-link ∂_τ ∂_θ u with Chin slice weights c_j, c_{j+1} when coupled forces apply.
-@inline function slice_pair_action_mixed_derivative(s::System, link::Tuple, j::Int)
-    if summed(s.interaction)
-        U0, factor = derivative_interaction(s.interaction)
+# Pair-link ∂_τ ∂_θ u of `D`, as above.
+@inline function slice_pair_action_mixed_derivative(s::System, D::AbstractInteraction, link::Tuple, j::Int)
+    if summed(D)
+        U0, factor = derivative_interaction(D)
         return factor * slice_pair_action_derivative(s, U0, link, j)
     end
-    rr, rr′, dd = link
-    if s.action isa Chin && coupled_forces(s)
+    rr, rr′, dd = term_link(D, link)
+    if s.action isa Chin && coupled_forces(s.action, D)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
-        u1 = pair_action_mixed_derivative(s.interaction, rr, rr, 0.0, s.τ, s.λ)
-        u2 = pair_action_mixed_derivative(s.interaction, rr′, rr′, 0.0, s.τ, s.λ)
+        u1 = pair_action_mixed_derivative(D, rr, rr, 0.0, s.τ, s.λ)
+        u2 = pair_action_mixed_derivative(D, rr′, rr′, 0.0, s.τ, s.λ)
         return 0.5 * (c1 * u1 + c2 * u2)
     end
-    return pair_action_mixed_derivative(s.interaction, rr, rr′, dd, s.τ, s.λ)
+    return pair_action_mixed_derivative(D, rr, rr′, dd, s.τ, s.λ)
 end
 
-# Sum `f(s, rr, rr′, dd, j)` over all links of pair (p, q), or use the unwrapped bead terms
+# Sum the link derivatives of `D` over all links of pair (p, q), or use the unwrapped bead terms
 # for interactions with a linear parameter derivative (such as `ScaledInteraction` or Ewald).
-function add_pair_link_derivative(s::System, p::Int, q::Int, total::Float64, mixed::Bool)
+function add_pair_link_derivative(s::System, D::AbstractInteraction, p::Int, q::Int, total::Float64, mixed::Bool)
     U, M = s.interaction, s.M
-    if has_linear_parameter_derivative(U) && has_bead_terms(U)
-        U_base, factor = derivative_interaction(U)
+    if has_linear_parameter_derivative(D) && has_bead_terms(D)
+        U_base, factor = derivative_interaction(D)
         return add_beaded_pair_link_derivative(s, U_base, factor, p, q, total, mixed)
     end
     @inbounds for j in 1:M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
@@ -76,8 +127,8 @@ function add_pair_link_derivative(s::System, p::Int, q::Int, total::Float64, mix
         link = link_geometry(
             U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
         )
-        total += mixed ? slice_pair_action_mixed_derivative(s, link, j) :
-            slice_pair_action_parameter_derivative(s, link, j)
+        total += mixed ? slice_pair_action_mixed_derivative(s, D, link, j) :
+            slice_pair_action_parameter_derivative(s, D, link, j)
     end
     return total
 end
@@ -122,9 +173,9 @@ end
     return mixed ? bead_pair_action_derivative(U0, g, g′, s.τ) : bead_pair_action(U0, g, g′, s.τ)
 end
 
-function sum_pair_link_derivatives(s::System, mixed::Bool)
+function sum_pair_link_derivatives(s::System, D::AbstractInteraction, mixed::Bool)
     return fold_interacting_pairs(s, 0.0) do acc, p, q
-        add_pair_link_derivative(s, p, q, acc, mixed)
+        add_pair_link_derivative(s, D, p, q, acc, mixed)
     end
 end
 
@@ -144,10 +195,10 @@ function coupled_potential_force_dot(s::System, j::Int)
     return 2.0 * total
 end
 
-# Coupled-force term Σ_j d_j (2 Σ_p F_{p,j} ⋅ ∂_θ F_{p,j}) on slice j for Parameter.Interaction:
-# Σ_p F_p ⋅ Σ_{q≠p} ∂_θ ∇U(r_{pq}) = Σ_{p<q} (F_p - F_q) ⋅ ∂_θ ∇U(r_{pq}), with the vector
-# gradient `pair_gradient_vec_parameter_derivative` of the interaction.
-function coupled_interaction_force_dot(s::System, j::Int)
+# Coupled-force term Σ_j d_j (2 Σ_p F_{p,j} ⋅ ∂_θ F_{p,j}) on slice j for the parameter of the differentiated
+# interaction `D`: Σ_p F_p ⋅ Σ_{q≠p} ∂_θ ∇U(r_{pq}) = Σ_{p<q} (F_p - F_q) ⋅ ∂_θ ∇U(r_{pq}), with the vector
+# gradient `pair_gradient_vec_parameter_derivative` of D and F the total force of the interaction of `s`.
+function coupled_interaction_force_dot(s::System, D::AbstractInteraction, j::Int)
     load_forces!(s, j)
     F = s.work.forces
     dim, L = s.dim, s.L
@@ -155,15 +206,15 @@ function coupled_interaction_force_dot(s::System, j::Int)
         # bounds: p, q ∈ 1:n ≤ capacity and j ∈ 1:M under the System shape invariant
         @inbounds begin
             Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), L)
-            h = pair_gradient_vec_parameter_derivative(s.interaction, Δv, squared_norm(Δv))
+            h = pair_gradient_vec_parameter_derivative(D, Δv, squared_norm(Δv))
             acc + gradient_force_difference(h, Δv, F, p, q, dim)
         end
     end
     return 2.0 * total
 end
 
-# Populate `dF[:, 1:n]` with ∂_θ F_{p,j} for Parameter.Interaction on slice j.
-function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::System, j::Int)
+# Populate `dF[:, 1:n]` with ∂_θ F_{p,j} on slice j for the parameter of the differentiated interaction `D`.
+function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::System, D::AbstractInteraction, j::Int)
     n, dim, L = nparticles(s), s.dim, s.L
     checkbounds(dF, 1:dim, 1:n)
     @inbounds for p in 1:n, a in 1:dim # bounds: checked above
@@ -173,7 +224,7 @@ function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::Syst
         # bounds: dF checked above; s.r by System shape invariant with p, q ∈ 1:n ≤ capacity, j ∈ 1:M
         @inbounds begin
             Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), L)
-            h = pair_gradient_vec_parameter_derivative(s.interaction, Δv, squared_norm(Δv))
+            h = pair_gradient_vec_parameter_derivative(D, Δv, squared_norm(Δv))
             for a in 1:dim
                 f = gradient_component(h, Δv, a)
                 dF[a, p] += f
@@ -182,6 +233,16 @@ function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::Syst
         end
     end
     return nothing
+end
+
+# `dF` filled as above for the parameter of the interaction `parameter`, when that parameter enters the force term;
+# returns whether it does (an exact propagator is not part of the force term).
+function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::System, parameter::Parameter.T, j::Int)
+    return with_differentiated(s.interaction, parameter.term) do D
+        coupled_forces(s.action, D) || return false
+        fill_interaction_force_derivative!(dF, s, D, j)
+        true
+    end
 end
 
 # Sum (pot_part, force_part) for Parameter.Potential across all beads and slices:
@@ -227,12 +288,13 @@ function potential_action_derivative_parts(s::System)
     return pot_part, force_part
 end
 
-function interaction_force_derivative_part(s::System)
-    coupled_forces(s) || return 0.0
+# An exact propagator is not part of the force term, so its parameter leaves the force unchanged.
+function interaction_force_derivative_part(s::System, D::AbstractInteraction)
+    coupled_forces(s.action, D) || return 0.0
     total = 0.0
     for j in 1:s.M
         _, d = action_slice_weights(s.action, j)
-        d != 0.0 && (total += d * coupled_interaction_force_dot(s, j))
+        d != 0.0 && (total += d * coupled_interaction_force_dot(s, D, j))
     end
     return total
 end
@@ -245,50 +307,56 @@ the current closed configuration of `s` with respect to `parameter`. Zero-alloca
 hot path. See [`FreeEnergyDerivative`](@ref) and [`ParameterDerivative`](@ref).
 """
 function action_parameter_derivative(s::System, parameter::Parameter.T)
-    if parameter == Parameter.ChemicalPotential
+    if parameter.kind == Parameter.Kind.ChemicalPotential
         return -s.β * Float64(nparticles(s))
-    elseif parameter == Parameter.Potential
+    elseif parameter.kind == Parameter.Kind.Potential
         pot_part, force_part = potential_action_derivative_parts(s)
         return s.τ * pot_part + s.τ^3 * s.λ * force_part
-    else # Parameter.Interaction
-        pair_du = sum_pair_link_derivatives(s, false)
-        self_d = s.β * Float64(nparticles(s)) * interaction_self_energy_parameter_derivative(s.interaction)
-        force_part = interaction_force_derivative_part(s)
-        return -pair_du + self_d + s.τ^3 * s.λ * force_part
+    else # Parameter.Interaction, of the whole or of one term
+        return with_differentiated(s.interaction, parameter.term) do D
+            pair_du = sum_pair_link_derivatives(s, D, false)
+            self_d = s.β * Float64(nparticles(s)) * interaction_self_energy_parameter_derivative(D)
+            force_d = interaction_force_derivative_part(s, D)
+            -pair_du + self_d + s.τ^3 * s.λ * force_d
+        end
     end
 end
 
 # Exact finite-M explicit derivative ∂_θ E_th(X; θ) = (1/M) ∂_τ (∂_θ S(X; θ)).
 function thermodynamic_energy_parameter_derivative(s::System, parameter::Parameter.T)
-    if parameter == Parameter.ChemicalPotential
+    if parameter.kind == Parameter.Kind.ChemicalPotential
         return 0.0
-    elseif parameter == Parameter.Potential
+    elseif parameter.kind == Parameter.Kind.Potential
         pot_part, force_part = potential_action_derivative_parts(s)
         return (pot_part + 3.0 * s.τ^2 * s.λ * force_part) / s.M
-    else # Parameter.Interaction
-        pair_d2u = sum_pair_link_derivatives(s, true)
-        self_d = Float64(nparticles(s)) * interaction_self_energy_parameter_derivative(s.interaction)
-        force_part = interaction_force_derivative_part(s)
-        return -pair_d2u / s.M + self_d + 3.0 * s.τ^2 * s.λ * force_part / s.M
+    else # Parameter.Interaction, of the whole or of one term
+        return with_differentiated(s.interaction, parameter.term) do D
+            pair_d2u = sum_pair_link_derivatives(s, D, true)
+            self_d = Float64(nparticles(s)) * interaction_self_energy_parameter_derivative(D)
+            force_d = interaction_force_derivative_part(s, D)
+            -pair_d2u / s.M + self_d + 3.0 * s.τ^2 * s.λ * force_d / s.M
+        end
     end
 end
 
 function check_parameter_support(f::SystemFacts, parameter::Parameter.T)
-    if parameter == Parameter.ChemicalPotential
+    if parameter.kind == Parameter.Kind.ChemicalPotential
         f.canonical && throw(ArgumentError("Parameter.ChemicalPotential requires the GrandCanonical ensemble"))
-    elseif parameter == Parameter.Potential
+    elseif parameter.kind == Parameter.Kind.Potential
         f.potential_parameter_derivative || throw(ArgumentError("potential $(f.potential_type) does not implement has_parameter_derivative"))
-    else # Parameter.Interaction
+    else # Parameter.Interaction, of the whole or of one term
+        k = parameter.term
         f.interacting || throw(ArgumentError("the system has no interaction, so Parameter.Interaction has no parameter to differentiate"))
-        f.interaction_parameter_derivative || throw(ArgumentError("interaction $(f.interaction_type) does not implement has_parameter_derivative"))
-        f.coupled_forces && f.anisotropic && !f.vector_gradient_parameter_derivative &&
+        k <= f.interaction_terms || throw(ArgumentError("$parameter: the interaction $(f.interaction_type) has $(f.interaction_terms) term(s)"))
+        selected(f.interaction_parameter_derivative, k) || throw(ArgumentError("interaction $(f.interaction_type) does not implement has_parameter_derivative" * (k == 0 ? "" : " for term $k")))
+        f.coupled_forces && !selected(f.vector_force_parameter_derivative, k) &&
             throw(ArgumentError("the derivative of the total force of $(nameof(f.action_type)) needs the derivative of the vector pair gradient: implement PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative and declare PathIntegralMonteCarlo.has_vector_gradient_parameter_derivative(U) = true for $(f.interaction_type)"))
-        f.scaled_away_core &&
-            throw(ArgumentError("Parameter.Interaction on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
-        f.moving_core_ratio <= MOVING_CORE_LIMIT || throw(
+        selected(f.scaled_away_core, k) &&
+            throw(ArgumentError("$parameter on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
+        selected(f.moving_core_bounded, k) || throw(
             ArgumentError(
-                "the parameter derivative of $(f.interaction_type) moves its hard core, on which the weight jumps, and leaves out the surface term " *
-                    "of that motion, which no configuration carries: at a/√(2λτ) = $(f.moving_core_ratio) above $MOVING_CORE_LIMIT the term exceeds 10⁻⁶ " *
+                "$parameter of $(f.interaction_type) moves its hard core, on which the weight jumps, and leaves out the surface term " *
+                    "of that motion, which no configuration carries: at a/√(2λτ) above $MOVING_CORE_LIMIT the term exceeds 10⁻⁶ " *
                     "of the estimator (docs/derivations.md §33); use a smaller scattering length or a larger time step",
             ),
         )
@@ -396,20 +464,20 @@ same_observable_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.windo
 same_observable_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
 
 function check_observable_derivative_support(::ThermodynamicEnergy, f::SystemFacts, parameter::Parameter.T)
-    if parameter == Parameter.Interaction && !f.pair_action_mixed_derivative
-        throw(ArgumentError("ParameterDerivative of ThermodynamicEnergy with Parameter.Interaction requires has_pair_action_mixed_derivative(s.interaction) == true"))
+    if is_interaction(parameter) && !selected(f.pair_action_mixed_derivative, parameter.term)
+        throw(ArgumentError("ParameterDerivative of ThermodynamicEnergy with $parameter requires has_pair_action_mixed_derivative of the interaction"))
     end
     return nothing
 end
 function check_observable_derivative_support(::VirialEnergy, f::SystemFacts, parameter::Parameter.T)
-    if parameter == Parameter.Interaction && !f.pair_virial_parameter_derivative
-        throw(ArgumentError("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for $(f.interaction_type)"))
+    if is_interaction(parameter) && !selected(f.pair_virial_parameter_derivative, parameter.term)
+        throw(ArgumentError("ParameterDerivative of VirialEnergy with $parameter is not supported for $(f.interaction_type)"))
     end
     return nothing
 end
 function check_observable_derivative_support(::CentroidVirialEnergy, f::SystemFacts, parameter::Parameter.T)
-    if parameter == Parameter.Interaction && !f.centroid_virial_parameter_derivative
-        throw(ArgumentError("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported for $(f.interaction_type)"))
+    if is_interaction(parameter) && !selected(f.centroid_virial_parameter_derivative, parameter.term)
+        throw(ArgumentError("ParameterDerivative of CentroidVirialEnergy with $parameter is not supported for $(f.interaction_type)"))
     end
     return nothing
 end
@@ -435,8 +503,9 @@ end
 # ---------------------------------------------------------------------------------------------
 # Exact finite-M explicit derivatives of VirialEnergy and CentroidVirialEnergy
 
-function add_pair_virial_derivatives(s::System, p::Int, q::Int, total::Float64)
-    U = s.interaction
+# `total` plus ∂_θ of the virial of the pair (p, q) for the parameter of the differentiated interaction `D`
+function add_pair_virial_derivatives(s::System, D::AbstractInteraction, p::Int, q::Int, total::Float64)
+    U = D
     # linear in the strength of a sum: the derivative of the virial of a pair is the virial of the base interaction
     if summed(U)
         U0, factor = derivative_interaction(U)
@@ -446,10 +515,10 @@ function add_pair_virial_derivatives(s::System, p::Int, q::Int, total::Float64)
         @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
-            rr, rr′, dd = link_geometry(
-                U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
+            link = link_geometry(
+                s.interaction, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
             )
-            total += pair_action_virial_parameter_derivative(U, rr, rr′, dd, s.τ, s.λ)
+            total += pair_action_virial_parameter_derivative(U, term_link(U, link)..., s.τ, s.λ)
         end
     elseif is_anisotropic(U)
         # linear in the coupling: ∂_θ (V + r·∇V/2) = factor (V + r·∇V/2) of the base interaction
@@ -469,7 +538,21 @@ function add_pair_virial_derivatives(s::System, p::Int, q::Int, total::Float64)
     return total
 end
 
-function virial_coupled_slice_derivative(s::System, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
+# ∂_θ of the Hessian tensor of the differentiated interaction `D` (the whole interaction or one term): factor × the tensor
+# of its base for an anisotropic `D`, linear in θ, and g′ δ + (h′ - g′) r r / r² from the parameter derivatives of the
+# radial gradient and Hessian for an isotropic one
+@inline function pair_hessian_vec_parameter_derivative(D::AbstractInteraction, rx::Float64, ry::Float64, rz::Float64)
+    if is_anisotropic(D)
+        U0, factor = derivative_interaction(D)
+        return map(h -> factor * h, pair_hessian_vec(U0, rx, ry, rz))
+    end
+    rr = (rx * rx + ry * ry) + rz * rz
+    g = pair_gradient_parameter_derivative(D, rr)
+    k = rr > 0.0 ? (pair_hessian_parameter_derivative(D, rr) - g) / rr : 0.0
+    return (g + k * rx * rx, g + k * ry * ry, g + k * rz * rz, k * rx * ry, k * rx * rz, k * ry * rz)
+end
+
+function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
     x, F, H = s.work.trial, s.work.forces, s.work.hessian
     n, dim, L = nparticles(s), s.dim, s.L
     F_dot, dQ = 0.0, 0.0
@@ -490,8 +573,16 @@ function virial_coupled_slice_derivative(s::System, dF::AbstractMatrix{Float64},
         end
     end
     dQ = fold_interacting_pairs(s, dQ) do acc, p, q
-        # bounds: p, q ∈ 1:n ≤ capacity, a ∈ 1:dim on x, F, dF under the System shape invariant
+        # bounds: p, q ∈ 1:n ≤ capacity, a ∈ 1:dim on x, F, dF under the System shape invariant, and dim = 3 for an
+        # anisotropic interaction (`check_bead_terms`)
         @inbounds begin
+            if is_anisotropic(s.interaction)
+                # r·H·(dF_p - dF_q) + r·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
+                rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+                acc += hessian_form(pair_hessian_vec(s.interaction, rx, ry, rz), rx, ry, rz, dF[1, p] - dF[1, q], dF[2, p] - dF[2, q], dF[3, p] - dF[3, q])
+                is_potential || (acc += hessian_form(pair_hessian_vec_parameter_derivative(D, rx, ry, rz), rx, ry, rz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q]))
+                return acc
+            end
             rr, rF, r_dF = 0.0, 0.0, 0.0
             for a in 1:dim
                 Δ = min_image(x[a, p] - x[a, q], L)
@@ -500,7 +591,7 @@ function virial_coupled_slice_derivative(s::System, dF::AbstractMatrix{Float64},
                 r_dF += Δ * (dF[a, p] - dF[a, q])
             end
             acc += pair_hessian(s.interaction, rr) * r_dF
-            is_potential || (acc += pair_hessian_parameter_derivative(s.interaction, rr) * rF)
+            is_potential || (acc += pair_hessian_parameter_derivative(D, rr) * rF)
             acc
         end
     end
@@ -508,11 +599,11 @@ function virial_coupled_slice_derivative(s::System, dF::AbstractMatrix{Float64},
 end
 
 function virial_energy_parameter_derivative(s::System, parameter::Parameter.T)
-    parameter == Parameter.ChemicalPotential && return 0.0
+    parameter.kind == Parameter.Kind.ChemicalPotential && return 0.0
     n, M, dim = nparticles(s), s.M, s.dim
     n == 0 && return 0.0
     total = 0.0
-    if parameter == Parameter.Potential
+    if parameter.kind == Parameter.Kind.Potential
         if s.action isa Primitive
             dg = s.work.gradient
             @inbounds for j in 1:M, p in 1:n # bounds: p ∈ 1:n ≤ capacity, j ∈ 1:M, a ∈ 1:dim
@@ -543,7 +634,7 @@ function virial_energy_parameter_derivative(s::System, parameter::Parameter.T)
                 end
                 if d != 0.0
                     load_forces!(s, j)
-                    total += d * s.τ^2 * s.λ * virial_coupled_slice_derivative(s, dF, j, true)
+                    total += d * s.τ^2 * s.λ * virial_coupled_slice_derivative(s, s.interaction, dF, j, true)
                 end
             end
             return total / M
@@ -581,24 +672,29 @@ function virial_energy_parameter_derivative(s::System, parameter::Parameter.T)
         end
         return total / M
     end
-    # Parameter.Interaction
-    total = fold_interacting_pairs(s, Float64(n * M) * interaction_self_energy_parameter_derivative(s.interaction)) do acc, p, q
-        add_pair_virial_derivatives(s, p, q, acc)
+    # Parameter.Interaction, of the whole or of one term
+    return with_differentiated(D -> interaction_virial_energy_derivative(s, D), s.interaction, parameter.term)
+end
+
+function interaction_virial_energy_derivative(s::System, D::AbstractInteraction)
+    n, M = nparticles(s), s.M
+    total = fold_interacting_pairs(s, Float64(n * M) * interaction_self_energy_parameter_derivative(D)) do acc, p, q
+        add_pair_virial_derivatives(s, D, p, q, acc)
     end
-    if coupled_forces(s)
+    if coupled_forces(s.action, D)
         dF = s.work.slice
         for j in 1:M
             _, d = action_slice_weights(s.action, j)
             d == 0.0 && continue
             load_forces!(s, j)
-            fill_interaction_force_derivative!(dF, s, j)
-            total += d * s.τ^2 * s.λ * virial_coupled_slice_derivative(s, dF, j, false)
+            fill_interaction_force_derivative!(dF, s, D, j)
+            total += d * s.τ^2 * s.λ * virial_coupled_slice_derivative(s, D, dF, j, false)
         end
     end
     return total / M
 end
 
-function centroid_coupled_slice_derivative(s::System, delta::AbstractArray{Float64, 3}, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
+function centroid_coupled_slice_derivative(s::System, D::AbstractInteraction, delta::AbstractArray{Float64, 3}, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
     x, F, H = s.work.trial, s.work.forces, s.work.hessian
     n, dim, L = nparticles(s), s.dim, s.L
     checkbounds(delta, 1:dim, j, 1:n)
@@ -621,15 +717,23 @@ function centroid_coupled_slice_derivative(s::System, delta::AbstractArray{Float
     end
     dQ = fold_interacting_pairs(s, dQ) do acc, p, q
         # bounds: delta checked above; p, q ∈ 1:n ≤ capacity under the System shape invariant
-        @inbounds acc + centroid_coupled_pair_derivative_term(s, x, F, dF, delta, p, q, j, dim, L, is_potential)
+        @inbounds acc + centroid_coupled_pair_derivative_term(s, D, x, F, dF, delta, p, q, j, dim, L, is_potential)
     end
     return 6.0 * F_dot + dQ
 end
 
 Base.@propagate_inbounds @inline function centroid_coupled_pair_derivative_term(
-        s::System, x::AbstractMatrix{Float64}, F::AbstractMatrix{Float64}, dF::AbstractMatrix{Float64},
+        s::System, D::AbstractInteraction, x::AbstractMatrix{Float64}, F::AbstractMatrix{Float64}, dF::AbstractMatrix{Float64},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, dim::Int, L::Float64, is_potential::Bool,
     )
+    if is_anisotropic(s.interaction)
+        # δR_pq·H·(dF_p - dF_q) + δR_pq·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
+        rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+        ux, uy, uz = delta[1, j, p] - delta[1, j, q], delta[2, j, p] - delta[2, j, q], delta[3, j, p] - delta[3, j, q]
+        term = hessian_form(pair_hessian_vec(s.interaction, rx, ry, rz), ux, uy, uz, dF[1, p] - dF[1, q], dF[2, p] - dF[2, q], dF[3, p] - dF[3, q])
+        is_potential || (term += hessian_form(pair_hessian_vec_parameter_derivative(D, rx, ry, rz), ux, uy, uz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q]))
+        return term
+    end
     rr, dRdF, dRd_dF, dRr, dFr, d_dFr = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for a in 1:dim
         r_a = min_image(x[a, p] - x[a, q], L)
@@ -650,8 +754,8 @@ Base.@propagate_inbounds @inline function centroid_coupled_pair_derivative_term(
         term += (g2 - g1) * (dRr * d_dFr / rr)
     end
     if !is_potential
-        dg1 = pair_gradient_parameter_derivative(s.interaction, rr)
-        dg2 = pair_hessian_parameter_derivative(s.interaction, rr)
+        dg1 = pair_gradient_parameter_derivative(D, rr)
+        dg2 = pair_hessian_parameter_derivative(D, rr)
         term += dg1 * dRdF
         if rr > 0.0
             term += (dg2 - dg1) * (dRr * dFr / rr)
@@ -685,8 +789,8 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead_derivative(
     return u + 0.5 * g * dRr
 end
 
-function add_centroid_pair_virial_derivatives(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
-    U, M, dim, L, τ, λ = s.interaction, s.M, s.dim, s.L, s.τ, s.λ
+function add_centroid_pair_virial_derivatives(s::System, D::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
+    U, M, dim, L, τ, λ = D, s.M, s.dim, s.L, s.τ, s.λ
     invL = inv(L)
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     if summed(U)
@@ -716,12 +820,12 @@ end
 # displacements populated by `centroid_virial_energy`. The slice weights (c_j, d_j) of the action
 # are the only place that the action enters (docs/derivations.md §23.1).
 function centroid_virial_energy_parameter_derivative(delta::AbstractArray{Float64, 3}, s::System, parameter::Parameter.T)
-    parameter == Parameter.ChemicalPotential && return 0.0
+    parameter.kind == Parameter.Kind.ChemicalPotential && return 0.0
     n, M, dim = nparticles(s), s.M, s.dim
     n == 0 && return 0.0
     checkbounds(delta, 1:dim, 1:M, 1:n)
     total = 0.0
-    if parameter == Parameter.Potential
+    if parameter.kind == Parameter.Kind.Potential
         dg = s.work.gradient
         dF = s.work.slice
         g = view(dF, :, 1)   # the gradient itself, where the bead term needs it (not with coupled forces)
@@ -756,23 +860,28 @@ function centroid_virial_energy_parameter_derivative(delta::AbstractArray{Float6
             end
             if d != 0.0 && coupled_forces(s)
                 load_forces!(s, j)
-                total += d * s.τ^2 * s.λ * centroid_coupled_slice_derivative(s, delta, dF, j, true)
+                total += d * s.τ^2 * s.λ * centroid_coupled_slice_derivative(s, s.interaction, delta, dF, j, true)
             end
         end
         return total / M
     end
-    # Parameter.Interaction
-    total = fold_interacting_pairs(s, Float64(n * M) * interaction_self_energy_parameter_derivative(s.interaction)) do acc, p, q
-        add_centroid_pair_virial_derivatives(s, delta, p, q, acc)
+    # Parameter.Interaction, of the whole or of one term
+    return with_differentiated(D -> interaction_centroid_virial_energy_derivative(delta, s, D), s.interaction, parameter.term)
+end
+
+function interaction_centroid_virial_energy_derivative(delta::AbstractArray{Float64, 3}, s::System, D::AbstractInteraction)
+    n, M = nparticles(s), s.M
+    total = fold_interacting_pairs(s, Float64(n * M) * interaction_self_energy_parameter_derivative(D)) do acc, p, q
+        add_centroid_pair_virial_derivatives(s, D, delta, p, q, acc)
     end
-    if coupled_forces(s)
+    if coupled_forces(s.action, D)
         dF = s.work.slice
         for j in 1:M
             _, d = action_slice_weights(s.action, j)
             d == 0.0 && continue
             load_forces!(s, j)
-            fill_interaction_force_derivative!(dF, s, j)
-            total += d * s.τ^2 * s.λ * centroid_coupled_slice_derivative(s, delta, dF, j, false)
+            fill_interaction_force_derivative!(dF, s, D, j)
+            total += d * s.τ^2 * s.λ * centroid_coupled_slice_derivative(s, D, delta, dF, j, false)
         end
     end
     return total / M
@@ -789,7 +898,7 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
     denom = Float64(M * n * (n - 1) ÷ 2)
     n >= 2 || return (0.0, denom, 0.0, 0.0)
     total, dtotal = 0.0, 0.0
-    if s.action isa Primitive || parameter == Parameter.ChemicalPotential
+    if s.action isa Primitive || parameter.kind == Parameter.Kind.ChemicalPotential
         rr_buf = s.work.pair_rr
         @inbounds for j in 1:M # bounds: j ∈ 1:M, p, q ∈ 1:n ≤ capacity
             x = observed_slice(s, j)
@@ -813,7 +922,7 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
         shift_factor = (2 * d / c) * s.τ^2 * s.λ
         x̃ = observed_slice(s, j)
         # Compute ∂_θ F_{p,j} for all p ∈ 1:n on slice j into dF (when coupled) or on the fly
-        if parameter == Parameter.Potential
+        if parameter.kind == Parameter.Kind.Potential
             if coupled_forces(s)
                 for p in 1:n
                     potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
@@ -841,8 +950,8 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
                 end
                 continue
             end
-        else # Parameter.Interaction
-            if !coupled_forces(s)
+        else # Parameter.Interaction, of the whole or of one term
+            if !fill_interaction_force_derivative!(dF, s, parameter, j)
                 # Exact pair propagator under TI/Chin: force F_{p,j} = ∇V does not depend on U.
                 for p in 1:(n - 1), q in (p + 1):n
                     rr = 0.0
@@ -854,7 +963,6 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
                 end
                 continue
             end
-            fill_interaction_force_derivative!(dF, s, j)
         end
         for p in 1:(n - 1), q in (p + 1):n
             rr, r_df = 0.0, 0.0
@@ -907,13 +1015,12 @@ function rotational_shifted_derivative(s::System, parameter::Parameter.T)
         d == 0.0 && continue
         shift = (2d / c) * s.τ^2 * s.λ
         x̃ = observed_slice(s, j)
-        if parameter == Parameter.Potential
+        if parameter.kind == Parameter.Kind.Potential
             @inbounds for p in 1:n # bounds: coordinates 1:2 of the System arrays checked at entry (`checkbounds(s.r, 1:2, :, :)`); p ∈ 1:n = 1:N under the System shape invariant
                 potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
                 total += c * shift * (x̃[1, p] * dg[1] + x̃[2, p] * dg[2])
             end
-        elseif coupled_forces(s) # an exact propagator leaves F = ∇V independent of the interaction
-            fill_interaction_force_derivative!(dF, s, j)
+        elseif fill_interaction_force_derivative!(dF, s, parameter, j) # an exact propagator leaves F = ∇V independent of the interaction
             @inbounds for p in 1:n # bounds: coordinates 1:2 of the System arrays checked at entry (`checkbounds(s.r, 1:2, :, :)`); p ∈ 1:n = 1:N under the System shape invariant
                 total += c * shift * (x̃[1, p] * dF[1, p] + x̃[2, p] * dF[2, p])
             end

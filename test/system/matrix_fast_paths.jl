@@ -23,6 +23,7 @@ const SCAN_ONLY = Dict(
     "EwaldCoulombInteraction" => physical("a long-range sum has no range"),
     "EwaldDipolarInteraction" => physical("a long-range sum has no range"),
     "EwaldDipolarInteraction (rcore 0)" => physical("a long-range sum has no range"),
+    "InteractionSum (Ewald Coulomb + harmonic)" => physical("a long-range sum has no range"),
 )
 
 function paths_of(I, A; L, N)

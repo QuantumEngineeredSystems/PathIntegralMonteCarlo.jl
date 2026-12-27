@@ -2,7 +2,7 @@
 # (ADR 0115; docs/derivations.md §30). Public API only.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: prepare_interaction, bead_term_vec, pair_value_and_gradient_vec,
-    interaction_self_energy, check_invariants, has_vector_gradient, is_anisotropic, system_facts
+    interaction_self_energy, check_invariants, has_vector_gradient, is_anisotropic, pair_hessian_vec, has_vector_hessian, system_facts
 
 # Simple-cubic Wigner lattice Madelung constant ξ_SC and NaCl (rocksalt) Madelung constant.
 const XI_SC = -2.8372974794806194
@@ -125,6 +125,39 @@ end
     @test gx_t ≈ (bead_term_vec(Ut, r_test[1] + h, r_test[2], r_test[3]) - bead_term_vec(Ut, r_test[1] - h, r_test[2], r_test[3])) / 2h atol = 1.0e-6 rtol = 1.0e-6
     @test gy_t ≈ (bead_term_vec(Ut, r_test[1], r_test[2] + h, r_test[3]) - bead_term_vec(Ut, r_test[1], r_test[2] - h, r_test[3])) / 2h atol = 1.0e-6 rtol = 1.0e-6
     @test gz_t ≈ (bead_term_vec(Ut, r_test[1], r_test[2], r_test[3] + h) - bead_term_vec(Ut, r_test[1], r_test[2], r_test[3] - h)) / 2h atol = 1.0e-6 rtol = 1.0e-6
+end
+
+@testset "The Hessian tensor against central differences of the gradient" begin
+    L, τ, λ = 3.5, 0.1, 0.5
+    aziz = PrimitivePairInteraction(AzizPotential(); rmax = 1.6, cutoff = CutoffMode.ShiftedForce)
+    interactions = (
+        EwaldCoulombInteraction(2.3),
+        EwaldDipolarInteraction(1.7; axis = (1.0, 2.0, 3.0)),
+        ScaledInteraction(EwaldDipolarInteraction(1.7), 0.6),
+        InteractionSum(EwaldCoulombInteraction(2.3), EwaldDipolarInteraction(1.7; axis = (0.0, 1.0, 1.0)), aziz),
+    )
+    # inside the cell, near its faces and corners, and at separations where the Aziz term of the sum acts
+    separations = ((0.61, -0.83, 1.17), (1.74, 0.2, -0.3), (-1.73, 1.72, 0.9), (0.05, -1.2, 1.749), (1.1, 0.3, 0.2), (0.4, -0.9, -0.5))
+    h = 1.0e-4
+    for I in interactions
+        U = prepare_interaction(I, 3, τ, λ, L)
+        @test has_vector_hessian(U)
+        for r in separations
+            xx, yy, zz, xy, xz, yz = pair_hessian_vec(U, r...)
+            H = [xx xy xz; xy yy yz; xz yz zz]
+            # even in the separation, bit for bit
+            @test pair_hessian_vec(U, (.-r)...) == (xx, yy, zz, xy, xz, yz)
+            # the fourth-order central difference of the gradient, accurate to h⁴ ≈ 1e-16 of the tensor
+            for b in 1:3
+                gradient(t) = collect(pair_value_and_gradient_vec(U, (r .+ t .* h .* ntuple(==(b), 3))...)[2:4])
+                column = (8 .* (gradient(1) .- gradient(-1)) .- (gradient(2) .- gradient(-2))) ./ (12h)
+                @test maximum(abs, H[:, b] .- column) <= 1.0e-8 * maximum(abs, H)
+            end
+        end
+    end
+    # the force of a hard core jumps at its radius
+    @test !has_vector_hessian(prepare_interaction(EwaldDipolarInteraction(1.7; rcore = 0.3), 3, τ, λ, L))
+    @test !has_vector_hessian(prepare_interaction(InteractionSum(EwaldDipolarInteraction(1.7; rcore = 0.3), aziz), 3, τ, λ, L))
 end
 
 @testset "Finite-M PIMC: Coulomb ThermodynamicEnergy vs CentroidVirialEnergy and invariants" begin

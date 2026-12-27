@@ -81,9 +81,11 @@ term is V + (τ²λ/4)|∇V|² + x·∇V/2 + (τ²λ/12) x·H∇V with H the Hes
 [`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)), which makes it fourth order like
 [`ThermodynamicEnergy`](@ref). With a pair potential (the forces are then coupled) the bead term above is
 replaced by V + x·∇V/2, and every slice adds, in its place,
-(τ²λ/12) (3 Σ_p |F_p|² + Σ_p x_p·H_V(x_p) F_p + Σ_{p<q} U″(r_pq) r_pq·(F_p - F_q)) with the total
+(τ²λ/12) (3 Σ_p |F_p|² + Σ_p x_p·H_V(x_p) F_p + Σ_{p<q} r_pq·∇∇U(r_pq)·(F_p - F_q)) with the total
 forces F_p, which needs [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian) of the interaction
-([`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)) at a cost of N(N - 1)/2 pair Hessians per slice.
+([`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)), or the Hessian tensor
+[`pair_hessian_vec`](@ref PathIntegralMonteCarlo.pair_hessian_vec) of an anisotropic one
+([`has_vector_hessian`](@ref PathIntegralMonteCarlo.has_vector_hessian)), at a cost of N(N - 1)/2 pair Hessians per slice.
 """
 struct VirialEnergy{A <: BinningAccumulator}
     acc::A
@@ -152,7 +154,8 @@ link `(r, r′)` contributes `-∂τ u - (∇ᵣ u · δr + ∇ᵣ′ u · δr�
 [`TakahashiImada`](@ref) action, the
 bead term adds `(τ²λ/4)|∇V|² + (τ²λ/12) δR·H_V∇V` (requiring [`has_hessian`](@ref PathIntegralMonteCarlo.has_hessian)),
 and with coupled pair forces every slice adds the total-force scaling derivative using
-`δR` and both [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) and [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian).
+`δR` and both [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) and [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian),
+or the Hessian tensor [`pair_hessian_vec`](@ref PathIntegralMonteCarlo.pair_hessian_vec) of an anisotropic interaction.
 """
 struct CentroidVirialEnergy{A <: BinningAccumulator, B <: AbstractArray{Bool}, F3 <: AbstractArray{Float64}, F1 <: AbstractArray{Float64}}
     acc::A
@@ -214,9 +217,12 @@ function check_virial(f::SystemFacts)
     f.primitive && return nothing
     f.potential_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) needs the Hessian of the potential: implement PathIntegralMonteCarlo.hessian! and declare PathIntegralMonteCarlo.has_hessian(V) = true"))
     # The virial of the force term needs r ⋅ ∇∇U(r) (F_p - F_q) (docs/derivations.md §17): for an isotropic
-    # potential the scalar `pair_hessian`, for an anisotropic one the Hessian tensor, which no interaction provides.
+    # potential the scalar `pair_hessian`, for an anisotropic one the Hessian tensor `pair_hessian_vec`.
     f.coupled_forces || return nothing
-    f.anisotropic && throw(ArgumentError("the virial estimators under $(nameof(f.action_type)) with the anisotropic pair potential $(nameof(f.interaction_type)) need the Hessian tensor of the pair potential, which is not implemented (pair_hessian is the radial Hessian of an isotropic potential)"))
+    if f.anisotropic
+        f.vector_hessian || throw(ArgumentError("the virial estimators under $(nameof(f.action_type)) with the anisotropic pair potential $(nameof(f.interaction_type)) need the Hessian tensor of the pair potential: implement PathIntegralMonteCarlo.pair_hessian_vec and declare PathIntegralMonteCarlo.has_vector_hessian(U) = true"))
+        return nothing
+    end
     f.interaction_hessian || throw(ArgumentError("the virial estimator under $(nameof(f.action_type)) with a pair potential needs its Hessian: implement PathIntegralMonteCarlo.pair_hessian and declare PathIntegralMonteCarlo.has_hessian(U) = true"))
     return nothing
 end
@@ -442,9 +448,16 @@ function slice_force_scaling(s::System)
         end
     end
     Q = fold_interacting_pairs(s, Q) do acc, p, q
-        # bounds: p, q ∈ 1:n ≤ capacity, d ∈ 1:dim on x, present, F by the System shape invariant
+        # bounds: p, q ∈ 1:n ≤ capacity, d ∈ 1:dim on x, present, F by the System shape invariant, and dim = 3 for an
+        # anisotropic interaction (`check_bead_terms`)
         @inbounds begin
             (present[p] && present[q]) || return acc
+            if is_anisotropic(s.interaction)
+                # r·∇∇U(r)·(F_p - F_q) with the Hessian tensor
+                rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+                H_pq = pair_hessian_vec(s.interaction, rx, ry, rz)
+                return acc + hessian_form(H_pq, rx, ry, rz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q])
+            end
             rr, rF = 0.0, 0.0
             for d in 1:dim
                 Δ = min_image(x[d, p] - x[d, q], L)
@@ -706,9 +719,18 @@ function centroid_slice_force_scaling(s::System, delta::AbstractArray{Float64, 3
         end
     end
     Q = fold_interacting_pairs(s, Q) do acc, p, q
-        # bounds: delta checked above; s buffers follow the System shape invariant with p, q ∈ 1:n ≤ capacity, d ∈ 1:dim
+        # bounds: delta checked above; s buffers follow the System shape invariant with p, q ∈ 1:n ≤ capacity, d ∈ 1:dim,
+        # and dim = 3 for an anisotropic interaction (`check_bead_terms`)
         @inbounds begin
             (present[p] && present[q]) || return acc
+            if is_anisotropic(s.interaction)
+                # δR_pq·∇∇U(r)·(F_p - F_q) with the Hessian tensor
+                H_pq = pair_hessian_vec(s.interaction, min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L))
+                return acc + hessian_form(
+                    H_pq, delta[1, j, p] - delta[1, j, q], delta[2, j, p] - delta[2, j, q], delta[3, j, p] - delta[3, j, q],
+                    F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q],
+                )
+            end
             rr, dRdF, dRr, dFr = 0.0, 0.0, 0.0, 0.0
             for d in 1:dim
                 r_d = min_image(x[d, p] - x[d, q], L)

@@ -40,7 +40,8 @@ it implements
   enables the [`TakahashiImada`](@ref) action;
 - optionally `pair_hessian(U, rr)` together with `has_hessian(U) = true`, for a pair potential
   with `pair_gradient`, which enables [`VirialEnergy`](@ref) under the
-  [`TakahashiImada`](@ref) action;
+  [`TakahashiImada`](@ref) action, or `pair_hessian_vec(U, dx, dy, dz)` together with
+  `has_vector_hessian(U) = true` for an anisotropic one;
 - optionally `prepare_interaction(U, dim, τ, λ)`, which validates `U` for a system and
   returns `U` itself (the default); a prepared interaction tied to one time step (such as a
   tabulated propagator) throws here when the system's τ or λ differ from its own.
@@ -133,6 +134,33 @@ Fused pair potential and 3D spatial gradient `(V, ∂V/∂x, ∂V/∂y, ∂V/∂
 separation `(dx, dy, dz)` for an anisotropic interaction with `has_vector_gradient(U) = true`.
 """
 function pair_value_and_gradient_vec end
+
+"""
+    has_vector_hessian(U::AbstractInteraction) -> Bool
+
+Whether an anisotropic interaction with `has_vector_gradient(U) = true` implements
+[`pair_hessian_vec`](@ref PathIntegralMonteCarlo.pair_hessian_vec)`(U, dx, dy, dz)`, which
+[`VirialEnergy`](@ref) and [`CentroidVirialEnergy`](@ref) under [`TakahashiImada`](@ref) and [`Chin`](@ref)
+need. Default `false`.
+"""
+has_vector_hessian(::AbstractInteraction) = false
+
+"""
+    pair_hessian_vec(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) -> NTuple{6, Float64}
+
+The Hessian tensor ∂_a ∂_b U of an anisotropic pair potential at the minimum-image separation `(dx, dy, dz)`,
+as its six independent components `(xx, yy, zz, xy, xz, yz)`: the derivative of the gradient of
+[`pair_value_and_gradient_vec`](@ref PathIntegralMonteCarlo.pair_value_and_gradient_vec). The virial estimators
+under the fourth-order actions contract it with the separation and the difference of the total forces of a pair,
+r·∇∇U(r)·(F_p - F_q) (`docs/derivations.md` §17). Implemented together with `has_vector_hessian(U) = true`.
+"""
+function pair_hessian_vec end
+
+# u·H·w for the symmetric tensor H = (xx, yy, zz, xy, xz, yz) of `pair_hessian_vec`.
+@inline function hessian_form(H::NTuple{6, Float64}, ux::Float64, uy::Float64, uz::Float64, wx::Float64, wy::Float64, wz::Float64)
+    xx, yy, zz, xy, xz, yz = H
+    return ux * (xx * wx + xy * wy + xz * wz) + uy * (xy * wx + yy * wy + yz * wz) + uz * (xz * wx + yz * wy + zz * wz)
+end
 
 """
     interaction_self_energy(U::AbstractInteraction) -> Float64
@@ -520,7 +548,7 @@ const VIRIAL_BOUNDARY_TOL = 1.0e-3
 # vanish continuously there leaves a boundary term out of the integration by parts.
 virial_boundary_jump(::AbstractInteraction) = 0.0
 
-# a/√(2λτ) of a hard core of radius a that moves with the parameter of `Parameter.Interaction` and on which the weight
+# a/√(2λτ) of a hard core of radius a that moves with its parameter and on which the weight
 # jumps (F(a⁺) > 0), zero for every other interaction. The derivative of ln Z then has the surface term of the moving
 # core, which no configuration carries; its size relative to the estimator grows as (a/√(2λτ))^3.5 (docs/derivations.md §33).
 moving_core_ratio(::AbstractInteraction) = 0.0
@@ -668,13 +696,31 @@ that each term is read with the convention it has on its own (`link_reading`).
         rr′ += r′^2
         dd += Δ^2
     end
-    path || return link_reading(U, (rr, rr′, dd), rr, rr′)
+    v, v′ = end_vectors(U, a, a′, b, b′, δ, L)
+    path || return link_reading(U, (rr, rr′, dd), rr, rr′, v, v′)
     # With an end beyond a finite range R the action is zero, or -Inf from a core at the other
     # end, in this reading and in the joint one alike: the joint reading keeps the nearer end
     # and moves the other only farther.
     R = interaction_range(U)
-    (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, dd), rr, rr′)
-    return link_reading(U, joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd), rr, rr′)
+    (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, dd), rr, rr′, v, v′)
+    return link_reading(U, joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd), rr, rr′, v, v′)
+end
+
+# The minimum-image separation vectors of the two ends of a link, which the reading of a `vector_link` interaction
+# carries (zeros, unread, for any other).
+@inline function end_vectors(U::AbstractInteraction, a, a′, b, b′, δ, L::Float64)
+    vector_link(U) || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    checkbounds(a, 1:3)
+    checkbounds(a′, 1:3)
+    checkbounds(b, 1:3)
+    checkbounds(b′, 1:3)
+    # bounds: the checks above; δ covers the axes of a (`link_geometry`)
+    @inbounds begin
+        sx, sy, sz = δ isa NoShift ? (0.0, 0.0, 0.0) : (δ[1], δ[2], δ[3])
+        v = (min_image(a[1] + sx - b[1], L), min_image(a[2] + sy - b[2], L), min_image(a[3] + sz - b[3], L))
+        v′ = (min_image(a′[1] + sx - b′[1], L), min_image(a′[2] + sy - b′[2], L), min_image(a′[3] + sz - b′[3], L))
+    end
+    return v, v′
 end
 
 # The reading of a link that the evaluation of `U` takes, from the reading `link` of `link_geometry` and the squared
@@ -688,6 +734,9 @@ end
 # that of the joint reading, does not enter its action.
 @inline term_link(::AbstractInteraction, link::NTuple{3, Float64}) = link
 @inline term_link(t::AbstractInteraction, link::NTuple{5, Float64}) =
+    is_exact_propagator(t) ? (link[1], link[2], link[3]) : (link[4], link[5], link[3])
+# (an anisotropic term reads the vectors of the reading instead, `term_link_action`)
+@inline term_link(t::AbstractInteraction, link::NTuple{11, Float64}) =
     is_exact_propagator(t) ? (link[1], link[2], link[3]) : (link[4], link[5], link[3])
 
 # Link geometry for link j (1 ≤ j < M) of two worldlines whose per-slice minimum-image
@@ -706,7 +755,7 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         R = interaction_range(U)
         # Beyond a finite range, pair_action and pair_action_derivative depend only on rr and rr′
         # (core check + beyond_table -> 0.0), so dd is unused and joint_link is skipped.
-        (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′)
+        (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
     end
     if D == 3
         Δx = sx[j′] - sx[j]
@@ -736,13 +785,19 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         end
         dd = Δx * Δx
     end
-    path || return link_reading(U, (rr, rr′, dd), rr, rr′)
+    path || return link_reading(U, (rr, rr′, dd), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
     link = joint_link(
         view(a, :, j, ca), view(a, :, j′, ca),
         view(b, :, j, cb), view(b, :, j′, cb),
         NoShift(), L, interaction_range(U), rr, rr′, dd,
     )
-    return link_reading(U, link, rr, rr′)
+    return link_reading(U, link, rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
+end
+
+# the separation vectors of slices j and j + 1 from those of `worldline_separations!`, as `end_vectors`
+Base.@propagate_inbounds @inline function worldline_end_vectors(U::AbstractInteraction, sx, sy, sz, j::Int)
+    vector_link(U) || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    return (sx[j], sy[j], sz[j]), (sx[j + 1], sy[j + 1], sz[j + 1])
 end
 
 # The relative link of displacement D = Δa - Δb, from the end nearer to contact at its
@@ -1767,6 +1822,7 @@ virial_boundary_jump(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : virial_bound
 scaled_away_core(S::ScaledInteraction) = S.scale == 0.0 && core_radius(S.interaction) > 0.0
 has_gradient(S::ScaledInteraction) = has_gradient(S.interaction)
 has_hessian(S::ScaledInteraction) = has_hessian(S.interaction)
+has_vector_hessian(S::ScaledInteraction) = has_vector_hessian(S.interaction)
 has_parameter_derivative(S::ScaledInteraction) = interacting(S.interaction)
 has_linear_parameter_derivative(S::ScaledInteraction) = interacting(S.interaction)
 @inline derivative_interaction(S::ScaledInteraction) = (S.interaction, 1.0)
@@ -1848,6 +1904,11 @@ end
 @inline function pair_hessian(S::ScaledInteraction, rr)
     S.scale == 0.0 && return 0.0
     return S.scale * pair_hessian(S.interaction, rr)
+end
+
+@inline function pair_hessian_vec(S::ScaledInteraction, dx::Float64, dy::Float64, dz::Float64)
+    S.scale == 0.0 && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    return map(h -> S.scale * h, pair_hessian_vec(S.interaction, dx, dy, dz))
 end
 
 @inline pair_action_parameter_derivative(S::ScaledInteraction, rr, rr′, dd, τ, λ) =
