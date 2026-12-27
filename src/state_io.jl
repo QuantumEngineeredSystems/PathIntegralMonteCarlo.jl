@@ -492,8 +492,8 @@ function write_binning(io::IO, acc::BinningAccumulator)
     write_array(io, acc.first_blocks)
     write_scalar(io, Int64(length(acc.chains) ÷ CHAIN_STRIDE))
     write_array(io, acc.chains)
-    for w in acc.streams
-        write_scalar(io, Int64(w))
+    for w in 1:(STREAM_WORDS * nchains(acc))
+        write_scalar(io, Int64(acc.streams[w]))
     end
     return nothing
 end
@@ -536,7 +536,7 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     copyto!(acc.first_blocks, first_blocks)
     resize!(acc.chains, CHAIN_STRIDE * nchains)
     copyto!(acc.chains, chains)
-    resize!(acc.streams, length(streams))
+    length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
     copyto!(acc.streams, streams)
     return acc
 end
