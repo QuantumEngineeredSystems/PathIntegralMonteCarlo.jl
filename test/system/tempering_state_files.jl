@@ -132,27 +132,31 @@ end
     t = make()
     @test_throws ArgumentError swap_uniform(t, 0)
     @test_throws ArgumentError swap_uniform(t, 4)
-    # the uniform of a pair changes only when the pair is attempted; every new one must be new to every pair
+    # the uniform of a pair changes exactly when the pair is attempted, and every new one is new to every pair
     seen, last = Float64[], fill(NaN, 3)
-    function record!(t)
+    function record!(t, attempted)
+        ok = true
         for i in 1:3
             u = swap_uniform(t, i)
-            u == last[i] && continue
-            push!(seen, u)
+            ok &= attempted[i] ? u != last[i] : u == last[i]
+            attempted[i] && push!(seen, u)
             last[i] = u
         end
-        return allunique(seen)
+        return ok && allunique(seen)
     end
-    @test record!(t)
+    @test record!(t, trues(3))
     # one round a call: every count of every pair up to 20 is seen, more than the rounds after the last move of the
     # points below, so a count that restarted there would draw a uniform seen here
     for _ in 1:40
+        before = swap_attempts(t)
         thermalise!(t; steps = 10, swap_every = 10, executor = SerialEx())
-        @test record!(t)
+        attempted = swap_attempts(t) .> before
+        @test count(attempted) in (1, 2)
+        @test record!(t, attempted)
     end
     thermalise!(t; steps = 280, swap_every = 10, adapt = 1, executor = SerialEx())
     @test ladder_points(t) != [0.4, 0.7, 1.1, 1.6]
-    @test record!(t)
+    @test record!(t, trues(3))
     buf = IOBuffer()
     write_state(buf, t)
     b = make()
@@ -160,7 +164,7 @@ end
     @test [swap_uniform(b, i) for i in 1:3] == [swap_uniform(t, i) for i in 1:3]
     obs = [(ThermodynamicEnergy(b[i]),) for i in 1:length(b)]
     measure!(b, obs; steps = 30, swap_every = 10, every = 5, executor = SerialEx())
-    @test record!(b)
+    @test record!(b, trues(3))
 end
 
 @testset "Adapted TemperingBatch resumes bit-identically" begin

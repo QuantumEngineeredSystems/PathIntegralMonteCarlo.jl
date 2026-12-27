@@ -416,7 +416,7 @@ function run_checkpointed!(
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_swap_chunks(chunk_steps, swap_every)
     return checkpointed_loop(
-        n -> measure!(tb, observables_per_temp; steps = n, every, swap_every, executor), () -> save_state(path, tb, observables_per_temp),
+        n -> measure!(tb, observables_per_temp; steps = n, every, swap_every, executor), () -> save_state(path, tb, observables_per_temp), identity,
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
     )
 end

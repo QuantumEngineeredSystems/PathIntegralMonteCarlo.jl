@@ -155,17 +155,9 @@ function write_system(io::IO, s::System)
         write_scalar(io, Int64(s.next[p]))
     end
     write_array(io, view(s.r, :, :, 1:N))
-    write_scalar(io, hamiltonian_probe(s))
+    write_scalar(io, hamiltonian_hash(s))
     return nothing
 end
-
-# The log weight of the configuration of `s` under its own Hamiltonian (sector weight 1 for an open
-# worm), written with the configuration and recomputed on reading: a state read into a system of
-# another chemical potential, interaction or potential gives another value and is refused. The two
-# evaluations run the same code on the same numbers; the tolerance only allows for another machine.
-hamiltonian_probe(s::System) = log_weight(s; sector_weight = 1.0)
-
-same_probe(a::Float64, b::Float64) = isequal(a, b) || abs(a - b) <= 1.0e-10 * max(1.0, abs(a))
 
 function read_system!(io::IO, s::System)
     dim = Int(read_scalar(io, Int64))
@@ -229,14 +221,12 @@ function read_system!(io::IO, s::System)
             throw(ArgumentError("state bead coordinate $x lies outside [-L/2, L/2)"))
     end
 
-    probe = read_scalar(io, Float64)
+    hamiltonian_hash(s) == read_scalar(io, UInt64) ||
+        throw(ArgumentError("the state was written by a system of another Hamiltonian: its parameters (chemical potential, interaction, potential, action or time step) differ from those of this system"))
 
     # Commit validated state and recompute all derived caches via system.jl.
     set_rng_state!(s, s0, s1, s2, s3, s4)
     load_configuration!(s, r_buf, next_buf, N, head, slice, gap, limit)
-    here = hamiltonian_probe(s)
-    same_probe(probe, here) ||
-        throw(ArgumentError("the state was written by a system of another Hamiltonian (chemical potential, interaction or potential): its configuration has log weight $probe there and $here here"))
     return s
 end
 
@@ -943,7 +933,7 @@ truncation, and recomputes all derived caches of `s` so [`PathIntegralMonteCarlo
 passes. A system section is read only into a system of the seed ([`rng_seed`](@ref)) that wrote it, since its
 generator goes on with the stream of that seed, which names the chains its measurements continue; another seed
 throws an `ArgumentError`, and so does a system of another Hamiltonian (chemical potential, interaction
-or potential), found from the log weight of the stored configuration. A refused read leaves the
+or potential), found from a hash of its parameters ([`PathIntegralMonteCarlo.parameter_hash`](@ref)). A refused read leaves the
 targets as they were. The accumulators keep the stream of each chain. Returns `nothing`.
 
 A tempering `ladder` is read from the state that [`write_state`](@ref) wrote of a ladder built the same
@@ -1107,10 +1097,12 @@ save_state(path::AbstractString, o::AbstractLadder, observables::AbstractVector)
     load_state!(path::AbstractString, s::System, moves::Tuple)
     load_state!(path::AbstractString, s::System, moves::Tuple, observables)
     load_state!(path::AbstractString, observables)
-    load_state!(path::AbstractString, ladder[, observables])
+    load_state!(path::AbstractString, ladder[, observables]; executor = SerialEx())
 
 Restore a versioned binary checkpoint from `path`. See [`read_state!`](@ref). Returns
-`nothing`.
+`nothing`. A ladder resumed under [`MPIEx`](@ref) passes it as `executor`: rank 0 reads the file
+and sends it to the other ranks, so that only rank 0 needs to see `path`, as only rank 0 writes it
+in [`run_checkpointed!`](@ref).
 """
 load_state!(path::AbstractString, s::System) = open(io -> read_state!(io, s), path, "r")
 load_state!(path::AbstractString, s::System, moves::Tuple) = open(io -> read_state!(io, s, moves), path, "r")
@@ -1120,9 +1112,14 @@ load_state!(path::AbstractString, s::System, moves::Tuple, observables::NamedTup
     open(io -> read_state!(io, s, moves, observables), path, "r")
 load_state!(path::AbstractString, observables::Tuple) = open(io -> read_state!(io, observables), path, "r")
 load_state!(path::AbstractString, observables::NamedTuple) = open(io -> read_state!(io, observables), path, "r")
-load_state!(path::AbstractString, o::AbstractLadder) = open(io -> read_state!(io, o), path, "r")
-load_state!(path::AbstractString, o::AbstractLadder, observables::AbstractVector) =
-    open(io -> read_state!(io, o, observables), path, "r")
+load_state!(path::AbstractString, o::AbstractLadder; executor::AbstractExecutor = SerialEx()) =
+    read_state!(IOBuffer(read_checkpoint(executor, path)), o)
+load_state!(path::AbstractString, o::AbstractLadder, observables::AbstractVector; executor::AbstractExecutor = SerialEx()) =
+    read_state!(IOBuffer(read_checkpoint(executor, path)), o, observables)
+
+# The bytes of the checkpoint at `path` on this process: read here, or under `MPIEx` read by rank 0
+# and sent to the others.
+read_checkpoint(::AbstractExecutor, path::AbstractString) = read(path)
 
 """
     run_checkpointed!(path::AbstractString, s::System, moves::Tuple, observables;
@@ -1145,7 +1142,9 @@ A tempering `ladder` ([`Tempering`](@ref) or [`TemperingBatch`](@ref)) is measur
 its `measure!` (`swap_every` and `executor` with the defaults of that `measure!`), and checkpointed
 whole (see [`write_state`](@ref)); `chunk_steps` must also be a multiple of `swap_every`, so that
 the swap rounds fall where they fall in one uninterrupted call. Under [`MPIEx`](@ref) rank 0 writes
-the file, which is the checkpoint of the same run under `SerialEx`, and every rank resumes from it.
+the file, which is the checkpoint of the same run under `SerialEx`; the ranks stop together, after the
+first chunk at which any of them is out of `wall_seconds`; and [`load_state!`](@ref) with the same
+`executor` resumes every rank from the file that rank 0 reads.
 """
 function run_checkpointed!(
         path::AbstractString,
@@ -1161,7 +1160,7 @@ function run_checkpointed!(
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_measure(s, moves, observables)
     return checkpointed_loop(
-        n -> measure!(s, moves, observables; steps = n, every = Int(every)), () -> save_state(path, s, moves, observables),
+        n -> measure!(s, moves, observables; steps = n, every = Int(every)), () -> save_state(path, s, moves, observables), identity,
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
     )
 end
@@ -1193,7 +1192,7 @@ function run_checkpointed!(
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_swap_chunks(chunk_steps, swap_every)
     return checkpointed_loop(
-        n -> measure!(t, observables; steps = n, swap_every, every, executor), () -> (writes_checkpoint(executor) && save_state(path, t, observables); nothing),
+        n -> measure!(t, observables; steps = n, swap_every, every, executor), () -> (writes_checkpoint(executor) && save_state(path, t, observables); nothing), out -> agree_to_stop(executor, out),
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
     )
 end
@@ -1201,6 +1200,10 @@ end
 # Whether this process writes the checkpoints of a run under `executor`: every process does, except
 # that under `MPIEx`, whose ranks all hold the whole ladder after a call, rank 0 alone does.
 writes_checkpoint(::AbstractExecutor) = true
+
+# Whether the run stops after a chunk, from this process's own clock: under `MPIEx` every rank stops
+# when any rank is out of time, so that no rank enters a call that the others do not.
+agree_to_stop(::AbstractExecutor, out_of_time::Bool) = out_of_time
 
 function check_checkpointed(total_steps::Integer, chunk_steps::Integer, every::Integer, wall_seconds::Real, completed_steps::Integer)
     total_steps >= 0 || throw(ArgumentError("total_steps must be non-negative, got $total_steps"))
@@ -1221,7 +1224,7 @@ function check_swap_chunks(chunk_steps::Integer, swap_every::Integer)
 end
 
 # The one loop of every checkpointed run: `measure(n)` runs `n` steps and `save()` writes the checkpoint.
-function checkpointed_loop(measure::M, save::S, target::Int, chunk::Int, wall_s::Float64, done::Int) where {M, S}
+function checkpointed_loop(measure::M, save::S, stop::T, target::Int, chunk::Int, wall_s::Float64, done::Int) where {M, S, T}
     start_ns = time_ns()
     wall_ns = isfinite(wall_s) ? wall_s * 1.0e9 : Inf
     while done < target
@@ -1229,7 +1232,7 @@ function checkpointed_loop(measure::M, save::S, target::Int, chunk::Int, wall_s:
         measure(n)
         done += n
         save()
-        if done < target && Float64(time_ns() - start_ns) >= wall_ns
+        if done < target && stop(Float64(time_ns() - start_ns) >= wall_ns)
             break
         end
     end

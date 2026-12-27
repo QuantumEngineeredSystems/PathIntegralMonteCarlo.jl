@@ -250,7 +250,9 @@ function check_mpi_tempering(t::Tempering, executor::MPIEx)
 end
 
 # The body of a call after its checks: an exception on one rank aborts the communicator, since its
-# partners would otherwise wait on it for ever.
+# partners would otherwise wait on it for ever. `MPI.Abort` ends the process before the exception
+# reaches a caller that could show it, so the extension writes it to `stderr` first: the one print of
+# the package, in an extension that is not part of a trimmed binary (ADR 0150).
 function abort_on_error(f::F, comm::MPI.Comm) where {F}
     try
         f()
@@ -318,7 +320,23 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
 end
 
 # A checkpoint of a run under MPIEx is written by rank 0: after every call each rank holds the whole
-# ladder, so one writer suffices.
+# ladder, so one writer suffices. The ranks stop a checkpointed run together, when any of them is out
+# of time, and resume from the bytes that rank 0 reads, so that only rank 0 needs the file.
 PathIntegralMonteCarlo.writes_checkpoint(executor::MPIEx) = check_mpi(executor)[3] == 0
+
+PathIntegralMonteCarlo.agree_to_stop(executor::MPIEx, out_of_time::Bool) =
+    MPI.Allreduce(Int(out_of_time), max, check_mpi(executor)[1]) == 1
+
+function PathIntegralMonteCarlo.read_checkpoint(executor::MPIEx, path::AbstractString)
+    comm, _, rank = check_mpi(executor)
+    readable = rank == 0 && isfile(path)
+    bytes = readable ? read(path) : UInt8[]
+    n = Int[readable ? length(bytes) : -1]
+    MPI.Bcast!(n, comm; root = 0)
+    n[1] < 0 && throw(ArgumentError("rank 0 cannot read the checkpoint $path"))
+    rank == 0 || resize!(bytes, n[1])
+    MPI.Bcast!(bytes, comm; root = 0)
+    return bytes
+end
 
 end

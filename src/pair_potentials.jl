@@ -17,6 +17,9 @@ Isotropic pair potential V(r) of two particles at separation r, from which
 - optionally `pair_potential_second_derivative(V, r::Float64) -> Float64` together with
   `has_hessian(V) = true`: the second radial derivative V″(r) = d²V/dr², which enables
   [`VirialEnergy`](@ref) and [`CentroidVirialEnergy`](@ref) under [`TakahashiImada`](@ref).
+- [`PathIntegralMonteCarlo.parameter_hash`](@ref)`(x, h)` identifies the pair potential in a state file; the generic method
+  hashes the fields of the type, so a type whose fields hold a computed table or a buffer that changes during a
+  run implements it over its defining parameters.
 
 `pair_potential` is called for radii above the core radius only, with one exception: in one
 dimension without a core it is also called at contact, r = 0, where a potential that

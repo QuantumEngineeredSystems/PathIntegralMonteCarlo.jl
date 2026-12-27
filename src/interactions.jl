@@ -44,6 +44,9 @@ it implements
 - optionally `prepare_interaction(U, dim, τ, λ)`, which validates `U` for a system and
   returns `U` itself (the default); a prepared interaction tied to one time step (such as a
   tabulated propagator) throws here when the system's τ or λ differ from its own.
+- [`PathIntegralMonteCarlo.parameter_hash`](@ref)`(x, h)` identifies the interaction in a state file; the generic method
+  hashes the fields of the type, so a type whose fields hold a computed table or a buffer that changes during a
+  run implements it over its defining parameters.
 
 The interface takes squared lengths, so isotropic interactions are dimension-generic and
 evaluation never allocates.

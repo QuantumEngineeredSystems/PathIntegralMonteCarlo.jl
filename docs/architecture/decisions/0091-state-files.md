@@ -92,12 +92,26 @@ The single-system readers, `read_observables!` and `pool_state!` refuse a ladder
 multiples of `swap_every` as well as of `every`. Under `MPIEx` every rank holds the whole ladder after
 a call (ADR 0150), so rank 0 writes the checkpoint of the run and it is the `SerialEx` one.
 
-**The Hamiltonian of a system payload (version 6).** The system payload ends with the log weight of
-its configuration under the Hamiltonian that wrote it (sector weight 1 for an open worm), recomputed
-on reading: a state read into a system of another chemical potential, interaction or potential, or
-into a rung of a ladder of other coordinates, is refused. The check covers every model the package
-has without a per-model list of parameters. Not adopted: writing the parameters themselves, which
-needs an encoding per potential and interaction and misses whatever a model adds later.
+**The Hamiltonian of a system payload (version 6).** The system payload ends with a 64-bit hash of
+the parameters that define the weight of a configuration: dim, M, β, τ, L, λ, the action, the
+potential, the interaction and the ensemble (`hamiltonian_hash`). Reading compares it with the hash of
+the receiving system before anything is committed, so a state read into a system of another chemical
+potential, interaction or potential, or into a rung of a ladder of other coordinates, is refused. The
+hash is O(1) in the configuration. It is built by the public `parameter_hash(x, h)`: numbers by their
+bits, arrays by shape and elements, tuples by entries, and any other struct by its type name and its
+fields in order, through a `@generated` method that unrolls the fields of the concrete type at compile
+time, so it is resolved statically and compiles under `--trim=safe` (no runtime reflection over
+`fieldnames`, no `Base.hash`, whose values are not promised across versions). Its inputs are bits the
+user gave or that the package derives by the same scalar arithmetic on every machine, so a file moves
+between machines. The prepared tables are hashed by what they were computed from, not their arrays,
+whose last bits can depend on the machine: a contact propagator by its grid, Ewald sums by their scalar
+parameters, a pair-potential table (which does not keep its potential) by its grid and the sum of its
+action rounded to eight significant digits. A user's potential or interaction gets the generic method;
+one whose fields hold a computed table or a buffer that changes during a run implements
+`parameter_hash` over its defining parameters (the extension interface says so). Not adopted: the log
+weight of the stored configuration recomputed on reading, which needs no per-model code but is the
+reference O(N²M) evaluation per rung on every write and read (seconds and GiB per rung at N = 1024 under
+Chin, ADR 0150), and needs a tolerance on a difference of large terms.
 
 **Atomic reads.** Every `read_state!` of a system or a ladder first writes the state of its targets
 to a buffer and, when the read is refused, reads that buffer back, which restores them bit for bit,

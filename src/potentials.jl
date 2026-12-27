@@ -18,6 +18,9 @@ External one-body potential. A subtype implements
 - optionally `check_dimension(V, dim)`, throwing an `ArgumentError` for unsupported `dim`;
 - optionally `periods(V)`, the periods of a potential that repeats along the box axes, which
   the periodic box of a [`System`](@ref) must fit.
+- [`PathIntegralMonteCarlo.parameter_hash`](@ref)`(x, h)` identifies the potential in a state file; the generic method
+  hashes the fields of the type, so a type whose fields hold a computed table or a buffer that changes during a
+  run implements it over its defining parameters.
 
 `System` is parameterised on the potential type, so evaluation is statically dispatched.
 """
