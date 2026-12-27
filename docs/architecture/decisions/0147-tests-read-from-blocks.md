@@ -30,7 +30,8 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   every chain (ADR 0139). The first chain is the remainder of the blocks, so a sample still adds to the blocks alone and
   `end_sample!` is unchanged. `pool!` appends chains and refuses a stream both hold; `measure!` of `Replicas` adds a part to
   the chain of its stream (`load_chains!` names the stream of the part, `store_chains!` adds its sums to that chain or opens a
-  new one); `measure!` of a system makes the chain of its stream the first (`select_stream!`); the batch sites, `KernelEx`,
+  new one); `measure!` of a system pushes to observables that hold no samples, which take its stream, or the samples of its
+  stream alone, and refuses the others with an `ArgumentError` (`select_stream!`, below); the batch sites, `KernelEx`,
   `CheckerboardEx`, the GPU ladders, go through the same two functions with the stream of each batch chain. The
   constructor takes `stream`, as `BinningAccumulator` does. State files and the MPI gather carry the chains through
   `write_histogram`/`read_histogram!` (`STATE_VERSION` 7, thirteen projections), which reads the whole record before it changes the
@@ -79,6 +80,27 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   an estimate in which no component fluctuates is exact and passes, and one in which a component fluctuates but no
   projection does has nothing to test its chains and fails. `effective_samples` is still not reported for a
   histogram, whose points have no σ² of their own.
+- **A system measures into observables of its own** (second review). One observable passed to `measure!` of two systems
+  in turn put the blocks of a histogram's points in the order of the calls, not chain by chain as a pool holds them, so
+  its errors were not those of the pool of the two chains. `measure!` of a system now accepts observables without
+  samples, which take its stream, observables of one chain of stream 0, the samples added without a stream (by hand,
+  `observe!`, `measure_sweeps!`), which it takes over, and observables that hold the samples of its stream alone; it
+  refuses the samples of another stream and the chains of a pool. A system built with seed 0 measures into stream 0, so
+  another system would take its samples over; no seed of the package and no test is 0. Two systems are measured into observables of their own and pooled, as
+  `Replicas` does with its parts. The check reads the label of each accumulator's first chain and its chain count, in
+  line: a histogram's projections carry the label of its first chain whenever theirs is empty (`label_projections!`,
+  called where the first chain may change: a stream taken, a pool, a part stored), so nothing about a call depends on the
+  number of projections. The reordering of chains it replaces is deleted.
+- **The projection accumulators of a histogram are held in a `ProjectionStore`**: the eight fields of a
+  `BinningAccumulator` for each projection in eight vectors, and `projections[q]` the accumulator of q built on them. Held
+  in line, the thirteen accumulators made a histogram 104 references larger, and every call that copies the observables,
+  among them every call of `measure!` from global scope, which a script of short calls or checkpointed chunks makes,
+  copied them: a call of `measure!` of the ten histograms of `grand_canonical_N2_M10` cost 1.9 µs more than at base. A
+  batch keeps a tuple of views, one per projection, which its chains view without allocating.
+- **The calls of `measure!` of a system are one chain.** The count of `every` moves starts at each call (as before this
+  decision), so calls whose steps are multiples of `every` take the samples of one call and report the same to the bit
+  (estimates, errors, diagnostics, histograms included; test `replicas.jl`), and the last `steps % every` moves of a call
+  are not sampled; the docstring of `measure!` states it.
 - **`push!` of `BinningAccumulator` is `@inline`** (issue 391): keeping the first block of every level (ADR 0141) cost 2 %
   on the cluster and 3.6 % on the desktop as a call; inlined, `push!` costs less than before the first blocks were kept.
 
@@ -114,10 +136,15 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   difference of two block sums also carried their rounding, which the tests scored when the combination was constant (null
   pools passed 79 to 81 %). The moments, the alternating sum and the sums of numerators and denominators see these modes
   wherever they lie (tables below), and a read of the spare column is exact.
-- **One accumulator of ten components with one count for the projections.** The ten are always pushed together, so
-  their counts and carries agree, and one count would make a push one counter update and ten adds. With no push at all
-  (job `bench5_1227174117_1641921`) the worm observables were still +2.0, +14.9 and +6.6 % against base; the pushes were
-  not where their cost was, and the sample-count schedule removed it with the ten accumulators kept. It would also remove most of the cost per call of `measure!` (the label of every projection, and the copies of a histogram that holds its projections in line), which issue 426 owns.
+- **One accumulator of thirteen components with one count and one chain structure for the projections.** The thirteen
+  are pushed together, so their counts and carries agree, and one count would make a push one counter update and
+  thirteen adds. With no push at all (job `bench5_1227174117_1641921`) the worm observables were still +2.0, +14.9 and
+  +6.6 % against base; the pushes were not where their cost was, and the sample-count schedule removed it with separate
+  accumulators kept. The size of a histogram, which made the cost per call, the `ProjectionStore` removes without a
+  second estimate, pool and state format for components.
+- **Two systems into one observable made right** instead of refused: the blocks of a histogram would need a write position
+  per chain apart from the extent of the pool, which the merging of blocks and the block being filled read, or a part
+  copied and stored at every call. `Replicas` already measures each chain into a part of its own and merges it.
 - **A stratified subset of the points.** Any subset of a 64² grid small enough to read often misses a cloud of a few bins, and
   its series is then constant and uninformative: the cloud passes. Moments need every point.
 - **Reading every point with the stride of 16.** A pass over 4096 points costs 7 µs, 0.4 µs a sample at a stride of 16,
@@ -360,9 +387,13 @@ The observables are now walked by index (generated, as `select_stream!` of a str
 is checked in line, its first chain being of the stream already when it is labelled with it. Final (job
 `bench13_1227210400_1838799`, scc123, 9 rounds, load 7 to 13): -1.2 % per step at 1000 steps a call (quartiles -3.9 to
 +1.1 %, p = 0.51), +2.1 % at 100 (+1.5 to +5.3 %), +32 % at 10; `measure!` of `trap_N1_M10` +0.2 %. A call costs 1.9 µs
-more than at base (2.7 against 0.8 µs): `select_stream!` 2.2 µs against 0.4, about 45 ns per histogram for its fourteen
-labels, and `check_measure` 1.7 against 0.5 µs, the copies of the observables into the calls that are not inlined. Issue
-426 owns that per-call cost; a call of 100 steps or more is within about 2 % of base.
+more than at base (2.7 against 0.8 µs). Every walk of the tuple of observables at a call boundary, and the dynamic call of
+`measure!` from global scope, copied the histograms with their projections in line; individually the checks took
+under 15 ns each. With the projections in a `ProjectionStore` and the stream read from one label per accumulator (job
+`bench14_1227225241_1917862`, scc126, 9 rounds, load 10 to 12): 10 steps a call -6.5 % on `grand_canonical_N2_M10`
+(quartiles -6.8 to -6.2 %) and -1.1 % on `trap_N1_M10` (-1.9 to 0.0 %), 100 steps -4.3 %, 1000 steps -5.3 %, a call of no
+steps 0.69 against 0.85 µs, `select_stream!` of the observables 0.41 against 0.45 µs, `check_measure` 0.54 against
+0.55 µs; every histogram observable alone within -3.5 to +0.7 %.
 
 Cost: `push!` of a `BinningAccumulator`, cluster node, one job, six alternating rounds (job `b391_1227111810_1000296`): 8.99 ns
 before the first blocks were kept, 9.19 ns with them, 6.34 ns with them and inlined; `measure!` per step of the trap workload
