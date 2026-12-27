@@ -866,8 +866,19 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_term(
     return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
 end
 
-# `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default), the terms of a
-# sum each with its own reading of the links
+# The centroid virial of the pair (p, q) on slice j under `U`, the terms of a sum each in its own form
+# (docs/derivations.md §36): Σₖ over the terms, an exact propagator or a pair action with gradients on its link
+# j → j + 1 read jointly, -∂τuₖ - (∇uₖ·δ)/(2τ), and a pair potential at bead j alone, read at the minimum image of the
+# bead and weighted by cⱼ, cⱼ (Uₖ(rⱼ) + ½ ∇Uₖ(rⱼ)·δrⱼ). The host loop, the checkerboard fold and the workgroup kernel all
+# call it: a fold that holds the pair at bead j (a cell search) holds every nonzero term, since a finite-range exact
+# propagator vanishes when either end is beyond its range and a pair potential is read at bead j alone.
+Base.@propagate_inbounds @inline centroid_pair_virial(
+    U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
+    delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
+    L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
+) = sum_terms(t -> centroid_pair_virial_term(t, r, next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
+
+# `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default)
 add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64) =
     add_centroid_pair_virials(s, s.interaction, delta, p, q, total)
 function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
@@ -877,7 +888,7 @@ function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::Abs
     # bounds: delta checked above; s.r and s.next follow the System shape invariant with p, q ∈ 1:N, j ∈ 1:M
     @inbounds for j in 1:M
         wj = slice_position_weight(s, j)
-        total += sum_terms(t -> centroid_pair_virial_term(t, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
+        total += centroid_pair_virial(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, wj)
     end
     return total
 end

@@ -1,5 +1,13 @@
 # Periodic box [-L/2, L/2)^dim of side L, and free-particle bridges.
 
+# The common axis of four vectors, which the loops over them index: their axes are compared pairwise.
+# `eachindex` of four arrays builds its mismatch message from a splatted tuple, which a trimmed binary
+# cannot always resolve.
+@inline function shared_axis(a::AbstractVector, b::AbstractVector, c::AbstractVector, d::AbstractVector)
+    axes(a) == axes(b) == axes(c) == axes(d) || throw(DimensionMismatch("the four vectors must share their axes"))
+    return eachindex(a)
+end
+
 """
 Map a coordinate into the periodic interval [-L/2, L/2). A coordinate of the interval is
 returned as it is, so wrapping is idempotent and never moves a stored bead. The result lies

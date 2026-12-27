@@ -74,7 +74,7 @@ const INTERACTIONS = (
     (
         # an exact propagator and a pair potential, each reading a link in its own convention
         name = "InteractionSum (contact + tabulated)",
-        make = () -> InteractionSum(ContactInteraction(1.0; rmax = 1.2, ngrid = 8), PrimitivePairInteraction(TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        make = () -> InteractionSum(ContactInteraction(1.0; rmax = 2.4, ngrid = 24), PrimitivePairInteraction(TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
         dim = 2, V = "HarmonicTrap", L = 12.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.ShiftedForce,
     ),
     (
@@ -268,12 +268,19 @@ const DECLARED_OBSERVABLES = (
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ((VIRIALS..., CENTROIDS...), ANISOTROPIC, "*", ("TakahashiImada", "Chin"), "*"), message = "anisotropic pair potential", why = debt(324, "item 1: the Hessian of the pair potential in the virial of the fourth-order actions")),
-    (cell = ((VIRIALS..., CENTROIDS...), ("ContactInteraction", SUMS...), "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff, and a sum takes the jump of its worst term: #330")),
+    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff: #330")),
     (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
     (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
     (cell = (("DensityITCF (shells)", "DensityITCF (grid)"), "*", "*", "Chin", "*"), message = "not supported for the Chin action", why = debt(344, "DensityITCF under Chin at odd lags")),
 )
+
+# An anisotropic interaction of the user's own, which declares its bead terms: the check of the bead terms
+# (`check_bead_terms`, through `check_system`) refuses it outside three dimensions, a check that the anisotropic
+# interactions of the package meet in their own preparation first.
+struct UserAnisotropic <: PathIntegralMonteCarlo.AbstractInteraction end
+PathIntegralMonteCarlo.is_anisotropic(::UserAnisotropic) = true
+PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
 
 # Refusals of interactions that are not members of `INTERACTIONS`: a sum that every system refuses, and refusals that a
 # member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
@@ -290,6 +297,30 @@ const DECLARED_OUTSIDE = (
         make = () -> InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
         dim = 3, V = "HarmonicTrap", L = 6.0, β = 1.0, λ = 0.5, action = "TakahashiImada", call = VirialEnergy,
         message = "anisotropic pair potential", why = debt(372, "the virial of a fourth-order action with an anisotropic term"),
+    ),
+    (
+        name = "LiebLinigerInteraction (box below 8√(2λτ))",
+        make = () -> LiebLinigerInteraction(2.0),
+        dim = 1, V = "NoPotential", L = 3.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
+        message = "is too small for a pair propagator", why = physical("a pair propagator needs a box of 8√(2λτ), where the images its pair links leave out weigh below e⁻⁸"),
+    ),
+    (
+        name = "UserAnisotropic (two dimensions)",
+        make = () -> UserAnisotropic(),
+        dim = 2, V = "NoPotential", L = 12.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
+        message = "an anisotropic interaction needs dim = 3", why = physical("an anisotropic interaction reads the three components of the separation"),
+    ),
+    (
+        name = "InteractionSum (Ewald dipolar with core + Aziz)",
+        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = CentroidVirialEnergy,
+        message = "needs a smooth primitive pair potential", why = physical("the weight of the dipolar term jumps at its core, a surface term of docs/derivations.md §18.1 that no configuration carries; every term of a sum must have the gradient"),
+    ),
+    (
+        name = "InteractionSum (Ewald dipolar without core + Aziz)",
+        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Chin", call = nothing,
+        message = "does not bound the attractive channel", why = debt(337, "an attractive channel without bound in any term of a sum, under an action that cannot normalise its weight"),
     ),
     (
         name = "ScaledInteraction (sum with a hard core, scale 0)",
@@ -632,7 +663,7 @@ end
 
 # ---- executors ----------------------------------------------------------------------------
 
-using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!
+using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!, BinningAccumulator
 
 # The executors that run in a test process. `DistributedEx` and `MPIEx` need worker processes and a launcher, so
 # they are named in `EXECUTORS_NOT_RUN` with the issue that owns running them in the matrix.
@@ -677,8 +708,8 @@ function moveset_moves(ms, s, ensemble)
     return ensemble == "GrandCanonical" && !any(m -> m isa OpenClose, moves) ? (OpenClose(3; sector_weight = 0.8), moves...) : moves
 end
 
-executor_system(key; N = 4, seed = 5) =
-    system(by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4]), key[2]; N, seed)
+executor_system(key; N = 4, seed = 5, kwargs...) =
+    system(by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4]), key[2]; N, seed, kwargs...)
 
 # ---- level (ii) of the observables -------------------------------------------------------
 
@@ -897,16 +928,21 @@ end
 # box of 12). The exact term reads that link jointly and the pair-potential term at its two minimum-image ends, so a fold
 # that hands every term the joint reading changes the energy. In the second configuration the pair leaves the cutoff
 # at slice 5 and returns at slice 6, where the energy of a pair-potential term read at both ends of a link would lose a
-# half. The checkerboard energy of a configuration is compared with ThermodynamicEnergy of the host on the same one;
+# half. In the third the two worldlines are one exchange cycle, so the fold reads the link M → 1 through the permutation. The checkerboard energy of a configuration is compared with ThermodynamicEnergy of the host on the same one;
 # the moves of the checkerboard pass act between the two samples, which is why the host reads every configuration.
 const SUM_LINK_CONFIGURATIONS = (
-    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6]),
-    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, -4.0, -2.6, -1.2, 0.4]),
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6], next = [1, 2]),
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 0.1], b = [0.5, -5.4, -4.0, -2.6, -1.2, 0.4], next = [1, 2]),
+    # the two worldlines exchanged: the link M → 1 of each particle ends on the other
+    (a = [0.0, 5.9, 4.4, 2.9, 1.5, 1.2], b = [0.5, -5.4, 4.9, 3.4, 2.0, 0.6], next = [2, 1]),
 )
-function checkerboard_sum_energies()
-    key = ("InteractionSum (contact + tabulated)", "NoPotential", "Primitive", "Canonical")
-    # the bead passes alone, so that the two worldlines keep their arrangement between the samples
-    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 0)
+#
+# The same comparison holds for the centroid virial, whose fold reads every term of the sum in its own form
+# (`centroid_pair_virial`), on the checkerboard and in the workgroup kernel of the KernelAbstractions CPU backend, and
+# under Chin, whose slice weight cⱼ multiplies the pair-potential term alone. The contact table of the member reaches
+# 2.4, so that the link of the second configuration lies inside both ranges. Returns the pairs (executor, host).
+function sum_link_values(ex, O; action = "Primitive")
+    key = ("InteractionSum (contact + tabulated)", "NoPotential", action, "Canonical")
     out = NTuple{2, Float64}[]
     for conf in SUM_LINK_CONFIGURATIONS
         s = executor_system(key; N = 2)
@@ -914,12 +950,12 @@ function checkerboard_sum_energies()
         x = zeros(2, M_CELL, 2)
         x[1, :, 1] .= conf.a
         x[1, :, 2] .= conf.b
-        copy_configuration!(r[1], x, [1, 2])
-        E = ThermodynamicEnergy(r[1])
+        copy_configuration!(r[1], x, conf.next)
+        E = O(r[1])
         host = 0.0
         for _ in 1:2
             measure!(r, (E,); steps = 1, every = 1, executor = ex)
-            H = ThermodynamicEnergy(r[1])
+            H = O(r[1])
             observe!(H, r[1])
             observe!(H, r[1])
             host += estimate(H).mean / 2
@@ -927,6 +963,169 @@ function checkerboard_sum_energies()
         push!(out, (estimate(E).mean, host))
     end
     return out
+end
+
+# the bead passes of the checkerboard alone, so that the two worldlines keep their arrangement between the samples
+checkerboard_beads() = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 0)
+
+# ---- observables on the executors -----------------------------------------------------------
+
+# The observable axis on the executors: every pair of an executor and an observable (the full product of the two axes,
+# 6 × 33 with an observable of the user's own), each on the first system of `OBSERVABLE_EXECUTOR_SYSTEMS` whose observable constructor accepts it (the
+# sum in a trap for most, a pair potential alone in a free box for the winding, the pressure and the specific heat, the
+# grand canonical ensemble with the worm for the estimators of the number and of the G sector). The observables of one
+# executor and one system are measured in one call, so that a system and an executor compile once, and the order of the
+# systems leaves three of them, the cost of the axis being one compile per system and executor; a declared refusal is
+# called alone. The checkerboard with the permute sweeps stands for both checkerboards: the two take their samples
+# through one code path, and the one with the sweeps also samples exchanged worldlines. The moves leave the configuration fixed (`observable_executor_moves`), so the
+# `SAMPLES_PER_CELL` samples of the call are of one configuration, which the host then observes as often with an
+# observable of its own: the two means are equal to rounding (`OBSERVABLE_EXECUTOR_RTOL`), the same samples taken by
+# another code path. No statistics enter. The worm stays closed, so a G-sector estimator is compared on its closed
+# configurations alone.
+const OBSERVABLE_EXECUTOR_SYSTEMS = (
+    ("InteractionSum (contact + tabulated)", "HarmonicTrap", "Primitive", "Canonical"),
+    ("PrimitivePairInteraction (Tabulated)", "NoPotential", "Primitive", "Canonical"),
+    ("NoInteraction", "NoPotential", "Primitive", "GrandCanonical"),
+)
+# the box of a system of the observable axis: that of its member, wider for the pair potential alone, so that the
+# checkerboard holds four cells of its cutoff
+observable_executor_system(key) = key[1] == "PrimitivePairInteraction (Tabulated)" ? executor_system(key; L = 12.0) : executor_system(key)
+const OBSERVABLE_EXECUTOR_RTOL = 1.0e-10
+const SAMPLES_PER_CELL = 8
+# the observables that only the grand canonical system of the axis accepts
+const GRAND_CANONICAL_ESTIMATORS = (
+    "Compressibility", "GreensFunction (shells)", "GreensFunction (grid)", "OneBodyDensityMatrix", "CondensateFraction",
+    "RegionDensityMatrix (cells)", "RegionDensityMatrix (shells)", "FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)",
+)
+
+# The cells (executor, observable) that are refused or not compared, as in `DECLARED_MOVES`; a row with `skip` is not run.
+const DECLARED_OBSERVABLE_EXECUTORS = (
+    (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis is three-dimensional and the systems of the executor axis are two-dimensional; its host path is that of the other regions")),
+    (cell = (CHECKERBOARDS, GRAND_CANONICAL_ESTIMATORS), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
+    (cell = (("KernelEx (HostLoop)", KERNEL_CPU...), "UserObservable"), message = "a batch does not support this observable", why = debt(404, "an observable of the user's own on the batch executors")),
+    (cell = (CHECKERBOARDS, "UserObservable"), message = "CheckerboardEx does not support this observable", why = debt(404, "an observable of the user's own on the checkerboard")),
+    (cell = (KERNEL_CPU, ("Pressure", "SpecificHeat", "RegionDensityMatrix (shells)")), message = "are only supported on HostLoop", why = debt(403, "Pressure, SpecificHeat and the Shell and oscillator regions on the device backends")),
+)
+
+# An observable of the user's own, a method of the public `observe!` that pushes to its accumulator: the witness of the
+# refusals of the executors that take only the observables of the package. It is on the observable axis of the
+# executors alone; `system/matrix_axes.jl` reads the exported observables.
+struct UserObservable{A}
+    acc::A
+end
+PathIntegralMonteCarlo.observe!(o::UserObservable, ::System) = (push!(o.acc, 1.0); nothing)
+PathIntegralMonteCarlo.estimate(o::UserObservable) = estimate(o.acc)
+PathIntegralMonteCarlo.sample_count(o::UserObservable) = length(o.acc)
+const EXECUTOR_OBSERVABLES = (OBSERVABLES..., (name = "UserObservable", make = (s, m, c) -> UserObservable(BinningAccumulator())))
+
+# The moves of an executor on a system of the observable axis: a displacement too small to change a coordinate (the
+# configuration stays fixed to the bit and every proposal is accepted), with the moves that the system or the executor
+# requires at a selection weight too small to be drawn.
+const FROZEN = 1.0e-300
+function observable_executor_moves(exname, key)
+    key[4] == "GrandCanonical" && return (Displace(FROZEN), OpenClose(3; sector_weight = 0.8, weight = FROZEN))
+    exname in CHECKERBOARDS || return (Displace(FROZEN),)
+    return exname == "CheckerboardEx (HostLoop, Permute)" ? (Displace(FROZEN), Reshape(2), Permute(2)) : (Displace(FROZEN), Reshape(2))
+end
+
+# The mean of an observable, flattened: that of its estimate where it has one, of its distribution otherwise; the
+# message of the refusal when it has none (too few samples). The errors are not compared: the executor pools the
+# samples of every call as a part of its own, the host holds them as one series.
+flat_values!(out, x::Number) = push!(out, Float64(x))
+flat_values!(out, x::Union{Tuple, NamedTuple, AbstractArray}) = (foreach(y -> flat_values!(out, y), x); out)
+flat_values!(out, x) = out
+function estimate_values(o)
+    read = hasmethod(estimate, Tuple{typeof(o)}) ? estimate : distribution
+    local e
+    result = outcome(() -> (e = read(o)))
+    result === nothing || return result
+    return flat_values!(Float64[], e isa NamedTuple && haskey(e, :mean) ? e.mean : e)
+end
+same_values(a::AbstractString, b::AbstractString) = a == b
+same_values(a::Vector{Float64}, b::Vector{Float64}) =
+    length(a) == length(b) && all(((x, y),) -> isequal(x, y) || isapprox(x, y; rtol = OBSERVABLE_EXECUTOR_RTOL, atol = 1.0e-12), zip(a, b))
+same_values(a, b) = false
+
+# One call of `measure!` with the observables `names` on the system `key` and the executor `exname`; with `compare`, the
+# host observes after each of two steps and the estimates are compared. Returns the outcome of the call.
+function run_observable_executor(exname, key, names; compare = true)
+    ex = by_name(EXECUTORS, exname).make()
+    s = observable_executor_system(key)
+    moves = observable_executor_moves(exname, key)
+    c = cell_context(by_name(INTERACTIONS, key[1]), by_name(ENSEMBLES, key[4]), key[2])
+    r = Replicas(s, moves; count = 1, executor = ex)
+    obs = Tuple(by_name(EXECUTOR_OBSERVABLES, n).make(r[1], moves, c) for n in names)
+    host = Tuple(by_name(EXECUTOR_OBSERVABLES, n).make(r[1], moves, c) for n in names)
+    if exname in CHECKERBOARDS
+        # the bead passes of the checkerboard regrow beads whatever the step: one sample per call, each observed by the host
+        for _ in 1:SAMPLES_PER_CELL
+            result = outcome(() -> measure!(r, obs; steps = 1, every = 1, executor = ex))
+            result === nothing || return result
+            foreach(h -> observe!(h, r[1]), host)
+        end
+    else
+        result = outcome(() -> measure!(r, obs; steps = SAMPLES_PER_CELL, every = 1, executor = ex))
+        result === nothing || return result
+        foreach(h -> foreach(_ -> observe!(h, r[1]), 1:SAMPLES_PER_CELL), host)
+    end
+    compare || return nothing
+    for (n, o, h) in zip(names, obs, host)
+        @test sample_count(o) == sample_count(h)
+        a, b = estimate_values(o), estimate_values(h)
+        # one sample per call leaves each part of a ratio estimate without a complete block: the counts alone are compared
+        exname in CHECKERBOARDS && a isa AbstractString && startswith(a, "the jackknife needs two complete blocks") && b isa Vector && continue
+        same = same_values(a, b)
+        @test same
+        same || @info "observable on an executor differs from the host" exname key n a b
+    end
+    return nothing
+end
+
+# The rows of `DECLARED_OBSERVABLE_EXECUTORS` that a cell of the executors `executors` matches: each is met when they run.
+observable_executor_rows(executors) =
+    Set(k for (k, row) in enumerate(DECLARED_OBSERVABLE_EXECUTORS) for e in executors for O in EXECUTOR_OBSERVABLES if declared_row(DECLARED_OBSERVABLE_EXECUTORS, (e, O.name)) == k)
+
+"""
+    test_observable_executors(executors)
+
+The observable axis on the executors `executors`: every observable is refused as `DECLARED_OBSERVABLE_EXECUTORS` says,
+or its estimate equals the host's on the same configurations. Returns the indices of the rows met.
+"""
+function test_observable_executors(executors)
+    used = Set{Int}()
+    for exname in executors
+        groups = Dict{NTuple{4, String}, Vector{String}}()
+        for O in EXECUTOR_OBSERVABLES
+            cell = (exname, O.name)
+            k = declared_row(DECLARED_OBSERVABLE_EXECUTORS, cell)
+            k === nothing || push!(used, k)
+            k !== nothing && get(DECLARED_OBSERVABLE_EXECUTORS[k], :skip, false) && continue
+            # the first system whose observable constructor accepts the observable
+            key = nothing
+            for sk in OBSERVABLE_EXECUTOR_SYSTEMS
+                s = observable_executor_system(sk)
+                moves = observable_executor_moves(exname, sk)
+                c = cell_context(by_name(INTERACTIONS, sk[1]), by_name(ENSEMBLES, sk[4]), sk[2])
+                outcome(() -> O.make(s, moves, c)) === nothing && (key = sk; break)
+            end
+            @test key !== nothing
+            key === nothing && (@info "no system of the observable axis accepts" O.name; continue)
+            if k === nothing
+                push!(get!(groups, key, String[]), O.name)
+            else
+                check_outcome(DECLARED_OBSERVABLE_EXECUTORS, cell, run_observable_executor(exname, key, (O.name,); compare = false))
+            end
+        end
+        for (key, names) in groups
+            result = run_observable_executor(exname, key, Tuple(names))
+            result === nothing && continue
+            # an undeclared refusal of the group: each observable alone names the one refused
+            for n in names
+                check_outcome(DECLARED_OBSERVABLE_EXECUTORS, (exname, n), run_observable_executor(exname, key, (n,); compare = false))
+            end
+        end
+    end
+    return used
 end
 
 # ---- run-level machinery ----------------------------------------------------------------------

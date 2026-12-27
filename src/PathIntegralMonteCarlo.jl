@@ -94,5 +94,6 @@ include("chains.jl")
 include("checkerboard.jl")
 include("population_annealing.jl")
 include("gpu_tempering.jl")
+include("precompile.jl")
 
 end # module

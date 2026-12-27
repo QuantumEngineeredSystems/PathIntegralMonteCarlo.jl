@@ -8,10 +8,17 @@ include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
     test_executor_cells(filter(c -> !(c[1] in ("SerialEx", "ThreadedEx")), executor_cells()))
 end
 
-# The checkerboard energy of a sum reads each term in its own convention (#396): against ThermodynamicEnergy of the host on
-# the same configurations, a link of the relative coordinate round the box and a pair that leaves the cutoff for a slice.
-@testset "CheckerboardEx energy of a sum, link through the antipode" begin
-    for (cb, host) in checkerboard_sum_energies()
+# The checkerboard energy and centroid virial of a sum read each term in its own convention (#396): against the host on the
+# same configurations, a link of the relative coordinate round the box and a pair that leaves the cutoff for a slice.
+@testset "CheckerboardEx energy and centroid virial of a sum, link through the antipode" begin
+    for O in (ThermodynamicEnergy, CentroidVirialEnergy), (cb, host) in sum_link_values(checkerboard_beads(), O)
         @test cb ≈ host rtol = 1.0e-12
     end
+end
+
+# The observable axis on these executors: every observable is refused as `DECLARED_OBSERVABLE_EXECUTORS` says, or its
+# estimate equals the host's on the same fixed configuration. The checkerboard with the permute sweeps stands for both.
+@testset "observables on KernelEx (HostLoop) and CheckerboardEx" begin
+    names = ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop, Permute)")
+    @test test_observable_executors(names) == observable_executor_rows(names)
 end
