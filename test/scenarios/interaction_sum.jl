@@ -236,6 +236,22 @@ end
             configure!(s)
             check_reading(s, Setting(1, L, λ, false), NoPotential(), S_RING, :ring)
         end
+        # The weight and the estimators linear in it are those of the terms evaluated separately, each system reading its
+        # one term in its own convention: X_sum = X_LL + X_H - X_free, on links through the antipode, where the harmonic
+        # potential spans the ring and a joint reading of it would differ by κ/2 (|r + D|² - |r′|²) (`antipodal_configuration`
+        # puts such a link between worldlines 1 and 4).
+        LL, H = interaction_terms(S_RING)
+        parts = map(U -> ring_system(U; N = 6, seed = 11), (LL, H, NoInteraction()))
+        for _ in 1:3
+            configure!(s)
+            for t in parts
+                copy_configuration!(t, positions(s), collect(1:6))
+            end
+            @test log_weight(s) ≈ log_weight(parts[1]) + log_weight(parts[2]) - log_weight(parts[3]) rtol = 1.0e-12
+            for make in (ThermodynamicEnergy, CentroidVirialEnergy)
+                @test sample(make(s), s) ≈ sample(make(parts[1]), parts[1]) + sample(make(parts[2]), parts[2]) - sample(make(parts[3]), parts[3]) rtol = 1.0e-12
+            end
+        end
     end
     @testset "Lieb-Liniger + two pair potentials in a trap, Chin" begin
         # the slice weights of the Chin action belong to the pair potentials and not to the exact propagator
