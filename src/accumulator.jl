@@ -1126,10 +1126,10 @@ Close the current sample: what [`add_numerator!`](@ref PathIntegralMonteCarlo.ad
 [`add_denominator!`](@ref PathIntegralMonteCarlo.add_denominator!) added since the last call is one sample. A
 sample may add nothing, and then counts with zero numerators and denominators.
 """
-# The schedule of the reads compares the sample count, which a sample updates anyway, with the count at which the next
-# read sample closes: a sample that is not read stores nothing more than the count and the filling of its block, and
-# the column it adds to changes only when a block completes or a read sample is next.
 function end_sample!(acc::HistogramAccumulator)
+    # The schedule of the reads compares the sample count, which a sample updates anyway, with the count at which the
+    # next read sample closes: a sample that is not read stores nothing more than the count and the filling of its
+    # block, and the column it adds to changes only when a block completes or a read sample is next.
     st = acc.state
     n = st[HIST_SAMPLES] + 1
     n == st[HIST_NEXT_READ] && return read_sample!(acc)
