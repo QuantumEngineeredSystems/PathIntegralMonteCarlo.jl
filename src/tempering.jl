@@ -383,7 +383,9 @@ geometric ladder in β that already makes them 3 to 7 times later). Compare it w
 hand-set ladder, geometric for β, on the quantity you want before relying on it; issue #387 owns a
 schedule that targets the error of the cold rung. The adaptation is a thermalisation device only: `measure!` never moves the points,
 and `thermalise!` with `adapt > 0` after a `measure!` throws an `ArgumentError`. Needs
-`steps >= 4 (2^A - 1) swap_every`; `MPIEx` does not adapt.
+`steps >= 4 (2^A - 1) swap_every`. Under `MPIEx` every rank holds the same swap statistics after
+each stage, computes the same points and rebuilds every interior rung (its own block and its copies
+of the others), so an adapted ladder is the `SerialEx` one to the bit.
 """
 function thermalise!(
         t::Tempering; steps::Integer, swap_every::Integer = 100,
@@ -393,7 +395,6 @@ function thermalise!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     adapt >= 0 || throw(ArgumentError("adapt must be non-negative"))
     adapt == 0 && return run_tempering_thermalise!(t, Int(steps), Int(swap_every), executor)
-    executor isa MPIEx && throw(ArgumentError("MPIEx does not adapt the ladder: each rank holds one rung"))
     return thermalise_adapting!(n -> run_tempering_thermalise!(t, n, Int(swap_every), executor), t, Int(steps), Int(swap_every), Int(adapt))
 end
 

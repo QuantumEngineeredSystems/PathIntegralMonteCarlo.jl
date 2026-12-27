@@ -107,13 +107,16 @@ end
         chin_beta = offset -> ladder([chin_rung(β, 1.0, 200 + i + offset) for (i, β) in enumerate([0.6, 0.9, 1.3, 1.8])]),
         chin_mu = offset -> ladder([chin_rung(1.0, μ, 100 + i + offset) for (i, μ) in enumerate([0.6, 1.0, 1.4, 1.8])]),
         contact_mu = offset -> ladder([contact_rung(μ, 300 + i + offset) for (i, μ) in enumerate([2.0, 2.5, 3.0, 3.5])]),
+        # a ladder in β built from a rung constructor, whose interior points `thermalise!` adapts (#375)
+        chin_adapted = offset -> Tempering((β, seed) -> chin_rung(β, 1.0, seed), worm_moves(chin_rung(1.0, 1.0, 1)), [0.4, 0.6, 1.2, 1.8]; seed = 40 + offset),
     )
+    adapt = (chin_beta = 0, chin_mu = 0, contact_mu = 0, chin_adapted = 2)
     # Two measure! calls, the first on observables that already hold a chain of another run of the ladder (other seeds),
     # so that the gather carries chains measured before the call and the second call goes on from the swap streams of
     # the first.
-    function run_tempering(make, executor)
+    function run_tempering(make, executor; adapt = 0)
         t = make(0)
-        thermalise!(t; steps = 600, swap_every = 10, executor)
+        thermalise!(t; steps = 600, swap_every = 10, executor, adapt)
         observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in eachindex(t)]
         obs = observe(t)
         other = make(10)
@@ -125,7 +128,7 @@ end
         return (
             estimates = [(estimate(o.E), estimate(o.N), sample_count(o.E), sample_count(o.N)) for o in obs],
             rates = swap_rates(t), rejection = rejection_rates(t), attempts = swap_attempts(t), rounds = swap_rounds(t),
-            trips = replica_round_trips(t), round_trips = round_trips(t),
+            trips = replica_round_trips(t), round_trips = round_trips(t), points = adapt > 0 ? ladder_points(t) : Float64[],
         )
     end
 
@@ -133,10 +136,11 @@ end
         sub = MPI.Comm_split(comm, rank ÷ size, rank)
         @test MPI.Comm_size(sub) == size
         for (name, make) in pairs(tempering_ladders)
-            serial = run_tempering(make, SerialEx())
-            mpi = run_tempering(make, MPIEx(sub))
+            serial = run_tempering(make, SerialEx(); adapt = adapt[name])
+            mpi = run_tempering(make, MPIEx(sub); adapt = adapt[name])
             @test isequal(mpi, serial)
             @test all(>(0.1), serial.rates) && serial.round_trips > 0
+            adapt[name] > 0 && @test serial.points != [0.4, 0.6, 1.2, 1.8]
         end
         # hybrid: ThreadedEx inside each rank
         size == 2 && @test isequal(run_tempering(tempering_ladders.chin_mu, MPIEx(sub; local_executor = ThreadedEx())), run_tempering(tempering_ladders.chin_mu, SerialEx()))
