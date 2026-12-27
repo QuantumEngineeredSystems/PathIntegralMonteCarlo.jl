@@ -209,6 +209,14 @@ end
         @test sample_count(o[1]) == 6 * 300 + 100 * sum(1:6)
         @test replica_error(o[1]) > 0
     end
+    # a histogram reads every 64th sample of each chain whatever the calls: 30 calls of 30 samples, each shorter than
+    # the stride, read 14 samples of each of the six chains, enough for the drift test of the chains
+    executor = KernelEx(HostLoop())
+    r = Replicas(pair_system(9), (Displace(1.0), Reshape(5)); count = 6, executor)
+    thermalise!(r; steps = 1_000, executor)
+    o = (Density(pair_system(9); nbins = 8),)
+    foreach(_ -> measure!(r, o; steps = 300, executor), 1:30)
+    @test sample_count(o[1]) == 6 * 900 && distribution(o[1]).chains == 6
 end
 
 @testset "energy of a batch, $(shared ? "shared" : "own") choices" for (shared, seed) in ((true, 21), (false, 22))

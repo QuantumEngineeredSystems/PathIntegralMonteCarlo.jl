@@ -52,7 +52,7 @@ end
 # `moves`, and immutable setup data is shared.
 fresh(::BinningAccumulator, ::Tuple) = BinningAccumulator()
 fresh(::RatioAccumulator, ::Tuple) = RatioAccumulator()
-fresh(h::HistogramAccumulator, ::Tuple) = HistogramAccumulator(npoints(h); denominators = size(h.denominators, 1))
+fresh(h::HistogramAccumulator, ::Tuple) = empty_like(h)
 fresh(::OpenClose, moves::Tuple) = worm_move(moves)
 fresh(x::OscillatorBasis, ::Tuple) = x
 fresh(x::Shell, ::Tuple) = x

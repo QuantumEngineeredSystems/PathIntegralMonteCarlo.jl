@@ -81,21 +81,28 @@ end
 # are flagged; a step in the middle of one run is a slow mode of its blocks; a state file keeps the chains. The projections
 # of the histogram add the drift test of the chains and the floor of effective samples of a scalar.
 @testset "Tests of a histogram estimate" begin
-    # chain c of n samples: point 1 a 0/1 event of probability p + offset, point 2 a normal variable shifted by offset
+    # chain c of n samples: point 1 a 0/1 event of probability p + offset, point 2 a normal variable shifted by offset,
+    # over a denominator of 1/2 a sample, so that the means of the linearised series differ from those of the samples
     function run(stream, n; offset = 0.0, step = 0.0)
         h, rng = HistogramAccumulator(2; stream), Xoshiro(stream)
         for t in 1:n
             shift = offset + (t > n ÷ 2 ? step : 0.0)
             add_numerator!(h, 1, Float64(rand(rng) < 0.3 + shift))
             add_numerator!(h, 2, randn(rng) + 10 * shift)
-            add_denominator!(h, 1, 1.0)
+            add_denominator!(h, 1, 0.5)
             end_sample!(h)
         end
         return h
     end
-    single = estimate(run(1, 10_000))
+    single = estimate(run(1, 20_000))
     @test keys(single) == (:mean, :error, :slow_excess, :chains, :plateau)
     @test single.chains == 0 && single.plateau
+    # the floor counts read samples, one in 64 for two points: 10⁴ samples give 156 of them, and 100 give one, which
+    # tells nothing; a histogram that never changes is exact and passes
+    @test !estimate(run(1, 10_000)).plateau && !estimate(run(1, 100)).plateau
+    constant = HistogramAccumulator(2)
+    foreach(_ -> (add_numerator!(constant, 1, 0.5); add_denominator!(constant, 1, 1.0); end_sample!(constant)), 1:200)
+    @test estimate(constant).error == [0.0, 0.0] && estimate(constant).plateau
     # a step of 0.2 in the event probability and 2 standard deviations in the variable halfway; the level of two blocks
     # has one degree of freedom and the plateau holds the step, so the score of one run stays moderate (3.9 here, null
     # runs of this length 0 to 1.8 over 20 seeds; the fixed seeds make both checks deterministic)
@@ -154,6 +161,12 @@ end
         back = (HistogramAccumulator(2),)
         open(io -> read_observables!(io, back), path, "r")
         @test isequal(estimate(back[1]), e)
+        # a file cut short in the projections, after the blocks, leaves the histogram as it was
+        bytes = read(path)
+        write(path, bytes[1:(end - 200)])
+        empty = (HistogramAccumulator(2),)
+        @test_throws ArgumentError open(io -> read_observables!(io, empty), path, "r")
+        @test length(empty[1]) == 0
     end
 end
 

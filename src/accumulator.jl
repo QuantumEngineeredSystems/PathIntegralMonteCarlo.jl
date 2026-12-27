@@ -502,6 +502,13 @@ otherwise, also for a series without fluctuations. For one to three chains those
 the scatter of its chain means they are the samples the blocks stand for before `effective_samples` is rescaled, since the
 floor is a statement about the blocks and the scatter of R - 1 degrees of freedom would carry its noise into it. It states what was tested, not that the error is right: it is necessary and not sufficient, and it cannot see a mode slower than the run.
 
+**One chain.** Without other chains the only test of a slow mode is the levels of the chain's own blocks and the floor, which
+see a mode only if the chain samples it many times: the energy of the hard discs of issue 364, one chain of 3·10⁵ samples,
+reports 0.62 of the true error at a coverage of 0.49 with `plateau` true in 96 % of 192 runs, every one above the floor (ADR
+0147). The scatter of R ≥ 4 independent chains sees that mode: 0.96 to 1.00 of the true error at R = 4 to 16. One chain
+certifies that its own blocks agree, not that the run is long against every mode; for an error that `plateau` certifies,
+measure at least four chains ([`Replicas`](@ref) of `count ≥ 4`).
+
 Measured on synthetic series with a known mean (see ADR 0141 for the tables and the script), as the fraction of intervals
 mean ± error that contain it (68.3 % nominal), AR(1) of time τ in samples started in its stationary distribution, chains of 20000
 samples, 900 series per entry (400 at R = 256).
@@ -709,7 +716,7 @@ function tested(variance::F, counts::NTuple{NLEVELS, Int}, R::Int, T::Float64, d
 end
 
 # The fields of `tested` that `estimate` returns; `blocked_samples`, the effective samples of the blocked error that the floor
-# of `plateau` reads, is read for the projection of a histogram (`projection_tests`).
+# of `plateau` reads, is read for the projections of a histogram (`scores`).
 public_tests(t) = (; t.error, t.effective_samples, t.slow_excess, t.chains, t.plateau)
 
 # The error and effective samples of `tested`. The squared standard error of the mean of the N samples that a level of
@@ -896,20 +903,22 @@ const NBLOCKS = 2 * MIN_BLOCKS
 # denominator per point.
 const MAX_POINTS = 10^6
 
-# The projection of a histogram (see `HistogramAccumulator`): a ±1 combination of at most PROJECTION_POINTS of its points,
-# all of them when it has no more, of every PROJECTION_STRIDE-th sample. Term k is point `projection_point(k, P)` of P with
-# the sign `projection_sign(k)`, both from a multiplicative (Fibonacci) hash of k, so that the points are spread over the histogram
-# whatever its shape and the combination is moved by any change of shape that is not orthogonal to it by chance.
-const PROJECTION_POINTS = 32
-const PROJECTION_STRIDE = 16
-@inline projection_hash(k::Int) = UInt64(k) * 0x9e3779b97f4a7c15
-@inline projection_sign(k::Int) = isodd(count_ones(projection_hash(k))) ? -1.0 : 1.0
-# the high 32 bits of the hash times P, over 2³², a point of 1:P without a division or 128-bit integers (device kernels
-# call it); P ≤ MAX_POINTS < 2³² keeps the product in 64 bits
-@inline projection_point(k::Int, P::Int) = P <= PROJECTION_POINTS ? k : 1 + Int(((projection_hash(k) >> 32) * UInt64(P)) >> 32)
+# The projections of a histogram (see `HistogramAccumulator`): NPROJECTIONS weighted sums of every point of a sample, read
+# from every `projection_stride`-th sample of each chain. The weights of point k at the grid position (i₁, i₂, i₃) of the
+# histogram's shape (n₁, n₂, n₃) are 1 for the numerators and, separately, for the denominators; the centred coordinate
+# u_d = (i_d - (n_d + 1)/2)/n_d of every axis; v_d = u_d² - (n_d² - 1)/(12 n_d²), the centred second moment; the
+# alternating sign (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and a pseudo-random sign s_k, the parity of
+# the bits of a multiplicative hash of k. An axis of length 1 has no moments, and its two projections are not read.
+const NPROJECTIONS = 10
+# The stride grows with the points, so that reading a sample costs a bounded time per sample whatever the shape.
+const PROJECTION_STRIDE = 64
+const PROJECTION_POINTS = 64
+projection_stride(P::Int) = PROJECTION_STRIDE * cld(P, PROJECTION_POINTS)
+@inline projection_sign(k::Int) = isodd(count_ones(UInt64(k) * 0x9e3779b97f4a7c15)) ? -1.0 : 1.0
 
 """
     HistogramAccumulator(npoints; denominators = 1, stream = 0)
+    HistogramAccumulator(shape; denominators = 1, stream = 0)
 
 Batch-means analysis of a histogram or profile whose `npoints` points are ratios of two
 averages, ⟨aᵢ⟩/⟨bᵢ⟩, sampled together. Each sample adds to the numerators aᵢ of its points
@@ -918,61 +927,91 @@ averages, ⟨aᵢ⟩/⟨bᵢ⟩, sampled together. Each sample adds to the numer
 [`end_sample!`](@ref PathIntegralMonteCarlo.end_sample!). With `denominators = 1` every point shares one
 denominator, such as the number of samples or of closed configurations; with
 `denominators = npoints` point i has its own, such as the density of the bin of a local
-fraction. Throws an `ArgumentError` for any other count, and for more than 10⁶ points.
+fraction. A `shape` of one to three axes, `(n₁, n₂, n₃)`, lays the `prod(shape)` points out
+on a grid, point i₁ + n₁(i₂ - 1) + n₁n₂(i₃ - 1) at (i₁, i₂, i₃); `npoints` is the shape
+`(npoints,)`. Throws an `ArgumentError` for any other denominator count, for more than 10⁶
+points, and for a shape of more than three axes.
 
 The samples are summed into consecutive blocks of equal length, 64 of them: when every block
 is complete, neighbours are merged in pairs and the block length doubles, so a run of any
 length ends with 32 to 63 complete blocks, each as long as the run divided by that number.
-The memory is 64 histograms of numerators and 64 of denominators, whatever the run length:
-512 bytes per point with a shared denominator, 1024 with one per point, at most 1 GB. A
+The memory is 65 histograms of numerators and 65 of denominators, whatever the run length:
+520 bytes per point with a shared denominator, 1040 with one per point, at most 1.1 GB. A
 sample costs only its additions, as for a histogram of means; the error of each point
 follows from the spread of its block means ([`estimate`](@ref)).
 
 The blocks of pooled chains ([`pool!`](@ref PathIntegralMonteCarlo.pool!), [`measure!`](@ref) of
-[`Replicas`](@ref)) are added block by block, and every chain beyond the first also keeps its own
-sums of the numerators and denominators of every point and its sample count, 8 bytes per point and
-denominator, so that `estimate` reads the scatter of the chain means. Every chain has a stream, as in
-[`BinningAccumulator`](@ref): a measurement adds to the chain of the stream of its system, and
-[`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses two accumulators that hold a chain of the same stream.
-The samples added by hand belong to the stream `stream`, 0 unless given.
+[`Replicas`](@ref)) are added block by block, each chain from its own first sample, so that a block
+holds the same stretch of every chain, and every chain beyond the first also keeps its own sums of the
+numerators and denominators of every point and its sample count, 8 bytes per point and denominator, so
+that `estimate` reads the scatter of the chain means. Every chain has a stream, as in
+[`BinningAccumulator`](@ref): a measurement adds to the chain of the stream of its system and goes on
+from where that chain stopped, and [`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses two accumulators
+that hold a chain of the same stream. The samples added by hand belong to the stream `stream`, 0 unless
+given.
 
-Every 16th sample also adds its projection to a [`BinningAccumulator`](@ref): the sum of its numerators
-at up to 32 fixed points spread over the histogram (all points when it has no more), each with a fixed
-sign. It is a scalar series that a change of the shape moves, with the blocking and chain analysis of a
-scalar, from which `estimate` reads the drift test of the chains and the floor of effective samples
-(see `estimate`). It costs 64 reads and a `push!` per 16 samples.
+Every `S`-th sample of each chain, `S = 64⌈npoints/64⌉`, is also read whole, and nine weighted sums
+of it, its projections, are pushed to a [`BinningAccumulator`](@ref) each: the sum of the numerators,
+the sum of the denominators, the centred first and second moments of the numerators along each axis of
+the shape, and a sum with a pseudo-random sign per point. They are scalar series that a change of the
+total weight, the position, the width or any other part of the shape moves, with the blocking and
+chain analysis of a scalar, from which `estimate` reads the drift test of the chains and the floor of
+effective samples (see `estimate`). Reading a sample costs a pass over the points per `S` samples.
 """
 struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}, V <: AbstractArray{Float64}, B <: BinningAccumulator}
-    numerators::M    # npoints × NBLOCKS: numerator sums of each block
-    denominators::M  # 1 or npoints × NBLOCKS: denominator sums of each block
-    state::Z         # HIST_STATE_ENTRIES: block_length, complete, filling, samples
+    # npoints × (NBLOCKS + 1): numerator sums of each block, and in column SPARE_COLUMN the sample being read
+    numerators::M
+    denominators::M  # 1 or npoints × (NBLOCKS + 1), as `numerators`
+    # HIST_STATE_ENTRIES: block length, complete blocks, samples of the block being filled, samples, the columns before the
+    # one a sample adds to (the complete blocks, or NBLOCKS for a read sample), the samples of the first chain up to its next
+    # read sample, the stride of the reads, and n₁, n₂ of the shape. The column is held less one, as the complete blocks
+    # are, so that `add_numerator!` indexes as with them; held as the column, it cost Density 18 % (a register spilled in
+    # its loop).
+    state::Z
     # The chains 2, 3, ... of a pool, `chain_stride` numbers each: the numerator sum of every point, the sum of every
     # denominator and the sample count. The first chain is what the blocks hold beyond them, so that a sample adds to
     # the blocks alone.
     chains::V
     # The stream of every chain, the first one and then those of `chains`, STREAM_WORDS numbers each.
     streams::Z
-    # The projection of the block being filled before the sample being added when that sample is projected
-    # (`column_projection`), and the projection of every PROJECTION_STRIDE-th sample.
-    sample::V
-    projection::B
+    projections::NTuple{NPROJECTIONS, B}
 end
 
 const HIST_BLOCK_LENGTH, HIST_COMPLETE, HIST_FILLING, HIST_SAMPLES = 1, 2, 3, 4
-const HIST_STATE_ENTRIES = 4
+const HIST_BEFORE, HIST_COUNTDOWN, HIST_STRIDE, HIST_N1, HIST_N2 = 5, 6, 7, 8, 9
+const HIST_STATE_ENTRIES = 9
+const SPARE_COLUMN = NBLOCKS + 1
 
 const OwnHistogramAccumulator = HistogramAccumulator{Matrix{Float64}, Vector{Int}, Vector{Float64}, OwnBinningAccumulator}
 
-function HistogramAccumulator(npoints::Integer; denominators::Integer = 1, stream::Integer = 0)
-    npoints >= 1 || throw(ArgumentError("a histogram needs at least one point, got $npoints"))
+HistogramAccumulator(npoints::Integer; denominators::Integer = 1, stream::Integer = 0) =
+    HistogramAccumulator((Int(npoints),); denominators, stream)
+function HistogramAccumulator(shape::Dims; denominators::Integer = 1, stream::Integer = 0)
+    length(shape) <= 3 || throw(ArgumentError("a histogram has at most three axes, got the shape $shape"))
+    all(>=(1), shape) || throw(ArgumentError("every axis of a histogram has at least one point, got the shape $shape"))
+    npoints = prod(shape)
     npoints <= MAX_POINTS || throw(ArgumentError("a histogram holds at most $MAX_POINTS points, got $npoints"))
     denominators in (1, npoints) ||
         throw(ArgumentError("a histogram of $npoints points has 1 or $npoints denominators, got $denominators"))
+    n1, n2 = get(shape, 1, 1), get(shape, 2, 1)
     return HistogramAccumulator(
-        zeros(npoints, NBLOCKS), zeros(denominators, NBLOCKS), [1, 0, 0, 0], zeros(0), stream_words(Int128(stream)),
-        zeros(1), BinningAccumulator(; stream),
+        zeros(npoints, SPARE_COLUMN), zeros(denominators, SPARE_COLUMN), histogram_state(npoints, n1, n2), zeros(0),
+        stream_words(Int128(stream)), ntuple(_ -> BinningAccumulator(; stream), Val(NPROJECTIONS)),
     )
 end
+
+# The state of a histogram without samples, of `npoints` points with the first two axes `n1`, `n2` of its shape.
+function histogram_state(npoints::Int, n1::Int, n2::Int)
+    stride = projection_stride(npoints)
+    return [1, 0, 0, 0, 0, stride, stride, n1, n2]
+end
+
+# The shape of `acc` as three axes, and an empty histogram of the same shape and denominators.
+function histogram_shape(acc::HistogramAccumulator)
+    n1, n2 = acc.state[HIST_N1], acc.state[HIST_N2]
+    return (n1, n2, size(acc.numerators, 1) ÷ (n1 * n2))
+end
+empty_like(acc::HistogramAccumulator) = HistogramAccumulator(histogram_shape(acc); denominators = size(acc.denominators, 1))
 
 # The numbers a chain beyond the first takes in `chains`: the sums of the points and of the denominators, and the samples.
 chain_stride(acc::HistogramAccumulator) = size(acc.numerators, 1) + size(acc.denominators, 1) + 1
@@ -1056,21 +1095,9 @@ Add `a` to the numerator of point `i` in the current sample. Throws a `BoundsErr
 point outside the histogram.
 """
 function add_numerator!(acc::HistogramAccumulator, i::Int, a::Float64)
-    acc.numerators[i, acc.state[HIST_COMPLETE] + 1] += a
+    acc.numerators[i, acc.state[HIST_BEFORE] + 1] += a
     return acc
 end
-
-# The projection of the block being filled. The projection of a sample is that of the block after it less that before it,
-# since it is linear, so `end_sample!` reads it from the blocks: the writers of the points (a device kernel adds them from
-# many lanes) add nothing for it.
-function column_projection(acc::HistogramAccumulator)
-    l, P, column = acc.state[HIST_COMPLETE] + 1, size(acc.numerators, 1), 0.0
-    for k in 1:min(P, PROJECTION_POINTS)
-        column += projection_sign(k) * acc.numerators[projection_point(k, P), l]
-    end
-    return column
-end
-
 
 """
     add_denominator!(acc::HistogramAccumulator, j, b)
@@ -1080,7 +1107,7 @@ denominator, the point otherwise. Throws a `BoundsError` for a denominator the h
 does not have.
 """
 function add_denominator!(acc::HistogramAccumulator, j::Int, b::Float64)
-    acc.denominators[j, acc.state[HIST_COMPLETE] + 1] += b
+    acc.denominators[j, acc.state[HIST_BEFORE] + 1] += b
     return acc
 end
 
@@ -1092,34 +1119,117 @@ Close the current sample: what [`add_numerator!`](@ref PathIntegralMonteCarlo.ad
 sample may add nothing, and then counts with zero numerators and denominators.
 """
 function end_sample!(acc::HistogramAccumulator)
-    r = (acc.state[HIST_SAMPLES] + 1) % PROJECTION_STRIDE
-    (r == 0 || r == PROJECTION_STRIDE - 1) && project_sample!(acc, r == 0)
-    return end_block_sample!(acc)
-end
-
-# Before a projected sample, the projection of the block being filled after the sample being closed (zero when that sample
-# completes the block, since the next one starts empty); after it, the projection of the sample pushed. Kept out of line, so
-# that `end_sample!`, which calls it twice every PROJECTION_STRIDE samples, inlines into the observable.
-@noinline function project_sample!(acc::HistogramAccumulator, projected::Bool)
-    st, column = acc.state, column_projection(acc)
-    if projected
-        push!(acc.projection, column - acc.sample[1])
-    else
-        acc.sample[1] = st[HIST_FILLING] + 1 == st[HIST_BLOCK_LENGTH] ? 0.0 : column
-    end
+    st = acc.state
+    countdown = st[HIST_COUNTDOWN] - 1
+    countdown == 0 && project_sample!(acc)
+    end_block_sample!(acc)
+    countdown == 0 && (countdown = st[HIST_STRIDE])
+    st[HIST_COUNTDOWN] = countdown
+    st[HIST_BEFORE] = countdown == 1 ? NBLOCKS : st[HIST_COMPLETE]
     return nothing
 end
 
+# The read sample, which the writers added to SPARE_COLUMN: its projections are pushed, and it is moved to the block
+# being filled. The projections are exact sums of the sample alone, the same whatever the blocks hold. Kept out of line,
+# so that `end_sample!` inlines into the observable.
+@noinline function project_sample!(acc::HistogramAccumulator)
+    A, B, st = acc.numerators, acc.denominators, acc.state
+    l, n1, n2 = st[HIST_COMPLETE] + 1, st[HIST_N1], st[HIST_N2]
+    n3 = size(A, 1) ÷ (n1 * n2)
+    total, signed, alternating, m1, q1, m2, q2, m3, q3 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    (c1, r1, s1), (c2, r2, s2), (c3, r3, s3) = axis_weights(n1), axis_weights(n2), axis_weights(n3)
+    k = 0
+    for i3 in 1:n3
+        plane = 0.0
+        for i2 in 1:n2
+            row, rm, rq = 0.0, 0.0, 0.0
+            for i1 in 1:n1
+                k += 1
+                a = A[k, SPARE_COLUMN]
+                A[k, l] += a
+                A[k, SPARE_COLUMN] = 0.0
+                u = (i1 - c1) * r1
+                row += a
+                rm += u * a
+                rq += (u * u - s1) * a
+                signed += projection_sign(k) * a
+                alternating += isodd(i1 + i2 + i3) ? -a : a
+            end
+            m1 += rm
+            q1 += rq
+            u = (i2 - c2) * r2
+            m2 += u * row
+            q2 += (u * u - s2) * row
+            plane += row
+        end
+        u = (i3 - c3) * r3
+        m3 += u * plane
+        q3 += (u * u - s3) * plane
+        total += plane
+    end
+    weight = 0.0
+    for j in axes(B, 1)
+        b = B[j, SPARE_COLUMN]
+        B[j, l] += b
+        B[j, SPARE_COLUMN] = 0.0
+        weight += b
+    end
+    # an axis of one point has no moments: its projections stay without samples
+    p = acc.projections
+    push!(p[1], total)
+    push!(p[2], weight)
+    push!(p[3], signed)
+    size(A, 1) > 1 && push!(p[10], alternating)
+    n1 > 1 && (push!(p[4], m1); push!(p[5], q1))
+    n2 > 1 && (push!(p[6], m2); push!(p[7], q2))
+    n3 > 1 && (push!(p[8], m3); push!(p[9], q3))
+    return nothing
+end
+
+# For an axis of n points, the centre c, the scale r and the mean s of u² over the axis of the centred coordinate
+# u = (i - c) r of position i, so that u and u² - s have zero mean over the axis.
+axis_weights(n::Int) = ((n + 1) / 2, 1 / n, (n^2 - 1) / (12 * n^2))
+
 # `end_sample!` of the blocks.
+# Returns nothing: the accumulator is a wide struct, which a call that is not inlined would return through memory.
 function end_block_sample!(acc::HistogramAccumulator)
     st = acc.state
     st[HIST_SAMPLES] += 1
     st[HIST_FILLING] += 1
-    st[HIST_FILLING] == st[HIST_BLOCK_LENGTH] || return acc
+    st[HIST_FILLING] == st[HIST_BLOCK_LENGTH] || return nothing
     st[HIST_FILLING] = 0
     st[HIST_COMPLETE] += 1
     st[HIST_COMPLETE] == NBLOCKS && merge_blocks!(acc)
+    return nothing
+end
+
+# The blocks of a chain of `n` samples from its first: the shortest power of two as block length that leaves at most
+# NBLOCKS - 1 complete blocks, as `end_sample!` reaches it. The extent of `acc`, the samples of its longest chain, which
+# its block length, complete blocks and filling encode.
+function block_length_of(n::Int)
+    len = 1
+    while n ÷ len >= NBLOCKS
+        len *= 2
+    end
+    return len
+end
+extent(acc::HistogramAccumulator) = acc.state[HIST_BLOCK_LENGTH] * acc.state[HIST_COMPLETE] + acc.state[HIST_FILLING]
+
+# The next read sample of the first chain of `acc` when that chain holds `n` samples: the one a single run of it reads.
+function set_phase!(acc::HistogramAccumulator, n::Int)
+    st = acc.state
+    st[HIST_COUNTDOWN] = st[HIST_STRIDE] - n % st[HIST_STRIDE]
+    st[HIST_BEFORE] = st[HIST_COUNTDOWN] == 1 ? NBLOCKS : st[HIST_COMPLETE]
     return acc
+end
+
+# The blocks of an `acc` without samples placed for a first chain that holds `n` samples elsewhere, so that the samples
+# added next go into the blocks they take in one run of that chain, and the next read sample is the one that run reads.
+function continue_chain!(acc::HistogramAccumulator, n::Int)
+    st = acc.state
+    len = block_length_of(n)
+    st[HIST_BLOCK_LENGTH], st[HIST_COMPLETE], st[HIST_FILLING] = len, n ÷ len, n % len
+    return set_phase!(acc, n)
 end
 
 function merge_histogram_array!(sums::AbstractMatrix{Float64})
@@ -1141,7 +1251,7 @@ function merge_blocks!(acc::HistogramAccumulator)
     merge_histogram_array!(acc.denominators)
     acc.state[HIST_COMPLETE] = NBLOCKS ÷ 2
     acc.state[HIST_BLOCK_LENGTH] *= 2
-    return acc
+    return nothing
 end
 
 Base.length(acc::HistogramAccumulator) = acc.state[HIST_SAMPLES]
@@ -1184,81 +1294,87 @@ columns_in_use(acc::HistogramAccumulator) = acc.state[HIST_COMPLETE] + (acc.stat
 
 function check_pool(dest::HistogramAccumulator, src::HistogramAccumulator)
     dest === src && throw(ArgumentError("cannot pool an accumulator into itself"))
-    size(dest.numerators) == size(src.numerators) && size(dest.denominators) == size(src.denominators) ||
-        throw(ArgumentError("cannot pool histograms of different shapes"))
+    size(dest.numerators) == size(src.numerators) && size(dest.denominators) == size(src.denominators) &&
+        histogram_shape(dest) == histogram_shape(src) || throw(ArgumentError("cannot pool histograms of different shapes"))
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 || continue
         key = chain_stream(src, j)
         find_chain(dest, key) == 0 ||
             throw(ArgumentError("both accumulators hold a chain of stream $key, which is not an independent chain: pool chains of different streams"))
     end
-    check_pool(dest.projection, src.projection)
+    foreach(check_pool, dest.projections, src.projections)
     return nothing
 end
 function add_pool!(dest::HistogramAccumulator, src::HistogramAccumulator)
     add_chains!(dest, src)
-    add_pool!(dest.projection, src.projection)
+    foreach(add_pool!, dest.projections, src.projections)
     return add_blocks!(dest, src)
 end
 
-# The blocks of `src` added to those of `dest`.
+# The blocks of `src` added to those of `dest`. Every chain starts at the first block, so block l of each holds the same
+# stretch of its chain; the pool extends as far as the longer, with its block length.
 function add_blocks!(dest::HistogramAccumulator, src::HistogramAccumulator)
     src.state[HIST_SAMPLES] == 0 && return dest
     if dest.state[HIST_SAMPLES] == 0
         copyto!(dest.numerators, src.numerators)
         copyto!(dest.denominators, src.denominators)
         copyto!(dest.state, src.state)
-        copyto!(dest.sample, src.sample)
-        return dest
+        return set_phase!(dest, chain_samples(dest, 1))
     end
     # Both at the longer block length, and then block by block: the pooled block l is the sum
     # of the blocks l of the runs, a cluster of independent samples, whatever their number.
     # Neighbouring blocks of the run with the shorter blocks add up in groups, and the unmatched
-    # blocks of the longer run stay as they are. The block being filled of each run counts as a
-    # block, a shorter cluster; a pool of 64 blocks is merged in pairs, as `end_sample!` would.
+    # blocks of the longer run stay as they are. The block being filled of the longer run stays
+    # the block being filled of the pool, and that of a shorter run is a shorter cluster.
     len = max(dest.state[HIST_BLOCK_LENGTH], src.state[HIST_BLOCK_LENGTH])
     gd, gs = len ÷ dest.state[HIST_BLOCK_LENGTH], len ÷ src.state[HIST_BLOCK_LENGTH]
     kd, ks = columns_in_use(dest), columns_in_use(src)
+    n = max(extent(dest), extent(src))
     coarsen!(dest.numerators, kd, gd)
     coarsen!(dest.denominators, kd, gd)
     add_coarsened!(dest.numerators, src.numerators, ks, gs)
     add_coarsened!(dest.denominators, src.denominators, ks, gs)
     dest.state[HIST_BLOCK_LENGTH] = len
-    dest.state[HIST_COMPLETE] = max(cld(kd, gd), cld(ks, gs))
-    dest.state[HIST_FILLING] = 0
+    dest.state[HIST_COMPLETE], dest.state[HIST_FILLING] = n ÷ len, n % len
     dest.state[HIST_SAMPLES] += src.state[HIST_SAMPLES]
-    dest.state[HIST_COMPLETE] == NBLOCKS && merge_blocks!(dest)
-    fill!(dest.sample, 0.0)
-    return dest
+    return set_phase!(dest, chain_samples(dest, 1))
 end
 
-# The chains of a measurement (`src/replicas.jl`): a part measured for the stream `streams[1]` starts empty and adds its
-# blocks and its chain to `dest`, over the chain of its stream; the system measured adds to the chain of its stream.
+# The chains of a measurement (`src/replicas.jl`): a part measured for the stream `streams[1]` starts without samples, its
+# blocks placed to go on from the samples of the chain of that stream in `src` (`continue_chain!`), and adds its blocks and
+# its chain to `dest`, over the chain of its stream; the system measured adds to the chain of its stream.
 function load_chains!(dest::HistogramAccumulator, src::HistogramAccumulator, streams)
-    set_chain_stream!(dest, 1, first(streams))
-    load_chains!(dest.projection, src.projection, streams)
+    key = first(streams)
+    set_chain_stream!(dest, 1, key)
+    i = find_chain(src, key)
+    continue_chain!(dest, i == 0 ? 0 : chain_samples(src, i))
+    foreach((d, s) -> load_chains!(d, s, streams), dest.projections, src.projections)
     return nothing
 end
 function store_chains!(dest::HistogramAccumulator, src::HistogramAccumulator)
     add_chains!(dest, src)
-    store_chains!(dest.projection, src.projection)
+    foreach(store_chains!, dest.projections, src.projections)
     add_blocks!(dest, src)
     return nothing
 end
 
 # Make the first chain, the one the blocks add to, the chain of the stream `key`: its sums change place with those of the
 # first chain, or, when `acc` has none, the first chain is appended with its sums and the stream `key` takes its place.
+# The next read sample is that of the chain of `key`; a first chain without samples, such as a part placed by
+# `load_chains!`, keeps its blocks and its next read sample.
 function select_stream!(acc::HistogramAccumulator, key::Int128)
-    select_stream!(acc.projection, key)
+    foreach(p -> select_stream!(p, key), acc.projections)
     j = find_chain(acc, key)
     j == 1 && return nothing
     if j == 0
-        chain_samples(acc, 1) > 0 && append_chain!(acc, acc, 1)
+        chain_samples(acc, 1) > 0 || (set_chain_stream!(acc, 1, key); return nothing)
+        append_chain!(acc, acc, 1)
     else
         copyto!(acc.chains, (j - 2) * chain_stride(acc) + 1, chain_sums(acc, 1), 1, chain_stride(acc))
         set_chain_stream!(acc, j, chain_stream(acc, 1))
     end
     set_chain_stream!(acc, 1, key)
+    set_phase!(acc, chain_samples(acc, 1))
     return nothing
 end
 
@@ -1293,15 +1409,22 @@ have as many as blocks whatever R). The largest score z of a point over the P po
 fluctuations is reduced to √(z² - 2 ln P) (at least 0), a Bonferroni bound over the points, which
 share configurations and are positively dependent.
 
-The projection of the histogram (see [`HistogramAccumulator`](@ref)) is a scalar series of every 16th
-sample with every chain whole, and its `estimate` adds what the blocks cannot give: the drift test of the first blocks
-of each chain at every level, the scatter of the chain means against the chains' own blocks, and the
-slow levels of the samples, below the block length. `slow_excess` is the larger of the reduced score
-of the points and the score of the projection; `chains` is that of the drift test of the projection,
-R when it read the chains, and 0 otherwise. `plateau` is `slow_excess` at most 2.5 with at least one
-point tested and, when the projection fluctuates, with the effective samples of its blocked error at
-least 200: the floor of a scalar, read through the projection, since a histogram keeps no sum of
-squares per point. It counts projected samples, so a run needs at least 3200 samples to pass it.
+The nine projections of the histogram (see [`HistogramAccumulator`](@ref)) are scalar series of every
+`S`-th sample of each chain, the chains whole however many calls measured them, and their `estimate`s add
+what the blocks cannot give: the drift test of the first blocks of each chain at every level, the scatter
+of the chain means against the chains' own blocks, and the slow levels of the samples, below the block
+length. A projection whose error is below 10⁻¹⁰ of its mean does not fluctuate and is left out.
+`slow_excess` is the larger of the reduced score of the points and the score of the projections that
+fluctuate, reduced over them as over the points; `chains` is the largest of their drift tests, R when
+one read the chains, and 0 otherwise. `plateau` holds when no point fluctuates, so that the histogram
+and its error are exact, or when `slow_excess` is at most 2.5 and every projection that fluctuates has
+at least 200 effective samples in its blocked error: the floor of a scalar, read through the
+projections, since a histogram keeps no sum of squares per point. It counts read samples, so a pool
+needs at least 200 `S` samples, `S = 64⌈npoints/64⌉`, over all its chains, and more when they are
+correlated. With fewer than two read samples, `plateau` is false.
+
+One chain certifies no more than for a scalar (see the `estimate` of a [`BinningAccumulator`](@ref)): measure at
+least four chains.
 """
 function estimate(acc::HistogramAccumulator)
     n = length(acc)
@@ -1336,28 +1459,31 @@ end
 
 # `slow_excess`, `chains` and `plateau` of an estimate of several components (the points of a histogram, the elements of
 # a jackknifed function) whose largest score is `z` over the `tested` components with fluctuations, read from the histograms
-# `accs`. Their projections add the tests of a scalar: the drift test of the chains, the scatter against their blocks and
-# the slow levels (`tested` of the projection), combined over the histograms as the components are, and the floor of
-# effective samples of the blocked error, which every projection with fluctuations must meet. `chains` is that of the
-# drift test of the projections, as for a scalar.
+# `accs`. Their projections that fluctuate add the tests of a scalar: the drift test of the chains, the scatter against
+# their blocks and the slow levels (`tested` of the projection), combined over the projections as the components are, and
+# the floor of effective samples of the blocked error, which every one of them must meet. A projection that does not
+# fluctuate is uninformative and left out; when no component fluctuates, the estimate is exact, its error zero, and it
+# passes. Fewer than two read samples in a histogram tell nothing, and the estimate fails. `chains` is the largest of the
+# drift tests of the projections, as for a scalar.
 function scores(z::Float64, tested::Int, accs::Tuple)
-    results = map(acc -> projection_tests(acc.projection), accs)
-    pz, chains, floor = 0.0, 0, true
-    for (score, c, samples) in results
-        pz, chains = max(pz, score), max(chains, c)
-        floor &= samples >= MIN_EFFECTIVE_SAMPLES
+    pz, chains, floor, informative, data = 0.0, 0, true, 0, true
+    for acc in accs
+        data &= length(first(acc.projections)) > 1
     end
-    slow_excess = max(tested > 0 ? combined_score(z, tested) : 0.0, combined_score(pz, length(accs)))
-    return (; slow_excess, chains, plateau = tested > 0 && floor && slow_excess <= MAX_EXCESS)
+    for acc in accs, p in acc.projections
+        length(p) > 1 || continue
+        total, t = binning_tests(p)
+        t.error > RELATIVE_NOISE * abs(total / length(p)) || continue
+        pz, chains = max(pz, t.slow_excess), max(chains, t.chains)
+        floor &= t.blocked_samples >= MIN_EFFECTIVE_SAMPLES
+        informative += 1
+    end
+    slow_excess = max(tested > 0 ? combined_score(z, tested) : 0.0, informative > 0 ? combined_score(pz, informative) : 0.0)
+    return (; slow_excess, chains, plateau = data && (tested == 0 || (floor && slow_excess <= MAX_EXCESS)))
 end
 
-# The score, the chains of the drift test and the effective samples of the blocked error of a projection (`tested` of
-# its series); a projection with fewer than two samples does not count, and one without fluctuations passes the floor.
-function projection_tests(p::BinningAccumulator)
-    length(p) > 1 || return 0.0, 0, Inf
-    t = binning_tests(p)[2]
-    return t.slow_excess, t.chains, t.error > 0 ? t.blocked_samples : Inf
-end
+# The error of a projection, relative to its mean, below which it is rounding and the projection does not fluctuate.
+const RELATIVE_NOISE = 1.0e-10
 
 # The number of chains of `acc` that hold samples.
 function held_chains(acc::HistogramAccumulator)
@@ -1484,6 +1610,14 @@ function grid_points(nbins::Integer, dim::Int)
             throw(ArgumentError("a grid of $nbins bins per axis in $dim dimensions exceeds the $MAX_POINTS points a histogram holds"))
     end
     return points
+end
+
+# The shape of a grid of `nbins` per axis in `dim` dimensions as the three axes of a histogram (axes beyond the third
+# folded into it), in the column-major order of its points.
+function grid_shape(nbins::Integer, dim::Int)
+    points, n = grid_points(nbins, dim), Int(nbins)
+    n1, n2 = n, dim >= 2 ? n : 1
+    return (n1, n2, points ÷ (n1 * n2))
 end
 
 """Number of points of the histogram."""

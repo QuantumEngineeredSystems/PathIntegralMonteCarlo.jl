@@ -541,6 +541,21 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     return acc
 end
 
+# Everything of `src` into `dest`, chains and streams included.
+function copy_binning!(dest::BinningAccumulator, src::BinningAccumulator)
+    copyto!(dest.deviations, src.deviations)
+    copyto!(dest.squares, src.squares)
+    copyto!(dest.counts, src.counts)
+    copyto!(dest.pending, src.pending)
+    copyto!(dest.sums, src.sums)
+    copyto!(dest.first_blocks, src.first_blocks)
+    resize!(dest.chains, length(src.chains))
+    copyto!(dest.chains, src.chains)
+    length(dest.streams) < length(src.streams) && resize!(dest.streams, length(src.streams))
+    copyto!(dest.streams, src.streams)
+    return dest
+end
+
 function write_ratio(io::IO, acc::RatioAccumulator)
     write_scalar(io, ACC_RATIO)
     write_binning(io, acc.numerator)
@@ -563,10 +578,9 @@ function write_histogram(io::IO, acc::HistogramAccumulator)
     write_scalar(io, Int64(size(acc.numerators, 1)))
     write_scalar(io, Int64(size(acc.denominators, 1)))
     write_scalar(io, Int64(size(acc.numerators, 2)))
-    write_scalar(io, Int64(acc.state[HIST_BLOCK_LENGTH]))
-    write_scalar(io, Int64(acc.state[HIST_COMPLETE]))
-    write_scalar(io, Int64(acc.state[HIST_FILLING]))
-    write_scalar(io, Int64(acc.state[HIST_SAMPLES]))
+    for e in 1:HIST_STATE_ENTRIES
+        write_scalar(io, Int64(acc.state[e]))
+    end
     write_array(io, acc.numerators)
     write_array(io, acc.denominators)
     write_scalar(io, Int64(nchains(acc) - 1))
@@ -574,11 +588,12 @@ function write_histogram(io::IO, acc::HistogramAccumulator)
     for w in 1:(STREAM_WORDS * nchains(acc))
         write_scalar(io, Int64(acc.streams[w]))
     end
-    write_scalar(io, acc.sample[1])
-    write_binning(io, acc.projection)
+    foreach(p -> write_binning(io, p), acc.projections)
     return nothing
 end
 
+# Everything is read and checked before `acc` changes, so that a stream that ends early or holds another shape leaves it as
+# it was.
 function read_histogram!(io::IO, acc::HistogramAccumulator)
     tag = read_scalar(io, UInt8)
     tag == ACC_HISTOGRAM || throw(ArgumentError("expected HistogramAccumulator (tag $ACC_HISTOGRAM), got tag $tag"))
@@ -588,14 +603,17 @@ function read_histogram!(io::IO, acc::HistogramAccumulator)
     np == size(acc.numerators, 1) || throw(ArgumentError("state HistogramAccumulator has $np points, expected $(size(acc.numerators, 1))"))
     nden == size(acc.denominators, 1) || throw(ArgumentError("state HistogramAccumulator has $nden denominators, expected $(size(acc.denominators, 1))"))
     nb == size(acc.numerators, 2) || throw(ArgumentError("state HistogramAccumulator has $nb blocks, expected $(size(acc.numerators, 2))"))
-    block_length = Int(read_scalar(io, Int64))
-    complete = Int(read_scalar(io, Int64))
-    filling = Int(read_scalar(io, Int64))
-    samples = Int(read_scalar(io, Int64))
+    state = [Int(read_scalar(io, Int64)) for _ in 1:HIST_STATE_ENTRIES]
+    block_length, complete, filling, samples = state[HIST_BLOCK_LENGTH], state[HIST_COMPLETE], state[HIST_FILLING], state[HIST_SAMPLES]
     block_length >= 1 || throw(ArgumentError("invalid HistogramAccumulator block_length $block_length"))
-    0 <= complete <= nb || throw(ArgumentError("invalid HistogramAccumulator complete count $complete"))
+    0 <= complete < NBLOCKS || throw(ArgumentError("invalid HistogramAccumulator complete count $complete"))
     0 <= filling < block_length || throw(ArgumentError("invalid HistogramAccumulator filling count $filling"))
     samples >= 0 || throw(ArgumentError("invalid HistogramAccumulator sample count $samples"))
+    state[HIST_STRIDE] == acc.state[HIST_STRIDE] && state[HIST_N1] == acc.state[HIST_N1] && state[HIST_N2] == acc.state[HIST_N2] ||
+        throw(ArgumentError("state HistogramAccumulator has another shape"))
+    1 <= state[HIST_COUNTDOWN] <= state[HIST_STRIDE] || throw(ArgumentError("invalid HistogramAccumulator countdown $(state[HIST_COUNTDOWN])"))
+    state[HIST_BEFORE] == (state[HIST_COUNTDOWN] == 1 ? NBLOCKS : complete) ||
+        throw(ArgumentError("invalid HistogramAccumulator column $(state[HIST_BEFORE] + 1)"))
     num_buf = Matrix{Float64}(undef, np, nb)
     den_buf = Matrix{Float64}(undef, nden, nb)
     read_array!(io, num_buf)
@@ -608,18 +626,16 @@ function read_histogram!(io::IO, acc::HistogramAccumulator)
     for w in eachindex(streams)
         streams[w] = Int(read_scalar(io, Int64))
     end
+    projections = map(_ -> BinningAccumulator(), acc.projections)
+    foreach(p -> read_binning!(io, p), projections)
     copyto!(acc.numerators, num_buf)
     copyto!(acc.denominators, den_buf)
-    acc.state[HIST_BLOCK_LENGTH] = block_length
-    acc.state[HIST_COMPLETE] = complete
-    acc.state[HIST_FILLING] = filling
-    acc.state[HIST_SAMPLES] = samples
+    copyto!(acc.state, state)
     resize!(acc.chains, length(chains))
     copyto!(acc.chains, chains)
     length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
     copyto!(acc.streams, streams)
-    acc.sample[1] = read_scalar(io, Float64)
-    read_binning!(io, acc.projection)
+    foreach(copy_binning!, acc.projections, projections)
     return acc
 end
 
@@ -666,7 +682,7 @@ function pool_obs_field!(io::IO, acc::RatioAccumulator)
     return nothing
 end
 function pool_obs_field!(io::IO, acc::HistogramAccumulator)
-    tmp = HistogramAccumulator(npoints(acc); denominators = size(acc.denominators, 1))
+    tmp = empty_like(acc)
     read_histogram!(io, tmp)
     pool!(acc, tmp)
     return nothing
@@ -706,7 +722,7 @@ function check_obs_field(io::IO, acc::RatioAccumulator)
     return check_pool(acc, tmp)
 end
 function check_obs_field(io::IO, acc::HistogramAccumulator)
-    tmp = HistogramAccumulator(npoints(acc); denominators = size(acc.denominators, 1))
+    tmp = empty_like(acc)
     read_histogram!(io, tmp)
     return check_pool(acc, tmp)
 end

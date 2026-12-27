@@ -33,7 +33,8 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   new one); `measure!` of a system makes the chain of its stream the first (`select_stream!`); the batch sites, `KernelEx`,
   `CheckerboardEx`, the GPU ladders, go through the same two functions with the stream of each batch chain. The
   constructor takes `stream`, as `BinningAccumulator` does. State files and the MPI gather carry the chains through
-  `write_histogram`/`read_histogram!` (`STATE_VERSION` 6).
+  `write_histogram`/`read_histogram!` (`STATE_VERSION` 6), which reads the whole record before it changes the
+  accumulator, so that a file cut short leaves it as it was.
 - **With R ≥ 4 chains** the error of a component is at least √(T/((R - 1) n)), T = Σ n_c m_c² the spread of its chain means:
   m_c = (a_ci - Rᵢ b_cj)/n_c · n/b_j for a point, and (θ - θ₍c₎)(n - n_c)/n_c for f, θ₍c₎ = f of all chains but c, the
   first-order mean of the linearised series of chain c (derivations §16). The scatter is scored against the error of the
@@ -41,24 +42,33 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   for chains stuck at different values: an offset of a chain shifts every added block by the same amount, so the added blocks
   measure the spread inside the chains without the offsets. `chains` is R when this ran, 0 otherwise.
 - **One score per histogram.** The largest score z of a component over the P components with fluctuations is reduced to
-  √(z² - 2 ln P) (`combined_score`, the Bonferroni bound of the short drift levels of ADR 0141, which now calls it too), and
-  `plateau` is `slow_excess <= 2.5` with at least one component tested. `estimate` of a histogram, every `distribution`,
+  √(z² - 2 ln P) (`combined_score`, the Bonferroni bound of the short drift levels of ADR 0141, which now calls it too). `estimate` of a histogram, every `distribution`,
   `ParameterDerivative`, `jackknife` and the functions built on it return `slow_excess`, `chains` and `plateau` after their
-  values, so destructuring the first two names still reads mean and error.
-- **A projection per histogram for what the blocks cannot give** (issue 407). Every 16th sample (`PROJECTION_STRIDE`) pushes
-  y = Σ_k s_k a_{p_k}, the numerators of the sample at up to 32 points p_k (`PROJECTION_POINTS`, all points when there are
-  no more) with signs s_k = ±1, both from a multiplicative hash of k, into a `BinningAccumulator` that the histogram owns and
-  that pools, stores, selects streams and batches with it. y is linear in the numerators, so it is read from the block being
-  filled, the projection after the sample less that before it (kept from the sample before, and in the state file):
-  `add_numerator!` is unchanged and the device kernels, whose lanes and workgroups add disjoint points concurrently, need
-  nothing. The two reads of 32 entries and the `push!` sit out of line in `project_sample!`, so `end_sample!` still
-  inlines. Its `estimate` gives the drift test of the first blocks of each chain, the scatter against the chains' own blocks and the slow levels below the block length, and its score
-  enters `slow_excess` (combined over the histograms of a jackknife as the points are), `chains` is that of its drift test, as
-  for a scalar, and `plateau` also requires the effective samples of its blocked error to be at least 200 when it fluctuates:
-  the floor of a scalar, counted in projected samples, so a run needs at least 3200 samples to pass. The parity of the bits
-  of the hash is the sign: the top bit alone gave the 8 points of a Gaussian profile signs nearly even about its centre, which
-  made the projection a function of the square of the shift, of half its correlation time, and one chain of τ = 100
-  passed. `effective_samples` is still not reported for a histogram, whose points have no σ² of their own.
+  values, so destructuring the first two names still reads mean and error; a `distribution` with more fields
+  (`RegionDensityMatrix`, `StructureFactor`) puts them after the three diagnostics, one shape for every distribution.
+- **Projections of the whole sample for what the blocks cannot give** (issue 407). Every S-th sample of each chain,
+  S = 64⌈P/64⌉, is read whole and ten weighted sums of it are pushed, each into a `BinningAccumulator` that the histogram owns
+  and that pools, stores, selects streams and batches with it: the sum of the numerators; the sum of the denominators; the
+  centred first and second moments of the numerators along each axis of the histogram's shape, u_d = (i_d - (n_d + 1)/2)/n_d
+  and u_d² less its mean over the axis; the alternating sum (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and
+  a pseudo-random sign per point (the parity of the bits of a multiplicative hash of k). The shape is an argument of the
+  constructor (`HistogramAccumulator(shape)`, `npoints` meaning `(npoints,)`), given by `Density`, `LocalWinding`,
+  `GreensFunction` and `DensityITCF`; an axis of one point has no moments and its two series are not pushed. The writers of
+  the points add the read sample to a spare column of the blocks (the 65th), so `add_numerator!` does nothing more and the
+  device kernels, whose lanes add disjoint points concurrently, need nothing; `end_sample!` then reads the projections
+  from that column, exact sums of the sample alone, and moves it to the block being filled, out of line in
+  `project_sample!`. The next read sample of a chain follows from its sample count, so it is carried across the calls of
+  `measure!`, the parts of `Replicas` and the batch views of `KernelEx` and `CheckerboardEx`: `load_chains!` places the
+  blocks of a part where the chain stopped (`continue_chain!`, its block length, complete blocks and filling for that
+  count), and a chain measured in many calls reads the same samples with the same values as in one; its blocks hold the
+  same samples, so its points agree up to the order of the additions. Each projection that fluctuates, a blocked error
+  above 10⁻¹⁰ of its mean, gives the tests of a scalar: the drift test of the first blocks of each chain, the scatter
+  against the chains' own blocks and the slow levels below the block length; the scores combine over the projections as
+  over the points, and every one must meet the floor of 200 effective samples of its blocked error, counted in read
+  samples, so a pool needs at least 200 S samples. A projection that does not fluctuate (a total weight fixed by
+  construction, rounding) tells nothing and is left out. Fewer than two read samples in a histogram make `plateau` false,
+  and an estimate in which no component fluctuates is exact and passes. `effective_samples` is still not reported for a
+  histogram, whose points have no σ² of their own.
 - **`push!` of `BinningAccumulator` is `@inline`** (issue 391): keeping the first block of every level (ADR 0141) cost 2 %
   on the cluster and 3.6 % on the desktop as a call; inlined, `push!` costs less than before the first blocks were kept.
 
@@ -84,20 +94,40 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   20 to 55 % (Density on `lattice_N16_M100`, 1600 numerators a sample), 25 % (PermutationCycles) and 5 to 10 % (StructureFactor,
   the Density of `takahashi_pair_N3_M8`), against the 2 % budget (job `oab_1227121337_1078943`). It also races on a device,
   where many lanes add points of one histogram at once.
-- **The projection of all points from the block being filled.** It costs O(P) a sample, 10⁶ reads for the largest histograms,
-  where the adopted rule reads 128 entries every 16 samples whatever P.
-- **Moments of the point index as the projection.** The centred index sees a shift of weight between points but not a change
-  of width; a random sign combination sees both unless it is orthogonal to the change by chance, and needs no geometry of the
-  points (grids, cycle lengths, channels of `ParameterDerivative`).
-- **The denominator as the projection.** It is constant for most histograms (one per sample).
+- **One ±1 combination of 32 fixed points, read every 16th sample from the difference of the block being filled** (the
+  first form of this decision). An independent review (PR 409) found its blind spots: the signs of points 1 to 8 alternated
+  exactly, and on a 64² grid no projected point lay within 5.5 bins of the centre. One chain of 20000 samples passed with a
+  slow shift of an 8-point Gaussian profile (τ = 100: 98.6 % at a coverage of 0.55), a slow shift of a 4-particle cloud on
+  the 64² grid (τ = 1000: 93.6 % at 0.38) and a slow drift of a denominator alone (59 to 70 % at 0.13 to 0.28), where the
+  binning of the same series passes 0 to 0.4 %. Its phase restarted with every call, so 40 calls of 100 steps on 4
+  replicas projected nothing and passed with `chains = 0`, and a run of 8 samples passed in every case (fail open). Its
+  difference of two block sums also carried their rounding, which the tests scored when the combination was constant (null
+  pools passed 79 to 81 %). The moments, the alternating sum and the sums of numerators and denominators see these modes
+  wherever they lie (tables below), and a read of the spare column is exact.
+- **A stratified subset of the points.** Any subset of a 64² grid small enough to read often misses a cloud of a few bins, and
+  its series is then constant and uninformative: the cloud passes. Moments need every point.
+- **Reading every point with the stride of 16.** A pass over 4096 points costs 7 µs, 0.4 µs a sample at a stride of 16,
+  against a Density sample of 0.4 µs on the 64² grid; the stride grows with P instead, which keeps the cost per sample
+  bounded and counts the floor in read samples.
+- **Points equal to the bit across calls.** The blocks of the pool add the blocks of every chain index by index, and a call
+  adds its blocks to those of the earlier calls, so the sums are formed in another order than in one call. Equality to the
+  bit needs the blocks of each chain apart, 64 P numbers per chain (512 MB per chain at 10⁶ points). The projections, the
+  diagnostics they drive and the chain bookkeeping are equal; the points agree to 10⁻¹² (`test/system/replicas.jl`).
+- **Moments of the flat point index.** On a grid the index is i₁ + n₁(i₂ - 1): the first moment of the flat index is
+  dominated by the slowest axis, and a shift along the first axis reaches it diluted by 1/n₁ (1/64 on the 64² grid). The
+  moments are taken along each axis of the shape.
+- **The column a sample adds to held as the column index.** `add_numerator!` indexing with `state[column]` in place of
+  `state[complete] + 1` cost the Density of `lattice_N16_M100` 18 % on the desktop, a register spilled in its loop; the state
+  holds the column less one, as the complete blocks were.
 - **Projecting every sample but over fewer points.** Each sample would still pay a `push!` and two reads of the points, 15 to
-  25 % of a cheap observable (PermutationCycles takes 50 to 110 ns a sample); every 16th sample keeps the slow modes the tests
-  target (correlation times of hundreds of samples) and divides the cost by 16. The floor then counts projected samples, which
-  is stricter.
+  25 % of a cheap observable (PermutationCycles takes 50 to 110 ns a sample); every S-th sample keeps the slow modes the tests
+  target (correlation times of hundreds of samples) and divides the cost by S. The floor then counts read samples, which is
+  stricter.
 - **Windows of samples within a block** (the projection of the block after a window of 8 or 32 samples less that before it,
   one read per window). It halves the reads, but windows tile the blocks only once these hold a window, after 256 or 1024
   samples, and the chains of the calls of `measure!` in `test/system/replicas.jl`, 600 samples each, then had no projection:
-  `chains` fell to 0. The single projected sample needs no block of any length.
+  `chains` fell to 0. The single read sample needs no block of any length, and a window is a difference of block sums,
+  with their rounding.
 - **The delta method on a K-channel binning for `ParameterDerivative`** in place of the jackknife. It would give the scalar
   rules, the drift test included, for 4 channels, but drops the bias correction of the covariance product the jackknife makes,
   needs K(K + 1)/2 hierarchies, and leaves histograms and the other jackknifed functions outside; one rule over blocks covers
@@ -149,7 +179,7 @@ What the table says of the tests read from the blocks alone, without the project
   times smaller against its noise: it is flagged in 27 % at τ = 10, R = 16 (coverage 0.08), where the binning of x flags all.
   A per-chain drift test sees it with √R power.
 
-**With the projection (issue 407).** The same script and pools, 1000 per row, job `c407c_1227122359_1089243` (the histogram of
+**With the projection of its first form (issue 407, one ±1 combination, not adopted below).** The same script and pools, 1000 per row, job `c407c_1227122359_1089243` (the histogram of
 2 points and the derivative of 4 project all their points): `plateau` in percent and coverage among the pools that pass, before
 (blocks only, the table above) and with the projection, and the binning of x on the same series.
 
@@ -187,10 +217,78 @@ StructureFactor; the Density of `takahashi_pair_N3_M8` (4096 points, 1000 ns a s
 kept from inlining. Moved out of line (`project_sample!`), `end_sample!` inlines again, and 32 points halve the reads. Final
 numbers below.
 
+**Projections of the whole sample (adopted).** The scripts of the review (`calibA.jl`, `calibB.jl`, `calibC.jl`, PR 409,
+with the cloud given its 64 × 64 shape) and `calib407.jl`, chains of 20000 samples, jobs `c2B_*_1227151808` to `_1815`,
+`c2A_1227151816_1477759`, `c2_407_1227151818_1477954`, `cC_1227150759_1462704`. `plateau` in percent, and the coverage of
+mean ± error among the pools that pass ("none" when none passes); before: the first form, from the review.
+
+| series (calibB, 500 pools) | τ | R = 1 before | R = 1 now | R = 4 now | R = 16 now |
+|---|---|---|---|---|---|
+| shift of an 8-point profile | 100 | 98.6 at 0.55 | 0.0 | 97.6 at 0.72 | 96.6 at 0.73 |
+| shift of an 8-point profile | 1000 | | 0.0 | 0.0 | 29.6 at 0.64 |
+| width of an 8-point profile | 100, 1000 | | 0.0, 0.0 | 98.4 at 0.73, 0.0 | 96.6 at 0.73, 29.0 at 0.63 |
+| cloud on 64 × 64 | 100, 1000 | 93.6 at 0.38 (τ = 1000) | 0.0, 0.0 | 0.0, 0.0 | 0.0, 0.0 |
+| denominator alone | 100, 1000 | 59 to 70 at 0.13 to 0.28 | 0.0, 0.0 | 97.8 at 0.66, 0.0 | 97.0 at 0.70, 19.6 at 0.63 |
+| shared transient, profile | 100 | | 0.0 | 14.2 at 0.01 | 0.0 |
+| shared transient, cloud | 100 | 9.6 (R = 16) | 0.0 | 0.0 | 0.0 |
+| shared transient, denominator | 100 | | 0.0 | 3.4 at 0.00 | 0.0 |
+| exchange between neighbours 12, 13 of 16 | 100 | | 89.0 at 0.66 | 96.2 at 0.72 | 97.0 at 0.70 |
+| exchange between neighbours 12, 13 of 16 | 1000 | | 32.2 at 0.35 | 83.8 at 0.60 | 82.0 at 0.69 |
+| exchange between points 1, 2 of 16 | 1000 | | 19.8 at 0.31 | 84.4 at 0.60 | 83.4 at 0.69 |
+| transient, neighbours 12, 13 | 100 | 65 (R = 4) | 68.8 at 0.15 | 60.6 at 0.01 | 0.0 |
+
+| calibA (500 pools) | τ | R | histogram point | ratio point | jackknife f | derivative | binning |
+|---|---|---|---|---|---|---|---|
+| AR(1) | 1, 10 | 1, 4, 16 | 95.8 to 97.6 | 95.8 to 97.6 | 95.4 to 97.4 | 94.4 to 99.0 | 96.2 to 99.8 |
+| AR(1) | 100 | 1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.4 |
+| AR(1) | 100 | 4, 16 | 95.0, 95.4 | 95.0, 95.4 | 95.8, 94.8 | 97.0, 93.8 | 98.0, 97.4 |
+| AR(1) | 1000 | 1, 4, 16 | 0.0, 0.0, 8.6 | 0.0, 0.0, 8.6 | 0.0, 0.0, 8.2 | 0.0, 0.0, 29.2 | 0.0, 0.0, 32.2 |
+| two times (20 % at 30 τ) | 10 | 1 | 25.2 at 0.43 | 25.2 at 0.68 | 25.6 at 0.66 | 51.2 at 0.65 | 82.8 at 0.51 |
+| two times | 100 | 1, 4, 16 | 0.0, 22.6, 64.6 | 0.0, 22.6, 64.6 | 0.0, 25.6, 82.4 | 0.0, 63.6, 86.2 | 0.0, 25.6, 76.8 |
+| two times | 1000 | 1, 4, 16 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 0, 2.0 | 0, 0, 0.6 |
+
+`calib407.jl` (400 pools, histogram point x, derivative, binning of x): null at τ = 10 passes 95.0 to 97.8 % (binning 97.0 to
+99.2), at τ = 100 0 % at R = 1 (binning 0 %) and 96.0, 96.5 % at R = 4, 16; the slow mix at τ = 10, R = 1 75.8 % (binning
+80.5); the shared transient at τ = 100 0 % at R = 1 (4.4 % in the first form, binning 0) and 65.0 % at R = 4 (binning 71.2);
+the transient at τ = 10, R = 1 38.8 % at a coverage of 0.03 (binning 26.2 % at 0.01); stuck chains 0 % at R = 1 (binning 0.5),
+92.8 and 90.5 % at R = 4, 16 (binning 90.8, 81.5), covered 0.64 and 0.61 by the scatter.
+
+Short runs (`calibC.jl`, one chain of n = 8 to 6400 samples, τ = 1 to 30, 1000 runs each): `plateau` 0 % in every row, where the
+first form passed every run of n = 8 at a coverage of 0.07 to 0.46; the binning of the same series passes from n = 400 at τ = 1
+(58 %) and n = 3199 at τ = 3 (99 %). A run needs 200 S samples, 12800 for up to 64 points, before the floor can pass.
+
+What the tables say.
+
+- The R = 1 pass rate is that of the binning, 0 to 0.4 %, for every slow mode of the review except the two exchanges between
+  two points among 16 of unit noise at τ = 1000 (32 and 20 %, coverage 0.31 to 0.35): a mode of two points of opposite sign is
+  orthogonal to the moments and reaches the alternating and signed sums diluted by the noise of all 16 points (14 % of their
+  variance). **Limit**, kept with these numbers; the neighbour exchange passed 87 % before the alternating sum was added.
+- The cloud of four particles on 64 × 64 never passes at 20000 samples per chain, even at R = 16 with τ = 100, where the error
+  is right (0.97 to 1.10 of the truth): S = 4096 leaves 78 read samples in 3.2·10⁵, below the floor. A large histogram needs
+  long runs to be certified; fail closed is the price of reading it whole at a bounded cost.
+- Null pools pass 93.4 to 97.8 % from R = 4 and at τ ≤ 10 with R = 1; the two-timescale series at τ = 10, R = 1 passes 25 %
+  where the binning passes 83 %, and covers 0.43 among them against 0.51: the stricter floor in read samples.
+- **Limits.** The shared transient of the 16-point exchange at τ = 100 passes 61 % at R = 4 (binning of such a series about
+  70 %, the drift test of 4 chains); the transient at τ = 10, R = 1 passes 39 % against 26 % for the binning; the derivative,
+  a covariance, keeps the weaker power of the first table.
+
 Cost: `push!` of a `BinningAccumulator`, cluster node, one job, six alternating rounds (job `b391_1227111810_1000296`): 8.99 ns
 before the first blocks were kept, 9.19 ns with them, 6.34 ns with them and inlined; `measure!` per step of the trap workload
 0.376, 0.378, 0.375 µs and of the contact gas 19.25, 19.24, 19.28 µs. `estimate` of a histogram reads O(k) per point and level
 and O(R) per point for the chains.
+
+## One chain (issue 364)
+
+The energy of hard discs (a = 0.3, N = 24, M = 8, β = 2, L = 7.5), 192 chains of 3·10⁵ samples, pools of consecutive chains
+(job `r364_1227115759_1059657`; truth the scatter of the 192 chain means over √R): one chain reports 0.62 of the true error,
+`plateau` true in 184 runs, coverage 0.49 (0.51 among those that pass), every run above the floor; R = 4, 8, 16 report 0.96,
+0.99, 1.00, coverage 0.67 to 0.83. The slow mode is longer than the blocks of one chain resolve, and neither the slow test nor
+the floor sees it. **Decision.** No change to the tests: one chain cannot measure a mode it does not sample several times, and
+any rule that flagged these chains from their own data would flag null chains of the same length. The `estimate` docstring
+states what one chain certifies, that its own blocks agree, and that an error `plateau` certifies needs R ≥ 4 chains, whose
+scatter sees the mode. **Not adopted:** a stricter floor for one chain (n_eff ≥ 200 holds in every run here, so no floor of
+reasonable size separates them), and refusing `plateau` for R < 4 (it would fail every single-chain null run of a
+well-mixed system, where the test is right).
 
 ## The floor of a pool (issue 390)
 

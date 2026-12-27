@@ -191,20 +191,26 @@ end
         s = pair(23)
         r = Replicas(s, PAIR_MOVES; count)
         thermalise!(r; steps = 2_000, executor)
-        o = (ThermodynamicEnergy(s), WindingNumber(s), ParameterDerivative(s, ThermodynamicEnergy(s)))
+        o = (ThermodynamicEnergy(s), WindingNumber(s), ParameterDerivative(s, ThermodynamicEnergy(s)), Density(s; nbins = 8))
         foreach(steps -> measure!(r, o; steps, executor), calls)
         return o
     end
     for executor in (SerialEx(), ThreadedEx())
         once = calls_of(executor, (6_000,))
-        for calls in ((3_000, 3_000), (2_000, 2_000, 2_000), (1_000, 1_000, 1_000, 3_000))
+        for calls in ((3_000, 3_000), (2_000, 2_000, 2_000), (1_000, 1_000, 1_000, 3_000), ntuple(_ -> 150, 40))
             many = calls_of(executor, calls)
             @test sample_count(many[1]) == sample_count(once[1]) == 4 * 600
             @test isequal(estimate(many[1]), estimate(once[1]))
             @test replica_error(many[1]) === replica_error(once[1])
             @test isequal(estimate(many[2]), estimate(once[2]))
-            # a histogram and a jackknife hold one chain per replica too, whatever the calls
-            @test distribution(many[2]).chains == estimate(many[3]).chains == 4
+            # a histogram goes on with the blocks of each chain and reads the same samples of it, however short the
+            # calls: its points agree up to the order of the additions, and its diagnostics are those of one call
+            for (h, h1) in ((distribution(many[4]), distribution(once[4])), (estimate(many[3]), estimate(once[3])))
+                @test h.mean ≈ h1.mean rtol = 1.0e-12
+                @test h.error ≈ h1.error rtol = 1.0e-10
+                @test h.slow_excess ≈ h1.slow_excess rtol = 1.0e-10
+                @test h.chains == h1.chains == 4 && h.plateau == h1.plateau
+            end
         end
         e = estimate(once[1])
         # the pool holds four chains however the calls were made: a pool of the same four chains made apart
