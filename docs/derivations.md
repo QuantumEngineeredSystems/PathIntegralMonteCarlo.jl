@@ -2560,24 +2560,36 @@ The scores of the P points with fluctuations of one histogram (or the elements o
 combine as √(z_max² - 2 ln P), the bound used for the short levels of the drift test.
 
 What the blocks cannot give, the drift test of each chain and a floor of effective samples, is
-read from ten scalar series, the projections y_t^{(q)} = Σ_k w_k^{(q)} a_{tk} (and Σ_j b_{tj} for the
+read from thirteen scalar series, the projections y_t^{(q)} = Σ_k w_k^{(q)} a_{tk} (and Σ_j b_{tj} for the
 denominators) of every S-th sample t of each chain, S = 64⌈P/64⌉, with the weights of point k at
 the grid position (i₁, i₂, i₃) of the histogram's shape: 1; the centred coordinate
 u_d = (i_d - (n_d + 1)/2)/n_d of each axis; v_d = u_d² - (n_d² - 1)/(12 n_d²), whose mean over the
-axis is zero; the alternating sign (-1)^(i₁ + i₂ + i₃); and a pseudo-random sign s_k. Each is linear in the sample, so a stationary
+axis is zero; the mixed moment u_d u_e of each pair of axes, whose mean over the grid is zero; the
+alternating sign (-1)^(i₁ + i₂ + i₃); and a pseudo-random sign s_k. Each is linear in the sample, so a stationary
 histogram gives stationary projections with every chain whole, and the tests of a scalar (drift
 test, scatter against the chains' own blocks, slow levels, floor on the effective samples of its
 blocked error) apply to each unchanged. A slow change Δ of the histogram moves projection q by
 Σ_k w_k^{(q)} Δ_k. The weights 1, u and v are the first three moments of a profile: a change of its
 total weight, a shift of its centre (Σ_k u_k Δ_k = N δx/n for N counts shifted by δx bins) and a
 change of its width move them by the full amount, wherever the profile lies and whatever its
-symmetry, where a combination of a few fixed points sees a change only at those points. The sum of
+symmetry, where a combination of a few fixed points sees a change only at those points. The mixed
+moments complete the second order: a tilt of an anisotropic profile, which turns its principal axes
+at fixed width along every axis of the grid, moves u₁u₂ by the full amount and no other moment. The sum of
 the denominators sees a drift of the normalisation that leaves the numerators alone. The
 alternating sum sees a change of opposite sign on neighbouring points, which the moments, smooth
 over the grid, do not. The signed sum sees a change orthogonal to the low moments with a weight of
-size ‖Δ‖₂, against noise of size ‖σ‖₂ over all points. A projection whose blocked error is below 10⁻¹⁰ of its mean does not
-fluctuate (a total weight fixed by construction, or an axis of one point) and tells nothing; it is
-left out. The scores of the projections that fluctuate combine as those of the points, and every
+size ‖Δ‖₂, against noise of size ‖σ‖₂ over all points. A change beyond second order at fixed lower
+moments (a Gaussian profile flattening towards a Thomas-Fermi one of the same width, the peaks of a
+pair correlation sharpening at fixed first and second moments) moves only the two signed sums, so
+one chain sees it diluted by the noise of every point; the scatter of R ≥ 4 chains, tested point by
+point, sees it at its own size. A projection that is constant in exact arithmetic varies by its
+rounding only: a sum of P terms rounds by at most (P - 1) ε Σ_k |w_k a_{tk}| (ε the spacing of
+Float64 at 1), which for terms of one sign is (P - 1) ε |y_t|. A projection whose blocked error is
+below P ε times the root mean square of its samples does not fluctuate (a total weight fixed by
+construction, or an axis of one point) and tells nothing; it is left out. The bound is set by rounding,
+not by a fraction of the mean: a projection that fluctuates by δ about a mean m ≫ δ is kept once
+its error exceeds P ε |m|, 2 × 10⁻¹⁶ P of the mean. When a point fluctuates and no projection
+does, nothing tests the chains, and the histogram fails. The scores of the projections that fluctuate combine as those of the points, and every
 one of them must meet the floor.
 The writers of the points add the read sample to a spare column of the blocks, `end_sample!`
 reads its projections from there, exact sums of that sample alone, and moves it to the block being

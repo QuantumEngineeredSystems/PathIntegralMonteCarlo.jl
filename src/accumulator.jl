@@ -907,10 +907,13 @@ const MAX_POINTS = 10^6
 # from every `projection_stride`-th sample of each chain. The weights of point k at the grid position (i₁, i₂, i₃) of the
 # histogram's shape (n₁, n₂, n₃) are 1 for the numerators and, separately, for the denominators; the centred coordinate
 # u_d = (i_d - (n_d + 1)/2)/n_d of every axis; v_d = u_d² - (n_d² - 1)/(12 n_d²), the centred second moment; the
-# alternating sign (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; and a pseudo-random sign s_k, the top bit
+# alternating sign (-1)^(i₁ + i₂ + i₃), opposite on neighbours along every axis; a pseudo-random sign s_k, the top bit
 # of the SplitMix64 finalizer of k, which is not alternating on any run of consecutive points (the parity of the bits of
-# a single product k·C is, on the first eight). An axis of length 1 has no moments, and its two projections are not read.
-const NPROJECTIONS = 10
+# a single product k·C is, on the first eight); and the mixed moments u₁u₂, u₁u₃, u₂u₃ of the pairs of axes, which see a
+# tilt of the shape at fixed moments along each axis. An axis of length 1 has no moments, and its two projections and
+# the mixed ones of the pairs it is in are not read. In the order of `project_sample!`: total, weight, signed, m₁, q₁, m₂,
+# q₂, m₃, q₃, alternating, m₁₂, m₁₃, m₂₃.
+const NPROJECTIONS = 13
 # The stride grows with the points, so that reading a sample costs a bounded time per sample whatever the shape.
 const PROJECTION_STRIDE = 64
 const PROJECTION_POINTS = 64
@@ -956,15 +959,20 @@ from where that chain stopped, and [`pool!`](@ref PathIntegralMonteCarlo.pool!) 
 that hold a chain of the same stream. The samples added by hand belong to the stream `stream`, 0 unless
 given.
 
-Every `S`-th sample of each chain, `S = 64⌈npoints/64⌉`, is also read whole, and ten weighted sums
-of it, its projections, are pushed to a [`BinningAccumulator`](@ref) each: the sum of the numerators,
-the sum of the denominators, the centred first and second moments of the numerators along each axis of
-the shape, a sum with signs alternating between neighbouring points, and a sum with a pseudo-random sign
-per point. They are scalar series that a change of the
-total weight, the position, the width or any other part of the shape moves, with the blocking and
-chain analysis of a scalar, from which `estimate` reads the drift test of the chains and the floor of
-effective samples (see `estimate`). Reading a sample costs a pass over the points per `S` samples, and a scan of
-them when no numerator was added to it.
+Every `S`-th sample of each chain, `S = 64⌈npoints/64⌉`, is also read whole, and thirteen weighted
+sums of it, its projections, are pushed to a [`BinningAccumulator`](@ref) each: the sum of the
+numerators, the sum of the denominators, the centred first and second moments of the numerators along
+each axis of the shape, the mixed second moment of each pair of axes, a sum with signs alternating
+between neighbouring points, and a sum with a pseudo-random sign per point. They are scalar series,
+with the blocking and chain analysis of a scalar, from which `estimate` reads the drift test of the
+chains and the floor of effective samples (see `estimate`). A slow change of the total weight, of the
+position, of the width or of the tilt of the shape moves one of them in full. A slow change beyond
+second order at fixed lower moments, such as a Gaussian profile flattening towards a Thomas-Fermi one
+of the same width, or the peaks of a pair correlation sharpening at fixed first and second moments,
+moves only the two signed sums, which add the noise of every point to it, so one chain does not
+certify it: measure at least four chains, whose scatter `estimate` tests point by
+point. Reading a sample costs a pass over the points per `S` samples, and a scan of them when no
+numerator was added to it.
 """
 struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}, V <: AbstractArray{Float64}, B <: BinningAccumulator}
     # npoints × (NBLOCKS + 1): numerator sums of each block, and in column SPARE_COLUMN the sample being read
@@ -1162,6 +1170,7 @@ end
     l, n1, n2 = st[HIST_COMPLETE] + 1, st[HIST_N1], st[HIST_N2]
     n3 = size(A, 1) ÷ (n1 * n2)
     total, signed, alternating, m1, q1, m2, q2, m3, q3 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    m12, m13, m23 = 0.0, 0.0, 0.0
     (c1, r1, s1), (c2, r2, s2), (c3, r3, s3) = axis_weights(n1), axis_weights(n2), axis_weights(n3)
     # A sample whose column is zero, one to which no numerator was added, has zero numerator projections: the sums over
     # its points, which would add zeros to the block, are not taken. A scan for a nonzero point stops at the first, and
@@ -1169,7 +1178,7 @@ end
     if !all(iszero, view(A, :, SPARE_COLUMN))
         k = 0
         for i3 in 1:n3
-            plane = 0.0
+            plane, pm1, pm2 = 0.0, 0.0, 0.0
             for i2 in 1:n2
                 row, rm, rq = 0.0, 0.0, 0.0
                 for i1 in 1:n1
@@ -1186,14 +1195,19 @@ end
                 end
                 m1 += rm
                 q1 += rq
+                pm1 += rm
                 u = (i2 - c2) * r2
                 m2 += u * row
                 q2 += (u * u - s2) * row
+                m12 += u * rm
+                pm2 += u * row
                 plane += row
             end
             u = (i3 - c3) * r3
             m3 += u * plane
             q3 += (u * u - s3) * plane
+            m13 += u * pm1
+            m23 += u * pm2
             total += plane
         end
     end
@@ -1204,7 +1218,7 @@ end
         B[j, SPARE_COLUMN] = 0.0
         weight += b
     end
-    # an axis of one point has no moments: its projections stay without samples
+    # an axis of one point has no moments: its projections, and the mixed ones of the pairs it is in, stay without samples
     p = acc.projections
     push!(p[1], total)
     push!(p[2], weight)
@@ -1213,6 +1227,9 @@ end
     n1 > 1 && (push!(p[4], m1); push!(p[5], q1))
     n2 > 1 && (push!(p[6], m2); push!(p[7], q2))
     n3 > 1 && (push!(p[8], m3); push!(p[9], q3))
+    n1 > 1 && n2 > 1 && push!(p[11], m12)
+    n1 > 1 && n3 > 1 && push!(p[12], m13)
+    n2 > 1 && n3 > 1 && push!(p[13], m23)
     return nothing
 end
 
@@ -1437,11 +1454,13 @@ have as many as blocks whatever R). The largest score z of a point over the P po
 fluctuations is reduced to √(z² - 2 ln P) (at least 0), a Bonferroni bound over the points, which
 share configurations and are positively dependent.
 
-The ten projections of the histogram (see [`HistogramAccumulator`](@ref)) are scalar series of every
+The thirteen projections of the histogram (see [`HistogramAccumulator`](@ref)) are scalar series of every
 `S`-th sample of each chain, the chains whole however many calls measured them, and their `estimate`s add
 what the blocks cannot give: the drift test of the first blocks of each chain at every level, the scatter
 of the chain means against the chains' own blocks, and the slow levels of the samples, below the block
-length. A projection whose error is below 10⁻¹⁰ of its mean does not fluctuate and is left out.
+length. A projection whose error is below `npoints` ε times the root mean square of its samples (ε the
+spacing of `Float64` at 1), the rounding of its sums, does not fluctuate and is left out; when a point fluctuates but no projection
+does, nothing tests the chains and `plateau` is false.
 `slow_excess` is the larger of the reduced score of the points and the score of the projections that
 fluctuate, reduced over them as over the points; `chains` is the largest of their drift tests, R when
 one read the chains, and 0 otherwise. `plateau` holds when no point fluctuates, so that the histogram
@@ -1489,10 +1508,11 @@ end
 # a jackknifed function) whose largest score is `z` over the `tested` components with fluctuations, read from the histograms
 # `accs`. Their projections that fluctuate add the tests of a scalar: the drift test of the chains, the scatter against
 # their blocks and the slow levels (`tested` of the projection), combined over the projections as the components are, and
-# the floor of effective samples of the blocked error, which every one of them must meet. A projection that does not
-# fluctuate is uninformative and left out; when no component fluctuates, the estimate is exact, its error zero, and it
-# passes. Fewer than two read samples in a histogram tell nothing, and the estimate fails. `chains` is the largest of the
-# drift tests of the projections, as for a scalar.
+# the floor of effective samples of the blocked error, which every one of them must meet. A projection whose error is
+# within the rounding of its sums (`rounding`) does not fluctuate and is left out. When no component fluctuates, the
+# estimate is exact, its error zero, and it passes; when some component fluctuates but no projection does, nothing tests
+# the chains, and it fails. Fewer than two read samples in a histogram tell nothing, and the estimate fails. `chains` is
+# the largest of the drift tests of the projections, as for a scalar.
 function scores(z::Float64, tested::Int, accs::Tuple)
     pz, chains, floor, informative, data = 0.0, 0, true, 0, true
     for acc in accs
@@ -1500,18 +1520,28 @@ function scores(z::Float64, tested::Int, accs::Tuple)
     end
     for acc in accs, p in acc.projections
         length(p) > 1 || continue
-        total, t = binning_tests(p)
-        t.error > RELATIVE_NOISE * abs(total / length(p)) || continue
+        _, t = binning_tests(p)
+        t.error > rounding(p, size(acc.numerators, 1)) || continue
         pz, chains = max(pz, t.slow_excess), max(chains, t.chains)
         floor &= t.blocked_samples >= MIN_EFFECTIVE_SAMPLES
         informative += 1
     end
     slow_excess = max(tested > 0 ? combined_score(z, tested) : 0.0, informative > 0 ? combined_score(pz, informative) : 0.0)
-    return (; slow_excess, chains, plateau = data && (tested == 0 || (floor && slow_excess <= MAX_EXCESS)))
+    return (; slow_excess, chains, plateau = data && (tested == 0 || (informative > 0 && floor && slow_excess <= MAX_EXCESS)))
 end
 
-# The error of a projection, relative to its mean, below which it is rounding and the projection does not fluctuate.
-const RELATIVE_NOISE = 1.0e-10
+# The rounding of the error of a projection `p` of `npoints` points: a sum of P terms rounds by at most (P - 1) ulps of the
+# sum of their magnitudes, so a projection that is constant in exact arithmetic varies by less than P ε times the root mean
+# square x_rms of its samples when its terms share a sign, and so does the mean of any number of them. The scale is that of
+# the samples, not of their mean, so that a projection fluctuating about a large mean is kept: its error exceeds the bound
+# as soon as it exceeds P ε x_rms. For a projection whose terms cancel the bound is lower than its rounding, which can then
+# count as a fluctuation; that adds a test, it never removes one.
+function rounding(p::BinningAccumulator, npoints::Int)
+    c = pooled_levels(p)
+    n = c.counts[1]
+    μ = c.deviations[1] / n
+    return npoints * eps(Float64) * sqrt((c.shift + μ)^2 + max(c.squares[1] / n - μ^2, 0.0))
+end
 
 # The number of chains of `acc` that hold samples.
 function held_chains(acc::HistogramAccumulator)

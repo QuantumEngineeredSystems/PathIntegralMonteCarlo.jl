@@ -171,6 +171,36 @@ end
     for v in ([-48, -61, -19, -7, 18, 13, 49, 55] ./ 61, [-168, 323, -139, 77, -198, 205, -191, 91] ./ 323)
         @test !any(seed -> estimate(moded(v, seed, 20_000)).plateau, 1:4)
     end
+    # a slow tilt on a 4 × 4 grid that only the mixed moment of the two axes sees (orthogonal to the total, the moments
+    # along each axis and both signed sums): one chain of τ = 300 fails its floor
+    tilted = [2, 1, -1, -2, 1, 0, 0, -1, -1, 0, 0, 1, -2, -1, 1, 2] ./ 2
+    function tilting(stream; τ = 300.0)
+        h, rng = HistogramAccumulator((4, 4); stream), Xoshiro(stream)
+        a, x = 1 - 1 / τ, randn(rng)
+        for t in 1:20_000
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            foreach(i -> add_numerator!(h, i, 1.0 + randn(rng) + 0.5 * x * tilted[i]), 1:16)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    @test !any(seed -> estimate(tilting(seed)).plateau, 1:4)
+    # one point fluctuating about a large mean, an AR(1) series of τ = 100 on 10¹²: its projections are kept by the
+    # rounding of their sums, not dropped as a fraction of the mean, so the floor fails as it does without the offset
+    function offset_series(offset, stream)
+        h, rng = HistogramAccumulator(1; stream), Xoshiro(stream)
+        a, x = 1 - 1 / 100, randn(rng)
+        for t in 1:20_000
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            add_numerator!(h, 1, offset + x)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    far, near = estimate(offset_series(1.0e12, 60)), estimate(offset_series(0.0, 60))
+    @test !far.plateau && !near.plateau && isapprox(far.slow_excess, near.slow_excess; rtol = 1.0e-2)
     # eight chains stuck at offsets of 12 standard errors along a direction that every projection is blind to: the F test of
     # the scatter of the point means fails, where the blocks, added across the chains, and the drift tests see nothing
     w = [0, -1, 2, 0, -2, 1, 0, 0]
@@ -185,6 +215,16 @@ end
     end
     apart = estimate(foldl(pool!, [along(50 + c, 0.1 * (c % 3 - 1)) for c in 2:8]; init = along(51, 0.0)))
     @test apart.chains == 8 && apart.slow_excess > 2.5 && !apart.plateau
+    # points that move along w alone, by whole numbers, so that every projection is exactly zero: they fluctuate, nothing
+    # tests the chains, and the estimate fails however the points score
+    blind, rng = HistogramAccumulator(8), Xoshiro(70)
+    for t in 1:20_000
+        x = Float64(rand(rng, -3:3))
+        foreach(i -> add_numerator!(blind, i, x * w[i]), 1:8)
+        add_denominator!(blind, 1, 1.0)
+        end_sample!(blind)
+    end
+    @test maximum(estimate(blind).error) > 0 && !estimate(blind).plateau
     # probabilities normalised in every sample: their sum is 1 to rounding, a projection that does not fluctuate and is
     # left out; scored, its rounding gives these two pools an infinite score
     function normalised(stream)
