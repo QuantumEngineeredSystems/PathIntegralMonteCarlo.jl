@@ -4,6 +4,8 @@
 using PathIntegralMonteCarlo, Test
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "transfer_matrix.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "hard_rods.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 
 # -∂E/∂β β² at fixed M for an exact energy E(β), by a central difference
@@ -21,16 +23,42 @@ pressure_from(lnz, β, L, d; h = 0.01) = (lnz(L + h) - lnz(L - h)) / 2h / (β * 
     @test_throws ArgumentError Pressure(trap)
     lattice = System(OpticalLattice(4.0, lattice_angles(1); scale = 0.5); N = 2, M = 4, β = 1.0, L = 4.0, seed = 1)
     @test_throws ArgumentError Pressure(lattice)
-    # exact pair propagators, which the estimators do not cover
+    # exact pair propagators: supported (except tables with outer jump or moving core for Pressure)
     rods = System(NoPotential(), HardRodInteraction(0.2); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, seed = 1)
-    @test_throws "not supported for exact pair propagators" Pressure(rods)
-    @test_throws ArgumentError SpecificHeat(rods)
-    contact = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 1)
-    @test_throws ArgumentError Pressure(contact)
-    @test_throws ArgumentError SpecificHeat(contact)
+    @test Pressure(rods) isa Pressure
+    @test SpecificHeat(rods) isa SpecificHeat
+    ll = System(NoPotential(), LiebLinigerInteraction(2.0); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, seed = 1)
+    @test Pressure(ll) isa Pressure
+    @test SpecificHeat(ll) isa SpecificHeat
+    isq = System(NoPotential(), InverseSquareInteraction(1.0); N = 2, M = 8, β = 1.0, L = 4.0, dim = 2, seed = 1)
+    @test Pressure(isq) isa Pressure
+    @test SpecificHeat(isq) isa SpecificHeat
+    contact_cut = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 1)
+    @test_throws "has a discontinuity" Pressure(contact_cut)
+    @test SpecificHeat(contact_cut) isa SpecificHeat
+    contact_smooth = System(NoPotential(), ContactInteraction(1.0; rmax = 2.5, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 1)
+    @test Pressure(contact_smooth) isa Pressure
+    @test SpecificHeat(contact_smooth) isa SpecificHeat
+    contact_core = System(NoPotential(), ContactInteraction(2.0; rmax = 2.4, ngrid = 8); N = 2, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 1)
+    @test_throws "moves its hard core" Pressure(contact_core)
+    @test SpecificHeat(contact_core) isa SpecificHeat
+    # Ewald interactions: Coulomb and coreless dipoles support both; hard-core dipoles refuse Pressure (core jump)
     ewald = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
-    @test_throws ArgumentError Pressure(ewald)
-    @test_throws ArgumentError SpecificHeat(ewald)
+    @test Pressure(ewald) isa Pressure
+    @test SpecificHeat(ewald) isa SpecificHeat
+    dip_core = System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    @test_throws "not supported for anisotropic interaction" Pressure(dip_core)
+    @test SpecificHeat(dip_core) isa SpecificHeat
+    dip_ti = System(NoPotential(), EwaldDipolarInteraction(0.5; tol = 1.0e-4); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, action = TakahashiImada(), seed = 1)
+    @test Pressure(dip_ti) isa Pressure
+    @test SpecificHeat(dip_ti) isa SpecificHeat
+    # InteractionSum inherits Pressure and SpecificHeat by composition
+    sum_ewald = System(NoPotential(), InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3)); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, action = Chin(; α = 0.25), seed = 1)
+    @test Pressure(sum_ewald) isa Pressure
+    @test SpecificHeat(sum_ewald) isa SpecificHeat
+    sum_exact = System(NoPotential(), InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0.3)); N = 2, M = 6, β = 1.0, L = 6.0, dim = 1, seed = 1)
+    @test Pressure(sum_exact) isa Pressure
+    @test SpecificHeat(sum_exact) isa SpecificHeat
     # a primitive pair potential cut off with a jump has no pair gradient: its volume derivative has a boundary term
     cut = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, L = 8.0, dim = 3, λ = 6.0596, seed = 1)
     @test_throws ArgumentError Pressure(cut)
@@ -136,4 +164,61 @@ end
     @test PrimitivePairInteraction(Vz; rmax = 0.9, cutoff = CutoffMode.ShiftedForce) isa PrimitivePairInteraction
     # at the end of the table the cut is continuous
     @test PrimitivePairInteraction(V; rmax = 0.6, cutoff = CutoffMode.ShiftedForce) isa PrimitivePairInteraction
+end
+
+@testset "Pressure and SpecificHeat: two hard rods on a ring (exact propagator)" begin
+    a, M, β, L, λ = 0.4, 6, 1.0, 5.2, 0.5
+    s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, L, λ, dim = 1, seed = 41)
+    moves = worm_moves(s)
+    p, c = sample!(s, moves, (Pressure(s), SpecificHeat(s)); steps = 250_000)
+    exact_p = pressure_from(l -> log(hard_rod_pair(a, β, l; λ).Z), β, L, 1)
+    exact_c = heat_capacity(b -> hard_rod_pair(a, b, L; λ).energy, β, M)
+    ep, ec = estimate(p), estimate(c)
+    @info "hard rods on a ring" exact_p ep pull_p = (ep.mean - exact_p) / ep.error exact_c ec pull_c = (ec.mean - exact_c) / ec.error
+    @test agrees(ep, exact_p)
+    @test agrees(ec, exact_c)
+end
+
+@testset "SpecificHeat: two Lieb-Liniger bosons in a trap (exact propagator)" begin
+    g, M, β = 2.0, 4, 1.0
+    s = System(HarmonicTrap(1.0), LiebLinigerInteraction(g); N = 2, M, β, L = 24.0, dim = 1, seed = 42, initial_extent = 1.5)
+    c, = sample!(s, (Displace(0.5), Reshape(3), Permute(2)), (SpecificHeat(s),); steps = 200_000)
+    exact = heat_capacity(b -> trapped_pair(g, b, M; n = 81, X = 7.0, bosons = true).energy, β, M)
+    ec = estimate(c)
+    @info "Lieb-Liniger trapped pair specific heat" exact ec pull = (ec.mean - exact) / ec.error
+    @test agrees(ec, exact)
+end
+
+# Short-distance order composition for InteractionSum (issue #422): a user pair potential whose
+# repulsive divergence strictly beats -2D/r³ (e.g. r⁻¹²) or a hard core bounds coreless dipoles.
+struct RepulsivePowerPotential <: PathIntegralMonteCarlo.AbstractPairPotential
+    c::Float64
+    p::Float64
+end
+PathIntegralMonteCarlo.pair_potential(V::RepulsivePowerPotential, r::Float64) = r == 0.0 ? Inf : V.c / r^V.p
+PathIntegralMonteCarlo.has_gradient(::RepulsivePowerPotential) = true
+PathIntegralMonteCarlo.pair_potential_derivative(V::RepulsivePowerPotential, r::Float64) = -V.p * V.c / r^(V.p + 1)
+PathIntegralMonteCarlo.repulsion_order(V::RepulsivePowerPotential) = V.p
+
+@testset "InteractionSum: has_unbounded_attraction short-distance orders (#422)" begin
+    dip = EwaldDipolarInteraction(0.5; tol = 1.0e-4)
+    r12 = PrimitivePairInteraction(RepulsivePowerPotential(1.0e-3, 12.0); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
+    r3 = PrimitivePairInteraction(RepulsivePowerPotential(1.0e-3, 3.0); rmax = 2.5)
+    coul = EwaldCoulombInteraction(1.0; tol = 1.0e-4)
+    hc = PairPotentialInteraction(HardCorePotential(0.3); rmax = 2.0, ngrid = 8, nangle = 4, nsquare = 2)
+    # r⁻¹² strictly dominates -2D/r³: bounded on a slice without a force term
+    sum_r12 = InteractionSum(dip, r12)
+    @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_r12, 3, 0.2, 0.5, 6.0))
+    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1) isa System
+    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Chin(; α = 0.0), seed = 1) isa System
+    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Chin(; α = 1.0), seed = 1) isa System
+    # A hard core excludes r → 0 completely and bounds coreless dipoles
+    sum_hc = InteractionSum(dip, hc)
+    @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_hc, 3, 0.2, 0.5, 6.0))
+    @test System(NoPotential(), sum_hc; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1) isa System
+    # r⁻³ (equal power), Coulomb r⁻¹ (weaker power), and ScaledInteraction(r12, 0) do not bound -2D/r³
+    for bad in (InteractionSum(dip, r3), InteractionSum(dip, coul), InteractionSum(dip, ScaledInteraction(r12, 0.0)))
+        @test PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(bad, 3, 0.2, 0.5, 6.0))
+        @test_throws "has_unbounded_attraction" System(NoPotential(), bad; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1)
+    end
 end

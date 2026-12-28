@@ -19,7 +19,7 @@
 # error ε |ln W| / h stays below 10⁻⁸ in absolute value.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, Centre, copy_configuration!, observable_sample_and_derivative,
-    action_parameter_derivative, prepare_interaction, torus_log_propagator
+    action_parameter_derivative, prepare_interaction, torus_log_propagator, observe!, interaction_terms
 
 const DERIVATIVE_STEP = 5.0e-3
 const SCALE_STEP = 2.0e-5
@@ -31,6 +31,11 @@ function richardson(f, x, h)
     return (4 * D(h / 2) - D(h)) / 3
 end
 
+# Only Ewald interactions depend on the box side L in `prepare_interaction`.
+needs_box(U) = U isa EwaldCoulombInteraction || U isa EwaldDipolarInteraction ||
+    (U isa ScaledInteraction && needs_box(U.interaction)) ||
+    (U isa InteractionSum && any(needs_box, interaction_terms(U)))
+
 """
 The numbers of a system that the check needs and that the public API does not return: the
 dimension, the box side, the kinetic scale λ, and whether the ensemble is grand canonical.
@@ -40,7 +45,9 @@ struct Setting
     L::Float64
     λ::Float64
     grand::Bool
+    action::Any
 end
+Setting(dim::Int, L::Float64, λ::Float64, grand::Bool) = Setting(dim, L, λ, grand, Primitive())
 
 """
 The derivatives of `ln W` of the configuration of `s` under the external potential `V` and the
@@ -49,7 +56,7 @@ interaction `U` as the user gave it (not prepared), each computed on first use a
 fixed and `D(CentroidScaling)` of the centroid flow. The chemical potential term is left out, so that
 the τ derivative is that of the energy.
 """
-@enum Flow TimeStep Scaling CentroidScaling
+@enum Flow TimeStep SecondTimeStep Scaling CellScaling CentroidScaling
 
 struct Derivatives{S <: System, P, I}
     s::S
@@ -65,14 +72,30 @@ Derivatives(s::System, set::Setting, V, U, key, prepared) = Derivatives(s, set, 
 # the interaction prepared at τ and L once, so that the tables of one τ are shared by every cell
 function weight(D::Derivatives; τ = timestep(D.s), scale = 1.0, scale_cell = false, about = Centre.Origin, μ = 0.0, sector_weight = NaN, largest_gap = nothing)
     L = scale_cell ? scale * D.set.L : D.set.L
-    U = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L), D.prepared, (D.key, Float64(τ), L))
+    Lkey = needs_box(D.U) ? Float64(L) : 0.0
+    U = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L), D.prepared, (D.key, Float64(τ), Lkey))
     return log_weight(D.s; τ, scale, scale_cell, about, V = D.V, U, μ = D.set.grand ? μ : 0.0, sector_weight, (largest_gap === nothing ? (;) : (; largest_gap))...)
+end
+
+# Thermodynamic energy E(X; τ) = -(1/M) ∂_τ ln W on the configuration of D.s at time step τ,
+# reusing the prepared tables cached in D.prepared by D(TimeStep). Differentiating E(X; τ) in τ
+# checks ∂²_τ ln W = -M ∂_τ E with O(ε/h) rounding instead of the O(ε/h²) amplification of a
+# second difference of log_weight (which hits partial-wave cancellation in Aziz tables).
+function energy_at(D::Derivatives, τ::Float64)
+    Lkey = needs_box(D.U) ? Float64(D.set.L) : 0.0
+    U = get!(() -> prepare_interaction(D.U, D.set.dim, τ, D.set.λ, D.set.L), D.prepared, (D.key, τ, Lkey))
+    M = nslices(D.s)
+    s_t = System(D.V, U; N = nparticles(D.s), M, β = M * τ, L = D.set.L, dim = D.set.dim, λ = D.set.λ, action = D.set.action, seed = 1)
+    copy_configuration!(s_t, D.s)
+    return sample(ThermodynamicEnergy(s_t), s_t)
 end
 
 function (D::Derivatives)(flow::Flow)
     return get!(D.memo, flow) do
         flow == TimeStep && return richardson(t -> weight(D; τ = t), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
+        flow == SecondTimeStep && return -nslices(D.s) * richardson(t -> energy_at(D, t), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
         flow == Scaling && return richardson(x -> weight(D; scale = x), 1.0, SCALE_STEP)
+        flow == CellScaling && return richardson(x -> weight(D; scale = x, scale_cell = true), 1.0, SCALE_STEP)
         return richardson(x -> weight(D; scale = x, about = Centre.Centroids), 1.0, SCALE_STEP)
     end
 end
@@ -94,8 +117,18 @@ function cycle_count(s::System)
     return K
 end
 
-# The per-configuration sample of an estimator, through the public sample accessor
+# The per-configuration sample of an estimator, through the public API.
 sample(obs, s) = first(observable_sample_and_derivative(obs, s, Parameter.ChemicalPotential))
+function sample(obs::Pressure, s)
+    observe!(obs, s)
+    observe!(obs, s)
+    return estimate(obs).mean
+end
+function sample(obs::SpecificHeat, s)
+    observe!(obs, s)
+    observe!(obs, s)
+    return estimate(obs).mean
+end
 
 # The links of the cycles of `s`, each as the beads (p, j) in the order of the links, and the mean and the variance of
 # every coordinate of the unwrapped link Δ + nL over the images n, weighted by exp(-(Δ + nL)²/4λτ), summed here
@@ -203,5 +236,24 @@ const ESTIMATORS = (
     (
         name = "CentroidVirialEnergy", make = s -> CentroidVirialEnergy(s),
         reference = centroid_reference,
+    ),
+    (
+        name = "Pressure", make = s -> Pressure(s),
+        reference = function (D, s)
+            n, M, τ, d, L = nparticles(s), nslices(s), timestep(s), D.set.dim, D.set.L
+            β = M * τ
+            denom = d * β * L^d
+            ds = D(CellScaling)
+            return ((d * n * M + ds) / denom, (d * n * M + abs(ds)) / denom)
+        end,
+    ),
+    (
+        # On two identical copies of one configuration, estimate(SpecificHeat).mean = -β² ∂_β ε = τ² ∂²_τ ln W.
+        name = "SpecificHeat", make = s -> SpecificHeat(s),
+        reference = function (D, s)
+            τ = timestep(s)
+            d2 = D(SecondTimeStep)
+            return (τ^2 * d2, τ^2 * abs(d2) + abs(D(TimeStep)) * τ)
+        end,
     ),
 )

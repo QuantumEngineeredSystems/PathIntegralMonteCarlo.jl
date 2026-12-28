@@ -76,6 +76,7 @@ function prepare_interaction(U::InverseSquarePropagator, dim::Int, ::Float64, λ
 end
 
 is_exact_propagator(::InverseSquarePropagator) = true
+has_pair_action_second_derivative(::InverseSquarePropagator) = true
 has_virial(::InverseSquarePropagator) = true
 has_pair_action_virial(::InverseSquarePropagator) = true
 has_pair_action_gradients(::InverseSquarePropagator) = true
@@ -83,6 +84,9 @@ has_pair_action_gradients(::InverseSquarePropagator) = true
 # function of τ/a², so the scaling and the τ derivative cancel and the link virial vanishes
 # (ADR 0072).
 pair_action_virial(::InverseSquarePropagator, rr, rr′, dd, τ, λ) = 0.0
+# Scaling derivative ∂_α u(αr, αr′, αd; τ)|_{α=1} = -2τ ∂_τ u by homogeneity (avoids the angular derivative).
+@inline pair_action_scaling(U::InverseSquarePropagator, rr, rr′, dd, τ, λ) =
+    -2 * τ * pair_action_derivative(U, rr, rr′, dd, τ, λ)
 
 # Chebyshev coefficients of 1/Γ(1 + x) on [0, 1] in t = 2x - 1, the first one halved,
 # computed in 512-bit arithmetic; the omitted terms are below 10⁻¹⁹.
@@ -157,6 +161,34 @@ series in 512-bit arithmetic for 0 ≤ ν ≤ 70 and 10⁻⁴ ≤ z ≤ 10⁴, t
     z > MILLER_LIMIT && return hankel_besseli(ν, z)
     z < SERIES_LIMIT && return power_series_besseli(ν, z)
     return miller_besseli(ν, z)
+end
+
+# (Ĩ, s, c) where Ĩ = e⁻ᶻ I_ν(z), s = z φ′/√z and c = z² φ″/√z for φ = √z Ĩ (docs/derivations.md §35).
+# From the modified Bessel equation z² φ″ + 2z² φ′ - (ν² - 1/4) φ = 0, c = (ν² - 1/4) Ĩ - 2z s;
+# in Hankel's asymptotic region (z > MILLER_LIMIT) c is summed term by term to avoid cancellation.
+@inline function scaled_besseli_derivatives(ν::Float64, z::Float64)
+    if ν < DEBYE_ONSET && z > MILLER_LIMIT
+        return hankel_besseli_derivatives(ν, z)
+    end
+    I, slope = scaled_besseli_slope(ν, z)
+    return I, slope, (ν * ν - 0.25) * I - 2 * z * slope
+end
+
+@inline function hankel_besseli_derivatives(ν::Float64, z::Float64)
+    μ = 4ν^2
+    term, series, slope, curv = 1.0, 1.0, 0.0, 0.0
+    for k in 1:500
+        next = -term * (μ - (2k - 1)^2) / (8k * z)
+        past = k > ν + 1
+        past && abs(next) > abs(term) && break
+        term = next
+        series += term
+        slope -= k * term
+        curv += k * (k + 1) * term
+        past && abs(term) < 1.0e-17 * abs(series) && break
+    end
+    scale = sqrt(2π * z)
+    return series / scale, slope / scale, curv / scale
 end
 
 # The first two terms of the power series, e⁻ᶻ (z/2)^ν/Γ(1 + ν) [1 + (z/2)²/(ν + 1)], for
@@ -397,6 +429,56 @@ function pair_action_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, �
     0 < F <= 1 || return 0.0
     z, _ = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
     return -(z / τ) * dF / F
+end
+
+# (F, z F_z, z² F_{zz}) of the inverse-square ratio at fixed c, using `scaled_besseli_derivatives`
+# (docs/derivations.md §35).
+function inverse_square_ratio_second(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    z, spread = partial_wave_arguments(rr, rr′, dd, 2λ * τ)
+    z > 0 || return 0.0, 0.0, 0.0
+    γ = U.g / (2λ)
+    if U.dim == 1
+        rr + rr′ > dd || return 0.0, 0.0, 0.0
+        ν = sqrt(0.25 + γ)
+        I, s, curv = scaled_besseli_derivatives(ν, z)
+        A = sqrt(2π * z)
+        return A * I, A * s, A * curv
+    end
+    dim = U.dim
+    μ = dim == 2 ? 0.0 : 0.5
+    α = μ + 0.5
+    c = clamp(1 - spread / z, -1.0, 1.0)
+    βz = z * (1.0 - c)
+    bma = βz - α
+    bma2_a = bma * bma + α
+    S, zSz, z2Szz, magnitude = 0.0, 0.0, 0.0, 0.0
+    Q, Qprev = 1.0, 0.0
+    ℓ = 0
+    while true
+        ν = sqrt((ℓ + μ)^2 + γ)
+        I, s, curv = scaled_besseli_derivatives(ν, z)
+        w = dim == 2 ? (ℓ == 0 ? 1.0 : 2.0) : 2ℓ + 1.0
+        wQ = w * Q
+        S += wQ * I
+        zSz += wQ * (s + bma * I)
+        z2Szz += wQ * (curv + 2 * bma * s + bma2_a * I)
+        magnitude += w * I
+        ℓ + μ >= sqrt(z) && w * I <= 1.0e-17 * magnitude && break
+        Qnext = dim == 2 ? (ℓ == 0 ? c : 2c * Q - Qprev) : ((2ℓ + 1) * c * Q - ℓ * Qprev) / (ℓ + 1)
+        Q, Qprev = Qnext, Q
+        ℓ += 1
+    end
+    A = (dim == 2 ? 1.0 : sqrt(π / (2z))) * exp(spread)
+    return A * S, A * zSz, A * z2Szz
+end
+
+# ∂²_τ ln F = (1/τ²) [2 (z F_z/F) + z² F_{zz}/F - (z F_z/F)²] (docs/derivations.md §35).
+function pair_action_second_derivative(U::InverseSquarePropagator, rr, rr′, dd, τ, λ)
+    F, zFz, z2Fzz = inverse_square_ratio_second(U, rr, rr′, dd, τ, λ)
+    0 < F <= 1 || return 0.0
+    invF = inv(F)
+    u1 = zFz * invF
+    return (2 * u1 + z2Fzz * invF - u1 * u1) / (τ * τ)
 end
 
 # The parameter of `Parameter.Interaction` is the coupling g. It enters through γ = g/(2λ) in the

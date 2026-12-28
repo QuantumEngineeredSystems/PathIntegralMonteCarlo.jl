@@ -811,6 +811,12 @@ struct SystemFacts
     centroid_virial_gradient::Bool  # every term has the gradient of the centroid virial
     pair_cutoff::Float64            # the largest cutoff of the terms
     virial_boundary_jump::Float64   # the largest weighted jump of a pair table at its outer cutoff
+    box_moving_core_bounded::Bool   # no hard core moves with box scaling L → sL above MOVING_CORE_LIMIT
+    cell_scaling::Bool              # every anisotropic term has known homogeneous scaling in (r, L)
+    pair_action_scaling::Bool       # every exact propagator term has pair_action_gradients or pair_action_virial
+    pressure_potential_gradient::Bool  # every isotropic pair-potential term has pair_gradient
+    pressure_force_hessian::Bool    # every isotropic pair-potential term has pair_hessian (for coupled-force Pressure)
+    pair_action_second_derivative::Bool # every term supports SpecificHeat (∂²_τ u for exact, linear in τ for primitive)
     # The derivative facts of the parameters of the interaction, one bit each (`term_facts`): bit 0 for
     # Parameter.Interaction, bit k for Parameter.InteractionTerm(k), read with `selected`.
     interaction_terms::Int          # the number of terms, 1 for an interaction that is not a sum
@@ -846,6 +852,12 @@ function SystemFacts(
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
+        box_moving_core_ratio(U) <= MOVING_CORE_LIMIT,
+        term_all(t -> !is_anisotropic(t) || has_cell_scaling(t), interaction_terms(U)),
+        term_all(t -> !is_exact_propagator(t) || !interacting(t) || has_pair_action_gradients(t) || has_pair_action_virial(t), interaction_terms(U)),
+        term_all(t -> is_exact_propagator(t) || is_anisotropic(t) || has_gradient(t), interaction_terms(U)),
+        term_all(t -> is_exact_propagator(t) || is_anisotropic(t) || has_hessian(t), interaction_terms(U)),
+        term_all(t -> !is_exact_propagator(t) || !interacting(t) || has_pair_action_second_derivative(t), interaction_terms(U)),
         length(interaction_terms(U)), term_facts(has_parameter_derivative, U),
         term_facts(t -> !is_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),
         term_facts(has_pair_action_mixed_derivative, U), term_facts(has_pair_virial_parameter_derivative, U),
