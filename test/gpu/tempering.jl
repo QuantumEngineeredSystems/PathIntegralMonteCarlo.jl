@@ -228,12 +228,16 @@ end
         return nothing
     end
 
-    # (a) β ladder with per-τ ContactPropagator tables
+    # (a) β ladder with per-τ ContactPropagator tables (including SpecificHeat and Pressure)
     build_contact(β, seed) = System(
-        HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.4, ngrid = 16);
-        N = 2, M = 6, β, L = 16.0, dim = 2, seed, initial_extent = 2.0,
+        NoPotential(), ContactInteraction(1.0; rmax = 3.0, ngrid = 16);
+        N = 2, M = 6, β, L = 8.0, dim = 2, seed,
     )
-    check_ka_parity(build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.6, 1.0, 1.5], s -> (ThermodynamicEnergy(s),); seed = 101)
+    check_ka_parity(
+        build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.6, 1.0, 1.5],
+        s -> (ThermodynamicEnergy(s), SpecificHeat(s), Pressure(s));
+        seed = 101,
+    )
 
     # (b) interaction-strength ladder with ScaledInteraction over an InteractionSum with a shared ContactPropagator
     U_prep = prepare_interaction(ContactInteraction(1.0; rmax = 2.4, ngrid = 16), 2, 1.0 / 6, 0.5)

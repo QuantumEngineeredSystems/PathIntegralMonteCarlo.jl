@@ -209,30 +209,38 @@ end
 # compared against host Tempering (SerialEx) and exact finite-M values where available.
 @testset "β ladder with per-τ prepared ContactInteraction" begin
     M, dim = 6, 2
-    betas = [0.6, 1.0, 1.6]
+    betas = [0.6, 1.0, 1.5]
     build_contact(β, seed) = System(
-        HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.4, ngrid = 16);
-        N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0,
+        NoPotential(), ContactInteraction(1.0; rmax = 3.0, ngrid = 16);
+        N = 2, M, β, L = 8.0, dim, seed,
     )
     moves = canonical_moves(build_contact(1.0, Int128(1)))
     ex = KernelEx(HostLoop())
 
     tb = TemperingBatch(build_contact, moves, betas; ladders = 4, seed = 51)
     thermalise!(tb; steps = 2_000, swap_every = 20, executor = ex)
-    obs_b = [(ThermodynamicEnergy(chain(tb, k)),) for k in eachindex(betas)]
+    obs_b = [
+        (; E = ThermodynamicEnergy(chain(tb, k)), C = SpecificHeat(chain(tb, k)), P = Pressure(chain(tb, k)))
+            for k in eachindex(betas)
+    ]
     measure!(tb, obs_b; steps = 5_000, every = 10, swap_every = 20, executor = ex)
 
     t = Tempering(build_contact, moves, betas; seed = 52)
     thermalise!(t; steps = 3_000, swap_every = 20, executor = SerialEx())
-    obs_h = [(ThermodynamicEnergy(t[k]),) for k in eachindex(betas)]
+    obs_h = [
+        (; E = ThermodynamicEnergy(t[k]), C = SpecificHeat(t[k]), P = Pressure(t[k]))
+            for k in eachindex(betas)
+    ]
     measure!(t, obs_h; steps = 8_000, every = 10, swap_every = 20, executor = SerialEx())
 
     @test all(>(0.05), swap_rates(tb))
     @test round_trips(tb) > 0
     for k in eachindex(betas)
-        eb, eh = estimate(obs_b[k][1]), estimate(obs_h[k][1])
-        σ = hypot(max(eb.error, replica_error(obs_b[k][1])), eh.error)
-        @test abs(eb.mean - eh.mean) < 4 * σ
+        for (ob, oh) in zip(obs_b[k], obs_h[k])
+            eb, eh = estimate(ob), estimate(oh)
+            σ = hypot(max(eb.error, replica_error(ob)), eh.error)
+            @test abs(eb.mean - eh.mean) < 4 * σ
+        end
     end
     @test all(c -> check_invariants(chain(tb, c)), 1:nchains(tb))
 end

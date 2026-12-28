@@ -272,10 +272,8 @@ const DECLARED_OBSERVABLES = (
     # the interaction decides next
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
-    (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
-    (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
-    (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
+    (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "Canonical"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = ((VIRIALS..., CENTROIDS..., "Pressure"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
     (cell = (("DensityITCF (shells)", "DensityITCF (grid)"), "*", "*", "Chin", "*"), message = "not supported for the Chin action", why = debt(344, "DensityITCF under Chin at odd lags")),
 )
 
@@ -301,6 +299,12 @@ const DECLARED_OUTSIDE = (
         make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
         dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
         message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
+    (
+        name = "ContactInteraction (g0 = 2), pressure",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = Pressure,
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core under box scaling exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33, §35)"),
     ),
     (
         name = "InteractionSum (contact g0 = 2 + harmonic), free-energy derivative of the contact term",

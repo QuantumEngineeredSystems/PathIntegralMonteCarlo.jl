@@ -486,10 +486,10 @@ end
 reconstruct_grand_canonical(μ, capacity) = GrandCanonical(μ, capacity)
 reconstruct_optical_lattice(depth, kx, ky, nbeams, paired, source) = OpticalLattice(depth, kx, ky, nbeams, paired, source)
 reconstruct_standing_waves(amplitudes, wavevectors, source) = StandingWaves(amplitudes, wavevectors, source)
-reconstruct_contact_propagator(grid, R, dRdσ, dRdlna, d2Rdσdlna, virial_jump, source) =
-    ContactPropagator(grid, R, dRdσ, dRdlna, d2Rdσdlna, virial_jump, source)
-reconstruct_pair_potential_propagator(dim, grid, rmax, action, derivative, virial_jump, source) =
-    PairPotentialPropagator(dim, grid, rmax, action, derivative, virial_jump, source)
+reconstruct_contact_propagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source) =
+    ContactPropagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source)
+reconstruct_pair_potential_propagator(dim, grid, rmax, action, derivative, second_derivative, virial_jump, source) =
+    PairPotentialPropagator(dim, grid, rmax, action, derivative, second_derivative, virial_jump, source)
 reconstruct_tabulated_pair_potential(r, a, b, c, d, rmin, rmax, inv_dr, core, source) =
     TabulatedPairPotential(r, a, b, c, d, rmin, rmax, inv_dr, core, source)
 reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax) =

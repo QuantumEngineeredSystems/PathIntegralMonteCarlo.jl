@@ -2,7 +2,7 @@
 # interaction the package exports. A new package type fails the coverage testset until it
 # gets an instance here.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: potential, virial, periods, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, pair_virial, pair_gradient,
+using PathIntegralMonteCarlo: potential, virial, periods, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, has_pair_action_second_derivative, pair_action_second_derivative, pair_virial, pair_gradient,
     pair_action_virial, pair_action_gradients, interaction_range, has_virial, has_pair_action_virial, has_pair_action_gradients, prepare_interaction, is_exact_propagator,
     is_anisotropic, pair_value_and_gradient_vec, interaction_terms
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
@@ -111,6 +111,10 @@ end
             for (rr, rr′, dd) in ((0.25, 0.36, 0.01), (0.9, 0.4, 0.2))
                 fd = (pair_action(U, rr, rr′, dd, τ + h, λ) - pair_action(U, rr, rr′, dd, τ - h, λ)) / 2h
                 @test pair_action_derivative(U, rr, rr′, dd, τ, λ) ≈ fd atol = 1.0e-7 rtol = 1.0e-6
+                if has_pair_action_second_derivative(U)
+                    fd2 = (pair_action_derivative(U, rr, rr′, dd, τ + h, λ) - pair_action_derivative(U, rr, rr′, dd, τ - h, λ)) / 2h
+                    @test pair_action_second_derivative(U, rr, rr′, dd, τ, λ) ≈ fd2 atol = 1.0e-6 rtol = 1.0e-5
+                end
             end
         end
     end

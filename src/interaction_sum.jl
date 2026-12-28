@@ -118,13 +118,31 @@ interacting(S::InteractionSum) = term_any(interacting, S.terms)
 has_bead_terms(S::InteractionSum) = term_all(has_bead_terms, S.terms)
 is_anisotropic(S::InteractionSum) = term_any(is_anisotropic, S.terms)
 is_exact_propagator(S::InteractionSum) = term_any(is_exact_propagator, S.terms)
-has_unbounded_attraction(S::InteractionSum) = term_any(has_unbounded_attraction, S.terms)
+# Short-distance behaviour of a sum (issue #422): a hard core excludes r → 0 completely; otherwise
+# an attractive singularity of order p_attr is bounded when another term has an isotropic repulsive
+# divergence of strictly higher order p_rep > p_attr. A user type that overrides
+# `has_unbounded_attraction` without declaring `attraction_order` is treated conservatively as order Inf.
+@inline function effective_attraction_order(t::AbstractInteraction)
+    p = attraction_order(t)
+    return p > 0.0 ? p : (has_unbounded_attraction(t) ? Inf : 0.0)
+end
+repulsion_order(S::InteractionSum) = term_max(repulsion_order, S.terms)
+function has_unbounded_attraction(S::InteractionSum)
+    core_radius(S) > 0.0 && return false
+    p_attr = term_max(effective_attraction_order, S.terms)
+    p_attr > 0.0 || return false
+    return term_max(repulsion_order, S.terms) <= p_attr
+end
+attraction_order(S::InteractionSum) = has_unbounded_attraction(S) ? term_max(effective_attraction_order, S.terms) : 0.0
 interaction_self_energy(S::InteractionSum) = term_sum(interaction_self_energy, S.terms)
 interaction_range(S::InteractionSum) = term_max(interaction_range, S.terms)
 potential_range(S::InteractionSum) = term_max(potential_range, S.terms)
 pair_cutoff(S::InteractionSum) = term_max(pair_cutoff, S.terms)
 core_radius(S::InteractionSum) = term_max(core_radius, S.terms)
 virial_boundary_jump(S::InteractionSum) = term_max(virial_boundary_jump, S.terms)
+box_moving_core_ratio(S::InteractionSum) = term_max(box_moving_core_ratio, S.terms)
+has_pair_action_second_derivative(S::InteractionSum) =
+    term_all(t -> !is_exact_propagator(t) || !interacting(t) || has_pair_action_second_derivative(t), S.terms)
 
 # ---- the pair action ---------------------------------------------------------------------------
 
@@ -139,6 +157,8 @@ virial_boundary_jump(S::InteractionSum) = term_max(virial_boundary_jump, S.terms
 
 @inline pair_action(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action(t, rr, rr′, dd, τ, λ), S.terms)
 @inline pair_action_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = term_sum(t -> pair_action_derivative(t, rr, rr′, dd, τ, λ), S.terms)
+@inline pair_action_second_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) =
+    term_sum(t -> is_exact_propagator(t) ? pair_action_second_derivative(t, rr, rr′, dd, τ, λ) : 0.0, S.terms)
 
 # The terms of a sum of pair potentials with bead terms share the form -τ/2 (g + g′) of the link action in the
 # bead terms g and g′ of its ends, which `prepare_interaction` checks.

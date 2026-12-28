@@ -233,7 +233,7 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     stream_id = UInt64((l - 1) * (ts.K - 1) + k)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     if !has_worm(b.moves) && s1.ensemble isa Canonical &&
-            s1.potential === s2.potential && s1.interaction === s2.interaction && s1.action === s2.action
+            !(b.setup.potential isa RungSlot) && !(b.setup.interaction isa RungSlot) && !(b.setup.action isa RungSlot)
         Δ1 = cached_log_weight_ratio(s1, s2.τ, false)
         Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, false)
         accepted = metropolis(rng, Δ)
