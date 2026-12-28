@@ -508,14 +508,14 @@ end
     obs_cb = [(; E = ThermodynamicEnergy(t_cb[i])) for i in eachindex(t_cb)]
     measure!(t_cb, obs_cb; steps = 600, swap_every = 5, every = 2, executor = ex_cb)
 
-    t_ser = make_c()
-    thermalise!(t_ser; steps = 1_000, swap_every = 20, executor = SerialEx())
-    obs_ser = [(; E = ThermodynamicEnergy(t_ser[i])) for i in eachindex(t_ser)]
-    measure!(t_ser, obs_ser; steps = 8_000, swap_every = 20, every = 10, executor = SerialEx())
+    t_serial = make_c()
+    thermalise!(t_serial; steps = 1_000, swap_every = 20, executor = SerialEx())
+    obs_serial = [(; E = ThermodynamicEnergy(t_serial[i])) for i in eachindex(t_serial)]
+    measure!(t_serial, obs_serial; steps = 8_000, swap_every = 20, every = 10, executor = SerialEx())
     for i in eachindex(βs)
         @test check_invariants(t_cb[i])
-        e_cb, e_ser = estimate(obs_cb[i].E), estimate(obs_ser[i].E)
-        @test abs(e_cb.mean - e_ser.mean) < 4 * hypot(e_cb.error, e_ser.error)
+        e_cb, e_serial = estimate(obs_cb[i].E), estimate(obs_serial[i].E)
+        @test abs(e_cb.mean - e_serial.mean) < 4 * hypot(e_cb.error, e_serial.error)
     end
     @test all(>(0.05), swap_rates(t_cb))
     @test round_trips(t_cb) > 0

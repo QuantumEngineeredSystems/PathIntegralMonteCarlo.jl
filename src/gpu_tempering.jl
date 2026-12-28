@@ -371,7 +371,7 @@ function run_tempering!(
     for c in 1:nchains(tb)
         copy_system!(tb.systems[c], chain(h, c))
         copyto!(tb.systems[c].cells.paths, chain(h, c).cells.paths)
-        foreach(copy_move!, tb.moves[c], chain_moves(h, c))
+        copy_moves!(tb.moves[c], chain_moves(h, c))
         tune && settle_all!(tb.moves[c])
     end
     copyto!(tb.swap_counters, ts_host.swap_counters)
@@ -651,7 +651,7 @@ function run_tempering_kernel!(
     for i in 1:K
         copy_system!(t.systems[i], chain(h, i))
         copyto!(t.systems[i].cells.paths, chain(h, i).cells.paths)
-        foreach(copy_move!, t.moves[i], chain_moves(h, i))
+        copy_moves!(t.moves[i], chain_moves(h, i))
         tune && settle_all!(t.moves[i])
     end
     copyto!(t.swap_counters, vec(ts_host.swap_counters))

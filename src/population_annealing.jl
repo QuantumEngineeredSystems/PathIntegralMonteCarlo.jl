@@ -546,7 +546,7 @@ function anneal_chains_impl!(
         s_new = with_stage(r.systems[c], β_final, τ_final, U_final)
         copy_system!(s_new, chain(h, c))
         r.systems[c] = s_new
-        foreach(copy_move!, r.moves[c], chain_moves(h, c))
+        copy_moves!(r.moves[c], chain_moves(h, c))
         !worm && thermalise_initial > 0 && settle_all!(r.moves[c])
     end
     return AnnealingResult(sched, log_Z_ratio, -log_Z_ratio, stage_log_Q, rho_s, rho_t)
