@@ -3299,7 +3299,7 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
         end
     end
     if pruned(s_cfg) && isfinite(potential_range(s_eval.interaction))
-        fold_pairs_within(s_cfg, potential_range(s_eval.interaction), nothing) do _, p, q
+        fold_pairs_within(s_cfg, potential_range(s_eval.interaction), 0.0) do _, p, q
             @inbounds if present[p] && present[q] # bounds: p < q <= n <= capacity(s_eval)
                 Δv = Separation(view(x, :, p), view(x, :, q), L)
                 rr = squared_norm(Δv)
@@ -3312,7 +3312,7 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
                     end
                 end
             end
-            nothing
+            0.0
         end
     else
         @inbounds for p in 1:(n - 1) # bounds: p < q <= n <= capacity(s_eval), x and F are dim × capacity(s_eval)

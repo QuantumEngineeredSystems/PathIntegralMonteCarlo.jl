@@ -557,6 +557,16 @@ end
         to_sector!(sb, mb, Sector.Z)
         check_pair_exact(sa, ma, sb, mb)
     end
+    let
+        # EwaldDipolar with mismatched rcore (0.2 vs 0.4) and a pair placed inside (0.2, 0.4):
+        # must reject with -Inf rather than falsely scaling across different hard-core radii.
+        sa = System(NoPotential(), EwaldDipolarInteraction(0.4; rcore = 0.2, tol = 1.0e-5); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1035, initial_extent = 0.115)
+        sb = System(NoPotential(), EwaldDipolarInteraction(0.4; rcore = 0.4, tol = 1.0e-5); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1036, initial_extent = 1.0)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        @test log_weight_ratio(sa, ma, sb, mb) == -Inf
+        @test log_weight_difference(sa, ma, sb, mb) == -Inf
+        check_pair_exact(sa, ma, sb, mb)
+    end
 
     # 5. InteractionSum decomposition: unchanged Ewald + varied Harmonic, and hard-core overlap short-circuit.
     let

@@ -67,6 +67,7 @@ end
         ("1D HardRod(0), Primitive", System(NoPotential(), HardRodInteraction(0.0); N = 4, M = 10, β = 1.5, L = 4.0, dim = 1, seed = 12)),
         ("1D HardRod(0.25), Primitive", System(NoPotential(), HardRodInteraction(0.25); N = 3, M = 10, β = 1.0, L = 5.0, dim = 1, seed = 13)),
         ("2D Harmonic, Chin(α = 0)", System(NoPotential(), HarmonicInteraction(0.4); N = 3, M = 6, β = 1.0, L = 4.0, dim = 2, action = Chin(; α = 0.0), seed = 15)),
+        ("2D Contact, Primitive (pruned)", System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, L = 8.0, dim = 2, seed = 16)),
         ("2D InteractionSum, Primitive", System(NoPotential(), InteractionSum(ContactInteraction(0.5; rmax = 1.2, ngrid = 16), HarmonicInteraction(0.2)); N = 3, M = 6, β = 1.0, L = 6.0, dim = 2, seed = 18)),
     )
     for (label, s) in cases

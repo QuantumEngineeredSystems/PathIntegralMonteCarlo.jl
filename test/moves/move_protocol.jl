@@ -94,6 +94,7 @@ end
                 lw0 = log_weight(s3; sector_weight = 0.3)
                 accept!(move, s3, plan)
                 @test logw ≈ log_weight(s3; sector_weight = 0.3) - lw0 atol = 1.0e-9 * max(1.0, abs(lw0)) rtol = 1.0e-9
+                @test check_invariants(s3)
                 forced += 1
             elseif is_possible(plan)
                 reject!(move, s3, plan)
