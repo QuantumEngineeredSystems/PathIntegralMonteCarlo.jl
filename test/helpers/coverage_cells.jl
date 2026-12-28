@@ -70,7 +70,20 @@ const INTERACTIONS = (
     ),
     (
         name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce),
-        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 60, ny = 40, lmax = 10, R = 12.0)), ring = (; L = 7.5, λ = 6.0596, n = 24),
+        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 60, ny = 40, lmax = 10, R = 12.0)), ring = (; L = 9.0, λ = 6.0596, n = 24),
+    ),
+    (
+        name = "PrimitivePairInteraction (Tabulated)", U = PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce),
+        trap = (; dim = 1, k = 1.0, λ = 0.5, ref = (; n = 121, X = 8.0)), ring = (; L = 6.0, λ = 0.5, n = 24),
+    ),
+    (
+        name = "InteractionSum (contact + tabulated)",
+        U = InteractionSum(ContactInteraction(1.0; rmax = 2.4, ngrid = 24), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        trap = (; dim = 2, k = 1.0, λ = 0.5, ref = (; n = 40, ny = 30, lmax = 8)), ring = nothing,
+    ),
+    (
+        name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 16, nangle = 8, nsquare = 2, cutoff = CutoffMode.ShiftedForce),
+        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 36, ny = 24, lmax = 10, R = 12.0)), ring = (; L = 15.0, λ = 6.0596, n = 24),
     ),
     (
         name = "PairPotentialInteraction (HardCore)", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 60, nangle = 24),
@@ -79,17 +92,11 @@ const INTERACTIONS = (
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
+    (name = "InteractionSum (Ewald Coulomb + harmonic)", U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3)), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
 )
 
 # The interactions of the composition matrix (helpers/matrix.jl) that have no row in `INTERACTIONS`, with the issue that owns it.
-const NOT_IN_STATIONARITY = (
-    ("PrimitivePairInteraction (Tabulated)", 378),
-    ("PairPotentialInteraction (Aziz)", 378),
-    ("InteractionSum (contact + tabulated)", 378),
-    # an Ewald term has no exact finite-M value (EXCLUSIONS below); the moves of the sum are checked against log_weight in
-    # system/matrix_cells_*.jl and scenarios/interaction_sum.jl
-    ("InteractionSum (Ewald Coulomb + harmonic)", 378),
-)
+const NOT_IN_STATIONARITY = ()
 
 const BOX = 16.0     # of the trap systems
 
@@ -134,7 +141,7 @@ function chain(move, ensemble)
     elseif move == "MultiTryDisplace"
         (MultiTryDisplace(1.0; trials = 4, weight), Reshape(2)), false
     elseif move == "EventChainDisplace"
-        (EventChainDisplace(1.0; weight), Reshape(2)), false
+        (EventChainDisplace(1.0; weight), Reshape(3; weight = 3)), false
     elseif move == "Reshape"
         (Displace(1.0), Reshape(2; weight)), false
     elseif move == "Permute"
@@ -177,24 +184,24 @@ end
 
 const EXCLUSIONS = (
     (
-        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
+        interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
         reason = "the periodic Ewald sum depends on the displacement vector in the cubic box, so the relative coordinate has no partial-wave reduction and two particles are a point of a six-dimensional torus, beyond a dense transfer matrix; no exact finite-M value is available",
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
     ),
     (
-        interaction = ("ContactInteraction",), action = ("Primitive", "TakahashiImada", "Chin"), move = "EventChainDisplace",
+        interaction = ("ContactInteraction", "InteractionSum (contact + tabulated)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "EventChainDisplace",
         reason = "EventChainDisplace needs the translation-invariant bulk (NoPotential), where the pair of a two-dimensional contact interaction is a point of a four-dimensional torus, beyond a dense transfer matrix; it is refused in a trap",
         holds = refuses("EventChainDisplace requires"),
     ),
     (
-        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
+        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
         action = ("TakahashiImada", "Chin"), move = "EventChainDisplace",
         reason = "EventChainDisplace is defined for the Primitive action only",
         holds = refuses("requires Primitive() action"),
     ),
     (
-        interaction = ("LiebLinigerInteraction", "InverseSquareInteraction"), action = ("Primitive",), move = "EventChainDisplace",
-        reason = "EventChainDisplace has no event rate for these exact pair propagators",
+        interaction = ("LiebLinigerInteraction", "InverseSquareInteraction", "PrimitivePairInteraction (Tabulated)"), action = ("Primitive",), move = "EventChainDisplace",
+        reason = "EventChainDisplace has no event rate for these interactions",
         holds = refuses("does not support interaction"),
     ),
 )
@@ -222,9 +229,16 @@ function sample_cell(spec, topology, aname, action, ensemble, move; seed)
     E, C = ThermodynamicEnergy(s), PermutationCycles(s)
     N = ParticleNumber(s)
     observables = gc ? (E, N) : (E, C)
-    thermalise!(s, moves; steps = 10_000)
-    measure!(s, moves, observables; steps = STEPS, every = 10)
-    @test check_invariants(s)
+    if topology == :ring
+        r = Replicas(s, moves; count = 4)
+        thermalise!(r; steps = 10_000)
+        measure!(r, observables; steps = STEPS ÷ 4, every = 10)
+        @test check_invariants(r)
+    else
+        thermalise!(s, moves; steps = 10_000)
+        measure!(s, moves, observables; steps = STEPS, every = 10)
+        @test check_invariants(s)
+    end
     if gc
         @test agrees(estimate(E), exact.energy; nσ = NSIGMA)
         @test agrees(estimate(N), exact.N; nσ = NSIGMA)
