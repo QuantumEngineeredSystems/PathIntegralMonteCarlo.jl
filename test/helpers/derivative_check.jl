@@ -32,9 +32,11 @@ function richardson(f, x, h)
 end
 
 # Only Ewald interactions depend on the box side L in `prepare_interaction`.
-needs_box(U) = U isa EwaldCoulombInteraction || U isa EwaldDipolarInteraction ||
-    (U isa ScaledInteraction && needs_box(U.interaction)) ||
-    (U isa InteractionSum && any(needs_box, interaction_terms(U)))
+needs_box_type(::Type{T}) where {T} = T <: EwaldCoulombInteraction || T <: EwaldDipolarInteraction
+needs_box_type(::Type{ScaledInteraction{U}}) where {U} = needs_box_type(U)
+needs_box(U) = needs_box_type(typeof(U))
+needs_box(S::InteractionSum) = any(needs_box, interaction_terms(S))
+needs_box(S::ScaledInteraction{<:InteractionSum}) = any(needs_box, interaction_terms(S))
 
 """
 The numbers of a system that the check needs and that the public API does not return: the

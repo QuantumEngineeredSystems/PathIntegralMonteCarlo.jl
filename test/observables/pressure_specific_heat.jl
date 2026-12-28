@@ -222,3 +222,40 @@ PathIntegralMonteCarlo.repulsion_order(V::RepulsivePowerPotential) = V.p
         @test_throws "has_unbounded_attraction" System(NoPotential(), bad; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1)
     end
 end
+
+@testset "Hard-core second derivative: large-b stability and PairPotentialPropagator" begin
+    # Overflow-free evaluation of wall_log_second_operator across b ∈ (355, 700] where expm1(b)^2 overflows.
+    U_rod = HardRodInteraction(0.3)
+    τ, λ = 0.1, 0.5
+    σ = 2λ * τ
+    for b in (1.0e-4, 360.0, 698.0, 700.0, 1000.0)
+        r = 0.3 + sqrt(b * σ)
+        val = PathIntegralMonteCarlo.pair_action_second_derivative(U_rod, r^2, r^2, 0.0, τ, λ)
+        @test isfinite(val)
+        b >= 698.0 && @test abs(val) < 1.0e-290
+    end
+    # PairPotentialPropagator(HardCorePotential) at nsquare = 4 hits b ∈ (696.68, 700] on stage 0 of matrix squaring.
+    U_hc = PairPotentialInteraction(HardCorePotential(0.3); rmax = 2.5, ngrid = 16, nangle = 8, nsquare = 4)
+    M, β, L = 4, 0.4, 6.0
+    s = System(NoPotential(), U_hc; N = 2, M, β, L, dim = 3, λ, seed = 7)
+    x = copy(positions(s))
+    x .= 0.0
+    for j in 1:M
+        x[1, j, 2] = 0.85 + 0.05 * j
+        x[2, j, 2] = 0.1 * j
+    end
+    PathIntegralMonteCarlo.copy_configuration!(s, x, [1, 2])
+    c = SpecificHeat(s)
+    PathIntegralMonteCarlo.observe!(c, s)
+    PathIntegralMonteCarlo.observe!(c, s)
+    est = estimate(c).mean
+    @test isfinite(est)
+    h = 1.0e-4 * τ
+    function energy_at_τ(t)
+        st = System(NoPotential(), U_hc; N = 2, M, β = M * t, L, dim = 3, λ, seed = 7)
+        PathIntegralMonteCarlo.copy_configuration!(st, s)
+        return first(PathIntegralMonteCarlo.observable_sample_and_derivative(ThermodynamicEnergy(st), st, Parameter.ChemicalPotential))
+    end
+    ref = -M * τ^2 * (energy_at_τ(τ + h) - energy_at_τ(τ - h)) / (2h)
+    @test est ≈ ref rtol = 1.0e-5
+end

@@ -1875,17 +1875,19 @@ end
 # σ ∂ ln W/∂σ = -b/(eᵇ - 1), since b ∝ 1/σ; -1 in the limit b → 0 at the wall.
 @inline wall_log_derivative(b::Float64) = b > 0 ? -b / expm1(b) : -1.0
 
-# (σ ∂_σ)² ln W = -b φ′(b) with φ(b) = -b/(eᵇ - 1); Taylor series for small b avoids
-# cancellation in (eᵇ - 1) - b eᵇ, and 0 for large b avoids Inf/Inf.
+# (σ ∂_σ)² ln W = -b φ′(b) with φ(b) = -b/(eᵇ - 1) = -b e⁻ᵇ/(1 - e⁻ᵇ); written in e⁻ᵇ and
+# 1 - e⁻ᵇ = -expm1(-b) so it never overflows for any b > 0, with a Taylor series for small b
+# to avoid cancellation in (1 - e⁻ᵇ) - b.
 @inline function wall_log_second_operator(b::Float64)
     b <= 0.0 && return 0.0
-    b > 700.0 && return 0.0
     if b < 1.0e-3
         b2 = b * b
         return -0.5 * b + b2 * (1 / 6 - b2 * (1 / 180 - b2 / 5040))
     end
-    E = expm1(b)
-    return b * (E - b * (E + 1)) / (E * E)
+    em = exp(-b)
+    em == 0.0 && return 0.0
+    om = -expm1(-b)
+    return b * em * (om - b) / (om * om)
 end
 
 # ln(1 - e⁻ᵇ). Enters the acceptance of every move through the change of the summed pair
@@ -1907,7 +1909,6 @@ function pair_action_second_derivative(U::HardRodInteraction, rr, rr′, dd, τ,
     σ = 2λ * τ
     b = rod_exponent(U.a, rr, rr′, dd, σ)
     b > 0.0 || return 0.0
-    b > 700.0 && return 0.0
     return (wall_log_second_operator(b) - wall_log_derivative(b)) / (τ * τ)
 end
 
