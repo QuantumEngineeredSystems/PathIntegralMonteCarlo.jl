@@ -86,7 +86,7 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   samples, which take its stream, observables of one chain of stream 0, the samples added without a stream (by hand,
   `observe!`, `measure_sweeps!`), which it takes over, and observables that hold the samples of its stream alone; it
   refuses the samples of another stream and the chains of a pool. The stream of a system is a hash of its seed with the low
-  bit set (`stream_label`), never 0 whatever the seed, so no system measures into the stream another would take over. Two systems are measured into observables of their own and pooled, as
+  bit set (`chain_label`, kept distinct from `stream_label` of the Philox observer streams), never 0 whatever the seed, so no system measures into the stream another would take over. Two systems are measured into observables of their own and pooled, as
   `Replicas` does with its parts. The check reads the label of each accumulator's first chain and its chain count, in
   line: a histogram's projections carry the label of its first chain whenever theirs is empty (`label_projections!`,
   called where the first chain may change: a stream taken, a pool, a part stored), so nothing about a call depends on the

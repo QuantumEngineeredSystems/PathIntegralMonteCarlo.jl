@@ -99,6 +99,13 @@ observables what the uninterrupted one draws, on `SerialEx`, a `TemperingBatch` 
 `MPIEx`, whose rung transport is this payload. The counter is state, not weight: it does not enter
 `hamiltonian_hash`. Version 7 holds the ladder sections and the observer counter in one layout.
 
+**Histogram projections and chains (version 8).** Each `HistogramAccumulator` payload writes its
+full state vector (block length, complete count, filling, sample count, stride, next read sample,
+axis extents), numerator and denominator blocks, per-chain totals and chain labels (`streams`), and
+all thirteen projection `BinningAccumulator` records (ADR 0147). Reading validates the whole record
+before mutating the target accumulator. Version 8 combines version 7's ladder sections and observer
+counter with this histogram layout in one format.
+
 **The Hamiltonian of a system payload (version 6).** The system payload ends with a 64-bit hash of
 the parameters that define the weight of a configuration: dim, M, β, τ, L, λ, the action, the
 potential, the interaction and the ensemble (`hamiltonian_hash`). Reading compares it with the hash of

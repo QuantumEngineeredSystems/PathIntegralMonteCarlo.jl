@@ -794,7 +794,7 @@ measure_replicas!(r::Replicas, observables::NamedTuple, steps::Int, every::Int, 
 # continues (see `load_chains!`).
 function with_chains(b::Chains, observables::Tuple, r::Replicas)
     for c in 1:nchains(b)
-        load_chains!(chain_observables(b, c), observables, (stream_label(r.systems[c]),))
+        load_chains!(chain_observables(b, c), observables, (chain_label(r.systems[c]),))
     end
     return b
 end

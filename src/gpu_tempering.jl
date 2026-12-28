@@ -239,7 +239,7 @@ function run_tempering!(
     K = length(tb.betas)
     # the chain of ladder l at temperature k goes on with the chain of its stream in the observables of that temperature
     for c in 1:nchains(host)
-        load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (stream_label(tb.systems[c]),))
+        load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (chain_label(tb.systems[c]),))
     end
     b = to_device(executor, host)
     ts = to_device(executor, tempering_state(tb))

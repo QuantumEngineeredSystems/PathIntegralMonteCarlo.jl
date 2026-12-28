@@ -455,7 +455,7 @@ function measure_replicas_impl!(r::Replicas, observables, steps::Int, every::Int
     parts[1] = first_part
     foreach_replica(i -> i > 1 && (parts[i] = fresh(observables, r.moves[i])), executor, length(r))
     for (i, part) in enumerate(parts)
-        load_chains!(part, observables, (stream_label(r.systems[i]),))
+        load_chains!(part, observables, (chain_label(r.systems[i]),))
     end
     run_measure!(r, parts, Int(steps), Int(every), executor)
     for part in parts
