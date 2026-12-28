@@ -114,7 +114,7 @@ function build(spec, topology, action, ensemble; seed, μ = 0.0)
         return System(HarmonicTrap(system.k), U; N = 2, M, β, L = BOX, dim = system.dim, λ = system.λ, action, ensemble = ens, seed, initial_extent = 1.0)
     end
     U = prepared(spec, 1, β / M, system.λ, system.L)
-    return System(NoPotential(), U; N = 2, M, β, L = system.L, dim = 1, λ = system.λ, action, ensemble = ens, seed, initial_extent = 1.0)
+    return System(NoPotential(), U; N = 2, M, β, L = system.L, dim = 1, λ = system.λ, action, ensemble = ens, seed)
 end
 
 # The exact finite-M reference of a system, shared by the cells that sample it. The exact
@@ -188,12 +188,6 @@ const EXCLUSIONS = (
         reason = "the periodic Ewald sum depends on the displacement vector in the cubic box, so the relative coordinate has no partial-wave reduction and two particles are a point of a six-dimensional torus, beyond a dense transfer matrix; no exact finite-M value is available",
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
     ),
-    (
-        interaction = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
-        action = ("TakahashiImada", "Chin"), move = "EventChainDisplace",
-        reason = "EventChainDisplace is defined for the Primitive action only",
-        holds = refuses("requires Primitive() action"),
-    ),
 )
 
 function exclusion(iname, aname, move)
@@ -246,18 +240,13 @@ end
 # system, the chain and the observables per (interaction, action, ensemble), which is the larger
 # part of the time and says nothing new once the move kernel has met the action and the
 # interaction family. Each interaction therefore takes three of its six (action, ensemble)
-# systems, one per action, with both ensembles among them, and spreads the seven moves over them
+# systems, one per action, with both ensembles among them, and spreads the eight moves over them
 # so that, across the interactions of a file, every move meets every action and both ensembles.
 # `j` counts the interactions of the file that have sampled cells, `m` is the index of the move in
-# `DESIGN_MOVES`. `EventChainDisplace` is defined for `Primitive` only (on the ring where a 1D
-# ring reference exists, and in the trap otherwise) and takes the ensemble of the Primitive
-# system of its interaction.
-const DESIGN_MOVES = filter(!=("EventChainDisplace"), collect(MOVES))
-
+# `MOVES`.
 function designed_cell(j, move)
     grand(a) = mod(a - 1 + j, length(ACTIONS)) == 1 ? 2 : 1
-    move == "EventChainDisplace" && return (1, grand(1))
-    a = mod(findfirst(==(move), DESIGN_MOVES) + j, length(ACTIONS)) + 1
+    a = mod(findfirst(==(move), MOVES) + j, length(ACTIONS)) + 1
     return a, grand(a)
 end
 
@@ -319,12 +308,12 @@ function test_coverage_stationarity(names)
         end
     end
     @test sampled + excluded + skipped == length(names) * length(ACTIONS) * length(ENSEMBLES) * length(MOVES)
-    for move in DESIGN_MOVES
+    for move in MOVES
         @test Set(a for (_, mv, a, _) in design if mv == move) == Set(1:length(ACTIONS))
         @test Set(e for (_, mv, _, e) in design if mv == move) == Set(1:length(ENSEMBLES))
     end
     for k in 0:j
-        @test Set(a for (jj, mv, a, _) in design if jj == k && mv != "EventChainDisplace") == Set(1:length(ACTIONS))
+        @test Set(a for (jj, _, a, _) in design if jj == k) == Set(1:length(ACTIONS))
         @test Set(e for (jj, _, _, e) in design if jj == k) == Set(1:length(ENSEMBLES))
     end
     concerned = Set(findall(row -> any(in(names), row.interaction), EXCLUSIONS))

@@ -314,10 +314,28 @@ SHARD == 1 && @testset "inference: EventChainDisplace" begin
         System(NoPotential(), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 7),
         System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 8),
         System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 9),
+        System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 3, M = 4, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 10, initial_extent = 1.5),
+        System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, action = Chin(; α = 0.4), seed = 11, initial_extent = 1.5),
+        System(OpticalLattice(2.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 12),
+        System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, action = Chin(; α = 0.0), seed = 13),
+        System(NoPotential(), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 14),
+        System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = Chin(; α = 0.4), seed = 15),
+        System(NoPotential(), EwaldDipolarInteraction(0.4; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 16),
     )
     for sc in ec_cases
         moves = (EventChainDisplace(1.0), Reshape(2))
         @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(sc, moves; steps = 5)
         @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(sc, moves; steps = 5)
+    end
+    for act in (TakahashiImada(), Chin(; α = 0.4))
+        s4 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, action = act, seed = 17, initial_extent = 1.5, cache_pairs = false)
+        moves4 = (EventChainDisplace(1.0), Reshape(2))
+        obs4 = (ThermodynamicEnergy(s4),)
+        ex4 = KernelEx(HostLoop())
+        r4 = Replicas(s4, moves4; count = 2, executor = ex4)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(r4; steps = 5, executor = ex4)
+        @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(r4; steps = 5, executor = ex4)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(r4, obs4; steps = 5, executor = ex4)
+        @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r4, obs4; steps = 5, executor = ex4)
     end
 end

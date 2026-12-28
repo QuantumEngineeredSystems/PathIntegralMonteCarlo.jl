@@ -235,10 +235,6 @@ const DECLARED_MOVES = (
         cell = ("*", "*", "*", "Canonical", ("AdvanceRecede", "Swap")), message = "no move acts in the current sector",
         why = physical("the worm moves act in the open sector, which a canonical chain never reaches"),
     ),
-    (
-        cell = ("*", "*", NOT_PRIMITIVE, "*", "EventChainDisplace"), message = "requires Primitive() action",
-        why = debt(324, "item 6: EventChainDisplace for every action"),
-    ),
 )
 
 # The cells of an observable: (observable, interaction, potential, action, ensemble).
@@ -830,7 +826,6 @@ end
 const CHECKERBOARDS = ("CheckerboardEx (HostLoop)", "CheckerboardEx (HostLoop, Permute)")
 const KERNEL_CPU = ("KernelEx (CPU, 1 lane)", "KernelEx (CPU, 4 lanes)")
 const DECLARED_EXECUTORS = (
-    (cell = ("*", "*", "*", NOT_PRIMITIVE, "*", "event chain"), message = "requires Primitive() action", why = debt(324, "item 6: EventChainDisplace for every action")),
     (cell = (CHECKERBOARDS, "*", "*", "*", "GrandCanonical", "*"), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
     (cell = (CHECKERBOARDS, "*", "*", NOT_PRIMITIVE, "*", "*"), message = "requires the Primitive action", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it every action")),
     (cell = (CHECKERBOARDS, "*", "*", "*", "*", ("multi-try", "event chain")), message = "accepts only Displace, Reshape and Permute", why = debt(353, "MultiTryDisplace and EventChainDisplace on a cell region")),

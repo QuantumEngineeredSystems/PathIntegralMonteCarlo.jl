@@ -1,16 +1,16 @@
 # Rejection-free lifted Event-Chain Monte Carlo worldline move (Michel, Kapfer & Krauth,
 # J. Chem. Phys. 140, 054116 (2014); Krauth, Front. Phys. 9, 663457 (2021); ADR 0108,
-# ADR 0153, ADR 0157; docs/derivations.md §27).
+# ADR 0153, ADR 0157, ADR 0161; docs/derivations.md §27, §40).
 
 """
     EventChainDisplace(chain_length; weight = 1)
 
-Rejection-free lifted event-chain displacement of closed permutation cycles under the
-[`Primitive`](@ref) action in `Sector.Z`, for every external potential and pair interaction
-supported by the package. In [`GrandCanonical`](@ref) or worm-algorithm runs it acts whenever
-the system is in `Sector.Z` and is skipped in `Sector.G`, composing cleanly with
-[`OpenClose`](@ref), [`AdvanceRecede`](@ref) and [`Swap`](@ref) while preserving exact
-stationarity.
+Rejection-free lifted event-chain displacement of closed permutation cycles under every action
+([`Primitive`](@ref), [`TakahashiImada`](@ref), and [`Chin`](@ref)) in `Sector.Z`, for every
+external potential and pair interaction supported by the package. In [`GrandCanonical`](@ref) or
+worm-algorithm runs it acts whenever the system is in `Sector.Z` and is skipped in `Sector.G`,
+composing cleanly with [`OpenClose`](@ref), [`AdvanceRecede`](@ref) and [`Swap`](@ref) while
+preserving exact stationarity.
 
 At each step a permutation cycle C is chosen uniformly among the N_c cycles of the current
 permutation (so the lifted stationary distribution is uniform over cycles and directions,
@@ -19,22 +19,25 @@ permutation (so the lifted stationary distribution is uniform over cycles and di
 and intra-cycle pair separations stay invariant. Every inter-cycle pair factor (p ∈ C, q ∉ C)
 proposes an independent factorised Metropolis event distance from rate λ(s) = max(0, ∂_s E_{pq}(s)),
 and every external-potential bead factor (p ∈ C, j ∈ 1:M) proposes an independent reflection
-event distance from rate λ_ext(s) = max(0, ∂_s [τ V(r_{p,j}(s))]). The active cycle advances
-to the earliest event s* ≤ ℓ_rem: on a pair event, lifting transfers to the cycle containing
-the colliding partner q while keeping direction σ; on an external-potential event, the active
-cycle stays C and reverses direction σ → -σ. The chain continues until the total displacement
-reaches `chain_length`.
+event distance from rate λ_ext(s) = max(0, ∂_s [τ c_j V(r_{p,j}(s))]). Under
+[`TakahashiImada`](@ref) and [`Chin`](@ref), each slice with force weight d_j > 0 also carries
+an independent reflection event factor for the fourth-order squared-force term
+E_{force,j}(s) = d_j τ³ λ Σ_w |F_{w,j}(s)|² (or d_j τ³ λ |∇V(r_{p,j}(s))|² per cycle bead when
+forces are uncoupled). The active cycle advances to the earliest event s* ≤ ℓ_rem: on a pair
+event, lifting transfers to the cycle containing the colliding partner q while keeping
+direction σ; on an external-potential or fourth-order force event, the active cycle stays C and
+reverses direction σ → -σ. The chain continues until the total displacement reaches `chain_length`.
 
-Global balance holds identically without discretization error (`docs/derivations.md` §27):
+Global balance holds identically without discretization error (`docs/derivations.md` §27, §40):
 analytically monotone, quadratic, cosine, spline and short-range Coulomb factors use exact
-inversion, and exact propagators, optical lattices and Ewald sums use exact hard-core
-collision bounds, exact boundary-jump accounting, and Lewis-Shedler thinning with rigorous
-local or global derivative bounds. When `CellList` is active, partner search traverses cell
-slabs along σ e_α with early termination. The budgets of every candidate factor are keyed by
-the candidate (ADR 0153, ADR 0157), so the chain is the same whichever path the partner
-search takes (cells or scan), bit for bit. The lanes of a kernel draw the same budgets and
-find the same event, but evaluate `exp` and `log` with the library of the device, so a kernel
-chain follows the host chain to rounding and parts from it over tens of steps.
+inversion, and exact propagators, optical lattices, Ewald sums and fourth-order force terms use
+exact hard-core collision bounds, exact boundary-jump accounting, and Lewis-Shedler thinning
+with rigorous local or global derivative bounds. When `CellList` is active, partner search
+traverses cell slabs along σ e_α with early termination. The budgets of every candidate factor
+are keyed by the candidate (ADR 0153, ADR 0157, ADR 0161), so the chain is the same whichever
+path the partner search takes (cells or scan), bit for bit. The lanes of a kernel draw the same
+budgets and find the same event, but evaluate `exp` and `log` with the library of the device,
+so a kernel chain follows the host chain to rounding and parts from it over tens of steps.
 """
 struct EventChainDisplace{S <: MoveStats} <: AbstractMove
     chain_length::Float64
@@ -156,14 +159,17 @@ function check_move(::EventChainDisplace, f::SystemFacts)
     f.event_chain_potential || throw(
         ArgumentError("EventChainDisplace does not support potential $(f.potential_type)"),
     )
-    f.primitive || throw(
-        ArgumentError("EventChainDisplace requires Primitive() action, got $(f.action_type)"),
-    )
     f.event_chain || throw(
         ArgumentError("EventChainDisplace does not support interaction $(f.interaction_type)"),
     )
     return nothing
 end
+
+# Potential slice weight c_j of `action` (1.0 for Primitive and TakahashiImada, alternating
+# 2/3 and 4/3 for Chin). Resolved statically for Primitive and TakahashiImada.
+@inline slice_potential_weight(::Primitive, ::Int) = 1.0
+@inline slice_potential_weight(::TakahashiImada, ::Int) = 1.0
+@inline slice_potential_weight(::Chin, j::Int) = isodd(j) ? (2.0 / 3.0) : (4.0 / 3.0)
 
 # ---------------------------------------------------------------------------------------------
 # Helper primitives (zero allocations, no @fastmath)
@@ -199,6 +205,9 @@ end
 
 # The seed of the external-potential draws of particle p (domain index 0, disjoint from positive pair/term indices).
 @inline external_seed(k::EventKey, p::Int) = splitmix_draw(splitmix_draw(k.key, 0), p)
+
+# The base seed of the fourth-order force-term draws (domain (0, 0), disjoint from pair p >= 1 and external p >= 1).
+@inline force_seed(k::EventKey) = splitmix_draw(splitmix_draw(k.key, 0), 0)
 
 # The stream of the draws on link `j` and periodic image `image` of the pair of seed `seed`.
 @inline link_stream(seed::UInt64, j::Int, image::Int) = SplitMixStream(splitmix_draw(seed, 2 * (j - 1) + image + 1), UInt64(0))
@@ -308,12 +317,13 @@ end
 function pair_event_distance(
         U::HarmonicInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
     )
-    c = 0.5 * s.τ * U.κ * scale
-    c == 0.0 && return Inf
+    c_base = 0.5 * s.τ * U.κ * scale
+    c_base == 0.0 && return Inf
     L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
+        c = c_base * slice_potential_weight(s.action, j)
         x0, _ = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         # Split [0, s_best] at the single periodic wrap x = +L/2 (if any, since s_best ≤ L/2). The budget is drawn
         # only for a link whose energy rises somewhere on the ray: E = c x² rises on x > 0 for c > 0 (x < 0 for c < 0).
@@ -616,8 +626,8 @@ function pair_event_distance(
         U::PrimitivePairInteraction{AzizPotential}, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple{Float64, Float64},
     )
-    τ_scale = s.τ * scale
-    τ_scale == 0.0 && return Inf
+    τ_base = s.τ * scale
+    τ_base == 0.0 && return Inf
     rmax2 = U.rmax * U.rmax
     rmin, v_cut = ctx
     rmin2 = rmin * rmin
@@ -625,6 +635,7 @@ function pair_event_distance(
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
+        τ_scale = τ_base * slice_potential_weight(s.action, j)
         x0, rperp2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         rperp2 >= rmax2 && continue
         h_max = sqrt(rmax2 - rperp2)
@@ -2196,14 +2207,15 @@ function pair_event_distance(
         U::PrimitivePairInteraction{<:TabulatedPairPotential}, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple{Float64, Float64},
     )
-    τ_scale = s.τ * scale
-    τ_scale == 0.0 && return Inf
+    τ_base = s.τ * scale
+    τ_base == 0.0 && return Inf
     R_eff, v_cut = ctx
     R_eff2 = R_eff * R_eff
     L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
+        τ_scale = τ_base * slice_potential_weight(s.action, j)
         x0, rperp2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         rperp2 >= R_eff2 && continue
         h_max = sqrt(R_eff2 - rperp2)
@@ -2320,8 +2332,8 @@ function pair_event_distance(
         U::EwaldCoulomb, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::NTuple{5, Float64},
     )
-    τ_scale = s.τ * scale
-    τ_scale == 0.0 && return Inf
+    τ_base = s.τ * scale
+    τ_base == 0.0 && return Inf
     Kx, Ky, Kz, rcut, v_rcut = ctx
     Kmax = α == 1 ? Kx : (α == 2 ? Ky : Kz)
     L, invL = U.L, inv(U.L)
@@ -2330,6 +2342,7 @@ function pair_event_distance(
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
+        τ_scale = τ_base * slice_potential_weight(s.action, j)
         @inbounds begin # bounds: s.dim == 3, j ∈ 1:M, p, q ∈ 1:N
             dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
             dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], L, invL)
@@ -2473,6 +2486,7 @@ end
         x = x0 + s
         R = sqrt(rperp2 + x * x)
         x < 0.0 && R <= U.rcore && return s
+        U.rcore == 0.0 && x < 0.0 && rperp2 == 0.0 && -x <= 1.0e-12 && return s
         Δs = min(ds_rem, max(0.25 * R, 0.25 * U.rcore), step_cap)
         if x < 0.0 && x * x > rperp2
             Δs = min(Δs, 0.5 * (-x))
@@ -2526,8 +2540,8 @@ function pair_event_distance(
         U::EwaldDipolar, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::NTuple{4, Float64},
     )
-    τ_scale = s.τ * scale
-    τ_scale == 0.0 && return Inf
+    τ_base = s.τ * scale
+    τ_base == 0.0 && return Inf
     Kx, Ky, Kz, _ = ctx
     Kmax = α == 1 ? Kx : (α == 2 ? Ky : Kz)
     L, invL = U.L, inv(U.L)
@@ -2537,6 +2551,7 @@ function pair_event_distance(
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
+        τ_scale = τ_base * slice_potential_weight(s.action, j)
         @inbounds begin # bounds: s.dim == 3, j ∈ 1:M, p, q ∈ 1:N
             dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
             dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], L, invL)
@@ -2627,16 +2642,17 @@ end
 
 external_event_distance(::NoPotential, ::System, ::Int, ::Int, ::Float64, ::Float64, ::EventKey, ::Tuple{Float64, Float64}) = Inf
 
-# 1. HarmonicTrap: E_j(s) = (τ k / 2) (r_{⊥,j}² + x_j(s)²), exact quadratic inversion per bead.
+# 1. HarmonicTrap: E_j(s) = (τ c_j k / 2) (r_{⊥,j}² + x_j(s)²), exact quadratic inversion per bead.
 function external_event_distance(
         V::HarmonicTrap, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Tuple{Float64, Float64},
     )
-    c = 0.5 * s.τ * V.k
-    c == 0.0 && return Inf
+    c_base = 0.5 * s.τ * V.k
+    c_base == 0.0 && return Inf
     halfL = 0.5 * s.L
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
+        c = c_base * slice_potential_weight(s.action, j)
         # bounds: α ∈ 1:s.dim, j ∈ 1:s.M, p ∈ 1:N
         x0 = clamp(dir * @inbounds(s.r[α, j, p]), -halfL, halfL)
         s_wrap = halfL - x0
@@ -2693,12 +2709,15 @@ end
 function external_event_distance(
         V::OpticalLattice, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ctx::Tuple{Float64, Float64},
     )
-    M_rate = s.τ * (α == 1 ? ctx[1] : ctx[2])
-    M_rate <= 0.0 && return Inf
-    inv_M = inv(M_rate)
+    M_base = s.τ * (α == 1 ? ctx[1] : ctx[2])
+    M_base <= 0.0 && return Inf
     s_best = s_max
     seed = external_seed(k, p)
     for j in 1:s.M
+        cj = slice_potential_weight(s.action, j)
+        τ_j = s.τ * cj
+        M_rate = M_base * cj
+        inv_M = inv(M_rate)
         # bounds: OpticalLattice requires dim == 2, j ∈ 1:s.M, p ∈ 1:N
         @inbounds begin
             x1 = s.r[1, j, p]
@@ -2712,7 +2731,7 @@ function external_event_distance(
             t >= s_best && break
             dt = dir * t
             dV = optical_lattice_deriv(V, α == 1 ? x1 + dt : x1, α == 2 ? x2 + dt : x2, α)
-            λ_true = s.τ * dir * dV
+            λ_true = τ_j * dir * dV
             u, st = draw_uniform(st)
             if λ_true > 0.0 && u * M_rate < λ_true
                 s_best = t
@@ -2756,13 +2775,14 @@ function external_event_distance(
     twoπ = 2.0 * π
     inv_twoπ = inv(twoπ)
     for j in 1:s.M
+        τ_j = s.τ * slice_potential_weight(s.action, j)
         for kw in 1:nwaves
             # bounds: StandingWaves constructor guarantees size(wavevectors) == (dim, nwaves)
             @inbounds begin
                 Vk = V.amplitudes[kw]
                 Gα = V.wavevectors[α, kw]
             end
-            A = 0.5 * s.τ * abs(Vk)
+            A = 0.5 * τ_j * abs(Vk)
             ω = dir * Gα
             Ω = 2.0 * abs(ω)
             (A == 0.0 || Ω == 0.0) && continue
@@ -2781,6 +2801,1384 @@ function external_event_distance(
         end
     end
     return s_best
+end
+
+# ---------------------------------------------------------------------------------------------
+# Fourth-order force-term event solvers (velocity reflection, docs/derivations.md §40, ADR 0161)
+#
+# Under TakahashiImada and Chin, slice j with force weight d_j > 0 carries the squared-force
+# energy E_{force,j}(s) = w_j Σ_w |F_{w,j}(s)|² with w_j = d_j τ³ λ (or w_j |∇V(r_{p,j}(s))|²
+# per cycle bead when forces are uncoupled). Pure factorised velocity reflection (C, σ) -> (C, -σ)
+# at rate λ_j(s) = max(0, ∂_s E_{force,j}(s)) satisfies exact global balance identically.
+
+@inline norm3(x::Float64, y::Float64, z::Float64) = sqrt(x * x + y * y + z * z)
+@inline dot3(ax::Float64, ay::Float64, az::Float64, bx::Float64, by::Float64, bz::Float64) =
+    ax * bx + ay * by + az * bz
+
+# Per-move external force context: (HV_1..3, M_unc_1..3, TV_1..3), where HV_α bounds ||∂_α ∇V||_2,
+# M_unc_α bounds |∂_α |∇V|²| for uncoupled thinning, and TV_α bounds ||∂_α² ∇V||_2 globally.
+@inline ext_force_context(::AbstractPotential) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+@inline function ext_force_context(V::HarmonicTrap)
+    ak = abs(V.k)
+    return (ak, ak, ak, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+end
+@inline function ext_force_context(V::OpticalLattice)
+    V.depth == 0.0 && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    ad = abs(V.depth)
+    w = V.paired ? 2.0 : 1.0
+    invn = w * inv(Float64(V.nbeams))
+    K1, K2, K11, K12, K22 = 0.0, 0.0, 0.0, 0.0, 0.0
+    K111, K112, K122, K222 = 0.0, 0.0, 0.0, 0.0
+    # bounds: the constructor gives kx and ky equal axes
+    @inbounds for j in eachindex(V.kx)
+        ak1 = abs(V.kx[j])
+        ak2 = abs(V.ky[j])
+        K1 += ak1
+        K2 += ak2
+        K11 += ak1 * ak1
+        K12 += ak1 * ak2
+        K22 += ak2 * ak2
+        K111 += ak1 * ak1 * ak1
+        K112 += ak1 * ak1 * ak2
+        K122 += ak1 * ak2 * ak2
+        K222 += ak2 * ak2 * ak2
+    end
+    K1 *= invn
+    K2 *= invn
+    K11 *= invn
+    K12 *= invn
+    K22 *= invn
+    K111 *= invn
+    K112 *= invn
+    K122 *= invn
+    K222 *= invn
+    G1 = 2.0 * ad * K1
+    G2 = 2.0 * ad * K2
+    H11 = 2.0 * ad * (K1 * K1 + K11)
+    H12 = 2.0 * ad * (K1 * K2 + K12)
+    H22 = 2.0 * ad * (K2 * K2 + K22)
+    T111 = 2.0 * ad * (K111 + 3.0 * K1 * K11)
+    T112 = 2.0 * ad * (K112 + 2.0 * K1 * K12 + K2 * K11)
+    T221 = 2.0 * ad * (K122 + 2.0 * K2 * K12 + K1 * K22)
+    T222 = 2.0 * ad * (K222 + 3.0 * K2 * K22)
+    f = 1.0 + 1.0e-12
+    HV1 = f * hypot(H11, H12)
+    HV2 = f * hypot(H12, H22)
+    M1 = f * 2.0 * (G1 * H11 + G2 * H12)
+    M2 = f * 2.0 * (G1 * H12 + G2 * H22)
+    TV1 = f * hypot(T111, T112)
+    TV2 = f * hypot(T221, T222)
+    return (HV1, HV2, 0.0, M1, M2, 0.0, TV1, TV2, 0.0)
+end
+@inline function ext_force_context(V::StandingWaves)
+    dim = size(V.wavevectors, 1)
+    nwaves = length(V.amplitudes)
+    G1, G2, G3 = 0.0, 0.0, 0.0
+    H11, H12, H13, H22, H23, H33 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    HV1, HV2, HV3 = 0.0, 0.0, 0.0
+    TV1, TV2, TV3 = 0.0, 0.0, 0.0
+    # bounds: StandingWaves constructor guarantees size(wavevectors) == (dim, nwaves)
+    @inbounds for kw in 1:nwaves
+        ak = abs(V.amplitudes[kw])
+        ak == 0.0 && continue
+        g1 = abs(V.wavevectors[1, kw])
+        g2 = dim >= 2 ? abs(V.wavevectors[2, kw]) : 0.0
+        g3 = dim == 3 ? abs(V.wavevectors[3, kw]) : 0.0
+        gn = norm3(g1, g2, g3)
+        G1 += ak * g1
+        G2 += ak * g2
+        G3 += ak * g3
+        HV1 += 2.0 * ak * g1 * gn
+        HV2 += 2.0 * ak * g2 * gn
+        HV3 += 2.0 * ak * g3 * gn
+        TV1 += 4.0 * ak * g1 * g1 * gn
+        TV2 += 4.0 * ak * g2 * g2 * gn
+        TV3 += 4.0 * ak * g3 * g3 * gn
+        H11 += 2.0 * ak * g1 * g1
+        H12 += 2.0 * ak * g1 * g2
+        H13 += 2.0 * ak * g1 * g3
+        H22 += 2.0 * ak * g2 * g2
+        H23 += 2.0 * ak * g2 * g3
+        H33 += 2.0 * ak * g3 * g3
+    end
+    f = 1.0 + 1.0e-12
+    M1 = f * 2.0 * (G1 * H11 + G2 * H12 + G3 * H13)
+    M2 = f * 2.0 * (G1 * H12 + G2 * H22 + G3 * H23)
+    M3 = f * 2.0 * (G1 * H13 + G2 * H23 + G3 * H33)
+    return (f * HV1, f * HV2, f * HV3, M1, M2, M3, f * TV1, f * TV2, f * TV3)
+end
+
+@inline ext_hess_bound(ext_fctx::NTuple{9, Float64}, α::Int) =
+    α == 1 ? ext_fctx[1] : (α == 2 ? ext_fctx[2] : ext_fctx[3])
+@inline ext_uncoupled_bound(ext_fctx::NTuple{9, Float64}, α::Int) =
+    α == 1 ? ext_fctx[4] : (α == 2 ? ext_fctx[5] : ext_fctx[6])
+@inline ext_third_bound(ext_fctx::NTuple{9, Float64}, α::Int) =
+    α == 1 ? ext_fctx[7] : (α == 2 ? ext_fctx[8] : ext_fctx[9])
+
+# Per-move pair force context: reciprocal Hessian (K2x..z) and third-derivative (K3x..z) column 2-norm bounds.
+@inline function ewald_k23max(
+        kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64},
+    )
+    K2x, K2y, K2z = 0.0, 0.0, 0.0
+    K3x, K3y, K3z = 0.0, 0.0, 0.0
+    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
+        wm = abs(wk[m])
+        kxm, kym, kzm = abs(kx[m]), abs(ky[m]), abs(kz[m])
+        kn = norm3(kxm, kym, kzm)
+        K2x += wm * kxm * kn
+        K2y += wm * kym * kn
+        K2z += wm * kzm * kn
+        K3x += wm * kxm * kxm * kn
+        K3y += wm * kym * kym * kn
+        K3z += wm * kzm * kzm * kn
+    end
+    return (K2x, K2y, K2z, K3x, K3y, K3z)
+end
+
+@inline pair_force_context(::AbstractInteraction) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+@inline pair_force_context(U::EwaldCoulomb) = ewald_k23max(U.kx, U.ky, U.kz, U.wk)
+@inline pair_force_context(U::EwaldDipolar) = ewald_k23max(U.kx, U.ky, U.kz, U.wk)
+@inline pair_force_context(U::ScaledInteraction) = pair_force_context(U.interaction)
+@inline pair_force_context(S::InteractionSum) = map(pair_force_context, S.terms)
+
+@inline force_ec_context(::AbstractPotential, ::AbstractInteraction, ::Primitive) =
+    ((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+@inline force_ec_context(V::AbstractPotential, U::AbstractInteraction, ::AbstractAction) =
+    (ext_force_context(V), pair_force_context(U))
+
+# Pure-register external gradient ∇V and Hessian column ∂_α ∇V (zero allocations, race-free).
+@inline ext_grad_reg(::NoPotential, ::Float64, ::Float64, ::Float64, ::Int) = (0.0, 0.0, 0.0)
+@inline ext_grad_reg(V::HarmonicTrap, x1::Float64, x2::Float64, x3::Float64, dim::Int) =
+    (V.k * x1, dim >= 2 ? V.k * x2 : 0.0, dim == 3 ? V.k * x3 : 0.0)
+@inline function ext_grad_reg(V::OpticalLattice, x1::Float64, x2::Float64, ::Float64, ::Int)
+    s, c, ds1, ds2, dc1, dc2 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    if V.paired
+        # bounds: the constructor gives kx and ky equal axes
+        @inbounds for j in eachindex(V.kx)
+            sφ, cφ = sincos(V.kx[j] * x1 + V.ky[j] * x2)
+            c += cφ
+            t = 2.0 * sφ
+            dc1 -= t * V.kx[j]
+            dc2 -= t * V.ky[j]
+        end
+        c = 2.0 * c / V.nbeams
+        f = V.depth * 2.0 / V.nbeams
+        return (f * c * dc1, f * c * dc2, 0.0)
+    end
+    # bounds: the constructor gives kx and ky equal axes
+    @inbounds for j in eachindex(V.kx)
+        sφ, cφ = sincos(V.kx[j] * x1 + V.ky[j] * x2)
+        s += sφ
+        c += cφ
+        ds1 += cφ * V.kx[j]
+        ds2 += cφ * V.ky[j]
+        dc1 -= sφ * V.kx[j]
+        dc2 -= sφ * V.ky[j]
+    end
+    invn = inv(Float64(V.nbeams))
+    s *= invn
+    c *= invn
+    f = V.depth * 2.0 * invn
+    return (f * (s * ds1 + c * dc1), f * (s * ds2 + c * dc2), 0.0)
+end
+@inline function ext_grad_reg(V::StandingWaves, x1::Float64, x2::Float64, x3::Float64, dim::Int)
+    g1, g2, g3 = 0.0, 0.0, 0.0
+    nwaves = length(V.amplitudes)
+    # bounds: StandingWaves constructor guarantees size(wavevectors) == (dim, nwaves)
+    @inbounds for kw in 1:nwaves
+        k1 = V.wavevectors[1, kw]
+        k2 = dim >= 2 ? V.wavevectors[2, kw] : 0.0
+        k3 = dim == 3 ? V.wavevectors[3, kw] : 0.0
+        s, c = sincos(k1 * x1 + k2 * x2 + k3 * x3)
+        f = V.amplitudes[kw] * 2.0 * s * c
+        g1 -= f * k1
+        g2 -= f * k2
+        g3 -= f * k3
+    end
+    return (g1, g2, g3)
+end
+
+@inline ext_grad_and_hess_col_reg(::NoPotential, ::Float64, ::Float64, ::Float64, ::Int, ::Int) =
+    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+@inline function ext_grad_and_hess_col_reg(V::HarmonicTrap, x1::Float64, x2::Float64, x3::Float64, α::Int, dim::Int)
+    k = V.k
+    return (
+        k * x1, dim >= 2 ? k * x2 : 0.0, dim == 3 ? k * x3 : 0.0,
+        α == 1 ? k : 0.0, α == 2 ? k : 0.0, α == 3 ? k : 0.0,
+    )
+end
+@inline function ext_grad_and_hess_col_reg(V::OpticalLattice, x1::Float64, x2::Float64, ::Float64, α::Int, ::Int)
+    w = V.paired ? 2.0 : 1.0
+    s, c, ds1, ds2, dc1, dc2 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    s11, s12, s22, c11, c12, c22 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    # bounds: the constructor gives kx and ky equal axes
+    @inbounds for j in eachindex(V.kx)
+        k1, k2 = V.kx[j], V.ky[j]
+        sφ, cφ = sincos(k1 * x1 + k2 * x2)
+        if !V.paired
+            s += sφ
+            ds1 += cφ * k1
+            ds2 += cφ * k2
+            s11 -= sφ * k1 * k1
+            s12 -= sφ * k1 * k2
+            s22 -= sφ * k2 * k2
+        end
+        c += w * cφ
+        dc1 -= w * sφ * k1
+        dc2 -= w * sφ * k2
+        c11 -= w * cφ * k1 * k1
+        c12 -= w * cφ * k1 * k2
+        c22 -= w * cφ * k2 * k2
+    end
+    f = V.depth * 2.0 / (Float64(V.nbeams) * Float64(V.nbeams))
+    g1 = f * (s * ds1 + c * dc1)
+    g2 = f * (s * ds2 + c * dc2)
+    h1 = α == 1 ? f * (ds1 * ds1 + dc1 * dc1 + s * s11 + c * c11) : f * (ds1 * ds2 + dc1 * dc2 + s * s12 + c * c12)
+    h2 = α == 1 ? f * (ds1 * ds2 + dc1 * dc2 + s * s12 + c * c12) : f * (ds2 * ds2 + dc2 * dc2 + s * s22 + c * c22)
+    return (g1, g2, 0.0, h1, h2, 0.0)
+end
+@inline function ext_grad_and_hess_col_reg(V::StandingWaves, x1::Float64, x2::Float64, x3::Float64, α::Int, dim::Int)
+    g1, g2, g3 = 0.0, 0.0, 0.0
+    h1, h2, h3 = 0.0, 0.0, 0.0
+    nwaves = length(V.amplitudes)
+    # bounds: StandingWaves constructor guarantees size(wavevectors) == (dim, nwaves)
+    @inbounds for kw in 1:nwaves
+        k1 = V.wavevectors[1, kw]
+        k2 = dim >= 2 ? V.wavevectors[2, kw] : 0.0
+        k3 = dim == 3 ? V.wavevectors[3, kw] : 0.0
+        kα = α == 1 ? k1 : (α == 2 ? k2 : k3)
+        s, c = sincos(k1 * x1 + k2 * x2 + k3 * x3)
+        Vk = V.amplitudes[kw]
+        fg = Vk * 2.0 * s * c
+        fh = Vk * 2.0 * (c * c - s * s) * kα
+        g1 -= fg * k1
+        g2 -= fg * k2
+        g3 -= fg * k3
+        h1 -= fh * k1
+        h2 -= fh * k2
+        h3 -= fh * k3
+    end
+    return (g1, g2, g3, h1, h2, h3)
+end
+
+# Pure-register pair gradient ∇U(Δ) and Hessian column ∂_α ∇U(Δ) for force-coupled terms.
+@inline pair_grad_reg(::AbstractInteraction, ::Float64, ::Float64, ::Float64, ::Float64, ::Float64) = (0.0, 0.0, 0.0)
+@inline function pair_grad_reg(U::HarmonicInteraction, dx::Float64, dy::Float64, dz::Float64, ::Float64, scale::Float64)
+    c = scale * U.κ
+    return (c * dx, c * dy, c * dz)
+end
+@inline function pair_grad_reg(U::PrimitivePairInteraction, dx::Float64, dy::Float64, dz::Float64, rr::Float64, scale::Float64)
+    g = scale * pair_gradient(U, rr)
+    return (g * dx, g * dy, g * dz)
+end
+@inline function pair_grad_reg(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64, ::Float64, scale::Float64)
+    _, gx, gy, gz = pair_value_and_gradient_vec(U, dx, dy, dz)
+    return (scale * gx, scale * gy, scale * gz)
+end
+@inline function pair_grad_reg(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64, ::Float64, scale::Float64)
+    _, gx, gy, gz = pair_value_and_gradient_vec(U, dx, dy, dz)
+    return (scale * gx, scale * gy, scale * gz)
+end
+@inline pair_grad_reg(U::ScaledInteraction, dx::Float64, dy::Float64, dz::Float64, rr::Float64, scale::Float64) =
+    pair_grad_reg(U.interaction, dx, dy, dz, rr, scale * U.scale)
+@inline pair_grad_reg(S::InteractionSum, dx::Float64, dy::Float64, dz::Float64, rr::Float64, scale::Float64) =
+    sum_pair_grad_reg(S.terms, dx, dy, dz, rr, scale)
+@inline sum_pair_grad_reg(::Tuple{}, ::Float64, ::Float64, ::Float64, ::Float64, ::Float64) = (0.0, 0.0, 0.0)
+@inline function sum_pair_grad_reg(terms::Tuple, dx::Float64, dy::Float64, dz::Float64, rr::Float64, scale::Float64)
+    g1, g2, g3 = pair_grad_reg(first(terms), dx, dy, dz, rr, scale)
+    r1, r2, r3 = sum_pair_grad_reg(Base.tail(terms), dx, dy, dz, rr, scale)
+    return (g1 + r1, g2 + r2, g3 + r3)
+end
+
+@inline pair_hess_col_reg(::AbstractInteraction, ::Float64, ::Float64, ::Float64, ::Float64, ::Int, ::Int, ::Float64) = (0.0, 0.0, 0.0)
+@inline function pair_hess_col_reg(U::HarmonicInteraction, ::Float64, ::Float64, ::Float64, ::Float64, α::Int, ::Int, scale::Float64)
+    c = scale * U.κ
+    return (α == 1 ? c : 0.0, α == 2 ? c : 0.0, α == 3 ? c : 0.0)
+end
+@inline function pair_hess_col_reg(U::PrimitivePairInteraction, dx::Float64, dy::Float64, dz::Float64, rr::Float64, α::Int, dim::Int, scale::Float64)
+    rr >= U.rmax * U.rmax && return (0.0, 0.0, 0.0)
+    if dim == 1
+        return (scale * pair_hessian(U, rr), 0.0, 0.0)
+    end
+    rr <= 0.0 && return (0.0, 0.0, 0.0)
+    g = pair_gradient(U, rr)
+    h = pair_hessian(U, rr)
+    k = (h - g) / rr
+    if α == 1
+        return (scale * (g + k * dx * dx), scale * (k * dy * dx), scale * (k * dz * dx))
+    elseif α == 2
+        return (scale * (k * dx * dy), scale * (g + k * dy * dy), scale * (k * dz * dy))
+    else
+        return (scale * (k * dx * dz), scale * (k * dy * dz), scale * (g + k * dz * dz))
+    end
+end
+@inline function pair_hess_col_ewald(hxx::Float64, hyy::Float64, hzz::Float64, hxy::Float64, hxz::Float64, hyz::Float64, α::Int, scale::Float64)
+    if α == 1
+        return (scale * hxx, scale * hxy, scale * hxz)
+    elseif α == 2
+        return (scale * hxy, scale * hyy, scale * hyz)
+    else
+        return (scale * hxz, scale * hyz, scale * hzz)
+    end
+end
+@inline function pair_hess_col_reg(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64, ::Float64, α::Int, ::Int, scale::Float64)
+    hxx, hyy, hzz, hxy, hxz, hyz = pair_hessian_vec(U, dx, dy, dz)
+    return pair_hess_col_ewald(hxx, hyy, hzz, hxy, hxz, hyz, α, scale)
+end
+@inline function pair_hess_col_reg(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64, ::Float64, α::Int, ::Int, scale::Float64)
+    hxx, hyy, hzz, hxy, hxz, hyz = pair_hessian_vec(U, dx, dy, dz)
+    return pair_hess_col_ewald(hxx, hyy, hzz, hxy, hxz, hyz, α, scale)
+end
+@inline pair_hess_col_reg(U::ScaledInteraction, dx::Float64, dy::Float64, dz::Float64, rr::Float64, α::Int, dim::Int, scale::Float64) =
+    pair_hess_col_reg(U.interaction, dx, dy, dz, rr, α, dim, scale * U.scale)
+@inline pair_hess_col_reg(S::InteractionSum, dx::Float64, dy::Float64, dz::Float64, rr::Float64, α::Int, dim::Int, scale::Float64) =
+    sum_pair_hess_col_reg(S.terms, dx, dy, dz, rr, α, dim, scale)
+@inline sum_pair_hess_col_reg(::Tuple{}, ::Float64, ::Float64, ::Float64, ::Float64, ::Int, ::Int, ::Float64) = (0.0, 0.0, 0.0)
+@inline function sum_pair_hess_col_reg(terms::Tuple, dx::Float64, dy::Float64, dz::Float64, rr::Float64, α::Int, dim::Int, scale::Float64)
+    h1, h2, h3 = pair_hess_col_reg(first(terms), dx, dy, dz, rr, α, dim, scale)
+    r1, r2, r3 = sum_pair_hess_col_reg(Base.tail(terms), dx, dy, dz, rr, α, dim, scale)
+    return (h1 + r1, h2 + r2, h3 + r3)
+end
+
+# Exact radial interval [r_lo, r_hi] of a wrap-free ray step Δ(t) = Δ + dir * t * e_α for t ∈ [0, Δs].
+@inline function step_radial_bounds(dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, Δs::Float64)
+    x = dir * (α == 1 ? dx : (α == 2 ? dy : dz))
+    rperp2 = α == 1 ? (dy * dy + dz * dz) : (α == 2 ? (dx * dx + dz * dz) : (dx * dx + dy * dy))
+    xe = x + Δs
+    xmin = (x <= 0.0 && xe >= 0.0) ? 0.0 : min(abs(x), abs(xe))
+    xmax = max(abs(x), abs(xe))
+    return sqrt(rperp2 + xmin * xmin), sqrt(rperp2 + xmax * xmax)
+end
+
+# Rigorous upper bounds (H_pq, T_pq) on ||∂_α ∇U(Δ(t))||_2 and ||∂_α² ∇U(Δ(t))||_2 over t ∈ [0, Δs]
+# (wrap-free and breakpoint-free). T_pq returns Inf if U'' has a cutoff jump inside [0, Δs], in which
+# case the caller falls back cleanly to the unsigned bound M_abs.
+@inline pair_hess_and_third_bound(::AbstractInteraction, ::Float64, ::Float64, ::Float64, ::Int, ::Float64, ::Float64, ::Int, ::Float64, ::Any) = (0.0, 0.0)
+@inline pair_hess_and_third_bound(U::HarmonicInteraction, ::Float64, ::Float64, ::Float64, ::Int, ::Float64, ::Float64, ::Int, scale::Float64, ::Any) =
+    (abs(scale * U.κ), 0.0)
+
+@inline function unimodal_u_pow_exp(m::Int, u_lo::Float64, u_hi::Float64)
+    u_star = 0.5 * (sqrt(1.0 + 2.0 * Float64(m)) - 1.0)
+    u = clamp(u_star, u_lo, u_hi)
+    return (1.0 + u)^m * exp(-u * u)
+end
+
+function pair_hess_and_third_bound(
+        U::PrimitivePairInteraction{AzizPotential}, dx::Float64, dy::Float64, dz::Float64,
+        α::Int, dir::Float64, Δs::Float64, dim::Int, scale::Float64, ::Any,
+    )
+    scale == 0.0 && return (0.0, 0.0)
+    r_lo, r_hi = step_radial_bounds(dx, dy, dz, α, dir, Δs)
+    r_lo > U.rmax * (1.0 + 1.0e-12) && return (0.0, 0.0)
+    crosses_cut = r_hi >= U.rmax * (1.0 - 1.0e-12)
+    r_lo_c = min(r_lo, U.rmax)
+    r_hi_c = min(r_hi, U.rmax)
+    rm = 2.9673
+    x_lo = r_lo_c / rm
+    x_hi = r_hi_c / rm
+    α_az = 13.353384
+    D = 1.241314
+    rep1 = α_az * 0.5448504e6 * exp(-α_az * x_lo)
+    rep2 = α_az * rep1
+    rep3 = α_az * rep2
+    d1_disp = 0.0
+    d2_disp = 0.0
+    d3_disp = 0.0
+    if x_hi >= D / 40.0
+        xd_lo = max(x_lo, D / 40.0)
+        if xd_lo < D
+            xd_hi = min(x_hi, D)
+            u_lo = max(0.0, D / xd_hi - 1.0)
+            u_hi = D / xd_lo - 1.0
+            invD = inv(D)
+            invD2 = invD * invD
+            invD3 = invD2 * invD
+            invD6 = invD2 * invD2 * invD2
+            c6 = 1.3732412 * invD6
+            c8 = 0.4253785 * invD6 * invD2
+            c10 = 0.1781 * invD6 * invD2 * invD2
+            m7 = unimodal_u_pow_exp(7, u_lo, u_hi)
+            m8 = unimodal_u_pow_exp(8, u_lo, u_hi)
+            m9 = unimodal_u_pow_exp(9, u_lo, u_hi)
+            m10 = unimodal_u_pow_exp(10, u_lo, u_hi)
+            m11 = unimodal_u_pow_exp(11, u_lo, u_hi)
+            m12 = unimodal_u_pow_exp(12, u_lo, u_hi)
+            m13 = unimodal_u_pow_exp(13, u_lo, u_hi)
+            m14 = unimodal_u_pow_exp(14, u_lo, u_hi)
+            m15 = unimodal_u_pow_exp(15, u_lo, u_hi)
+            m16 = unimodal_u_pow_exp(16, u_lo, u_hi)
+            m17 = unimodal_u_pow_exp(17, u_lo, u_hi)
+            m18 = unimodal_u_pow_exp(18, u_lo, u_hi)
+            m19 = unimodal_u_pow_exp(19, u_lo, u_hi)
+            u_hi2 = u_hi * u_hi
+            u_hi3 = u_hi2 * u_hi
+            m1_8 = min(u_hi * m8, m9)
+            m1_9 = min(u_hi * m9, m10)
+            m1_10 = min(u_hi * m10, m11)
+            m1_11 = min(u_hi * m11, m12)
+            m1_12 = min(u_hi * m12, m13)
+            m1_13 = min(u_hi * m13, m14)
+            m1_14 = min(u_hi * m14, m15)
+            m1_15 = min(u_hi * m15, m16)
+            m2_10 = min(u_hi2 * m10, m12)
+            m2_11 = min(u_hi2 * m11, m13)
+            m2_12 = min(u_hi2 * m12, m14)
+            m2_13 = min(u_hi2 * m13, m15)
+            m2_14 = min(u_hi2 * m14, m16)
+            m2_15 = min(u_hi2 * m15, m17)
+            m3_12 = min(u_hi3 * m12, m15)
+            m3_14 = min(u_hi3 * m14, m17)
+            m3_16 = min(u_hi3 * m16, m19)
+            f_gS = 2.0 * invD * (c6 * m1_8 + c8 * m1_10 + c10 * m1_12)
+            f_dS = invD * (6.0 * c6 * m7 + 8.0 * c8 * m9 + 10.0 * c10 * m11)
+            f_dgS = 2.0 * invD2 * (c6 * (3.0 * m1_9 + m9) + c8 * (3.0 * m1_11 + m11) + c10 * (3.0 * m1_13 + m13))
+            f_g2S = 4.0 * invD2 * (c6 * m2_10 + c8 * m2_12 + c10 * m2_14)
+            f_2gdS = 4.0 * invD2 * (6.0 * c6 * m1_9 + 8.0 * c8 * m1_11 + 10.0 * c10 * m1_13)
+            f_d2S = invD2 * (42.0 * c6 * m8 + 72.0 * c8 * m10 + 110.0 * c10 * m12)
+            d1_disp = max(d1_disp, f_gS + f_dS)
+            d2_disp = max(d2_disp, f_dgS + f_g2S + f_2gdS + f_d2S)
+            # (F S)''' = (g'' + 3 g g' + g^3) F S + 3 (g' + g^2) F S' + 3 g F S'' + F S'''
+            f_d2gS = 12.0 * invD3 * (c6 * (2.0 * m1_10 + m10) + c8 * (2.0 * m1_12 + m12) + c10 * (2.0 * m1_14 + m14))
+            f_3ggdS = 12.0 * invD3 * (c6 * (3.0 * m2_11 + m1_11) + c8 * (3.0 * m2_13 + m1_13) + c10 * (3.0 * m2_15 + m1_15))
+            f_g3S = 8.0 * invD3 * (c6 * m3_12 + c8 * m3_14 + c10 * m3_16)
+            f_3dgdS = 6.0 * invD3 * (6.0 * c6 * (3.0 * m1_10 + m10) + 8.0 * c8 * (3.0 * m1_12 + m12) + 10.0 * c10 * (3.0 * m1_14 + m14))
+            f_3g2dS = 12.0 * invD3 * (6.0 * c6 * m2_11 + 8.0 * c8 * m2_13 + 10.0 * c10 * m2_15)
+            f_3gd2S = 6.0 * invD3 * (42.0 * c6 * m1_10 + 72.0 * c8 * m1_12 + 110.0 * c10 * m1_14)
+            f_d3S = invD3 * (336.0 * c6 * m9 + 720.0 * c8 * m11 + 1320.0 * c10 * m13)
+            d3_disp = max(d3_disp, f_d2gS + f_3ggdS + f_g3S + f_3dgdS + f_3g2dS + f_3gd2S + f_d3S)
+        end
+        if x_hi >= D
+            xu = max(x_lo, D)
+            inv_x = inv(xu)
+            inv_x2 = inv_x * inv_x
+            inv_x6 = inv_x2 * inv_x2 * inv_x2
+            dS = (6.0 * 1.3732412 + (8.0 * 0.4253785 + 10.0 * 0.1781 * inv_x2) * inv_x2) * inv_x6 * inv_x
+            d2S = (42.0 * 1.3732412 + (72.0 * 0.4253785 + 110.0 * 0.1781 * inv_x2) * inv_x2) * inv_x6 * inv_x2
+            d3S = (336.0 * 1.3732412 + (720.0 * 0.4253785 + 1320.0 * 0.1781 * inv_x2) * inv_x2) * inv_x6 * inv_x2 * inv_x
+            d1_disp = max(d1_disp, dS)
+            d2_disp = max(d2_disp, d2S)
+            d3_disp = max(d3_disp, d3S)
+        end
+    end
+    dU_max = (10.8 / rm) * (rep1 + d1_disp) + abs(U.dv_rmax)
+    d2U_max = (10.8 / (rm * rm)) * (rep2 + d2_disp)
+    d3U_max = (10.8 / (rm * rm * rm)) * (rep3 + d3_disp)
+    asc = abs(scale)
+    if dim == 1
+        return asc * d2U_max, crosses_cut ? Inf : asc * d3U_max
+    end
+    r_lo_c <= 0.0 && return (Inf, Inf)
+    H_b = asc * max(d2U_max, dU_max / r_lo_c)
+    T_b = crosses_cut ? Inf : asc * (d3U_max + 4.0 * (d2U_max + dU_max / r_lo_c) / r_lo_c)
+    return H_b, T_b
+end
+
+function pair_hess_and_third_bound(
+        U::PrimitivePairInteraction{<:TabulatedPairPotential}, dx::Float64, dy::Float64, dz::Float64,
+        α::Int, dir::Float64, Δs::Float64, dim::Int, scale::Float64, ::Any,
+    )
+    scale == 0.0 && return (0.0, 0.0)
+    V = U.potential
+    R_eff = min(U.rmax, V.rmax)
+    r_lo, r_hi = step_radial_bounds(dx, dy, dz, α, dir, Δs)
+    r_lo > R_eff * (1.0 + 1.0e-12) && return (0.0, 0.0)
+    crosses_cut = r_hi >= R_eff * (1.0 - 1.0e-12)
+    r_lo_c = min(r_lo, R_eff)
+    r_hi_c = min(r_hi, R_eff)
+    dv_cut = U.cutoff == CutoffMode.ShiftedForce ? U.dv_rmax : 0.0
+    max_d1 = 0.0
+    max_d2 = 0.0
+    max_d3 = 0.0
+    if r_lo_c < V.rmin
+        # bounds: TabulatedPairPotential constructor guarantees length(V.b) >= 3
+        max_d1 = max(max_d1, abs(@inbounds(V.b[1]) - dv_cut))
+    end
+    if r_hi_c > V.rmin
+        r_spl_lo = max(r_lo_c, V.rmin)
+        i_lo = spline_interval(V, r_spl_lo)
+        i_hi = spline_interval(V, r_hi_c)
+        # bounds: spline_interval keeps i_lo, i_hi in 1:(length(V.r) - 1)
+        @inbounds for i in i_lo:i_hi
+            rk = V.r[i]
+            rk1 = V.r[i + 1]
+            xa = max(0.0, r_spl_lo - rk)
+            xb = min(rk1 - rk, r_hi_c - rk)
+            xb < xa && continue
+            bi = V.b[i] - dv_cut
+            ci = V.c[i]
+            di = V.d[i]
+            max_d3 = max(max_d3, 6.0 * abs(di))
+            max_d2 = max(max_d2, abs(2.0 * ci + 6.0 * di * xa), abs(2.0 * ci + 6.0 * di * xb))
+            max_d1 = max(max_d1, abs(bi + xa * (2.0 * ci + 3.0 * di * xa)), abs(bi + xb * (2.0 * ci + 3.0 * di * xb)))
+            if abs(di) > 0.0
+                xs = -ci / (3.0 * di)
+                if xa < xs < xb
+                    max_d1 = max(max_d1, abs(bi + xs * (2.0 * ci + 3.0 * di * xs)))
+                end
+            end
+        end
+    end
+    asc = abs(scale)
+    if dim == 1
+        return asc * max_d2, crosses_cut ? Inf : asc * max_d3
+    end
+    r_lo_c <= 0.0 && return (Inf, Inf)
+    H_b = asc * max(max_d2, max_d1 / r_lo_c)
+    T_b = crosses_cut ? Inf : asc * (max_d3 + 4.0 * (max_d2 + max_d1 / r_lo_c) / r_lo_c)
+    return H_b, T_b
+end
+
+function pair_hess_and_third_bound(
+        U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64,
+        α::Int, dir::Float64, Δs::Float64, ::Int, scale::Float64, fctx::NTuple{6, Float64},
+    )
+    scale == 0.0 && return (0.0, 0.0)
+    K2 = α == 1 ? fctx[1] : (α == 2 ? fctx[2] : fctx[3])
+    K3 = α == 1 ? fctx[4] : (α == 2 ? fctx[5] : fctx[6])
+    L, a, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    a2 = a * a
+    two_a = 2.0 * a
+    four_a3 = 4.0 * a * a2
+    eight_a5_invsqpi = 8.0 * a * a2 * a2 * INV_SQRT_PI
+    r1_peak = inv(a * sqrt(2.0))
+    real_H = 0.0
+    real_T = 0.0
+    for nx in (-nmax):nmax
+        rx = dx + nx * L
+        rx2 = α == 1 ? 0.0 : rx * rx
+        rx2 >= rcut2 && continue
+        for ny in (-nmax):nmax
+            ry = dy + ny * L
+            rxy2 = α == 2 ? rx2 : rx2 + ry * ry
+            rxy2 >= rcut2 && continue
+            for nz in (-nmax):nmax
+                rz = dz + nz * L
+                rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
+                rperp2 >= rcut2 && continue
+                xn = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
+                xne = xn + Δs
+                xmin = (xn <= 0.0 && xne >= 0.0) ? 0.0 : min(abs(xn), abs(xne))
+                xmax = max(abs(xn), abs(xne))
+                R_lo2 = rperp2 + xmin * xmin
+                R_lo2 > rcut2 && continue
+                R_lo2 <= 0.0 && return (Inf, Inf)
+                R_lo = sqrt(R_lo2)
+                R_hi = sqrt(rperp2 + xmax * xmax)
+                invR = inv(R_lo)
+                invR2 = invR * invR
+                e, q = ewald_exp_erfcx(a * R_lo)
+                c = INV_SQRT_PI * e * invR2
+                B = c * (q * invR + two_a)
+                RC = 3.0 * B * invR + four_a3 * c * R_lo
+                R1 = clamp(r1_peak, R_lo, R_hi)
+                real_H += 2.0 * B + four_a3 * INV_SQRT_PI * e
+                real_T += 8.0 * RC + eight_a5_invsqpi * R1 * exp(-a2 * R1 * R1)
+            end
+        end
+    end
+    asc = abs(scale)
+    ag = abs(U.g)
+    return asc * (K2 + ag * real_H), asc * (K3 + ag * real_T)
+end
+
+function pair_hess_and_third_bound(
+        U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64,
+        α::Int, dir::Float64, Δs::Float64, ::Int, scale::Float64, fctx::NTuple{6, Float64},
+    )
+    scale == 0.0 && return (0.0, 0.0)
+    K2 = α == 1 ? fctx[1] : (α == 2 ? fctx[2] : fctx[3])
+    K3 = α == 1 ? fctx[4] : (α == 2 ? fctx[5] : fctx[6])
+    L, a, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    a2 = a * a
+    two_a = 2.0 * a
+    four_a3 = 4.0 * a * a2
+    eight_a5 = 8.0 * a * a2 * a2
+    sixteen_a7_invsqpi = 16.0 * a * a2 * a2 * a2 * INV_SQRT_PI
+    thirtytwo_a9_invsqpi = 32.0 * a * a2 * a2 * a2 * a2 * INV_SQRT_PI
+    r1_peak = inv(a * sqrt(2.0))
+    r3_peak = sqrt(1.5) / a
+    real_H = 0.0
+    real_T = 0.0
+    for nx in (-nmax):nmax
+        rx = dx + nx * L
+        rx2 = α == 1 ? 0.0 : rx * rx
+        rx2 >= rcut2 && continue
+        for ny in (-nmax):nmax
+            ry = dy + ny * L
+            rxy2 = α == 2 ? rx2 : rx2 + ry * ry
+            rxy2 >= rcut2 && continue
+            for nz in (-nmax):nmax
+                rz = dz + nz * L
+                rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
+                rperp2 >= rcut2 && continue
+                xn = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
+                xne = xn + Δs
+                xmin = (xn <= 0.0 && xne >= 0.0) ? 0.0 : min(abs(xn), abs(xne))
+                xmax = max(abs(xn), abs(xne))
+                R_lo2 = rperp2 + xmin * xmin
+                R_lo2 > rcut2 && continue
+                R_lo2 <= 0.0 && return (Inf, Inf)
+                R_lo = sqrt(R_lo2)
+                R_hi = sqrt(rperp2 + xmax * xmax)
+                invR = inv(R_lo)
+                invR2 = invR * invR
+                e, q = ewald_exp_erfcx(a * R_lo)
+                c = INV_SQRT_PI * e * invR2
+                B = c * (q * invR + two_a)
+                C = 3.0 * B * invR2 + four_a3 * c
+                R2Dew = 5.0 * C + eight_a5 * INV_SQRT_PI * e
+                RDew = R2Dew * invR
+                R1 = clamp(r1_peak, R_lo, R_hi)
+                R3 = clamp(r3_peak, R_lo, R_hi)
+                real_H += 11.0 * R2Dew + 2.0 * C + sixteen_a7_invsqpi * e
+                real_T += 148.0 * RDew + 19.0 * sixteen_a7_invsqpi * R1 * exp(-a2 * R1 * R1) +
+                    thirtytwo_a9_invsqpi * (R3 * R3 * R3) * exp(-a2 * R3 * R3)
+            end
+        end
+    end
+    asc = abs(scale)
+    return asc * (K2 + U.D * real_H), asc * (K3 + U.D * real_T)
+end
+
+@inline pair_hess_and_third_bound(
+    U::ScaledInteraction, dx::Float64, dy::Float64, dz::Float64,
+    α::Int, dir::Float64, Δs::Float64, dim::Int, scale::Float64, fctx,
+) = pair_hess_and_third_bound(U.interaction, dx, dy, dz, α, dir, Δs, dim, scale * U.scale, fctx)
+
+@inline pair_hess_and_third_bound(
+    S::InteractionSum, dx::Float64, dy::Float64, dz::Float64,
+    α::Int, dir::Float64, Δs::Float64, dim::Int, scale::Float64, fctx::Tuple,
+) = sum_pair_hess_and_third_bound(S.terms, fctx, dx, dy, dz, α, dir, Δs, dim, scale)
+@inline sum_pair_hess_and_third_bound(::Tuple{}, ::Tuple{}, ::Float64, ::Float64, ::Float64, ::Int, ::Float64, ::Float64, ::Int, ::Float64) = (0.0, 0.0)
+@inline function sum_pair_hess_and_third_bound(
+        terms::Tuple, fctx::Tuple, dx::Float64, dy::Float64, dz::Float64,
+        α::Int, dir::Float64, Δs::Float64, dim::Int, scale::Float64,
+    )
+    h1, t1 = pair_hess_and_third_bound(first(terms), dx, dy, dz, α, dir, Δs, dim, scale, first(fctx))
+    h2, t2 = sum_pair_hess_and_third_bound(Base.tail(terms), Base.tail(fctx), dx, dy, dz, α, dir, Δs, dim, scale)
+    return (h1 + h2, t1 + t2)
+end
+
+# Adaptive step cap for coupled-force thinning on a wrap-free, breakpoint-free segment of length `ds_rem`.
+# Returns 0.0 if a singular pair is within collision tolerance on approach.
+@inline pair_force_step_cap(::AbstractInteraction, ::Float64, ::Float64, ::Float64, ::Int, ::Float64, ::Int, ds_rem::Float64) = ds_rem
+
+@inline function pair_force_step_cap(
+        U::PrimitivePairInteraction, dx::Float64, dy::Float64, dz::Float64,
+        α::Int, dir::Float64, ::Int, ds_rem::Float64,
+    )
+    R = U.potential isa TabulatedPairPotential ? min(U.rmax, U.potential.rmax) : U.rmax
+    R2 = R * R
+    x = dir * (α == 1 ? dx : (α == 2 ? dy : dz))
+    rperp2 = α == 1 ? (dy * dy + dz * dz) : (α == 2 ? (dx * dx + dz * dz) : (dx * dx + dy * dy))
+    rperp2 >= R2 && return ds_rem
+    r2 = rperp2 + x * x
+    if r2 < R2
+        r = sqrt(r2)
+        cap = min(ds_rem, max(0.25 * r, 1.0e-8), 0.25)
+        if x < 0.0 && x * x > rperp2
+            cap = min(cap, max(0.5 * (-x), 1.0e-8))
+        end
+        return cap
+    elseif x < 0.0
+        # Outside R, approaching -h_cut: step right up to the cutoff boundary in one step.
+        s_in = -sqrt(R2 - rperp2) - x
+        return s_in > 1.0e-9 ? min(ds_rem, s_in) : min(ds_rem, 0.25)
+    end
+    return ds_rem
+end
+
+@inline function ewald_force_step_cap(
+        L::Float64, a::Float64, rcut2::Float64, nmax::Int,
+        dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, ds_rem::Float64,
+    )
+    cap = min(ds_rem, 0.5 / a)
+    for nx in (-nmax):nmax
+        rx = dx + nx * L
+        rx2 = α == 1 ? 0.0 : rx * rx
+        rx2 >= rcut2 && continue
+        for ny in (-nmax):nmax
+            ry = dy + ny * L
+            rxy2 = α == 2 ? rx2 : rx2 + ry * ry
+            rxy2 >= rcut2 && continue
+            for nz in (-nmax):nmax
+                rz = dz + nz * L
+                rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
+                rperp2 >= rcut2 && continue
+                xn = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
+                R2 = rperp2 + xn * xn
+                R2 > rcut2 && continue
+                R = sqrt(R2)
+                xn < 0.0 && R <= 1.0e-12 && return 0.0
+                cap = min(cap, max(0.25 * R, 1.0e-12))
+                if xn < 0.0 && xn * xn > rperp2
+                    cap = min(cap, max(0.5 * (-xn), 1.0e-12))
+                end
+            end
+        end
+    end
+    return cap
+end
+
+@inline pair_force_step_cap(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, ::Int, ds_rem::Float64) =
+    ewald_force_step_cap(U.L, U.α, U.rcut2, U.nmax, dx, dy, dz, α, dir, ds_rem)
+@inline pair_force_step_cap(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, ::Int, ds_rem::Float64) =
+    ewald_force_step_cap(U.L, U.α, U.rcut2, U.nmax, dx, dy, dz, α, dir, ds_rem)
+@inline pair_force_step_cap(U::ScaledInteraction, dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, dim::Int, ds_rem::Float64) =
+    U.scale == 0.0 ? ds_rem : pair_force_step_cap(U.interaction, dx, dy, dz, α, dir, dim, ds_rem)
+@inline pair_force_step_cap(S::InteractionSum, dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, dim::Int, ds_rem::Float64) =
+    min_pair_force_step_cap(S.terms, dx, dy, dz, α, dir, dim, ds_rem)
+@inline min_pair_force_step_cap(::Tuple{}, ::Float64, ::Float64, ::Float64, ::Int, ::Float64, ::Int, cap::Float64) = cap
+@inline function min_pair_force_step_cap(terms::Tuple, dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, dim::Int, cap::Float64)
+    c = pair_force_step_cap(first(terms), dx, dy, dz, α, dir, dim, cap)
+    c == 0.0 && return 0.0
+    return min_pair_force_step_cap(Base.tail(terms), dx, dy, dz, α, dir, dim, c)
+end
+
+# Earliest discontinuity/wrap breakpoint strictly in (s_cur, s_bp] for one inter-cycle pair (p, q).
+# Independent of the search horizon.
+@inline pair_next_breakpoint(::AbstractInteraction, ::Float64, ::Float64, ::Float64, ::Int, ::Float64, ::Float64, s_bp::Float64, ::Float64, ::Int) = s_bp
+
+@inline function pair_next_breakpoint(
+        ::HarmonicInteraction, dx0::Float64, dy0::Float64, dz0::Float64,
+        α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, ::Int,
+    )
+    x0 = dir * (α == 1 ? dx0 : (α == 2 ? dy0 : dz0))
+    sw = 0.5 * L - x0
+    return (s_cur < sw < s_bp) ? sw : s_bp
+end
+
+@inline function pair_next_breakpoint(
+        ::PrimitivePairInteraction, dx0::Float64, dy0::Float64, dz0::Float64,
+        α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, ::Int,
+    )
+    x0 = dir * (α == 1 ? dx0 : (α == 2 ? dy0 : dz0))
+    rperp2 = α == 1 ? (dy0 * dy0 + dz0 * dz0) : (α == 2 ? (dx0 * dx0 + dz0 * dz0) : (dx0 * dx0 + dy0 * dy0))
+    sw = 0.5 * L - x0
+    (s_cur < sw < s_bp) && (s_bp = sw)
+    # At r = 0 (rperp2 == 0, x = 0), ∇U(Δ) = sign(x) U′(|x|) jumps if U′(0) != 0.
+    if rperp2 == 0.0
+        s0 = -x0
+        (s_cur < s0 < s_bp) && (s_bp = s0)
+        s0_next = L - x0
+        (s_cur < s0_next < s_bp) && (s_bp = s0_next)
+    end
+    return s_bp
+end
+
+@inline function ewald_next_breakpoint(
+        L::Float64, rcut2::Float64, nmax::Int,
+        dx0::Float64, dy0::Float64, dz0::Float64, α::Int, dir::Float64, s_cur::Float64, s_bp::Float64,
+    )
+    x0 = dir * (α == 1 ? dx0 : (α == 2 ? dy0 : dz0))
+    sw = 0.5 * L - x0
+    (s_cur < sw < s_bp) && (s_bp = sw)
+    nx_lo, nx_hi = α == 1 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+    ny_lo, ny_hi = α == 2 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+    nz_lo, nz_hi = α == 3 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+    for nx in nx_lo:nx_hi
+        rx = dx0 + nx * L
+        rx2 = α == 1 ? 0.0 : rx * rx
+        rx2 >= rcut2 && continue
+        for ny in ny_lo:ny_hi
+            ry = dy0 + ny * L
+            rxy2 = α == 2 ? rx2 : rx2 + ry * ry
+            rxy2 >= rcut2 && continue
+            for nz in nz_lo:nz_hi
+                rz = dz0 + nz * L
+                rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
+                rperp2 >= rcut2 && continue
+                h_cut = sqrt(rcut2 - rperp2)
+                x0_n = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
+                s_in = -h_cut - x0_n
+                s_out = h_cut - x0_n
+                (s_cur < s_in < s_bp) && (s_bp = s_in)
+                (s_cur < s_out < s_bp) && (s_bp = s_out)
+            end
+        end
+    end
+    return s_bp
+end
+
+@inline pair_next_breakpoint(
+    U::EwaldCoulomb, dx0::Float64, dy0::Float64, dz0::Float64,
+    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, ::Int,
+) = ewald_next_breakpoint(L, U.rcut2, U.nmax, dx0, dy0, dz0, α, dir, s_cur, s_bp)
+@inline pair_next_breakpoint(
+    U::EwaldDipolar, dx0::Float64, dy0::Float64, dz0::Float64,
+    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, ::Int,
+) = ewald_next_breakpoint(L, U.rcut2, U.nmax, dx0, dy0, dz0, α, dir, s_cur, s_bp)
+@inline pair_next_breakpoint(
+    U::ScaledInteraction, dx0::Float64, dy0::Float64, dz0::Float64,
+    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, dim::Int,
+) = U.scale == 0.0 ? s_bp : pair_next_breakpoint(U.interaction, dx0, dy0, dz0, α, dir, s_cur, s_bp, L, dim)
+@inline pair_next_breakpoint(
+    S::InteractionSum, dx0::Float64, dy0::Float64, dz0::Float64,
+    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, dim::Int,
+) = min_pair_next_breakpoint(S.terms, dx0, dy0, dz0, α, dir, s_cur, s_bp, L, dim)
+@inline min_pair_next_breakpoint(::Tuple{}, ::Float64, ::Float64, ::Float64, ::Int, ::Float64, ::Float64, s_bp::Float64, ::Float64, ::Int) = s_bp
+@inline function min_pair_next_breakpoint(
+        terms::Tuple, dx0::Float64, dy0::Float64, dz0::Float64,
+        α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, dim::Int,
+    )
+    bp = pair_next_breakpoint(first(terms), dx0, dy0, dz0, α, dir, s_cur, s_bp, L, dim)
+    return min_pair_next_breakpoint(Base.tail(terms), dx0, dy0, dz0, α, dir, s_cur, bp, L, dim)
+end
+
+# Next breakpoint in (s_cur, halfL] across all cycle beads and inter-cycle pairs on slice j.
+function next_force_breakpoint(s::System, ncycle::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, halfL::Float64)
+    w = s.work
+    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    s_bp = halfL
+    has_ext = !(s.potential isa NoPotential)
+    # bounds: w.cycle[1:ncycle] ⊆ 1:N, j ∈ 1:M, α ∈ 1:dim
+    @inbounds for c in 1:ncycle
+        p = w.cycle[c]
+        if has_ext
+            x0 = dir * s.r[α, j, p]
+            sw = halfL - x0
+            (s_cur < sw < s_bp) && (s_bp = sw)
+        end
+        p1 = s.r[1, j, p]
+        p2 = dim >= 2 ? s.r[2, j, p] : 0.0
+        p3 = dim == 3 ? s.r[3, j, p] : 0.0
+        for q in 1:N
+            w.incycle[q] && continue
+            dx0 = min_image_inv(p1 - s.r[1, j, q], L, invL)
+            dy0 = dim >= 2 ? min_image_inv(p2 - s.r[2, j, q], L, invL) : 0.0
+            dz0 = dim == 3 ? min_image_inv(p3 - s.r[3, j, q], L, invL) : 0.0
+            s_bp = pair_next_breakpoint(s.interaction, dx0, dy0, dz0, α, dir, s_cur, s_bp, L, dim)
+        end
+    end
+    return s_bp
+end
+
+# Total force F_{p,j}(t) on a cycle member p ∈ C at displacement t (pure registers, reads non-stale force_cache).
+@inline function particle_force_in_cycle(s::System, j::Int, p::Int, α::Int, dir::Float64, t::Float64)
+    w = s.work
+    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    fc = s.force_cache.forces
+    # bounds: j ∈ 1:M, p ∈ 1:N ≤ capacity, d ∈ 1:dim
+    @inbounds begin
+        f1 = fc[1, j, p]
+        f2 = dim >= 2 ? fc[2, j, p] : 0.0
+        f3 = dim == 3 ? fc[3, j, p] : 0.0
+        p1_0 = s.r[1, j, p]
+        p2_0 = dim >= 2 ? s.r[2, j, p] : 0.0
+        p3_0 = dim == 3 ? s.r[3, j, p] : 0.0
+    end
+    t == 0.0 && return (f1, f2, f3)
+    dt = dir * t
+    p1 = α == 1 ? wrap(p1_0 + dt, L) : p1_0
+    p2 = (dim >= 2 && α == 2) ? wrap(p2_0 + dt, L) : p2_0
+    p3 = (dim == 3 && α == 3) ? wrap(p3_0 + dt, L) : p3_0
+    if !(s.potential isa NoPotential)
+        g1_0, g2_0, g3_0 = ext_grad_reg(s.potential, p1_0, p2_0, p3_0, dim)
+        g1_t, g2_t, g3_t = ext_grad_reg(s.potential, p1, p2, p3, dim)
+        f1 += g1_t - g1_0
+        f2 += g2_t - g2_0
+        f3 += g3_t - g3_0
+    end
+    U = s.interaction
+    # bounds: q ∈ 1:N ≤ capacity, j ∈ 1:M, d ∈ 1:dim
+    @inbounds for q in 1:N
+        w.incycle[q] && continue
+        q1 = s.r[1, j, q]
+        q2 = dim >= 2 ? s.r[2, j, q] : 0.0
+        q3 = dim == 3 ? s.r[3, j, q] : 0.0
+        dx0 = min_image_inv(p1_0 - q1, L, invL)
+        dy0 = dim >= 2 ? min_image_inv(p2_0 - q2, L, invL) : 0.0
+        dz0 = dim == 3 ? min_image_inv(p3_0 - q3, L, invL) : 0.0
+        rr0 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0
+        u1_0, u2_0, u3_0 = pair_grad_reg(U, dx0, dy0, dz0, rr0, 1.0)
+        dxt = α == 1 ? min_image_inv(p1 - q1, L, invL) : dx0
+        dyt = (dim >= 2 && α == 2) ? min_image_inv(p2 - q2, L, invL) : dy0
+        dzt = (dim == 3 && α == 3) ? min_image_inv(p3 - q3, L, invL) : dz0
+        rrt = dxt * dxt + dyt * dyt + dzt * dzt
+        u1_t, u2_t, u3_t = pair_grad_reg(U, dxt, dyt, dzt, rrt, 1.0)
+        f1 += u1_t - u1_0
+        f2 += u2_t - u2_0
+        f3 += u3_t - u3_0
+    end
+    return (f1, f2, f3)
+end
+
+# Total force F_{q,j}(t) on a non-cycle particle q ∉ C at displacement t (pure registers).
+@inline function particle_force_outside_cycle(s::System, ncycle::Int, j::Int, q::Int, α::Int, dir::Float64, t::Float64)
+    w = s.work
+    dim, L, invL = s.dim, s.L, inv(s.L)
+    fc = s.force_cache.forces
+    # bounds: j ∈ 1:M, q ∈ 1:N ≤ capacity, d ∈ 1:dim
+    @inbounds begin
+        f1 = fc[1, j, q]
+        f2 = dim >= 2 ? fc[2, j, q] : 0.0
+        f3 = dim == 3 ? fc[3, j, q] : 0.0
+        q1 = s.r[1, j, q]
+        q2 = dim >= 2 ? s.r[2, j, q] : 0.0
+        q3 = dim == 3 ? s.r[3, j, q] : 0.0
+    end
+    t == 0.0 && return (f1, f2, f3)
+    dt = dir * t
+    U = s.interaction
+    # bounds: w.cycle[1:ncycle] ⊆ 1:N, j ∈ 1:M, d ∈ 1:dim
+    @inbounds for c in 1:ncycle
+        p = w.cycle[c]
+        p1_0 = s.r[1, j, p]
+        p2_0 = dim >= 2 ? s.r[2, j, p] : 0.0
+        p3_0 = dim == 3 ? s.r[3, j, p] : 0.0
+        dx0 = min_image_inv(p1_0 - q1, L, invL)
+        dy0 = dim >= 2 ? min_image_inv(p2_0 - q2, L, invL) : 0.0
+        dz0 = dim == 3 ? min_image_inv(p3_0 - q3, L, invL) : 0.0
+        rr0 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0
+        u1_0, u2_0, u3_0 = pair_grad_reg(U, dx0, dy0, dz0, rr0, 1.0)
+        dxt = α == 1 ? min_image_inv(p1_0 + dt - q1, L, invL) : dx0
+        dyt = (dim >= 2 && α == 2) ? min_image_inv(p2_0 + dt - q2, L, invL) : dy0
+        dzt = (dim == 3 && α == 3) ? min_image_inv(p3_0 + dt - q3, L, invL) : dz0
+        rrt = dxt * dxt + dyt * dyt + dzt * dzt
+        u1_t, u2_t, u3_t = pair_grad_reg(U, dxt, dyt, dzt, rrt, 1.0)
+        f1 -= u1_t - u1_0
+        f2 -= u2_t - u2_0
+        f3 -= u3_t - u3_0
+    end
+    return (f1, f2, f3)
+end
+
+# Exact ray derivative dE_{force,j}/ds at displacement t for coupled forces.
+function coupled_force_slice_deriv(s::System, ncycle::Int, j::Int, α::Int, dir::Float64, t::Float64, w_j::Float64)
+    w = s.work
+    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    dt = dir * t
+    U = s.interaction
+    V = s.potential
+    has_ext = !(V isa NoPotential)
+    total = 0.0
+    # bounds: w.cycle[1:ncycle] ⊆ 1:N, q ∈ 1:N, j ∈ 1:M, d ∈ 1:dim
+    @inbounds for c in 1:ncycle
+        p = w.cycle[c]
+        fp1, fp2, fp3 = particle_force_in_cycle(s, j, p, α, dir, t)
+        p1_0 = s.r[1, j, p]
+        p2_0 = dim >= 2 ? s.r[2, j, p] : 0.0
+        p3_0 = dim == 3 ? s.r[3, j, p] : 0.0
+        p1 = α == 1 ? wrap(p1_0 + dt, L) : p1_0
+        p2 = (dim >= 2 && α == 2) ? wrap(p2_0 + dt, L) : p2_0
+        p3 = (dim == 3 && α == 3) ? wrap(p3_0 + dt, L) : p3_0
+        if has_ext
+            _, _, _, hv1, hv2, hv3 = ext_grad_and_hess_col_reg(V, p1, p2, p3, α, dim)
+            total += dot3(fp1, fp2, fp3, hv1, hv2, hv3)
+        end
+        for q in 1:N
+            w.incycle[q] && continue
+            dx = min_image_inv(p1 - s.r[1, j, q], L, invL)
+            dy = dim >= 2 ? min_image_inv(p2 - s.r[2, j, q], L, invL) : 0.0
+            dz = dim == 3 ? min_image_inv(p3 - s.r[3, j, q], L, invL) : 0.0
+            rr = dx * dx + dy * dy + dz * dz
+            hu1, hu2, hu3 = pair_hess_col_reg(U, dx, dy, dz, rr, α, dim, 1.0)
+            (hu1 == 0.0 && hu2 == 0.0 && hu3 == 0.0) && continue
+            fq1, fq2, fq3 = particle_force_outside_cycle(s, ncycle, j, q, α, dir, t)
+            total += dot3(fp1 - fq1, fp2 - fq2, fp3 - fq3, hu1, hu2, hu3)
+        end
+    end
+    return 2.0 * w_j * dir * total
+end
+
+# Exact energy difference E_{force,j}(s_plus) - E_{force,j}(s_minus) across a breakpoint.
+function coupled_force_slice_energy_diff(
+        s::System, ncycle::Int, j::Int, α::Int, dir::Float64, s_minus::Float64, s_plus::Float64, w_j::Float64,
+    )
+    w = s.work
+    N = nparticles(s)
+    diff = 0.0
+    # bounds: w.cycle[1:ncycle] ⊆ 1:N
+    @inbounds for c in 1:ncycle
+        p = w.cycle[c]
+        m1, m2, m3 = particle_force_in_cycle(s, j, p, α, dir, s_minus)
+        p1, p2, p3 = particle_force_in_cycle(s, j, p, α, dir, s_plus)
+        diff += dot3(p1 - m1, p2 - m2, p3 - m3, p1 + m1, p2 + m2, p3 + m3)
+    end
+    # bounds: q ∈ 1:N ≤ capacity
+    @inbounds for q in 1:N
+        w.incycle[q] && continue
+        m1, m2, m3 = particle_force_outside_cycle(s, ncycle, j, q, α, dir, s_minus)
+        p1, p2, p3 = particle_force_outside_cycle(s, ncycle, j, q, α, dir, s_plus)
+        diff += dot3(p1 - m1, p2 - m2, p3 - m3, p1 + m1, p2 + m2, p3 + m3)
+    end
+    return w_j * diff
+end
+
+# Rigorous local thinning step (Δs, M_local) on a breakpoint-free sub-interval [t, t + ds_rem] of slice j.
+function coupled_force_slice_step(
+        s::System, ncycle::Int, j::Int, α::Int, dir::Float64, t::Float64, ds_rem::Float64, w_j::Float64, force_ctx,
+    )
+    w = s.work
+    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    dt = dir * t
+    U = s.interaction
+    ext_fctx, pair_fctx = force_ctx
+    Δs = ds_rem
+    # 1. Adaptive step cap keeping all singular separations strictly positive and step sizes tight.
+    # bounds: w.cycle[1:ncycle] ⊆ 1:N, q ∈ 1:N, j ∈ 1:M, d ∈ 1:dim
+    @inbounds for c in 1:ncycle
+        p = w.cycle[c]
+        p1 = α == 1 ? wrap(s.r[1, j, p] + dt, L) : s.r[1, j, p]
+        p2 = dim >= 2 ? (α == 2 ? wrap(s.r[2, j, p] + dt, L) : s.r[2, j, p]) : 0.0
+        p3 = dim == 3 ? (α == 3 ? wrap(s.r[3, j, p] + dt, L) : s.r[3, j, p]) : 0.0
+        for q in 1:N
+            w.incycle[q] && continue
+            dx = min_image_inv(p1 - s.r[1, j, q], L, invL)
+            dy = dim >= 2 ? min_image_inv(p2 - s.r[2, j, q], L, invL) : 0.0
+            dz = dim == 3 ? min_image_inv(p3 - s.r[3, j, q], L, invL) : 0.0
+            cap = pair_force_step_cap(U, dx, dy, dz, α, dir, dim, Δs)
+            cap == 0.0 && return 0.0, Inf
+            Δs = min(Δs, cap)
+        end
+    end
+    # 2. Rigorous unsigned and signed upper bounds on max(0, g(u)) over u ∈ [t, t + Δs]:
+    #      M_abs(Δs_eff)    = 2 w_j (bound_A + bound_B * Δs_eff),
+    #      M_signed(Δs_eff) = max(0, g(t) + 2 w_j (bound_B + bound_TA + bound_TB * Δs_eff) * Δs_eff),
+    #    where bound_B = Σ_w S_w² bounds Σ_w ||F_w'||₂² and bound_TA + bound_TB * Δs_eff bounds
+    #    |Σ_w F_w ⋅ F_w''| (docs/derivations.md §40.2). On steeply receding singular rays (g(t) << 0),
+    #    choosing Δs_eff <= 0.99 * (-g(t)) / L_g gives M_signed == 0.0 with zero thinning draws.
+    HV = ext_hess_bound(ext_fctx, α)
+    TV = ext_third_bound(ext_fctx, α)
+    bound_A = 0.0
+    bound_B = 0.0
+    bound_TA = 0.0
+    bound_TB = 0.0
+    # bounds: w.cycle[1:ncycle] ⊆ 1:N, q ∈ 1:N, j ∈ 1:M, d ∈ 1:dim
+    @inbounds for c in 1:ncycle
+        p = w.cycle[c]
+        fp1, fp2, fp3 = particle_force_in_cycle(s, j, p, α, dir, t)
+        p1 = α == 1 ? wrap(s.r[1, j, p] + dt, L) : s.r[1, j, p]
+        p2 = dim >= 2 ? (α == 2 ? wrap(s.r[2, j, p] + dt, L) : s.r[2, j, p]) : 0.0
+        p3 = dim == 3 ? (α == 3 ? wrap(s.r[3, j, p] + dt, L) : s.r[3, j, p]) : 0.0
+        Sp = HV
+        for q in 1:N
+            w.incycle[q] && continue
+            dx = min_image_inv(p1 - s.r[1, j, q], L, invL)
+            dy = dim >= 2 ? min_image_inv(p2 - s.r[2, j, q], L, invL) : 0.0
+            dz = dim == 3 ? min_image_inv(p3 - s.r[3, j, q], L, invL) : 0.0
+            Hpq, _ = pair_hess_and_third_bound(U, dx, dy, dz, α, dir, Δs, dim, 1.0, pair_fctx)
+            Sp += Hpq
+        end
+        if HV > 0.0 || TV > 0.0
+            nfp = norm3(fp1, fp2, fp3)
+            bound_A += nfp * HV
+            bound_B += Sp * HV
+            bound_TA += nfp * TV
+            bound_TB += Sp * TV
+        end
+        for q in 1:N
+            w.incycle[q] && continue
+            dx = min_image_inv(p1 - s.r[1, j, q], L, invL)
+            dy = dim >= 2 ? min_image_inv(p2 - s.r[2, j, q], L, invL) : 0.0
+            dz = dim == 3 ? min_image_inv(p3 - s.r[3, j, q], L, invL) : 0.0
+            Hpq, Tpq = pair_hess_and_third_bound(U, dx, dy, dz, α, dir, Δs, dim, 1.0, pair_fctx)
+            (Hpq == 0.0 && Tpq == 0.0) && continue
+            fq1, fq2, fq3 = particle_force_outside_cycle(s, ncycle, j, q, α, dir, t)
+            if ncycle == 1
+                Sq = Hpq
+            else
+                Sq = 0.0
+                q1 = s.r[1, j, q]
+                q2 = dim >= 2 ? s.r[2, j, q] : 0.0
+                q3 = dim == 3 ? s.r[3, j, q] : 0.0
+                for c2 in 1:ncycle
+                    p2id = w.cycle[c2]
+                    r1 = α == 1 ? wrap(s.r[1, j, p2id] + dt, L) : s.r[1, j, p2id]
+                    r2 = dim >= 2 ? (α == 2 ? wrap(s.r[2, j, p2id] + dt, L) : s.r[2, j, p2id]) : 0.0
+                    r3 = dim == 3 ? (α == 3 ? wrap(s.r[3, j, p2id] + dt, L) : s.r[3, j, p2id]) : 0.0
+                    dx2 = min_image_inv(r1 - q1, L, invL)
+                    dy2 = dim >= 2 ? min_image_inv(r2 - q2, L, invL) : 0.0
+                    dz2 = dim == 3 ? min_image_inv(r3 - q3, L, invL) : 0.0
+                    H2, _ = pair_hess_and_third_bound(U, dx2, dy2, dz2, α, dir, Δs, dim, 1.0, pair_fctx)
+                    Sq += H2
+                end
+            end
+            nfpq = norm3(fp1 - fq1, fp2 - fq2, fp3 - fq3)
+            bound_A += nfpq * Hpq
+            bound_B += (Sp + Sq) * Hpq
+            bound_TA += nfpq * Tpq
+            bound_TB += (Sp + Sq) * Tpq
+        end
+    end
+    Δs_eff = Δs
+    if bound_B > 0.0 && bound_B * Δs_eff > bound_A
+        target = max(bound_A / bound_B, sqrt(1.0 / max(2.0 * w_j * bound_B, 1.0e-30)))
+        Δs_eff = clamp(target, min(Δs, 1.0e-9), Δs)
+    end
+    f_tol = 1.0 + 1.0e-12
+    M_abs = f_tol * 2.0 * w_j * (bound_A + bound_B * Δs_eff)
+    if M_abs * Δs_eff > 1.0 && isfinite(bound_TA) && isfinite(bound_TB)
+        g0 = coupled_force_slice_deriv(s, ncycle, j, α, dir, t, w_j)
+        if g0 < 0.0
+            L_g = f_tol * 2.0 * w_j * (bound_B + bound_TA + bound_TB * Δs_eff)
+            if L_g <= 0.0 || g0 + L_g * Δs_eff <= 0.0
+                return Δs_eff, 0.0
+            end
+            M_signed = max(0.0, g0 + L_g * Δs_eff)
+            M_best = min(M_abs, M_signed)
+            if M_best * Δs_eff > 2.0
+                Δs_zero = 0.99 * (-g0) / L_g
+                if M_best * Δs_zero > 2.0 && Δs_zero >= min(Δs_eff, 1.0e-9) && Δs_zero < Δs_eff
+                    return Δs_zero, 0.0
+                end
+            end
+            return Δs_eff, M_best
+        end
+    end
+    return Δs_eff, M_abs
+end
+
+# Exact first-event distance of the coupled fourth-order force factor on slice j, searched up to
+# `s_hor <= L/2`. Assumes `s.force_cache` is non-stale on slice j and `w.cycle`/`w.incycle` hold C.
+@noinline function coupled_force_slice_event(
+        s::System, ncycle::Int, j::Int, α::Int, dir::Float64, s_hor::Float64, k::EventKey, force_ctx,
+    )
+    _, dj = action_slice_weights(s.action, j)
+    dj == 0.0 && return Inf
+    w_j = dj * s.τ * s.τ * s.τ * s.λ
+    w_j == 0.0 && return Inf
+    halfL = 0.5 * s.L
+    st = SplitMixStream(splitmix_draw(force_seed(k), j), UInt64(0))
+    t = 0.0
+    while t < s_hor && t < halfL
+        s_bp = next_force_breakpoint(s, ncycle, j, α, dir, t, halfL)
+        has_jump = s_bp < halfL
+        ε = has_jump ? min(1.0e-11, 0.25 * (s_bp - t)) : 0.0
+        s_seg_end = s_bp - ε
+        s_walk_end = min(s_seg_end, s_hor)
+        while t < s_walk_end
+            ds_rem = s_seg_end - t
+            ds_rem <= 1.0e-14 && break
+            Δs, M_local = coupled_force_slice_step(s, ncycle, j, α, dir, t, ds_rem, w_j, force_ctx)
+            Δs == 0.0 && return t
+            if M_local <= 0.0
+                t += Δs
+                continue
+            end
+            b, st = exp_budget(st)
+            δs = b / M_local
+            if δs >= Δs
+                t += Δs
+                continue
+            end
+            t += δs
+            t >= s_hor && return Inf
+            λ_true = coupled_force_slice_deriv(s, ncycle, j, α, dir, t, w_j)
+            u, st = draw_uniform(st)
+            if λ_true > 0.0 && u * M_local < λ_true
+                return t
+            end
+        end
+        !has_jump && break
+        s_bp >= s_hor && return Inf
+        s_plus = min(halfL, s_bp + 1.0e-11)
+        ΔE = coupled_force_slice_energy_diff(s, ncycle, j, α, dir, s_seg_end, s_plus, w_j)
+        if ΔE > 0.0
+            !isfinite(ΔE) && return s_bp
+            b, st = exp_budget(st)
+            b <= ΔE && return s_bp
+        end
+        t = s_plus
+    end
+    return Inf
+end
+
+# Exact first-event distance of the uncoupled fourth-order external force factor
+# E_{force,p,j}(s) = d_j τ³ λ |∇V(r_{p,j}(s))|² for particle p.
+@inline uncoupled_force_event(::NoPotential, ::System, ::Int, ::Int, ::Float64, ::Float64, ::EventKey, ::Any) = Inf
+
+function uncoupled_force_event(
+        V::HarmonicTrap, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Any,
+    )
+    c_base = s.τ * s.τ * s.τ * s.λ * V.k * V.k
+    c_base == 0.0 && return Inf
+    halfL = 0.5 * s.L
+    s_best = s_max
+    seed, seeded = UInt64(0), false
+    for j in 1:s.M
+        _, dj = action_slice_weights(s.action, j)
+        dj == 0.0 && continue
+        c = dj * c_base
+        # bounds: α ∈ 1:s.dim, j ∈ 1:s.M, p ∈ 1:N
+        x0 = clamp(dir * @inbounds(s.r[α, j, p]), -halfL, halfL)
+        s_wrap = halfL - x0
+        (s_wrap >= s_best && x0 + s_best <= 0.0) && continue
+        seeded || (seed = splitmix_draw(force_seed(k), p); seeded = true)
+        ΔE = link_budget(seed, j)
+        if s_wrap < s_best
+            s_ev, ΔE = harmonic_segment_event(c, 0.0, x0, halfL, ΔE)
+            if s_ev < s_best
+                s_best = s_ev
+                continue
+            end
+            x_end = -halfL + (s_best - s_wrap)
+            s_ev, _ = harmonic_segment_event(c, s_wrap, -halfL, x_end, ΔE)
+            s_ev < s_best && (s_best = s_ev)
+        else
+            s_ev, _ = harmonic_segment_event(c, 0.0, x0, x0 + s_best, ΔE)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    end
+    return s_best
+end
+
+@inline function uncoupled_periodic_force_event(
+        V, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, force_ctx,
+    )
+    ext_fctx = first(force_ctx)
+    M_unit = ext_uncoupled_bound(ext_fctx, α)
+    M_unit <= 0.0 && return Inf
+    dim, L = s.dim, s.L
+    w_base = s.τ * s.τ * s.τ * s.λ
+    s_best = s_max
+    seed = splitmix_draw(force_seed(k), p)
+    for j in 1:s.M
+        _, dj = action_slice_weights(s.action, j)
+        dj == 0.0 && continue
+        w_j = dj * w_base
+        M_rate = w_j * M_unit
+        M_rate <= 0.0 && continue
+        inv_M = inv(M_rate)
+        # bounds: j ∈ 1:s.M, p ∈ 1:N, d ∈ 1:dim
+        @inbounds begin
+            x1_0 = s.r[1, j, p]
+            x2_0 = dim >= 2 ? s.r[2, j, p] : 0.0
+            x3_0 = dim == 3 ? s.r[3, j, p] : 0.0
+        end
+        st = SplitMixStream(splitmix_draw(seed, j), UInt64(0))
+        t = 0.0
+        while true
+            b, st = exp_budget(st)
+            t += b * inv_M
+            t >= s_best && break
+            dt = dir * t
+            x1 = α == 1 ? wrap(x1_0 + dt, L) : x1_0
+            x2 = (dim >= 2 && α == 2) ? wrap(x2_0 + dt, L) : x2_0
+            x3 = (dim == 3 && α == 3) ? wrap(x3_0 + dt, L) : x3_0
+            g1, g2, g3, h1, h2, h3 = ext_grad_and_hess_col_reg(V, x1, x2, x3, α, dim)
+            λ_true = 2.0 * w_j * dir * dot3(g1, g2, g3, h1, h2, h3)
+            u, st = draw_uniform(st)
+            if λ_true > 0.0 && u * M_rate < λ_true
+                s_best = t
+                break
+            end
+        end
+    end
+    return s_best
+end
+
+uncoupled_force_event(V::OpticalLattice, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, force_ctx) =
+    uncoupled_periodic_force_event(V, s, p, α, dir, s_max, k, force_ctx)
+uncoupled_force_event(V::StandingWaves, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, force_ctx) =
+    uncoupled_periodic_force_event(V, s, p, α, dir, s_max, k, force_ctx)
+
+"""
+    force_event_distance(sys, p, α, dir, s_max, key::UInt64) -> Float64
+
+Displacement `d` along axis `α` in direction `dir` (`±1.0`) at which the first fourth-order
+squared-force reflection event occurs when the permutation cycle of `p` moves rigidly under
+[`TakahashiImada`](@ref) or [`Chin`](@ref). Returns `Inf` under [`Primitive`](@ref). The result
+is `d < s_max` when an event occurs before `s_max`, and a value `≥ s_max` (`s_max` or `Inf`) when
+none does. With `E_{force,j}(d) = d_j τ³ λ Σ_w |F_{w,j}(d)|²` (or `d_j τ³ λ |∇V(r_{q,j}(d))|²`
+summed over cycle members `q` when forces are uncoupled), the survival `P(distance > d)` is
+`exp(-Σ_j V_j(d))` with `V_j` the positive variation of `E_{force,j}` on `[0, d]`, jumps included.
+Budgets are keyed by `(key, 0, 0)` (disjoint from pair and leading-order external keys), so the
+event is independent of the search horizon `s_max` whenever it lies before `s_max`.
+"""
+function force_event_distance(sys::System, p::Int, α::Int, dir::Float64, s_max::Float64, key::UInt64)
+    sys.action isa Primitive && return Inf
+    w = sys.work
+    ncycle = collect_cycle!(w, sys, p, true)
+    force_ctx = force_ec_context(sys.potential, sys.interaction, sys.action)
+    k = EventKey(key)
+    s_best = s_max
+    if coupled_forces(sys)
+        for j in 1:sys.M
+            _, dj = action_slice_weights(sys.action, j)
+            dj == 0.0 && continue
+            force_sum(sys, j)
+            s_ev = coupled_force_slice_event(sys, ncycle, j, α, dir, s_best, k, force_ctx)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    else
+        # bounds: w.cycle[1:ncycle] ⊆ 1:N
+        @inbounds for c in 1:ncycle
+            s_ev = uncoupled_force_event(sys.potential, sys, w.cycle[c], α, dir, s_best, k, force_ctx)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    end
+    clear_cycle!(w, ncycle)
+    return s_best
+end
+
+"""
+    force_thinning_step(sys, p, j, α, dir, s_cur, s_end) -> (Δs, bound)
+
+One thinning step `(Δs, bound)` of the fourth-order squared-force factor on slice `j` at
+displacement `s_cur` along axis `α` in direction `dir` (`±1.0`) when the permutation cycle of `p`
+moves rigidly over a breakpoint-free interval ending at `s_end > s_cur`. `bound` is a rigorous
+upper bound on [`force_thinning_rate`](@ref) at every `t ∈ [s_cur, s_cur + Δs]`. Returns
+`(s_end - s_cur, 0.0)` under [`Primitive`](@ref) or when slice `j` has `d_j == 0`.
+"""
+function force_thinning_step(sys::System, p::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, s_end::Float64)
+    ds_rem = s_end - s_cur
+    ds_rem <= 0.0 && return 0.0, 0.0
+    sys.action isa Primitive && return ds_rem, 0.0
+    _, dj = action_slice_weights(sys.action, j)
+    dj == 0.0 && return ds_rem, 0.0
+    w_j = dj * sys.τ * sys.τ * sys.τ * sys.λ
+    force_ctx = force_ec_context(sys.potential, sys.interaction, sys.action)
+    if coupled_forces(sys)
+        w = sys.work
+        ncycle = collect_cycle!(w, sys, p, true)
+        force_sum(sys, j)
+        s_bp = next_force_breakpoint(sys, ncycle, j, α, dir, s_cur, s_end)
+        seg = s_bp < s_end ? max(0.0, s_bp - s_cur - min(1.0e-11, 0.25 * (s_bp - s_cur))) : ds_rem
+        Δs, bound = seg > 0.0 ? coupled_force_slice_step(sys, ncycle, j, α, dir, s_cur, seg, w_j, force_ctx) : (0.0, 0.0)
+        clear_cycle!(w, ncycle)
+        return Δs, bound
+    end
+    if sys.potential isa HarmonicTrap
+        return ds_rem, 2.0 * w_j * sys.potential.k * sys.potential.k * (0.5 * sys.L)
+    end
+    ext_fctx = first(force_ctx)
+    return ds_rem, w_j * ext_uncoupled_bound(ext_fctx, α)
+end
+
+"""
+    force_thinning_rate(sys, p, j, α, dir, s_cur) -> Float64
+
+Exact fourth-order squared-force event rate `max(0, ∂_s E_{force,j})` on slice `j` at displacement
+`s_cur` along axis `α` in direction `dir` (`±1.0`) when the permutation cycle of `p` moves rigidly.
+Bounded above over each step returned by [`force_thinning_step`](@ref).
+"""
+function force_thinning_rate(sys::System, p::Int, j::Int, α::Int, dir::Float64, s_cur::Float64)
+    sys.action isa Primitive && return 0.0
+    _, dj = action_slice_weights(sys.action, j)
+    dj == 0.0 && return 0.0
+    w_j = dj * sys.τ * sys.τ * sys.τ * sys.λ
+    if coupled_forces(sys)
+        w = sys.work
+        ncycle = collect_cycle!(w, sys, p, true)
+        force_sum(sys, j)
+        rate = max(0.0, coupled_force_slice_deriv(sys, ncycle, j, α, dir, s_cur, w_j))
+        clear_cycle!(w, ncycle)
+        return rate
+    end
+    V = sys.potential
+    V isa NoPotential && return 0.0
+    dim, L = sys.dim, sys.L
+    dt = dir * s_cur
+    # bounds: j ∈ 1:M, p ∈ 1:N, d ∈ 1:dim
+    @inbounds begin
+        x1 = α == 1 ? wrap(sys.r[1, j, p] + dt, L) : sys.r[1, j, p]
+        x2 = dim >= 2 ? (α == 2 ? wrap(sys.r[2, j, p] + dt, L) : sys.r[2, j, p]) : 0.0
+        x3 = dim == 3 ? (α == 3 ? wrap(sys.r[3, j, p] + dt, L) : sys.r[3, j, p]) : 0.0
+    end
+    g1, g2, g3, h1, h2, h3 = ext_grad_and_hess_col_reg(V, x1, x2, x3, α, dim)
+    return max(0.0, 2.0 * w_j * dir * dot3(g1, g2, g3, h1, h2, h3))
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -3043,6 +4441,9 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
     active_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
     ctx = ec_context(s.interaction)
     ext_ctx = external_ec_context(s.potential)
+    force_ctx = force_ec_context(s.potential, s.interaction, s.action)
+    is_coupled = coupled_forces(s)
+    has_force = !(s.action isa Primitive) && (has_ext || (is_coupled && ncycles > 1))
     ℓ_rem = move.chain_length
     ℓ_tol = 1.0e-14 * move.chain_length
     halfL = 0.5 * s.L
@@ -3067,6 +4468,29 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
                 if s_ev < s_best
                     s_best = s_ev
                     winner = -1
+                end
+            end
+        end
+        if has_force
+            if is_coupled
+                for j in 1:s.M
+                    _, dj = action_slice_weights(s.action, j)
+                    dj == 0.0 && continue
+                    force_sum(s, j)
+                    s_ev = coupled_force_slice_event(s, ncycle, j, α, dir, s_best, key, force_ctx)
+                    if s_ev < s_best
+                        s_best = s_ev
+                        winner = -1
+                    end
+                end
+            else
+                # bounds: 1 ≤ c ≤ ncycle ≤ N
+                @inbounds for c in 1:ncycle
+                    s_ev = uncoupled_force_event(s.potential, s, w.cycle[c], α, dir, s_best, key, force_ctx)
+                    if s_ev < s_best
+                        s_best = s_ev
+                        winner = -1
+                    end
                 end
             end
         end
