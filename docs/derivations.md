@@ -4202,7 +4202,9 @@ equilibrium energy for 1D and 2D harmonic oscillators and a 2D interacting harmo
 pair against `harmonic_boson_ladder` and `exact_energy_2`; agreement between
 `KernelEx(HostLoop())` and `KernelEx(KernelAbstractions.CPU())`; bit-identical `SerialEx`
 and `ThreadedEx` runs with `TakahashiImada`; family-size bounds and identity schedule;
-`check_invariants` on all replicas; and boundary `ArgumentError` checks.
+`check_invariants` on all replicas; and boundary `ArgumentError` checks. Grand-canonical
+population annealing, per-τ tabulated pair propagators, and `CheckerboardEx` annealing are
+derived in §37.
 
 ## 26. Multi-Try Metropolis (`MultiTryDisplace`)
 
@@ -5495,6 +5497,132 @@ An anisotropic term $k \in \mathcal{A}$ (Ewald) is a pair potential of the displ
 $$-\frac{\tau}{2}\sum_{k \in \mathcal{A}} \big(c_j\, U_k(\mathbf{r}) + c_{j+1}\, U_k(\mathbf{r}')\big) + \sum_{k \notin \mathcal{A}} u_k(\text{its reading}),$$
 with $U_k(\mathbf{r})$ the bead term $g_k$ of the bead pair at slice $j$ and $c_j, c_{j+1}$ the slice weights of the two ends under `Chin` (1 otherwise), since the anisotropic terms are pair potentials. Each factor is again the one its term has alone, read in its own convention, and the same link enters every move, estimator and kernel that reads a pair: the moves and the workgroup kernel through `pair_link`, the energy through the $\tau$ derivative of the same sum, the force term through the summed gradient $\sum_{k\in\mathcal{P}\cup\mathcal{A}}\nabla U_k(\mathbf{r})$. The vectors are filled only for such a sum; for any other interaction the reading is unchanged. The deterministic checks compare the estimators of a Coulomb term next to a harmonic pair potential with the finite differences of the weight (`test/system/derivative_matrix_d.jl`), the move ratios of a Coulomb term next to an exact propagator under `Chin` with the oracle, and the weight and the linear estimators of that sum with the terms evaluated separately, $X_{A+B} = X_A + X_B - X_{\text{free}}$, to $10^{-12}$; no exact finite-$M$ value exists for an Ewald term, whose two-body problem is a point of a six-dimensional torus, so the kernels of `KernelEx(KernelAbstractions.CPU())` are compared with the host loop on the same chain (`test/gpu/anisotropic_sum.jl`).
 
+## 37. Grand-canonical and tabulated population annealing, and unified tempering executors
+
+This section extends §25 (population annealing) to the grand-canonical ensemble, worm moves,
+per-$\tau$ tabulated pair propagators, and `CheckerboardEx`, and records the exactness of
+running `Tempering` (§21) on `KernelEx` and `CheckerboardEx` (ADR 0158).
+
+### Grand-canonical and worm-move population annealing
+
+In the extended worm configuration space $\mathcal{Z} \cup \mathcal{G}$ (§12) at inverse
+temperature $\beta = M\tau$, chemical potential $\mu$, and frozen `OpenClose` sector weight
+$w_0$ shared by all $R$ replicas, the unnormalised finite-$M$ configuration weight is
+
+$$
+\ln W_{\mathrm{ext}}(X; \tau, U) =
+  -\frac{d}{2} L_{\mathrm{present}}(X) \ln(4\pi\lambda\tau)
+  + \sum_{\text{present links}} \ln \tilde\rho_0(\cdot; \tau)
+  - S_{\mathrm{pot}}(X; \tau)
+  + S_{\mathrm{pair}}(X; \tau, U)
+  + M\tau \mu N
+  + \mathbf{1}_{X \in \mathcal{G}} \ln C(N; \tau, w_0, \bar m),
+$$
+
+where $L_{\mathrm{present}}(X) = NM - g$ is the number of present links ($g = 0$ in
+$\mathcal{Z}$ and $g = \text{worm\_gap}(X) \in \{1,\dots,\bar m\}$ in $\mathcal{G}$), and
+$C(N; \tau, w_0, \bar m) = w_0 (4\pi\lambda \bar m \tau)^{-d/2} / (N M \bar m)$.
+The extended partition function is
+
+$$
+Z_{\mathrm{ext}}(\beta, w_0) = \Xi_M(\beta, \mu) + G_M(\beta, \mu, w_0),
+$$
+
+with physical grand-canonical partition function $\Xi_M(\beta, \mu)$ in $\mathcal{Z}$ (or
+canonical $Z_M(\beta)$ when particle number is fixed) and equilibrium Z-sector probability
+$p_Z(\beta, w_0) = \Xi_M(\beta, \mu) / Z_{\mathrm{ext}}(\beta, w_0)$.
+
+Between stage $k - 1$ ($\tau_{k-1} = \beta_{k-1}/M$, interaction $U_{k-1}$) and stage $k$
+($\tau_k = \beta_k/M$, interaction $U_k$) at fixed $w_0$ and $\mu$, the importance log-weight
+of replica $c$ (`pa_log_weight_ratio`) is
+
+$$
+\ln w_c = \ln W_{\mathrm{ext}}(X_c; \tau_k, U_k) - \ln W_{\mathrm{ext}}(X_c; \tau_{k-1}, U_{k-1})
+$$
+
+$$
+= (\beta_k - \beta_{k-1})\mu N_c
+  + \frac{d}{2}\bigl(L_{\mathrm{present}}(X_c) + \mathbf{1}_{X_c \in \mathcal{G}}\bigr)\ln\!\frac{\tau_{k-1}}{\tau_k}
+  + \sum_{\text{present links}} \bigl[\ln\tilde\rho_0(\cdot; \tau_k) - \ln\tilde\rho_0(\cdot; \tau_{k-1})\bigr]
+$$
+
+$$
+  - \bigl[S_{\mathrm{pot}}(X_c; \tau_k) - S_{\mathrm{pot}}(X_c; \tau_{k-1})\bigr]
+  + \bigl[S_{\mathrm{pair}}(X_c; \tau_k, U_k) - S_{\mathrm{pair}}(X_c; \tau_{k-1}, U_{k-1})\bigr]
+  - \bigl[S_{\mathrm{force}}(X_c; \tau_k) - S_{\mathrm{force}}(X_c; \tau_{k-1})\bigr],
+$$
+
+where the extra $\mathbf{1}_{X_c \in \mathcal{G}}$ in the logarithmic normalisation comes
+from $\ln C(N_c; \tau_k, w_0, \bar m) - \ln C(N_c; \tau_{k-1}, w_0, \bar m) = \frac{d}{2}\ln(\tau_{k-1}/\tau_k)$.
+Taking the expectation under $\pi_{\mathrm{ext}}(\beta_{k-1}, w_0) = W_{\mathrm{ext}}(\cdot; \tau_{k-1}, U_{k-1}) / Z_{\mathrm{ext}}(\beta_{k-1}, w_0)$ gives
+
+$$
+\mathbb{E}_{k-1}[w] = \frac{Z_{\mathrm{ext}}(\beta_k, w_0)}{Z_{\mathrm{ext}}(\beta_{k-1}, w_0)}.
+$$
+
+Systematic resampling with weights proportional to $w_c$ maps the population from
+$\pi_{\mathrm{ext}}(\beta_{k-1}, w_0)$ to $\pi_{\mathrm{ext}}(\beta_k, w_0)$, copying the
+full configuration state $(r, \mathrm{next}, \mathrm{prev}, N, \mathrm{head}, \mathrm{slice}, \mathrm{gap}, \mathrm{limit})$
+and refreshing caches for $(\beta_k, \tau_k, U_k)$. Frozen-step equilibration leaves
+$\pi_{\mathrm{ext}}(\beta_k, w_0)$ invariant, so every equilibration step at stage $k$ has
+marginal Z-sector probability $p_Z(\beta_k, w_0)$.
+
+Converting the extended-space stage factor $Q_k^{\mathrm{ext}}$ to the physical Z-sector
+partition-function ratio uses the exact identity
+
+$$
+\frac{\Xi_M(\beta_k, \mu)}{\Xi_M(\beta_{k-1}, \mu)}
+= \frac{Z_{\mathrm{ext}}(\beta_k, w_0)}{Z_{\mathrm{ext}}(\beta_{k-1}, w_0)}
+  \cdot \frac{p_Z(\beta_k, w_0)}{p_Z(\beta_{k-1}, w_0)}.
+$$
+
+With $\hat p_Z(k)$ estimated by averaging $\mathbf{1}_{X \in \mathcal{Z}}$ across the
+resampled snapshot and the frozen-step equilibration sweeps of stage $k$ (and $\hat p_Z(0)$
+across the frozen second half of `thermalise_initial` at the pooled weight $w_0$), each stage
+records $\ln Q_k = \ln Q_k^{\mathrm{ext}} + \ln \hat p_Z(k) - \ln \hat p_Z(k - 1)$. All
+intermediate $\ln \hat p_Z(1), \dots, \ln \hat p_Z(K-1)$ cancel identically in the sum, so
+
+$$
+\sum_{k=1}^K \ln Q_k = \sum_{k=1}^K \ln Q_k^{\mathrm{ext}} + \ln \hat p_Z(K) - \ln \hat p_Z(0)
+$$
+
+estimates $\ln(\Xi_M(\beta_K, \mu) / \Xi_M(\beta_0, \mu))$ (and $-\sum_k \ln Q_k$ estimates
+$\Delta(\beta\Omega) = \beta_K \Omega_M(\beta_K, \mu) - \beta_0 \Omega_M(\beta_0, \mu)$).
+When no `OpenClose` move is present, $p_Z \equiv 1$ and $\ln Q_k = \ln Q_k^{\mathrm{ext}}$
+reduces identically to §25.
+
+### Per-$\tau$ tabulated pair propagators in `anneal!`
+
+For an interaction whose prepared propagator is tabulated at a single time step $\tau$
+(`ContactInteraction`, `PairPotentialInteraction`, or a `ScaledInteraction` / `InteractionSum`
+containing one), `prepare_interaction` builds a concrete table $U_k$ at every $\tau_k = \beta_k / M$
+of the schedule. In `pa_log_weight_ratio`, the pair-action difference evaluates $u_{\mathrm{pair}}(U_k; \tau_k)$
+on each present link pair against the cached (or $U_{k-1}$) value at $\tau_{k-1}$, matching
+$\ln W(X; \tau_k, U_k) - \ln W(X; \tau_{k-1}, U_{k-1})$ exactly.
+
+### `Tempering` on `KernelEx` and `CheckerboardEx`
+
+Running `Tempering` (§21) on `KernelEx` or `CheckerboardEx` packs the $K$ rung setups into
+`RungSlot`s in one `Chains` batch ($L = 1$ ladder) and applies the same DEO swap kernel
+(`deo_swap_pair!`, keyed by `ladder_key(t.seed)` so every adjacent pair draws from the same
+Philox stream as `SerialEx` / `ThreadedEx` / `MPIEx`) after every `swap_every` sweeps. On
+`CheckerboardEx`, each checkerboard sweep leaves every rung's target distribution $\pi_k$
+invariant (§28, §29, §38) and maintains `s.pot`, while leaving `s.pairs` empty (`keep_pair_cache = false`)
+and synchronising bounds, cells, and coupled force caches (`cb_sync_system_caches!`) before each
+DEO swap round so `deo_swap_pair!` computes exact pair and fourth-order force actions directly from
+`s.r`. The combined kernel of checkerboard sweeps and DEO swaps therefore leaves $\prod_{k=1}^K \pi_k$
+invariant.
+
+**Validated by** `test/moves/population_annealing.jl` (deterministic `pa_log_weight_ratio` vs
+`log_weight` to $10^{-12}$ in `Sector.Z`, `Sector.G`, `ContactInteraction`, and
+`PairPotentialInteraction`; exact finite-$M$ `GrandCanonical` $\Delta(\beta\Omega)$, $\langle E\rangle$,
+and $\langle N\rangle$; 2D `ContactInteraction` $\Delta(\beta F)$ and energy; `CheckerboardEx`
+exact finite-$M$ $\Delta(\beta F)$ and energy), `test/system/tempering.jl` (exact finite-$M$
+stationarity and adaptive schedules on `KernelEx(HostLoop())` and `CheckerboardEx(HostLoop())`),
+`test/system/tempering_state_files.jl` (bit-identical checkpoint resume on `KernelEx` and
+`CheckerboardEx`), `test/gpu/tempering.jl` (`KernelAbstractions.CPU()` vs `HostLoop()` parity),
+and `test/system/matrix_runlevel.jl` (zero run-level driver debt rows remaining).
+
 ## 38. Checkerboard fourth-order actions, grand-canonical worms, and wide-worldline fallback (`CheckerboardEx`)
 
 This section extends the checkerboard spatial domain decomposition of §28 and §29 to fourth-order actions (`TakahashiImada`, `Chin`), the `GrandCanonical` ensemble with worm moves (`OpenClose`, `AdvanceRecede`, `Swap`), and whole-worldline displacements on wide worldlines (issue #408).
@@ -5549,3 +5677,59 @@ chain $c$ selects `wl_mode[c] = 0` (when $N > 0$, and `-1` when $N = 0$) and run
 
 **Detailed balance of mode selection.** A rigid worldline or cycle translation `Displace` preserves the particle number $N$, the permutation `next`, the worm state, `coupled_forces`, and every individual worldline radius $r_p$ (hence $r_{\max}$). Therefore `wl_mode[c]` is an exact invariant of the worldline pass: forward and reverse transitions always choose the identical branch (`wl_mode == 1` cell-parallel or `wl_mode == 0` whole-cycle), preserving exact detailed balance while guaranteeing `attempts(Displace) > 0` whenever `worldline_sweeps > 0` and $N > 0$.
 
+## 39. Collective winding shear (`Wind`) and exact fast tempering swaps
+
+### 39.1 Collective cyclic winding shear (`Wind`)
+
+Consider a closed configuration $X = (r, \text{next})$ of $N \ge 1$ bosons with $M$ slices in a $d$-dimensional periodic box $[-L/2, L/2)^d$. On a one-dimensional ring with a hard core (`HardRodInteraction`) or strong contact repulsion (`LiebLinigerInteraction` at large $\gamma$), two worldlines cannot cross, so every permutation between the identity and the cyclic $N$-cycle has near-zero weight. Two-particle exchanges (`Permute`) then cannot reach the winding sectors $W \neq 0$ for $N \ge 3$ (#314, ADR 0125).
+
+The collective winding shear `Wind` changes the total winding number along one axis by $\Delta W_\alpha = \pm 1$ in a single step while preserving the non-crossing structure of one-dimensional worldlines and without dependence on $M$.
+
+**Proposal.** Draw an axis $\alpha \in \{1, \dots, d\}$ and a direction $\sigma \in \{+1, -1\}$ uniformly (probability $1/(2d)$ each). Order the $N$ particles $o_1, \dots, o_N$ by their coordinate $r[\alpha, 1, p]$ at slice $1$ ascending, breaking exact ties by particle label $p$ ascending. Define the cyclic neighbour permutation
+$$\pi_\sigma(o_k) = o_{k + \sigma \pmod N}, \qquad k = 1, \dots, N,$$
+so that $\pi_{-\sigma} = \pi_\sigma^{-1}$. For each particle $p \in \{1, \dots, N\}$, let $q = \text{next}[p]$ and $q' = \pi_\sigma(q)$. Define the shift vector $\Delta_p \in \mathbb{R}^d$ from $x_q(1)$ to $x_{q'}(1)$:
+- Along axis $\alpha$, for $N = 1$ take $\Delta_p^{(\alpha)} = \sigma L$. For $N \ge 2$ take the exact ring gap in the direction $\sigma$:
+  $$\Delta_p^{(\alpha)} = \begin{cases}
+  r[\alpha, 1, q'] - r[\alpha, 1, q] + L\, \mathbb{1}[q = o_N], & \sigma = +1, \\
+  r[\alpha, 1, q'] - r[\alpha, 1, q] - L\, \mathbb{1}[q = o_1], & \sigma = -1.
+  \end{cases}$$
+  Summing over all $p \in \{1, \dots, N\}$ (since $\text{next}$ is a bijection) gives $\sum_{p=1}^N \Delta_p^{(\alpha)} = \sigma L$ identically.
+- Along every other axis $\beta \neq \alpha$, take the minimum-image displacement $\Delta_p^{(\beta)} = \operatorname{min\_image}(r[\beta, 1, q'] - r[\beta, 1, q], L)$. If any pair lies on the exact antipode $|r[\beta, 1, q'] - r[\beta, 1, q]| = L/2$ where $\operatorname{min\_image}(b - a, L) \neq -\operatorname{min\_image}(a - b, L)$, the proposal is refused symmetrically (the condition is invariant under exchanging $a$ and $b$).
+
+Now define the deterministic map $T_{\alpha, \sigma}(r, \text{next}) = (r', \text{next}')$ by
+$$r'[c, j, p] = \operatorname{wrap}\!\left(r[c, j, p] + \frac{j - 1}{M}\, \Delta_p^{(c)},\; L\right), \quad j = 1, \dots, M, \qquad \text{next}'[p] = \pi_\sigma(\text{next}[p]).$$
+
+**Reversibility and Jacobian.**
+1. At slice $j = 1$, $(j - 1)/M = 0$, so $r'[:, 1, p] = r[:, 1, p]$ for every particle $p$. Neither the coordinates nor the particle labels at slice $1$ change, so the sorted order $(o_1, \dots, o_N)$ and the cyclic permutation $\pi_\sigma$ are strictly invariant under $T_{\alpha, \sigma}$.
+2. In the transformed configuration, particle $p$ has $\text{next}'[p] = q' = \pi_\sigma(q)$. Applying $T_{\alpha, -\sigma}$ maps $\text{next}''[p] = \pi_{-\sigma}(q') = q = \text{next}[p]$, and its shift vector is the gap from $x_{q'}(1)$ back to $x_q(1)$, which satisfies $\Delta_p'(-\sigma) = -\Delta_p(\sigma)$ identically for every $p$ and every axis (including exact coordinate ties, where $q = o_N$ wraps forward by $+L$ and $q' = o_1$ wraps backward by $-L$). Hence $T_{\alpha, -\sigma} \circ T_{\alpha, \sigma} = \mathrm{id}$.
+3. Ordering the coordinates with slice $1$ first and slices $2, \dots, M$ after, $\partial r'[:, 1, :] / \partial r[:, 1, :] = I$, and for $j \ge 2$ the map adds a function of slice $1$ alone to $r[:, j, :]$. The Jacobian $\partial r' / \partial r$ is unit lower-triangular and therefore has determinant $|\det(\partial r' / \partial r)| = 1$.
+
+Because $(\alpha, \sigma)$ and $(\alpha, -\sigma)$ are chosen with equal probability $1/(2d)$ and $T_{\alpha, \sigma}$ is a measure-preserving involution, the proposal ratio is identically $1$ ($\ln q(X' \to X) / q(X \to X') = 0$). Exact detailed balance holds with the Metropolis acceptance probability
+$$A(X \to X') = \min\!\left(1,\; \frac{\pi(X')}{\pi(X)}\right).$$
+
+**Continuum-limit link velocity and $N$-scaling.**
+For every interior link $j \to j + 1$ ($1 \le j < M$), the displacement shifts by $\Delta_p / M$. For the closing link $M \to 1$ from $(p, M)$ to $(q', 1)$, since $r[\alpha, 1, q'] \equiv r[\alpha, 1, q] + \Delta_p^{(\alpha)} \pmod L$,
+$$r'[\alpha, 1, q'] - r'[\alpha, M, p] \equiv \big(r[\alpha, 1, q] - r[\alpha, M, p]\big) + \Delta_p^{(\alpha)} - \frac{M - 1}{M}\Delta_p^{(\alpha)} = \big(r[\alpha, 1, q] - r[\alpha, M, p]\big) + \frac{\Delta_p^{(\alpha)}}{M}.$$
+Every link of worldline $p$ shifts by the uniform velocity $\Delta_p / M$, with no seam at $M \to 1$. Summing the Gaussian kinetic change over all $M$ links yields $-\sum_{p=1}^N (2 \Delta_p \cdot W_p + |\Delta_p|^2)/(4\lambda\beta)$, which depends on $\beta = M\tau$ alone and is independent of $M$. On a 1D ring at density $\rho = N/L$, adjacent particles are separated by $\Delta_p \approx 1/\rho$, so the kinetic action change from $W = 0$ to $W = \pm 1$ is approximately $-N / (4\lambda \rho^2 \beta)$, giving high acceptance at moderate $N$ (for example $\approx 15\%$ to $25\%$ at $N = 6, \rho = 1, \beta = 2, \lambda = 1/2$) while preserving the non-crossing relative fluctuations between neighbouring worldlines by linearly interpolating between positive gaps $d_+(o_k)$ and $d_+(o_{k+1})$. At large $N$ the acceptance decays exponentially as $\exp(-N/(4\lambda \rho^2 \beta))$, where `worm_moves` remains the general algorithm.
+
+### 39.2 Exact fast evaluation of parallel-tempering swap ratios
+
+In `log_weight_ratio(s, m_s, o, m_o)` (§21), the cross weight ratio $\ln[\pi_o(X_s)/\pi_s(X_s)]$ separates into kinetic, external-potential, pair-action, and coupled-force terms. Every optimisation below is an exact algebraic identity to machine rounding:
+
+1. **External potential and self-energy.** Under `Primitive` or coupled fourth-order actions (`TakahashiImada` or `Chin` with a pair potential), the cache holds $s.\mathrm{pot}[j, p] = c_j (V_s(x_{p,j}) + v_{\mathrm{self},s})$. Whenever $V_o(x) = \alpha V_s(x)$ identically (`NoPotential`, `HarmonicTrap`, `OpticalLattice` sharing beam wave vectors, `StandingWaves` sharing wave vectors with uniformly scaled amplitudes),
+   $$-\tau_o \sum_{\text{present}} c_j (V_o + v_{\mathrm{self},o}) + \tau_s \sum_{\text{present}} c_j (V_s + v_{\mathrm{self},s}) = (\tau_s - \alpha \tau_o) \sum_{\text{present}} s.\mathrm{pot}[j, p] - \tau_o (v_{\mathrm{self},o} - \alpha v_{\mathrm{self},s}) \sum_{\text{present}} c_j.$$
+   For closed configurations $\sum c_j = N M$ ($O(1)$); for an open worm of gap $g$, $g - 1$ absent beads are subtracted in $O(g)$.
+
+2. **Linear-in-$\tau$ and scalable pair actions.** For every built-in pair potential whose link action is strictly linear in $\tau$ (`HarmonicInteraction`, `PrimitivePairInteraction`, `EwaldCoulomb`, `EwaldDipolar`, and compositions under `ScaledInteraction` and `InteractionSum`), whenever $u_o(\text{link}; \tau_o) = \gamma u_s(\text{link}; \tau_s)$ with no new hard-core exclusions (same model at another $\tau$ gives $\gamma = \tau_o/\tau_s$; positive `ScaledInteraction` scales give $\gamma = (\alpha_o/\alpha_s)(\tau_o/\tau_s)$; harmonic or same-grid Ewald couplings scale linearly with $\kappa$, $g$, or $D$),
+   $$U_o(X_s) - U_s(X_s) = (\gamma - 1)\, U_s(X_s),$$
+   read from the cached pair sum (`cached_pair_action_sum`) without evaluating pair potentials.
+
+3. **Single-pass bead-term summation.** For uncached (`cache_pairs = false`) linear-in-$\tau$ interactions with bead terms ($u_j = -\frac{\tau}{2}(c_j g_j + c_{j+1} g_{j+1})$), regrouping by slice $j$ evaluates each bead pair $(p, q)$ once instead of twice per link:
+   $$\sum_{j=1}^M \sum_{\substack{p<q \\ \text{links present}}} -\frac{\tau}{2}\big(c_j g_{pq,j} + c_{j+1} g_{pq,j+1}\big) = -\tau \sum_{j=1}^M c_j \sum_{p<q} w_{pq,j}\, g_{pq,j},$$
+   where $w_{pq,j} = 1$ in `Sector.Z` and $w_{pq,j} = \frac{1}{2}(\mathbb{1}[\text{out}_{p,j} \land \text{out}_{q,j}] + \mathbb{1}[\text{in}_{p,j} \land \text{in}_{q,j}])$ in `Sector.G`, using the bijection `prev` across slice $M \to 1$.
+
+4. **Cell-list-restricted cross sums.** For finite-range interactions (`pruned(s)` with finite `interaction_range(U_o)`), pairs whose worldline centre beads exceed `max(R_s, R_o)(1 + 10^{-9}) + radius[p] + radius[q]` have identically zero pair action on every slice. Iterating via `fold_pairs_within` (using the active cell list of `s` with ascending label sort when `cells_ready(s)` and falling back to bound-pruned scanning on spilled cells) reduces per-swap pair evaluations from $O(N^2 M)$ to $O(N M)$ at fixed density.
+
+5. **`InteractionSum` term decomposition and delayed long-range evaluation.** For a sum $U = \sum_k U_k$, unchanged terms ($\gamma_k = 1$) are skipped, scalable terms reuse a single pass, and finite-range or hard-core terms are evaluated before infinite-range terms so any hard-core overlap returns $-\infty$ before long-range Ewald sums run.
+
+6. **Coupled fourth-order force reuse.** For `TakahashiImada` and `Chin` with pair potentials, the total force $F_p = \nabla V(x_p) + \sum_{q\neq p}\nabla U(x_p - x_q)$ does not depend on $\tau$ or `Chin.α`. Thus when $V$ and $U$ are unchanged, the force-action difference is $-\sum_j (w_{o,j} - w_{s,j}) \sum_p |F_p|^2$ in $O(M)$ from `s.force_cache`; when $V = 0$ and $\nabla U_o = \alpha \nabla U_s$, it is $-\sum_j (\alpha^2 w_{o,j} - w_{s,j}) \sum_p |F_p|^2$ in $O(M)$; and when $U$ is unchanged while $V$ varies (potential-depth ladder), $F_{o,p} = F_{s,p} + \nabla V_o(x_p) - \nabla V_s(x_p)$ evaluates the new force sum in $O(N M)$ without recomputing pair gradients.

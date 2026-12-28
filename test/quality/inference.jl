@@ -218,6 +218,45 @@ SHARD == 1 && @testset "inference, TemperingBatch" begin
     @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tb_mu, obs_mu; steps = 10, every = 5, swap_every = 5, executor = ex)
 end
 
+SHARD == 1 && @testset "inference, unified Tempering and anneal! executors" begin
+    ex_k = KernelEx(HostLoop())
+    ex_cb = CheckerboardEx(HostLoop())
+    # Tempering on KernelEx (canonical + GrandCanonical) and CheckerboardEx (ContactInteraction + adaptive)
+    build_c(β, seed) = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 2, M = 6, β, L = 8.0, seed)
+    cm = (Displace(0.5), Reshape(3))
+    tc = Tempering(build_c, cm, [0.6, 0.9, 1.2]; seed = 5)
+    obs_tc = [(ThermodynamicEnergy(tc[i]),) for i in eachindex(tc)]
+    for ex in (ex_k, ex_cb)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(tc; steps = 40, swap_every = 5, executor = ex, adapt = 1)
+        @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(tc; steps = 40, swap_every = 5, executor = ex, adapt = 1)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(tc, obs_tc; steps = 10, swap_every = 5, every = 5, executor = ex)
+        @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tc, obs_tc; steps = 10, swap_every = 5, every = 5, executor = ex)
+    end
+    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
+    t_mu = Tempering(build_mu, wm, [0.3, 1.0]; seed = 6)
+    obs_tmu = [(ThermodynamicEnergy(t_mu[i]), ParticleNumber(t_mu[i])) for i in eachindex(t_mu)]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(t_mu; steps = 10, swap_every = 5, executor = ex_k)
+    @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(t_mu; steps = 10, swap_every = 5, executor = ex_k)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(t_mu, obs_tmu; steps = 10, swap_every = 5, every = 5, executor = ex_k)
+    @test_call target_modules = (PathIntegralMonteCarlo,) measure!(t_mu, obs_tmu; steps = 10, swap_every = 5, every = 5, executor = ex_k)
+
+    # anneal! in GrandCanonical, with per-τ ContactInteraction, and on CheckerboardEx
+    sg = build_mu(0.5, Int128(7))
+    rg = Replicas(sg, wm; count = 4, executor = ex_k)
+    for ex in (SerialEx(), ex_k)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) anneal!(rg, [1.0, 1.2]; steps_per_stage = 10, executor = ex)
+        @test_call target_modules = (PathIntegralMonteCarlo,) anneal!(rg, [1.0, 1.2]; steps_per_stage = 10, executor = ex)
+    end
+    U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    sc = build_c(0.6, Int128(8))
+    rc = Replicas(sc, cm; count = 4, executor = ex_k)
+    for ex in (SerialEx(), ex_k, ex_cb)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) anneal!(rc, [0.6, 0.9]; steps_per_stage = 5, executor = ex, interaction = U_c)
+        @test_call target_modules = (PathIntegralMonteCarlo,) anneal!(rc, [0.6, 0.9]; steps_per_stage = 5, executor = ex, interaction = U_c)
+    end
+end
+
 SHARD == 1 && @testset "inference: MultiTryDisplace" begin
     for cache_pairs in (false, true)
         s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0, cache_pairs)

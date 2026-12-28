@@ -310,6 +310,15 @@ function lieb_liniger_N4_M16(; seed::Integer = 1234)
         )
 end
 
+# Strongly repulsive 1D ring with the collective winding shear `Wind`: reaches the winding
+# sectors directly in the canonical ensemble without crossing worldlines.
+function lieb_liniger_wind_N4_M16(; seed::Integer = 1234)
+    s = System(NoPotential(), LiebLinigerInteraction(50.0); N = 4, M = 16, β = 1.5, L = 4.0, dim = 1, seed)
+    return s, (Displace(0.5), Reshape(5), Permute(5), Wind()), (
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), WindingNumber(s), PermutationCycles(s),
+        )
+end
+
 function tonks_N4_M16(; seed::Integer = 1234)
     s = System(NoPotential(), HardRodInteraction(0); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed)
     moves = (Displace(0.5), Reshape(5), OpenClose(6; sector_weight = 0.1), AdvanceRecede(3), Swap(4))
@@ -566,7 +575,7 @@ end
 const WORKLOADS = (;
     trap_N1_M10, pair_N2_M10, lattice_N16_M100, contact_N8_M20, hardcore_N16_M20, free_N4_M16, images_N3_M4, worm_N4_M16, worm_free_N4_M8, worm_contact_N4_M12,
     defaults_N3_M12, takahashi_lattice_N16_M25, quasicrystal_N4_M8, takahashi_worm_contact_N4_M8, takahashi_trap_N2_M8, grand_canonical_N2_M10,
-    grand_canonical_lattice_N2_M8, lieb_liniger_N4_M16, tonks_N4_M16, hard_rods_N4_M16, calogero_N4_M16, inverse_square_N3_M8,
+    grand_canonical_lattice_N2_M8, lieb_liniger_N4_M16, lieb_liniger_wind_N4_M16, tonks_N4_M16, hard_rods_N4_M16, calogero_N4_M16, inverse_square_N3_M8,
     helium_N4_M20, helium_trap_N3_M8, primitive_pair_trap_N3_M8, helium_primitive_N64_M50, hard_spheres_N8_M12, ring_lattice_N20_M40, grand_canonical_contact_N4_M10,
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
     scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,

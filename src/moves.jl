@@ -7,13 +7,13 @@ with probability proportional to its `weight`. Each move counts its attempts and
 towards a target acceptance window, and `OpenClose` its sector weight towards half of the
 time in the G sector, during thermalisation; during measurement they are frozen.
 
-The set of moves is closed: `Displace`, `Reshape`, `Permute` and the worm moves
-`OpenClose`, `AdvanceRecede` and `Swap` share the system's scratch buffers and their detailed
-balance is tested against exact results, so `AbstractMove` is not an extension point: the
-functions that tune a move are internal, and [`propose!`](@ref), [`accept!`](@ref) and
-[`reject!`](@ref) are public to check a move, not to implement one. It is public so that a user
-can name it in a signature. A move instance holds mutable counters and its tuned size, so it
-belongs to one chain; give every system its own moves ([`canonical_moves`](@ref),
+The set of moves is closed: `Displace`, `MultiTryDisplace`, `EventChainDisplace`, `Reshape`,
+`Permute`, `Wind` and the worm moves `OpenClose`, `AdvanceRecede` and `Swap` share the system's
+scratch buffers and their detailed balance is tested against exact results, so `AbstractMove` is
+not an extension point: the functions that tune a move are internal, and [`propose!`](@ref),
+[`accept!`](@ref) and [`reject!`](@ref) are public to check a move, not to implement one. It is
+public so that a user can name it in a signature. A move instance holds mutable counters and its
+tuned size, so it belongs to one chain; give every system its own moves ([`canonical_moves`](@ref),
 [`worm_moves`](@ref)).
 """
 abstract type AbstractMove end
@@ -23,7 +23,8 @@ abstract type AbstractMove end
 
 Current size of move `m`: the maximal displacement of [`Displace`](@ref), the maximal
 window of [`Reshape`](@ref), the window of [`Permute`](@ref) and [`Swap`](@ref), the
-largest gap of [`OpenClose`](@ref) and the largest step of [`AdvanceRecede`](@ref), in links.
+winding quantum `1` of [`Wind`](@ref), the largest gap of [`OpenClose`](@ref) and the
+largest step of [`AdvanceRecede`](@ref), in links.
 A window is used clamped to at most M - 1 links of the system it is applied to, and a step of
 `AdvanceRecede` to one link less than the largest gap of the open worm.
 """
@@ -42,8 +43,8 @@ check_tuned(::AbstractMove) = nothing
     is_applicable(move::AbstractMove, sector::Sector.T) -> Bool
 
 Whether `move` acts on configurations of `sector`. A move that does not is skipped by the
-driver there, which is the identity kernel: [`Permute`](@ref) acts on closed configurations
-only, [`AdvanceRecede`](@ref) and [`Swap`](@ref) on an open worm only, and
+driver there, which is the identity kernel: [`Permute`](@ref) and [`Wind`](@ref) act on closed
+configurations only, [`AdvanceRecede`](@ref) and [`Swap`](@ref) on an open worm only, and
 [`Displace`](@ref), [`Reshape`](@ref) and [`OpenClose`](@ref) in both sectors. It is a query
 on the closed set of moves ([`AbstractMove`](@ref PathIntegralMonteCarlo.AbstractMove)), not an extension
 point.
@@ -1671,7 +1672,7 @@ points and the permutation is exchanged. Detailed balance then requires the acce
 min(1, Σ(n₁)/Σ′(n₁) · exp(-τ ΔΣV + ΔΣ ln ρ_pair)), with Σ′ evaluated in the new configuration.
 Choosing n₂ = n₁ is a rejected attempt. Not tuned. In one dimension with a repulsive core a
 two-particle exchange makes worldlines cross, so this move alone does not reach the winding
-sectors of a ring ([`canonical_moves`](@ref)).
+sectors of a ring: add [`Wind`](@ref) or use [`worm_moves`](@ref) ([`canonical_moves`](@ref)).
 
 The sums run over the partners k whose end bead Eₖ lies within R = `cutoff` · √(2λmτ) of
 x_{n₁}(j₀), on the torus: the weights are evaluated for the partners found and not for all N
@@ -1793,6 +1794,243 @@ commit!(::Permute, s::System, plan::Plan{ExchangeData}) = commit_permute!(s, pla
     commit_pairs!(s, n1, j0, m, 1, 0, 0, 1)
     commit_pairs!(s, n2, j0, m, 2, 0, 0, 1)
     commit_mutual_pairs!(s, n1, n2, j0, m)
+    return nothing
+end
+
+# ---------------------------------------------------------------------------------------------
+# Collective cyclic winding shear (`Wind`, docs/derivations.md §39).
+
+"""
+    Wind(; weight = 1)
+
+Collective winding move on closed configurations ([`Sector.Z`](@ref Sector),
+docs/derivations.md §39). Picks a coordinate axis α ∈ 1:dim and a direction σ ∈ {+1, -1}
+uniformly, orders the N particles by their coordinate at slice 1 along α (breaking ties by
+label), defines the cyclic neighbour permutation π_σ(o_k) = o_{k + σ mod N}, and shears every
+worldline linearly across all M slices by Δ_p = x_{π_σ(next[p])}(1) - x_{next[p]}(1) (using the
+exact positive/negative ring gap along α so Σ_p Δ_p^(α) = σ L, and the minimum image along
+axes β ≠ α) while setting `next'[p] = π_σ(next[p])`.
+
+Slice 1 is unchanged, so the cyclic order is invariant, T_{α,-σ} is the exact inverse of
+T_{α,σ}, and the Jacobian is unit lower-triangular (determinant 1). Every link of worldline p,
+including the closing link M → 1, shifts by the same uniform velocity Δ_p / M, so the kinetic
+cost is independent of the bead count M and the acceptance ratio is simply min(1, π(X′)/π(X)).
+Total winding along α changes by W_α → W_α + σ in one step without crossing non-crossing 1D
+worldlines, restoring canonical winding ergodicity on a 1D ring with strong contact repulsion
+([`LiebLinigerInteraction`](@ref), [`HardRodInteraction`](@ref)). Not tuned.
+"""
+struct Wind{S <: MoveStats} <: AbstractMove
+    weight::Float64
+    stats::S
+end
+
+Wind(; weight::Real = 1.0) = Wind(selection_weight(weight), MoveStats())
+
+move_size(::Wind) = 1
+is_applicable(::Wind, sector::Sector.T) = sector == Sector.Z
+tune!(::Wind, ::System) = nothing
+
+struct WindData
+    axis::Int
+    dir::Int
+end
+
+# In-place shell sort of `order[1:n]` by `(r[α, 1, p], p)` ascending (allocation-free, GPU-safe).
+function sort_by_coord!(order::AbstractVector{Int}, r::AbstractArray{Float64, 3}, α::Int, n::Int)
+    checkbounds(order, 1:n)
+    checkbounds(r, α, 1, 1:n)
+    @inbounds for i in 1:n # bounds: checked above
+        order[i] = i
+    end
+    for gap in SORT_GAPS
+        gap < n || gap == 1 || continue
+        @inbounds for i in (gap + 1):n # bounds: checkbounds above, and i - gap ≥ 1
+            key = order[i]
+            kx = r[α, 1, key]
+            j = i
+            while j > gap
+                prev = order[j - gap]
+                px = r[α, 1, prev]
+                (px > kx || (px == kx && prev > key)) || break
+                order[j] = prev
+                j -= gap
+            end
+            order[j] = key
+        end
+    end
+    return nothing
+end
+
+function propose!(::Wind, s::System, ::Solo)
+    n = nparticles(s)
+    n >= 1 || return refused(s, WindData(0, 0))
+    w = s.work
+    choice_rng = choice_stream(s)
+    α = s.dim == 1 ? 1 : rand(choice_rng, 1:s.dim)
+    σ = rand(choice_rng, Bool) ? 1 : -1
+
+    order = w.cycle
+    next_new = w.npartners
+    shifts = w.slice
+    sort_by_coord!(order, s.r, α, n)
+
+    L, dim, M = s.L, s.dim, s.M
+    # Compute next'[p] = π_σ(next[p]) and shift Δ[:, p] = x_{next'[p]}(1) - x_{next[p]}(1)
+    # without touching w.near (which holds 1:N when !pruned(s)).
+    # bounds: order[1:n] ⊆ 1:n ≤ capacity, s.prev[q] ∈ 1:n, shifts is dim × capacity, s.r is dim × M × capacity
+    @inbounds for k in 1:n
+        q = order[k]
+        p = s.prev[q]
+        k_next = σ == 1 ? (k == n ? 1 : k + 1) : (k == 1 ? n : k - 1)
+        q_next = order[k_next]
+        next_new[p] = q_next
+        for d in 1:dim
+            if d == α
+                if n == 1
+                    shifts[d, p] = σ * L
+                else
+                    Δ = s.r[d, 1, q_next] - s.r[d, 1, q]
+                    if σ == 1 && k == n
+                        Δ += L
+                    elseif σ == -1 && k == 1
+                        Δ -= L
+                    end
+                    shifts[d, p] = Δ
+                end
+            else
+                a = s.r[d, 1, q]
+                b = s.r[d, 1, q_next]
+                dfwd = min_image(b - a, L)
+                drev = min_image(a - b, L)
+                # Refuse the exact antipode |b - a| == L/2 symmetrically so forward and reverse match.
+                dfwd == -drev || return refused(s, WindData(0, 0))
+                shifts[d, p] = dfwd
+            end
+        end
+    end
+
+    moved = w.moved_cycle
+    pot_new = w.pot_cycle
+    Δ_pot = 0.0
+    invM = inv(Float64(M))
+    # bounds: p ∈ 1:n ≤ capacity, j ∈ 1:M, d ∈ 1:dim under System shape invariant
+    @inbounds for p in 1:n
+        for d in 1:dim
+            moved[d, 1, p] = s.r[d, 1, p]
+        end
+        pot_new[1, p] = s.pot[1, p]
+        for j in 2:M
+            frac = (j - 1) * invM
+            for d in 1:dim
+                moved[d, j, p] = wrap(s.r[d, j, p] + frac * shifts[d, p], L)
+            end
+            vp = bead_potential(s, view(moved, :, j, p), j)
+            pot_new[j, p] = vp
+            Δ_pot -= s.τ * (vp - s.pot[j, p])
+        end
+    end
+
+    # Exact kinetic log-weight ratio over all M links of all N particles (periodic images included).
+    Δ_kin = 0.0
+    # bounds: p ∈ 1:n, j ∈ 1:M, next_new[p] ∈ 1:n, s.next[p] ∈ 1:n under System shape invariant
+    @inbounds for p in 1:n
+        for j in 1:M
+            j′ = j < M ? j + 1 : 1
+            p_old′ = j < M ? p : s.next[p]
+            p_new′ = j < M ? p : next_new[p]
+            Δ_kin += free_log_propagator(s, view(moved, :, j, p), view(moved, :, j′, p_new′), s.τ) -
+                free_log_propagator(s, view(s.r, :, j, p), view(s.r, :, j′, p_old′), s.τ)
+        end
+    end
+
+    logratio = Δ_kin + Δ_pot
+
+    if interacting(s.interaction) && n >= 2
+        cached = pair_cached(s)
+        # bounds: p < q ∈ 1:n, j ∈ 1:M, pair_trial is capacity × M × capacity when cached
+        @inbounds for j in 1:M
+            j′ = j < M ? j + 1 : 1
+            for p in 1:(n - 1)
+                p_new′ = j < M ? p : next_new[p]
+                a = view(moved, :, j, p)
+                a′ = view(moved, :, j′, p_new′)
+                for q in (p + 1):n
+                    q_new′ = j < M ? q : next_new[q]
+                    b = view(moved, :, j, q)
+                    b′ = view(moved, :, j′, q_new′)
+                    u_new = pair_link(s, a, a′, b, b′, j)
+                    u_new == -Inf && return Plan(s, WindData(α, σ), -Inf)
+                    cached && (w.pair_trial[q, j, p] = u_new)
+                    u_old = cached ? s.pairs[q, p, j] : link_action(s, p, q, j)
+                    logratio += u_new - u_old
+                end
+            end
+        end
+    end
+
+    if coupled_forces(s)
+        trial_x = w.trial
+        present = w.present
+        # Slice 1 is unchanged; recompute slices 2:M with nonzero force weight and stage candidates.
+        # bounds: p ∈ 1:n ≤ capacity, d ∈ 1:dim, j ∈ 2:M under System shape invariant
+        @inbounds for j in 2:M
+            wf = force_weight(s, j)
+            wf == 0.0 && continue
+            for p in 1:n
+                present[p] = true
+                for d in 1:dim
+                    trial_x[d, p] = moved[d, j, p]
+                end
+            end
+            n < capacity(s) && (present[n + 1] = false)
+            s.force_cache.running[1] = 0.0
+            new_sum = trial_force_sum(s)
+            propose_forces!(s, j)
+            logratio -= wf * (new_sum - force_sum(s, j))
+        end
+    end
+
+    return Plan(s, WindData(α, σ), logratio)
+end
+
+function commit!(::Wind, s::System, ::Plan{WindData})
+    w = s.work
+    n, dim, M = nparticles(s), s.dim, s.M
+    moved = w.moved_cycle
+    pot_new = w.pot_cycle
+    next_new = w.npartners
+    # bounds: p ∈ 1:n ≤ capacity, j ∈ 2:M, d ∈ 1:dim under System shape invariant
+    @inbounds for p in 1:n
+        for j in 2:M
+            for d in 1:dim
+                s.r[d, j, p] = moved[d, j, p]
+            end
+            s.pot[j, p] = pot_new[j, p]
+        end
+        q = next_new[p]
+        s.next[p] = q
+        s.prev[q] = p
+    end
+    if pair_cached(s) && n >= 2
+        # bounds: p < q ∈ 1:n, j ∈ 1:M, pairs is capacity × capacity × M, pair_trial is capacity × M × capacity
+        @inbounds for j in 1:M, p in 1:(n - 1), q in (p + 1):n
+            u = w.pair_trial[q, j, p]
+            s.pairs[q, p, j] = u
+            s.pairs[p, q, j] = u
+        end
+    end
+    if pruned(s)
+        for p in 1:n
+            refresh_bounds!(s, p)
+        end
+    end
+    if coupled_forces(s)
+        # Slices with zero force weight (e.g. odd slices of Chin(α = 0)) had no staged candidate
+        # in propose!; mark them stale so a later read recomputes them at the new positions.
+        for j in 2:M
+            s.force_cache.proposed[j] || invalidate_forces!(s, j)
+        end
+    end
     return nothing
 end
 
@@ -2710,8 +2948,9 @@ particles, and in one dimension every permutation between the identity and the c
 worldlines that cross, which a hard core (and, with its weight falling with the coupling, a strong
 δ) forbids. On a ring the chain then never leaves the winding sector it starts in, W = 0, from
 N = 3 on, and its energy is that of that sector, above the canonical one by 0.250 for
-three hard-core bosons at ρ = 1, β = 2, λ = 1/2. [`worm_moves`](@ref) reach the winding
-sectors; use them there (docs/architecture/decisions/0125-reference-problems.md).
+three hard-core bosons at ρ = 1, β = 2, λ = 1/2. Add [`Wind`](@ref) (for canonical chains at
+moderate N) or use [`worm_moves`](@ref) (for any N) to sample the winding sectors
+(docs/architecture/decisions/0125-reference-problems.md, 0160-cheaper-swaps-and-winding-move.md).
 
 The set is exact but, on a lattice whose wells are deep against the temperature, not ergodic
 in practice. It leaves the exact distribution stationary (tested against exact finite-M

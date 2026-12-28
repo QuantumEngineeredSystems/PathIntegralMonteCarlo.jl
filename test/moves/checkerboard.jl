@@ -432,4 +432,25 @@ end
     gc_est, gr_est = distribution(o_icb[3]), distribution(o_irf[3])
     @test abs(gc_est.mean[1, 1] - gr_est.mean[1, 1]) < 4 * hypot(gc_est.error[1, 1], gr_est.error[1, 1])
     @test check_invariants(r_icb)
+
+    # 3. Canonical ensemble + worm_moves(s) with an interaction vs SerialEx():
+    #    verifies open-worm head/tail and absent-bead handling works on Canonical() too,
+    #    not only GrandCanonical().
+    s_cw_cb = System(NoPotential(), U_gc; N = 4, M = 4, β = 1.6, L = 5.5, λ = 0.5, dim = 2, seed = 931, cache_pairs = false)
+    s_cw_rf = System(NoPotential(), U_gc; N = 4, M = 4, β = 1.6, L = 5.5, λ = 0.5, dim = 2, seed = 932, cache_pairs = false)
+    m_cw_cb = (Displace(0.6), Reshape(2), OpenClose(2; sector_weight = 0.5, weight = 0.25), AdvanceRecede(2; weight = 1.0), Swap(2; weight = 0.5))
+    m_cw_rf = (Displace(0.6), Reshape(2), OpenClose(2; sector_weight = 0.5, weight = 0.25), AdvanceRecede(2; weight = 1.0), Swap(2; weight = 0.5))
+    r_cw_cb = Replicas(s_cw_cb, m_cw_cb; count = 8, executor = ex_gc)
+    r_cw_rf = Replicas(s_cw_rf, m_cw_rf; count = 8, executor = SerialEx())
+    thermalise!(r_cw_cb; steps = 250, executor = ex_gc)
+    thermalise!(r_cw_rf; steps = 5_000, executor = SerialEx())
+    o_cw_cb = (ThermodynamicEnergy(s_cw_cb), GreensFunction(s_cw_cb, m_cw_cb; nmax = 1))
+    o_cw_rf = (ThermodynamicEnergy(s_cw_rf), GreensFunction(s_cw_rf, m_cw_rf; nmax = 1))
+    measure!(r_cw_cb, o_cw_cb; steps = 1_200, every = 2, executor = ex_gc)
+    measure!(r_cw_rf, o_cw_rf; steps = 24_000, every = 16, executor = SerialEx())
+    ecw_cb, ecw_rf = estimate(o_cw_cb[1]), estimate(o_cw_rf[1])
+    @test abs(ecw_cb.mean - ecw_rf.mean) < 4 * hypot(max(ecw_cb.error, replica_error(o_cw_cb[1])), max(ecw_rf.error, replica_error(o_cw_rf[1])))
+    gcw_cb, gcw_rf = distribution(o_cw_cb[2]), distribution(o_cw_rf[2])
+    @test abs(gcw_cb.mean[1, 1] - gcw_rf.mean[1, 1]) < 4 * hypot(gcw_cb.error[1, 1], gcw_rf.error[1, 1])
+    @test check_invariants(r_cw_cb)
 end

@@ -49,8 +49,11 @@ external-potential, pair-action and (for coupled forces) total-force action of r
 differ. It equals the difference of [`log_weight`](@ref) of the four configuration and Hamiltonian
 pairs, which is how it is checked.
 """
-log_weight_difference(s_a::System, m_a::Tuple, s_b::System, m_b::Tuple) =
-    log_weight_ratio(s_a, m_a, s_b, m_b) + log_weight_ratio(s_b, m_b, s_a, m_a)
+function log_weight_difference(s_a::System, m_a::Tuple, s_b::System, m_b::Tuple)
+    Δ1 = log_weight_ratio(s_a, m_a, s_b, m_b)
+    Δ1 == -Inf && return -Inf
+    return Δ1 + log_weight_ratio(s_b, m_b, s_a, m_a)
+end
 
 """
     log_weight_ratio(s::System, moves::Tuple, other::System, other_moves::Tuple) -> Float64
@@ -85,7 +88,7 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
     end
 
     if !same_potential(s, o)
-        Δ += -o.τ * cross_potential_sum(o, s) + s.τ * cached_potential_sum(s)
+        Δ += potential_action_ratio(s, o)
     end
 
     if interacting(s.interaction) && !same_interaction(s, o)
@@ -94,8 +97,12 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
         Δ += Δ_pair
     end
 
-    if coupled_forces(s)
-        Δ += -cross_weighted_force_sum(o, s) + cached_weighted_force_sum(s)
+    if coupled_forces(s) && coupled_forces(o)
+        Δ += force_action_ratio(s, o)
+    elseif coupled_forces(o)
+        Δ -= cross_weighted_force_sum(o, s)
+    elseif coupled_forces(s)
+        Δ += cached_weighted_force_sum(s)
     end
 
     return Δ
@@ -384,8 +391,10 @@ end
 Apply `steps` local Monte Carlo moves per replica with move-size tuning, performing one
 deterministic even-odd swap round after every `swap_every` moves, and settle all move sizes
 at the end. Local exploration runs through `executor` ([`SerialEx`](@ref),
-[`ThreadedEx`](@ref), or [`MPIEx`](@ref) on any number of ranks up to `length(t)`), all of which
-give bit-identical results. Returns `nothing`.
+[`ThreadedEx`](@ref), [`MPIEx`](@ref) on any number of ranks up to `length(t)`,
+[`KernelEx`](@ref), or [`CheckerboardEx`](@ref)). `SerialEx`, `ThreadedEx` and `MPIEx` give
+bit-identical results; `KernelEx` and `CheckerboardEx` use Philox streams and share the same
+DEO swap schedule. Returns `nothing`.
 
 With `adapt = A > 0`, a ladder built from a rung constructor moves its interior points `A` times,
 with the end points and the number of replicas fixed: `A` stages of doubling length fill the first
@@ -472,8 +481,8 @@ Apply `steps` local Monte Carlo moves per replica with frozen move sizes, sampli
 `observables[i]` on replica `i` every `every` moves and performing one deterministic
 even-odd swap round after every `swap_every` moves. `observables` is a vector of `length(t)`
 tuples or named tuples, one per replica. Local exploration runs through `executor`
-([`SerialEx`](@ref), [`ThreadedEx`](@ref), or [`MPIEx`](@ref) on any number of ranks up to
-`length(t)`), all of which give bit-identical results. Returns `nothing`.
+([`SerialEx`](@ref), [`ThreadedEx`](@ref), [`MPIEx`](@ref) on any number of ranks up to
+`length(t)`, [`KernelEx`](@ref), or [`CheckerboardEx`](@ref)). Returns `nothing`.
 """
 function measure!(
         t::Tempering, observables::AbstractVector{O}; steps::Integer, swap_every::Integer = 100,

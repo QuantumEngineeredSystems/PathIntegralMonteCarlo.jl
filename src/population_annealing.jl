@@ -1,10 +1,16 @@
 # Population annealing on a `Replicas` ensemble along a schedule of inverse temperatures at
-# fixed bead count M (docs/derivations.md §25, ADR 0090). At each stage β_{k-1} -> β_k
-# (τ_k = β_k / M) every replica is reweighted by the exact finite-M Boltzmann weight ratio
-# including the free-particle propagator normalisation (4πλτ)^(-dNM/2), resampled by
-# systematic resampling, refreshed for τ_k, and equilibrated with frozen move sizes.
+# fixed bead count M (docs/derivations.md §25, §37; ADR 0090, ADR 0158). At each stage
+# β_{k-1} -> β_k (τ_k = β_k / M) every replica is reweighted by the exact finite-M Boltzmann
+# weight ratio (including the free-particle propagator normalisation (4πλτ)^(-d/2) per present
+# link, the grand-canonical chemical potential Δ(βμ)N, the open-worm sector-constant scaling
+# (τ_{k-1}/τ_k)^(d/2), and re-prepared per-τ pair tables where provided), resampled by
+# systematic resampling, refreshed for (β_k, τ_k, U_k), and equilibrated with frozen move
+# sizes. When worm moves (`OpenClose`) are present, the extended-space stage factor is
+# converted to the physical Z-sector partition-function ratio via the telescoping Z-sector
+# fraction ratio p_Z(k) / p_Z(k-1) measured over the frozen-step equilibration sweeps.
 # On `KernelEx` the `Chains` batch stays on the device across all stages; only R scalars
-# (log-weights and parent indices) cross between device and host per stage.
+# (log-weights, parent indices, and Z-sector counts for worm runs) cross between device and
+# host per stage.
 
 """
     AnnealingResult
@@ -14,9 +20,11 @@ fixed bead count `M`.
 
 Fields:
 - `schedule::Vector{Float64}`: inverse temperatures `[β₀, β₁, ..., β_K]` of length `K + 1`.
-- `log_Z_ratio::Float64`: `Σ_{k=1}^K ln Q_k`, estimating `ln(Z_M(β_K) / Z_M(β₀))` at fixed `M`.
+- `log_Z_ratio::Float64`: `Σ_{k=1}^K ln Q_k`, estimating `ln(Z_M(β_K) / Z_M(β₀))` in
+  [`Canonical`](@ref) or `ln(Ξ_M(β_K, μ) / Ξ_M(β₀, μ))` in [`GrandCanonical`](@ref) at fixed `M`.
 - `free_energy_diff::Float64`: `-log_Z_ratio`, estimating the dimensionless free-energy
-  difference `Δ(βF) = β_K F_M(β_K) - β₀ F_M(β₀)`.
+  difference `Δ(βF) = β_K F_M(β_K) - β₀ F_M(β₀)` in [`Canonical`](@ref) or grand-potential
+  difference `Δ(βΩ) = β_K Ω_M(β_K, μ) - β₀ Ω_M(β₀, μ)` in [`GrandCanonical`](@ref).
 - `stage_log_Q::Vector{Float64}`: per-stage `ln Q_k` for `k = 1, ..., K`.
 - `entropic_family_size::Vector{Float64}`: `ρ_s(k) = R exp(Σ_f (n_f/R) ln(n_f/R))` after
   resampling stage `k`, where `n_f` is the number of replicas descending from initial
@@ -34,11 +42,109 @@ struct AnnealingResult
     mean_square_family_size::Vector{Float64}
 end
 
-# A `Chains` batch sharing the device arrays and streams of `b` at inverse temperature `β` and time step `τ`.
-function with_temperature(b::Chains, β::Float64, τ::Float64)
+# A `Chains` batch sharing the device arrays and streams of `b` at inverse temperature `β`,
+# time step `τ`, and prepared interaction `interaction` (of the same concrete type).
+function with_stage(b::Chains, β::Float64, τ::Float64, interaction)
     s = b.setup
-    setup = (; s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble)
+    setup = (; s.dim, s.M, β, τ, s.L, s.λ, s.potential, interaction, s.action, s.ensemble)
     return Chains(b.layout, setup, b.arrays, b.work, b.forces, b.cells, b.counters, b.key, b.shared, b.moves, b.observables)
+end
+
+with_temperature(b::Chains, β::Float64, τ::Float64) = with_stage(b, β, τ, b.setup.interaction)
+
+# Exact finite-M importance log-weight ratio ln[W_ext(X; τ_new, U_new) / W_ext(X; τ_old, U_old)]
+# for population annealing (docs/derivations.md §25, §37):
+#   ln w = (β_new - β_old) μ N
+#        + (d/2) (L_present + 1_{G}) ln(τ_old / τ_new)
+#        + Σ_{present links} [ln ρ̃₀(·; τ_new) - ln ρ̃₀(·; τ_old)]
+#        - [S_pot(X; τ_new) - S_pot(X; τ_old)]
+#        + Σ_{pairs of present links} [u_pair(U_new; τ_new) - u_pair(U_old; τ_old)]
+#        - Σ_j [w_force(j; τ_new) - w_force(j; τ_old)] Σ_p |F_{p,j}|²
+# where L_present = N M - g is the number of present links and 1_{G} = 1 when a worm is open
+# (carrying the τ^(-d/2) factor of the G-sector constant C(n) = w (4πλm̄τ)^(-d/2) / (n M m̄)).
+# GPU-safe: zero allocations, scalar-only equality (`same_model`), no throw branches.
+function pa_log_weight_ratio(s::System, τ_new::Float64, U_new)
+    τ_old = s.τ
+    same_τ = τ_new == τ_old
+    same_U = same_model(s.interaction, U_new)
+    same_τ && same_U && return 0.0
+    n = nparticles(s)
+    M = s.M
+    logw = (M * (τ_new - τ_old)) * ensemble_μ(s.ensemble) * n
+    if !same_τ
+        links = present_links(s) + (worm_open(s) ? 1 : 0)
+        logw += 0.5 * s.dim * links * log(τ_old / τ_new)
+        for p in 1:n, j in 1:M
+            link_present(s, p, j) || continue
+            p′, j′ = successor(s, p, j)
+            x = view(s.r, :, j, p)
+            y = view(s.r, :, j′, p′)
+            logw += torus_log_propagator(x, y, s.L, s.λ, τ_new) - torus_log_propagator(x, y, s.L, s.λ, τ_old)
+        end
+        if s.action isa Primitive || coupled_forces(s)
+            logw -= (τ_new - τ_old) * cached_potential_sum(s)
+        else
+            for p in 1:n, j in 1:M
+                bead_present(s, p, j) || continue
+                logw += τ_old * s.pot[j, p] - τ_new * bead_potential_at(s.action, s, view(s.r, :, j, p), j, τ_new)
+            end
+        end
+    end
+    dv_self = interaction_self_energy(U_new) - interaction_self_energy(s.interaction)
+    if dv_self != 0.0
+        for p in 1:n, j in 1:M
+            bead_present(s, p, j) || continue
+            c_j, _ = action_slice_weights(s.action, j)
+            logw -= τ_new * c_j * dv_self
+        end
+    end
+    if interacting(s.interaction)
+        cached = pair_cached(s)
+        U_old = s.interaction
+        for j in 1:M, p in 1:(n - 1)
+            link_present(s, p, j) || continue
+            p′, j′ = successor(s, p, j)
+            for q in (p + 1):n
+                link_present(s, q, j) || continue
+                q′, _ = successor(s, q, j)
+                u_new, u_old = if is_anisotropic(U_old) && has_bead_terms(U_old)
+                    g_new = bead_term_at(U_new, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
+                    g′_new = bead_term_at(U_new, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+                    u_n = slice_bead_pair_action_at(s, U_new, g_new, g′_new, τ_new, j)
+                    u_o = if cached
+                        s.pairs[q, p, j]
+                    elseif same_U
+                        slice_bead_pair_action_at(s, U_old, g_new, g′_new, τ_old, j)
+                    else
+                        g_old = bead_term_at(U_old, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
+                        g′_old = bead_term_at(U_old, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+                        slice_bead_pair_action_at(s, U_old, g_old, g′_old, τ_old, j)
+                    end
+                    (u_n, u_o)
+                else
+                    link = link_geometry(
+                        U_new,
+                        view(s.r, :, j, p), view(s.r, :, j′, p′),
+                        view(s.r, :, j, q), view(s.r, :, j′, q′),
+                        NoShift(), s.L,
+                    )
+                    u_n = slice_pair_action_at(s, U_new, link, τ_new, j)
+                    u_o = cached ? s.pairs[q, p, j] : slice_pair_action_at(s, U_old, link, τ_old, j)
+                    (u_n, u_o)
+                end
+                u_new == -Inf && return -Inf
+                logw += u_new - u_old
+            end
+        end
+    end
+    if !same_τ && coupled_forces(s)
+        for j in 1:M
+            dw = force_weight_at(s.action, τ_new, s.λ, j) - force_weight(s, j)
+            dw == 0.0 && continue
+            logw -= dw * force_sum(s, j)
+        end
+    end
+    return logw
 end
 
 # Log-sum-exp normalisation, systematic resampling with one uniform draw, and ancestral
@@ -92,16 +198,22 @@ function pa_resample_step!(
     return log_Q, rho_s, rho_t
 end
 
-# Copy bead positions and permutation of chain `src_c` from scratch buffers into chain `dst_c` of `b`.
-@inline function copy_chain_positions!(b::Chains, r_buf, next_buf, dst_c::Int, src_c::Int)
+# Copy bead positions, permutation, particle count, and worm state of chain `src_c` from
+# scratch buffers into chain `dst_c` of `b`, preserving `dst_c`'s observer stream state.
+@inline function copy_chain_positions!(b::Chains, r_buf, next_buf, state_buf, dst_c::Int, src_c::Int)
     layout = b.layout
     dst_r = chain_view(layout, b.arrays.r, dst_c)
     src_r = chain_view(layout, r_buf, src_c)
     dst_next = chain_view(layout, b.arrays.next, dst_c)
     dst_prev = chain_view(layout, b.arrays.prev, dst_c)
     src_next = chain_view(layout, next_buf, src_c)
-    dim, M, n = b.setup.dim, b.setup.M, size(dst_r, 3)
-    # bounds: dst_r and src_r are dim × M × n; dst_next, dst_prev, src_next have length n
+    dst_state = chain_view(layout, b.arrays.state, dst_c)
+    src_state = chain_view(layout, state_buf, src_c)
+    n = state_count(src_state)
+    set_state_count!(dst_state, n)
+    set_state_worm!(dst_state, state_head(src_state), state_slice(src_state), state_gap(src_state), state_limit(src_state))
+    dim, M, cap = b.setup.dim, b.setup.M, size(dst_r, 3)
+    # bounds: dst_r and src_r are dim × M × cap; dst_next, dst_prev, src_next have length cap; 0 <= n <= cap
     @inbounds for p in 1:n
         q = src_next[p]
         dst_next[p] = q
@@ -110,30 +222,178 @@ end
             dst_r[d, j, p] = src_r[d, j, p]
         end
     end
+    @inbounds for p in (n + 1):cap
+        dst_next[p] = p
+        dst_prev[p] = p
+        for j in 1:M, d in 1:dim
+            dst_r[d, j, p] = 0.0
+        end
+    end
     return nothing
 end
 
-function pa_log_weights!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, logw::Vector{Float64}, b::Chains, τ_new::Float64)
+# Copy buffered host configuration `(r_src, next_src, count, head, slice, gap, limit)` into `dst`
+# and rebuild every cache for `dst`'s current `(β, τ, interaction)`.
+function copy_pa_configuration!(
+        dst::System, r_src::Array{Float64, 3}, next_src::Vector{Int}, cfg_state::NTuple{5, Int},
+    )
+    n, head, slice, gap, limit = cfg_state
+    set_state_count!(dst.state, n)
+    set_state_worm!(dst.state, head, slice, gap, limit)
+    cap = capacity(dst)
+    # bounds: dst.r and r_src are dim × M × cap; dst.next and next_src have length cap; 0 <= n <= cap
+    @inbounds for p in 1:n
+        dst.next[p] = next_src[p]
+        for j in 1:dst.M, d in 1:dst.dim
+            dst.r[d, j, p] = r_src[d, j, p]
+        end
+    end
+    @inbounds for p in (n + 1):cap
+        dst.next[p] = p
+        for j in 1:dst.M, d in 1:dst.dim
+            dst.r[d, j, p] = 0.0
+        end
+    end
+    return refresh_caches!(dst)
+end
+
+function pa_log_weights!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, logw::Vector{Float64}, b::Chains, τ_new::Float64, U_new)
     Threads.@threads for c in 1:nchains(b)
-        logw[c] = cached_log_weight_ratio(chain(b, c), τ_new, true)
+        logw[c] = pa_log_weight_ratio(chain(b, c), τ_new, U_new)
     end
     return logw
 end
-pa_log_weights!(ex::KernelEx, ::Vector{Float64}, ::Chains, ::Float64) = throw(missing_extension(ex))
+pa_log_weights!(ex::KernelEx, ::Vector{Float64}, ::Chains, ::Float64, ::Any) = throw(missing_extension(ex))
 
-function pa_resample_chains!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, b::Chains, r_buf, next_buf, parents::Vector{Int})
+function pa_resample_chains!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, b::Chains, r_buf, next_buf, state_buf, parents::Vector{Int})
     copyto!(r_buf, b.arrays.r)
     copyto!(next_buf, b.arrays.next)
+    copyto!(state_buf, b.arrays.state)
     Threads.@threads for c in 1:nchains(b)
-        copy_chain_positions!(b, r_buf, next_buf, c, parents[c])
+        copy_chain_positions!(b, r_buf, next_buf, state_buf, c, parents[c])
         refresh_caches!(chain(b, c))
     end
     return nothing
 end
-pa_resample_chains!(ex::KernelEx, ::Chains, ::Any, ::Any, ::Vector{Int}) = throw(missing_extension(ex))
+pa_resample_chains!(ex::KernelEx, ::Chains, ::Any, ::Any, ::Any, ::Vector{Int}) = throw(missing_extension(ex))
 
-function check_anneal(r::Replicas, sched::Vector{Float64}, steps_per_stage::Int, thermalise_initial::Int, executor::AbstractExecutor)
-    (executor isa SerialEx || executor isa ThreadedEx || executor isa KernelEx) ||
+# Count how many chains of `b` are currently in Sector.Z (gap == 0).
+function pa_z_count(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, b::Chains)
+    z = 0
+    for c in 1:nchains(b)
+        z += Int(sector(chain(b, c)) == Sector.Z)
+    end
+    return z
+end
+pa_z_count(ex::KernelEx, ::Chains) = throw(missing_extension(ex))
+
+# Sum `(z_count, total_count)` across all chains of a `SectorCounter` observable in `b` and reset it to zero.
+function pa_read_and_reset_sector_counter!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, b::Chains)
+    sc = first(b.observables)
+    z, total = 0, 0
+    for c in 1:nchains(b)
+        o = chain_observable(sc, b.layout, c)
+        # bounds: o.counts has length 2
+        @inbounds begin
+            z += o.counts[1]
+            total += o.counts[2]
+            o.counts[1] = 0
+            o.counts[2] = 0
+        end
+    end
+    return z, total
+end
+pa_read_and_reset_sector_counter!(ex::KernelEx, ::Chains) = throw(missing_extension(ex))
+
+# Pool the `OpenClose` sector weight across all replicas so every replica shares one frozen
+# extended-ensemble weight w₀ during population annealing.
+function pool_worm_weight(ocs)
+    R = length(ocs)
+    z_cycles = 0.0
+    g_cycles = 0.0
+    total_cycles = 0
+    any_windows = false
+    log_w_sum = 0.0
+    for oc in ocs
+        t = sector_tally(oc.ledger)
+        z_cycles += t.z_cycles
+        g_cycles += t.g_cycles
+        total_cycles += t.cycles
+        any_windows |= oc.ledger.state[LEDGER_WINDOWS] > 0
+        log_w_sum += log(sector_weight(oc))
+    end
+    w0 = if total_cycles > 0 && z_cycles > 0.0 && g_cycles > 0.0
+        clamp(G_TARGET / (1 - G_TARGET) * z_cycles / g_cycles, 1 / SECTOR_RANGE, SECTOR_RANGE)
+    else
+        exp(log_w_sum / R)
+    end
+    is_settled = !any_windows || total_cycles >= SECTOR_CYCLES
+    return w0, is_settled
+end
+
+function unify_worm_weight!(moves_list::Vector{<:Tuple})
+    ocs = [worm_move(m) for m in moves_list]
+    w0, is_settled = pool_worm_weight(ocs)
+    for oc in ocs
+        oc.weights[OC_WEIGHT] = w0
+        oc.weights[OC_ESTIMATE] = w0
+        oc.tuned[] = is_settled
+    end
+    return w0
+end
+
+function pa_unify_worm_weight!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, b::Chains)
+    R = nchains(b)
+    ocs = [worm_move(chain_moves(b, c)) for c in 1:R]
+    w0, is_settled = pool_worm_weight(ocs)
+    for c in 1:R
+        settle_all!(chain_moves(b, c))
+        # keep pooled weight and pooled settled flag after settle_all!
+        oc = ocs[c]
+        oc.weights[OC_WEIGHT] = w0
+        oc.weights[OC_ESTIMATE] = w0
+        oc.tuned[] = is_settled
+    end
+    return w0
+end
+pa_unify_worm_weight!(ex::KernelEx, ::Chains) = throw(missing_extension(ex))
+
+function pa_check_tuned_chains!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, b::Chains)
+    for c in 1:nchains(b)
+        check_tuned_all(chain_moves(b, c))
+    end
+    return nothing
+end
+pa_check_tuned_chains!(ex::KernelEx, ::Chains) = throw(missing_extension(ex))
+
+function prepare_anneal_tables(s::System, sched::Vector{Float64}, interaction::AbstractInteraction)
+    U_type = typeof(s.interaction)
+    if !(interaction === s.interaction)
+        U0 = prepare_interaction(interaction, s.dim, sched[1] / s.M, s.λ, s.L)
+        (U0 isa U_type && same_model(U0, s.interaction)) ||
+            throw(ArgumentError("interaction prepared at schedule[1] = $(sched[1]) does not match the replicas' interaction"))
+    end
+    tables = Vector{U_type}(undef, length(sched))
+    tables[1] = s.interaction
+    for k in 2:length(sched)
+        τ = sched[k] / s.M
+        if isapprox(sched[k], sched[k - 1]; rtol = 1.0e-12)
+            tables[k] = tables[k - 1]
+        else
+            Uk = prepare_interaction(interaction, s.dim, τ, s.λ, s.L)
+            Uk isa U_type ||
+                throw(ArgumentError("interaction prepared at β = $(sched[k]) has type $(typeof(Uk)), expected $U_type"))
+            tables[k] = Uk
+        end
+    end
+    return tables
+end
+
+function check_anneal(
+        r::Replicas, sched::Vector{Float64}, steps_per_stage::Int, thermalise_initial::Int,
+        executor::AbstractExecutor, interaction::AbstractInteraction,
+    )
+    (executor isa SerialEx || executor isa ThreadedEx || executor isa KernelEx || executor isa CheckerboardEx) ||
         throw(unsupported_executor("Population annealing", executor))
     if executor isa KernelEx && !(executor.topology isa SingleDevice)
         throw(ArgumentError("population annealing requires a single-device KernelEx executor, got $(typeof(executor))"))
@@ -145,43 +405,85 @@ function check_anneal(r::Replicas, sched::Vector{Float64}, steps_per_stage::Int,
     steps_per_stage >= 0 || throw(ArgumentError("steps_per_stage must be non-negative, got $steps_per_stage"))
     thermalise_initial >= 0 || throw(ArgumentError("thermalise_initial must be non-negative, got $thermalise_initial"))
     s = first(r.systems)
-    s.ensemble isa Canonical || throw(ArgumentError("population annealing supports canonical systems only"))
-    all(sys -> sector(sys) == Sector.Z, r.systems) || throw(ArgumentError("population annealing requires all replicas to be in Sector.Z"))
-    any(m -> m isa OpenClose || m isa AdvanceRecede || m isa Swap, first(r.moves)) &&
-        throw(ArgumentError("population annealing requires canonical moves only (worm moves are not supported)"))
     isapprox(sched[1], s.β; rtol = 1.0e-12) ||
         throw(ArgumentError("schedule[1] = $(sched[1]) must match the replicas' current inverse temperature β = $(s.β)"))
     all(sys -> isapprox(sys.β, s.β; rtol = 1.0e-12), r.systems) ||
         throw(ArgumentError("all replicas must share the same inverse temperature"))
-    for β in sched
+    if executor isa CheckerboardEx
+        check_checkerboard(r, executor)
+    end
+    tables = prepare_anneal_tables(s, sched, interaction)
+    for k in eachindex(sched)
+        β = sched[k]
         τ = β / s.M
+        Uk = tables[k]
         (MAX_IMAGES * s.L)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
             throw(ArgumentError("the box side L = $(s.L) is too small for β = $β in schedule: L must be at least $(sqrt(4 * IMAGES_VANISH * s.λ * β) / MAX_IMAGES)"))
-        U = prepare_interaction(s.interaction, s.dim, τ, s.λ, s.L)
-        check_pair_box(U, s.dim, s.L, τ, s.λ)
+        check_pair_box(Uk, s.dim, s.L, τ, s.λ)
+        reach = potential_range(Uk)
+        isfinite(reach) && 2 * reach >= s.L &&
+            throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(s.L / 2)"))
+        check_action(s.action, s.potential, Uk, s.M, s.ensemble)
+        if executor isa CheckerboardEx
+            !is_anisotropic(Uk) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(Uk))"))
+            r_cut = pair_cutoff(Uk)
+            isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(Uk))"))
+            checkerboard_ncells(s.L, s.dim, nparticles(s), r_cut, executor.ncells)
+        end
     end
     check_thermalise(s, first(r.moves))
-    check_measure(s, first(r.moves), ())
+    thermalise_initial == 0 && check_measure(s, first(r.moves), ())
     if executor isa KernelEx
         check_batchable(r)
     end
-    return nothing
+    return tables
 end
 
-function anneal_chains!(
-        r::Replicas, sched::Vector{Float64}, steps_per_stage::Int, thermalise_initial::Int,
-        executor::SingleDeviceKernelEx, resample_rng::AbstractRNG,
+function anneal_chains_impl!(
+        r::Replicas, sched::Vector{Float64}, tables::Vector, steps_per_stage::Int, thermalise_initial::Int,
+        executor::SingleDeviceKernelEx, resample_rng::AbstractRNG, obs::Tuple,
     )
     R = length(r)
     nstages = length(sched) - 1
     M = first(r.systems).M
-    b = to_device(executor, Chains(r, (), executor))
-    cumulative = cumulative_weights(b.moves)
+    worm = has_worm(first(r.moves))
     if thermalise_initial > 0
+        foreach(resume_all!, r.moves)
+    else
+        worm && unify_worm_weight!(r.moves)
+        foreach(check_tuned_all, r.moves)
+    end
+    b = to_device(executor, Chains(r, obs, executor))
+    cumulative = cumulative_weights(b.moves)
+    p_Z_prev = 1.0
+    if worm
+        if thermalise_initial > 0
+            tune_steps = thermalise_initial ÷ 2
+            eq_steps = thermalise_initial - tune_steps
+            if tune_steps > 0
+                sweep_chains!(executor, b, cumulative, tune_steps, typemax(Int), true, false)
+            end
+            pa_unify_worm_weight!(executor, b)
+            pa_check_tuned_chains!(executor, b)
+            z_snap = pa_z_count(executor, b)
+            if eq_steps > 0
+                obs_every = max(1, eq_steps ÷ 20)
+                sweep_chains!(executor, b, cumulative, eq_steps, obs_every, false, true)
+                z_obs, n_obs = pa_read_and_reset_sector_counter!(executor, b)
+                p_Z_prev = (z_snap + z_obs) / (R + n_obs)
+            else
+                p_Z_prev = z_snap / R
+            end
+        else
+            p_Z_prev = pa_z_count(executor, b) / R
+        end
+        p_Z_prev > 0.0 || error("no replica visited Sector.Z at the initial annealing stage; run thermalise_initial > 0 or include Sector.Z replicas")
+    elseif thermalise_initial > 0
         sweep_chains!(executor, b, cumulative, thermalise_initial, typemax(Int), true, false)
     end
     r_buf = similar(b.arrays.r)
     next_buf = similar(b.arrays.next)
+    state_buf = similar(b.arrays.state)
     logw = Vector{Float64}(undef, R)
     parents = Vector{Int}(undef, R)
     ancestors = collect(1:R)
@@ -194,42 +496,108 @@ function anneal_chains!(
     for k in 1:nstages
         β_new = sched[k + 1]
         τ_new = β_new / M
-        pa_log_weights!(executor, logw, b, τ_new)
-        log_Q, rs, rt = pa_resample_step!(logw, parents, ancestors, new_ancestors, counts, resample_rng)
-        stage_log_Q[k] = log_Q
+        U_dev = tables[k + 1] === tables[k] ? b.setup.interaction : to_device(executor, tables[k + 1])
+        pa_log_weights!(executor, logw, b, τ_new, U_dev)
+        log_Q_ext, rs, rt = pa_resample_step!(logw, parents, ancestors, new_ancestors, counts, resample_rng)
         rho_s[k] = rs
         rho_t[k] = rt
-        log_Z_ratio += log_Q
-        b = with_temperature(b, β_new, τ_new)
-        pa_resample_chains!(executor, b, r_buf, next_buf, parents)
-        if steps_per_stage > 0
-            sweep_chains!(executor, b, cumulative, steps_per_stage, typemax(Int), false, false)
+        b = with_stage(b, β_new, τ_new, U_dev)
+        pa_resample_chains!(executor, b, r_buf, next_buf, state_buf, parents)
+        if worm
+            z_snap = pa_z_count(executor, b)
+            if steps_per_stage > 0
+                obs_every = max(1, steps_per_stage ÷ 20)
+                sweep_chains!(executor, b, cumulative, steps_per_stage, obs_every, false, true)
+                z_obs, n_obs = pa_read_and_reset_sector_counter!(executor, b)
+                z_tot = z_snap + z_obs
+                n_tot = R + n_obs
+            else
+                z_tot = z_snap
+                n_tot = R
+            end
+            if z_tot > 0
+                p_Z_k = z_tot / n_tot
+            elseif k < nstages
+                p_Z_k = p_Z_prev
+            else
+                error("no replica visited Sector.Z at the final annealing stage; adjust OpenClose sector_weight or increase steps_per_stage")
+            end
+            log_Q = log_Q_ext + log(p_Z_k) - log(p_Z_prev)
+            p_Z_prev = p_Z_k
+        else
+            if steps_per_stage > 0
+                sweep_chains!(executor, b, cumulative, steps_per_stage, typemax(Int), false, false)
+            end
+            log_Q = log_Q_ext
         end
+        stage_log_Q[k] = log_Q
+        log_Z_ratio += log_Q
     end
     h = to_host(executor, b)
     β_final = last(sched)
     τ_final = β_final / M
+    U_final = last(tables)
     for c in 1:R
-        s_new = with_temperature(r.systems[c], β_final, τ_final)
+        s_new = with_stage(r.systems[c], β_final, τ_final, U_final)
         copy_system!(s_new, chain(h, c))
         r.systems[c] = s_new
         copy_moves!(r.moves[c], chain_moves(h, c))
+        !worm && thermalise_initial > 0 && settle_all!(r.moves[c])
     end
     return AnnealingResult(sched, log_Z_ratio, -log_Z_ratio, stage_log_Q, rho_s, rho_t)
 end
 
+function anneal_chains!(
+        r::Replicas, sched::Vector{Float64}, tables::Vector, steps_per_stage::Int, thermalise_initial::Int,
+        executor::SingleDeviceKernelEx, resample_rng::AbstractRNG,
+    )
+    if has_worm(first(r.moves))
+        return anneal_chains_impl!(r, sched, tables, steps_per_stage, thermalise_initial, executor, resample_rng, (SectorCounter(),))
+    end
+    return anneal_chains_impl!(r, sched, tables, steps_per_stage, thermalise_initial, executor, resample_rng, ())
+end
+
+count_z_sector(systems::Vector{<:System}) = count(sys -> sector(sys) == Sector.Z, systems)
+
 function anneal_replicas!(
-        r::Replicas, sched::Vector{Float64}, steps_per_stage::Int, thermalise_initial::Int,
+        r::Replicas, sched::Vector{Float64}, tables::Vector, steps_per_stage::Int, thermalise_initial::Int,
         executor::AbstractExecutor, resample_rng::AbstractRNG,
     )
     R = length(r)
     nstages = length(sched) - 1
     M = first(r.systems).M
-    if thermalise_initial > 0
+    worm = has_worm(first(r.moves))
+    p_Z_prev = 1.0
+    if worm
+        if thermalise_initial > 0
+            tune_steps = thermalise_initial ÷ 2
+            eq_steps = thermalise_initial - tune_steps
+            if tune_steps > 0
+                thermalise_replicas!(r, tune_steps, executor)
+            end
+            unify_worm_weight!(r.moves)
+            foreach(check_tuned_all, r.moves)
+            z_snap = count_z_sector(r.systems)
+            if eq_steps > 0
+                sc = SectorCounter()
+                obs_every = max(1, eq_steps ÷ 20)
+                measure_replicas!(r, (sc,), eq_steps, obs_every, executor)
+                p_Z_prev = (z_snap + sc.counts[1]) / (R + sc.counts[2])
+            else
+                p_Z_prev = z_snap / R
+            end
+        else
+            unify_worm_weight!(r.moves)
+            foreach(check_tuned_all, r.moves)
+            p_Z_prev = count_z_sector(r.systems) / R
+        end
+        p_Z_prev > 0.0 || error("no replica visited Sector.Z at the initial annealing stage; run thermalise_initial > 0 or include Sector.Z replicas")
+    elseif thermalise_initial > 0
         thermalise_replicas!(r, thermalise_initial, executor)
     end
     r_buf = [copy(sys.r) for sys in r.systems]
     next_buf = [copy(sys.next) for sys in r.systems]
+    state_buf = Vector{NTuple{5, Int}}(undef, R)
     logw = Vector{Float64}(undef, R)
     parents = Vector{Int}(undef, R)
     ancestors = collect(1:R)
@@ -242,81 +610,118 @@ function anneal_replicas!(
     for k in 1:nstages
         β_new = sched[k + 1]
         τ_new = β_new / M
-        foreach_replica(c -> (logw[c] = cached_log_weight_ratio(r.systems[c], τ_new, true)), executor, R)
-        log_Q, rs, rt = pa_resample_step!(logw, parents, ancestors, new_ancestors, counts, resample_rng)
-        stage_log_Q[k] = log_Q
+        U_new = tables[k + 1]
+        foreach_replica(c -> (logw[c] = pa_log_weight_ratio(r.systems[c], τ_new, U_new)), executor, R)
+        log_Q_ext, rs, rt = pa_resample_step!(logw, parents, ancestors, new_ancestors, counts, resample_rng)
         rho_s[k] = rs
         rho_t[k] = rt
-        log_Z_ratio += log_Q
         for c in 1:R
-            copyto!(r_buf[c], r.systems[c].r)
-            copyto!(next_buf[c], r.systems[c].next)
+            sys = r.systems[c]
+            copyto!(r_buf[c], sys.r)
+            copyto!(next_buf[c], sys.next)
+            st = sys.state
+            state_buf[c] = (state_count(st), state_head(st), state_slice(st), state_gap(st), state_limit(st))
         end
         foreach_replica(
             c -> begin
-                s_new = with_temperature(r.systems[c], β_new, τ_new)
-                copy_configuration!(s_new, r_buf[parents[c]], next_buf[parents[c]])
+                s_new = with_stage(r.systems[c], β_new, τ_new, U_new)
+                copy_pa_configuration!(s_new, r_buf[parents[c]], next_buf[parents[c]], state_buf[parents[c]])
                 r.systems[c] = s_new
             end, executor, R,
         )
-        if steps_per_stage > 0
-            measure_replicas!(r, (), steps_per_stage, typemax(Int), executor)
+        if worm
+            z_snap = count_z_sector(r.systems)
+            if steps_per_stage > 0
+                sc = SectorCounter()
+                obs_every = max(1, steps_per_stage ÷ 20)
+                measure_replicas!(r, (sc,), steps_per_stage, obs_every, executor)
+                z_tot = z_snap + sc.counts[1]
+                n_tot = R + sc.counts[2]
+            else
+                z_tot = z_snap
+                n_tot = R
+            end
+            if z_tot > 0
+                p_Z_k = z_tot / n_tot
+            elseif k < nstages
+                p_Z_k = p_Z_prev
+            else
+                error("no replica visited Sector.Z at the final annealing stage; adjust OpenClose sector_weight or increase steps_per_stage")
+            end
+            log_Q = log_Q_ext + log(p_Z_k) - log(p_Z_prev)
+            p_Z_prev = p_Z_k
+        else
+            if steps_per_stage > 0
+                measure_replicas!(r, (), steps_per_stage, typemax(Int), executor)
+            end
+            log_Q = log_Q_ext
         end
+        stage_log_Q[k] = log_Q
+        log_Z_ratio += log_Q
     end
     return AnnealingResult(sched, log_Z_ratio, -log_Z_ratio, stage_log_Q, rho_s, rho_t)
 end
 
 """
-    anneal!(r::Replicas, schedule; steps_per_stage, executor = KernelEx(HostLoop()), thermalise_initial = 0) -> AnnealingResult
+    anneal!(r::Replicas, schedule; steps_per_stage, executor = KernelEx(HostLoop()), thermalise_initial = 0, interaction = first(r.systems).interaction) -> AnnealingResult
 
-Run population annealing on the canonical replicas `r` along the inverse-temperature
-`schedule = [β₀, β₁, ..., β_K]` at fixed bead count `M` (`τ_k = β_k / M`).
+Run population annealing on the replicas `r` (in [`Canonical`](@ref) or [`GrandCanonical`](@ref),
+with canonical or worm moves) along the inverse-temperature `schedule = [β₀, β₁, ..., β_K]` at
+fixed bead count `M` (`τ_k = β_k / M`).
 
-If `thermalise_initial > 0`, `r` is first thermalised at `β₀` with adaptive move-size tuning.
-At each stage `k = 1, ..., K`, every replica is reweighted by the exact finite-`M` Boltzmann
-weight ratio `W_M(X; β_k) / W_M(X; β_{k-1})` (including the free-particle propagator
-normalisation `(4πλτ)^(-dNM/2)` and periodic images), the population is resampled with
-systematic resampling, caches are refreshed for `τ_k`, and `steps_per_stage` equilibration
-sweeps are run with frozen move sizes. On completion, `r` is updated in place to the final
-inverse temperature `β_K`, ready for [`measure!`](@ref).
+If `thermalise_initial > 0`, `r` is first thermalised at `β₀` with adaptive move-size tuning
+(when [`OpenClose`](@ref) is present, the first half tunes move sizes and pools one common
+sector weight `w₀` across all replicas, and the second half equilibrates at frozen `w₀` to
+estimate the initial Z-sector fraction). At each stage `k = 1, ..., K`, every replica is
+reweighted by the exact finite-`M` Boltzmann weight ratio `W_M(X; β_k) / W_M(X; β_{k-1})`
+(including the free-particle propagator normalisation `(4πλτ)^(-d/2)` per present link, periodic
+images, the chemical-potential factor `exp((β_k - β_{k-1}) μ N)` in [`GrandCanonical`](@ref),
+and the `(τ_{k-1}/τ_k)^(d/2)` scaling of the open-worm sector constant in `Sector.G`), the
+population is resampled with systematic resampling, caches are refreshed for `(β_k, τ_k, U_k)`,
+and `steps_per_stage` equilibration sweeps are run with frozen move sizes. When worm moves are
+present, each stage factor converts the extended-space ratio to the physical Z-sector ratio via
+the Z-sector fraction `p_Z(k) / p_Z(k-1)` (docs/derivations.md §37), so `free_energy_diff`
+estimates `Δ(βΩ) = β_K Ω_M(β_K, μ) - β₀ Ω_M(β₀, μ)` in [`GrandCanonical`](@ref) and `Δ(βF)` in
+[`Canonical`](@ref). On completion, `r` is updated in place to the final inverse temperature
+`β_K`, ready for [`measure!`](@ref).
+
+For interactions whose prepared pair propagator is tabulated for a single `τ`
+([`ContactInteraction`](@ref), [`PairPotentialInteraction`](@ref), or a [`ScaledInteraction`](@ref)
+or [`InteractionSum`](@ref) containing one), pass the unprepared interaction via `interaction`
+so that `anneal!` prepares the pair table at each `τ_k = β_k / M` before running.
 
 With moves that leave every stage's distribution invariant and an initial population in
 equilibrium at `β₀` (`thermalise_initial`), the product of the stage factors estimates
-Z(β_K)/Z(β₀) without bias for any `steps_per_stage`. Its logarithm `log_Z_ratio` is biased
-low at a finite population `count`, by about half the variance of `log_Z_ratio`, so that
-`free_energy_diff` is biased high. Too few `steps_per_stage` leave the resampled replicas
-correlated: the ancestral families shrink (`entropic_family_size`), the variance grows and so
-does the bias, which the spread of independent runs does not reveal. It shrinks with a larger
-`count` and with more steps per stage; moves that update only a few beads at a time, such as a
-short [`Reshape`](@ref), need more steps per stage than a whole-worldline [`Displace`](@ref)
-plus a longer `Reshape`.
-
-A [`measure!`](@ref) of `r` after annealing pools its replicas as independent chains (`estimate`), although copies of one
-resampled ancestor start from the same configuration. The error is then too small only for chains not many autocorrelation
-times long, since the chains of a common ancestor decorrelate within a few of them.
+`Z(β_K)/Z(β₀)` (or `Ξ(β_K, μ)/Ξ(β₀, μ)`) without bias for any `steps_per_stage`. Its logarithm
+`log_Z_ratio` is biased low at a finite population `count`, by about half the variance of
+`log_Z_ratio`, so that `free_energy_diff` is biased high. Too few `steps_per_stage` leave the
+resampled replicas correlated: the ancestral families shrink (`entropic_family_size`), the
+variance grows and so does the bias, which the spread of independent runs does not reveal.
 
 Returns an [`AnnealingResult`](@ref) containing `log_Z_ratio`, `free_energy_diff`,
 per-stage `stage_log_Q`, and ancestral family-size diagnostics (`entropic_family_size`,
 `mean_square_family_size`). Works with [`KernelEx`](@ref) (on `HostLoop()` or any
-KernelAbstractions backend), [`SerialEx`](@ref) and [`ThreadedEx`](@ref).
+KernelAbstractions backend), [`CheckerboardEx`](@ref), [`SerialEx`](@ref) and [`ThreadedEx`](@ref).
 
 Throws an `ArgumentError` if `schedule` has fewer than two entries, contains non-positive or
-non-finite values, does not start at the replicas' current `β`, violates the box or
-interaction requirements at any `β_k`, or if `r` is not a canonical Z-sector ensemble.
+non-finite values, does not start at the replicas' current `β`, violates the box, action,
+executor or interaction requirements at any `β_k`, or if `interaction` does not match the
+replicas' interaction at `β₀`.
 """
 function anneal!(
         r::Replicas, schedule::AbstractVector{<:Real};
         steps_per_stage::Integer,
         executor::AbstractExecutor = KernelEx(HostLoop()),
         thermalise_initial::Integer = 0,
+        interaction::AbstractInteraction = first(r.systems).interaction,
     )
     sched = Float64[Float64(β) for β in schedule]
     steps = Int(steps_per_stage)
     init_steps = Int(thermalise_initial)
-    check_anneal(r, sched, steps, init_steps, executor)
+    tables = check_anneal(r, sched, steps, init_steps, executor, interaction)
     resample_rng = Xoshiro(rand(first(r.systems).rng, UInt64))
     if executor isa KernelEx
-        return anneal_chains!(r, sched, steps, init_steps, executor, resample_rng)
+        return anneal_chains!(r, sched, tables, steps, init_steps, executor, resample_rng)
     end
-    return anneal_replicas!(r, sched, steps, init_steps, executor, resample_rng)
+    return anneal_replicas!(r, sched, tables, steps, init_steps, executor, resample_rng)
 end

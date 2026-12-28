@@ -6,7 +6,7 @@ either the [`Canonical`](@ref) or [`GrandCanonical`](@ref) ensemble, with an ext
 [`AbstractPotential`](@ref), a pair [`AbstractInteraction`](@ref) and an action
 ([`Primitive`](@ref), [`TakahashiImada`](@ref) or [`Chin`](@ref)). Moves ([`Displace`](@ref),
 [`MultiTryDisplace`](@ref), [`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref),
-and the worm moves [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)) are applied
+[`Wind`](@ref), and the worm moves [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)) are applied
 by [`thermalise!`](@ref) and [`measure!`](@ref), for a number of steps or until a stopping
 rule [`Until`](@ref) holds. Independent [`Replicas`](@ref) run on [`SerialEx`](@ref),
 [`ThreadedEx`](@ref), [`KernelEx`](@ref) or [`CheckerboardEx`](@ref); replica-exchange and
@@ -30,7 +30,7 @@ export AzizPotential, HardCorePotential, TabulatedPairPotential, read_lammps_tab
 export EwaldCoulombInteraction, EwaldDipolarInteraction
 export Primitive, TakahashiImada, Chin
 export Canonical, GrandCanonical
-export Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede, Swap
+export Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede, Swap
 export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
 export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction

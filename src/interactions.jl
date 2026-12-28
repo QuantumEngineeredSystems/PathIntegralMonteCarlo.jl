@@ -1536,7 +1536,7 @@ also on a ring, with a variance that does not grow with M) are supported.
 
 On a ring, [`canonical_moves`](@ref) cannot change the winding number once the core is
 repulsive enough: in one dimension every permutation but the identity and the N-cycle has
-crossing worldlines. Use [`worm_moves`](@ref) there.
+crossing worldlines. Add [`Wind`](@ref) to canonical moves at moderate N, or use [`worm_moves`](@ref).
 """
 struct LiebLinigerInteraction <: AbstractInteraction
     g::Float64
@@ -1827,7 +1827,9 @@ L - 2a ≥ 8√σ, the bound of every pair propagator on the free length. The ro
 the worldlines start straight and ordered at spacing 2 `initial_extent`/N, and N a at least
 the box side (or that spacing at most `a`) throws an `ArgumentError`. The interaction has no finite range, so pairs are not pruned. Both
 [`ThermodynamicEnergy`](@ref) and [`VirialEnergy`](@ref) are supported (via
-[`pair_action_virial`](@ref PathIntegralMonteCarlo.pair_action_virial)).
+[`pair_action_virial`](@ref PathIntegralMonteCarlo.pair_action_virial)). On a ring,
+[`canonical_moves`](@ref) alone cannot reach the winding sectors because intermediate exchanges
+cross; add [`Wind`](@ref) at moderate N or use [`worm_moves`](@ref).
 """
 struct HardRodInteraction <: AbstractInteraction
     a::Float64

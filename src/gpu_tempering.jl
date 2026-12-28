@@ -54,8 +54,8 @@ rung; additional ladders share the immutable setup products of rung `k` with dis
 mutable buffers.
 
 `moves` is a single tuple of batchable moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
-[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`OpenClose`](@ref),
-[`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
+[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`Wind`](@ref),
+[`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
 move sizes and sector weight independently.
 
 [`thermalise!`](@ref) and [`measure!`](@ref) move the batch to the device of a
@@ -83,7 +83,7 @@ end
 function check_tempering_moves(moves::Tuple)
     cumulative_weights(moves)
     all(is_batchable_move, moves) ||
-        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -578,4 +578,224 @@ function measure!(
         executor::AbstractExecutor = KernelEx(HostLoop()),
     )
     return measure!(tb, map(values, observables_per_rung); steps, every, swap_every, executor)
+end
+
+# ---------------------------------------------------------------------------------------------
+# `Tempering` on `KernelEx` and `CheckerboardEx` (ADR 0158):
+# Reuses `pack_setup`, `build_chains`, `TemperingState` (L = 1, keyed by `ladder_key(t.seed)`
+# so the DEO swap Philox streams match `SerialEx`/`ThreadedEx`/`MPIEx`), and the device-side
+# `tempering_loop!` / `tempering_checkerboard_loop!`.
+
+same_static_move(a::Displace, b::Displace) = a.weight == b.weight
+same_static_move(a::MultiTryDisplace, b::MultiTryDisplace) = a.trials == b.trials && a.weight == b.weight
+same_static_move(a::EventChainDisplace, b::EventChainDisplace) = a.chain_length == b.chain_length && a.weight == b.weight
+same_static_move(a::Reshape, b::Reshape) =
+    a.weight == b.weight && a.target_low == b.target_low && a.target_high == b.target_high && a.scale == b.scale
+same_static_move(a::Permute, b::Permute) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff
+same_static_move(a::Wind, b::Wind) = a.weight == b.weight
+same_static_move(a::OpenClose, b::OpenClose) = a.slices == b.slices && a.weight == b.weight
+same_static_move(a::AdvanceRecede, b::AdvanceRecede) = a.slices == b.slices && a.weight == b.weight
+same_static_move(a::Swap, b::Swap) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff
+same_static_move(::Any, ::Any) = false
+
+same_static_moves(::Tuple{}, ::Tuple{}) = true
+same_static_moves(a::Tuple, b::Tuple) =
+    same_static_move(first(a), first(b)) && same_static_moves(Base.tail(a), Base.tail(b))
+
+function check_tempering_kernel_moves(moves_list::Vector{<:Tuple})
+    m1 = first(moves_list)
+    check_tempering_moves(m1)
+    for k in 2:length(moves_list)
+        same_static_moves(m1, moves_list[k]) ||
+            throw(ArgumentError("Tempering on KernelEx requires all rungs to share the same static move parameters (weights, windows, trials, cutoffs)"))
+    end
+    return nothing
+end
+
+function tempering_state(t::Tempering)
+    K = length(t)
+    return TemperingState(K, 1, ladder_key(t.seed), reshape(copy(t.swap_counters), K - 1, 1), copy(t.stats))
+end
+
+function run_tempering_kernel!(
+        t::Tempering, per_rung::Vector{O}, executor::SingleDeviceKernelEx,
+        steps::Int, every::Int, swap_every::Int, tune::Bool,
+    ) where {O <: Tuple}
+    K = length(t)
+    check_batch_rungs(t.systems)
+    check_tempering_kernel_moves(t.moves)
+    if tune
+        for i in 1:K
+            check_thermalise(t.systems[i], t.moves[i])
+        end
+        foreach(resume_all!, t.moves)
+    else
+        isconcretetype(O) ||
+            throw(ArgumentError("the observable tuples of the rungs must be of one type, position by position"))
+        for i in 1:K
+            check_measure(t.systems[i], t.moves[i], per_rung[i])
+        end
+    end
+    β, τ, potential, interaction, action, ensemble = pack_setup(t.systems)
+    host = build_chains(t.systems, t.moves, per_rung, executor, β, τ, potential, interaction, action, ensemble)
+    observe = !tune && !isempty(first(per_rung))
+    if observe
+        for i in 1:K
+            load_chains!(chain_observables(host, i), per_rung[i], (chain_label(t.systems[i]),))
+        end
+    end
+    b = to_device(executor, host)
+    ts = to_device(executor, tempering_state(t))
+    parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, observe, t.even ? 0 : 1)
+    h = to_host(executor, b)
+    ts_host = to_host(executor, ts)
+    for i in 1:K
+        copy_system!(t.systems[i], chain(h, i))
+        copyto!(t.systems[i].cells.paths, chain(h, i).cells.paths)
+        copy_moves!(t.moves[i], chain_moves(h, i))
+        tune && settle_all!(t.moves[i])
+    end
+    copyto!(t.swap_counters, vec(ts_host.swap_counters))
+    copyto!(t.stats, ts_host.stats)
+    t.rounds += steps ÷ swap_every
+    t.even = parity == 0
+    return h
+end
+
+function run_tempering_thermalise!(t::Tempering, steps::Int, swap_every::Int, executor::SingleDeviceKernelEx)
+    run_tempering_kernel!(t, fill((), length(t)), executor, steps, typemax(Int), swap_every, true)
+    return nothing
+end
+
+function run_tempering_measure!(
+        t::Tempering, obs::Vector{O}, steps::Int, swap_every::Int, every::Int, executor::SingleDeviceKernelEx,
+    ) where {O <: Tuple}
+    h = run_tempering_kernel!(t, obs, executor, steps, every, swap_every, false)
+    for i in 1:length(t)
+        store_chains!(obs[i], chain_observables(h, i))
+    end
+    return nothing
+end
+
+run_tempering_thermalise!(::Tempering, ::Int, ::Int, executor::MultiDeviceKernelEx) =
+    throw(ArgumentError("Tempering requires a single-device KernelEx executor, got $(typeof(executor))"))
+run_tempering_measure!(::Tempering, ::Vector{<:Tuple}, ::Int, ::Int, ::Int, executor::MultiDeviceKernelEx) =
+    throw(ArgumentError("Tempering requires a single-device KernelEx executor, got $(typeof(executor))"))
+
+function sync_checkerboard_caches_host!(b::Chains)
+    Threads.@threads for c in 1:nchains(b)
+        cb_sync_system_caches!(chain(b, c))
+    end
+    return nothing
+end
+
+function tempering_checkerboard_host!(
+        executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState, ts::TemperingState,
+        steps::Int, every::Int, swap_every::Int, tune::Bool, observe::Bool, parity::Int, ::Val{D},
+    ) where {D}
+    grid = CheckerboardGrid{D}(cb)
+    key = split64(b.key)
+    for sw in 1:steps
+        cb_sweep_step_host!(executor, b, cb, sw, key, grid, every, tune, observe, Val(D))
+        if sw % swap_every == 0
+            npairs = deo_pair_count(ts.K, parity)
+            if npairs > 0
+                sync_checkerboard_caches_host!(b)
+                deo_swap_host!(b, ts, parity, npairs)
+            end
+            parity = 1 - parity
+        end
+    end
+    return parity
+end
+
+function tempering_checkerboard_loop!(
+        executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState, ts::TemperingState,
+        steps::Int, every::Int, swap_every::Int, tune::Bool, observe::Bool, parity::Int,
+    )
+    D = b.setup.dim
+    if D == 2
+        return tempering_checkerboard_host!(executor, b, cb, ts, steps, every, swap_every, tune, observe, parity, Val(2))
+    elseif D == 3
+        return tempering_checkerboard_host!(executor, b, cb, ts, steps, every, swap_every, tune, observe, parity, Val(3))
+    end
+    return tempering_checkerboard_host!(executor, b, cb, ts, steps, every, swap_every, tune, observe, parity, Val(1))
+end
+tempering_checkerboard_loop!(
+    executor::CheckerboardEx, ::Chains, ::CheckerboardState, ::TemperingState,
+    ::Int, ::Int, ::Int, ::Bool, ::Bool, ::Int,
+) = throw(missing_extension(executor))
+
+function run_tempering_checkerboard!(
+        t::Tempering, per_rung::Vector{O}, executor::CheckerboardEx,
+        steps::Int, every::Int, swap_every::Int, tune::Bool,
+    ) where {O <: Tuple}
+    K = length(t)
+    check_checkerboard(t.systems, t.moves, executor)
+    if tune
+        for i in 1:K
+            check_thermalise(t.systems[i], t.moves[i])
+            resume_all!(t.moves[i])
+        end
+    else
+        isconcretetype(O) ||
+            throw(ArgumentError("the observable tuples of the rungs must be of one type, position by position"))
+        for i in 1:K
+            check_measure(t.systems[i], t.moves[i], per_rung[i])
+        end
+    end
+    β, τ, potential, interaction, action, ensemble = pack_setup(t.systems)
+    # Checkerboard passes do not update `s.pairs` or `s.cells`/`s.radius`; leaving `s.pairs`
+    # empty and refreshing bounds/cells before each DEO swap round ensures `deo_swap_pair!`
+    # evaluates exact pair actions directly from `s.r` without reading stale caches.
+    host = build_chains(
+        t.systems, t.moves, per_rung, KernelEx(HostLoop(); layout = executor.layout),
+        β, τ, potential, interaction, action, ensemble;
+        keep_pair_cache = false,
+    )
+    observe = !tune && !isempty(first(per_rung))
+    if observe
+        for i in 1:K
+            load_chains!(chain_observables(host, i), per_rung[i], (chain_label(t.systems[i]),))
+        end
+    end
+    cb_host = CheckerboardState(t.systems, t.moves, first(per_rung), executor)
+    b = to_device(executor, host)
+    cb = to_device(executor, cb_host)
+    ts = to_device(executor, tempering_state(t))
+    parity = tempering_checkerboard_loop!(executor, b, cb, ts, steps, every, swap_every, tune, observe, t.even ? 0 : 1)
+    h = to_host(executor, b)
+    cb_out = to_host(executor, cb)
+    ts_out = to_host(executor, ts)
+    for i in 1:K
+        dst = t.systems[i]
+        src = chain(h, i)
+        copy_configuration!(dst, src)
+        set_observer_base!(dst.state, observer_base(src.state))
+        set_observer_stop!(dst.state, observer_stop(src.state))
+        writeback_cb_step!(t.moves[i], cb_out.step[i])
+        cb_record_attempts!(t.moves[i], cb_out, i)
+        cb_writeback_worm!(t.moves[i], chain_moves(h, i))
+        tune && settle_all!(t.moves[i])
+    end
+    copyto!(t.swap_counters, vec(ts_out.swap_counters))
+    copyto!(t.stats, ts_out.stats)
+    t.rounds += steps ÷ swap_every
+    t.even = parity == 0
+    return h
+end
+
+function run_tempering_thermalise!(t::Tempering, steps::Int, swap_every::Int, executor::CheckerboardEx)
+    run_tempering_checkerboard!(t, fill((), length(t)), executor, steps, typemax(Int), swap_every, true)
+    return nothing
+end
+
+function run_tempering_measure!(
+        t::Tempering, obs::Vector{O}, steps::Int, swap_every::Int, every::Int, executor::CheckerboardEx,
+    ) where {O <: Tuple}
+    h = run_tempering_checkerboard!(t, obs, executor, steps, every, swap_every, false)
+    for i in 1:length(t)
+        store_chains!(obs[i], chain_observables(h, i))
+    end
+    return nothing
 end
