@@ -1198,7 +1198,6 @@ const DECLARED_RUNLEVEL = (
     (cell = ("*", "*", "ContactInteraction", "*", "*", "*"), message = "was tabulated for", why = debt(324, "item 11: pair tables at several τ, which a β ladder or schedule needs")),
     (cell = ("anneal!", "CheckerboardEx (HostLoop)", "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: anneal! on the checkerboard")),
     (cell = (("Tempering", "Tempering (adaptive)"), ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop)"), "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: Tempering on the kernel and checkerboard executors")),
-    (cell = ("TemperingBatch", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in a tempering batch")),
     (cell = ("anneal!", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in population annealing")),
 )
 
@@ -1229,12 +1228,13 @@ function runlevel_cell(driver, ex, key)
         @test ladder_points(t2) == ladder_points(t) && all(i -> positions(t2[i]) == positions(t[i]), eachindex(t))
         return swap_rates(t)
     elseif driver == "TemperingBatch"
-        tb = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
+        moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
+        tb = TemperingBatch(sa, moves, [I.β, β2]; ladders = 2)
         thermalise!(tb; steps = 60, swap_every = 10, executor = ex)
         @test all(c -> check_invariants(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         buf = IOBuffer()
         write_state(buf, tb)
-        tb2 = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
+        tb2 = TemperingBatch(sa, moves, [I.β, β2]; ladders = 2)
         read_state!(seekstart(buf), tb2)
         @test all(c -> positions(PathIntegralMonteCarlo.chain(tb2, c)) == positions(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         return swap_rates(tb)

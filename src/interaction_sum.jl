@@ -29,6 +29,7 @@ cannot be summed with an exact propagator or a pair potential without bead terms
 """
 struct InteractionSum{T <: Tuple} <: AbstractInteraction
     terms::T
+    InteractionSum(::Unchecked, terms::T) where {T <: Tuple} = new{T}(terms)
     function InteractionSum(terms::AbstractInteraction...)
         flat = flatten_terms(terms)
         length(flat) >= 2 || throw(ArgumentError("a sum of interactions needs at least two terms, got $(length(flat))"))

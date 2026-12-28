@@ -1,8 +1,8 @@
 # GPU-resident batched non-reversible parallel tempering (DEO, Syed et al. 2022) on KernelEx.
-# Runs L independent tempering ladders of K inverse temperatures side by side in one Chains
-# batch of R = L * K chains, with per-chain β and τ arrays and device-side DEO swap kernels
+# Runs L independent tempering ladders of K rungs side by side in one Chains batch of R = L * K
+# chains, with per-rung parameters and tables in Chains.setup and device-side DEO swap kernels
 # so that thermalise! and measure! perform zero host-device transfers during a run
-# (docs/architecture/decisions/0092-gpu-tempering.md).
+# (docs/architecture/decisions/0092-gpu-tempering.md, 0156-general-coordinate-tempering-batch.md).
 
 """
 Device-resident swap state for a [`TemperingBatch`](@ref), adapted alongside its [`Chains`](@ref)
@@ -10,7 +10,7 @@ storage so that DEO swaps execute in place on the device with zero host-device t
 run: the Philox counters of the swap streams and the swap statistics the swaps record.
 """
 struct TemperingState{U <: AbstractMatrix{UInt64}, S <: SwapStatistics}
-    K::Int               # inverse temperatures per ladder
+    K::Int               # rungs per ladder
     L::Int               # independent ladders run side by side
     swap_key::UInt64     # Philox key for per-pair swap streams
     swap_counters::U     # (K - 1) × L: Philox block counter per adjacent pair
@@ -20,17 +20,43 @@ end
 to_device(::SingleDeviceKernelEx{HostLoop}, ts::TemperingState) = ts
 to_host(::SingleDeviceKernelEx{HostLoop}, ts::TemperingState) = ts
 
+# The rungs of a `TemperingBatch` built from one template system and a vector of inverse
+# temperatures: only β and τ vary across rungs, so the batch shares the potential, interaction,
+# action and ensemble directly.
+struct BetaRungs
+    points::Vector{Float64}
+end
+
 """
     TemperingBatch(s::System, moves::Tuple, betas::AbstractVector{<:Real}; ladders = 1)
+    TemperingBatch(build, moves::Tuple, points::AbstractVector{<:Real}; ladders = 1, seed)
 
-`ladders` independent non-reversible parallel tempering (DEO) ladders of `K = length(betas)`
-inverse temperatures side by side, holding `R = ladders * K` canonical chains in total. Chain
-`c = (l - 1) * K + k` belongs to ladder `l` at inverse temperature `betas[k]` and imaginary
-time step `τ = betas[k] / nslices(s)`.
+`ladders` independent non-reversible parallel tempering (DEO) ladders of `K` rungs side by
+side, holding `R = ladders * K` chains in total. Chain `c = (l - 1) * K + k` belongs to ladder
+`l` at rung `k`.
 
-Each chain starts from the configuration of `s` with its caches recomputed at its own time
-step and its generator seeded by [`replica_seed`](@ref)`(rng_seed(s), c)`; `s` and `moves`
-are not modified and share nothing mutable with the batch.
+The first form varies inverse temperature only: each chain starts from the configuration of `s`
+at `betas[k]` (time step `τ = betas[k] / nslices(s)`) with its caches recomputed and its
+generator seeded by [`replica_seed`](@ref)`(rng_seed(s), c)`. It requires an interaction valid
+at every time step `betas[k] / M` (an interaction tabulated for a single τ, such as a prepared
+[`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator), is refused; use the
+second form).
+
+The second form runs a ladder along any coordinate `x` of the Hamiltonian or ensemble (an
+inverse temperature with per-τ pair tables, an interaction strength or [`ScaledInteraction`](@ref),
+an external potential depth, or a [`GrandCanonical`](@ref) chemical potential μ).
+`build(x::Float64, seed::Int128)` returns the [`System`](@ref) at coordinate `x` with the
+generator of `seed`, always of one concrete type, sharing `dim`, `M`, `L`, `λ`, particle
+capacity, pair-cache mode and table array shapes across rungs. `points` is the strictly monotone
+vector of the `K` coordinates, and `seed` seeds the rungs through [`replica_seed`](@ref) and the
+swap streams (optional, drawn from the operating system by default). `build` is called once per
+rung; additional ladders share the immutable setup products of rung `k` with distinct seeds and
+mutable buffers.
+
+`moves` is a single tuple of batchable moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
+[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`OpenClose`](@ref),
+[`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
+move sizes and sector weight independently.
 
 [`thermalise!`](@ref) and [`measure!`](@ref) move the batch to the device of a
 [`KernelEx`](@ref) executor once, alternate Monte Carlo sweeps and deterministic even-odd
@@ -38,18 +64,13 @@ are not modified and share nothing mutable with the batch.
 run, and write the updated configurations, tuned move sizes and swap statistics back to the
 host. Read swap acceptance rates with [`swap_rates`](@ref) and completed round trips with
 [`round_trips`](@ref); the other diagnostics of [`Tempering`](@ref) read the same way.
-[`thermalise!`](@ref) with `adapt > 0` moves the interior inverse temperatures so that every
-adjacent pair rejects equally (pooled over the ladders), with the two end points and `K` fixed.
-
-Requires a canonical system in `Sector.Z`, canonical moves ([`Displace`](@ref),
-[`Reshape`](@ref), [`Permute`](@ref)), an interaction valid at every time step `betas[k] / M`,
-at least two positive finite inverse temperatures, and `ladders >= 1`; throws an
-`ArgumentError` otherwise.
+[`thermalise!`](@ref) with `adapt > 0` moves the interior coordinates so that every adjacent
+pair rejects equally (pooled over the ladders), with the two end points and `K` fixed.
 """
-mutable struct TemperingBatch{S <: System, M <: Tuple} <: AbstractLadder
+mutable struct TemperingBatch{S <: System, M <: Tuple, R} <: AbstractLadder
     const systems::Vector{S}
     const moves::Vector{M}
-    const betas::Vector{Float64}
+    const rungs::R                       # BetaRungs or BuiltRungs{B}
     const ladders::Int
     const swap_key::UInt64
     const swap_counters::Matrix{UInt64}
@@ -59,16 +80,19 @@ mutable struct TemperingBatch{S <: System, M <: Tuple} <: AbstractLadder
     frozen::Bool
 end
 
+function check_tempering_moves(moves::Tuple)
+    cumulative_weights(moves)
+    all(is_batchable_move, moves) ||
+        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede and Swap only"))
+    return nothing
+end
+
 function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64}, L::Int)
     K = length(beta_vec)
     K >= 2 || throw(ArgumentError("tempering needs at least two inverse temperatures, got $K"))
     L >= 1 || throw(ArgumentError("ladders must be positive, got $L"))
-    s.ensemble isa Canonical || throw(ArgumentError("a tempering batch holds canonical systems only"))
-    worm_open(s) && throw(ArgumentError("a tempering batch requires closed configurations (Sector.Z)"))
-    cumulative_weights(moves)
-    all(m -> m isa Displace || m isa Reshape || m isa Permute, moves) ||
-        throw(ArgumentError("a tempering batch applies Displace, Reshape and Permute only"))
-    check_sector(sector(s), moves)
+    check_tempering_moves(moves)
+    check_thermalise(s, moves)
     for β in beta_vec
         0 < β < Inf || throw(ArgumentError("all inverse temperatures must be positive and finite, got $β"))
         (MAX_IMAGES * s.L)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
@@ -78,6 +102,36 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
         check_pair_box(s.interaction, s.dim, s.L, τ, s.λ)
     end
     return nothing
+end
+
+function check_batch_rungs(rungs::AbstractVector{S}, moves::Tuple) where {S <: System}
+    K = length(rungs)
+    K >= 2 || throw(ArgumentError("tempering needs at least 2 rungs, got $K"))
+    s1 = first(rungs)
+    for k in 2:K
+        sk = rungs[k]
+        sk.dim == s1.dim || throw(ArgumentError("rung $k has dim = $(sk.dim), expected $(s1.dim)"))
+        sk.M == s1.M || throw(ArgumentError("rung $k has M = $(sk.M), expected $(s1.M)"))
+        sk.L == s1.L || throw(ArgumentError("rung $k has L = $(sk.L), expected $(s1.L)"))
+        sk.λ == s1.λ || throw(ArgumentError("rung $k has λ = $(sk.λ), expected $(s1.λ)"))
+        capacity(sk) == capacity(s1) ||
+            throw(ArgumentError("rung $k has capacity $(capacity(sk)), expected $(capacity(s1))"))
+        pair_cached(sk) == pair_cached(s1) ||
+            throw(ArgumentError("rung $k has cache_pairs = $(pair_cached(sk)), expected $(pair_cached(s1))"))
+    end
+    pack_setup(rungs)
+    return nothing
+end
+
+function pack_setup(rungs::Vector{S}) where {S <: System}
+    return (
+        pack_rung_slot([s.β for s in rungs]),
+        pack_rung_slot([s.τ for s in rungs]),
+        pack_rung_slot([s.potential for s in rungs]),
+        pack_rung_slot([s.interaction for s in rungs]),
+        pack_rung_slot([s.action for s in rungs]),
+        pack_rung_slot([s.ensemble for s in rungs]),
+    )
 end
 
 function TemperingBatch(
@@ -99,7 +153,47 @@ function TemperingBatch(
     end
     swap_key = reinterpret(UInt128, replica_seed(base_seed, R + 1)) % UInt64
     return TemperingBatch(
-        systems, copies, beta_vec, L, swap_key,
+        systems, copies, BetaRungs(beta_vec), L, swap_key,
+        zeros(UInt64, K - 1, L), SwapStatistics(K, L), 0, 0, false,
+    )
+end
+
+function TemperingBatch(
+        build::B, moves::Tuple, points::AbstractVector{<:Real};
+        ladders::Integer = 1,
+        seed::Integer = rand(RandomDevice(), UInt64),
+    ) where {B}
+    x = Float64[Float64(v) for v in points]
+    K = length(x)
+    K >= 2 || throw(ArgumentError("tempering needs at least 2 rungs, got $K"))
+    check_points(x)
+    L = Int(ladders)
+    L >= 1 || throw(ArgumentError("ladders must be positive, got $L"))
+    typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
+    check_tempering_moves(moves)
+    rung_seed = Int128(seed)
+    built = [build(x[k], replica_seed(rung_seed, k)) for k in 1:K]
+    all(s -> s isa System, built) || throw(ArgumentError("build must return a System"))
+    S = typeof(first(built))
+    all(s -> s isa S, built) ||
+        throw(ArgumentError("build returned systems of different types: the rungs must share one concrete type"))
+    base = Vector{S}(built)
+    check_batch_rungs(base, moves)
+    R = L * K
+    systems = Vector{S}(undef, R)
+    copies = Vector{typeof(moves)}(undef, R)
+    for k in 1:K
+        systems[k] = base[k]
+        copies[k] = duplicate(moves)
+    end
+    for l in 2:L, k in 1:K
+        c = (l - 1) * K + k
+        systems[c] = reseeded(base[k], replica_seed(rung_seed, c))
+        copies[c] = duplicate(moves)
+    end
+    swap_key = reinterpret(UInt128, replica_seed(rung_seed, R + 1)) % UInt64
+    return TemperingBatch(
+        systems, copies, BuiltRungs(build, x, rung_seed), L, swap_key,
         zeros(UInt64, K - 1, L), SwapStatistics(K, L), 0, 0, false,
     )
 end
@@ -111,9 +205,9 @@ chain(tb::TemperingBatch, c::Int) = tb.systems[c]
 """
     ladder_points(tb::TemperingBatch)
 
-The `K` inverse temperatures of the ladders of `tb`; see [`ladder_points`](@ref) for a `Tempering`.
+The `K` coordinates of the ladders of `tb`; see [`ladder_points`](@ref) for a `Tempering`.
 """
-ladder_points(tb::TemperingBatch) = copy(tb.betas)
+ladder_points(tb::TemperingBatch) = copy(tb.rungs.points)
 
 # ---------------------------------------------------------------------------------------------
 # DEO swap moves
@@ -122,10 +216,13 @@ ladder_points(tb::TemperingBatch) = copy(tb.betas)
 # parity == 0 proposes odd pairs k = 1, 3, ...; parity == 1 proposes even pairs k = 2, 4, ...
 @inline deo_pair_count(K::Int, parity::Int) = parity == 0 ? (K ÷ 2) : ((K - 1) ÷ 2)
 
-# Canonical parallel-tempering swap between adjacent slots (k, k + 1) in ladder l.
+# Parallel-tempering swap between adjacent slots (k, k + 1) in ladder l (docs/derivations.md §21).
 # Acceptance log-ratio:
-#   Δ = ln W(X_{k+1}; β_k) + ln W(X_k; β_{k+1}) - ln W(X_k; β_k) - ln W(X_{k+1}; β_{k+1})
-# The kinetic prefactors (4πλτ)^(-dNM/2) cancel identically at fixed N and M.
+#   Δ = ln[π_k(X_{k+1}) π_{k+1}(X_k) / (π_k(X_k) π_{k+1}(X_{k+1}))]
+# For canonical closed β-only pairs sharing potential, interaction and action, the kinetic
+# prefactors (4πλτ)^(-dNM/2) cancel identically and `cached_log_weight_ratio` evaluates Δ from
+# the potential cache; all other pairs (per-τ tables, interaction/potential/μ ladders, open worms)
+# evaluate the general `log_weight_ratio` of both configurations.
 # Disjoint pairs within one DEO parity touch disjoint chains and at most one pair per ladder
 # touches k == 1, so round-trip updates require no atomic operations.
 function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
@@ -133,38 +230,62 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     c2 = c1 + 1
     s1 = chain(b, c1)
     s2 = chain(b, c2)
-    τ1, τ2 = s1.τ, s2.τ
-    Δ1 = cached_log_weight_ratio(s1, τ2, false)
-    Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, τ1, false)
     stream_id = UInt64((l - 1) * (ts.K - 1) + k)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
-    accepted = metropolis(rng, Δ)
-    record_swap!(ts.stats, l, k, acceptance_probability(Δ), accepted)
-    accepted && swap_configurations!(s1, s2)
+    if !has_worm(b.moves) && s1.ensemble isa Canonical &&
+            s1.potential === s2.potential && s1.interaction === s2.interaction && s1.action === s2.action
+        Δ1 = cached_log_weight_ratio(s1, s2.τ, false)
+        Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, false)
+        accepted = metropolis(rng, Δ)
+        record_swap!(ts.stats, l, k, acceptance_probability(Δ), accepted)
+        accepted && swap_configurations!(s1, s2)
+    else
+        m1 = chain_moves(b, c1)
+        m2 = chain_moves(b, c2)
+        Δ1 = log_weight_ratio(s1, m1, s2, m2)
+        Δ = Δ1 == -Inf ? -Inf : Δ1 + log_weight_ratio(s2, m2, s1, m1)
+        accepted = metropolis(rng, Δ)
+        record_swap!(ts.stats, l, k, acceptance_probability(Δ), accepted)
+        accepted && swap_configurations!(s1, m1, s2, m2)
+    end
     return nothing
 end
 
 # ---------------------------------------------------------------------------------------------
 # Batching, host loop, and public drivers
 
-# The chain of ladder l at temperature k measures copies of the observables `per_temp[k]` of its temperature.
-function tempering_chains(tb::TemperingBatch, per_temp::AbstractVector{<:Tuple}, executor::KernelEx)
+function tempering_setup(tb::TemperingBatch{<:System, <:Tuple, BetaRungs})
     s = first(tb.systems)
-    K, L = length(tb.betas), tb.ladders
+    K, L = length(tb.rungs.points), tb.ladders
     R = L * K
     betas_all = Vector{Float64}(undef, R)
     taus_all = Vector{Float64}(undef, R)
     for l in 1:L, k in 1:K
         c = (l - 1) * K + k
-        betas_all[c] = tb.betas[k]
-        taus_all[c] = tb.betas[k] / s.M
+        betas_all[c] = tb.rungs.points[k]
+        taus_all[c] = tb.rungs.points[k] / s.M
     end
-    return build_chains(tb.systems, tb.moves, [per_temp[mod1(c, K)] for c in 1:R], executor, betas_all, taus_all)
+    return betas_all, taus_all, s.potential, s.interaction, s.action, s.ensemble
+end
+
+function tempering_setup(tb::TemperingBatch{<:System, <:Tuple, <:BuiltRungs})
+    K = length(tb.rungs.points)
+    return pack_setup(tb.systems[1:K])
+end
+
+# The chain of ladder l at rung k measures copies of the observables `per_rung[k]` of its rung.
+function tempering_chains(tb::TemperingBatch, per_rung::AbstractVector{<:Tuple}, executor::KernelEx)
+    K, R = length(tb.rungs.points), length(tb.systems)
+    β, τ, potential, interaction, action, ensemble = tempering_setup(tb)
+    return build_chains(
+        tb.systems, tb.moves, [per_rung[mod1(c, K)] for c in 1:R], executor,
+        β, τ, potential, interaction, action, ensemble,
+    )
 end
 
 function tempering_state(tb::TemperingBatch)
     return TemperingState(
-        length(tb.betas), tb.ladders, tb.swap_key,
+        length(tb.rungs.points), tb.ladders, tb.swap_key,
         copy(tb.swap_counters), copy(tb.stats),
     )
 end
@@ -232,23 +353,26 @@ function check_tempering_executor(executor::AbstractExecutor)
 end
 
 function run_tempering!(
-        tb::TemperingBatch, per_temp::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
+        tb::TemperingBatch, per_rung::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
         steps::Int, every::Int, swap_every::Int, tune::Bool,
     )
-    host = tempering_chains(tb, per_temp, executor)
-    K = length(tb.betas)
-    # the chain of ladder l at temperature k goes on with the chain of its stream in the observables of that temperature
+    tune && foreach(resume_all!, tb.moves)
+    host = tempering_chains(tb, per_rung, executor)
+    K = length(tb.rungs.points)
+    # the chain of ladder l at rung k goes on with the chain of its stream in the observables of that rung
     for c in 1:nchains(host)
-        load_chains!(chain_observables(host, c), per_temp[mod1(c, K)], (chain_label(tb.systems[c]),))
+        load_chains!(chain_observables(host, c), per_rung[mod1(c, K)], (chain_label(tb.systems[c]),))
     end
     b = to_device(executor, host)
     ts = to_device(executor, tempering_state(tb))
-    parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, !isempty(first(per_temp)), tb.parity)
+    parity = tempering_loop!(executor, b, ts, cumulative_weights(b.moves), steps, every, swap_every, tune, !isempty(first(per_rung)), tb.parity)
     h = to_host(executor, b)
     ts_host = to_host(executor, ts)
     for c in 1:nchains(tb)
         copy_system!(tb.systems[c], chain(h, c))
+        copyto!(tb.systems[c].cells.paths, chain(h, c).cells.paths)
         foreach(copy_move!, tb.moves[c], chain_moves(h, c))
+        tune && settle_all!(tb.moves[c])
     end
     copyto!(tb.swap_counters, ts_host.swap_counters)
     copyto!(tb.stats, ts_host.stats)
@@ -260,13 +384,12 @@ end
 check_adaptable(tb::TemperingBatch) =
     tb.frozen ? throw(ArgumentError("the ladder is frozen: measure! has run, and the points move only before it")) : nothing
 
-# The interior chains at the new inverse temperatures, all built and checked before any is
-# installed. The batch has no rung constructor, so a rung is a copy of its chain at the new β; it
-# keeps what `carry_over!` says it keeps, as on a `Tempering`.
-function rebuilt_rungs(tb::TemperingBatch, betas::Vector{Float64})
+# The interior chains at the new coordinates, all built and checked before any is installed.
+# Every rebuilt rung keeps what `carry_over!` says it keeps, as on a `Tempering`.
+function rebuilt_rungs(tb::TemperingBatch{S, M, BetaRungs}, betas::Vector{Float64}) where {S <: System, M <: Tuple}
     check_tempering_setup(first(tb.systems), first(tb.moves), betas, tb.ladders)
-    K = length(tb.betas)
-    rungs = Vector{eltype(tb.systems)}(undef, tb.ladders * (K - 2))
+    K = length(tb.rungs.points)
+    rungs = Vector{S}(undef, tb.ladders * (K - 2))
     for l in 1:(tb.ladders), k in 2:(K - 1)
         old = tb.systems[(l - 1) * K + k]
         rungs[(l - 1) * (K - 2) + k - 1] = carry_over!(reseeded(old, betas[k], rng_seed(old)), old)
@@ -274,23 +397,49 @@ function rebuilt_rungs(tb::TemperingBatch, betas::Vector{Float64})
     return rungs
 end
 
-function install_rungs!(tb::TemperingBatch, rungs::Vector, betas::Vector{Float64})
-    K = length(tb.betas)
+function rebuilt_rungs(tb::TemperingBatch{S, M, <:BuiltRungs}, points::Vector{Float64}) where {S <: System, M <: Tuple}
+    K = length(tb.rungs.points)
+    base = Vector{S}(undef, K)
+    base[1] = tb.systems[1]
+    base[K] = tb.systems[K]
+    for k in 2:(K - 1)
+        rung = tb.rungs.build(points[k], replica_seed(tb.rungs.seed, k))
+        rung isa S ||
+            throw(ArgumentError("build returned a $(typeof(rung)) at coordinate $(points[k]) and a $S before: the rungs must share one concrete type"))
+        base[k] = rung
+    end
+    check_batch_rungs(base, first(tb.moves))
+    for k in 2:(K - 1)
+        check_thermalise(base[k], tb.moves[k])
+    end
+    rungs = Vector{S}(undef, tb.ladders * (K - 2))
+    for k in 2:(K - 1)
+        rungs[k - 1] = carry_over!(base[k], tb.systems[k])
+        for l in 2:(tb.ladders)
+            old = tb.systems[(l - 1) * K + k]
+            rungs[(l - 1) * (K - 2) + k - 1] = carry_over!(reseeded(base[k], rng_seed(old)), old)
+        end
+    end
+    return rungs
+end
+
+function install_rungs!(tb::TemperingBatch, rungs::Vector, points::Vector{Float64})
+    K = length(tb.rungs.points)
     for l in 1:(tb.ladders), k in 2:(K - 1)
         tb.systems[(l - 1) * K + k] = rungs[(l - 1) * (K - 2) + k - 1]
     end
-    copyto!(tb.betas, betas)
+    copyto!(tb.rungs.points, points)
     return nothing
 end
 
-# The ladder scalars of a checkpoint (state_io.jl): the inverse temperatures as adapted so far,
+# The ladder scalars of a checkpoint (state_io.jl): the rung coordinates as adapted so far,
 # the parity, round count and frozen flag, and the Philox counters of the swap streams.
 function write_ladder(io::IO, tb::TemperingBatch)
     write_scalar(io, LADDER_BATCH)
-    write_scalar(io, Int64(length(tb.betas)))
+    write_scalar(io, Int64(length(tb.rungs.points)))
     write_scalar(io, Int64(tb.ladders))
     write_scalar(io, tb.swap_key)
-    write_array(io, tb.betas)
+    write_array(io, tb.rungs.points)
     write_scalar(io, Int64(tb.parity))
     write_scalar(io, Int64(tb.rounds))
     write_flag(io, tb.frozen)
@@ -302,21 +451,21 @@ function read_ladder!(io::IO, tb::TemperingBatch)
     read_scalar(io, UInt8) == LADDER_BATCH || throw(ArgumentError("the state is not of a TemperingBatch"))
     K = Int(read_scalar(io, Int64))
     L = Int(read_scalar(io, Int64))
-    K == length(tb.betas) && L == tb.ladders ||
-        throw(ArgumentError("the state holds $L ladders of $K rungs, the batch $(tb.ladders) of $(length(tb.betas))"))
+    K == length(tb.rungs.points) && L == tb.ladders ||
+        throw(ArgumentError("the state holds $L ladders of $K rungs, the batch $(tb.ladders) of $(length(tb.rungs.points))"))
     key = read_scalar(io, UInt64)
-    key == tb.swap_key || throw(ArgumentError("the state was written by a batch of another seed: build it from the system of the same seed"))
-    betas = read_array!(io, similar(tb.betas))
-    check_points(betas)
-    betas[1] === tb.betas[1] && betas[end] === tb.betas[end] ||
-        throw(ArgumentError("the state has the end points $(betas[1]) and $(betas[end]), the batch $(tb.betas[1]) and $(tb.betas[end])"))
+    key == tb.swap_key || throw(ArgumentError("the state was written by a batch of another seed: build it from the same seed"))
+    points = read_array!(io, similar(tb.rungs.points))
+    check_points(points)
+    points[1] === tb.rungs.points[1] && points[end] === tb.rungs.points[end] ||
+        throw(ArgumentError("the state has the end points $(points[1]) and $(points[end]), the batch $(tb.rungs.points[1]) and $(tb.rungs.points[end])"))
     parity = Int(read_scalar(io, Int64))
     parity in (0, 1) || throw(ArgumentError("invalid swap parity $parity in the ladder state"))
     rounds = Int(read_scalar(io, Int64))
     rounds >= 0 || throw(ArgumentError("invalid swap round count $rounds in the ladder state"))
     frozen = read_flag(io)
     counters = read_ladder_counters(io, tb.swap_counters)
-    isequal(betas, tb.betas) || install_rungs!(tb, rebuilt_rungs(tb, betas), betas)
+    isequal(points, tb.rungs.points) || install_rungs!(tb, rebuilt_rungs(tb, points), points)
     tb.parity = parity
     tb.rounds = rounds
     tb.frozen = frozen
@@ -331,7 +480,7 @@ Thermalise every chain of `tb` for `steps` Monte Carlo moves while tuning move s
 performing a deterministic even-odd (DEO) swap round every `swap_every` moves, entirely on
 the device of `executor`. Returns `nothing`.
 
-With `adapt = A > 0` the interior inverse temperatures move `A` times, with the end points and `K`
+With `adapt = A > 0` the interior coordinates move `A` times, with the end points and `K`
 fixed, exactly as for [`Tempering`](@ref) (`A` stages of doubling length in the first half of
 `steps`, each followed by [`adapt_ladder!`](@ref), the second half on the final ladder), pooling the
 rejection rates over the ladders. It equalises the rejection rates, which maximises the DEO round
@@ -349,37 +498,42 @@ function thermalise!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     adapt >= 0 || throw(ArgumentError("adapt must be non-negative"))
     check_tempering_executor(executor)
-    check_thermalise(first(tb.systems), first(tb.moves))
-    run_stage(n) = run_tempering!(tb, fill((), length(tb.betas)), executor, n, typemax(Int), Int(swap_every), true)
+    K = length(tb.rungs.points)
+    for k in 1:K
+        check_thermalise(tb.systems[k], tb.moves[k])
+    end
+    run_stage(n) = run_tempering!(tb, fill((), K), executor, n, typemax(Int), Int(swap_every), true)
     adapt == 0 ? run_stage(Int(steps)) : thermalise_adapting!(run_stage, tb, Int(steps), Int(swap_every), Int(adapt))
     return nothing
 end
 
-function check_tempering_observables(tb::TemperingBatch, observables_per_temp::AbstractVector, executor::KernelEx)
-    K = length(tb.betas)
-    length(observables_per_temp) == K ||
-        throw(ArgumentError("expected $K observable tuples (one per temperature), got $(length(observables_per_temp))"))
-    isconcretetype(eltype(observables_per_temp)) ||
-        throw(ArgumentError("the observable tuples of the temperatures must be of one type, position by position"))
+function check_tempering_observables(tb::TemperingBatch, observables_per_rung::AbstractVector, executor::KernelEx)
+    K = length(tb.rungs.points)
+    length(observables_per_rung) == K ||
+        throw(ArgumentError("expected $K observable tuples (one per rung), got $(length(observables_per_rung))"))
+    isconcretetype(eltype(observables_per_rung)) ||
+        throw(ArgumentError("the observable tuples of the rungs must be of one type, position by position"))
     for k in 1:K
-        check_measure(tb.systems[k], tb.moves[k], values(observables_per_temp[k]))
+        check_measure(tb.systems[k], tb.moves[k], values(observables_per_rung[k]))
+    end
+    for c in (K + 1):nchains(tb)
+        check_tuned_all(tb.moves[c])
     end
     return nothing
 end
 
 """
-    measure!(tb::TemperingBatch, observables_per_temp;
+    measure!(tb::TemperingBatch, observables_per_rung;
              steps, every = 10, swap_every = 10, executor = KernelEx(HostLoop()))
 
 Run every chain of `tb` for `steps` Monte Carlo moves with frozen move sizes, sampling
 observables every `every` moves and performing a DEO swap round every `swap_every` moves,
-entirely on the device of `executor`. `observables_per_temp` is a vector of `K` observable
-tuples (or named tuples), one per inverse temperature; at the end of the run, samples from
-all `ladders` chains at temperature `k` are pooled into `observables_per_temp[k]`. Returns
-`nothing`.
+entirely on the device of `executor`. `observables_per_rung` is a vector of `K` observable
+tuples (or named tuples), one per rung; at the end of the run, samples from all `ladders`
+chains at rung `k` are pooled into `observables_per_rung[k]`. Returns `nothing`.
 """
 function measure!(
-        tb::TemperingBatch, observables_per_temp::AbstractVector{<:Tuple};
+        tb::TemperingBatch, observables_per_rung::AbstractVector{<:Tuple};
         steps::Integer, every::Integer = 10, swap_every::Integer = 10,
         executor::AbstractExecutor = KernelEx(HostLoop()),
     )
@@ -387,13 +541,13 @@ function measure!(
     every >= 1 || throw(ArgumentError("every must be positive"))
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     check_tempering_executor(executor)
-    check_tempering_observables(tb, observables_per_temp, executor)
+    check_tempering_observables(tb, observables_per_rung, executor)
     tb.frozen = true
-    h = run_tempering!(tb, observables_per_temp, executor, Int(steps), Int(every), Int(swap_every), false)
-    K = length(tb.betas)
+    h = run_tempering!(tb, observables_per_rung, executor, Int(steps), Int(every), Int(swap_every), false)
+    K = length(tb.rungs.points)
     for k in 1:K, l in 1:(tb.ladders)
         c = (l - 1) * K + k
-        store_chains!(observables_per_temp[k], chain_observables(h, c))
+        store_chains!(observables_per_rung[k], chain_observables(h, c))
     end
     return nothing
 end
@@ -401,7 +555,7 @@ end
 function run_checkpointed!(
         path::AbstractString,
         tb::TemperingBatch,
-        observables_per_temp::AbstractVector;
+        observables_per_rung::AbstractVector;
         total_steps::Integer,
         chunk_steps::Integer,
         swap_every::Integer = 10,
@@ -413,15 +567,15 @@ function run_checkpointed!(
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_swap_chunks(chunk_steps, swap_every)
     return checkpointed_loop(
-        n -> measure!(tb, observables_per_temp; steps = n, every, swap_every, executor), () -> save_state(path, tb, observables_per_temp), identity,
+        n -> measure!(tb, observables_per_rung; steps = n, every, swap_every, executor), () -> save_state(path, tb, observables_per_rung), identity,
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
     )
 end
 
 function measure!(
-        tb::TemperingBatch, observables_per_temp::AbstractVector{<:NamedTuple};
+        tb::TemperingBatch, observables_per_rung::AbstractVector{<:NamedTuple};
         steps::Integer, every::Integer = 10, swap_every::Integer = 10,
         executor::AbstractExecutor = KernelEx(HostLoop()),
     )
-    return measure!(tb, map(values, observables_per_temp); steps, every, swap_every, executor)
+    return measure!(tb, map(values, observables_per_rung); steps, every, swap_every, executor)
 end

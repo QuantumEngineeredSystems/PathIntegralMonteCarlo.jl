@@ -1782,6 +1782,9 @@ function pair_action_virial_parameter_derivative(U::HardRodInteraction, rr, rr�
     return -((h - 2U.a) / E + U.a * (E + 1) * h^2 / (σ * E^2)) / (2τ * σ)
 end
 
+# Zero-size tag for unchecked device-side reconstruction of validated structs in `Chains` (`rung_at`).
+struct Unchecked end
+
 """
     ScaledInteraction(interaction, scale)
 
@@ -1804,6 +1807,7 @@ pair propagators, intermediate rungs `0 < scale < 1` sample the power-tempered p
 struct ScaledInteraction{U <: AbstractInteraction} <: AbstractInteraction
     interaction::U
     scale::Float64
+    ScaledInteraction(::Unchecked, interaction::U, scale::Float64) where {U <: AbstractInteraction} = new{U}(interaction, scale)
     function ScaledInteraction(interaction::U, scale::Real) where {U <: AbstractInteraction}
         0 <= scale < Inf || throw(ArgumentError("scale must be non-negative and finite, got $scale"))
         return new{U}(interaction, Float64(scale))
