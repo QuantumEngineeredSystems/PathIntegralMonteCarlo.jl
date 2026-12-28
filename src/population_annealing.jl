@@ -213,7 +213,7 @@ function anneal_chains!(
         s_new = with_temperature(r.systems[c], β_final, τ_final)
         copy_system!(s_new, chain(h, c))
         r.systems[c] = s_new
-        foreach(copy_move!, r.moves[c], chain_moves(h, c))
+        copy_moves!(r.moves[c], chain_moves(h, c))
     end
     return AnnealingResult(sched, log_Z_ratio, -log_Z_ratio, stage_log_Q, rho_s, rho_t)
 end

@@ -224,21 +224,21 @@ function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
 end
 
 # Extract the Displace step size from a moves tuple, or a sensible default if none is present.
+initial_cb_step(::Tuple{}, s::System, nc::Int) = min(s.L / (2.0 * nc), sqrt(2.0 * s.λ * s.β))
 function initial_cb_step(moves::Tuple, s::System, nc::Int)
-    for m in moves
-        m isa Displace && return m.step[]
-    end
-    return min(s.L / (2.0 * nc), sqrt(2.0 * s.λ * s.β))
+    m = first(moves)
+    m isa Displace && return m.step[]
+    return initial_cb_step(Base.tail(moves), s, nc)
 end
 
+writeback_cb_step!(::Tuple{}, ::Float64) = nothing
 function writeback_cb_step!(moves::Tuple, step::Float64)
-    for m in moves
-        if m isa Displace
-            m.step[] = step
-            return nothing
-        end
+    m = first(moves)
+    if m isa Displace
+        m.step[] = step
+        return nothing
     end
-    return nothing
+    return writeback_cb_step!(Base.tail(moves), step)
 end
 
 is_checkerboard_parallel(::Any, ::AbstractAction) = false
@@ -2011,8 +2011,13 @@ function cb_record_attempts!(moves::Tuple, cb::CheckerboardState, c::Int)
         worldline = cb_count_sum(cb.counts, 2, c),
         permute = cb_count_sum(cb.counts, 3, c),
     )
-    foreach(m -> cb_record_attempts!(m, counts), moves)
+    cb_record_attempts!(moves, counts)
     return nothing
+end
+cb_record_attempts!(::Tuple{}, ::NamedTuple) = nothing
+function cb_record_attempts!(moves::Tuple, counts::NamedTuple)
+    cb_record_attempts!(first(moves), counts)
+    return cb_record_attempts!(Base.tail(moves), counts)
 end
 cb_record_attempts!(m::Reshape, counts::NamedTuple) = add_attempts!(m.stats, counts.bead...)
 cb_record_attempts!(m::Displace, counts::NamedTuple) = add_attempts!(m.stats, counts.worldline...)
