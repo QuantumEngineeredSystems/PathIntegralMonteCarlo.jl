@@ -70,11 +70,11 @@ const INTERACTIONS = (
     ),
     (
         name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce),
-        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 60, ny = 40, lmax = 10, R = 12.0)), ring = (; L = 9.0, λ = 6.0596, n = 24),
+        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 60, ny = 40, lmax = 10, R = 12.0)), ring = (; L = 9.0, λ = 6.0596, n = 192),
     ),
     (
         name = "PrimitivePairInteraction (Tabulated)", U = PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce),
-        trap = (; dim = 1, k = 1.0, λ = 0.5, ref = (; n = 121, X = 8.0)), ring = (; L = 6.0, λ = 0.5, n = 24),
+        trap = (; dim = 1, k = 1.0, λ = 0.5, ref = (; n = 121, X = 8.0)), ring = (; L = 6.0, λ = 0.5, n = 96),
     ),
     (
         name = "InteractionSum (contact + tabulated)",
@@ -83,11 +83,11 @@ const INTERACTIONS = (
     ),
     (
         name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 16, nangle = 8, nsquare = 2, cutoff = CutoffMode.ShiftedForce),
-        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 36, ny = 24, lmax = 10, R = 12.0)), ring = (; L = 15.0, λ = 6.0596, n = 24),
+        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 36, ny = 24, lmax = 10, R = 12.0)), ring = (; L = 15.0, λ = 6.0596, n = 200),
     ),
     (
         name = "PairPotentialInteraction (HardCore)", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 60, nangle = 24),
-        trap = (; dim = 3, k = 1.0, λ = 0.5, ref = (; n = 60, ny = 40, lmax = 10)), ring = (; L = 6.0, λ = 0.5, n = 24),
+        trap = (; dim = 3, k = 1.0, λ = 0.5, ref = (; n = 60, ny = 40, lmax = 10)), ring = (; L = 6.0, λ = 0.5, n = 192),
     ),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),

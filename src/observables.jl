@@ -2823,7 +2823,7 @@ Density imaginary-time correlation function (ITCF) F(q, t) = ⟨ρ(q, t) ρ(-q, 
 closed configuration (Z sector), with Fourier density modes ρ_j(q) = Σ_{p=1}^N e^{-i q·r_{p,j}},
 for the reciprocal-lattice wavevectors q = 2πn/L of the box and imaginary-time lags
 t = kτ for k = 0, 1, …, ⌊M/2⌋ (using time-translation and time-reversal symmetry
-F(q, t) = F(q, β - t); docs/derivations.md §30).
+F(q, t) = F(q, β - t); docs/derivations.md §31).
 
 With `momenta` = [`MomentumShells`](@ref)(), the default, F(q, t) is averaged over each shell
 of equal |n| of the ball |n| ≤ `nmax`; with [`MomentumGrid`](@ref)() it is resolved at every

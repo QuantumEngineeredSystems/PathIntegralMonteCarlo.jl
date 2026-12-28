@@ -6,7 +6,7 @@
 # two bosons and of two distinguishable particles, so the grand-canonical reference is the sum
 # over the sectors, `grand_canonical_moments` of references.jl; the including file loads
 # references.jl (`richardson`, `grand_canonical_moments`), and transfer_matrix.jl for the ring
-# (`grid_axis`, `link_sum`, `ring_separation`).
+# (`grid_axis`, `ring_separation`).
 #
 # Two particles in V = k|x|²/2 with the kinetic scale λ separate into the centre of mass
 # X = (x₁ + x₂)/2, in V = k X² with the link of diffusion λ/2, and the relative coordinate
@@ -269,42 +269,81 @@ function swave_transfer_levels(U, τ; dim, a, R, n, ny)
     return richardson(levels(2n), levels(n))
 end
 
-# Two particles on a ring of length `L` without an external potential: the pair is one point
-# (x₁, x₂) of a two-dimensional torus on `n` points per coordinate, and a link carries
-# ρ_T(x₁, y₁) ρ_T(x₂, y₂) e^{u} with ρ_T the free link summed over the periodic images
-# (`link_sum` of transfer_matrix.jl) and u = `pair_action` of the arguments of `link_geometry`
-# for the four ends, for each term of a sum its own. A pair potential that is not an exact propagator under `TakahashiImada` or
-# `Chin` enters through its slice term c U + d τ²λ 2g²r² instead (F₁ = -F₂ = g r).
+# Two particles on a ring of length `L` without an external potential: the pair separates into
+# the centre of mass R = (x₁ + x₂)/2 (diffusion λ/2) and the relative coordinate r = x₁ - x₂
+# on [-L/2, L/2) (diffusion 2λ). Because the integer winding parity of m₁ + m₂ matches that of
+# m₁ - m₂, the trace splits into periodic (even winding) and anti-periodic (odd winding)
+# relative-coordinate transfer matrices W_even, W_odd on `n` points, weighted by the exact
+# centre-of-mass sums C_even and C_odd; boson exchange (x₁ ↔ x₂) is r → -r (index n + 1 - i).
+# Each link term is evaluated with its own convention (joint relative image for an exact
+# propagator, minimum-image ends for a primitive pair potential); slice terms under
+# `TakahashiImada` or `Chin` enter through c U + d τ²λ 2g²r² (F₁ = -F₂ = g r).
 function ring_chain(U, action, λ, τ, M, L, n)
     x = grid_axis(L, n)
-    K = link_sum(X -> 1.0, L, λ, τ, n)
+    h = L / n
     linked = link_based(U, action)
-    W = zeros(n^2, n^2)
-    a, a′, b, b′, δ = ([0.0] for _ in 1:5)
-    for i2 in 1:n, i1 in 1:n, j2 in 1:n, j1 in 1:n
-        w = K[i1, j1] * K[i2, j2]
-        if linked
-            a[1], a′[1], b[1], b′[1] = x[i1], x[j1], x[i2], x[j2]
-            # each term with the link geometry it has on its own: the joint reading of an exact propagator, the
-            # minimum images of a pair potential
-            w *= exp(sum(t -> pair_action(t, link_geometry(t, a, a′, b, b′, δ, L)..., τ, λ), link_terms(U, action); init = 0.0))
+    terms = linked ? link_terms(U, action) : ()
+    reach = max(2, ceil(Int, 0.5 + sqrt(2800 * (2λ) * τ) / L))
+    pref = h / sqrt(4π * (2λ) * τ)
+    W_even = zeros(n, n)
+    W_odd = zeros(n, n)
+    for j in 1:n, i in 1:n
+        r, r′ = x[i], x[j]
+        rr, rr′ = r^2, r′^2
+        Δmin = ring_separation(r′ - r, L)
+        dd_min = Δmin^2
+        we = 0.0
+        wo = 0.0
+        for m in (-reach):reach
+            D = r′ - r + m * L
+            g = pref * exp(-D^2 / (4 * (2λ) * τ))
+            if linked
+                u = 0.0
+                for t in terms
+                    if is_exact_propagator(t)
+                        if m == 0
+                            u += pair_action(t, rr, rr′, D^2, τ, λ)
+                        elseif rr <= rr′
+                            u += pair_action(t, rr, (r + D)^2, D^2, τ, λ)
+                        else
+                            u += pair_action(t, (r′ - D)^2, rr′, D^2, τ, λ)
+                        end
+                    else
+                        u += pair_action(t, rr, rr′, dd_min, τ, λ)
+                    end
+                end
+                g *= exp(u)
+            end
+            we += g
+            wo += iseven(m) ? g : -g
         end
-        W[i1 + (i2 - 1) * n, j1 + (j2 - 1) * n] = w
+        W_even[i, j] = we
+        W_odd[i, j] = wo
     end
     function slice(j)
-        s = zeros(n^2)
+        s = zeros(n)
         if !isempty(slice_terms(U, action))
             c, d = slice_coefficients(action, j)
-            for i2 in 1:n, i1 in 1:n
-                rr = ring_separation(x[i1] - x[i2], L)^2
-                s[i1 + (i2 - 1) * n] = c * slice_potential(U, action, rr, τ, λ) + d * τ^2 * λ * 2 * slice_gradient(U, action, rr)^2 * rr
+            for i in 1:n
+                rr = x[i]^2
+                s[i] = c * slice_potential(U, action, rr, τ, λ) + d * τ^2 * λ * 2 * slice_gradient(U, action, rr)^2 * rr
             end
         end
         return exp.(-τ .* s)
     end
-    P = foldl(*, (slice(j) .* W for j in 1:M))
-    swap = [i2 + (i1 - 1) * n for i2 in 1:n for i1 in 1:n]        # index of (x₂, x₁)
-    return (; closed = tr(P), exchanged = sum(P[swap[p], p] for p in 1:(n^2)), one = log(tr(K^M)))
+    Pe = foldl(*, (slice(j) .* W_even for j in 1:M))
+    Po = foldl(*, (slice(j) .* W_odd for j in 1:M))
+    tr_e = tr(Pe)
+    tr_o = tr(Po)
+    ex_e = sum(Pe[n + 1 - i, i] for i in 1:n)
+    ex_o = sum(Po[n + 1 - i, i] for i in 1:n)
+    β = M * τ
+    nmax_cm = max(10, ceil(Int, sqrt(40 * L^2 / (2π^2 * β * λ))))
+    C_even = 1.0 + 2 * sum(exp(-2π^2 * β * λ * (2m)^2 / L^2) for m in 1:nmax_cm)
+    C_odd = 2 * sum(exp(-2π^2 * β * λ * (2m - 1)^2 / L^2) for m in 1:nmax_cm)
+    nmax_1 = max(10, ceil(Int, sqrt(40 * L^2 / (4π^2 * β * λ))))
+    Z1 = 1.0 + 2 * sum(exp(-4π^2 * β * λ * m^2 / L^2) for m in 1:nmax_1)
+    return (; closed = C_even * tr_e + C_odd * tr_o, exchanged = C_even * ex_e + C_odd * ex_o, one = log(Z1))
 end
 
 """
@@ -312,7 +351,7 @@ end
 
 The quantities of [`pair_reference`](@ref) for two particles on a ring of length `L` without an
 external potential, for the pair action of the interaction `prepare(τ)` and the action
-`action`, from the transfer matrix of the pair on `n` and `3n/2` points per coordinate
+`action`, from the factored relative-coordinate transfer matrices on `n` and `3n/2` points
 (`ring_chain`), extrapolated in h² (`n` even). The pair action of the minimum image has a cusp
 at r = L/2 and the exact propagators a kink at contact, so the grid sums converge as h².
 """

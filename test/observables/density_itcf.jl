@@ -1,5 +1,5 @@
-# Density imaginary-time correlation function F(q, kτ) (DensityITCF, ADR 0113,
-# docs/derivations.md §30): contract, zero-allocation observe!, exact finite-M validation
+# Density imaginary-time correlation function F(q, kτ) (DensityITCF, ADR 0113, ADR 0155,
+# docs/derivations.md §31): contract, zero-allocation observe!, exact finite-M validation
 # against analytical formulas for 1D/2D/3D free Boltzmannons, canonical ideal bosons,
 # grand-canonical ideal bosons (MomentumShells and MomentumGrid), f-sum rule, state I/O,
 # and HostLoop vs ThreadedEx agreement on interacting 2D ContactInteraction bosons.
@@ -347,19 +347,44 @@ end
     max_z = maximum(abs(res.mean[i, j] - exact[i, j]) / res.error[i, j] for i in 2:size(exact, 1), j in 2:size(exact, 2))
     @test max_z < 3.5
 
-    # 2. Exact finite-M MC check with coupled pair forces (2 bosons on a 1D ring with smooth finite-range pair)
+    # 2. Exact single-configuration and finite-M MC check with coupled pair forces
+    # (2 bosons on a 1D ring with smooth finite-range pair potential)
     r_tab = collect(range(0.0, 1.5; length = 40))
-    U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.0 .* r_tab .^ 2)); rmax = 1.4, cutoff = CutoffMode.ShiftedForce)
-    M2, β2, α2 = 6, 1.0, 0.4
+    U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 3.5 .* exp.(-2.0 .* r_tab .^ 2)); rmax = 1.4, cutoff = CutoffMode.ShiftedForce)
+    M2, β2, α2 = 6, 1.5, 0.4
+    τ2 = β2 / M2
+    Up = PathIntegralMonteCarlo.prepare_interaction(U_tab, 1, τ2, λ, L)
     s2 = System(NoPotential(), U_tab; N = 2, M = M2, β = β2, L, λ, dim = 1, action = Chin(; α = α2), seed = 5002)
-    r2 = Replicas(s2, (Displace(0.8), Reshape(3), Permute(3)); count = 8)
+    moves2 = (Displace(0.8), Reshape(3), Permute(3))
+    thermalise!(s2, moves2; steps = 2_000)
+    F2_one = DensityITCF(s2; nmax = 1)
+    PathIntegralMonteCarlo.observe!(F2_one, s2)
+    PathIntegralMonteCarlo.observe!(F2_one, s2)
+    R2 = positions(s2)
+    q1 = 2π / L
+    sh2 = τ2^2 * λ / 3
+    rho2_one = Vector{ComplexF64}(undef, M2)
+    for j in 1:M2
+        x1, x2 = R2[1, j, 1], R2[1, j, 2]
+        if isodd(j)
+            rho2_one[j] = cis(-q1 * x1) + cis(-q1 * x2)
+        else
+            Δ = x1 - x2
+            Δ -= L * round(Δ / L)
+            g = PathIntegralMonteCarlo.pair_gradient(Up, Δ^2)
+            rho2_one[j] = cis(-q1 * (x1 + sh2 * g * Δ)) + cis(-q1 * (x2 - sh2 * g * Δ))
+        end
+    end
+    F2_expected = [sum(real(rho2_one[j] * conj(rho2_one[mod1(j + k, M2)])) for j in 1:M2) / (2 * M2) for k in 0:(M2 ÷ 2)]
+    @test distribution(F2_one).mean[2, :] ≈ F2_expected atol = 1.0e-12
+
+    r2 = Replicas(s2, moves2; count = 8)
     thermalise!(r2; steps = 3_000)
     F2 = DensityITCF(s2; nmax = 1)
     measure!(r2, (F2,); steps = 20_000, every = 10)
     res2 = distribution(F2)
     # Exact 2-boson Chin transfer matrix on n = 16 grid (with coupled forces)
     n2 = 16
-    τ2 = β2 / M2
     x2 = [((i - 0.5) / n2 - 0.5) * L for i in 1:n2]
     h2 = L / n2
     reach2 = ceil(Int, 0.5 + sqrt(2800 * λ * τ2) / L)
@@ -369,7 +394,6 @@ end
         K1[i, j] += exp(-Δ^2 / (4λ * τ2)) / sqrt(4π * λ * τ2) * h2
     end
     K2 = kron(K1, K1)
-    Up = PathIntegralMonteCarlo.prepare_interaction(U_tab, 1, τ2, λ, L)
     V2 = zeros(n2^2)
     F1_2 = zeros(n2^2)
     F2_2 = zeros(n2^2)
@@ -395,8 +419,6 @@ end
     swap2 = [i2 + (i1 - 1) * n2 for i2 in 1:n2 for i1 in 1:n2]
     G2 = (T_o2 * T_e2)^(M2 ÷ 2)
     Z2 = sum(diag(G2)) + sum(G2[swap2[p], p] for p in 1:(n2^2))
-    q1 = 2π / L
-    sh2 = τ2^2 * λ / 3
     ro2 = cis.(-q1 .* x1v) .+ cis.(-q1 .* x2v)
     re2 = cis.(-q1 .* (x1v .+ sh2 .* F1_2)) .+ cis.(-q1 .* (x2v .+ sh2 .* F2_2))
     rhos2 = [isodd(j) ? ro2 : re2 for j in 1:M2]
