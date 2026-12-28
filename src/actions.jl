@@ -86,10 +86,12 @@ an anisotropic interaction provides the vector gradient instead, as for [`Takaha
 
 All moves (canonical, worm and grand-canonical) and all observables are defined under `Chin`.
 [`VirialEnergy`](@ref) needs [`hessian!`](@ref PathIntegralMonteCarlo.hessian!) (and
-[`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian) for a primitive pair potential). Position
-observables ([`Density`](@ref), [`PairDistance`](@ref), [`RotationalSuperfluidFraction`](@ref),
-[`StructureFactor`](@ref) and the local profile of [`WindingSuperfluidFraction`](@ref)) weight
-slice `j` by c_j and read every bead at x_p + (2 d_j / c_j) τ²λ F_p.
+[`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian) for a primitive pair potential). Position observables ([`Density`](@ref), [`PairDistance`](@ref),
+[`RotationalSuperfluidFraction`](@ref), [`StructureFactor`](@ref) and the local profile of
+[`WindingSuperfluidFraction`](@ref)) weight slice `j` by c_j and read every bead at
+x_p + (2 d_j / c_j) τ²λ F_p. [`DensityITCF`](@ref) reads odd slices unshifted and even slices
+at x_p + (τ²λ/3) F_p with uniform slice weights, which is fourth order at every lag for all α
+(docs/derivations.md §31).
 """
 struct Chin <: AbstractAction
     α::Float64

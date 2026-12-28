@@ -181,6 +181,41 @@ SHARD == 1 && @testset "inference, TemperingBatch" begin
     @test_call target_modules = (PathIntegralMonteCarlo,) swap_rates(tb)
     @test_opt target_modules = (PathIntegralMonteCarlo,) round_trips(tb)
     @test_call target_modules = (PathIntegralMonteCarlo,) round_trips(tb)
+
+    # General-coordinate TemperingBatch: per-τ contact tables, ScaledInteraction, OpticalLattice, GrandCanonical μ
+    build_contact(β, seed) = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 16); N = 2, M = 6, β, L = 16.0, seed, initial_extent = 2.0)
+    tb_c = TemperingBatch(build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.8, 1.2]; ladders = 2, seed = 2)
+    obs_c = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_c, k)),) for k in 1:2]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) TemperingBatch(build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.8, 1.2]; ladders = 2, seed = 2)
+    @test_call target_modules = (PathIntegralMonteCarlo,) TemperingBatch(build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.8, 1.2]; ladders = 2, seed = 2)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_c; steps = 10, swap_every = 5, executor = ex)
+    @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_c; steps = 10, swap_every = 5, executor = ex)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(tb_c, obs_c; steps = 10, every = 5, swap_every = 5, executor = ex)
+    @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tb_c, obs_c; steps = 10, every = 5, swap_every = 5, executor = ex)
+
+    angles = lattice_angles(1)
+    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), ScaledInteraction(HarmonicInteraction(1.0), 0.5); N = 2, M = 6, β = 1.0, L = 8.0, seed)
+    tb_l = TemperingBatch(build_lat, canonical_moves(build_lat(1.0, Int128(1))), [0.5, 1.5, 3.0]; ladders = 2, seed = 3)
+    obs_l = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_l, k)),) for k in 1:3]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_l; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_l; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(tb_l, obs_l; steps = 10, every = 5, swap_every = 5, executor = ex)
+    @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tb_l, obs_l; steps = 10, every = 5, swap_every = 5, executor = ex)
+
+    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
+    tb_mu = TemperingBatch(build_mu, wm, [0.3, 1.0]; ladders = 2, seed = 4)
+    obs_mu = [
+        (
+            ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
+        ) for k in 1:2
+    ]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_mu; steps = 10, swap_every = 5, executor = ex)
+    @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_mu; steps = 10, swap_every = 5, executor = ex)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(tb_mu, obs_mu; steps = 10, every = 5, swap_every = 5, executor = ex)
+    @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tb_mu, obs_mu; steps = 10, every = 5, swap_every = 5, executor = ex)
 end
 
 SHARD == 1 && @testset "inference: MultiTryDisplace" begin

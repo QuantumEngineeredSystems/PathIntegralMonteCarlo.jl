@@ -164,6 +164,9 @@ is_anisotropic(::EwaldCoulomb) = true
 has_vector_gradient(::EwaldCoulomb) = true
 has_vector_gradient_parameter_derivative(::EwaldCoulomb) = true
 has_vector_hessian(::EwaldCoulomb) = true
+has_cell_scaling(::EwaldCoulomb) = true
+cell_scaling_degree(::EwaldCoulomb) = -1.0
+repulsion_order(::EwaldCoulomb) = 1.0
 has_parameter_derivative(::EwaldCoulomb) = true
 has_linear_parameter_derivative(::EwaldCoulomb) = true
 @inline derivative_interaction(U::EwaldCoulomb) = (U, inv(U.g))
@@ -504,6 +507,9 @@ has_vector_gradient(U::EwaldDipolar) = U.rcore == 0.0
 has_vector_gradient_parameter_derivative(::EwaldDipolar) = true
 # the force of a hard core jumps at its radius, where the tensor has a delta of the surface
 has_vector_hessian(U::EwaldDipolar) = U.rcore == 0.0
+has_cell_scaling(U::EwaldDipolar) = U.rcore == 0.0
+cell_scaling_degree(::EwaldDipolar) = -3.0
+attraction_order(U::EwaldDipolar) = U.rcore == 0.0 ? 3.0 : 0.0
 has_unbounded_attraction(U::EwaldDipolar) = U.rcore == 0.0
 has_parameter_derivative(::EwaldDipolar) = true
 has_linear_parameter_derivative(::EwaldDipolar) = true

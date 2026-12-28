@@ -84,14 +84,16 @@ struct ForwardedLiebLiniger <: PathIntegralMonteCarlo.AbstractInteraction
 end
 ForwardedLiebLiniger(g::Real) = ForwardedLiebLiniger(LiebLinigerInteraction(g))
 for f in (
-        :pair_action, :pair_action_derivative, :pair_action_virial, :pair_action_gradients, :pair_action_parameter_derivative,
-        :pair_action_mixed_derivative, :pair_action_derivative_and_gradients_parameter_derivative,
+        :pair_action, :pair_action_derivative, :pair_action_second_derivative, :pair_action_virial, :pair_action_gradients,
+        :pair_action_parameter_derivative, :pair_action_mixed_derivative, :pair_action_virial_parameter_derivative,
+        :pair_action_derivative_and_gradients_parameter_derivative,
     )
     @eval PathIntegralMonteCarlo.$f(W::ForwardedLiebLiniger, rr, rr′, dd, τ, λ) = PathIntegralMonteCarlo.$f(W.U, rr, rr′, dd, τ, λ)
 end
 for f in (
-        :is_exact_propagator, :has_virial, :has_pair_action_virial, :has_pair_action_gradients, :has_parameter_derivative,
-        :has_pair_action_mixed_derivative, :has_pair_action_gradients_parameter_derivative, :interaction_range,
+        :is_exact_propagator, :has_pair_action_second_derivative, :has_virial, :has_pair_action_virial,
+        :has_pair_action_gradients, :has_parameter_derivative, :has_pair_action_mixed_derivative,
+        :has_pair_virial_parameter_derivative, :has_pair_action_gradients_parameter_derivative, :interaction_range,
     )
     @eval PathIntegralMonteCarlo.$f(W::ForwardedLiebLiniger) = PathIntegralMonteCarlo.$f(W.U)
 end
@@ -112,8 +114,10 @@ const MATRIX_INTERACTIONS = (
     (name = "InverseSquareInteraction (3D)", U = InverseSquareInteraction(1.0), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "PrimitivePairInteraction (Aziz)", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
+    (name = "PrimitivePairInteraction (Tabulated)", U = PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf),
     (name = "InteractionSum (contact + tabulated)", U = contact_tabulated_sum(), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(contact_tabulated_sum(), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf),
     (name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
+    (name = "PairPotentialInteraction (HardCore)", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.Hard), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.Hard), θ), θ0 = 1.0, offset = 0.65, reach = 2.6, contact = 0.68, core = 0.5),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
@@ -158,7 +162,10 @@ const REFUSALS = (
     ("PairPotentialPropagator was tabulated for", "physical: log_weight_ratio at another τ needs the pair propagator at that τ, which the table of the system does not hold (log_weight prepares it)"),
     ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
-    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for", "LiebLinigerInteraction (user type)", "debt: a user type cannot declare the parameter derivative of the link virial, whose trait and function are internal (#423)"),
+    ("the pressure estimator needs the canonical ensemble", "physical: N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined"),
+    ("the specific heat needs the canonical ensemble", "physical: N fluctuates in the grand-canonical ensemble, where the fixed-N heat capacity is not defined"),
+    ("the pressure estimator needs a box without an external potential", "physical: the volume derivative at fixed external potential is not the pressure"),
+    ("the pressure estimator is not supported for anisotropic interaction", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("Primitive has no force term", "physical: the attraction of coreless dipoles is not integrable at coincidence without the force term (docs/derivations.md §17)"),
@@ -172,9 +179,9 @@ const REFUSALS = (
 const DERIVATIVE_GROUPS = (
     a = ("NoInteraction", "ContactInteraction"),
     b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction", "InteractionSum (contact + tabulated)"),
-    c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)"),
+    c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
     d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction", "LiebLinigerInteraction (user type)", "InteractionSum (Ewald Coulomb + harmonic)"),
-    e = ("HarmonicInteraction",),
+    e = ("HarmonicInteraction", "PrimitivePairInteraction (Tabulated)"),
 )
 in_group(name) = name in getfield(DERIVATIVE_GROUPS, DERIVATIVE_GROUP)
 
@@ -549,7 +556,7 @@ cell_ensemble(spec, pot, ensemble) = ensemble isa GrandCanonical && pot.trap && 
 
 function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true, L = box_side(spec, pot), centroid_only = false)
     ensemble = cell_ensemble(spec, pot, ensemble)
-    set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical)
+    set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical, action)
     s, moves = try
         arrange(spec, pot, action, ensemble, L)
     catch err
@@ -676,10 +683,7 @@ refusal_reason(cell, outcome) = for entry in REFUSALS
 end
 
 # The interactions of the composition matrix that this file has no row for, each with the issue that owns the row.
-const NOT_IN_ORACLE = (
-    ("PrimitivePairInteraction (Tabulated)", 378),
-    ("PairPotentialInteraction (HardCore)", 378),
-)
+const NOT_IN_ORACLE = ()
 
 # The cells whose system is refused at construction carry no value to compare and are not cells of the design (rows of
 # `REFUSALS`): the dipolar interaction with a core under the fourth-order actions, whose force jumps at the core, and

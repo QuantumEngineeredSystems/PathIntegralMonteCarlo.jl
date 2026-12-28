@@ -811,6 +811,12 @@ struct SystemFacts
     centroid_virial_gradient::Bool  # every term has the gradient of the centroid virial
     pair_cutoff::Float64            # the largest cutoff of the terms
     virial_boundary_jump::Float64   # the largest weighted jump of a pair table at its outer cutoff
+    box_moving_core_bounded::Bool   # no hard core moves with box scaling L → sL above MOVING_CORE_LIMIT
+    cell_scaling::Bool              # every anisotropic term has known homogeneous scaling in (r, L)
+    pair_action_scaling::Bool       # every exact propagator term has pair_action_gradients or pair_action_virial
+    pressure_potential_gradient::Bool  # every isotropic pair-potential term has pair_gradient
+    pressure_force_hessian::Bool    # every isotropic pair-potential term has pair_hessian (for coupled-force Pressure)
+    pair_action_second_derivative::Bool # every term supports SpecificHeat (∂²_τ u for exact, linear in τ for primitive)
     # The derivative facts of the parameters of the interaction, one bit each (`term_facts`): bit 0 for
     # Parameter.Interaction, bit k for Parameter.InteractionTerm(k), read with `selected`.
     interaction_terms::Int          # the number of terms, 1 for an interaction that is not a sum
@@ -825,7 +831,6 @@ struct SystemFacts
     event_chain::Bool               # event_chain_supported by every term
     action_type::DataType
     primitive::Bool
-    alternating_slices::Bool        # Chin: slice weights that alternate along the worldline
     coupled_forces::Bool            # a fourth-order action and some term that is a pair potential
 end
 
@@ -847,6 +852,12 @@ function SystemFacts(
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
+        box_moving_core_ratio(U) <= MOVING_CORE_LIMIT,
+        term_all(t -> !is_anisotropic(t) || has_cell_scaling(t), interaction_terms(U)),
+        term_all(t -> !is_exact_propagator(t) || !interacting(t) || has_pair_action_gradients(t) || has_pair_action_virial(t), interaction_terms(U)),
+        term_all(t -> is_exact_propagator(t) || is_anisotropic(t) || has_gradient(t), interaction_terms(U)),
+        term_all(t -> is_exact_propagator(t) || is_anisotropic(t) || has_hessian(t), interaction_terms(U)),
+        term_all(t -> !is_exact_propagator(t) || !interacting(t) || has_pair_action_second_derivative(t), interaction_terms(U)),
         length(interaction_terms(U)), term_facts(has_parameter_derivative, U),
         term_facts(t -> !is_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),
         term_facts(has_pair_action_mixed_derivative, U), term_facts(has_pair_virial_parameter_derivative, U),
@@ -854,7 +865,7 @@ function SystemFacts(
         term_facts(t -> moving_core_ratio(t) <= MOVING_CORE_LIMIT, U),
         event_chain_supported(V),
         event_chain_supported(U),
-        typeof(A), A isa Primitive, A isa Chin, coupled_forces(A, U),
+        typeof(A), A isa Primitive, coupled_forces(A, U),
     )
 end
 
@@ -2858,10 +2869,42 @@ end
 
 present_links(s::System) = nparticles(s) * s.M - worm_gap(s)
 
+# Scalar-only equality for GPU-safe `same_potential` / `same_interaction`: avoids `===` on
+# large isbits structs (such as GPU-adapted array-backed propagators and sums), which LLVM
+# lowers to a runtime `memcmp` call forbidden on SPIR-V.
+@inline same_model(a::T, b::T) where {T <: ContactPropagator} =
+    a.source != UInt64(0) && a.source == b.source && a.virial_jump == b.virial_jump && same_model(a.grid, b.grid)
+@inline same_model(a::T, b::T) where {T <: PairPotentialPropagator} =
+    a.source != UInt64(0) && a.dim == b.dim && a.rmax == b.rmax && a.source == b.source &&
+    a.virial_jump == b.virial_jump && same_model(a.grid, b.grid)
+@inline same_model(a::T, b::T) where {T <: TabulatedPairPotential} =
+    a.source != UInt64(0) && a.source == b.source && a.rmin == b.rmin && a.rmax == b.rmax && a.core == b.core
+@inline same_model(a::T, b::T) where {T <: OpticalLattice} =
+    a.source != UInt64(0) && a.depth == b.depth && a.nbeams == b.nbeams && a.paired == b.paired && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: StandingWaves} = a.source != UInt64(0) && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: EwaldCoulomb} =
+    a.source != UInt64(0) && a.g == b.g && a.L == b.L && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: EwaldDipolar} =
+    a.source != UInt64(0) && a.D == b.D && a.L == b.L && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: ScaledInteraction} =
+    a.scale == b.scale && same_model(a.interaction, b.interaction)
+@inline same_model(::T, ::T) where {T <: AbstractArray} = false
+@generated function same_model(a::T, b::T) where {T}
+    (T <: Number || T <: Enum || isprimitivetype(T)) && return :(a == b)
+    n = fieldcount(T)
+    n == 0 && return :(true)
+    expr = :(same_model(getfield(a, 1), getfield(b, 1)))
+    for i in 2:n
+        expr = :($expr && same_model(getfield(a, $i), getfield(b, $i)))
+    end
+    return expr
+end
+@inline same_model(::Any, ::Any) = false
+
 same_potential(s_a::System, s_b::System) =
-    s_a.τ == s_b.τ && s_a.potential == s_b.potential && s_a.action == s_b.action &&
+    s_a.τ == s_b.τ && same_model(s_a.potential, s_b.potential) && same_model(s_a.action, s_b.action) &&
     interaction_self_energy(s_a.interaction) == interaction_self_energy(s_b.interaction)
-same_interaction(s_a::System, s_b::System) = s_a.τ == s_b.τ && s_a.interaction == s_b.interaction
+same_interaction(s_a::System, s_b::System) = s_a.τ == s_b.τ && same_model(s_a.interaction, s_b.interaction)
 same_hamiltonian(s_a::System, s_b::System) = same_potential(s_a, s_b) && same_interaction(s_a, s_b)
 
 function kinetic_log_weight(s_cfg::System, τ::Float64)

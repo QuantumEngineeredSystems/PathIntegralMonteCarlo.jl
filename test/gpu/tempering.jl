@@ -3,7 +3,7 @@
 # agreement with HostLoop, positive swap rates and round trips, configuration invariants across
 # Primitive and TakahashiImada actions, and boundary ArgumentError checks.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants, pool!, BinningAccumulator
+using PathIntegralMonteCarlo: AbstractMove, ChainFirst, ChainLast, HostLoop, chain, nchains, check_invariants, pool!, prepare_interaction, BinningAccumulator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "4-temperature harmonic-pair ladder matches exact finite-M energies" begin
@@ -144,6 +144,10 @@ PathIntegralMonteCarlo.sample_count(o::BetaOffset) = length(o.acc)
     end
 end
 
+struct NonBatchableGpuMove <: AbstractMove
+    weight::Float64
+end
+
 @testset "boundary ArgumentError checks" begin
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
     moves = canonical_moves(s)
@@ -159,17 +163,17 @@ end
     # ladders < 1
     @test_throws ArgumentError TemperingBatch(s, moves, [0.5, 1.0]; ladders = 0)
     @test_throws ArgumentError TemperingBatch(s, moves, [0.5, 1.0]; ladders = -2)
-    # non-canonical ensemble
+    # grand-canonical system without OpenClose
     g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(0.0; capacity = 3), seed = 45)
     @test_throws ArgumentError TemperingBatch(g, (Displace(1.0),), [0.5, 1.0])
-    # unsupported (worm) moves
-    @test_throws ArgumentError TemperingBatch(s, (Displace(1.0), OpenClose(4)), [0.5, 1.0])
+    # non-batchable move
+    @test_throws ArgumentError TemperingBatch(s, (NonBatchableGpuMove(1.0),), [0.5, 1.0])
     # Chin action is supported
     s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β = 0.8, L = 16.0, action = Chin(), seed = 47)
     tb_chin = TemperingBatch(s_chin, canonical_moves(s_chin), [0.8, 1.2])
     thermalise!(tb_chin; steps = 20, swap_every = 5, executor = ex)
     @test all(c -> check_invariants(chain(tb_chin, c)), 1:nchains(tb_chin))
-    # tabulated propagator tied to a single τ
+    # tabulated propagator tied to a single τ in template form
     sc = System(NoPotential(), ContactInteraction(0.5; rmax = 1.0, ngrid = 16); N = 2, M = 6, β = 1.0, L = 4.0, seed = 46)
     @test_throws ArgumentError TemperingBatch(sc, canonical_moves(sc), [0.8, 1.2])
 
@@ -196,4 +200,62 @@ end
         @test check_invariants(chain(tb, c))
     end
     @test all(>(0.0), swap_rates(tb))
+end
+
+@testset "General-coordinate TemperingBatch: KernelAbstractions.CPU() matches HostLoop" begin
+    host_ex = KernelEx(HostLoop(); layout = ChainFirst())
+    ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
+
+    function check_ka_parity(build, moves, points, make_obs; seed, therm_steps = 200, meas_steps = 200)
+        tb_host = TemperingBatch(build, moves, points; ladders = 2, seed)
+        tb_ka = TemperingBatch(build, moves, points; ladders = 2, seed)
+        thermalise!(tb_host; steps = therm_steps, swap_every = 10, executor = host_ex)
+        thermalise!(tb_ka; steps = therm_steps, swap_every = 10, executor = ka_ex)
+        obs_host = [make_obs(chain(tb_host, k)) for k in eachindex(points)]
+        obs_ka = [make_obs(chain(tb_ka, k)) for k in eachindex(points)]
+        measure!(tb_host, obs_host; steps = meas_steps, every = 10, swap_every = 10, executor = host_ex)
+        measure!(tb_ka, obs_ka; steps = meas_steps, every = 10, swap_every = 10, executor = ka_ex)
+        @test swap_rates(tb_ka) == swap_rates(tb_host)
+        @test round_trips(tb_ka) == round_trips(tb_host)
+        @test all(>(0.0), swap_rates(tb_ka))
+        for k in eachindex(points)
+            for (oh, ok) in zip(obs_host[k], obs_ka[k])
+                @test sample_count(ok) == sample_count(oh)
+                @test isapprox(estimate(ok).mean, estimate(oh).mean; rtol = 1.0e-10, atol = 1.0e-12)
+            end
+        end
+        @test all(c -> check_invariants(chain(tb_ka, c)), 1:nchains(tb_ka))
+        return nothing
+    end
+
+    # (a) β ladder with per-τ ContactPropagator tables (including SpecificHeat and Pressure)
+    build_contact(β, seed) = System(
+        NoPotential(), ContactInteraction(1.0; rmax = 3.0, ngrid = 16);
+        N = 2, M = 6, β, L = 8.0, dim = 2, seed,
+    )
+    check_ka_parity(
+        build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.6, 1.0, 1.5],
+        s -> (ThermodynamicEnergy(s), SpecificHeat(s), Pressure(s));
+        seed = 101,
+    )
+
+    # (b) interaction-strength ladder with ScaledInteraction over an InteractionSum with a shared ContactPropagator
+    U_prep = prepare_interaction(ContactInteraction(1.0; rmax = 2.4, ngrid = 16), 2, 1.0 / 6, 0.5)
+    U_sum = InteractionSum(HarmonicInteraction(0.5), U_prep)
+    build_scaled(α, seed) = System(HarmonicTrap(1.0), ScaledInteraction(U_sum, α); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, seed, initial_extent = 2.0)
+    check_ka_parity(build_scaled, canonical_moves(build_scaled(0.5, Int128(1))), [0.0, 0.5, 1.0], s -> (ThermodynamicEnergy(s),); seed = 102)
+
+    # (c) external-potential-depth ladder with OpticalLattice
+    angles = lattice_angles(1)
+    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, L = 8.0, dim = 2, seed)
+    check_ka_parity(build_lat, canonical_moves(build_lat(2.0, Int128(1))), [0.0, 2.0, 4.0], s -> (ThermodynamicEnergy(s),); seed = 103)
+
+    # (d) grand-canonical μ ladder with worm moves and G-sector CondensateFraction
+    build_mu(μ, seed) = System(NoPotential(); N = 2, M = 6, β = 1.5, L = 4.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 6), seed)
+    wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
+    check_ka_parity(
+        build_mu, wm, [-1.2, -0.5, -0.15],
+        s -> (ThermodynamicEnergy(s), ParticleNumber(s), CondensateFraction(s, wm));
+        seed = 104, therm_steps = 400, meas_steps = 400,
+    )
 end

@@ -250,6 +250,36 @@ let
     ladder_points(tb), rejection_rates(tb), communication_barrier(tb), round_trip_rate(tb), PathIntegralMonteCarlo.predicted_round_trip_rate(tb), replica_round_trips(tb)
     exercise_ladder_state(tb, obs; swap_every = 10, every = 10, executor = KernelEx(HostLoop()))
 end
+# General-coordinate TemperingBatch: per-τ contact tables, interaction strength, potential depth, and grand-canonical μ.
+let
+    ex = KernelEx(HostLoop())
+    build_c(β, seed) = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 16); N = 2, M = 6, β, L = 16.0, seed, initial_extent = 2.0)
+    tb_c = TemperingBatch(build_c, (Displace(1.0), Reshape(3), Permute(3)), [0.6, 1.0, 1.5]; ladders = 2, seed = 23)
+    thermalise!(tb_c; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+    obs_c = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_c, k)),) for k in 1:3]
+    measure!(tb_c, obs_c; steps = 40, every = 10, swap_every = 10, executor = ex)
+    exercise_ladder_state(tb_c, obs_c; swap_every = 10, every = 10, executor = ex)
+
+    angles = lattice_angles(1)
+    build_l(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), ScaledInteraction(HarmonicInteraction(1.0), 0.5); N = 2, M = 6, β = 1.0, L = 8.0, seed)
+    tb_l = TemperingBatch(build_l, (Displace(0.5), Reshape(3), Permute(3)), [0.0, 2.0, 4.0]; ladders = 2, seed = 24)
+    thermalise!(tb_l; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+    obs_l = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_l, k)),) for k in 1:3]
+    measure!(tb_l, obs_l; steps = 40, every = 10, swap_every = 10, executor = ex)
+
+    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
+    tb_mu = TemperingBatch(build_mu, wm, [0.3, 1.0]; ladders = 2, seed = 25)
+    thermalise!(tb_mu; steps = 40, swap_every = 10, executor = ex)
+    obs_mu = [
+        (
+            ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
+        ) for k in 1:2
+    ]
+    measure!(tb_mu, obs_mu; steps = 40, every = 10, swap_every = 10, executor = ex)
+end
 for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
     s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, L = 16.0, seed = 12, initial_extent = 2.0)
     r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor)
@@ -453,7 +483,9 @@ for (specified, dim, U) in specified_cases
         PathIntegralMonteCarlo.interaction_self_energy(U)
     else
         pair_action(U, 0.5, 0.6, 0.02, 0.1, 0.5), pair_action_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+        PathIntegralMonteCarlo.has_pair_action_second_derivative(U) && PathIntegralMonteCarlo.pair_action_second_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     end
+    PathIntegralMonteCarlo.repulsion_order(U), PathIntegralMonteCarlo.attraction_order(U)
     if has_virial(U)
         has_pair_action_virial(U) ? pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5) : PathIntegralMonteCarlo.is_anisotropic(U) || pair_virial(U, 0.5)
     end
@@ -464,6 +496,8 @@ for (specified, dim, U) in specified_cases
     if PathIntegralMonteCarlo.has_parameter_derivative(U)
         PathIntegralMonteCarlo.pair_action_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
         PathIntegralMonteCarlo.has_pair_action_mixed_derivative(U) && PathIntegralMonteCarlo.pair_action_mixed_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+        PathIntegralMonteCarlo.has_pair_virial_parameter_derivative(U) && has_pair_action_virial(U) &&
+            PathIntegralMonteCarlo.pair_action_virial_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
         # the scale derivative of a scaled interaction is the inner gradient, which must exist
         (U isa ScaledInteraction && !has_gradient(U)) || PathIntegralMonteCarlo.pair_gradient_parameter_derivative(U, 0.5)
         PathIntegralMonteCarlo.interaction_self_energy_parameter_derivative(U)
