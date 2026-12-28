@@ -895,6 +895,7 @@ struct SectorCounter{C <: AbstractArray{Int}}
     counts::C  # 2 entries: (z_count, total_count)
 end
 SectorCounter() = SectorCounter(zeros(Int, 2))
+can_observe(::SectorCounter) = true
 observes(::SectorCounter, ::Sector.T) = true
 kernel_observable(::SectorCounter) = true
 fresh(::SectorCounter, ::Tuple) = SectorCounter()
@@ -910,7 +911,7 @@ function store_chains!(dst::SectorCounter, src::SectorCounter)
 end
 batched(o::SectorCounter, layout::ChainLayout, R::Int) = SectorCounter(batched(layout, zero(o.counts), R))
 @inline chain_observable(o::SectorCounter, layout::ChainLayout, c::Int) = SectorCounter(chain_view(layout, o.counts, c))
-function observe!(o::SectorCounter, s::System)
+function sample!(o::SectorCounter, s::System, ::Int)
     # bounds: counts has length 2 fixed by SectorCounter()
     @inbounds begin
         o.counts[1] += Int(sector(s) == Sector.Z)
