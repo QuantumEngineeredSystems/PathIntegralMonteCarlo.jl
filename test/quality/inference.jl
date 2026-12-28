@@ -205,7 +205,13 @@ SHARD == 1 && @testset "inference, TemperingBatch" begin
     build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 8), seed)
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     tb_mu = TemperingBatch(build_mu, wm, [0.3, 1.0]; ladders = 2, seed = 4)
-    obs_mu = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)), ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k))) for k in 1:2]
+    obs_mu = [
+        (
+            ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
+        ) for k in 1:2
+    ]
     @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_mu; steps = 10, swap_every = 5, executor = ex)
     @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_mu; steps = 10, swap_every = 5, executor = ex)
     @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(tb_mu, obs_mu; steps = 10, every = 5, swap_every = 5, executor = ex)

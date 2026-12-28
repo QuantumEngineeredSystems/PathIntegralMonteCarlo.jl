@@ -292,39 +292,49 @@ end
     @test all(c -> check_invariants(chain(tb_l, c)), 1:nchains(tb_l))
 end
 
-@testset "Grand-canonical μ ladder matches exact finite-M and host Tempering" begin
-    β, M, dim, cap = 1.0, 8, 2, 10
-    μs = [0.2, 1.0, 1.8]
-    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M, β, L = 16.0, dim, ensemble = GrandCanonical(μ; capacity = cap), seed)
-    moves = worm_moves(build_mu(1.0, Int128(1)))
+@testset "Grand-canonical μ ladder matches exact finite-M and host Tempering (Z and G sectors)" begin
+    β, M, L, dim, cap = 2.0, 6, 4.0, 2, 6
+    μs = [-1.5, -0.7, -0.15]
+    build_mu(μ, seed) = System(NoPotential(); N = 2, M, β, L, dim, ensemble = GrandCanonical(μ; capacity = cap), seed)
+    moves = worm_moves(build_mu(-0.7, Int128(1)))
     ex = KernelEx(HostLoop())
 
     tb = TemperingBatch(build_mu, moves, μs; ladders = 4, seed = 81)
-    thermalise!(tb; steps = 4_000, swap_every = 25, executor = ex)
-    obs_b = [(; E = ThermodynamicEnergy(chain(tb, i)), N = ParticleNumber(chain(tb, i))) for i in eachindex(μs)]
-    measure!(tb, obs_b; steps = 8_000, every = 10, swap_every = 25, executor = ex)
+    thermalise!(tb; steps = 4_000, swap_every = 2, executor = ex)
+    obs_b = [
+        (; E = ThermodynamicEnergy(chain(tb, i)), N = ParticleNumber(chain(tb, i)), cf = CondensateFraction(chain(tb, i), moves))
+            for i in eachindex(μs)
+    ]
+    measure!(tb, obs_b; steps = 10_000, every = 5, swap_every = 2, executor = ex)
 
-    t = Tempering(build_mu, moves, μs; seed = 82)
-    thermalise!(t; steps = 5_000, swap_every = 25, executor = SerialEx())
-    obs_h = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in eachindex(μs)]
-    measure!(t, obs_h; steps = 12_000, every = 10, swap_every = 25, executor = SerialEx())
+    moves_h = [worm_moves(build_mu(μ, Int128(1))) for μ in μs]
+    t = Tempering(build_mu, moves_h, μs; seed = 82)
+    thermalise!(t; steps = 5_000, swap_every = 2, executor = SerialEx())
+    obs_h = [
+        (; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i]), cf = CondensateFraction(t[i], moves_h[i]))
+            for i in eachindex(μs)
+    ]
+    measure!(t, obs_h; steps = 15_000, every = 5, swap_every = 2, executor = SerialEx())
 
-    τ = β / M
     Z, E_canon = ideal_boson_ladder(
-        m -> exp(dim * mode_lnz(periodic(m * M), τ, 1.0)),
-        m -> dim * m * mode_energy(periodic(m * M), τ, 1.0, m * M),
+        k -> free_cycle(k, β, L, 0.5).z^dim,
+        k -> dim * free_cycle(k, β, L, 0.5).energy,
         cap,
     )
     @test all(>(0.02), swap_rates(tb))
     @test round_trips(tb) > 0
     for (i, μ) in enumerate(μs)
-        exact = grand_canonical_moments(Z, E_canon, β, μ; V = 16.0^dim)
-        eb, nb = estimate(obs_b[i].E), estimate(obs_b[i].N)
-        eh, nh = estimate(obs_h[i].E), estimate(obs_h[i].N)
+        exact = grand_canonical_moments(Z, E_canon, β, μ; V = L^dim)
+        Ξ = sum(exp(β * μ * n) * Z[n + 1] for n in 0:cap)
+        exact_cf = sum(exp(β * μ * n) * sum(Z[n - k + 1] for k in 1:n) for n in 1:cap) / (Ξ * exact.N)
+        eb, nb, cfb = estimate(obs_b[i].E), estimate(obs_b[i].N), estimate(obs_b[i].cf)
+        eh, nh, cfh = estimate(obs_h[i].E), estimate(obs_h[i].N), estimate(obs_h[i].cf)
         @test abs(eb.mean - exact.energy) < 4 * max(eb.error, replica_error(obs_b[i].E))
         @test abs(nb.mean - exact.N) < 4 * max(nb.error, replica_error(obs_b[i].N))
+        @test abs(cfb.mean - exact_cf) < 4 * max(cfb.error, replica_error(obs_b[i].cf))
         @test abs(eb.mean - eh.mean) < 4 * hypot(max(eb.error, replica_error(obs_b[i].E)), eh.error)
         @test abs(nb.mean - nh.mean) < 4 * hypot(max(nb.error, replica_error(obs_b[i].N)), nh.error)
+        @test abs(cfb.mean - cfh.mean) < 4 * hypot(max(cfb.error, replica_error(obs_b[i].cf)), cfh.error)
     end
     @test all(c -> check_invariants(chain(tb, c)), 1:nchains(tb))
 end

@@ -51,7 +51,7 @@ interaction_terms(S::InteractionSum) = S.terms
 # stays a `ScaledInteraction`, whose parameter is α (`derivative_interaction`) and whose rungs of a tempering ladder
 # share the sum.
 interaction_terms(S::ScaledInteraction) =
-    summed(S.interaction) ? map(t -> ScaledInteraction(t, S.scale), interaction_terms(S.interaction)) : (S,)
+    summed(S.interaction) ? map(t -> ScaledInteraction(Unchecked(), t, S.scale), interaction_terms(S.interaction)) : (S,)
 
 # a term that is a sum, scaled or not, adds its terms, so that every term of a sum is a single interaction
 flatten_terms(::Tuple{}) = ()

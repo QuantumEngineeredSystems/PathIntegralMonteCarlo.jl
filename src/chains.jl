@@ -434,7 +434,7 @@ end
 @inline chain_entry(r::RungSlot, c::Int) = rung_at(r.data, mod1(c, r.K))
 
 function same_array_bits(a::AbstractArray, b::AbstractArray)
-    @inbounds for i in eachindex(a, b) # bounds: caller verified size(a) == size(b)
+    for i in eachindex(a, b)
         a[i] === b[i] || return false
     end
     return true

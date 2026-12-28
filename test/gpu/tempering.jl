@@ -235,9 +235,10 @@ end
     )
     check_ka_parity(build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.6, 1.0, 1.5], s -> (ThermodynamicEnergy(s),); seed = 101)
 
-    # (b) interaction-strength ladder with ScaledInteraction over a shared ContactPropagator
+    # (b) interaction-strength ladder with ScaledInteraction over an InteractionSum with a shared ContactPropagator
     U_prep = prepare_interaction(ContactInteraction(1.0; rmax = 2.4, ngrid = 16), 2, 1.0 / 6, 0.5)
-    build_scaled(α, seed) = System(HarmonicTrap(1.0), ScaledInteraction(U_prep, α); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, seed, initial_extent = 2.0)
+    U_sum = InteractionSum(HarmonicInteraction(0.5), U_prep)
+    build_scaled(α, seed) = System(HarmonicTrap(1.0), ScaledInteraction(U_sum, α); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, seed, initial_extent = 2.0)
     check_ka_parity(build_scaled, canonical_moves(build_scaled(0.5, Int128(1))), [0.0, 0.5, 1.0], s -> (ThermodynamicEnergy(s),); seed = 102)
 
     # (c) external-potential-depth ladder with OpticalLattice
@@ -245,8 +246,12 @@ end
     build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, L = 8.0, dim = 2, seed)
     check_ka_parity(build_lat, canonical_moves(build_lat(2.0, Int128(1))), [0.0, 2.0, 4.0], s -> (ThermodynamicEnergy(s),); seed = 103)
 
-    # (d) grand-canonical μ ladder with worm moves
-    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed)
+    # (d) grand-canonical μ ladder with worm moves and G-sector CondensateFraction
+    build_mu(μ, seed) = System(NoPotential(); N = 2, M = 6, β = 1.5, L = 4.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 6), seed)
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
-    check_ka_parity(build_mu, wm, [0.3, 1.0, 1.7], s -> (ThermodynamicEnergy(s), ParticleNumber(s)); seed = 104, therm_steps = 400, meas_steps = 400)
+    check_ka_parity(
+        build_mu, wm, [-1.2, -0.5, -0.15],
+        s -> (ThermodynamicEnergy(s), ParticleNumber(s), CondensateFraction(s, wm));
+        seed = 104, therm_steps = 400, meas_steps = 400,
+    )
 end

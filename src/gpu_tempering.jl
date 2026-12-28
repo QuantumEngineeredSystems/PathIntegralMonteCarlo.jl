@@ -104,7 +104,7 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
     return nothing
 end
 
-function check_batch_rungs(rungs::AbstractVector{S}, moves::Tuple) where {S <: System}
+function check_batch_rungs(rungs::AbstractVector{S}) where {S <: System}
     K = length(rungs)
     K >= 2 || throw(ArgumentError("tempering needs at least 2 rungs, got $K"))
     s1 = first(rungs)
@@ -178,7 +178,7 @@ function TemperingBatch(
     all(s -> s isa S, built) ||
         throw(ArgumentError("build returned systems of different types: the rungs must share one concrete type"))
     base = Vector{S}(built)
-    check_batch_rungs(base, moves)
+    check_batch_rungs(base)
     R = L * K
     systems = Vector{S}(undef, R)
     copies = Vector{typeof(moves)}(undef, R)
@@ -408,7 +408,7 @@ function rebuilt_rungs(tb::TemperingBatch{S, M, <:BuiltRungs}, points::Vector{Fl
             throw(ArgumentError("build returned a $(typeof(rung)) at coordinate $(points[k]) and a $S before: the rungs must share one concrete type"))
         base[k] = rung
     end
-    check_batch_rungs(base, first(tb.moves))
+    check_batch_rungs(base)
     for k in 2:(K - 1)
         check_thermalise(base[k], tb.moves[k])
     end
@@ -514,7 +514,7 @@ function check_tempering_observables(tb::TemperingBatch, observables_per_rung::A
     isconcretetype(eltype(observables_per_rung)) ||
         throw(ArgumentError("the observable tuples of the rungs must be of one type, position by position"))
     for k in 1:K
-        check_measure(tb.systems[k], tb.moves[k], values(observables_per_rung[k]))
+        check_measure(tb.systems[k], tb.moves[k], values(fresh(observables_per_rung[k], tb.moves[k])))
     end
     for c in (K + 1):nchains(tb)
         check_tuned_all(tb.moves[c])

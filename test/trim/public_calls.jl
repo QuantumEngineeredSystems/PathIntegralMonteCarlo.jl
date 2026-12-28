@@ -271,7 +271,13 @@ let
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     tb_mu = TemperingBatch(build_mu, wm, [0.3, 1.0]; ladders = 2, seed = 25)
     thermalise!(tb_mu; steps = 40, swap_every = 10, executor = ex)
-    obs_mu = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)), ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k))) for k in 1:2]
+    obs_mu = [
+        (
+            ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
+        ) for k in 1:2
+    ]
     measure!(tb_mu, obs_mu; steps = 40, every = 10, swap_every = 10, executor = ex)
 end
 for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
