@@ -293,3 +293,23 @@ end
     @test all(>(0), swap_rates(tb))
     check_rungs(copies, obs)
 end
+
+@testset "Adapted Tempering on KernelEx and CheckerboardEx resumes bit-identically" begin
+    ex_k = KernelEx(HostLoop())
+    make_k() = Tempering(BUILD, MOVES, [0.4, 0.7, 1.1, 1.6]; seed = 23)
+    observe_k(t) = [(; E = ThermodynamicEnergy(t[i]), D = Draws()) for i in 1:length(t)]
+    therm_k!(t) = thermalise!(t; steps = 400, swap_every = 10, adapt = 1, executor = ex_k)
+    run_k!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 10, every = 5, executor = ex_k)
+    bk = test_ladder_resume(make_k, observe_k, therm_k!, run_k!; first_steps = 110, second_steps = 100)
+    @test ladder_points(bk) != [0.4, 0.7, 1.1, 1.6]
+
+    ex_cb = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2)
+    build_cb(x, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = x, L = 20.0, dim = 2, seed, initial_extent = 2.0)
+    moves_cb = (Displace(1.0), Reshape(3), Permute(3))
+    make_cb() = Tempering(build_cb, moves_cb, [0.4, 0.7, 1.1, 1.6]; seed = 29)
+    observe_cb(t) = [(; E = ThermodynamicEnergy(t[i]), D = Draws()) for i in 1:length(t)]
+    therm_cb!(t) = thermalise!(t; steps = 40, swap_every = 4, adapt = 1, executor = ex_cb)
+    run_cb!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 4, every = 2, executor = ex_cb)
+    bcb = test_ladder_resume(make_cb, observe_cb, therm_cb!, run_cb!; first_steps = 12, second_steps = 12)
+    @test ladder_points(bcb) != [0.4, 0.7, 1.1, 1.6]
+end

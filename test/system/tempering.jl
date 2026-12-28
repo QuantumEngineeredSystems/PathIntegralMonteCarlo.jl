@@ -2,7 +2,7 @@
 # SerialEx and ThreadedEx, invariants across actions and ensembles, swap rates, round trips,
 # and exact finite-M stationarity on grand-canonical μ, canonical β, and coupling κ ladders.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pair_action, prepare_interaction, log_weight, log_weight_difference, copy_configuration!
+using PathIntegralMonteCarlo: HostLoop, check_invariants, pair_action, prepare_interaction, log_weight, log_weight_difference, copy_configuration!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "Boundary checks" begin
@@ -44,12 +44,16 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     @test_throws ArgumentError measure!(t, obs; steps = 10, swap_every = 0)
     @test_throws ArgumentError measure!(t, obs; steps = 10, every = 0)
     @test_throws ArgumentError measure!(t, [obs[1]]; steps = 10)
-    for bad_ex in (DistributedEx(), KernelEx(), CheckerboardEx())
-        @test_throws ArgumentError thermalise!(t; steps = 10, executor = bad_ex)
-        @test_throws "does not support" thermalise!(t; steps = 10, executor = bad_ex)
-        @test_throws ArgumentError measure!(t, obs; steps = 10, executor = bad_ex)
-        @test_throws "does not support" measure!(t, obs; steps = 10, executor = bad_ex)
-    end
+    @test_throws ArgumentError thermalise!(t; steps = 10, executor = DistributedEx())
+    @test_throws "does not support" thermalise!(t; steps = 10, executor = DistributedEx())
+    @test_throws ArgumentError measure!(t, obs; steps = 10, executor = DistributedEx())
+    @test_throws "does not support" measure!(t, obs; steps = 10, executor = DistributedEx())
+    multi_ex = KernelEx(HostLoop(), identity, [1, 2])
+    @test_throws ArgumentError thermalise!(t; steps = 10, executor = multi_ex)
+    @test_throws ArgumentError measure!(t, obs; steps = 10, executor = multi_ex)
+    # CheckerboardEx rejects infinite-range interactions, non-Primitive actions, and mismatched Permute
+    @test_throws ArgumentError thermalise!(t; steps = 10, executor = CheckerboardEx())
+    @test_throws ArgumentError measure!(t, obs; steps = 10, executor = CheckerboardEx())
 end
 
 @testset "SerialEx and ThreadedEx agree to the bit" begin
@@ -427,4 +431,92 @@ end
     end
     @test all(>(0.1), swap_rates(t))
     @test round_trips(t) > 0
+end
+
+@testset "Tempering and adaptive Tempering on KernelEx(HostLoop()): exact finite-M" begin
+    ex = KernelEx(HostLoop())
+    # Adaptive canonical β ladder
+    M, dim, κ = 8, 2, 1.0
+    build_β(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
+    moves = canonical_moves(build_β(1.0, Int128(1)))
+    t = Tempering(build_β, moves, [0.6, 0.75, 1.3]; seed = 950)
+    thermalise!(t; steps = 2_000, swap_every = 20, executor = ex, adapt = 2)
+    pts = ladder_points(t)
+    @test pts[1] == 0.6 && pts[end] == 1.3 && issorted(pts) && pts[2] != 0.75
+    obs = [(; E = ThermodynamicEnergy(t[i])) for i in eachindex(t)]
+    measure!(t, obs; steps = 16_000, swap_every = 20, every = 10, executor = ex)
+    for (i, β) in enumerate(pts)
+        @test check_invariants(t[i])
+        @test agrees(estimate(obs[i].E), exact_energy_2(β, M, dim; κ, bosons = true))
+    end
+    @test all(>(0.1), swap_rates(t))
+    @test round_trips(t) > 0
+
+    # Grand-canonical μ ladder on KernelEx(HostLoop())
+    β, cap = 1.0, 12
+    μs = [0.2, 0.9, 1.6]
+    systems_gc = [
+        System(HarmonicTrap(1.0); N = 2, M, β, L = 16.0, dim, ensemble = GrandCanonical(μ; capacity = cap), seed = 960 + i)
+            for (i, μ) in enumerate(μs)
+    ]
+    t_gc = Tempering(systems_gc, [worm_moves(s) for s in systems_gc])
+    thermalise!(t_gc; steps = 4_000, swap_every = 25, executor = ex)
+    obs_gc = [(; E = ThermodynamicEnergy(s), N = ParticleNumber(s)) for s in systems_gc]
+    measure!(t_gc, obs_gc; steps = 20_000, swap_every = 25, every = 10, executor = ex)
+    τ = β / M
+    z(k) = exp(dim * mode_lnz(periodic(k * M), τ, 1.0))
+    ε(k) = dim * k * mode_energy(periodic(k * M), τ, 1.0, k * M)
+    Z, E_canon = ideal_boson_ladder(z, ε, cap)
+    for (i, μ) in enumerate(μs)
+        @test check_invariants(t_gc[i])
+        exact = grand_canonical_moments(Z, E_canon, β, μ; V = 16.0^dim)
+        @test agrees(estimate(obs_gc[i].E), exact.energy)
+        @test agrees(estimate(obs_gc[i].N), exact.N)
+    end
+    @test all(>(0.02), swap_rates(t_gc))
+    @test round_trips(t_gc) > 0
+end
+
+@testset "Tempering and adaptive Tempering on CheckerboardEx(HostLoop()): exact finite-M" begin
+    M, dim = 8, 2
+    ex = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 3)
+    build_cb(β, seed) = System(HarmonicTrap(1.0); N = 2, M, β, L = 20.0, dim, seed, initial_extent = 2.0)
+    moves = (Displace(1.0), Reshape(4), Permute(4))
+    t = Tempering(build_cb, moves, [0.6, 0.75, 1.3]; seed = 970)
+    thermalise!(t; steps = 160, swap_every = 4, executor = ex, adapt = 2)
+    pts = ladder_points(t)
+    @test pts[1] == 0.6 && pts[end] == 1.3 && issorted(pts) && pts[2] != 0.75
+    obs = [(; E = ThermodynamicEnergy(t[i])) for i in eachindex(t)]
+    measure!(t, obs; steps = 1_000, swap_every = 4, every = 2, executor = ex)
+    for (i, β) in enumerate(pts)
+        @test check_invariants(t[i])
+        @test agrees(estimate(obs[i].E), exact_energy_2bosons(β, M, dim))
+    end
+    @test all(>(0.1), swap_rates(t))
+    @test round_trips(t) > 0
+
+    # Per-τ ContactInteraction β ladder on CheckerboardEx(HostLoop()) matches SerialEx()
+    U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 8)
+    βs = [0.6, 1.0, 1.5]
+    make_c() = begin
+        ss = [System(NoPotential(), U_c; N = 2, M = 6, β, L = 8.0, dim = 2, seed = 980 + i) for (i, β) in enumerate(βs)]
+        Tempering(ss, (Displace(0.5), Reshape(3)))
+    end
+    ex_cb = CheckerboardEx(HostLoop())
+    t_cb = make_c()
+    thermalise!(t_cb; steps = 60, swap_every = 5, executor = ex_cb)
+    obs_cb = [(; E = ThermodynamicEnergy(t_cb[i])) for i in eachindex(t_cb)]
+    measure!(t_cb, obs_cb; steps = 600, swap_every = 5, every = 2, executor = ex_cb)
+
+    t_ser = make_c()
+    thermalise!(t_ser; steps = 1_000, swap_every = 20, executor = SerialEx())
+    obs_ser = [(; E = ThermodynamicEnergy(t_ser[i])) for i in eachindex(t_ser)]
+    measure!(t_ser, obs_ser; steps = 8_000, swap_every = 20, every = 10, executor = SerialEx())
+    for i in eachindex(βs)
+        @test check_invariants(t_cb[i])
+        e_cb, e_ser = estimate(obs_cb[i].E), estimate(obs_ser[i].E)
+        @test abs(e_cb.mean - e_ser.mean) < 4 * hypot(e_cb.error, e_ser.error)
+    end
+    @test all(>(0.05), swap_rates(t_cb))
+    @test round_trips(t_cb) > 0
 end

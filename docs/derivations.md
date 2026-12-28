@@ -4202,7 +4202,9 @@ equilibrium energy for 1D and 2D harmonic oscillators and a 2D interacting harmo
 pair against `harmonic_boson_ladder` and `exact_energy_2`; agreement between
 `KernelEx(HostLoop())` and `KernelEx(KernelAbstractions.CPU())`; bit-identical `SerialEx`
 and `ThreadedEx` runs with `TakahashiImada`; family-size bounds and identity schedule;
-`check_invariants` on all replicas; and boundary `ArgumentError` checks.
+`check_invariants` on all replicas; and boundary `ArgumentError` checks. Grand-canonical
+population annealing, per-τ tabulated pair propagators, and `CheckerboardEx` annealing are
+derived in §37.
 
 ## 26. Multi-Try Metropolis (`MultiTryDisplace`)
 
@@ -5494,3 +5496,127 @@ which holds the cross terms of term $k$ with every other potential and vanishes 
 An anisotropic term $k \in \mathcal{A}$ (Ewald) is a pair potential of the displacement vector, $u_k = -\tfrac{\tau}{2}(U_k(\mathbf{r}) + U_k(\mathbf{r}'))$ with $\mathbf{r}, \mathbf{r}'$ the minimum-image separation vectors of the two ends of the link; it is not a function of $(r^2, r'^2, d^2)$. When every term has bead terms the pair loops read the beads alone and each term takes its bead term $g_k(\mathbf{r})$. A term without bead terms (an exact propagator, a harmonic pair potential) reads the link, so a sum of the two kinds carries both readings on every link: the link of the sum is the reading of its other terms, $(r^2, r'^2_{\text{joint}}, D^2, |r|^2, |r'|^2)$ as above, followed by the two separation vectors $\mathbf{r}, \mathbf{r}'$ (`vector_link`, `link_reading`). The pair action of the link is
 $$-\frac{\tau}{2}\sum_{k \in \mathcal{A}} \big(c_j\, U_k(\mathbf{r}) + c_{j+1}\, U_k(\mathbf{r}')\big) + \sum_{k \notin \mathcal{A}} u_k(\text{its reading}),$$
 with $U_k(\mathbf{r})$ the bead term $g_k$ of the bead pair at slice $j$ and $c_j, c_{j+1}$ the slice weights of the two ends under `Chin` (1 otherwise), since the anisotropic terms are pair potentials. Each factor is again the one its term has alone, read in its own convention, and the same link enters every move, estimator and kernel that reads a pair: the moves and the workgroup kernel through `pair_link`, the energy through the $\tau$ derivative of the same sum, the force term through the summed gradient $\sum_{k\in\mathcal{P}\cup\mathcal{A}}\nabla U_k(\mathbf{r})$. The vectors are filled only for such a sum; for any other interaction the reading is unchanged. The deterministic checks compare the estimators of a Coulomb term next to a harmonic pair potential with the finite differences of the weight (`test/system/derivative_matrix_d.jl`), the move ratios of a Coulomb term next to an exact propagator under `Chin` with the oracle, and the weight and the linear estimators of that sum with the terms evaluated separately, $X_{A+B} = X_A + X_B - X_{\text{free}}$, to $10^{-12}$; no exact finite-$M$ value exists for an Ewald term, whose two-body problem is a point of a six-dimensional torus, so the kernels of `KernelEx(KernelAbstractions.CPU())` are compared with the host loop on the same chain (`test/gpu/anisotropic_sum.jl`).
+
+## 37. Grand-canonical and tabulated population annealing, and unified tempering executors
+
+This section extends §25 (population annealing) to the grand-canonical ensemble, worm moves,
+per-$\tau$ tabulated pair propagators, and `CheckerboardEx`, and records the exactness of
+running `Tempering` (§21) on `KernelEx` and `CheckerboardEx` (ADR 0158).
+
+### Grand-canonical and worm-move population annealing
+
+In the extended worm configuration space $\mathcal{Z} \cup \mathcal{G}$ (§12) at inverse
+temperature $\beta = M\tau$, chemical potential $\mu$, and frozen `OpenClose` sector weight
+$w_0$ shared by all $R$ replicas, the unnormalised finite-$M$ configuration weight is
+
+$$
+\ln W_{\mathrm{ext}}(X; \tau, U) =
+  -\frac{d}{2} L_{\mathrm{present}}(X) \ln(4\pi\lambda\tau)
+  + \sum_{\text{present links}} \ln \tilde\rho_0(\cdot; \tau)
+  - S_{\mathrm{pot}}(X; \tau)
+  + S_{\mathrm{pair}}(X; \tau, U)
+  + M\tau \mu N
+  + \mathbf{1}_{X \in \mathcal{G}} \ln C(N; \tau, w_0, \bar m),
+$$
+
+where $L_{\mathrm{present}}(X) = NM - g$ is the number of present links ($g = 0$ in
+$\mathcal{Z}$ and $g = \text{worm\_gap}(X) \in \{1,\dots,\bar m\}$ in $\mathcal{G}$), and
+$C(N; \tau, w_0, \bar m) = w_0 (4\pi\lambda \bar m \tau)^{-d/2} / (N M \bar m)$.
+The extended partition function is
+
+$$
+Z_{\mathrm{ext}}(\beta, w_0) = \Xi_M(\beta, \mu) + G_M(\beta, \mu, w_0),
+$$
+
+with physical grand-canonical partition function $\Xi_M(\beta, \mu)$ in $\mathcal{Z}$ (or
+canonical $Z_M(\beta)$ when particle number is fixed) and equilibrium Z-sector probability
+$p_Z(\beta, w_0) = \Xi_M(\beta, \mu) / Z_{\mathrm{ext}}(\beta, w_0)$.
+
+Between stage $k - 1$ ($\tau_{k-1} = \beta_{k-1}/M$, interaction $U_{k-1}$) and stage $k$
+($\tau_k = \beta_k/M$, interaction $U_k$) at fixed $w_0$ and $\mu$, the importance log-weight
+of replica $c$ (`pa_log_weight_ratio`) is
+
+$$
+\ln w_c = \ln W_{\mathrm{ext}}(X_c; \tau_k, U_k) - \ln W_{\mathrm{ext}}(X_c; \tau_{k-1}, U_{k-1})
+$$
+
+$$
+= (\beta_k - \beta_{k-1})\mu N_c
+  + \frac{d}{2}\bigl(L_{\mathrm{present}}(X_c) + \mathbf{1}_{X_c \in \mathcal{G}}\bigr)\ln\!\frac{\tau_{k-1}}{\tau_k}
+  + \sum_{\text{present links}} \bigl[\ln\tilde\rho_0(\cdot; \tau_k) - \ln\tilde\rho_0(\cdot; \tau_{k-1})\bigr]
+$$
+
+$$
+  - \bigl[S_{\mathrm{pot}}(X_c; \tau_k) - S_{\mathrm{pot}}(X_c; \tau_{k-1})\bigr]
+  + \bigl[S_{\mathrm{pair}}(X_c; \tau_k, U_k) - S_{\mathrm{pair}}(X_c; \tau_{k-1}, U_{k-1})\bigr]
+  - \bigl[S_{\mathrm{force}}(X_c; \tau_k) - S_{\mathrm{force}}(X_c; \tau_{k-1})\bigr],
+$$
+
+where the extra $\mathbf{1}_{X_c \in \mathcal{G}}$ in the logarithmic normalisation comes
+from $\ln C(N_c; \tau_k, w_0, \bar m) - \ln C(N_c; \tau_{k-1}, w_0, \bar m) = \frac{d}{2}\ln(\tau_{k-1}/\tau_k)$.
+Taking the expectation under $\pi_{\mathrm{ext}}(\beta_{k-1}, w_0) = W_{\mathrm{ext}}(\cdot; \tau_{k-1}, U_{k-1}) / Z_{\mathrm{ext}}(\beta_{k-1}, w_0)$ gives
+
+$$
+\mathbb{E}_{k-1}[w] = \frac{Z_{\mathrm{ext}}(\beta_k, w_0)}{Z_{\mathrm{ext}}(\beta_{k-1}, w_0)}.
+$$
+
+Systematic resampling with weights proportional to $w_c$ maps the population from
+$\pi_{\mathrm{ext}}(\beta_{k-1}, w_0)$ to $\pi_{\mathrm{ext}}(\beta_k, w_0)$, copying the
+full configuration state $(r, \mathrm{next}, \mathrm{prev}, N, \mathrm{head}, \mathrm{slice}, \mathrm{gap}, \mathrm{limit})$
+and refreshing caches for $(\beta_k, \tau_k, U_k)$. Frozen-step equilibration leaves
+$\pi_{\mathrm{ext}}(\beta_k, w_0)$ invariant, so every equilibration step at stage $k$ has
+marginal Z-sector probability $p_Z(\beta_k, w_0)$.
+
+Converting the extended-space stage factor $Q_k^{\mathrm{ext}}$ to the physical Z-sector
+partition-function ratio uses the exact identity
+
+$$
+\frac{\Xi_M(\beta_k, \mu)}{\Xi_M(\beta_{k-1}, \mu)}
+= \frac{Z_{\mathrm{ext}}(\beta_k, w_0)}{Z_{\mathrm{ext}}(\beta_{k-1}, w_0)}
+  \cdot \frac{p_Z(\beta_k, w_0)}{p_Z(\beta_{k-1}, w_0)}.
+$$
+
+With $\hat p_Z(k)$ estimated by averaging $\mathbf{1}_{X \in \mathcal{Z}}$ across the
+resampled snapshot and the frozen-step equilibration sweeps of stage $k$ (and $\hat p_Z(0)$
+across the frozen second half of `thermalise_initial` at the pooled weight $w_0$), each stage
+records $\ln Q_k = \ln Q_k^{\mathrm{ext}} + \ln \hat p_Z(k) - \ln \hat p_Z(k - 1)$. All
+intermediate $\ln \hat p_Z(1), \dots, \ln \hat p_Z(K-1)$ cancel identically in the sum, so
+
+$$
+\sum_{k=1}^K \ln Q_k = \sum_{k=1}^K \ln Q_k^{\mathrm{ext}} + \ln \hat p_Z(K) - \ln \hat p_Z(0)
+$$
+
+estimates $\ln(\Xi_M(\beta_K, \mu) / \Xi_M(\beta_0, \mu))$ (and $-\sum_k \ln Q_k$ estimates
+$\Delta(\beta\Omega) = \beta_K \Omega_M(\beta_K, \mu) - \beta_0 \Omega_M(\beta_0, \mu)$).
+When no `OpenClose` move is present, $p_Z \equiv 1$ and $\ln Q_k = \ln Q_k^{\mathrm{ext}}$
+reduces identically to §25.
+
+### Per-$\tau$ tabulated pair propagators in `anneal!`
+
+For an interaction whose prepared propagator is tabulated at a single time step $\tau$
+(`ContactInteraction`, `PairPotentialInteraction`, or a `ScaledInteraction` / `InteractionSum`
+containing one), `prepare_interaction` builds a concrete table $U_k$ at every $\tau_k = \beta_k / M$
+of the schedule. In `pa_log_weight_ratio`, the pair-action difference evaluates $u_{\mathrm{pair}}(U_k; \tau_k)$
+on each present link pair against the cached (or $U_{k-1}$) value at $\tau_{k-1}$, matching
+$\ln W(X; \tau_k, U_k) - \ln W(X; \tau_{k-1}, U_{k-1})$ exactly.
+
+### `Tempering` on `KernelEx` and `CheckerboardEx`
+
+Running `Tempering` (§21) on `KernelEx` or `CheckerboardEx` packs the $K$ rung setups into
+`RungSlot`s in one `Chains` batch ($L = 1$ ladder) and applies the same DEO swap kernel
+(`deo_swap_pair!`, keyed by `ladder_key(t.seed)` so every adjacent pair draws from the same
+Philox stream as `SerialEx` / `ThreadedEx` / `MPIEx`) after every `swap_every` sweeps. On
+`CheckerboardEx`, each checkerboard sweep leaves every rung's target distribution $\pi_k$
+invariant (§28, §29) and maintains `s.pot`, while leaving `s.pairs` empty (`keep_pair_cache = false`)
+so `deo_swap_pair!` computes exact pair actions directly from `s.r`. The combined kernel of
+checkerboard sweeps and DEO swaps therefore leaves $\prod_{k=1}^K \pi_k$ invariant.
+
+**Validated by** `test/moves/population_annealing.jl` (deterministic `pa_log_weight_ratio` vs
+`log_weight` to $10^{-12}$ in `Sector.Z`, `Sector.G`, `ContactInteraction`, and
+`PairPotentialInteraction`; exact finite-$M$ `GrandCanonical` $\Delta(\beta\Omega)$, $\langle E\rangle$,
+and $\langle N\rangle$; 2D `ContactInteraction` $\Delta(\beta F)$ and energy; `CheckerboardEx`
+exact finite-$M$ $\Delta(\beta F)$ and energy), `test/system/tempering.jl` (exact finite-$M$
+stationarity and adaptive schedules on `KernelEx(HostLoop())` and `CheckerboardEx(HostLoop())`),
+`test/system/tempering_state_files.jl` (bit-identical checkpoint resume on `KernelEx` and
+`CheckerboardEx`), `test/gpu/tempering.jl` (`KernelAbstractions.CPU()` vs `HostLoop()` parity),
+and `test/system/matrix_runlevel.jl` (zero run-level driver debt rows remaining).

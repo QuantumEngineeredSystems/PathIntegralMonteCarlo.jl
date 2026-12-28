@@ -165,6 +165,7 @@ missing_extension(::KernelEx) =
 # A backend moves the batch to its device and back; the host loop keeps it where it is.
 to_device(::SingleDeviceKernelEx{HostLoop}, b::Chains) = b
 to_host(::SingleDeviceKernelEx{HostLoop}, b::Chains) = b
+to_device(::SingleDeviceKernelEx{HostLoop}, U::AbstractInteraction) = U
 to_device(ex::MultiDeviceKernelEx, ::Any) =
     throw(unsupported_executor("Single-device batch transfer", ex))
 to_host(ex::MultiDeviceKernelEx, ::Any) =
@@ -176,21 +177,24 @@ to_host(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 # takes its setup from the first, a copy measured on the host is made from the one of its own chain.
 function build_chains(
         systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::AbstractVector{<:Tuple}, executor::KernelEx,
-        β, τ, potential, interaction, action, ensemble,
+        β, τ, potential, interaction, action, ensemble;
+        keep_pair_cache::Bool = true,
     )
     foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     s = first(systems)
     R, layout, n = length(systems), executor.layout, capacity(s)
     setup = (; s.dim, s.M, β, τ, s.L, s.λ, potential, interaction, action, ensemble)
+    cached_pairs = keep_pair_cache && pair_cached(s)
     arrays = map(
         a -> batched(layout, a, R),
         (;
-            r = zero(s.r), pot = zero(s.pot), radius = zero(s.radius), pairs = zero(s.pairs),
+            r = zero(s.r), pot = zero(s.pot), radius = zero(s.radius),
+            pairs = cached_pairs ? zero(s.pairs) : zeros(0, 0, 0),
             next = collect(1:n), prev = collect(1:n), state = zeros(Int, STATE_ENTRIES),
         ),
     )
     coupled = coupled_forces(s)
-    work = map(a -> batched(layout, a, R), fields(Workspace(s.dim, s.M, n, pair_cached(s), has_bead_terms(s.interaction), coupled)))
+    work = map(a -> batched(layout, a, R), fields(Workspace(s.dim, s.M, n, cached_pairs, has_bead_terms(s.interaction), coupled)))
     forces = map(a -> batched(layout, a, R), fields(ForceCache(s.dim, s.M, n, coupled)))
     cells = batched(argmax(x -> length(x.cells.label), systems).cells, layout, R) # the slots of the fullest replica
     counters = (rng = zeros(UInt64, R), choices = zeros(UInt64, R))
@@ -877,6 +881,36 @@ end
         chain_move(o.worm, layout, c), o.dim, o.L, chain_view(o.regions, layout, c), o.scale,
         chain_view(o.ends, layout, c), chain_view(o.matrix, layout, c),
     )
+end
+
+# Internal Z-sector counter observable used by grand-canonical and worm-move population annealing
+# to measure the equilibrium Z-sector fraction p_Z = Ξ_M / Z_ext across equilibration sweeps on every executor.
+struct SectorCounter{C <: AbstractArray{Int}}
+    counts::C  # 2 entries: (z_count, total_count)
+end
+SectorCounter() = SectorCounter(zeros(Int, 2))
+observes(::SectorCounter, ::Sector.T) = true
+kernel_observable(::SectorCounter) = true
+fresh(::SectorCounter, ::Tuple) = SectorCounter()
+load_chains!(::SectorCounter, ::SectorCounter, streams) = nothing
+select_stream!(::SectorCounter, ::Int128) = nothing
+function store_chains!(dst::SectorCounter, src::SectorCounter)
+    # bounds: counts has length 2 fixed by SectorCounter()
+    @inbounds begin
+        dst.counts[1] += src.counts[1]
+        dst.counts[2] += src.counts[2]
+    end
+    return nothing
+end
+batched(o::SectorCounter, layout::ChainLayout, R::Int) = SectorCounter(batched(layout, zero(o.counts), R))
+@inline chain_observable(o::SectorCounter, layout::ChainLayout, c::Int) = SectorCounter(chain_view(layout, o.counts, c))
+function observe!(o::SectorCounter, s::System)
+    # bounds: counts has length 2 fixed by SectorCounter()
+    @inbounds begin
+        o.counts[1] += Int(sector(s) == Sector.Z)
+        o.counts[2] += 1
+    end
+    return nothing
 end
 
 # The loop over chains. On `HostLoop` every chain runs its sweep on a thread; a KernelAbstractions

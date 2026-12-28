@@ -751,13 +751,17 @@ function with_rng(s::System, rng::AbstractRNG)
     )
 end
 
-# A `System` view sharing the mutable arrays and RNG of `s` at inverse temperature `β` and time step `τ`.
-function with_temperature(s::System, β::Float64, τ::Float64)
+# A `System` view sharing the mutable arrays and RNG of `s` at inverse temperature `β`, time step `τ`,
+# and prepared interaction `interaction` (of the same concrete type as `s.interaction`).
+function with_stage(s::System, β::Float64, τ::Float64, interaction)
     return System(
-        s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble,
+        s.dim, s.M, β, τ, s.L, s.λ, s.potential, interaction, s.action, s.ensemble,
         s.r, s.pot, s.radius, s.pairs, s.next, s.prev, s.state, s.seed, s.rng, s.choices, s.probe, s.work, s.force_cache, s.cells,
     )
 end
+
+# A `System` view sharing the mutable arrays and RNG of `s` at inverse temperature `β` and time step `τ`.
+with_temperature(s::System, β::Float64, τ::Float64) = with_stage(s, β, τ, s.interaction)
 
 """
 The values of a [`System`](@ref) that the constructors of the observables and the checks of
@@ -1128,17 +1132,19 @@ end
     return pair_action_derivative(U, rr, rr′, dd, s.τ, s.λ)
 end
 
-@inline function slice_bead_pair_action_at(s::System, g::Float64, g′::Float64, τ::Float64, j::Int)
-    if s.action isa Chin && coupled_forces(s)
+@inline function slice_bead_pair_action_at(s::System, U::AbstractInteraction, g::Float64, g′::Float64, τ::Float64, j::Int)
+    if s.action isa Chin && coupled_forces(s.action, U)
         c1, _ = slice_weights(s.action, j)
         c2, _ = slice_weights(s.action, j + 1)
         return 0.5 * (
-            c1 * bead_pair_action(s.interaction, g, g, τ) +
-                c2 * bead_pair_action(s.interaction, g′, g′, τ)
+            c1 * bead_pair_action(U, g, g, τ) +
+                c2 * bead_pair_action(U, g′, g′, τ)
         )
     end
-    return bead_pair_action(s.interaction, g, g′, τ)
+    return bead_pair_action(U, g, g′, τ)
 end
+@inline slice_bead_pair_action_at(s::System, g::Float64, g′::Float64, τ::Float64, j::Int) =
+    slice_bead_pair_action_at(s, s.interaction, g, g′, τ, j)
 @inline slice_bead_pair_action(s::System, g::Float64, g′::Float64, j::Int) =
     slice_bead_pair_action_at(s, g, g′, s.τ, j)
 
@@ -2645,7 +2651,7 @@ function copy_system!(dst::System, src::System)
     copyto!(dst.r, src.r)
     copyto!(dst.pot, src.pot)
     copyto!(dst.radius, src.radius)
-    copyto!(dst.pairs, src.pairs)
+    pair_cached(dst) && pair_cached(src) && copyto!(dst.pairs, src.pairs)
     copyto!(dst.next, src.next)
     copyto!(dst.prev, src.prev)
     copy_state!(dst.state, src.state)
