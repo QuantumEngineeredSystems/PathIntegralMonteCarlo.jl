@@ -56,7 +56,7 @@ on a device backend copies the whole batch to the host at every sample time.
 
 The move tuple of every replica must hold a [`Displace`](@ref) and a [`Reshape`](@ref), may
 hold worm moves ([`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), and must hold a
-[`Permute`](@ref) (or [`Swap`](@ref)) when `permute_sweeps > 0` and no [`Permute`](@ref) when
+[`Permute`](@ref) when `permute_sweeps > 0` and no [`Permute`](@ref) when
 `permute_sweeps == 0`. The step of `Displace` is the initial step of the worldline updates and
 is tuned during thermalisation. Any other move, a missing `Displace` or `Reshape`, or `Permute`
 against `permute_sweeps` is an `ArgumentError`.

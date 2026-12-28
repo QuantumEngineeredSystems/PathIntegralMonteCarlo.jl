@@ -173,9 +173,11 @@ end
     @test_throws ArgumentError anneal!(r, [0.5, 1.0]; steps_per_stage = 10, executor = KernelEx(HostLoop(), identity, [1, 2]))
     @test_throws ArgumentError anneal!(r, [0.5, 1.0]; steps_per_stage = 10, executor = KernelEx(Val(:fake_backend)))
 
-    # CheckerboardEx refuses GrandCanonical, non-Primitive action, and infinite-range interactions
+    # CheckerboardEx accepts GrandCanonical and refuses infinite-range interactions
     rgc = Replicas(sgc, worm_moves(sgc); count = 2, executor = SerialEx())
-    @test_throws ArgumentError anneal!(rgc, [0.5, 1.0]; steps_per_stage = 10, executor = CheckerboardEx())
+    res_cb_gc = anneal!(rgc, [0.5, 1.0]; steps_per_stage = 10, executor = CheckerboardEx())
+    @test isfinite(res_cb_gc.free_energy_diff)
+    @test check_invariants(rgc)
     sh = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 0.5, L = 24.0, dim = 2, seed = 703)
     rh = Replicas(sh, (Displace(1.0), Reshape(4)); count = 2, executor = SerialEx())
     @test_throws ArgumentError anneal!(rh, [0.5, 1.0]; steps_per_stage = 10, executor = CheckerboardEx())
