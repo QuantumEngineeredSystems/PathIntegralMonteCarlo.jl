@@ -2,7 +2,7 @@
 # SerialEx and ThreadedEx, invariants across actions and ensembles, swap rates, round trips,
 # and exact finite-M stationarity on grand-canonical μ, canonical β, and coupling κ ladders.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pair_action, prepare_interaction, log_weight, log_weight_difference, copy_configuration!
+using PathIntegralMonteCarlo: check_invariants, pair_action, prepare_interaction, log_weight, log_weight_ratio, log_weight_difference, copy_configuration!, CellPath
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "Boundary checks" begin
@@ -427,4 +427,156 @@ end
     end
     @test all(>(0.1), swap_rates(t))
     @test round_trips(t) > 0
+end
+
+# Exact deterministic checks of all fast swap evaluation paths (cached-sum scaling, potential-depth
+# scaling, cell-list restricted cross sums, bead-term single-pass sums, InteractionSum decomposition,
+# delayed long-range evaluation on hard cores, and coupled-force reuse) against `log_weight` to 1e-12.
+@testset "Exact log_weight_ratio and log_weight_difference across families and fast paths" begin
+    function check_pair_exact(sa, ma, sb, mb; rtol = 1.0e-12)
+        ta = copy_configuration!(deepcopy(sa), sb)
+        tb = copy_configuration!(deepcopy(sb), sa)
+        wa = any(m -> m isa OpenClose, ma) ? sector_weight(only(filter(m -> m isa OpenClose, ma))) : NaN
+        wb = any(m -> m isa OpenClose, mb) ? sector_weight(only(filter(m -> m isa OpenClose, mb))) : NaN
+        lwa_a = log_weight(sa; sector_weight = wa)
+        lwb_b = log_weight(sb; sector_weight = wb)
+        lwa_b = log_weight(ta; sector_weight = wa)
+        lwb_a = log_weight(tb; sector_weight = wb)
+        r_ab = log_weight_ratio(sa, ma, sb, mb)
+        r_ba = log_weight_ratio(sb, mb, sa, ma)
+        exact_ab = lwb_a - lwa_a
+        exact_ba = lwa_b - lwb_b
+        if isfinite(exact_ab)
+            @test isapprox(r_ab, exact_ab; rtol, atol = rtol * max(1.0, abs(lwa_a), abs(lwb_a)))
+        else
+            @test r_ab == exact_ab
+        end
+        if isfinite(exact_ba)
+            @test isapprox(r_ba, exact_ba; rtol, atol = rtol * max(1.0, abs(lwb_b), abs(lwa_b)))
+        else
+            @test r_ba == exact_ba
+        end
+        diff_val = log_weight_difference(sa, ma, sb, mb)
+        exact_diff = exact_ab + exact_ba
+        if isfinite(exact_diff)
+            @test isapprox(diff_val, exact_diff; rtol, atol = rtol * max(1.0, abs(lwa_a), abs(lwb_b)))
+        else
+            @test diff_val == -Inf
+        end
+        return nothing
+    end
+
+    # 1. PrimitivePairInteraction (Aziz): β ladder (linear-in-τ), cached and uncached, closed and open worm.
+    for cache_pairs in (true, false)
+        U_aziz = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
+        sa = System(NoPotential(), U_aziz; N = 4, M = 6, β = 0.4, L = 8.0, dim = 3, λ = 6.0596, seed = 1001, cache_pairs)
+        sb = System(NoPotential(), U_aziz; N = 4, M = 6, β = 0.6, L = 8.0, dim = 3, λ = 6.0596, seed = 1002, cache_pairs)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 40)
+        thermalise!(sb, mb; steps = 40)
+        check_pair_exact(sa, ma, sb, mb)
+        @test isapprox(log_weight_ratio(sa, 0.6 / 6), log_weight(sa; τ = 0.6 / 6) - log_weight(sa); rtol = 1.0e-12)
+    end
+    let
+        U_aziz = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
+        sa = System(NoPotential(), U_aziz; N = 3, M = 6, β = 0.4, L = 8.0, dim = 3, λ = 6.0596, ensemble = GrandCanonical(0.2; capacity = 6), seed = 1003, cache_pairs = false)
+        sb = System(NoPotential(), U_aziz; N = 3, M = 6, β = 0.6, L = 8.0, dim = 3, λ = 6.0596, ensemble = GrandCanonical(0.5; capacity = 6), seed = 1004, cache_pairs = false)
+        ma = (Displace(0.5), OpenClose(3; sector_weight = 0.4))
+        mb = (Displace(0.5), OpenClose(3; sector_weight = 0.6))
+        thermalise!(sa, ma; steps = 40)
+        thermalise!(sb, mb; steps = 40)
+        to_sector!(sa, ma, Sector.G)
+        to_sector!(sb, mb, Sector.Z)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+
+    # 2. ContactPropagator per-τ β ladder: cell-list restricted cross sum (auto, pinned Cells, pinned Scan, spilled cells).
+    for (cache_pairs, cell_slots, cell_path) in (
+            (false, 0, CellPath.Auto),
+            (false, 0, CellPath.Cells),
+            (false, 0, CellPath.Scan),
+            (true, 0, CellPath.Cells),
+            (false, 1, CellPath.Auto),
+        )
+        U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+        sa = System(NoPotential(), U_c; N = 24, M = 6, β = 0.8, L = 16.0, dim = 2, seed = 1011, cache_pairs, cell_slots, cell_path)
+        sb = System(NoPotential(), U_c; N = 24, M = 6, β = 1.2, L = 16.0, dim = 2, seed = 1012, cache_pairs, cell_slots, cell_path)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 30)
+        thermalise!(sb, mb; steps = 30)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+
+    # 3. Potential-depth ladders: OpticalLattice and HarmonicTrap (Primitive, TakahashiImada, Chin).
+    angles = lattice_angles(1)
+    for act in (Primitive(), TakahashiImada(), Chin(; α = 0.3))
+        sa = System(OpticalLattice(2.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, L = 8.0, dim = 2, action = act, seed = 1021)
+        sb = System(OpticalLattice(5.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, L = 8.0, dim = 2, action = act, seed = 1022)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 40)
+        thermalise!(sb, mb; steps = 40)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+    let
+        # TakahashiImada with NoPotential + ScaledInteraction (O(M) force scaling).
+        base = HarmonicInteraction(1.0)
+        sa = System(NoPotential(), ScaledInteraction(base, 0.5); N = 3, M = 6, β = 1.0, L = 8.0, dim = 2, action = TakahashiImada(), seed = 1025)
+        sb = System(NoPotential(), ScaledInteraction(base, 1.0); N = 3, M = 6, β = 1.4, L = 8.0, dim = 2, action = TakahashiImada(), seed = 1026)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 40)
+        thermalise!(sb, mb; steps = 40)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+    let
+        # Chin(α = 0.0) vs Chin(α = 0.5) on a β + depth ladder (exercises force_weight == 0 on odd slices of sa).
+        sa = System(HarmonicTrap(1.0), HarmonicInteraction(0.6); N = 3, M = 6, β = 1.0, L = 16.0, dim = 2, action = Chin(; α = 0.0), seed = 1027, initial_extent = 2.0)
+        sb = System(HarmonicTrap(2.0), HarmonicInteraction(0.6); N = 3, M = 6, β = 1.2, L = 16.0, dim = 2, action = Chin(; α = 0.5), seed = 1028, initial_extent = 2.0)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 40)
+        thermalise!(sb, mb; steps = 40)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+
+    # 4. EwaldCoulomb: β + coupling ladder (cached & uncached) and Chin open worm.
+    for cache_pairs in (true, false)
+        sa = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 4, M = 6, β = 0.8, L = 6.0, dim = 3, seed = 1031, cache_pairs)
+        sb = System(NoPotential(), EwaldCoulombInteraction(1.5; tol = 1.0e-5); N = 4, M = 6, β = 1.2, L = 6.0, dim = 3, seed = 1032, cache_pairs)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 30)
+        thermalise!(sb, mb; steps = 30)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+    let
+        sa = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 6, β = 0.8, L = 6.0, dim = 3, action = Chin(; α = 0.3), ensemble = GrandCanonical(0.2; capacity = 6), seed = 1033, cache_pairs = false)
+        sb = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 6, β = 1.2, L = 6.0, dim = 3, action = Chin(; α = 0.3), ensemble = GrandCanonical(0.5; capacity = 6), seed = 1034, cache_pairs = false)
+        ma = (Displace(0.5), OpenClose(3; sector_weight = 0.4))
+        mb = (Displace(0.5), OpenClose(3; sector_weight = 0.7))
+        thermalise!(sa, ma; steps = 40)
+        thermalise!(sb, mb; steps = 40)
+        to_sector!(sa, ma, Sector.G)
+        to_sector!(sb, mb, Sector.Z)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+
+    # 5. InteractionSum decomposition: unchanged Ewald + varied Harmonic, and hard-core overlap short-circuit.
+    let
+        U_a = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-5), HarmonicInteraction(0.2))
+        U_b = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-5), HarmonicInteraction(0.8))
+        sa = System(NoPotential(), U_a; N = 4, M = 6, β = 1.0, L = 6.0, dim = 3, seed = 1041, cache_pairs = false)
+        sb = System(NoPotential(), U_b; N = 4, M = 6, β = 1.0, L = 6.0, dim = 3, seed = 1042, cache_pairs = false)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 30)
+        thermalise!(sb, mb; steps = 30)
+        check_pair_exact(sa, ma, sb, mb)
+    end
+    let
+        U_free = InteractionSum(ScaledInteraction(HardRodInteraction(0.8), 0.0), HarmonicInteraction(0.2))
+        U_core = InteractionSum(ScaledInteraction(HardRodInteraction(0.8), 1.0), HarmonicInteraction(0.5))
+        sa = System(NoPotential(), U_free; N = 4, M = 6, β = 1.0, L = 6.0, dim = 1, seed = 1045)
+        sb = System(NoPotential(), U_core; N = 4, M = 6, β = 1.0, L = 6.0, dim = 1, seed = 1046)
+        ma, mb = (Displace(0.5),), (Displace(0.5),)
+        thermalise!(sa, ma; steps = 40)
+        thermalise!(sb, mb; steps = 40)
+        check_pair_exact(sa, ma, sb, mb)
+    end
 end

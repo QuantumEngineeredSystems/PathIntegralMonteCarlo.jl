@@ -54,8 +54,8 @@ rung; additional ladders share the immutable setup products of rung `k` with dis
 mutable buffers.
 
 `moves` is a single tuple of batchable moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
-[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`OpenClose`](@ref),
-[`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
+[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`Wind`](@ref),
+[`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
 move sizes and sector weight independently.
 
 [`thermalise!`](@ref) and [`measure!`](@ref) move the batch to the device of a
@@ -83,7 +83,7 @@ end
 function check_tempering_moves(moves::Tuple)
     cumulative_weights(moves)
     all(is_batchable_move, moves) ||
-        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 

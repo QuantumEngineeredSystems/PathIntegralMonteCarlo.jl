@@ -34,7 +34,7 @@ function protocol_systems()
 end
 
 protocol_moves() = (
-    Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4),
+    Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4), Wind(),
     OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4),
 )
 
@@ -117,7 +117,12 @@ end
             rejected += !decision
         end
         @testset "$(nameof(typeof(move))) in $target" begin
-            @test accepted > 0
+            # Winding across a wide confining trap or dense 3D helium box has exponentially tiny
+            # weight; Wind acceptance is tested on 1D rings in test/moves/wind.jl, while forced
+            # acceptance checks log_ratios against log_weight on every system here.
+            if !(move isa Wind)
+                @test accepted > 0
+            end
             @test rejected > 0
             @test forced > 0
         end
@@ -176,7 +181,7 @@ end
 @testset "accept! and reject! of a plan that is stale or spent throw" begin
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, initial_extent = 2.0, seed = 7)
     thermalise!(s, (Displace(1.0), Reshape(4)); steps = 50)
-    for move in (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4))
+    for move in (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4), Wind())
         # a plan that another proposal has followed
         t = deepcopy(s)
         plan = possible_plan!(move, t)
