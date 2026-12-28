@@ -292,6 +292,20 @@ let
     moves = (EventChainDisplace(1.0), Reshape(4), Permute(4))
     exercise(s, moves, (ThermodynamicEnergy(s), StructureFactor(s; nmax = 2)); steps = 200)
 end
+let
+    r_tab = collect(range(0.4, 3.0; length = 20))
+    U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
+    for sc in (
+            System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); dim = 1, N = 2, M = 4, β = 1.0, L = 16.0, seed = 16, initial_extent = 1.5),
+            System(OpticalLattice(2.0, lattice_angles(1)), InverseSquareInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, seed = 17),
+            System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, seed = 18),
+            System(HarmonicTrap(1.0), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 16.0, seed = 19, initial_extent = 1.5),
+            System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 20),
+            System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 21),
+        )
+        thermalise!(sc, (EventChainDisplace(1.0), Reshape(2)); steps = 40)
+    end
+end
 stream = PhiloxStream(1, 2, Ref(UInt64(0)))
 uniform(stream), normal(stream), rand(stream, UInt64), rand(stream, Bool), rand(stream, 1:5)
 philox4x32((0x00000001, 0x00000002, 0x00000003, 0x00000004), (0x00000005, 0x00000006))

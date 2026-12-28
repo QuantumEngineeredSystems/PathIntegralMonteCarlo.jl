@@ -26,8 +26,9 @@ end
 #   bit 63 set            the move choices of chain c that does not share them (`OWN_CHOICES | c`)
 # The budgets of the event chain are not Philox blocks: each segment draws one 64-bit key from the generator of its
 # chain (host loop or lane alike), and every budget is a SplitMix64 draw g(x, i) = mix64(x + γ i) from seeds
-# derived from that key alone (docs/derivations.md §27, "Budgets keyed by candidate"), so they meet no stream above
-# and no other segment unless two 64-bit seeds differ by γ times a difference of two indices in use.
+# derived from that key alone (docs/derivations.md §27, "Budgets keyed by candidate", ADR 0153, ADR 0157): domain
+# index 0 for external-potential factors and positive indices for pair-interaction terms/particles, so they meet no
+# stream above and no other segment unless two 64-bit seeds differ by γ times a difference of two indices in use.
 const OBSERVER_STREAMS = UInt64(1) << 62
 
 """

@@ -71,4 +71,6 @@ end
     U_c2 = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.5; rmax = 1.2, ngrid = 24), 2, 0.25, 0.5)
     contact = () -> System(NoPotential(), U_c2; dim = 2, N = 10, M = 4, β = 1.0, L = 12.0, seed = 607, cache_pairs = false, cell_path = CellPath.Cells)
     @test agrees_with_host(contact, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
+    trapped = () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 4, M = 4, β = 1.0, L = 16.0, seed = 611, cache_pairs = false, initial_extent = 1.5)
+    @test agrees_with_host(trapped, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
 end

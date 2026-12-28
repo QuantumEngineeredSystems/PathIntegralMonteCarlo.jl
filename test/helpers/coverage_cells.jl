@@ -182,20 +182,10 @@ const EXCLUSIONS = (
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
     ),
     (
-        interaction = ("ContactInteraction",), action = ("Primitive", "TakahashiImada", "Chin"), move = "EventChainDisplace",
-        reason = "EventChainDisplace needs the translation-invariant bulk (NoPotential), where the pair of a two-dimensional contact interaction is a point of a four-dimensional torus, beyond a dense transfer matrix; it is refused in a trap",
-        holds = refuses("EventChainDisplace requires"),
-    ),
-    (
-        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
+        interaction = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
         action = ("TakahashiImada", "Chin"), move = "EventChainDisplace",
         reason = "EventChainDisplace is defined for the Primitive action only",
         holds = refuses("requires Primitive() action"),
-    ),
-    (
-        interaction = ("LiebLinigerInteraction", "InverseSquareInteraction"), action = ("Primitive",), move = "EventChainDisplace",
-        reason = "EventChainDisplace has no event rate for these exact pair propagators",
-        holds = refuses("does not support interaction"),
     ),
 )
 
@@ -309,7 +299,7 @@ function test_coverage_stationarity(names)
             push!(design, (j, move, a, e))
             @testset "$(spec.name), $aname, $ensemble, $move" begin
                 seed = 10_000 + 1_000 * i + 100 * a + 10 * e + m
-                sample_cell(spec, move == "EventChainDisplace" ? :ring : :trap, aname, action, ensemble, move; seed)
+                sample_cell(spec, move == "EventChainDisplace" && spec.ring !== nothing ? :ring : :trap, aname, action, ensemble, move; seed)
             end
         end
     end
