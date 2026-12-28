@@ -337,6 +337,19 @@ let
     o_gc = (ThermodynamicEnergy(s_gc), ParticleNumber(s_gc), Compressibility(s_gc), CondensateFraction(s_gc, wm), GreensFunction(s_gc, wm; nmax = 1))
     thermalise!(r_gc; steps = 20, executor = ex_gc)
     measure!(r_gc, o_gc; steps = 20, every = 2, executor = ex_gc)
+
+    # CheckerboardEx with MultiTryDisplace and EventChainDisplace
+    s_mt = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, L = 14.0, dim = 2, seed = 13, initial_extent = 1.0)
+    r_mt = Replicas(s_mt, (MultiTryDisplace(0.5; trials = 3), Reshape(2)); count = 2, executor = ex_gc)
+    o_mt = (ThermodynamicEnergy(s_mt),)
+    thermalise!(r_mt; steps = 10, executor = ex_gc)
+    measure!(r_mt, o_mt; steps = 10, every = 2, executor = ex_gc)
+
+    s_ec = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, L = 14.0, dim = 2, seed = 13, initial_extent = 1.0)
+    r_ec = Replicas(s_ec, (EventChainDisplace(0.8), Reshape(2)); count = 2, executor = ex_gc)
+    o_ec = (ThermodynamicEnergy(s_ec),)
+    thermalise!(r_ec; steps = 10, executor = ex_gc)
+    measure!(r_ec, o_ec; steps = 10, every = 2, executor = ex_gc)
 end
 # Observables of the user's own on the batch executors: one measured on the host from a copy per chain, one declaring
 # `kernel_observable`, next to one of the package measured on the host.

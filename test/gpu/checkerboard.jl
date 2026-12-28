@@ -43,10 +43,11 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     bosons = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 2)
     no_wl = CheckerboardEx(KernelAbstractions.CPU(); worldline_sweeps = 0)
     for (moves, executor, msg) in (
-            ((Displace(0.5), Reshape(2), MultiTryDisplace(0.5; trials = 2)), ex, "accepts only"),
+            ((Displace(0.5), Reshape(2), Wind()), ex, "accepts only"),
+            ((Displace(0.5), MultiTryDisplace(0.5; trials = 2), Reshape(2)), ex, "exactly one worldline move"),
             ((Displace(0.5), Reshape(2), Permute(2)), ex, "Permute move exactly when"),
             ((Displace(0.5), Reshape(2)), bosons, "Permute move exactly when"),
-            ((Reshape(2),), ex, "requires a Displace"),
+            ((Reshape(2),), ex, "exactly one worldline move"),
             ((Displace(0.5),), ex, "requires a Reshape"),
         )
         @test_throws msg thermalise!(Replicas(s_mv, moves; count = 1, executor); steps = 2, executor)
@@ -263,6 +264,64 @@ end
         end
         @test check_invariants(r_gh)
         @test check_invariants(r_gk)
+    end
+
+    # 8. MultiTryDisplace (narrow cell-parallel + wide-worldline fallback): HostLoop == KernelAbstractions.CPU()
+    let
+        r_tab = collect(range(0.1, 1.5; length = 32))
+        U_mt = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.0 .* r_tab)); rmax = 1.0, cutoff = CutoffMode.ShiftedForce)
+        h_mt = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+        k_mt = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1)
+        for (β, L, λ, seed) in ((0.5, 12.0, 0.5, 141), (1.6, 5.5, 1.5, 142))
+            s_mh = System(HarmonicTrap(1.0), U_mt; N = 6, M = 4, β, L, λ, dim = 2, seed, initial_extent = 1.0, cache_pairs = false)
+            s_mk = System(HarmonicTrap(1.0), U_mt; N = 6, M = 4, β, L, λ, dim = 2, seed, initial_extent = 1.0, cache_pairs = false)
+            r_mh = Replicas(s_mh, (MultiTryDisplace(0.6; trials = 4), Reshape(2)); count = 2, executor = h_mt)
+            r_mk = Replicas(s_mk, (MultiTryDisplace(0.6; trials = 4), Reshape(2)); count = 2, executor = k_mt)
+            thermalise!(r_mh; steps = 10, executor = h_mt)
+            thermalise!(r_mk; steps = 10, executor = k_mt)
+            o_mh = (ThermodynamicEnergy(s_mh),)
+            o_mk = (ThermodynamicEnergy(s_mk),)
+            measure!(r_mh, o_mh; steps = 20, every = 2, executor = h_mt)
+            measure!(r_mk, o_mk; steps = 20, every = 2, executor = k_mt)
+            @test isapprox(estimate(o_mh[1]).mean, estimate(o_mk[1]).mean; rtol = 1.0e-12)
+            for i in 1:2
+                @test map(attempts, replica_moves(r_mh, i)) == map(attempts, replica_moves(r_mk, i))
+                @test map(acceptance_rate, replica_moves(r_mh, i)) == map(acceptance_rate, replica_moves(r_mk, i))
+                @test move_size(replica_moves(r_mh, i)[1]) ≈ move_size(replica_moves(r_mk, i)[1]) rtol = 1.0e-12
+                @test attempts(replica_moves(r_mk, i)[1]) == 6 * 30
+            end
+            @test check_invariants(r_mh)
+            @test check_invariants(r_mk)
+        end
+    end
+
+    # 9. EventChainDisplace (narrow cell-parallel + wide-worldline fallback): HostLoop == KernelAbstractions.CPU()
+    let
+        r_tab = collect(range(0.1, 1.5; length = 32))
+        U_ec = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.0 .* r_tab)); rmax = 1.0, cutoff = CutoffMode.ShiftedForce)
+        h_ec = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+        k_ec = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1)
+        for (β, L, λ, seed) in ((0.5, 12.0, 0.5, 151), (1.6, 5.5, 1.5, 152))
+            s_eh = System(HarmonicTrap(1.0), U_ec; N = 6, M = 4, β, L, λ, dim = 2, seed, initial_extent = 1.0, cache_pairs = false)
+            s_ek = System(HarmonicTrap(1.0), U_ec; N = 6, M = 4, β, L, λ, dim = 2, seed, initial_extent = 1.0, cache_pairs = false)
+            r_eh = Replicas(s_eh, (EventChainDisplace(0.8), Reshape(2)); count = 2, executor = h_ec)
+            r_ek = Replicas(s_ek, (EventChainDisplace(0.8), Reshape(2)); count = 2, executor = k_ec)
+            thermalise!(r_eh; steps = 10, executor = h_ec)
+            thermalise!(r_ek; steps = 10, executor = k_ec)
+            o_eh = (ThermodynamicEnergy(s_eh),)
+            o_ek = (ThermodynamicEnergy(s_ek),)
+            measure!(r_eh, o_eh; steps = 20, every = 2, executor = h_ec)
+            measure!(r_ek, o_ek; steps = 20, every = 2, executor = k_ec)
+            @test isapprox(estimate(o_eh[1]).mean, estimate(o_ek[1]).mean; rtol = 1.0e-12)
+            for i in 1:2
+                @test map(attempts, replica_moves(r_eh, i)) == map(attempts, replica_moves(r_ek, i))
+                @test map(acceptance_rate, replica_moves(r_eh, i)) == map(acceptance_rate, replica_moves(r_ek, i))
+                @test attempts(replica_moves(r_ek, i)[1]) == 6 * 30
+                @test acceptance_rate(replica_moves(r_ek, i)[1]) == 1.0
+            end
+            @test check_invariants(r_eh)
+            @test check_invariants(r_ek)
+        end
     end
 end
 

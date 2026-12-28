@@ -831,9 +831,8 @@ const CHECKERBOARDS = ("CheckerboardEx (HostLoop)", "CheckerboardEx (HostLoop, P
 const KERNEL_CPU = ("KernelEx (CPU, 1 lane)", "KernelEx (CPU, 4 lanes)")
 const DECLARED_EXECUTORS = (
     (cell = ("*", "*", "*", NOT_PRIMITIVE, "*", "event chain"), message = "requires Primitive() action", why = debt(324, "item 6: EventChainDisplace for every action")),
-    (cell = (CHECKERBOARDS, "*", "*", "*", "*", ("multi-try", "event chain")), message = "accepts only Displace, Reshape, Permute, OpenClose, AdvanceRecede and Swap", why = debt(353, "MultiTryDisplace and EventChainDisplace on a cell region")),
     (cell = ("CheckerboardEx (HostLoop)", "*", "*", "*", "*", "canonical"), message = "Permute move exactly when", why = physical("the executor without permute sweeps runs no Permute")),
-    (cell = ("CheckerboardEx (HostLoop, Permute)", "*", "*", "*", "*", ("checkerboard", "worm")), message = "Permute move exactly when", why = physical("the executor with permute sweeps runs the Permute that the tuple holds")),
+    (cell = ("CheckerboardEx (HostLoop, Permute)", "*", "*", "*", "*", ("checkerboard", "worm", "multi-try", "event chain")), message = "Permute move exactly when", why = physical("the executor with permute sweeps runs the Permute that the tuple holds")),
     (cell = (CHECKERBOARDS, ("LiebLinigerInteraction", "HarmonicInteraction"), "*", "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
     (cell = (KERNEL_CPU, "*", "*", "*", "*", "event chain"), skip = true, message = "", why = debt(365, "the first call of EventChainDisplace compiles for minutes on the KernelAbstractions CPU backend")),
 )
