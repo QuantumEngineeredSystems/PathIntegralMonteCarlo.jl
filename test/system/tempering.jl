@@ -495,23 +495,28 @@ end
     @test all(>(0.1), swap_rates(t))
     @test round_trips(t) > 0
 
-    # Per-τ ContactInteraction β ladder on CheckerboardEx(HostLoop()) matches SerialEx()
+    # Dense confined per-τ ContactInteraction β ladder on CheckerboardEx(HostLoop()) matches SerialEx()
+    # (particles start tightly clustered in the trap so stale `s.pairs` would severely bias DEO swaps).
     U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 8)
     βs = [0.6, 1.0, 1.5]
     make_c() = begin
-        ss = [System(NoPotential(), U_c; N = 2, M = 6, β, L = 8.0, dim = 2, seed = 980 + i) for (i, β) in enumerate(βs)]
+        ss = [
+            System(HarmonicTrap(2.0), U_c; N = 4, M = 6, β, L = 10.0, dim = 2, seed = 980 + i, initial_extent = 0.1)
+                for (i, β) in enumerate(βs)
+        ]
         Tempering(ss, (Displace(0.5), Reshape(3)))
     end
     ex_cb = CheckerboardEx(HostLoop())
     t_cb = make_c()
     thermalise!(t_cb; steps = 60, swap_every = 5, executor = ex_cb)
+    @test all(<(0.95), swap_rates(t_cb))
     obs_cb = [(; E = ThermodynamicEnergy(t_cb[i])) for i in eachindex(t_cb)]
     measure!(t_cb, obs_cb; steps = 600, swap_every = 5, every = 2, executor = ex_cb)
 
     t_serial = make_c()
-    thermalise!(t_serial; steps = 1_000, swap_every = 20, executor = SerialEx())
+    thermalise!(t_serial; steps = 1_500, swap_every = 20, executor = SerialEx())
     obs_serial = [(; E = ThermodynamicEnergy(t_serial[i])) for i in eachindex(t_serial)]
-    measure!(t_serial, obs_serial; steps = 8_000, swap_every = 20, every = 10, executor = SerialEx())
+    measure!(t_serial, obs_serial; steps = 10_000, swap_every = 20, every = 10, executor = SerialEx())
     for i in eachindex(βs)
         @test check_invariants(t_cb[i])
         e_cb, e_serial = estimate(obs_cb[i].E), estimate(obs_serial[i].E)

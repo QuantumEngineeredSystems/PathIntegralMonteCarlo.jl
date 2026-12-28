@@ -243,22 +243,27 @@ end
     res_z = anneal!(rz, [0.8, 1.2]; steps_per_stage = 0, thermalise_initial = 0, executor = SerialEx())
     @test isapprox(res_z.log_Z_ratio, exact_z; rtol = 1.0e-12, atol = 1.0e-12)
 
-    rmix = Replicas(sgc, wm; count = 4, executor = SerialEx())
-    for i in 1:2
-        to_sector!(rmix[i], replica_moves(rmix, i), Sector.Z)
+    for ex_mix in (SerialEx(), KernelEx(HostLoop()))
+        rmix = Replicas(sgc, wm; count = 6, executor = ex_mix)
+        for i in 1:3
+            to_sector!(rmix[i], replica_moves(rmix, i), Sector.Z)
+        end
+        for i in 4:6
+            thermalise!(rmix[i], replica_moves(rmix, i); steps = 40)
+            to_sector!(rmix[i], replica_moves(rmix, i), Sector.G)
+        end
+        w = sector_weight(wm[3])
+        β_step = 1.4
+        τ_step = β_step / 6
+        n_z_before = count(i -> sector(rmix[i]) == Sector.Z, 1:6)
+        @test n_z_before == 3
+        exact_lw = [log_weight(rmix[i]; τ = τ_step, sector_weight = w) - log_weight(rmix[i]; sector_weight = w) for i in 1:6]
+        log_Q_ext = log(sum(exp.(exact_lw)) / 6)
+        res_mix = anneal!(rmix, [0.8, β_step]; steps_per_stage = 0, thermalise_initial = 0, executor = ex_mix)
+        n_z_after = count(i -> sector(rmix[i]) == Sector.Z, 1:6)
+        @test 0 < n_z_after != n_z_before
+        @test isapprox(res_mix.log_Z_ratio, log_Q_ext + log(n_z_after / 6) - log(n_z_before / 6); rtol = 1.0e-12, atol = 1.0e-12)
     end
-    for i in 3:4
-        to_sector!(rmix[i], replica_moves(rmix, i), Sector.G)
-    end
-    w = sector_weight(wm[3])
-    β_step = 0.85
-    τ_step = β_step / 6
-    exact_lw = [log_weight(rmix[i]; τ = τ_step, sector_weight = w) - log_weight(rmix[i]; sector_weight = w) for i in 1:4]
-    log_Q_ext = log(sum(exp.(exact_lw)) / 4)
-    res_mix = anneal!(rmix, [0.8, β_step]; steps_per_stage = 0, thermalise_initial = 0, executor = SerialEx())
-    n_z_after = count(i -> sector(rmix[i]) == Sector.Z, 1:4)
-    @test n_z_after > 0
-    @test isapprox(res_mix.log_Z_ratio, log_Q_ext + log(n_z_after / 4) - log(2 / 4); rtol = 1.0e-12, atol = 1.0e-12)
 
     # Per-τ ContactInteraction table
     U_c = ContactInteraction(1.0; rmax = 2.4, ngrid = 8)

@@ -302,6 +302,7 @@ end
     run_k!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 10, every = 5, executor = ex_k)
     bk = test_ladder_resume(make_k, observe_k, therm_k!, run_k!; first_steps = 110, second_steps = 100)
     @test ladder_points(bk) != [0.4, 0.7, 1.1, 1.6]
+    @test swap_uniform(bk, 1) != swap_uniform(make_k(), 1)
 
     ex_cb = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2)
     build_cb(x, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = x, L = 20.0, dim = 2, seed, initial_extent = 2.0)
@@ -312,4 +313,5 @@ end
     run_cb!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 4, every = 2, executor = ex_cb)
     bcb = test_ladder_resume(make_cb, observe_cb, therm_cb!, run_cb!; first_steps = 12, second_steps = 12)
     @test ladder_points(bcb) != [0.4, 0.7, 1.1, 1.6]
+    @test swap_uniform(bcb, 1) != swap_uniform(make_cb(), 1)
 end

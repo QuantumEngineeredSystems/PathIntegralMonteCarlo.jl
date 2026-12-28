@@ -346,15 +346,10 @@ function pa_unify_worm_weight!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}
     R = nchains(b)
     ocs = [worm_move(chain_moves(b, c)) for c in 1:R]
     w0, is_settled = pool_worm_weight(ocs)
-    for oc in ocs
-        oc.weights[OC_WEIGHT] = w0
-        oc.weights[OC_ESTIMATE] = w0
-        oc.tuned[] = is_settled
-    end
     for c in 1:R
         settle_all!(chain_moves(b, c))
         # keep pooled weight and pooled settled flag after settle_all!
-        oc = worm_move(chain_moves(b, c))
+        oc = ocs[c]
         oc.weights[OC_WEIGHT] = w0
         oc.weights[OC_ESTIMATE] = w0
         oc.tuned[] = is_settled
