@@ -79,6 +79,7 @@ struct Workspace{
     trial::F2         # dim × N, or empty without coupled forces: the beads of one slice as a proposal leaves them (see load_slice!)
     present::B        # N, or empty: which beads of that slice are present
     forces::F2        # dim × N, or empty: the total force on each of them
+    lane_partials::F1 # MAX_PARTIALS: the partial sums of `lane_sum` on the host
 end
 
 """
@@ -119,6 +120,7 @@ Workspace(dim::Int, M::Int, N::Int, cached::Bool, beaded::Bool, coupled::Bool) =
     beaded ? zeros(N, M + 1, 2) : zeros(0, 0, 0),
     zeros(dim), zeros(dim, N), zeros(dim, dim),
     zeros(dim, coupled ? N : 0), fill(true, coupled ? N : 0), zeros(dim, coupled ? N : 0),
+    zeros(MAX_PARTIALS),
 )
 
 """

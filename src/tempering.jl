@@ -298,8 +298,9 @@ function sweep_from!(
         s::System, moves::Tuple, cumulative::Tuple, offset::Int, chunk::Int,
         observables::Tuple, every::Int, tune::Bool,
     )
+    ctx = Solo(s)
     for step in (offset + 1):(offset + chunk)
-        select_and_step!(moves, cumulative, rand(s.rng), s, tune, Solo())
+        select_and_step!(moves, cumulative, rand(s.rng), s, tune, ctx)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
     return nothing

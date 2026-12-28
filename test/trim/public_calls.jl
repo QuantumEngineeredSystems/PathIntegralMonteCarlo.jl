@@ -50,13 +50,13 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
     for move in moves
         move isa EventChainDisplace && continue
         is_applicable(move, sector(s)) || continue
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
         if is_possible(plan)
             log_acceptance(plan)
             log_ratios(move, s, plan)
             reject!(move, s, plan)
         end
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
         # a forced accept stands in for the acceptance test, so it takes only a proposal of
         # nonzero weight; a proposal of weight zero is released
         if is_possible(plan)

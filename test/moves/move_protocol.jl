@@ -65,7 +65,7 @@ end
             sector(s) == target || continue
             before = snapshot(s)
             # reject: the configuration and every cache are as they were, and no draw is made
-            plan = propose!(move, s, Solo())
+            plan = propose!(move, s, Solo(s))
             @test plan isa Plan
             if is_possible(plan)
                 ratios = log_ratios(move, s, plan)
@@ -84,8 +84,8 @@ end
             @test check_invariants(s)
             # accept: what the driver makes of an accepted attempt from the same generator state
             s1, s2 = deepcopy(s), deepcopy(s)
-            decision = attempt!(move, s2, Solo())
-            plan = propose!(move, s1, Solo())
+            decision = attempt!(move, s2, Solo(s2))
+            plan = propose!(move, s1, Solo(s1))
             if is_possible(plan)
                 decision ? accept!(move, s1, plan) : reject!(move, s1, plan)
                 # the driver drew one acceptance uniform more than the two public calls
@@ -128,9 +128,9 @@ end
 # The misuse of the public calls throws and leaves the system as it was. A second `propose!`
 # before the first is finished is itself forbidden, so the system of that case is not used again.
 function possible_plan!(move, s)
-    plan = propose!(move, s, Solo())
+    plan = propose!(move, s, Solo(s))
     while !is_possible(plan)
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
     end
     return plan
 end
@@ -140,7 +140,7 @@ end
     move = Displace(2.0)
     found = false
     for _ in 1:200
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
         is_possible(plan) || continue
         if log_acceptance(plan) == -Inf
             before = snapshot(s)
@@ -163,7 +163,7 @@ end
         # a plan that another proposal has followed
         t = deepcopy(s)
         plan = possible_plan!(move, t)
-        propose!(move, t, Solo())
+        propose!(move, t, Solo(t))
         before = snapshot(t)
         @test_throws ArgumentError accept!(move, t, plan)
         @test_throws ArgumentError reject!(move, t, plan)
@@ -187,7 +187,7 @@ end
         @test snapshot(t) == after
         @test check_invariants(t)
         # the driver finishes its own plans
-        @test attempt!(move, t, Solo()) isa Bool
+        @test attempt!(move, t, Solo(t)) isa Bool
         @test check_invariants(t)
     end
 end
@@ -246,7 +246,7 @@ end
             to_sector!(s, mixture, target)
             sector(s) == target || continue
             t = deepcopy(s)
-            plan = propose!(move, t, Solo())
+            plan = propose!(move, t, Solo(t))
             is_possible(plan) || continue
             ratios = log_ratios(move, t, plan)
             lw0 = brute_log_weight(t, V, L, μ, w)
