@@ -4604,7 +4604,7 @@ Continuing the numbered list of pair event-distance solvers under `Primitive()`:
        applying the local Souplet-Zhang (2006) parabolic gradient estimate to
        f = ln(M/u) ≥ 2 with cutoff ψ(x, t) = (1 - |x - x_0|²/R²)² (t - τ/2)/(τ/2) gives
        |∇_x ln ρ_rel| ≤ K(R, |x_0|) (C(R) + E(x_0, y; τ)) where
-       K(R, r_lo) = 4/R + √(1/(2σ) + (d + 32/27)/R²) + (γ/2)^{1/3}/(r_lo - R) and
+       K(R, r_lo) = 4/R + √(1/(2σ) + 6/R²) + (γ/2)^{1/3}/(r_lo - R) and
        C(R) = 2 + (d/2) ln 2 + (d² - d_min²)/(4σ). Applying the same estimate symmetrically to y
        gives |E′(t)| ≤ K_sum (C_eff + E(t)) on [s, s + Δs]; Gronwall's lemma then yields
        |E′(t)| ≤ exp(K_sum Δs) K_sum (C_eff + E(s)) with Δs ≤ ln(2)/K_sum. This bound depends

@@ -1655,7 +1655,7 @@ end
     R_opt = sqrt(36.0 * σ * sqσ / max(d_len, sqσ))
     R = min(R_frac * r_lo, R_opt)
     R′ = min(R_frac * r′_lo, R_opt)
-    c_lap = d_dim + 32.0 / 27.0
+    c_lap = 6.0
     K_r = 4.0 / R + sqrt(0.5 / σ + c_lap / (R * R)) + c_g / (r_lo - R)
     K_r′ = 4.0 / R′ + sqrt(0.5 / σ + c_lap / (R′ * R′)) + c_g / (r′_lo - R′)
     K_sum = K_r + K_r′
