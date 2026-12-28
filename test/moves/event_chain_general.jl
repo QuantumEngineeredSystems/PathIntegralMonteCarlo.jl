@@ -420,14 +420,14 @@ end
     end
 
     # 4. EwaldCoulombInteraction (bulk & trapped) vs Displace
-    U_coul = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.25, 0.5, 6.0)
+    U_coulomb = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.25, 0.5, 6.0)
     compare_with_displace(
-        seed -> System(NoPotential(), U_coul; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = seed + 830),
+        seed -> System(NoPotential(), U_coulomb; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = seed + 830),
         2.5; steps = 6_000, therm = 1_000,
     )
-    U_coul_trap = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.25, 0.5, 10.0)
+    U_coulomb_trap = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.25, 0.5, 10.0)
     compare_with_displace(
-        seed -> System(HarmonicTrap(1.0), U_coul_trap; dim = 3, N = 2, M = 4, β = 1.0, L = 10.0, seed = seed + 840, initial_extent = 1.5),
+        seed -> System(HarmonicTrap(1.0), U_coulomb_trap; dim = 3, N = 2, M = 4, β = 1.0, L = 10.0, seed = seed + 840, initial_extent = 1.5),
         2.5; steps = 6_000, therm = 1_000,
     )
 

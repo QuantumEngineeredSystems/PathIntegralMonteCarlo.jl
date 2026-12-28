@@ -1546,7 +1546,7 @@ function inverse_square_1d_event_distance(
 end
 
 # Energy and ray derivative dE/ds for 2D/3D InverseSquarePropagator on a smooth link piece.
-@inline function inverse_square_nd_energy_and_deriv(
+@inline function inverse_square_23d_energy_and_deriv(
         U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
         x::Float64, x′::Float64, dd::Float64, τ::Float64, λ::Float64, scale::Float64,
     )
@@ -1563,7 +1563,7 @@ end
 end
 
 # Fast scalar energy E(s) = -scale * log(F) on a smooth piece of 2D/3D InverseSquarePropagator.
-@inline function inverse_square_nd_energy(
+@inline function inverse_square_23d_energy(
         U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
         x::Float64, x′::Float64, dd::Float64, τ::Float64, λ::Float64, scale::Float64,
     )
@@ -1578,7 +1578,7 @@ end
 
 # Exact safeguarded Newton-bisection on the strictly increasing Region I (x <= 0 and x' <= 0)
 # of a smooth 2D/3D InverseSquarePropagator piece. Bracket [s_lo, s_hi] is unclipped by horizon.
-@inline function invert_monotone_isq_nd(
+@inline function invert_monotone_isq_23d(
         U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
         x0_a::Float64, x1_a::Float64, s_a::Float64, dd::Float64,
         s_lo::Float64, s_hi::Float64, E_target::Float64, τ::Float64, λ::Float64, scale::Float64,
@@ -1589,7 +1589,7 @@ end
         (b - a) <= 1.0e-13 * (1.0 + s) && return s
         x = x0_a + (s - s_a)
         x′ = x1_a + (s - s_a)
-        E, dE = inverse_square_nd_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
+        E, dE = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
         if !isfinite(E)
             b = s
             s = 0.5 * (a + b)
@@ -1616,7 +1616,7 @@ end
 # exp(z(1-c)) = exp((d² - (r - r')²)/(4σ)), Bessel-ratio monotonicity
 # 1 - Ĩ_{ν_ℓ}(z)/Ĩ_{μ_ℓ}(z) ≤ ε(z_lo), and closed-form Jacobi-Anger / Rayleigh plane-wave bounds
 # (with |z dc/ds| ≤ d/σ, free of 1/r singularities).
-@inline function inverse_square_nd_thinning_step(
+@inline function inverse_square_23d_thinning_step(
         U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
         x::Float64, x′::Float64, dd::Float64, ds_rem::Float64, τ::Float64, λ::Float64, scale::Float64,
     )
@@ -1626,7 +1626,7 @@ end
     (rr <= 0.0 || rr′ <= 0.0) && return 0.0, Inf
     F0, _ = inverse_square_ratio(U, γ, rr, rr′, dd, τ, λ, false)
     if F0 <= 1.0e-13
-        _, dE_now = inverse_square_nd_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
+        _, dE_now = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
         (dE_now > 0.0 || !isfinite(dE_now)) && return 0.0, Inf
         return min(ds_rem, 1.0e-9), 0.0
     end
@@ -1675,7 +1675,7 @@ end
         Δs = 0.5 * F_eff / L_F
     end
     if Δs <= 1.0e-14
-        _, dE_now = inverse_square_nd_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
+        _, dE_now = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
         (dE_now > 0.0 || !isfinite(dE_now)) && return 0.0, Inf
         return min(ds_rem, 1.0e-9), 0.0
     end
@@ -1688,7 +1688,7 @@ end
 #   - Region I  [s_a, s_1] (x <= 0, x' <= 0): E'(s) >= 0 strictly -> exact Newton-bisection;
 #   - Region II [s_1, s_2] (x * x' < 0):      opposite signs -> rigorous local-bound thinning;
 #   - Region III [s_2, s_b] (x >= 0, x' >= 0): E'(s) <= 0 strictly -> zero events.
-@noinline function inverse_square_nd_piece_event(
+@noinline function inverse_square_23d_piece_event(
         U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
         x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64, s_hor::Float64,
         τ::Float64, λ::Float64, scale::Float64, st::SplitMixStream, has_prev::Bool, E_prev::Float64,
@@ -1696,7 +1696,7 @@ end
     E_a = 0.0
     have_Ea = false
     if has_prev
-        E_a = inverse_square_nd_energy(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, dd, τ, λ, scale)
+        E_a = inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, dd, τ, λ, scale)
         have_Ea = true
         jump = E_a - E_prev
         if jump > 0.0
@@ -1714,12 +1714,12 @@ end
 
     # Region I: [s_a, s_1] where both x <= 0 and x' <= 0 -> E strictly increasing.
     if s_1 > s_a
-        E_lo = have_Ea ? E_a : inverse_square_nd_energy(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, dd, τ, λ, scale)
-        E_hi = inverse_square_nd_energy(U, γ, rperp0_2, rperp1_2, x0_a + (s_1 - s_a), x1_a + (s_1 - s_a), dd, τ, λ, scale)
+        E_lo = have_Ea ? E_a : inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, dd, τ, λ, scale)
+        E_hi = inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a + (s_1 - s_a), x1_a + (s_1 - s_a), dd, τ, λ, scale)
         b1, st = exp_budget(st)
         rise = E_hi - E_lo
         if rise > b1
-            s_ev = invert_monotone_isq_nd(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, s_a, dd, s_a, s_1, E_lo + b1, τ, λ, scale)
+            s_ev = invert_monotone_isq_23d(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, s_a, dd, s_a, s_1, E_lo + b1, τ, λ, scale)
             return ifelse(s_ev < s_hor, s_ev, Inf), 0.0
         end
     end
@@ -1733,7 +1733,7 @@ end
             ds_rem <= 1.0e-14 && break
             x = x0_a + (s - s_a)
             x′ = x1_a + (s - s_a)
-            Δs, M_local = inverse_square_nd_thinning_step(U, γ, rperp0_2, rperp1_2, x, x′, dd, ds_rem, τ, λ, scale)
+            Δs, M_local = inverse_square_23d_thinning_step(U, γ, rperp0_2, rperp1_2, x, x′, dd, ds_rem, τ, λ, scale)
             Δs == 0.0 && return s, Inf
             if M_local <= 0.0
                 s += Δs
@@ -1749,7 +1749,7 @@ end
             s >= s_hor && return Inf, 0.0
             xt = x0_a + (s - s_a)
             x′t = x1_a + (s - s_a)
-            _, dE_ds = inverse_square_nd_energy_and_deriv(U, γ, rperp0_2, rperp1_2, xt, x′t, dd, τ, λ, scale)
+            _, dE_ds = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, xt, x′t, dd, τ, λ, scale)
             u, st = draw_uniform(st)
             if dE_ds > 0.0 && u * M_local < dE_ds
                 return s, 0.0
@@ -1759,7 +1759,7 @@ end
 
     # Region III: [s_2, s_b] where both x >= 0 and x' >= 0 -> E strictly decreasing (zero events).
     if s_b < s_hor
-        E_out = inverse_square_nd_energy(U, γ, rperp0_2, rperp1_2, x0_a + (s_b - s_a), x1_a + (s_b - s_a), dd, τ, λ, scale)
+        E_out = inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a + (s_b - s_a), x1_a + (s_b - s_a), dd, τ, λ, scale)
         return Inf, E_out
     end
     return Inf, 0.0
@@ -1767,7 +1767,7 @@ end
 
 # Run one non-wrapping interval [t_a, t_b] ⊆ [0, halfL] of a 2D/3D InverseSquarePropagator link,
 # splitting at the unique |r_0(s)|² == |r_1(s)|² switch point when `joint_link` is active.
-@inline function inverse_square_nd_interval_event(
+@inline function inverse_square_23d_interval_event(
         U::InverseSquarePropagator, γ::Float64,
         rperp0_2::Float64, rperp1_2::Float64, far0_perp2::Float64, far1_perp2::Float64,
         y0_a::Float64, y1_a::Float64, D_α::Float64, dd::Float64, joint_trans::Bool,
@@ -1778,7 +1778,7 @@ end
     is_joint = joint_trans || abs(D_α - (y1_a - y0_a)) > 0.5 * L
     if !is_joint
         st = SplitMixStream(splitmix_draw(seed, base_idx), UInt64(0))
-        s_ev, E_end = inverse_square_nd_piece_event(
+        s_ev, E_end = inverse_square_23d_piece_event(
             U, γ, rperp0_2, rperp1_2, y0_a, y1_a, dd, t_a, t_b, s_best, τ, λ, scale, st, has_prev, E_prev,
         )
         return ifelse(s_ev < s_best, s_ev, s_best), true, E_end
@@ -1794,7 +1794,7 @@ end
         branch1_A = c0 < 0.0 || (c0 == 0.0 && c1 <= 0.0)
         rp0_1, rp1_1, x0_1, x1_1 = branch1_A ? (rperp0_2, far1_perp2, y0_a, y0_a + D_α) : (far0_perp2, rperp1_2, y1_a - D_α, y1_a)
         st1 = SplitMixStream(splitmix_draw(seed, base_idx), UInt64(0))
-        s_ev, E_mid = inverse_square_nd_piece_event(
+        s_ev, E_mid = inverse_square_23d_piece_event(
             U, γ, rp0_1, rp1_1, x0_1, x1_1, dd, t_a, t_mid, s_best, τ, λ, scale, st1, has_prev, E_prev,
         )
         s_ev < s_best && return s_ev, true, E_mid
@@ -1803,7 +1803,7 @@ end
         y1_m = y1_a + u_sw
         rp0_2, rp1_2, x0_2, x1_2 = branch1_A ? (far0_perp2, rperp1_2, y1_m - D_α, y1_m) : (rperp0_2, far1_perp2, y0_m, y0_m + D_α)
         st2 = SplitMixStream(splitmix_draw(seed, base_idx + 1), UInt64(0))
-        s_ev2, E_end = inverse_square_nd_piece_event(
+        s_ev2, E_end = inverse_square_23d_piece_event(
             U, γ, rp0_2, rp1_2, x0_2, x1_2, dd, t_mid, t_b, s_best, τ, λ, scale, st2, true, E_mid,
         )
         return ifelse(s_ev2 < s_best, s_ev2, s_best), true, E_end
@@ -1811,13 +1811,13 @@ end
     branch_A = c0 + 0.5 * c1 * dt <= 0.0
     rp0, rp1, x0, x1 = branch_A ? (rperp0_2, far1_perp2, y0_a, y0_a + D_α) : (far0_perp2, rperp1_2, y1_a - D_α, y1_a)
     st = SplitMixStream(splitmix_draw(seed, base_idx), UInt64(0))
-    s_ev, E_end = inverse_square_nd_piece_event(
+    s_ev, E_end = inverse_square_23d_piece_event(
         U, γ, rp0, rp1, x0, x1, dd, t_a, t_b, s_best, τ, λ, scale, st, has_prev, E_prev,
     )
     return ifelse(s_ev < s_best, s_ev, s_best), true, E_end
 end
 
-@noinline function inverse_square_nd_event_distance(
+@noinline function inverse_square_23d_event_distance(
         U::InverseSquarePropagator, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64,
     )
@@ -1864,14 +1864,14 @@ end
         y0_0 = sw0 <= 0.0 ? -halfL : x0
         y1_0 = sw1 <= 0.0 ? -halfL : x1
         base = 6 * (j - 1) + 1
-        s_best, hp, Ep = inverse_square_nd_interval_event(
+        s_best, hp, Ep = inverse_square_23d_interval_event(
             U, γ, rperp0_2, rperp1_2, far0_perp2, far1_perp2,
             y0_0, y1_0, D_α, dd, joint_trans, 0.0, t1, s_best, L, s.τ, s.λ, scale, seed, base, false, 0.0,
         )
         if t1 < halfL && t1 < s_best
             y0_1 = (w0_in && sw0 <= t1) ? -halfL : y0_0 + t1
             y1_1 = (w1_in && sw1 <= t1) ? -halfL : y1_0 + t1
-            s_best, hp, Ep = inverse_square_nd_interval_event(
+            s_best, hp, Ep = inverse_square_23d_interval_event(
                 U, γ, rperp0_2, rperp1_2, far0_perp2, far1_perp2,
                 y0_1, y1_1, D_α, dd, joint_trans, t1, t2, s_best, L, s.τ, s.λ, scale, seed, base + 2, hp, Ep,
             )
@@ -1879,7 +1879,7 @@ end
         if t2 < halfL && t2 < s_best
             y0_2 = (w0_in && sw0 <= t2) ? -halfL + (t2 - sw0) : y0_0 + t2
             y1_2 = (w1_in && sw1 <= t2) ? -halfL + (t2 - sw1) : y1_0 + t2
-            s_best, _, _ = inverse_square_nd_interval_event(
+            s_best, _, _ = inverse_square_23d_interval_event(
                 U, γ, rperp0_2, rperp1_2, far0_perp2, far1_perp2,
                 y0_2, y1_2, D_α, dd, joint_trans, t2, halfL, s_best, L, s.τ, s.λ, scale, seed, base + 4, hp, Ep,
             )
@@ -1894,7 +1894,7 @@ function pair_event_distance(
     )
     scale == 0.0 && return Inf
     U.dim == 1 && return inverse_square_1d_event_distance(U, s, p, q, dir, s_max, k, scale)
-    return inverse_square_nd_event_distance(U, s, p, q, α, dir, s_max, k, scale)
+    return inverse_square_23d_event_distance(U, s, p, q, α, dir, s_max, k, scale)
 end
 
 # ---------------------------------------------------------------------------------------------
