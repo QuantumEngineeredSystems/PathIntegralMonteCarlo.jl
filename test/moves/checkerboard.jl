@@ -25,11 +25,18 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     r_harm = Replicas(s_harm, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
     @test_throws "finite-range interaction" thermalise!(r_harm; steps = 2, executor = ex)
 
-    # TakahashiImada is rejected
+    # Coupled fourth-order actions couple beads up to 2 * r_cut, so L > 8 * r_cut and L / ncells > 2 * r_cut
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
-    s_ti = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, action = TakahashiImada(), seed = 2, cache_pairs = false)
-    r_ti = Replicas(s_ti, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws "Primitive action" thermalise!(r_ti; steps = 2, executor = ex)
+    r_tab = collect(range(0.1, 1.5; length = 32))
+    U_prim = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.5 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+    s_ti_small = System(NoPotential(), U_prim; N = 4, M = 6, β = 1.0, L = 8.0, dim = 2, action = TakahashiImada(), seed = 2, cache_pairs = false)
+    r_ti_small = Replicas(s_ti_small, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
+    @test_throws "too small for checkerboard" thermalise!(r_ti_small; steps = 2, executor = ex)
+    s_ti_ok = System(HarmonicTrap(1.0), U_prim; N = 4, M = 6, β = 1.0, L = 14.0, dim = 2, action = Chin(), seed = 2, initial_extent = 1.5, cache_pairs = false)
+    r_ti_ok = Replicas(s_ti_ok, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
+    @test_throws "must exceed interaction cutoff" thermalise!(r_ti_ok; steps = 2, executor = CheckerboardEx(HostLoop(); ncells = 6))
+    thermalise!(r_ti_ok; steps = 3, executor = ex)
+    @test check_invariants(r_ti_ok)
 
     # A tuple that is not what the checkerboard runs is rejected, and the tuples it runs are accepted
     s_mv = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
@@ -56,10 +63,13 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
         @test check_invariants(r_acc)
     end
 
-    # GrandCanonical is rejected
-    s_gc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(0.0; capacity = 12), seed = 3, cache_pairs = false)
-    r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex)
-    @test_throws "Canonical ensemble" thermalise!(r_gc; steps = 2, executor = ex)
+    # GrandCanonical with worm moves is accepted (with or without permute_sweeps)
+    s_gc = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 12), seed = 3, cache_pairs = false)
+    for ex_gc in (ex, bosons)
+        r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex_gc)
+        thermalise!(r_gc; steps = 3, executor = ex_gc)
+        @test check_invariants(r_gc)
+    end
 
     # Box too small for 4 cells of width > r_cut
     s_small = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 4.0, dim = 2, seed = 4, cache_pairs = false)
@@ -289,4 +299,83 @@ end
     measure!(r, o; steps = 1_500, every = 2, executor = ex)
     e = estimate(o[1])
     @test abs(e.mean - 6 * exact_energy_1(1.0, 8, 2)) < 4 * max(e.error, replica_error(o[1]))
+end
+
+@testset "CheckerboardEx(HostLoop()) wide-worldline Displace fallback (#408)" begin
+    # Exact #408 regime: 3D He-4 Aziz with L = 19, r_cut = 4.5, where r_cut + 2 * max_radius > L / 4
+    U_sc = ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce), 0.5)
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    s = System(NoPotential(), U_sc; N = 16, M = 8, β = 0.5, L = 19.0, λ = 6.0596, dim = 3, seed = 408, cache_pairs = false)
+    r = Replicas(s, (Displace(0.4), Reshape(2)); count = 2, executor = ex)
+    thermalise!(r; steps = 10, executor = ex)
+    o = (ThermodynamicEnergy(s),)
+    measure!(r, o; steps = 20, every = 2, executor = ex)
+    for i in 1:2
+        d, b = replica_moves(r, i)
+        @test attempts(d) == 16 * 30
+        @test 0 < acceptance_rate(d) < 1
+        @test attempts(b) == 16 * 8 * 30
+    end
+    @test check_invariants(r)
+end
+
+@testset "CheckerboardEx(HostLoop()) fourth-order actions (TakahashiImada and Chin)" begin
+    # Coupled-force interacting 2D bosons in HarmonicTrap under Chin vs ThreadedEx
+    # (exercises register external gradient, coupled pair forces, and Chin slice weights in one system;
+    # TakahashiImada + Chin coupled parity and stationarity also run in test/gpu/checkerboard.jl)
+    r_tab = collect(range(0.1, 1.5; length = 32))
+    U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.5 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+    ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    ref_ex = ThreadedEx()
+    s_cb = System(HarmonicTrap(1.0), U_soft; N = 6, M = 6, β = 1.2, L = 14.0, dim = 2, action = Chin(), seed = 822, initial_extent = 1.5, cache_pairs = false)
+    s_rf = System(HarmonicTrap(1.0), U_soft; N = 6, M = 6, β = 1.2, L = 14.0, dim = 2, action = Chin(), seed = 922, initial_extent = 1.5, cache_pairs = false)
+    r_cb = Replicas(s_cb, (Displace(0.6), Reshape(2)); count = 8, executor = ex_cb)
+    r_rf = Replicas(s_rf, (Displace(0.6), Reshape(2)); count = 8, executor = ref_ex)
+    thermalise!(r_cb; steps = 100, executor = ex_cb)
+    thermalise!(r_rf; steps = 2_000, executor = ref_ex)
+    o_cb = (ThermodynamicEnergy(s_cb),)
+    o_rf = (ThermodynamicEnergy(s_rf),)
+    measure!(r_cb, o_cb; steps = 350, every = 2, executor = ex_cb)
+    measure!(r_rf, o_rf; steps = 8_000, every = 16, executor = ref_ex)
+    et_cb, et_rf = estimate(o_cb[1]), estimate(o_rf[1])
+    @test abs(et_cb.mean - et_rf.mean) < 4 * hypot(max(et_cb.error, replica_error(o_cb[1])), max(et_rf.error, replica_error(o_rf[1])))
+    @test attempts(replica_moves(r_cb, 1)[1]) > 0
+    @test check_invariants(r_cb)
+end
+
+@testset "CheckerboardEx(HostLoop()) GrandCanonical worm moves and estimators" begin
+    M_gc, β_gc, L_gc, λ_gc, μ_gc, cap_gc = 6, 1.5, 4.0, 0.5, -0.5, 20
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    s = System(NoPotential(), NoInteraction(); N = 2, M = M_gc, β = β_gc, L = L_gc, λ = λ_gc, dim = 2, ensemble = GrandCanonical(μ_gc; capacity = cap_gc), seed = 901, cache_pairs = false)
+    moves = worm_moves(s)
+    r = Replicas(s, moves; count = 8, executor = ex)
+    thermalise!(r; steps = 200, executor = ex)
+    o = (
+        ThermodynamicEnergy(s),
+        ParticleNumber(s),
+        Compressibility(s),
+        CondensateFraction(s, moves),
+        GreensFunction(s, moves; nmax = 1),
+    )
+    measure!(r, o; steps = 1_000, every = 2, executor = ex)
+
+    Z_ex, E_ex = ideal_boson_ladder(k -> free_cycle(k, β_gc, L_gc, λ_gc).z^2, k -> 2 * free_cycle(k, β_gc, L_gc, λ_gc).energy, cap_gc)
+    mom = grand_canonical_moments(Z_ex, E_ex, β_gc, μ_gc; V = L_gc^2)
+    g0_exact = sum(mom.P[N + 1] * sum(Z_ex[N - k + 1] / Z_ex[N + 1] for k in 1:N) for N in 1:cap_gc)
+    cond_exact = g0_exact / mom.N
+
+    e_est = estimate(o[1])
+    n_est = estimate(o[2])
+    k_est = estimate(o[3])
+    c_est = estimate(o[4])
+    g_est = distribution(o[5])
+    @test abs(e_est.mean - mom.energy) < 4 * max(e_est.error, replica_error(o[1]))
+    @test abs(n_est.mean - mom.N) < 4 * max(n_est.error, replica_error(o[2]))
+    @test abs(k_est.mean - mom.compressibility) < 4 * max(k_est.error, replica_error(o[3]))
+    @test abs(c_est.mean - cond_exact) < 4 * max(c_est.error, replica_error(o[4]))
+    @test abs(g_est.mean[1, 1] - g0_exact) < 4 * g_est.error[1, 1]
+    for m in replica_moves(r, 1)
+        @test attempts(m) > 0
+    end
+    @test check_invariants(r)
 end
