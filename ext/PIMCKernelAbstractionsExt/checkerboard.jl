@@ -26,7 +26,7 @@ end
     c = tmp ÷ M + 1
     s = PathIntegralMonteCarlo.chain(b, c)
     p <= PathIntegralMonteCarlo.nparticles(s) || return
-    PathIntegralMonteCarlo.worm_open(s) && !PathIntegralMonteCarlo.bead_present(s, p, j) && return
+    PathIntegralMonteCarlo.cb_worm_open(s) && !PathIntegralMonteCarlo.bead_present(s, p, j) && return
     L = s.L
     halfL = 0.5 * L
     nc = cb.ncells
@@ -47,7 +47,7 @@ end
     c = tmp ÷ M + 1
     s = PathIntegralMonteCarlo.chain(b, c)
     N = PathIntegralMonteCarlo.nparticles(s)
-    open = PathIntegralMonteCarlo.worm_open(s)
+    open = PathIntegralMonteCarlo.cb_worm_open(s)
     # bounds: cell_of ∈ 1:nc^D, p ∈ 1:N ≤ cap, j ∈ 1:M, c ∈ 1:R
     @inbounds for p in 1:N
         open && !PathIntegralMonteCarlo.bead_present(s, p, j) && continue
@@ -332,7 +332,7 @@ end
     p = tmp % cap + 1
     c = tmp ÷ cap + 1
     s = PathIntegralMonteCarlo.chain(b, c)
-    (p <= PathIntegralMonteCarlo.nparticles(s) && !PathIntegralMonteCarlo.worm_open(s)) || return
+    (p <= PathIntegralMonteCarlo.nparticles(s) && !PathIntegralMonteCarlo.cb_worm_open(s)) || return
     s1, s2, s3, reach = PathIntegralMonteCarlo.cb_winding_particle(s, p, Val(D))
     # bounds: w_buf has shape (4, cap, R) with p ∈ 1:N ≤ cap, c ∈ 1:R
     @inbounds begin
@@ -622,9 +622,26 @@ end
     PathIntegralMonteCarlo.end_sample!(o.profile)
 end
 
-@kernel function cb_refresh_system_cells_kernel!(b)
+@kernel function cb_refresh_bounds_cells_kernel!(b)
     c = @index(Global, Linear)
-    PathIntegralMonteCarlo.cb_sync_system_caches!(PathIntegralMonteCarlo.chain(b, c))
+    PathIntegralMonteCarlo.refresh_bounds_and_cells!(PathIntegralMonteCarlo.chain(b, c))
+end
+
+@kernel function cb_refresh_pairs_kernel!(b)
+    c = @index(Global, Linear)
+    PathIntegralMonteCarlo.refresh_pairs!(PathIntegralMonteCarlo.chain(b, c))
+end
+
+@kernel function cb_invalidate_forces_kernel!(b)
+    c = @index(Global, Linear)
+    PathIntegralMonteCarlo.invalidate_forces!(PathIntegralMonteCarlo.chain(b, c))
+end
+
+function cb_launch_sync_caches!(backend, b_state, need_pruned::Bool, need_pairs::Bool, need_forces::Bool, R::Int)
+    need_pruned && cb_refresh_bounds_cells_kernel!(backend)(b_state; ndrange = R)
+    need_pairs && cb_refresh_pairs_kernel!(backend)(b_state; ndrange = R)
+    need_forces && cb_invalidate_forces_kernel!(backend)(b_state; ndrange = R)
+    return nothing
 end
 
 function cb_launch_observable!(backend, b_state, cb, obs::ThermodynamicEnergy, ::Val{D}, ::Int) where {D}
@@ -730,6 +747,20 @@ function cb_observe!(backend, b_state, cb, observables::Tuple, ::Val{D}) where {
     return nothing
 end
 
+function cb_wl_mode_flags(backend::Backend, wl_mode)
+    synchronize(backend)
+    modes = wl_mode isa Array ? wl_mode : adapt(Array, wl_mode)
+    any_par = false
+    any_fb = false
+    # bounds: eachindex(modes)
+    @inbounds for i in eachindex(modes)
+        m = modes[i]
+        any_par |= (m == 1)
+        any_fb |= (m == 0)
+    end
+    return (any_par, any_fb)
+end
+
 function sweep_checkerboard_backend!(
         executor::CheckerboardEx{<:Backend}, b::Chains, cb::PathIntegralMonteCarlo.CheckerboardState,
         steps::Int, every::Int, tune::Bool, observe::Bool, ::Val{D},
@@ -744,7 +775,10 @@ function sweep_checkerboard_backend!(
     ncolors = cb.ncolors
     ncells_color = cb.ncells_color
     act = b.setup.action
-    coupled = PathIntegralMonteCarlo.coupled_forces(act, b.setup.interaction)
+    U = b.setup.interaction
+    coupled = PathIntegralMonteCarlo.coupled_forces(act, U)
+    need_pruned = PathIntegralMonteCarlo.interacting(U) && isfinite(PathIntegralMonteCarlo.interaction_range(U))
+    need_pairs = !isempty(b.arrays.pairs)
     has_worm = PathIntegralMonteCarlo.has_worm_moves(b.moves)
     wcum = has_worm ? PathIntegralMonteCarlo.cumulative_weights(PathIntegralMonteCarlo.worm_subtuple(b.moves)) : ()
     wsteps = has_worm ? PathIntegralMonteCarlo.cb_worm_steps(PathIntegralMonteCarlo.chain(b, 1)) : 0
@@ -769,7 +803,6 @@ function sweep_checkerboard_backend!(
     tune_step! = cb_tune_step_kernel!(backend, 64)
     perm_color! = cb_permute_color_kernel!(backend)
     worm! = cb_worm_kernel!(backend)
-    refresh_sys_cells! = cb_refresh_system_cells_kernel!(backend)
 
     for sw in 1:steps
         stream = PathIntegralMonteCarlo.SweepStream(key, sw)
@@ -789,19 +822,25 @@ function sweep_checkerboard_backend!(
         if executor.worldline_sweeps > 0
             cap > 0 && refresh_radii!(b_state, cap; ndrange = R * cap)
             max_rad!(b_state, cb; ndrange = R)
-            for wpass in 1:executor.worldline_sweeps
-                draw_shifts!(cb.shifts, stream, wpass, L; ndrange = R)
-                cap > 0 && assign_wl!(b_state, cb, cap, Val(D); ndrange = R * cap)
-                link_wl!(b_state, cb, L, Val(D); ndrange = R)
-                for ci in 0:(ncolors - 1)
-                    col = rev ? (ncolors - 1 - ci) : ci
-                    wl_color!(
-                        b_state, cb, col, stream, wpass, tune, Val(D);
-                        ndrange = R * ncells_color,
-                    )
+            any_par, any_fb = cb_wl_mode_flags(backend, cb.wl_mode)
+            if any_par
+                for wpass in 1:executor.worldline_sweeps
+                    draw_shifts!(cb.shifts, stream, wpass, L; ndrange = R)
+                    cap > 0 && assign_wl!(b_state, cb, cap, Val(D); ndrange = R * cap)
+                    link_wl!(b_state, cb, L, Val(D); ndrange = R)
+                    for ci in 0:(ncolors - 1)
+                        col = rev ? (ncolors - 1 - ci) : ci
+                        wl_color!(
+                            b_state, cb, col, stream, wpass, tune, Val(D);
+                            ndrange = R * ncells_color,
+                        )
+                    end
                 end
             end
-            wl_fallback!(b_state, cb, executor.worldline_sweeps, tune; ndrange = R)
+            if any_fb
+                cb_launch_sync_caches!(backend, b_state, need_pruned, need_pairs, coupled, R)
+                wl_fallback!(b_state, cb, executor.worldline_sweeps, tune; ndrange = R)
+            end
             if tune
                 tune_step!(cb, ncells_color, L, nc, Val(64); ndrange = R * 64)
             end
@@ -821,6 +860,7 @@ function sweep_checkerboard_backend!(
             end
         end
         if has_worm
+            cb_launch_sync_caches!(backend, b_state, need_pruned, need_pairs, coupled, R)
             worm!(b_state, wcum, wsteps, tune; ndrange = R)
         end
         if observe && sw % every == 0
@@ -832,7 +872,7 @@ function sweep_checkerboard_backend!(
                 coupled && need_energy && build_forces!(b_state, cb, ntotal, M, Val(D); ndrange = R * M * ntotal)
             end
             if need_sys_cells
-                refresh_sys_cells!(b_state; ndrange = R)
+                cb_launch_sync_caches!(backend, b_state, need_pruned, need_pairs, coupled, R)
             end
             cb_observe!(backend, b_state, cb, b.observables, Val(D))
         end

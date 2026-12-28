@@ -63,13 +63,15 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
         @test check_invariants(r_acc)
     end
 
-    # GrandCanonical with worm moves is accepted (with or without permute_sweeps)
+    # GrandCanonical with worm moves pairs with permute_sweeps = 0, or with Permute when permute_sweeps > 0
     s_gc = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 12), seed = 3, cache_pairs = false)
-    for ex_gc in (ex, bosons)
-        r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex_gc)
-        thermalise!(r_gc; steps = 3, executor = ex_gc)
-        @test check_invariants(r_gc)
-    end
+    r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex)
+    thermalise!(r_gc; steps = 3, executor = ex)
+    @test check_invariants(r_gc)
+    @test_throws "Permute move exactly when" thermalise!(Replicas(s_gc, worm_moves(s_gc); count = 1, executor = bosons); steps = 2, executor = bosons)
+    r_gc_p = Replicas(s_gc, (worm_moves(s_gc)..., Permute(2)); count = 1, executor = bosons)
+    thermalise!(r_gc_p; steps = 3, executor = bosons)
+    @test check_invariants(r_gc_p)
 
     # Box too small for 4 cells of width > r_cut
     s_small = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 4.0, dim = 2, seed = 4, cache_pairs = false)
@@ -319,31 +321,52 @@ end
     @test check_invariants(r)
 end
 
-@testset "CheckerboardEx(HostLoop()) fourth-order actions (TakahashiImada and Chin)" begin
-    # Coupled-force interacting 2D bosons in HarmonicTrap under Chin vs ThreadedEx
-    # (exercises register external gradient, coupled pair forces, and Chin slice weights in one system;
-    # TakahashiImada + Chin coupled parity and stationarity also run in test/gpu/checkerboard.jl)
+@testset "CheckerboardEx(HostLoop()) fourth-order actions and mixed interactions" begin
+    # 1. Dense trapped 2D Chin(; α = 0.4) bosons with Permute dominating vs ThreadedEx:
+    #    soft overlapping U_soft_c with large τ = 0.5 and HarmonicTrap(1.5) keeps all N = 5
+    #    particles within r_cut so both single-bead coupled force penalties and third-party
+    #    neighbour force updates in cb_permute_force_delta are O(1).
     r_tab = collect(range(0.1, 1.5; length = 32))
-    U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.5 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
-    ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    U_soft_c = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 3.0 .* exp.(-1.8 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+    ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 6, permute_slices = 2)
     ref_ex = ThreadedEx()
-    s_cb = System(HarmonicTrap(1.0), U_soft; N = 6, M = 6, β = 1.2, L = 14.0, dim = 2, action = Chin(), seed = 822, initial_extent = 1.5, cache_pairs = false)
-    s_rf = System(HarmonicTrap(1.0), U_soft; N = 6, M = 6, β = 1.2, L = 14.0, dim = 2, action = Chin(), seed = 922, initial_extent = 1.5, cache_pairs = false)
-    r_cb = Replicas(s_cb, (Displace(0.6), Reshape(2)); count = 8, executor = ex_cb)
-    r_rf = Replicas(s_rf, (Displace(0.6), Reshape(2)); count = 8, executor = ref_ex)
-    thermalise!(r_cb; steps = 100, executor = ex_cb)
-    thermalise!(r_rf; steps = 2_000, executor = ref_ex)
-    o_cb = (ThermodynamicEnergy(s_cb),)
-    o_rf = (ThermodynamicEnergy(s_rf),)
-    measure!(r_cb, o_cb; steps = 350, every = 2, executor = ex_cb)
-    measure!(r_rf, o_rf; steps = 8_000, every = 16, executor = ref_ex)
+    s_cb = System(HarmonicTrap(1.5), U_soft_c; N = 5, M = 4, β = 2.0, L = 12.0, dim = 2, action = Chin(; α = 0.4), seed = 822, initial_extent = 0.5, cache_pairs = false)
+    s_rf = System(HarmonicTrap(1.5), U_soft_c; N = 5, M = 4, β = 2.0, L = 12.0, dim = 2, action = Chin(; α = 0.4), seed = 922, initial_extent = 0.5, cache_pairs = false)
+    r_cb = Replicas(s_cb, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ex_cb)
+    r_rf = Replicas(s_rf, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ref_ex)
+    thermalise!(r_cb; steps = 200, executor = ex_cb)
+    thermalise!(r_rf; steps = 4_000, executor = ref_ex)
+    o_cb = (ThermodynamicEnergy(s_cb), PermutationCycles(s_cb))
+    o_rf = (ThermodynamicEnergy(s_rf), PermutationCycles(s_rf))
+    measure!(r_cb, o_cb; steps = 1_200, every = 2, executor = ex_cb)
+    measure!(r_rf, o_rf; steps = 24_000, every = 16, executor = ref_ex)
     et_cb, et_rf = estimate(o_cb[1]), estimate(o_rf[1])
     @test abs(et_cb.mean - et_rf.mean) < 4 * hypot(max(et_cb.error, replica_error(o_cb[1])), max(et_rf.error, replica_error(o_rf[1])))
-    @test attempts(replica_moves(r_cb, 1)[1]) > 0
+    pc_cb, pc_rf = distribution(o_cb[2]), distribution(o_rf[2])
+    @test abs(pc_cb.mean[1] - pc_rf.mean[1]) < 4 * hypot(pc_cb.error[1], pc_rf.error[1])
+    @test attempts(replica_moves(r_cb, 1)[1]) > 0 && attempts(replica_moves(r_cb, 1)[3]) > 0
     @test check_invariants(r_cb)
+
+    # 2. Mixed InteractionSum(PrimitivePairInteraction, ContactInteraction) with Chin(; α = 0.4)
+    #    and Permute: guards exact bead-term vs link-term split in cb_permute_pair_delta and cb_wl_pair_delta.
+    U_mix = InteractionSum(U_soft_c, ContactInteraction(0.6; rmax = 1.2, ngrid = 16))
+    s_mcb = System(HarmonicTrap(1.5), U_mix; N = 4, M = 4, β = 1.6, L = 12.0, dim = 2, action = Chin(; α = 0.4), seed = 824, initial_extent = 0.5, cache_pairs = false)
+    s_mrf = System(HarmonicTrap(1.5), U_mix; N = 4, M = 4, β = 1.6, L = 12.0, dim = 2, action = Chin(; α = 0.4), seed = 924, initial_extent = 0.5, cache_pairs = false)
+    r_mcb = Replicas(s_mcb, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ex_cb)
+    r_mrf = Replicas(s_mrf, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ref_ex)
+    thermalise!(r_mcb; steps = 200, executor = ex_cb)
+    thermalise!(r_mrf; steps = 4_000, executor = ref_ex)
+    o_mcb = (ThermodynamicEnergy(s_mcb),)
+    o_mrf = (ThermodynamicEnergy(s_mrf),)
+    measure!(r_mcb, o_mcb; steps = 800, every = 2, executor = ex_cb)
+    measure!(r_mrf, o_mrf; steps = 16_000, every = 16, executor = ref_ex)
+    em_cb, em_rf = estimate(o_mcb[1]), estimate(o_mrf[1])
+    @test abs(em_cb.mean - em_rf.mean) < 4 * hypot(max(em_cb.error, replica_error(o_mcb[1])), max(em_rf.error, replica_error(o_mrf[1])))
+    @test check_invariants(r_mcb)
 end
 
 @testset "CheckerboardEx(HostLoop()) GrandCanonical worm moves and estimators" begin
+    # 1. Ideal 2D bosons vs exact analytic grand-canonical references
     M_gc, β_gc, L_gc, λ_gc, μ_gc, cap_gc = 6, 1.5, 4.0, 0.5, -0.5, 20
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
     s = System(NoPotential(), NoInteraction(); N = 2, M = M_gc, β = β_gc, L = L_gc, λ = λ_gc, dim = 2, ensemble = GrandCanonical(μ_gc; capacity = cap_gc), seed = 901, cache_pairs = false)
@@ -378,4 +401,31 @@ end
         @test attempts(m) > 0
     end
     @test check_invariants(r)
+
+    # 2. Interacting trapped 2D GrandCanonical bosons with cache_pairs = true vs ThreadedEx:
+    #    soft U_gc with μ = 6.0 keeps <N> ~ 4-5 packed inside r_cut so open-worm head/tail
+    #    beads constantly overlap neighbours (exercising head/tail half-weight in
+    #    cb_bead_pair_delta and cache synchronisation before worm moves).
+    r_tab = collect(range(0.1, 1.5; length = 32))
+    U_gc = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-1.5 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+    ref_ex = ThreadedEx()
+    s_icb = System(HarmonicTrap(1.5), U_gc; N = 4, M = 4, β = 2.0, L = 10.0, dim = 2, ensemble = GrandCanonical(6.0; capacity = 14), seed = 911, initial_extent = 0.5, cache_pairs = true)
+    s_irf = System(HarmonicTrap(1.5), U_gc; N = 4, M = 4, β = 2.0, L = 10.0, dim = 2, ensemble = GrandCanonical(6.0; capacity = 14), seed = 912, initial_extent = 0.5, cache_pairs = true)
+    m_icb = (Displace(0.6), Reshape(2), OpenClose(2; sector_weight = 1.0), AdvanceRecede(2), Swap(2))
+    m_irf = (Displace(0.6), Reshape(2), OpenClose(2; sector_weight = 1.0), AdvanceRecede(2), Swap(2))
+    r_icb = Replicas(s_icb, m_icb; count = 8, executor = ex)
+    r_irf = Replicas(s_irf, m_irf; count = 8, executor = ref_ex)
+    thermalise!(r_icb; steps = 200, executor = ex)
+    thermalise!(r_irf; steps = 4_000, executor = ref_ex)
+    o_icb = (ThermodynamicEnergy(s_icb), ParticleNumber(s_icb), GreensFunction(s_icb, m_icb; nmax = 1))
+    o_irf = (ThermodynamicEnergy(s_irf), ParticleNumber(s_irf), GreensFunction(s_irf, m_irf; nmax = 1))
+    measure!(r_icb, o_icb; steps = 1_200, every = 2, executor = ex)
+    measure!(r_irf, o_irf; steps = 24_000, every = 16, executor = ref_ex)
+    for k in (1, 2)
+        ec, er = estimate(o_icb[k]), estimate(o_irf[k])
+        @test abs(ec.mean - er.mean) < 4 * hypot(max(ec.error, replica_error(o_icb[k])), max(er.error, replica_error(o_irf[k])))
+    end
+    gc_est, gr_est = distribution(o_icb[3]), distribution(o_irf[3])
+    @test abs(gc_est.mean[1, 1] - gr_est.mean[1, 1]) < 4 * hypot(gc_est.error[1, 1], gr_est.error[1, 1])
+    @test check_invariants(r_icb)
 end
