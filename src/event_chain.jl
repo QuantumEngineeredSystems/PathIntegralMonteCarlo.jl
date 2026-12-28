@@ -789,17 +789,156 @@ end
 # dr/ds = x/r at the ray coordinate x of an end at squared transverse distance rperp2; it increases with x.
 @inline ray_slope(rperp2::Float64, x::Float64) = (r = sqrt(rperp2 + x * x); r > 0.0 ? x / r : 0.0)
 
+"""
+    thinning_step(U, rperp0_2, rperp1_2, x, x′, dd, ds_rem, scale) -> (Δs, bound)
+
+One step of the Lewis-Shedler thinning of a tabulated propagator (`PairPotentialPropagator` or
+`ContactPropagator`) along a ray where the two ends of a link lie at squared transverse
+separations `rperp0_2` and `rperp1_2`, longitudinal separations `x` and `x′` (each advancing by
+`+s` along the ray), and squared relative link displacement `dd = |Δ_p - Δ_q|²`, with `ds_rem > 0`
+remaining in the active interval and energy multiplier `scale`.
+
+Returns `(Δs, bound)` where `0 < Δs ≤ ds_rem` and `bound ≥ 0` is an upper bound on
+[`thinning_rate`](@ref) at every point `(x + t, x′ + t)` for `t ∈ [0, Δs]`. When the ray has
+reached the hard-core collision tolerance (or the contact denominator tolerance with positive
+derivative), returns `(0.0, Inf)` to signal an immediate event at the current point.
+"""
+@inline function thinning_step(
+        U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, ds_rem::Float64, scale::Float64,
+    )
+    g = U.grid
+    r = sqrt(rperp0_2 + x * x)
+    r′ = sqrt(rperp1_2 + x′ * x′)
+
+    # Safe sub-interval Δs keeping r, r′ strictly above core (or 0) and within one grid step (two while both
+    # recede). The steps tile the whole active interval, whatever the horizon, so the last one before the horizon
+    # is a full step: one grid step balances the cost of a bound per step against the proposals of a looser bound
+    # (half a step costs 28 % on He-4 and 60 % on contact, two steps 16 % on He-4, against one).
+    if g.a > 0.0
+        a2 = g.a * g.a
+        # Only shrink Δs toward the hard core if the ray actually intersects r = a (rperp^2 < a^2).
+        # Grazing rays with rperp^2 >= a^2 stay strictly above r = a for all s and take full steps.
+        sc0 = (x < 0.0 && rperp0_2 < a2) ? (-sqrt(a2 - rperp0_2) - x) : Inf
+        sc1 = (x′ < 0.0 && rperp1_2 < a2) ? (-sqrt(a2 - rperp1_2) - x′) : Inf
+        s_core_rem = min(sc0, sc1)
+        s_core_rem <= 1.0e-13 && return 0.0, Inf
+        if x >= 0.0 && x′ >= 0.0
+            # Both x ≥ 0 and x′ ≥ 0: r and r′ increase monotonically, so dE_wall/ds ≤ 0.
+            Δs = min(ds_rem, 2.0 * g.Δr)
+            r_lo = max(g.a, r)
+            r′_lo = max(g.a, r′)
+            r_hi = min(U.rmax, r + Δs)
+            r′_hi = min(U.rmax, r′ + Δs)
+            M_wall = 0.0
+        else
+            # For grazing rays (rperp^2 >= a^2) approaching closest approach x = 0 with small
+            # clearance δ = rperp - a, halve the distance to x = 0 while x^2 > 2 rperp δ, then
+            # step to x = 0 so M_wall * Δs stays O(1) instead of blowing up as 1/δ.
+            sg0 = if x < -1.0e-14 && rperp0_2 >= a2
+                rperp0 = sqrt(rperp0_2)
+                x * x > 2.0 * rperp0 * (rperp0 - g.a) ? 0.5 * (-x) : (-x)
+            else
+                Inf
+            end
+            sg1 = if x′ < -1.0e-14 && rperp1_2 >= a2
+                rperp1 = sqrt(rperp1_2)
+                x′ * x′ > 2.0 * rperp1 * (rperp1 - g.a) ? 0.5 * (-x′) : (-x′)
+            else
+                Inf
+            end
+            Δs = min(ds_rem, 0.5 * s_core_rem, sg0, sg1, g.Δr)
+            x_end_sub = x + Δs
+            x′_end_sub = x′ + Δs
+            r_lo = if x >= 0.0
+                max(g.a, r)
+            elseif x_end_sub <= 0.0
+                max(g.a, sqrt(rperp0_2 + x_end_sub * x_end_sub))
+            else
+                max(g.a, sqrt(rperp0_2))
+            end
+            r′_lo = if x′ >= 0.0
+                max(g.a, r′)
+            elseif x′_end_sub <= 0.0
+                max(g.a, sqrt(rperp1_2 + x′_end_sub * x′_end_sub))
+            else
+                max(g.a, sqrt(rperp1_2))
+            end
+            r_hi = min(U.rmax, r + Δs)
+            r′_hi = min(U.rmax, r′ + Δs)
+            gap_lo0 = r_lo - g.a
+            gap_lo1 = r′_lo - g.a
+            if (x < 0.0 && gap_lo0 <= 1.0e-14) || (x′ < 0.0 && gap_lo1 <= 1.0e-14)
+                return 0.0, Inf
+            end
+            xw_min = gap_lo0 * gap_lo1 / g.σ
+            # Exact cancellation of receding-bead factor: for xw > 0, 1/expm1(xw) = (xw/expm1(xw))/xw,
+            # where f(z) = z/expm1(z) ∈ (0, 1] is strictly decreasing with lim_{z→0+} f(z) = 1.
+            # For approaching beads (x < 0), |x(s')/r(s')| ≤ min(1, (-x)/r_lo) on [s, s + Δs].
+            f_xw = xw_min <= 1.0e-12 ? 1.0 : (xw_min > 35.0 ? 0.0 : xw_min / expm1(xw_min))
+            c0 = x < 0.0 ? min(1.0, -x / r_lo) / gap_lo0 : 0.0
+            c1 = x′ < 0.0 ? min(1.0, -x′ / r′_lo) / gap_lo1 : 0.0
+            M_wall = f_xw * (c0 + c1)
+        end
+    else
+        r_min_curr = min(r, r′)
+        # For soft core (a = 0), keep r_lo > 0 when dim > 1 so 1/r_lo stays finite.
+        Δs = min(ds_rem, max(0.5 * r_min_curr, 1.0e-6), g.Δr)
+        r_lo = max(sqrt(rperp0_2), r - Δs)
+        r′_lo = max(sqrt(rperp1_2), r′ - Δs)
+        r_hi = min(U.rmax, r + Δs)
+        r′_hi = min(U.rmax, r′ + Δs)
+        M_wall = 0.0
+    end
+
+    if U.dim > 1
+        η2_curr = r * r′ > 0.0 ? clamp((dd - (r - r′)^2) / (4 * r * r′), 0.0, 1.0) : 0.0
+        η_curr = sqrt(η2_curr)
+        dη_max = (r_lo > 0.0 && r′_lo > 0.0) ? 0.5 * (inv(r_lo) + inv(r′_lo)) * Δs : 1.0
+        η_lo = max(0.0, η_curr - dη_max)
+        η_hi = min(1.0, η_curr + dη_max)
+        need_tab = r_lo > 0.0 && r′_lo > 0.0
+    else
+        η_lo, η_hi = 0.0, 0.0
+        need_tab = true
+    end
+    M_tab = if need_tab
+        propagator_table_bound(
+            U, r_lo, r_hi, r′_lo, r′_hi, η_lo, η_hi,
+            ray_slope(rperp0_2, x), ray_slope(rperp0_2, x + Δs), ray_slope(rperp1_2, x′), ray_slope(rperp1_2, x′ + Δs),
+        )
+    else
+        1.0e6
+    end
+    return Δs, scale * (M_wall + M_tab)
+end
+
+"""
+    thinning_rate(U, rperp0_2, rperp1_2, x, x′, dd, scale) -> Float64
+
+True event rate `max(0, ∂_s E)` of a tabulated propagator (`PairPotentialPropagator` or
+`ContactPropagator`) along a ray at longitudinal coordinates `x` and `x′`, squared transverse
+separations `rperp0_2` and `rperp1_2`, squared relative link displacement `dd = |Δ_p - Δ_q|²`,
+and energy multiplier `scale`. Bounded above over each step returned by [`thinning_step`](@ref).
+"""
+@inline function thinning_rate(
+        U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+    )
+    _, dE_ds = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, x, x′, dd, scale)
+    return max(0.0, dE_ds)
+end
+
 # Exact Lewis-Shedler thinning on an active interval [s_a, s_b] where both ends of the link lie inside (a, rmax]
 # and the ray does not wrap, searched up to the horizon `s_hor` with the draws of the stream `st` (s_a < s_hor).
 # The steps and their rate bounds are those of the whole interval [s_a, s_b], whatever the horizon, and the horizon
 # only ends the walk: a bound over a step that reaches beyond the horizon is still a bound, so the thinning stays
 # exact, and the event found before a horizon is the one found before any later horizon (`pair_event_distance`).
 function propagator_interval_event(
-        U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
+        U, rperp0_2::Float64, rperp1_2::Float64,
         x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64, s_hor::Float64,
         scale::Float64, st::SplitMixStream, entered::Bool, exits::Bool,
     )
-    g = U.grid
     # 1. Upward jump at table entry s_a (from E = 0 outside to E(s_a^+) inside), ΔE = E(s_a^+): the event
     #    occurs there with probability 1 - exp(-max(0, ΔE)), i.e. when the budget Exp(1) is at most ΔE
     if entered
@@ -817,110 +956,8 @@ function propagator_interval_event(
         ds_rem = s_b - s
         x = x0_a + (s - s_a)
         x′ = x1_a + (s - s_a)
-        r = sqrt(rperp0_2 + x * x)
-        r′ = sqrt(rperp1_2 + x′ * x′)
-
-        # Safe sub-interval Δs keeping r, r′ strictly above core (or 0) and within one grid step (two while both
-        # recede). The steps tile the whole active interval, whatever the horizon, so the last one before the horizon
-        # is a full step: one grid step balances the cost of a bound per step against the proposals of a looser bound
-        # (half a step costs 28 % on He-4 and 60 % on contact, two steps 16 % on He-4, against one).
-        if g.a > 0.0
-            a2 = g.a * g.a
-            # Only shrink Δs toward the hard core if the ray actually intersects r = a (rperp^2 < a^2).
-            # Grazing rays with rperp^2 >= a^2 stay strictly above r = a for all s and take full steps.
-            sc0 = (x < 0.0 && rperp0_2 < a2) ? (-sqrt(a2 - rperp0_2) - x) : Inf
-            sc1 = (x′ < 0.0 && rperp1_2 < a2) ? (-sqrt(a2 - rperp1_2) - x′) : Inf
-            s_core_rem = min(sc0, sc1)
-            s_core_rem <= 1.0e-13 && return s
-            if x >= 0.0 && x′ >= 0.0
-                # Both x ≥ 0 and x′ ≥ 0: r and r′ increase monotonically, so dE_wall/ds ≤ 0.
-                Δs = min(ds_rem, 2.0 * g.Δr)
-                r_lo = max(g.a, r)
-                r′_lo = max(g.a, r′)
-                r_hi = min(U.rmax, r + Δs)
-                r′_hi = min(U.rmax, r′ + Δs)
-                M_wall = 0.0
-            else
-                # For grazing rays (rperp^2 >= a^2) approaching closest approach x = 0 with small
-                # clearance δ = rperp - a, halve the distance to x = 0 while x^2 > 2 rperp δ, then
-                # step to x = 0 so M_wall * Δs stays O(1) instead of blowing up as 1/δ.
-                sg0 = if x < -1.0e-14 && rperp0_2 >= a2
-                    rperp0 = sqrt(rperp0_2)
-                    x * x > 2.0 * rperp0 * (rperp0 - g.a) ? 0.5 * (-x) : (-x)
-                else
-                    Inf
-                end
-                sg1 = if x′ < -1.0e-14 && rperp1_2 >= a2
-                    rperp1 = sqrt(rperp1_2)
-                    x′ * x′ > 2.0 * rperp1 * (rperp1 - g.a) ? 0.5 * (-x′) : (-x′)
-                else
-                    Inf
-                end
-                Δs = min(ds_rem, 0.5 * s_core_rem, sg0, sg1, g.Δr)
-                x_end_sub = x + Δs
-                x′_end_sub = x′ + Δs
-                r_lo = if x >= 0.0
-                    max(g.a, r)
-                elseif x_end_sub <= 0.0
-                    max(g.a, sqrt(rperp0_2 + x_end_sub * x_end_sub))
-                else
-                    max(g.a, sqrt(rperp0_2))
-                end
-                r′_lo = if x′ >= 0.0
-                    max(g.a, r′)
-                elseif x′_end_sub <= 0.0
-                    max(g.a, sqrt(rperp1_2 + x′_end_sub * x′_end_sub))
-                else
-                    max(g.a, sqrt(rperp1_2))
-                end
-                r_hi = min(U.rmax, r + Δs)
-                r′_hi = min(U.rmax, r′ + Δs)
-                gap_lo0 = r_lo - g.a
-                gap_lo1 = r′_lo - g.a
-                if (x < 0.0 && gap_lo0 <= 1.0e-14) || (x′ < 0.0 && gap_lo1 <= 1.0e-14)
-                    return s
-                end
-                xw_min = gap_lo0 * gap_lo1 / g.σ
-                # Exact cancellation of receding-bead factor: for xw > 0, 1/expm1(xw) = (xw/expm1(xw))/xw,
-                # where f(z) = z/expm1(z) ∈ (0, 1] is strictly decreasing with lim_{z→0+} f(z) = 1.
-                # For approaching beads (x < 0), |x(s')/r(s')| ≤ min(1, (-x)/r_lo) on [s, s + Δs].
-                f_xw = xw_min <= 1.0e-12 ? 1.0 : (xw_min > 35.0 ? 0.0 : xw_min / expm1(xw_min))
-                c0 = x < 0.0 ? min(1.0, -x / r_lo) / gap_lo0 : 0.0
-                c1 = x′ < 0.0 ? min(1.0, -x′ / r′_lo) / gap_lo1 : 0.0
-                M_wall = f_xw * (c0 + c1)
-            end
-        else
-            r_min_curr = min(r, r′)
-            # For soft core (a = 0), keep r_lo > 0 when dim > 1 so 1/r_lo stays finite.
-            Δs = min(ds_rem, max(0.5 * r_min_curr, 1.0e-6), g.Δr)
-            r_lo = max(sqrt(rperp0_2), r - Δs)
-            r′_lo = max(sqrt(rperp1_2), r′ - Δs)
-            r_hi = min(U.rmax, r + Δs)
-            r′_hi = min(U.rmax, r′ + Δs)
-            M_wall = 0.0
-        end
-
-        if U.dim > 1
-            η2_curr = r * r′ > 0.0 ? clamp((dd - (r - r′)^2) / (4 * r * r′), 0.0, 1.0) : 0.0
-            η_curr = sqrt(η2_curr)
-            dη_max = (r_lo > 0.0 && r′_lo > 0.0) ? 0.5 * (inv(r_lo) + inv(r′_lo)) * Δs : 1.0
-            η_lo = max(0.0, η_curr - dη_max)
-            η_hi = min(1.0, η_curr + dη_max)
-            need_tab = r_lo > 0.0 && r′_lo > 0.0
-        else
-            η_lo, η_hi = 0.0, 0.0
-            need_tab = true
-        end
-        M_tab = if need_tab
-            propagator_table_bound(
-                U, r_lo, r_hi, r′_lo, r′_hi, η_lo, η_hi,
-                ray_slope(rperp0_2, x), ray_slope(rperp0_2, x + Δs), ray_slope(rperp1_2, x′), ray_slope(rperp1_2, x′ + Δs),
-            )
-        else
-            1.0e6
-        end
-
-        M_local = scale * (M_wall + M_tab)
+        Δs, M_local = thinning_step(U, rperp0_2, rperp1_2, x, x′, dd, ds_rem, scale)
+        Δs == 0.0 && return s
         if M_local <= 0.0
             s += Δs
             continue
@@ -936,8 +973,7 @@ function propagator_interval_event(
         s >= s_hor && return Inf
         xt = x0_a + (s - s_a)
         x′t = x1_a + (s - s_a)
-        _, dE_ds = propagator_energy_and_deriv(U, rperp0_2, rperp1_2, xt, x′t, dd, scale)
-        λ_true = max(0.0, dE_ds)
+        λ_true = thinning_rate(U, rperp0_2, rperp1_2, xt, x′t, dd, scale)
         # Accept thinned event with exact probability λ_true / M_local
         u, st = draw_uniform(st)
         if λ_true > 0.0 && u * M_local < λ_true
@@ -1094,8 +1130,8 @@ pair_event_distance(
     return contact_energy_at(U, rperp0_2 + x * x, rperp1_2 + x′ * x′, x, x′, dd, scale)
 end
 
-# Energy E at a jump of the table, the limit from inside it, as `propagator_edge_energy`.
-@inline function contact_edge_energy(
+# Energy E at a jump of the table, the limit from inside it, as `PairPotentialPropagator`.
+@inline function propagator_edge_energy(
         U::ContactPropagator, rperp0_2::Float64, rperp1_2::Float64,
         x::Float64, x′::Float64, dd::Float64, scale::Float64,
     )
@@ -1167,104 +1203,53 @@ end
     return ((max_dR_dr + max_dR_dr′) * inv_dr + max_absR * (r_hi + r′_hi) / g.σ) * G_max
 end
 
-# As the method for `PairPotentialPropagator`: the steps are those of [s_a, s_b] and the horizon `s_hor` ends the walk.
-function propagator_interval_event(
+@inline function thinning_step(
         U::ContactPropagator, rperp0_2::Float64, rperp1_2::Float64,
-        x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64, s_hor::Float64,
-        scale::Float64, st::SplitMixStream, entered::Bool, exits::Bool,
+        x::Float64, x′::Float64, dd::Float64, ds_rem::Float64, scale::Float64,
     )
     g = U.grid
     rmax = sqrt(g.rmax2)
-    s_hit = Inf
-    if entered
-        # event at the entry jump with probability 1 - exp(-max(0, E_in)), E_in = E(s_a⁺)
-        E_in = contact_edge_energy(U, rperp0_2, rperp1_2, x0_a, x1_a, dd, scale)
-        if E_in > 0.0
-            b, st = exp_budget(st)
-            b <= E_in && (s_hit = s_a)
+    r = sqrt(rperp0_2 + x * x)
+    r′ = sqrt(rperp1_2 + x′ * x′)
+    gap_r = r - g.a
+    gap_r′ = r′ - g.a
+    gap_approach = min(x < 0.0 ? gap_r : Inf, x′ < 0.0 ? gap_r′ : Inf)
+    gap_approach <= 1.0e-13 && return 0.0, Inf
+    # Current denominator 1 + R*G
+    Rval = interpolate_table(U.R, table_cell(U, r, r′))
+    G = exp(-((r + r′)^2 - dd) / (4 * g.σ))
+    denom = 1.0 + Rval * G
+    if denom <= 1.0e-13
+        _, dE_now = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x, x′, dd, scale)
+        if (dE_now > 0.0 || !isfinite(dE_now)) && isfinite(gap_approach)
+            return 0.0, Inf
         end
+        return min(ds_rem, 1.0e-9), 0.0
     end
+    Δs = isfinite(gap_approach) ? min(ds_rem, 0.5 * gap_approach, g.Δr) : min(ds_rem, g.Δr)
+    r_lo = max(g.a, r - Δs)
+    r′_lo = max(g.a, r′ - Δs)
+    r_hi = min(rmax, r + Δs)
+    r′_hi = min(rmax, r′ + Δs)
+    L_rg = contact_rg_lipschitz(U, r_lo, r_hi, r′_lo, r′_hi, dd)
+    L_rg <= 0.0 && return Δs, 0.0
+    if L_rg * Δs > 0.5 * denom
+        Δs = 0.5 * denom / L_rg
+    end
+    if Δs <= 1.0e-14
+        _, dE_now = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x, x′, dd, scale)
+        dE_now > 0.0 && return 0.0, Inf
+        return min(ds_rem, 1.0e-9), 0.0
+    end
+    return Δs, scale * (2.0 * L_rg / denom)
+end
 
-    s = s_a
-    s_end = min(s_b, s_hor)
-    while s < s_end && !isfinite(s_hit)
-        ds_rem = s_b - s
-        x = x0_a + (s - s_a)
-        x′ = x1_a + (s - s_a)
-        r = sqrt(rperp0_2 + x * x)
-        r′ = sqrt(rperp1_2 + x′ * x′)
-        gap_r = r - g.a
-        gap_r′ = r′ - g.a
-        gap_approach = min(x < 0.0 ? gap_r : Inf, x′ < 0.0 ? gap_r′ : Inf)
-        if gap_approach <= 1.0e-13
-            s_hit = s
-        else
-            # Current denominator 1 + R*G
-            Rval = interpolate_table(U.R, table_cell(U, r, r′))
-            G = exp(-((r + r′)^2 - dd) / (4 * g.σ))
-            denom = 1.0 + Rval * G
-            if denom <= 1.0e-13
-                _, dE_now = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x, x′, dd, scale)
-                if (dE_now > 0.0 || !isfinite(dE_now)) && isfinite(gap_approach)
-                    s_hit = s
-                else
-                    s += min(ds_rem, 1.0e-9)
-                end
-            else
-                Δs = isfinite(gap_approach) ? min(ds_rem, 0.5 * gap_approach, g.Δr) : min(ds_rem, g.Δr)
-                r_lo = max(g.a, r - Δs)
-                r′_lo = max(g.a, r′ - Δs)
-                r_hi = min(rmax, r + Δs)
-                r′_hi = min(rmax, r′ + Δs)
-                L_rg = contact_rg_lipschitz(U, r_lo, r_hi, r′_lo, r′_hi, dd)
-                if L_rg <= 0.0
-                    s += Δs
-                else
-                    if L_rg * Δs > 0.5 * denom
-                        Δs = 0.5 * denom / L_rg
-                    end
-                    if Δs <= 1.0e-14
-                        _, dE_now = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x, x′, dd, scale)
-                        if dE_now > 0.0
-                            s_hit = s
-                        else
-                            s += min(ds_rem, 1.0e-9)
-                        end
-                    else
-                        M_local = scale * (2.0 * L_rg / denom)
-                        b, st = exp_budget(st)
-                        δs = b / M_local
-                        if δs >= Δs
-                            s += Δs
-                        else
-                            s += δs
-                            s >= s_hor && return Inf
-                            xt = x0_a + (s - s_a)
-                            x′t = x1_a + (s - s_a)
-                            _, dE_ds = contact_energy_and_deriv(U, rperp0_2, rperp1_2, xt, x′t, dd, scale)
-                            λ_true = max(0.0, dE_ds)
-                            u, st = draw_uniform(st)
-                            if λ_true > 0.0 && u * M_local < λ_true
-                                s_hit = s
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if !isfinite(s_hit) && exits
-        x_end = x0_a + (s_b - s_a)
-        x′_end = x1_a + (s_b - s_a)
-        # event at the exit jump with probability 1 - exp(-max(0, -E_out)), E_out = E(s_b⁻); `exits` holds s_b < s_hor
-        E_out = contact_edge_energy(U, rperp0_2, rperp1_2, x_end, x′_end, dd, scale)
-        if E_out < 0.0
-            b, st = exp_budget(st)
-            b <= -E_out && (s_hit = s_b)
-        end
-    end
-    return s_hit
+@inline function thinning_rate(
+        U::ContactPropagator, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, scale::Float64,
+    )
+    _, dE_ds = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x, x′, dd, scale)
+    return max(0.0, dE_ds)
 end
 
 pair_event_distance(

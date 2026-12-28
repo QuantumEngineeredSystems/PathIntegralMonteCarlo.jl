@@ -455,6 +455,10 @@ for (specified, dim, U) in specified_cases
         PathIntegralMonteCarlo.interaction_self_energy_parameter_derivative(U)
     end
     interaction_range(U), is_exact_propagator(U)
+    if U isa PathIntegralMonteCarlo.PairPotentialPropagator || U isa PathIntegralMonteCarlo.ContactPropagator
+        PathIntegralMonteCarlo.thinning_step(U, 0.25, 0.25, -0.5, -0.4, 0.02, 0.2, 1.0)
+        PathIntegralMonteCarlo.thinning_rate(U, 0.25, 0.25, -0.5, -0.4, 0.02, 1.0)
+    end
     link_geometry(U, [0.3, 0.1], [0.5, -0.2], [-0.2, 0.0], [0.1, 0.1], zeros(2), 4.0)
     link_geometry(U, [0.1, 0.0], [0.4, 0.0], [0.0, 0.0], [-0.3, 0.0], zeros(2), 1.0)   # moving apart past the antipode
 end

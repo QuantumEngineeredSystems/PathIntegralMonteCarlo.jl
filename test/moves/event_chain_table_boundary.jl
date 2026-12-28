@@ -13,7 +13,7 @@
 # (ii) One sampled case: an attractive well in 2D against the exact finite-M mean square separation from the
 # angular-momentum decomposition of the transfer operator (test/helpers/partial_waves.jl).
 using PathIntegralMonteCarlo, Test, Random
-import PathIntegralMonteCarlo: pair_action, bead_term, prepare_interaction, pair_event_distance, link_geometry
+import PathIntegralMonteCarlo: pair_action, bead_term, prepare_interaction, pair_event_distance, link_geometry, thinning_step, thinning_rate, interaction_range, core_radius
 include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "partial_waves.jl"))
@@ -178,4 +178,156 @@ end
     moves = (EventChainDisplace(3.0; weight = 10), Reshape(3))
     R, = sample!(s, moves, (PairDistance(s),); steps = 120_000, every = 5)
     @test agrees(estimate(R), exact)
+end
+
+# Walk every thinning step of every active link along every coordinate ray over a short fixed-seed chain and
+# evaluate `thinning_rate` at `nsub` sub-steps of each step returned by `thinning_step`. Returns
+# `(max_ratio, max_zero_rate, steps, positive_steps)` with `max_ratio = max(rate / bound)` over steps with
+# `bound > 0`, and `max_zero_rate = max(rate)` over steps with `bound == 0`.
+function scan_thinning_bounds(spec; dim, N, M, β, L, λ, chain_length, snapshots = 6, steps_between = 40, nsub = 8, seed = 41)
+    U = prepare_interaction(spec, dim, β / M, λ)
+    s = System(NoPotential(), U; N, M, β, L, λ, dim, seed, cache_pairs = false)
+    moves = (EventChainDisplace(chain_length; weight = 6), Reshape(max(2, M ÷ 2)))
+    thermalise!(s, moves; steps = 200)
+    R = interaction_range(U)
+    R2 = R * R
+    a = core_radius(U)
+    a2 = a * a
+    D_gate = 0.999 * (L - 2 * R)
+    s_max = 0.5 * L
+    ring(x) = x - L * round(x / L)
+    max_ratio = 0.0
+    max_zero_rate = 0.0
+    total_steps = 0
+    positive_steps = 0
+    for _ in 1:snapshots
+        measure!(s, moves, (); steps = steps_between, every = steps_between)
+        X = positions(s)
+        perm = permutation(s)
+        for p in 1:N, q in 1:N
+            p == q && continue
+            for j in 1:M
+                p′, j′ = j == M ? (perm[p], 1) : (p, j + 1)
+                q′, _ = j == M ? (perm[q], 1) : (q, j + 1)
+                for α in 1:dim, dir in (-1.0, 1.0)
+                    rperp0_2 = 0.0
+                    rperp1_2 = 0.0
+                    x0_min = 0.0
+                    for d in 1:dim
+                        dx0 = ring(X[d, j, p] - X[d, j, q])
+                        dx1 = ring(X[d, j′, p′] - X[d, j′, q′])
+                        if d == α
+                            x0_min = dir * dx0
+                        else
+                            rperp0_2 += dx0 * dx0
+                            rperp1_2 += dx1 * dx1
+                        end
+                    end
+                    (rperp0_2 >= R2 || rperp1_2 >= R2) && continue
+                    dd = 0.0
+                    D_α = 0.0
+                    antipodal = false
+                    for d in 1:dim
+                        da = ring(X[d, j′, p′] - X[d, j, p])
+                        db = ring(X[d, j′, q′] - X[d, j, q])
+                        Dd = da - db
+                        dd += Dd * Dd
+                        if d == α
+                            D_α = dir * Dd
+                        elseif abs(Dd) >= D_gate
+                            rd = ring(X[d, j, p] - X[d, j, q])
+                            rd′ = ring(X[d, j′, p′] - X[d, j′, q′])
+                            antipodal |= abs(Dd - (rd′ - rd)) > 0.5 * L
+                        end
+                    end
+                    antipodal && continue
+                    for shift in (0.0, -L)
+                        x0 = x0_min + shift
+                        x1 = x0 + D_α
+                        h0 = sqrt(R2 - rperp0_2)
+                        h1 = sqrt(R2 - rperp1_2)
+                        s_enter = max(0.0, -h0 - x0, -h1 - x1)
+                        s_table = min(h0 - x0, h1 - x1)
+                        s_core = Inf
+                        if a > 0.0
+                            if rperp0_2 < a2
+                                sc0 = -sqrt(a2 - rperp0_2) - x0
+                                sc0 >= 0.0 && (s_core = min(s_core, sc0))
+                            end
+                            if rperp1_2 < a2
+                                sc1 = -sqrt(a2 - rperp1_2) - x1
+                                sc1 >= 0.0 && (s_core = min(s_core, sc1))
+                            end
+                        end
+                        s_exit = min(s_table, s_core)
+                        s_end = min(s_exit, s_max)
+                        s_enter < s_end || continue
+                        t_step = s_enter
+                        while t_step < s_end
+                            x_s = x0 + t_step
+                            x′_s = x1 + t_step
+                            Δs, bound = thinning_step(U, rperp0_2, rperp1_2, x_s, x′_s, dd, s_exit - t_step, 1.0)
+                            Δs == 0.0 && break
+                            total_steps += 1
+                            bound > 0.0 && (positive_steps += 1)
+                            for k in 0:nsub
+                                dt = (k / nsub) * Δs
+                                rate = thinning_rate(U, rperp0_2, rperp1_2, x_s + dt, x′_s + dt, dd, 1.0)
+                                if bound == 0.0
+                                    rate > max_zero_rate && (max_zero_rate = rate)
+                                else
+                                    ratio = rate / bound
+                                    ratio > max_ratio && (max_ratio = ratio)
+                                end
+                            end
+                            t_step += Δs
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return max_ratio, max_zero_rate, total_steps, positive_steps
+end
+
+@testset "thinning bound and rate of the tables" begin
+    # Every thinning step bounds the true event rate max(0, ∂_s E) over its whole sub-interval (max_ratio ≤ 1.0,
+    # and zero-bound steps stay at rounding level on the clamped Aziz core), while staying tight enough that a
+    # doubled bound drops below the lower threshold.
+    cases = (
+        (
+            "He-4 3D",
+            PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 40, nangle = 16, nsquare = 8),
+            (; dim = 3, N = 4, M = 6, β = 0.15, L = 7.2, λ = 6.0596, chain_length = 2.5),
+            0.4,
+        ),
+        (
+            "compact bump 1D",
+            PairPotentialInteraction(CompactBump(6.0, 0.5); rmax = 1.5, ngrid = 60, nangle = 16, nsquare = 8),
+            (; dim = 1, N = 3, M = 4, β = 1.0, L = 6.0, λ = 0.5, chain_length = 2.0),
+            0.4,
+        ),
+        (
+            "compact bump 2D",
+            PairPotentialInteraction(CompactBump(6.0, 0.5); rmax = 1.5, ngrid = 40, nangle = 12, nsquare = 6),
+            (; dim = 2, N = 4, M = 4, β = 1.0, L = 5.0, λ = 0.5, chain_length = 2.0),
+            0.4,
+        ),
+        (
+            "hard disc 2D",
+            PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 24, nangle = 8, nsquare = 6),
+            (; dim = 2, N = 4, M = 4, β = 1.0, L = 4.5, λ = 0.5, chain_length = 2.0),
+            0.6,
+        ),
+    )
+    for (name, spec, kw, min_ratio) in cases
+        @testset "$name" begin
+            max_ratio, max_zero_rate, total_steps, positive_steps = scan_thinning_bounds(spec; kw...)
+            @test total_steps >= 100
+            @test positive_steps >= 50
+            @test max_zero_rate <= 1.0e-10
+            @test max_ratio <= 1.0
+            @test max_ratio >= min_ratio
+        end
+    end
 end
