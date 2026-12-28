@@ -4540,11 +4540,11 @@ the exact shortcut and RNG sequence of translation-invariant chains.
 The supported external potentials compute `external_event_distance` without discretisation error:
 
 - **`HarmonicTrap(k)`:** On each non-wrapping segment x(s) = x_0 + s of bead j (up to two
-  pieces when x crosses ±L/2 for s ≤ L/2), E(s) = (τ k / 2) x(s)² + const. For k > 0, E rises
-  on x > 0 (and jumps downward at the wrap x = +L/2 → -L/2), so the positive variation is
-  inverted in closed form by a single square root. For k < 0, E rises on x < 0 and jumps
-  upward at x = -L/2 (handled as a boundary jump if reached, with exact quadratic inversion on
-  x < 0).
+  pieces when x crosses ±L/2 for s ≤ L/2), E(s) = (τ k / 2) x(s)² + const. Because
+  (+L/2)² = (-L/2)², E(s) is continuous at the periodic wrap ±L/2 for both signs of k; only
+  its derivative E′(s) = τ k x(s) changes sign there (no boundary jump in E). For k > 0, E
+  rises on x > 0; for k < 0, E rises on x < 0. On each non-wrapping piece, the rising portion
+  is inverted in closed form by a single square root.
 - **`StandingWaves`:** The potential is a sum of independent cosine terms V(r) = Σ_m A_m cos²(k_m · r)
   = const + Σ_m (A_m / 2) cos(2 k_m · r). Factorising over beads j and waves m gives scalar
   factors E(s) = a cos(ω s + φ) with |a| = τ |A_m| / 2 and ω = 2 σ k_{m,α}. Each half-period
@@ -4567,22 +4567,24 @@ Continuing the numbered list of pair event-distance solvers under `Primitive()`:
 4. **`LiebLinigerInteraction` (1D exact propagator):** In 1D, `link_geometry` represents the
    relative link on the torus by its midpoint m = (x + x′)/2 ∈ [-L/2, L/2] and difference
    D = Δ_p - Δ_q (with half-span d = |D|/2). Under translation of particle p along σ e_1,
-   m(s) = wrap(m_0 + s, L) moves linearly with D fixed. By §18, the pair action u(x, x′) =
-   ln(1 - √(π λ τ) c erfcx(z)) depends on m only through z = (|x| + |x′|) / √(4 λ τ) + c √(λ τ),
-   where |x| + |x′| = 2 max(|m|, d). Hence E(m) = -u(m) is constant on m ∈ [-d, d], strictly
-   increasing on m ∈ [-L/2, -d] (where z decreases linearly toward contact), and strictly
+   m(s) = wrap(m_0 + s, L) moves linearly with D fixed. By §18, with σ = 2 λ τ, κ = g/(4λ)
+   and w = κ √σ, the pair action is u(x, x′) = ln(1 - E_0 √π w erfcx(z)) where
+   z = w + (|x| + |x′|)/(2√σ), |x| + |x′| = 2 max(|m|, d), and
+   E_0 = exp(-(m² - d²)/σ) on same-sign links (|m| > d) with E_0 = 1 on crossing links
+   (|m| ≤ d). Hence E(m) = -u(m) is constant on m ∈ [-d, d], strictly increasing on
+   m ∈ [-L/2, -d] (where both a = (m² - d²)/σ and z decrease toward contact), and strictly
    decreasing on m ∈ [d, L/2]. For s ≤ L/2, at most one non-wrapping segment of m(s) intersects
    [-L/2, -d]; on that single monotone piece, the exact root of E(s) - E(s_lo) = ΔE is found to
    machine precision by safeguarded Newton-bisection using the exact derivative of `erfcx`.
 5. **`InverseSquarePropagator` (1D, 2D and 3D exact propagator):**
-   - *1D:* By §20, the pair action u(x, x′) = ln(√(z) Ĩ_ν(z) / √(z_0) Ĩ_{1/2}(z_0)) is finite only
-     on the same-sign sector x x′ > 0 (hard wall at x = 0 or x′ = 0, i.e. |m| = d), with
-     z = |x x′| / (2 λ τ) = (m² - d²) / (2 λ τ). Because z ↦ Ĩ_ν(z) / Ĩ_{1/2}(z) is strictly
-     increasing for ν > 1/2, E(m) = -u(m) is again strictly increasing on m ∈ [-L/2, -d),
-     diverging to +∞ at the hard wall m = -d, and strictly decreasing on (d, L/2]. The single
-     increasing segment on [-L/2, -d) is inverted by safeguarded Newton-bisection using
-     `scaled_besseli_slope(ν, z)` (with exact fallback to the hard wall s_wall = -d - m_0 when
-     the budget stays finite).
+   - *1D:* By §19, the pair action u(x, x′) = ln(√(2π z) Ĩ_ν(z)) is finite only on the
+     same-sign sector x x′ > 0 (hard wall at x = 0 or x′ = 0, i.e. |m| = d), with
+     z = |x x′| / (2 λ τ) = (m² - d²) / (2 λ τ) and ν = √(1/4 + g/(2λ)). Because
+     z ↦ √(2π z) Ĩ_ν(z) is strictly increasing for ν > 1/2, E(m) = -u(m) is strictly
+     increasing on m ∈ [-L/2, -d), diverging to +∞ at the hard wall m = -d, and strictly
+     decreasing on (d, L/2]. The single increasing segment on [-L/2, -d) is inverted by
+     safeguarded Newton-bisection using `scaled_besseli_slope(ν, z)` (with exact fallback to
+     the hard wall s_wall = -d - m_0 when the budget stays finite).
    - *2D and 3D:* `link_geometry` selects the end nearer the origin on the torus, switching when
      r² = r′² or when either coordinate wraps across ±L/2. For s ≤ L/2, this partitions [0, L/2]
      into at most six smooth sub-intervals independent of the horizon, with exact upward jump
@@ -4595,16 +4597,21 @@ Continuing the numbered list of pair event-distance solvers under `Primitive()`:
      - Region I (x(s) ≤ 0 and x′(s) ≤ 0): E′(s) ≥ 0 strictly, inverted to machine precision on
        the unclipped bracket by safeguarded Newton-bisection;
      - Region III (x(s) ≥ 0 and x′(s) ≥ 0): E′(s) ≤ 0 strictly, generating zero events;
-     - Region II (x(s) x′(s) < 0): exact ray derivatives ∂_s u are thinned with a rigorous local
-       upper bound M_local derived without summing the partial-wave series. Writing
-       1 - F = exp((d² - (r - r′)²)/(4σ)) ΔH(z, c) cancels the exponential factor in the
-       first term of dF/ds directly; for ΔH, Bessel-bridge stochastic dominance gives
-       1 - Ĩ_{ν_ℓ}(z)/Ĩ_{μ_ℓ}(z) ≤ ε(z_lo) := 1 - Ĩ_{ν_0}(z_lo)/Ĩ_{μ_0}(z_lo) and
-       Wronskian monotonicity plus I_{ν+1}/I_ν < I_{μ+1}/I_μ gives
-       0 < I′_{ν_ℓ}/I_{ν_ℓ} - I′_{μ_ℓ}/I_{μ_ℓ} < (ν_0 - μ)/z. Combined with the closed-form
-       Jacobi-Anger (2D) and Rayleigh plane-wave (3D) identities and |z dc/ds| ≤ d/σ (free of
-       1/r singularities), this yields a provable local bound M_local ≥ max(0, -∂_s u) on every
-       thinning step.
+     - Region II (x(s) x′(s) < 0): exact ray derivatives ∂_s u are thinned with a rigorous
+       exponent-free local upper bound M_local. Because u(x, t) = ρ_rel(x, y; t) solves
+       ∂_t u = κ Δ_x u - (g/|x|²) u with κ = 2λ and 0 < u ≤ (2πσ)^{-d/2} exp(-d_min²/(4σ))
+       on B̄(x_0, R) × [τ/2, τ] (where d_min = max(0, |x_0 - y| - R) and 0 < R < |x_0|),
+       applying the local Souplet-Zhang (2006) parabolic gradient estimate to
+       f = ln(M/u) ≥ 2 with cutoff ψ(x, t) = (1 - |x - x_0|²/R²)² (t - τ/2)/(τ/2) gives
+       |∇_x ln ρ_rel| ≤ K(R, |x_0|) (C(R) + E(x_0, y; τ)) where
+       K(R, r_lo) = 4/R + √(1/(2σ) + (d + 32/27)/R²) + (γ/2)^{1/3}/(r_lo - R) and
+       C(R) = 2 + (d/2) ln 2 + (d² - d_min²)/(4σ). Applying the same estimate symmetrically to y
+       gives |E′(t)| ≤ K_sum (C_eff + E(t)) on [s, s + Δs]; Gronwall's lemma then yields
+       |E′(t)| ≤ exp(K_sum Δs) K_sum (C_eff + E(s)) with Δs ≤ ln(2)/K_sum. This bound depends
+       only logarithmically on F = ρ/ρ_0 and never overflows at large spread = z(1 - c) or
+       small τ. When spread < 3 and F > 10⁻³, it is combined with the Bessel-ratio
+       Jacobi-Anger/Rayleigh bound (which decays as O(γ/r³) at large separation) by taking the
+       smaller rate when both step sizes are comparable.
 6. **`PrimitivePairInteraction{TabulatedPairPotential}`:** Each spline knot interval [r_k, r_{k+1}]
    of the cubic spline U(r) has a quadratic derivative U′(r) with at most two real roots inside
    [r_k, r_{k+1}], so U(r) is partitioned analytically into monotone radial sub-intervals on
@@ -4629,19 +4636,25 @@ Continuing the numbered list of pair event-distance solvers under `Primitive()`:
      discontinuity at R = r_cut. The entry/exit jump and the unique monotone chord interval are
      inverted exactly by safeguarded Newton-bisection.
    - *Real space (`EwaldDipolar`):* Inside each image sphere R ∈ (r_core, r_cut], the hard core
-     gives an exact collision distance s_core, boundary crossings at R = r_cut are tested for
-     exact upward jumps, and the smooth interior is sampled by local-bound Lewis-Shedler
-     thinning using a provable upper bound on |∂_α U_real| over [s, s + Δs] derived from
-     radial monotonicity of B(R), C(R) and the directional derivative of (n̂ · R̂)².
+     gives an exact collision distance s_core (rounded defensively with `prevfloat` when positive
+     to avoid 1-ulp inward rounding), boundary crossings at R = r_cut are tested for exact
+     upward jumps, and the smooth interior is sampled by local-bound Lewis-Shedler thinning
+     using the sharp gradient norm max_{n̂, R̂} |∇ v_n(R)| = D (P(R) - 3 Q(R)) (since P = R³ Dew
+     and Q = R C satisfy P > 4 Q > 0, making |∇ v_n|² convex in (n̂·R̂)² ∈ [0, 1] with maximum at
+     R̂ = ±n̂).
 
-**Validated by** `test/moves/event_chain_general.jl` (bit-for-bit horizon independence,
-first-event survival against exact positive variation along rays, and exact finite-M
-stationarity with `EventChainDisplace` dominating the chain for `HarmonicTrap` N = 1 and N = 2
-against exact analytic references, `StandingWaves` and `OpticalLattice` against exact finite-M
-transfer matrices and `Displace`, `LiebLinigerInteraction` and 1D/2D `InverseSquareInteraction`
-against exact `pair_reference`, `PrimitivePairInteraction{TabulatedPairPotential}` under `Hard`
-and `ShiftedForce`, `EwaldCoulombInteraction`, `EwaldDipolarInteraction`, and `InteractionSum`
-combinations `contact + tabulated` and `Ewald Coulomb + harmonic`),
+**Validated by** `test/moves/event_chain_external.jl`, `test/moves/event_chain_interactions.jl`
+and `test/moves/event_chain_ewald.jl`
+(bit-for-bit horizon independence, first-event survival against exact positive variation along
+rays including pure Region II 2D/3D `InverseSquareInteraction` at small τ and real-space plus
+hard-core `EwaldDipolarInteraction`, and exact finite-M stationarity with `EventChainDisplace`
+dominating the chain for `HarmonicTrap` N = 1 and N = 2 including high-exchange multi-particle
+cycles against exact analytic references, `StandingWaves` and `OpticalLattice` against exact
+finite-M transfer matrices and `Displace`, `LiebLinigerInteraction` and 1D/2D
+`InverseSquareInteraction` against exact `pair_reference`,
+`PrimitivePairInteraction{TabulatedPairPotential}` under `Hard` and `ShiftedForce`,
+`EwaldCoulombInteraction`, `EwaldDipolarInteraction`, and `InteractionSum` combinations
+`contact + tabulated` and `Ewald Coulomb + harmonic`),
 `test/moves/cell_path_pinned.jl` (the event chain is the same chain bit for bit on
 the pinned cells, the scan and the cost decision, for both tables and a sum of two),
 `test/moves/event_chain_horizon.jl` (the event of a pair is the same for every horizon beyond it, for

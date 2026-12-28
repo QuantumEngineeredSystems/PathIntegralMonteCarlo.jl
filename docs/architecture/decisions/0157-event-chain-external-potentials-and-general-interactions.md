@@ -70,15 +70,18 @@ precomputed scalar bounds are needed), and horizon-independent `pair_event_dista
   handling at `m = -d` for 1D `InverseSquarePropagator`).
 - 2D and 3D `InverseSquarePropagator`: exact partitioning of `[0, L/2]` into up to 6 smooth
   `joint_link` sub-intervals (independent of horizon) with upward jump checks at switching
-  points and rigorous local-bound Lewis-Shedler thinning using proven Bessel-ratio monotonicity
-  and closed-form Jacobi-Anger / Rayleigh plane-wave bounds.
+  points, exact Newton-bisection on Region I, zero events on Region III, and rigorous
+  local-bound Lewis-Shedler thinning on Region II using an exponent-free Local Souplet-Zhang
+  (2006) + Gronwall parabolic gradient bound (hybridised with the Bessel-ratio
+  Jacobi-Anger/Rayleigh bound at small `spread` and moderate `F`).
 - `PrimitivePairInteraction{TabulatedPairPotential}`: exact piecewise-monotone cubic spline
   inversion using the analytic roots of each knot interval's quadratic derivative, linear inner
   extrapolation below `rmin`, and exact `Hard` entry/exit jumps at `min(rmax, V.rmax)`.
 - `EwaldCoulomb` and `EwaldDipolar`: factorised reciprocal-space constant-bound thinning
   (precomputed `Kmax = Σ |w_m k_{m,α}|` in `ec_context`), exact hard-core collision at `rcore`
-  for `EwaldDipolar`, exact real-space entry/exit jumps and monotone inversion for Coulomb, and
-  rigorous local-bound real-space thinning for dipolar interactions.
+  (with defensive `prevfloat` rounding) for `EwaldDipolar`, exact real-space entry/exit jumps
+  and monotone inversion for Coulomb, and rigorous local-bound real-space thinning for dipolar
+  interactions using the sharp gradient norm `D (P(R) - 3 Q(R))`.
 - `InteractionSum` composes all of the above automatically term-by-term via existing dispatch.
 
 ### 4. Executor parity

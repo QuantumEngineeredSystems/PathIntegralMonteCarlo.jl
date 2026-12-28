@@ -1612,10 +1612,12 @@ end
 end
 
 # Rigorous thinning step (Δs, M_local) for Region II (x * x' < 0) of a 2D/3D
-# InverseSquarePropagator smooth piece (docs/derivations.md §27). Uses exact cancellation of
-# exp(z(1-c)) = exp((d² - (r - r')²)/(4σ)), Bessel-ratio monotonicity
-# 1 - Ĩ_{ν_ℓ}(z)/Ĩ_{μ_ℓ}(z) ≤ ε(z_lo), and closed-form Jacobi-Anger / Rayleigh plane-wave bounds
-# (with |z dc/ds| ≤ d/σ, free of 1/r singularities).
+# InverseSquarePropagator smooth piece (docs/derivations.md §27). Primary bound uses the
+# explicit Local Souplet-Zhang (2006) parabolic gradient estimate for ∂_t u = 2λ Δ u - (g/|x|²) u
+# combined with Gronwall's lemma on [s, s + Δs], which depends only logarithmically on F = ρ/ρ₀
+# and never overflows at large spread = z(1 - c) or small τ. At small spread (< 3) and moderate F,
+# takes the tighter of this bound and the Bessel-ratio Jacobi-Anger/Rayleigh bound (which decays
+# as O(γ/r³) at large separation).
 @inline function inverse_square_23d_thinning_step(
         U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
         x::Float64, x′::Float64, dd::Float64, ds_rem::Float64, τ::Float64, λ::Float64, scale::Float64,
@@ -1625,61 +1627,78 @@ end
     rr′ = rperp1_2 + x′ * x′
     (rr <= 0.0 || rr′ <= 0.0) && return 0.0, Inf
     F0, _ = inverse_square_ratio(U, γ, rr, rr′, dd, τ, λ, false)
-    if F0 <= 1.0e-13
-        _, dE_now = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
-        (dE_now > 0.0 || !isfinite(dE_now)) && return 0.0, Inf
-        return min(ds_rem, 1.0e-9), 0.0
-    end
+    F0 <= 0.0 && return 0.0, Inf
     F_eff = min(F0, 1.0)
     r = sqrt(rr)
     r′ = sqrt(rr′)
-    Δs = min(ds_rem, 0.25 * sqrt(σ), max(0.25 * min(r, r′), 1.0e-6 * sqrt(σ)))
+    sqσ = sqrt(σ)
+    Δs = min(ds_rem, 0.5 * sqσ, max(0.5 * min(r, r′), 1.0e-6 * sqσ))
     if x < 0.0 && x * x > rperp0_2
         Δs = min(Δs, 0.5 * (-x))
     end
     if x′ < 0.0 && x′ * x′ > rperp1_2
         Δs = min(Δs, 0.5 * (-x′))
     end
-    Δs <= 1.0e-14 && return 0.0, Inf
     x_e = x + Δs
     x′_e = x′ + Δs
     r_e = sqrt(rperp0_2 + x_e * x_e)
     r′_e = sqrt(rperp1_2 + x′_e * x′_e)
     r_lo = x >= 0.0 ? r : (x_e <= 0.0 ? r_e : sqrt(rperp0_2))
     r′_lo = x′ >= 0.0 ? r′ : (x′_e <= 0.0 ? r′_e : sqrt(rperp1_2))
-    r_hi = max(r, r_e)
-    r′_hi = max(r′, r′_e)
     (r_lo <= 0.0 || r′_lo <= 0.0) && return 0.0, Inf
 
-    z_lo = r_lo * r′_lo / (2.0 * σ)
-    z_hi = r_hi * r′_hi / (2.0 * σ)
-    z_lo <= 0.0 && return 0.0, Inf
+    # 1. Exponent-free Local Souplet-Zhang + Gronwall bound (valid for all r_lo, r'_lo, F0 > 0)
+    d_dim = Float64(U.dim)
     d_len = sqrt(dd)
-    d_diff_lo = max(0.0, r_lo - r′_hi, r′_lo - r_hi)
-    d_diff_hi = min(d_len, max(abs(r_hi - r′_lo), abs(r′_hi - r_lo)))
-    spread_max = min(max(0.0, (dd - d_diff_lo * d_diff_lo) / (4.0 * σ)), 2.0 * z_hi)
-    E_sp = exp(spread_max)
-    μ = U.dim == 2 ? 0.0 : 0.5
-    ν0 = sqrt(μ * μ + γ)
-    I_mu = scaled_besseli(μ, z_lo)
-    I_nu0 = scaled_besseli(ν0, z_lo)
-    ε = I_mu > 0.0 ? clamp(1.0 - I_nu0 / I_mu, 0.0, 1.0) : 1.0
-    D_max = min(1.0, E_sp * ε)
-    dH_dz_max = ε * (1.0 + sqrt(Float64(U.dim - 1) / z_lo)) + (ν0 - μ) / z_lo
-    L_F = (d_diff_hi / σ) * D_max + E_sp * (dH_dz_max * ((r_hi + r′_hi) / (2.0 * σ)) + ε * (d_len / σ))
-    if !isfinite(L_F)
-        return 0.0, Inf
+    c_g = cbrt(0.5 * γ)
+    R_frac = inv(1.0 + max(1.0, c_g / 6.0))
+    R_opt = sqrt(36.0 * σ * sqσ / max(d_len, sqσ))
+    R = min(R_frac * r_lo, R_opt)
+    R′ = min(R_frac * r′_lo, R_opt)
+    c_lap = d_dim + 32.0 / 27.0
+    K_r = 4.0 / R + sqrt(0.5 / σ + c_lap / (R * R)) + c_g / (r_lo - R)
+    K_r′ = 4.0 / R′ + sqrt(0.5 / σ + c_lap / (R′ * R′)) + c_g / (r′_lo - R′)
+    K_sum = K_r + K_r′
+    d_min = max(0.0, d_len - R)
+    d_min′ = max(0.0, d_len - R′)
+    c0 = 2.0 + 0.5 * d_dim * log(2.0)
+    C_r = c0 + (dd - d_min * d_min) / (4.0 * σ)
+    C_r′ = c0 + (dd - d_min′ * d_min′) / (4.0 * σ)
+    C_eff = (K_r * C_r + K_r′ * C_r′) / K_sum
+    Δs_sz = min(Δs, log(2.0) / K_sum)
+    E0 = -log(F_eff)
+    M_sz = (1.0 + 1.0e-12) * scale * exp(K_sum * Δs_sz) * K_sum * (C_eff + E0)
+
+    # 2. Small-spread Bessel-ratio bound (tighter at large separation where |E'| = O(γ/r³))
+    if F_eff > 1.0e-3
+        r_hi = max(r, r_e)
+        r′_hi = max(r′, r′_e)
+        z_lo = r_lo * r′_lo / (2.0 * σ)
+        z_hi = r_hi * r′_hi / (2.0 * σ)
+        d_diff_lo = max(0.0, r_lo - r′_hi, r′_lo - r_hi)
+        spread_max = min(max(0.0, (dd - d_diff_lo * d_diff_lo) / (4.0 * σ)), 2.0 * z_hi)
+        if z_lo > 0.0 && spread_max < 3.0
+            d_diff_hi = min(d_len, max(abs(r_hi - r′_lo), abs(r′_hi - r_lo)))
+            E_sp = exp(spread_max)
+            μ = U.dim == 2 ? 0.0 : 0.5
+            ν0 = sqrt(μ * μ + γ)
+            I_mu = scaled_besseli(μ, z_lo)
+            I_nu0 = scaled_besseli(ν0, z_lo)
+            ε = I_mu > 0.0 ? clamp(1.0 - I_nu0 / I_mu, 0.0, 1.0) : 1.0
+            D_max = min(1.0, E_sp * ε)
+            dH_dz_max = ε * (1.0 + sqrt(Float64(U.dim - 1) / z_lo)) + (ν0 - μ) / z_lo
+            L_F = (d_diff_hi / σ) * D_max + E_sp * (dH_dz_max * ((r_hi + r′_hi) / (2.0 * σ)) + ε * (d_len / σ))
+            if isfinite(L_F) && L_F > 0.0
+                Δs_b = min(Δs, 0.5 * F_eff / L_F)
+                M_b = (1.0 + 1.0e-12) * scale * (2.0 * L_F / F_eff)
+                if M_b < M_sz && Δs_b >= 0.5 * Δs_sz
+                    return Δs_b, M_b
+                end
+            end
+        end
     end
-    L_F <= 0.0 && return Δs, 0.0
-    if L_F * Δs > 0.5 * F_eff
-        Δs = 0.5 * F_eff / L_F
-    end
-    if Δs <= 1.0e-14
-        _, dE_now = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
-        (dE_now > 0.0 || !isfinite(dE_now)) && return 0.0, Inf
-        return min(ds_rem, 1.0e-9), 0.0
-    end
-    return Δs, (1.0 + 1.0e-12) * scale * (2.0 * L_F / F_eff)
+
+    return Δs_sz, M_sz
 end
 
 # Run one smooth piece [s_a, s_b] of a 2D/3D InverseSquarePropagator link, with optional upward
@@ -2401,11 +2420,12 @@ end
     return val, dα
 end
 
-# Rigorous upper bound on |∂_α v_n(R)| over R ∈ [R_lo, R_hi] (docs/derivations.md §27,
-# "Ewald dipolar real-space bound"): |∂_α v_n(R)| ≤ D (R³ Dew(α, R) + 2 |n̂_α| R C(α, R)),
-# bounding every decreasing term at R_lo and the single non-monotone 4α⁴ R e^{-α²R²} term at
-# R* = clamp(1/(√2 α), R_lo, R_hi).
-@inline function ewald_dipolar_sr_bound(U::EwaldDipolar, R_lo::Float64, R_hi::Float64, α::Int)
+# Sharp upper bound on |∂_α v_n(R)| ≤ |∇ v_n(R)| over R ∈ [R_lo, R_hi] (docs/derivations.md §27,
+# "Ewald dipolar real-space bound"): with P = R³ Dew(R) and Q = R C(R), P > 4 Q > 0 makes
+# |∇ v_n(R)|² / D² convex in (n̂·R̂)² ∈ [0, 1], attaining its exact maximum D (P(R) - 3 Q(R)) at
+# R̂ = ±n̂. Every decreasing term is evaluated at R_lo, and the single non-monotone 4 α⁴ R e^{-α²R²}
+# term at R* = clamp(1/(√2 α), R_lo, R_hi).
+@inline function ewald_dipolar_sr_bound(U::EwaldDipolar, R_lo::Float64, R_hi::Float64)
     a = U.α
     a2 = a * a
     invR = inv(R_lo)
@@ -2415,15 +2435,11 @@ end
     e, q = ewald_exp_erfcx(a * R_lo)
     erfc_lo = INV_SQRT_PI * e * q
     two_a_invsqpi = 2.0 * a * INV_SQRT_PI
-    an = abs(α == 1 ? U.nx : (α == 2 ? U.ny : U.nz))
-    c_erfc = 15.0 + 6.0 * an
-    c_r3 = 15.0 + 6.0 * an
-    c_r1 = 10.0 + 4.0 * an
     R_star = clamp(inv(sqrt(2.0) * a), R_lo, R_hi)
     term_peak = 4.0 * a2 * a2 * R_star * exp(-a2 * R_star * R_star)
     return (1.0 + 1.0e-12) * U.D * (
-        c_erfc * erfc_lo * invR4 +
-            two_a_invsqpi * (e * (c_r3 * invR3 + c_r1 * a2 * invR) + term_peak)
+        6.0 * erfc_lo * invR4 +
+            two_a_invsqpi * (e * (6.0 * invR3 + 4.0 * a2 * invR) + term_peak)
     )
 end
 
@@ -2466,7 +2482,7 @@ end
         R_e = sqrt(rperp2 + x_e * x_e)
         R_lo = max(U.rcore, x >= 0.0 ? R : (x_e <= 0.0 ? R_e : sqrt(rperp2)))
         R_hi = max(R, R_e, R_lo)
-        M_local = τ_scale * ewald_dipolar_sr_bound(U, R_lo, R_hi, α)
+        M_local = τ_scale * ewald_dipolar_sr_bound(U, R_lo, R_hi)
         if M_local <= 0.0
             s += Δs
             continue
@@ -2533,6 +2549,7 @@ function pair_event_distance(
             if rp0_2 < rcore2
                 h_core = sqrt(rcore2 - rp0_2)
                 sc = x0_min < 0.0 ? max(0.0, -h_core - x0_min) : (-h_core - x0_min + L)
+                sc > 0.0 && (sc = prevfloat(sc))
                 sc < s_best && (s_best = sc)
                 s_best == 0.0 && return 0.0
             end
@@ -2568,7 +2585,8 @@ function pair_event_distance(
                     s_cut_out = h_cut - x0_n
                     s_core_n = Inf
                     if rcore > 0.0 && x0_n < 0.0 && rperp2 < rcore2
-                        s_core_n = max(0.0, -sqrt(rcore2 - rperp2) - x0_n)
+                        sc_n = max(0.0, -sqrt(rcore2 - rperp2) - x0_n)
+                        s_core_n = sc_n > 0.0 ? prevfloat(sc_n) : 0.0
                     end
                     s_exit = min(s_cut_out, s_core_n)
                     if s_enter < min(s_exit, s_best)
