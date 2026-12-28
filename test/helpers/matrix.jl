@@ -276,7 +276,6 @@ const DECLARED_OBSERVABLES = (
     (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
     (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
-    (cell = (("DensityITCF (shells)", "DensityITCF (grid)"), "*", "*", "Chin", "*"), message = "not supported for the Chin action", why = debt(344, "DensityITCF under Chin at odd lags")),
 )
 
 # An anisotropic interaction of the user's own, which declares its bead terms: the check of the bead terms

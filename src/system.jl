@@ -824,7 +824,6 @@ struct SystemFacts
     event_chain::Bool               # event_chain_supported by every term
     action_type::DataType
     primitive::Bool
-    alternating_slices::Bool        # Chin: slice weights that alternate along the worldline
     coupled_forces::Bool            # a fourth-order action and some term that is a pair potential
 end
 
@@ -852,7 +851,7 @@ function SystemFacts(
         term_facts(has_centroid_virial_parameter_derivative, U), term_facts(scaled_away_core, U),
         term_facts(t -> moving_core_ratio(t) <= MOVING_CORE_LIMIT, U),
         event_chain_supported(U),
-        typeof(A), A isa Primitive, A isa Chin, coupled_forces(A, U),
+        typeof(A), A isa Primitive, coupled_forces(A, U),
     )
 end
 
