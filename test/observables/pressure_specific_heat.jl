@@ -204,7 +204,7 @@ PathIntegralMonteCarlo.repulsion_order(V::RepulsivePowerPotential) = V.p
     dip = EwaldDipolarInteraction(0.5; tol = 1.0e-4)
     r12 = PrimitivePairInteraction(RepulsivePowerPotential(1.0e-3, 12.0); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
     r3 = PrimitivePairInteraction(RepulsivePowerPotential(1.0e-3, 3.0); rmax = 2.5)
-    coul = EwaldCoulombInteraction(1.0; tol = 1.0e-4)
+    coulomb = EwaldCoulombInteraction(1.0; tol = 1.0e-4)
     hc = PairPotentialInteraction(HardCorePotential(0.3); rmax = 2.0, ngrid = 8, nangle = 4, nsquare = 2)
     # r⁻¹² strictly dominates -2D/r³: bounded on a slice without a force term
     sum_r12 = InteractionSum(dip, r12)
@@ -217,7 +217,7 @@ PathIntegralMonteCarlo.repulsion_order(V::RepulsivePowerPotential) = V.p
     @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_hc, 3, 0.2, 0.5, 6.0))
     @test System(NoPotential(), sum_hc; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1) isa System
     # r⁻³ (equal power), Coulomb r⁻¹ (weaker power), and ScaledInteraction(r12, 0) do not bound -2D/r³
-    for bad in (InteractionSum(dip, r3), InteractionSum(dip, coul), InteractionSum(dip, ScaledInteraction(r12, 0.0)))
+    for bad in (InteractionSum(dip, r3), InteractionSum(dip, coulomb), InteractionSum(dip, ScaledInteraction(r12, 0.0)))
         @test PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(bad, 3, 0.2, 0.5, 6.0))
         @test_throws "has_unbounded_attraction" System(NoPotential(), bad; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1)
     end
