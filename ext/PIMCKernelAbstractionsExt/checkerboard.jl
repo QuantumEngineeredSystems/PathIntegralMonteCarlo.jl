@@ -224,7 +224,9 @@ end
     @inbounds cb.wl_mode[c] == 0 || return # bounds: c ∈ 1:R on cb.wl_mode
     s = PathIntegralMonteCarlo.chain(b, c)
     d_move = PathIntegralMonteCarlo.find_displace(PathIntegralMonteCarlo.chain_moves(b, c))
-    PathIntegralMonteCarlo.cb_wl_fallback_chain!(s, d_move, cb, c, worldline_sweeps, tune)
+    PathIntegralMonteCarlo.cb_wl_fallback_chain!(
+        s, d_move, cb.step, cb.counts, cb.tune_att, cb.tune_acc, c, worldline_sweeps, tune,
+    )
 end
 
 @kernel function cb_tune_step_kernel!(cb, ncells_active::Int, L::Float64, nc::Int, ::Val{W}) where {W}

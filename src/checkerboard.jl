@@ -187,7 +187,7 @@ end
 
 # Bring a chain's System caches into exact sync before running generic moves (`Displace`,
 # worm moves) or non-parallel observables that read `radius`, `cells`, `pairs`, or `force_cache`.
-function cb_sync_system_caches!(s::System)
+@noinline function cb_sync_system_caches!(s::System)
     pruned(s) && refresh_bounds_and_cells!(s)
     pair_cached(s) && refresh_pairs!(s)
     coupled_forces(s) && invalidate_forces!(s)
@@ -1228,28 +1228,28 @@ end
 # cycles). Callers synchronise caches (`cb_sync_system_caches!`) before calling. Because `N`,
 # `next`, `max_radius`, and `sector` are strict invariants of `Displace`, switching on `wl_mode`
 # preserves exact detailed balance (docs/derivations.md §38).
-function cb_wl_fallback_chain!(
-        s::System, d_move::Displace, cb, c::Int, worldline_sweeps::Int, tune::Bool,
+@noinline function cb_wl_fallback_chain!(
+        s::System, d_move::Displace, step, counts, tune_att, tune_acc,
+        c::Int, worldline_sweeps::Int, tune::Bool,
     )
     N = nparticles(s)
     N == 0 && return nothing
-    # bounds: c ∈ 1:R on cb.step, cb.counts, cb.tune_att, cb.tune_acc
-    @inbounds d_move.step[] = cb.step[c]
+    # bounds: c ∈ 1:R on step, counts, tune_att, tune_acc
+    @inbounds d_move.step[] = step[c]
     att = 0
     acc = 0
     for _ in 1:worldline_sweeps
         for _ in 1:N
             att += 1
             acc += Int(attempt!(d_move, s, Solo()))
-            refit_cells!(s)
         end
     end
     # bounds: cell index 1 ∈ 1:ncells_color, k = 2, c ∈ 1:R; exclusive with wl_mode == 1
     @inbounds begin
-        cb_count!(cb.counts, 1, 2, c, att, acc)
+        cb_count!(counts, 1, 2, c, att, acc)
         if tune
-            cb.tune_att[1, c] += Int32(att)
-            cb.tune_acc[1, c] += Int32(acc)
+            tune_att[1, c] += Int32(att)
+            tune_acc[1, c] += Int32(acc)
         end
     end
     return nothing
@@ -1258,7 +1258,7 @@ end
 # Per-chain canonical worm pass (`OpenClose`, `AdvanceRecede`, `Swap`) on `CheckerboardEx`:
 # reuses `select_and_step!` from `src/run.jl` with zero duplicated worm physics. Callers
 # synchronise caches (`cb_sync_system_caches!`) before calling.
-function cb_worm_chain!(s::System, wmoves::Tuple, wcum::Tuple, nsteps::Int, tune::Bool)
+@noinline function cb_worm_chain!(s::System, wmoves::Tuple, wcum::Tuple, nsteps::Int, tune::Bool)
     for _ in 1:nsteps
         select_and_step!(wmoves, wcum, uniform(s.choices), s, tune, Solo(), Inlined())
         refit_cells!(s)
@@ -2566,7 +2566,9 @@ function sweep_checkerboard_host!(
                     s = chain(b, c)
                     cb_sync_system_caches!(s)
                     cb_wl_fallback_chain!(
-                        s, find_displace(chain_moves(b, c)), cb, c, executor.worldline_sweeps, tune,
+                        s, find_displace(chain_moves(b, c)),
+                        cb.step, cb.counts, cb.tune_att, cb.tune_acc,
+                        c, executor.worldline_sweeps, tune,
                     )
                 end
             end
