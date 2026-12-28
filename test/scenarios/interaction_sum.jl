@@ -201,6 +201,7 @@ function check_reading(s, set, V, U, key; confined = false, tabulated = false)
     D = Derivatives(s, set, V, U, key, Dict{Any, Any}())
     for e in ESTIMATORS
         confined || e.name != "VirialEnergy" || continue
+        confined && e.name == "Pressure" && continue
         value, scale = e.reference(D, s)
         @testset "$(e.name)" begin
             @test sample(e.make(s), s) ≈ value atol = DERIVATIVE_RTOL * scale
@@ -263,7 +264,7 @@ end
         configure!(t) = copy_configuration!(t, 0.8 .* randn(rng, 1, M, 2), [1, 2])
         check_move_ratios(s, (Displace(1.0), Reshape(2), Permute(2)), configure!)
         configure!(s)
-        check_reading(s, Setting(1, 20.0, λ, false), HarmonicTrap(1.0), S1D, :trap; confined = true)
+        check_reading(s, Setting(1, 20.0, λ, false, Chin()), HarmonicTrap(1.0), S1D, :trap; confined = true)
     end
 end
 
@@ -414,16 +415,21 @@ end
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0), NoInteraction())
     @test interaction_terms(InteractionSum(InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(2.0)), HarmonicInteraction(3.0))) ==
         (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
-    # a term that is an exact propagator, or one that is anisotropic, refuses the estimator for the whole sum
+    # sums compose Pressure and SpecificHeat over their terms, refusing only genuinely discontinuous or core-jumping terms
     contact = ContactInteraction(1.0; rmax = 2.0, ngrid = 40)
     box = System(NoPotential(), InteractionSum(contact, HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1)
-    @test_throws "pressure estimator is not supported for exact pair propagators" Pressure(box)
-    @test_throws "specific heat is not supported for exact pair propagators" SpecificHeat(box)
+    @test Pressure(box) isa Pressure
+    @test SpecificHeat(box) isa SpecificHeat
     ewald = System(NoPotential(), InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5)); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
-    @test_throws "specific heat is not supported for anisotropic interactions" SpecificHeat(ewald)
+    @test SpecificHeat(ewald) isa SpecificHeat
+    @test_throws "pair_gradient" Pressure(ewald)
+    dip_hc = System(NoPotential(), InteractionSum(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), HarmonicInteraction(0.3)); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    @test_throws "anisotropic interaction" Pressure(dip_hc)
     # the jump of the sum at its outer cutoff is that of its worst term, here the first
     cut = System(HarmonicTrap(1.0), InteractionSum(ContactInteraction(1.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1, initial_extent = 2.0)
     @test_throws "discontinuity" VirialEnergy(cut)
+    cut_box = System(NoPotential(), InteractionSum(ContactInteraction(1.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1)
+    @test_throws "discontinuity" Pressure(cut_box)
     # the force term of a fourth-order action holds the pair-potential terms of a sum that also has an exact propagator
     mixed = InteractionSum(contact, PrimitivePairInteraction(GradientOnlyPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce))
     ti = System(HarmonicTrap(1.0), mixed; N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, action = TakahashiImada(), seed = 1, initial_extent = 2.0)

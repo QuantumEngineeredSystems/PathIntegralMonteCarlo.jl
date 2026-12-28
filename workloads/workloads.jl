@@ -53,7 +53,7 @@ function contact_N8_M20(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), U; N = 8, M, β, L = 16.0, λ, seed, initial_extent = 3.0)
     return s, (Displace(1.0), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
-            FreeEnergyDerivative(s; parameter = Parameter.Interaction),
+            FreeEnergyDerivative(s; parameter = Parameter.Interaction), SpecificHeat(s),
         )
 end
 
@@ -304,7 +304,7 @@ end
 function lieb_liniger_N4_M16(; seed::Integer = 1234)
     s = System(NoPotential(), LiebLinigerInteraction(4.0); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
-            ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s),
+            ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s), Pressure(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction),
             ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
         )
@@ -321,7 +321,7 @@ end
 function hard_rods_N4_M16(; seed::Integer = 1234)
     s = System(NoPotential(), HardRodInteraction(0.8); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
-            ThermodynamicEnergy(s), CentroidVirialEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s),
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s), Pressure(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
         )
 end
@@ -338,7 +338,7 @@ end
 function inverse_square_N3_M8(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), InverseSquareInteraction(1.0); N = 3, M = 8, β = 1.0, L = 13.0, λ = 0.5, dim = 3, seed, initial_extent = 1.5)
     return s, (Displace(0.5), Reshape(4), Permute(4)), (
-            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
             ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
         )
@@ -361,7 +361,7 @@ function helium_trap_N3_M8(; seed::Integer = 1234)
     U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce)
     s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 0.5, L = 22.0, dim = 3, λ = 6.0596, seed, initial_extent = 1.5)
     return s, (Displace(0.5), Reshape(4), Permute(4)), (
-            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
             ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
         )
@@ -418,7 +418,7 @@ function ewald_coulomb_N4_M8(; seed::Integer = 1234)
     s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, L = 6.0, dim = 3, seed)
     moves = (Displace(0.8), Reshape(4), Permute(4))
     return s, moves, (
-            ThermodynamicEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s),
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), Pressure(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction),
             ParameterDerivative(s, CentroidVirialEnergy(s); parameter = Parameter.Interaction),
         )
@@ -440,7 +440,7 @@ function ewald_dipolar_N4_M8(; seed::Integer = 1234)
     U = EwaldDipolarInteraction(0.5; rcore = 0.4, tol = 1.0e-8)
     s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, L = 6.0, dim = 3, seed)
     moves = (Displace(0.8), Reshape(4), Permute(4))
-    return s, moves, (ThermodynamicEnergy(s), PermutationCycles(s))
+    return s, moves, (ThermodynamicEnergy(s), PermutationCycles(s), SpecificHeat(s))
 end
 
 # The Takahashi-Imada action with an anisotropic pair interaction: aligned dipoles with a tilted
@@ -488,7 +488,7 @@ function sum_contact_tabulated_N4_M10(; seed::Integer = 1234)
     U = InteractionSum(ContactInteraction(1.0; rmax = 3.0, ngrid = 32), V)
     s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 2.0, L = 16.0, λ = 0.5, seed, initial_extent = 2.0)
     return s, (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(5), Permute(5)), (
-            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(2)),
         )
 end
@@ -513,7 +513,7 @@ function takahashi_sum_ewald_harmonic_trap_N3_M8(; seed::Integer = 1234)
     U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-8), HarmonicInteraction(0.3))
     s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0, action = TakahashiImada())
     return s, (Displace(0.8), MultiTryDisplace(0.8; trials = 3), Reshape(4), Permute(4)), (
-            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s),
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), SpecificHeat(s),
             ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(1)),
         )
 end

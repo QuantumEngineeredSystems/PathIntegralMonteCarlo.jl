@@ -1,0 +1,36 @@
+# 0154: Pressure, specific heat, and short-distance singularity orders across all interactions
+
+Status: accepted
+
+## Context
+
+Three gaps remained in the composition matrix and extension interface after ADR 0140, ADR 0149, and ADR 0151:
+
+- **`Pressure` and `SpecificHeat` coverage (#323 item 1, #372 part 2).** Both estimators refused every exact pair propagator (`ContactPropagator`, `HardRodInteraction`, `InverseSquareInteraction`, `LiebLinigerInteraction`, `PairPotentialPropagator`), every anisotropic Ewald interaction (`EwaldCoulombInteraction`, `EwaldDipolarInteraction`), and any `InteractionSum` containing them. The composition matrix (`test/helpers/matrix.jl`) carried three debt rows for these refusals, and the derivative matrix (`test/helpers/derivative_matrix.jl`) did not test `Pressure` or `SpecificHeat` against `log_weight`.
+- **Link-virial parameter-derivative hook for user propagators (#423).** `has_pair_virial_parameter_derivative` and `pair_action_virial_parameter_derivative` were internal, so a user exact pair propagator could not participate in `ParameterDerivative` of `VirialEnergy`.
+- **Bounded `InteractionSum` containing an unbounded attraction (#422).** `has_unbounded_attraction(::InteractionSum)` was the disjunction `term_any(has_unbounded_attraction, S.terms)`. A sum pairing coreless `EwaldDipolarInteraction` ($-2D/r^3$) with a stronger short-distance repulsion (such as a hard core or an isotropic $r^{-12}$ potential) has a finite partition function under `Primitive` and `Chin(α = 0, 1)`, yet was refused as unbounded.
+
+## Decision
+
+1. **Per-term composition for `Pressure` (`L ∂_L ln W`).** `Pressure` folds linearly over the terms of an interaction (or `InteractionSum`):
+   - Isotropic primitive pair potentials contribute `r_pq ⋅ ∇U(r_pq)` and, under coupled fourth-order forces, `U″(r_pq) r_pq ⋅ (F_p - F_q)`.
+   - Homogeneous periodic Ewald interactions declare `has_cell_scaling` and `cell_scaling_degree` ($k = -1$ for `EwaldCoulomb`, $k = -3$ for coreless `EwaldDipolar`). Because the exact periodic Ewald sum is independent of the splitting parameter $\alpha$, scaling $(r, L, \alpha) \to (s r, s L, \alpha/s)$ makes pair energy, background, and Madelung self-energy homogeneous of degree $k$ and gradients homogeneous of degree $k - 1$. In `Q_j = Σ_p F_p ⋅ (L ∂_L F_p)` each homogeneous Ewald term contributes $(k - 1)\sum_{p<q} (F_p - F_q) \cdot \nabla U(r_{pq})$, reducing to $(k - 1)\sum_p |F_p|^2$ when it is the sole interaction in `NoPotential`.
+   - Exact pair propagators contribute `-Σ_links (r ⋅ ∇_r u + r′ ⋅ ∇_{r′} u)` via `pair_action_scaling`, defaulting to `pair_action_gradients` or `-2τ (∂_τ u + pair_action_virial)`, with direct specializations for `InverseSquarePropagator` (`-2τ ∂_τ u`) and `PairPotentialPropagator` (`r ∂_r u + r′ ∂_{r′} u`, exploiting scale invariance of $\eta = \sin(\theta/2)$).
+   - **Honest surface-term refusals.** Where a hard core or table cutoff carries a discontinuous jump of the weight under box scaling $(x, L) \to (s x, s L)$, the per-configuration estimator omits a surface flux and is refused at construction: `EwaldDipolar` with `rcore > 0` (`has_cell_scaling = false`, `:physical`), outer table jumps with `virial_boundary_jump > 1e-3` (`:physical`), and `ContactPropagator` with `a/√(2λτ) > 0.02` (`MOVING_CORE_LIMIT`, `#416`). `HardRodInteraction` and `PairPotentialPropagator(HardCorePotential)` have weights that vanish continuously at the core, so their core flux is zero and they are accepted.
+
+2. **Exact second $\tau$ derivatives for `SpecificHeat` (`pair_action_second_derivative`).** `has_pair_action_second_derivative` and `pair_action_second_derivative` are declared `public` on `AbstractInteraction`, returning $\partial_\tau^2 u_{\text{pair}}(r, r', d; \tau, \lambda)$ for exact pair propagators:
+   - Closed-form derivatives for `HardRodInteraction`, `LiebLinigerInteraction`, and `InverseSquarePropagator` (using the modified Bessel ODE and direct Hankel summation for $z > 40$).
+   - Tabulated second derivatives for `ContactPropagator` (extended `ContactQuad` keeping `contact_quad_norm` on `(T, σ∂_σ T)` so `R` and `∂_σ R` stay bit-identical) and `PairPotentialPropagator` (propagating $D_2 = (\sigma\partial_\sigma)^2 R$ through matrix squaring without altering `R` or `D_1 R`).
+   - Primitive pair potentials (including both coreless and hard-core `EwaldDipolar` and `EwaldCoulomb`) are linear in $\tau$ with $\tau$-independent support, so they contribute $0$ to $\partial_\tau^2 u_{\text{pair}}$ and incur zero extra work in `pair_curvature`.
+   - Both `Pressure` and `SpecificHeat` are added to `ESTIMATORS` in `test/helpers/derivative_check.jl`, checking every accepted cell against finite differences of `log_weight` to $10^{-6}$ via public `observe!` and `estimate`.
+
+3. **Public link-virial parameter-derivative hook (#423).** `has_pair_virial_parameter_derivative` and `pair_action_virial_parameter_derivative` are declared `public` with contract docstrings, implemented on `ForwardedLiebLiniger` in `test/helpers/derivative_matrix.jl`, and exercised in `test/trim/public_calls.jl`.
+
+4. **Short-distance singularity orders for `InteractionSum` (#422).** `repulsion_order` and `attraction_order` are declared `public` on `AbstractInteraction` and `AbstractPairPotential` (defaulting to `0.0`; `1.0` for `EwaldCoulomb`, `3.0` for coreless `EwaldDipolar`, `0.0` for a zero-scaled `ScaledInteraction`). For an `InteractionSum`, `has_unbounded_attraction` returns `false` when `core_radius(S) > 0` or when `max repulsion_order > max effective_attraction_order`, treating any user interaction that overrides `has_unbounded_attraction` without declaring `attraction_order` conservatively as order `Inf`.
+
+## Considered and not adopted
+
+- **Computing `pair_action_second_derivative` by finite differences of `pair_action_derivative` in $\tau$.** For tabulated propagators (`ContactPropagator`, `PairPotentialPropagator`) a table holds one fixed $\tau$ and cannot be evaluated at $\tau \pm h$ without rebuilding the table on every call; for analytical propagators (`HardRod`, `LiebLiniger`, `InverseSquare`), closed-form second derivatives avoid cancellation and extra evaluations.
+- **Accepting `EwaldDipolar(rcore > 0)` or `ContactPropagator(a/√(2λτ) > 0.02)` in `Pressure` without the surface term.** The missing core flux biases the pressure at finite $M$ in the same way as the moving-core bias of ADR 0151; refusing honestly at the boundary preserves unbiased estimation.
+- **Evaluating Ewald pressure by a separate reciprocal-space volume-derivative loop.** Because the exact periodic Ewald sum is independent of $\alpha$, homogeneity gives the exact volume derivative directly from the existing pair energy, self-energy, and force evaluations, with zero extra lattice sums and exact agreement with finite differences of `log_weight`.
+- **Comparing repulsion and attraction coefficients at equal singularity order ($p_{\text{rep}} = p_{\text{attr}}$) in `has_unbounded_attraction`.** Anisotropic potentials (like dipoles) vary in sign with direction and require angular minimization to verify boundedness at equal order; requiring strict inequality $p_{\text{rep}} > p_{\text{attr}}$ (or a hard core) is simple, sound for any angular dependence, and has no false negatives.

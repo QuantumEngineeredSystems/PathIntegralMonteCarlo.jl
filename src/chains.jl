@@ -175,12 +175,13 @@ to_host(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 # `observables[c]` is the tuple of observables of chain c, of one type for every chain: a batch measured in a kernel
 # takes its setup from the first, a copy measured on the host is made from the one of its own chain.
 function build_chains(
-        systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::AbstractVector{<:Tuple}, executor::KernelEx, β, τ,
+        systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::AbstractVector{<:Tuple}, executor::KernelEx,
+        β, τ, potential, interaction, action, ensemble,
     )
     foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     s = first(systems)
     R, layout, n = length(systems), executor.layout, capacity(s)
-    setup = (; s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble)
+    setup = (; s.dim, s.M, β, τ, s.L, s.λ, potential, interaction, action, ensemble)
     arrays = map(
         a -> batched(layout, a, R),
         (;
@@ -212,7 +213,10 @@ end
 # first replica, so that a second call starts new streams.
 function Chains(r::Replicas, observables::Tuple, executor::KernelEx)
     s = first(r.systems)
-    return build_chains(r.systems, r.moves, fill(observables, length(r)), executor, s.β, s.τ)
+    return build_chains(
+        r.systems, r.moves, fill(observables, length(r)), executor,
+        s.β, s.τ, s.potential, s.interaction, s.action, s.ensemble,
+    )
 end
 
 # The tuned size and the statistics of the move `src` in `dst`.
@@ -377,8 +381,140 @@ nchains(b::Chains) = length(b.counters.rng)
 @inline without_observables(b::Chains) =
     Chains(b.layout, b.setup, b.arrays, b.work, b.forces, b.cells, b.counters, b.key, b.shared, b.moves, ())
 
-@inline chain_scalar(x::Float64, ::Int) = x
-@inline chain_scalar(x::AbstractVector{Float64}, c::Int) = x[c]
+# Per-rung storage for `Chains.setup` (docs/architecture/decisions/0156-general-coordinate-tempering-batch.md):
+# - Shared values (all fields of `Replicas`, unchanged models of a β-only `TemperingBatch`, and
+#   singleton types such as `NoPotential`, `Primitive`, `Canonical`) are stored directly.
+# - Non-singleton `isbitstype` values (`Float64`, `HarmonicTrap`, `HarmonicInteraction`, `Chin`,
+#   user `isbitstype` models) are held in `RungValues`, a flat vector of length `K`.
+# - Array fields of non-isbits models (`ContactPropagator`, `PairPotentialPropagator`,
+#   `OpticalLattice`, `StandingWaves`, `EwaldCoulomb`, `EwaldDipolar`, `GrandCanonical`,
+#   `TabulatedPairPotential`) are stacked along the last axis in `RungArray`; when all `K` rungs
+#   hold bit-identical arrays, only one slice is stored (`shared = true`), so views across rungs
+#   are `===` and preserve the `same_potential`, `same_interaction`, and `ScaledInteraction` fast paths.
+# - Composite non-isbits models are unpacked recursively into `RungStruct` and `RungTuple`, and
+#   reconstructed on device without allocations or throw branches.
+struct RungSlot{X}
+    K::Int
+    data::X
+end
+
+struct RungValues{V <: AbstractVector}
+    values::V
+end
+
+struct RungArray{A <: AbstractArray}
+    data::A
+    shared::Bool
+end
+
+struct RungTuple{P <: Tuple}
+    parts::P
+end
+
+struct RungStruct{F, P <: Tuple}
+    build::F
+    parts::P
+end
+
+@inline rung_parts(::Tuple{}, ::Int) = ()
+@inline rung_parts(t::Tuple, k::Int) = (rung_at(first(t), k), rung_parts(Base.tail(t), k)...)
+
+@inline rung_at(x, ::Int) = x
+@inline function rung_at(rv::RungValues, k::Int)
+    @inbounds return rv.values[k] # bounds: k = mod1(c, K) ∈ 1:K == length(rv.values)
+end
+@inline rung_at(ra::RungArray, k::Int) = chain_view(ChainLast(), ra.data, ra.shared ? 1 : k)
+@inline rung_at(rt::RungTuple, k::Int) = rung_parts(rt.parts, k)
+@inline rung_at(rs::RungStruct, k::Int) = rs.build(rung_parts(rs.parts, k)...)
+
+@inline chain_entry(x, ::Int) = x
+@inline function chain_entry(x::AbstractVector{Float64}, c::Int)
+    @inbounds return x[c] # bounds: c ∈ 1:R == length(x)
+end
+@inline chain_entry(r::RungSlot, c::Int) = rung_at(r.data, mod1(c, r.K))
+
+function same_array_bits(a::AbstractArray, b::AbstractArray)
+    for i in eachindex(a, b)
+        a[i] === b[i] || return false
+    end
+    return true
+end
+
+function pack_rung_array(xs::Vector{A}) where {E, N, A <: AbstractArray{E, N}}
+    first_x = first(xs)
+    sz = size(first_x)
+    for k in 2:length(xs)
+        size(xs[k]) == sz ||
+            throw(ArgumentError("all rungs of a TemperingBatch must share the same array sizes: rung $k has size $(size(xs[k])), expected $sz"))
+    end
+    shared = all(k -> same_array_bits(xs[k], first_x), 2:length(xs))
+    K = shared ? 1 : length(xs)
+    data = Array{E, N + 1}(undef, sz..., K)
+    for k in 1:K
+        copyto!(chain_view(ChainLast(), data, k), xs[k])
+    end
+    return RungArray(data, shared)
+end
+
+tuple_column(xs::Vector{T}, ::Val{I}) where {T <: Tuple, I} = [x[I] for x in xs]
+field_column(xs::Vector{T}, ::Val{I}) where {T, I} = [getfield(x, I) for x in xs]
+
+@generated function pack_rung_tuple(xs::Vector{T}) where {T <: Tuple}
+    isbitstype(T) && return sizeof(T) == 0 ? :(first(xs)) : :(RungValues(copy(xs)))
+    parts = [:(pack_rungs(tuple_column(xs, Val($i)))) for i in 1:fieldcount(T)]
+    return :(RungTuple(($(parts...),)))
+end
+
+@generated function pack_fields_or_values(build::F, xs::Vector{T}) where {F, T}
+    isbitstype(T) && return sizeof(T) == 0 ? :(first(xs)) : :(RungValues(copy(xs)))
+    parts = [:(pack_rungs(field_column(xs, Val($i)))) for i in 1:fieldcount(T)]
+    return :(RungStruct(build, ($(parts...),)))
+end
+
+@generated function pack_rung_value(xs::Vector{T}) where {T}
+    if isbitstype(T)
+        return sizeof(T) == 0 ? :(first(xs)) : :(RungValues(copy(xs)))
+    end
+    return :(throw(ArgumentError(string("TemperingBatch cannot pack per-rung ", $(string(T)), " across chains"))))
+end
+
+@generated function pack_rung_slot(xs::Vector{T}) where {T}
+    isbitstype(T) && sizeof(T) == 0 && return :(first(xs))
+    return :(RungSlot(length(xs), pack_rungs(xs)))
+end
+
+reconstruct_grand_canonical(μ, capacity) = GrandCanonical(μ, capacity)
+reconstruct_optical_lattice(depth, kx, ky, nbeams, paired, source) = OpticalLattice(depth, kx, ky, nbeams, paired, source)
+reconstruct_standing_waves(amplitudes, wavevectors, source) = StandingWaves(amplitudes, wavevectors, source)
+reconstruct_contact_propagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source) =
+    ContactPropagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source)
+reconstruct_pair_potential_propagator(dim, grid, rmax, action, derivative, second_derivative, virial_jump, source) =
+    PairPotentialPropagator(dim, grid, rmax, action, derivative, second_derivative, virial_jump, source)
+reconstruct_tabulated_pair_potential(r, a, b, c, d, rmin, rmax, inv_dr, core, source) =
+    TabulatedPairPotential(r, a, b, c, d, rmin, rmax, inv_dr, core, source)
+reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax) =
+    PrimitivePairInteraction(V, rmax, cutoff, v_rmax, dv_rmax)
+reconstruct_ewald_coulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source) =
+    EwaldCoulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source)
+reconstruct_ewald_dipolar(D, nx, ny, nz, rcore, rcore2, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, source) =
+    EwaldDipolar(D, nx, ny, nz, rcore, rcore2, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, source)
+reconstruct_scaled_interaction(interaction, scale) = ScaledInteraction(Unchecked(), interaction, scale)
+reconstruct_interaction_sum(terms) = InteractionSum(Unchecked(), terms)
+
+pack_rungs(xs::Vector{A}) where {E, N, A <: AbstractArray{E, N}} = pack_rung_array(xs)
+pack_rungs(xs::Vector{T}) where {T <: Tuple} = pack_rung_tuple(xs)
+pack_rungs(xs::Vector{T}) where {T <: GrandCanonical} = pack_fields_or_values(reconstruct_grand_canonical, xs)
+pack_rungs(xs::Vector{T}) where {T <: OpticalLattice} = pack_fields_or_values(reconstruct_optical_lattice, xs)
+pack_rungs(xs::Vector{T}) where {T <: StandingWaves} = pack_fields_or_values(reconstruct_standing_waves, xs)
+pack_rungs(xs::Vector{T}) where {T <: ContactPropagator} = pack_fields_or_values(reconstruct_contact_propagator, xs)
+pack_rungs(xs::Vector{T}) where {T <: PairPotentialPropagator} = pack_fields_or_values(reconstruct_pair_potential_propagator, xs)
+pack_rungs(xs::Vector{T}) where {T <: TabulatedPairPotential} = pack_fields_or_values(reconstruct_tabulated_pair_potential, xs)
+pack_rungs(xs::Vector{T}) where {T <: PrimitivePairInteraction} = pack_fields_or_values(reconstruct_primitive_pair_interaction, xs)
+pack_rungs(xs::Vector{T}) where {T <: EwaldCoulomb} = pack_fields_or_values(reconstruct_ewald_coulomb, xs)
+pack_rungs(xs::Vector{T}) where {T <: EwaldDipolar} = pack_fields_or_values(reconstruct_ewald_dipolar, xs)
+pack_rungs(xs::Vector{T}) where {T <: ScaledInteraction} = pack_fields_or_values(reconstruct_scaled_interaction, xs)
+pack_rungs(xs::Vector{T}) where {T <: InteractionSum} = pack_fields_or_values(reconstruct_interaction_sum, xs)
+pack_rungs(xs::Vector{T}) where {T} = pack_rung_value(xs)
 
 """
     chain(b::Chains, c) -> System
@@ -395,8 +531,9 @@ move and observable applies to it, and what it changes is changed in `b`.
     rng = PhiloxStream(b.key, UInt64(c), v(b.counters.rng))
     choices = PhiloxStream(b.key, b.shared ? UInt64(0) : OWN_CHOICES | UInt64(c), v(b.counters.choices))
     return System(
-        setup.dim, setup.M, chain_scalar(setup.β, c), chain_scalar(setup.τ, c), setup.L, setup.λ,
-        setup.potential, setup.interaction, setup.action, setup.ensemble,
+        setup.dim, setup.M, chain_entry(setup.β, c), chain_entry(setup.τ, c), setup.L, setup.λ,
+        chain_entry(setup.potential, c), chain_entry(setup.interaction, c),
+        chain_entry(setup.action, c), chain_entry(setup.ensemble, c),
         v(arrays.r), v(arrays.pot), v(arrays.radius), v(arrays.pairs), v(arrays.next), v(arrays.prev), v(arrays.state),
         (UInt64(0), UInt64(0)), rng, choices, NoProbe(), work, force_cache, cells,
     )

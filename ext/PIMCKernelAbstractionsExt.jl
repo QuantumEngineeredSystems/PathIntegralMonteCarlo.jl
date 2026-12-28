@@ -15,6 +15,11 @@ using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccu
     WindingSuperfluidFraction
 
 Adapt.@adapt_structure Chains
+Adapt.@adapt_structure PathIntegralMonteCarlo.RungSlot
+Adapt.@adapt_structure PathIntegralMonteCarlo.RungValues
+Adapt.@adapt_structure PathIntegralMonteCarlo.RungArray
+Adapt.@adapt_structure PathIntegralMonteCarlo.RungTuple
+Adapt.@adapt_structure PathIntegralMonteCarlo.RungStruct
 Adapt.@adapt_structure GrandCanonical
 Adapt.@adapt_structure PathIntegralMonteCarlo.CheckerboardState
 Adapt.@adapt_structure PathIntegralMonteCarlo.SwapStatistics

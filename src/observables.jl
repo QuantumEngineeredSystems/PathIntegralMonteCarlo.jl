@@ -3895,30 +3895,41 @@ Pressure of a periodic box, P = (1/β) ∂ ln Z_M/∂V at fixed M and N, for the
 that the chain samples (docs/derivations.md §35). Scaling every coordinate with the box side L
 gives
 
-    P = [dNM - Σ_links ⟨X²⟩/(2λτ) - τ Σ_j c_j Σ_{p<q} r_pq·∇U(r_pq) - F_scale] / (d β L^d),
+    P = [dNM - Σ_links ⟨X²⟩/(2λτ) - S_scale] / (d β L^d),
 
-with the sums over all N M links and the beads of every slice. ⟨X²⟩ is the squared length of a
-link averaged over its periodic images with the weight of the free propagator on the torus
-(the minimum-image distance squared unless one time step can carry a particle half way
-across the box, as in [`ThermodynamicEnergy`](@ref)), c_j the slice weight of the action (1
-for [`Primitive`](@ref) and [`TakahashiImada`](@ref), 2/3 or 4/3 for [`Chin`](@ref)), and the
-pair separation r_pq the minimum image. With a pair potential, [`TakahashiImada`](@ref) and
-[`Chin`](@ref) add the scaling derivative of the squared total force,
-`F_scale = (τ³λ/6) Σ_j Q_j` and `2τ³λ Σ_j d_j Q_j`, with Q_j = Σ_p F_p·(x·∇)F_p of slice j.
+with the sums over all N M links and the beads of every slice, and S_scale = L ∂_L S_int the
+scaling derivative of the interaction action under (x, L) → (s x, s L) at s = 1. ⟨X²⟩ is the
+squared length of a link averaged over its periodic images with the weight of the free
+propagator on the torus (the minimum-image distance squared unless one time step can carry a
+particle half way across the box, as in [`ThermodynamicEnergy`](@ref)). Each term of an
+interaction (or [`InteractionSum`](@ref)) contributes independently:
+
+- an isotropic primitive pair potential adds `τ Σ_j c_j Σ_{p<q} r_pq·∇U(r_pq)` with c_j the
+  slice weight of the action (1 for [`Primitive`](@ref) and [`TakahashiImada`](@ref), 2/3 or
+  4/3 for [`Chin`](@ref)) and r_pq the minimum image;
+- a homogeneous periodic Ewald interaction ([`EwaldCoulombInteraction`](@ref), degree k = -1,
+  or coreless [`EwaldDipolarInteraction`](@ref), degree k = -3) adds `τ k Σ_j c_j Σ_{p<q} V(r_pq)`
+  plus `k β N v_self`;
+- an exact pair propagator adds `-Σ_links (r·∇_r u + r′·∇_{r′} u)` from
+  [`pair_action_gradients`](@ref PathIntegralMonteCarlo.pair_action_gradients) (or
+  `2τ (∂_τ u + pair_action_virial)`);
+- with coupled forces, [`TakahashiImada`](@ref) and [`Chin`](@ref) add the scaling derivative
+  of the squared total force, `(τ³λ/6) Σ_j Q_j` and `2τ³λ Σ_j d_j Q_j`, with
+  `Q_j = Σ_p F_p·(L ∂_L F_p)` of slice j (using [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian)
+  for isotropic potentials and `(k - 1) ∇V` for homogeneous Ewald terms).
+
 The estimator is exact at finite M for every permutation sector, with no assumption of a large box.
 
 Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref), the external potential
 is [`NoPotential`](@ref) (the volume derivative of a potential that is fixed in space or
-periodic in the box depends on how it scales, which is not defined here), and the interaction
-is absent or a pair potential in the primitive approximation that implements
-[`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) ([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient);
-with [`TakahashiImada`](@ref) or [`Chin`](@ref) also [`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian)).
-Exact pair propagators, hard cores and anisotropic Ewald interactions are refused: their action
-has a boundary or image term in the volume derivative that this estimator does not contain.
-The pair potential of a primitive interaction must be continuous at its cutoff:
-`CutoffMode.ShiftedForce`, which `has_gradient` encodes, and which the interaction refuses at
-construction for a table that ends below the cutoff with a nonzero potential there. `estimate(p)` returns the mean and its
-autocorrelation-corrected error. The variance grows with M like that of
+periodic in the box depends on how it scales, which is not defined here), and every term of the
+interaction has a continuous volume derivative with no unhandled surface term: a tabulated
+propagator whose action jumps at `rmax` (`virial_boundary_jump > 1e-3`), a [`ContactInteraction`](@ref)
+whose hard core moves with `a/√(2λτ) > 0.02`, an [`EwaldDipolarInteraction`](@ref) with `rcore > 0`
+(whose weight jumps at the core), a primitive potential without [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient)
+(`CutoffMode.Hard`), or a pair potential under [`TakahashiImada`](@ref)/[`Chin`](@ref) without
+[`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian) are refused. `estimate(p)` returns the
+mean and its autocorrelation-corrected error. The variance grows with M like that of
 [`ThermodynamicEnergy`](@ref).
 """
 struct Pressure{A <: BinningAccumulator}
@@ -3941,12 +3952,21 @@ function check_observable(::Pressure, f::SystemFacts)
     f.no_potential ||
         throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
     f.interacting || return nothing
-    f.exact_propagator &&
-        throw(ArgumentError("the pressure estimator is not supported for exact pair propagators: the volume derivative of their link action is not part of this estimator"))
-    f.anisotropic && throw(ArgumentError("the pressure estimator is not supported for anisotropic interactions (Ewald): the volume derivative of the lattice sums is not part of this estimator"))
-    f.interaction_gradient ||
+    check_virial_boundary(f)
+    f.box_moving_core_bounded || throw(
+        ArgumentError(
+            "the pressure estimator of $(f.interaction_type) moves its hard core under box scaling, on which the weight jumps, " *
+                "and leaves out the surface term of that motion, which no configuration carries: at a/√(2λτ) above $MOVING_CORE_LIMIT " *
+                "the term exceeds 10⁻⁶ of the estimator (docs/derivations.md §33, §35); use a smaller scattering length or a larger time step",
+        ),
+    )
+    f.cell_scaling ||
+        throw(ArgumentError("the pressure estimator is not supported for anisotropic interaction $(f.interaction_type): with a hard core the weight jumps at the core, leaving a surface term that no configuration carries, and an anisotropic potential without known box scaling has no cell derivative"))
+    f.pair_action_scaling ||
+        throw(ArgumentError("the pressure estimator needs pair_action_gradients or pair_action_virial for exact pair propagator $(f.interaction_type)"))
+    f.pressure_potential_gradient ||
         throw(ArgumentError("the pressure estimator needs a primitive pair potential with pair_gradient (has_gradient is false)"))
-    f.coupled_forces && !f.interaction_hessian &&
+    f.coupled_forces && !f.pressure_force_hessian &&
         throw(ArgumentError("the pressure estimator under $(nameof(f.action_type)) with a pair potential needs pair_hessian (has_hessian is false)"))
     return nothing
 end
@@ -3962,31 +3982,106 @@ function image_averaged_links(s::System)
     return square, spread
 end
 
-# Σ_j c_j r²·U′(r)/r of the pair (p, q): the scaling derivative of the primitive pair term.
-function add_pair_scaling(s::System, p::Int, q::Int, total::Float64)
+# Contribution of pair (p, q) to L ∂_L S_pair, summed over every term of `s.interaction` in its
+# own convention (docs/derivations.md §35, §36).
+@inline add_pair_scaling(s::System, p::Int, q::Int, total::Float64) =
+    fold_terms((acc, t) -> add_term_scaling(s, t, p, q, acc), total, s.interaction)
+
+function add_term_scaling(s::System, t::AbstractInteraction, p::Int, q::Int, total::Float64)
+    interacting(t) || return total
+    if is_exact_propagator(t)
+        # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+        @inbounds for j in 1:s.M
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
+            rr, rr′, dd = link_geometry(
+                t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
+            )
+            total -= pair_action_scaling(t, rr, rr′, dd, s.τ, s.λ)
+        end
+        return total
+    elseif is_anisotropic(t)
+        # V(sr; sL) = s^k V(r; L) => L ∂_L (τ c_j V) = τ c_j k V(r; L)
+        deg = cell_scaling_degree(t)
+        # bounds: p, q ∈ 1:N, j ∈ 1:M under System shape invariant; dim == 3 for anisotropic terms
+        @inbounds for j in 1:s.M
+            rx = min_image(s.r[1, j, p] - s.r[1, j, q], s.L)
+            ry = min_image(s.r[2, j, p] - s.r[2, j, q], s.L)
+            rz = min_image(s.r[3, j, p] - s.r[3, j, q], s.L)
+            total += s.τ * slice_position_weight(s, j) * deg * bead_term_vec(t, rx, ry, rz)
+        end
+        return total
+    end
     # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
     @inbounds for j in 1:s.M
         rr = squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), s.L)
-        total += slice_position_weight(s, j) * rr * pair_gradient(s.interaction, rr)
+        total += s.τ * slice_position_weight(s, j) * rr * pair_gradient(t, rr)
     end
     return total
 end
 
-# L ∂_L of τ Σ_j d_j τ²λ Σ_p |F_p|² (the force term of the action): 2τ³λ Σ_j d_j Q_j, with
-# d_j = 1/12 for Takahashi-Imada. Zero unless the forces are coupled.
+# Contribution of pair (p, q) on the loaded slice to Q_j^cell = Σ_p F_p ⋅ (L ∂_L F_p) for one
+# potential term `t` of a mixed anisotropic sum: (k - 1) ∇V_t ⋅ (F_p - F_q) for a homogeneous
+# Ewald term of degree k, and U″(r) r ⋅ (F_p - F_q) for an isotropic pair potential.
+@inline function term_cell_force_scaling(
+        t::AbstractInteraction, x::AbstractMatrix{Float64}, F::AbstractMatrix{Float64},
+        p::Int, q::Int, L::Float64, dim::Int,
+    )
+    is_exact_propagator(t) && return 0.0
+    if is_anisotropic(t)
+        # bounds: p, q ∈ 1:N ≤ capacity and dim == 3 for anisotropic terms
+        @inbounds begin
+            rx = min_image(x[1, p] - x[1, q], L)
+            ry = min_image(x[2, p] - x[2, q], L)
+            rz = min_image(x[3, p] - x[3, q], L)
+            _, gx, gy, gz = pair_value_and_gradient_vec(t, rx, ry, rz)
+            return (cell_scaling_degree(t) - 1.0) * (gx * (F[1, p] - F[1, q]) + gy * (F[2, p] - F[2, q]) + gz * (F[3, p] - F[3, q]))
+        end
+    end
+    rr, rF = 0.0, 0.0
+    # bounds: p, q ∈ 1:N ≤ capacity, d ∈ 1:dim by System shape invariant
+    @inbounds for d in 1:dim
+        Δ = min_image(x[d, p] - x[d, q], L)
+        rr += Δ^2
+        rF += Δ * (F[d, p] - F[d, q])
+    end
+    return pair_hessian(t, rr) * rF
+end
+
+# Q_j^cell = Σ_p F_p ⋅ (L ∂_L F_p) of slice `j` for `Pressure` (`NoPotential`, coupled forces).
+function slice_cell_force_scaling(s::System, j::Int)
+    U = s.interaction
+    if !is_anisotropic(U)
+        load_forces!(s, j)
+        return slice_force_scaling(s)
+    end
+    if !summed(U)
+        # A single homogeneous Ewald potential in NoPotential has F_p(sX; sL) = s^(k - 1) F_p(X; L).
+        return (cell_scaling_degree(U) - 1.0) * force_sum(s, j)
+    end
+    load_forces!(s, j)
+    x, F, present = s.work.trial, s.work.forces, s.work.present
+    L, dim = s.L, s.dim
+    return fold_interacting_pairs(s, 0.0) do acc, p, q
+        # bounds: p, q ∈ 1:N ≤ capacity on present by System shape invariant
+        @inbounds (present[p] && present[q]) || return acc
+        acc + sum_terms(t -> term_cell_force_scaling(t, x, F, p, q, L, dim), U)
+    end
+end
+
+# L ∂_L of τ Σ_j d_j τ²λ Σ_p |F_p|² (the force term of the action): 2τ³λ Σ_j d_j Q_j^cell,
+# with d_j = 1/12 for Takahashi-Imada. Zero unless the forces are coupled.
 function force_scaling(s::System)
     coupled_forces(s) || return 0.0
     total = 0.0
     if s.action isa Chin
         for j in 1:s.M
-            load_forces!(s, j)
-            total += last(slice_weights(s.action, j)) * slice_force_scaling(s)
+            total += last(slice_weights(s.action, j)) * slice_cell_force_scaling(s, j)
         end
         return 2 * s.τ^3 * s.λ * total
     end
     for j in 1:s.M
-        load_forces!(s, j)
-        total += slice_force_scaling(s)
+        total += slice_cell_force_scaling(s, j)
     end
     return s.τ^3 * s.λ / 6 * total
 end
@@ -3995,8 +4090,9 @@ function pressure(s::System)
     pairs = fold_interacting_pairs(s, 0.0) do acc, p, q
         add_pair_scaling(s, p, q, acc)
     end
-    scaling = s.τ * pairs + force_scaling(s)
     n = nparticles(s)
+    self_scale = s.β * n * sum_terms(self_energy_scaling, s.interaction)
+    scaling = pairs + self_scale + force_scaling(s)
     return (s.dim * n * s.M - first(image_averaged_links(s)) / (2 * s.λ * s.τ) - scaling) / (s.dim * s.β * s.L^s.dim)
 end
 
@@ -4010,14 +4106,17 @@ E = ⟨ε⟩ and ∂E/∂β = ⟨∂ε/∂β⟩ - (⟨ε²⟩ - ⟨ε⟩²), so
     C = β² (⟨ε²⟩ - ⟨ε⟩² - ⟨∂ε/∂β⟩),
 
     ∂ε/∂β = (1/M) [ -dN/(2τ²) + Σ_links ⟨X²⟩/(2λτ³M) - Σ_links Var(X²)/(16λ²τ⁴M)
-                    + (1/M) Σ_beads ∂²_τ(τW) ],
+                    + (1/M) Σ_beads ∂²_τ(τW) - (1/M) Σ_links ∂²_τ u_pair ],
 
 with ⟨X²⟩ and Var(X²) the mean and variance of the squared length of a link over its periodic
 images under the free torus propagator (the minimum-image distance squared and zero unless
-one time step can carry a particle half way across the box), and ∂²_τ(τW) zero for
+one time step can carry a particle half way across the box), ∂²_τ(τW) zero for
 [`Primitive`](@ref), (τλ/2)|∇V|² for [`TakahashiImada`](@ref) and 6 d_j τλ |∇V|² for
-[`Chin`](@ref) (the squared total force on every particle of a slice with a pair potential).
-The estimator is exact at finite M, for every permutation sector, in traps and in periodic boxes.
+[`Chin`](@ref) (the squared total force on every particle of a slice with a pair potential),
+and ∂²_τ u_pair the second τ derivative [`pair_action_second_derivative`](@ref PathIntegralMonteCarlo.pair_action_second_derivative)
+of every exact pair-propagator term (identically zero for primitive pair potentials, including
+anisotropic Ewald sums). The estimator is exact at finite M, for every permutation sector, in
+traps and in periodic boxes.
 
 C is a nonlinear function of the means ⟨ε² - ∂ε/∂β⟩ and ⟨ε⟩, so `estimate(c)` takes its error
 from the linearised series by the delta method of [`RatioAccumulator`](@ref), blocked for
@@ -4028,11 +4127,9 @@ against the error only once n_eff exceeds the square of that ratio. The variance
 fluctuation term grows with M, like that of [`ThermodynamicEnergy`](@ref), so the error bar of C
 is larger than that of E at equal length.
 
-Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref) and the interaction is
-absent or a pair potential in the primitive approximation (a pair action linear in τ, one that
-implements [`pair_gradient`](@ref PathIntegralMonteCarlo.pair_gradient) or bead terms). Exact pair propagators
-are refused because their second τ derivative is not available, and so are anisotropic (Ewald)
-interactions, which are not tested against an exact reference.
+Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref) and every term of the
+interaction is either a primitive pair potential (linear in τ) or an exact pair propagator
+declaring [`has_pair_action_second_derivative`](@ref PathIntegralMonteCarlo.has_pair_action_second_derivative).
 """
 struct SpecificHeat{A <: RatioAccumulator}
     β::Float64
@@ -4050,9 +4147,8 @@ function check_observable(c::SpecificHeat, f::SystemFacts)
     f.canonical || throw(ArgumentError("the specific heat needs the canonical ensemble"))
     c.β == f.β || throw(ArgumentError("SpecificHeat was built for a different temperature"))
     f.interacting || return nothing
-    f.anisotropic && throw(ArgumentError("the specific heat is not supported for anisotropic interactions (Ewald): it is not validated against an exact reference"))
-    !f.exact_propagator && (f.bead_terms || f.interaction_gradient) ||
-        throw(ArgumentError("the specific heat is not supported for exact pair propagators: their second τ derivative is not available; use a primitive pair potential"))
+    f.pair_action_second_derivative ||
+        throw(ArgumentError("the specific heat needs pair_action_second_derivative (has_pair_action_second_derivative is false) for exact pair propagator $(f.interaction_type), or a primitive pair potential"))
     return nothing
 end
 
@@ -4097,6 +4193,29 @@ function force_curvature(s::System)
     return s.τ * s.λ / 2 * total
 end
 
+# Σ_links ∂²_τ u_pair over exact pair-propagator terms of `s.interaction` (primitive pair
+# potentials are linear in τ and contribute 0, skipped at compile time).
+function add_term_second_derivatives(s::System, t::AbstractInteraction, p::Int, q::Int, total::Float64)
+    (is_exact_propagator(t) && interacting(t)) || return total
+    # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+    @inbounds for j in 1:s.M
+        p′, j′ = successor(s, p, j)
+        q′, _ = successor(s, q, j)
+        rr, rr′, dd = link_geometry(
+            t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
+        )
+        total += pair_action_second_derivative(t, rr, rr′, dd, s.τ, s.λ)
+    end
+    return total
+end
+
+function pair_curvature(s::System)
+    (is_exact_propagator(s.interaction) && interacting(s.interaction)) || return 0.0
+    return fold_interacting_pairs(s, 0.0) do acc, p, q
+        fold_terms((a, t) -> add_term_second_derivatives(s, t, p, q, a), acc, s.interaction)
+    end
+end
+
 # ∂ε/∂β of the thermodynamic energy at fixed configuration and M.
 function energy_curvature(s::System)
     kinetic, spread = image_averaged_links(s)
@@ -4106,6 +4225,7 @@ function energy_curvature(s::System)
         pot += energy_curvature_potential(s.action, s, j, p)
     end
     pot += force_curvature(s)
+    pair = pair_curvature(s)
     τ, λ, M = s.τ, s.λ, s.M
-    return (-s.dim * nparticles(s) / (2τ^2) + kinetic / (2λ * τ^3 * M) - spread / (16λ^2 * τ^4 * M) + pot / M) / M
+    return (-s.dim * nparticles(s) / (2τ^2) + kinetic / (2λ * τ^3 * M) - spread / (16λ^2 * τ^4 * M) + (pot - pair) / M) / M
 end

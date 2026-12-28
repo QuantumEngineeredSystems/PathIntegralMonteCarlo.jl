@@ -84,14 +84,16 @@ struct ForwardedLiebLiniger <: PathIntegralMonteCarlo.AbstractInteraction
 end
 ForwardedLiebLiniger(g::Real) = ForwardedLiebLiniger(LiebLinigerInteraction(g))
 for f in (
-        :pair_action, :pair_action_derivative, :pair_action_virial, :pair_action_gradients, :pair_action_parameter_derivative,
-        :pair_action_mixed_derivative, :pair_action_derivative_and_gradients_parameter_derivative,
+        :pair_action, :pair_action_derivative, :pair_action_second_derivative, :pair_action_virial, :pair_action_gradients,
+        :pair_action_parameter_derivative, :pair_action_mixed_derivative, :pair_action_virial_parameter_derivative,
+        :pair_action_derivative_and_gradients_parameter_derivative,
     )
     @eval PathIntegralMonteCarlo.$f(W::ForwardedLiebLiniger, rr, rr′, dd, τ, λ) = PathIntegralMonteCarlo.$f(W.U, rr, rr′, dd, τ, λ)
 end
 for f in (
-        :is_exact_propagator, :has_virial, :has_pair_action_virial, :has_pair_action_gradients, :has_parameter_derivative,
-        :has_pair_action_mixed_derivative, :has_pair_action_gradients_parameter_derivative, :interaction_range,
+        :is_exact_propagator, :has_pair_action_second_derivative, :has_virial, :has_pair_action_virial,
+        :has_pair_action_gradients, :has_parameter_derivative, :has_pair_action_mixed_derivative,
+        :has_pair_virial_parameter_derivative, :has_pair_action_gradients_parameter_derivative, :interaction_range,
     )
     @eval PathIntegralMonteCarlo.$f(W::ForwardedLiebLiniger) = PathIntegralMonteCarlo.$f(W.U)
 end
@@ -160,7 +162,10 @@ const REFUSALS = (
     ("PairPotentialPropagator was tabulated for", "physical: log_weight_ratio at another τ needs the pair propagator at that τ, which the table of the system does not hold (log_weight prepares it)"),
     ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
-    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for", "LiebLinigerInteraction (user type)", "debt: a user type cannot declare the parameter derivative of the link virial, whose trait and function are internal (#423)"),
+    ("the pressure estimator needs the canonical ensemble", "physical: N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined"),
+    ("the specific heat needs the canonical ensemble", "physical: N fluctuates in the grand-canonical ensemble, where the fixed-N heat capacity is not defined"),
+    ("the pressure estimator needs a box without an external potential", "physical: the volume derivative at fixed external potential is not the pressure"),
+    ("the pressure estimator is not supported for anisotropic interaction", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
     ("Primitive has no force term", "physical: the attraction of coreless dipoles is not integrable at coincidence without the force term (docs/derivations.md §17)"),
@@ -551,7 +556,7 @@ cell_ensemble(spec, pot, ensemble) = ensemble isa GrandCanonical && pot.trap && 
 
 function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true, L = box_side(spec, pot), centroid_only = false)
     ensemble = cell_ensemble(spec, pot, ensemble)
-    set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical)
+    set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical, action)
     s, moves = try
         arrange(spec, pot, action, ensemble, L)
     catch err

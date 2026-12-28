@@ -272,10 +272,8 @@ const DECLARED_OBSERVABLES = (
     # the interaction decides next
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
-    (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
-    (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
-    (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
+    (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "Canonical"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = ((VIRIALS..., CENTROIDS..., "Pressure"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
 )
 
 # An anisotropic interaction of the user's own, which declares its bead terms: the check of the bead terms
@@ -300,6 +298,12 @@ const DECLARED_OUTSIDE = (
         make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
         dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
         message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
+    (
+        name = "ContactInteraction (g0 = 2), pressure",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = Pressure,
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core under box scaling exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33, §35)"),
     ),
     (
         name = "InteractionSum (contact g0 = 2 + harmonic), free-energy derivative of the contact term",
@@ -1197,7 +1201,6 @@ const DECLARED_RUNLEVEL = (
     (cell = ("*", "*", "ContactInteraction", "*", "*", "*"), message = "was tabulated for", why = debt(324, "item 11: pair tables at several τ, which a β ladder or schedule needs")),
     (cell = ("anneal!", "CheckerboardEx (HostLoop)", "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: anneal! on the checkerboard")),
     (cell = (("Tempering", "Tempering (adaptive)"), ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop)"), "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: Tempering on the kernel and checkerboard executors")),
-    (cell = ("TemperingBatch", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in a tempering batch")),
     (cell = ("anneal!", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in population annealing")),
 )
 
@@ -1228,12 +1231,13 @@ function runlevel_cell(driver, ex, key)
         @test ladder_points(t2) == ladder_points(t) && all(i -> positions(t2[i]) == positions(t[i]), eachindex(t))
         return swap_rates(t)
     elseif driver == "TemperingBatch"
-        tb = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
+        moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
+        tb = TemperingBatch(sa, moves, [I.β, β2]; ladders = 2)
         thermalise!(tb; steps = 60, swap_every = 10, executor = ex)
         @test all(c -> check_invariants(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         buf = IOBuffer()
         write_state(buf, tb)
-        tb2 = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
+        tb2 = TemperingBatch(sa, moves, [I.β, β2]; ladders = 2)
         read_state!(seekstart(buf), tb2)
         @test all(c -> positions(PathIntegralMonteCarlo.chain(tb2, c)) == positions(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         return swap_rates(tb)
