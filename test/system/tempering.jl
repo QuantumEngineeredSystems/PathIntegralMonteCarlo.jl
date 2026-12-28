@@ -442,22 +442,22 @@ end
         lwb_b = log_weight(sb; sector_weight = wb)
         lwa_b = log_weight(ta; sector_weight = wa)
         lwb_a = log_weight(tb; sector_weight = wb)
-        r_ab = log_weight_ratio(sa, ma, sb, mb)
-        r_ba = log_weight_ratio(sb, mb, sa, ma)
-        exact_ab = lwb_a - lwa_a
-        exact_ba = lwa_b - lwb_b
-        if isfinite(exact_ab)
-            @test isapprox(r_ab, exact_ab; rtol, atol = rtol * max(1.0, abs(lwa_a), abs(lwb_a)))
+        r_fwd = log_weight_ratio(sa, ma, sb, mb)
+        r_rev = log_weight_ratio(sb, mb, sa, ma)
+        exact_fwd = lwb_a - lwa_a
+        exact_rev = lwa_b - lwb_b
+        if isfinite(exact_fwd)
+            @test isapprox(r_fwd, exact_fwd; rtol, atol = rtol * max(1.0, abs(lwa_a), abs(lwb_a)))
         else
-            @test r_ab == exact_ab
+            @test r_fwd == exact_fwd
         end
-        if isfinite(exact_ba)
-            @test isapprox(r_ba, exact_ba; rtol, atol = rtol * max(1.0, abs(lwb_b), abs(lwa_b)))
+        if isfinite(exact_rev)
+            @test isapprox(r_rev, exact_rev; rtol, atol = rtol * max(1.0, abs(lwb_b), abs(lwa_b)))
         else
-            @test r_ba == exact_ba
+            @test r_rev == exact_rev
         end
         diff_val = log_weight_difference(sa, ma, sb, mb)
-        exact_diff = exact_ab + exact_ba
+        exact_diff = exact_fwd + exact_rev
         if isfinite(exact_diff)
             @test isapprox(diff_val, exact_diff; rtol, atol = rtol * max(1.0, abs(lwa_a), abs(lwb_b)))
         else
