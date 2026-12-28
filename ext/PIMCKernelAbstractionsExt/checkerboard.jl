@@ -552,7 +552,7 @@ end
 @kernel function cb_refresh_system_cells_kernel!(b)
     c = @index(Global, Linear)
     s = PathIntegralMonteCarlo.chain(b, c)
-    PathIntegralMonteCarlo.cells_active(s) && PathIntegralMonteCarlo.refresh_bounds_and_cells!(s)
+    PathIntegralMonteCarlo.refresh_bounds_and_cells!(s)
 end
 
 function cb_launch_observable!(backend, b_state, cb, obs::ThermodynamicEnergy, ::Val{D}, ::Int) where {D}
@@ -780,7 +780,9 @@ function tempering_checkerboard_backend!(
     need_slice_cells_obs = observe && any(PathIntegralMonteCarlo.uses_slice_cells, b.observables)
     step_max = 0.5 * b.setup.L / cb.ncells
     step_min = 1.0e-3 * step_max
+    refresh_sys_cells! = cb_refresh_system_cells_kernel!(backend)
     swap! = deo_swap_kernel!(backend)
+    R = PathIntegralMonteCarlo.nchains(b)
     for sw in 1:steps
         cb_sweep_step_backend!(
             executor, b, b_state, cb, sw, key, step_min, step_max,
@@ -789,6 +791,7 @@ function tempering_checkerboard_backend!(
         if sw % swap_every == 0
             npairs = PathIntegralMonteCarlo.deo_pair_count(ts.K, parity)
             if npairs > 0
+                refresh_sys_cells!(b_state; ndrange = R)
                 swap!(b_state, ts, parity, npairs; ndrange = ts.L * npairs)
             end
             parity = 1 - parity

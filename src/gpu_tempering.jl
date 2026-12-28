@@ -54,8 +54,8 @@ rung; additional ladders share the immutable setup products of rung `k` with dis
 mutable buffers.
 
 `moves` is a single tuple of batchable moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
-[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`OpenClose`](@ref),
-[`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
+[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`Wind`](@ref),
+[`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
 move sizes and sector weight independently.
 
 [`thermalise!`](@ref) and [`measure!`](@ref) move the batch to the device of a
@@ -83,7 +83,7 @@ end
 function check_tempering_moves(moves::Tuple)
     cumulative_weights(moves)
     all(is_batchable_move, moves) ||
-        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -592,6 +592,7 @@ same_static_move(a::EventChainDisplace, b::EventChainDisplace) = a.chain_length 
 same_static_move(a::Reshape, b::Reshape) =
     a.weight == b.weight && a.target_low == b.target_low && a.target_high == b.target_high && a.scale == b.scale
 same_static_move(a::Permute, b::Permute) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff
+same_static_move(a::Wind, b::Wind) = a.weight == b.weight
 same_static_move(a::OpenClose, b::OpenClose) = a.slices == b.slices && a.weight == b.weight
 same_static_move(a::AdvanceRecede, b::AdvanceRecede) = a.slices == b.slices && a.weight == b.weight
 same_static_move(a::Swap, b::Swap) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff
@@ -681,6 +682,13 @@ run_tempering_thermalise!(::Tempering, ::Int, ::Int, executor::MultiDeviceKernel
 run_tempering_measure!(::Tempering, ::Vector{<:Tuple}, ::Int, ::Int, ::Int, executor::MultiDeviceKernelEx) =
     throw(ArgumentError("Tempering requires a single-device KernelEx executor, got $(typeof(executor))"))
 
+function refresh_bounds_and_cells_host!(b::Chains)
+    Threads.@threads for c in 1:nchains(b)
+        refresh_bounds_and_cells!(chain(b, c))
+    end
+    return nothing
+end
+
 function tempering_checkerboard_host!(
         executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState, ts::TemperingState,
         steps::Int, every::Int, swap_every::Int, tune::Bool, observe::Bool, parity::Int, ::Val{D},
@@ -694,7 +702,10 @@ function tempering_checkerboard_host!(
         cb_sweep_step_host!(executor, b, cb, sw, key, grid, step_min, step_max, every, tune, observe, Val(D))
         if sw % swap_every == 0
             npairs = deo_pair_count(ts.K, parity)
-            npairs > 0 && deo_swap_host!(b, ts, parity, npairs)
+            if npairs > 0
+                refresh_bounds_and_cells_host!(b)
+                deo_swap_host!(b, ts, parity, npairs)
+            end
             parity = 1 - parity
         end
     end
@@ -736,8 +747,9 @@ function run_tempering_checkerboard!(
         end
     end
     β, τ, potential, interaction, action, ensemble = pack_setup(t.systems)
-    # Checkerboard passes do not update `s.pairs`; leaving it empty makes `deo_swap_pair!`
-    # evaluate exact pair actions directly from `s.r` without reading stale cache entries.
+    # Checkerboard passes do not update `s.pairs` or `s.cells`/`s.radius`; leaving `s.pairs`
+    # empty and refreshing bounds/cells before each DEO swap round ensures `deo_swap_pair!`
+    # evaluates exact pair actions directly from `s.r` without reading stale caches.
     host = build_chains(
         t.systems, t.moves, per_rung, KernelEx(HostLoop(); layout = executor.layout),
         β, τ, potential, interaction, action, ensemble;

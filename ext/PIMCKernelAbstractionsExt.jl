@@ -11,7 +11,7 @@ using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccu
     HistogramAccumulator, KernelEx, LocalWinding, MultiTryDisplace, OneBodyDensityMatrix, OpenClose,
     OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute,
     PrimitivePairInteraction, RatioAccumulator, RegionDensityMatrix, Reshape, RotationalSuperfluidFraction,
-    ScaledInteraction, SingleDevice, StandingWaves, StructureFactor, Swap, TabulatedPairPotential, ThermodynamicEnergy, VirialEnergy, WindingNumber,
+    ScaledInteraction, SingleDevice, StandingWaves, StructureFactor, Swap, TabulatedPairPotential, ThermodynamicEnergy, VirialEnergy, Wind, WindingNumber,
     WindingSuperfluidFraction
 
 Adapt.@adapt_structure Chains
@@ -43,6 +43,7 @@ Adapt.@adapt_structure MultiTryDisplace
 Adapt.@adapt_structure EventChainDisplace
 Adapt.@adapt_structure Reshape
 Adapt.@adapt_structure Permute
+Adapt.@adapt_structure Wind
 Adapt.@adapt_structure OpenClose
 Adapt.@adapt_structure AdvanceRecede
 Adapt.@adapt_structure Swap

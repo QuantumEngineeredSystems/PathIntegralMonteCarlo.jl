@@ -107,6 +107,7 @@ const MOVES = (
     (name = "EventChainDisplace", make = () -> EventChainDisplace(0.5)),
     (name = "Reshape", make = () -> Reshape(3)),
     (name = "Permute", make = () -> Permute(3)),
+    (name = "Wind", make = () -> Wind()),
     (name = "OpenClose", make = () -> OpenClose(3; sector_weight = 0.8)),
     (name = "AdvanceRecede", make = () -> AdvanceRecede(2)),
     (name = "Swap", make = () -> Swap(3)),
