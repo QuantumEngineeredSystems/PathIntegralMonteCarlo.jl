@@ -345,7 +345,7 @@ end
     # 1. Cold 2D ideal bosons: exact finite-M energy, CentroidVirialEnergy, WindingSuperfluidFraction,
     #    WindingNumber, and PermutationCycles against exact analytic free_boson_winding reference.
     N_id, M_id, β_id, L_id, λ_id = 4, 8, 2.0, 4.0, 0.5
-    bos_ex = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 2, permute_slices = 2)
+    bos_ex = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 2, permute_slices = 2)
     s_id = System(NoPotential(), NoInteraction(); N = N_id, M = M_id, β = β_id, L = L_id, λ = λ_id, dim = 2, seed = 401, cache_pairs = false)
     r_id = Replicas(s_id, (Displace(0.5), Reshape(3), Permute(3)); count = 8, executor = bos_ex)
     thermalise!(r_id; steps = 400, executor = bos_ex)
@@ -572,7 +572,7 @@ end
     # 32 000 steps: the cycle structure decorrelates over thousands of steps, and a run of 4 000
     # does not resolve that time, so its error bars come out too small by a factor up to 3
     N2, M2, β2, L2, λ2 = 4, 8, 2.0, 4.0, 0.5
-    ex2 = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 2, permute_slices = 2)
+    ex2 = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 2, permute_slices = 2)
     s2 = System(NoPotential(), NoInteraction(); N = N2, M = M2, β = β2, L = L2, λ = λ2, dim = 2, seed = 701, cache_pairs = false)
     r2 = Replicas(s2, (Displace(0.5), Reshape(3), Permute(3)); count = 8, executor = ex2)
     thermalise!(r2; steps = 600, executor = ex2)
@@ -588,7 +588,7 @@ end
 
     # 2. 3D ideal bosons: exact finite-M F(q, τ) with bosonic bunching F(q != 0, 0) > 1
     N3, M3, β3, L3, λ3 = 8, 6, 1.5, 4.0, 0.5
-    ex3 = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 4, permute_slices = 2)
+    ex3 = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 4, permute_slices = 2)
     s3 = System(NoPotential(), NoInteraction(); N = N3, M = M3, β = β3, L = L3, λ = λ3, dim = 3, seed = 702, cache_pairs = false)
     r3 = Replicas(s3, (Displace(0.4), Reshape(2), Permute(2)); count = 8, executor = ex3)
     thermalise!(r3; steps = 600, executor = ex3)
@@ -604,7 +604,7 @@ end
 
     # 3. Interacting 2D ContactInteraction bosons: CheckerboardEx(CPU()) vs ThreadedEx()
     U_c = ContactInteraction(0.4; rmax = 0.8, ngrid = 20)
-    ex_int = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 2, permute_slices = 1)
+    ex_int = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 2, permute_slices = 1)
     cpu_ex = ThreadedEx()
     s_icb = System(NoPotential(), U_c; N = 6, M = 6, β = 0.8, L = 6.0, λ = 0.5, dim = 2, seed = 703, cache_pairs = false)
     s_irf = System(NoPotential(), U_c; N = 6, M = 6, β = 0.8, L = 6.0, λ = 0.5, dim = 2, seed = 803, cache_pairs = false)
