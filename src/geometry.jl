@@ -8,6 +8,26 @@
     return eachindex(a)
 end
 
+# `clamp(floor(Int, x), lo, hi)` without `InexactError` control flow: clamping to `[lo, hi]` before
+# truncation keeps GPUCompiler from hoisting unreachable exception paths across `@noinline` boundaries.
+@inline function clamped_floor(x::Float64, lo::Int, hi::Int)
+    lo_f = Float64(lo)
+    xc = ifelse(isnan(x), lo_f, clamp(x, lo_f, Float64(hi)))
+    return unsafe_trunc(Int, floor(xc))
+end
+
+# Non-negative integer power `base^dim` for spatial dimensions, without the negative-exponent throw path.
+@inline function pow_dim(base::Int, dim::Int)
+    dim == 1 && return base
+    dim == 2 && return base * base
+    dim == 3 && return base * base * base
+    p = 1
+    for _ in 1:dim
+        p *= base
+    end
+    return p
+end
+
 """
 Map a coordinate into the periodic interval [-L/2, L/2). A coordinate of the interval is
 returned as it is, so wrapping is idempotent and never moves a stored bead. The result lies
@@ -82,9 +102,10 @@ end
 end
 
 """Squared minimum-image distance |x - y|² between two points of the box."""
-@inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64)
+Base.@propagate_inbounds @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64)
+    @boundscheck (axes(x) == axes(y) || throw(DimensionMismatch("the two vectors must share their axes")))
     rr = 0.0
-    @inbounds for d in eachindex(x, y) # bounds: eachindex checks that x and y share their axes
+    @inbounds for d in eachindex(x) # bounds: axes match by check above (or caller invariant)
         rr += min_image(x[d] - y[d], L)^2
     end
     return rr
@@ -97,13 +118,13 @@ Squared minimum-image distances `out[q] = |a - r[:, j, q]|²` for `q in 1:n`.
 Specialised on `dim ∈ 1:3` so the inner coordinate loop is unrolled and LLVM auto-vectorises
 across `q` without reassociating any sum.
 """
-function slice_squared_distances!(
+Base.@propagate_inbounds function slice_squared_distances!(
         out::AbstractVector{Float64}, a::AbstractVector{Float64}, r::AbstractArray{Float64, 3},
         j::Int, L::Float64, n::Int, dim::Int,
     )
-    checkbounds(out, 1:n)
-    checkbounds(a, 1:dim)
-    checkbounds(r, 1:dim, j, 1:n)
+    @boundscheck checkbounds(out, 1:n)
+    @boundscheck checkbounds(a, 1:dim)
+    @boundscheck checkbounds(r, 1:dim, j, 1:n)
     invL = inv(L)
     if dim == 3
         ax, ay, az = @inbounds a[1], a[2], a[3] # bounds: checked above
@@ -799,9 +820,10 @@ struct NoShift end
 Base.getindex(::NoShift, _) = 0.0
 
 """Largest minimum-image distance from `centre` to a column of `points`."""
-function max_distance(points::AbstractMatrix{Float64}, centre::AbstractVector{Float64}, L::Float64)
+Base.@propagate_inbounds function max_distance(points::AbstractMatrix{Float64}, centre::AbstractVector{Float64}, L::Float64)
+    @boundscheck (axes(points, 1) == axes(centre, 1) || throw(DimensionMismatch("points and centre must share their first axis")))
     R = 0.0
-    @inbounds for i in axes(points, 2) # bounds: i runs over the columns of points
+    @inbounds for i in axes(points, 2) # bounds: i runs over the columns of points; first axes match by check above
         R = max(R, sqrt(squared_distance(view(points, :, i), centre, L)))
     end
     return R
