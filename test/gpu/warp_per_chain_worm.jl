@@ -70,8 +70,8 @@ using PathIntegralMonteCarlo: CellPath, ChainLast, HostLoop, check_invariants, w
             (4,),
         ),
         (
-            "Canonical, bead terms uncached",
-            () -> bead_term_worm_system(109; cache_pairs = false),
+            "GrandCanonical, bead terms uncached",
+            () -> bead_term_worm_system(109; cache_pairs = false, ensemble = GrandCanonical(0.5; capacity = 8)),
             s -> worm_lane_moves(4; sector_weight = 0.3),
             (4,),
         ),
@@ -83,7 +83,7 @@ using PathIntegralMonteCarlo: CellPath, ChainLast, HostLoop, check_invariants, w
         ),
         (
             "Canonical, hard-core -Inf rejection",
-            () -> System(NoPotential(), HardRodInteraction(0.6); N = 4, M = 10, β = 1.0, cell = Box(Periodic(4.5); dim = 1), seed = 111, cache_pairs = true),
+            () -> System(NoPotential(), HardRodInteraction(0.6); N = 4, M = 10, β = 1.0, cell = Box(Periodic(4.5); dim = 1), seed = 111, cache_pairs = false),
             s -> worm_lane_moves(5; sector_weight = 0.2),
             (4,),
         ),

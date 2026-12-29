@@ -423,8 +423,8 @@ their sum.
 """
 function pair_sum_trial!(
         s::System, a::AbstractVector{Float64}, a′::AbstractVector{Float64}, j::Int, skip1::Int, skip2::Int,
-        i::Int, slot::Int, batch_geometry::Bool = true, sink::F = no_sink,
-    ) where {F}
+        i::Int, slot::Int, ::Val{BATCH} = Val(true), sink::F = no_sink,
+    ) where {BATCH, F}
     total = 0.0
     trial, near = s.work.pair_trial, s.work.near
     n = s.work.nnear[]
@@ -434,7 +434,7 @@ function pair_sum_trial!(
     cached && checkbounds(trial, :, i, slot)
     checkbounds(near, 1:n)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, i + 1, slot)
-    if batch_geometry && !has_bead_terms(s.interaction) && !vector_link(s.interaction) && j < s.M && s.dim <= 3
+    if BATCH && !has_bead_terms(s.interaction) && !vector_link(s.interaction) && j < s.M && s.dim <= 3
         rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
         U = s.interaction
         exact = is_exact_propagator(U)
@@ -506,60 +506,69 @@ function pair_sum_trial!(
     return total
 end
 
+# Direct pair-action sum of the present link leaving bead j of particle p against `s.work.near`,
+# except `skip`, used when `!pair_cached(s)`.
+function uncached_pair_sum(s::System, p::Int, j::Int, skip::Int, ::Val{BATCH} = Val(true)) where {BATCH}
+    total = 0.0
+    near = s.work.near
+    n = s.work.nnear[]
+    checkbounds(near, 1:n)
+    checkbounds(s.r, :, j, p)
+    link_present(s, p, j) || return 0.0
+    p′, j′ = successor(s, p, j)
+    a, a′ = view(s.r, :, j, p), view(s.r, :, j′, p′)
+    open = worm_open(s)
+    if BATCH && !has_bead_terms(s.interaction) && !vector_link(s.interaction) && j < s.M && s.dim <= 3 && n >= 4
+        rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
+        U = s.interaction
+        exact = is_exact_propagator(U)
+        # bounds: mark_near! fills near[1:n] ⊆ 1:N ≤ size(s.r, 3); rr_buf, rr′_buf, dd_buf have length ≥ N
+        @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
+        R = interaction_range(U)
+        R2 = R * R
+        @inbounds for k in 1:n # bounds: indexed_slice_pair_link_geometry! checked 1:n; near ⊆ 1:N
+            q = near[k]
+            (q == p || q == skip || (open && !link_present(s, q, j))) && continue
+            rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
+            link = link_reading(U, (rr, rr′, dd), rr, rr′)
+            if exact && rr <= R2 && rr′ <= R2
+                link = link_reading(
+                    U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
+                )
+            end
+            total += slice_pair_action(s, link, j)
+        end
+        return total
+    end
+    @inbounds for k in 1:n # bounds: the checks above, and the near list holds particles of 1:N
+        q = near[k]
+        (q == p || q == skip || (open && !link_present(s, q, j))) && continue
+        q′, _ = successor(s, q, j)
+        total += pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
+    end
+    return total
+end
+
 """
 Pair action of the present link leaving bead j of particle p against the particles that
 `mark_near!` listed for a window containing it, except `skip`, read from the cache (or
 evaluated directly when `!pair_cached(s)`); links that are absent in the G sector are left
 out. Every other entry is an exact zero.
 """
-function cached_pair_sum(s::System, p::Int, j::Int, skip::Int, batch_geometry::Bool = true)
-    total = 0.0
-    near = s.work.near
-    checkbounds(near, 1:s.work.nnear[])
+function cached_pair_sum(s::System, p::Int, j::Int, skip::Int, batch::Val{BATCH} = Val(true)) where {BATCH}
     if pair_cached(s)
+        total = 0.0
+        near = s.work.near
+        checkbounds(near, 1:s.work.nnear[])
         checkbounds(s.pairs, :, p, j)
         @inbounds for k in 1:s.work.nnear[] # bounds: the checks above, and the near list holds particles of 1:N
             q = near[k]
             (q == p || q == skip || !link_present(s, q, j)) && continue
             total += s.pairs[q, p, j]
         end
-    else
-        checkbounds(s.r, :, j, p)
-        link_present(s, p, j) || return 0.0
-        p′, j′ = successor(s, p, j)
-        a, a′ = view(s.r, :, j, p), view(s.r, :, j′, p′)
-        n = s.work.nnear[]
-        open = worm_open(s)
-        if batch_geometry && !has_bead_terms(s.interaction) && !vector_link(s.interaction) && j < s.M && s.dim <= 3 && n >= 4
-            rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
-            U = s.interaction
-            exact = is_exact_propagator(U)
-            # bounds: mark_near! fills near[1:n] ⊆ 1:N ≤ size(s.r, 3); rr_buf, rr′_buf, dd_buf have length ≥ N
-            @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
-            R = interaction_range(U)
-            R2 = R * R
-            @inbounds for k in 1:n # bounds: indexed_slice_pair_link_geometry! checked 1:n; near ⊆ 1:N
-                q = near[k]
-                (q == p || q == skip || (open && !link_present(s, q, j))) && continue
-                rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
-                link = link_reading(U, (rr, rr′, dd), rr, rr′)
-                if exact && rr <= R2 && rr′ <= R2
-                    link = link_reading(
-                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
-                    )
-                end
-                total += slice_pair_action(s, link, j)
-            end
-            return total
-        end
-        @inbounds for k in 1:n # bounds: the checks above, and the near list holds particles of 1:N
-            q = near[k]
-            (q == p || q == skip || (open && !link_present(s, q, j))) && continue
-            q′, _ = successor(s, q, j)
-            total += pair_link(s, a, a′, view(s.r, :, j, q), view(s.r, :, j′, q′), j)
-        end
+        return total
     end
-    return total
+    return uncached_pair_sum(s, p, j, skip, batch)
 end
 
 # Populate `s.work.near` for existing worldline `p` on a pruned system. The predecessor of the
@@ -613,7 +622,7 @@ end
     end
     return lane_sum(ctx, m_seg) do i
         p, j = chain_bead(s, p_seg, j_start + i - 1)
-        cached_pair_sum(s, p, j, 0, can_batch_geometry(ctx))
+        uncached_pair_sum(s, p, j, 0, can_batch_geometry(ctx))
     end
 end
 
@@ -1670,7 +1679,7 @@ function window_pair_item_delta(ctx::Solo, s::System, p0::Int, j0::Int, m::Int, 
         # bounds: checkbounds(q, 1:(m * n)) above gives offset + k ≤ m * n; pair_cached(s) fixes
         # pairs to capacity × capacity × M, qk ∈ 1:N from mark_near!, and check_window fixes (p, j)
         item(k, qk, u, present) = (@inbounds q[offset + k] = present ? u - pairs[qk, p, j] : 0.0; nothing)
-        pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, true, item) == -Inf && return -Inf
+        pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, Val(true), item) == -Inf && return -Inf
     end
     return halve_partials!(q, m * n)
 end
@@ -1848,9 +1857,9 @@ function permute_item_sum(ctx::Solo, s::System, n1::Int, n2::Int, j0::Int, m::In
         # bounds: checkbounds(q, 1:(m * n)) gives offset + k ≤ m * n; pair_cached(s) fixes
         # pairs to capacity × capacity × M, qk ∈ 1:N from mark_near!, and check_window fixes (pa, pb, j)
         item_a(k, qk, u, present) = (@inbounds q[offset + k] = present ? u - pairs[qk, pa, j] : 0.0; nothing)
-        pair_sum_trial!(s, view(newA, :, i), view(newA, :, i + 1), j, pa, pb, i, 1, true, item_a) == -Inf && return -Inf
+        pair_sum_trial!(s, view(newA, :, i), view(newA, :, i + 1), j, pa, pb, i, 1, Val(true), item_a) == -Inf && return -Inf
         item_b(k, qk, u, present) = (@inbounds q[offset + k] += present ? u - pairs[qk, pb, j] : 0.0; nothing)
-        pair_sum_trial!(s, view(newB, :, i), view(newB, :, i + 1), j, pa, pb, i, 2, true, item_b) == -Inf && return -Inf
+        pair_sum_trial!(s, view(newB, :, i), view(newB, :, i + 1), j, pa, pb, i, 2, Val(true), item_b) == -Inf && return -Inf
     end
     return halve_partials!(q, m * n)
 end
@@ -2575,7 +2584,7 @@ function window_pair_item_action(
         offset = (i - 1) * n
         # bounds: checkbounds(q, 1:(m * n)) above gives offset + k ≤ m * n
         item(k, _, u, present) = (@inbounds q[offset + k] = present ? u : 0.0; nothing)
-        pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, true, item) == -Inf && return -Inf
+        pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, Val(true), item) == -Inf && return -Inf
     end
     return halve_partials!(q, m * n)
 end

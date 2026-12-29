@@ -26,9 +26,10 @@ end
 Solo(s::System) = Solo(s.work.lane_partials)
 
 # Whether the terms of a sum may use the shared geometry buffers of the system: the host adds them one
-# link after the other, the lanes of a workgroup at the same time.
-@inline can_batch_geometry(::Solo) = true
-@inline can_batch_geometry(::Lanes) = false
+# link after the other, the lanes of a workgroup at the same time. Returned as a `Val` so workgroup
+# kernels dead-code-eliminate the batched-geometry loops at compile time.
+@inline can_batch_geometry(::Solo) = Val(true)
+@inline can_batch_geometry(::Lanes) = Val(false)
 
 # The length of `Workspace.lane_partials`: the most partial sums of `lane_sum`. It caps the
 # number of partial sums and has no relation to the number of lanes of a workgroup.

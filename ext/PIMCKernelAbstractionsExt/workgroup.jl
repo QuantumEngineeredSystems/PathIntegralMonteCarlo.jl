@@ -192,21 +192,14 @@ end
     V = PathIntegralMonteCarlo.lane_count(n)
     m = min(n, V)
     q = wg.partials
-    if n <= V   # one term per partial sum
-        # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
-        @inbounds for v in wg.lane:W:m
-            q[v] = @inline f(v)
+    # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
+    @inbounds for v in wg.lane:W:m
+        total = 0.0
+        for i in v:V:n
+            t = @inline f(i)
+            total = i == v ? t : total + t
         end
-    else
-        # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
-        @inbounds for v in wg.lane:W:m
-            total = 0.0
-            for i in v:V:n
-                t = @inline f(i)
-                total = i == v ? t : total + t
-            end
-            q[v] = total
-        end
+        q[v] = total
     end
     @synchronize()
     wg.lane == 1 || return 0.0
@@ -270,13 +263,6 @@ function PathIntegralMonteCarlo.lane_logsumexp_impl!(
             @inbounds for i in wg.lane:W:n
                 lw[i] = 0.0
             end
-        end
-    elseif n <= V
-        # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q), and checkbounds above on lw
-        @inbounds for v in wg.lane:W:m
-            ew = exp(lw[v] - maxw)
-            write_exp && (lw[v] = ew)
-            q[v] = ew
         end
     else
         # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q), and checkbounds above on lw
@@ -1001,7 +987,7 @@ end
 
 # A move written against the lane primitives runs as it is, with the workgroup as its context.
 @inline function step_lanes!(move, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
-    @inline PathIntegralMonteCarlo.step!(move, s, tune, wg)
+    PathIntegralMonteCarlo.step!(move, s, tune, wg)
     W > 1 && @synchronize()
     return nothing
 end
