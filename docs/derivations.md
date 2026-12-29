@@ -3699,6 +3699,24 @@ against exact finite-M references; 2- and 3-boson `HarmonicInteraction` (canonic
 `GrandCanonical`) against exact finite-M references; ring-trap P(G) and `GreensFunction` (with
 end regrowth), and free-torus `CondensateFraction`, `OneBodyDensityMatrix` and `RegionDensityMatrix`.
 
+### 23.1 Centroid virial energy under the three actions
+
+For any action whose potential term is $\tau\sum_j [c_j V + d_j\tau^2\lambda(\ldots)]$ with the slice weights $(c_j, d_j)$ of `action_slice_weights` ($(1, 0)$ for `Primitive`, $(1, 1/12)$ for
+`TakahashiImada`, $(2/3, 2\alpha/9)$ on odd and $(4/3, 2(1 - \alpha)/9)$ on even slices for `Chin`), the centroid flow $R_k \to R_k + \epsilon\,\delta R_k$ of §9.1 has a divergence and a kinetic derivative that
+do not depend on the action, so the identity
+$$E_{\mathrm{cvir}} = -\frac1M\Big[\partial_\tau \ln W + \frac{\partial_\epsilon \ln W + J}{2\tau}\Big], \qquad J = d(NM - K),$$
+holds per configuration, and only the potential and force terms of $\partial_\tau\ln W$ and $\partial_\epsilon \ln W$ differ. With $g = \nabla V$, $H$ the Hessian of $V$ and $G = |g|^2$,
+$$\partial_\tau(\tau U_j) = c_j V + 3 d_j\tau^2\lambda G, \qquad \partial_\epsilon(\tau U_j) = \tau\big[c_j\,\delta R\cdot g + 2 d_j\tau^2\lambda\,g\cdot H\,\delta R\big],$$
+so the bead term of the estimator is
+$$c_j V + \tfrac{c_j}{2}\,\delta R\cdot g + d_j\tau^2\lambda\,(3G + \delta R\cdot H g).$$
+With coupled pair forces the bead holds $c_j(V + \delta R\cdot g/2)$ and the slice carries $\tau^2\lambda\,d_j\,[3\sum_p|F_p|^2 + Q_j]$, $Q_j = \sum_p \delta R_p\cdot\partial_\epsilon F_p$ as in §9.1, and a pair bead term is weighted by $c_j$ as
+in `VirialEnergy`; the link of an exact propagator carries no weight. $\sum_j c_j = M$ for even $M$, so the constant self-energy enters as $N M v_{\mathrm{self}}$. This is the form of the virial bead
+term of §23 with the bead position replaced by $\delta R$. The three actions are three sets of $(c_j, d_j)$ of one formula (`centroid_virial_potential`, `centroid_force_virial`), and the same holds for the window of ADR 0117,
+where only the displacement $\delta R^{(W)}$ and the kinetic term differ. The coupling derivatives of the estimator follow the same weights (§33). Validated by the exact finite-$M$ energy of the trapped harmonic pair under `Chin`
+(§23, transfer matrix) at full cycle and at windows $1$, $3$ and $M$, and by the per-configuration identity above against $\partial_\tau$ and $\partial_\epsilon$ of `log_weight` in the derivative matrix (§34).
+
+**Images of the links under `Chin`.** The estimator of §9.1 is the conditional expectation, given the stored positions, of the estimator of the unconstrained links of the covering space. The slice weights enter only the potential and force terms, which are linear in $\delta R$, and $\delta R$ is linear in the unwrapped links (the cycle unwrapping, the subtracted linear winding drift and the centroid, and the window average of §9.1 are linear). The kinetic term, the only place where the squared winding $|W_C L|^2$ occurs, is the free-particle term of the link action, whose weight is $1$ per link for the three actions: $\partial_\tau$ and $\partial_\epsilon$ of the Gaussian link weights carry no $c_j$ or $d_j$. The images of different links are independent given the positions. Hence the conditional expectation takes every link at its mean over the images in the linear terms (the weights $c_j$, $d_j$ factor out of the expectation) and adds the variance of the images to the squared winding of the kinetic term alone, with the weight of §9.1 and no weight of the slice. The potential and the pair terms read the stored positions on the torus (the lattice is commensurate with the box, as for `Primitive`), not the unwrapped path, so they carry no image average of their own. `image_link` and the minimum-image pass are therefore shared by the three actions, and `centroid_virial_potential`, `centroid_force_virial` and `centroid_pair_virial_term` receive $\delta R$ from the same passes.
+
 ## 24. Chains side by side (`Chains`)
 
 A `Chains` batch runs R chains of one setup at once, on CPU threads or one GPU work-item per
@@ -4444,6 +4462,15 @@ virial/gradient/Hessian derivatives. For `EwaldCoulomb(g)` and `EwaldDipolar(D)`
 energy, Madelung self-energy, and vector gradient scale linearly in $g$ or $D$ at fixed box size
 and hard-core radius $r_{\text{core}}$ (the allowed domain $|r| \ge r_{\text{core}}$ does not move
 with $D$, so no boundary term enters $\partial_D S$).
+
+### Rotational superfluid fraction under `Chin`
+
+The estimator of §15 and §23 under `Chin` reads the shifted beads $\tilde x_{p,j} = x_{p,j} + s_j F_{p,j}$, $s_j = (2 d_j/c_j)\tau^2\lambda$, in the radii of its numerator and denominator,
+$$N = \frac{1}{4\lambda M}\sum |\Delta|^2 + \frac{1}{2\lambda M}\sum_{p,j}\big(c_j\tilde r^2_{p,j} - r^2_{p,j}\big) + \frac{A^2}{\lambda^2\beta}, \qquad D = \frac{1}{2\lambda M}\sum_{p,j} c_j\tilde r^2_{p,j},$$
+with $\tilde r^2$ the planar radius of $\tilde x$. The links $\Delta$, the area $A$ and the bare radii $r$ do not depend on $\theta$, and $\partial_\theta \tilde x_{p,j} = s_j\partial_\theta F_{p,j}$, so
+$$\partial_\theta N = \partial_\theta D = \frac{1}{\lambda M}\sum_{p,j} c_j s_j\,\tilde x_{p,j}\cdot\partial_\theta F_{p,j}$$
+over the two planar components, with $\partial_\theta F = \nabla\partial_\theta V$ for `Parameter.Potential` (the pair forces do not depend on the potential) and the derivative of the pair forces for `Parameter.Interaction` (zero for an exact propagator,
+whose force is $\nabla V$). The chemical potential does not enter.
 
 ### Strength, rod length and inverse-square coupling
 

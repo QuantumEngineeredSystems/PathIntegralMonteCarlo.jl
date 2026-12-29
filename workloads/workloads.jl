@@ -155,7 +155,7 @@ end
 function chin_trap_N2_M8(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, L = 16.0, action = Chin(; α = 0.3), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
-    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s))
+    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s))
 end
 
 # The Chin action with a pair propagator: only the external potential is corrected.
@@ -171,7 +171,7 @@ end
 function chin_worm_pair_N3_M8(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, action = Chin(; α = 0.3), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
-    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), Density(s; nbins = 16), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0))
+    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), Density(s; nbins = 16), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), CentroidVirialEnergy(s), ParameterDerivative(s, RotationalSuperfluidFraction(s; rmax = 4.0); parameter = Parameter.Interaction))
 end
 
 # The Chin action in the grand-canonical ensemble with a pair potential and G-sector estimators.

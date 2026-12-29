@@ -101,6 +101,17 @@ the chain position as M is even.
 slice_weights(a::Chin, j::Int) = isodd(j) ? (2 / 3, 2a.α / 9) : (4 / 3, 2 * (1 - a.α) / 9)
 
 """
+The weights (c_j, d_j) of slice `j` of any action, so that its potential term is
+c_j V + d_j τ²λ|∇V|² (and d_j τ²λ Σ_p |F_p|² with coupled forces): (1, 0) for [`Primitive`](@ref),
+(1, 1/12) for [`TakahashiImada`](@ref) and [`slice_weights`](@ref) for [`Chin`](@ref). The
+estimators that differentiate the weight (the thermodynamic, virial and centroid virial
+energies and the parameter derivatives) read these and nothing else of the action.
+"""
+@inline action_slice_weights(::Primitive, ::Int) = (1.0, 0.0)
+@inline action_slice_weights(::TakahashiImada, ::Int) = (1.0, 1 / 12)
+@inline action_slice_weights(a::Chin, j::Int) = slice_weights(a, j)
+
+"""
 Throw an `ArgumentError` when `action` is not defined for the potential `V`, the
 interaction `U`, the bead count `M` and the ensemble. Called by the [`System`](@ref) constructor.
 """
