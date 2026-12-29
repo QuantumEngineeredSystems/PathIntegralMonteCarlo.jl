@@ -1,7 +1,8 @@
 # Tests for EventChainDisplace: construction, boundary validation, state_io round-trip,
 # Replicas/Chains(HostLoop()) integration, CellList and cache_pairs invariants, and exact
 # finite-M stationarity with EventChainDisplace dominating the chain (including bosonic
-# exchange cycles, 2D/3D hard-core bosons, 2D ContactInteraction, and 3D bulk He-4).
+# exchange cycles, 2D/3D hard-core bosons, and 3D bulk He-4). The jumps of tabulated and hard-cut actions are
+# tested in event_chain_table_boundary.jl.
 
 using PathIntegralMonteCarlo
 using Test

@@ -1,0 +1,139 @@
+# The event chain at the jumps of a pair action that ends at its support: PairPotentialPropagator and
+# ContactPropagator hold the action inside r ≤ rmax and 0 beyond, and `AzizPotential` with `CutoffMode.Hard`
+# steps from τ V(rmax) to 0 at rmax. A link energy that jumps there is read as the limit from inside the
+# support at both ends of the chord (docs/derivations.md §27); rounding of r⊥² + x² puts an end beyond rmax in
+# about 9 % of the reads in 2D and in 0.01 to 1.5 % in 1D, where the read would return 0 and lose the jump.
+#
+# (i) First-event survival of `pair_event_distance` for a fixed configuration and a ray against the exact
+# survival exp(-Σ_j V_j(s)), V_j the positive variation of the link energy E_j(s) on [0, s] with the jumps
+# included, on a fine grid. Entry and exit, barrier and well, both ends in one chord, the contact table and
+# the hard-cut Aziz primitive action each have a case; every mismatch of order one in the budget of a jump
+# shows as a z score of the sampled survival in the tens.
+# (ii) One sampled case: an attractive well in 2D against the exact finite-M mean square separation from the
+# angular-momentum decomposition of the transfer operator (test/helpers/partial_waves.jl).
+using PathIntegralMonteCarlo, Test, Random
+import PathIntegralMonteCarlo: pair_action, bead_term, prepare_interaction, pair_event_distance
+include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "partial_waves.jl"))
+
+struct SquareWell <: PathIntegralMonteCarlo.AbstractPairPotential
+    V0::Float64
+end
+PathIntegralMonteCarlo.pair_potential(V::SquareWell, r::Float64) = V.V0
+
+# Link energy E_j = -pair_action of the tabulated propagators, τ bead_term of the primitive action.
+table_energy(U, τ, λ) = (rr, rr′, dd) -> -pair_action(U, rr, rr′, dd, τ, λ)
+primitive_energy(U, τ, λ) = (rr, rr′, dd) -> τ * bead_term(U, rr)
+
+# Survival exp(-Σ_j V_j(s)) at `svals` along the ray (α, dir) of particle 1, on a grid of `npts` steps.
+# A value is flagged when E_j rises by more than `jump_tol` within the grid interval that contains it: a jump (or a
+# steep rise) inside that interval is not resolved there, so the exact survival is not trusted at that point.
+function exact_survival(X, L, energy, α, dir, svals; npts = 1500, jump_tol = 0.005)
+    dim, M = size(X, 1), size(X, 2)
+    ring(x) = x - L * round(x / L)
+    V = zeros(length(svals))
+    unresolved = falses(length(svals))
+    grid = range(0.0, svals[end]; length = npts + 1)
+    for j in 1:M
+        j′ = j == M ? 1 : j + 1
+        dd = sum(abs2, ring(X[d, j′, 1] - X[d, j, 1]) - ring(X[d, j′, 2] - X[d, j, 2]) for d in 1:dim)
+        shift(d, t) = d == α ? dir * t : 0.0
+        E(t) = energy(
+            sum(ring(X[d, j, 1] - X[d, j, 2] + shift(d, t))^2 for d in 1:dim),
+            sum(ring(X[d, j′, 1] - X[d, j′, 2] + shift(d, t))^2 for d in 1:dim), dd,
+        )
+        previous, accumulated, k = E(0.0), 0.0, 1
+        for i in 1:npts
+            e = E(grid[i + 1])
+            step = e - previous
+            previous = e
+            while k <= length(svals) && svals[k] <= grid[i + 1] + 1.0e-12
+                V[k] += accumulated
+                step > jump_tol && (unresolved[k] = true)
+                k += 1
+            end
+            accumulated += isfinite(step) ? max(step, 0.0) : Inf  # a link inside the core never survives
+        end
+        while k <= length(svals)
+            V[k] += accumulated
+            k += 1
+        end
+    end
+    return exp.(-V), unresolved
+end
+
+# z scores of the sampled survival of `pair_event_distance` against the exact one, over `nsnap` configurations
+# of two particles drawn by `Displace` and kept when their closest beads are within `crit`.
+function survival_scores(spec, energy_of; L, β, λ, M = 4, nsnap, crit, smax, ndraw = 3000, seed = 1)
+    τ = β / M
+    U = prepare_interaction(spec, 2, τ, λ)
+    s = System(NoPotential(), U; N = 2, M, β, L, λ, dim = 2, seed, cache_pairs = false)
+    moves = (Displace(1.0; weight = 10), Reshape(3))
+    thermalise!(s, moves; steps = 2000)
+    rng = Xoshiro(seed + 1)
+    energy = energy_of(U, τ, λ)
+    ring(x) = x - L * round(x / L)
+    svals = smax .* [0.075, 0.15, 0.3, 0.5, 1.0]
+    z = Float64[]
+    snapshots = 0
+    while snapshots < nsnap
+        measure!(s, moves, (); steps = 30, every = 30)
+        X = copy(positions(s))
+        closest = minimum(hypot(ring(X[1, j, 1] - X[1, j, 2]), ring(X[2, j, 1] - X[2, j, 2])) for j in 1:M)
+        closest < crit || continue
+        snapshots += 1
+        for α in 1:2, dir in (-1.0, 1.0)
+            survival, unresolved = exact_survival(X, L, energy, α, dir, svals)
+            alive = zeros(Int, length(svals))
+            for _ in 1:ndraw
+                distance = pair_event_distance(U, s, 1, 2, α, dir, smax, rng, 1.0)
+                alive .+= distance .>= svals
+            end
+            for k in eachindex(svals)
+                p = survival[k]
+                (unresolved[k] || p < 1.0e-3 || p > 1 - 1.0e-3) && continue
+                push!(z, (alive[k] / ndraw - p) / sqrt(p * (1 - p) / ndraw))
+            end
+        end
+    end
+    return z
+end
+
+# The scores are N(0, 1) when the sampler is exact; a lost or doubled jump moves the rms to 5 or more. The five
+# scores of one ray share their draws and are correlated, which widens the distribution of the rms but not its
+# mean. The seeds are fixed, so the outcome is deterministic: the rms on the fixed code is 0.64 to 1.04 over the
+# six cases against the threshold 1.3, and every mutant of the clips of the jumps gives an rms of 5 or more or a
+# largest score of 16 or more.
+function survives(z; minimum_count)
+    return length(z) >= minimum_count && sqrt(sum(abs2, z) / length(z)) < 1.3 && maximum(abs, z) < 5.5
+end
+
+@testset "first-event survival at the jumps of the action" begin
+    well(V0) = PairPotentialInteraction(SquareWell(V0); rmax = 1.5, ngrid = 31, nangle = 16, nsquare = 8)
+    common = (; L = 6.0, β = 1.0, λ = 0.5, smax = 2.0)
+    # repulsion: entry jump at rmax, E(in) = V(rmax)-sized positive step
+    @test survives(survival_scores(well(3.0), table_energy; common..., nsnap = 20, crit = 1.8); minimum_count = 50)
+    # attraction: exit jump, and both ends of one chord on the table within a single move
+    @test survives(survival_scores(well(-3.0), table_energy; common..., nsnap = 20, crit = 1.8); minimum_count = 50)
+    # zero-range table of `ContactInteraction`
+    contact = ContactInteraction(2.0; rmax = 0.3, ngrid = 24)
+    @test survives(survival_scores(contact, table_energy; common..., nsnap = 60, crit = 0.36); minimum_count = 50)
+    # Aziz primitive action with the hard cut: step jump at rmax, exit for rmax > r_min and entry for rmax < r_min
+    for (rmax, crit, count) in ((3.5, 4.2, 150), (2.9, 3.5, 50), (2.5, 3.5, 50))
+        spec = PrimitivePairInteraction(AzizPotential(); rmax, cutoff = CutoffMode.Hard)
+        z = survival_scores(spec, primitive_energy; L = 10.5, β = 0.25, λ = 6.0596, smax = 2.5, nsnap = 300, crit)
+        @test survives(z; minimum_count = count)
+    end
+end
+
+@testset "EventChainDisplace on a 2D well that ends at a nonzero action" begin
+    par = (; rmax = 1.5, ngrid = 31, nangle = 16, L = 13.0, β = 1.0, M = 4, λ = 0.5)
+    spec = PairPotentialInteraction(SquareWell(-3.0); rmax = par.rmax, ngrid = par.ngrid, nangle = par.nangle, nsquare = 8)
+    U = prepare_interaction(spec, 2, par.β / par.M, par.λ)
+    exact = mean_square_separation(U; par...)
+    s = System(NoPotential(), U; N = 2, M = par.M, β = par.β, L = par.L, λ = par.λ, dim = 2, seed = 81, cache_pairs = false)
+    moves = (EventChainDisplace(3.0; weight = 10), Reshape(3))
+    R, = sample!(s, moves, (PairDistance(s),); steps = 120_000, every = 5)
+    @test agrees(estimate(R), exact)
+end
