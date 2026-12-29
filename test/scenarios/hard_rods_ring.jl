@@ -39,9 +39,11 @@ end
     a, L, M = 0.5, 4.0, 20
     exact = hard_rod_pair(a, β, L).energy
     s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, L, λ, dim = 1, seed)
-    E, = sample!(s, build(s), (ThermodynamicEnergy(s),); steps)
-    @info "two hard rods on a ring, $name moves" exact energy = estimate(E)
+    E, W = sample!(s, build(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s)); steps)
+    @info "two hard rods on a ring, $name moves" exact energy = estimate(E) centroid_virial = estimate(W)
     @test agrees(estimate(E), exact)
+    # the centroid virial, through the pair gradients of the rod link (docs/derivations.md §18.1)
+    @test agrees(estimate(W), exact)
 end
 
 # Two rods of length 0.5 on a ring of L = 5 at four beads, σ = 0.25: the free length beside the
