@@ -1236,8 +1236,14 @@ fast: the energy of two hard-core bosons on a ring at four beads is low by 1.1·
 itself at L = 8√σ and by 20 % at L = 4√σ. At L ≥ 12√σ the terms are below 2·10⁻⁸.
 
 The interaction has no finite range (a crossing link carries a correction at any length),
-so pairs are not pruned. Both [`ThermodynamicEnergy`](@ref) and [`VirialEnergy`](@ref) are
-supported (via [`pair_action_virial`](@ref PathIntegralMonteCarlo.pair_action_virial)).
+so pairs are not pruned. [`ThermodynamicEnergy`](@ref), [`VirialEnergy`](@ref) (in a confining
+potential, via [`pair_action_virial`](@ref PathIntegralMonteCarlo.pair_action_virial)) and
+[`CentroidVirialEnergy`](@ref) (via [`pair_action_gradients`](@ref PathIntegralMonteCarlo.pair_action_gradients),
+also on a ring, with a variance that does not grow with M) are supported.
+
+On a ring, [`canonical_moves`](@ref) cannot change the winding number once the core is
+repulsive enough: in one dimension every permutation but the identity and the N-cycle has
+crossing worldlines. Use [`worm_moves`](@ref) there.
 """
 struct LiebLinigerInteraction <: AbstractInteraction
     g::Float64
@@ -1249,6 +1255,7 @@ end
 
 has_virial(::LiebLinigerInteraction) = true
 has_pair_action_virial(::LiebLinigerInteraction) = true
+has_pair_action_gradients(::LiebLinigerInteraction) = true
 has_parameter_derivative(::LiebLinigerInteraction) = true
 has_pair_action_mixed_derivative(::LiebLinigerInteraction) = true
 has_pair_virial_parameter_derivative(::LiebLinigerInteraction) = true
@@ -1341,6 +1348,26 @@ function pair_action_derivative(U::LiebLinigerInteraction, rr, rr′, dd, τ, λ
     dP = w / (2σ) * (h′ - 4u * h)        # ∂P/∂σ
     dF = E * (dP - a / σ * Q)            # ∂F/∂σ, with ∂E/∂σ = E a/σ
     return 2λ * dF / F                   # ∂σ/∂τ = 2λ
+end
+
+# u = ln F with F = 1 - E Q, so ∂u = (E/F)(Q ∂a + 2w h ∂z) for either end, by ∂E = -E ∂a and
+# ∂Q = w q′ ∂z = -2w h ∂z. With z = w + (|x| + |x′|)/(2√σ), ∂z/∂x = sgn(x)/(2√σ); a link that
+# stays on one side has a = |x||x′|/σ and ∂a/∂x = x′/σ, and a crossing link has a = 0
+# (docs/derivations.md §18). In the form ∇ᵣ u = A r + C r′ of `pair_action_gradients`:
+# A = E w h/(F √σ |x|), B the same in |x′|, and C = E Q/(F σ) when the link stays on one side.
+function pair_action_gradients(U::LiebLinigerInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    s = sqrt(σ)
+    a = rod_exponent(0.0, rr, rr′, dd, σ)
+    r, r′ = sqrt(rr), sqrt(rr′)
+    w = U.g / (4λ) * s
+    u = (r + r′) / (2s)
+    q, h, _ = reflection_terms(w + u)
+    E = exp(-a)
+    F = -expm1(-a) + E * (h + u * q)
+    EwhF = E * w * h / (F * s)
+    # A r → ±EwhF as r → 0±: the gradient jumps at contact, and A = 0 there is its mean, which keeps A r finite
+    return r > 0 ? EwhF / r : 0.0, r′ > 0 ? EwhF / r′ : 0.0, a > 0 ? E * w * q / (F * σ) : 0.0
 end
 
 # Under a uniform scale of the endpoints, the exact propagator's dimensionless variables
