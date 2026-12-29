@@ -54,6 +54,7 @@ public pair_action, pair_action_derivative, has_bead_terms, bead_term, bead_pair
 public AbstractPairPotential, pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius, PairPotentialPropagator
 public measure_sweeps!, thermalise_sweeps!, default_slots
 public pair_gradient_vec, has_force_gradient, has_vector_gradient_parameter_derivative, pair_value_and_gradient_vec_parameter_derivative, has_unbounded_attraction
+public pair_event_distance
 public cell_window, query_paths, reset_query_paths!, CellPath, QueryKind, near_worldlines, partner_candidates, slab_candidates, cells_ready, spilled_worldlines, slice_weights, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
 public Plan, Solo, attempt!, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, worm_state
 public has_parameter_derivative, has_strength_parameter, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative
