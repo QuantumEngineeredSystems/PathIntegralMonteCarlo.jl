@@ -463,6 +463,7 @@ function anneal_chains_impl!(
     if thermalise_initial > 0
         foreach(resume_all!, r.moves)
     else
+        foreach(check_tuned_all, r.moves)
         if worm
             initial_w = Float64[sector_weight(worm_move(m)) for m in r.moves]
             w0 = unify_worm_weight!(r.moves; pool_ledger = false)
@@ -472,7 +473,6 @@ function anneal_chains_impl!(
                 end
             end
         end
-        foreach(check_tuned_all, r.moves)
     end
     b = to_device(executor, Chains(r, obs, executor))
     cumulative = cumulative_weights(b.moves)
@@ -614,6 +614,7 @@ function anneal_replicas!(
             measure_replicas!(r, (sc,), obs_steps, obs_every, executor)
             p_Z_prev = sc.counts[1] / sc.counts[2]
         else
+            foreach(check_tuned_all, r.moves)
             initial_w = Float64[sector_weight(worm_move(m)) for m in r.moves]
             w0 = unify_worm_weight!(r.moves; pool_ledger = false)
             for c in 1:R
@@ -621,7 +622,6 @@ function anneal_replicas!(
                     stage1_worm_shift[c] = log(w0 / initial_w[c])
                 end
             end
-            foreach(check_tuned_all, r.moves)
             p_Z_prev = count_z_sector(r.systems) / R
         end
         p_Z_prev > 0.0 || error("no replica visited Sector.Z at the initial annealing stage; run thermalise_initial > 0 or include Sector.Z replicas")

@@ -203,7 +203,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
     lr = 0.0
     δ = 0.0
     if lane == 1
-        p = rand(PathIntegralMonteCarlo.choice_stream(s), 1:N)
+        p = PathIntegralMonteCarlo.rand_range(PathIntegralMonteCarlo.choice_stream(s), 1, N)
         ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, p, true)
         for d in 1:s.dim
             # bounds: d ∈ 1:s.dim on w.shift
@@ -228,12 +228,14 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
 
     if PathIntegralMonteCarlo.interacting(s.interaction)
         cached = PathIntegralMonteCarlo.pair_cached(s)
-        use_cells = PathIntegralMonteCarlo.cells_active(s)
+        cells_on = PathIntegralMonteCarlo.cells_active(s)
+        ph = PathIntegralMonteCarlo.worm_head_predecessor(s)
         jc = PathIntegralMonteCarlo.centre_slice(s)
         local_sum = 0.0
         for c in 1:ncycle
             # bounds: c ∈ 1:ncycle ≤ N
             @inbounds p = w.cycle[c]
+            use_cells = cells_on && p != ph
             c′ = c == ncycle ? 1 : c + 1
             if cached
                 if lane == 1
@@ -432,6 +434,7 @@ end
     PathIntegralMonteCarlo.interacting(s.interaction) || return 0.0
     if wg.lane == 1
         PathIntegralMonteCarlo.mark_near!(s, view(window, :, 1), m, window)
+        PathIntegralMonteCarlo.pruned(s) && j0 + m > s.M && PathIntegralMonteCarlo.include_near_predecessors!(s)
     end
     @synchronize()
     return wg_window_pairs!(s, window, p0, j0, m, skip_self, false, wg)
@@ -455,9 +458,9 @@ function attempt_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch{W}) wher
     lr = 0.0
     if lane == 1
         choice_rng = PathIntegralMonteCarlo.choice_stream(s)
-        m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
-        p0 = rand(choice_rng, 1:N)
-        j0 = rand(choice_rng, 1:s.M)
+        m = PathIntegralMonteCarlo.rand_range(choice_rng, 2, clamp(move.slices[], 2, s.M - 1))
+        p0 = PathIntegralMonteCarlo.rand_range(choice_rng, 1, N)
+        j0 = PathIntegralMonteCarlo.rand_range(choice_rng, 1, s.M)
         ok = PathIntegralMonteCarlo.window_present(s, p0, j0, m) ? 1 : 0
         if ok == 1
             old, new = w.old_a, w.bridge_a
@@ -506,8 +509,8 @@ function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W
     j0 = 0
     if lane == 1
         choice_rng = PathIntegralMonteCarlo.choice_stream(s)
-        n1 = rand(choice_rng, 1:N)
-        j0 = rand(choice_rng, 1:s.M)
+        n1 = PathIntegralMonteCarlo.rand_range(choice_rng, 1, N)
+        j0 = PathIntegralMonteCarlo.rand_range(choice_rng, 1, s.M)
     end
     n1, j0 = lane_broadcast(wg, (n1, j0))
     jm = j0 + m
@@ -665,12 +668,17 @@ function wg_cached_window_action(s, p0::Int, j0::Int, m::Int, wg::WorkgroupScrat
         m1 = min(m, s.M - j0 + 1)
         near = w.near
         jc = PathIntegralMonteCarlo.centre_slice(s)
+        ph = PathIntegralMonteCarlo.worm_head_predecessor(s)
         for seg in 1:(m1 < m ? 2 : 1)
             seg > 1 && @synchronize()
             # bounds: p0 ∈ 1:N on s.next
             p_seg, j_start, m_seg = seg == 1 ? (p0, j0, m1) : (@inbounds(s.next[p0]), 1, m - m1)
             if lane == 1
-                PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p_seg), s.radius[p_seg])
+                if p_seg == ph
+                    PathIntegralMonteCarlo.mark_all_present!(s)
+                else
+                    PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p_seg), s.radius[p_seg])
+                end
             end
             @synchronize()
             nnear = w.nnear[]
@@ -740,8 +748,8 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                 if PathIntegralMonteCarlo.nparticles(s) < PathIntegralMonteCarlo.capacity(s)
                     op = 3
                     mbar = PathIntegralMonteCarlo.largest_gap(move, s)
-                    j = rand(rng, 1:s.M)
-                    g_worm = rand(rng, 1:mbar)
+                    j = PathIntegralMonteCarlo.rand_range(rng, 1, s.M)
+                    g_worm = PathIntegralMonteCarlo.rand_range(rng, 1, mbar)
                     m_links = s.M - g_worm
                     walk = view(w.bridge_a, :, 1:(m_links + 1))
                     q = PathIntegralMonteCarlo.tail_density(s.potential, s)
@@ -756,9 +764,9 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                 if PathIntegralMonteCarlo.nparticles(s) >= 1
                     op = 1
                     mbar = PathIntegralMonteCarlo.largest_gap(move, s)
-                    p = rand(rng, 1:PathIntegralMonteCarlo.nparticles(s))
-                    j = rand(rng, 1:s.M)
-                    m_links = rand(rng, 1:mbar)
+                    p = PathIntegralMonteCarlo.rand_range(rng, 1, PathIntegralMonteCarlo.nparticles(s))
+                    j = PathIntegralMonteCarlo.rand_range(rng, 1, s.M)
+                    m_links = PathIntegralMonteCarlo.rand_range(rng, 1, mbar)
                     g_worm = m_links
                     old = PathIntegralMonteCarlo.gather_chain!(w.old_a, s, p, j, m_links)
                     logρ = PathIntegralMonteCarlo.free_log_propagator(s, view(old, :, 1), view(old, :, m_links + 1), m_links * s.τ)
@@ -877,7 +885,7 @@ function attempt_wg!(move::AdvanceRecede, s, ::Bool, wg::WorkgroupScratch{W}) wh
         K = min(move.slices, limit_w - 1)
         if s.ensemble isa PathIntegralMonteCarlo.GrandCanonical
             at_head, advance = rand(rng, Bool), rand(rng, Bool)
-            k = rand(rng, 1:(K + 1))
+            k = PathIntegralMonteCarlo.rand_range(rng, 1, K + 1)
             if k <= K
                 k_links = k
                 op, p0, j0, lr = wg_propose_partial_worm!(s, at_head, advance, k, p_w, j_w, g_w, limit_w)
@@ -928,7 +936,7 @@ function attempt_wg!(move::AdvanceRecede, s, ::Bool, wg::WorkgroupScratch{W}) wh
         elseif K >= 1
             # Canonical
             at_head, advance = rand(rng, Bool), rand(rng, Bool)
-            k = rand(rng, 1:K)
+            k = PathIntegralMonteCarlo.rand_range(rng, 1, K)
             k_links = k
             op, p0, j0, lr = wg_propose_partial_worm!(s, at_head, advance, k, p_w, j_w, g_w, limit_w)
         end
@@ -1111,13 +1119,15 @@ function wg_eval_multitry_batch!(
 
     if PathIntegralMonteCarlo.interacting(s.interaction)
         cached = PathIntegralMonteCarlo.pair_cached(s)
-        use_cells = PathIntegralMonteCarlo.cells_active(s)
+        cells_on = PathIntegralMonteCarlo.cells_active(s)
+        ph = PathIntegralMonteCarlo.worm_head_predecessor(s)
         jc = PathIntegralMonteCarlo.centre_slice(s)
         open = PathIntegralMonteCarlo.worm_open(s)
         N = PathIntegralMonteCarlo.nparticles(s)
         δ_bound_max = from_chosen ? δ_chosen + δ_max : δ_max
         for c in 1:ncycle
             @inbounds p = w.cycle[c] # bounds: c ∈ 1:ncycle ≤ N
+            use_cells = cells_on && p != ph
             if use_cells
                 c > 1 && @synchronize()
                 if lane == 1
@@ -1154,7 +1164,7 @@ function wg_eval_multitry_batch!(
             end
         end
         if ncycle > 1 && active && local_sum != -Inf
-            ε = PathIntegralMonteCarlo.shift_rounding(s, from_chosen ? 2 * step : step)
+            ε = from_chosen ? 2 * PathIntegralMonteCarlo.shift_rounding(s, step) : PathIntegralMonteCarlo.shift_rounding(s, step)
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1)
                 p = w.cycle[c]
@@ -1262,7 +1272,7 @@ function attempt_wg!(move::MultiTryDisplace, s, tune::Bool, wg::WorkgroupScratch
 
     ncycle = 0
     if lane == 1
-        p = rand(PathIntegralMonteCarlo.choice_stream(s), 1:N)
+        p = PathIntegralMonteCarlo.rand_range(PathIntegralMonteCarlo.choice_stream(s), 1, N)
         ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, p, true)
     end
     ncycle = lane_broadcast(wg, ncycle)

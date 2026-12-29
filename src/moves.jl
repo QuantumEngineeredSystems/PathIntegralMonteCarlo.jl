@@ -1146,7 +1146,7 @@ end
 @inline function propose!(move::Displace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(s, CycleData(0))   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
-    p = rand(choice_stream(s), 1:nparticles(s))
+    p = rand_range(choice_stream(s), 1, nparticles(s))
     ncycle = collect_cycle!(w, s, p, true)
     for d in 1:s.dim
         w.shift[d] = move.step[] * (2 * uniform(rng) - 1)
@@ -1511,7 +1511,7 @@ release!(::MultiTryDisplace, s::System, plan::Plan{MultiTryData}) = clear_cycle!
 function propose!(move::MultiTryDisplace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(s, MultiTryData(0, 0.0, -Inf, 0.0))
     rng, w = s.rng, s.work
-    p = rand(choice_stream(s), 1:nparticles(s))
+    p = rand_range(choice_stream(s), 1, nparticles(s))
     ncycle = collect_cycle!(w, s, p, true)
     step = move.step[]
     K = move.trials
@@ -1629,9 +1629,9 @@ function propose!(move::Reshape, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(s, WindowData(0, 0, 0))   # an empty grand-canonical system has nothing to reshape
     w = s.work
     choice_rng = choice_stream(s)
-    m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
-    p0 = rand(choice_rng, 1:nparticles(s))
-    j0 = rand(choice_rng, 1:s.M)
+    m = rand_range(choice_rng, 2, clamp(move.slices[], 2, s.M - 1))
+    p0 = rand_range(choice_rng, 1, nparticles(s))
+    j0 = rand_range(choice_rng, 1, s.M)
     window_present(s, p0, j0, m) || return refused(s, WindowData(p0, j0, m))
     old, new = w.old_a, w.bridge_a
     gather_chain!(old, s, p0, j0, m)
@@ -1735,8 +1735,8 @@ function propose!(move::Permute, s::System, ::Solo)
     rng, w = s.rng, s.work
     m = clamp(move.slices, 2, s.M - 1)
     choice_rng = choice_stream(s)
-    n1 = rand(choice_rng, 1:nparticles(s))
-    j0 = rand(choice_rng, 1:s.M)
+    n1 = rand_range(choice_rng, 1, nparticles(s))
+    j0 = rand_range(choice_rng, 1, s.M)
     jm = j0 + m
     t = m * s.τ
     x1, E1 = view(s.r, :, j0, n1), chain_end(s, n1, jm)
@@ -1878,7 +1878,7 @@ function propose!(::Wind, s::System, ::Solo)
     n >= 1 || return refused(s, WindData(0, 0))
     w = s.work
     choice_rng = choice_stream(s)
-    α = s.dim == 1 ? 1 : rand(choice_rng, 1:s.dim)
+    α = s.dim == 1 ? 1 : rand_range(choice_rng, 1, s.dim)
     σ = rand(choice_rng, Bool) ? 1 : -1
 
     order = w.cycle
@@ -2342,7 +2342,7 @@ function window_pair_action(s::System, window::AbstractMatrix{Float64}, p0::Int,
     interacting(s.interaction) || return 0.0
     centre = view(window, :, 1)
     mark_near!(s, centre, m, window)
-    pruned(s) && worm_open(s) && j0 + m > s.M && include_near_predecessors!(s)
+    pruned(s) && j0 + m > s.M && include_near_predecessors!(s)
     bead_terms!(s, window, j0, m, 1)
     total = 0.0
     for i in 1:m
@@ -2411,9 +2411,9 @@ end
     nparticles(s) >= 1 || return refused(s, OpenCloseData(OpenCloseUpdate.Open, 0, 0, 0, 0))   # an empty grand-canonical system has no bead to open at
     mbar = largest_gap(move, s)
     rng, w = s.rng, s.work
-    p = rand(rng, 1:nparticles(s))
-    j = rand(rng, 1:s.M)
-    g = rand(rng, 1:mbar)
+    p = rand_range(rng, 1, nparticles(s))
+    j = rand_range(rng, 1, s.M)
+    g = rand_range(rng, 1, mbar)
     old = gather_chain!(w.old_a, s, p, j, g)
     logρ = free_log_propagator(s, view(old, :, 1), view(old, :, g + 1), g * s.τ)
     # inverse of the close ratio: removed beads and links leave the weight
@@ -2506,7 +2506,7 @@ on, against the present particles, left in layer 1 of the trial buffer for `comm
 function new_worldline_pair_action(s::System, window::AbstractMatrix{Float64}, j0::Int, m::Int)
     interacting(s.interaction) || return 0.0
     mark_near!(s, view(window, :, 1), m, window)
-    pruned(s) && worm_open(s) && include_near_predecessors!(s)
+    pruned(s) && j0 + m > s.M && include_near_predecessors!(s)
     bead_terms!(s, window, j0, m, 1)
     total = 0.0
     for i in 1:m
@@ -2524,8 +2524,8 @@ end
     nparticles(s) < capacity(s) || return refused(s, OpenCloseData(OpenCloseUpdate.Insert, 0, 0, 0, 0))   # the sampled ensemble ends at the capacity
     mbar = largest_gap(move, s)
     rng, w = s.rng, s.work
-    jt = rand(rng, 1:s.M)
-    g = rand(rng, 1:mbar)
+    jt = rand_range(rng, 1, s.M)
+    g = rand_range(rng, 1, mbar)
     links = s.M - g
     walk = view(w.bridge_a, :, 1:(links + 1))
     q = tail_density(s.potential, s)
@@ -2629,7 +2629,7 @@ WormStepData(update::WormStep.T) = WormStepData(update, 0, 0, 0, 0, 0, 0)
     K = min(move.slices, worm_state(s).limit - 1)
     K >= 1 || return refused(s, WormStepData(WormStep.AdvanceHead))   # a worm of one link can neither grow nor shrink
     at_head, advance = rand(rng, Bool), rand(rng, Bool)
-    return step_worm!(s, at_head, advance, rand(rng, 1:K))
+    return step_worm!(s, at_head, advance, rand_range(rng, 1, K))
 end
 
 # Grand canonical: the step is k ∈ 1..K or a whole worldline, each with probability
@@ -2640,7 +2640,7 @@ end
     K = min(move.slices, worm_state(s).limit - 1)
     K >= 0 || return refused(s, WormStepData(WormStep.AdvanceHead))
     at_head, advance = rand(rng, Bool), rand(rng, Bool)
-    k = rand(rng, 1:(K + 1))
+    k = rand_range(rng, 1, K + 1)
     k <= K && return step_worm!(s, at_head, advance, k)
     return advance ? advance_worldline!(s, ensemble, at_head) : recede_worldline!(s, ensemble, at_head)
 end

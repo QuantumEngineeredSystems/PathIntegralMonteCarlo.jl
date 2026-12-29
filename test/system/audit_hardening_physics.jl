@@ -77,6 +77,48 @@ using PathIntegralMonteCarlo:
             end
         end
     end
+
+    # Sector.Z Insert into a 2-cycle whose head lands on slice 1 must include prev[r]
+    # for slice-1 neighbours so link-M hard-core overlaps are rejected.
+    s_gc = System(
+        HarmonicTrap(2.0), U; N = 2, M = 4, β = 0.4, L = 12.0, dim = 2, λ = 0.5,
+        ensemble = GrandCanonical(1.0; capacity = 4), seed = 29, cache_pairs = false, cell_path = CellPath.Scan,
+    )
+    oc_gc = OpenClose(3; sector_weight = 1.0)
+    pmv = (Displace(0.4), Reshape(3), Permute(3), oc_gc, AdvanceRecede(2), Swap(3))
+    exchanged = false
+    for _ in 1:50_000
+        if sector(s_gc) == Sector.Z && nparticles(s_gc) == 2
+            perm = permutation(s_gc)
+            if perm[1] == 2 && perm[2] == 1
+                exchanged = true
+                break
+            end
+        end
+        thermalise!(s_gc, pmv; steps = 1)
+    end
+    @test exchanged
+    tmp_gc = deepcopy(s_gc)
+    r_gc = parent(positions(tmp_gc))
+    for j in 1:nslices(s_gc)
+        r_gc[1, j, 1] = -4.0
+        r_gc[2, j, 1] = 0.0
+        r_gc[1, j, 2] = 0.0
+        r_gc[2, j, 2] = 0.0
+    end
+    copy_configuration!(s_gc, tmp_gc)
+    @test check_invariants(s_gc)
+    for _ in 1:500
+        plan = propose!(oc_gc, s_gc, Solo())
+        if is_possible(plan) && isfinite(log_acceptance(plan)) && log_acceptance(plan) > -20.0
+            accept!(oc_gc, s_gc, plan)
+            @test isfinite(log_weight(s_gc; sector_weight = sector_weight(oc_gc)))
+            @test check_invariants(s_gc)
+            copy_configuration!(s_gc, tmp_gc)
+        else
+            reject!(oc_gc, s_gc, plan)
+        end
+    end
 end
 
 @testset "B9: HardRodInteraction parameter derivatives at large b" begin

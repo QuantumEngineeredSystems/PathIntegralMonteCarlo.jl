@@ -237,12 +237,12 @@ end
         tmp_ab = deepcopy(sb)
         copy_configuration!(tmp_ab, sa)
         exact_ab = log_weight(tmp_ab) - log_weight(sa)
-        tmp_ba = deepcopy(sa)
-        copy_configuration!(tmp_ba, sb)
-        exact_ba = log_weight(tmp_ba) - log_weight(sb)
+        tmp_rev = deepcopy(sa)
+        copy_configuration!(tmp_rev, sb)
+        exact_rev = log_weight(tmp_rev) - log_weight(sb)
         @test isapprox(log_weight_ratio(sa, ma, sb, mb), exact_ab; rtol = 1.0e-11, atol = 1.0e-11)
-        @test isapprox(log_weight_ratio(sb, mb, sa, ma), exact_ba; rtol = 1.0e-11, atol = 1.0e-11)
-        @test isapprox(log_weight_difference(sa, ma, sb, mb), exact_ab + exact_ba; rtol = 1.0e-11, atol = 1.0e-11)
+        @test isapprox(log_weight_ratio(sb, mb, sa, ma), exact_rev; rtol = 1.0e-11, atol = 1.0e-11)
+        @test isapprox(log_weight_difference(sa, ma, sb, mb), exact_ab + exact_rev; rtol = 1.0e-11, atol = 1.0e-11)
     end
 
     # Primitive and TakahashiImada: NoInteraction vs HarmonicInteraction
@@ -347,17 +347,17 @@ end
     # by running 0 moves on a single-step measure? No, every = 1 with 1 step still runs a bead pass.
     # Instead verify both SerialEx and CheckerboardEx agree statistically on the same finite-M system!
     r_cb = Replicas(s_cb, (Displace(0.5), Reshape(2)); count = 8, executor = CheckerboardEx(HostLoop(); ncells = 4))
-    r_ser = Replicas(s_ref, (Displace(0.5), Reshape(2)); count = 8, executor = SerialEx())
+    r_serial = Replicas(s_ref, (Displace(0.5), Reshape(2)); count = 8, executor = SerialEx())
     thermalise!(r_cb; steps = 60, executor = CheckerboardEx(HostLoop(); ncells = 4))
-    thermalise!(r_ser; steps = 600, executor = SerialEx())
+    thermalise!(r_serial; steps = 600, executor = SerialEx())
     o_cb = (ThermodynamicEnergy(s_cb), CentroidVirialEnergy(s_cb))
-    o_ser = (ThermodynamicEnergy(s_ref), CentroidVirialEnergy(s_ref))
+    o_serial = (ThermodynamicEnergy(s_ref), CentroidVirialEnergy(s_ref))
     measure!(r_cb, o_cb; steps = 300, every = 2, executor = CheckerboardEx(HostLoop(); ncells = 4))
-    measure!(r_ser, o_ser; steps = 3_000, every = 10, executor = SerialEx())
+    measure!(r_serial, o_serial; steps = 3_000, every = 10, executor = SerialEx())
     eth_cb = estimate(o_cb[1])
     ecv_cb = estimate(o_cb[2])
-    ecv_ser = estimate(o_ser[2])
+    ecv_serial = estimate(o_serial[2])
     # Without N * vself = 4 * 0.75 = 3.0, ecv_cb would be off by 3.0 (> 100 standard errors!)
     @test abs(ecv_cb.mean - eth_cb.mean) < 4 * hypot(ecv_cb.error, eth_cb.error)
-    @test abs(ecv_cb.mean - ecv_ser.mean) < 4 * hypot(ecv_cb.error, ecv_ser.error)
+    @test abs(ecv_cb.mean - ecv_serial.mean) < 4 * hypot(ecv_cb.error, ecv_serial.error)
 end

@@ -1012,8 +1012,8 @@ derivative), returns `(0.0, Inf)` to signal an immediate event at the current po
     if U.dim > 1
         # Exact geometric bound on |dη/ds| along a straight ray: |d r̂/ds| = sqrt(rperp²)/r²,
         # which vanishes identically on a head-on ray (rperp == 0) where r̂ = ±e_α is constant.
-        ω0 = rperp0_2 > 0.0 ? sqrt(rperp0_2) / (r_lo * r_lo) : 0.0
-        ω1 = rperp1_2 > 0.0 ? sqrt(rperp1_2) / (r′_lo * r′_lo) : 0.0
+        ω0 = rperp0_2 > 0.0 ? (sqrt(rperp0_2) / r_lo) / r_lo : 0.0
+        ω1 = rperp1_2 > 0.0 ? (sqrt(rperp1_2) / r′_lo) / r′_lo : 0.0
         dη_bound = 0.5 * (ω0 + ω1)
         crosses_origin = (rperp0_2 == 0.0 && x <= 0.0 && x + Δs > 0.0) ||
             (rperp1_2 == 0.0 && x′ <= 0.0 && x′ + Δs > 0.0)
