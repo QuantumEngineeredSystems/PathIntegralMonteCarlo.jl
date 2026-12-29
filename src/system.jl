@@ -2868,6 +2868,34 @@ end
 # Exact finite-M configuration log-weight evaluation (shared by tempering, annealing, and GPU).
 
 present_links(s::System) = nparticles(s) * s.M - worm_gap(s)
+present_beads(s::System) = nparticles(s) * s.M - max(worm_gap(s) - 1, 0)
+
+# Sum of action slice weights c_j over all present beads of `s` (O(1) closed, O(gap) open).
+function present_slice_weight_sum(s::System)
+    if !(s.action isa Chin)
+        return Float64(present_beads(s))
+    end
+    total = Float64(nparticles(s) * s.M)
+    gap = worm_gap(s)
+    gap <= 1 && return total
+    j = state_slice(s.state)
+    for _ in 1:(gap - 1)
+        j = j < s.M ? j + 1 : 1
+        c, _ = slice_weights(s.action, j)
+        total -= c
+    end
+    return total
+end
+
+# Whether the link arriving at bead `j` of particle `q` is present (in Sector.G, the link
+# leaving its predecessor on slice j - 1, or slice M of prev[q]).
+@inline function incoming_link_present(s::System, q::Int, j::Int)
+    worm_gap(s) == 0 && return true
+    if j == 1
+        return link_present(s, @inbounds(s.prev[q]), s.M) # bounds: q ∈ 1:N ⊆ 1:capacity
+    end
+    return link_present(s, q, j - 1)
+end
 
 # Scalar-only equality for GPU-safe `same_potential` / `same_interaction`: avoids `===` on
 # large isbits structs (such as GPU-adapted array-backed propagators and sums), which LLVM
@@ -2900,6 +2928,171 @@ present_links(s::System) = nparticles(s) * s.M - worm_gap(s)
     return expr
 end
 @inline same_model(::Any, ::Any) = false
+
+# Whether the pair action of `U` is strictly linear in τ (u(r, r′; τ) = -τ/2 (U(r) + U(r′))
+# and its Chin slice-weighted counterpart). Unknown user subtypes default to `false`.
+pair_action_linear_in_tau(::AbstractInteraction) = false
+pair_action_linear_in_tau(::NoInteraction) = true
+pair_action_linear_in_tau(::HarmonicInteraction) = true
+pair_action_linear_in_tau(::PrimitivePairInteraction) = true
+pair_action_linear_in_tau(::EwaldCoulomb) = true
+pair_action_linear_in_tau(::EwaldDipolar) = true
+pair_action_linear_in_tau(S::ScaledInteraction) = pair_action_linear_in_tau(S.interaction)
+pair_action_linear_in_tau(S::InteractionSum) = term_all(pair_action_linear_in_tau, S.terms)
+
+# Whether `v_o(x) == α * v_s(x)` identically for all x, returned as `(ok::Bool, α::Float64)`.
+function same_optical_beams(a::OpticalLattice, b::OpticalLattice)
+    a.nbeams == b.nbeams && a.paired == b.paired && length(a.kx) == length(b.kx) || return false
+    @inbounds for i in eachindex(a.kx) # bounds: lengths equal above and kx, ky share axes by constructor
+        (a.kx[i] == b.kx[i] && a.ky[i] == b.ky[i]) || return false
+    end
+    return true
+end
+
+function potential_scale(a::P, b::P) where {P <: AbstractPotential}
+    same_model(a, b) && return (true, 1.0)
+    return (false, 0.0)
+end
+potential_scale(::AbstractPotential, ::AbstractPotential) = (false, 0.0)
+potential_scale(::NoPotential, ::NoPotential) = (true, 1.0)
+function potential_scale(a::HarmonicTrap, b::HarmonicTrap)
+    a.k == b.k && return (true, 1.0)
+    a.k != 0.0 && return (true, b.k / a.k)
+    return (false, 0.0)
+end
+function potential_scale(a::OpticalLattice, b::OpticalLattice)
+    same_model(a, b) && return (true, 1.0)
+    a.depth != 0.0 && same_optical_beams(a, b) && return (true, b.depth / a.depth)
+    return (false, 0.0)
+end
+function potential_scale(a::StandingWaves, b::StandingWaves)
+    same_model(a, b) && return (true, 1.0)
+    size(a.wavevectors) == size(b.wavevectors) || return (false, 0.0)
+    @inbounds for idx in eachindex(a.wavevectors) # bounds: sizes checked equal above
+        a.wavevectors[idx] == b.wavevectors[idx] || return (false, 0.0)
+    end
+    α = 0.0
+    found = false
+    @inbounds for k in eachindex(a.amplitudes) # bounds: amplitudes length matches wavevectors columns
+        ak, bk = a.amplitudes[k], b.amplitudes[k]
+        if ak == 0.0
+            bk == 0.0 || return (false, 0.0)
+        elseif !found
+            α = bk / ak
+            found = true
+        else
+            bk == α * ak || return (false, 0.0)
+        end
+    end
+    return found ? (true, α) : (true, 1.0)
+end
+
+@inline function same_ewald_grid(a::EwaldCoulomb, b::EwaldCoulomb)
+    return a.L == b.L && a.α == b.α && a.rcut2 == b.rcut2 && a.nmax == b.nmax && length(a.kx) == length(b.kx)
+end
+@inline function same_ewald_grid(a::EwaldDipolar, b::EwaldDipolar)
+    return a.L == b.L && a.α == b.α && a.rcut2 == b.rcut2 && a.nmax == b.nmax &&
+        a.nx == b.nx && a.ny == b.ny && a.nz == b.nz && a.rcore == b.rcore && length(a.kx) == length(b.kx)
+end
+
+# Whether `u_o(link; τ_o) == α * u_s(link; τ_s)` for every finite-weight link of `u_s` with no
+# new `-Inf` overlaps where `u_s` was finite. Returned as `(ok::Bool, α::Float64)`.
+function pair_action_scale(u_s::U, τ_s::Float64, u_o::U, τ_o::Float64) where {U <: AbstractInteraction}
+    if same_model(u_s, u_o)
+        τ_s == τ_o && return (true, 1.0)
+        pair_action_linear_in_tau(u_s) && return (true, τ_o / τ_s)
+    end
+    return (false, 0.0)
+end
+pair_action_scale(::AbstractInteraction, ::Float64, ::AbstractInteraction, ::Float64) = (false, 0.0)
+pair_action_scale(::NoInteraction, ::Float64, ::NoInteraction, ::Float64) = (true, 1.0)
+function pair_action_scale(u_s::HarmonicInteraction, τ_s::Float64, u_o::HarmonicInteraction, τ_o::Float64)
+    u_s.κ == 0.0 && u_o.κ == 0.0 && return (true, 1.0)
+    u_s.κ > 0.0 && return (true, (u_o.κ / u_s.κ) * (τ_o / τ_s))
+    return (false, 0.0)
+end
+function pair_action_scale(u_s::EwaldCoulomb, τ_s::Float64, u_o::EwaldCoulomb, τ_o::Float64)
+    u_s.g != 0.0 && same_ewald_grid(u_s, u_o) && return (true, (u_o.g / u_s.g) * (τ_o / τ_s))
+    return (false, 0.0)
+end
+function pair_action_scale(u_s::EwaldDipolar, τ_s::Float64, u_o::EwaldDipolar, τ_o::Float64)
+    u_s.D != 0.0 && same_ewald_grid(u_s, u_o) && return (true, (u_o.D / u_s.D) * (τ_o / τ_s))
+    return (false, 0.0)
+end
+function pair_action_scale(u_s::ScaledInteraction, τ_s::Float64, u_o::ScaledInteraction, τ_o::Float64)
+    α_s, α_o = u_s.scale, u_o.scale
+    α_s == 0.0 && α_o == 0.0 && return (true, 1.0)
+    α_s > 0.0 && α_o == 0.0 && return (true, 0.0)
+    if α_s > 0.0 && α_o > 0.0
+        ok, base_f = pair_action_scale(u_s.interaction, τ_s, u_o.interaction, τ_o)
+        return ok ? (true, (α_o / α_s) * base_f) : (false, 0.0)
+    end
+    return (false, 0.0)
+end
+@inline function common_pair_scale(::Tuple{}, ::Tuple{}, ::Float64, ::Float64, has_f::Bool, f::Float64)
+    return (has_f, f)
+end
+@inline function common_pair_scale(ts::Tuple, to::Tuple, τ_s::Float64, τ_o::Float64, has_f::Bool, f::Float64)
+    ok, f1 = pair_action_scale(first(ts), τ_s, first(to), τ_o)
+    ok || return (false, 0.0)
+    if has_f && f1 != f
+        return (false, 0.0)
+    end
+    return common_pair_scale(Base.tail(ts), Base.tail(to), τ_s, τ_o, true, f1)
+end
+function pair_action_scale(u_s::InteractionSum, τ_s::Float64, u_o::InteractionSum, τ_o::Float64)
+    length(u_s.terms) == length(u_o.terms) || return (false, 0.0)
+    return common_pair_scale(u_s.terms, u_o.terms, τ_s, τ_o, false, 0.0)
+end
+
+# Whether `∇U_o == α * ∇U_s` identically (used for O(M) force-action ratios when V == NoPotential).
+function force_gradient_scale(u_s::U, u_o::U) where {U <: AbstractInteraction}
+    same_model(u_s, u_o) && return (true, 1.0)
+    return (false, 0.0)
+end
+force_gradient_scale(::AbstractInteraction, ::AbstractInteraction) = (false, 0.0)
+function force_gradient_scale(u_s::HarmonicInteraction, u_o::HarmonicInteraction)
+    u_s.κ == 0.0 && u_o.κ == 0.0 && return (true, 1.0)
+    u_s.κ > 0.0 && return (true, u_o.κ / u_s.κ)
+    return (false, 0.0)
+end
+function force_gradient_scale(u_s::EwaldCoulomb, u_o::EwaldCoulomb)
+    u_s.g != 0.0 && same_ewald_grid(u_s, u_o) && return (true, u_o.g / u_s.g)
+    return (false, 0.0)
+end
+function force_gradient_scale(u_s::EwaldDipolar, u_o::EwaldDipolar)
+    u_s.D != 0.0 && same_ewald_grid(u_s, u_o) && return (true, u_o.D / u_s.D)
+    return (false, 0.0)
+end
+function force_gradient_scale(u_s::ScaledInteraction, u_o::ScaledInteraction)
+    α_s, α_o = u_s.scale, u_o.scale
+    α_s == 0.0 && α_o == 0.0 && return (true, 1.0)
+    α_s > 0.0 && α_o == 0.0 && return (true, 0.0)
+    if α_s > 0.0 && α_o > 0.0
+        ok, base_f = force_gradient_scale(u_s.interaction, u_o.interaction)
+        return ok ? (true, (α_o / α_s) * base_f) : (false, 0.0)
+    end
+    return (false, 0.0)
+end
+@inline function common_force_scale(::Tuple{}, ::Tuple{}, has_f::Bool, f::Float64)
+    return (has_f, f)
+end
+@inline function common_force_scale(ts::Tuple, to::Tuple, has_f::Bool, f::Float64)
+    t_s, t_o = first(ts), first(to)
+    if is_exact_propagator(t_s) && is_exact_propagator(t_o)
+        return common_force_scale(Base.tail(ts), Base.tail(to), has_f, f)
+    end
+    ok, f1 = force_gradient_scale(t_s, t_o)
+    ok || return (false, 0.0)
+    if has_f && f1 != f
+        return (false, 0.0)
+    end
+    return common_force_scale(Base.tail(ts), Base.tail(to), true, f1)
+end
+function force_gradient_scale(u_s::InteractionSum, u_o::InteractionSum)
+    length(u_s.terms) == length(u_o.terms) || return (false, 0.0)
+    return common_force_scale(u_s.terms, u_o.terms, false, 0.0)
+end
 
 same_potential(s_a::System, s_b::System) =
     s_a.τ == s_b.τ && same_model(s_a.potential, s_b.potential) && same_model(s_a.action, s_b.action) &&
@@ -2940,44 +3133,138 @@ function cross_potential_sum(s_eval::System, s_cfg::System)
     return total
 end
 
+# External-potential and self-energy contribution to `log_weight_ratio`: reuses `s.pot` when
+# `s.pot` is linear in V + v_self (Primitive or coupled forces) and `V_o(x) = α V_s(x)`.
+function potential_action_ratio(s::System, o::System)
+    if same_model(s.action, o.action) && (s.action isa Primitive || (coupled_forces(s) && coupled_forces(o)))
+        ok, α = potential_scale(s.potential, o.potential)
+        if ok
+            v_self_s = interaction_self_energy(s.interaction)
+            v_self_o = interaction_self_energy(o.interaction)
+            coeff = s.τ - o.τ * α
+            Δ = coeff == 0.0 ? 0.0 : coeff * cached_potential_sum(s)
+            dv = v_self_o - α * v_self_s
+            dv != 0.0 && (Δ -= o.τ * dv * present_slice_weight_sum(s))
+            return Δ
+        end
+    end
+    return -o.τ * cross_potential_sum(o, s) + s.τ * cached_potential_sum(s)
+end
+
 function cached_pair_action_sum(s::System)
     pair_cached(s) || return cross_pair_action_sum(s, s)
-    total = 0.0
     n = nparticles(s)
+    n <= 1 && return 0.0
+    if pruned(s)
+        M = s.M
+        return fold_pairs_within(s, interaction_range(s.interaction), 0.0) do acc, p, q
+            s_pq = 0.0
+            @inbounds for j in 1:M # bounds: pairs is capacity × capacity × M, p < q <= n
+                s_pq += s.pairs[q, p, j]
+            end
+            acc + s_pq
+        end
+    end
+    total = 0.0
     @inbounds for j in 1:s.M, p in 1:(n - 1), q in (p + 1):n # bounds: pairs is capacity × capacity × M
         total += s.pairs[q, p, j]
     end
     return total
 end
 
-function cross_pair_action_sum(s_eval::System, s_cfg::System)
-    total = 0.0
+# Single-pass bead-term evaluation for linear-in-τ interactions with `has_bead_terms(U)`:
+# Σ_{present link pairs (p,q,j)} -τ/2 (c_j g_j + c_{j+1} g_{j+1}) = -τ Σ_j c_j Σ_{p<q} w_{pq,j} g_j
+# with w = 1 closed and w = (out_present + in_present)/2 open. Evaluates each bead pair once.
+function bead_term_pair_action_sum(s_eval::System, U::AbstractInteraction, s_cfg::System)
     n = nparticles(s_cfg)
-    for j in 1:s_cfg.M, p in 1:(n - 1)
-        link_present(s_cfg, p, j) || continue
-        p′, j′ = successor(s_cfg, p, j)
-        for q in (p + 1):n
-            link_present(s_cfg, q, j) || continue
-            q′, _ = successor(s_cfg, q, j)
-            u = if is_anisotropic(s_eval.interaction) && has_bead_terms(s_eval.interaction)
-                g = bead_term_at(s_eval.interaction, view(s_cfg.r, :, j, p), view(s_cfg.r, :, j, q), s_eval.L)
-                g′ = bead_term_at(s_eval.interaction, view(s_cfg.r, :, j′, p′), view(s_cfg.r, :, j′, q′), s_eval.L)
-                slice_bead_pair_action(s_eval, g, g′, j)
-            else
-                link = link_geometry(
-                    s_eval.interaction,
-                    view(s_cfg.r, :, j, p), view(s_cfg.r, :, j′, p′),
-                    view(s_cfg.r, :, j, q), view(s_cfg.r, :, j′, q′),
-                    NoShift(), s_eval.L,
-                )
-                slice_pair_action(s_eval, link, j)
+    n <= 1 && return 0.0
+    M, L, τ = s_cfg.M, s_eval.L, s_eval.τ
+    chin = s_eval.action isa Chin && coupled_forces(s_eval.action, U)
+    aniso = is_anisotropic(U)
+    rcut = pair_cutoff(U)
+    rcut2 = isfinite(rcut) ? rcut * rcut : Inf
+    open = worm_open(s_cfg)
+    total = 0.0
+    for j in 1:M
+        c_j = chin ? first(slice_weights(s_eval.action, j)) : 1.0
+        slice_sum = 0.0
+        for p in 1:(n - 1)
+            out_p = !open || link_present(s_cfg, p, j)
+            in_p = !open || incoming_link_present(s_cfg, p, j)
+            (out_p || in_p) || continue
+            xp = view(s_cfg.r, :, j, p)
+            for q in (p + 1):n
+                w = if !open
+                    1.0
+                else
+                    out_q = link_present(s_cfg, q, j)
+                    in_q = incoming_link_present(s_cfg, q, j)
+                    0.5 * ((out_p && out_q) + (in_p && in_q))
+                end
+                w == 0.0 && continue
+                xq = view(s_cfg.r, :, j, q)
+                g = if aniso
+                    bead_term_at(U, xp, xq, L)
+                else
+                    rr = squared_distance(xp, xq, L)
+                    rr > rcut2 && continue
+                    bead_term(U, rr)
+                end
+                u_g = -τ * c_j * w * g
+                u_g == -Inf && return -Inf
+                slice_sum += w * g
             end
-            u == -Inf && return -Inf
-            total += u
         end
+        total -= τ * c_j * slice_sum
     end
     return total
 end
+
+# Pair action of all present links between particles `p` and `q` under `(s_eval, U)` on `s_cfg`.
+@inline function pair_worldline_action(s_eval::System, U::AbstractInteraction, s_cfg::System, p::Int, q::Int)
+    total = 0.0
+    for j in 1:s_cfg.M
+        (link_present(s_cfg, p, j) && link_present(s_cfg, q, j)) || continue
+        p′, j′ = successor(s_cfg, p, j)
+        q′, _ = successor(s_cfg, q, j)
+        u = if is_anisotropic(U) && has_bead_terms(U)
+            g = bead_term_at(U, view(s_cfg.r, :, j, p), view(s_cfg.r, :, j, q), s_eval.L)
+            g′ = bead_term_at(U, view(s_cfg.r, :, j′, p′), view(s_cfg.r, :, j′, q′), s_eval.L)
+            if s_eval.action isa Chin && coupled_forces(s_eval.action, U)
+                c1, _ = slice_weights(s_eval.action, j)
+                c2, _ = slice_weights(s_eval.action, j + 1)
+                0.5 * (c1 * bead_pair_action(U, g, g, s_eval.τ) + c2 * bead_pair_action(U, g′, g′, s_eval.τ))
+            else
+                bead_pair_action(U, g, g′, s_eval.τ)
+            end
+        else
+            link = link_geometry(
+                U,
+                view(s_cfg.r, :, j, p), view(s_cfg.r, :, j′, p′),
+                view(s_cfg.r, :, j, q), view(s_cfg.r, :, j′, q′),
+                NoShift(), s_eval.L,
+            )
+            slice_pair_action_at(s_eval, U, link, s_eval.τ, j)
+        end
+        u == -Inf && return -Inf
+        total += u
+    end
+    return total
+end
+
+function cross_pair_action_sum_term(s_eval::System, U::AbstractInteraction, s_cfg::System)
+    interacting(U) || return 0.0
+    if has_bead_terms(U) && pair_action_linear_in_tau(U) && !pruned(s_cfg)
+        return bead_term_pair_action_sum(s_eval, U, s_cfg)
+    end
+    return fold_pairs_within(s_cfg, interaction_range(U), 0.0) do acc, p, q
+        u = pair_worldline_action(s_eval, U, s_cfg, p, q)
+        u == -Inf ? -Inf : acc + u
+    end
+end
+
+cross_pair_action_sum(s_eval::System, s_cfg::System) =
+    cross_pair_action_sum_term(s_eval, s_eval.interaction, s_cfg)
 
 function cached_weighted_force_sum(s::System)
     total = 0.0
@@ -2996,6 +3283,8 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
     n = nparticles(s_cfg)
     dim = s_eval.dim
     L = s_eval.L
+    rcut = pair_cutoff(s_eval.interaction)
+    rcut2 = isfinite(rcut) ? rcut * rcut : Inf
     @inbounds for p in 1:n # bounds: n <= capacity(s_cfg) == capacity(s_eval), j in 1:M, d in 1:dim
         present[p] = bead_present(s_cfg, p, j)
         for d in 1:dim
@@ -3009,16 +3298,36 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
             F[d, p] = g[d]
         end
     end
-    @inbounds for p in 1:(n - 1) # bounds: p < q <= n <= capacity(s_eval), x and F are dim × capacity(s_eval)
-        present[p] || continue
-        for q in (p + 1):n
-            present[q] || continue
-            Δv = Separation(view(x, :, p), view(x, :, q), L)
-            h = pair_gradient_vec(s_eval.interaction, Δv, squared_norm(Δv))
-            for d in 1:dim
-                f = gradient_component(h, Δv, d)
-                F[d, p] += f
-                F[d, q] -= f
+    if pruned(s_cfg) && isfinite(potential_range(s_eval.interaction))
+        fold_pairs_within(s_cfg, potential_range(s_eval.interaction), 0.0) do _, p, q
+            @inbounds if present[p] && present[q] # bounds: p < q <= n <= capacity(s_eval)
+                Δv = Separation(view(x, :, p), view(x, :, q), L)
+                rr = squared_norm(Δv)
+                if rr <= rcut2
+                    h = pair_gradient_vec(s_eval.interaction, Δv, rr)
+                    for d in 1:dim
+                        f = gradient_component(h, Δv, d)
+                        F[d, p] += f
+                        F[d, q] -= f
+                    end
+                end
+            end
+            0.0
+        end
+    else
+        @inbounds for p in 1:(n - 1) # bounds: p < q <= n <= capacity(s_eval), x and F are dim × capacity(s_eval)
+            present[p] || continue
+            for q in (p + 1):n
+                present[q] || continue
+                Δv = Separation(view(x, :, p), view(x, :, q), L)
+                rr = squared_norm(Δv)
+                rr > rcut2 && continue
+                h = pair_gradient_vec(s_eval.interaction, Δv, rr)
+                for d in 1:dim
+                    f = gradient_component(h, Δv, d)
+                    F[d, p] += f
+                    F[d, q] -= f
+                end
             end
         end
     end
@@ -3042,25 +3351,141 @@ function cross_weighted_force_sum(s_eval::System, s_cfg::System)
     return total
 end
 
+# Coupled-force contribution -Σ_j w_o(j) Σ_p |F_o|² + Σ_j w_s(j) Σ_p |F_s|² to `log_weight_ratio`:
+# - O(M) when V and U are unchanged (β or Chin.α ladder), or V == NoPotential and ∇U scales;
+# - O(N M) when U is unchanged and only V changes (potential-depth ladder), adding ∇V_o - ∇V_s
+#   to the cached total forces of `s`;
+# - cell-list / cutoff restricted fallback when U changes.
+function force_action_ratio(s::System, o::System)
+    if same_model(s.potential, o.potential) && same_model(s.interaction, o.interaction)
+        Δ = 0.0
+        for j in 1:s.M
+            dw = force_weight(o, j) - force_weight(s, j)
+            dw == 0.0 && continue
+            Δ -= dw * force_sum(s, j)
+        end
+        return Δ
+    end
+    if s.potential isa NoPotential && o.potential isa NoPotential
+        ok, α = force_gradient_scale(s.interaction, o.interaction)
+        if ok
+            Δ = 0.0
+            α2 = α * α
+            for j in 1:s.M
+                dw = α2 * force_weight(o, j) - force_weight(s, j)
+                dw == 0.0 && continue
+                Δ -= dw * force_sum(s, j)
+            end
+            return Δ
+        end
+    end
+    if same_model(s.interaction, o.interaction)
+        Δ = 0.0
+        n, dim = nparticles(s), s.dim
+        gs, go = s.work.gradient, o.work.gradient
+        fc = s.force_cache.forces
+        for j in 1:s.M
+            w_o, w_s = force_weight(o, j), force_weight(s, j)
+            (w_o == 0.0 && w_s == 0.0) && continue
+            sum_s = force_sum(s, j) # ensures s.force_cache.forces[:, j, 1:n] is current
+            sum_o = 0.0
+            if w_o != 0.0
+                @inbounds for p in 1:n # bounds: n <= capacity(s), fc is dim × M × capacity, gs/go have length dim
+                    bead_present(s, p, j) || continue
+                    x = view(s.r, :, j, p)
+                    potential_and_gradient!(gs, s.potential, x)
+                    potential_and_gradient!(go, o.potential, x)
+                    for d in 1:dim
+                        f = fc[d, j, p] + (go[d] - gs[d])
+                        sum_o += f * f
+                    end
+                end
+            end
+            Δ += w_s * sum_s - w_o * sum_o
+        end
+        return Δ
+    end
+    return -cross_weighted_force_sum(o, s) + cached_weighted_force_sum(s)
+end
+
+# Fused single cell-list traversal for u_o(X_s) - u_s(X_s) when both ranges are finite.
+function pair_action_diff_pruned(s::System, u_s::AbstractInteraction, o::System, u_o::AbstractInteraction)
+    rmax = max(interaction_range(u_s), interaction_range(u_o))
+    return fold_pairs_within(s, rmax, 0.0) do acc, p, q
+        u_new = pair_worldline_action(o, u_o, s, p, q)
+        u_new == -Inf && return -Inf
+        u_old = pair_worldline_action(s, u_s, s, p, q)
+        acc + (u_new - u_old)
+    end
+end
+
+# Single term contribution u_{o_k}(X_s) - u_{s_k}(X_s) inside an `InteractionSum` decomposition.
+function single_term_pair_ratio(s::System, t_s::AbstractInteraction, o::System, t_o::AbstractInteraction)
+    same_weights = (s.action isa Chin) == (o.action isa Chin)
+    if same_weights
+        ok, factor = pair_action_scale(t_s, s.τ, t_o, o.τ)
+        if ok
+            factor == 1.0 && return 0.0
+            return (factor - 1.0) * cross_pair_action_sum_term(s, t_s, s)
+        end
+    end
+    if t_s isa ScaledInteraction && t_s.scale == 0.0
+        t_o isa ScaledInteraction && t_o.scale == 0.0 && return 0.0
+        return cross_pair_action_sum_term(o, t_o, s)
+    end
+    if pruned(s) && isfinite(interaction_range(t_s)) && isfinite(interaction_range(t_o))
+        return pair_action_diff_pruned(s, t_s, o, t_o)
+    end
+    u_new = cross_pair_action_sum_term(o, t_o, s)
+    u_new == -Inf && return -Inf
+    return u_new - cross_pair_action_sum_term(s, t_s, s)
+end
+
+# Two-pass compile-time tuple recursion over `InteractionSum` terms: evaluate finite-range and
+# hard-core terms first so a hard-core `-Inf` rejects before evaluating expensive long-range terms.
+@inline is_short_or_core(t::AbstractInteraction) = isfinite(interaction_range(t)) || core_radius(t) > 0.0
+
+@inline sum_pair_ratio_pass(::System, ::System, ::Tuple{}, ::Tuple{}, ::Bool) = 0.0
+@inline function sum_pair_ratio_pass(s::System, o::System, ts::Tuple, to::Tuple, short_pass::Bool)
+    t_s, t_o = first(ts), first(to)
+    Δ1 = if is_short_or_core(t_o) == short_pass
+        single_term_pair_ratio(s, t_s, o, t_o)
+    else
+        0.0
+    end
+    Δ1 == -Inf && return -Inf
+    Δ_rest = sum_pair_ratio_pass(s, o, Base.tail(ts), Base.tail(to), short_pass)
+    Δ_rest == -Inf && return -Inf
+    return Δ1 + Δ_rest
+end
+
 # Pair-action contribution u_o(X_s) - u_s(X_s) of the configuration X of `s` to the swap log ratio
-# (`log_weight_ratio`). When both replicas wrap the same base interaction in `ScaledInteraction` at
-# the same τ, positive scales read it from the cached pair sum of `s` without evaluating `pair_action`,
-# a zero scale of `o` leaves -u_s(X_s), and a zero scale of `s` still checks the interacting rung `o`
-# for hard-core overlaps.
+# (`log_weight_ratio`). Exploits cached-sum scaling (shared-base `ScaledInteraction`, linear-in-τ
+# primitive/Ewald interactions, coupling ladders), term-by-term `InteractionSum` decomposition with
+# delayed long-range evaluation, and cell-list-restricted cross sums for finite-range tables.
 function pair_action_ratio(s::System, o::System)
     u_s, u_o = s.interaction, o.interaction
-    if u_s isa ScaledInteraction && u_o isa ScaledInteraction &&
-            s.τ == o.τ && u_s.interaction == u_o.interaction
-        α_s, α_o = u_s.scale, u_o.scale
-        if α_s == 0.0 && α_o == 0.0
-            return 0.0
-        elseif α_s > 0.0 && α_o > 0.0
-            return (α_o / α_s - 1.0) * cached_pair_action_sum(s)
-        elseif α_o == 0.0
-            return -cached_pair_action_sum(s)
-        else
-            return cross_pair_action_sum(o, s)
+    same_weights = (s.action isa Chin) == (o.action isa Chin)
+    if same_weights
+        ok, factor = pair_action_scale(u_s, s.τ, u_o, o.τ)
+        if ok
+            factor == 1.0 && return 0.0
+            return (factor - 1.0) * cached_pair_action_sum(s)
         end
+    end
+    if u_s isa ScaledInteraction && u_s.scale == 0.0
+        u_o isa ScaledInteraction && u_o.scale == 0.0 && return 0.0
+        return cross_pair_action_sum(o, s)
+    end
+    if u_s isa InteractionSum && u_o isa InteractionSum && length(u_s.terms) == length(u_o.terms)
+        Δ_short = sum_pair_ratio_pass(s, o, u_s.terms, u_o.terms, true)
+        Δ_short == -Inf && return -Inf
+        Δ_long = sum_pair_ratio_pass(s, o, u_s.terms, u_o.terms, false)
+        Δ_long == -Inf && return -Inf
+        return Δ_short + Δ_long
+    end
+    if !pair_cached(s) && pruned(s) && isfinite(interaction_range(u_o))
+        return pair_action_diff_pruned(s, u_s, o, u_o)
     end
     u = cross_pair_action_sum(o, s)
     u == -Inf && return -Inf
@@ -3089,8 +3514,8 @@ end
 
 # The ratio of `log_weight_ratio` from the caches, without the checks of its boundary, so that it runs inside device
 # kernels; `anneal!` and `Tempering` make those checks for every τ of their schedule before they call it. With
-# `include_norm = false` it leaves out the normalisation of the links. It fuses the kinetic and uncached pair-action
-# loops into one geometry pass per pair.
+# `include_norm = false` it leaves out the normalisation of the links. Linear-in-τ interactions reuse the cached
+# pair sum, and finite-range interactions restrict the sum through the cell list.
 function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
     τ_old = s.τ
     τ_new == τ_old && return 0.0
@@ -3113,36 +3538,43 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
         end
     end
     if interacting(s.interaction)
-        cached = pair_cached(s)
         U = s.interaction
-        for j in 1:M, p in 1:(n - 1)
-            link_present(s, p, j) || continue
-            p′, j′ = successor(s, p, j)
-            for q in (p + 1):n
-                link_present(s, q, j) || continue
-                q′, _ = successor(s, q, j)
-                u_new, u_old = if is_anisotropic(U) && has_bead_terms(U)
-                    g = bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
-                    g′ = bead_term_at(U, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
-                    (
-                        slice_bead_pair_action_at(s, g, g′, τ_new, j),
-                        cached ? s.pairs[q, p, j] : slice_bead_pair_action_at(s, g, g′, τ_old, j),
-                    )
-                else
-                    link = link_geometry(
-                        U,
-                        view(s.r, :, j, p), view(s.r, :, j′, p′),
-                        view(s.r, :, j, q), view(s.r, :, j′, q′),
-                        NoShift(), s.L,
-                    )
-                    (
-                        slice_pair_action_at(s, link, τ_new, j),
-                        cached ? s.pairs[q, p, j] : slice_pair_action_at(s, link, τ_old, j),
-                    )
+        if pair_action_linear_in_tau(U)
+            logw += (τ_new / τ_old - 1.0) * cached_pair_action_sum(s)
+        else
+            cached = pair_cached(s)
+            Δ_pair = fold_pairs_within(s, interaction_range(U), 0.0) do acc, p, q
+                s_pq = 0.0
+                for j in 1:M
+                    (link_present(s, p, j) && link_present(s, q, j)) || continue
+                    p′, j′ = successor(s, p, j)
+                    q′, _ = successor(s, q, j)
+                    u_new, u_old = if is_anisotropic(U) && has_bead_terms(U)
+                        g = bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
+                        g′ = bead_term_at(U, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+                        (
+                            slice_bead_pair_action_at(s, g, g′, τ_new, j),
+                            cached ? s.pairs[q, p, j] : slice_bead_pair_action_at(s, g, g′, τ_old, j),
+                        )
+                    else
+                        link = link_geometry(
+                            U,
+                            view(s.r, :, j, p), view(s.r, :, j′, p′),
+                            view(s.r, :, j, q), view(s.r, :, j′, q′),
+                            NoShift(), s.L,
+                        )
+                        (
+                            slice_pair_action_at(s, link, τ_new, j),
+                            cached ? s.pairs[q, p, j] : slice_pair_action_at(s, link, τ_old, j),
+                        )
+                    end
+                    u_new == -Inf && return -Inf
+                    s_pq += u_new - u_old
                 end
-                u_new == -Inf && return -Inf
-                logw += u_new - u_old
+                acc + s_pq
             end
+            Δ_pair == -Inf && return -Inf
+            logw += Δ_pair
         end
     end
     if coupled_forces(s)

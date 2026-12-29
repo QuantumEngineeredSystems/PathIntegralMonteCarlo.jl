@@ -676,6 +676,65 @@ end
 
 """
 Fold `f(acc, p, q)` over all unordered particle pairs `1 ≤ p < q ≤ nparticles(s)` whose
+worldlines may have a bead within torus distance `rmax` on any slice, stopping early if
+`acc == -Inf`. Uses the cell list when `pruned(s)` and `isfinite(rmax)` and the cost model
+chooses cells (sorted ascending so the fold order matches a scan), worldline-bound pruning
+otherwise when `pruned(s) && isfinite(rmax)`, and all pairs when unpruned or infinite range.
+"""
+@inline function fold_pairs_within(f::F, s::System, rmax::Float64, init) where {F}
+    acc = init
+    n = nparticles(s)
+    n <= 1 && return acc
+    if pruned(s) && isfinite(rmax)
+        jc = centre_slice(s)
+        near = s.work.near
+        rmax_pad = rmax * (1 + 1.0e-9)
+        if cells_active(s)
+            # bounds: p ∈ 1:n ≤ capacity, near[1:ncand] ⊆ 1:n under System shape invariant
+            @inbounds for p in 1:(n - 1)
+                centre = view(s.r, :, jc, p)
+                rp = s.radius[p]
+                R_pad = rmax_pad + rp
+                k = query_window(s, centre, R_pad, QueryKind.Pairs)
+                if k > 0
+                    ncand = collect_pairs_within_cells!(s, p, rmax, k)
+                    ncand > 1 && sort_labels!(near, ncand)
+                    for i in 1:ncand
+                        acc = f(acc, p, near[i])
+                        acc == -Inf && return -Inf
+                    end
+                else
+                    for q in (p + 1):n
+                        torus_distance(s, centre, view(s.r, :, jc, q)) <= R_pad + s.radius[q] || continue
+                        acc = f(acc, p, q)
+                        acc == -Inf && return -Inf
+                    end
+                end
+            end
+        else
+            # bounds: p, q ∈ 1:n ≤ capacity under System shape invariant
+            @inbounds for p in 1:(n - 1)
+                centre = view(s.r, :, jc, p)
+                R_pad = rmax_pad + s.radius[p]
+                for q in (p + 1):n
+                    torus_distance(s, centre, view(s.r, :, jc, q)) <= R_pad + s.radius[q] || continue
+                    acc = f(acc, p, q)
+                    acc == -Inf && return -Inf
+                end
+            end
+        end
+    else
+        # bounds: p, q ∈ 1:n ≤ capacity under System shape invariant
+        @inbounds for p in 1:(n - 1), q in (p + 1):n
+            acc = f(acc, p, q)
+            acc == -Inf && return -Inf
+        end
+    end
+    return acc
+end
+
+"""
+Fold `f(acc, p, q)` over all unordered particle pairs `1 ≤ p < q ≤ nparticles(s)` whose
 worldlines may interact, using the cell list when ready and `apart` pruning otherwise.
 """
 @inline function fold_interacting_pairs(f::F, s::System, init) where {F}

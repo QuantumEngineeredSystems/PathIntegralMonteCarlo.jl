@@ -21,7 +21,7 @@ const MOVE_CASES = (
     (OpenClose, :grand_canonical_N2_M10), (AdvanceRecede, :grand_canonical_N2_M10), (Swap, :grand_canonical_N2_M10),
     (Displace, :takahashi_lattice_N16_M25), (Reshape, :takahashi_lattice_N16_M25),
     (Displace, :takahashi_pair_N3_M8), (Reshape, :takahashi_pair_N3_M8), (OpenClose, :takahashi_grand_canonical_pair_N2_M8),
-    (Displace, :hardcore_N16_M20), (Displace, :inverse_square_N3_M8),
+    (Displace, :hardcore_N16_M20), (Displace, :inverse_square_N3_M8), (Wind, :lieb_liniger_wind_N4_M16),
 )
 
 # Moves / <move> / <workload>: 1000 attempts of one move alone, started in the sector where it

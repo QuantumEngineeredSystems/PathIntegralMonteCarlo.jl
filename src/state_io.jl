@@ -22,6 +22,7 @@ const MOVE_ADVANCERECEDE = UInt8(5)
 const MOVE_SWAP = UInt8(6)
 const MOVE_MULTITRY_DISPLACE = UInt8(7)
 const MOVE_EVENT_CHAIN_DISPLACE = UInt8(8)
+const MOVE_WIND = UInt8(9)
 
 const ACC_BINNING = UInt8(1)
 const ACC_RATIO = UInt8(2)
@@ -344,6 +345,19 @@ function read_move!(io::IO, m::Permute)
     read_stats!(io, m.stats)
     slices = Int(read_scalar(io, Int64))
     slices == m.slices || throw(ArgumentError("state Permute slices = $slices does not match move slices = $(m.slices)"))
+    return nothing
+end
+
+function write_move(io::IO, m::Wind)
+    write_scalar(io, MOVE_WIND)
+    write_stats(io, m.stats)
+    return nothing
+end
+
+function read_move!(io::IO, m::Wind)
+    tag = read_scalar(io, UInt8)
+    tag == MOVE_WIND || throw(ArgumentError("expected Wind move (tag $MOVE_WIND), got tag $tag"))
+    read_stats!(io, m.stats)
     return nothing
 end
 

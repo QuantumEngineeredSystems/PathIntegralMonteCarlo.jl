@@ -237,6 +237,7 @@ function copy_move!(dst::Reshape, src::Reshape)
     return dst
 end
 copy_move!(dst::Permute, src::Permute) = (copyto!(dst.stats.counts, src.stats.counts); dst)
+copy_move!(dst::Wind, src::Wind) = (copyto!(dst.stats.counts, src.stats.counts); dst)
 function copy_move!(dst::OpenClose, src::OpenClose)
     copyto!(dst.weights, src.weights)
     copyto!(dst.ledger.tallies, src.ledger.tallies)
@@ -251,7 +252,7 @@ copy_move!(dst::Swap, src::Swap) = (copyto!(dst.stats.counts, src.stats.counts);
 
 is_batchable_move(m) =
     m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa Permute ||
-    m isa OpenClose || m isa AdvanceRecede || m isa Swap
+    m isa Wind || m isa OpenClose || m isa AdvanceRecede || m isa Swap
 
 """
     kernel_observable(o) -> Bool
@@ -369,7 +370,7 @@ has_chain_copies(observables::Tuple) = any(o -> o isa ChainCopies, observables)
 # (`kernel_observable`).
 function check_batchable(r::Replicas)
     all(is_batchable_move, first(r.moves)) ||
-        throw(ArgumentError("a batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -594,6 +595,9 @@ batched(m::Reshape, layout::ChainLayout, R::Int) =
 
 batched(m::Permute, layout::ChainLayout, R::Int) = Permute(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
 @inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
+
+batched(m::Wind, layout::ChainLayout, R::Int) = Wind(m.weight, batched(m.stats, layout, R))
+@inline chain_move(m::Wind, layout::ChainLayout, c::Int) = Wind(m.weight, chain_view(m.stats, layout, c))
 
 function batched(l::SectorLedger, layout::ChainLayout, R::Int)
     return SectorLedger(

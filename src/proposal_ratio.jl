@@ -69,6 +69,9 @@ function log_proposal_ratio(::Permute, s::System, plan::Plan{ExchangeData})
         staged_log_kinetic(s, w.bridge_a, m) - staged_log_kinetic(s, w.bridge_b, m)
 end
 
+# A collective winding shear is a volume-preserving involution with uniform (axis, direction) choice.
+log_proposal_ratio(::Wind, ::System, ::Plan{WindData}) = 0.0
+
 function log_proposal_ratio(::Swap, s::System, plan::Plan{SwapData})
     (; d, j, m, log_partners) = plan.data
     return log_partners + stored_log_kinetic(s, d, j, m) - staged_log_kinetic(s, s.work.bridge_a, m)
