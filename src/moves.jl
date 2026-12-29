@@ -103,6 +103,12 @@ end
 
 window_full(c::MoveStats) = @inbounds(c.counts[WINDOW_ATTEMPTED]) >= TUNE_EVERY   # bounds: see record!
 
+# The stream of the choices that do not depend on the configuration (which particle, slice and
+# window a move takes): the one that all chains of a batch follow while the particle number is
+# fixed, so that their lanes run the same move on the same indices, and the chain's own when
+# the range of the particle index differs between chains.
+@inline choice_stream(s) = fixed_particle_number(s) ? s.choices : s.rng
+
 """
     metropolis(rng, logratio) -> Bool
 
@@ -922,7 +928,7 @@ end
 function attempt!(move::Displace, s::System)
     nparticles(s) >= 1 || return false   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
-    p = rand(fixed_particle_number(s) ? s.choices : s.rng, 1:nparticles(s))
+    p = rand(choice_stream(s), 1:nparticles(s))
     ncycle = collect_cycle!(w, s, p, true)
     for d in 1:s.dim
         w.shift[d] = move.step[] * (2 * uniform(rng) - 1)
@@ -1267,7 +1273,7 @@ end
 function attempt!(move::MultiTryDisplace, s::System)
     nparticles(s) >= 1 || return false
     rng, w = s.rng, s.work
-    p = rand(fixed_particle_number(s) ? s.choices : s.rng, 1:nparticles(s))
+    p = rand(choice_stream(s), 1:nparticles(s))
     ncycle = collect_cycle!(w, s, p, true)
     step = move.step[]
     K = move.trials
@@ -1385,7 +1391,7 @@ end
 function attempt!(move::Reshape, s::System)
     nparticles(s) >= 1 || return false   # an empty grand-canonical system has nothing to reshape
     rng, w = s.rng, s.work
-    choice_rng = fixed_particle_number(s) ? s.choices : s.rng
+    choice_rng = choice_stream(s)
     m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
     p0 = rand(choice_rng, 1:nparticles(s))
     j0 = rand(choice_rng, 1:s.M)
@@ -1478,7 +1484,7 @@ function attempt!(move::Permute, s::System)
     nparticles(s) >= 2 || return false
     rng, w = s.rng, s.work
     m = clamp(move.slices, 2, s.M - 1)
-    choice_rng = fixed_particle_number(s) ? s.choices : s.rng
+    choice_rng = choice_stream(s)
     n1 = rand(choice_rng, 1:nparticles(s))
     j0 = rand(choice_rng, 1:s.M)
     jm = j0 + m

@@ -204,7 +204,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
     lr = 0.0
     δ = 0.0
     if lane == 1
-        p = rand(PathIntegralMonteCarlo.fixed_particle_number(s) ? s.choices : s.rng, 1:N)
+        p = rand(PathIntegralMonteCarlo.choice_stream(s), 1:N)
         ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, p, true)
         for d in 1:s.dim
             # bounds: d ∈ 1:s.dim on w.shift
@@ -455,7 +455,7 @@ function attempt_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch{W}) wher
     ok = 0
     lr = 0.0
     if lane == 1
-        choice_rng = PathIntegralMonteCarlo.fixed_particle_number(s) ? s.choices : s.rng
+        choice_rng = PathIntegralMonteCarlo.choice_stream(s)
         m = rand(choice_rng, 2:clamp(move.slices[], 2, s.M - 1))
         p0 = rand(choice_rng, 1:N)
         j0 = rand(choice_rng, 1:s.M)
@@ -506,8 +506,9 @@ function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W
     n1 = 0
     j0 = 0
     if lane == 1
-        n1 = rand(s.choices, 1:N)
-        j0 = rand(s.choices, 1:s.M)
+        choice_rng = PathIntegralMonteCarlo.choice_stream(s)
+        n1 = rand(choice_rng, 1:N)
+        j0 = rand(choice_rng, 1:s.M)
     end
     n1, j0 = lane_broadcast(wg, (n1, j0))
     jm = j0 + m
@@ -1262,7 +1263,7 @@ function attempt_wg!(move::MultiTryDisplace, s, tune::Bool, wg::WorkgroupScratch
 
     ncycle = 0
     if lane == 1
-        p = rand(PathIntegralMonteCarlo.fixed_particle_number(s) ? s.choices : s.rng, 1:N)
+        p = rand(PathIntegralMonteCarlo.choice_stream(s), 1:N)
         ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, p, true)
     end
     ncycle = lane_broadcast(wg, ncycle)
