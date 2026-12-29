@@ -35,20 +35,51 @@ concurrency:
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
 jobs:
+  # Two shards (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md):
+  # each walks every other workload and system of the cover and makes the other calls, so that
+  # the two record every signature of test/trim/public_calls.jl between them.
   trimtrace:
-    name: Public API under --trim=safe
+    name: Public API under --trim=safe ${{ matrix.shard }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PIMC_SHARD: ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: "1.13"
-      - uses: julia-actions/cache@v3
+      - uses: actions/cache/restore@v6
+        id: depot
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-TrimTrace-generic-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-TrimTrace-generic-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
+            depot-TrimTrace-generic-${{ runner.os }}-${{ runner.arch }}-
       - name: Record the public calls and check them with --trim=safe
         run: make trim
+      - uses: actions/cache/save@v6
+        # a failed run does not save: its depot may hold the images that made it fail
+        if: ${{ success() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}
       # the recorded signatures, the generated entry points and the compiler log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: trimtrace
+          name: trimtrace-${{ strategy.job-index }}
           path: build/trimtrace

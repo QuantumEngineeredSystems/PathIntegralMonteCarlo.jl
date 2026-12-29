@@ -1,5 +1,5 @@
 # MultiTryDisplace construction, state_io round-trip, and exact finite-M stationarity
-# on HostLoop. (Workgroup-per-chain GPU parity is in test/gpu/worm_warp_multitry.jl.)
+# on HostLoop. (Workgroup-per-chain GPU parity is in test/gpu/multitry_agreement.jl.)
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))

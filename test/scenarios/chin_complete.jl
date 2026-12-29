@@ -50,7 +50,7 @@ end
     @test !agrees(estimate(G), exact_pair_r2(β, M, 2; κ = 0.0, bosons = true))
     @test agrees(estimate(R), exact_rot)
     # PairCorrelation weighs the slices of each parity by c_j; the workgroup kernel is held to
-    # this host estimator bin by bin in test/gpu/centroid_virial_and_gr.jl
+    # this host estimator bin by bin in test/gpu/pair_correlation_fourth_order.jl
     axis_g, mean_g, err_g = distribution(gr)
     exact_g = chin_pair_correlation_2d(axis_g, 6.0 / 30, 40.0, β, M, α; κ = 0.0, bosons = true)
     pulls_g = [(mean_g[i] - exact_g[i]) / err_g[i] for i in eachindex(axis_g) if axis_g[i] < 4.0 && err_g[i] > 0]

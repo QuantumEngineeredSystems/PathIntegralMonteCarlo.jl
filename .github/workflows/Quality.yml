@@ -31,6 +31,7 @@ jobs:
   # The gates are the files in test/quality/; the Makefile lists them and holds the commands.
   list:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     outputs:
       quality: ${{ steps.list.outputs.quality }}
     steps:
@@ -38,35 +39,92 @@ jobs:
       - id: list
         run: make --no-print-directory gates >> "$GITHUB_OUTPUT"
   quality:
-    name: ${{ matrix.check }}
+    name: ${{ matrix.check }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
     needs: list
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       # Portable x86_64 target so pkgimages cached across Intel/AMD ubuntu-latest runners
       # load without recompiling dependencies.
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
+      PIMC_SHARD: ${{ matrix.shard }}
     strategy:
       fail-fast: false
       matrix:
         check: ${{ fromJSON(needs.list.outputs.quality) }}
+        # the allocation gate compiles every move and observable of every workload, about
+        # 15 minutes in one job; three jobs take a third of the workloads each. The inference
+        # gate analyses every workload on two executors, about 9 minutes; two jobs take half each
+        exclude:
+          - check: allocations
+          - check: inference
+        include:
+          - {check: allocations, shard: 1/3}
+          - {check: allocations, shard: 2/3}
+          - {check: allocations, shard: 3/3}
+          - {check: inference, shard: 1/2}
+          - {check: inference, shard: 2/2}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
-      - uses: julia-actions/cache@v3
+      # One cache for every check: they share the test/quality environment. Every check
+      # precompiles the whole environment, so that the cache, which the check that finishes first
+      # saves, holds what every check loads.
+      - uses: actions/cache/restore@v6
+        id: depot
         with:
-          cache-name: julia-cache-portable;workflow=${{ github.workflow }};job=${{ github.job }}
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-
       - run: make deps
+      - run: julia --project=test/quality -e 'using Pkg; Pkg.precompile()'
       - run: make quality/${{ matrix.check }}
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}
   golden-arm64:
     name: golden (arm64)
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
-      - uses: julia-actions/cache@v3
+      - uses: actions/cache/restore@v6
+        id: depot
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/quality/Project.toml') }}-
+            depot-Quality-${{ runner.os }}-${{ runner.arch }}-
       - run: make deps
       - run: make quality/golden
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/artifacts
+            ~/.julia/packages
+            ~/.julia/compiled
+            ~/.julia/scratchspaces
+          key: ${{ steps.depot.outputs.cache-primary-key }}
