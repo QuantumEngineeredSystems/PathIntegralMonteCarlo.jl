@@ -55,43 +55,60 @@ properties with `ndims(b)`, [`box_length`](@ref PathIntegralMonteCarlo.box_lengt
 [`is_cubic`](@ref PathIntegralMonteCarlo.is_cubic), and
 [`volume`](@ref PathIntegralMonteCarlo.volume).
 """
+struct ScaledBox end
+
 struct Box
     dim::Int
     length::NTuple{3, Float64}   # period per axis; Inf on open axes and beyond dim
     fold::NTuple{3, Float64}     # period on periodic axes, 0.0 on open axes and beyond dim
     inverse::NTuple{3, Float64}  # inv(length) on periodic axes, 0.0 on open axes and beyond dim
+
+    function Box(axis::AbstractBoundary; dim::Integer = 1)
+        1 <= dim <= 3 || throw(ArgumentError("Box dimension must be in 1:3, got $dim"))
+        d = Int(dim)
+        L = boundary_length(axis)
+        f = boundary_fold(axis)
+        invL = boundary_inverse(axis)
+        return new(
+            d,
+            (L, d >= 2 ? L : Inf, d == 3 ? L : Inf),
+            (f, d >= 2 ? f : 0.0, d == 3 ? f : 0.0),
+            (invL, d >= 2 ? invL : 0.0, d == 3 ? invL : 0.0),
+        )
+    end
+
+    function Box(a1::AbstractBoundary, a2::AbstractBoundary)
+        return new(
+            2,
+            (boundary_length(a1), boundary_length(a2), Inf),
+            (boundary_fold(a1), boundary_fold(a2), 0.0),
+            (boundary_inverse(a1), boundary_inverse(a2), 0.0),
+        )
+    end
+
+    function Box(a1::AbstractBoundary, a2::AbstractBoundary, a3::AbstractBoundary)
+        return new(
+            3,
+            (boundary_length(a1), boundary_length(a2), boundary_length(a3)),
+            (boundary_fold(a1), boundary_fold(a2), boundary_fold(a3)),
+            (boundary_inverse(a1), boundary_inverse(a2), boundary_inverse(a3)),
+        )
+    end
+
+    function Box(::ScaledBox, b::Box, s::Float64)
+        0.0 < s < Inf || throw(ArgumentError("box scale factor must be positive and finite, got $s"))
+        l1, f1, i1 = scaled_axis_terms(b.length[1], s)
+        l2, f2, i2 = b.dim >= 2 ? scaled_axis_terms(b.length[2], s) : (Inf, 0.0, 0.0)
+        l3, f3, i3 = b.dim == 3 ? scaled_axis_terms(b.length[3], s) : (Inf, 0.0, 0.0)
+        return new(b.dim, (l1, l2, l3), (f1, f2, f3), (i1, i2, i3))
+    end
 end
 
-function Box(axis::AbstractBoundary; dim::Integer = 1)
-    d = Int(dim)
-    1 <= d <= 3 || throw(ArgumentError("Box dimension must be in 1:3, got $dim"))
-    L = boundary_length(axis)
-    f = boundary_fold(axis)
-    invL = boundary_inverse(axis)
-    return Box(
-        d,
-        (L, d >= 2 ? L : Inf, d == 3 ? L : Inf),
-        (f, d >= 2 ? f : 0.0, d == 3 ? f : 0.0),
-        (invL, d >= 2 ? invL : 0.0, d == 3 ? invL : 0.0),
-    )
-end
-
-function Box(a1::AbstractBoundary, a2::AbstractBoundary)
-    return Box(
-        2,
-        (boundary_length(a1), boundary_length(a2), Inf),
-        (boundary_fold(a1), boundary_fold(a2), 0.0),
-        (boundary_inverse(a1), boundary_inverse(a2), 0.0),
-    )
-end
-
-function Box(a1::AbstractBoundary, a2::AbstractBoundary, a3::AbstractBoundary)
-    return Box(
-        3,
-        (boundary_length(a1), boundary_length(a2), boundary_length(a3)),
-        (boundary_fold(a1), boundary_fold(a2), boundary_fold(a3)),
-        (boundary_inverse(a1), boundary_inverse(a2), boundary_inverse(a3)),
-    )
+@inline function scaled_axis_terms(L::Float64, s::Float64)
+    isfinite(L) || return (Inf, 0.0, 0.0)
+    Ls = s * L
+    0.0 < Ls < Inf || throw(ArgumentError("scaled Periodic length must be positive and finite, got $Ls"))
+    return (Ls, Ls, inv(Ls))
 end
 
 Base.ndims(b::Box) = b.dim
@@ -118,8 +135,8 @@ Period of [`Box`](@ref) `b` along axis `d` (`1 <= d <= ndims(b)`), or `Inf` when
 [`Open`](@ref). Throws an `ArgumentError` if `d` is out of range.
 """
 function box_length(b::Box, d::Integer)
+    1 <= d <= b.dim || throw(ArgumentError("axis $d out of range 1:$(b.dim)"))
     di = Int(d)
-    1 <= di <= b.dim || throw(ArgumentError("axis $d out of range 1:$(b.dim)"))
     return @inbounds b.length[di] # bounds: 1 <= di <= b.dim <= 3 checked above
 end
 
@@ -130,8 +147,8 @@ Whether axis `d` (`1 <= d <= ndims(b)`) of [`Box`](@ref) `b` has [`Periodic`](@r
 conditions. Throws an `ArgumentError` if `d` is out of range.
 """
 function is_periodic(b::Box, d::Integer)
+    1 <= d <= b.dim || throw(ArgumentError("axis $d out of range 1:$(b.dim)"))
     di = Int(d)
-    1 <= di <= b.dim || throw(ArgumentError("axis $d out of range 1:$(b.dim)"))
     return isfinite(@inbounds b.length[di]) # bounds: 1 <= di <= b.dim <= 3 checked above
 end
 
@@ -185,18 +202,7 @@ end
 end
 
 # Scale every periodic axis of `b` by `s > 0`, leaving open axes open.
-@inline function scale_box(b::Box, s::Float64)
-    l1 = isfinite(b.length[1]) ? s * b.length[1] : Inf
-    l2 = (b.dim >= 2 && isfinite(b.length[2])) ? s * b.length[2] : Inf
-    l3 = (b.dim == 3 && isfinite(b.length[3])) ? s * b.length[3] : Inf
-    f1 = isfinite(l1) ? l1 : 0.0
-    f2 = isfinite(l2) ? l2 : 0.0
-    f3 = isfinite(l3) ? l3 : 0.0
-    i1 = isfinite(l1) ? inv(l1) : 0.0
-    i2 = isfinite(l2) ? inv(l2) : 0.0
-    i3 = isfinite(l3) ? inv(l3) : 0.0
-    return Box(b.dim, (l1, l2, l3), (f1, f2, f3), (i1, i2, i3))
-end
+@inline scale_box(b::Box, s::Float64) = Box(ScaledBox(), b, s)
 
 # The common axis of four vectors, which the loops over them index: their axes are compared pairwise.
 # `eachindex` of four arrays builds its mismatch message from a splatted tuple, which a trimmed binary
@@ -284,8 +290,7 @@ struct Separation{A <: AbstractVector{Float64}, B <: AbstractVector{Float64}} <:
     z::Float64
 end
 Base.@propagate_inbounds function Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(a) == axes(b) || throw(DimensionMismatch("the two vectors must share their axes")))
-    @boundscheck (length(a) == cell.dim || throw(DimensionMismatch("vector length does not match box dimension")))
+    @boundscheck (axes(a) == axes(b) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)")))
     n = cell.dim
     x = min_image_axis(a[1] - b[1], cell.fold[1], cell.inverse[1])
     y = n >= 2 ? min_image_axis(a[2] - b[2], cell.fold[2], cell.inverse[2]) : 0.0
@@ -315,10 +320,9 @@ end
 
 """Squared minimum-image distance |x - y|² between two points in `cell`."""
 Base.@propagate_inbounds @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(x) == axes(y) || throw(DimensionMismatch("the two vectors must share their axes")))
-    @boundscheck (length(x) == cell.dim || throw(DimensionMismatch("vector length does not match box dimension")))
+    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)")))
     dim = cell.dim
-    @inbounds begin # bounds: axes match and length == dim <= 3 checked above (or caller invariant)
+    @inbounds begin # bounds: axes match 1:dim <= 3 checked above (or caller invariant)
         dx = min_image_axis(x[1] - y[1], cell.fold[1], cell.inverse[1])
         rr = dx * dx
         if dim >= 2
@@ -349,26 +353,26 @@ Base.@propagate_inbounds function slice_squared_distances!(
     @boundscheck checkbounds(a, 1:dim)
     @boundscheck checkbounds(r, 1:dim, j, 1:n)
     fx, fy, fz = cell.fold
-    ix, iy, iz = cell.inverse
+    invx, invy, invz = cell.inverse
     if dim == 3
         ax, ay, az = @inbounds a[1], a[2], a[3] # bounds: checked above
         @inbounds for q in 1:n # bounds: checked above
-            dx = min_image_axis(ax - r[1, j, q], fx, ix)
-            dy = min_image_axis(ay - r[2, j, q], fy, iy)
-            dz = min_image_axis(az - r[3, j, q], fz, iz)
+            dx = min_image_axis(ax - r[1, j, q], fx, invx)
+            dy = min_image_axis(ay - r[2, j, q], fy, invy)
+            dz = min_image_axis(az - r[3, j, q], fz, invz)
             out[q] = (dx * dx + dy * dy) + dz * dz
         end
     elseif dim == 2
         ax, ay = @inbounds a[1], a[2] # bounds: checked above
         @inbounds for q in 1:n # bounds: checked above
-            dx = min_image_axis(ax - r[1, j, q], fx, ix)
-            dy = min_image_axis(ay - r[2, j, q], fy, iy)
+            dx = min_image_axis(ax - r[1, j, q], fx, invx)
+            dy = min_image_axis(ay - r[2, j, q], fy, invy)
             out[q] = dx * dx + dy * dy
         end
     else
         ax = @inbounds a[1] # bounds: checked above
         @inbounds for q in 1:n # bounds: checked above
-            dx = min_image_axis(ax - r[1, j, q], fx, ix)
+            dx = min_image_axis(ax - r[1, j, q], fx, invx)
             out[q] = dx * dx
         end
     end
@@ -386,26 +390,26 @@ function matrix_squared_distances!(
     checkbounds(out, 1:n)
     checkbounds(x, 1:dim, 1:n)
     fx, fy, fz = cell.fold
-    ix, iy, iz = cell.inverse
+    invx, invy, invz = cell.inverse
     if dim == 3
         px, py, pz = @inbounds x[1, p], x[2, p], x[3, p] # bounds: checked above
         @inbounds for q in (p + 1):n # bounds: checked above
-            dx = min_image_axis(px - x[1, q], fx, ix)
-            dy = min_image_axis(py - x[2, q], fy, iy)
-            dz = min_image_axis(pz - x[3, q], fz, iz)
+            dx = min_image_axis(px - x[1, q], fx, invx)
+            dy = min_image_axis(py - x[2, q], fy, invy)
+            dz = min_image_axis(pz - x[3, q], fz, invz)
             out[q] = (dx * dx + dy * dy) + dz * dz
         end
     elseif dim == 2
         px, py = @inbounds x[1, p], x[2, p] # bounds: checked above
         @inbounds for q in (p + 1):n # bounds: checked above
-            dx = min_image_axis(px - x[1, q], fx, ix)
-            dy = min_image_axis(py - x[2, q], fy, iy)
+            dx = min_image_axis(px - x[1, q], fx, invx)
+            dy = min_image_axis(py - x[2, q], fy, invy)
             out[q] = dx * dx + dy * dy
         end
     else
         px = @inbounds x[1, p] # bounds: checked above
         @inbounds for q in (p + 1):n # bounds: checked above
-            dx = min_image_axis(px - x[1, q], fx, ix)
+            dx = min_image_axis(px - x[1, q], fx, invx)
             out[q] = dx * dx
         end
     end
@@ -467,13 +471,18 @@ function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMa
     for d in 1:dim
         L = @inbounds cell.length[d] # bounds: 1 <= d <= dim <= 3
         if !isfinite(L)
-            s1 = s2 = 0.0
+            n <= 1 && continue
+            s1 = 0.0
             @inbounds for p in 1:n # bounds: checked above
-                xp = x[d, p]
-                s1 += xp
-                s2 += xp * xp
+                s1 += x[d, p]
             end
-            total += n * s2 - s1 * s1
+            μ = s1 / n
+            c2 = 0.0
+            @inbounds for p in 1:n # bounds: checked above
+                dx = x[d, p] - μ
+                c2 += dx * dx
+            end
+            total += n * c2
             continue
         end
         invL, halfL = @inbounds(cell.inverse[d]), L / 2 # bounds: 1 <= d <= dim <= 3
@@ -526,23 +535,23 @@ function worldline_squared_distances!(
     checkbounds(a, 1:dim, 1:M, ca)
     checkbounds(b, 1:dim, 1:M, cb)
     fx, fy, fz = cell.fold
-    ix, iy, iz = cell.inverse
+    invx, invy, invz = cell.inverse
     if dim == 3
         @inbounds for j in 1:M # bounds: checked above
-            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, ix)
-            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, iy)
-            dz = min_image_axis(a[3, j, ca] - b[3, j, cb], fz, iz)
+            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, invx)
+            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, invy)
+            dz = min_image_axis(a[3, j, ca] - b[3, j, cb], fz, invz)
             out[j] = (dx * dx + dy * dy) + dz * dz
         end
     elseif dim == 2
         @inbounds for j in 1:M # bounds: checked above
-            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, ix)
-            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, iy)
+            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, invx)
+            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, invy)
             out[j] = dx * dx + dy * dy
         end
     else
         @inbounds for j in 1:M # bounds: checked above
-            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, ix)
+            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, invx)
             out[j] = dx * dx
         end
     end
@@ -566,12 +575,12 @@ function worldline_separations!(
     checkbounds(a, 1:dim, 1:M, ca)
     checkbounds(b, 1:dim, 1:M, cb)
     fx, fy, fz = cell.fold
-    ix, iy, iz = cell.inverse
+    invx, invy, invz = cell.inverse
     if dim == 3
         @inbounds for j in 1:M # bounds: checked above
-            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, ix)
-            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, iy)
-            dz = min_image_axis(a[3, j, ca] - b[3, j, cb], fz, iz)
+            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, invx)
+            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, invy)
+            dz = min_image_axis(a[3, j, ca] - b[3, j, cb], fz, invz)
             sx[j] = dx
             sy[j] = dy
             sz[j] = dz
@@ -579,15 +588,15 @@ function worldline_separations!(
         end
     elseif dim == 2
         @inbounds for j in 1:M # bounds: checked above
-            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, ix)
-            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, iy)
+            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, invx)
+            dy = min_image_axis(a[2, j, ca] - b[2, j, cb], fy, invy)
             sx[j] = dx
             sy[j] = dy
             rr[j] = dx * dx + dy * dy
         end
     else
         @inbounds for j in 1:M # bounds: checked above
-            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, ix)
+            dx = min_image_axis(a[1, j, ca] - b[1, j, cb], fx, invx)
             sx[j] = dx
             rr[j] = dx * dx
         end
@@ -613,19 +622,19 @@ function slice_pair_link_geometry!(
     checkbounds(a′, 1:dim)
     checkbounds(r, 1:dim, j:(j + 1), 1:n)
     fx, fy, fz = cell.fold
-    ix, iy, iz = cell.inverse
+    invx, invy, invz = cell.inverse
     hx, hy, hz = cell.length[1] / 2, cell.length[2] / 2, cell.length[3] / 2
     j′ = j + 1
     if dim == 3
         ax, ay, az = @inbounds a[1], a[2], a[3] # bounds: checked above
         a′x, a′y, a′z = @inbounds a′[1], a′[2], a′[3]
         @inbounds for q in 1:n # bounds: checked above
-            rx = min_image_axis(ax - r[1, j, q], fx, ix)
-            ry = min_image_axis(ay - r[2, j, q], fy, iy)
-            rz = min_image_axis(az - r[3, j, q], fz, iz)
-            r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
-            r′y = min_image_axis(a′y - r[2, j′, q], fy, iy)
-            r′z = min_image_axis(a′z - r[3, j′, q], fz, iz)
+            rx = min_image_axis(ax - r[1, j, q], fx, invx)
+            ry = min_image_axis(ay - r[2, j, q], fy, invy)
+            rz = min_image_axis(az - r[3, j, q], fz, invz)
+            r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
+            r′y = min_image_axis(a′y - r[2, j′, q], fy, invy)
+            r′z = min_image_axis(a′z - r[3, j′, q], fz, invz)
             Δx = r′x - rx
             Δy = r′y - ry
             Δz = r′z - rz
@@ -640,10 +649,10 @@ function slice_pair_link_geometry!(
         ax, ay = @inbounds a[1], a[2] # bounds: checked above
         a′x, a′y = @inbounds a′[1], a′[2]
         @inbounds for q in 1:n # bounds: checked above
-            rx = min_image_axis(ax - r[1, j, q], fx, ix)
-            ry = min_image_axis(ay - r[2, j, q], fy, iy)
-            r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
-            r′y = min_image_axis(a′y - r[2, j′, q], fy, iy)
+            rx = min_image_axis(ax - r[1, j, q], fx, invx)
+            ry = min_image_axis(ay - r[2, j, q], fy, invy)
+            r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
+            r′y = min_image_axis(a′y - r[2, j′, q], fy, invy)
             Δx = r′x - rx
             Δy = r′y - ry
             Δx = ifelse(abs(Δx) > hx, Δx - copysign(fx, Δx), Δx)
@@ -656,8 +665,8 @@ function slice_pair_link_geometry!(
         ax = @inbounds a[1] # bounds: checked above
         a′x = @inbounds a′[1]
         @inbounds for q in 1:n # bounds: checked above
-            rx = min_image_axis(ax - r[1, j, q], fx, ix)
-            r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
+            rx = min_image_axis(ax - r[1, j, q], fx, invx)
+            r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
             Δx = r′x - rx
             Δx = ifelse(abs(Δx) > hx, Δx - copysign(fx, Δx), Δx)
             rr[q] = rx * rx
@@ -690,7 +699,7 @@ Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         checkbounds(r, 1:dim, j:(j + 1), near[k])
     end
     fx, fy, fz = cell.fold
-    ix, iy, iz = cell.inverse
+    invx, invy, invz = cell.inverse
     hx, hy, hz = cell.length[1] / 2, cell.length[2] / 2, cell.length[3] / 2
     j′ = j + 1
     if dim == 3
@@ -699,12 +708,12 @@ Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         if exact
             @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
-                rx = min_image_axis(ax - r[1, j, q], fx, ix)
-                ry = min_image_axis(ay - r[2, j, q], fy, iy)
-                rz = min_image_axis(az - r[3, j, q], fz, iz)
-                r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
-                r′y = min_image_axis(a′y - r[2, j′, q], fy, iy)
-                r′z = min_image_axis(a′z - r[3, j′, q], fz, iz)
+                rx = min_image_axis(ax - r[1, j, q], fx, invx)
+                ry = min_image_axis(ay - r[2, j, q], fy, invy)
+                rz = min_image_axis(az - r[3, j, q], fz, invz)
+                r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
+                r′y = min_image_axis(a′y - r[2, j′, q], fy, invy)
+                r′z = min_image_axis(a′z - r[3, j′, q], fz, invz)
                 Δx = r′x - rx
                 Δy = r′y - ry
                 Δz = r′z - rz
@@ -715,12 +724,12 @@ Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         else
             @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
-                rx = min_image_axis(ax - r[1, j, q], fx, ix)
-                ry = min_image_axis(ay - r[2, j, q], fy, iy)
-                rz = min_image_axis(az - r[3, j, q], fz, iz)
-                r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
-                r′y = min_image_axis(a′y - r[2, j′, q], fy, iy)
-                r′z = min_image_axis(a′z - r[3, j′, q], fz, iz)
+                rx = min_image_axis(ax - r[1, j, q], fx, invx)
+                ry = min_image_axis(ay - r[2, j, q], fy, invy)
+                rz = min_image_axis(az - r[3, j, q], fz, invz)
+                r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
+                r′y = min_image_axis(a′y - r[2, j′, q], fy, invy)
+                r′z = min_image_axis(a′z - r[3, j′, q], fz, invz)
                 Δx = r′x - rx
                 Δy = r′y - ry
                 Δz = r′z - rz
@@ -738,10 +747,10 @@ Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         if exact
             @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
-                rx = min_image_axis(ax - r[1, j, q], fx, ix)
-                ry = min_image_axis(ay - r[2, j, q], fy, iy)
-                r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
-                r′y = min_image_axis(a′y - r[2, j′, q], fy, iy)
+                rx = min_image_axis(ax - r[1, j, q], fx, invx)
+                ry = min_image_axis(ay - r[2, j, q], fy, invy)
+                r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
+                r′y = min_image_axis(a′y - r[2, j′, q], fy, invy)
                 Δx = r′x - rx
                 Δy = r′y - ry
                 rr[k] = rx * rx + ry * ry
@@ -751,10 +760,10 @@ Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         else
             @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
-                rx = min_image_axis(ax - r[1, j, q], fx, ix)
-                ry = min_image_axis(ay - r[2, j, q], fy, iy)
-                r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
-                r′y = min_image_axis(a′y - r[2, j′, q], fy, iy)
+                rx = min_image_axis(ax - r[1, j, q], fx, invx)
+                ry = min_image_axis(ay - r[2, j, q], fy, invy)
+                r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
+                r′y = min_image_axis(a′y - r[2, j′, q], fy, invy)
                 Δx = r′x - rx
                 Δy = r′y - ry
                 Δx = ifelse(abs(Δx) > hx, Δx - copysign(fx, Δx), Δx)
@@ -770,8 +779,8 @@ Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         if exact
             @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
-                rx = min_image_axis(ax - r[1, j, q], fx, ix)
-                r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
+                rx = min_image_axis(ax - r[1, j, q], fx, invx)
+                r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
                 Δx = r′x - rx
                 rr[k] = rx * rx
                 rr′[k] = r′x * r′x
@@ -780,8 +789,8 @@ Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         else
             @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
-                rx = min_image_axis(ax - r[1, j, q], fx, ix)
-                r′x = min_image_axis(a′x - r[1, j′, q], fx, ix)
+                rx = min_image_axis(ax - r[1, j, q], fx, invx)
+                r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
                 Δx = r′x - rx
                 Δx = ifelse(abs(Δx) > hx, Δx - copysign(fx, Δx), Δx)
                 rr[k] = rx * rx
@@ -871,11 +880,10 @@ the sum in double precision (`IMAGES_VANISH`). The sum stops at 64 box lengths: 
 paths spans more than β, so its image sums are complete.
 """
 @inline function torus_log_propagator(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, λ::Float64, t::Float64)
-    axes(x) == axes(y) || throw(DimensionMismatch("the two vectors must share their axes"))
-    length(x) == cell.dim || throw(DimensionMismatch("vector length does not match box dimension"))
+    axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)"))
     c = 1 / (4 * λ * t)
     rr, images = 0.0, 1.0
-    @inbounds for d in 1:(cell.dim) # bounds: axes match and length == cell.dim <= 3 checked above
+    @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above
         len = cell.length[d]
         Δ = min_image_axis(x[d] - y[d], cell.fold[d], cell.inverse[d])
         rr += Δ^2
@@ -969,11 +977,10 @@ time t, with the images n of every coordinate weighted by exp(-(Δₐ + nL)²/4�
 contributes.
 """
 function link_image_moments(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, λ::Float64, t::Float64)
-    axes(x) == axes(y) || throw(DimensionMismatch("the two vectors must share their axes"))
-    length(x) == cell.dim || throw(DimensionMismatch("vector length does not match box dimension"))
+    axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)"))
     c = 1 / (4 * λ * t)
     square, excess, spread = 0.0, 0.0, 0.0
-    @inbounds for d in 1:(cell.dim) # bounds: axes match and length == cell.dim <= 3 checked above
+    @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above
         len = cell.length[d]
         Δ = min_image_axis(x[d] - y[d], cell.fold[d], cell.inverse[d])
         _, second, image_excess, fourth = isfinite(len) ? image_moments(Δ, len, c) : (Δ, Δ^2, 0.0, Δ^4)
@@ -1052,10 +1059,9 @@ Squared minimum-image distance between two points in `cell`, and the largest coo
 their minimum-image difference in absolute value.
 """
 Base.@propagate_inbounds @inline function squared_distance_and_reach(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(x) == axes(y) || throw(DimensionMismatch("the two vectors must share their axes")))
-    @boundscheck (length(x) == cell.dim || throw(DimensionMismatch("vector length does not match box dimension")))
+    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)")))
     rr, reach = 0.0, 0.0
-    @inbounds for d in 1:(cell.dim) # bounds: axes match and length == cell.dim <= 3 checked above (or caller invariant)
+    @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above (or caller invariant)
         Δ = min_image_axis(x[d] - y[d], cell.fold[d], cell.inverse[d])
         rr += Δ^2
         # not `max`, whose NaN and signed-zero handling costs a branch: Δ is finite, and
@@ -1071,9 +1077,9 @@ Base.getindex(::NoShift, _) = 0.0
 
 """Largest minimum-image distance from `centre` to a column of `points`."""
 Base.@propagate_inbounds function max_distance(points::AbstractMatrix{Float64}, centre::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(points, 1) == axes(centre, 1) || throw(DimensionMismatch("points and centre must share their first axis")))
+    @boundscheck (axes(points, 1) == axes(centre, 1) == Base.OneTo(cell.dim) || throw(DimensionMismatch("points and centre must share first axis 1:$(cell.dim)")))
     R = 0.0
-    @inbounds for i in axes(points, 2) # bounds: i runs over the columns of points; first axes match by check above
+    @inbounds for i in axes(points, 2) # bounds: i runs over the columns of points; first axes match 1:cell.dim by check above
         R = max(R, sqrt(squared_distance(view(points, :, i), centre, cell)))
     end
     return R
@@ -1091,7 +1097,7 @@ function free_walk!(rng::AbstractRNG, walk::AbstractMatrix{Float64}, cell::Box, 
     for i in 2:size(walk, 2), d in 1:(cell.dim)
         walk[d, i] = walk[d, i - 1] + σ * normal(rng)
     end
-    for i in 1:size(walk, 2), d in 1:(cell.dim)
+    for i in 2:size(walk, 2), d in 1:(cell.dim)
         walk[d, i] = @inbounds wrap_axis(walk[d, i], cell.length[d], cell.fold[d]) # bounds: 1 <= d <= cell.dim <= 3
     end
     return walk

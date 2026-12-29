@@ -1881,7 +1881,7 @@ end
     M = s.M
     L = PathIntegralMonteCarlo.box_side(s.cell)
     invL = inv(L)
-    twoV = 2.0 * L^dim
+    twoV = 2.0 * PathIntegralMonteCarlo.volume(s.cell)
     use_cells = active && PathIntegralMonteCarlo.pair_histogram_uses_cells(o.rmax, s)
 
     bin_lo = 1
