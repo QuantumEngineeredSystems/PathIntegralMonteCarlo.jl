@@ -4952,3 +4952,43 @@ For $N = M = 1$ without potential, $\varepsilon = d/2\beta$, $\partial_\beta\var
 
 - Specific heat: $-\beta^2\partial_\beta E_M(\beta)$ at fixed $M$, from the exact energies of `trapped_bosons`, `ti_energy_2`, `chin_energy_2` (§11, §17, §23) and `free_bosons` (free particles on the torus are sampled exactly for every $M$), differentiated by a central difference in $\beta$ with $\tau = \beta/M$.
 - Pressure: $(\beta d L^{d-1})^{-1}\partial_L \ln Z$ from the exact $Z_N(L)$ of free bosons on the torus, $Z_N = \frac{1}{N}\sum_k z_k Z_{N-k}$ (§11), and from the transfer matrix of two particles on a ring (`pair_ring_lnz`, one factor $K D_j$ per slice with the weights of the action and, for bosons, the swapped closure $\mathrm{Tr}(S\prod_j K D_j)$), differentiated by a central difference in $L$. Free links are sampled exactly, so the free test checks the image sum, and the pair test checks the pair scaling and, under `TakahashiImada` and `Chin`, the force scaling $Q_j$ with the alternating slice weights.
+
+## 36. A sum of interactions (`InteractionSum`)
+
+### The weight
+
+Let the interaction be $U = U_1 + \dots + U_K$ with terms $k \in \mathcal{E}$ (exact pair propagators) or $k \in \mathcal{P}$ (pair potentials, with or without bead terms). The link weight of a pair is
+$$\rho_0(r, r'; \tau)\, \exp\Big(\sum_k u_k(r, r'; \tau)\Big),$$
+with $u_k = \ln(\rho_k/\rho_0)$ for $k \in \mathcal{E}$ and $u_k = -\tfrac{\tau}{2}\,(U_k(r) + U_k(r'))$ for $k \in \mathcal{P}$. The weight of a closed path of a system of $N$ particles is the product of the free links, the pair weights of every pair at every slice, and the slice terms of the action. Each factor of the product over terms is the weight that the term alone would give, so the sum needs no term of its own: `pair_action` of the sum is $\sum_k u_k$, and every quantity that is linear in the pair action (the slice action, its $\tau$ derivative, the bead term $-\tfrac{\tau}{2}(g + g')$, the virial of the link, the self-energy) is the sum over the terms. A sum of pair potentials is the pair potential $\sum_k U_k$.
+
+### Fourth-order actions
+
+The slice term of bead $j$ is $\tau\,[c_j (V + \sum_{p<q}\sum_{k\in\mathcal{P}} U_k(x_p - x_q)) + d_j \tau^2 \lambda \sum_p |F_p|^2]$ with the total force of the potentials,
+$$F_p = \nabla V(x_p) + \sum_{q \neq p}\sum_{k \in \mathcal{P}} \nabla U_k(x_p - x_q).$$
+The gradient of a sum is the sum of the gradients, and the square of a sum has cross terms: with $G_p^{k} = \sum_{q\neq p}\nabla U_k(x_p - x_q)$,
+$$|F_p|^2 = |\nabla V|^2 + 2\nabla V\cdot\sum_k G_p^k + \sum_k |G_p^k|^2 + 2\sum_{k<l} G_p^k\cdot G_p^l.$$
+The cross terms $G^k\cdot G^l$ between two potentials are present because the package builds $F_p$ from the summed gradient and then squares it. The exact propagators are not part of $F_p$, as for a single exact interaction: their weight is a factor of the link at every slice, whatever the action. Under `Chin` the slice weights $c_j, d_j$ apply to the potential terms alone, so the $\mathcal{P}$ part of the pair action at slice $j$ is $c_j$ times that of the primitive action and the $\mathcal{E}$ part is not weighted. The oracle `log_weight` evaluates this term by term from the interface, independently of the cached forces of the sampler, and the derivative matrix compares every estimator with its central difference.
+
+### Image conventions in a periodic cell
+
+In a periodic cell of side $L$ each factor of the link weight is the one its term has on its own, so each term reads the link with its own image convention. An exact propagator reads the relative link jointly (§18, `link_geometry`): with $r, r'$ the minimum images of the separation at the two slices and $D = \Delta a - \Delta b$ the difference of the minimum-image links of the two particles, the end nearer to contact keeps its minimum image and the other end is $r + D$ (or $r' - D$). A pair potential alone is periodic through the minimum image of each bead, $-\tfrac{\tau}{2}(U_k(|r|) + U_k(|r'|))$. The finite-$M$ link weight of the sum under the primitive action is therefore
+$$\rho_0\,\prod_{k\in\mathcal{E}} \frac{\rho_k(r, r + D; \tau)}{\rho_0(r, r + D; \tau)}\;\exp\Big(-\frac{\tau}{2}\sum_{k\in\mathcal{P}} \big(U_k(|r|) + U_k(|r'|)\big)\Big),$$
+and under the fourth-order actions the $\mathcal{P}$ factor is the slice term above, which reads the minimum images on each slice. The two readings differ only on a link through the antipode, $D \neq r' - r$, where $r + D$ and $r'$ are a lattice vector apart, so $|r + D| \geq L/2$ along that axis while $|r'| \leq L/2$. A potential read at $r + D$ would then take a value other than its own: for a harmonic pair potential $\tfrac{\kappa}{2}(|r+D|^2 - |r'|^2)$, not small, on every link through the antipode. The pair loops therefore pass a sum the reading $(r^2, r'^2_{\text{joint}}, D^2)$ of its exact propagators together with the minimum-image ends $(|r|^2, |r'|^2)$, and each term takes its own (`link_reading`, `term_link`); a pair potential reads only the two ends. For any other interaction the reading is the three numbers alone. A single interaction reads one convention throughout: an exact propagator the joint one by definition, a pair potential the minimum image, in the moves, the estimators and the event chain alike.
+
+The test is two bosons on a ring of side $L = 10\sqrt{2\lambda\tau}$ with the Lieb-Liniger propagator (`LiebLinigerInteraction(2.0)`) and a harmonic pair potential ($\kappa = 0.3$) at $\beta = 1$, $M = 4$, $\lambda = 1/2$, whose exact finite-$M$ energy from the transfer matrix of the pair on the torus, each term with its own reading, is $1.4497$; with the potential read jointly it would be $1.4700$.
+
+### Reach
+
+A pair is outside the reach of the sum when it is outside the reach of every term, so the range, the cutoff and the core radius of the sum are the largest of the terms: the cell list and the pruning of the pair loops are built for the largest range, and a term with a shorter range evaluates to zero outside its own.
+
+### The event rate of the event chain
+
+The weight of the sum is the product of the factors of its terms, so the event chain uses the factorised filter of Michel, Kapfer and Krauth (J. Chem. Phys. 140, 054116): each term $k$ of a pair has its own exponential budget, drawn independently with the rate of the term, and the first event of all budgets is the event of the sum. The events of a pair are those of the superposition of the Poisson processes of the factors, with rate $\sum_k \max(0, -\partial_s u_k)$ along the displacement $s$, which is at least the rate $\max(0, -\sum_k \partial_s u_k)$ of the filter on the sum. Global balance of the lifted chain holds factor by factor: an event of term $k$ lifts the motion to the partner $q$ of the pair, and the flow out of a configuration through the events of term $k$ less the flow into it through the reversed events of term $k$ is $\max(0, -\partial_s u_k) - \max(0, \partial_s u_k) = -\partial_s u_k$, so the net flow summed over the terms is $-\partial_s \sum_k u_k$, the change of the weight of the sum along the motion, which is the condition for the weight of the sum to be stationary. The code gives each term the distance found so far as its upper limit, which shortens the search and does not change the first event. The move is available when every term has an event rate.
+
+### The parameter derivative
+
+`Parameter.Interaction` differentiates the common strength $\alpha$ of the sum, $\alpha\sum_k u_k$ at $\alpha = 1$. The pair action is linear in $\alpha$, so $\partial_\alpha u = u$ and every derivative of §33 is the corresponding quantity of the sum itself: the derivative of the slice action is the slice action, that of the virial is the virial. For `ScaledInteraction(S, α)` of a sum the same holds at every $\alpha$, including $\alpha = 0$: the weight is $\alpha \sum_k u_k$ and its derivative $\sum_k u_k$, the quantity of the unscaled sum. The strength of one term alone is not offered.
+
+### What a sum refuses
+
+- A sum with an anisotropic term (Ewald) and a term without bead terms (an exact propagator, a harmonic pair potential) is refused: the anisotropic link action reads the displacement vector and does not separate into $(r^2, r'^2, d^2)$.
