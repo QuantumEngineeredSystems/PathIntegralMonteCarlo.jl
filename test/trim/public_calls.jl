@@ -392,6 +392,17 @@ let
         )
         thermalise!(sc, (EventChainDisplace(1.0), Reshape(2)); steps = 40)
     end
+    for sc in (
+            System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 22, initial_extent = 1.5),
+            System(HarmonicTrap(1.0), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 16.0, action = Chin(; α = 0.4), seed = 23, initial_extent = 1.5),
+            System(OpticalLattice(2.0, lattice_angles(1)), ContactInteraction(1.0; rmax = 1.5, ngrid = 12); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, action = Chin(; α = 0.0), seed = 24),
+            System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 25),
+        )
+        thermalise!(sc, (EventChainDisplace(1.0), Reshape(2)); steps = 20)
+        PathIntegralMonteCarlo.force_event_distance(sc, 1, 1, 1.0, 1.0, UInt64(1))
+        PathIntegralMonteCarlo.force_thinning_step(sc, 1, 2, 1, 1.0, 0.0, 0.5)
+        PathIntegralMonteCarlo.force_thinning_rate(sc, 1, 2, 1, 1.0, 0.0)
+    end
 end
 stream = PhiloxStream(1, 2, Ref(UInt64(0)))
 uniform(stream), normal(stream), rand(stream, UInt64), rand(stream, Bool), rand(stream, 1:5)

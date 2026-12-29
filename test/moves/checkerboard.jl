@@ -67,11 +67,15 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
         thermalise!(r_acc; steps = 3, executor)
         @test check_invariants(r_acc)
     end
-    # EventChainDisplace preserves its Primitive()-only check on CheckerboardEx (Replicas and Tempering)
+    # EventChainDisplace supports fourth-order actions via the per-chain fallback path on Replicas and Tempering
     r_ec_ti = Replicas(s_ti_ok, (EventChainDisplace(0.5), Reshape(2)); count = 1, executor = ex)
-    @test_throws "requires Primitive() action" thermalise!(r_ec_ti; steps = 2, executor = ex)
-    t_ec_ti = Tempering([s_ti_ok, deepcopy(s_ti_ok)], (EventChainDisplace(0.5), Reshape(2)))
-    @test_throws "requires Primitive() action" thermalise!(t_ec_ti; steps = 2, swap_every = 1, executor = ex)
+    thermalise!(r_ec_ti; steps = 3, executor = ex)
+    @test check_invariants(r_ec_ti) && attempts(replica_moves(r_ec_ti, 1)[1]) > 0
+    s_ti_a = deepcopy(s_ti_ok)
+    s_ti_b = deepcopy(s_ti_ok)
+    t_ec_ti = Tempering([s_ti_a, s_ti_b], (EventChainDisplace(0.5), Reshape(2)))
+    thermalise!(t_ec_ti; steps = 3, swap_every = 1, executor = ex)
+    @test check_invariants(s_ti_a) && check_invariants(s_ti_b)
 
     # GrandCanonical with worm moves pairs with permute_sweeps = 0, or with Permute when permute_sweeps > 0
     s_gc = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 12), seed = 3, cache_pairs = false)
@@ -609,4 +613,25 @@ end
     r_an = Replicas(s_ta, (EventChainDisplace(0.8), Reshape(2)); count = 4, executor = ex_t)
     res_an = anneal!(r_an, [0.5, 0.7, 0.9]; steps_per_stage = 4, thermalise_initial = 4, executor = ex_t, interaction = U_soft)
     @test isfinite(res_an.log_Z_ratio) && check_invariants(r_an)
+
+    # 4. Fourth-order Chin action (both uncoupled and coupled) routes EventChainDisplace through
+    #    the per-chain fallback path cleanly with exact finite-M stationarity against SerialEx()
+    ex_ec4 = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 4)
+    for (U_case, seed_cb, seed_rf) in ((NoInteraction(), 1021, 1121), (U_soft, 1022, 1122))
+        s_4cb = System(HarmonicTrap(1.5), U_case; N = 4, M = 4, β = 1.0, L = 10.0, dim = 2, action = Chin(; α = 0.4), seed = seed_cb, initial_extent = 1.0, cache_pairs = false)
+        s_4rf = System(HarmonicTrap(1.5), U_case; N = 4, M = 4, β = 1.0, L = 10.0, dim = 2, action = Chin(; α = 0.4), seed = seed_rf, initial_extent = 1.0, cache_pairs = false)
+        r_4cb = Replicas(s_4cb, (EventChainDisplace(0.8), Reshape(2)); count = 8, executor = ex_ec4)
+        r_4rf = Replicas(s_4rf, (EventChainDisplace(0.8), Reshape(2)); count = 8, executor = SerialEx())
+        thermalise!(r_4cb; steps = 150, executor = ex_ec4)
+        thermalise!(r_4rf; steps = 3_000, executor = SerialEx())
+        o_4cb = (ThermodynamicEnergy(s_4cb),)
+        o_4rf = (ThermodynamicEnergy(s_4rf),)
+        measure!(r_4cb, o_4cb; steps = 800, every = 2, executor = ex_ec4)
+        measure!(r_4rf, o_4rf; steps = 16_000, every = 16, executor = SerialEx())
+        e4c, e4r = estimate(o_4cb[1]), estimate(o_4rf[1])
+        @test abs(e4c.mean - e4r.mean) < 4 * hypot(max(e4c.error, replica_error(o_4cb[1])), max(e4r.error, replica_error(o_4rf[1])))
+        ec4_m = replica_moves(r_4cb, 1)[1]
+        @test attempts(ec4_m) == 4 * 4 * (150 + 800) && acceptance_rate(ec4_m) == 1.0
+        @test check_invariants(r_4cb)
+    end
 end

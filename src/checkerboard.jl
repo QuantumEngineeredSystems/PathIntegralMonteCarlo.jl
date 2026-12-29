@@ -69,13 +69,15 @@ one proposal one attempt as on the other executors, and a proposal that leaves i
 attempt. The bead pass counts in `Reshape`: one attempt per present interior bead and sweep, the
 regrowth of a single bead (a window of two links). The worldline passes count in the worldline move
 (`Displace`, `MultiTryDisplace`, or `EventChainDisplace`): when worldlines fit four or more cells of
-width above `r_cut + 2 * max_radius` (in `Sector.Z` without coupled forces and with at least one
-1-cycle), each pass runs cell-parallel updates on 1-cycles (rigid shifts for `Displace`,
-cell-restricted `K`-try shifts for `MultiTryDisplace`, and cell-confined lifted event chains with
-same-cell 1-cycle lifting and cell-wall/frozen-neighbour velocity reflection for `EventChainDisplace`;
-`docs/derivations.md` §41); otherwise each chain runs `nparticles(s)` whole-cycle attempts of the
-worldline move per pass (skipped in `Sector.G` for `EventChainDisplace`), so the worldline move acts
-whenever `worldline_sweeps > 0` and `nparticles(s) > 0` (and in `Sector.Z` for `EventChainDisplace`).
+width above `r_cut + 2 * max_radius` (in `Sector.Z` without coupled forces, with at least one
+1-cycle, and under `Primitive()` for `EventChainDisplace`), each pass runs cell-parallel updates on
+1-cycles (rigid shifts for `Displace`, cell-restricted `K`-try shifts for `MultiTryDisplace`, and
+cell-confined lifted event chains with same-cell 1-cycle lifting and cell-wall/frozen-neighbour
+velocity reflection for `EventChainDisplace`; `docs/derivations.md` §41); otherwise (including
+fourth-order `TakahashiImada` and `Chin` actions for `EventChainDisplace`, `docs/derivations.md` §40)
+each chain runs `nparticles(s)` whole-cycle attempts of the worldline move per pass (skipped in
+`Sector.G` for `EventChainDisplace`), so the worldline move acts whenever `worldline_sweeps > 0` and
+`nparticles(s) > 0` (and in `Sector.Z` for `EventChainDisplace`).
 The permutation passes count in `Permute`: one attempt per proposed exchange of an ordered pair, `k`
 of them in a cell of `k >= 2` particles that can exchange. Worm moves (`OpenClose`, `AdvanceRecede`,
 `Swap`) run per chain after the checkerboard passes and count in themselves. [`move_size`](@ref) of
@@ -2659,6 +2661,7 @@ end
     nparticles(s) == 0 && return -1
     open = cb_worm_open(s, can_open)
     (wl_move isa EventChainDisplace && open) && return -1
+    (wl_move isa EventChainDisplace && !(s.action isa Primitive)) && return 0
     if !coupled_forces(s) && !open && has_one_cycle && cb_wl_ncells(s.L, cb.r_cut, max_rad, cb.ncells) >= 4
         return 1
     end

@@ -46,6 +46,18 @@ SHARD == 1 && @testset "action terms" begin
     end
 end
 
+SHARD == 1 && @testset "fourth-order EventChainDisplace" begin
+    for sc in (
+            System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 3, M = 4, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 101, initial_extent = 1.5),
+            System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, action = Chin(; α = 0.4), seed = 102, initial_extent = 1.5),
+            System(OpticalLattice(2.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 103),
+            System(NoPotential(), EwaldDipolarInteraction(0.4; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 104),
+        )
+        alone = (EventChainDisplace(1.0),)
+        @test (@test_noalloc measure_sweeps!(sc, alone, (), 20, 10); true)
+    end
+end
+
 selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if in_shard(i)]
 @testset "workload $name" for (name, build) in selected
     s, moves, measurements = thermalised(build; steps = 8_000)

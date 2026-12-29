@@ -1345,7 +1345,7 @@ end
 # of n ≥ 4 nodes, clamped to the grid): first node index and the four weights.
 @inline function cubic_stencil(x::Float64, n::Int)
     x = clamp(x, 0.0, Float64(n - 1))
-    s = clamp(floor(Int, x) - 1, 0, n - 4)
+    s = clamped_floor(x, 1, n - 3) - 1
     y = x - s
     return s + 1, (-(y - 1) * (y - 2) * (y - 3) / 6, y * (y - 2) * (y - 3) / 2, -y * (y - 1) * (y - 3) / 2, y * (y - 1) * (y - 2) / 6)
 end
@@ -1363,13 +1363,13 @@ end
 end
 
 # Interpolation of `table` (v or ∂v/∂τ) at one link inside the table.
-@inline function interpolate_link(table::AbstractArray{Float64, 3}, U::PairPotentialPropagator, r::Float64, r′::Float64, rr, rr′, dd)
+Base.@propagate_inbounds @inline function interpolate_link(table::AbstractArray{Float64, 3}, U::PairPotentialPropagator, r::Float64, r′::Float64, rr, rr′, dd)
     n = size(table, 2)
     i, wi = cubic_stencil((r - U.grid.a) / U.grid.Δr, n)
     j, wj = cubic_stencil((r′ - U.grid.a) / U.grid.Δr, n)
     k, wk, nk = angle_stencil(U, r, r′, rr, rr′, dd)
-    checkbounds(table, k, i, j)
-    checkbounds(table, k + nk - 1, i + 3, j + 3)
+    @boundscheck checkbounds(table, k, i, j)
+    @boundscheck checkbounds(table, k + nk - 1, i + 3, j + 3)
     total = 0.0
     # bounds: the two corners checked above span the stencil
     @inbounds for b in 1:4, c in 1:4
@@ -1391,7 +1391,8 @@ function pair_action(U::PairPotentialPropagator, rr, rr′, dd, τ, λ)
     U.dim == 1 && g.a > 0 && rr + rr′ < dd && return -Inf
     beyond_table(g, rr, rr′) && return 0.0
     r, r′ = sqrt(rr), sqrt(rr′)
-    v = interpolate_link(U.action, U, r, r′, rr, rr′, dd)
+    # bounds: cubic_stencil and angle_stencil clamp indices inside U.action
+    v = @inbounds interpolate_link(U.action, U, r, r′, rr, rr′, dd)
     g.a > 0 || return v
     return v + wall_log_weight((r - g.a) * (r′ - g.a) / g.σ)
 end
@@ -1399,7 +1400,7 @@ end
 # The four-point stencil of cubic Lagrange interpolation and its derivative with respect to x.
 @inline function cubic_stencil_and_derivative(x::Float64, n::Int)
     x = clamp(x, 0.0, Float64(n - 1))
-    s = clamp(floor(Int, x) - 1, 0, n - 4)
+    s = clamped_floor(x, 1, n - 3) - 1
     y = x - s
     w = (-(y - 1) * (y - 2) * (y - 3) / 6, y * (y - 2) * (y - 3) / 2, -y * (y - 1) * (y - 3) / 2, y * (y - 1) * (y - 2) / 6)
     dw = (-(3y^2 - 12y + 11) / 6, (3y^2 - 10y + 6) / 2, -(3y^2 - 8y + 3) / 2, (3y^2 - 6y + 2) / 6)

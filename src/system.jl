@@ -115,7 +115,11 @@ function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, 
 end
 
 """Slots per cell of `cl`."""
-@inline cell_slots(cl::CellList) = length(cl.label) ÷ length(cl.occupancy)
+@inline function cell_slots(cl::CellList)
+    nc = length(cl.occupancy)
+    nc <= 0 && return 0
+    return unsafe_trunc(Int, Float64(length(cl.label)) / Float64(nc))
+end
 
 """
 Scratch buffers owned by one [`System`](@ref); never shared between systems or tasks. N in
@@ -1655,14 +1659,15 @@ pruned(s::System) = interacting(s.interaction) && isfinite(interaction_range(s.i
 centre_slice(s::System) = (s.M + 1) ÷ 2
 
 """Largest torus distance from a bead of worldline p to its centre bead."""
-worldline_bound(s::System, p::Int) = max_distance(view(s.r, :, :, p), view(s.r, :, centre_slice(s), p), s.L)
+Base.@propagate_inbounds worldline_bound(s::System, p::Int) = max_distance(view(s.r, :, :, p), view(s.r, :, centre_slice(s), p), s.L)
 
 """Recompute radius[p] and update the cell list when pruning is active."""
-function refresh_bounds!(s::System, p::Int)
+@noinline function refresh_bounds!(s::System, p::Int)
     pruned(s) || return nothing
-    old_r = s.radius[p]
-    r = worldline_bound(s, p)
-    s.radius[p] = r
+    # bounds: p ∈ 1:capacity(s) and s.r is dim × M × capacity(s) by the System shape invariant
+    old_r = @inbounds s.radius[p]
+    r = @inbounds worldline_bound(s, p)
+    @inbounds s.radius[p] = r
     if cells_active(s)
         if r > s.cells.max_radius[]
             s.cells.max_radius[] = r
@@ -2214,8 +2219,7 @@ end
 end
 
 @inline function cell_coord(x::Float64, halfL::Float64, inv_cell::Float64, ncells::Int)
-    c = floor(Int, (x + halfL) * inv_cell)
-    return clamp(c, 0, ncells - 1)
+    return clamped_floor((x + halfL) * inv_cell, 0, ncells - 1)
 end
 
 @inline function wrap_cell(c::Int, ncells::Int)
@@ -2224,11 +2228,11 @@ end
     return c
 end
 
-@inline function cell_index(s::System, x::AbstractVector{Float64})
+Base.@propagate_inbounds @inline function cell_index(s::System, x::AbstractVector{Float64})
     cl = s.cells
     nc, inv_c, halfL = cl.ncells, cl.inv_cell, s.L / 2
-    checkbounds(x, 1:s.dim)
-    # bounds: x has s.dim entries by the check above, and s.dim ∈ 1:3 whenever cells_active(s)
+    @boundscheck checkbounds(x, 1:s.dim)
+    # bounds: x has s.dim entries by the check above (or System shape invariant), and s.dim ∈ 1:3 whenever cells_active(s)
     @inbounds begin
         cx = cell_coord(x[1], halfL, inv_c, nc)
         s.dim == 1 && return cx + 1
@@ -2321,7 +2325,8 @@ end
 function cell_update!(s::System, p::Int)
     cl = s.cells
     jc = centre_slice(s)
-    new_idx = cell_index(s, view(s.r, :, jc, p))
+    # bounds: s.r is dim × M × capacity(s) with jc ∈ 1:M, p ∈ 1:capacity(s)
+    new_idx = @inbounds cell_index(s, view(s.r, :, jc, p))
     @inbounds if cl.cell[p] == new_idx # bounds: p ∈ 1:capacity
         k = cl.slot[p]
         if k != 0
@@ -2867,6 +2872,7 @@ function shift_cycle_positions!(s::System, ncycle::Int, α::Int, delta::Float64)
     @inbounds for c in 1:ncycle # bounds: w.cycle[1:ncycle] ⊆ 1:N
         refresh_bounds!(s, w.cycle[c])
     end
+    invalidate_forces!(s)
     return nothing
 end
 

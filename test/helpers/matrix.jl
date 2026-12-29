@@ -235,10 +235,6 @@ const DECLARED_MOVES = (
         cell = ("*", "*", "*", "Canonical", ("AdvanceRecede", "Swap")), message = "no move acts in the current sector",
         why = physical("the worm moves act in the open sector, which a canonical chain never reaches"),
     ),
-    (
-        cell = ("*", "*", NOT_PRIMITIVE, "*", "EventChainDisplace"), message = "requires Primitive() action",
-        why = debt(324, "item 6: EventChainDisplace for every action"),
-    ),
 )
 
 # The cells of an observable: (observable, interaction, potential, action, ensemble).
@@ -830,11 +826,9 @@ end
 const CHECKERBOARDS = ("CheckerboardEx (HostLoop)", "CheckerboardEx (HostLoop, Permute)")
 const KERNEL_CPU = ("KernelEx (CPU, 1 lane)", "KernelEx (CPU, 4 lanes)")
 const DECLARED_EXECUTORS = (
-    (cell = ("*", "*", "*", NOT_PRIMITIVE, "*", "event chain"), message = "requires Primitive() action", why = debt(324, "item 6: EventChainDisplace for every action")),
     (cell = ("CheckerboardEx (HostLoop)", "*", "*", "*", "*", "canonical"), message = "Permute move exactly when", why = physical("the executor without permute sweeps runs no Permute")),
     (cell = ("CheckerboardEx (HostLoop, Permute)", "*", "*", "*", "*", ("checkerboard", "worm", "multi-try", "event chain")), message = "Permute move exactly when", why = physical("the executor with permute sweeps runs the Permute that the tuple holds")),
     (cell = (CHECKERBOARDS, ("LiebLinigerInteraction", "HarmonicInteraction"), "*", "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
-    (cell = (KERNEL_CPU, "*", "*", "*", "*", "event chain"), skip = true, message = "", why = debt(365, "the first call of EventChainDisplace compiles for minutes on the KernelAbstractions CPU backend")),
 )
 
 # The host executors, in the order of the covering design, and the cells of the product that they are run on.
@@ -862,6 +856,8 @@ end
 const KERNEL_CELLS = (
     (EXECUTOR_SYSTEMS[2], "canonical"),
     (EXECUTOR_SYSTEMS[1], "worm"),
+    (EXECUTOR_SYSTEMS[2], "event chain"),
+    (EXECUTOR_SYSTEMS[3], "event chain"),
 )
 
 # A system of an executor cell, run by the executor `ex`. Returns the replicas and the energy observable.
