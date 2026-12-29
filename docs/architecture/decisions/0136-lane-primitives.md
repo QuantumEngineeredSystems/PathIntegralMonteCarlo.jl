@@ -84,7 +84,7 @@ system) for sums, which amends ADR 0134 (it was a singleton). Four names are `pu
 | Call | Meaning |
 |---|---|
 | `once(f, ctx, init)`, `once(f, ctx)` | `f()` on the leading lane (lane 1), without a barrier; the first form returns its value on that lane and `init`, fixing the type, on the others |
-| `share(ctx, (ints, floats))` | the value of the leading lane on every lane, one barrier on a workgroup, the identity on the host |
+| `share(ctx, (ints, floats))` | the value of the leading lane on every lane, two barriers on a workgroup (publish + read fence against consecutive shares), the identity on the host |
 | `lane_sum(f, ctx, n)` | the sum of `f(i)` over `1:n` in the fixed order below, the terms spread over the lanes, returned on the leading lane (two barriers) |
 | `in_workgroup(f, executor; lanes)` | runs `f(ctx)` on every lane of one workgroup and returns what the leading lane returns: the entry that makes the primitives testable |
 
@@ -186,7 +186,7 @@ Every write that two lanes could make at once, and who owns it:
 | `pair_trial[q, i, 1]`, the trial actions of link `i` | the lane that evaluates item `(i, k)` (or link `i` when `m * n > MAX_PARTIALS` or uncached) | distinct `(i, k)` items index distinct `(near[k], i)` entries, and distinct links index distinct columns |
 | `bridge_a[:, i + 1]` read by the links `i` and `i + 1` | the leading lane (`once`), before the first barrier of `lane_sum` | the lanes only read it |
 | `wg.partials[v]` | the lane `mod1(v, W)` | each lane writes its own partial sums; the leading lane reads them after the second barrier, and the first barrier of the next `lane_sum` follows its reads |
-| `iscratch`, `fscratch` of `share` | the leading lane | written before the barrier of `share`, read after it |
+| `iscratch`, `fscratch` of `share` | the leading lane | written before the first barrier of `share`, read before its trailing barrier |
 | configuration, plan, `once` writes | the leading lane | the other lanes skip them and meet at the barrier that ends the step |
 
 The terms read `s.r`, `s.pairs`, the bridge and the near list, which the leading lane has written
@@ -228,7 +228,7 @@ helper `reshape_pairs`, which takes the window as arguments.
 
 `Reshape` is written once (`propose!(::Reshape, s, ::Lanes)`); its `attempt_wg!` copy is deleted.
 Barriers per attempt at four lanes, interacting system: the copy 6, this form 2 per `lane_sum`
-and 1 per `share` besides the broadcast of the move draw that every step begins with. Host and
+and 2 per `share` besides the broadcast of the move draw that every step begins with. Host and
 workgroup take the same chain bit for bit at 1, 2 and 4 lanes (`test/gpu/warp_per_chain.jl`: four
 systems, the last with windows of up to 10 links, whose sums use up to 16 partial sums; one lane is
 the per-chain kernel on `Solo`).

@@ -38,7 +38,13 @@ end
         end
     end
 
+    for n in (5, 70)
+        @test lane_sum(_ -> -0.0, ctx, n) === -0.0
+    end
+
     @test share(ctx, ((1, 2), (0.5,))) === ((1, 2), (0.5,))
+    @test_throws ArgumentError share(ctx, (ntuple(identity, 8), (0.0,)))
+    @test_throws ArgumentError share(ctx, ((1,), (1.0, 2.0, 3.0, 4.0)))
     @test once(() -> 3, ctx, 0) === 3
     @test once(() -> (1, 2.5), ctx, (0, 0.0)) === (1, 2.5)
     @test once(() -> lane_sum(t -> 0.5t, ctx, 5), ctx, 0.0) === lane_sum(t -> 0.5t, ctx, 5)

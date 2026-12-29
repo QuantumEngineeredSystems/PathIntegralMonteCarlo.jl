@@ -130,26 +130,36 @@ lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((Float64(t) + 0.1) / (t % 7 + 1.5
 
 @testset "lane_sum in a workgroup: the order is that of the host for every number of lanes" begin
     ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
-    for lanes in (2, 4, 8, 16), n in (1, 2, 3, 5, 8, 9, 17, 64, 65, 100, 257)
+    for lanes in (2, 4, 8, 16), n in (0, 1, 2, 3, 5, 8, 9, 17, 64, 65, 100, 257)
         @test in_workgroup(ctx -> lane_sum(lane_term, ctx, n), ex; lanes) === ordered_sum([lane_term(t) for t in 1:n])
+    end
+    # signed zero matches Solo bit-for-bit both below and above MAX_PARTIALS
+    for lanes in (2, 4), n in (5, 70)
+        @test in_workgroup(ctx -> lane_sum(_ -> -0.0, ctx, n), ex; lanes) === -0.0
     end
     for lanes in (2, 4), hit in (1, 6, 9)
         @test in_workgroup(ctx -> lane_sum(t -> t == hit ? -Inf : lane_term(t), ctx, 9), ex; lanes) == -Inf
     end
-    # `share` gives the lanes that are not leading the value that the leading lane staged, and a
-    # second sum follows the first without the buffer of the partial sums being read and written
-    # at once
+    # consecutive `share` calls (`share -> share` and `share -> once -> share`) are fenced against
+    # write-after-read races on the workgroup scratch, and `lane_sum(..., 0)` fences prior `once`
+    # writes without corrupting subsequent sums
     for lanes in (2, 8)
         value = in_workgroup(ex; lanes) do ctx
-            staged = once(ctx, ((0,), (0.0,))) do
+            first_staged = once(ctx, ((0,), (0.0,))) do
                 ((7,), (0.25,))
             end
-            (k,), (x,) = share(ctx, staged)
-            head = lane_sum(t -> t * x + k, ctx, 6)
-            tail = lane_sum(t -> lane_term(t) + x, ctx, 40)
-            return head + 0.5 * tail
+            (k1,), (x1,) = share(ctx, first_staged)
+            (k2,), (x2,) = share(ctx, ((k1 + 3,), (x1 + 0.5,)))
+            third_staged = once(ctx, ((0,), (0.0,))) do
+                ((k2 * 2,), (x2 + 1.0,))
+            end
+            (k3,), (x3,) = share(ctx, third_staged)
+            empty_sum = lane_sum(t -> lane_term(t), ctx, 0)
+            head = lane_sum(t -> t * x1 + k1, ctx, 6)
+            tail = lane_sum(t -> lane_term(t) + x3, ctx, 40)
+            return empty_sum + head + 0.5 * tail + Float64(k3)
         end
-        expected = ordered_sum([t * 0.25 + 7 for t in 1:6]) + 0.5 * ordered_sum([lane_term(t) + 0.25 for t in 1:40])
+        expected = ordered_sum([t * 0.25 + 7 for t in 1:6]) + 0.5 * ordered_sum([lane_term(t) + 1.75 for t in 1:40]) + 20.0
         @test value === expected
     end
 end

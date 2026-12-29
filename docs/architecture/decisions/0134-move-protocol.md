@@ -87,13 +87,14 @@ A Metropolis move is three functions and one datum, and one generic function dec
   second `propose!` before the first is finished: it leaves the claimed scratch of the first
   behind, so the docstring of `propose!` forbids anything but `log_ratios` and the accessors
   `is_possible` and `log_acceptance` between `propose!` and its finish.
-- `attempt!(move, s, ::Solo)` is the one body: `propose!`, `metropolis(s.rng, plan.logratio)` for
+- `attempt!(move, s, ::Lanes)` is the one body: `propose!`, `metropolis(s.rng, plan.logratio)` for
   a possible plan, `accept!` or `reject!`. `step!` keeps the applicability check, `record!` and the
-  tuning hook, and takes the context `Solo()`, which `select_and_step!`, `attempt!` and `propose!` thread
-  through, so that the lanes of a workgroup can take its place. `Solo` is a singleton: it costs
-  nothing. The workgroup kernels keep their own code. Only the serial fallback of
+  tuning hook, and takes the context `Solo(s)` (amended in ADR 0136 from a singleton to borrow
+  `Workspace.lane_partials`), which `select_and_step!`, `attempt!` and `propose!` thread
+  through, so that the lanes of a workgroup can take its place. The workgroup kernels keep their
+  own code for moves not yet ported. Only the serial fallback of
   `MultiTryDisplace` (coupled forces, a non-primitive action or more than three dimensions) calls
-  `attempt!(move, s, Solo())`; `commit_multitry_displace!`, which its kernel calls, finishes the
+  `attempt!(move, s, Solo(s))`; `commit_multitry_displace!`, which its kernel calls, finishes the
   force cache itself. `EventChainDisplace` is a lifted kernel that cannot be split into a
   proposal and a decision: it defines its own `attempt!(move, s, ::Solo)` and goes through the
   same `step!`, hence the same `record!` and tuning hook.

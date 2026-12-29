@@ -2,7 +2,7 @@
 # Lane 1 draws from the chain's PhiloxStreams and writes state updates; all `W` lanes split the
 # O(N) / O(nnear * M) particle and pair-action loops and reduce via `@localmem` + `@synchronize()`.
 
-# Workgroup scratch bundle for `move_workgroup_kernel!`: holds the lane index and the 8 `@localmem`
+# Workgroup scratch bundle for `move_workgroup_kernel!`: holds the lane index and the 9 `@localmem`
 # buffers allocated for a workgroup of `W` lanes. On GPU backends where `@localmem` yields `isbits`
 # device views, `WorkgroupScratch` is `isbits`; on `KernelAbstractions.CPU()`, it is fully concrete
 # and scalar-replaced with zero boxing.
@@ -170,26 +170,30 @@ end
     return nothing
 end
 
-# One barrier: the values of the leading lane go through `iscratch` and `fscratch`, whose slot 1 is
-# the draw of the move selection. The sizes are those of the buffers: at most 7 integers and 3
-# floats, which the compiler checks (`NI` and `NF` are types, so the test is a constant).
+# Two barriers: lane 1 writes `iscratch` and `fscratch` (slot 1 of `fscratch` is reserved for the
+# move-selection draw), the first barrier publishes them to every lane, every lane reads, and the
+# trailing barrier fences the reads so a subsequent `share` cannot overwrite the scratch before all
+# lanes have read it. The sizes are checked at compile time (`NI` and `NF` are types).
 @inline function PathIntegralMonteCarlo.share(
         wg::WorkgroupScratch, value::Tuple{NTuple{NI, Int}, NTuple{NF, Float64}},
     ) where {NI, NF}
     NI <= 7 && NF <= 3 || throw(ArgumentError("share holds at most 7 integers and 3 floats"))
-    return lane_broadcast(wg, value[1], value[2])
+    res = lane_broadcast(wg, value[1], value[2])
+    @synchronize()
+    return res
 end
 
 # The partial sum `v` belongs to the lane `mod1(v, W)`, which adds its terms `v, v + V, ...` in
 # order; the leading lane combines them after the barrier, in the order of the host. Every lane
 # writes its own entries of `wg.partials` only, and the first barrier of the next sum follows the
-# reads of the leading lane, so the buffer is free again.
+# reads of the leading lane, so the buffer is free again. Even for `n < 1`, the entry barrier runs
+# so prior `once` writes are published.
 @inline function PathIntegralMonteCarlo.lane_sum(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
+    @synchronize()
     n < 1 && return 0.0
     V = PathIntegralMonteCarlo.lane_count(n)
     m = min(n, V)
     q = wg.partials
-    @synchronize()
     if n <= V   # one term per partial sum
         # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
         @inbounds for v in wg.lane:W:m
@@ -198,8 +202,8 @@ end
     else
         # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q)
         @inbounds for v in wg.lane:W:m
-            total = 0.0
-            for i in v:V:n
+            total = @inline f(v)
+            for i in (v + V):V:n
                 total += @inline f(i)
             end
             q[v] = total

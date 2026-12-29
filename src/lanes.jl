@@ -37,21 +37,22 @@ const MAX_PARTIALS = 64
 # The number of partial sums of a reduction over `n` terms: the power of two that holds `n`
 # terms at least, at most MAX_PARTIALS; 1 for `n ≤ 1`. Term `i` belongs to the partial sum
 # `mod1(i, lane_count(n))`, so that up to MAX_PARTIALS terms are independent until the halving.
-@inline lane_count(n::Int) = n <= 1 ? 1 : min(MAX_PARTIALS, 1 << (64 - leading_zeros(n - 1)))
+@inline lane_count(n::Int) = n <= 1 ? 1 : (n >= MAX_PARTIALS ? MAX_PARTIALS : 1 << (8 * sizeof(Int) - leading_zeros(n - 1)))
 
 # Add the first `m` of the `lane_count(m)` partial sums of `q` by halving, `q[v] += q[v + k]` for
 # `k = V/2, V/4, ..., 1`; the partial sums above `m` are exact zeros and left out, which keeps every bit.
 @inline function halve_partials!(q::AbstractVector{Float64}, m::Int)
+    m >= 1 || return 0.0
     checkbounds(q, 1:m)
     k = lane_count(m) >> 1
-    # bounds: the check above, v ≤ k and v + k ≤ m
+    # bounds: m ≥ 1 and the check above give v ≤ k and v + k ≤ m
     @inbounds while k >= 1
         for v in 1:min(k, m - k)
             q[v] += q[v + k]
         end
         k >>= 1
     end
-    return @inbounds q[1] # bounds: m ≥ 1
+    return @inbounds q[1] # bounds: m ≥ 1 and checkbounds above
 end
 
 """
@@ -77,7 +78,7 @@ a barrier. The host inlines it on its `lane_partials`.
     q = ctx.partials
     m = min(n, MAX_PARTIALS)
     checkbounds(q, 1:m)
-    # bounds: the check above, i ≤ n ≤ m for the first m terms and v ∈ 1:m after
+    # bounds: the check above, i ≤ m ≤ n for the first m terms and v ∈ 1:m after
     @inbounds begin
         for i in 1:m
             t = @inline f(i)
@@ -103,7 +104,10 @@ terms of a [`lane_sum`](@ref): a tuple `(ints, floats)` of an `NTuple` of at mos
 the lanes that are not leading); it is a barrier on a workgroup, so what the leading lane wrote
 before is visible to every lane after it, and the identity on the host.
 """
-@inline share(::Solo, value::Tuple{NTuple{NI, Int}, NTuple{NF, Float64}}) where {NI, NF} = value
+@inline function share(::Solo, value::Tuple{NTuple{NI, Int}, NTuple{NF, Float64}}) where {NI, NF}
+    NI <= 7 && NF <= 3 || throw(ArgumentError("share holds at most 7 integers and 3 floats"))
+    return value
+end
 
 """
     once(f, ctx, init)
