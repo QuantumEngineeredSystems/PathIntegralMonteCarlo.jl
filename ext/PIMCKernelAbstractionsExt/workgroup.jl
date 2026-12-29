@@ -213,7 +213,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
         @inbounds for c in 1:ncycle, j in 1:M
             pc = w.cycle[c]
             for d in 1:s.dim
-                x = PathIntegralMonteCarlo.wrap(s.r[d, j, pc] + w.shift[d], s.L)
+                x = PathIntegralMonteCarlo.wrap(s.r[d, j, pc] + w.shift[d], s.cell, d)
                 w.point[d] = x
                 w.moved_cycle[d, j, c] = x
             end
@@ -524,7 +524,7 @@ function attempt_wg!(move::Permute, s, ::Bool, wg::WorkgroupScratch{W}) where {W
     # `ncand` goes to `iscratch[3]`: no barrier separates it from the (n1, j0) broadcast.
     ncand = 0
     if lane == 1
-        if PathIntegralMonteCarlo.squared_distance(x1, E1, s.L) <= R_partner * R_partner
+        if PathIntegralMonteCarlo.squared_distance(x1, E1, s.cell) <= R_partner * R_partner
             ncand = PathIntegralMonteCarlo.collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
         end
         ncand == 0 && PathIntegralMonteCarlo.record!(move.stats, false)
@@ -753,8 +753,8 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                     m_links = s.M - g_worm
                     walk = view(w.bridge_a, :, 1:(m_links + 1))
                     q = PathIntegralMonteCarlo.tail_density(s.potential, s)
-                    tail = PathIntegralMonteCarlo.draw_tail!(rng, view(walk, :, 1), q, s.L)
-                    PathIntegralMonteCarlo.free_walk!(rng, walk, s.L, s.τ, s.λ)
+                    tail = PathIntegralMonteCarlo.draw_tail!(rng, view(walk, :, 1), q, PathIntegralMonteCarlo.box_side(s.cell))
+                    PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
                     lr = PathIntegralMonteCarlo.log_insert_weight(s, move, mbar, PathIntegralMonteCarlo.chemical_potential(s.ensemble), PathIntegralMonteCarlo.nparticles(s) + 1, q, tail) +
                         PathIntegralMonteCarlo.new_potential!(w.pot_a, s, w.bridge_a, j, 1:(m_links + 1)) +
                         PathIntegralMonteCarlo.force_change_inserted(s, w.bridge_a, j, 1:(m_links + 1))
@@ -831,7 +831,7 @@ function wg_propose_partial_worm!(
             for d in 1:s.dim
                 @inbounds walk[d, 1] = s.r[d, j_w, p_w] # bounds: d ∈ 1:s.dim
             end
-            PathIntegralMonteCarlo.free_walk!(rng, walk, s.L, s.τ, s.λ)
+            PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
             lr = PathIntegralMonteCarlo.new_potential!(w.pot_a, s, w.bridge_a, j_w, 2:(k + 1)) +
                 PathIntegralMonteCarlo.force_change_placed(s, w.bridge_a, p_w, j_w, 2:(k + 1))
             return 1, p_w, j_w, lr
@@ -850,7 +850,7 @@ function wg_propose_partial_worm!(
             for d in 1:s.dim
                 @inbounds walk[d, 1] = s.r[d, jt, pt] # bounds: d ∈ 1:s.dim
             end
-            PathIntegralMonteCarlo.free_walk!(rng, walk, s.L, s.τ, s.λ)
+            PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
             @inbounds for i in 1:(k + 1), d in 1:s.dim # bounds: i ∈ 1:(k+1) ≤ M, d ∈ 1:s.dim
                 w.bridge_a[d, i] = walk[d, k + 2 - i]
             end
@@ -903,7 +903,7 @@ function attempt_wg!(move::AdvanceRecede, s, ::Bool, wg::WorkgroupScratch{W}) wh
                         for d in 1:s.dim
                             @inbounds walk[d, 1] = s.r[d, je, pe] # bounds: d ∈ 1:s.dim
                         end
-                        PathIntegralMonteCarlo.free_walk!(rng, walk, s.L, s.τ, s.λ)
+                        PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
                         @inbounds for i in 1:(M + 1), d in 1:s.dim # bounds: i ∈ 1:(M+1), d ∈ 1:s.dim
                             w.bridge_a[d, i] = walk[d, at_head ? i : M + 2 - i]
                         end
@@ -1012,7 +1012,7 @@ function attempt_wg!(move::Swap, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
         idx = PathIntegralMonteCarlo.draw_categorical(s.rng, w.logweights, ncand, total)
         @inbounds d_cand = w.cycle[idx] # bounds: idx ∈ 1:ncand
         xδ, Eα = view(s.r, :, j, d_cand), PathIntegralMonteCarlo.chain_end(s, d_cand, jm)
-        if PathIntegralMonteCarlo.squared_distance(xδ, Eα, s.L) <= R_partner * R_partner
+        if PathIntegralMonteCarlo.squared_distance(xδ, Eα, s.cell) <= R_partner * R_partner
             @inbounds w.logweights[1] = PathIntegralMonteCarlo.free_log_propagator(s, xδ, Eα, t) # bounds: N ≥ 2
             ncand′ = PathIntegralMonteCarlo.collect_partner_candidates!(s, xδ, jm, t, R_partner, d_cand, p, 1)
             d = d_cand
@@ -1087,7 +1087,7 @@ function wg_eval_multitry_batch!(
     trial_lw = wg.trial_lw
     smem = wg.smem
     w = s.work
-    M, L, τ, dim = s.M, s.L, s.τ, s.dim
+    M, L, τ, dim = s.M, PathIntegralMonteCarlo.box_side(s.cell), s.τ, s.dim
     g = W ÷ B
     active = lane <= B * g
     t = active ? (lane - 1) ÷ g + 1 : 1
@@ -1417,7 +1417,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
     is_pruned = PathIntegralMonteCarlo.pruned(s)
     cached = PathIntegralMonteCarlo.pair_cached(s)
     jc = PathIntegralMonteCarlo.centre_slice(s)
-    L = s.L
+    L = PathIntegralMonteCarlo.box_side(s.cell)
     halfL = 0.5 * L
     invL = inv(L)
     M = s.M
@@ -1636,7 +1636,7 @@ end
         p = (idx - 1) ÷ M + 1
         j = idx - (p - 1) * M
         p′, j′ = PathIntegralMonteCarlo.successor(s, p, j)
-        rr, far = PathIntegralMonteCarlo.squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L)
+        rr, far = PathIntegralMonteCarlo.squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), s.cell)
         local_kin += rr
         local_reach = ifelse(far > local_reach, far, local_reach)
         if parallel_pot
@@ -1739,7 +1739,7 @@ end
 
     local_pair = 0.0
     if N >= 2 && PathIntegralMonteCarlo.interacting(s.interaction)
-        L = s.L
+        L = PathIntegralMonteCarlo.box_side(s.cell)
         invL = inv(L)
         if PathIntegralMonteCarlo.cells_active(s)
             jc = PathIntegralMonteCarlo.centre_slice(s)
@@ -1879,7 +1879,7 @@ end
     rmax2 = nextfloat(o.rmax * o.rmax)
     dim = s.dim
     M = s.M
-    L = s.L
+    L = PathIntegralMonteCarlo.box_side(s.cell)
     invL = inv(L)
     twoV = 2.0 * L^dim
     use_cells = active && PathIntegralMonteCarlo.pair_histogram_uses_cells(o.rmax, s)

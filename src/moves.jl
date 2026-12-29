@@ -340,7 +340,7 @@ end
         b::AbstractVector{Float64}, b′::AbstractVector{Float64}, j::Int, δ = NoShift(),
     )
     if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
-        L = s.L
+        L = box_side(s.cell)
         # bounds: anisotropic interactions require dim == 3 (checked by check_bead_terms)
         @inbounds begin
             g = bead_term_vec(
@@ -358,7 +358,7 @@ end
         end
         return slice_bead_pair_action(s, g, g′, j)
     end
-    return slice_pair_action(s, link_geometry(s.interaction, a, a′, b, b′, δ, s.L), j)
+    return slice_pair_action(s, link_geometry(s.interaction, a, a′, b, b′, δ, box_side(s.cell)), j)
 end
 
 """
@@ -379,7 +379,7 @@ function bead_terms!(s::System, window::AbstractMatrix{Float64}, j0::Int, m::Int
     # bounds: the checks above; check_bead_terms requires infinite interaction_range, so
     # mark_near! lists every particle 1:n in order
     if is_anisotropic(s.interaction)
-        L = s.L
+        L = box_side(s.cell)
         # bounds: checkbounds above on terms and window; s.r has shape (3, M, capacity) with n ≤ capacity
         @inbounds for i in 1:(m + 1)
             j = mod1(j0 + i - 1, s.M)
@@ -396,7 +396,7 @@ function bead_terms!(s::System, window::AbstractMatrix{Float64}, j0::Int, m::Int
         @inbounds for i in 1:(m + 1)
             j = mod1(j0 + i - 1, s.M)
             a = view(window, :, i)
-            slice_squared_distances!(rr_buf, a, s.r, j, s.L, n, s.dim)
+            slice_squared_distances!(rr_buf, a, s.r, j, s.cell, n)
             for q in 1:n
                 terms[q, i, slot] = bead_term(s.interaction, rr_buf[q])
             end
@@ -436,7 +436,7 @@ function pair_sum_trial!(
         U = s.interaction
         exact = is_exact_propagator(U)
         if !pruned(s) && !exact
-            slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, a, a′, s.r, j, s.L, n, s.dim)
+            slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, a, a′, s.r, j, s.cell, n)
             # bounds: slice_pair_link_geometry! checked 1:n and trial was checked above
             @inbounds for q in 1:n
                 if q == skip1 || q == skip2 || (open && !link_present(s, q, j))
@@ -451,7 +451,7 @@ function pair_sum_trial!(
             return total
         elseif n >= 4
             # bounds: mark_near! fills near[1:n] ⊆ 1:N ≤ size(s.r, 3); rr_buf, rr′_buf, dd_buf have length ≥ N
-            @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.L, n, s.dim, exact)
+            @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
             R = interaction_range(U)
             R2 = R * R
             j′ = j + 1
@@ -466,7 +466,7 @@ function pair_sum_trial!(
                 link = link_reading(U, (rr, rr′, dd), rr, rr′)
                 if exact && rr <= R2 && rr′ <= R2
                     link = link_reading(
-                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd), rr, rr′,
+                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
                     )
                 end
                 u = slice_pair_action(s, link, j)
@@ -526,7 +526,7 @@ function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
             U = s.interaction
             exact = is_exact_propagator(U)
             # bounds: mark_near! fills near[1:n] ⊆ 1:N ≤ size(s.r, 3); rr_buf, rr′_buf, dd_buf have length ≥ N
-            @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.L, n, s.dim, exact)
+            @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
             R = interaction_range(U)
             R2 = R * R
             @inbounds for k in 1:n # bounds: indexed_slice_pair_link_geometry! checked 1:n; near ⊆ 1:N
@@ -536,7 +536,7 @@ function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
                 link = link_reading(U, (rr, rr′, dd), rr, rr′)
                 if exact && rr <= R2 && rr′ <= R2
                     link = link_reading(
-                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd), rr, rr′,
+                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
                     )
                 end
                 total += slice_pair_action(s, link, j)
@@ -601,7 +601,7 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
                 rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
                 U = s.interaction
                 exact = is_exact_propagator(U)
-                indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.L, n, s.dim, exact)
+                indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
                 R = interaction_range(U)
                 R2 = R * R
                 for k in 1:n
@@ -611,7 +611,7 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
                     link = link_reading(U, (rr, rr′, dd), rr, rr′)
                     if exact && rr <= R2 && rr′ <= R2
                         link = link_reading(
-                            U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.L, R, rr, rr′, dd), rr, rr′,
+                            U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
                         )
                     end
                     total += slice_pair_action(s, link, j)
@@ -651,7 +651,7 @@ function propose_bridge!(
         bridge[d, 1] = start[d]
         bridge[d, m + 1] = finish[d]
     end
-    levy_bridge!(s.rng, view(bridge, :, 1:(m + 1)), s.L, s.τ, s.λ)
+    levy_bridge!(s.rng, view(bridge, :, 1:(m + 1)), s.cell, s.τ, s.λ)
     # keep the last column bit-identical to the stored bead: the bridge moves it to an image
     # of itself and wraps it back, which need not return the same number. The first column
     # is only wrapped, which leaves a stored bead as it is.
@@ -909,7 +909,7 @@ is_applicable(::Displace, ::Sector.T) = true
     w = s.work
     rr_buf = w.pair_rr
     sx, sy, sz = w.pair_sep
-    M, L = s.M, s.L
+    M, L = s.M, box_side(s.cell)
     U = s.interaction
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N, c, e ∈ 1:ncycle
         link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, L, Val(D))
@@ -928,7 +928,7 @@ function displace_worldline_links!(
     )
     w = s.work
     sx, sy, sz = w.pair_sep
-    worldline_separations!(sx, sy, sz, w.pair_rr, w.moved_cycle, c, b, cb, s.L, s.M, s.dim)
+    worldline_separations!(sx, sy, sz, w.pair_rr, w.moved_cycle, c, b, cb, s.cell, s.M)
     s.dim == 3 && return displace_worldline_links_dim!(s, b, c, cb, p, q, e, open, logratio, Val(3))
     s.dim == 2 && return displace_worldline_links_dim!(s, b, c, cb, p, q, e, open, logratio, Val(2))
     return displace_worldline_links_dim!(s, b, c, cb, p, q, e, open, logratio, Val(1))
@@ -942,9 +942,9 @@ end
     rr_buf = w.pair_rr
     sx, sy, sz = w.pair_sep
     u_new = w.pair_mutual
-    M, L = s.M, s.L
+    M, L = s.M, box_side(s.cell)
     U = s.interaction
-    worldline_separations!(sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, L, M, D)
+    worldline_separations!(sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, s.cell, M)
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N, c ∈ 1:ncycle
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
@@ -953,7 +953,7 @@ end
         u == -Inf && return -Inf
         u_new[j] = u
     end
-    worldline_separations!(sx, sy, sz, rr_buf, s.r, p, s.r, q, L, M, D)
+    worldline_separations!(sx, sy, sz, rr_buf, s.r, p, s.r, q, s.cell, M)
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
@@ -986,9 +986,9 @@ function displace_pair_cached!(
     # bounds: c, c′, e ∈ 1:ncycle ≤ N, cb, cb′ in axes(b, 3), p, q ∈ 1:N, j ∈ 1:M under the System shape invariant
     @inbounds if has_bead_terms(s.interaction)
         if is_anisotropic(s.interaction)
-            g = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c), view(b, :, 1, cb), s.L)
+            g = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c), view(b, :, 1, cb), s.cell)
             for j in 1:(M - 1)
-                g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, j + 1, c), view(b, :, j + 1, cb), s.L)
+                g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, j + 1, c), view(b, :, j + 1, cb), s.cell)
                 u = slice_bead_pair_action(s, g, g′, j)
                 g = g′
                 present = !open || (link_present(s, p, j) && link_present(s, q, j))
@@ -996,14 +996,14 @@ function displace_pair_cached!(
                 e > 0 && (w.pair_trial[p, j, e] = present ? u : 0.0)
                 present && (logratio += u - s.pairs[q, p, j])
             end
-            g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.L)
+            g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell)
             u = slice_bead_pair_action(s, g, g′, M)
             present = !open || (link_present(s, p, M) && link_present(s, q, M))
             w.pair_trial[q, M, c] = present ? u : 0.0
             e > 0 && (w.pair_trial[p, M, e] = present ? u : 0.0)
             present && (logratio += u - s.pairs[q, p, M])
         else
-            worldline_squared_distances!(rr_buf, w.moved_cycle, c, b, cb, s.L, M, dim)
+            worldline_squared_distances!(rr_buf, w.moved_cycle, c, b, cb, s.cell, M)
             g = bead_term(s.interaction, rr_buf[1])
             for j in 1:(M - 1)
                 g′ = bead_term(s.interaction, rr_buf[j + 1])
@@ -1014,7 +1014,7 @@ function displace_pair_cached!(
                 e > 0 && (w.pair_trial[p, j, e] = present ? u : 0.0)
                 present && (logratio += u - s.pairs[q, p, j])
             end
-            g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.L))
+            g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell))
             u = slice_bead_pair_action(s, g, g′, M)
             present = !open || (link_present(s, p, M) && link_present(s, q, M))
             w.pair_trial[q, M, c] = present ? u : 0.0
@@ -1059,29 +1059,29 @@ function displace_pair_uncached!(
     # bounds: c, c′ ∈ 1:ncycle ≤ N, cb, cb′ in axes(b, 3), p, q ∈ 1:N, j ∈ 1:M under the System shape invariant
     @inbounds if has_bead_terms(s.interaction)
         if is_anisotropic(s.interaction)
-            g = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c), view(b, :, 1, cb), s.L)
-            g_old = bead_term_at(s.interaction, view(s.r, :, 1, p), view(s.r, :, 1, q), s.L)
+            g = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c), view(b, :, 1, cb), s.cell)
+            g_old = bead_term_at(s.interaction, view(s.r, :, 1, p), view(s.r, :, 1, q), s.cell)
             for j in 1:(M - 1)
-                g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, j + 1, c), view(b, :, j + 1, cb), s.L)
+                g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, j + 1, c), view(b, :, j + 1, cb), s.cell)
                 u = slice_bead_pair_action(s, g, g′, j)
                 g = g′
-                g_old′ = bead_term_at(s.interaction, view(s.r, :, j + 1, p), view(s.r, :, j + 1, q), s.L)
+                g_old′ = bead_term_at(s.interaction, view(s.r, :, j + 1, p), view(s.r, :, j + 1, q), s.cell)
                 u_old = slice_bead_pair_action(s, g_old, g_old′, j)
                 g_old = g_old′
                 present = !open || (link_present(s, p, j) && link_present(s, q, j))
                 present && (logratio += u - u_old)
             end
             p′, q′ = s.next[p], s.next[q]
-            g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.L)
+            g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell)
             u = slice_bead_pair_action(s, g, g′, M)
-            g_old′ = bead_term_at(s.interaction, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.L)
+            g_old′ = bead_term_at(s.interaction, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell)
             u_old = slice_bead_pair_action(s, g_old, g_old′, M)
             present = !open || (link_present(s, p, M) && link_present(s, q, M))
             present && (logratio += u - u_old)
         else
             rr_old = w.pair_sep[1]
-            worldline_squared_distances!(rr_buf, w.moved_cycle, c, b, cb, s.L, M, dim)
-            worldline_squared_distances!(rr_old, s.r, p, s.r, q, s.L, M, dim)
+            worldline_squared_distances!(rr_buf, w.moved_cycle, c, b, cb, s.cell, M)
+            worldline_squared_distances!(rr_old, s.r, p, s.r, q, s.cell, M)
             g = bead_term(s.interaction, rr_buf[1])
             g_old = bead_term(s.interaction, rr_old[1])
             for j in 1:(M - 1)
@@ -1095,9 +1095,9 @@ function displace_pair_uncached!(
                 present && (logratio += u - u_old)
             end
             p′, q′ = s.next[p], s.next[q]
-            g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.L))
+            g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell))
             u = slice_bead_pair_action(s, g, g′, M)
-            g_old′ = bead_term(s.interaction, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.L))
+            g_old′ = bead_term(s.interaction, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell))
             u_old = slice_bead_pair_action(s, g_old, g_old′, M)
             present = !open || (link_present(s, p, M) && link_present(s, q, M))
             present && (logratio += u - u_old)
@@ -1158,7 +1158,7 @@ end
     @inbounds for c in 1:ncycle, j in 1:s.M
         p = w.cycle[c]
         for d in 1:s.dim
-            x = wrap(s.r[d, j, p] + w.shift[d], s.L)
+            x = wrap(s.r[d, j, p] + w.shift[d], s.cell, d)
             w.point[d] = x
             w.moved_cycle[d, j, c] = x
         end
@@ -1257,7 +1257,8 @@ release!(::Displace, s::System, plan::Plan{CycleData}) = clear_cycle!(s.work, pl
 function tune!(move::Displace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * (s.L / 2), s.L / 2)
+    h = box_side(s.cell) / 2
+    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * h, h)
     return nothing
 end
 
@@ -1317,7 +1318,7 @@ function eval_multitry_displace_trial(
         from_chosen::Bool, chosen::AbstractVector{Float64}, δ_chosen::Float64, step::Float64,
     )
     w = s.work
-    M, L, τ, dim = s.M, s.L, s.τ, s.dim
+    M, cell, τ, dim = s.M, s.cell, s.τ, s.dim
     coupled = coupled_forces(s)
     has_int = interacting(s.interaction)
     store_moved = coupled || has_int
@@ -1326,8 +1327,8 @@ function eval_multitry_displace_trial(
     @inbounds for c in 1:ncycle, j in 1:M
         p = w.cycle[c]
         for d in 1:dim
-            base = from_chosen ? wrap(s.r[d, j, p] + chosen[d], L) : s.r[d, j, p]
-            x = wrap(base + shift[d], L)
+            base = from_chosen ? wrap(s.r[d, j, p] + chosen[d], cell, d) : s.r[d, j, p]
+            x = wrap(base + shift[d], cell, d)
             w.point[d] = x
             store_moved && (w.moved_cycle[d, j, c] = x)
         end
@@ -1422,12 +1423,12 @@ commit!(::MultiTryDisplace, s::System, plan::Plan{MultiTryData}) =
 
 function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVector{Float64}, step::Float64)
     w = s.work
-    M, L, dim = s.M, s.L, s.dim
+    M, cell, dim = s.M, s.cell, s.dim
     # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, d ∈ 1:dim on System arrays
     @inbounds for c in 1:ncycle, j in 1:M
         p = w.cycle[c]
         for d in 1:dim
-            x = wrap(s.r[d, j, p] + chosen[d], L)
+            x = wrap(s.r[d, j, p] + chosen[d], cell, d)
             w.point[d] = x
             w.moved_cycle[d, j, c] = x
         end
@@ -1558,7 +1559,8 @@ end
 function tune!(move::MultiTryDisplace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * (s.L / 2), s.L / 2)
+    h = box_side(s.cell) / 2
+    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * h, h)
     return nothing
 end
 
@@ -1744,7 +1746,7 @@ function propose!(move::Permute, s::System, ::Solo)
     # the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or
     # the reverse move could not choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1)
     R_partner = partner_cutoff(s, t, move.cutoff)
-    squared_distance(x1, E1, s.L) <= R_partner * R_partner || return refused(s, ExchangeData(n1, 0, j0, m, 0.0))
+    squared_distance(x1, E1, s.cell) <= R_partner * R_partner || return refused(s, ExchangeData(n1, 0, j0, m, 0.0))
     ncand = collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
     ncand == 0 && return refused(s, ExchangeData(n1, 0, j0, m, 0.0))
     maxw, total = normalise_weights!(w.logweights, ncand)
@@ -1886,7 +1888,7 @@ function propose!(::Wind, s::System, ::Solo)
     shifts = w.slice
     sort_by_coord!(order, s.r, α, n)
 
-    L, dim, M = s.L, s.dim, s.M
+    L, dim, M = box_side(s.cell), s.dim, s.M
     # Compute next'[p] = π_σ(next[p]) and shift Δ[:, p] = x_{next'[p]}(1) - x_{next[p]}(1)
     # without touching w.near (which holds 1:N when !pruned(s)).
     # bounds: order[1:n] ⊆ 1:n ≤ capacity, s.prev[q] ∈ 1:n, shifts is dim × capacity, s.r is dim × M × capacity
@@ -2459,7 +2461,7 @@ knows its thermal cloud. In the harmonic trap it is the Gaussian of the one-part
 of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum still exact.
 """
 tail_density(::AbstractPotential, ::System) = UniformTail()
-tail_density(V::HarmonicTrap, s::System) = GaussianTail(min(cloud_size(V, s.λ, s.β), s.L))
+tail_density(V::HarmonicTrap, s::System) = GaussianTail(min(cloud_size(V, s.λ, s.β), box_side(s.cell)))
 
 """Draw a tail position `x` from the density `q` on the box of side `L`."""
 function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, ::UniformTail, L::Float64)
@@ -2497,7 +2499,7 @@ from the density `q`: the insert acceptance factor before the potential and pair
 the new worldline, and minus the remove one (docs/derivations.md §12.8).
 """
 log_insert_weight(s::System, move::OpenClose, mbar::Int, μ::Float64, n::Int, q::TailDensity, x::AbstractVector{Float64}) =
-    s.β * μ + log_sector_constant(move, s, mbar, n) + log(s.M * mbar) - log_tail_density(q, x, s.L)
+    s.β * μ + log_sector_constant(move, s, mbar, n) + log(s.M * mbar) - log_tail_density(q, x, box_side(s.cell))
 
 """
 Pair action of the `m` links of a new worldline, columns 1..m+1 of `window` from slice `j0`
@@ -2529,8 +2531,8 @@ end
     links = s.M - g
     walk = view(w.bridge_a, :, 1:(links + 1))
     q = tail_density(s.potential, s)
-    tail = draw_tail!(rng, view(walk, :, 1), q, s.L)
-    free_walk!(rng, walk, s.L, s.τ, s.λ)
+    tail = draw_tail!(rng, view(walk, :, 1), q, box_side(s.cell))
+    free_walk!(rng, walk, s.cell, s.τ, s.λ)
     logratio = log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s) + 1, q, tail) + new_potential!(w.pot_a, s, w.bridge_a, jt, 1:(links + 1)) +
         new_worldline_pair_action(s, w.bridge_a, jt, links) + force_change_inserted(s, w.bridge_a, jt, 1:(links + 1))
     return Plan(s, OpenCloseData(OpenCloseUpdate.Insert, 0, jt, g, mbar), logratio)
@@ -2706,7 +2708,7 @@ end
     for d in 1:s.dim
         walk[d, 1] = s.r[d, je, pe]
     end
-    free_walk!(s.rng, walk, s.L, s.τ, s.λ)
+    free_walk!(s.rng, walk, s.cell, s.τ, s.λ)
     for i in 1:(M + 1), d in 1:s.dim
         w.bridge_a[d, i] = walk[d, at_head ? i : M + 2 - i]
     end
@@ -2766,7 +2768,7 @@ end
     for d in 1:s.dim
         walk[d, 1] = s.r[d, j, p]
     end
-    free_walk!(s.rng, walk, s.L, s.τ, s.λ)
+    free_walk!(s.rng, walk, s.cell, s.τ, s.λ)
     logratio = new_potential!(w.pot_a, s, w.bridge_a, j, 2:(k + 1)) + window_pair_action(s, w.bridge_a, p, j, k) +
         force_change_placed(s, w.bridge_a, p, j, 2:(k + 1))
     return Plan(s, WormStepData(WormStep.AdvanceHead, p, j, 0, 0, k, g), logratio)
@@ -2802,7 +2804,7 @@ end
     for d in 1:s.dim
         walk[d, 1] = s.r[d, jt, pt]
     end
-    free_walk!(s.rng, walk, s.L, s.τ, s.λ)
+    free_walk!(s.rng, walk, s.cell, s.τ, s.λ)
     # in chain order: column 1 is the new tail, column k+1 the old one
     for i in 1:(k + 1), d in 1:s.dim
         w.bridge_a[d, i] = walk[d, k + 2 - i]
@@ -2890,7 +2892,7 @@ function propose!(move::Swap, s::System, ::Solo)
 
     # the reverse chooses the old head, whose chain ends on α_d in the new configuration
     xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
-    squared_distance(xδ, Eα, s.L) <= R_partner * R_partner || return refused(s, SwapData(p, d, j, m, g, 0.0))
+    squared_distance(xδ, Eα, s.cell) <= R_partner * R_partner || return refused(s, SwapData(p, d, j, m, g, 0.0))
 
     # Σ′ around the new head δ, with the old head in slot 1
     @inbounds w.logweights[1] = free_log_propagator(s, xδ, Eα, t) # bounds: capacity ≥ N ≥ 2
@@ -2935,7 +2937,7 @@ end
 # Default move sets. Thermalisation tunes the sizes, so the starting values only need the
 # right order of magnitude: a thermal wavelength and a quarter of the worldline.
 
-default_step(s::System) = clamp(sqrt(2 * s.λ * s.β), 1.0e-3 * (s.L / 2), s.L / 2)
+default_step(s::System) = clamp(sqrt(2 * s.λ * s.β), 1.0e-3 * (box_side(s.cell) / 2), box_side(s.cell) / 2)
 default_window(s::System) = default_window(s.M)
 
 # Largest worm gap: half the worldline in a confining potential, where a worm short of most of

@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(8)
+const STATE_VERSION = UInt32(9)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -138,7 +138,9 @@ function write_system(io::IO, s::System)
     write_scalar(io, Int64(capacity(s)))
     write_scalar(io, fixed_particle_number(s) ? UInt8(0) : UInt8(1))
     write_scalar(io, s.β)
-    write_scalar(io, s.L)
+    write_scalar(io, s.cell.length[1])
+    write_scalar(io, s.cell.length[2])
+    write_scalar(io, s.cell.length[3])
     write_scalar(io, s.λ)
     write_scalar(io, Int64(N))
     write_scalar(io, rng_seed(s))
@@ -168,7 +170,10 @@ function read_system!(io::IO, s::System)
     cap = Int(read_scalar(io, Int64))
     ensemble_flag = read_scalar(io, UInt8)
     β = read_scalar(io, Float64)
-    L = read_scalar(io, Float64)
+    l1 = read_scalar(io, Float64)
+    l2 = read_scalar(io, Float64)
+    l3 = read_scalar(io, Float64)
+    lengths = (l1, l2, l3)
     λ = read_scalar(io, Float64)
 
     dim == s.dim || throw(ArgumentError("state dim = $dim does not match system dim = $(s.dim)"))
@@ -177,7 +182,8 @@ function read_system!(io::IO, s::System)
     expected_flag = fixed_particle_number(s) ? UInt8(0) : UInt8(1)
     ensemble_flag == expected_flag || throw(ArgumentError("state ensemble does not match system ensemble"))
     β === s.β || throw(ArgumentError("state β = $β does not match system β = $(s.β)"))
-    L === s.L || throw(ArgumentError("state L = $L does not match system L = $(s.L)"))
+    lengths === s.cell.length ||
+        throw(ArgumentError("state cell lengths = $lengths do not match system cell lengths = $(s.cell.length)"))
     λ === s.λ || throw(ArgumentError("state λ = $λ does not match system λ = $(s.λ)"))
 
     N = Int(read_scalar(io, Int64))
@@ -220,9 +226,11 @@ function read_system!(io::IO, s::System)
 
     r_buf = Array{Float64, 3}(undef, dim, M, N)
     read_array!(io, r_buf)
-    for x in r_buf
-        isfinite(x) && -L / 2 <= x < L / 2 ||
-            throw(ArgumentError("state bead coordinate $x lies outside [-L/2, L/2)"))
+    for p in 1:N, j in 1:M, d in 1:dim
+        x = r_buf[d, j, p]
+        Ld = s.cell.length[d]
+        isfinite(x) && (!isfinite(Ld) || -Ld / 2 <= x < Ld / 2) ||
+            throw(ArgumentError("state bead coordinate $x lies outside the cell on axis $d"))
     end
 
     hamiltonian_hash(s) == read_scalar(io, UInt64) ||

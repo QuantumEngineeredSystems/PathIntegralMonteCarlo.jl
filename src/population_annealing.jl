@@ -46,7 +46,7 @@ end
 # time step `τ`, and prepared interaction `interaction` (of the same concrete type).
 function with_stage(b::Chains, β::Float64, τ::Float64, interaction)
     s = b.setup
-    setup = (; s.dim, s.M, β, τ, s.L, s.λ, s.potential, interaction, s.action, s.ensemble)
+    setup = (; s.dim, s.M, β, τ, s.cell, s.λ, s.potential, interaction, s.action, s.ensemble)
     return Chains(b.layout, setup, b.arrays, b.work, b.forces, b.cells, b.counters, b.key, b.shared, b.moves, b.observables)
 end
 
@@ -79,7 +79,7 @@ function pa_log_weight_ratio(s::System, τ_new::Float64, U_new)
             p′, j′ = successor(s, p, j)
             x = view(s.r, :, j, p)
             y = view(s.r, :, j′, p′)
-            logw += torus_log_propagator(x, y, s.L, s.λ, τ_new) - torus_log_propagator(x, y, s.L, s.λ, τ_old)
+            logw += torus_log_propagator(x, y, s.cell, s.λ, τ_new) - torus_log_propagator(x, y, s.cell, s.λ, τ_old)
         end
         if s.action isa Primitive || coupled_forces(s)
             logw -= (τ_new - τ_old) * cached_potential_sum(s)
@@ -108,16 +108,16 @@ function pa_log_weight_ratio(s::System, τ_new::Float64, U_new)
                 link_present(s, q, j) || continue
                 q′, _ = successor(s, q, j)
                 u_new, u_old = if is_anisotropic(U_old) && has_bead_terms(U_old)
-                    g_new = bead_term_at(U_new, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
-                    g′_new = bead_term_at(U_new, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+                    g_new = bead_term_at(U_new, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+                    g′_new = bead_term_at(U_new, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
                     u_n = slice_bead_pair_action_at(s, U_new, g_new, g′_new, τ_new, j)
                     u_o = if cached
                         s.pairs[q, p, j]
                     elseif same_U
                         slice_bead_pair_action_at(s, U_old, g_new, g′_new, τ_old, j)
                     else
-                        g_old = bead_term_at(U_old, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
-                        g′_old = bead_term_at(U_old, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+                        g_old = bead_term_at(U_old, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+                        g′_old = bead_term_at(U_old, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
                         slice_bead_pair_action_at(s, U_old, g_old, g′_old, τ_old, j)
                     end
                     (u_n, u_o)
@@ -126,7 +126,7 @@ function pa_log_weight_ratio(s::System, τ_new::Float64, U_new)
                         U_new,
                         view(s.r, :, j, p), view(s.r, :, j′, p′),
                         view(s.r, :, j, q), view(s.r, :, j′, q′),
-                        NoShift(), s.L,
+                        NoShift(), box_side(s.cell),
                     )
                     u_n = slice_pair_action_at(s, U_new, link, τ_new, j)
                     u_o = cached ? s.pairs[q, p, j] : slice_pair_action_at(s, U_old, link, τ_old, j)
@@ -380,8 +380,9 @@ pa_check_tuned_chains!(ex::KernelEx, ::Chains) = throw(missing_extension(ex))
 
 function prepare_anneal_tables(s::System, sched::Vector{Float64}, interaction::AbstractInteraction)
     U_type = typeof(s.interaction)
+    L = box_side(s.cell)
     if !(interaction === s.interaction)
-        U0 = prepare_interaction(interaction, s.dim, sched[1] / s.M, s.λ, s.L)
+        U0 = prepare_interaction(interaction, s.dim, sched[1] / s.M, s.λ, L)
         (U0 isa U_type && same_model(U0, s.interaction)) ||
             throw(ArgumentError("interaction prepared at schedule[1] = $(sched[1]) does not match the replicas' interaction"))
     end
@@ -392,7 +393,7 @@ function prepare_anneal_tables(s::System, sched::Vector{Float64}, interaction::A
         if isapprox(sched[k], sched[k - 1]; rtol = 1.0e-12)
             tables[k] = tables[k - 1]
         else
-            Uk = prepare_interaction(interaction, s.dim, τ, s.λ, s.L)
+            Uk = prepare_interaction(interaction, s.dim, τ, s.λ, L)
             Uk isa U_type ||
                 throw(ArgumentError("interaction prepared at β = $(sched[k]) has type $(typeof(Uk)), expected $U_type"))
             tables[k] = Uk
@@ -425,22 +426,23 @@ function check_anneal(
         check_checkerboard(r, executor)
     end
     tables = prepare_anneal_tables(s, sched, interaction)
+    L = box_side(s.cell)
     for k in eachindex(sched)
         β = sched[k]
         τ = β / s.M
         Uk = tables[k]
-        (MAX_IMAGES * s.L)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
-            throw(ArgumentError("the box side L = $(s.L) is too small for β = $β in schedule: L must be at least $(sqrt(4 * IMAGES_VANISH * s.λ * β) / MAX_IMAGES)"))
-        check_pair_box(Uk, s.dim, s.L, τ, s.λ)
+        (MAX_IMAGES * L)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
+            throw(ArgumentError("the box side L = $L is too small for β = $β in schedule: L must be at least $(sqrt(4 * IMAGES_VANISH * s.λ * β) / MAX_IMAGES)"))
+        check_pair_box(Uk, s.dim, L, τ, s.λ)
         reach = potential_range(Uk)
-        isfinite(reach) && 2 * reach >= s.L &&
-            throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(s.L / 2)"))
+        isfinite(reach) && 2 * reach >= L &&
+            throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(L / 2)"))
         check_action(s.action, s.potential, Uk, s.M, s.ensemble)
         if executor isa CheckerboardEx
             !is_anisotropic(Uk) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(Uk))"))
             r_cut = pair_cutoff(Uk)
             isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(Uk))"))
-            checkerboard_ncells(s.L, s.dim, capacity(s), cb_effective_cutoff(s.action, Uk), executor.ncells)
+            checkerboard_ncells(L, s.dim, capacity(s), cb_effective_cutoff(s.action, Uk), executor.ncells)
         end
     end
     check_thermalise(s, first(r.moves))
