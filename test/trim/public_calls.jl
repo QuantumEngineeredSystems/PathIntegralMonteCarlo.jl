@@ -439,7 +439,9 @@ for (specified, dim, U) in specified_cases
         PathIntegralMonteCarlo.interaction_self_energy(U)
     else
         pair_action(U, 0.5, 0.6, 0.02, 0.1, 0.5), pair_action_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+        PathIntegralMonteCarlo.has_pair_action_second_derivative(U) && PathIntegralMonteCarlo.pair_action_second_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     end
+    PathIntegralMonteCarlo.repulsion_order(U), PathIntegralMonteCarlo.attraction_order(U)
     if has_virial(U)
         has_pair_action_virial(U) ? pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5) : PathIntegralMonteCarlo.is_anisotropic(U) || pair_virial(U, 0.5)
     end
@@ -450,6 +452,8 @@ for (specified, dim, U) in specified_cases
     if PathIntegralMonteCarlo.has_parameter_derivative(U)
         PathIntegralMonteCarlo.pair_action_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
         PathIntegralMonteCarlo.has_pair_action_mixed_derivative(U) && PathIntegralMonteCarlo.pair_action_mixed_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+        PathIntegralMonteCarlo.has_pair_virial_parameter_derivative(U) && has_pair_action_virial(U) &&
+            PathIntegralMonteCarlo.pair_action_virial_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
         # the scale derivative of a scaled interaction is the inner gradient, which must exist
         (U isa ScaledInteraction && !has_gradient(U)) || PathIntegralMonteCarlo.pair_gradient_parameter_derivative(U, 0.5)
         PathIntegralMonteCarlo.interaction_self_energy_parameter_derivative(U)
