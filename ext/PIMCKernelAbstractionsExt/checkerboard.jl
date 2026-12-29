@@ -124,7 +124,8 @@ end
         end
         cb.max_radius[c] = m
         cb.wl_mode[c] = PathIntegralMonteCarlo.cb_chain_wl_mode(
-            s, cb, m, has_one_cycle, Val(PathIntegralMonteCarlo.has_worm_moves(b.moves)),
+            PathIntegralMonteCarlo.find_wl_move(b.moves), s, cb, m, has_one_cycle,
+            Val(PathIntegralMonteCarlo.has_worm_moves(b.moves)),
         )
     end
 end
@@ -208,12 +209,13 @@ end
                 ξ = PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
                 st = cb.step[c]
             end
+            wl_move = PathIntegralMonteCarlo.find_wl_move(b.moves)
             att, acc = PathIntegralMonteCarlo.cb_update_wl_cell!(
-                s, cb.wl_head, cb.wl_next, cb.grad_buf, c, cell, wl_grid, ξ, stream, pass_idx, st,
+                wl_move, s, cb.wl_head, cb.wl_next, cb.grad_buf, c, cell, wl_grid, ξ, stream, pass_idx, st,
             )
             # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
             att > 0 && @inbounds PathIntegralMonteCarlo.cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
-            if tune
+            if tune && PathIntegralMonteCarlo.cb_wl_tunable(wl_move)
                 # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
                 @inbounds begin
                     cb.tune_att[cell_in_col, c] += Int32(att)
@@ -228,9 +230,9 @@ end
     c = @index(Global, Linear)
     @inbounds cb.wl_mode[c] == 0 || return # bounds: c ∈ 1:R on cb.wl_mode
     s = PathIntegralMonteCarlo.chain(b, c)
-    d_move = PathIntegralMonteCarlo.find_displace(PathIntegralMonteCarlo.chain_moves(b, c))
+    wl_move = PathIntegralMonteCarlo.find_wl_move(PathIntegralMonteCarlo.chain_moves(b, c))
     PathIntegralMonteCarlo.cb_wl_fallback_chain!(
-        s, d_move, cb.step, cb.counts, cb.tune_att, cb.tune_acc, c, worldline_sweeps, tune,
+        s, wl_move, cb.step, cb.counts, cb.tune_att, cb.tune_acc, c, worldline_sweeps, tune,
     )
 end
 
@@ -826,6 +828,7 @@ function cb_sweep_step_backend!(
         end
     end
     if executor.worldline_sweeps > 0
+        tune_wl = tune && PathIntegralMonteCarlo.cb_wl_tunable(PathIntegralMonteCarlo.find_wl_move(b.moves))
         cap > 0 && refresh_radii!(b_state, cap; ndrange = R * cap)
         max_rad!(b_state, cb; ndrange = R)
         any_par, any_fb = cb_wl_mode_flags(backend, cb.wl_mode)
@@ -837,7 +840,7 @@ function cb_sweep_step_backend!(
                 for ci in 0:(ncolors - 1)
                     col = rev ? (ncolors - 1 - ci) : ci
                     wl_color!(
-                        b_state, cb, col, stream, wpass, tune, Val(D);
+                        b_state, cb, col, stream, wpass, tune_wl, Val(D);
                         ndrange = R * ncells_color,
                     )
                 end
@@ -845,9 +848,9 @@ function cb_sweep_step_backend!(
         end
         if any_fb
             cb_launch_sync_caches!(backend, b_state, need_pruned, need_pairs, coupled, R)
-            wl_fallback!(b_state, cb, executor.worldline_sweeps, tune; ndrange = R)
+            wl_fallback!(b_state, cb, executor.worldline_sweeps, tune_wl; ndrange = R)
         end
-        if tune
+        if tune_wl
             tune_step!(cb, ncells_color, L, nc, Val(64); ndrange = R * 64)
         end
     end

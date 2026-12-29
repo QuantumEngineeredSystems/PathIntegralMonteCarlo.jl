@@ -362,4 +362,14 @@ SHARD == 1 && @testset "inference: CheckerboardEx fourth-order and GrandCanonica
     @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(r_gc; steps = 4, executor = ex_gc)
     @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(r_gc, obs_gc; steps = 4, every = 2, executor = ex_gc)
     @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r_gc, obs_gc; steps = 4, every = 2, executor = ex_gc)
+
+    for wl_move in (MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
+        s_wl = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, L = 14.0, dim = 2, seed = 2, initial_extent = 1.0)
+        r_wl = Replicas(s_wl, (wl_move, Reshape(2)); count = 2, executor = ex_gc)
+        obs_wl = (ThermodynamicEnergy(s_wl),)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(r_wl; steps = 4, executor = ex_gc)
+        @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(r_wl; steps = 4, executor = ex_gc)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(r_wl, obs_wl; steps = 4, every = 2, executor = ex_gc)
+        @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r_wl, obs_wl; steps = 4, every = 2, executor = ex_gc)
+    end
 end

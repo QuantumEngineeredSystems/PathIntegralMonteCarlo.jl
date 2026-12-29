@@ -731,17 +731,21 @@ function run_tempering_checkerboard!(
         steps::Int, every::Int, swap_every::Int, tune::Bool,
     ) where {O <: Tuple}
     K = length(t)
-    check_checkerboard(t.systems, t.moves, executor)
     if tune
         for i in 1:K
             check_thermalise(t.systems[i], t.moves[i])
-            resume_all!(t.moves[i])
         end
     else
         isconcretetype(O) ||
             throw(ArgumentError("the observable tuples of the rungs must be of one type, position by position"))
         for i in 1:K
             check_measure(t.systems[i], t.moves[i], per_rung[i])
+        end
+    end
+    check_checkerboard(t.systems, t.moves, executor)
+    if tune
+        for i in 1:K
+            resume_all!(t.moves[i])
         end
     end
     β, τ, potential, interaction, action, ensemble = pack_setup(t.systems)
