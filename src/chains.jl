@@ -632,7 +632,7 @@ end
 function sweep_chains!(::SingleDeviceKernelEx{HostLoop}, b::Chains, cumulative::Tuple, steps::Int, every::Int, tune::Bool, observe::Bool)
     Threads.@threads for c in 1:nchains(b)
         observables = observe ? chain_observables(b, c) : ()
-        sweep!(chain(b, c), chain_moves(b, c), cumulative, steps, observables, every, tune)
+        sweep!(chain(b, c), chain_moves(b, c), cumulative, steps, observables, every, tune, Inlined())
     end
     return nothing
 end
