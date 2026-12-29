@@ -58,7 +58,7 @@ prepares the interaction it is given at the τ and L of the evaluation
 (`prepare_interaction`), which requires the interaction as the user gave it for any other τ; a
 prepared one at another τ is refused by the table's own check.
 
-`test/system/derivative_matrix.jl` compares per configuration, with no Monte Carlo statistics, the
+`test/helpers/derivative_matrix.jl` (run by `test/system/derivative_matrix_<group>.jl`) compares per configuration, with no Monte Carlo statistics, the
 samples of the estimators with Richardson-extrapolated central differences of `log_weight`
 over action × interaction × ensemble × external potential, with the refusals of the package listed
 with their reasons, and `log_weight_ratio` against the difference of two evaluations. The identities used
