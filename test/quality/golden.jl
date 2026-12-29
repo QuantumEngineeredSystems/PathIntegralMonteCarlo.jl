@@ -59,3 +59,43 @@ end
 @testset "golden worm_N4_M16, worm open for most of the run" begin
     golden_run("worm_N4_M16_late", worm_N4_M16; seed = 87135)
 end
+
+# The chains of the checkerboard and of the batched tempering are not workloads of a single
+# system, so they are recorded here. The boxes of the checkerboard are large enough for its
+# worldline pass and its permutation pass to run: the record differs from that of a run without
+# the pass. The checkerboard replicas are read through observables, the chains of the batch
+# through `chain`; a changed draw moves them by far more than the 1000 ULP of re-association.
+using PathIntegralMonteCarlo: HostLoop, chain, nchains
+
+function checkerboard_record(; dim, worldline_sweeps, permute_sweeps)
+    ex = CheckerboardEx(HostLoop(); worldline_sweeps, permute_sweeps)
+    if dim == 2
+        U = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
+        s = System(NoPotential(), U; N = 64, M = 8, β = 0.5, L = 30.0, dim, seed = 101, cache_pairs = false)
+    else
+        U = PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.0, ngrid = 16)
+        s = System(NoPotential(), U; N = 64, M = 8, β = 0.3, L = 16.0, dim, seed = 103, cache_pairs = false)
+    end
+    moves = (Displace(0.4), Reshape(2))
+    r = Replicas(s, moves; count = 2, executor = ex)
+    thermalise!(r; steps = 40, executor = ex)
+    observables = (ThermodynamicEnergy(s), PairCorrelation(s; rmax = 4.0, nbins = 20), PermutationCycles(s))
+    measure!(r, observables; steps = 40, every = 2, executor = ex)
+    return vcat(first(estimate(observables[1])), vec(distribution(observables[2]).mean), vec(distribution(observables[3]).mean), move_size(moves[1]))
+end
+
+@testset "golden checkerboard, $(dim)D" for dim in (2, 3)
+    record = checkerboard_record(; dim, worldline_sweeps = 1, permute_sweeps = 1)
+    @test record != checkerboard_record(; dim, worldline_sweeps = 0, permute_sweeps = 1)
+    @test record != checkerboard_record(; dim, worldline_sweeps = 1, permute_sweeps = 0)
+    @test (@golden "checkerboard_$(dim)D_chain" record dir = GOLDEN ulps = 1000) == record
+end
+
+@testset "golden tempering batch" begin
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 41, initial_extent = 2.0)
+    tb = TemperingBatch(s, (Displace(1.0), Reshape(5), Permute(5)), [0.6, 0.9, 1.3, 1.8]; ladders = 4)
+    thermalise!(tb; steps = 400, swap_every = 20, executor = KernelEx(HostLoop()))
+    record = vcat((vec(positions(chain(tb, c))) for c in 1:nchains(tb))..., swap_rates(tb), Float64(round_trips(tb)))
+    @test all(>(0.0), swap_rates(tb))
+    @test (@golden "tempering_batch_chain" record dir = GOLDEN ulps = 1000) == record
+end
