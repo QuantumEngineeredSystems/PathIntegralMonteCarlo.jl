@@ -1701,8 +1701,9 @@ length of the open chain, whose end links carry a smaller part of the displaceme
 chain the regrowth breaks even at the lowest shell and wins above it. With a pair interaction
 the gap M - 1 is not regrown and pays the run time alone.
 
-The draws take the generator of the system, so measuring with K > 0 changes the random
-numbers the moves see after it, not the distribution they sample. A bias check over 1002
+The draws take the observer stream the estimator is handed (the stream of its position in the
+tuple of observables, keyed by its chain), never the generator of the moves, so measuring with
+K > 0 leaves the chain as it is on every executor. A bias check over 1002
 replicas at K = 4 finds every value of G within 1.6 errors of the exact finite-M one (ADR
 0049).
 

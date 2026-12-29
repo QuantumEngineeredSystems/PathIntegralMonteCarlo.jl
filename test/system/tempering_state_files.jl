@@ -5,9 +5,10 @@
 # `run_checkpointed!` of a ladder equals one `measure!` call. Mismatched ladders and single-system readers refuse, and a
 # refused read leaves the ladder as it was. Every checkpoint falls after an odd number of swap rounds, so that the
 # parity of the next round is part of what is compared. The swap streams draw a distinct uniform for every pair and
-# every attempt, across the moves of the points and a restart.
+# every attempt, across the moves of the points and a restart. An observable of the user's own that draws resumes with
+# the observer streams of the rungs, and a swap leaves those streams with the rungs.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, swap_uniform, HostLoop, chain, nchains
+using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, swap_uniform, HostLoop, chain, nchains, BinningAccumulator, uniform, generator
 
 rungs_of(o) = o isa TemperingBatch ? [chain(o, c) for c in 1:nchains(o)] : [o[i] for i in 1:length(o)]
 
@@ -61,9 +62,33 @@ end
 const BUILD = (x, seed) -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β = x, L = 16.0, dim = 2, seed, initial_extent = 2.0)
 const MOVES = canonical_moves(BUILD(1.0, Int128(1)))
 
+# An observable of the user's own that draws one uniform more than the configuration has positive coordinates, so
+# that the rungs of a ladder draw different numbers of blocks from their observer streams: it records the sum of its
+# uniforms and their number.
+struct Draws{A}
+    sums::A
+    counts::A
+end
+Draws() = Draws(BinningAccumulator(), BinningAccumulator())
+function PathIntegralMonteCarlo.observe!(o::Draws, s::System)
+    k = 1 + count(>(0), positions(s))
+    push!(o.sums, sum(_ -> uniform(generator(s)), 1:k))
+    push!(o.counts, Float64(k))
+    return nothing
+end
+PathIntegralMonteCarlo.estimate(o::Draws) = (estimate(o.sums), estimate(o.counts))
+PathIntegralMonteCarlo.sample_count(o::Draws) = length(o.sums)
+
+# The sum of the first `n` uniforms of an observer stream, drawn in one sample.
+struct Replay
+    n::Int
+    sum::Base.RefValue{Float64}
+end
+PathIntegralMonteCarlo.observe!(o::Replay, s::System) = (o.sum[] = sum(_ -> uniform(generator(s)), 1:o.n); nothing)
+
 @testset "Adapted Tempering resumes bit-identically and stays frozen" begin
     make() = Tempering(BUILD, MOVES, [0.4, 0.7, 1.1, 1.6]; seed = 11)
-    observe(t) = [(; E = ThermodynamicEnergy(t[i])) for i in 1:length(t)]
+    observe(t) = [(; E = ThermodynamicEnergy(t[i]), D = Draws()) for i in 1:length(t)]
     therm!(t) = thermalise!(t; steps = 2_800, swap_every = 10, adapt = 2, executor = SerialEx())
     run!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 10, every = 5, executor = SerialEx())
     b = test_ladder_resume(make, observe, therm!, run!; first_steps = 610, second_steps = 600)
@@ -170,7 +195,7 @@ end
 @testset "Adapted TemperingBatch resumes bit-identically" begin
     s = BUILD(1.0, Int128(7))
     make() = TemperingBatch(s, MOVES, [0.4, 0.7, 1.1, 1.6]; ladders = 2)
-    observe(tb) = [(; E = ThermodynamicEnergy(chain(tb, k))) for k in 1:length(ladder_points(tb))]
+    observe(tb) = [(; E = ThermodynamicEnergy(chain(tb, k)), D = Draws()) for k in 1:length(ladder_points(tb))]
     ex = KernelEx(HostLoop())
     therm!(tb) = thermalise!(tb; steps = 1_400, swap_every = 10, adapt = 1, executor = ex)
     run!(tb, obs, n) = measure!(tb, obs; steps = n, swap_every = 10, every = 5, executor = ex)
@@ -206,4 +231,38 @@ end
         @test_throws ArgumentError load_state!(path, Tempering(BUILD, MOVES, [0.4, 0.8, 1.2, 1.6]; seed = 5))
         @test_throws ArgumentError load_state!(path, Tempering(BUILD, MOVES, [0.4, 0.8, 1.7]; seed = 5))
     end
+end
+
+@testset "A swap leaves the observer streams with the rungs" begin
+    # The observables of a rung draw the blocks of its own observer stream one after another, whichever configuration
+    # the swaps bring it: the sum of all uniforms a rung drew in a measurement is that of the first blocks of its stream,
+    # drawn in one sample by a copy of the rung made before the measurement. The rungs draw different numbers of blocks,
+    # so a swap that moved the counter with the configuration would make a rung draw blocks again or skip them.
+    still = (Displace(1.0e-300),)
+    function check_rungs(rungs, obs)
+        for (i, s) in enumerate(rungs)
+            d = obs[i].D
+            n = round(Int, estimate(d.counts).mean * sample_count(d))
+            r = Replay(n, Ref(0.0))
+            measure!(s, still, (ThermodynamicEnergy(s), r); steps = 1, every = 1)
+            @test isapprox(estimate(d.sums).mean * sample_count(d), r.sum[]; rtol = 1.0e-12)
+        end
+        return nothing
+    end
+    t = Tempering(BUILD, MOVES, [0.4, 0.7, 1.1, 1.6]; seed = 3)
+    thermalise!(t; steps = 500, swap_every = 10, executor = SerialEx())
+    copies = [deepcopy(t[i]) for i in 1:length(t)]
+    obs = [(; E = ThermodynamicEnergy(t[i]), D = Draws()) for i in 1:length(t)]
+    measure!(t, obs; steps = 300, swap_every = 10, every = 5, executor = SerialEx())
+    @test all(>(0), swap_rates(t))
+    check_rungs(copies, obs)
+
+    tb = TemperingBatch(BUILD(1.0, Int128(7)), MOVES, [0.4, 0.7, 1.1, 1.6])
+    ex = KernelEx(HostLoop())
+    thermalise!(tb; steps = 500, swap_every = 10, executor = ex)
+    copies = [deepcopy(chain(tb, k)) for k in 1:nchains(tb)]
+    obs = [(; E = ThermodynamicEnergy(chain(tb, k)), D = Draws()) for k in 1:nchains(tb)]
+    measure!(tb, obs; steps = 300, swap_every = 10, every = 5, executor = ex)
+    @test all(>(0), swap_rates(tb))
+    check_rungs(copies, obs)
 end

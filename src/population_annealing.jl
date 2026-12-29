@@ -163,7 +163,7 @@ function check_anneal(r::Replicas, sched::Vector{Float64}, steps_per_stage::Int,
     check_thermalise(s, first(r.moves))
     check_measure(s, first(r.moves), ())
     if executor isa KernelEx
-        check_batchable(r, ())
+        check_batchable(r)
     end
     return nothing
 end

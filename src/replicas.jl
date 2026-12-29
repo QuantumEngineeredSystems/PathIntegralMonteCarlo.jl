@@ -6,15 +6,6 @@
 # ---------------------------------------------------------------------------------------------
 # Streams
 
-# One step of SplitMix64 (Steele, Lea and Flood, OOPSLA 2014) from the state `x`: a bijection
-# of UInt64 with full avalanche, fixed by its constants and so stable across Julia versions.
-function splitmix64(x::UInt64)
-    z = x + 0x9e3779b97f4a7c15
-    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
-    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
-    return z ⊻ (z >> 31)
-end
-
 """
     replica_seed(seed::Integer, r::Integer) -> Int128
 

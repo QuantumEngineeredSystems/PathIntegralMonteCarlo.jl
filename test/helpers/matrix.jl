@@ -679,7 +679,7 @@ end
 
 # ---- executors ----------------------------------------------------------------------------
 
-using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!, BinningAccumulator
+using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!, BinningAccumulator, pool!, generator, uniform
 
 # The executors that run in a test process. `DistributedEx` and `MPIEx` need worker processes and a launcher, so
 # they are named in `EXECUTORS_NOT_RUN` with the issue that owns running them in the matrix.
@@ -882,12 +882,6 @@ function executor_cell(ex, key, ms; steps = 200)
     return r, (E, N), start
 end
 
-# The executors that run their own kernels and leave the counters of the moves untouched, with the issue that owns the
-# defect: their cells assert that the counters stay at zero, so that the row fails, and goes, when the issue is fixed.
-const COUNTERS_NOT_KEPT = (
-    (executors = CHECKERBOARDS, why = debt(380, "CheckerboardEx leaves the attempt counters of its moves at zero")),
-)
-
 # Level (ii) of an executor cell: the replicas hold a configuration that the run changed, every move that acts in the
 # executor attempted, and the samples of the observable were pooled.
 function check_executor_run(ex, r, (E, N), start, ms, ensemble)
@@ -900,10 +894,9 @@ function check_executor_run(ex, r, (E, N), start, ms, ensemble)
         @test sample_count(o) <= 2 * 50
         partial || @test sample_count(o) == 2 * 50
     end
-    # the moves count their attempts, except on an executor of `COUNTERS_NOT_KEPT`, whose counters stay at zero
-    kept = !any(row -> ex.name in row.executors, COUNTERS_NOT_KEPT)
+    # every move counts its attempts, also on the checkerboard, whose passes count in the moves they stand for
     for m in replica_moves(r, 1)
-        @test kept ? attempts(m) > 0 : attempts(m) == 0
+        @test attempts(m) > 0
     end
     return nothing
 end
@@ -990,14 +983,16 @@ checkerboard_beads() = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps =
 # 6 × 33 with an observable of the user's own), each on the first system of `OBSERVABLE_EXECUTOR_SYSTEMS` whose observable constructor accepts it (the
 # sum in a trap for most, a pair potential alone in a free box for the winding, the pressure and the specific heat, the
 # grand canonical ensemble with the worm for the estimators of the number and of the G sector). The observables of one
-# executor and one system are measured in one call, so that a system and an executor compile once, and the order of the
+# executor and one system are measured together, so that a system and an executor compile once, and the order of the
 # systems leaves three of them, the cost of the axis being one compile per system and executor; a declared refusal is
 # called alone. The checkerboard with the permute sweeps stands for both checkerboards: the two take their samples
-# through one code path, and the one with the sweeps also samples exchanged worldlines. The moves leave the configuration fixed (`observable_executor_moves`), so the
-# `SAMPLES_PER_CELL` samples of the call are of one configuration, which the host then observes as often with an
-# observable of its own: the two means are equal to rounding (`OBSERVABLE_EXECUTOR_RTOL`), the same samples taken by
-# another code path. No statistics enter. The worm stays closed, so a G-sector estimator is compared on its closed
-# configurations alone.
+# through one code path, and the one with the sweeps also samples exchanged worldlines. `CHAINS_PER_CELL` replicas run
+# as chains of one batch, each in a configuration of its own; the grand canonical replicas are thermalised first, so
+# that their sector weights differ and their worms open and close. Each of `SAMPLES_PER_CELL` calls of `measure!`
+# takes one sample, at its end, of the configuration that it leaves in the replicas, and then `measure!` with `SerialEx`
+# observes each replica in that configuration (`host_sample!`) into observables of its own, which are pooled at the
+# end: the two means are equal to rounding (`OBSERVABLE_EXECUTOR_RTOL`), the same samples of the same chains taken by
+# another code path. No statistics enter.
 const OBSERVABLE_EXECUTOR_SYSTEMS = (
     ("InteractionSum (contact + tabulated)", "HarmonicTrap", "Primitive", "Canonical"),
     ("PrimitivePairInteraction (Tabulated)", "NoPotential", "Primitive", "Canonical"),
@@ -1008,6 +1003,7 @@ const OBSERVABLE_EXECUTOR_SYSTEMS = (
 observable_executor_system(key) = key[1] == "PrimitivePairInteraction (Tabulated)" ? executor_system(key; L = 12.0) : executor_system(key)
 const OBSERVABLE_EXECUTOR_RTOL = 1.0e-10
 const SAMPLES_PER_CELL = 8
+const CHAINS_PER_CELL = 2
 # the observables that only the grand canonical system of the axis accepts
 const GRAND_CANONICAL_ESTIMATORS = (
     "Compressibility", "GreensFunction (shells)", "GreensFunction (grid)", "OneBodyDensityMatrix", "CondensateFraction",
@@ -1018,31 +1014,46 @@ const GRAND_CANONICAL_ESTIMATORS = (
 const DECLARED_OBSERVABLE_EXECUTORS = (
     (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis is three-dimensional and the systems of the executor axis are two-dimensional; its host path is that of the other regions")),
     (cell = (CHECKERBOARDS, GRAND_CANONICAL_ESTIMATORS), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
-    (cell = (("KernelEx (HostLoop)", KERNEL_CPU...), "UserObservable"), message = "a batch does not support this observable", why = debt(404, "an observable of the user's own on the batch executors")),
-    (cell = (CHECKERBOARDS, "UserObservable"), message = "CheckerboardEx does not support this observable", why = debt(404, "an observable of the user's own on the checkerboard")),
-    (cell = (KERNEL_CPU, ("Pressure", "SpecificHeat", "RegionDensityMatrix (shells)")), message = "are only supported on HostLoop", why = debt(403, "Pressure, SpecificHeat and the Shell and oscillator regions on the device backends")),
 )
 
-# An observable of the user's own, a method of the public `observe!` that pushes to its accumulator: the witness of the
-# refusals of the executors that take only the observables of the package. It is on the observable axis of the
-# executors alone; `system/matrix_axes.jl` reads the exported observables.
+# An observable of the user's own, a method of the public `observe!` that pushes the sum of the squared coordinates of
+# the beads: the witness that every executor runs an observable outside the package, read from the configuration so
+# that the comparison with the host reads it too. It is on the observable axis of the executors alone;
+# `system/matrix_axes.jl` reads the exported observables.
 struct UserObservable{A}
     acc::A
 end
-PathIntegralMonteCarlo.observe!(o::UserObservable, ::System) = (push!(o.acc, 1.0); nothing)
+# It draws, as an observable may, from the generator it is handed.
+PathIntegralMonteCarlo.observe!(o::UserObservable, s::System) = (push!(o.acc, sum(abs2, positions(s)) + uniform(generator(s))); nothing)
 PathIntegralMonteCarlo.estimate(o::UserObservable) = estimate(o.acc)
 PathIntegralMonteCarlo.sample_count(o::UserObservable) = length(o.acc)
-const EXECUTOR_OBSERVABLES = (OBSERVABLES..., (name = "UserObservable", make = (s, m, c) -> UserObservable(BinningAccumulator())))
+# On the executors the shells cover most of the box of the grand canonical system (L = 6) in two parts, so that the
+# open worm of every chain adds to the matrix, regrown with the observer stream of its chain, with the sector weight
+# of its own replica.
+const ON_EXECUTORS = (
+    (name = "RegionDensityMatrix (shells)", make = (s, m, c) -> RegionDensityMatrix(s, m, [Shell(zeros(c.dim); rmax = 1.5), Shell(zeros(c.dim); rmin = 1.5, rmax = 3.0)])),
+)
+on_executors(O) = (k = findfirst(W -> W.name == O.name, ON_EXECUTORS); k === nothing ? O : ON_EXECUTORS[k])
+const EXECUTOR_OBSERVABLES = (map(on_executors, OBSERVABLES)..., (name = "UserObservable", make = (s, m, c) -> UserObservable(BinningAccumulator())))
 
-# The moves of an executor on a system of the observable axis: a displacement too small to change a coordinate (the
-# configuration stays fixed to the bit and every proposal is accepted), with the moves that the system or the executor
-# requires at a selection weight too small to be drawn.
-const FROZEN = 1.0e-300
+# The moves of an executor on a system of the observable axis, with the moves that the system or the executor requires.
+# The worm opens one link, so that the estimators that read the ends of a worm one link apart (the regions) sample it.
 function observable_executor_moves(exname, key)
-    key[4] == "GrandCanonical" && return (Displace(FROZEN), OpenClose(3; sector_weight = 0.8, weight = FROZEN))
-    exname in CHECKERBOARDS || return (Displace(FROZEN),)
-    return exname == "CheckerboardEx (HostLoop, Permute)" ? (Displace(FROZEN), Reshape(2), Permute(2)) : (Displace(FROZEN), Reshape(2))
+    key[4] == "GrandCanonical" && return (Displace(0.5), OpenClose(1; sector_weight = 0.8))
+    exname in CHECKERBOARDS || return (Displace(0.5),)
+    return exname == "CheckerboardEx (HostLoop, Permute)" ? (Displace(0.5), Reshape(2), Permute(2)) : (Displace(0.5), Reshape(2))
 end
+
+# The moves with which `SerialEx` observes replica `i` of `r` as it is: a displacement too small to change a coordinate
+# (the configuration stays fixed to the bit) and an OpenClose with the sector weight of the replica at a selection
+# weight too small to be drawn.
+const FROZEN = 1.0e-300
+function host_moves(r, i, key)
+    key[4] == "GrandCanonical" || return (Displace(FROZEN),)
+    oc = only(filter(m -> m isa OpenClose, replica_moves(r, i)))
+    return (Displace(FROZEN), OpenClose(1; sector_weight = sector_weight(oc), weight = FROZEN))
+end
+host_sample!(r, i, key, moves, observables) = measure!(r[i], moves, observables; steps = 1, every = 1)
 
 # The mean of an observable, flattened: that of its estimate where it has one, of its distribution otherwise; the
 # message of the refusal when it has none (too few samples). The errors are not compared: the executor pools the
@@ -1062,34 +1073,52 @@ same_values(a::Vector{Float64}, b::Vector{Float64}) =
     length(a) == length(b) && all(((x, y),) -> isequal(x, y) || isapprox(x, y; rtol = OBSERVABLE_EXECUTOR_RTOL, atol = 1.0e-12), zip(a, b))
 same_values(a, b) = false
 
-# One call of `measure!` with the observables `names` on the system `key` and the executor `exname`; with `compare`, the
-# host observes after each of two steps and the estimates are compared. Returns the outcome of the call.
+# `SAMPLES_PER_CELL` calls of `measure!` with the observables `names` on the system `key` and the executor `exname`,
+# each taking one sample at its end; with `compare`, `SerialEx` observes each replica after each call and the estimates
+# are compared. Returns the outcome of the calls.
 function run_observable_executor(exname, key, names; compare = true)
     ex = by_name(EXECUTORS, exname).make()
     s = observable_executor_system(key)
     moves = observable_executor_moves(exname, key)
     c = cell_context(by_name(INTERACTIONS, key[1]), by_name(ENSEMBLES, key[4]), key[2])
-    r = Replicas(s, moves; count = 1, executor = ex)
-    obs = Tuple(by_name(EXECUTOR_OBSERVABLES, n).make(r[1], moves, c) for n in names)
-    host = Tuple(by_name(EXECUTOR_OBSERVABLES, n).make(r[1], moves, c) for n in names)
-    if exname in CHECKERBOARDS
-        # the bead passes of the checkerboard regrow beads whatever the step: one sample per call, each observed by the host
-        for _ in 1:SAMPLES_PER_CELL
-            result = outcome(() -> measure!(r, obs; steps = 1, every = 1, executor = ex))
-            result === nothing || return result
-            foreach(h -> observe!(h, r[1]), host)
-        end
-    else
-        result = outcome(() -> measure!(r, obs; steps = SAMPLES_PER_CELL, every = 1, executor = ex))
+    make = n -> by_name(EXECUTOR_OBSERVABLES, n).make
+    r = Replicas(s, moves; count = CHAINS_PER_CELL, executor = ex)
+    key[4] == "GrandCanonical" && thermalise!(r; steps = 200, executor = SerialEx())
+    obs = Tuple(make(n)(r[1], moves, c) for n in names)
+    hmoves = [host_moves(r, i, key) for i in 1:CHAINS_PER_CELL]
+    host = [Tuple(make(n)(r[i], hmoves[i], c) for n in names) for i in 1:CHAINS_PER_CELL]
+    steps = exname in CHECKERBOARDS ? 1 : 2
+    opened = 0
+    unmoved = true
+    for _ in 1:SAMPLES_PER_CELL
+        # the twin makes the same moves with an observable that draws nothing: the chains are those of `r`, whatever
+        # it measures, and their observer counters those of its sample time, at which SerialEx observes each chain
+        twin = deepcopy(r)
+        result = outcome(() -> measure!(r, obs; steps, every = steps, executor = ex))
         result === nothing || return result
-        foreach(h -> foreach(_ -> observe!(h, r[1]), 1:SAMPLES_PER_CELL), host)
+        measure!(twin, (ThermodynamicEnergy(twin[1]),); steps, every = steps, executor = ex)
+        for i in 1:CHAINS_PER_CELL
+            unmoved &= positions(twin[i]) == positions(r[i])
+            opened += sector(r[i]) == Sector.G
+            host_sample!(twin, i, key, hmoves[i], host[i])
+        end
     end
+    @test unmoved
     compare || return nothing
-    for (n, o, h) in zip(names, obs, host)
+    # the chains differ, and in the grand canonical ensemble a worm was open at a sample and the sector weights differ
+    @test positions(r[1]) != positions(r[2])
+    if key[4] == "GrandCanonical"
+        @test opened > 0
+        @test sector_weight(hmoves[1][2]) != sector_weight(hmoves[2][2])
+    end
+    foreach(i -> foreach(pool!, host[1], host[i]), 2:CHAINS_PER_CELL)
+    for (n, o, h) in zip(names, obs, host[1])
         @test sample_count(o) == sample_count(h)
         a, b = estimate_values(o), estimate_values(h)
         # one sample per call leaves each part of a ratio estimate without a complete block: the counts alone are compared
-        exname in CHECKERBOARDS && a isa AbstractString && startswith(a, "the jackknife needs two complete blocks") && b isa Vector && continue
+        a isa AbstractString && startswith(a, "the jackknife needs two complete blocks") && b isa Vector && continue
+        # the regions read the open worms of the chains, each with the sector weight of its own replica
+        opened > 0 && startswith(n, "RegionDensityMatrix") && @test a isa Vector && any(!iszero, a)
         same = same_values(a, b)
         @test same
         same || @info "observable on an executor differs from the host" exname key n a b
