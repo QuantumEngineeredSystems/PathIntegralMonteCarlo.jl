@@ -64,8 +64,8 @@ end
 
 # Counts of the bead pairs per distance bin and the sum of their squared minimum-image
 # distances over all pairs, from the positions alone.
-function brute_pair_histogram(s, rmax, nbins)
-    r, L = positions(s), s.L
+function brute_pair_histogram(s, L, rmax, nbins)
+    r = positions(s)
     counts, total = zeros(Int, nbins), 0.0
     Δ = rmax / nbins
     for j in 1:nslices(s), p in 1:(nparticles(s) - 1), q in (p + 1):nparticles(s)
@@ -89,17 +89,17 @@ shell_volume(dim, Δ, i) = dim == 1 ? 2Δ : dim == 2 ? π * Δ^2 * (2i - 1) : 4�
 # is normalised by a fixed pair count, so its g(r) fixes the absolute count of every bin (a
 # pair counted twice, or missed, changes it); `PairDistance` is normalised by its own count of
 # pairs in range, so its density fixes the shape, and the count is the one of the loop.
-function check_pair_histograms(s, rmax, nbins)
-    N, M, dim = nparticles(s), nslices(s), s.dim
+function check_pair_histograms(s, L, rmax, nbins)
+    N, M, dim = nparticles(s), nslices(s), size(positions(s), 1)
     gd, gc = PairDistance(s; nbins, rmax), PairCorrelation(s; nbins, rmax)
     for _ in 1:3
         PathIntegralMonteCarlo.observe!(gd, s)
         PathIntegralMonteCarlo.observe!(gc, s)
     end
-    counts, total = brute_pair_histogram(s, rmax, nbins)
+    counts, total = brute_pair_histogram(s, L, rmax, nbins)
     Δ = rmax / nbins
     @test distribution(gd).mean .* Δ .* sum(counts) ≈ counts rtol = 1.0e-12
-    expected = [2 * s.L^dim * counts[i] / (shell_volume(dim, Δ, i) * M * N * (N - 1)) for i in 1:nbins]
+    expected = [2 * L^dim * counts[i] / (shell_volume(dim, Δ, i) * M * N * (N - 1)) for i in 1:nbins]
     @test distribution(gc).mean ≈ expected rtol = 1.0e-12
     @test estimate(gd).mean ≈ total / (M * N * (N - 1) / 2) rtol = 1.0e-10
     return nothing
@@ -114,20 +114,21 @@ end
     hc3 = PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 3, 0.5 / 8, 0.5)
     aziz = PairPotentialInteraction(AzizPotential(); rmax = 5.0, ngrid = 24)
     cases = (
-        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 4.0),
-        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 19.9),
-        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 10.0),
-        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 30.0),
-        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 114.0),
-        (System(NoPotential(), contact8; N = 256, M = 8, β = 1.0, L = 64.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 10.0),
-        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 3.5),
-        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 15.9),
-        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 2.5),
-        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 11.9),
+        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 40.0, 4.0),
+        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 40.0, 19.9),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 10.0),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 30.0),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 114.0),
+        (System(NoPotential(), contact8; N = 256, M = 8, β = 1.0, L = 64.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 64.0, 10.0),
+        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 32.0, 3.5),
+        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 32.0, 15.9),
+        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 24.0, 2.5),
+        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 24.0, 11.9),
     )
-    for (s, rmax) in cases
-        thermalise!(s, (Displace(s.dim == 1 && s.L > 100 ? 2.0 : 1.0), Reshape(4)); steps = 2_000)
-        check_pair_histograms(s, rmax, 25)
+    for (s, L, rmax) in cases
+        dim = size(positions(s), 1)
+        thermalise!(s, (Displace(dim == 1 && L > 100 ? 2.0 : 1.0), Reshape(4)); steps = 2_000)
+        check_pair_histograms(s, L, rmax, 25)
     end
 end
 

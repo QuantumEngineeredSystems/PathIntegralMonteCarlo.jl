@@ -1,6 +1,6 @@
 using PathIntegralMonteCarlo, Test
 import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, pair_action_virial,
-    pair_gradient, pair_hessian, interaction_range, potential_range,
+    pair_gradient, pair_hessian, interaction_range,
     is_exact_propagator, core_radius, has_virial, has_pair_action_virial,
     has_gradient, has_hessian
 
@@ -15,7 +15,6 @@ pair_action(::ZeroRangeInteraction, rr, rr′, dd, τ, λ) = 0.0
 pair_action_derivative(::ZeroRangeInteraction, rr, rr′, dd, τ, λ) = 0.0
 pair_virial(::ZeroRangeInteraction, rr) = 0.0
 interaction_range(u::ZeroRangeInteraction) = u.rmax
-potential_range(u::ZeroRangeInteraction) = u.rmax
 has_virial(::ZeroRangeInteraction) = true
 
 # Smooth compactly supported pair potential U(r) = g (1 - r²/rc²)³ for r < rc, 0 otherwise,
@@ -26,7 +25,6 @@ struct CompactBumpInteraction <: PathIntegralMonteCarlo.AbstractInteraction
     rc::Float64
 end
 interaction_range(u::CompactBumpInteraction) = u.rc
-potential_range(u::CompactBumpInteraction) = u.rc
 has_virial(::CompactBumpInteraction) = true
 has_gradient(::CompactBumpInteraction) = true
 has_hessian(::CompactBumpInteraction) = true

@@ -4372,7 +4372,7 @@ segment, every factor proposes an independent event distance s_f:
    step can take; |p′_r| ≤ D Λ_r′ Λ_η max|Δ_r v| with D = max ∑ₘ |βₘ| holds as well, and the tightest
    of these is used. On the middle interval y ∈ [1, 2] of an unclamped stencil β₁, β₃ ∈ [-1/6, 1/3] and
    β₂ ∈ [5/6, 13/12], so A = 7/4, B = 1/3, D = 4/3 and Λ = 5/4; on a stencil clamped at an edge of the
-   table y ∈ [0, 3], where A = 19/4, B = 3/2, D = 10/3 and Λ = 1.6311. The ray slope r_s = x/r
+   table y ∈ [0, 3], where A = 19/4, B = 3/2, D = 10/3 and Λ = 1.6312. The ray slope r_s = x/r
    increases with x, so over a step [x, x + Δs] it lies between its values at the two ends, and the
    term -p′_r r_s is bounded by the largest product at the corners of the two intervals. The η term is
    bounded in modulus by D Λ_r Λ_r′ max|Δ_η v| (nη - 1) times the bound of |dη/ds|. The sum of the three
@@ -4585,7 +4585,7 @@ Continuing the numbered list of pair event-distance solvers under `Primitive()`:
 5. **`InverseSquarePropagator` (1D, 2D and 3D exact propagator):**
    - *1D:* By §19, the pair action u(x, x′) = ln(√(2π z) Ĩ_ν(z)) is finite only on the
      same-sign sector x x′ > 0 (hard wall at x = 0 or x′ = 0, i.e. |m| = d), with
-     z = |x x′| / (2 λ τ) = (m² - d²) / (2 λ τ) and ν = √(1/4 + g/(2λ)). Because
+     z = |x x′| / (4 λ τ) = (m² - d²) / (4 λ τ) and ν = √(1/4 + g/(2λ)). Because
      z ↦ √(2π z) Ĩ_ν(z) is strictly increasing for ν > 1/2, E(m) = -u(m) is strictly
      increasing on m ∈ [-L/2, -d), diverging to +∞ at the hard wall m = -d, and strictly
      decreasing on (d, L/2]. The single increasing segment on [-L/2, -d) is inverted by
@@ -5427,7 +5427,7 @@ $$\partial_\tau\!\left(-\frac{K}{4\lambda\tau^2 M}\right) = \frac{K}{2\lambda\ta
 - **Exact pair propagators (`pair_action_second_derivative`).** Each exact pair-propagator term contributes $-\frac{1}{M}\sum_{\text{links}} \partial_\tau^2 u_{\text{pair}}$ to $\partial_\tau \varepsilon$ (summed linearly over the exact terms of an `InteractionSum`, with primitive terms contributing $0$). With $\sigma = 2\lambda\tau$, $D_1 = \sigma\partial_\sigma$, and $D_2 = (\sigma\partial_\sigma)^2$, $\tau^2 \partial_\tau^2 u = \sigma^2 \partial_\sigma^2 u = D_2 u - D_1 u$, and for $u = \ln F$, $\partial_\tau^2 u = (2\lambda)^2 (F_{\sigma\sigma}/F - (F_\sigma/F)^2)$:
   - `HardRodInteraction`: $u = \ln(1 - e^{-b})$ with $b = (|x| - a)(|x'| - a)/\sigma$, $D_1 u = \varphi(b) = -b/(e^b - 1)$, and $D_2 u = -b\varphi'(b) = b e^{-b}(1 - e^{-b} - b)/(1 - e^{-b})^2$ (`wall_log_second_operator`, overflow-free for all $b > 0$, using the Taylor expansion $-\tfrac{1}{2}b + \tfrac{1}{6}b^2 - \tfrac{1}{180}b^4 + \tfrac{1}{5040}b^6$ for $b < 10^{-3}$), giving $\partial_\tau^2 u = (2\lambda/\sigma)^2 (D_2 u - D_1 u)$.
   - `LiebLinigerInteraction`: $F = -\mathrm{expm1}(-a) + E P$ with $P = h + u_r q$, $w = \kappa\sqrt\sigma$, $u_r = (|x| + |x'|)/(2\sqrt\sigma)$, $z = w + u_r$, $h' = 2zh - q$, and $h'' = 4h + 2zh'$ (evaluated by its asymptotic series for $z > 8$). Differentiating $F_\sigma = E(P_\sigma - (a/\sigma) Q)$ with $P_\sigma = \frac{w}{2\sigma}(h' - 4 u_r h)$ gives $F_{\sigma\sigma} = E(P_{\sigma\sigma} + \frac{2a}{\sigma} P_\sigma + \frac{a(2 - a)}{\sigma^2} Q)$ with $P_{\sigma\sigma} = \frac{w}{4\sigma^2}((w - u_r) h'' - (1 + 4 u_r (w - u_r)) h' + 8 u_r h)$.
-  - `InverseSquarePropagator`: since $z = r r'/\sigma$ at fixed angle $c$, $\tau\partial_\tau = -z\partial_z$ and $\partial_\tau^2 \ln F = \tau^{-2}[2 (z F_z/F) + z^2 F_{zz}/F - (z F_z/F)^2]$. For $\varphi(z) = \sqrt{z}\tilde{I}_\nu(z)$, the modified Bessel ODE $z^2 \varphi'' + 2z^2\varphi' - (\nu^2 - \tfrac{1}{4})\varphi = 0$ yields $z^2 \varphi''/\sqrt{z} = (\nu^2 - \tfrac{1}{4})\tilde{I}_\nu - 2z (z\varphi'/\sqrt{z})$ (or direct term-by-term Hankel summation for $z > 40$ to avoid cancellation), which enters each partial wave alongside $\tilde{I}_\nu$ and $z\varphi'/\sqrt{z}$.
+  - `InverseSquarePropagator`: since $z = r r'/(2\sigma)$ at fixed angle $c$, $\tau\partial_\tau = -z\partial_z$ and $\partial_\tau^2 \ln F = \tau^{-2}[2 (z F_z/F) + z^2 F_{zz}/F - (z F_z/F)^2]$. For $\varphi(z) = \sqrt{z}\tilde{I}_\nu(z)$, the modified Bessel ODE $z^2 \varphi'' + 2z^2\varphi' - (\nu^2 - \tfrac{1}{4})\varphi = 0$ yields $z^2 \varphi''/\sqrt{z} = (\nu^2 - \tfrac{1}{4})\tilde{I}_\nu - 2z (z\varphi'/\sqrt{z})$ (or direct term-by-term Hankel summation for $z > 40$ to avoid cancellation), which enters each partial wave alongside $\tilde{I}_\nu$ and $z\varphi'/\sqrt{z}$.
   - `ContactPropagator`: the quadrature that builds $R$ and $\partial_\sigma R$ computes $\partial_\sigma^2 R$ alongside them (keeping the subdivision norm on $(T, \sigma\partial_\sigma T)$ so $R$ and $\partial_\sigma R$ remain bit-identical). Interpolating $\tilde{R}_{\sigma\sigma}$ bilinearly on the same grid gives $F_{\sigma\sigma} = (\tilde{R}_{\sigma\sigma} + 2\tilde{R}_\sigma\,\mathrm{gap}/(4\sigma^2) + \tilde{R}(\mathrm{gap}^2/(16\sigma^4) - \mathrm{gap}/(2\sigma^3))) E$, differentiating the sampled bilinear interpolant directly.
   - `PairPotentialPropagator`: the matrix-squaring pipeline propagates $D_2 = (\sigma\partial_\sigma)^2 R$ through the convolution $D_2(A B) = (D_2 A) B + 2 (D_1 A)(D_1 B) + A (D_2 B)$ (leaving $R$ and $D_1 R$ bit-identical), removes the free radial propagator $\rho_0$ and hard-core wall factor $W$, and tabulates $\partial_\tau^2 u = \tau^{-2}(D_2 u - D_1 u)$ on the same grid; for $a > 0$, evaluation adds the analytical wall-factor curvature $(2\lambda/\sigma)^2 (D_2 \ln W - D_1 \ln W)$.
 
@@ -5736,7 +5736,7 @@ In `log_weight_ratio(s, m_s, o, m_o)` (§21), the cross weight ratio $\ln[\pi_o(
 
 ## 40. Event-chain moves for fourth-order actions (`TakahashiImada` and `Chin`)
 
-Section 27 derives `EventChainDisplace` for the `Primitive` action, where the potential weight consists of unweighted slice external potentials $\tau V(r_{p,j})$ and pair terms. Under the fourth-order `TakahashiImada` and `Chin` actions (§9, §16), the closed-sector (`Sector.Z`) weight decomposes into three independent factor classes:
+Section 27 derives `EventChainDisplace` for the `Primitive` action, where the potential weight consists of unweighted slice external potentials $\tau V(r_{p,j})$ and pair terms. Under the fourth-order `TakahashiImada` and `Chin` actions (§17, §23), the closed-sector (`Sector.Z`) weight decomposes into three independent factor classes:
 
 1. **Weighted leading external potential:**
    $$E_{\mathrm{ext}, p, j}(s) = \tau c_j V(r_{p,j}(s)),$$
