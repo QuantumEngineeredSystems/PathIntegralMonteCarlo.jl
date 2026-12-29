@@ -138,32 +138,43 @@ function cb_default_permute_slices(L::Float64, nc::Int, λ::Float64, τ::Float64
     return clamp(m, 1, min(M - 1, 8))
 end
 
-function cb_resolve_permute_slices(s::System, nc::Int, executor::CheckerboardEx)
+function cb_resolve_permute_slices(L::Float64, λ::Float64, τ::Float64, M::Int, nc::Int, executor::CheckerboardEx)
     executor.permute_sweeps == 0 && return 0
     if executor.permute_slices > 0
-        max_m = max(1, s.M - 1)
+        max_m = max(1, M - 1)
         executor.permute_slices <= max_m || throw(
-            ArgumentError("permute_slices must be at most $max_m for M = $(s.M), got $(executor.permute_slices)"),
+            ArgumentError("permute_slices must be at most $max_m for M = $M, got $(executor.permute_slices)"),
         )
         return executor.permute_slices
     end
-    return cb_default_permute_slices(s.L, nc, s.λ, s.τ, s.M)
+    return cb_default_permute_slices(L, nc, λ, τ, M)
 end
 
-function check_checkerboard(r::Replicas, executor::CheckerboardEx)
-    s = first(r.systems)
-    s.ensemble isa Canonical || throw(ArgumentError("CheckerboardEx requires the Canonical ensemble"))
-    sector(s) == Sector.Z || throw(ArgumentError("CheckerboardEx requires closed worldlines in Sector.Z"))
-    s.action isa Primitive || throw(ArgumentError("CheckerboardEx requires the Primitive action"))
-    foreach(moves -> check_checkerboard_moves(moves, executor), r.moves)
-    1 <= s.dim <= 3 || throw(ArgumentError("CheckerboardEx requires 1 <= dim <= 3, got $(s.dim)"))
-    !is_anisotropic(s.interaction) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(s.interaction))"))
-    r_cut = pair_cutoff(s.interaction)
-    isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(s.interaction))"))
-    nc = checkerboard_ncells(s.L, s.dim, nparticles(s), r_cut, executor.ncells)
-    cb_resolve_permute_slices(s, nc, executor)
+cb_resolve_permute_slices(s::System, nc::Int, executor::CheckerboardEx) =
+    cb_resolve_permute_slices(s.L, s.λ, s.τ, s.M, nc, executor)
+
+function check_checkerboard(systems::AbstractVector{<:System}, moves_list::AbstractVector{<:Tuple}, executor::CheckerboardEx)
+    s1 = first(systems)
+    r_cut_max = 0.0
+    τ_max = 0.0
+    for (s, moves) in zip(systems, moves_list)
+        s.ensemble isa Canonical || throw(ArgumentError("CheckerboardEx requires the Canonical ensemble"))
+        sector(s) == Sector.Z || throw(ArgumentError("CheckerboardEx requires closed worldlines in Sector.Z"))
+        s.action isa Primitive || throw(ArgumentError("CheckerboardEx requires the Primitive action"))
+        check_checkerboard_moves(moves, executor)
+        1 <= s.dim <= 3 || throw(ArgumentError("CheckerboardEx requires 1 <= dim <= 3, got $(s.dim)"))
+        !is_anisotropic(s.interaction) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(s.interaction))"))
+        r_cut = pair_cutoff(s.interaction)
+        isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(s.interaction))"))
+        r_cut_max = max(r_cut_max, r_cut)
+        τ_max = max(τ_max, s.τ)
+    end
+    nc = checkerboard_ncells(s1.L, s1.dim, nparticles(s1), r_cut_max, executor.ncells)
+    cb_resolve_permute_slices(s1.L, s1.λ, τ_max, s1.M, nc, executor)
     return nothing
 end
+
+check_checkerboard(r::Replicas, executor::CheckerboardEx) = check_checkerboard(r.systems, r.moves, executor)
 
 # The checkerboard runs its own passes (bead updates, whole-worldline displacements and pair
 # permutations, in the numbers its executor states) instead of the moves of the tuple. It reads
@@ -262,19 +273,23 @@ struct CheckerboardState{
     counts::C4
 end
 
-function CheckerboardState(r::Replicas, observables::Tuple, executor::CheckerboardEx)
-    s = first(r.systems)
-    R = length(r)
+function CheckerboardState(
+        systems::AbstractVector{<:System}, moves_list::AbstractVector{<:Tuple},
+        observables::Tuple, executor::CheckerboardEx,
+    )
+    s = first(systems)
+    R = length(systems)
     N = nparticles(s)
     M = s.M
     D = s.dim
-    r_cut = pair_cutoff(s.interaction)
+    r_cut = maximum(sys -> pair_cutoff(sys.interaction), systems)
+    τ_max = maximum(sys -> sys.τ, systems)
     r_cut2 = r_cut > 0.0 ? (r_cut * (1.0 + 1.0e-9))^2 : 0.0
     nc = checkerboard_ncells(s.L, D, N, r_cut, executor.ncells)
     ntotal = nc^D
     ncolors = 1 << D
     ncells_color = ntotal ÷ ncolors
-    permute_m = cb_resolve_permute_slices(s, nc, executor)
+    permute_m = cb_resolve_permute_slices(s.L, s.λ, τ_max, M, nc, executor)
     need_wl = executor.worldline_sweeps > 0
     need_tune_buf = need_wl
     need_perm_buf = executor.permute_sweeps > 0 && permute_m >= 2
@@ -284,7 +299,7 @@ function CheckerboardState(r::Replicas, observables::Tuple, executor::Checkerboa
     need_cv = any(o -> o isa CentroidVirialEnergy, observables)
     gr_nbins = is_device ? mapreduce(o -> o isa PairCorrelation ? npoints(o.profile) : 0, max, observables; init = 0) : 0
     gr_tiles = gr_nbins > 0 ? min(8, ntotal) : 0
-    steps = Float64[initial_cb_step(r.moves[c], r.systems[c], nc) for c in 1:R]
+    steps = Float64[initial_cb_step(moves_list[c], systems[c], nc) for c in 1:R]
     return CheckerboardState(
         nc, ncolors, ncells_color, permute_m, gr_tiles, r_cut, r_cut2,
         zeros(Int32, ntotal, M, R),
@@ -313,6 +328,9 @@ function CheckerboardState(r::Replicas, observables::Tuple, executor::Checkerboa
         zeros(Int, 2, ncells_color * max(1, M >> 1), 3, R),
     )
 end
+
+CheckerboardState(r::Replicas, observables::Tuple, executor::CheckerboardEx) =
+    CheckerboardState(r.systems, r.moves, observables, executor)
 
 # ---------------------------------------------------------------------------------------------
 # Compact isbits descriptors for checkerboard grids, cells, and Philox sweep streams.
@@ -1623,134 +1641,147 @@ function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     return nothing
 end
 
-function sweep_checkerboard_host!(
+# One full checkerboard sweep (bead, worldline, and permutation passes plus optional observation)
+# on `HostLoop`, shared by `Replicas` (`sweep_checkerboard_host!`) and `Tempering`.
+function cb_sweep_step_host!(
         executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState,
-        steps::Int, every::Int, tune::Bool, observe::Bool, ::Val{D},
+        sw::Int, key::NTuple{2, UInt32}, grid::CheckerboardGrid{D},
+        step_min::Float64, step_max::Float64,
+        every::Int, tune::Bool, observe::Bool, ::Val{D},
     ) where {D}
     R = nchains(b)
     M = b.setup.M
     L = b.setup.L
-    grid = CheckerboardGrid{D}(cb)
     nc = grid.ncells
     ncolors = cb.ncolors
     ncells_color = cb.ncells_color
-    key = split64(b.key)
     ngroups = cb_slice_group_count(M)
-    step_max = 0.5 * L / nc
-    step_min = 1.0e-3 * step_max
-    for sw in 1:steps
-        stream = SweepStream(key, sw)
-        cb_draw_shifts!(cb.shifts, stream, 0, L, R)
-        cb_build_slice_cells_host!(b, cb, Val(D))
-        rev = iseven(sw)
-        for g in 1:ngroups
-            glen = cb_slice_group_len(M, g)
+    stream = SweepStream(key, sw)
+    cb_draw_shifts!(cb.shifts, stream, 0, L, R)
+    cb_build_slice_cells_host!(b, cb, Val(D))
+    rev = iseven(sw)
+    for g in 1:ngroups
+        glen = cb_slice_group_len(M, g)
+        for ci in 0:(ncolors - 1)
+            col = rev ? (ncolors - 1 - ci) : ci
+            Threads.@threads for idx in 1:(R * glen * ncells_color)
+                tmp = idx - 1
+                cell_in_col = tmp % ncells_color + 1
+                tmp ÷= ncells_color
+                k_slice = tmp % glen + 1
+                c = tmp ÷ glen + 1
+                j = cb_slice_in_group(M, g, k_slice)
+                cell = cb_color_cell(cell_in_col, col, nc, Val(D))
+                # bounds: shifts has size (3, R)
+                ξ = @inbounds cb_load_shift(cb.shifts, c)
+                att, acc = cb_update_bead_cell!(chain(b, c), cb.head, cb.next, j, c, cell, grid, ξ, stream)
+                # bounds: cell_in_col ∈ 1:ncells_color, k_slice ∈ 1:glen ⊆ 1:max(1, M >> 1), c ∈ 1:R, the shape of counts
+                att > 0 && @inbounds cb_count!(cb.counts, cell_in_col + ncells_color * (k_slice - 1), 1, c, att, acc)
+            end
+        end
+    end
+    if executor.worldline_sweeps > 0
+        for c in 1:R
+            s = chain(b, c)
+            jc = centre_slice(s)
+            max_rad_c = 0.0
+            # bounds: 1:nparticles(s) ⊆ 1:capacity(s), c ∈ 1:R on cb.max_radius
+            @inbounds begin
+                for p in 1:nparticles(s)
+                    rp = max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.L)
+                    s.radius[p] = rp
+                    max_rad_c = max(max_rad_c, rp)
+                end
+                cb.max_radius[c] = max_rad_c
+            end
+        end
+        for wpass in 1:executor.worldline_sweeps
+            cb_draw_shifts!(cb.shifts, stream, wpass, L, R)
+            cb_build_wl_cells_host!(b, cb, Val(D))
             for ci in 0:(ncolors - 1)
                 col = rev ? (ncolors - 1 - ci) : ci
-                Threads.@threads for idx in 1:(R * glen * ncells_color)
+                Threads.@threads for idx in 1:(R * ncells_color)
                     tmp = idx - 1
                     cell_in_col = tmp % ncells_color + 1
-                    tmp ÷= ncells_color
-                    k_slice = tmp % glen + 1
-                    c = tmp ÷ glen + 1
-                    j = cb_slice_in_group(M, g, k_slice)
+                    c = tmp ÷ ncells_color + 1
+                    @inbounds max_rad = cb.max_radius[c] # bounds: c ∈ 1:R on cb.max_radius
+                    nc_wl = cb_wl_ncells(L, cb.r_cut, max_rad, nc)
+                    nc_wl < 4 && continue
+                    ncells_wl_col = (nc_wl^D) ÷ ncolors
+                    cell_in_col > ncells_wl_col && continue
+                    wl_grid = CheckerboardGrid{D}(nc_wl, cb)
+                    cell = cb_color_cell(cell_in_col, col, nc_wl, Val(D))
+                    # bounds: shifts has size (3, R), step has length R
+                    @inbounds begin
+                        ξ = cb_load_shift(cb.shifts, c)
+                        st = cb.step[c]
+                    end
+                    att, acc = cb_update_wl_cell!(
+                        chain(b, c), cb.wl_head, cb.wl_next, c, cell, wl_grid, ξ, stream, wpass, st,
+                    )
+                    # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
+                    att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
+                    if tune
+                        # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
+                        @inbounds begin
+                            cb.tune_att[cell_in_col, c] += Int32(att)
+                            cb.tune_acc[cell_in_col, c] += Int32(acc)
+                        end
+                    end
+                end
+            end
+        end
+        if tune
+            cb_tune_step_host!(cb, ncells_color, step_min, step_max, R)
+        end
+    end
+    if executor.permute_sweeps > 0
+        pm = cb.permute_m
+        for ppass in 1:executor.permute_sweeps
+            cb_draw_shifts!(cb.shifts, stream, 1000 + ppass, L, R)
+            cb_build_slice_cells_host!(b, cb, Val(D))
+            for ci in 0:(ncolors - 1)
+                col = rev ? (ncolors - 1 - ci) : ci
+                Threads.@threads for idx in 1:(R * ncells_color)
+                    tmp = idx - 1
+                    cell_in_col = tmp % ncells_color + 1
+                    c = tmp ÷ ncells_color + 1
                     cell = cb_color_cell(cell_in_col, col, nc, Val(D))
                     # bounds: shifts has size (3, R)
-                    ξ = @inbounds cb_load_shift(cb.shifts, c)
-                    att, acc = cb_update_bead_cell!(chain(b, c), cb.head, cb.next, j, c, cell, grid, ξ, stream)
-                    # bounds: cell_in_col ∈ 1:ncells_color, k_slice ∈ 1:glen ⊆ 1:max(1, M >> 1), c ∈ 1:R, the shape of counts
-                    att > 0 && @inbounds cb_count!(cb.counts, cell_in_col + ncells_color * (k_slice - 1), 1, c, att, acc)
+                    @inbounds ξ = cb_load_shift(cb.shifts, c)
+                    att, acc = cb_update_permute_cell!(
+                        chain(b, c), cb.head, cb.next, cb.perm_buf, cb.perm_pot,
+                        cell_in_col, c, cell, grid, pm, ξ, stream, ppass,
+                    )
+                    # bounds: cell_in_col ∈ 1:ncells_color, c ∈ 1:R, the shape of counts
+                    att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 3, c, att, acc)
                 end
             end
         end
-        if executor.worldline_sweeps > 0
-            for c in 1:R
-                s = chain(b, c)
-                jc = centre_slice(s)
-                max_rad_c = 0.0
-                # bounds: 1:nparticles(s) ⊆ 1:capacity(s), c ∈ 1:R on cb.max_radius
-                @inbounds begin
-                    for p in 1:nparticles(s)
-                        rp = max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.L)
-                        s.radius[p] = rp
-                        max_rad_c = max(max_rad_c, rp)
-                    end
-                    cb.max_radius[c] = max_rad_c
-                end
-            end
-            for wpass in 1:executor.worldline_sweeps
-                cb_draw_shifts!(cb.shifts, stream, wpass, L, R)
-                cb_build_wl_cells_host!(b, cb, Val(D))
-                for ci in 0:(ncolors - 1)
-                    col = rev ? (ncolors - 1 - ci) : ci
-                    Threads.@threads for idx in 1:(R * ncells_color)
-                        tmp = idx - 1
-                        cell_in_col = tmp % ncells_color + 1
-                        c = tmp ÷ ncells_color + 1
-                        @inbounds max_rad = cb.max_radius[c] # bounds: c ∈ 1:R on cb.max_radius
-                        nc_wl = cb_wl_ncells(L, cb.r_cut, max_rad, nc)
-                        nc_wl < 4 && continue
-                        ncells_wl_col = (nc_wl^D) ÷ ncolors
-                        cell_in_col > ncells_wl_col && continue
-                        wl_grid = CheckerboardGrid{D}(nc_wl, cb)
-                        cell = cb_color_cell(cell_in_col, col, nc_wl, Val(D))
-                        # bounds: shifts has size (3, R), step has length R
-                        @inbounds begin
-                            ξ = cb_load_shift(cb.shifts, c)
-                            st = cb.step[c]
-                        end
-                        att, acc = cb_update_wl_cell!(
-                            chain(b, c), cb.wl_head, cb.wl_next, c, cell, wl_grid, ξ, stream, wpass, st,
-                        )
-                        # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
-                        att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
-                        if tune
-                            # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
-                            @inbounds begin
-                                cb.tune_att[cell_in_col, c] += Int32(att)
-                                cb.tune_acc[cell_in_col, c] += Int32(acc)
-                            end
-                        end
-                    end
-                end
-            end
-            if tune
-                cb_tune_step_host!(cb, ncells_color, step_min, step_max, R)
-            end
+    end
+    if observe && sw % every == 0
+        # Rebuild slice cell list if worldline pass moved particles and no permute pass
+        # rebuilt it afterward, so cell-based host observables use exact current assignments.
+        if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 &&
+                any(o -> o isa ThermodynamicEnergy || o isa CentroidVirialEnergy, b.observables)
+            cb_build_slice_cells_host!(b, cb, Val(D))
         end
-        if executor.permute_sweeps > 0
-            pm = cb.permute_m
-            for ppass in 1:executor.permute_sweeps
-                cb_draw_shifts!(cb.shifts, stream, 1000 + ppass, L, R)
-                cb_build_slice_cells_host!(b, cb, Val(D))
-                for ci in 0:(ncolors - 1)
-                    col = rev ? (ncolors - 1 - ci) : ci
-                    Threads.@threads for idx in 1:(R * ncells_color)
-                        tmp = idx - 1
-                        cell_in_col = tmp % ncells_color + 1
-                        c = tmp ÷ ncells_color + 1
-                        cell = cb_color_cell(cell_in_col, col, nc, Val(D))
-                        # bounds: shifts has size (3, R)
-                        @inbounds ξ = cb_load_shift(cb.shifts, c)
-                        att, acc = cb_update_permute_cell!(
-                            chain(b, c), cb.head, cb.next, cb.perm_buf, cb.perm_pot,
-                            cell_in_col, c, cell, grid, pm, ξ, stream, ppass,
-                        )
-                        # bounds: cell_in_col ∈ 1:ncells_color, c ∈ 1:R, the shape of counts
-                        att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 3, c, att, acc)
-                    end
-                end
-            end
-        end
-        if observe && sw % every == 0
-            # Rebuild slice cell list if worldline pass moved particles and no permute pass
-            # rebuilt it afterward, so cell-based host observables use exact current assignments.
-            if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 &&
-                    any(o -> o isa ThermodynamicEnergy || o isa CentroidVirialEnergy, b.observables)
-                cb_build_slice_cells_host!(b, cb, Val(D))
-            end
-            cb_observe_host!(b, cb, Val(D))
-        end
+        cb_observe_host!(b, cb, Val(D))
+    end
+    return nothing
+end
+
+function sweep_checkerboard_host!(
+        executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState,
+        steps::Int, every::Int, tune::Bool, observe::Bool, ::Val{D},
+    ) where {D}
+    L = b.setup.L
+    grid = CheckerboardGrid{D}(cb)
+    key = split64(b.key)
+    step_max = 0.5 * L / grid.ncells
+    step_min = 1.0e-3 * step_max
+    for sw in 1:steps
+        cb_sweep_step_host!(executor, b, cb, sw, key, grid, step_min, step_max, every, tune, observe, Val(D))
     end
     return nothing
 end
@@ -1775,7 +1806,13 @@ sweep_checkerboard!(executor::CheckerboardEx, b::Chains, cb::CheckerboardState, 
 
 function run_checkerboard_batch!(r::Replicas, observables::Tuple, executor::CheckerboardEx, steps::Int, every::Int, tune::Bool)
     check_checkerboard(r, executor)
-    b_host = with_chains(Chains(r, observables, KernelEx(HostLoop(); layout = executor.layout)), observables, r)
+    s = first(r.systems)
+    b_raw = build_chains(
+        r.systems, r.moves, fill(observables, length(r)), KernelEx(HostLoop(); layout = executor.layout),
+        s.β, s.τ, s.potential, s.interaction, s.action, s.ensemble;
+        keep_pair_cache = false,
+    )
+    b_host = with_chains(b_raw, observables, r)
     cb_host = CheckerboardState(r, observables, executor)
     b_dev = to_device(executor, b_host)
     cb_dev = to_device(executor, cb_host)
@@ -1786,6 +1823,8 @@ function run_checkerboard_batch!(r::Replicas, observables::Tuple, executor::Chec
         dst = r.systems[c]
         src = chain(h, c)
         copy_configuration!(dst, src)
+        set_observer_base!(dst.state, observer_base(src.state))
+        set_observer_stop!(dst.state, observer_stop(src.state))
         writeback_cb_step!(r.moves[c], cb_out.step[c])
         cb_record_attempts!(r.moves[c], cb_out, c)
     end

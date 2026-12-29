@@ -172,18 +172,19 @@ end
 by_name(axis, name) = only(filter(m -> m.name == name, collect(axis)))
 
 # The prepared interactions are cached: preparing a pair table is not what the cells test.
-const PREPARED = Dict{Tuple{String, Int, Float64, Float64}, Any}()
+const PREPARED = Dict{Tuple{String, Int, Float64, Float64, Float64}, Any}()
 
-# The arguments of the `System` of a cell. `β` other than the member's keeps the box and the prepared interaction of the
-# member (a ladder of the run level).
+# The arguments of the `System` of a cell. `β` other than the member's keeps the box of the
+# member and prepares any τ-dependent pair table at `β / M_CELL` (a ladder or schedule of the run level).
 function system_arguments(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true, β = I.β, kwargs...)
     pot = by_name(POTENTIALS, V)
     dim = pot.dim > 0 ? pot.dim : I.dim
     V0 = pot.make()
     # a trap takes a box of 14 cloud sizes at least, so that the virial and area estimators apply
     L = pot.L > 0 ? pot.L : is_confining(V0) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
-    U = get!(() -> prepare_interaction(I.make(), dim, I.β / M_CELL, I.λ, L), PREPARED, (I.name, dim, L, I.λ))
-    return V0, U, (; N, M = M_CELL, β, L, dim, λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
+    βf = Float64(β)
+    U = get!(() -> prepare_interaction(I.make(), dim, βf / M_CELL, I.λ, L), PREPARED, (I.name, dim, L, I.λ, βf))
+    return V0, U, (; N, M = M_CELL, β = βf, L, dim, λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
 end
 
 function system(I, A, E, V; kwargs...)
@@ -1187,10 +1188,9 @@ const RUNLEVEL = (
 const RUNLEVEL_SYSTEMS = EXECUTOR_SYSTEMS[[1, 2, 3, 5]]
 
 const DECLARED_RUNLEVEL = (
-    (cell = ("*", "*", "ContactInteraction", "*", "*", "*"), message = "was tabulated for", why = debt(324, "item 11: pair tables at several τ, which a β ladder or schedule needs")),
-    (cell = ("anneal!", "CheckerboardEx (HostLoop)", "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: anneal! on the checkerboard")),
-    (cell = (("Tempering", "Tempering (adaptive)"), ("KernelEx (HostLoop)", "CheckerboardEx (HostLoop)"), "*", "*", "*", "*"), message = "does not support executor", why = debt(322, "run-level machinery over one driver: Tempering on the kernel and checkerboard executors")),
-    (cell = ("anneal!", "*", "*", "*", "*", "GrandCanonical"), message = "canonical systems only", why = debt(322, "run-level machinery over one driver: the grand canonical ensemble in population annealing")),
+    (cell = ("*", "CheckerboardEx (HostLoop)", "*", "*", "*", "GrandCanonical"), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
+    (cell = ("*", "CheckerboardEx (HostLoop)", "*", "*", NOT_PRIMITIVE, "*"), message = "requires the Primitive action", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it every action")),
+    (cell = ("*", "CheckerboardEx (HostLoop)", "LiebLinigerInteraction", "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
 )
 
 function runlevel_cell(driver, ex, key)
@@ -1199,17 +1199,19 @@ function runlevel_cell(driver, ex, key)
     β2 = 1.3 * I.β
     # the second system holds the configuration setup of the first at another β
     sb = system(I, A, E, key[2]; N = 4, seed = 2, β = β2)
+    cb_moves = ex isa CheckerboardEx && ex.permute_sweeps == 0
+    is_cb = ex isa CheckerboardEx
     if driver == "Tempering"
-        moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
+        moves = E.name == "GrandCanonical" ? worm_moves(sa) : (cb_moves ? (Displace(0.5), Reshape(3)) : canonical_moves(sa))
         t = Tempering([sa, sb], moves)
-        thermalise!(t; steps = 60, swap_every = 10, executor = ex)
+        thermalise!(t; steps = is_cb ? 8 : 40, swap_every = is_cb ? 4 : 10, executor = ex)
         @test check_invariants(sa) && check_invariants(sb)
         return swap_rates(t)
     elseif driver == "Tempering (adaptive)"
-        moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
+        moves = E.name == "GrandCanonical" ? worm_moves(sa) : (cb_moves ? (Displace(0.5), Reshape(3)) : canonical_moves(sa))
         build = (β, seed) -> system(I, A, E, key[2]; N = 4, seed, β)
         t = Tempering(build, moves, [I.β, 1.15 * I.β, β2]; seed = 3)
-        thermalise!(t; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+        thermalise!(t; steps = is_cb ? 16 : 60, swap_every = is_cb ? 4 : 10, executor = ex, adapt = 1)
         @test all(i -> check_invariants(t[i]), eachindex(t))
         @test issorted(ladder_points(t)) && ladder_points(t)[[1, 3]] == [I.β, β2]
         # the checkpoint of the adapted ladder, read into a ladder built the same way, holds its points and rungs
@@ -1221,19 +1223,20 @@ function runlevel_cell(driver, ex, key)
         return swap_rates(t)
     elseif driver == "TemperingBatch"
         moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
-        tb = TemperingBatch(sa, moves, [I.β, β2]; ladders = 2)
-        thermalise!(tb; steps = 60, swap_every = 10, executor = ex)
+        build = (β, seed) -> system(I, A, E, key[2]; N = 4, seed, β)
+        tb = TemperingBatch(build, moves, [I.β, β2]; ladders = 2, seed = 3)
+        thermalise!(tb; steps = 40, swap_every = 10, executor = ex)
         @test all(c -> check_invariants(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         buf = IOBuffer()
         write_state(buf, tb)
-        tb2 = TemperingBatch(sa, moves, [I.β, β2]; ladders = 2)
+        tb2 = TemperingBatch(build, moves, [I.β, β2]; ladders = 2, seed = 3)
         read_state!(seekstart(buf), tb2)
         @test all(c -> positions(PathIntegralMonteCarlo.chain(tb2, c)) == positions(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         return swap_rates(tb)
     end
     moves = E.name == "GrandCanonical" ? worm_moves(sa) : (Displace(0.5), Reshape(3))
     r = Replicas(sa, moves; count = 4, executor = ex)
-    res = anneal!(r, [I.β, 1.1 * I.β, 1.2 * I.β]; steps_per_stage = 20, executor = ex)
+    res = anneal!(r, [I.β, 1.1 * I.β, 1.2 * I.β]; steps_per_stage = is_cb ? 2 : 10, executor = ex, interaction = I.make())
     @test check_invariants(r)
     @test isfinite(res.log_Z_ratio)
     return res

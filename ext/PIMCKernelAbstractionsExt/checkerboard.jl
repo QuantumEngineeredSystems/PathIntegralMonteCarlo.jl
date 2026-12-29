@@ -5,6 +5,8 @@ PathIntegralMonteCarlo.to_device(executor::CheckerboardEx{<:Backend}, b::Chains)
 PathIntegralMonteCarlo.to_host(::CheckerboardEx{<:Backend}, b::Chains) = adapt(Array, b)
 PathIntegralMonteCarlo.to_device(executor::CheckerboardEx{<:Backend}, cb::PathIntegralMonteCarlo.CheckerboardState) = adapt(executor.backend, cb)
 PathIntegralMonteCarlo.to_host(::CheckerboardEx{<:Backend}, cb::PathIntegralMonteCarlo.CheckerboardState) = adapt(Array, cb)
+PathIntegralMonteCarlo.to_device(executor::CheckerboardEx{<:Backend}, ts::PathIntegralMonteCarlo.TemperingState) = adapt(executor.backend, ts)
+PathIntegralMonteCarlo.to_host(::CheckerboardEx{<:Backend}, ts::PathIntegralMonteCarlo.TemperingState) = adapt(Array, ts)
 
 @kernel function cb_draw_shifts_kernel!(shifts, stream::PathIntegralMonteCarlo.SweepStream, pass_tag::Int, L::Float64)
     c = @index(Global, Linear)
@@ -550,7 +552,7 @@ end
 @kernel function cb_refresh_system_cells_kernel!(b)
     c = @index(Global, Linear)
     s = PathIntegralMonteCarlo.chain(b, c)
-    PathIntegralMonteCarlo.cells_active(s) && PathIntegralMonteCarlo.refresh_bounds_and_cells!(s)
+    PathIntegralMonteCarlo.refresh_bounds_and_cells!(s)
 end
 
 function cb_launch_observable!(backend, b_state, cb, obs::ThermodynamicEnergy, ::Val{D}, ::Int) where {D}
@@ -643,24 +645,21 @@ function cb_observe!(backend, b_state, cb, observables::Tuple, ::Val{D}) where {
     return nothing
 end
 
-function sweep_checkerboard_backend!(
-        executor::CheckerboardEx{<:Backend}, b::Chains, cb::PathIntegralMonteCarlo.CheckerboardState,
-        steps::Int, every::Int, tune::Bool, observe::Bool, ::Val{D},
+function cb_sweep_step_backend!(
+        executor::CheckerboardEx{<:Backend}, b::Chains, b_state::Chains,
+        cb::PathIntegralMonteCarlo.CheckerboardState,
+        sw::Int, key::NTuple{2, UInt32}, step_min::Float64, step_max::Float64,
+        every::Int, tune::Bool, observe::Bool,
+        need_sys_cells::Bool, need_slice_cells_obs::Bool, ::Val{D},
     ) where {D}
     backend = executor.backend
     R = PathIntegralMonteCarlo.nchains(b)
     M = b.setup.M
     L = b.setup.L
     N = size(cb.next, 1)
-    nc = cb.ncells
     ncolors = cb.ncolors
     ncells_color = cb.ncells_color
-    key = PathIntegralMonteCarlo.split64(b.key)
     ngroups = PathIntegralMonteCarlo.cb_slice_group_count(M)
-    b_state = PathIntegralMonteCarlo.without_observables(b)
-    need_sys_cells = observe && any(!PathIntegralMonteCarlo.is_checkerboard_parallel, b.observables)
-    need_slice_cells_obs = observe && any(PathIntegralMonteCarlo.uses_slice_cells, b.observables)
-
     draw_shifts! = cb_draw_shifts_kernel!(backend)
     assign_slice! = cb_assign_slice_cells_kernel!(backend)
     link_slice! = cb_link_slice_cells_kernel!(backend)
@@ -673,66 +672,82 @@ function sweep_checkerboard_backend!(
     tune_step! = cb_tune_step_kernel!(backend, 64)
     perm_color! = cb_permute_color_kernel!(backend)
     refresh_sys_cells! = cb_refresh_system_cells_kernel!(backend)
-    step_max = 0.5 * L / nc
-    step_min = 1.0e-3 * step_max
 
-    for sw in 1:steps
-        stream = PathIntegralMonteCarlo.SweepStream(key, sw)
-        draw_shifts!(cb.shifts, stream, 0, L; ndrange = R)
-        assign_slice!(b_state, cb, N, M, Val(D); ndrange = R * M * N)
-        fill!(cb.head, Int32(0))
-        link_slice!(cb, N, M; ndrange = R * M)
-        rev = iseven(sw)
-        for g in 1:ngroups
-            glen = PathIntegralMonteCarlo.cb_slice_group_len(M, g)
+    stream = PathIntegralMonteCarlo.SweepStream(key, sw)
+    draw_shifts!(cb.shifts, stream, 0, L; ndrange = R)
+    assign_slice!(b_state, cb, N, M, Val(D); ndrange = R * M * N)
+    fill!(cb.head, Int32(0))
+    link_slice!(cb, N, M; ndrange = R * M)
+    rev = iseven(sw)
+    for g in 1:ngroups
+        glen = PathIntegralMonteCarlo.cb_slice_group_len(M, g)
+        for ci in 0:(ncolors - 1)
+            col = rev ? (ncolors - 1 - ci) : ci
+            bead_color!(b_state, cb, g, glen, col, stream, Val(D); ndrange = R * glen * ncells_color)
+        end
+    end
+    if executor.worldline_sweeps > 0
+        refresh_radii!(b_state, N; ndrange = R * N)
+        max_rad!(b_state, cb, N; ndrange = R)
+        for wpass in 1:executor.worldline_sweeps
+            draw_shifts!(cb.shifts, stream, wpass, L; ndrange = R)
+            assign_wl!(b_state, cb, N, Val(D); ndrange = R * N)
+            link_wl!(cb, N, L, Val(D); ndrange = R)
             for ci in 0:(ncolors - 1)
                 col = rev ? (ncolors - 1 - ci) : ci
-                bead_color!(b_state, cb, g, glen, col, stream, Val(D); ndrange = R * glen * ncells_color)
+                wl_color!(
+                    b_state, cb, col, stream, wpass, tune, Val(D);
+                    ndrange = R * ncells_color,
+                )
             end
         end
-        if executor.worldline_sweeps > 0
-            refresh_radii!(b_state, N; ndrange = R * N)
-            max_rad!(b_state, cb, N; ndrange = R)
-            for wpass in 1:executor.worldline_sweeps
-                draw_shifts!(cb.shifts, stream, wpass, L; ndrange = R)
-                assign_wl!(b_state, cb, N, Val(D); ndrange = R * N)
-                link_wl!(cb, N, L, Val(D); ndrange = R)
-                for ci in 0:(ncolors - 1)
-                    col = rev ? (ncolors - 1 - ci) : ci
-                    wl_color!(
-                        b_state, cb, col, stream, wpass, tune, Val(D);
-                        ndrange = R * ncells_color,
-                    )
-                end
-            end
-            if tune
-                tune_step!(cb, ncells_color, step_min, step_max, Val(64); ndrange = R * 64)
+        if tune
+            tune_step!(cb, ncells_color, step_min, step_max, Val(64); ndrange = R * 64)
+        end
+    end
+    if executor.permute_sweeps > 0
+        pm = cb.permute_m
+        for ppass in 1:executor.permute_sweeps
+            draw_shifts!(cb.shifts, stream, 1000 + ppass, L; ndrange = R)
+            assign_slice!(b_state, cb, N, M, Val(D); ndrange = R * M * N)
+            fill!(cb.head, Int32(0))
+            link_slice!(cb, N, M; ndrange = R * M)
+            for ci in 0:(ncolors - 1)
+                col = rev ? (ncolors - 1 - ci) : ci
+                perm_color!(b_state, cb, col, pm, stream, ppass, Val(D); ndrange = R * ncells_color)
             end
         end
-        if executor.permute_sweeps > 0
-            pm = cb.permute_m
-            for ppass in 1:executor.permute_sweeps
-                draw_shifts!(cb.shifts, stream, 1000 + ppass, L; ndrange = R)
-                assign_slice!(b_state, cb, N, M, Val(D); ndrange = R * M * N)
-                fill!(cb.head, Int32(0))
-                link_slice!(cb, N, M; ndrange = R * M)
-                for ci in 0:(ncolors - 1)
-                    col = rev ? (ncolors - 1 - ci) : ci
-                    perm_color!(b_state, cb, col, pm, stream, ppass, Val(D); ndrange = R * ncells_color)
-                end
-            end
+    end
+    if observe && sw % every == 0
+        if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 && need_slice_cells_obs
+            assign_slice!(b_state, cb, N, M, Val(D); ndrange = R * M * N)
+            fill!(cb.head, Int32(0))
+            link_slice!(cb, N, M; ndrange = R * M)
         end
-        if observe && sw % every == 0
-            if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 && need_slice_cells_obs
-                assign_slice!(b_state, cb, N, M, Val(D); ndrange = R * M * N)
-                fill!(cb.head, Int32(0))
-                link_slice!(cb, N, M; ndrange = R * M)
-            end
-            if need_sys_cells
-                refresh_sys_cells!(b_state; ndrange = R)
-            end
-            cb_observe!(backend, b_state, cb, b.observables, Val(D))
+        if need_sys_cells
+            refresh_sys_cells!(b_state; ndrange = R)
         end
+        cb_observe!(backend, b_state, cb, b.observables, Val(D))
+    end
+    return nothing
+end
+
+function sweep_checkerboard_backend!(
+        executor::CheckerboardEx{<:Backend}, b::Chains, cb::PathIntegralMonteCarlo.CheckerboardState,
+        steps::Int, every::Int, tune::Bool, observe::Bool, ::Val{D},
+    ) where {D}
+    backend = executor.backend
+    key = PathIntegralMonteCarlo.split64(b.key)
+    b_state = PathIntegralMonteCarlo.without_observables(b)
+    need_sys_cells = observe && any(!PathIntegralMonteCarlo.is_checkerboard_parallel, b.observables)
+    need_slice_cells_obs = observe && any(PathIntegralMonteCarlo.uses_slice_cells, b.observables)
+    step_max = 0.5 * b.setup.L / cb.ncells
+    step_min = 1.0e-3 * step_max
+    for sw in 1:steps
+        cb_sweep_step_backend!(
+            executor, b, b_state, cb, sw, key, step_min, step_max,
+            every, tune, observe, need_sys_cells, need_slice_cells_obs, Val(D),
+        )
     end
     synchronize(backend)
     return nothing
@@ -743,7 +758,59 @@ function PathIntegralMonteCarlo.sweep_checkerboard!(
         steps::Int, every::Int, tune::Bool, observe::Bool,
     )
     D = b.setup.dim
-    dim = D == 2 ? 2 : D == 3 ? 3 : 1
-    sweep_checkerboard_backend!(executor, b, cb, steps, every, tune, observe, Val(dim))
+    if D == 2
+        sweep_checkerboard_backend!(executor, b, cb, steps, every, tune, observe, Val(2))
+    elseif D == 3
+        sweep_checkerboard_backend!(executor, b, cb, steps, every, tune, observe, Val(3))
+    else
+        sweep_checkerboard_backend!(executor, b, cb, steps, every, tune, observe, Val(1))
+    end
     return nothing
+end
+
+function tempering_checkerboard_backend!(
+        executor::CheckerboardEx{<:Backend}, b::Chains, cb::PathIntegralMonteCarlo.CheckerboardState,
+        ts::PathIntegralMonteCarlo.TemperingState,
+        steps::Int, every::Int, swap_every::Int, tune::Bool, observe::Bool, parity::Int, ::Val{D},
+    ) where {D}
+    backend = executor.backend
+    key = PathIntegralMonteCarlo.split64(b.key)
+    b_state = PathIntegralMonteCarlo.without_observables(b)
+    need_sys_cells = observe && any(!PathIntegralMonteCarlo.is_checkerboard_parallel, b.observables)
+    need_slice_cells_obs = observe && any(PathIntegralMonteCarlo.uses_slice_cells, b.observables)
+    step_max = 0.5 * b.setup.L / cb.ncells
+    step_min = 1.0e-3 * step_max
+    refresh_sys_cells! = cb_refresh_system_cells_kernel!(backend)
+    swap! = deo_swap_kernel!(backend)
+    R = PathIntegralMonteCarlo.nchains(b)
+    for sw in 1:steps
+        cb_sweep_step_backend!(
+            executor, b, b_state, cb, sw, key, step_min, step_max,
+            every, tune, observe, need_sys_cells, need_slice_cells_obs, Val(D),
+        )
+        if sw % swap_every == 0
+            npairs = PathIntegralMonteCarlo.deo_pair_count(ts.K, parity)
+            if npairs > 0
+                refresh_sys_cells!(b_state; ndrange = R)
+                swap!(b_state, ts, parity, npairs; ndrange = ts.L * npairs)
+            end
+            parity = 1 - parity
+        end
+    end
+    synchronize(backend)
+    return parity
+end
+
+function PathIntegralMonteCarlo.tempering_checkerboard_loop!(
+        executor::CheckerboardEx{<:Backend}, b::Chains, cb::PathIntegralMonteCarlo.CheckerboardState,
+        ts::PathIntegralMonteCarlo.TemperingState,
+        steps::Int, every::Int, swap_every::Int, tune::Bool, observe::Bool, parity::Int,
+    )
+    D = b.setup.dim
+    if D == 2
+        return tempering_checkerboard_backend!(executor, b, cb, ts, steps, every, swap_every, tune, observe, parity, Val(2))
+    elseif D == 3
+        return tempering_checkerboard_backend!(executor, b, cb, ts, steps, every, swap_every, tune, observe, parity, Val(3))
+    end
+    return tempering_checkerboard_backend!(executor, b, cb, ts, steps, every, swap_every, tune, observe, parity, Val(1))
 end

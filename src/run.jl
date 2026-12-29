@@ -65,11 +65,13 @@ function check_ensemble(f::SystemFacts, moves::Tuple)
     return nothing
 end
 
+can_observe(o) = hasmethod(observe!, Tuple{typeof(o), System})
+
 # Unrolled over the tuple by index, as `observe_all!` is.
 @generated function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
     calls = (
         quote
-            hasmethod(observe!, Tuple{typeof(observables[$i]), System}) ||
+            can_observe(observables[$i]) ||
                 throw(ArgumentError("an observable has no method observe!(o, s::System) and cannot be measured"))
             check_observable(observables[$i], f, w)
         end for i in 1:fieldcount(observables)

@@ -51,6 +51,7 @@ Adapt.@adapt_structure BinningAccumulator
 Adapt.@adapt_structure RatioAccumulator
 Adapt.@adapt_structure HistogramAccumulator
 Adapt.@adapt_structure PathIntegralMonteCarlo.EndCandidates
+Adapt.@adapt_structure PathIntegralMonteCarlo.SectorCounter
 Adapt.@adapt_structure ThermodynamicEnergy
 Adapt.@adapt_structure VirialEnergy
 Adapt.@adapt_structure CentroidVirialEnergy
