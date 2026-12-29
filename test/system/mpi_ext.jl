@@ -5,7 +5,7 @@ using PathIntegralMonteCarlo, MPI, Test
 
 const WORKER_SCRIPT = raw"""
 using PathIntegralMonteCarlo, MPI, Test
-using PathIntegralMonteCarlo: check_invariants, pool!
+using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, pool!
 include(joinpath(ARGS[1], "test", "helpers", "references.jl"))
 include(joinpath(ARGS[1], "test", "helpers", "calibration.jl"))
 include(joinpath(ARGS[1], "workloads", "workloads.jl"))
@@ -127,6 +127,17 @@ end
         # All ranks hold identical swap_rates and round_trips
         @test rates == MPI.bcast(rates, 0, comm)
         @test round_trips(t) == MPI.bcast(round_trips(t), 0, comm)
+        # the ladder diagnostics of the shared statistics: 11 600 rounds, pairs (1,2) and (3,4) on even rounds, (2,3) on odd
+        rounds = 8_000 ÷ 5 + 50_000 ÷ 5
+        @test swap_rounds(t) == rounds
+        @test swap_attempts(t) == fill(rounds ÷ 2, 3)
+        r = rejection_rates(t)
+        @test all(x -> 0 < x < 1, r) && all(abs.(r .- (1 .- rates)) .< 0.05)
+        @test communication_barrier(t) ≈ sum(r)
+        @test sum(replica_round_trips(t)) == round_trips(t) && all(>=(0), replica_round_trips(t))
+        @test r == MPI.bcast(r, 0, comm)
+        @test replica_round_trips(t) == MPI.bcast(replica_round_trips(t), 0, comm)
+        @test round_trip_rate(t) == round_trips(t) / rounds
     end
 
     # The gather of a tempering run serialises the accumulator of the user whole, which can hold several chains: the chains of
