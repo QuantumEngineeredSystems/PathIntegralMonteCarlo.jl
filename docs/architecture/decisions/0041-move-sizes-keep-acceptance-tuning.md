@@ -1,6 +1,6 @@
 # 0041: Move sizes keep their acceptance tuning
 
-Status: accepted
+Status: accepted (the acceptance window of `Displace` is replaced by ADR 0129)
 
 ## Context
 

@@ -58,7 +58,18 @@ end
     @test all(≈(1; atol = 1.0e-9), d.mean)
     # the well has period L/4, so ⟨ρ_q⟩ is large at |n| = 4 and small at the others
     @test exact_connected[5] < 0.75 < minimum(exact_connected[[2, 3, 4, 6, 7]])
-    @test all(agrees((d.connected[j + 1], d.connected_error[j + 1]), exact_connected[j + 1]) for j in 0:nmax if d.connected_error[j + 1] > 0)
+    # Where the well has no Bragg peak, ⟨ρ_q⟩ = 0 and S_c = 1 - |⟨ρ_q⟩|² is 1 up to the bias-corrected
+    # |ρ̂_q|² of the chain. The jackknife error of that quadratic form at the origin is 2|ρ̂_q|σ, which
+    # shrinks with the estimate itself, so it is no standard error: over 12 chains at each tuning window the
+    # mean squared pull of these shells is 1.6 (steps tuned to 40 to 60 %) and 2.2 (20 to 30 %), with pulls up to
+    # 3.9, while the shell with the peak, whose mean is not zero, has 1.0 and 1.2. These shells are compared
+    # in the deviation itself, that of |ρ̂_q|²: exponential with the scale 1.2·10⁻³ at the larger scatter
+    # (largest 4.7·10⁻³ of 60), so the bound 0.02 is 16 scales away and fails with probability below 10⁻⁶ per shell.
+    peak = [j for j in 0:nmax if d.connected_error[j + 1] > 0 && exact_connected[j + 1] < 0.99]
+    flat = [j for j in 1:nmax if exact_connected[j + 1] >= 0.99]
+    @test peak == [4]
+    @test all(agrees((d.connected[j + 1], d.connected_error[j + 1]), exact_connected[j + 1]) for j in peak)
+    @test all(abs(d.connected[j + 1] - exact_connected[j + 1]) < 0.02 for j in flat)
     # S and S_c differ at |n| = 4, where a structure factor without the mode would be wrong
     @test !agrees((d.connected[5], d.connected_error[5]), 1.0; nσ = 6)
 end

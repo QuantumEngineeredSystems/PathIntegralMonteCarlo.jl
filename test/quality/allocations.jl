@@ -41,7 +41,7 @@ end
 end
 
 @testset "workload $name" for (name, build) in pairs(WORKLOADS)
-    s, moves, measurements = thermalised(build; steps = 2_000)
+    s, moves, measurements = thermalised(build; steps = 8_000)
     for i in eachindex(moves)
         # a lone move runs only in the sector where it acts; the proof is static, so the
         # sector does not change what it covers
