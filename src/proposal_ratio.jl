@@ -50,8 +50,13 @@ log_proposal_ratio(::Displace, ::System, ::Plan{CycleData}) = 0.0
 # quotient of these two selection probabilities, ln Σ_k w(y_k) - ln w(y) - ln Σ_m w(x_m*), and
 # with the target ln w(y) the sum is ln Σ_k w(y_k) - ln Σ_m w(x_m*), the ratio the move uses.
 function log_proposal_ratio(::MultiTryDisplace, s::System, plan::Plan{MultiTryData})
-    chosen = view(s.work.old_a, :, 1)
-    lw = eval_multitry_displace_trial(s, plan.data.ncycle, chosen, false, chosen, 0.0, plan.data.step)
+    w = s.work
+    # bounds: d ∈ 1:s.dim on w.shift and w.old_a
+    @inbounds for d in 1:s.dim
+        w.shift[d] = w.old_a[d, 1]
+    end
+    δ = sqrt(sum_abs2(w.shift))
+    lw = eval_multitry_displace_trial!(Solo(s), s, plan.data.ncycle, false, δ, plan.data.step)
     return plan.data.log_sum_y - lw - plan.data.log_sum_x
 end
 
