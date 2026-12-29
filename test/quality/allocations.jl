@@ -3,8 +3,11 @@
 # potential and interaction, each move alone, each observable, and a full sweep with
 # observables, for every workload. Throw branches (argument validation) are exempt.
 using PathIntegralMonteCarlo, StrictMode, StrictModeTest, Test
-using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
+using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, spilled_worldlines, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
 using Random: Xoshiro
+
+# The most calls of an entry made to find three that start without a spilled worldline.
+const WARMUP_CALLS = 40
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 @testset "bridge sampler" begin
@@ -69,8 +72,19 @@ end
     measured() = measure!(s, moves, measurements; steps = 100, every = 10)
     ruled() = measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10)
     thermalising() = thermalise!(s, moves; steps = 100)
+    # an entry gives the cells room (`fit_cells!` allocates when the grid grows) only when a worldline is spilled at
+    # its start, and which call that is follows the chain. So an entry is called until three calls that start without a
+    # spilled worldline have run, within a cap of calls, and each of those allocates nothing
     for entry in (measured, ruled, thermalising)
         entry()
-        @test (@allocated entry()) == 0
+        checked = 0
+        for _ in 1:WARMUP_CALLS
+            room = spilled_worldlines(s) == 0
+            allocated = @allocated entry()
+            room && @test allocated == 0
+            checked += room
+            checked == 3 && break
+        end
+        @test checked == 3
     end
 end
