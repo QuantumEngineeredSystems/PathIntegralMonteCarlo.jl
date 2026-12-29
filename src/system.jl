@@ -827,6 +827,7 @@ struct SystemFacts
     centroid_virial_parameter_derivative::UInt64
     scaled_away_core::UInt64        # a ScaledInteraction at scale 0 of an interaction (or sum) with a hard core
     moving_core_bounded::UInt64     # no hard core moves with the parameter at a/√(2λτ) above MOVING_CORE_LIMIT
+    event_chain_potential::Bool     # event_chain_supported by the external potential
     event_chain::Bool               # event_chain_supported by every term
     action_type::DataType
     primitive::Bool
@@ -862,6 +863,7 @@ function SystemFacts(
         term_facts(has_pair_action_mixed_derivative, U), term_facts(has_pair_virial_parameter_derivative, U),
         term_facts(has_centroid_virial_parameter_derivative, U), term_facts(scaled_away_core, U),
         term_facts(t -> moving_core_ratio(t) <= MOVING_CORE_LIMIT, U),
+        event_chain_supported(V),
         event_chain_supported(U),
         typeof(A), A isa Primitive, coupled_forces(A, U),
     )
@@ -2848,10 +2850,12 @@ end
 function shift_cycle_positions!(s::System, ncycle::Int, α::Int, delta::Float64)
     w = s.work
     L = s.L
+    has_ext = !(s.potential isa NoPotential)
     @inbounds for c in 1:ncycle # bounds: w.cycle[1:ncycle] ⊆ 1:N, j ∈ 1:M, α ∈ 1:dim
         p = w.cycle[c]
         for j in 1:s.M
             s.r[α, j, p] = wrap(s.r[α, j, p] + delta, L)
+            has_ext && (s.pot[j, p] = bead_potential(s, view(s.r, :, j, p), j))
         end
     end
     @inbounds for c in 1:ncycle # bounds: w.cycle[1:ncycle] ⊆ 1:N

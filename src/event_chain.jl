@@ -1,36 +1,40 @@
 # Rejection-free lifted Event-Chain Monte Carlo worldline move (Michel, Kapfer & Krauth,
-# J. Chem. Phys. 140, 054116 (2014); Krauth, Front. Phys. 9, 663457 (2021); ADR 0108;
-# docs/derivations.md §27).
+# J. Chem. Phys. 140, 054116 (2014); Krauth, Front. Phys. 9, 663457 (2021); ADR 0108,
+# ADR 0153, ADR 0157; docs/derivations.md §27).
 
 """
     EventChainDisplace(chain_length; weight = 1)
 
-Rejection-free lifted event-chain displacement of closed permutation cycles in a
-translation-invariant bulk fluid (`NoPotential()`, `Primitive()` action, `Sector.Z`).
-In [`GrandCanonical`](@ref) or worm-algorithm runs it acts whenever the system is in
-`Sector.Z` and is skipped in `Sector.G`, composing cleanly with [`OpenClose`](@ref),
-[`AdvanceRecede`](@ref) and [`Swap`](@ref) while preserving exact stationarity.
+Rejection-free lifted event-chain displacement of closed permutation cycles under the
+[`Primitive`](@ref) action in `Sector.Z`, for every external potential and pair interaction
+supported by the package. In [`GrandCanonical`](@ref) or worm-algorithm runs it acts whenever
+the system is in `Sector.Z` and is skipped in `Sector.G`, composing cleanly with
+[`OpenClose`](@ref), [`AdvanceRecede`](@ref) and [`Swap`](@ref) while preserving exact
+stationarity.
 
 At each step a permutation cycle C is chosen uniformly among the N_c cycles of the current
-permutation (so the lifted stationary distribution is uniform over cycles, π(R, P)/N_c),
-together with a uniformly random axis α ∈ {1, …, dim} and direction σ ∈ {-1, +1}. The
-active cycle moves rigidly along σ e_α so that all kinetic spring terms and intra-cycle
-pair separations stay invariant. Every inter-cycle pair factor (p ∈ C, q ∉ C) proposes an
-independent factorised Metropolis event distance from rate λ(s) = max(0, ∂_s E_{pq}(s)).
-The active cycle advances to the earliest event s* ≤ ℓ_rem; if an event occurs before the
-remaining chain length ℓ_rem is exhausted, lifting transfers to the cycle containing the
-colliding partner q, and the chain continues along the same direction σ e_α until the total
-displacement reaches `chain_length`.
+permutation (so the lifted stationary distribution is uniform over cycles and directions,
+π(R, P)/(2 N_c)), together with a uniformly random axis α ∈ {1, …, dim} and direction
+σ ∈ {-1, +1}. The active cycle moves rigidly along σ e_α so that all kinetic spring terms
+and intra-cycle pair separations stay invariant. Every inter-cycle pair factor (p ∈ C, q ∉ C)
+proposes an independent factorised Metropolis event distance from rate λ(s) = max(0, ∂_s E_{pq}(s)),
+and every external-potential bead factor (p ∈ C, j ∈ 1:M) proposes an independent reflection
+event distance from rate λ_ext(s) = max(0, ∂_s [τ V(r_{p,j}(s))]). The active cycle advances
+to the earliest event s* ≤ ℓ_rem: on a pair event, lifting transfers to the cycle containing
+the colliding partner q while keeping direction σ; on an external-potential event, the active
+cycle stays C and reverses direction σ → -σ. The chain continues until the total displacement
+reaches `chain_length`.
 
 Global balance holds identically without discretization error (`docs/derivations.md` §27):
-analytically monotone / quadratic pair potentials use exact inversion, and tabulated pair
-propagators use exact hard-core collision bounds, exact boundary-jump accounting, and
-Lewis-Shedler thinning with rigorous local derivative bounds. When `CellList` is active,
-partner search traverses cell slabs along σ e_α with early termination. The budgets of a pair
-are keyed by the pair (ADR 0153), so the chain is the same whichever path the partner search
-takes (cells or scan), bit for bit. The lanes of a kernel draw the same budgets and find the same
-partner, but evaluate `exp` and `log` with the library of the device, so a kernel chain follows
-the host chain to rounding and parts from it over tens of steps.
+analytically monotone, quadratic, cosine, spline and short-range Coulomb factors use exact
+inversion, and exact propagators, optical lattices and Ewald sums use exact hard-core
+collision bounds, exact boundary-jump accounting, and Lewis-Shedler thinning with rigorous
+local or global derivative bounds. When `CellList` is active, partner search traverses cell
+slabs along σ e_α with early termination. The budgets of every candidate factor are keyed by
+the candidate (ADR 0153, ADR 0157), so the chain is the same whichever path the partner
+search takes (cells or scan), bit for bit. The lanes of a kernel draw the same budgets and
+find the same event, but evaluate `exp` and `log` with the library of the device, so a kernel
+chain follows the host chain to rounding and parts from it over tens of steps.
 """
 struct EventChainDisplace{S <: MoveStats} <: AbstractMove
     chain_length::Float64
@@ -47,31 +51,110 @@ move_size(m::EventChainDisplace) = m.chain_length
 is_applicable(::EventChainDisplace, sector::Sector.T) = sector == Sector.Z
 tune!(::EventChainDisplace, ::System) = nothing
 
-# Per-move context of `pair_event_distance`, `(rmin, v_cut)`: the radial minimum and the cutoff value of the primitive
-# action of `AzizPotential` (also behind a `ScaledInteraction`), `(0.0, 0.0)` for every other interaction.
+# Per-move context of `pair_event_distance`, computed once per attempt:
+# - `PrimitivePairInteraction{AzizPotential}`: `(rmin, v_cut)`
+# - `PrimitivePairInteraction{TabulatedPairPotential}`: `(R_eff, v_cut)`
+# - `EwaldCoulomb`: `(Kx, Ky, Kz, rcut, v_rcut)`
+# - `EwaldDipolar`: `(Kx, Ky, Kz, rcut)`
+# - every other interaction: `(0.0, 0.0)`
 @inline ec_context(::AbstractInteraction) = (0.0, 0.0)
 @inline function ec_context(U::PrimitivePairInteraction{AzizPotential})
     rmin = aziz_rmin(U)
     v_cut = U.cutoff == CutoffMode.Hard ? pair_potential(U.potential, U.rmax) : 0.0
     return (rmin, v_cut)
 end
+@inline function ec_context(U::PrimitivePairInteraction{<:TabulatedPairPotential})
+    R_eff = min(U.rmax, U.potential.rmax)
+    v_cut = U.cutoff == CutoffMode.Hard ? pair_potential(U.potential, R_eff) : 0.0
+    return (R_eff, v_cut)
+end
+@inline function ewald_kmax(kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64})
+    Kx, Ky, Kz = 0.0, 0.0, 0.0
+    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
+        wm = abs(wk[m])
+        Kx += wm * abs(kx[m])
+        Ky += wm * abs(ky[m])
+        Kz += wm * abs(kz[m])
+    end
+    return Kx, Ky, Kz
+end
+@inline function ec_context(U::EwaldCoulomb)
+    Kx, Ky, Kz = ewald_kmax(U.kx, U.ky, U.kz, U.wk)
+    rcut = sqrt(U.rcut2)
+    e, q = ewald_exp_erfcx(U.α * rcut)
+    v_rcut = U.g * INV_SQRT_PI * e * q / rcut
+    return (Kx, Ky, Kz, rcut, v_rcut)
+end
+@inline function ec_context(U::EwaldDipolar)
+    Kx, Ky, Kz = ewald_kmax(U.kx, U.ky, U.kz, U.wk)
+    return (Kx, Ky, Kz, sqrt(U.rcut2))
+end
 @inline ec_context(U::ScaledInteraction) = ec_context(U.interaction)
 @inline ec_context(S::InteractionSum) = map(ec_context, S.terms)
+
+# Per-move context of `external_event_distance`, computed once per attempt:
+# - `OpticalLattice`: global bounds `(Mx, My)` on |∂_x V|, |∂_y V|
+# - every other potential: `(0.0, 0.0)`
+@inline external_ec_context(::AbstractPotential) = (0.0, 0.0)
+@inline function external_ec_context(V::OpticalLattice)
+    V.depth == 0.0 && return (0.0, 0.0)
+    ad = abs(V.depth)
+    invn = inv(Float64(V.nbeams))
+    if V.paired
+        sx, sy = 0.0, 0.0
+        # bounds: the constructor gives kx and ky equal axes
+        @inbounds for j in eachindex(V.kx)
+            sx += abs(V.kx[j])
+            sy += abs(V.ky[j])
+        end
+        f = (1.0 + 1.0e-12) * 4.0 * ad * invn
+        return (f * sx, f * sy)
+    end
+    bx, by = 0.0, 0.0
+    # bounds: the constructor gives kx and ky equal axes
+    @inbounds for j in eachindex(V.kx)
+        bx += V.kx[j]
+        by += V.ky[j]
+    end
+    bx *= invn
+    by *= invn
+    sx, sy = 0.0, 0.0
+    # bounds: the constructor gives kx and ky equal axes
+    @inbounds for j in eachindex(V.kx)
+        sx += abs(V.kx[j] - bx)
+        sy += abs(V.ky[j] - by)
+    end
+    f = (1.0 + 1.0e-12) * 2.0 * ad * invn
+    return (f * sx, f * sy)
+end
+
+# External potentials with exact event-rate implementations for EventChainDisplace.
+event_chain_supported(::AbstractPotential) = false
+event_chain_supported(::NoPotential) = true
+event_chain_supported(::HarmonicTrap) = true
+event_chain_supported(::OpticalLattice) = true
+event_chain_supported(::StandingWaves) = true
 
 # Interactions with exact event-rate implementations for EventChainDisplace.
 event_chain_supported(::AbstractInteraction) = false
 event_chain_supported(::NoInteraction) = true
 event_chain_supported(::HarmonicInteraction) = true
 event_chain_supported(::HardRodInteraction) = true
+event_chain_supported(::LiebLinigerInteraction) = true
+event_chain_supported(::InverseSquarePropagator) = true
 event_chain_supported(::PrimitivePairInteraction{AzizPotential}) = true
+event_chain_supported(::PrimitivePairInteraction{<:TabulatedPairPotential}) = true
 event_chain_supported(::PairPotentialPropagator) = true
 event_chain_supported(::ContactPropagator) = true
+event_chain_supported(::EwaldCoulomb) = true
+event_chain_supported(::EwaldDipolar) = true
 event_chain_supported(U::ScaledInteraction) = event_chain_supported(U.interaction)
 event_chain_supported(S::InteractionSum) = term_all(event_chain_supported, S.terms)
 
 function check_move(::EventChainDisplace, f::SystemFacts)
-    f.no_potential || throw(
-        ArgumentError("EventChainDisplace requires NoPotential (translation-invariant bulk system), got $(f.potential_type)"),
+    f.event_chain_potential || throw(
+        ArgumentError("EventChainDisplace does not support potential $(f.potential_type)"),
     )
     f.primitive || throw(
         ArgumentError("EventChainDisplace requires Primitive() action, got $(f.action_type)"),
@@ -113,6 +196,9 @@ end
 
 # The seed of the draws of the pair (p, q).
 @inline pair_seed(k::EventKey, p::Int, q::Int) = splitmix_draw(splitmix_draw(k.key, p), q)
+
+# The seed of the external-potential draws of particle p (domain index 0, disjoint from positive pair/term indices).
+@inline external_seed(k::EventKey, p::Int) = splitmix_draw(splitmix_draw(k.key, 0), p)
 
 # The stream of the draws on link `j` and periodic image `image` of the pair of seed `seed`.
 @inline link_stream(seed::UInt64, j::Int, image::Int) = SplitMixStream(splitmix_draw(seed, 2 * (j - 1) + image + 1), UInt64(0))
@@ -1258,6 +1344,1446 @@ pair_event_distance(
 ) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, k, scale)
 
 # ---------------------------------------------------------------------------------------------
+# 6. LiebLinigerInteraction (1D exact pair propagator): exact piecewise-monotone inversion
+#
+# In 1D, `link_geometry` reads link j against the nearest image of contact so that the link
+# midpoint m(s) = (x(s) + x'(s))/2 lies in [-L/2, L/2] and wraps continuously across ±L/2.
+# With d = |D|/2 = |x' - x|/2 fixed along the ray, E(m) = -ln(1 - E_0 Q) is:
+#   - strictly increasing on m ∈ [-L/2, -d] (approaching contact from the left),
+#   - identically constant on m ∈ [-d, +d] (crossing contact: a = 0, u = d/√σ),
+#   - strictly decreasing on m ∈ [+d, +L/2] (receding from contact to the right).
+# Thus at most one non-wrapping segment of [0, s_max] (s_max ≤ L/2) intersects [-L/2, -d],
+# and exact safeguarded Newton-bisection on the unclipped bracket [m_lo, -d] gives the
+# horizon-independent first event with a single Exp(1) budget per link.
+
+@inline function lieb_liniger_energy_and_deriv(U::LiebLinigerInteraction, m::Float64, d::Float64, σ::Float64, λ::Float64, scale::Float64)
+    sqσ = sqrt(σ)
+    w = U.g / (4.0 * λ) * sqσ
+    am = -m
+    a = max(0.0, (m * m - d * d) / σ)
+    u = am / sqσ
+    q, h, _ = reflection_terms(w + u)
+    E0 = exp(-a)
+    Q = w * q
+    EQ = E0 * Q
+    F = -expm1(-a) + E0 * (h + u * q)
+    E = EQ < 0.5 ? -log1p(-EQ) : -log(F)
+    dE_dm = (2.0 * E0 / F) * (am * Q / σ + w * h / sqσ)
+    return scale * E, scale * dE_dm
+end
+
+@inline function invert_lieb_liniger(
+        U::LiebLinigerInteraction, m_lo::Float64, m_cap::Float64, d::Float64,
+        σ::Float64, λ::Float64, E_target::Float64, scale::Float64,
+    )
+    a, b = m_lo, m_cap
+    m = 0.5 * (a + b)
+    for _ in 1:52
+        (b - a) <= 1.0e-13 * (1.0 + abs(m)) && return m
+        E, dE = lieb_liniger_energy_and_deriv(U, m, d, σ, λ, scale)
+        f = E - E_target
+        if f < 0.0
+            a = m
+        else
+            b = m
+        end
+        if dE > 0.0
+            m_new = m - f / dE
+            m = (m_new > a && m_new < b) ? m_new : 0.5 * (a + b)
+        else
+            m = 0.5 * (a + b)
+        end
+    end
+    return 0.5 * (a + b)
+end
+
+function pair_event_distance(
+        U::LiebLinigerInteraction, s::System, p::Int, q::Int,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
+    )
+    scale == 0.0 && return Inf
+    σ = 2.0 * s.λ * s.τ
+    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    s_best = s_max
+    seed, seeded = UInt64(0), false
+    for j in 1:s.M
+        p′, j′ = successor(s, p, j)
+        q′, _ = successor(s, q, j)
+        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
+            dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
+            da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
+            db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
+            dx1_min = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
+        end
+        D = da - db
+        d = 0.5 * abs(D)
+        d >= halfL && continue
+        if abs(dx0) <= abs(dx1_min)
+            m0 = dx0 + 0.5 * D
+        else
+            m0 = dx1_min - 0.5 * D
+        end
+        m0 = clamp(m0, -halfL, halfL)
+        s_wrap = halfL - m0
+        # Determine the unique sub-segment (if any) intersecting [-halfL, -d]:
+        # m0 < -d => Segment 1 (s_a = 0, m_lo = m0); m0 >= 0 with s_wrap < s_best => Segment 2 (s_a = s_wrap, m_lo = -halfL).
+        if m0 < -d
+            s_a = 0.0
+            m_lo = m0
+            m_hi = min(m0 + s_best, -d)
+        elseif s_wrap < s_best
+            s_a = s_wrap
+            m_lo = -halfL
+            m_hi = min(-halfL + (s_best - s_wrap), -d)
+        else
+            continue
+        end
+        m_hi <= m_lo && continue
+        seeded || (seed = pair_seed(k, p, q); seeded = true)
+        ΔE = link_budget(seed, j)
+        E_lo, _ = lieb_liniger_energy_and_deriv(U, m_lo, d, σ, s.λ, scale)
+        E_hi, _ = lieb_liniger_energy_and_deriv(U, m_hi, d, σ, s.λ, scale)
+        if ΔE <= E_hi - E_lo
+            m_star = invert_lieb_liniger(U, m_lo, -d, d, σ, s.λ, E_lo + ΔE, scale)
+            s_ev = s_a + (m_star - m_lo)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    end
+    return s_best
+end
+
+# ---------------------------------------------------------------------------------------------
+# 7. InverseSquarePropagator (1D exact monotone inversion; 2D/3D exact joint_link pieces +
+#    rigorous Bessel-ratio Lewis-Shedler thinning)
+
+@inline function inverse_square_1d_energy_and_deriv(ν::Float64, m::Float64, d::Float64, σ::Float64, scale::Float64)
+    z = (m * m - d * d) / (2.0 * σ)
+    z <= 0.0 && return Inf, Inf
+    I, slope = scaled_besseli_slope(ν, z)
+    F = sqrt(2π * z) * I
+    F <= 0.0 && return Inf, Inf
+    F >= 1.0 && return 0.0, 0.0
+    # E = -scale * ln F; dE/dm = scale * (slope / (z * I)) * (-m / σ) > 0 on m < -d
+    return -scale * log(F), scale * (slope / (z * I)) * ((-m) / σ)
+end
+
+@inline function invert_inverse_square_1d(
+        ν::Float64, m_lo::Float64, m_cap::Float64, d::Float64,
+        σ::Float64, E_target::Float64, scale::Float64,
+    )
+    a, b = m_lo, m_cap
+    m = 0.5 * (a + b)
+    for _ in 1:52
+        (b - a) <= 1.0e-13 * (1.0 + abs(m)) && return m
+        E, dE = inverse_square_1d_energy_and_deriv(ν, m, d, σ, scale)
+        f = E - E_target
+        if f < 0.0
+            a = m
+        else
+            b = m
+        end
+        if isfinite(f) && isfinite(dE) && dE > 0.0
+            m_new = m - f / dE
+            m = (m_new > a && m_new < b) ? m_new : 0.5 * (a + b)
+        else
+            m = 0.5 * (a + b)
+        end
+    end
+    return 0.5 * (a + b)
+end
+
+function inverse_square_1d_event_distance(
+        U::InverseSquarePropagator, s::System, p::Int, q::Int,
+        dir::Float64, s_max::Float64, k::EventKey, scale::Float64,
+    )
+    σ = 2.0 * s.λ * s.τ
+    ν = sqrt(0.25 + U.g / (2.0 * s.λ))
+    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    s_best = s_max
+    seed, seeded = UInt64(0), false
+    for j in 1:s.M
+        p′, j′ = successor(s, p, j)
+        q′, _ = successor(s, q, j)
+        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
+            dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
+            da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
+            db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
+            dx1_min = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
+        end
+        D = da - db
+        d = 0.5 * abs(D)
+        if abs(dx0) <= abs(dx1_min)
+            m0 = dx0 + 0.5 * D
+        else
+            m0 = dx1_min - 0.5 * D
+        end
+        m0 = clamp(m0, -halfL, halfL)
+        abs(m0) <= d && return 0.0
+        s_wrap = halfL - m0
+        if m0 < -d
+            s_a = 0.0
+            m_lo = m0
+            m_hi = min(m0 + s_best, -d)
+        elseif s_wrap < s_best && d < halfL
+            s_a = s_wrap
+            m_lo = -halfL
+            m_hi = min(-halfL + (s_best - s_wrap), -d)
+        else
+            continue
+        end
+        m_hi <= m_lo && continue
+        seeded || (seed = pair_seed(k, p, q); seeded = true)
+        ΔE = link_budget(seed, j)
+        E_lo, _ = inverse_square_1d_energy_and_deriv(ν, m_lo, d, σ, scale)
+        E_hi = m_hi >= -d ? Inf : first(inverse_square_1d_energy_and_deriv(ν, m_hi, d, σ, scale))
+        if ΔE <= E_hi - E_lo
+            m_star = invert_inverse_square_1d(ν, m_lo, -d, d, σ, E_lo + ΔE, scale)
+            s_ev = s_a + (m_star - m_lo)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    end
+    return s_best
+end
+
+# Energy and ray derivative dE/ds for 2D/3D InverseSquarePropagator on a smooth link piece.
+@inline function inverse_square_23d_energy_and_deriv(
+        U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, τ::Float64, λ::Float64, scale::Float64,
+    )
+    rr = rperp0_2 + x * x
+    rr′ = rperp1_2 + x′ * x′
+    (rr <= 0.0 || rr′ <= 0.0) && return Inf, Inf
+    F, dF, dcF = inverse_square_ratio_gradient(U, γ, rr, rr′, dd, τ, λ)
+    F <= 0.0 && return Inf, Inf
+    F >= 1.0 && return 0.0, 0.0
+    A, B, C = inverse_square_gradients(F, dF, dcF, rr, rr′, dd, 2.0 * λ * τ)
+    # ∇_r u = A r + C r′, ∇_{r′} u = B r′ + C r => du/ds = A x + B x′ + C (x + x′)
+    du_ds = A * x + B * x′ + C * (x + x′)
+    return -scale * log(F), -scale * du_ds
+end
+
+# Fast scalar energy E(s) = -scale * log(F) on a smooth piece of 2D/3D InverseSquarePropagator.
+@inline function inverse_square_23d_energy(
+        U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, τ::Float64, λ::Float64, scale::Float64,
+    )
+    rr = rperp0_2 + x * x
+    rr′ = rperp1_2 + x′ * x′
+    (rr <= 0.0 || rr′ <= 0.0) && return Inf
+    F, _ = inverse_square_ratio(U, γ, rr, rr′, dd, τ, λ, false)
+    F <= 0.0 && return Inf
+    F >= 1.0 && return 0.0
+    return -scale * log(F)
+end
+
+# Exact safeguarded Newton-bisection on the strictly increasing Region I (x <= 0 and x' <= 0)
+# of a smooth 2D/3D InverseSquarePropagator piece. Bracket [s_lo, s_hi] is unclipped by horizon.
+@inline function invert_monotone_isq_23d(
+        U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
+        x0_a::Float64, x1_a::Float64, s_a::Float64, dd::Float64,
+        s_lo::Float64, s_hi::Float64, E_target::Float64, τ::Float64, λ::Float64, scale::Float64,
+    )
+    a, b = s_lo, s_hi
+    s = 0.5 * (a + b)
+    for _ in 1:52
+        (b - a) <= 1.0e-13 * (1.0 + s) && return s
+        x = x0_a + (s - s_a)
+        x′ = x1_a + (s - s_a)
+        E, dE = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, x, x′, dd, τ, λ, scale)
+        if !isfinite(E)
+            b = s
+            s = 0.5 * (a + b)
+            continue
+        end
+        f = E - E_target
+        if f < 0.0
+            a = s
+        else
+            b = s
+        end
+        if isfinite(dE) && dE > 0.0
+            s_new = s - f / dE
+            s = (a < s_new < b) ? s_new : 0.5 * (a + b)
+        else
+            s = 0.5 * (a + b)
+        end
+    end
+    return 0.5 * (a + b)
+end
+
+# Rigorous thinning step (Δs, M_local) for Region II (x * x' < 0) of a 2D/3D
+# InverseSquarePropagator smooth piece (docs/derivations.md §27). Primary bound uses the
+# explicit Local Souplet-Zhang (2006) parabolic gradient estimate for ∂_t u = 2λ Δ u - (g/|x|²) u
+# combined with Gronwall's lemma on [s, s + Δs], which depends only logarithmically on F = ρ/ρ₀
+# and never overflows at large spread = z(1 - c) or small τ. At small spread (< 3) and moderate F,
+# takes the tighter of this bound and the Bessel-ratio Jacobi-Anger/Rayleigh bound (which decays
+# as O(γ/r³) at large separation).
+@inline function inverse_square_23d_thinning_step(
+        U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
+        x::Float64, x′::Float64, dd::Float64, ds_rem::Float64, τ::Float64, λ::Float64, scale::Float64,
+    )
+    σ = 2.0 * λ * τ
+    rr = rperp0_2 + x * x
+    rr′ = rperp1_2 + x′ * x′
+    (rr <= 0.0 || rr′ <= 0.0) && return 0.0, Inf
+    F0, _ = inverse_square_ratio(U, γ, rr, rr′, dd, τ, λ, false)
+    F0 <= 0.0 && return 0.0, Inf
+    F_eff = min(F0, 1.0)
+    r = sqrt(rr)
+    r′ = sqrt(rr′)
+    sqσ = sqrt(σ)
+    Δs = min(ds_rem, 0.5 * sqσ, max(0.5 * min(r, r′), 1.0e-6 * sqσ))
+    if x < 0.0 && x * x > rperp0_2
+        Δs = min(Δs, 0.5 * (-x))
+    end
+    if x′ < 0.0 && x′ * x′ > rperp1_2
+        Δs = min(Δs, 0.5 * (-x′))
+    end
+    x_e = x + Δs
+    x′_e = x′ + Δs
+    r_e = sqrt(rperp0_2 + x_e * x_e)
+    r′_e = sqrt(rperp1_2 + x′_e * x′_e)
+    r_lo = x >= 0.0 ? r : (x_e <= 0.0 ? r_e : sqrt(rperp0_2))
+    r′_lo = x′ >= 0.0 ? r′ : (x′_e <= 0.0 ? r′_e : sqrt(rperp1_2))
+    (r_lo <= 0.0 || r′_lo <= 0.0) && return 0.0, Inf
+
+    # 1. Exponent-free Local Souplet-Zhang + Gronwall bound (valid for all r_lo, r'_lo, F0 > 0)
+    d_dim = Float64(U.dim)
+    d_len = sqrt(dd)
+    c_g = cbrt(0.5 * γ)
+    R_frac = inv(1.0 + max(1.0, c_g / 6.0))
+    R_opt = sqrt(36.0 * σ * sqσ / max(d_len, sqσ))
+    R = min(R_frac * r_lo, R_opt)
+    R′ = min(R_frac * r′_lo, R_opt)
+    c_lap = 6.0
+    K_r = 4.0 / R + sqrt(0.5 / σ + c_lap / (R * R)) + c_g / (r_lo - R)
+    K_r′ = 4.0 / R′ + sqrt(0.5 / σ + c_lap / (R′ * R′)) + c_g / (r′_lo - R′)
+    K_sum = K_r + K_r′
+    d_min = max(0.0, d_len - R)
+    d_min′ = max(0.0, d_len - R′)
+    c0 = 2.0 + 0.5 * d_dim * log(2.0)
+    C_r = c0 + (dd - d_min * d_min) / (4.0 * σ)
+    C_r′ = c0 + (dd - d_min′ * d_min′) / (4.0 * σ)
+    C_eff = (K_r * C_r + K_r′ * C_r′) / K_sum
+    Δs_sz = min(Δs, log(2.0) / K_sum)
+    E0 = -log(F_eff)
+    M_sz = (1.0 + 1.0e-12) * scale * exp(K_sum * Δs_sz) * K_sum * (C_eff + E0)
+
+    # 2. Small-spread Bessel-ratio bound (tighter at large separation where |E'| = O(γ/r³))
+    if F_eff > 1.0e-3
+        r_hi = max(r, r_e)
+        r′_hi = max(r′, r′_e)
+        z_lo = r_lo * r′_lo / (2.0 * σ)
+        z_hi = r_hi * r′_hi / (2.0 * σ)
+        d_diff_lo = max(0.0, r_lo - r′_hi, r′_lo - r_hi)
+        spread_max = min(max(0.0, (dd - d_diff_lo * d_diff_lo) / (4.0 * σ)), 2.0 * z_hi)
+        if z_lo > 0.0 && spread_max < 3.0
+            d_diff_hi = min(d_len, max(abs(r_hi - r′_lo), abs(r′_hi - r_lo)))
+            E_sp = exp(spread_max)
+            μ = U.dim == 2 ? 0.0 : 0.5
+            ν0 = sqrt(μ * μ + γ)
+            I_mu = scaled_besseli(μ, z_lo)
+            I_nu0 = scaled_besseli(ν0, z_lo)
+            ε = I_mu > 0.0 ? clamp(1.0 - I_nu0 / I_mu, 0.0, 1.0) : 1.0
+            D_max = min(1.0, E_sp * ε)
+            dH_dz_max = ε * (1.0 + sqrt(Float64(U.dim - 1) / z_lo)) + (ν0 - μ) / z_lo
+            L_F = (d_diff_hi / σ) * D_max + E_sp * (dH_dz_max * ((r_hi + r′_hi) / (2.0 * σ)) + ε * (d_len / σ))
+            if isfinite(L_F) && L_F > 0.0
+                Δs_b = min(Δs, 0.5 * F_eff / L_F)
+                M_b = (1.0 + 1.0e-12) * scale * (2.0 * L_F / F_eff)
+                if M_b < M_sz && Δs_b >= 0.5 * Δs_sz
+                    return Δs_b, M_b
+                end
+            end
+        end
+    end
+
+    return Δs_sz, M_sz
+end
+
+# Run one smooth piece [s_a, s_b] of a 2D/3D InverseSquarePropagator link, with optional upward
+# jump test from E_prev to E(s_a^+) when has_prev is true. By reflection positivity of the even
+# repulsive heat kernel (docs/derivations.md §27):
+#   - Region I  [s_a, s_1] (x <= 0, x' <= 0): E'(s) >= 0 strictly -> exact Newton-bisection;
+#   - Region II [s_1, s_2] (x * x' < 0):      opposite signs -> rigorous local-bound thinning;
+#   - Region III [s_2, s_b] (x >= 0, x' >= 0): E'(s) <= 0 strictly -> zero events.
+@noinline function inverse_square_23d_piece_event(
+        U::InverseSquarePropagator, γ::Float64, rperp0_2::Float64, rperp1_2::Float64,
+        x0_a::Float64, x1_a::Float64, dd::Float64, s_a::Float64, s_b::Float64, s_hor::Float64,
+        τ::Float64, λ::Float64, scale::Float64, st::SplitMixStream, has_prev::Bool, E_prev::Float64,
+    )
+    E_a = 0.0
+    have_Ea = false
+    if has_prev
+        E_a = inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, dd, τ, λ, scale)
+        have_Ea = true
+        jump = E_a - E_prev
+        if jump > 0.0
+            !isfinite(jump) && return s_a, E_a
+            b, st = exp_budget(st)
+            b <= jump && return s_a, E_a
+        end
+    end
+
+    # Partition [s_a, s_b] into Regions I, II, III (independent of s_hor).
+    u_lo = min(-x0_a, -x1_a)
+    u_hi = max(-x0_a, -x1_a)
+    s_1 = clamp(s_a + u_lo, s_a, s_b)
+    s_2 = clamp(s_a + u_hi, s_a, s_b)
+
+    # Region I: [s_a, s_1] where both x <= 0 and x' <= 0 -> E strictly increasing.
+    if s_1 > s_a
+        E_lo = have_Ea ? E_a : inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, dd, τ, λ, scale)
+        E_hi = inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a + (s_1 - s_a), x1_a + (s_1 - s_a), dd, τ, λ, scale)
+        b1, st = exp_budget(st)
+        rise = E_hi - E_lo
+        if rise > b1
+            s_ev = invert_monotone_isq_23d(U, γ, rperp0_2, rperp1_2, x0_a, x1_a, s_a, dd, s_a, s_1, E_lo + b1, τ, λ, scale)
+            return ifelse(s_ev < s_hor, s_ev, Inf), 0.0
+        end
+    end
+
+    # Region II: [s_1, s_2] where x and x' have opposite signs -> exact local-bound thinning.
+    if s_2 > s_1 && s_1 < s_hor
+        s = s_1
+        s_end = min(s_2, s_hor)
+        while s < s_end
+            ds_rem = s_2 - s
+            ds_rem <= 1.0e-14 && break
+            x = x0_a + (s - s_a)
+            x′ = x1_a + (s - s_a)
+            Δs, M_local = inverse_square_23d_thinning_step(U, γ, rperp0_2, rperp1_2, x, x′, dd, ds_rem, τ, λ, scale)
+            Δs == 0.0 && return s, Inf
+            if M_local <= 0.0
+                s += Δs
+                continue
+            end
+            b, st = exp_budget(st)
+            δs = b / M_local
+            if δs >= Δs
+                s += Δs
+                continue
+            end
+            s += δs
+            s >= s_hor && return Inf, 0.0
+            xt = x0_a + (s - s_a)
+            x′t = x1_a + (s - s_a)
+            _, dE_ds = inverse_square_23d_energy_and_deriv(U, γ, rperp0_2, rperp1_2, xt, x′t, dd, τ, λ, scale)
+            u, st = draw_uniform(st)
+            if dE_ds > 0.0 && u * M_local < dE_ds
+                return s, 0.0
+            end
+        end
+    end
+
+    # Region III: [s_2, s_b] where both x >= 0 and x' >= 0 -> E strictly decreasing (zero events).
+    if s_b < s_hor
+        E_out = inverse_square_23d_energy(U, γ, rperp0_2, rperp1_2, x0_a + (s_b - s_a), x1_a + (s_b - s_a), dd, τ, λ, scale)
+        return Inf, E_out
+    end
+    return Inf, 0.0
+end
+
+# Run one non-wrapping interval [t_a, t_b] ⊆ [0, halfL] of a 2D/3D InverseSquarePropagator link,
+# splitting at the unique |r_0(s)|² == |r_1(s)|² switch point when `joint_link` is active.
+@inline function inverse_square_23d_interval_event(
+        U::InverseSquarePropagator, γ::Float64,
+        rperp0_2::Float64, rperp1_2::Float64, far0_perp2::Float64, far1_perp2::Float64,
+        y0_a::Float64, y1_a::Float64, D_α::Float64, dd::Float64, joint_trans::Bool,
+        t_a::Float64, t_b::Float64, s_best::Float64, L::Float64, τ::Float64, λ::Float64, scale::Float64,
+        seed::UInt64, base_idx::Int, has_prev::Bool, E_prev::Float64,
+    )
+    (t_b <= t_a || t_a >= s_best) && return s_best, has_prev, E_prev
+    is_joint = joint_trans || abs(D_α - (y1_a - y0_a)) > 0.5 * L
+    if !is_joint
+        st = SplitMixStream(splitmix_draw(seed, base_idx), UInt64(0))
+        s_ev, E_end = inverse_square_23d_piece_event(
+            U, γ, rperp0_2, rperp1_2, y0_a, y1_a, dd, t_a, t_b, s_best, τ, λ, scale, st, has_prev, E_prev,
+        )
+        return ifelse(s_ev < s_best, s_ev, s_best), true, E_end
+    end
+    # f(u) = |r_0(t_a + u)|² - |r_1(t_a + u)|² = c0 + c1 * u is linear in u ∈ [0, t_b - t_a].
+    # Branch A (f <= 0): (r_0, r_0 + D); Branch B (f > 0): (r_1 - D, r_1).
+    dt = t_b - t_a
+    c0 = (rperp0_2 + y0_a * y0_a) - (rperp1_2 + y1_a * y1_a)
+    c1 = 2.0 * (y0_a - y1_a)
+    u_sw = c1 != 0.0 ? -c0 / c1 : -1.0
+    if 0.0 < u_sw < dt
+        t_mid = t_a + u_sw
+        branch1_A = c0 < 0.0 || (c0 == 0.0 && c1 <= 0.0)
+        rp0_1, rp1_1, x0_1, x1_1 = branch1_A ? (rperp0_2, far1_perp2, y0_a, y0_a + D_α) : (far0_perp2, rperp1_2, y1_a - D_α, y1_a)
+        st1 = SplitMixStream(splitmix_draw(seed, base_idx), UInt64(0))
+        s_ev, E_mid = inverse_square_23d_piece_event(
+            U, γ, rp0_1, rp1_1, x0_1, x1_1, dd, t_a, t_mid, s_best, τ, λ, scale, st1, has_prev, E_prev,
+        )
+        s_ev < s_best && return s_ev, true, E_mid
+        t_mid >= s_best && return s_best, true, E_mid
+        y0_m = y0_a + u_sw
+        y1_m = y1_a + u_sw
+        rp0_2, rp1_2, x0_2, x1_2 = branch1_A ? (far0_perp2, rperp1_2, y1_m - D_α, y1_m) : (rperp0_2, far1_perp2, y0_m, y0_m + D_α)
+        st2 = SplitMixStream(splitmix_draw(seed, base_idx + 1), UInt64(0))
+        s_ev2, E_end = inverse_square_23d_piece_event(
+            U, γ, rp0_2, rp1_2, x0_2, x1_2, dd, t_mid, t_b, s_best, τ, λ, scale, st2, true, E_mid,
+        )
+        return ifelse(s_ev2 < s_best, s_ev2, s_best), true, E_end
+    end
+    branch_A = c0 + 0.5 * c1 * dt <= 0.0
+    rp0, rp1, x0, x1 = branch_A ? (rperp0_2, far1_perp2, y0_a, y0_a + D_α) : (far0_perp2, rperp1_2, y1_a - D_α, y1_a)
+    st = SplitMixStream(splitmix_draw(seed, base_idx), UInt64(0))
+    s_ev, E_end = inverse_square_23d_piece_event(
+        U, γ, rp0, rp1, x0, x1, dd, t_a, t_b, s_best, τ, λ, scale, st, has_prev, E_prev,
+    )
+    return ifelse(s_ev < s_best, s_ev, s_best), true, E_end
+end
+
+@noinline function inverse_square_23d_event_distance(
+        U::InverseSquarePropagator, s::System, p::Int, q::Int,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64,
+    )
+    γ = U.g / (2.0 * s.λ)
+    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    s_best = s_max
+    seed = pair_seed(k, p, q)
+    for j in 1:s.M
+        p′, j′ = successor(s, p, j)
+        q′, _ = successor(s, q, j)
+        rperp0_2, rperp1_2 = 0.0, 0.0
+        far0_perp2, far1_perp2 = 0.0, 0.0
+        x0, x1, D_α, dd = 0.0, 0.0, 0.0, 0.0
+        joint_trans = false
+        @inbounds for d in 1:s.dim # bounds: s.dim == size(s.r, 1), j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
+            rd = min_image_inv(s.r[d, j, p] - s.r[d, j, q], L, invL)
+            rd′ = min_image_inv(s.r[d, j′, p′] - s.r[d, j′, q′], L, invL)
+            da = min_image_inv(s.r[d, j′, p′] - s.r[d, j, p], L, invL)
+            db = min_image_inv(s.r[d, j′, q′] - s.r[d, j, q], L, invL)
+            Dd = da - db
+            dd += Dd * Dd
+            if d == α
+                x0 = dir * rd
+                x1 = dir * rd′
+                D_α = dir * Dd
+            else
+                rperp0_2 += rd * rd
+                rperp1_2 += rd′ * rd′
+                f1 = rd + Dd
+                f0 = rd′ - Dd
+                far1_perp2 += f1 * f1
+                far0_perp2 += f0 * f0
+                joint_trans |= abs(Dd - (rd′ - rd)) > halfL
+            end
+        end
+        # Wrap points of x0(s) and x1(s) in (0, halfL), independent of s_best.
+        sw0 = halfL - x0
+        sw1 = halfL - x1
+        w0_in = 0.0 < sw0 < halfL
+        w1_in = 0.0 < sw1 < halfL
+        t1 = w0_in ? (w1_in ? min(sw0, sw1) : sw0) : (w1_in ? sw1 : halfL)
+        t2 = (w0_in && w1_in) ? max(sw0, sw1) : halfL
+        # Start coordinates on [0, t1]: if x0 == halfL (sw0 == 0), wrapped immediately to -halfL.
+        y0_0 = sw0 <= 0.0 ? -halfL : x0
+        y1_0 = sw1 <= 0.0 ? -halfL : x1
+        base = 6 * (j - 1) + 1
+        s_best, hp, Ep = inverse_square_23d_interval_event(
+            U, γ, rperp0_2, rperp1_2, far0_perp2, far1_perp2,
+            y0_0, y1_0, D_α, dd, joint_trans, 0.0, t1, s_best, L, s.τ, s.λ, scale, seed, base, false, 0.0,
+        )
+        if t1 < halfL && t1 < s_best
+            y0_1 = (w0_in && sw0 <= t1) ? -halfL : y0_0 + t1
+            y1_1 = (w1_in && sw1 <= t1) ? -halfL : y1_0 + t1
+            s_best, hp, Ep = inverse_square_23d_interval_event(
+                U, γ, rperp0_2, rperp1_2, far0_perp2, far1_perp2,
+                y0_1, y1_1, D_α, dd, joint_trans, t1, t2, s_best, L, s.τ, s.λ, scale, seed, base + 2, hp, Ep,
+            )
+        end
+        if t2 < halfL && t2 < s_best
+            y0_2 = (w0_in && sw0 <= t2) ? -halfL + (t2 - sw0) : y0_0 + t2
+            y1_2 = (w1_in && sw1 <= t2) ? -halfL + (t2 - sw1) : y1_0 + t2
+            s_best, _, _ = inverse_square_23d_interval_event(
+                U, γ, rperp0_2, rperp1_2, far0_perp2, far1_perp2,
+                y0_2, y1_2, D_α, dd, joint_trans, t2, halfL, s_best, L, s.τ, s.λ, scale, seed, base + 4, hp, Ep,
+            )
+        end
+    end
+    return s_best
+end
+
+function pair_event_distance(
+        U::InverseSquarePropagator, s::System, p::Int, q::Int,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
+    )
+    scale == 0.0 && return Inf
+    U.dim == 1 && return inverse_square_1d_event_distance(U, s, p, q, dir, s_max, k, scale)
+    return inverse_square_23d_event_distance(U, s, p, q, α, dir, s_max, k, scale)
+end
+
+# ---------------------------------------------------------------------------------------------
+# 8. PrimitivePairInteraction{<:TabulatedPairPotential}: exact piecewise-monotone spline inversion
+#
+# Each knot interval [r_i, r_{i+1}] of `TabulatedPairPotential` is a cubic polynomial, so its
+# radial derivative U'(r) = (b_i - dv_cut) + 2 c_i t + 3 d_i t² is a quadratic with at most two
+# stationary points. Splitting each knot interval at its stationary points yields strictly monotone
+# sub-intervals inverted to machine precision on the unclipped sub-interval bracket, with exact
+# Hard-cutoff boundary jumps at R_eff = min(U.rmax, V.rmax).
+
+@inline function tab_prim_energy_and_deriv(U::PrimitivePairInteraction{<:TabulatedPairPotential}, r::Float64, τ_scale::Float64)
+    v, dv = pair_potential_and_derivative(U.potential, r)
+    if U.cutoff == CutoffMode.ShiftedForce
+        return τ_scale * (v - U.v_rmax - (r - U.rmax) * U.dv_rmax), τ_scale * (dv - U.dv_rmax)
+    end
+    return τ_scale * v, τ_scale * dv
+end
+
+# Solve E(r) = E_target on [r_lo, r_hi] where E(r) is strictly monotone (increasing if `inc`,
+# decreasing if `!inc`). Bracket is unclipped by horizon so the root is horizon-independent.
+@inline function invert_monotone_tab_r(
+        U::PrimitivePairInteraction{<:TabulatedPairPotential}, r_lo::Float64, r_hi::Float64,
+        E_target::Float64, τ_scale::Float64, inc::Bool,
+    )
+    a, b = r_lo, r_hi
+    r = 0.5 * (a + b)
+    for _ in 1:52
+        (b - a) <= 1.0e-13 * (1.0 + r) && return r
+        E, dE = tab_prim_energy_and_deriv(U, r, τ_scale)
+        f = E - E_target
+        if inc
+            if f < 0.0
+                a = r
+            else
+                b = r
+            end
+            if dE > 0.0
+                rn = r - f / dE
+                r = (rn > a && rn < b) ? rn : 0.5 * (a + b)
+            else
+                r = 0.5 * (a + b)
+            end
+        else
+            if f > 0.0
+                a = r
+            else
+                b = r
+            end
+            if dE < 0.0
+                rn = r - f / dE
+                r = (rn > a && rn < b) ? rn : 0.5 * (a + b)
+            else
+                r = 0.5 * (a + b)
+            end
+        end
+    end
+    return 0.5 * (a + b)
+end
+
+# Consume budget ΔE over one strictly monotone radial sub-interval [sub_lo, sub_hi]
+# traversed from `r_from` to `r_to` (`r_from > r_to` approaching along x ≤ 0, `r_from < r_to`
+# receding along x ≥ 0). `full_end` is the unclipped far end of the monotone sub-interval
+# (independent of the search horizon). Returns (r_star, ΔE_rem) with r_star = NaN if no event.
+@inline function tab_monotone_step(
+        U::PrimitivePairInteraction{<:TabulatedPairPotential}, r_from::Float64, r_to::Float64,
+        full_end::Float64, ΔE::Float64, τ_scale::Float64, approaching::Bool,
+    )
+    r_from == r_to && return NaN, ΔE
+    E_from, _ = tab_prim_energy_and_deriv(U, r_from, τ_scale)
+    E_to, _ = tab_prim_energy_and_deriv(U, r_to, τ_scale)
+    dE_seg = E_to - E_from
+    dE_seg <= 0.0 && return NaN, ΔE
+    if ΔE <= dE_seg
+        if approaching
+            r_star = invert_monotone_tab_r(U, full_end, r_from, E_from + ΔE, τ_scale, false)
+        else
+            r_star = invert_monotone_tab_r(U, r_from, full_end, E_from + ΔE, τ_scale, true)
+        end
+        return r_star, 0.0
+    end
+    return NaN, ΔE - dE_seg
+end
+
+# Stationary points of U'(r) = (b_i - dv_cut) + 2 c_i t + 3 d_i t² in (0, h_i), sorted as (t1, t2)
+# with values outside (0, h_i) set to -1.0.
+@inline function spline_stationary_points(bi::Float64, ci::Float64, di::Float64, dv_cut::Float64, hi::Float64)
+    A = 3.0 * di
+    B = 2.0 * ci
+    C = bi - dv_cut
+    if abs(A) <= 1.0e-15 * (abs(B) + abs(C) + 1.0)
+        if abs(B) <= 1.0e-15 * (abs(C) + 1.0)
+            return -1.0, -1.0
+        end
+        t = -C / B
+        return (0.0 < t < hi) ? t : -1.0, -1.0
+    end
+    disc = B * B - 4.0 * A * C
+    disc <= 0.0 && return -1.0, -1.0
+    sq = sqrt(disc)
+    inv2A = 0.5 / A
+    r1 = (-B - sq) * inv2A
+    r2 = (-B + sq) * inv2A
+    t1, t2 = r1 <= r2 ? (r1, r2) : (r2, r1)
+    return (0.0 < t1 < hi) ? t1 : -1.0, (0.0 < t2 < hi) ? t2 : -1.0
+end
+
+# Process one knot interval [r_k, r_{k+1}] (with radial endpoints r_start -> r_end inside it,
+# where r_end may be clipped by horizon while `r_full` is the unclipped chord limit).
+@inline function tab_knot_interval_event(
+        U::PrimitivePairInteraction{<:TabulatedPairPotential}, idx::Int, r_start::Float64, r_end::Float64,
+        r_full::Float64, ΔE::Float64, τ_scale::Float64, dv_cut::Float64, approaching::Bool,
+    )
+    V = U.potential
+    # bounds: caller guarantees 1 <= idx <= length(V.r) - 1
+    @inbounds begin
+        rk = V.r[idx]
+        rk1 = V.r[idx + 1]
+        bi, ci, di = V.b[idx], V.c[idx], V.d[idx]
+    end
+    t1, t2 = spline_stationary_points(bi, ci, di, dv_cut, rk1 - rk)
+    # Build up to 3 sorted breakpoints in [rk, rk1]
+    p1 = t1 > 0.0 ? rk + t1 : -1.0
+    p2 = t2 > 0.0 ? rk + t2 : -1.0
+    if approaching
+        # Traverse downward from r_start down to r_end (r_full <= r_end <= r_start)
+        cur = r_start
+        for bp in (p2, p1, rk)
+            bp < 0.0 && continue
+            bp >= cur && continue
+            sub_end = max(bp, r_end)
+            sub_full = max(bp, r_full)
+            r_star, ΔE = tab_monotone_step(U, cur, sub_end, sub_full, ΔE, τ_scale, true)
+            !isnan(r_star) && return r_star, 0.0
+            cur = sub_end
+            cur <= r_end && break
+        end
+    else
+        # Traverse upward from r_start up to r_end (r_start <= r_end <= r_full)
+        cur = r_start
+        for bp in (p1, p2, rk1)
+            bp < 0.0 && continue
+            bp <= cur && continue
+            sub_end = min(bp, r_end)
+            sub_full = min(bp, r_full)
+            r_star, ΔE = tab_monotone_step(U, cur, sub_end, sub_full, ΔE, τ_scale, false)
+            !isnan(r_star) && return r_star, 0.0
+            cur = sub_end
+            cur >= r_end && break
+        end
+    end
+    return NaN, ΔE
+end
+
+# Exact event distance for one non-wrapping segment x ∈ [x_a, x_b] of a tabulated primitive pair potential.
+@noinline function prim_tab_segment_event(
+        U::PrimitivePairInteraction{<:TabulatedPairPotential}, rperp2::Float64, R_eff::Float64,
+        s_a::Float64, x_a::Float64, x_b::Float64, ΔE::Float64, τ_scale::Float64, v_cut::Float64,
+    )
+    h_max = sqrt(R_eff * R_eff - rperp2)
+    (x_b <= -h_max || x_a >= h_max) && return Inf, ΔE
+    V = U.potential
+    dv_cut = U.cutoff == CutoffMode.ShiftedForce ? U.dv_rmax : 0.0
+    nm1 = length(V.r) - 1
+    rperp = sqrt(rperp2)
+
+    # 1. Entry step jump at x = -h_max (CutoffMode.Hard, v_cut > 0)
+    if v_cut > 0.0 && x_a < -h_max && -h_max <= x_b
+        jump = τ_scale * v_cut
+        if ΔE <= jump
+            return s_a + (-h_max - x_a), 0.0
+        end
+        ΔE -= jump
+    end
+
+    # 2. Approaching half: x ∈ [max(x_a, -h_max), min(x_b, 0)] (r decreases from r_lo_x down to r_hi_x)
+    xa_app = max(x_a, -h_max)
+    xb_app = min(x_b, 0.0)
+    if xb_app > xa_app
+        r_start = min(R_eff, sqrt(rperp2 + xa_app * xa_app))
+        r_end = min(r_start, sqrt(rperp2 + xb_app * xb_app))
+        r_full = rperp
+        cur = r_start
+        # Spline region [V.rmin, R_eff] traversed downward
+        if cur > V.rmin && r_end < cur
+            r_spl_end = max(r_end, V.rmin)
+            r_spl_full = max(r_full, V.rmin)
+            idx = spline_interval(V, cur)
+            # If cur lands exactly on an interior knot V.r[idx], start in idx - 1 going downward
+            # bounds: 1 <= idx <= nm1
+            @inbounds if idx > 1 && cur <= V.r[idx]
+                idx -= 1
+            end
+            while idx >= 1 && cur > r_spl_end
+                # bounds: 1 <= idx <= nm1
+                rk = @inbounds V.r[idx]
+                seg_end = max(r_spl_end, rk)
+                seg_full = max(r_spl_full, rk)
+                r_star, ΔE = tab_knot_interval_event(U, idx, cur, seg_end, seg_full, ΔE, τ_scale, dv_cut, true)
+                if !isnan(r_star)
+                    x_star = -sqrt(max(0.0, r_star * r_star - rperp2))
+                    return s_a + (x_star - x_a), 0.0
+                end
+                cur = seg_end
+                idx -= 1
+            end
+        end
+        # Linear inner extrapolation region [0, V.rmin] traversed downward
+        if cur > r_end && r_end < V.rmin
+            slope = @inbounds V.b[1] - dv_cut # bounds: TabulatedPairPotential has length(b) >= 3
+            if slope < 0.0
+                rate_r = -τ_scale * slope
+                dE_seg = rate_r * (cur - r_end)
+                if ΔE <= dE_seg
+                    r_star = cur - ΔE / rate_r
+                    x_star = -sqrt(max(0.0, r_star * r_star - rperp2))
+                    return s_a + (x_star - x_a), 0.0
+                end
+                ΔE -= dE_seg
+            end
+        end
+    end
+
+    # 3. Receding half: x ∈ [max(x_a, 0), min(x_b, +h_max)] (r increases from r_start up to r_end)
+    xa_rec = max(x_a, 0.0)
+    xb_rec = min(x_b, h_max)
+    if xb_rec > xa_rec
+        r_start = min(R_eff, sqrt(rperp2 + xa_rec * xa_rec))
+        r_end = min(R_eff, sqrt(rperp2 + xb_rec * xb_rec))
+        r_full = R_eff
+        cur = r_start
+        # Linear inner extrapolation region [0, V.rmin] traversed upward
+        if cur < V.rmin && r_end > cur
+            lin_end = min(r_end, V.rmin)
+            slope = @inbounds V.b[1] - dv_cut # bounds: TabulatedPairPotential has length(b) >= 3
+            if slope > 0.0
+                rate_r = τ_scale * slope
+                dE_seg = rate_r * (lin_end - cur)
+                if ΔE <= dE_seg
+                    r_star = cur + ΔE / rate_r
+                    x_star = sqrt(max(0.0, r_star * r_star - rperp2))
+                    return s_a + (x_star - x_a), 0.0
+                end
+                ΔE -= dE_seg
+            end
+            cur = lin_end
+        end
+        # Spline region [V.rmin, R_eff] traversed upward
+        if cur < r_end && r_end > V.rmin
+            idx = spline_interval(V, cur)
+            while idx <= nm1 && cur < r_end
+                # bounds: 1 <= idx <= nm1
+                rk1 = @inbounds V.r[idx + 1]
+                seg_end = min(r_end, rk1)
+                seg_full = min(r_full, rk1)
+                r_star, ΔE = tab_knot_interval_event(U, idx, cur, seg_end, seg_full, ΔE, τ_scale, dv_cut, false)
+                if !isnan(r_star)
+                    x_star = sqrt(max(0.0, r_star * r_star - rperp2))
+                    return s_a + (x_star - x_a), 0.0
+                end
+                cur = seg_end
+                idx += 1
+            end
+        end
+    end
+
+    # 4. Exit step jump at x = +h_max (CutoffMode.Hard, v_cut < 0)
+    if v_cut < 0.0 && x_a <= h_max && h_max < x_b
+        jump = -τ_scale * v_cut
+        if ΔE <= jump
+            return s_a + (h_max - x_a), 0.0
+        end
+        ΔE -= jump
+    end
+
+    return Inf, ΔE
+end
+
+function pair_event_distance(
+        U::PrimitivePairInteraction{<:TabulatedPairPotential}, s::System, p::Int, q::Int,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple{Float64, Float64},
+    )
+    τ_scale = s.τ * scale
+    τ_scale == 0.0 && return Inf
+    R_eff, v_cut = ctx
+    R_eff2 = R_eff * R_eff
+    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    s_best = s_max
+    seed, seeded = UInt64(0), false
+    for j in 1:s.M
+        x0, rperp2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
+        rperp2 >= R_eff2 && continue
+        h_max = sqrt(R_eff2 - rperp2)
+        s_wrap = halfL - x0
+        if s_wrap >= s_best
+            (x0 + s_best <= -h_max || x0 >= h_max) && continue
+            seeded || (seed = pair_seed(k, p, q); seeded = true)
+            s_ev, _ = prim_tab_segment_event(U, rperp2, R_eff, 0.0, x0, x0 + s_best, link_budget(seed, j), τ_scale, v_cut)
+            s_ev < s_best && (s_best = s_ev)
+        else
+            x_end = -halfL + (s_best - s_wrap)
+            ((halfL <= -h_max || x0 >= h_max) && (x_end <= -h_max || -halfL >= h_max)) && continue
+            seeded || (seed = pair_seed(k, p, q); seeded = true)
+            ΔE = link_budget(seed, j)
+            s_ev, ΔE = prim_tab_segment_event(U, rperp2, R_eff, 0.0, x0, halfL, ΔE, τ_scale, v_cut)
+            if s_ev < s_best
+                s_best = s_ev
+                continue
+            end
+            s_ev, _ = prim_tab_segment_event(U, rperp2, R_eff, s_wrap, -halfL, x_end, ΔE, τ_scale, v_cut)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    end
+    return s_best
+end
+
+# ---------------------------------------------------------------------------------------------
+# 9. EwaldCoulomb and EwaldDipolar (3D periodic Ewald sums):
+#    Factorised into reciprocal-space sum (C^∞ periodic with global derivative bound Σ|w_m k_{m,α}|)
+#    plus individual real-space lattice images n ∈ Z³ inside rcut:
+#    - EwaldCoulomb real space: strictly decreasing erfc(αR)/R => exact entry jump + monotone inversion;
+#    - EwaldDipolar real space: exact hard-core collision + entry/exit jumps + rigorous local-bound thinning.
+
+@inline function ewald_recip_deriv(
+        kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64},
+        dx::Float64, dy::Float64, dz::Float64, α::Int,
+    )
+    g = 0.0
+    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
+        kxm, kym, kzm = kx[m], ky[m], kz[m]
+        kα = α == 1 ? kxm : (α == 2 ? kym : kzm)
+        kα == 0.0 && continue
+        g -= wk[m] * kα * sin(kxm * dx + kym * dy + kzm * dz)
+    end
+    return g
+end
+
+# Constant-bound Lewis-Shedler thinning for the reciprocal-space Ewald sum on [0, s_hor].
+@inline function ewald_recip_event(
+        kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64},
+        dx0::Float64, dy0::Float64, dz0::Float64, α::Int, dir::Float64, s_hor::Float64,
+        τ_scale::Float64, Kmax::Float64, st::SplitMixStream,
+    )
+    M_rate = (1.0 + 1.0e-12) * τ_scale * Kmax
+    M_rate <= 0.0 && return Inf
+    inv_M = inv(M_rate)
+    t = 0.0
+    while true
+        b, st = exp_budget(st)
+        t += b * inv_M
+        t >= s_hor && return Inf
+        dt = dir * t
+        dx = α == 1 ? dx0 + dt : dx0
+        dy = α == 2 ? dy0 + dt : dy0
+        dz = α == 3 ? dz0 + dt : dz0
+        λ_true = τ_scale * dir * ewald_recip_deriv(kx, ky, kz, wk, dx, dy, dz, α)
+        u, st = draw_uniform(st)
+        if λ_true > 0.0 && u * M_rate < λ_true
+            return t
+        end
+    end
+    return Inf
+end
+
+@inline function ewald_coulomb_sr_energy_and_deriv(U::EwaldCoulomb, rperp2::Float64, x::Float64, τ_scale::Float64)
+    R2 = rperp2 + x * x
+    R2 <= 0.0 && return Inf, Inf
+    R = sqrt(R2)
+    invR = inv(R)
+    e, q = ewald_exp_erfcx(U.α * R)
+    c = τ_scale * U.g * INV_SQRT_PI * e
+    E = c * q * invR
+    # dE/dx = -c * (q/R + 2α) * (x / R²) > 0 for x < 0
+    dE = -c * (q * invR + 2.0 * U.α) * (x * invR * invR)
+    return E, dE
+end
+
+@inline function invert_ewald_coulomb_sr(
+        U::EwaldCoulomb, rperp2::Float64, x_lo::Float64, E_target::Float64, τ_scale::Float64,
+    )
+    a, b = x_lo, 0.0
+    x = 0.5 * (a + b)
+    for _ in 1:52
+        (b - a) <= 1.0e-13 * (1.0 + abs(x)) && return x
+        E, dE = ewald_coulomb_sr_energy_and_deriv(U, rperp2, x, τ_scale)
+        f = E - E_target
+        if f < 0.0
+            a = x
+        else
+            b = x
+        end
+        if isfinite(f) && isfinite(dE) && dE > 0.0
+            xn = x - f / dE
+            x = (xn > a && xn < b) ? xn : 0.5 * (a + b)
+        else
+            x = 0.5 * (a + b)
+        end
+    end
+    return 0.5 * (a + b)
+end
+
+function pair_event_distance(
+        U::EwaldCoulomb, s::System, p::Int, q::Int,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::NTuple{5, Float64},
+    )
+    τ_scale = s.τ * scale
+    τ_scale == 0.0 && return Inf
+    Kx, Ky, Kz, rcut, v_rcut = ctx
+    Kmax = α == 1 ? Kx : (α == 2 ? Ky : Kz)
+    L, invL = U.L, inv(U.L)
+    rcut2, nmax = U.rcut2, U.nmax
+    stride = 2 * nmax + 3
+    s_best = s_max
+    seed = pair_seed(k, p, q)
+    for j in 1:s.M
+        @inbounds begin # bounds: s.dim == 3, j ∈ 1:M, p, q ∈ 1:N
+            dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
+            dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], L, invL)
+            dz0 = min_image_inv(s.r[3, j, p] - s.r[3, j, q], L, invL)
+        end
+        bead_seed = splitmix_draw(seed, j)
+
+        # 1. Reciprocal-space factor (stream index 0)
+        s_rec = ewald_recip_event(
+            U.kx, U.ky, U.kz, U.wk, dx0, dy0, dz0, α, dir, s_best, τ_scale, Kmax,
+            SplitMixStream(splitmix_draw(bead_seed, 0), UInt64(0)),
+        )
+        s_rec < s_best && (s_best = s_rec)
+
+        # 2. Real-space images: transverse in -nmax:nmax, longitudinal in -(nmax + 1):(nmax + 1)
+        nx_lo, nx_hi = α == 1 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        ny_lo, ny_hi = α == 2 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        nz_lo, nz_hi = α == 3 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        for nx in nx_lo:nx_hi
+            rx = dx0 + nx * L
+            rx2 = α == 1 ? 0.0 : rx * rx
+            rx2 >= rcut2 && continue
+            for ny in ny_lo:ny_hi
+                ry = dy0 + ny * L
+                rxy2 = α == 2 ? rx2 : rx2 + ry * ry
+                rxy2 >= rcut2 && continue
+                for nz in nz_lo:nz_hi
+                    rz = dz0 + nz * L
+                    rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
+                    rperp2 >= rcut2 && continue
+                    h_cut = sqrt(rcut2 - rperp2)
+                    x_a = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
+                    x_b = x_a + s_best
+                    # Strictly increasing only on [-h_cut, 0], plus positive entry jump at -h_cut
+                    (x_a >= 0.0 || x_b < -h_cut) && continue
+                    img_idx = ((nx + nmax + 1) * stride + (ny + nmax + 1)) * stride + (nz + nmax + 1) + 1
+                    ΔE = keyed_exponential(splitmix_draw(bead_seed, img_idx))
+                    if x_a < -h_cut && -h_cut <= x_b
+                        jump = τ_scale * v_rcut
+                        if ΔE <= jump
+                            s_ev = -h_cut - x_a
+                            s_ev < s_best && (s_best = s_ev)
+                            continue
+                        end
+                        ΔE -= jump
+                    end
+                    lo = max(x_a, -h_cut)
+                    hi = min(x_b, 0.0)
+                    hi <= lo && continue
+                    E_lo = lo <= -h_cut ? τ_scale * v_rcut : first(ewald_coulomb_sr_energy_and_deriv(U, rperp2, lo, τ_scale))
+                    E_hi = first(ewald_coulomb_sr_energy_and_deriv(U, rperp2, hi, τ_scale))
+                    if ΔE <= E_hi - E_lo
+                        x_star = invert_ewald_coulomb_sr(U, rperp2, lo, E_lo + ΔE, τ_scale)
+                        s_ev = x_star - x_a
+                        s_ev < s_best && (s_best = s_ev)
+                    end
+                end
+            end
+        end
+    end
+    return s_best
+end
+
+# Real-space dipolar image potential v_n(R) and directional derivative ∂_α v_n(R).
+@inline function ewald_dipolar_sr_val_and_deriv(
+        U::EwaldDipolar, rx::Float64, ry::Float64, rz::Float64, α::Int,
+    )
+    R2 = rx * rx + ry * ry + rz * rz
+    R2 <= 0.0 && return Inf, Inf
+    R = sqrt(R2)
+    invR = inv(R)
+    invR2 = invR * invR
+    invR3 = invR * invR2
+    invR4 = invR2 * invR2
+    a = U.α
+    a2 = a * a
+    e, q = ewald_exp_erfcx(a * R)
+    c = INV_SQRT_PI * e * invR2
+    B = c * (q * invR + 2.0 * a)
+    C = c * (3.0 * q * invR3 + 6.0 * a * invR2 + 4.0 * a * a2)
+    Dew = c * (15.0 * q * invR3 * invR2 + 30.0 * a * invR4 + 20.0 * a * a2 * invR2 + 8.0 * a * a2 * a2)
+    rn = rx * U.nx + ry * U.ny + rz * U.nz
+    rn2 = rn * rn
+    val = U.D * (B - rn2 * C)
+    Rα = α == 1 ? rx : (α == 2 ? ry : rz)
+    nα = α == 1 ? U.nx : (α == 2 ? U.ny : U.nz)
+    dα = U.D * ((rn2 * Dew - C) * Rα - 2.0 * rn * C * nα)
+    return val, dα
+end
+
+# Sharp upper bound on |∂_α v_n(R)| ≤ |∇ v_n(R)| over R ∈ [R_lo, R_hi] (docs/derivations.md §27,
+# "Ewald dipolar real-space bound"): with P = R³ Dew(R) and Q = R C(R), P > 4 Q > 0 makes
+# |∇ v_n(R)|² / D² convex in (n̂·R̂)² ∈ [0, 1], attaining its exact maximum D (P(R) - 3 Q(R)) at
+# R̂ = ±n̂. Every decreasing term is evaluated at R_lo, and the single non-monotone 4 α⁴ R e^{-α²R²}
+# term at R* = clamp(1/(√2 α), R_lo, R_hi).
+@inline function ewald_dipolar_sr_bound(U::EwaldDipolar, R_lo::Float64, R_hi::Float64)
+    a = U.α
+    a2 = a * a
+    invR = inv(R_lo)
+    invR2 = invR * invR
+    invR3 = invR * invR2
+    invR4 = invR2 * invR2
+    e, q = ewald_exp_erfcx(a * R_lo)
+    erfc_lo = INV_SQRT_PI * e * q
+    two_a_invsqpi = 2.0 * a * INV_SQRT_PI
+    R_star = clamp(inv(sqrt(2.0) * a), R_lo, R_hi)
+    term_peak = 4.0 * a2 * a2 * R_star * exp(-a2 * R_star * R_star)
+    return (1.0 + 1.0e-12) * U.D * (
+        6.0 * erfc_lo * invR4 +
+            two_a_invsqpi * (e * (6.0 * invR3 + 4.0 * a2 * invR) + term_peak)
+    )
+end
+
+# Exact Lewis-Shedler thinning with entry/exit jumps on one dipolar real-space image active interval
+# [s_enter, s_exit] (with s_exit = min(s_cut_out, s_core_n), independent of s_hor).
+@noinline function ewald_dipolar_image_event(
+        U::EwaldDipolar, rx0::Float64, ry0::Float64, rz0::Float64, rperp2::Float64, x0::Float64,
+        α::Int, dir::Float64, s_enter::Float64, s_exit::Float64, s_hor::Float64,
+        τ_scale::Float64, st::SplitMixStream, entered::Bool, exits::Bool,
+    )
+    # 1. Upward jump at entry into R <= rcut
+    if entered
+        dt = dir * s_enter
+        v_in, _ = ewald_dipolar_sr_val_and_deriv(
+            U, α == 1 ? rx0 + dt : rx0, α == 2 ? ry0 + dt : ry0, α == 3 ? rz0 + dt : rz0, α,
+        )
+        E_in = τ_scale * v_in
+        if E_in > 0.0
+            b, st = exp_budget(st)
+            b <= E_in && return s_enter
+        end
+    end
+
+    # 2. Rigorous local-bound Lewis-Shedler thinning over (s_enter, min(s_exit, s_hor))
+    s = s_enter
+    s_end = min(s_exit, s_hor)
+    step_cap = 0.5 / U.α
+    while s < s_end
+        ds_rem = s_exit - s
+        ds_rem <= 1.0e-14 && break
+        x = x0 + s
+        R = sqrt(rperp2 + x * x)
+        x < 0.0 && R <= U.rcore && return s
+        Δs = min(ds_rem, max(0.25 * R, 0.25 * U.rcore), step_cap)
+        if x < 0.0 && x * x > rperp2
+            Δs = min(Δs, 0.5 * (-x))
+        end
+        Δs <= 1.0e-14 && break
+        x_e = x + Δs
+        R_e = sqrt(rperp2 + x_e * x_e)
+        R_lo = max(U.rcore, x >= 0.0 ? R : (x_e <= 0.0 ? R_e : sqrt(rperp2)))
+        R_hi = max(R, R_e, R_lo)
+        M_local = τ_scale * ewald_dipolar_sr_bound(U, R_lo, R_hi)
+        if M_local <= 0.0
+            s += Δs
+            continue
+        end
+        b, st = exp_budget(st)
+        δs = b / M_local
+        if δs >= Δs
+            s += Δs
+            continue
+        end
+        s += δs
+        s >= s_hor && return Inf
+        dt = dir * s
+        _, dα = ewald_dipolar_sr_val_and_deriv(
+            U, α == 1 ? rx0 + dt : rx0, α == 2 ? ry0 + dt : ry0, α == 3 ? rz0 + dt : rz0, α,
+        )
+        λ_true = τ_scale * dir * dα
+        u, st = draw_uniform(st)
+        if λ_true > 0.0 && u * M_local < λ_true
+            return s
+        end
+    end
+
+    # 3. Upward jump at exit from R <= rcut (only when s_exit == s_cut_out < s_hor)
+    if exits
+        dt = dir * s_exit
+        v_out, _ = ewald_dipolar_sr_val_and_deriv(
+            U, α == 1 ? rx0 + dt : rx0, α == 2 ? ry0 + dt : ry0, α == 3 ? rz0 + dt : rz0, α,
+        )
+        E_out = τ_scale * v_out
+        if E_out < 0.0
+            b, st = exp_budget(st)
+            b <= -E_out && return s_exit
+        end
+    end
+
+    return Inf
+end
+
+function pair_event_distance(
+        U::EwaldDipolar, s::System, p::Int, q::Int,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::NTuple{4, Float64},
+    )
+    τ_scale = s.τ * scale
+    τ_scale == 0.0 && return Inf
+    Kx, Ky, Kz, _ = ctx
+    Kmax = α == 1 ? Kx : (α == 2 ? Ky : Kz)
+    L, invL = U.L, inv(U.L)
+    rcut2, nmax = U.rcut2, U.nmax
+    rcore, rcore2 = U.rcore, U.rcore2
+    stride = 2 * nmax + 3
+    s_best = s_max
+    seed = pair_seed(k, p, q)
+    for j in 1:s.M
+        @inbounds begin # bounds: s.dim == 3, j ∈ 1:M, p, q ∈ 1:N
+            dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
+            dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], L, invL)
+            dz0 = min_image_inv(s.r[3, j, p] - s.r[3, j, q], L, invL)
+        end
+        # Hard-core collision at |Δ_min| == rcore (only on approach x0_min < 0, or after wrapping L)
+        if rcore > 0.0
+            x0_min = dir * (α == 1 ? dx0 : (α == 2 ? dy0 : dz0))
+            rp0_2 = α == 1 ? (dy0 * dy0 + dz0 * dz0) : (α == 2 ? (dx0 * dx0 + dz0 * dz0) : (dx0 * dx0 + dy0 * dy0))
+            if rp0_2 < rcore2
+                h_core = sqrt(rcore2 - rp0_2)
+                sc = x0_min < 0.0 ? max(0.0, -h_core - x0_min) : (-h_core - x0_min + L)
+                sc > 0.0 && (sc = prevfloat(sc))
+                sc < s_best && (s_best = sc)
+                s_best == 0.0 && return 0.0
+            end
+        end
+        bead_seed = splitmix_draw(seed, j)
+
+        # 1. Reciprocal-space factor (stream index 0)
+        s_rec = ewald_recip_event(
+            U.kx, U.ky, U.kz, U.wk, dx0, dy0, dz0, α, dir, s_best, τ_scale, Kmax,
+            SplitMixStream(splitmix_draw(bead_seed, 0), UInt64(0)),
+        )
+        s_rec < s_best && (s_best = s_rec)
+
+        # 2. Real-space images
+        nx_lo, nx_hi = α == 1 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        ny_lo, ny_hi = α == 2 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        nz_lo, nz_hi = α == 3 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        for nx in nx_lo:nx_hi
+            rx = dx0 + nx * L
+            rx2 = α == 1 ? 0.0 : rx * rx
+            rx2 >= rcut2 && continue
+            for ny in ny_lo:ny_hi
+                ry = dy0 + ny * L
+                rxy2 = α == 2 ? rx2 : rx2 + ry * ry
+                rxy2 >= rcut2 && continue
+                for nz in nz_lo:nz_hi
+                    rz = dz0 + nz * L
+                    rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
+                    rperp2 >= rcut2 && continue
+                    h_cut = sqrt(rcut2 - rperp2)
+                    x0_n = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
+                    s_enter = max(0.0, -h_cut - x0_n)
+                    s_cut_out = h_cut - x0_n
+                    s_core_n = Inf
+                    if rcore > 0.0 && x0_n < 0.0 && rperp2 < rcore2
+                        sc_n = max(0.0, -sqrt(rcore2 - rperp2) - x0_n)
+                        s_core_n = sc_n > 0.0 ? prevfloat(sc_n) : 0.0
+                    end
+                    s_exit = min(s_cut_out, s_core_n)
+                    if s_enter < min(s_exit, s_best)
+                        img_idx = ((nx + nmax + 1) * stride + (ny + nmax + 1)) * stride + (nz + nmax + 1) + 1
+                        st = SplitMixStream(splitmix_draw(bead_seed, img_idx), UInt64(0))
+                        entered = s_enter > 0.0
+                        exits = s_cut_out < s_core_n && s_cut_out < s_best
+                        s_ev = ewald_dipolar_image_event(
+                            U, rx, ry, rz, rperp2, x0_n, α, dir, s_enter, s_exit, s_best,
+                            τ_scale, st, entered, exits,
+                        )
+                        s_ev < s_best && (s_best = s_ev)
+                    end
+                end
+            end
+        end
+    end
+    return s_best
+end
+
+# ---------------------------------------------------------------------------------------------
+# External-potential event solvers (velocity reflection, docs/derivations.md §27, ADR 0157)
+
+"""
+    external_event_distance(V, sys, p, α, dir, s_max, key::UInt64) -> Float64
+
+Displacement `d` along axis `α` in direction `dir` (`±1.0`) at which the first external-potential
+reflection event occurs when worldline `p` moves rigidly through `V`. The result is `d < s_max`
+when an event occurs before `s_max`, and a value `≥ s_max` (`s_max` or `Inf`) when none does.
+With `E_j(d) = τ V(r_{p,j} + dir * d e_α)` (or its wave factors for [`StandingWaves`](@ref)),
+the survival `P(distance > d)` is `exp(-Σ_f V_f(d))` with `V_f` the positive variation of `E_f`
+on `[0, d]`. Budgets are keyed by `(key, 0, p)` (disjoint from pair-interaction keys), so the
+event is independent of the search horizon `s_max` whenever it lies before `s_max`.
+"""
+function external_event_distance(V::AbstractPotential, sys::System, p::Int, α::Int, dir::Float64, s_max::Float64, key::UInt64)
+    return external_event_distance(V, sys, p, α, dir, s_max, EventKey(key), external_ec_context(V))
+end
+
+external_event_distance(::NoPotential, ::System, ::Int, ::Int, ::Float64, ::Float64, ::EventKey, ::Tuple{Float64, Float64}) = Inf
+
+# 1. HarmonicTrap: E_j(s) = (τ k / 2) (r_{⊥,j}² + x_j(s)²), exact quadratic inversion per bead.
+function external_event_distance(
+        V::HarmonicTrap, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Tuple{Float64, Float64},
+    )
+    c = 0.5 * s.τ * V.k
+    c == 0.0 && return Inf
+    halfL = 0.5 * s.L
+    s_best = s_max
+    seed, seeded = UInt64(0), false
+    for j in 1:s.M
+        # bounds: α ∈ 1:s.dim, j ∈ 1:s.M, p ∈ 1:N
+        x0 = clamp(dir * @inbounds(s.r[α, j, p]), -halfL, halfL)
+        s_wrap = halfL - x0
+        (s_wrap >= s_best && (c > 0.0 ? x0 + s_best <= 0.0 : x0 >= 0.0)) && continue
+        seeded || (seed = external_seed(k, p); seeded = true)
+        ΔE = link_budget(seed, j)
+        if s_wrap < s_best
+            s_ev, ΔE = harmonic_segment_event(c, 0.0, x0, halfL, ΔE)
+            if s_ev < s_best
+                s_best = s_ev
+                continue
+            end
+            x_end = -halfL + (s_best - s_wrap)
+            s_ev, _ = harmonic_segment_event(c, s_wrap, -halfL, x_end, ΔE)
+            s_ev < s_best && (s_best = s_ev)
+        else
+            s_ev, _ = harmonic_segment_event(c, 0.0, x0, x0 + s_best, ΔE)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    end
+    return s_best
+end
+
+# Scalar allocation-free ∂_α V(x1, x2) for OpticalLattice (matching `lattice_intensity_and_gradient`).
+@inline function optical_lattice_deriv(V::OpticalLattice, x1::Float64, x2::Float64, α::Int)
+    s, c, ds, dc = 0.0, 0.0, 0.0, 0.0
+    if V.paired
+        # bounds: the constructor gives kx and ky equal axes
+        @inbounds for j in eachindex(V.kx)
+            sφ, cφ = sincos(V.kx[j] * x1 + V.ky[j] * x2)
+            c += cφ
+            kα = α == 1 ? V.kx[j] : V.ky[j]
+            dc -= 2.0 * sφ * kα
+        end
+        c = 2.0 * c / V.nbeams
+        return V.depth * 2.0 * (c * dc) / V.nbeams
+    end
+    # bounds: the constructor gives kx and ky equal axes
+    @inbounds for j in eachindex(V.kx)
+        sφ, cφ = sincos(V.kx[j] * x1 + V.ky[j] * x2)
+        kα = α == 1 ? V.kx[j] : V.ky[j]
+        s += sφ
+        c += cφ
+        ds += cφ * kα
+        dc -= sφ * kα
+    end
+    invn = inv(Float64(V.nbeams))
+    s *= invn
+    c *= invn
+    return V.depth * 2.0 * (s * ds + c * dc) * invn
+end
+
+# 2. OpticalLattice: exact constant-bound Lewis-Shedler thinning per bead.
+function external_event_distance(
+        V::OpticalLattice, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ctx::Tuple{Float64, Float64},
+    )
+    M_rate = s.τ * (α == 1 ? ctx[1] : ctx[2])
+    M_rate <= 0.0 && return Inf
+    inv_M = inv(M_rate)
+    s_best = s_max
+    seed = external_seed(k, p)
+    for j in 1:s.M
+        # bounds: OpticalLattice requires dim == 2, j ∈ 1:s.M, p ∈ 1:N
+        @inbounds begin
+            x1 = s.r[1, j, p]
+            x2 = s.r[2, j, p]
+        end
+        st = SplitMixStream(splitmix_draw(seed, j), UInt64(0))
+        t = 0.0
+        while true
+            b, st = exp_budget(st)
+            t += b * inv_M
+            t >= s_best && break
+            dt = dir * t
+            dV = optical_lattice_deriv(V, α == 1 ? x1 + dt : x1, α == 2 ? x2 + dt : x2, α)
+            λ_true = s.τ * dir * dV
+            u, st = draw_uniform(st)
+            if λ_true > 0.0 && u * M_rate < λ_true
+                s_best = t
+                break
+            end
+        end
+    end
+    return s_best
+end
+
+# Exact closed-form first event distance for canonical cosine energy A cos(θ0 + Ω s),
+# with A > 0, Ω > 0, θ0 ∈ [0, 2π), and Exp(1) budget ΔE.
+@inline function cosine_event_distance(A::Float64, Ω::Float64, θ0::Float64, ΔE::Float64)
+    if θ0 >= π
+        c0 = cos(θ0)
+        rise_rem = A * (1.0 - c0)
+        if ΔE <= rise_rem
+            c_star = clamp(c0 + ΔE / A, -1.0, 1.0)
+            return max(0.0, (2π - acos(c_star) - θ0) / Ω)
+        end
+        ΔE -= rise_rem
+        Δθ_base = 3π - θ0
+    else
+        Δθ_base = π - θ0
+    end
+    twoA = 2.0 * A
+    n_full = floor(ΔE / twoA)
+    ΔE_rem = ΔE - n_full * twoA
+    u = acos(clamp(1.0 - ΔE_rem / A, -1.0, 1.0))
+    return (Δθ_base + n_full * (2π) + u) / Ω
+end
+
+# 3. StandingWaves: V(x) = Σ_k V_k cos²(G_k·x) = Σ_k (V_k/2)(1 + cos(2 G_k·x)), exact closed-form
+#    inversion per bead and wave factor.
+function external_event_distance(
+        V::StandingWaves, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Tuple{Float64, Float64},
+    )
+    nwaves = length(V.amplitudes)
+    s_best = s_max
+    seed, seeded = UInt64(0), false
+    twoπ = 2.0 * π
+    inv_twoπ = inv(twoπ)
+    for j in 1:s.M
+        for kw in 1:nwaves
+            # bounds: StandingWaves constructor guarantees size(wavevectors) == (dim, nwaves)
+            @inbounds begin
+                Vk = V.amplitudes[kw]
+                Gα = V.wavevectors[α, kw]
+            end
+            A = 0.5 * s.τ * abs(Vk)
+            ω = dir * Gα
+            Ω = 2.0 * abs(ω)
+            (A == 0.0 || Ω == 0.0) && continue
+            φ0 = 0.0
+            # bounds: d ∈ 1:s.dim == axes(V.wavevectors, 1), j ∈ 1:s.M, p ∈ 1:N
+            @inbounds for d in 1:s.dim
+                φ0 += V.wavevectors[d, kw] * s.r[d, j, p]
+            end
+            θ = ω < 0.0 ? -2.0 * φ0 : 2.0 * φ0
+            Vk < 0.0 && (θ += π)
+            θ0 = θ - twoπ * floor(θ * inv_twoπ)
+            seeded || (seed = external_seed(k, p); seeded = true)
+            ΔE = keyed_exponential(splitmix_draw(seed, (j - 1) * nwaves + kw))
+            s_ev = cosine_event_distance(A, Ω, θ0, ΔE)
+            s_ev < s_best && (s_best = s_ev)
+        end
+    end
+    return s_best
+end
+
+# ---------------------------------------------------------------------------------------------
 # Cell list slab traversal along ray (α, dir) with early termination
 
 # Write all non-incycle, transversely-compatible particles of slab `d_α` along axis α to `w.near[1:n]`
@@ -1503,8 +3029,11 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
         w.incycle[p] = false
     end
 
-    # Single cycle (N == 1 or all N particles in one permutation cycle): pure rigid translation.
-    if ncycles == 1 || !interacting(s.interaction)
+    # Single cycle (N == 1 or all N particles in one permutation cycle) or non-interacting,
+    # with no external potential: pure rigid translation.
+    has_ext = !(s.potential isa NoPotential)
+    has_pairs = ncycles > 1 && interacting(s.interaction)
+    if !has_ext && !has_pairs
         start_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
         ncycle = collect_cycle!(w, s, start_rep, false)
         ec_advance_cycle!(s, ncycle, α, dir * move.chain_length)
@@ -1513,6 +3042,7 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
 
     active_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
     ctx = ec_context(s.interaction)
+    ext_ctx = external_ec_context(s.potential)
     ℓ_rem = move.chain_length
     ℓ_tol = 1.0e-14 * move.chain_length
     halfL = 0.5 * s.L
@@ -1529,7 +3059,16 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
         key = EventKey(rand(rng, UInt64))
         @inbounds for c in 1:ncycle # bounds: 1 ≤ c ≤ ncycle ≤ N
             p = w.cycle[c]
-            s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, key, ctx)
+            if has_pairs
+                s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, key, ctx)
+            end
+            if has_ext
+                s_ev = external_event_distance(s.potential, s, p, α, dir, s_best, key, ext_ctx)
+                if s_ev < s_best
+                    s_best = s_ev
+                    winner = -1
+                end
+            end
         end
 
         ec_advance_cycle!(s, ncycle, α, dir * s_best)
@@ -1537,8 +3076,10 @@ function attempt!(move::EventChainDisplace, s::System, ::Solo)
         clear_cycle!(w, ncycle)
 
         ℓ_rem -= s_best
-        if winner != 0
+        if winner > 0
             active_rep = winner
+        elseif winner < 0
+            dir = -dir
         end
     end
     return true

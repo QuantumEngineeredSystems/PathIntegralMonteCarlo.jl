@@ -264,4 +264,21 @@ SHARD == 1 && @testset "inference: EventChainDisplace" begin
         @test_opt target_modules = (PathIntegralMonteCarlo,) read_state!(buf, s, moves, obs)
         @test_call target_modules = (PathIntegralMonteCarlo,) read_state!(buf, s, moves, obs)
     end
+    r_tab = collect(range(0.4, 3.0; length = 20))
+    U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
+    ec_cases = (
+        System(HarmonicTrap(1.0), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, seed = 2, initial_extent = 1.5),
+        System(OpticalLattice(2.0, lattice_angles(1)), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, seed = 3),
+        System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, seed = 4),
+        System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); dim = 1, N = 2, M = 4, β = 1.0, L = 16.0, seed = 5, initial_extent = 1.5),
+        System(HarmonicTrap(1.0), InverseSquareInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, seed = 6, initial_extent = 1.5),
+        System(NoPotential(), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 7),
+        System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 8),
+        System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 9),
+    )
+    for sc in ec_cases
+        moves = (EventChainDisplace(1.0), Reshape(2))
+        @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(sc, moves; steps = 5)
+        @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(sc, moves; steps = 5)
+    end
 end

@@ -25,7 +25,7 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 | `system.jl` | the configuration, its ensemble (`Canonical`, `GrandCanonical`) and sector, `ForceCache`, `CellList`, and every write to them; `positions` and `permutation` are read-only views |
 | `pruning.jl` | pair-pruning queries over worldline bounds and cell lists: which particle pairs can interact |
 | `moves.jl` | Metropolis-Hastings moves (`Displace`, `MultiTryDisplace`, `Reshape`, `Permute`, `OpenClose`, `AdvanceRecede`, `Swap`) and their bookkeeping (`MoveStats`) |
-| `event_chain.jl` | rejection-free `EventChainDisplace` worldline move ([0108](decisions/0108-event-chain-worldline-move.md)) |
+| `event_chain.jl` | rejection-free `EventChainDisplace` worldline move ([0108](decisions/0108-event-chain-worldline-move.md), [0153](decisions/0153-event-chain-budgets-keyed-by-candidate.md), [0157](decisions/0157-event-chain-external-potentials-and-general-interactions.md)) |
 | `observables.jl` | estimators (energies, densities, pair correlations, structure factor, density ITCF, Green's function, density matrices, superfluidity, Luttinger parameter), distribution covariance, and observable checks |
 | `run.jl` | the driver: move selection, tuned sampling interval ([0079](decisions/0079-tuned-sampling-interval.md)), `Until` stopping rule, chemical-potential tuning, argument validation |
 | `replicas.jl` | independent `Replicas` of one setup, their derived streams, executors (`SerialEx`, `ThreadedEx`, `DistributedEx`, `MPIEx`) and observable pooling ([0086](decisions/0086-replicas-and-executors.md)) |

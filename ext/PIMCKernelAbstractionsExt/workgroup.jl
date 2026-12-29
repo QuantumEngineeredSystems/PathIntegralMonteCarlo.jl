@@ -1387,7 +1387,9 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
     α, dir_sign, ncycles, active_rep = lane_broadcast(wg, (α, dir_sign, ncycles, active_rep))
     dir = Float64(dir_sign)
 
-    if ncycles == 1 || !PathIntegralMonteCarlo.interacting(s.interaction)
+    has_ext = !(s.potential isa PathIntegralMonteCarlo.NoPotential)
+    has_pairs = ncycles > 1 && PathIntegralMonteCarlo.interacting(s.interaction)
+    if !has_ext && !has_pairs
         if lane == 1
             ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, active_rep, false)
             PathIntegralMonteCarlo.ec_advance_cycle!(s, ncycle, α, dir * move.chain_length)
@@ -1398,6 +1400,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
 
     U = s.interaction
     ctx = PathIntegralMonteCarlo.ec_context(U)
+    ext_ctx = PathIntegralMonteCarlo.external_ec_context(s.potential)
     is_pruned = PathIntegralMonteCarlo.pruned(s)
     cached = PathIntegralMonteCarlo.pair_cached(s)
     jc = PathIntegralMonteCarlo.centre_slice(s)
@@ -1426,16 +1429,29 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
 
         local_s_best = min(ℓ_rem, halfL)
         local_winner = 0
-        # bounds: c ∈ 1:ncycle ≤ N, q ∈ 1:N ⊆ 1:capacity
-        @inbounds for c in 1:ncycle
-            p = w.cycle[c]
-            for q in lane:W:N
-                w.incycle[q] && continue
-                is_pruned && PathIntegralMonteCarlo.transverse_apart(s, p, q, α, jc, invL) && continue
-                s_ev = PathIntegralMonteCarlo.pair_event_distance(U, s, p, q, α, dir, local_s_best, key, 1.0, ctx)
+        if has_pairs
+            # bounds: c ∈ 1:ncycle ≤ N, q ∈ 1:N ⊆ 1:capacity
+            @inbounds for c in 1:ncycle
+                p = w.cycle[c]
+                for q in lane:W:N
+                    w.incycle[q] && continue
+                    is_pruned && PathIntegralMonteCarlo.transverse_apart(s, p, q, α, jc, invL) && continue
+                    s_ev = PathIntegralMonteCarlo.pair_event_distance(U, s, p, q, α, dir, local_s_best, key, 1.0, ctx)
+                    if s_ev < local_s_best
+                        local_s_best = s_ev
+                        local_winner = q
+                    end
+                end
+            end
+        end
+        if has_ext
+            # bounds: c ∈ 1:ncycle ≤ N
+            @inbounds for c in lane:W:ncycle
+                p = w.cycle[c]
+                s_ev = PathIntegralMonteCarlo.external_event_distance(s.potential, s, p, α, dir, local_s_best, key, ext_ctx)
                 if s_ev < local_s_best
                     local_s_best = s_ev
-                    local_winner = q
+                    local_winner = -1
                 end
             end
         end
@@ -1454,6 +1470,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
                     p = w.cycle[c]
                     for j in lane:W:M
                         s.r[α, j, p] = PathIntegralMonteCarlo.wrap(s.r[α, j, p] + delta, L)
+                        has_ext && (s.pot[j, p] = PathIntegralMonteCarlo.bead_potential(s, view(s.r, :, j, p), j))
                     end
                 end
                 @synchronize()
@@ -1469,8 +1486,10 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
         end
 
         ℓ_rem -= s_best
-        if winner != 0
+        if winner > 0
             active_rep = winner
+        elseif winner < 0
+            dir = -dir
         end
         ℓ_rem > ℓ_tol && @synchronize()
     end
