@@ -348,11 +348,13 @@ function inverse_square_ratio(U::InverseSquarePropagator, γ::Float64, rr, rr′
     U.dim == 1 || return partial_wave_sum(U.dim, γ, z, spread, derivative)
     rr + rr′ > dd || return 0.0, 0.0     # x x′ < 0: the link crosses contact
     ν = sqrt(0.25 + γ)
-    I = scaled_besseli(ν, z)
+    I, slope = scaled_besseli_slope(ν, z)
     A = sqrt(2π * z)
-    dF = derivative ? A * (scaled_besseli(ν + 1, z) + ((ν + 0.5) / z - 1) * I) : 0.0
+    dF = derivative ? A * slope / z : 0.0
     return A * I, dF
 end
+
+has_impenetrable_core(U::InverseSquarePropagator) = U.dim == 1
 
 # ρ/ρ₀, ∂(ρ/ρ₀)/∂z at fixed c and ∂(ρ/ρ₀)/∂c at fixed z of a link, for the gradients of the action
 # (docs/derivations.md §19.1). The c derivative of A e^{z(1 - c)} Σ_ℓ w_ℓ Q_ℓ(c) Ĩ_νℓ(z) is

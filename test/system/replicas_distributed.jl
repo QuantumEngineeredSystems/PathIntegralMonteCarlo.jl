@@ -63,14 +63,14 @@ end
         @testset "The replicas are sent and come back" begin
             s, moves, observables = WORKLOADS[:pair_N2_M10](; seed = 9)
             r = Replicas(s, moves; count = 3)
-            before = copy(positions(r.systems[1]))
+            before = copy(positions(r[1]))
             thermalise!(r; steps = 500, executor = DistributedEx())
-            @test positions(r.systems[1]) != before
+            @test positions(r[1]) != before
             # a second call continues the chain, as for one system
             twice = Replicas(s, moves; count = 3)
             thermalise!(twice; steps = 250, executor = SerialEx())
             thermalise!(twice; steps = 250, executor = DistributedEx())
-            @test positions(twice.systems[2]) == positions(r.systems[2])
+            @test positions(twice[2]) == positions(r[2])
         end
 
         @testset "A worker that exits during a call" begin

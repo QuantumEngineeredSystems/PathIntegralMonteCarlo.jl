@@ -4,7 +4,7 @@ using PathIntegralMonteCarlo, Test
 using LinearAlgebra: tr
 using PathIntegralMonteCarlo:
     has_observable_derivative, observable_sample_and_derivative, prepare_interaction, pool!,
-    ChainFirst, ChainLast, HostLoop
+    slice_weights, ChainFirst, ChainLast, HostLoop
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "contact.jl"))
@@ -31,7 +31,7 @@ function exact_pair_lnZ(β, M, d; k = 1.0, κ = 1.0, action = Primitive())
         z2 = exp(d * mode_lnz(antiperiodic(M), τ, ti_frequency(τ, ω_rel)))
         return cm + log((z1 + z2) / 2)
     else
-        α = action.α
+        α = 9 * last(slice_weights(action, 1)) / 2
         cm = d * chin_mode_lnz(chin_cell_angles(M, true), τ, ω_cm, α)
         z1 = exp(d * chin_mode_lnz(chin_cell_angles(M, true), τ, ω_rel, α))
         z2 = exp(d * chin_mode_lnz(chin_cell_angles(M, false), τ, ω_rel, α))
@@ -135,10 +135,10 @@ end
         ex_dF_k = -central_diff(kv -> exact_pair_lnZ(β, M, d; k = kv, κ, action = act), k, ϵ) / β
         ex_dE_κ = act isa TakahashiImada ?
             central_diff(kv -> ti_pair_bosons(β, M, d, 2; κ = kv)[1], κ, ϵ) :
-            central_diff(kv -> chin_pair_bosons(β, M, d, 2, act.α; κ = kv)[1], κ, ϵ)
+            central_diff(kv -> chin_pair_bosons(β, M, d, 2, 9 * last(slice_weights(act, 1)) / 2; κ = kv)[1], κ, ϵ)
         ex_dr2_κ = act isa TakahashiImada ?
             central_diff(kv -> ti_pair_r2(β, M, d; κ = kv, bosons = true), κ, ϵ) :
-            central_diff(kv -> chin_pair_r2(β, M, d, act.α; κ = kv, bosons = true), κ, ϵ)
+            central_diff(kv -> chin_pair_r2(β, M, d, 9 * last(slice_weights(act, 1)) / 2; κ = kv, bosons = true), κ, ϵ)
 
         record_pull(estimate(dF_κ), ex_dF_κ, "$(typeof(act)) dF/dκ")
         record_pull(estimate(dF_k), ex_dF_k, "$(typeof(act)) dF/dk")

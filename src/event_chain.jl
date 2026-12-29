@@ -229,10 +229,11 @@ end
     )
     rperp2 = 0.0
     x0 = 0.0
+    halfL = 0.5 * L
     @inbounds for d in 1:dim # bounds: dim == size(r, 1), j ∈ 1:M, p, q ∈ 1:N
         dx = min_image_inv(r[d, j, p] - r[d, j, q], L, invL)
         if d == α
-            x0 = dir * dx
+            x0 = clamp(dir * dx, -halfL, halfL)
         else
             rperp2 += dx * dx
         end
@@ -276,6 +277,10 @@ the link alone, so for two horizons `s_max′ < s_max` the event found under `s_
 visits the candidates. Independent keys give independent distances.
 """
 function pair_event_distance(U::AbstractInteraction, sys::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, key::UInt64, scale::Float64)
+    N = nparticles(sys)
+    1 <= p <= N || throw(ArgumentError("particle index p must lie in 1:$N, got $p"))
+    1 <= q <= N || throw(ArgumentError("particle index q must lie in 1:$N, got $q"))
+    1 <= α <= sys.dim || throw(ArgumentError("axis α must lie in 1:$(sys.dim), got $α"))
     return pair_event_distance(U, sys, p, q, α, dir, s_max, EventKey(key), scale, ec_context(U))
 end
 
@@ -386,6 +391,7 @@ end
 @noinline function pair_event_distance(
         U::HardRodInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
     )
+    scale == 0.0 && return Inf
     a = U.a
     σ = 2 * s.λ * s.τ
     L, invL = s.L, inv(s.L)
@@ -423,39 +429,41 @@ end
 function hard_rod_link_event(
         x0::Float64, x1::Float64, a::Float64, σ::Float64, L::Float64, s_max::Float64, scale::Float64, budget::Float64,
     )
+    scale == 0.0 && return Inf
     # Two rods on a ring of length L cannot cross: as x increases, the nearest core ahead is
-    # at -a (when x0, x1 < -a) or at L - a (when x0, x1 > a).
-    # Express distance to the wall ahead: u0 = wall - x0 > 0, u1 = wall - x1 > 0.
-    # For the wall behind (at +a when x0, x1 > a), u grows with s so E decreases (rate = 0).
-    # For the wall ahead, u(s) = u0 - s, u'(s) = u1 - s both decrease with s, so E increases
-    # monotonically to +∞ at s_wall = min(u0, u1)!
+    # at -a (when x0, x1 < -a) or, after the link midpoint m(s) = (x0 + x1)/2 + s crosses +L/2,
+    # at the periodic image L - a (when x0, x1 > a).
+    # On the receding branch (x0, x1 > a and m0 < L/2), E(s) decreases until s_wrap = L/2 - m0,
+    # so the event rate is zero on [0, s_wrap] and inversion starts at s_wrap with the link
+    # wrapped to the approaching side of L - a.
     if x0 < -a && x1 < -a
+        s_offset = 0.0
         u0 = -a - x0
         u1 = -a - x1
     else
-        # x0, x1 > a: wall ahead is the periodic image at L - a
-        u0 = (L - a) - x0
-        u1 = (L - a) - x1
+        halfL = 0.5 * L
+        m0 = 0.5 * (x0 + x1)
+        s_offset = max(0.0, halfL - m0)
+        s_offset >= s_max && return s_max
+        u0 = (L - a) - (x0 + s_offset)
+        u1 = (L - a) - (x1 + s_offset)
     end
     s_wall = min(u0, u1)
-    s_wall <= 0.0 && return 0.0
-    # E_ahead(s) = -scale * ln(1 - exp(-u(s) u'(s) / σ)) is strictly increasing on [0, s_wall).
-    # Note: the system's link_geometry switches which contact image is nearest at the midpoint
-    # (|x| = L/2), where exp(-(L/2 - a)^2 / σ) < e^-16 (L - 2a ≥ 8√σ); using the exact wall
-    # ahead gives exact inversion on the active approaching branch.
+    s_wall <= 0.0 && return max(0.0, s_offset + s_wall)
+    # E_ahead(s_offset + t) = -scale * ln(1 - exp(-(u0 - t)(u1 - t) / σ)) is strictly increasing
+    # on t ∈ [0, s_wall).
     w0 = u0 * u1 / σ
     ΔE = budget / scale
     # Solve -ln(1 - exp(-w*)) = -ln(1 - exp(-w0)) + ΔE
     # => 1 - exp(-w*) = (1 - exp(-w0)) * exp(-ΔE)
-    # => exp(-w*) = 1 - (1 - exp(-w0)) * exp(-ΔE) = exp(-w0) * exp(-ΔE) + (1 - exp(-ΔE))
-    # => w* = -log(exp(-w0 - ΔE) - expm1(-ΔE))
+    # => exp(-w*) = 1 - (1 - exp(-w0)) * exp(-ΔE) = exp(-w0 - ΔE) - expm1(-ΔE)
     exp_neg_wstar = exp(-w0 - ΔE) - expm1(-ΔE)
-    exp_neg_wstar >= 1.0 && return min(s_wall, s_max)
+    exp_neg_wstar >= 1.0 && return min(s_offset + s_wall, s_max)
     w_star = -log(exp_neg_wstar)
-    # Solve (u0 - s)(u1 - s) = σ * w_star  =>  s² - (u0 + u1) s + (u0 u1 - σ w_star) = 0
-    # Root in [0, min(u0, u1)]: s = 0.5 * ((u0 + u1) - sqrt((u0 - u1)^2 + 4 σ w_star))
-    s_star = 0.5 * ((u0 + u1) - sqrt((u0 - u1)^2 + 4 * σ * w_star))
-    return clamp(s_star, 0.0, s_wall)
+    # Solve (u0 - t)(u1 - t) = σ * w_star => t² - (u0 + u1) t + (u0 u1 - σ w_star) = 0
+    # Root in [0, min(u0, u1)]: t = 0.5 * ((u0 + u1) - sqrt((u0 - u1)^2 + 4 σ w_star))
+    t_star = 0.5 * ((u0 + u1) - sqrt((u0 - u1)^2 + 4 * σ * w_star))
+    return s_offset + clamp(t_star, 0.0, s_wall)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -806,6 +814,7 @@ end
 @noinline function propagator_table_bound(
         U::PairPotentialPropagator, r_lo::Float64, r_hi::Float64, r′_lo::Float64, r′_hi::Float64,
         η_lo::Float64, η_hi::Float64, rs_lo::Float64, rs_hi::Float64, r′s_lo::Float64, r′s_hi::Float64,
+        dη_bound::Float64,
     )
     table = U.action
     g = U.grid
@@ -853,8 +862,7 @@ end
     nη = size(table, 1)
     ck = stencil_constants(η_lo * (nη - 1), η_hi * (nη - 1), nη)
     rate = (axis_rate(di_min, di_max, ci, cj.Λ * ck.Λ, rs_lo, rs_hi) + axis_rate(dj_min, dj_max, cj, ci.Λ * ck.Λ, r′s_lo, r′s_hi)) * inv_dr
-    if max_dk > 0.0
-        dη_bound = 0.5 * (inv(r_lo) + inv(r′_lo))
+    if max_dk > 0.0 && dη_bound > 0.0
         rate += ci.Λ * cj.Λ * ck.D * max_dk * Float64(nη - 1) * dη_bound
     end
     return max(0.0, rate)
@@ -971,42 +979,61 @@ derivative), returns `(0.0, Inf)` to signal an immediate event at the current po
             xw_min = gap_lo0 * gap_lo1 / g.σ
             # Exact cancellation of receding-bead factor: for xw > 0, 1/expm1(xw) = (xw/expm1(xw))/xw,
             # where f(z) = z/expm1(z) ∈ (0, 1] is strictly decreasing with lim_{z→0+} f(z) = 1.
+            # For xw > 700, 1 - exp(-xw) == 1 in Float64 so z/expm1(z) = z exp(-z) without overflow.
             # For approaching beads (x < 0), |x(s')/r(s')| ≤ min(1, (-x)/r_lo) on [s, s + Δs].
-            f_xw = xw_min <= 1.0e-12 ? 1.0 : (xw_min > 35.0 ? 0.0 : xw_min / expm1(xw_min))
+            f_xw = if xw_min <= 1.0e-12
+                1.0
+            elseif xw_min > 700.0
+                em = exp(-xw_min)
+                em == 0.0 ? 0.0 : xw_min * em
+            else
+                xw_min / expm1(xw_min)
+            end
             c0 = x < 0.0 ? min(1.0, -x / r_lo) / gap_lo0 : 0.0
             c1 = x′ < 0.0 ? min(1.0, -x′ / r′_lo) / gap_lo1 : 0.0
             M_wall = f_xw * (c0 + c1)
         end
     else
+        # For soft core (a = 0), stop at head-on origin crossings (rperp == 0, x < 0) so the ray
+        # direction does not flip sign inside a step, and take a geometric step near r = 0.
+        sh0 = (rperp0_2 == 0.0 && x < -1.0e-14) ? -x : Inf
+        sh1 = (rperp1_2 == 0.0 && x′ < -1.0e-14) ? -x′ : Inf
         r_min_curr = min(r, r′)
-        # For soft core (a = 0), keep r_lo > 0 when dim > 1 so 1/r_lo stays finite.
-        Δs = min(ds_rem, max(0.5 * r_min_curr, 1.0e-6), g.Δr)
-        r_lo = max(sqrt(rperp0_2), r - Δs)
-        r′_lo = max(sqrt(rperp1_2), r′ - Δs)
+        Δs = min(ds_rem, sh0, sh1, max(0.5 * r_min_curr, 1.0e-6), g.Δr)
+        x_end_sub = x + Δs
+        x′_end_sub = x′ + Δs
+        r_lo = x >= 0.0 ? r : (x_end_sub <= 0.0 ? sqrt(rperp0_2 + x_end_sub * x_end_sub) : sqrt(rperp0_2))
+        r′_lo = x′ >= 0.0 ? r′ : (x′_end_sub <= 0.0 ? sqrt(rperp1_2 + x′_end_sub * x′_end_sub) : sqrt(rperp1_2))
         r_hi = min(U.rmax, r + Δs)
         r′_hi = min(U.rmax, r′ + Δs)
         M_wall = 0.0
     end
 
     if U.dim > 1
-        η2_curr = r * r′ > 0.0 ? clamp((dd - (r - r′)^2) / (4 * r * r′), 0.0, 1.0) : 0.0
-        η_curr = sqrt(η2_curr)
-        dη_max = (r_lo > 0.0 && r′_lo > 0.0) ? 0.5 * (inv(r_lo) + inv(r′_lo)) * Δs : 1.0
-        η_lo = max(0.0, η_curr - dη_max)
-        η_hi = min(1.0, η_curr + dη_max)
-        need_tab = r_lo > 0.0 && r′_lo > 0.0
+        # Exact geometric bound on |dη/ds| along a straight ray: |d r̂/ds| = sqrt(rperp²)/r²,
+        # which vanishes identically on a head-on ray (rperp == 0) where r̂ = ±e_α is constant.
+        ω0 = rperp0_2 > 0.0 ? (sqrt(rperp0_2) / r_lo) / r_lo : 0.0
+        ω1 = rperp1_2 > 0.0 ? (sqrt(rperp1_2) / r′_lo) / r′_lo : 0.0
+        dη_bound = 0.5 * (ω0 + ω1)
+        crosses_origin = (rperp0_2 == 0.0 && x <= 0.0 && x + Δs > 0.0) ||
+            (rperp1_2 == 0.0 && x′ <= 0.0 && x′ + Δs > 0.0)
+        if crosses_origin
+            η_lo, η_hi = 0.0, 1.0
+        else
+            η2_curr = r * r′ > 0.0 ? clamp((dd - (r - r′)^2) / (4 * r * r′), 0.0, 1.0) : 0.0
+            η_curr = sqrt(η2_curr)
+            dη_max = dη_bound * Δs
+            η_lo = max(0.0, η_curr - dη_max)
+            η_hi = min(1.0, η_curr + dη_max)
+        end
     else
-        η_lo, η_hi = 0.0, 0.0
-        need_tab = true
+        η_lo, η_hi, dη_bound = 0.0, 0.0, 0.0
     end
-    M_tab = if need_tab
-        propagator_table_bound(
-            U, r_lo, r_hi, r′_lo, r′_hi, η_lo, η_hi,
-            ray_slope(rperp0_2, x), ray_slope(rperp0_2, x + Δs), ray_slope(rperp1_2, x′), ray_slope(rperp1_2, x′ + Δs),
-        )
-    else
-        1.0e6
-    end
+    M_tab = propagator_table_bound(
+        U, r_lo, r_hi, r′_lo, r′_hi, η_lo, η_hi,
+        ray_slope(rperp0_2, x), ray_slope(rperp0_2, x + Δs), ray_slope(rperp1_2, x′), ray_slope(rperp1_2, x′ + Δs),
+        dη_bound,
+    )
     return Δs, scale * (M_wall + M_tab)
 end
 
@@ -1319,8 +1346,9 @@ end
     G = exp(-((r + r′)^2 - dd) / (4 * g.σ))
     denom = 1.0 + Rval * G
     if denom <= 1.0e-13
+        denom <= 0.0 && return 0.0, Inf
         _, dE_now = contact_energy_and_deriv(U, rperp0_2, rperp1_2, x, x′, dd, scale)
-        if (dE_now > 0.0 || !isfinite(dE_now)) && isfinite(gap_approach)
+        if dE_now > 0.0 || !isfinite(dE_now)
             return 0.0, Inf
         end
         return min(ds_rem, 1.0e-9), 0.0
@@ -2037,12 +2065,13 @@ end
 
 # Process one knot interval [r_k, r_{k+1}] (with radial endpoints r_start -> r_end inside it,
 # where r_end may be clipped by horizon while `r_full` is the unclipped chord limit).
-@inline function tab_knot_interval_event(
+Base.@propagate_inbounds @inline function tab_knot_interval_event(
         U::PrimitivePairInteraction{<:TabulatedPairPotential}, idx::Int, r_start::Float64, r_end::Float64,
         r_full::Float64, ΔE::Float64, τ_scale::Float64, dv_cut::Float64, approaching::Bool,
     )
     V = U.potential
-    # bounds: caller guarantees 1 <= idx <= length(V.r) - 1
+    @boundscheck checkbounds(V.r, idx:(idx + 1))
+    # bounds: V.r checked above; V.b, V.c, V.d have length(V.r) - 1 fixed by TabulatedPairPotential constructor
     @inbounds begin
         rk = V.r[idx]
         rk1 = V.r[idx + 1]
@@ -2637,6 +2666,9 @@ on `[0, d]`. Budgets are keyed by `(key, 0, p)` (disjoint from pair-interaction 
 event is independent of the search horizon `s_max` whenever it lies before `s_max`.
 """
 function external_event_distance(V::AbstractPotential, sys::System, p::Int, α::Int, dir::Float64, s_max::Float64, key::UInt64)
+    N = nparticles(sys)
+    1 <= p <= N || throw(ArgumentError("particle index p must lie in 1:$N, got $p"))
+    1 <= α <= sys.dim || throw(ArgumentError("axis α must lie in 1:$(sys.dim), got $α"))
     return external_event_distance(V, sys, p, α, dir, s_max, EventKey(key), external_ec_context(V))
 end
 
@@ -4094,6 +4126,9 @@ Budgets are keyed by `(key, 0, 0)` (disjoint from pair and leading-order externa
 event is independent of the search horizon `s_max` whenever it lies before `s_max`.
 """
 function force_event_distance(sys::System, p::Int, α::Int, dir::Float64, s_max::Float64, key::UInt64)
+    N = nparticles(sys)
+    1 <= p <= N || throw(ArgumentError("particle index p must lie in 1:$N, got $p"))
+    1 <= α <= sys.dim || throw(ArgumentError("axis α must lie in 1:$(sys.dim), got $α"))
     sys.action isa Primitive && return Inf
     w = sys.work
     ncycle = collect_cycle!(w, sys, p, true)
@@ -4131,6 +4166,10 @@ rigorous upper bound on [`force_thinning_rate`](@ref) at every `t ∈ [s_cur, s_
 Returns `(s_end - s_cur, 0.0)` under [`Primitive`](@ref) or when slice `j` has `d_j == 0`.
 """
 function force_thinning_step(sys::System, p::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, s_end::Float64)
+    N = nparticles(sys)
+    1 <= p <= N || throw(ArgumentError("particle index p must lie in 1:$N, got $p"))
+    1 <= j <= sys.M || throw(ArgumentError("slice index j must lie in 1:$(sys.M), got $j"))
+    1 <= α <= sys.dim || throw(ArgumentError("axis α must lie in 1:$(sys.dim), got $α"))
     ds_rem = s_end - s_cur
     ds_rem <= 0.0 && return 0.0, 0.0
     sys.action isa Primitive && return ds_rem, 0.0
@@ -4165,6 +4204,10 @@ single-particle external factor `d_j τ³ λ |∇V(r_{p,j})|²` for particle `p`
 each step returned by [`force_thinning_step`](@ref).
 """
 function force_thinning_rate(sys::System, p::Int, j::Int, α::Int, dir::Float64, s_cur::Float64)
+    N = nparticles(sys)
+    1 <= p <= N || throw(ArgumentError("particle index p must lie in 1:$N, got $p"))
+    1 <= j <= sys.M || throw(ArgumentError("slice index j must lie in 1:$(sys.M), got $j"))
+    1 <= α <= sys.dim || throw(ArgumentError("axis α must lie in 1:$(sys.dim), got $α"))
     sys.action isa Primitive && return 0.0
     _, dj = action_slice_weights(sys.action, j)
     dj == 0.0 && return 0.0

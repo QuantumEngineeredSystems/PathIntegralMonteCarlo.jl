@@ -90,6 +90,7 @@ end
 function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64}, L::Int)
     K = length(beta_vec)
     K >= 2 || throw(ArgumentError("tempering needs at least two inverse temperatures, got $K"))
+    check_points(beta_vec)
     L >= 1 || throw(ArgumentError("ladders must be positive, got $L"))
     check_tempering_moves(moves)
     check_thermalise(s, moves)
@@ -519,6 +520,7 @@ function check_tempering_observables(tb::TemperingBatch, observables_per_rung::A
     for c in (K + 1):nchains(tb)
         check_tuned_all(tb.moves[c])
     end
+    check_batched_observables(observables_per_rung)
     return nothing
 end
 
@@ -635,6 +637,7 @@ function run_tempering_kernel!(
         for i in 1:K
             check_measure(t.systems[i], t.moves[i], per_rung[i])
         end
+        check_batched_observables(per_rung)
     end
     β, τ, potential, interaction, action, ensemble = pack_setup(t.systems)
     host = build_chains(t.systems, t.moves, per_rung, executor, β, τ, potential, interaction, action, ensemble)
@@ -731,6 +734,8 @@ function run_tempering_checkerboard!(
         steps::Int, every::Int, swap_every::Int, tune::Bool,
     ) where {O <: Tuple}
     K = length(t)
+    check_batch_rungs(t.systems)
+    check_tempering_kernel_moves(t.moves)
     if tune
         for i in 1:K
             check_thermalise(t.systems[i], t.moves[i])
@@ -741,6 +746,7 @@ function run_tempering_checkerboard!(
         for i in 1:K
             check_measure(t.systems[i], t.moves[i], per_rung[i])
         end
+        check_batched_observables(per_rung)
     end
     check_checkerboard(t.systems, t.moves, executor)
     if tune
@@ -753,7 +759,7 @@ function run_tempering_checkerboard!(
     # empty and refreshing bounds/cells before each DEO swap round ensures `deo_swap_pair!`
     # evaluates exact pair actions directly from `s.r` without reading stale caches.
     host = build_chains(
-        t.systems, t.moves, per_rung, KernelEx(HostLoop(); layout = executor.layout),
+        t.systems, t.moves, per_rung, KernelEx(HostLoop(); layout = executor.layout, shared_choices = false),
         β, τ, potential, interaction, action, ensemble;
         keep_pair_cache = false,
     )

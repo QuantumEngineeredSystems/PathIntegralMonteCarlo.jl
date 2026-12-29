@@ -15,8 +15,8 @@
 # (j) an anisotropic term next to a term without bead terms, against the oracle and the separate terms;
 # (f) the refusals.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, pair_cutoff, core_radius, pair_action, pair_action_derivative,
-    pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator, potential_range,
+using PathIntegralMonteCarlo: log_weight, log_weight_ratio, prepare_interaction, interaction_range, core_radius, pair_action, pair_action_derivative,
+    pair_gradient, pair_hessian, pair_virial, has_gradient, has_hessian, has_virial, has_bead_terms, is_anisotropic, is_exact_propagator,
     bead_term_vec, pair_value_and_gradient_vec, interaction_self_energy, pair_action_virial, has_pair_action_virial, pair_action_parameter_derivative,
     bead_term, pair_action_gradients, has_pair_action_gradients, copy_configuration!, propose!, accept!, log_ratios, is_possible, Solo, log_weight_difference,
     action_parameter_derivative, observable_sample_and_derivative, reject!
@@ -48,9 +48,7 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
         @test is_exact_propagator(S) == any(is_exact_propagator, terms)
         @test has_bead_terms(S) == all(has_bead_terms, terms)
         @test interaction_range(S) == maximum(interaction_range, terms)
-        @test pair_cutoff(S) == maximum(pair_cutoff, terms)
         @test core_radius(S) == maximum(core_radius, terms)
-        @test potential_range(S) == maximum(potential_range, terms)
         potentials = filter(!is_exact_propagator, collect(terms))
         for _ in 1:4
             rr, rr′, dd = link()

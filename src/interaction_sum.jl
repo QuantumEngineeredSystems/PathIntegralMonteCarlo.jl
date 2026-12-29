@@ -23,9 +23,9 @@ term by term with the scale on every term, and its parameter is α, as for any o
 Every estimator and move of the package acts on the sum as on any other interaction, the pair action
 summed over the terms. [`interaction_range`](@ref PathIntegralMonteCarlo.interaction_range) is the largest range of the
 terms. The derivative of `Parameter.Interaction` is that with respect to the common strength α of the sum, `α Σₖ uₖ`
-at α = 1, and that of `Parameter.InteractionTerm(k)` with respect to the parameter of the term `k` alone. A sum of pair potentials of which some are anisotropic needs `dim = 3`; an anisotropic term
-cannot be summed with an exact propagator or a pair potential without bead terms (`ArgumentError` when the
-[`System`](@ref) is built).
+at α = 1, and that of `Parameter.InteractionTerm(k)` with respect to the parameter of the term `k` alone. A sum with an
+anisotropic term needs `dim = 3`; when combined with an exact propagator or a pair potential without bead terms, the sum
+has no bead table and evaluates the anisotropic terms on each link from the separation vectors of its ends.
 """
 struct InteractionSum{T <: Tuple} <: AbstractInteraction
     terms::T
@@ -126,7 +126,11 @@ is_exact_propagator(S::InteractionSum) = term_any(is_exact_propagator, S.terms)
     p = attraction_order(t)
     return p > 0.0 ? p : (has_unbounded_attraction(t) ? Inf : 0.0)
 end
-repulsion_order(S::InteractionSum) = term_max(repulsion_order, S.terms)
+function repulsion_order(S::InteractionSum)
+    core_radius(S) > 0.0 && return Inf
+    p_rep = term_max(repulsion_order, S.terms)
+    return p_rep > term_max(effective_attraction_order, S.terms) ? p_rep : 0.0
+end
 function has_unbounded_attraction(S::InteractionSum)
     core_radius(S) > 0.0 && return false
     p_attr = term_max(effective_attraction_order, S.terms)
@@ -139,6 +143,7 @@ interaction_range(S::InteractionSum) = term_max(interaction_range, S.terms)
 potential_range(S::InteractionSum) = term_max(potential_range, S.terms)
 pair_cutoff(S::InteractionSum) = term_max(pair_cutoff, S.terms)
 core_radius(S::InteractionSum) = term_max(core_radius, S.terms)
+has_impenetrable_core(S::InteractionSum) = term_any(has_impenetrable_core, S.terms)
 virial_boundary_jump(S::InteractionSum) = term_max(virial_boundary_jump, S.terms)
 box_moving_core_ratio(S::InteractionSum) = term_max(box_moving_core_ratio, S.terms)
 has_pair_action_second_derivative(S::InteractionSum) =
@@ -173,20 +178,19 @@ end
 
 # ---- forces: the gradient of the sum is the sum of the gradients of the pair potentials ------------------
 
-has_gradient(S::InteractionSum) = !is_anisotropic(S) && potential_all(has_gradient, S.terms)
-has_hessian(S::InteractionSum) = !is_anisotropic(S) && potential_all(has_hessian, S.terms)
+has_gradient(S::InteractionSum) = !is_anisotropic(S) && has_potential_terms(S) && potential_all(has_gradient, S.terms)
+has_hessian(S::InteractionSum) = !is_anisotropic(S) && has_potential_terms(S) && potential_all(has_hessian, S.terms)
 has_vector_gradient(S::InteractionSum) = is_anisotropic(S) && potential_all(has_force_gradient, S.terms)
 has_force_gradient(S::InteractionSum) = potential_all(has_force_gradient, S.terms)
 pair_gradient(S::InteractionSum, rr) = potential_sum(t -> pair_gradient(t, rr), S.terms)
 pair_hessian(S::InteractionSum, rr) = potential_sum(t -> pair_hessian(t, rr), S.terms)
 
-# The value is that of the terms with bead terms, the potential a bead table holds, and the gradient that of every pair
-# potential: an exact propagator is not part of the force (§36).
+# The value and gradient of every pair potential of the sum: an exact propagator is not part of the force (§36).
 @inline function vector_value_and_gradient(t::AbstractInteraction, dx, dy, dz, rr)
     is_exact_propagator(t) && return (0.0, 0.0, 0.0, 0.0)
     is_anisotropic(t) && return pair_value_and_gradient_vec(t, dx, dy, dz)
-    g = pair_gradient(t, rr)
-    return (has_bead_terms(t) ? bead_term(t, rr) : 0.0, g * dx, g * dy, g * dz)
+    v, g = pair_value_and_gradient(t, rr, 1.0, 0.5)
+    return (v, g * dx, g * dy, g * dz)
 end
 
 @inline add4(a::NTuple{4, Float64}, b::NTuple{4, Float64}) = (a[1] + b[1], a[2] + b[2], a[3] + b[3], a[4] + b[4])
@@ -202,8 +206,7 @@ end
 
 # The Hessian tensor of a sum with an anisotropic term is the sum of the tensors of its pair potentials (§36): an
 # anisotropic term gives its own, an isotropic one ∂_a ∂_b U = g δ_ab + (h - g) r_a r_b / r² with g = U′/r
-# (`pair_gradient`) and h = U″ (`pair_hessian`). The exact propagators are not part of the force term, and an
-# anisotropic sum has none (`check_sum`).
+# (`pair_gradient`) and h = U″ (`pair_hessian`). Exact propagators are not part of the force term and are skipped.
 has_vector_hessian(S::InteractionSum) =
     is_anisotropic(S) && potential_all(t -> is_anisotropic(t) ? has_vector_hessian(t) : has_hessian(t), S.terms)
 

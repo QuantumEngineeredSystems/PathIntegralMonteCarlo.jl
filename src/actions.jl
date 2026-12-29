@@ -52,8 +52,9 @@ and declares [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient); an anis
 [`has_vector_gradient`](@ref PathIntegralMonteCarlo.has_vector_gradient), and its force need not point along the
 separation: both enter through [`pair_gradient_vec`](@ref PathIntegralMonteCarlo.pair_gradient_vec). The force on one particle depends on
 every other particle of its slice, so a move evaluates the term for each slice it changes at
-a cost of N² pair gradients, against N pair actions for a link. [`VirialEnergy`](@ref) is
-not defined for this combination.
+a cost of N² pair gradients, against N pair actions for a link. [`VirialEnergy`](@ref)
+requires the pair Hessian ([`pair_hessian`](@ref PathIntegralMonteCarlo.pair_hessian) or
+[`pair_hessian_vec`](@ref PathIntegralMonteCarlo.pair_hessian_vec)).
 """
 struct TakahashiImada <: AbstractAction end
 

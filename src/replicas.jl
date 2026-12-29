@@ -433,10 +433,28 @@ function measure!(r::Replicas, observables::NamedTuple; steps::Integer, every::I
     return measure_replicas_entry!(r, observables, steps, every, executor)
 end
 
+function check_measure_replicas(r::Replicas, observables, ::AbstractExecutor)
+    check_measure(first(r.systems), first(r.moves), values(fresh(observables, first(r.moves))))
+    for i in 2:length(r)
+        check_tuned_all(r.moves[i])
+    end
+    return nothing
+end
+
+function check_measure_replicas(r::Replicas, observables, ::MPIEx)
+    f = SystemFacts(first(r.systems))
+    m = first(r.moves)
+    cumulative_weights(m)
+    check_moves_all(m, f)
+    check_all(values(fresh(observables, m)), f, WormFacts(m))
+    check_sector(f.sector, m)
+    return nothing
+end
+
 function measure_replicas_entry!(r::Replicas, observables, steps::Integer, every::Integer, executor::AbstractExecutor)
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
-    check_measure(first(r.systems), first(r.moves), values(fresh(observables, first(r.moves))))
+    check_measure_replicas(r, observables, executor)
     measure_replicas!(r, observables, Int(steps), Int(every), executor)
     return nothing
 end

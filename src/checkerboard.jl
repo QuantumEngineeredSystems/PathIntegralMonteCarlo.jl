@@ -10,6 +10,10 @@
 # leaves its current cell is immediately rejected, preserving exact detailed balance.
 
 const CB_MAX_CELLS = 65_536
+const CB_MAX_PASSES = 32_767
+const CB_SHIFT_BEAD_TAG = UInt32(0)
+const CB_SHIFT_WL_MASK = UInt32(0) << 16
+const CB_SHIFT_PERM_MASK = UInt32(1) << 16
 const CB_TUNE_WINDOW = 64
 
 """
@@ -105,9 +109,11 @@ function CheckerboardEx(
     (nc == 0 || (nc >= 4 && iseven(nc))) ||
         throw(ArgumentError("ncells must be 0 (auto) or an even integer at least 4, got $nc"))
     ws = Int(worldline_sweeps)
-    ws >= 0 || throw(ArgumentError("worldline_sweeps must be non-negative, got $ws"))
+    0 <= ws <= CB_MAX_PASSES ||
+        throw(ArgumentError("worldline_sweeps must be in 0:$CB_MAX_PASSES, got $ws"))
     ps = Int(permute_sweeps)
-    ps >= 0 || throw(ArgumentError("permute_sweeps must be non-negative, got $ps"))
+    0 <= ps <= CB_MAX_PASSES ||
+        throw(ArgumentError("permute_sweeps must be in 0:$CB_MAX_PASSES, got $ps"))
     pm = Int(permute_slices)
     pm >= 0 || throw(ArgumentError("permute_slices must be non-negative, got $pm"))
     return CheckerboardEx(backend, layout, nc, ws, ps, pm)
@@ -126,6 +132,8 @@ function checkerboard_ncells(L::Float64, dim::Int, N::Int, r_cut::Float64, reque
     if requested > 0
         (requested >= 4 && iseven(requested)) ||
             throw(ArgumentError("ncells must be an even integer at least 4, got $requested"))
+        (requested <= CB_MAX_CELLS && Int128(requested)^dim <= CB_MAX_CELLS) ||
+            throw(ArgumentError("ncells^dim exceeds the checkerboard cell limit $CB_MAX_CELLS for ncells = $requested in $dim dimensions"))
         if r_cut > 0.0 && L / requested <= r_pad
             throw(ArgumentError("cell width L/ncells = $(L / requested) must exceed interaction cutoff $r_cut"))
         end
@@ -192,14 +200,16 @@ end
 # Effective spatial coupling cutoff of the checkerboard grid (docs/derivations.md §38):
 # under fourth-order actions with coupled pair forces, moving bead p changes pair forces on
 # neighbors q within r_cut, so |F_q|^2 couples beads up to 2 * r_cut apart.
-function cb_effective_cutoff(s::System)
-    r_cut = pair_cutoff(s.interaction)
-    return coupled_forces(s) ? 2.0 * r_cut : r_cut
+function cb_effective_cutoff(action::AbstractAction, U::AbstractInteraction)
+    r_cut = pair_cutoff(U)
+    return coupled_forces(action, U) ? 2.0 * r_cut : r_cut
 end
+cb_effective_cutoff(s::System) = cb_effective_cutoff(s.action, s.interaction)
 
 # Fixed number of worm move steps per checkerboard sweep (state-independent, preserving exact
 # detailed balance in GrandCanonical where nparticles(s) varies).
-@inline cb_worm_steps(s::System) = max(4, min(capacity(s), 16))
+@inline cb_worm_steps(cap::Int) = max(4, min(cap, 16))
+@inline cb_worm_steps(s::System) = cb_worm_steps(capacity(s))
 
 # Compile-time-elided open-worm check: `false` whenever the move tuple has no worm moves (and
 # `check_checkerboard` forbids starting in `Sector.G` without worm moves), so non-worm device
@@ -230,6 +240,7 @@ function check_checkerboard(systems::AbstractVector{<:System}, moves_list::Abstr
             ArgumentError("CheckerboardEx requires worm moves when a system starts in Sector.G"),
         )
         1 <= s.dim <= 3 || throw(ArgumentError("CheckerboardEx requires 1 <= dim <= 3, got $(s.dim)"))
+        s.M <= CB_MAX_PASSES || throw(ArgumentError("CheckerboardEx requires M <= $CB_MAX_PASSES, got $(s.M)"))
         !is_anisotropic(s.interaction) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(s.interaction))"))
         r_cut = pair_cutoff(s.interaction)
         isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(s.interaction))"))
@@ -287,18 +298,20 @@ function writeback_cb_step!(moves::Tuple, step::Float64)
     return writeback_cb_step!(Base.tail(moves), step)
 end
 
-is_checkerboard_parallel(::Any, ::AbstractAction) = false
-is_checkerboard_parallel(::ThermodynamicEnergy, ::AbstractAction) = true
-is_checkerboard_parallel(::WindingNumber, ::AbstractAction) = true
-is_checkerboard_parallel(::WindingSuperfluidFraction{GlobalWinding}, ::AbstractAction) = true
-is_checkerboard_parallel(o::CentroidVirialEnergy, ::Primitive) = o.window == 0
-is_checkerboard_parallel(::PairCorrelation, ::Primitive) = true
-is_checkerboard_parallel(::DensityITCF, ::Primitive) = true
+is_checkerboard_parallel(::Any, ::Bool) = false
+is_checkerboard_parallel(::ThermodynamicEnergy, ::Bool) = true
+is_checkerboard_parallel(::WindingNumber, ::Bool) = true
+is_checkerboard_parallel(::WindingSuperfluidFraction{GlobalWinding}, ::Bool) = true
+is_checkerboard_parallel(o::CentroidVirialEnergy, is_prim::Bool) = is_prim && o.window == 0
+is_checkerboard_parallel(::PairCorrelation, is_prim::Bool) = is_prim
+is_checkerboard_parallel(::DensityITCF, is_prim::Bool) = is_prim
+is_checkerboard_parallel(o, act::AbstractAction) = is_checkerboard_parallel(o, act isa Primitive)
 
-uses_slice_cells(::Any, ::AbstractAction) = false
-uses_slice_cells(::ThermodynamicEnergy, ::AbstractAction) = true
-uses_slice_cells(o::CentroidVirialEnergy, ::Primitive) = o.window == 0
-uses_slice_cells(::PairCorrelation, ::Primitive) = true
+uses_slice_cells(::Any, ::Bool) = false
+uses_slice_cells(::ThermodynamicEnergy, ::Bool) = true
+uses_slice_cells(o::CentroidVirialEnergy, is_prim::Bool) = is_prim && o.window == 0
+uses_slice_cells(::PairCorrelation, is_prim::Bool) = is_prim
+uses_slice_cells(o, act::AbstractAction) = uses_slice_cells(o, act isa Primitive)
 
 is_builtin_cb_potential(::NoPotential) = true
 is_builtin_cb_potential(::HarmonicTrap) = true
@@ -324,6 +337,9 @@ struct CheckerboardState{
     gr_tiles::Int
     r_cut::Float64
     r_cut2::Float64
+    is_primitive::Bool
+    coupled::Bool
+    need_pruned::Bool
     head::I3
     next::I3
     cell_of::I3
@@ -378,6 +394,8 @@ function CheckerboardState(
     need_perm_buf = executor.permute_sweeps > 0 && permute_m >= 2
     is_device = !(executor.backend isa HostLoop)
     is_prim = s.action isa Primitive
+    coupled = any(coupled_forces, systems)
+    need_pruned = any(pruned, systems)
     need_energy = any(o -> o isa ThermodynamicEnergy, observables)
     need_winding = is_device && any(o -> o isa WindingNumber || o isa WindingSuperfluidFraction{GlobalWinding}, observables)
     need_cv = is_prim && any(o -> o isa CentroidVirialEnergy && o.window == 0, observables)
@@ -386,7 +404,7 @@ function CheckerboardState(
     need_grad_buf = any(sys -> !(sys.action isa Primitive) && !is_builtin_cb_potential(sys.potential), systems)
     steps = Float64[initial_cb_step(moves_list[c], systems[c], nc) for c in 1:R]
     return CheckerboardState(
-        nc, ncolors, ncells_color, permute_m, gr_tiles, r_cut, r_cut2,
+        nc, ncolors, ncells_color, permute_m, gr_tiles, r_cut, r_cut2, is_prim, coupled, need_pruned,
         zeros(Int32, ntotal, M, R),
         zeros(Int32, cap, M, R),
         zeros(Int32, cap, M, R),
@@ -451,7 +469,7 @@ Base.@propagate_inbounds @inline cb_load_shift(shifts, c::Int) = (shifts[1, c], 
 # draws are those of `src/random.jl`, shared with the moves of a system.
 
 @inline CellStream(stream::SweepStream, c1::UInt32, c3::UInt32) =
-    CellStream(stream.key, c1, UInt32(stream.sweep), c3, UInt32(0))
+    CellStream(stream.key, c1, stream.sweep % UInt32, c3, UInt32(0))
 
 # ---------------------------------------------------------------------------------------------
 # Shifted periodic checkerboard cell geometry.
@@ -460,8 +478,7 @@ Base.@propagate_inbounds @inline cb_load_shift(shifts, c::Int) = (shifts[1, c], 
     u = x + halfL - ξ
     u < 0.0 && (u += L)
     u >= L && (u -= L)
-    c = floor(Int, u * inv_cell)
-    return clamp(c, 0, nc - 1)
+    return clamped_floor(u * inv_cell, 0, nc - 1)
 end
 
 @inline cb_linear_cell(cx::Int, cy::Int, cz::Int, nc::Int, ::Val{1}) = cx + 1
@@ -1004,7 +1021,7 @@ end
     end
     use_force = coupled_forces(s) && force_weight(s, j) > 0.0
     fw = use_force ? force_weight(s, j) : 0.0
-    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(j) << 17), UInt32(c))
+    cs = CellStream(stream, (cell_linear % UInt32) | ((j % UInt32) << 17), c % UInt32)
     # every present interior bead of the cell is one attempt; a proposal that leaves the cell is a rejected one
     attempted = 0
     accepted = 0
@@ -1213,7 +1230,7 @@ end
     τ = s.τ
     r = s.r
     jc = centre_slice(s)
-    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(1) << 28))
+    cs = CellStream(stream, (cell_linear % UInt32) | ((pass_idx % UInt32) << 17), (c % UInt32) | (UInt32(1) << 28))
     attempted = 0
     accepted = 0
     # bounds: p ∈ 1:N, j ∈ 1:M, wl_next[p, c] ∈ 0:N
@@ -1333,7 +1350,7 @@ end
     r = s.r
     jc = centre_slice(s)
     K = move.trials
-    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(1) << 28))
+    cs = CellStream(stream, (cell_linear % UInt32) | ((pass_idx % UInt32) << 17), (c % UInt32) | (UInt32(1) << 28))
     attempted = 0
     accepted = 0
     # bounds: p ∈ 1:N ≤ capacity, j ∈ 1:M, wl_next[p, c] ∈ 0:N
@@ -1494,11 +1511,11 @@ end
     dz_range = D == 3 ? (-1:1) : (0:0)
     ℓ_total = move.chain_length
     ℓ_tol = 1.0e-14 * ℓ_total
-    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(1) << 28))
+    cs = CellStream(stream, (cell_linear % UInt32) | ((pass_idx % UInt32) << 17), (c % UInt32) | (UInt32(1) << 28))
     # bounds: cell coordinates, wl_head/wl_next ∈ 0:N ≤ capacity, α ∈ 1:D, jc ∈ 1:M
     @inbounds for _ in 1:k1
         u_p, cs = draw_uniform(cs)
-        idx_p = clamp(floor(Int, u_p * k1) + 1, 1, k1)
+        idx_p = clamped_floor(u_p * k1, 0, k1 - 1) + 1
         active_p = 0
         seen = 0
         cur = first_p
@@ -1513,7 +1530,7 @@ end
             cur = Int(wl_next[cur, c])
         end
         u_α, cs = draw_uniform(cs)
-        α = clamp(floor(Int, u_α * D) + 1, 1, D)
+        α = clamped_floor(u_α * D, 0, D - 1) + 1
         u_dir, cs = draw_uniform(cs)
         dir = u_dir < 0.5 ? 1.0 : -1.0
         c_α = α == 1 ? cell.cx : (α == 2 ? cell.cy : cell.cz)
@@ -1605,8 +1622,8 @@ end
     @inbounds begin
         cb_count!(counts, 1, 2, c, att, acc)
         if tune
-            tune_att[1, c] += Int32(att)
-            tune_acc[1, c] += Int32(acc)
+            tune_att[1, c] += att % Int32
+            tune_acc[1, c] += acc % Int32
         end
     end
     return nothing
@@ -1632,8 +1649,8 @@ end
     @inbounds begin
         cb_count!(counts, 1, 2, c, att, acc)
         if tune
-            tune_att[1, c] += Int32(att)
-            tune_acc[1, c] += Int32(acc)
+            tune_att[1, c] += att % Int32
+            tune_acc[1, c] += acc % Int32
         end
     end
     return nothing
@@ -1689,15 +1706,15 @@ end
 # 1 / (k (k - 1)) is strictly symmetric.
 
 @inline function cb_load_perm_vec(perm_buf, col_idx::Int, cell_in_col::Int, c::Int, ::Val{1})
-    # bounds: col_idx ∈ 1:(2*(m-1)), cell_in_col ∈ 1:ncells_color, c ∈ 1:R
+    # bounds: perm_buf has shape (3, 2 * (permute_m - 1), ncells_color, R) fixed by CheckerboardState; col_idx ∈ 1:(2*(m-1)), cell_in_col ∈ 1:ncells_color, c ∈ 1:R
     @inbounds return RegVec3(perm_buf[1, col_idx, cell_in_col, c], 0.0, 0.0, 1)
 end
 @inline function cb_load_perm_vec(perm_buf, col_idx::Int, cell_in_col::Int, c::Int, ::Val{2})
-    # bounds: col_idx ∈ 1:(2*(m-1)), cell_in_col ∈ 1:ncells_color, c ∈ 1:R
+    # bounds: perm_buf has shape (3, 2 * (permute_m - 1), ncells_color, R) fixed by CheckerboardState; col_idx ∈ 1:(2*(m-1)), cell_in_col ∈ 1:ncells_color, c ∈ 1:R
     @inbounds return RegVec3(perm_buf[1, col_idx, cell_in_col, c], perm_buf[2, col_idx, cell_in_col, c], 0.0, 2)
 end
 @inline function cb_load_perm_vec(perm_buf, col_idx::Int, cell_in_col::Int, c::Int, ::Val{3})
-    # bounds: col_idx ∈ 1:(2*(m-1)), cell_in_col ∈ 1:ncells_color, c ∈ 1:R
+    # bounds: perm_buf has shape (3, 2 * (permute_m - 1), ncells_color, R) fixed by CheckerboardState; col_idx ∈ 1:(2*(m-1)), cell_in_col ∈ 1:ncells_color, c ∈ 1:R
     @inbounds return RegVec3(
         perm_buf[1, col_idx, cell_in_col, c],
         perm_buf[2, col_idx, cell_in_col, c],
@@ -1856,6 +1873,9 @@ end
             end
         end
     end
+    # bounds: j = j0 + i ∈ 1:M, j_next ∈ 1:M, nidx ∈ 1:nc^D by wrap_cell, w ∈ 0:N ≤ capacity,
+    # s.next[w] ∈ 1:N, perm_buf columns ∈ 1:(2*(m-1)) with m ≤ permute_m fixed by CheckerboardState,
+    # cell_in_col ∈ 1:ncells_color, c ∈ 1:R
     @inbounds if has_link
         for i in 0:m1
             j = j0 + i
@@ -2174,14 +2194,14 @@ end
     t = m * τ
     m1 = m - 1
     coupled = coupled_forces(s)
-    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(3) << 28))
+    cs = CellStream(stream, (cell_linear % UInt32) | ((pass_idx % UInt32) << 17), (c % UInt32) | (UInt32(3) << 28))
     accepted = 0
     # bounds: p, q, p_next, q_next ∈ 1:N, j ∈ j0:M ⊆ 1:M, perm_buf/perm_pot sized for m1
     @inbounds for _ in 1:k
         u1, cs = draw_uniform(cs)
-        i1 = clamp(floor(Int, u1 * k) + 1, 1, k)
+        i1 = clamped_floor(u1 * k, 0, k - 1) + 1
         u2, cs = draw_uniform(cs)
-        i2 = clamp(floor(Int, u2 * (k - 1)) + 1, 1, k - 1)
+        i2 = clamped_floor(u2 * (k - 1), 0, k - 2) + 1
         i2 >= i1 && (i2 += 1)
         p = 0
         q = 0
@@ -2631,15 +2651,15 @@ end
     return M
 end
 
-@inline function cb_shift_vec(stream::SweepStream, pass_tag::Int, c::Int, L::Float64)
-    cs = CellStream(stream, UInt32(pass_tag), UInt32(c) | (UInt32(2) << 28))
+@inline function cb_shift_vec(stream::SweepStream, pass_tag::UInt32, c::Int, L::Float64)
+    cs = CellStream(stream, pass_tag, (c % UInt32) | (UInt32(2) << 28))
     u1, cs = draw_uniform(cs)
     u2, cs = draw_uniform(cs)
     u3, _ = draw_uniform(cs)
     return (u1 * L, u2 * L, u3 * L)
 end
 
-@inline function cb_draw_shifts!(shifts, stream::SweepStream, pass_tag::Int, L::Float64, R::Int)
+@inline function cb_draw_shifts!(shifts, stream::SweepStream, pass_tag::UInt32, L::Float64, R::Int)
     # bounds: shifts has size (3, R)
     @inbounds for c in 1:R
         s1, s2, s3 = cb_shift_vec(stream, pass_tag, c, L)
@@ -2653,8 +2673,8 @@ end
 @inline function cb_wl_ncells(L::Float64, r_cut::Float64, max_rad::Float64, nc_max::Int)
     h_min = (r_cut + 2.0 * max_rad) * (1.0 + 1.0e-9)
     h_min <= 0.0 && return nc_max
-    nc = 2 * floor(Int, L / (2.0 * h_min))
-    return nc < 4 ? 0 : min(nc, nc_max)
+    nc = 2 * clamped_floor(L / (2.0 * h_min), 0, nc_max >> 1)
+    return nc < 4 ? 0 : nc
 end
 
 @inline function cb_chain_wl_mode(wl_move, s::System, cb, max_rad::Float64, has_one_cycle::Bool, can_open::Val{CAN_OPEN}) where {CAN_OPEN}
@@ -2830,7 +2850,7 @@ function cb_observe_host_one!(
             @inbounds pot += cb.cv_pot[cell_linear, j, c]
         end
     end
-    push!(o.acc, N == 0 ? 0.0 : kin + pot / M)
+    push!(o.acc, N == 0 ? 0.0 : kin + N * interaction_self_energy(s.interaction) + pot / M)
     return nothing
 end
 
@@ -2846,9 +2866,9 @@ end
 
 function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     R = nchains(b)
-    act = chain(b, 1).action
+    is_prim = cb.is_primitive
     can_open = Val(has_worm_moves(b.moves))
-    need_sys_cells = any(o -> !is_checkerboard_parallel(o, act) || o isa PairCorrelation || o isa DensityITCF, b.observables)
+    need_sys_cells = any(o -> !is_checkerboard_parallel(o, is_prim) || o isa PairCorrelation || o isa DensityITCF, b.observables)
     for c in 1:R
         s = chain(b, c)
         need_sys_cells && cb_sync_system_caches!(s)
@@ -2867,23 +2887,22 @@ function cb_sweep_step_host!(
         every::Int, tune::Bool, observe::Bool, ::Val{D},
     ) where {D}
     R = nchains(b)
-    s1 = chain(b, 1)
-    M = s1.M
-    L = s1.L
-    act = s1.action
-    coupled = coupled_forces(act, s1.interaction)
+    M = b.setup.M
+    L = b.setup.L
+    is_prim = cb.is_primitive
+    coupled = cb.coupled
     has_worm = has_worm_moves(b.moves)
     can_open = Val(has_worm)
     wcum = has_worm ? cumulative_weights(worm_subtuple(b.moves)) : ()
-    wsteps = has_worm ? cb_worm_steps(s1) : 0
+    wsteps = has_worm ? cb_worm_steps(size(cb.next, 1)) : 0
     nc = grid.ncells
     ncolors = cb.ncolors
     ncells_color = cb.ncells_color
     ngroups = cb_slice_group_count(M)
     need_energy = observe && any(o -> o isa ThermodynamicEnergy, b.observables)
-    need_slice_cells_obs = observe && any(o -> uses_slice_cells(o, act) && !(o isa PairCorrelation), b.observables)
+    need_slice_cells_obs = observe && any(o -> uses_slice_cells(o, is_prim) && !(o isa PairCorrelation), b.observables)
     stream = SweepStream(key, sw)
-    cb_draw_shifts!(cb.shifts, stream, 0, L, R)
+    cb_draw_shifts!(cb.shifts, stream, CB_SHIFT_BEAD_TAG, L, R)
     cb_build_slice_cells_host!(b, cb, Val(D))
     coupled && cb_build_slice_forces_host!(b, cb, Val(D))
     rev = iseven(sw)
@@ -2935,7 +2954,7 @@ function cb_sweep_step_host!(
         end
         if any_par
             for wpass in 1:executor.worldline_sweeps
-                cb_draw_shifts!(cb.shifts, stream, wpass, L, R)
+                cb_draw_shifts!(cb.shifts, stream, (wpass % UInt32) | CB_SHIFT_WL_MASK, L, R)
                 cb_build_wl_cells_host!(b, cb, Val(D))
                 for ci in 0:(ncolors - 1)
                     col = rev ? (ncolors - 1 - ci) : ci
@@ -2994,7 +3013,7 @@ function cb_sweep_step_host!(
     if executor.permute_sweeps > 0
         pm = cb.permute_m
         for ppass in 1:executor.permute_sweeps
-            cb_draw_shifts!(cb.shifts, stream, 1000 + ppass, L, R)
+            cb_draw_shifts!(cb.shifts, stream, (ppass % UInt32) | CB_SHIFT_PERM_MASK, L, R)
             cb_build_slice_cells_host!(b, cb, Val(D))
             coupled && ppass == 1 && executor.worldline_sweeps > 0 && cb_build_slice_forces_host!(b, cb, Val(D))
             for ci in 0:(ncolors - 1)

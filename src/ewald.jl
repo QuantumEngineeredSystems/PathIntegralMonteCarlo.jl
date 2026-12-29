@@ -504,7 +504,7 @@ end
 has_bead_terms(::EwaldDipolar) = true
 is_anisotropic(::EwaldDipolar) = true
 has_vector_gradient(U::EwaldDipolar) = U.rcore == 0.0
-has_vector_gradient_parameter_derivative(::EwaldDipolar) = true
+has_vector_gradient_parameter_derivative(U::EwaldDipolar) = U.rcore == 0.0
 # the force of a hard core jumps at its radius, where the tensor has a delta of the surface
 has_vector_hessian(U::EwaldDipolar) = U.rcore == 0.0
 has_cell_scaling(U::EwaldDipolar) = U.rcore == 0.0

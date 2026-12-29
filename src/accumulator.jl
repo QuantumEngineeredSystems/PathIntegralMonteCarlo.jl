@@ -629,8 +629,9 @@ function level_drift(difference::F, samples::S, nchains::Int, level::Int, floor:
         M2 += u * δ * (d - mean)
     end
     R >= MIN_REPLICAS || return 0.0, R
-    M2 > 0 || return (mean == 0 ? 0.0 : Inf), R
-    t = M2 / (R - 1) >= floor ? mean * sqrt(W * (R - 1) / M2) : mean * sqrt(W / floor)
+    s2 = max(M2 / (R - 1), floor)
+    s2 > 0 || return (mean == 0 ? 0.0 : Inf), R
+    t = mean * sqrt(W / s2)
     return student_score(t, R - 1), R
 end
 
@@ -683,6 +684,7 @@ end
 # Normal score of an F(ν₁, ν₂) variable q, the Wilson-Hilferty transformation of both χ² variables (Paulson); it is
 # `chi_score(q, ν₁)` for ν₂ → ∞.
 function f_score(q::Float64, ν₁::Int, ν₂::Int)
+    isfinite(q) || return q == Inf ? Inf : NaN
     a, c = 2 / (9ν₁), 2 / (9ν₂)
     r = cbrt(q)
     return ((1 - c) * r - (1 - a)) / sqrt(a + c * r^2)
@@ -1528,6 +1530,8 @@ function estimate(acc::HistogramAccumulator)
     f = acc.state[HIST_FILLING] / acc.state[HIST_BLOCK_LENGTH]
     observations = f > 0 ? k + 1 : k
     R = held_chains(acc)
+    observations >= 2 || R >= MIN_REPLICAS ||
+        throw(ArgumentError("need at least two block observations or at least $MIN_REPLICAS chains, have $observations observation(s) and $R chain(s)"))
     mean, error = zeros(npoints), zeros(npoints)
     z, tested = 0.0, 0
     for i in 1:npoints
@@ -1537,8 +1541,12 @@ function estimate(acc::HistogramAccumulator)
         a = sum(view(A, i, :))
         ratio = a / b
         mean[i] = ratio
-        v = block_products(A, B, k, f, (i, j, ratio), (i, j, ratio))
-        blocked = sqrt((k + f) * v / (observations - 1)) / abs(b)
+        blocked = if observations >= 2
+            v = block_products(A, B, k, f, (i, j, ratio), (i, j, ratio))
+            sqrt((k + f) * v / (observations - 1)) / abs(b)
+        else
+            0.0
+        end
         T = R >= MIN_REPLICAS ? histogram_spread(acc, i, j, a, b) : 0.0
         error[i], score = block_tests(l -> A[i, l] - ratio * B[j, l], k, blocked, R, T, n)
         (blocked > 0 || T > 0) || continue
@@ -1682,6 +1690,7 @@ function covariance(acc::HistogramAccumulator; points)
     shared && sum(view(B, 1, :)) == 0 && throw(ArgumentError("the shared denominator of the histogram sums to zero"))
     f = acc.state[HIST_FILLING] / acc.state[HIST_BLOCK_LENGTH]
     observations = f > 0 ? k + 1 : k
+    observations >= 2 || throw(ArgumentError("need at least two block observations for covariance, have $observations"))
     # (point, denominator row, ratio) and the denominator sum of each selected point
     terms = map(points) do i
         checkbounds(A, i, 1)
@@ -1820,6 +1829,8 @@ function jackknife_spread(f::F, accs::NTuple{N, HistogramAccumulator}) where {F,
             own = chain_sums(x, c)
             a′ = a .- view(own, eachindex(a))
             b′ = b .- view(own, length(a) .+ eachindex(b))
+            length(b′) == 1 && b′[1] == 0 &&
+                throw(ArgumentError("the shared denominator of the histogram lies in chain $c alone, so leaving it out leaves no point defined"))
             block_ratios!(similar(a′), a′, b′)
         end
         m = (θ .- f(rest...)) .* ((n - nc) / nc)

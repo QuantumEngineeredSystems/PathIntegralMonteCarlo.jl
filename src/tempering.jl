@@ -68,15 +68,12 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
     n = nparticles(s)
     Δ = (o.β * ensemble_μ(o.ensemble) - s.β * ensemble_μ(s.ensemble)) * n
 
-    if has_worm(m_s)
-        if worm_open(s)
-            oc_s, oc_o = worm_move(m_s), worm_move(m_o)
-            mbar_s, mbar_o = largest_gap(oc_s, s), largest_gap(oc_o, o)
-            worm_gap(s) <= mbar_o || return -Inf
-            Δ += log_sector_constant(oc_o, o, mbar_o, n) - log_sector_constant(oc_s, s, mbar_s, n)
-        end
-    elseif worm_open(s)
-        return -Inf
+    if worm_open(s)
+        has_worm(m_s) && has_worm(m_o) || return -Inf
+        oc_s, oc_o = worm_move(m_s), worm_move(m_o)
+        mbar_s, mbar_o = largest_gap(oc_s, s), largest_gap(oc_o, o)
+        worm_gap(s) <= mbar_o || return -Inf
+        Δ += log_sector_constant(oc_o, o, mbar_o, n) - log_sector_constant(oc_s, s, mbar_s, n)
     end
 
     # Fast path when both replicas share β, V, U and action (e.g. a μ-only ladder).
@@ -87,12 +84,12 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
         Δ += kinetic_log_weight(s, o.τ) - kinetic_log_weight(s, s.τ)
     end
 
-    if !same_potential(s, o)
+    if !same_potential(s, o) || coupled_forces(s) != coupled_forces(o)
         Δ += potential_action_ratio(s, o)
     end
 
-    if interacting(s.interaction) && !same_interaction(s, o)
-        Δ_pair = pair_action_ratio(s, o)
+    if (interacting(s.interaction) || interacting(o.interaction)) && !same_interaction(s, o)
+        Δ_pair = !interacting(s.interaction) ? cross_pair_action_sum(o, s) : pair_action_ratio(s, o)
         Δ_pair == -Inf && return -Inf
         Δ += Δ_pair
     end
@@ -470,8 +467,9 @@ function tempering_measure!(
     swap_every >= 1 || throw(ArgumentError("swap_every must be positive"))
     K = length(t)
     length(obs) == K || throw(ArgumentError("need one observable tuple per replica: got $(length(obs)) for $K replicas"))
+    run_tempering_measure!(t, obs, Int(steps), Int(swap_every), Int(every), executor)
     t.frozen = true
-    return run_tempering_measure!(t, obs, Int(steps), Int(swap_every), Int(every), executor)
+    return nothing
 end
 
 """

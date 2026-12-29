@@ -4,7 +4,7 @@ Status: accepted
 
 ## Context
 
-`CheckerboardEx` (ADR 0094, ADR 0095) accelerated large-`N` bosonic simulations by parallelising bead, whole-worldline, and 2-particle permutation updates across `2^d` spatial colours on `HostLoop` and `KernelAbstractions` backends. Three limitations left four debt rows in the composition matrix (`test/helpers/matrix.jl`, issue #322 steps 9 to 11) and one user-visible sampling defect (issue #408):
+`CheckerboardEx` (ADR 0109, ADR 0110) accelerated large-`N` bosonic simulations by parallelising bead, whole-worldline, and 2-particle permutation updates across `2^d` spatial colours on `HostLoop` and `KernelAbstractions` backends. Three limitations left four debt rows in the composition matrix (`test/helpers/matrix.jl`, issue #322 steps 9 to 11) and one user-visible sampling defect (issue #408):
 
 1. **Wide-worldline `Displace` drop (#408):** When `L / (r_cut + 2 * max_radius) < 4` (for example 3D bulk He-4 Aziz with `L = 20`, `r_cut = 4.5`), `cb_wl_ncells` returned `0` and the worldline pass silently performed zero attempts (`attempts(Displace) == 0`). The same happened if every particle lay in a multi-particle exchange cycle.
 2. **Fourth-order actions (`TakahashiImada` and `Chin`, #322):** `check_checkerboard` refused any action other than `Primitive`, because coupled pair forces in `|F_j|^2` extend spatial coupling beyond `r_cut`, `bead_potential` wrote to the shared `s.work.gradient` buffer (which would data-race across concurrent cells), and `Chin` introduces alternating slice weights `(c_j, d_j)`.

@@ -6,7 +6,7 @@
 # is the same as at M → ∞ since the free propagator is exact. The event chain on the pinned cells is
 # tested with pair events, against the exact finite-M values of two bosons on a ring.
 using PathIntegralMonteCarlo, Test
-import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, interaction_range, potential_range, has_virial
+import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, interaction_range, has_virial
 using PathIntegralMonteCarlo: prepare_interaction, cells_ready, CellPath, query_paths, reset_query_paths!, spilled_worldlines
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "transfer_matrix.jl"))
@@ -19,7 +19,6 @@ pair_action(::ZeroRangeInteraction, rr, rr′, dd, τ, λ) = 0.0
 pair_action_derivative(::ZeroRangeInteraction, rr, rr′, dd, τ, λ) = 0.0
 pair_virial(::ZeroRangeInteraction, rr) = 0.0
 interaction_range(u::ZeroRangeInteraction) = u.rmax
-potential_range(u::ZeroRangeInteraction) = u.rmax
 has_virial(::ZeroRangeInteraction) = true
 
 # Energy of N ideal bosons on the torus of side L in `dim` dimensions at inverse temperature β.
