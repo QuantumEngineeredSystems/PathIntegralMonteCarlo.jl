@@ -152,7 +152,9 @@ primitive action: exact energy, mean square separation per slice and probability
 exchanged permutation. The pair is one point (x₁, x₂) of a two-dimensional torus with the
 potential V(x₁) + V(x₂) + U(x₁ - x₂). For bosons the path may also close onto the swapped
 point, which adds Tr(S T^M) with S the exchange of the two coordinates; S commutes with T
-because that potential is symmetric. U of the minimum image has a cusp at r = L/2, through
+because that potential is symmetric. For a pair action that is not primitive, and for the
+grand-canonical weights, use `pair_ring_reference` of pair_reference.jl; this function keeps the
+external potential `V` and the winding. U of the minimum image has a cusp at r = L/2, through
 which the grid sums converge as h² only; the result is extrapolated in h² from grids of `n`
 and `3n/2` points per coordinate (for κr²/2 on L = 2 at τ = 1/4, n = 32 is then within 1e-7).
 """

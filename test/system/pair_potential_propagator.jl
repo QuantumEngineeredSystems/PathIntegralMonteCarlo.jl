@@ -7,6 +7,7 @@
 using PathIntegralMonteCarlo, Test, Random
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "pair_potentials.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "pair_reference.jl"))
 
 const λ, τ = 0.5, 0.1
 const σ = 2λ * τ

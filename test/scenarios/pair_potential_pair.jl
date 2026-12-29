@@ -1,7 +1,7 @@
 # Two particles in a one-dimensional trap with a pair potential whose pair action is squared
 # and tabulated (`PairPotentialInteraction`), against the exact finite-M result of the
 # sampled weight: the transfer matrix of the relative coordinate with the same tabulated
-# action (`trapped_pair_transfer` in test/helpers/pair_potentials.jl). The reference takes
+# action (`pair_reference` in test/helpers/pair_reference.jl). The reference takes
 # the energy as a difference of ln Z over tables prepared at τ ± ϵ, so the sampled
 # `ThermodynamicEnergy` also checks that the derivative table is the derivative of the action
 # table. Every move changes pair links; the runs use the canonical and the worm sets, and
@@ -10,12 +10,16 @@ using PathIntegralMonteCarlo, Test
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "pair_potentials.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "pair_reference.jl"))
 
 const β, M, λ = 1.0, 10, 0.5
 const soft = PairPotentialInteraction(GaussianPairPotential(4.0, 0.5); rmax = 3.5, ngrid = 60)
 const rods = PairPotentialInteraction(HardCorePotential(0.4); rmax = 2.0, ngrid = 60)
 
-exact(U; n = 201) = trapped_pair_transfer(τ -> PathIntegralMonteCarlo.prepare_interaction(U, 1, τ, λ), β, M; n, X = 10.0, bosons = true)
+function exact(U; n = 201)
+    ref = pair_reference(τ -> PathIntegralMonteCarlo.prepare_interaction(U, 1, τ, λ), Primitive(), β, M; dim = 1, n, X = 10.0)
+    return (; energy = ref.E[3], ref.exchange)
+end
 const soft_ref, rods_ref = exact(soft), exact(rods)
 
 # The reference needs to be exact only to well below the statistical errors of about 10⁻²:

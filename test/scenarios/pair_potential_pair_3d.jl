@@ -1,7 +1,7 @@
 # Two hard spheres in a three-dimensional trap, with the pair action squared and tabulated
 # (`PairPotentialInteraction`), against the exact finite-M result of the sampled weight: the
 # partial-wave transfer matrix of the relative coordinate with the same tabulated action
-# (`trapped_pair_transfer_3d` in test/helpers/pair_potentials.jl). The reference takes the
+# (`pair_reference` in test/helpers/pair_reference.jl). The reference takes the
 # energy as a difference of ln Z over tables prepared at τ ± ϵ, so the sampled
 # `ThermodynamicEnergy` also checks the three-dimensional derivative table. Distinguishable
 # particles are sampled without `Permute`, with `Displace` or `Reshape` dominating; bosons
@@ -10,7 +10,7 @@
 using PathIntegralMonteCarlo, Test
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
-include(joinpath(@__DIR__, "..", "helpers", "pair_potentials.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "pair_reference.jl"))
 
 const β, M, λ, a = 1.0, 8, 0.5, 0.5
 const spheres = PairPotentialInteraction(HardCorePotential(a); rmax = 2.6, ngrid = 60, nangle = 24)
@@ -18,7 +18,10 @@ const spheres = PairPotentialInteraction(HardCorePotential(a); rmax = 2.6, ngrid
 # Tables are built once per τ and shared by every reference.
 const tables = Dict{Float64, PathIntegralMonteCarlo.PairPotentialPropagator}()
 prepared(τ) = get!(() -> PathIntegralMonteCarlo.prepare_interaction(spheres, 3, τ, λ), tables, τ)
-exact(; n = 80, ny = 60, lmax = 14) = trapped_pair_transfer_3d(prepared, β, M; a, R = 8.0, n, ny, lmax)
+function exact(; n = 80, ny = 60, lmax = 14)
+    ref = pair_reference(prepared, Primitive(), β, M; dim = 3, n, ny, lmax)
+    return (; distinguishable = ref.energy_distinguishable, bosons = ref.E[3], ref.exchange)
+end
 const ref = exact()
 
 # The reference needs to be exact only to well below the statistical errors of about 10⁻²:
