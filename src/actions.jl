@@ -169,28 +169,3 @@ had without the force term.
 coupled_forces(::Primitive, ::AbstractInteraction) = false
 coupled_forces(::Chin, U::AbstractInteraction) = has_potential_terms(U)
 coupled_forces(::TakahashiImada, U::AbstractInteraction) = has_potential_terms(U)
-
-"""
-Throw an `ArgumentError` when the virial estimator of `action` cannot be evaluated for the
-potential `V` and the interaction `U`. Called by the [`VirialEnergy`](@ref) constructor.
-"""
-check_virial(::Primitive, ::AbstractPotential, ::AbstractInteraction) = nothing
-# The virial of the force term needs r ⋅ ∇∇U(r) (F_p - F_q) (docs/derivations.md §17): for an isotropic
-# potential the scalar `pair_hessian`, for an anisotropic one the Hessian tensor, which no interaction provides.
-function check_virial_pair_hessian(name::String, action::AbstractAction, U::AbstractInteraction)
-    coupled_forces(action, U) || return nothing
-    is_anisotropic(U) && throw(ArgumentError("the virial estimators under $name with the anisotropic pair potential $(typeof(U).name.name) need the Hessian tensor of the pair potential, which is not implemented (pair_hessian is the radial Hessian of an isotropic potential)"))
-    has_hessian(U) || throw(ArgumentError("the virial estimator under $name with a pair potential needs its Hessian: implement PathIntegralMonteCarlo.pair_hessian and declare PathIntegralMonteCarlo.has_hessian(U) = true"))
-    return nothing
-end
-
-function check_virial(action::Chin, V::AbstractPotential, U::AbstractInteraction)
-    has_hessian(V) || throw(ArgumentError("the virial estimator under Chin needs the Hessian of the potential: implement PathIntegralMonteCarlo.hessian! and declare PathIntegralMonteCarlo.has_hessian(V) = true"))
-    check_virial_pair_hessian("Chin", action, U)
-    return nothing
-end
-function check_virial(action::TakahashiImada, V::AbstractPotential, U::AbstractInteraction)
-    has_hessian(V) || throw(ArgumentError("the virial estimator under TakahashiImada needs the Hessian of the potential: implement PathIntegralMonteCarlo.hessian! and declare PathIntegralMonteCarlo.has_hessian(V) = true"))
-    check_virial_pair_hessian("TakahashiImada", action, U)
-    return nothing
-end

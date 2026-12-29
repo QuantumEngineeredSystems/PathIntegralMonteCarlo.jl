@@ -115,7 +115,7 @@ interaction_range(S::InteractionSum) = term_max(interaction_range, S.terms)
 potential_range(S::InteractionSum) = term_max(potential_range, S.terms)
 pair_cutoff(S::InteractionSum) = term_max(pair_cutoff, S.terms)
 core_radius(S::InteractionSum) = term_max(core_radius, S.terms)
-check_virial_boundary(S::InteractionSum) = (map(check_virial_boundary, S.terms); nothing)
+virial_boundary_jump(S::InteractionSum) = term_max(virial_boundary_jump, S.terms)
 
 # ---- the pair action ---------------------------------------------------------------------------
 
