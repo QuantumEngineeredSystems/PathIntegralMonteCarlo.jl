@@ -50,7 +50,7 @@ action that a move reads or writes for a particle outside the list is an exact z
 moves sum over the list and `commit_pairs!` writes it alone: the sums keep the order and the
 nonzero terms of a scan over all particles, and are bit-identical to it.
 """
-function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
+@noinline function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
     N = nparticles(s)
     if N == 0
         s.work.nnear[] = 0
@@ -60,7 +60,8 @@ function mark_within!(s::System, centre::AbstractVector{Float64}, R::Float64)
     k > 0 && return mark_within_cells!(s, centre, R, k)
     jc = centre_slice(s)
     rr_buf = s.work.pair_rr
-    slice_squared_distances!(rr_buf, centre, s.r, jc, s.L, N, s.dim)
+    # bounds: rr_buf has length capacity(s) >= N, centre has s.dim entries, s.r is dim × M × capacity(s)
+    @inbounds slice_squared_distances!(rr_buf, centre, s.r, jc, s.L, N, s.dim)
     n = 0
     # bounds: q ∈ 1:N, rr_buf filled over 1:N, and n ≤ q, System shape invariant
     @inbounds for q in 1:N
@@ -158,16 +159,16 @@ end
     nc, N = cl.ncells, nparticles(s)
     # a window of three cells per axis (the smallest, nc ≥ 4) costs CELL_COST each, 3^dim of them: with no more
     # worldlines than that the scan is at least as cheap
-    cl.path != CellPath.Cells && N <= CELL_COST * 3^s.dim && return 0
+    cl.path != CellPath.Cells && N <= CELL_COST * pow_dim(3, s.dim) && return 0
     D = reach + cl.max_radius[]
-    k = floor(Int, min(D * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
+    k = clamped_floor(D * cl.inv_cell * (1 + 1.0e-9), 0, nc) + 1
     cl.path == CellPath.Cells && return k
     # a slab walk stops at the first slab beyond its shrinking horizon, which a count at the start cannot know
     kind == QueryKind.Slab && return k
     slot_cost = kind == QueryKind.Partner ? PARTNER_SLOT_COST : SLOT_COST
-    box(kk) = min(2kk + 1, nc)^s.dim
+    box(kk) = pow_dim(min(2kk + 1, nc), s.dim)
     mean_occ = N / length(cl.occupancy)
-    k0 = floor(Int, min(reach * cl.inv_cell * (1 + 1.0e-9), nc)) + 1
+    k0 = clamped_floor(reach * cl.inv_cell * (1 + 1.0e-9), 0, nc) + 1
     cost_cells = CELL_COST * box(k)
     # the mean occupancy first: it rules out the scans that no density contrast can save, and accepts
     # the windows that stay cheaper than the scan at four times the mean, without touching the grid
@@ -175,7 +176,8 @@ end
     mean_cost < N || return 0
     cost_cells + 4 * (mean_cost - cost_cells) < N && return k
     occ = cl.occupancy
-    slots = fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
+    # bounds: point has s.dim entries from caller invariant
+    slots = @inbounds fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
         acc + @inbounds(occ[idx]) # bounds: idx ∈ 1:ncells^dim from fold_neighbor_cells
     end
     return cost_cells + slot_cost * slots < N ? k : 0
@@ -229,8 +231,8 @@ const SORT_GAPS = (701, 301, 132, 57, 23, 10, 4, 1)
 # Sort a[1:n] ascending in place, without allocation: a shell sort, which is the insertion sort of
 # a short list and grows as n^1.3 where the insertion sort grows as n² (a near list of a few
 # hundred worldlines). The result is the same sorted list of distinct labels, whatever the method.
-@inline function sort_labels!(a::AbstractVector{Int}, n::Int)
-    checkbounds(a, 1:n)
+Base.@propagate_inbounds @inline function sort_labels!(a::AbstractVector{Int}, n::Int)
+    @boundscheck checkbounds(a, 1:n)
     for gap in SORT_GAPS
         gap < n || gap == 1 || continue
         @inbounds for i in (gap + 1):n # bounds: checkbounds above, and i - gap ≥ 1
@@ -320,14 +322,14 @@ end
 # every direction (each cell once, however wide the window), row by row along x so that the cells of
 # a run are consecutive in memory. `dmin2` is the squared lower bound of the distance from `centre`
 # to a point of the cell.
-@inline function fold_neighbor_cells(
+Base.@propagate_inbounds @inline function fold_neighbor_cells(
         f::F, s::System, centre::AbstractVector{Float64}, k::Int, init,
     ) where {F}
     cl = s.cells
     nc, inv_c, halfL = cl.ncells, cl.inv_cell, s.L / 2
     w = s.L / nc
     acc = init
-    checkbounds(centre, 1:s.dim)
+    @boundscheck checkbounds(centre, 1:s.dim)
     # bounds: centre has s.dim entries by checkbounds above, s.dim ∈ 1:3 when cells_active(s),
     # and the cell coordinates stay in 0:(nc - 1): the runs of x_runs and the spans of axis_span
     # are inside 0:(nc - 1) or wrapped into it once (|offset| < nc)
@@ -392,10 +394,11 @@ end
 function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, k::Int)
     slots, L, threshold, arrays = cell_slots(s.cells), s.L, range_threshold(s), cell_arrays(s)
     invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
-    n = fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
+    # bounds: centre has s.dim entries and s.work.near has capacity(s) >= n entries
+    n = @inbounds fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
         visit_cell!(arrays, idx, dmin2, centre, R, threshold, pad, slots, L, invL, acc, valD)
     end
-    n > 1 && sort_labels!(s.work.near, n)
+    n > 1 && @inbounds sort_labels!(s.work.near, n)
     s.work.nnear[] = n
     return nothing
 end

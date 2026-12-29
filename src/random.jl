@@ -384,12 +384,12 @@ Base.randn(r::PhiloxStream) = normal(r)
 # Bitmask rejection on 64-bit draws: exact, division-free, and free of 128-bit integer
 # arithmetic (which SPIR-V backends forbid in kernels).
 @inline function Base.rand(r::PhiloxStream, range::UnitRange{Int})
-    n = UInt64(max(length(range), 0))
+    n = max(length(range), 0) % UInt64
     n <= 1 && return first(range)
     mask = (~UInt64(0)) >> leading_zeros(n - 1)
     while true
         x = rand(r, UInt64) & mask
-        x < n && return first(range) + Int(x)
+        x < n && return first(range) + (x % Int)
     end
     return
 end

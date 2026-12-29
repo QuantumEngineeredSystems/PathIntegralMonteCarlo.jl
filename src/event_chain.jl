@@ -71,10 +71,11 @@ end
     v_cut = U.cutoff == CutoffMode.Hard ? pair_potential(U.potential, R_eff) : 0.0
     return (R_eff, v_cut)
 end
-@inline function ewald_kmax(kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64})
+@inline function ewald_kmax(U)
+    kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
     Kx, Ky, Kz = 0.0, 0.0, 0.0
-    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
-    @inbounds for m in shared_axis(wk, kx, ky, kz)
+    # bounds: EwaldCoulomb and EwaldDipolar build kx, ky, kz, wk with identical axes
+    @inbounds for m in eachindex(wk)
         wm = abs(wk[m])
         Kx += wm * abs(kx[m])
         Ky += wm * abs(ky[m])
@@ -83,14 +84,14 @@ end
     return Kx, Ky, Kz
 end
 @inline function ec_context(U::EwaldCoulomb)
-    Kx, Ky, Kz = ewald_kmax(U.kx, U.ky, U.kz, U.wk)
+    Kx, Ky, Kz = ewald_kmax(U)
     rcut = sqrt(U.rcut2)
     e, q = ewald_exp_erfcx(U.α * rcut)
     v_rcut = U.g * INV_SQRT_PI * e * q / rcut
     return (Kx, Ky, Kz, rcut, v_rcut)
 end
 @inline function ec_context(U::EwaldDipolar)
-    Kx, Ky, Kz = ewald_kmax(U.kx, U.ky, U.kz, U.wk)
+    Kx, Ky, Kz = ewald_kmax(U)
     return (Kx, Ky, Kz, sqrt(U.rcut2))
 end
 @inline ec_context(U::ScaledInteraction) = ec_context(U.interaction)
@@ -195,7 +196,7 @@ struct EventKey
 end
 
 # Draw i ≥ 1 of the SplitMix64 stream of `seed`, a seed in its own right.
-@inline splitmix_draw(seed::UInt64, i::Integer) = mix64(seed + SPLITMIX_GAMMA * UInt64(i))
+@inline splitmix_draw(seed::UInt64, i::Integer) = mix64(seed + SPLITMIX_GAMMA * (i % UInt64))
 
 # The key of term `t` of a sum.
 @inline term_key(k::EventKey, t::Int) = EventKey(splitmix_draw(k.key, t))
@@ -217,8 +218,7 @@ end
 
 # Random integer in 1:n drawn from `uniform(rng)` (trim-safe and GPU-compatible).
 @inline function ec_rand_int(rng, n::Int)
-    k = floor(Int, uniform(rng) * n) + 1
-    return ifelse(k > n, n, k)
+    return clamped_floor(uniform(rng) * n, 0, n - 1) + 1
 end
 
 # Squared transverse separation between two beads (all axes except α) and signed longitudinal
@@ -314,7 +314,7 @@ end
 # In Sector.Z, summing -τ/2 * (κ/2) (r_j² + r_{j+1}²) over j = 1:M gives
 # E_{pq}(s) = Σ_{j=1}^M (τ κ / 2) (r_{⊥,j}² + x_j(s)²).
 
-function pair_event_distance(
+@noinline function pair_event_distance(
         U::HarmonicInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
     )
     c_base = 0.5 * s.τ * U.κ * scale
@@ -383,7 +383,7 @@ end
 # For a link with endpoints x_j(s), x_{j+1}(s) on the same side of contact and |x| > a,
 # E_{pq,j}(s) = -ln(1 - exp(-w(s))),  w(s) = (|x_j(s)| - a)(|x_{j+1}(s)| - a) / σ.
 
-function pair_event_distance(
+@noinline function pair_event_distance(
         U::HardRodInteraction, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
     )
     a = U.a
@@ -392,17 +392,17 @@ function pair_event_distance(
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
-        p′, j′ = successor(s, p, j)
-        q′, _ = successor(s, q, j)
-        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
+        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N ⊆ 1:capacity
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
             dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
             # Link relative displacement D = Δa - Δb is invariant under rigid shift of cycle.
             da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
             db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
+            # Read the link against the contact image nearest to it, matching `link_geometry`.
+            dx1_min = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
         end
         D = da - db
-        # Read the link against the contact image nearest to it, matching `link_geometry`.
-        dx1_min = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
         if abs(dx0) <= abs(dx1_min)
             x0 = dx0
             x1 = dx0 + D
@@ -622,7 +622,7 @@ end
     return !(x_a >= 0.0 && x_b <= h_min)
 end
 
-function pair_event_distance(
+@noinline function pair_event_distance(
         U::PrimitivePairInteraction{AzizPotential}, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple{Float64, Float64},
     )
@@ -673,7 +673,7 @@ end
 # Four-point cubic Lagrange stencil weights AND their exact derivatives w.r.t. grid coordinate y.
 @inline function cubic_stencil_and_deriv(x::Float64, n::Int)
     xc = clamp(x, 0.0, Float64(n - 1))
-    s = clamp(floor(Int, xc) - 1, 0, n - 4)
+    s = clamped_floor(xc, 1, n - 3) - 1
     y = xc - s
     w = (
         -(y - 1) * (y - 2) * (y - 3) / 6,
@@ -811,16 +811,16 @@ end
     g = U.grid
     nr = size(table, 2)
     inv_dr = inv(g.Δr)
-    i_lo = clamp(floor(Int, (r_lo - g.a) * inv_dr) - 1, 0, nr - 4) + 1
-    i_hi = clamp(floor(Int, (r_hi - g.a) * inv_dr) - 1, 0, nr - 4) + 4
-    j_lo = clamp(floor(Int, (r′_lo - g.a) * inv_dr) - 1, 0, nr - 4) + 1
-    j_hi = clamp(floor(Int, (r′_hi - g.a) * inv_dr) - 1, 0, nr - 4) + 4
+    i_lo = clamped_floor((r_lo - g.a) * inv_dr, 1, nr - 3)
+    i_hi = clamped_floor((r_hi - g.a) * inv_dr, 1, nr - 3) + 3
+    j_lo = clamped_floor((r′_lo - g.a) * inv_dr, 1, nr - 3)
+    j_hi = clamped_floor((r′_hi - g.a) * inv_dr, 1, nr - 3) + 3
     if U.dim == 1
         k_lo, k_hi = 1, size(table, 1)
     else
         nη = size(table, 1)
-        k_lo = clamp(floor(Int, η_lo * (nη - 1)) - 1, 0, nη - 4) + 1
-        k_hi = clamp(floor(Int, η_hi * (nη - 1)) - 1, 0, nη - 4) + 4
+        k_lo = clamped_floor(η_lo * (nη - 1), 1, nη - 3)
+        k_hi = clamped_floor(η_hi * (nη - 1), 1, nη - 3) + 3
     end
     di_min, di_max = Inf, -Inf
     dj_min, dj_max = Inf, -Inf
@@ -1137,8 +1137,9 @@ end
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
-        p′, j′ = successor(s, p, j)
-        q′, _ = successor(s, q, j)
+        # bounds: p, q ∈ 1:N ⊆ 1:capacity, j ∈ 1:M
+        p′, j′ = @inbounds successor(s, p, j)
+        q′, _ = @inbounds successor(s, q, j)
         x0_min, rperp0_2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         x1_min, rperp1_2 = ray_coords(s.r, j′, p′, q′, α, dir, L, invL, s.dim)
         # Hard-core exclusion applies to each bead independently, even when the other end of the
@@ -1279,10 +1280,10 @@ end
     Rtab = U.R
     ngrid = size(Rtab, 1)
     inv_dr = inv(g.Δr)
-    i_lo = clamp(floor(Int, (r_lo - g.a) * inv_dr) + 1, 1, ngrid - 1)
-    i_hi = clamp(floor(Int, (r_hi - g.a) * inv_dr) + 1, 1, ngrid - 1)
-    j_lo = clamp(floor(Int, (r′_lo - g.a) * inv_dr) + 1, 1, ngrid - 1)
-    j_hi = clamp(floor(Int, (r′_hi - g.a) * inv_dr) + 1, 1, ngrid - 1)
+    i_lo = clamped_floor((r_lo - g.a) * inv_dr, 0, ngrid - 2) + 1
+    i_hi = clamped_floor((r_hi - g.a) * inv_dr, 0, ngrid - 2) + 1
+    j_lo = clamped_floor((r′_lo - g.a) * inv_dr, 0, ngrid - 2) + 1
+    j_hi = clamped_floor((r′_hi - g.a) * inv_dr, 0, ngrid - 2) + 1
     max_dR_dr = 0.0
     max_dR_dr′ = 0.0
     max_absR = 0.0
@@ -1313,7 +1314,8 @@ end
     gap_approach = min(x < 0.0 ? gap_r : Inf, x′ < 0.0 ? gap_r′ : Inf)
     gap_approach <= 1.0e-13 && return 0.0, Inf
     # Current denominator 1 + R*G
-    Rval = interpolate_table(U.R, table_cell(U, r, r′))
+    # bounds: table_cell clamps i, j to 1:(size(U.R, 1) - 1) on square U.R
+    Rval = @inbounds interpolate_table(U.R, table_cell(U, r, r′))
     G = exp(-((r + r′)^2 - dd) / (4 * g.σ))
     denom = 1.0 + Rval * G
     if denom <= 1.0e-13
@@ -1408,7 +1410,7 @@ end
     return 0.5 * (a + b)
 end
 
-function pair_event_distance(
+@noinline function pair_event_distance(
         U::LiebLinigerInteraction, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
     )
@@ -1418,9 +1420,9 @@ function pair_event_distance(
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
-        p′, j′ = successor(s, p, j)
-        q′, _ = successor(s, q, j)
-        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
+        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N ⊆ 1:capacity
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
             dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
             da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
             db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
@@ -1503,7 +1505,7 @@ end
     return 0.5 * (a + b)
 end
 
-function inverse_square_1d_event_distance(
+@noinline function inverse_square_1d_event_distance(
         U::InverseSquarePropagator, s::System, p::Int, q::Int,
         dir::Float64, s_max::Float64, k::EventKey, scale::Float64,
     )
@@ -1513,9 +1515,9 @@ function inverse_square_1d_event_distance(
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
-        p′, j′ = successor(s, p, j)
-        q′, _ = successor(s, q, j)
-        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
+        @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N ⊆ 1:capacity
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
             dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
             da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
             db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
@@ -1856,8 +1858,9 @@ end
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
-        p′, j′ = successor(s, p, j)
-        q′, _ = successor(s, q, j)
+        # bounds: p, q ∈ 1:N ⊆ 1:capacity, j ∈ 1:M
+        p′, j′ = @inbounds successor(s, p, j)
+        q′, _ = @inbounds successor(s, q, j)
         rperp0_2, rperp1_2 = 0.0, 0.0
         far0_perp2, far1_perp2 = 0.0, 0.0
         x0, x1, D_α, dd = 0.0, 0.0, 0.0, 0.0
@@ -2203,7 +2206,7 @@ end
     return Inf, ΔE
 end
 
-function pair_event_distance(
+@noinline function pair_event_distance(
         U::PrimitivePairInteraction{<:TabulatedPairPotential}, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::Tuple{Float64, Float64},
     )
@@ -2249,13 +2252,11 @@ end
 #    - EwaldCoulomb real space: strictly decreasing erfc(αR)/R => exact entry jump + monotone inversion;
 #    - EwaldDipolar real space: exact hard-core collision + entry/exit jumps + rigorous local-bound thinning.
 
-@inline function ewald_recip_deriv(
-        kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64},
-        dx::Float64, dy::Float64, dz::Float64, α::Int,
-    )
+@inline function ewald_recip_deriv(U, dx::Float64, dy::Float64, dz::Float64, α::Int)
+    kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
     g = 0.0
-    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
-    @inbounds for m in shared_axis(wk, kx, ky, kz)
+    # bounds: EwaldCoulomb and EwaldDipolar build kx, ky, kz, wk with identical axes
+    @inbounds for m in eachindex(wk)
         kxm, kym, kzm = kx[m], ky[m], kz[m]
         kα = α == 1 ? kxm : (α == 2 ? kym : kzm)
         kα == 0.0 && continue
@@ -2266,8 +2267,7 @@ end
 
 # Constant-bound Lewis-Shedler thinning for the reciprocal-space Ewald sum on [0, s_hor].
 @inline function ewald_recip_event(
-        kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64},
-        dx0::Float64, dy0::Float64, dz0::Float64, α::Int, dir::Float64, s_hor::Float64,
+        U, dx0::Float64, dy0::Float64, dz0::Float64, α::Int, dir::Float64, s_hor::Float64,
         τ_scale::Float64, Kmax::Float64, st::SplitMixStream,
     )
     M_rate = (1.0 + 1.0e-12) * τ_scale * Kmax
@@ -2282,7 +2282,7 @@ end
         dx = α == 1 ? dx0 + dt : dx0
         dy = α == 2 ? dy0 + dt : dy0
         dz = α == 3 ? dz0 + dt : dz0
-        λ_true = τ_scale * dir * ewald_recip_deriv(kx, ky, kz, wk, dx, dy, dz, α)
+        λ_true = τ_scale * dir * ewald_recip_deriv(U, dx, dy, dz, α)
         u, st = draw_uniform(st)
         if λ_true > 0.0 && u * M_rate < λ_true
             return t
@@ -2328,7 +2328,7 @@ end
     return 0.5 * (a + b)
 end
 
-function pair_event_distance(
+@noinline function pair_event_distance(
         U::EwaldCoulomb, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::NTuple{5, Float64},
     )
@@ -2352,7 +2352,7 @@ function pair_event_distance(
 
         # 1. Reciprocal-space factor (stream index 0)
         s_rec = ewald_recip_event(
-            U.kx, U.ky, U.kz, U.wk, dx0, dy0, dz0, α, dir, s_best, τ_scale, Kmax,
+            U, dx0, dy0, dz0, α, dir, s_best, τ_scale, Kmax,
             SplitMixStream(splitmix_draw(bead_seed, 0), UInt64(0)),
         )
         s_rec < s_best && (s_best = s_rec)
@@ -2536,7 +2536,7 @@ end
     return Inf
 end
 
-function pair_event_distance(
+@noinline function pair_event_distance(
         U::EwaldDipolar, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::NTuple{4, Float64},
     )
@@ -2573,7 +2573,7 @@ function pair_event_distance(
 
         # 1. Reciprocal-space factor (stream index 0)
         s_rec = ewald_recip_event(
-            U.kx, U.ky, U.kz, U.wk, dx0, dy0, dz0, α, dir, s_best, τ_scale, Kmax,
+            U, dx0, dy0, dz0, α, dir, s_best, τ_scale, Kmax,
             SplitMixStream(splitmix_draw(bead_seed, 0), UInt64(0)),
         )
         s_rec < s_best && (s_best = s_rec)
@@ -2643,7 +2643,7 @@ end
 external_event_distance(::NoPotential, ::System, ::Int, ::Int, ::Float64, ::Float64, ::EventKey, ::Tuple{Float64, Float64}) = Inf
 
 # 1. HarmonicTrap: E_j(s) = (τ c_j k / 2) (r_{⊥,j}² + x_j(s)²), exact quadratic inversion per bead.
-function external_event_distance(
+@noinline function external_event_distance(
         V::HarmonicTrap, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Tuple{Float64, Float64},
     )
     c_base = 0.5 * s.τ * V.k
@@ -2706,7 +2706,7 @@ end
 end
 
 # 2. OpticalLattice: exact constant-bound Lewis-Shedler thinning per bead.
-function external_event_distance(
+@noinline function external_event_distance(
         V::OpticalLattice, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ctx::Tuple{Float64, Float64},
     )
     M_base = s.τ * (α == 1 ? ctx[1] : ctx[2])
@@ -2766,7 +2766,7 @@ end
 
 # 3. StandingWaves: V(x) = Σ_k V_k cos²(G_k·x) = Σ_k (V_k/2)(1 + cos(2 G_k·x)), exact closed-form
 #    inversion per bead and wave factor.
-function external_event_distance(
+@noinline function external_event_distance(
         V::StandingWaves, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Tuple{Float64, Float64},
     )
     nwaves = length(V.amplitudes)
@@ -2916,13 +2916,12 @@ end
     α == 1 ? ext_fctx[7] : (α == 2 ? ext_fctx[8] : ext_fctx[9])
 
 # Per-move pair force context: reciprocal Hessian (K2x..z) and third-derivative (K3x..z) column 2-norm bounds.
-@inline function ewald_k23max(
-        kx::AbstractVector{Float64}, ky::AbstractVector{Float64}, kz::AbstractVector{Float64}, wk::AbstractVector{Float64},
-    )
+@inline function ewald_k23max(U)
+    kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
     K2x, K2y, K2z = 0.0, 0.0, 0.0
     K3x, K3y, K3z = 0.0, 0.0, 0.0
-    # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
-    @inbounds for m in shared_axis(wk, kx, ky, kz)
+    # bounds: EwaldCoulomb and EwaldDipolar build kx, ky, kz, wk with identical axes
+    @inbounds for m in eachindex(wk)
         wm = abs(wk[m])
         kxm, kym, kzm = abs(kx[m]), abs(ky[m]), abs(kz[m])
         kn = norm3(kxm, kym, kzm)
@@ -2937,8 +2936,8 @@ end
 end
 
 @inline pair_force_context(::AbstractInteraction) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-@inline pair_force_context(U::EwaldCoulomb) = ewald_k23max(U.kx, U.ky, U.kz, U.wk)
-@inline pair_force_context(U::EwaldDipolar) = ewald_k23max(U.kx, U.ky, U.kz, U.wk)
+@inline pair_force_context(U::EwaldCoulomb) = ewald_k23max(U)
+@inline pair_force_context(U::EwaldDipolar) = ewald_k23max(U)
 @inline pair_force_context(U::ScaledInteraction) = pair_force_context(U.interaction)
 @inline pair_force_context(S::InteractionSum) = map(pair_force_context, S.terms)
 
@@ -3996,7 +3995,7 @@ end
 # E_{force,p,j}(s) = d_j τ³ λ |∇V(r_{p,j}(s))|² for particle p.
 @inline uncoupled_force_event(::NoPotential, ::System, ::Int, ::Int, ::Float64, ::Float64, ::EventKey, ::Any) = Inf
 
-function uncoupled_force_event(
+@noinline function uncoupled_force_event(
         V::HarmonicTrap, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Any,
     )
     c_base = s.τ * s.τ * s.τ * s.λ * V.k * V.k
@@ -4031,7 +4030,7 @@ function uncoupled_force_event(
     return s_best
 end
 
-@inline function uncoupled_periodic_force_event(
+@noinline function uncoupled_periodic_force_event(
         V, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, force_ctx,
     )
     ext_fctx = first(force_ctx)
@@ -4373,23 +4372,25 @@ end
 
 function ec_zero_old_pairs!(s::System, p::Int)
     if pruned(s)
-        mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
-        return clear_particle_pairs!(s, p, view(s.work.near, 1:s.work.nnear[]))
+        # bounds: p ∈ 1:N ⊆ 1:capacity, s.work.nnear[] ≤ capacity
+        @inbounds mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
+        return @inbounds clear_particle_pairs!(s, p, view(s.work.near, 1:s.work.nnear[]))
     end
     return clear_particle_pairs!(s, p, 1:nparticles(s))
 end
 
 function ec_fill_new_pairs!(s::System, p::Int)
     if pruned(s)
-        mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
-        return refresh_particle_pairs!(s, p, view(s.work.near, 1:s.work.nnear[]))
+        # bounds: p ∈ 1:N ⊆ 1:capacity, s.work.nnear[] ≤ capacity
+        @inbounds mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
+        return @inbounds refresh_particle_pairs!(s, p, view(s.work.near, 1:s.work.nnear[]))
     end
     return refresh_particle_pairs!(s, p, 1:nparticles(s))
 end
 
 # Rigidly advance the active cycle w.cycle[1:ncycle] by `delta = dir * s_step` along axis `α`,
 # maintaining `s.r`, `s.radius`, `s.cells`, and `s.pairs`.
-function ec_advance_cycle!(s::System, ncycle::Int, α::Int, delta::Float64)
+@noinline function ec_advance_cycle!(s::System, ncycle::Int, α::Int, delta::Float64)
     delta == 0.0 && return nothing
     w = s.work
     cached = pair_cached(s)
@@ -4410,7 +4411,7 @@ end
 # ---------------------------------------------------------------------------------------------
 # Main attempt! entry point
 
-function attempt!(move::EventChainDisplace, s::System, ::Solo)
+@noinline function attempt!(move::EventChainDisplace, s::System, ::Solo)
     sector(s) == Sector.Z || return false
     N = nparticles(s)
     N >= 1 || return false

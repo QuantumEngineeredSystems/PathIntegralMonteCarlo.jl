@@ -1342,16 +1342,16 @@ end
     ngrid = size(U.R, 1)
     x = (r1 - U.grid.a) / U.grid.Δr + 1
     y = (r2 - U.grid.a) / U.grid.Δr + 1
-    i = clamp(floor(Int, x), 1, ngrid - 1)
-    j = clamp(floor(Int, y), 1, ngrid - 1)
+    i = clamped_floor(x, 1, ngrid - 1)
+    j = clamped_floor(y, 1, ngrid - 1)
     return i, j, x - i, y - j
 end
 
 # Bilinear interpolation of `table` in a cell from `table_cell`.
-@inline function interpolate_table(table::AbstractMatrix{Float64}, (i, j, fx, fy)::Tuple{Int, Int, Float64, Float64})
-    checkbounds(table, i, j)
-    checkbounds(table, i + 1, j + 1)
-    # bounds: the two corners checked above span the cell
+Base.@propagate_inbounds @inline function interpolate_table(table::AbstractMatrix{Float64}, (i, j, fx, fy)::Tuple{Int, Int, Float64, Float64})
+    @boundscheck checkbounds(table, i, j)
+    @boundscheck checkbounds(table, i + 1, j + 1)
+    # bounds: the two corners checked above (or guaranteed by table_cell on U.R) span the cell
     @inbounds return (1 - fx) * (1 - fy) * table[i, j] + fx * (1 - fy) * table[i + 1, j] +
         (1 - fx) * fy * table[i, j + 1] + fx * fy * table[i + 1, j + 1]
 end
@@ -1362,7 +1362,8 @@ function pair_action(U::ContactPropagator, rr, rr′, dd, τ, λ)
     r, r′ = sqrt(rr), sqrt(rr′)
     σ = U.grid.σ
     # T/ρ₀ = R exp(-((r + r′)² - dd)/(4σ)); the exponent is ≤ 0 because dd ≤ (r + r′)²
-    ratio = interpolate_table(U.R, table_cell(U, r, r′)) * exp(-((r + r′)^2 - dd) / (4σ))
+    # bounds: table_cell clamps i, j to 1:(size(U.R, 1) - 1) on square U.R
+    ratio = @inbounds(interpolate_table(U.R, table_cell(U, r, r′))) * exp(-((r + r′)^2 - dd) / (4σ))
     return ratio > -1 ? log1p(ratio) : -Inf
 end
 
