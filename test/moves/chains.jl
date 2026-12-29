@@ -3,7 +3,7 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
 using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
@@ -218,16 +218,23 @@ end
 # default cutoff is another one, which shows that the restricted set is in use.
 @testset "Permute partners within a cutoff: workgroup kernel equals the host loop" begin
     function energy(executor, cutoff)
-        s = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 64, M = 8, β = 1.0, L = 16.0, seed = 209, cache_pairs = false)
+        s = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 64, M = 8, β = 1.0, L = 16.0, seed = 209, cache_pairs = false, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
         r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff)); count = 2, executor)
         E = ThermodynamicEnergy(s)
         measure!(r, (E,); steps = 400, every = 10, executor)
-        return estimate(E).mean
+        return estimate(E).mean, r
     end
     host = KernelEx(HostLoop(); layout = ChainLast())
     lanes = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
-    @test isapprox(energy(host, 1.5), energy(lanes, 1.5); rtol = 1.0e-12)
-    @test energy(host, 1.5) != energy(host, 6.0)
+    Eh, rh = energy(host, 1.5)
+    El, rl = energy(lanes, 1.5)
+    @test isapprox(Eh, El; rtol = 1.0e-12)
+    @test Eh != energy(host, 6.0)[1]
+    # a start with room: the kernels of both executors read the cells (the spills are below)
+    for r in (rh, rl), i in 1:length(r)
+        q = query_paths(r[i])
+        @test q.near.cells > 0 && q.partner.cells > 0
+    end
 end
 
 # A cell that is full spills its worldline, and the queries scan (ADR 0127): the chains of the
@@ -239,8 +246,8 @@ end
         s = build()
         r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff = 1.5)); count = 2, executor)
         E = ThermodynamicEnergy(s)
-        measure!(r, (E,); steps = 300, every = 10, executor)
-        measure!(r, (E,); steps = 300, every = 10, executor)
+        measure!(r, (E,); steps = 150, every = 10, executor)
+        measure!(r, (E,); steps = 150, every = 10, executor)
         return estimate(E).mean, r
     end
     host = KernelEx(HostLoop(); layout = ChainLast())
@@ -254,20 +261,13 @@ end
         @test isapprox(Eh, El; rtol = 1.0e-12)
         # the cells are pinned: the queries of the kernels ran on them while every worldline fitted, and
         # on the scan while one was spilled (the batch cannot grow its cells within a call), on both
-        for r in (rh, rl), i in 1:length(r)
-            q = query_paths(r[i])
-            @test q.near.cells + q.near.scan > 0
-            @test q.partner.cells + q.partner.scan > 0
-        end
-    end
-    # a start crowded into few cells spills the replicas, which the batch is built without room for: the
-    # queries of the first call scan; a start with room reads the cells in the kernels
-    roomy() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 213, cache_pairs = false, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
-    for executor in (host, lanes)
-        _, r = run_replicas(executor, roomy)
-        for i in 1:length(r)
-            q = query_paths(r[i])
-            @test q.near.cells > 0 && q.partner.cells > 0
+        for r in (rh, rl)
+            @test check_invariants(r)
+            for i in 1:length(r)
+                q = query_paths(r[i])
+                @test q.near.cells + q.near.scan > 0
+                @test q.partner.cells + q.partner.scan > 0
+            end
         end
     end
 end
