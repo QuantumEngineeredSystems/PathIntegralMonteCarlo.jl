@@ -56,9 +56,10 @@ end
     # sampled every ten steps, so that the stopping rule below has its samples whatever the
     # sampling interval of a workload of this size
     @test (@test_noalloc measure!(s, moves, measurements; steps = 100, every = 10); true)
-    # the stopping rule with a closure over its condition, read between chunks
+    # the stopping rule with a closure over its condition, read between chunks; a worm that
+    # stays open through a chunk leaves fewer than the two samples an estimate needs
     target = 1.0e-3
-    done = observables -> estimate(first(observables)).error < target
+    done = observables -> sample_count(first(observables)) >= 2 && estimate(first(observables)).error < target
     @test (@test_noalloc measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10); true)
     @test (@test_noalloc thermalise!(s, moves; steps = 100); true)
 end

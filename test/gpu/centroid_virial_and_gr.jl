@@ -74,12 +74,13 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     thermalise!(r_he_h; steps = 400, executor = host_ex)
     thermalise!(r_he_1; steps = 400, executor = ka1_ex)
     thermalise!(r_he_w; steps = 400, executor = ka4_ex)
+    # 800 steps: the worm of this chain is open for most attempts, and the energies need closed samples
     o_he_h = (ThermodynamicEnergy(s_he_h), CentroidVirialEnergy(s_he_h))
     o_he_1 = (ThermodynamicEnergy(s_he_1), CentroidVirialEnergy(s_he_1))
     o_he_w = (ThermodynamicEnergy(s_he_w), CentroidVirialEnergy(s_he_w))
-    measure!(r_he_h, o_he_h; steps = 200, every = 10, executor = host_ex)
-    measure!(r_he_1, o_he_1; steps = 200, every = 10, executor = ka1_ex)
-    measure!(r_he_w, o_he_w; steps = 200, every = 10, executor = ka4_ex)
+    measure!(r_he_h, o_he_h; steps = 800, every = 10, executor = host_ex)
+    measure!(r_he_1, o_he_1; steps = 800, every = 10, executor = ka1_ex)
+    measure!(r_he_w, o_he_w; steps = 800, every = 10, executor = ka4_ex)
     @test isapprox(estimate(o_he_h[1]).mean, estimate(o_he_w[1]).mean; rtol = 1.0e-12)
     @test isapprox(estimate(o_he_h[2]).mean, estimate(o_he_1[2]).mean; rtol = 1.0e-12)
     @test isapprox(estimate(o_he_h[2]).mean, estimate(o_he_w[2]).mean; rtol = 1.0e-12)
@@ -104,9 +105,11 @@ end
     ka32_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 32)
 
     # 1. 2D ContactInteraction + active CellList (Canonical and GrandCanonical worm)
+    # the grand canonical case measures 600 steps: the worm is open for most attempts, and a
+    # histogram of one or two closed samples has no error to compare
     for (ens, make_moves, nbins, therm_steps, meas_steps) in (
             (Canonical(), s -> (Displace(0.8), Reshape(4), Permute(4)), 60, 100, 80),
-            (GrandCanonical(0.5; capacity = 24), s -> worm_moves(s), 40, 60, 60),
+            (GrandCanonical(0.5; capacity = 24), s -> worm_moves(s), 40, 200, 600),
         )
         s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 205, cache_pairs = false)
         s_1 = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 205, cache_pairs = false)
