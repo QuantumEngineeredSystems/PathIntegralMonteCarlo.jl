@@ -25,7 +25,7 @@ const SETS = (
 
 @testset "$name, Takahashi-Imada with the total force" for (i, (name, moves)) in enumerate(SETS)
     s = System(
-        HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, L, dim = d, action = TakahashiImada(), seed = 90 + i,
+        HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, cell = Box(Periodic(L); dim = d), action = TakahashiImada(), seed = 90 + i,
         ensemble = GrandCanonical(μ; capacity),
     )
     mv = moves()

@@ -57,7 +57,7 @@ end
         )
     L, M, β, k = 8.0, 6, 3.0, 1.0
     U = prepare_interaction(spec, 3, β / M, 0.5, L)
-    build(a, V = spec) = System(HarmonicTrap(k), V; N = 3, M, β, L, dim = 3, action = a, seed = 5, initial_extent = 1.5)
+    build(a, V = spec) = System(HarmonicTrap(k), V; N = 3, M, β, cell = Box(Periodic(L); dim = 3), action = a, seed = 5, initial_extent = 1.5)
     s, p = build(action), build(Primitive(), control)
     @test positions(s) == positions(p)
     E, Ep = ThermodynamicEnergy(s), ThermodynamicEnergy(p)
@@ -102,7 +102,7 @@ const COULOMB_PRIMITIVE = pair_potential_reference(primitive_weights, COULOMB_U,
 
 @testset "$name, two bosons with the Coulomb interaction against the exact finite-M energy" for (a, (name, (action, weights))) in enumerate(ACTIONS)
     β, M, L, spec, U = COULOMB_β, COULOMB_M, COULOMB_L, COULOMB_SPEC, COULOMB_U
-    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action, seed = 20 + a, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, cell = Box(Periodic(L); dim = 3), action, seed = 20 + a, initial_extent = 1.5)
     moves = (Displace(1.0), Reshape(3), Permute(3))
     (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 8_000, steps = 50_000)
     ref = last(COULOMB_REFERENCE[a])
@@ -125,7 +125,7 @@ end
 @testset "$name, tilted dipolar bosons through every move" for (a, (name, (action, _))) in enumerate(ACTIONS)
     β, M, L = 2.0, 4, 8.0
     spec = EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-6)
-    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action, seed = 500 + a, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, cell = Box(Periodic(L); dim = 3), action, seed = 500 + a, initial_extent = 1.5)
     moves = (
         Displace(0.5; weight = 4), MultiTryDisplace(0.5; trials = 3, weight = 2), Reshape(3), Permute(3),
         OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(2),
@@ -143,7 +143,7 @@ end
 @testset "Chin α = 1/2, dipolar bosons: the pair does not collapse" begin
     β, M, L = 2.0, 4, 8.0
     spec = EwaldDipolarInteraction(0.3; tol = 1.0e-6)
-    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, L, dim = 3, action = Chin(; α = 0.5), seed = 41, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), spec; N = 2, M, β, cell = Box(Periodic(L); dim = 3), action = Chin(; α = 0.5), seed = 41, initial_extent = 1.5)
     (E,) = sample!(s, (Displace(0.5), Reshape(3), Permute(3)), (ThermodynamicEnergy(s),); thermalisation = 20_000, steps = 200_000)
     e = estimate(E)
     @info "dipolar Chin" energy = e

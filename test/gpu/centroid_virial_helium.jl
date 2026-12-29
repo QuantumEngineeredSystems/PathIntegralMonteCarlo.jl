@@ -10,9 +10,9 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 
     # 3D bulk He-4: AzizPotential + CutoffMode.ShiftedForce + CellList + worm moves (1t vs 4w)
     U_he = PrimitivePairInteraction(AzizPotential(); rmax = 4.0, cutoff = CutoffMode.ShiftedForce)
-    s_he_h = System(NoPotential(), U_he; N = 12, M = 8, β = 0.5, L = 11.0, dim = 3, λ = 6.0596, seed = 203, cache_pairs = false)
-    s_he_1 = System(NoPotential(), U_he; N = 12, M = 8, β = 0.5, L = 11.0, dim = 3, λ = 6.0596, seed = 203, cache_pairs = false)
-    s_he_w = System(NoPotential(), U_he; N = 12, M = 8, β = 0.5, L = 11.0, dim = 3, λ = 6.0596, seed = 203, cache_pairs = false)
+    s_he_h = System(NoPotential(), U_he; N = 12, M = 8, β = 0.5, cell = Box(Periodic(11.0); dim = 3), λ = 6.0596, seed = 203, cache_pairs = false)
+    s_he_1 = System(NoPotential(), U_he; N = 12, M = 8, β = 0.5, cell = Box(Periodic(11.0); dim = 3), λ = 6.0596, seed = 203, cache_pairs = false)
+    s_he_w = System(NoPotential(), U_he; N = 12, M = 8, β = 0.5, cell = Box(Periodic(11.0); dim = 3), λ = 6.0596, seed = 203, cache_pairs = false)
     m_he() = (Displace(0.4), Reshape(4), OpenClose(4; sector_weight = 3.0), AdvanceRecede(2), Swap(3))
     r_he_h = Replicas(s_he_h, m_he(); count = 4, executor = host_ex)
     r_he_1 = Replicas(s_he_1, m_he(); count = 4, executor = ka1_ex)

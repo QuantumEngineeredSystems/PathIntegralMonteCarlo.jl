@@ -10,7 +10,7 @@ import PathIntegralMonteCarlo: prepare_interaction, pair_event_distance, keyed_e
 
 function horizon_free(U, dim, L, λ; N = 6, M = 4, β = 1.0, smax = 2.5, nsnap = 4, nkeys = 100, seed = 1)
     Up = prepare_interaction(U, dim, β / M, λ)
-    s = System(NoPotential(), Up; N, M, β, L, λ, dim, seed, cache_pairs = false, initial_extent = 1.0)
+    s = System(NoPotential(), Up; N, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = 1.0)
     moves = (Displace(0.5; weight = 4), Reshape(2))
     thermalise!(s, moves; steps = 200)
     rng = Xoshiro(seed)
@@ -56,7 +56,7 @@ end
 @testset "the budgets of two partners are independent" begin
     L, nkeys = 5.0, 4000
     U = HarmonicInteraction(4.0)
-    s = System(NoPotential(), U; N = 3, M = 4, β = 1.0, L, λ = 0.5, dim = 1, seed = 7, initial_extent = 1.0)
+    s = System(NoPotential(), U; N = 3, M = 4, β = 1.0, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed = 7, initial_extent = 1.0)
     moves = (Displace(0.5; weight = 4), Reshape(2))
     thermalise!(s, moves; steps = 200)
     rng = Xoshiro(8)

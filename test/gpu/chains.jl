@@ -6,7 +6,7 @@ using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: ChainFirst, HostLoop, replica_moves
 
 @testset "KernelAbstractions extension matches HostLoop across observables" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 11, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 11, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     host_ex = KernelEx(HostLoop(); layout = ChainFirst())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
@@ -47,7 +47,7 @@ end
     # the shells and the oscillator basis are observed on the host, the cells in a kernel, each from the observer stream
     # of its chain and position: the estimates are the same on both backends for either order, and the chains do not
     # depend on the order. The replicas are thermalised by SerialEx, which leaves their sector weights apart.
-    g = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, L = 12.0, dim = 3, seed = 5, initial_extent = 1.0)
+    g = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 3), seed = 5, initial_extent = 1.0)
     wm = worm_moves(g)
     regions = (
         shells = () -> RegionDensityMatrix(g, wm, [Shell(zeros(3); rmax = 1.0), Shell(zeros(3); rmin = 1.0, rmax = 2.0)]),

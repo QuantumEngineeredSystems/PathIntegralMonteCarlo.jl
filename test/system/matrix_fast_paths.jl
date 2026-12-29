@@ -27,7 +27,7 @@ const SCAN_ONLY = Dict(
 )
 
 function paths_of(I, A; L, N)
-    s = system(I, A, ENSEMBLES[1], "NoPotential"; N, L, cell_path = CellPath.Cells, seed = 3)
+    s = system(I, A, ENSEMBLES[1], "NoPotential"; N, cell = Box(Periodic(L); dim = I.dim), cell_path = CellPath.Cells, seed = 3)
     moves = (Displace(0.5), Permute(3))
     thermalise!(s, moves; steps = 40)
     reset_query_paths!(s)
@@ -56,7 +56,7 @@ end
             # first action the package builds it under (the coreless dipoles refuse `Primitive`, a row of `DECLARED_MOVES`)
             row = SCAN_ONLY[I.name]
             A = first(A for A in ACTIONS if declared_row(DECLARED_MOVES, (I.name, "NoPotential", A.name, ENSEMBLES[1].name, "*")) === nothing)
-            s = system(I, A, ENSEMBLES[1], "NoPotential"; N = 6, L = I.L, cell_path = CellPath.Cells, seed = 3)
+            s = system(I, A, ENSEMBLES[1], "NoPotential"; N = 6, cell = Box(Periodic(I.L); dim = I.dim), cell_path = CellPath.Cells, seed = 3)
             @test !cells_ready(s)
             @test row.kind == :physical || row.issue > 0
         end

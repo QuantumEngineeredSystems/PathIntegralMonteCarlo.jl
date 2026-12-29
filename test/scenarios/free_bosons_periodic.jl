@@ -14,7 +14,7 @@ normalize_weights(w) = w ./ sum(w)
 @testset "Free bosons in a periodic box, $name moves" for (name, build, seed) in
     (("explicit", explicit_moves, 33), ("canonical", canonical_moves, 35), ("worm", worm_moves, 36))
     N, M, β, L, λ = 4, 16, 1.0, 4.0, 0.5
-    s = System(NoPotential(); N, M, β, L, λ, seed)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
     E, C, W, F = sample!(
         s, build(s), (ThermodynamicEnergy(s), PermutationCycles(s), WindingNumber(s; wmax = 4), WindingSuperfluidFraction(s));
         thermalisation = 50_000, steps = 1_500_000,
@@ -40,7 +40,7 @@ end
 # reach. Without winding the energy would be the equipartition value d/2β.
 @testset "One free particle on a short ring winds around it" begin
     M, β, L, λ = 16, 1.0, 2.0, 0.5
-    s = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed = 34)
+    s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 34)
     E, W, F = sample!(
         s, (Displace(0.5), Reshape(12)), (ThermodynamicEnergy(s), WindingNumber(s; wmax = 3), WindingSuperfluidFraction(s));
         steps = 1_000_000,
@@ -82,7 +82,7 @@ worm_exchange(s) = (OpenClose(2; sector_weight = 0.3), AdvanceRecede(2), Swap(2)
         ("three bosons, worm moves", 3, 2, worm_moves, 46),
     )
     M, β, L, λ = 4, 1.0, 2.0, 0.5
-    s = System(NoPotential(); N, M, β, L, λ, dim, seed)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim), λ, seed)
     E, C, W, F = sample!(
         s, build(s), (ThermodynamicEnergy(s), PermutationCycles(s), WindingNumber(s; wmax = 3), WindingSuperfluidFraction(s));
         steps = 1_500_000,
@@ -113,7 +113,7 @@ end
     W², _ = free_boson_winding(β, L, λ, dim, N)
     fraction = L^2 * W² / (2 * dim * λ * β * N)
     rows = replicas(1:32) do seed
-        s = System(NoPotential(); N, M, β, L, λ, dim, seed)
+        s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim), λ, seed)
         (f,) = sample!(s, canonical_moves(s), (WindingSuperfluidFraction(s, Cells(nbins)),); thermalisation = 10_000, steps = 200_000)
         distribution(f).mean
     end

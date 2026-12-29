@@ -57,7 +57,7 @@ const β, M = 1.0, 12
 # tabulated once for the time step and kinetic scale of every chain below
 const contact = prepare_interaction(ContactInteraction(1.0; rmax = 3.0, ngrid = 60), 2, β / M, 0.5)
 trap(N, interaction) = seed ->
-(HarmonicTrap(1.0), System(HarmonicTrap(1.0), interaction; N, M, β, L = 200.0, seed))
+(HarmonicTrap(1.0), System(HarmonicTrap(1.0), interaction; N, M, β, cell = Box(Periodic(200.0); dim = 2), seed))
 
 # The steps keep a relative bias of 5.5 % on one slice, the excess of the links at bead 1 in the
 # last test, at 8 errors or more in every quantity.
@@ -85,7 +85,7 @@ end
 # confined to one slice. The correct update must pass and the wrong one must be found, at 10
 # errors.
 function kicked_links(seed, variance_factor; steps = 800, M = 16, λ = 0.5, β = 1.0)
-    s = System(NoPotential(); N = 1, M, β, L = 1.0e4, λ, seed, initial_extent = 1.0)
+    s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(1.0e4); dim = 2), λ, seed, initial_extent = 1.0)
     x, moves, rng = parent(positions(s)), (Reshape(4),), Xoshiro(seed)
     o = SliceSums(NoPotential(), s)
     thermalise!(s, moves; steps = 2_000)

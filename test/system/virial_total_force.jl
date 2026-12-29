@@ -23,7 +23,7 @@ PathIntegralMonteCarlo.pair_virial(U::Quartic, rr) = 3U.a * rr^2 / 4   # U + r U
 @testset "Virial energy, force term with a quartic pair potential, dim = $dim" for dim in 1:3
     a, N, M, β, λ = 0.6, 3, 6, 2.0, 0.5
     τ = β / M
-    build(action) = System(HarmonicTrap(1.0), Quartic(a); N, M, β, L = 60.0, dim, seed = 3, initial_extent = 2.0, action)
+    build(action) = System(HarmonicTrap(1.0), Quartic(a); N, M, β, cell = Box(Periodic(60.0); dim), seed = 3, initial_extent = 2.0, action)
     s, p = build(TakahashiImada()), build(Primitive())
     x = copy(positions(s))
     @test x == positions(p)   # the start draws no weight

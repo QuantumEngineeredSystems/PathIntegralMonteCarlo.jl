@@ -29,19 +29,19 @@ PathIntegralMonteCarlo.batched(o::ParticleCount, layout::ChainLayout, R::Int) = 
 PathIntegralMonteCarlo.chain_observable(o::ParticleCount, layout::ChainLayout, c::Int) = ParticleCount(PathIntegralMonteCarlo.chain_view(o.acc, layout, c))
 
 function trap_N1_M10(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L = 16.0, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     return s, (Displace(1.0), Reshape(5)), (ThermodynamicEnergy(s), VirialEnergy(s), Density(s; nbins = 32))
 end
 
 function pair_N2_M10(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), SpecificHeat(s))
 end
 
 function lattice_N16_M100(; seed::Integer = 1234)
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    s = System(V; N = 16, M = 100, β = 4.0, L = 8.0, seed)
+    s = System(V; N = 16, M = 100, β = 4.0, cell = Box(Periodic(8.0); dim = 2), seed)
     return s, (Displace(0.5), Reshape(10), Permute(10)), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 32), PermutationCycles(s), WindingSuperfluidFraction(s), WindingSuperfluidFraction(s, Cells(32)),
         )
@@ -50,7 +50,7 @@ end
 function contact_N8_M20(; seed::Integer = 1234)
     β, M, λ = 2.0, 20, 0.5
     U = ContactInteraction(1.0; rmax = 3.0, ngrid = 32)
-    s = System(HarmonicTrap(1.0), U; N = 8, M, β, L = 16.0, λ, seed, initial_extent = 3.0)
+    s = System(HarmonicTrap(1.0), U; N = 8, M, β, cell = Box(Periodic(16.0); dim = 2), λ, seed, initial_extent = 3.0)
     return s, (Displace(1.0), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), SpecificHeat(s),
@@ -62,12 +62,12 @@ end
 # sum at its first impossible link.
 function hardcore_N16_M20(; seed::Integer = 1234)
     U = ContactInteraction(2.8; rmax = 2.0, ngrid = 32)
-    s = System(HarmonicTrap(1.0), U; N = 16, M = 20, β = 2.0, L = 16.0, λ = 0.5, seed, initial_extent = 3.0)
+    s = System(HarmonicTrap(1.0), U; N = 16, M = 20, β = 2.0, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed, initial_extent = 3.0)
     return s, (Displace(1.0), Reshape(5), Permute(5)), (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
 
 function free_N4_M16(; seed::Integer = 1234)
-    s = System(NoPotential(); N = 4, M = 16, β = 1.0, L = 4.0, seed)
+    s = System(NoPotential(); N = 4, M = 16, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 16), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
             DensityITCF(s; nmax = 2), DensityITCF(s, MomentumGrid(); nmax = 2), StructureFactor(s), Pressure(s), SpecificHeat(s),
@@ -79,12 +79,12 @@ end
 # evaluated, so the energy, the centroid virial (full cycle and windowed), the winding and the superfluid fraction take their image
 # branches at run time.
 function images_N3_M4(; seed::Integer = 1234)
-    s = System(NoPotential(); N = 3, M = 4, β = 0.5, L = 2.0, dim = 2, seed)
+    s = System(NoPotential(); N = 3, M = 4, β = 0.5, cell = Box(Periodic(2.0); dim = 2), seed)
     return s, (Displace(0.5), Reshape(3), Permute(2)), (ThermodynamicEnergy(s), CentroidVirialEnergy(s), CentroidVirialEnergy(s; window = 2), PermutationCycles(s), WindingNumber(s; wmax = 3), WindingSuperfluidFraction(s), Pressure(s), SpecificHeat(s))
 end
 
 function worm_N4_M16(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 16, β = 2.0, L = 16.0, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 16, β = 2.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), OpenClose(8; sector_weight = 0.03), AdvanceRecede(4), Swap(6))
     return s, moves, (
             ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves),
@@ -97,7 +97,7 @@ end
 # condensate fraction, the Green's function at non-zero momenta on shells and on the grid,
 # and the density matrix on a grid of cells included.
 function worm_free_N4_M8(; seed::Integer = 1234)
-    s = System(NoPotential(); N = 4, M = 8, β = 0.5, L = 3.0, dim = 2, seed)
+    s = System(NoPotential(); N = 4, M = 8, β = 0.5, cell = Box(Periodic(3.0); dim = 2), seed)
     moves = (Displace(1.0), Reshape(4), OpenClose(7; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
             ThermodynamicEnergy(s), PermutationCycles(s), GreensFunction(s, moves; nmax = 2), GreensFunction(s, moves, MomentumGrid(); nmax = 2),
@@ -107,7 +107,7 @@ function worm_free_N4_M8(; seed::Integer = 1234)
 end
 
 function oscillator_N1_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 3.0, dim = 3, seed)
+    s = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 3), seed)
     moves = (Displace(0.5), Reshape(3), OpenClose(7; sector_weight = 0.3), AdvanceRecede(2), Swap(2))
     return s, moves, (ThermodynamicEnergy(s), RegionDensityMatrix(s, moves, OscillatorBasis(; length = 1.0, nmax = 1)))
 end
@@ -115,7 +115,7 @@ end
 # Worm moves on a hard-core gas with a finite range: open links next to pruned pairs.
 function worm_contact_N4_M12(; seed::Integer = 1234)
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
-    s = System(HarmonicTrap(1.0), U; N = 4, M = 12, β = 1.5, L = 16.0, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 12, β = 1.5, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), OpenClose(6; sector_weight = 0.03), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
@@ -123,7 +123,7 @@ end
 # The setup a user writes first: a time step instead of a bead count, the default start and
 # the default move set.
 function defaults_N3_M12(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, β = 1.5, τ = 0.125, L = 16.0, seed)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, β = 1.5, τ = 0.125, cell = Box(Periodic(16.0); dim = 2), seed)
     return s, canonical_moves(s), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s))
 end
 
@@ -132,7 +132,7 @@ end
 # shifted beads.
 function takahashi_lattice_N16_M25(; seed::Integer = 1234)
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    s = System(V; N = 16, M = 25, β = 4.0, L = 8.0, action = TakahashiImada(), seed)
+    s = System(V; N = 16, M = 25, β = 4.0, cell = Box(Periodic(8.0); dim = 2), action = TakahashiImada(), seed)
     moves = (Displace(0.5), Reshape(5), Permute(5))
     return s, moves, (ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 32), PermutationCycles(s), WindingSuperfluidFraction(s, Cells(32)))
 end
@@ -144,7 +144,7 @@ end
 # at the range of the contact table.
 function ring_lattice_N20_M40(; seed::Integer = 1234)
     U = ContactInteraction(2.0; rmax = 1.0, ngrid = 64)
-    s = System(OpticalLattice(-4.0, lattice_angles(25)), U; N = 20, M = 40, β = 5.0, L = 15.0, λ = 1 / π^2, action = TakahashiImada(), seed)
+    s = System(OpticalLattice(-4.0, lattice_angles(25)), U; N = 20, M = 40, β = 5.0, cell = Box(Periodic(15.0); dim = 2), λ = 1 / π^2, action = TakahashiImada(), seed)
     return s, worm_moves(s), (ThermodynamicEnergy(s), Density(s; nbins = 32), PermutationCycles(s), WindingSuperfluidFraction(s))
 end
 
@@ -154,7 +154,7 @@ end
 # the Takahashi-Imada action, which evaluates the gradient of the waves.
 function quasicrystal_N4_M8(; seed::Integer = 1234)
     V = StandingWaves([2.5 => [π, 0], 2.5 => [0, π], 2.5 => π * 5 / 7 .* [1, 1], 2.5 => π * 5 / 7 .* [1, -1]])
-    s = System(V; N = 4, M = 8, β = 2.0, L = 7.0, λ = 1 / π^2, action = TakahashiImada(), seed)
+    s = System(V; N = 4, M = 8, β = 2.0, cell = Box(Periodic(7.0); dim = 2), λ = 1 / π^2, action = TakahashiImada(), seed)
     moves = (Displace(0.5), Reshape(4), Permute(4))
     return s, moves, (ThermodynamicEnergy(s), Density(s; nbins = 14), WindingSuperfluidFraction(s))
 end
@@ -162,7 +162,7 @@ end
 # The Takahashi-Imada action in a trap with a pair propagator and the worm moves.
 function takahashi_worm_contact_N4_M8(; seed::Integer = 1234)
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
-    s = System(HarmonicTrap(1.0), U; N = 4, M = 8, β = 1.5, L = 16.0, action = TakahashiImada(), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), OpenClose(7; sector_weight = 0.03), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
@@ -170,7 +170,7 @@ end
 # The Takahashi-Imada action in a trap with every estimator it supports, the virial energy
 # with its Hessian term included.
 function takahashi_trap_N2_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, L = 16.0, action = TakahashiImada(), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 32), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s))
 end
@@ -178,7 +178,7 @@ end
 # The Chin action in a trap with the estimators it supports: the potential and gradient weights
 # alternate between the odd and the even slices, and the virial energy takes its Hessian term.
 function chin_trap_N2_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, L = 16.0, action = Chin(; α = 0.3), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.3), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), SpecificHeat(s), DensityITCF(s; nmax = 1))
 end
@@ -186,7 +186,7 @@ end
 # The Chin action with a pair propagator: only the external potential is corrected.
 function chin_contact_N4_M8(; seed::Integer = 1234)
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
-    s = System(HarmonicTrap(1.0), U; N = 4, M = 8, β = 1.5, L = 16.0, action = Chin(; α = 0.6), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.6), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     return s, moves, (ThermodynamicEnergy(s), PermutationCycles(s))
 end
@@ -194,7 +194,7 @@ end
 # The Chin action with a primitive pair potential and worm moves: alternating slice weights
 # on both the pair potential and the squared total force.
 function chin_worm_pair_N3_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, action = Chin(; α = 0.3), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.3), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), Density(s; nbins = 16), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), CentroidVirialEnergy(s), ParameterDerivative(s, RotationalSuperfluidFraction(s; rmax = 4.0); parameter = Parameter.Interaction))
 end
@@ -202,7 +202,7 @@ end
 # The Chin action in the grand-canonical ensemble with a pair potential and G-sector estimators.
 function chin_grand_canonical_pair_N2_M8(; seed::Integer = 1234)
     s = System(
-        HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, L = 16.0, action = Chin(; α = 0.3), seed, initial_extent = 2.0,
+        HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.3), seed, initial_extent = 2.0,
         ensemble = GrandCanonical(1.0; capacity = 6),
     )
     moves = (Displace(1.0), Reshape(4), OpenClose(5; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
@@ -215,7 +215,7 @@ end
 # The Takahashi-Imada action with a pair potential, where every slice carries the squared
 # total force on its particles: three particles, so the force on one has two pair terms.
 function takahashi_pair_N3_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, action = TakahashiImada(), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     return s, moves, (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 32), PairDistance(s; rmax = 4.0), PermutationCycles(s),
@@ -229,7 +229,7 @@ end
 
 # The same with the worm moves: beads enter and leave the slices, and with them their forces.
 function takahashi_worm_pair_N3_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, action = TakahashiImada(), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
@@ -239,7 +239,7 @@ end
 # one-body density matrix weighs a candidate end with the forces of its slice.
 function takahashi_grand_canonical_pair_N2_M8(; seed::Integer = 1234)
     s = System(
-        HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, L = 16.0, action = TakahashiImada(), seed, initial_extent = 2.0,
+        HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0,
         ensemble = GrandCanonical(1.0; capacity = 6),
     )
     moves = (Displace(1.0), Reshape(4), OpenClose(5; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
@@ -254,7 +254,7 @@ end
 # estimators per particle and per pair average over N.
 function grand_canonical_N2_M10(; seed::Integer = 1234)
     s = System(
-        HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 10, β = 1.0, L = 13.0, seed, initial_extent = 2.0,
+        HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 10, β = 1.0, cell = Box(Periodic(13.0); dim = 2), seed, initial_extent = 2.0,
         ensemble = GrandCanonical(1.0; capacity = 6),
     )
     moves = (Displace(1.0), Reshape(4), OpenClose(5; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
@@ -274,7 +274,7 @@ end
 # (docs/architecture/decisions/0055-advance-recede-by-a-whole-worldline.md).
 function grand_canonical_contact_N4_M10(; seed::Integer = 1234)
     U = ContactInteraction(2.0; rmax = 3.0, ngrid = 32)
-    s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 1.0, L = 16.0, seed, ensemble = GrandCanonical(3.0; capacity = 64))
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, ensemble = GrandCanonical(3.0; capacity = 64))
     return s, worm_moves(s), (ThermodynamicEnergy(s), ParticleNumber(s), Compressibility(s))
 end
 
@@ -289,7 +289,7 @@ end
 # to a looser error than 1 %.
 function grand_canonical_lattice_N2_M8(; seed::Integer = 1234)
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    s = System(V; N = 2, M = 8, β = 2.0, L = 4.0, seed, ensemble = GrandCanonical(0.75; capacity = 8))
+    s = System(V; N = 2, M = 8, β = 2.0, cell = Box(Periodic(4.0); dim = 2), seed, ensemble = GrandCanonical(0.75; capacity = 8))
     moves = (Displace(0.5), Reshape(4), OpenClose(7; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
             ThermodynamicEnergy(s), ParticleNumber(s), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
@@ -302,7 +302,7 @@ end
 # links past the antipode, and in the hard core links of zero weight that every move must
 # reject.
 function lieb_liniger_N4_M16(; seed::Integer = 1234)
-    s = System(NoPotential(), LiebLinigerInteraction(4.0); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed)
+    s = System(NoPotential(), LiebLinigerInteraction(4.0); N = 4, M = 16, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s), Pressure(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction),
@@ -313,14 +313,14 @@ end
 # Strongly repulsive 1D ring with the collective winding shear `Wind`: reaches the winding
 # sectors directly in the canonical ensemble without crossing worldlines.
 function lieb_liniger_wind_N4_M16(; seed::Integer = 1234)
-    s = System(NoPotential(), LiebLinigerInteraction(50.0); N = 4, M = 16, β = 1.5, L = 4.0, dim = 1, seed)
+    s = System(NoPotential(), LiebLinigerInteraction(50.0); N = 4, M = 16, β = 1.5, cell = Box(Periodic(4.0); dim = 1), seed)
     return s, (Displace(0.5), Reshape(5), Permute(5), Wind()), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), WindingNumber(s), PermutationCycles(s),
         )
 end
 
 function tonks_N4_M16(; seed::Integer = 1234)
-    s = System(NoPotential(), HardRodInteraction(0); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed)
+    s = System(NoPotential(), HardRodInteraction(0); N = 4, M = 16, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed)
     moves = (Displace(0.5), Reshape(5), OpenClose(6; sector_weight = 0.1), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s))
 end
@@ -328,7 +328,7 @@ end
 # Hard rods of length 0.8 on a ring, with the canonical moves: beads proposed inside a core
 # of finite length and rods that would pass, both of zero weight.
 function hard_rods_N4_M16(; seed::Integer = 1234)
-    s = System(NoPotential(), HardRodInteraction(0.8); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed)
+    s = System(NoPotential(), HardRodInteraction(0.8); N = 4, M = 16, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), PairDistance(s), PermutationCycles(s), WindingNumber(s), Pressure(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
@@ -339,13 +339,13 @@ end
 # cross, with the worm moves, and a three-dimensional trapped gas, whose pair action sums
 # partial waves of both signs, with the canonical moves.
 function calogero_N4_M16(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), InverseSquareInteraction(2.0); N = 4, M = 16, β = 1.0, L = 16.0, λ = 0.5, dim = 1, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), InverseSquareInteraction(2.0); N = 4, M = 16, β = 1.0, cell = Box(Periodic(16.0); dim = 1), λ = 0.5, seed, initial_extent = 2.0)
     moves = (Displace(0.5), Reshape(5), OpenClose(6; sector_weight = 0.1), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction))
 end
 
 function inverse_square_N3_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), InverseSquareInteraction(1.0); N = 3, M = 8, β = 1.0, L = 13.0, λ = 0.5, dim = 3, seed, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), InverseSquareInteraction(1.0); N = 3, M = 8, β = 1.0, cell = Box(Periodic(13.0); dim = 3), λ = 0.5, seed, initial_extent = 1.5)
     return s, (Displace(0.5), Reshape(4), Permute(4)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
@@ -359,7 +359,7 @@ end
 # under the canonical moves and the worm moves together, so that every move reads the table.
 function helium_N4_M20(; seed::Integer = 1234)
     U = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 40, nangle = 16, nsquare = 8)
-    s = System(NoPotential(), U; N = 4, M = 20, β = 0.5, L = 7.2, dim = 3, λ = 6.0596, seed)
+    s = System(NoPotential(), U; N = 4, M = 20, β = 0.5, cell = Box(Periodic(7.2); dim = 3), λ = 6.0596, seed)
     moves = (Displace(0.5), Reshape(5), Permute(5), OpenClose(6; sector_weight = 0.1), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s), FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction))
 end
@@ -368,7 +368,7 @@ end
 # needs a confining potential. The box and the table are those of the derivative matrix.
 function helium_trap_N3_M8(; seed::Integer = 1234)
     U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce)
-    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 0.5, L = 22.0, dim = 3, λ = 6.0596, seed, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 0.5, cell = Box(Periodic(22.0); dim = 3), λ = 6.0596, seed, initial_extent = 1.5)
     return s, (Displace(0.5), Reshape(4), Permute(4)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
@@ -378,7 +378,7 @@ end
 
 function primitive_pair_trap_N3_M8(; seed::Integer = 1234)
     U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce)
-    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 0.5, L = 22.0, dim = 3, λ = 6.0596, seed, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 0.5, cell = Box(Periodic(22.0); dim = 3), λ = 6.0596, seed, initial_extent = 1.5)
     return s, (Displace(0.5), Reshape(4), Permute(4)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
@@ -394,7 +394,7 @@ function helium_primitive_N64_M50(; seed::Integer = 1234)
     N, n = 64, 0.02198
     L = (N / n)^(1 / 3)
     U = PrimitivePairInteraction(AzizPotential(); rmax = L / 2)
-    s = System(NoPotential(), U; N, M = 50, β = 0.5, L, dim = 3, λ = 6.0596, seed)
+    s = System(NoPotential(), U; N, M = 50, β = 0.5, cell = Box(Periodic(L); dim = 3), λ = 6.0596, seed)
     moves = (Displace(0.5), Reshape(5), Permute(5), OpenClose(6; sector_weight = 1.5), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s))
 end
@@ -404,19 +404,19 @@ end
 # reject, and open links beside spheres.
 function hard_spheres_N8_M12(; seed::Integer = 1234)
     U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.0, ngrid = 16, nangle = 8, nsquare = 4)
-    s = System(HarmonicTrap(1.0), U; N = 8, M = 12, β = 1.5, L = 16.0, dim = 3, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 8, M = 12, β = 1.5, cell = Box(Periodic(16.0); dim = 3), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4), OpenClose(6; sector_weight = 0.03), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
 
 function scaled_pair_N2_M10(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), ScaledInteraction(HarmonicInteraction(2.0), 0.5); N = 2, M = 10, β = 1.0, L = 16.0, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), ScaledInteraction(HarmonicInteraction(2.0), 0.5); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     moves = (Displace(1.0), MultiTryDisplace(1.0; trials = 4), Reshape(5), Permute(5))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PairCorrelation(s; nbins = 16, rmax = 4.0), PermutationCycles(s))
 end
 
 function event_chain_N3_M8(; seed::Integer = 1234)
-    s = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 8, β = 1.0, L = 8.0, seed)
+    s = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
     moves = (EventChainDisplace(1.0), Reshape(4), Permute(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
@@ -424,7 +424,7 @@ end
 # Three-dimensional Coulomb bosons with Ewald summation in a cubic periodic box.
 function ewald_coulomb_N4_M8(; seed::Integer = 1234)
     U = EwaldCoulombInteraction(1.0; tol = 1.0e-8)
-    s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, L = 6.0, dim = 3, seed)
+    s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed)
     moves = (Displace(0.8), Reshape(4), Permute(4))
     return s, moves, (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), Pressure(s), SpecificHeat(s),
@@ -437,7 +437,7 @@ end
 # (docs/derivations.md §30.4) and its interaction derivative, which need a confining potential.
 function ewald_coulomb_trap_N3_M8(; seed::Integer = 1234)
     U = EwaldCoulombInteraction(1.0; tol = 1.0e-8)
-    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0)
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 3), seed, initial_extent = 1.0)
     return s, (Displace(0.8), Reshape(4), Permute(4)), (
             ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s),
             ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction),
@@ -447,7 +447,7 @@ end
 # Three-dimensional aligned dipolar bosons with Ewald summation and a repulsive core.
 function ewald_dipolar_N4_M8(; seed::Integer = 1234)
     U = EwaldDipolarInteraction(0.5; rcore = 0.4, tol = 1.0e-8)
-    s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, L = 6.0, dim = 3, seed)
+    s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed)
     moves = (Displace(0.8), Reshape(4), Permute(4))
     return s, moves, (ThermodynamicEnergy(s), PermutationCycles(s), SpecificHeat(s))
 end
@@ -458,7 +458,7 @@ end
 # that the force on one has two pair terms.
 function takahashi_ewald_dipolar_N3_M8(; seed::Integer = 1234)
     U = EwaldDipolarInteraction(0.3; axis = (1.0, 2.0, 2.0), tol = 1.0e-6)
-    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 2.0, L = 8.0, dim = 3, action = TakahashiImada(), seed, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 2.0, cell = Box(Periodic(8.0); dim = 3), action = TakahashiImada(), seed, initial_extent = 1.5)
     moves = (Displace(0.5), MultiTryDisplace(0.5; trials = 3), Reshape(4), Permute(4))
     return s, moves, (
             ThermodynamicEnergy(s), PermutationCycles(s), Density(s; nbins = 16), PairDistance(s; rmax = 3.0),
@@ -472,7 +472,7 @@ end
 function chin_ewald_coulomb_worm_N2_M8(; seed::Integer = 1234)
     U = EwaldCoulombInteraction(1.0; tol = 1.0e-6)
     s = System(
-        HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, L = 8.0, dim = 3, action = Chin(; α = 0.3), seed, initial_extent = 1.5,
+        HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, cell = Box(Periodic(8.0); dim = 3), action = Chin(; α = 0.3), seed, initial_extent = 1.5,
         ensemble = GrandCanonical(1.0; capacity = 4),
     )
     moves = (Displace(0.5), Reshape(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
@@ -484,7 +484,7 @@ end
 # (docs/derivations.md §6.1), which needs their neighbourhood to stay a small part of the grid.
 function contact_box_N256_M20(; seed::Integer = 1234)
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    s = System(NoPotential(), U; N = 256, M = 20, β = 2.0, L = 48.0, seed)
+    s = System(NoPotential(), U; N = 256, M = 20, β = 2.0, cell = Box(Periodic(48.0); dim = 2), seed)
     return s, (Displace(1.0), Reshape(5), Permute(5)), (ThermodynamicEnergy(s), PermutationCycles(s))
 end
 
@@ -495,7 +495,7 @@ function sum_contact_tabulated_N4_M10(; seed::Integer = 1234)
     r = collect(range(0.4, 3.0; length = 40))
     V = PrimitivePairInteraction(TabulatedPairPotential(r, 2.0 .* exp.(-3.0 .* r)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
     U = InteractionSum(ContactInteraction(1.0; rmax = 3.0, ngrid = 32), V)
-    s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 2.0, L = 16.0, λ = 0.5, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 10, β = 2.0, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed, initial_extent = 2.0)
     return s, (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(2)),
@@ -507,7 +507,7 @@ end
 # the scale of one term.
 function sum_takahashi_worm_N3_M8(; seed::Integer = 1234)
     U = InteractionSum(HarmonicInteraction(0.6), ScaledInteraction(HarmonicInteraction(0.5), 0.8))
-    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.0, L = 16.0, seed, initial_extent = 2.0, action = TakahashiImada())
+    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0, action = TakahashiImada())
     moves = (Displace(1.0), Reshape(4), Permute(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
             ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves),
@@ -520,7 +520,7 @@ end
 # and the virials take the Hessian tensor of the sum (§30.5).
 function takahashi_sum_ewald_harmonic_trap_N3_M8(; seed::Integer = 1234)
     U = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-8), HarmonicInteraction(0.3))
-    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, L = 8.0, dim = 3, seed, initial_extent = 1.0, action = TakahashiImada())
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 3), seed, initial_extent = 1.0, action = TakahashiImada())
     return s, (Displace(0.8), MultiTryDisplace(0.8; trials = 3), Reshape(4), Permute(4)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), SpecificHeat(s),
             ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.InteractionTerm(1)),
@@ -538,21 +538,21 @@ end
 # τ derivative.
 function takahashi_box_N4_M10(; seed::Integer = 1234)
     U = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
-    s = System(NoPotential(), U; N = 4, M = 10, β = 0.5, L = 7.2, dim = 3, λ = 6.0596, action = TakahashiImada(), seed)
+    s = System(NoPotential(), U; N = 4, M = 10, β = 0.5, cell = Box(Periodic(7.2); dim = 3), λ = 6.0596, action = TakahashiImada(), seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
 end
 
 # Chin with a pair potential in a periodic box: the slice weights of the pair term and of the
 # force term alternate in the pressure and the specific heat.
 function chin_box_N3_M8(; seed::Integer = 1234)
-    s = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 6.0, dim = 2, action = Chin(; α = 0.3), seed)
+    s = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.3), seed)
     return s, (Displace(1.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
 end
 
 # EventChainDisplace under a coupled fourth-order Chin action: slice-weighted leading external
 # and pair factors plus the coupled squared-force reflection factor.
 function chin_event_chain_N3_M8(; seed::Integer = 1234)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 3, M = 8, β = 1.6, L = 12.0, dim = 2, action = Chin(; α = 0.4), seed, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 3, M = 8, β = 1.6, cell = Box(Periodic(12.0); dim = 2), action = Chin(; α = 0.4), seed, initial_extent = 1.5)
     return s, (EventChainDisplace(2.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
 

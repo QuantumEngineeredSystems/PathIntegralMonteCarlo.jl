@@ -52,7 +52,7 @@ end
         k -> exp(d * mode_lnz(periodic(k * M), τ, 1.0)), k -> d * k * mode_energy(periodic(k * M), τ, 1.0, k * M), capacity,
     )
     exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-    s = System(HarmonicTrap(1.0); N = 1, M, β, L, dim = d, seed = 71, ensemble = GrandCanonical(μ; capacity))
+    s = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(L); dim = d), seed = 71, ensemble = GrandCanonical(μ; capacity))
     compare(grand_canonical_run(s), exact)
 end
 
@@ -70,7 +70,7 @@ end
     τ, ω = β / M, sqrt(ti_scale(β / M))
     Z, E = ideal_boson_ladder(k -> exp(d * mode_lnz(periodic(k * M), τ, ω)), k -> d * k * ti_mode_energy(periodic(k * M), τ, k * M), capacity)
     exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-    s = System(HarmonicTrap(1.0); N = 1, M, β, L, dim = d, action = TakahashiImada(), seed = 74, ensemble = GrandCanonical(μ; capacity))
+    s = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(L); dim = d), action = TakahashiImada(), seed = 74, ensemble = GrandCanonical(μ; capacity))
     compare(grand_canonical_run(s; steps = 2_000_000), exact)
 end
 
@@ -85,7 +85,7 @@ end
         k -> exp(d * mode_lnz(periodic(k * M), τ, 1.0)), k -> d * k * mode_energy(periodic(k * M), τ, 1.0, k * M), capacity,
     )
     exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-    build(seed) = System(HarmonicTrap(1.0); N = 1, M, β, L, dim = d, seed, ensemble = GrandCanonical(μ; capacity))
+    build(seed) = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(L); dim = d), seed, ensemble = GrandCanonical(μ; capacity))
     compare(grand_canonical_run(build(75)), exact)
     compare_distribution(build, exact, 4; steps = 200_000)
 end
@@ -96,7 +96,7 @@ end
     β, M, d, μ, κ, L = 1.0, 10, 1, 1.5, 3.0, 12.0
     Z, E = pair_ladder(β, M, d, 2; κ)
     exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, L, dim = d, seed = 72, ensemble = GrandCanonical(μ; capacity = 2))
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, cell = Box(Periodic(L); dim = d), seed = 72, ensemble = GrandCanonical(μ; capacity = 2))
     compare(grand_canonical_run(s), exact)
 end
 
@@ -107,13 +107,13 @@ end
     β, M, d, μ, λ, capacity, L = 1.0, 8, 1, 0.0, 0.5, 8, 3.0
     Z, E = ideal_boson_ladder(k -> free_cycle(k, β, L, λ).z^d, k -> d * free_cycle(k, β, L, λ).energy, capacity)
     exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-    build(seed) = System(NoPotential(); N = 1, M, β, L, dim = d, λ, seed, ensemble = GrandCanonical(μ; capacity))
+    build(seed) = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = d), λ, seed, ensemble = GrandCanonical(μ; capacity))
     compare(grand_canonical_run(build(73)), exact)
     compare_distribution(build, exact, capacity; steps = 200_000)
     # The flat trap is the same system, but its type draws the tail from a Gaussian, of the
     # box width since the cloud of k = 0 is infinite. Wrapped into the ring it is uniform to
     # 10⁻⁸; without the sum over the images of the tail its density would vary by 12 %.
-    flat = System(HarmonicTrap(0.0); N = 1, M, β, L, dim = d, λ, seed = 76, ensemble = GrandCanonical(μ; capacity))
+    flat = System(HarmonicTrap(0.0); N = 1, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 76, ensemble = GrandCanonical(μ; capacity))
     compare(grand_canonical_run(flat), exact)
 end
 
@@ -133,7 +133,7 @@ end
             k -> exp(d * mode_lnz(periodic(k * M), τ, 1.0)), k -> d * k * mode_energy(periodic(k * M), τ, 1.0, k * M), capacity,
         )
         exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-        s = System(HarmonicTrap(1.0); N = 1, M, β, L, dim = d, seed = 81, ensemble = GrandCanonical(μ; capacity))
+        s = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(L); dim = d), seed = 81, ensemble = GrandCanonical(μ; capacity))
         compare(grand_canonical_run(s; moves = worldline_dominated(s)), exact)
     end
     @testset "Ideal bosons in a trap, Takahashi-Imada" begin
@@ -141,7 +141,7 @@ end
         τ, ω = β / M, sqrt(ti_scale(β / M))
         Z, E = ideal_boson_ladder(k -> exp(d * mode_lnz(periodic(k * M), τ, ω)), k -> d * k * ti_mode_energy(periodic(k * M), τ, k * M), capacity)
         exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-        s = System(HarmonicTrap(1.0); N = 1, M, β, L, dim = d, action = TakahashiImada(), seed = 84, ensemble = GrandCanonical(μ; capacity))
+        s = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(L); dim = d), action = TakahashiImada(), seed = 84, ensemble = GrandCanonical(μ; capacity))
         compare(grand_canonical_run(s; steps = 1_000_000, moves = worldline_dominated(s)), exact)
     end
     # up to three bosons with a harmonic pair interaction in two dimensions: an advanced or
@@ -151,14 +151,14 @@ end
         β, M, d, μ, κ, L, capacity = 1.0, 10, 2, 1.0, 2.0, 12.0, 3
         Z, E = pair_ladder(β, M, d, capacity; κ)
         exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, L, dim = d, seed = 82, ensemble = GrandCanonical(μ; capacity))
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, cell = Box(Periodic(L); dim = d), seed = 82, ensemble = GrandCanonical(μ; capacity))
         compare(grand_canonical_run(s; moves = worldline_dominated(s)), exact)
     end
     @testset "Free bosons on a ring" begin
         β, M, d, μ, λ, capacity, L = 1.0, 8, 1, 0.0, 0.5, 8, 3.0
         Z, E = ideal_boson_ladder(k -> free_cycle(k, β, L, λ).z^d, k -> d * free_cycle(k, β, L, λ).energy, capacity)
         exact = grand_canonical_moments(Z, E, β, μ; V = L^d)
-        build(seed) = System(NoPotential(); N = 1, M, β, L, dim = d, λ, seed, ensemble = GrandCanonical(μ; capacity))
+        build(seed) = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = d), λ, seed, ensemble = GrandCanonical(μ; capacity))
         s = build(83)
         compare(grand_canonical_run(s; moves = worldline_dominated(s)), exact)
         compare_distribution(build, exact, capacity; steps = 200_000, moves = worldline_dominated)

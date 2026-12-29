@@ -14,7 +14,7 @@ include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 
 const β, M, κ = 4.0, 4, 2.0
 
-build(N, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β, L = 200.0, action = TakahashiImada(), seed, initial_extent = 2.0)
+build(N, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β, cell = Box(Periodic(200.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0)
 
 @testset "The exact references are fourth order and consistent" begin
     continuum = first(ti_pair_bosons(β, 4096, 2, 3; κ))
@@ -88,7 +88,7 @@ end
 # margin: without the force term of Swap the energy is 15 standard errors off.
 @testset "Three bosons, Swap carries the weight at τ = 2" begin
     β, M = 6.0, 3
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 3, M, β, L = 200.0, action = TakahashiImada(), seed = 77, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 3, M, β, cell = Box(Periodic(200.0); dim = 2), action = TakahashiImada(), seed = 77, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(2; weight = 20))
     (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 50_000, steps = 3_000_000)
     exact, _ = ti_pair_bosons(β, M, 2, 3; κ)
@@ -104,7 +104,7 @@ end
 # the energy is 9.6 and 10.3 standard errors off.
 @testset "Three bosons, the recede steps carry the weight with an attractive pair potential" begin
     β, M, κ = 24.0, 3, -0.3
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 3, M, β, L = 200.0, action = TakahashiImada(), seed = 5, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 3, M, β, cell = Box(Periodic(200.0); dim = 2), action = TakahashiImada(), seed = 5, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2; weight = 8), Swap(2))
     (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 200_000, steps = 2_000_000)
     exact, _ = ti_pair_bosons(β, M, 2, 3; κ)

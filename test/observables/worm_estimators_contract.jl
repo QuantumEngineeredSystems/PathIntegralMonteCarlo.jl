@@ -3,7 +3,7 @@
 using PathIntegralMonteCarlo, Test
 
 @testset "Contract of the G-sector estimators" begin
-    s = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 3.0, seed = 1)
+    s = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 1)
     moves = (OpenClose(4; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     other = (OpenClose(4; sector_weight = 0.3), Reshape(2), Displace(1.0))
     G, n, f = GreensFunction(s, moves), OneBodyDensityMatrix(s, moves), CondensateFraction(s, moves)
@@ -21,7 +21,7 @@ using PathIntegralMonteCarlo, Test
     @test GreensFunction(s, moves; nmax = 49) isa GreensFunction
     # the shells |n|² = 0, 1, 2, 4 of the square torus, and |n|² = 0, 1, 4, 9 of the ring
     Gk, Gs = GreensFunction(s, moves; nmax = 2), GreensFunction(s, moves; nmax = 2, regrowths = 0)
-    ring = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 3.0, dim = 1, seed = 1)
+    ring = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 1), seed = 1)
     ring_moves = (OpenClose(4; sector_weight = 0.3), Reshape(2), Displace(1.0))
     G1 = GreensFunction(ring, ring_moves; nmax = 3)
     measure!(ring, ring_moves, (G1,); steps = 1_000, every = 1)
@@ -39,7 +39,7 @@ using PathIntegralMonteCarlo, Test
     @test_throws ArgumentError OneBodyDensityMatrix(s, moves; rmax = 2.0)
     @test_throws ArgumentError OneBodyDensityMatrix(s, moves; nbins = 0)
     @test_throws ArgumentError OneBodyDensityMatrix(s, moves; regrowths = -1)
-    trapped = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
+    trapped = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws ArgumentError CondensateFraction(trapped, moves)
     @test_throws ArgumentError measure!(trapped, moves, (G,); steps = 10)
     # a worm opened with another largest gap belongs to another extended ensemble
@@ -78,7 +78,7 @@ using PathIntegralMonteCarlo, Test
     @test GreensFunction(s, moves, MomentumGrid(); nmax = 49) isa GreensFunction
     @test_throws ArgumentError GreensFunction(s, moves, MomentumGrid(); nmax = 50)
     # 99² vectors at 103 gaps exceed the 10⁶ points of the histogram, and the error names the cut-off
-    long = System(NoPotential(); N = 1, M = 104, β = 1.0, L = 3.0, dim = 2, seed = 1)
+    long = System(NoPotential(); N = 1, M = 104, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 1)
     @test_throws "nmax = 49" GreensFunction(long, (OpenClose(103; sector_weight = 0.3), Reshape(2)), MomentumGrid(); nmax = 49)
     @test length(distribution(n).axis) == 50
     @test estimate(f).mean > 0

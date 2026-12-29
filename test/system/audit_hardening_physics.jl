@@ -15,7 +15,7 @@ using PathIntegralMonteCarlo:
 @testset "B1: Sector.G slice-1 worm-head hard-core pruning" begin
     U = PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.0, ngrid = 16)
     for cell_path in (CellPath.Scan, CellPath.Cells), cache_pairs in (true, false)
-        s = System(NoPotential(), U; N = 3, M = 4, β = 0.4, L = 12.0, dim = 2, λ = 0.5, seed = 17, cache_pairs, cell_path)
+        s = System(NoPotential(), U; N = 3, M = 4, β = 0.4, cell = Box(Periodic(12.0); dim = 2), λ = 0.5, seed = 17, cache_pairs, cell_path)
         oc = OpenClose(3; sector_weight = 1.0)
         moves = (Displace(0.4), Reshape(3), oc, AdvanceRecede(2), Swap(3))
         # Reach an open configuration with worm head on slice 1 and prev[head] != head.
@@ -81,7 +81,7 @@ using PathIntegralMonteCarlo:
     # Sector.Z Insert into a 2-cycle whose head lands on slice 1 must include prev[r]
     # for slice-1 neighbours so link-M hard-core overlaps are rejected.
     s_gc = System(
-        HarmonicTrap(2.0), U; N = 2, M = 4, β = 0.4, L = 12.0, dim = 2, λ = 0.5,
+        HarmonicTrap(2.0), U; N = 2, M = 4, β = 0.4, cell = Box(Periodic(12.0); dim = 2), λ = 0.5,
         ensemble = GrandCanonical(1.0; capacity = 4), seed = 29, cache_pairs = false, cell_path = CellPath.Scan,
     )
     oc_gc = OpenClose(3; sector_weight = 1.0)
@@ -161,14 +161,14 @@ end
 
 @testset "B10: scaled_away_core refuses zero-radius 1D impenetrable cores" begin
     for U_inner in (HardRodInteraction(0.0), InverseSquareInteraction(1.0))
-        s = System(HarmonicTrap(1.0), ScaledInteraction(U_inner, 0.0); N = 2, M = 4, β = 0.4, L = 12.0, dim = 1, seed = 1)
+        s = System(HarmonicTrap(1.0), ScaledInteraction(U_inner, 0.0); N = 2, M = 4, β = 0.4, cell = Box(Periodic(12.0); dim = 1), seed = 1)
         @test_throws ArgumentError FreeEnergyDerivative(s; parameter = Parameter.Interaction)
         @test_throws ArgumentError ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)
     end
     # Also inside InteractionSum wrapped by ScaledInteraction(..., 0.0).
     s_sum = System(
         HarmonicTrap(1.0), ScaledInteraction(InteractionSum(HardRodInteraction(0.0), HarmonicInteraction(0.5)), 0.0);
-        N = 2, M = 4, β = 0.4, L = 12.0, dim = 1, seed = 1,
+        N = 2, M = 4, β = 0.4, cell = Box(Periodic(12.0); dim = 1), seed = 1,
     )
     @test_throws ArgumentError FreeEnergyDerivative(s_sum; parameter = Parameter.Interaction)
 end
@@ -182,7 +182,7 @@ end
     # ScaledInteraction forwards has_centroid_virial_gradient: wrapping an InteractionSum containing a
     # ContactPropagator (which lacks centroid virial gradient) must refuse CentroidVirialEnergy.
     U_mix = InteractionSum(ContactInteraction(1.0; rmax = 1.5, ngrid = 16), HarmonicInteraction(0.5))
-    s_mix = System(HarmonicTrap(1.0), ScaledInteraction(U_mix, 0.5); N = 2, M = 4, β = 0.4, L = 12.0, dim = 2, seed = 2)
+    s_mix = System(HarmonicTrap(1.0), ScaledInteraction(U_mix, 0.5); N = 2, M = 4, β = 0.4, cell = Box(Periodic(12.0); dim = 2), seed = 2)
     @test_throws ArgumentError CentroidVirialEnergy(s_mix)
 end
 
@@ -208,20 +208,20 @@ end
 end
 
 @testset "B13: log_weight_ratio includes GrandCanonical β μ N" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 6, β = 0.6, L = 12.0, dim = 2, ensemble = GrandCanonical(1.5; capacity = 6), seed = 11)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 6, β = 0.6, cell = Box(Periodic(12.0); dim = 2), ensemble = GrandCanonical(1.5; capacity = 6), seed = 11)
     τ_new = 1.15 * timestep(s)
     @test isapprox(log_weight_ratio(s, τ_new), log_weight(s; τ = τ_new) - log_weight(s); rtol = 1.0e-12)
 end
 
 @testset "B14: same_interaction distinguishes Chin from non-Chin" begin
-    s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, L = 10.0, dim = 2, action = Chin(), seed = 3)
-    s_ti = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, L = 10.0, dim = 2, action = TakahashiImada(), seed = 4)
+    s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), action = Chin(), seed = 3)
+    s_ti = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), action = TakahashiImada(), seed = 4)
     moves_chin = canonical_moves(s_chin)
     moves_ti = canonical_moves(s_ti)
     thermalise!(s_chin, moves_chin; steps = 50)
     thermalise!(s_ti, moves_ti; steps = 50)
-    ta = copy_configuration!(System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, L = 10.0, dim = 2, action = Chin(), seed = 5), s_ti)
-    tb = copy_configuration!(System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, L = 10.0, dim = 2, action = TakahashiImada(), seed = 6), s_chin)
+    ta = copy_configuration!(System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), action = Chin(), seed = 5), s_ti)
+    tb = copy_configuration!(System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), action = TakahashiImada(), seed = 6), s_chin)
     exact = log_weight(ta) + log_weight(tb) - log_weight(s_chin) - log_weight(s_ti)
     @test isapprox(log_weight_difference(s_chin, moves_chin, s_ti, moves_ti), exact; rtol = 1.0e-11)
 end
@@ -307,7 +307,7 @@ end
 end
 
 @testset "B17, NB-1, NB-2, NB-3: Event-chain wrappers and bounds" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 0.4, L = 10.0, dim = 2, action = TakahashiImada(), seed = 9)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 0.4, cell = Box(Periodic(10.0); dim = 2), action = TakahashiImada(), seed = 9)
     # B17: invalid indices throw ArgumentError in all 5 public wrappers
     @test_throws ArgumentError pair_event_distance(HarmonicInteraction(0.5), s, 0, 1, 1, 1.0, 1.0, UInt64(1), 1.0)
     @test_throws ArgumentError pair_event_distance(HarmonicInteraction(0.5), s, 1, 3, 1, 1.0, 1.0, UInt64(1), 1.0)
@@ -322,7 +322,7 @@ end
     @test_throws ArgumentError force_thinning_rate(s, 1, 1, 3, 1.0, 0.0)
 
     # NB-1: HardRodInteraction scale == 0.0 returns Inf, and receding branch does not fire before s_wrap
-    s_rod = System(NoPotential(), HardRodInteraction(0.2); N = 2, M = 4, β = 0.4, L = 10.0, dim = 1, seed = 2)
+    s_rod = System(NoPotential(), HardRodInteraction(0.2); N = 2, M = 4, β = 0.4, cell = Box(Periodic(10.0); dim = 1), seed = 2)
     tmp_rod = deepcopy(s_rod)
     r_rod = parent(positions(tmp_rod))
     for j in 1:4
@@ -365,7 +365,7 @@ end
 
 @testset "NB-11, NB-12, NB-16, NH-3: Moves, RNG, and interaction traits" begin
     # NB-11: AdvanceRecede on closed GrandCanonical system returns refused plan
-    s_gc = System(HarmonicTrap(1.0); N = 2, M = 4, β = 0.4, L = 10.0, dim = 1, ensemble = GrandCanonical(0.0; capacity = 4), seed = 5)
+    s_gc = System(HarmonicTrap(1.0); N = 2, M = 4, β = 0.4, cell = Box(Periodic(10.0); dim = 1), ensemble = GrandCanonical(0.0; capacity = 4), seed = 5)
     plan_ar = propose!(AdvanceRecede(2), s_gc, Solo())
     @test !is_possible(plan_ar)
 

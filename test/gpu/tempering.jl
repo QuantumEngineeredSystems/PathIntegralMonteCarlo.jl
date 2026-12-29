@@ -11,7 +11,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     κ = 2.0
     betas = [0.6, 0.9, 1.3, 1.8]
     L = 16
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = 1.0, L = 16.0, seed = 41, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 41, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     tb = TemperingBatch(s, moves, betas; ladders = L)
@@ -44,7 +44,7 @@ end
 # The chain of ladder l at temperature k goes on with chain l of the observables of that temperature.
 @testset "calls of measure! on a tempering batch go on with the same chains" begin
     betas, L = [0.6, 1.0, 1.6], 8
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 43, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 43, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     tb = TemperingBatch(s, moves, betas; ladders = L)
@@ -73,7 +73,7 @@ end
 
 @testset "KernelAbstractions CPU matches HostLoop and NamedTuple observables" begin
     betas = [0.7, 1.0, 1.4, 1.9]
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 42, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 42, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     host_ex = KernelEx(HostLoop(); layout = ChainFirst())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
@@ -103,7 +103,7 @@ end
     betas = [0.8, 1.2, 1.6]
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     for U in (NoInteraction(), HarmonicInteraction(0.5))
-        s = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 43, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 43, initial_extent = 2.0)
         moves = canonical_moves(s)
         tb = TemperingBatch(s, moves, betas; ladders = 2)
         thermalise!(tb; steps = 200, swap_every = 10, executor = ex)
@@ -125,7 +125,7 @@ PathIntegralMonteCarlo.estimate(o::BetaOffset) = estimate(o.acc)
 PathIntegralMonteCarlo.sample_count(o::BetaOffset) = length(o.acc)
 
 @testset "observables at each temperature on KernelAbstractions.CPU() match HostLoop" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 44, initial_extent = 2.0)
     function run(ex)
         tb = TemperingBatch(s, canonical_moves(s), [1.0, 2.0]; ladders = 2)
         thermalise!(tb; steps = 100, executor = ex)
@@ -149,7 +149,7 @@ struct NonBatchableGpuMove <: AbstractMove
 end
 
 @testset "boundary ArgumentError checks" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 44, initial_extent = 2.0)
     moves = canonical_moves(s)
     ex = KernelEx(HostLoop())
 
@@ -164,17 +164,17 @@ end
     @test_throws ArgumentError TemperingBatch(s, moves, [0.5, 1.0]; ladders = 0)
     @test_throws ArgumentError TemperingBatch(s, moves, [0.5, 1.0]; ladders = -2)
     # grand-canonical system without OpenClose
-    g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(0.0; capacity = 3), seed = 45)
+    g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 3), seed = 45)
     @test_throws ArgumentError TemperingBatch(g, (Displace(1.0),), [0.5, 1.0])
     # non-batchable move
     @test_throws ArgumentError TemperingBatch(s, (NonBatchableGpuMove(1.0),), [0.5, 1.0])
     # Chin action is supported
-    s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β = 0.8, L = 16.0, action = Chin(), seed = 47)
+    s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β = 0.8, cell = Box(Periodic(16.0); dim = 2), action = Chin(), seed = 47)
     tb_chin = TemperingBatch(s_chin, canonical_moves(s_chin), [0.8, 1.2])
     thermalise!(tb_chin; steps = 20, swap_every = 5, executor = ex)
     @test all(c -> check_invariants(chain(tb_chin, c)), 1:nchains(tb_chin))
     # tabulated propagator tied to a single τ in template form
-    sc = System(NoPotential(), ContactInteraction(0.5; rmax = 1.0, ngrid = 16); N = 2, M = 6, β = 1.0, L = 4.0, seed = 46)
+    sc = System(NoPotential(), ContactInteraction(0.5; rmax = 1.0, ngrid = 16); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 46)
     @test_throws ArgumentError TemperingBatch(sc, canonical_moves(sc), [0.8, 1.2])
 
     # invalid thermalise! / measure! arguments and unsupported executors
@@ -191,7 +191,7 @@ end
 end
 
 @testset "CellList invariants preserved after swaps" begin
-    s = System(NoPotential(), HardRodInteraction(0.1); N = 8, M = 4, β = 0.5, L = 16.0, dim = 1, seed = 48)
+    s = System(NoPotential(), HardRodInteraction(0.1); N = 8, M = 4, β = 0.5, cell = Box(Periodic(16.0); dim = 1), seed = 48)
     moves = (Displace(0.5), Reshape(2))
     ex = KernelEx(HostLoop())
     tb = TemperingBatch(s, moves, [0.4, 0.6, 0.9]; ladders = 2)
@@ -231,7 +231,7 @@ end
     # (a) β ladder with per-τ ContactPropagator tables (including SpecificHeat and Pressure)
     build_contact(β, seed) = System(
         NoPotential(), ContactInteraction(1.0; rmax = 3.0, ngrid = 16);
-        N = 2, M = 6, β, L = 8.0, dim = 2, seed,
+        N = 2, M = 6, β, cell = Box(Periodic(8.0); dim = 2), seed,
     )
     check_ka_parity(
         build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.6, 1.0, 1.5],
@@ -242,16 +242,16 @@ end
     # (b) interaction-strength ladder with ScaledInteraction over an InteractionSum with a shared ContactPropagator
     U_prep = prepare_interaction(ContactInteraction(1.0; rmax = 2.4, ngrid = 16), 2, 1.0 / 6, 0.5)
     U_sum = InteractionSum(HarmonicInteraction(0.5), U_prep)
-    build_scaled(α, seed) = System(HarmonicTrap(1.0), ScaledInteraction(U_sum, α); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, seed, initial_extent = 2.0)
+    build_scaled(α, seed) = System(HarmonicTrap(1.0), ScaledInteraction(U_sum, α); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     check_ka_parity(build_scaled, canonical_moves(build_scaled(0.5, Int128(1))), [0.0, 0.5, 1.0], s -> (ThermodynamicEnergy(s),); seed = 102)
 
     # (c) external-potential-depth ladder with OpticalLattice
     angles = lattice_angles(1)
-    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, L = 8.0, dim = 2, seed)
+    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
     check_ka_parity(build_lat, canonical_moves(build_lat(2.0, Int128(1))), [0.0, 2.0, 4.0], s -> (ThermodynamicEnergy(s),); seed = 103)
 
     # (d) grand-canonical μ ladder with worm moves and G-sector CondensateFraction
-    build_mu(μ, seed) = System(NoPotential(); N = 2, M = 6, β = 1.5, L = 4.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 6), seed)
+    build_mu(μ, seed) = System(NoPotential(); N = 2, M = 6, β = 1.5, cell = Box(Periodic(4.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 6), seed)
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     check_ka_parity(
         build_mu, wm, [-1.2, -0.5, -0.15],
@@ -265,7 +265,7 @@ end
     ka_k = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
 
     # Grand-canonical μ Tempering on KernelEx(CPU) vs HostLoop
-    build_mu(μ, seed) = System(NoPotential(); N = 2, M = 6, β = 1.5, L = 4.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 6), seed)
+    build_mu(μ, seed) = System(NoPotential(); N = 2, M = 6, β = 1.5, cell = Box(Periodic(4.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 6), seed)
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     t_h = Tempering(build_mu, wm, [-1.0, -0.5, -0.15]; seed = 201)
     t_d = Tempering(build_mu, wm, [-1.0, -0.5, -0.15]; seed = 201)
@@ -287,7 +287,7 @@ end
     host_cb = CheckerboardEx(HostLoop())
     ka_cb = CheckerboardEx(KernelAbstractions.CPU())
     U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    build_c(β, seed) = System(NoPotential(), U_c; N = 2, M = 6, β, L = 8.0, dim = 2, seed)
+    build_c(β, seed) = System(NoPotential(), U_c; N = 2, M = 6, β, cell = Box(Periodic(8.0); dim = 2), seed)
     cm = (Displace(0.5), Reshape(3))
     tc_h = Tempering(build_c, cm, [0.6, 1.0, 1.5]; seed = 202)
     tc_d = Tempering(build_c, cm, [0.6, 1.0, 1.5]; seed = 202)

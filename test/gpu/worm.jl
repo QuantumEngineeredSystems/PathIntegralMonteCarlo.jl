@@ -7,7 +7,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "Canonical worm on 2-boson trap: exact finite-M energy" begin
     β, M, d, κ = 1.0, 10, 2, 1.0
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim = d, seed = 31, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = d), seed = 31, initial_extent = 2.0)
     moves = worm_moves(s)
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     r = Replicas(s, moves; count = 32, executor = ex)
@@ -29,7 +29,7 @@ end
 
 @testset "Canonical worm on 2 ideal bosons on a torus: exact energy and CondensateFraction" begin
     β, M, L, λ, d, N = 2.0, 8, 4.0, 0.5, 2, 2
-    s = System(NoPotential(); N, M, β, L, λ, dim = d, seed = 32)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 32)
     moves = worm_moves(s)
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     r = Replicas(s, moves; count = 32, executor = ex)
@@ -54,7 +54,7 @@ end
 end
 
 @testset "Canonical worm: HostLoop matches KernelAbstractions.CPU" begin
-    s = System(NoPotential(); N = 2, M = 6, β = 1.5, L = 4.0, dim = 2, seed = 33)
+    s = System(NoPotential(); N = 2, M = 6, β = 1.5, cell = Box(Periodic(4.0); dim = 2), seed = 33)
     moves = worm_moves(s)
     host_ex = KernelEx(HostLoop(); layout = ChainFirst())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
@@ -85,7 +85,7 @@ end
 
 @testset "GrandCanonical on KernelEx: exact finite-M energy, N, compressibility, and OBDM" begin
     β, M, L, d, μ, cap = 1.0, 8, 12.0, 1, 0.8, 5
-    s = System(HarmonicTrap(1.0); N = 2, M, β, L, dim = d, ensemble = GrandCanonical(μ; capacity = cap), seed = 34)
+    s = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(L); dim = d), ensemble = GrandCanonical(μ; capacity = cap), seed = 34)
     moves = worm_moves(s)
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     r = Replicas(s, moves; count = 32, executor = ex)
@@ -118,7 +118,7 @@ end
 
 @testset "GrandCanonical: HostLoop matches KernelAbstractions.CPU" begin
     β, M, L, d, μ, cap = 1.0, 8, 12.0, 1, 0.8, 5
-    s = System(HarmonicTrap(1.0); N = 2, M, β, L, dim = d, ensemble = GrandCanonical(μ; capacity = cap), seed = 35)
+    s = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(L); dim = d), ensemble = GrandCanonical(μ; capacity = cap), seed = 35)
     moves = worm_moves(s)
     host_ex = KernelEx(HostLoop(); layout = ChainFirst())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())

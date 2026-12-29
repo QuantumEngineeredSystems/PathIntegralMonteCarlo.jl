@@ -25,7 +25,7 @@ function main(;
     npts = length(betas)
     templates = [
         let M = max(8, round(Int, 8 * β))
-            s = System(HarmonicTrap(1.0); N = 2, M, β, L = 20.0, seed = seed + k)
+            s = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(20.0); dim = 2), seed = seed + k)
             moves = canonical_moves(s)
             obs = (E = ThermodynamicEnergy(s),)
             (s, moves, obs)

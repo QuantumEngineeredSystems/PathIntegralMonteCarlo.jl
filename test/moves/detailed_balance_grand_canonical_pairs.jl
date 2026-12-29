@@ -39,7 +39,7 @@ end
         ("Hard rods a = 0.5", HardRodInteraction(0.5), hard_rod_pair(0.5, β, L), 92),
     )
     exact = pair_ensemble(pair)
-    s = System(NoPotential(), U; N = 1, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+    s = System(NoPotential(), U; N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
     moves = worm_moves(s)
     n, E = ParticleNumber(s), ThermodynamicEnergy(s)
     thermalise!(s, moves; steps = 20_000)

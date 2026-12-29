@@ -8,8 +8,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     ka4_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
 
     # Short-range Contact + CellList + cache_pairs = false
-    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, L = 14.0, dim = 2, seed = 109, cache_pairs = false)
-    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, L = 14.0, dim = 2, seed = 109, cache_pairs = false)
+    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 109, cache_pairs = false)
+    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 109, cache_pairs = false)
     m_contact() = (MultiTryDisplace(0.8; trials = 8), Reshape(4), Permute(4))
     r_h = Replicas(s_h, m_contact(); count = 4, executor = host_ex)
     r_w = Replicas(s_w, m_contact(); count = 4, executor = ka4_ex)
@@ -24,8 +24,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 
     # Hard-core (-Inf rejection in forward and reference trials)
     U_hc = PairPotentialInteraction(HardCorePotential(0.25); rmax = 0.8, ngrid = 16)
-    s_hc_h = System(NoPotential(), U_hc; N = 12, M = 6, β = 1.0, L = 8.0, dim = 2, seed = 110, cache_pairs = false)
-    s_hc_w = System(NoPotential(), U_hc; N = 12, M = 6, β = 1.0, L = 8.0, dim = 2, seed = 110, cache_pairs = false)
+    s_hc_h = System(NoPotential(), U_hc; N = 12, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 110, cache_pairs = false)
+    s_hc_w = System(NoPotential(), U_hc; N = 12, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 110, cache_pairs = false)
     r_hc_h = Replicas(s_hc_h, (MultiTryDisplace(0.8; trials = 8), Reshape(3)); count = 4, executor = host_ex)
     r_hc_w = Replicas(s_hc_w, (MultiTryDisplace(0.8; trials = 8), Reshape(3)); count = 4, executor = ka4_ex)
     thermalise!(r_hc_h; steps = 100, executor = host_ex)
@@ -38,8 +38,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     @test check_invariants(r_hc_w)
 
     # TakahashiImada fallback on workgroup kernel
-    s_ti_h = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 8, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 111, initial_extent = 2.0, cache_pairs = false)
-    s_ti_w = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 8, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 111, initial_extent = 2.0, cache_pairs = false)
+    s_ti_h = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 111, initial_extent = 2.0, cache_pairs = false)
+    s_ti_w = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 111, initial_extent = 2.0, cache_pairs = false)
     r_ti_h = Replicas(s_ti_h, (MultiTryDisplace(1.0; trials = 4), Reshape(4)); count = 4, executor = host_ex)
     r_ti_w = Replicas(s_ti_w, (MultiTryDisplace(1.0; trials = 4), Reshape(4)); count = 4, executor = ka4_ex)
     thermalise!(r_ti_h; steps = 100, executor = host_ex)

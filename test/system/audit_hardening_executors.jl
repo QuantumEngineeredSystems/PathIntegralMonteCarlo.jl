@@ -26,7 +26,7 @@ PathIntegralMonteCarlo.pair_gradient(u::SelfEnergyFiniteInteraction, rr) = rr <=
     # 1. Exact zero-step oracle with heterogeneous initial sector weights w_c
     sgc = System(
         HarmonicTrap(1.0);
-        N = 2, M = 4, β = 0.8, L = 16.0, dim = 2,
+        N = 2, M = 4, β = 0.8, cell = Box(Periodic(16.0); dim = 2),
         ensemble = GrandCanonical(0.7; capacity = 6), seed = 9101,
     )
     for ex in (SerialEx(), KernelEx(HostLoop()))
@@ -73,7 +73,7 @@ PathIntegralMonteCarlo.pair_gradient(u::SelfEnergyFiniteInteraction, rr) = rr <=
         for run in 1:6
             s0 = System(
                 HarmonicTrap(1.0);
-                N = 2, M = 4, β = 0.8, L = 16.0, dim = 2,
+                N = 2, M = 4, β = 0.8, cell = Box(Periodic(16.0); dim = 2),
                 ensemble = GrandCanonical(0.5; capacity = 6), seed = 9200 + run,
             )
             r = Replicas(s0, worm_moves(s0); count = 32, executor = ex)
@@ -94,7 +94,7 @@ PathIntegralMonteCarlo.pair_gradient(u::SelfEnergyFiniteInteraction, rr) = rr <=
         for run in 1:6
             s0 = System(
                 HarmonicTrap(1.0);
-                N = 2, M = 4, β = 0.8, L = 16.0, dim = 2,
+                N = 2, M = 4, β = 0.8, cell = Box(Periodic(16.0); dim = 2),
                 ensemble = GrandCanonical(0.5; capacity = 6), seed = 9300 + run,
             )
             r = Replicas(s0, worm_moves(s0); count = 32, executor = ex)
@@ -115,23 +115,23 @@ end
     @test CheckerboardEx(HostLoop(); worldline_sweeps = 32_767, permute_sweeps = 32_767) isa CheckerboardEx
 
     # B6: ncells^dim > 65_536 refused in 3D (52^3, 42^3) and 2D (258^2)
-    s3 = System(NoPotential(), NoInteraction(); N = 4, M = 4, β = 0.5, L = 100.0, dim = 3, seed = 9401, cache_pairs = false)
+    s3 = System(NoPotential(), NoInteraction(); N = 4, M = 4, β = 0.5, cell = Box(Periodic(100.0); dim = 3), seed = 9401, cache_pairs = false)
     r3 = Replicas(s3, (Displace(0.5), Reshape(2)); count = 1, executor = SerialEx())
     @test_throws ArgumentError thermalise!(r3; steps = 1, executor = CheckerboardEx(HostLoop(); ncells = 52))
     @test_throws ArgumentError thermalise!(r3; steps = 1, executor = CheckerboardEx(HostLoop(); ncells = 42))
 
-    s2 = System(NoPotential(), NoInteraction(); N = 4, M = 4, β = 0.5, L = 500.0, dim = 2, seed = 9402, cache_pairs = false)
+    s2 = System(NoPotential(), NoInteraction(); N = 4, M = 4, β = 0.5, cell = Box(Periodic(500.0); dim = 2), seed = 9402, cache_pairs = false)
     r2 = Replicas(s2, (Displace(0.5), Reshape(2)); count = 1, executor = SerialEx())
     @test_throws ArgumentError thermalise!(r2; steps = 1, executor = CheckerboardEx(HostLoop(); ncells = 258))
 
     # B6: M >= 32_768 refused
-    s_many = System(NoPotential(), NoInteraction(); N = 1, M = 32_768, β = 1.0, L = 10.0, dim = 1, seed = 9403, cache_pairs = false)
+    s_many = System(NoPotential(), NoInteraction(); N = 1, M = 32_768, β = 1.0, cell = Box(Periodic(10.0); dim = 1), seed = 9403, cache_pairs = false)
     r_many = Replicas(s_many, (Displace(0.5), Reshape(2)); count = 1, executor = SerialEx())
     @test_throws ArgumentError thermalise!(r_many; steps = 1, executor = CheckerboardEx(HostLoop(); ncells = 4))
 
     # B7: Tempering on CheckerboardEx refuses mismatched static move parameters across rungs
-    sa = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 0.5, L = 8.0, dim = 2, seed = 9411, cache_pairs = false)
-    sb = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 1.0, L = 8.0, dim = 2, seed = 9412, cache_pairs = false)
+    sa = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 0.5, cell = Box(Periodic(8.0); dim = 2), seed = 9411, cache_pairs = false)
+    sb = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 9412, cache_pairs = false)
     t_bad_moves = Tempering(
         [sa, sb],
         [(Displace(0.5; weight = 1.0), Reshape(2)), (Displace(0.5; weight = 2.0), Reshape(2))],
@@ -146,14 +146,14 @@ end
     @test_throws ArgumentError thermalise!(t_bad_trials; steps = 2, swap_every = 2, executor = cb_ex)
 
     # B7: check_batch_rungs catches mismatched cache_pairs on CheckerboardEx Tempering
-    sc_cached = System(NoPotential(), ContactInteraction(0.4; rmax = 1.0, ngrid = 8); N = 4, M = 6, β = 0.5, L = 8.0, dim = 2, seed = 9413, cache_pairs = true)
-    sc_uncached = System(NoPotential(), ContactInteraction(0.4; rmax = 1.0, ngrid = 8); N = 4, M = 6, β = 1.0, L = 8.0, dim = 2, seed = 9414, cache_pairs = false)
+    sc_cached = System(NoPotential(), ContactInteraction(0.4; rmax = 1.0, ngrid = 8); N = 4, M = 6, β = 0.5, cell = Box(Periodic(8.0); dim = 2), seed = 9413, cache_pairs = true)
+    sc_uncached = System(NoPotential(), ContactInteraction(0.4; rmax = 1.0, ngrid = 8); N = 4, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 9414, cache_pairs = false)
     t_bad_rungs = Tempering([sc_cached, sc_uncached], (Displace(0.5), Reshape(2)))
     @test_throws ArgumentError thermalise!(t_bad_rungs; steps = 2, swap_every = 2, executor = cb_ex)
 
     # B5: Tempering with GrandCanonical worm moves on CheckerboardEx runs with independent choices
-    sg1 = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 0.8, L = 6.0, λ = 0.5, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 8), seed = 9421, cache_pairs = false)
-    sg2 = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.4, L = 6.0, λ = 0.5, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 8), seed = 9422, cache_pairs = false)
+    sg1 = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 0.8, cell = Box(Periodic(6.0); dim = 2), λ = 0.5, ensemble = GrandCanonical(-0.5; capacity = 8), seed = 9421, cache_pairs = false)
+    sg2 = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.4, cell = Box(Periodic(6.0); dim = 2), λ = 0.5, ensemble = GrandCanonical(-0.5; capacity = 8), seed = 9422, cache_pairs = false)
     t_gc = Tempering([sg1, sg2], worm_moves(sg1))
     thermalise!(t_gc; steps = 20, swap_every = 5, executor = cb_ex)
     obs_gc = [(ThermodynamicEnergy(t_gc[1]), ParticleNumber(t_gc[1])), (ThermodynamicEnergy(t_gc[2]), ParticleNumber(t_gc[2]))]
@@ -166,7 +166,7 @@ end
     # Ascending beta-ladder where image_reach increases from rung 1 to rung 3:
     # small L = 3.0, M = 4, λ = 0.5, β ∈ [0.2, 2.0, 8.0] => τ ∈ [0.05, 0.5, 2.0]
     betas = [0.2, 2.0, 8.0]
-    s0 = System(NoPotential(), NoInteraction(); N = 2, M = 4, β = betas[1], L = 3.0, λ = 0.5, dim = 2, seed = 9501, cache_pairs = false)
+    s0 = System(NoPotential(), NoInteraction(); N = 2, M = 4, β = betas[1], cell = Box(Periodic(3.0); dim = 2), λ = 0.5, seed = 9501, cache_pairs = false)
     moves = (Displace(0.5), Reshape(2))
 
     # TemperingBatch on KernelEx(HostLoop())
@@ -181,7 +181,7 @@ end
 
     # Tempering on KernelEx(HostLoop()) and CheckerboardEx(HostLoop())
     for ex in (KernelEx(HostLoop()), CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1))
-        systems = [System(NoPotential(), NoInteraction(); N = 2, M = 4, β = b, L = 3.0, λ = 0.5, dim = 2, seed = 9510 + k, cache_pairs = false) for (k, b) in enumerate(betas)]
+        systems = [System(NoPotential(), NoInteraction(); N = 2, M = 4, β = b, cell = Box(Periodic(3.0); dim = 2), λ = 0.5, seed = 9510 + k, cache_pairs = false) for (k, b) in enumerate(betas)]
         t = Tempering(systems, moves)
         thermalise!(t; steps = 40, swap_every = 10, executor = ex)
         obs_t = [(WindingNumber(t[k]; wmax = 4),) for k in 1:3]
@@ -193,7 +193,7 @@ end
     end
 
     # Mismatched static observable parameters across rungs must throw ArgumentError
-    build_beta(β, seed) = System(NoPotential(), NoInteraction(); N = 2, M = 4, β, L = 6.0, λ = 0.5, dim = 2, seed, cache_pairs = false)
+    build_beta(β, seed) = System(NoPotential(), NoInteraction(); N = 2, M = 4, β, cell = Box(Periodic(6.0); dim = 2), λ = 0.5, seed, cache_pairs = false)
     tb_m = TemperingBatch(build_beta, moves, [0.5, 1.0]; ladders = 1, seed = 9520)
     thermalise!(tb_m; steps = 20, swap_every = 5, executor = KernelEx(HostLoop()))
     @test_throws ArgumentError measure!(
@@ -247,8 +247,8 @@ end
 
     # Primitive and TakahashiImada: NoInteraction vs HarmonicInteraction
     for act in (Primitive(), TakahashiImada())
-        sa = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 6, β = 1.0, L = 12.0, dim = 2, action = act, seed = 9601, initial_extent = 1.5)
-        sb = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 3, M = 6, β = 1.0, L = 12.0, dim = 2, action = act, seed = 9602, initial_extent = 1.5)
+        sa = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), action = act, seed = 9601, initial_extent = 1.5)
+        sb = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 3, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), action = act, seed = 9602, initial_extent = 1.5)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 30)
         thermalise!(sb, mb; steps = 30)
@@ -257,8 +257,8 @@ end
 
     # NoInteraction vs EwaldCoulombInteraction (includes interaction_self_energy)
     let
-        sa = System(NoPotential(), NoInteraction(); N = 3, M = 4, β = 0.8, L = 6.0, dim = 3, seed = 9611, cache_pairs = false)
-        sb = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 4, β = 0.8, L = 6.0, dim = 3, seed = 9612, cache_pairs = false)
+        sa = System(NoPotential(), NoInteraction(); N = 3, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), seed = 9611, cache_pairs = false)
+        sb = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), seed = 9612, cache_pairs = false)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 20)
         thermalise!(sb, mb; steps = 20)
@@ -267,8 +267,8 @@ end
 
     # NoInteraction vs HardCorePotential with overlap -> -Inf
     let
-        sa = System(NoPotential(), NoInteraction(); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 9621, initial_extent = 0.1)
-        sb = System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.5); rmax = 1.2, ngrid = 8); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 9622, initial_extent = 1.5)
+        sa = System(NoPotential(), NoInteraction(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 9621, initial_extent = 0.1)
+        sb = System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.5); rmax = 1.2, ngrid = 8); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 9622, initial_extent = 1.5)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         @test log_weight_ratio(sa, ma, sb, mb) == -Inf
         @test log_weight_difference(sa, ma, sb, mb) == -Inf
@@ -276,8 +276,8 @@ end
 
     # NH-3: open worm on s with OpenClose vs o without OpenClose returns -Inf (does not throw)
     let
-        sa = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 12.0, dim = 2, seed = 9631)
-        sb = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.2, L = 12.0, dim = 2, seed = 9632)
+        sa = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 9631)
+        sb = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.2, cell = Box(Periodic(12.0); dim = 2), seed = 9632)
         ma = (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8))
         mb = (Displace(0.5), Reshape(3))
         thermalise!(sa, ma; steps = 40)
@@ -288,7 +288,7 @@ end
 end
 
 @testset "NB-6: atomic read_state! and read_observables! on failure" begin
-    s = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, L = 10.0, dim = 2, seed = 9701)
+    s = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 9701)
     m = (Displace(0.5), Reshape(2))
     thermalise!(s, m; steps = 40)
     obs = (ThermodynamicEnergy(s), PairCorrelation(s; rmax = 4.0, nbins = 10))
@@ -298,7 +298,7 @@ end
     g_before = distribution(obs[2]).mean
 
     # Write a stream with matching first observable but mismatched second observable (different nbins)
-    s2 = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, L = 10.0, dim = 2, seed = 9702)
+    s2 = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 9702)
     m2 = (Displace(0.5), Reshape(2))
     thermalise!(s2, m2; steps = 40)
     obs_bad = (ThermodynamicEnergy(s2), PairCorrelation(s2; rmax = 4.0, nbins = 16))
@@ -319,7 +319,7 @@ end
 end
 
 @testset "NB-7: BetaRungs TemperingBatch enforces strictly monotone points" begin
-    s = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, L = 12.0, dim = 2, seed = 9801)
+    s = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 9801)
     m = (Displace(0.5), Reshape(2))
     @test_throws ArgumentError TemperingBatch(s, m, [1.0, 2.0, 1.5])
     @test_throws ArgumentError TemperingBatch(s, m, [1.0, 1.0])
@@ -332,15 +332,15 @@ end
     U_small = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-2.0 .* r_tab)); rmax = 1.0, cutoff = CutoffMode.ShiftedForce)
     U_wide = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-2.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
     # Under TakahashiImada, cb_effective_cutoff = 2 * r_cut = 2.4, so L = 9.0 fails 4 * 2.4 = 9.6 > 9.0
-    s_ti = System(NoPotential(), U_wide; N = 4, M = 4, β = 0.5, L = 9.0, dim = 2, action = TakahashiImada(), seed = 9901, cache_pairs = false)
+    s_ti = System(NoPotential(), U_wide; N = 4, M = 4, β = 0.5, cell = Box(Periodic(9.0); dim = 2), action = TakahashiImada(), seed = 9901, cache_pairs = false)
     r_ti = Replicas(s_ti, (Displace(0.5), Reshape(2)); count = 2, executor = SerialEx())
     @test_throws ArgumentError anneal!(r_ti, [0.5, 1.0]; steps_per_stage = 2, executor = CheckerboardEx(HostLoop()))
 end
 
 @testset "NB-15: CheckerboardEx CentroidVirialEnergy includes N * interaction_self_energy" begin
     U_se = SelfEnergyFiniteInteraction(1.2, 0.75)
-    s_ref = System(NoPotential(), U_se; N = 4, M = 4, β = 0.5, L = 10.0, dim = 2, seed = 9951, cache_pairs = false)
-    s_cb = System(NoPotential(), U_se; N = 4, M = 4, β = 0.5, L = 10.0, dim = 2, seed = 9951, cache_pairs = false)
+    s_ref = System(NoPotential(), U_se; N = 4, M = 4, β = 0.5, cell = Box(Periodic(10.0); dim = 2), seed = 9951, cache_pairs = false)
+    s_cb = System(NoPotential(), U_se; N = 4, M = 4, β = 0.5, cell = Box(Periodic(10.0); dim = 2), seed = 9951, cache_pairs = false)
     frozen = (Displace(1.0e-300), Reshape(2))
     # Use worldline_sweeps = 0 and a custom fixed configuration: compare CentroidVirialEnergy via CheckerboardEx vs SerialEx
     # With step size 0, measure! only updates beads on checkerboard; instead compare directly on a thermalised configuration

@@ -17,7 +17,7 @@ link(x, x′) = (x^2, x′^2, (x - x′)^2)
     @test HardRodInteraction(0) isa HardRodInteraction
     U = HardRodInteraction(0.5)
     @test_throws ArgumentError prepare_interaction(U, 2, τ, λ)
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 10, β = 1.0, L = 8.0)
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 10, β = 1.0, cell = Box(Periodic(8.0); dim = 2))
     @test prepare_interaction(U, 1, τ, λ) === U
     @test interaction_range(U) == Inf
     @test is_exact_propagator(U)
@@ -26,8 +26,8 @@ end
 # At σ = 2λτ = 0.25 the pair propagator needs 8√σ = 4 of free length L - 2a beside the core.
 @testset "the free length beside the core is at least 8√σ, a = $a" for a in (0.0, 0.5, 1.5)
     U = HardRodInteraction(a)
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 3.99 + 2a, λ, dim = 1)
-    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 4.0 + 2a, λ, dim = 1, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(3.99 + 2a); dim = 1), λ)
+    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0 + 2a); dim = 1), λ, seed = 1) isa System
 end
 
 # Ten rods of length 0.5 fill a ring of 5, and the ordered start at spacing L/N touches every
@@ -35,17 +35,17 @@ end
 # names the rod length and the extent of the start.
 @testset "the rods must fit in the box" begin
     U = HardRodInteraction(0.5)
-    @test_throws ArgumentError System(NoPotential(), U; N = 10, M = 8, β = 1.0, L = 5.0, λ, dim = 1, seed = 1)
+    @test_throws ArgumentError System(NoPotential(), U; N = 10, M = 8, β = 1.0, cell = Box(Periodic(5.0); dim = 1), λ, seed = 1)
     message = try
-        System(NoPotential(), U; N = 10, M = 8, β = 1.0, L = 5.0, λ, dim = 1, seed = 1)
+        System(NoPotential(), U; N = 10, M = 8, β = 1.0, cell = Box(Periodic(5.0); dim = 1), λ, seed = 1)
         ""
     catch e
         e.msg
     end
     @test occursin("rods of length 0.5", message) && occursin("initial_extent = 2.5", message)
-    @test_throws ArgumentError System(NoPotential(), U; N = 11, M = 8, β = 1.0, L = 5.0, λ, dim = 1, seed = 1)
-    @test System(NoPotential(), U; N = 9, M = 8, β = 1.0, L = 5.0, λ, dim = 1, seed = 1) isa System
-    @test_throws ArgumentError System(NoPotential(), U; N = 9, M = 8, β = 1.0, L = 5.0, λ, dim = 1, seed = 1, initial_extent = 2.0)
+    @test_throws ArgumentError System(NoPotential(), U; N = 11, M = 8, β = 1.0, cell = Box(Periodic(5.0); dim = 1), λ, seed = 1)
+    @test System(NoPotential(), U; N = 9, M = 8, β = 1.0, cell = Box(Periodic(5.0); dim = 1), λ, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), U; N = 9, M = 8, β = 1.0, cell = Box(Periodic(5.0); dim = 1), λ, seed = 1, initial_extent = 2.0)
 end
 
 # Links with both ends within 1.5√σ of the faces of the core, on both sides of it and inside
@@ -126,7 +126,7 @@ end
 @testset "a dense gas of rods, a = $a, N = $N, L = $L, β = $β, M = $M" for a in (0.0, 0.2), (N, L, β, M) in
         ((16, 6.0, 1.0, 16), (24, 6.0, 1.0, 16), (16, 8.0, 4.0, 40), (32, 16.0, 1.0, 20))
     U = HardRodInteraction(a)
-    s = System(NoPotential(), U; N, M, β, L, λ, dim = 1, seed = 1)
+    s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 1)
     @test PathIntegralMonteCarlo.check_invariants(s)
     @test isfinite(first(pair_sums(s, U, L, λ)))
     @test ordered(s)

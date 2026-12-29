@@ -14,7 +14,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
     # Stationarity with MultiTryDisplace dominating the chain (weight = 9) on 2 interacting bosons
     β, M, d, κ = 1.0, 10, 2, 2.0
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim = d, seed = 106, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = d), seed = 106, initial_extent = 2.0)
     moves = (MultiTryDisplace(1.0; trials = 8, weight = 9), Reshape(5), Permute(5))
     ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
     r = Replicas(s, moves; count = 16, executor = ex)
@@ -29,7 +29,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     @test check_invariants(r)
 
     # state_io round-trip
-    s_io = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 12.0, seed = 107)
+    s_io = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 107)
     moves_io = (MultiTryDisplace(0.8; trials = 4), Reshape(3))
     obs_io = (ThermodynamicEnergy(s_io),)
     thermalise!(s_io, moves_io; steps = 50)
@@ -37,7 +37,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     buf = IOBuffer()
     write_state(buf, s_io, moves_io, obs_io)
     seekstart(buf)
-    s_io2 = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 12.0, seed = 107)
+    s_io2 = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 107)
     moves_io2 = (MultiTryDisplace(0.1; trials = 4), Reshape(3))
     obs_io2 = (ThermodynamicEnergy(s_io2),)
     read_state!(buf, s_io2, moves_io2, obs_io2)

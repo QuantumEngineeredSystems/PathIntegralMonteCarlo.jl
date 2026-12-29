@@ -8,8 +8,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     ka4_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
 
     # GrandCanonical ContactInteraction + active CellList + cache_pairs = false
-    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(0.5; capacity = 24), seed = 102, cache_pairs = false)
-    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(0.5; capacity = 24), seed = 102, cache_pairs = false)
+    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), ensemble = GrandCanonical(0.5; capacity = 24), seed = 102, cache_pairs = false)
+    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), ensemble = GrandCanonical(0.5; capacity = 24), seed = 102, cache_pairs = false)
     m_h, m_w = worm_moves(s_h), worm_moves(s_w)
     r_h = Replicas(s_h, m_h; count = 4, executor = host_ex)
     r_w = Replicas(s_w, m_w; count = 4, executor = ka4_ex)
@@ -27,7 +27,7 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     # The same gas with Permute in the move set: its particle and slice come from the
     # chain's own stream when the particle number varies, on the host and in the kernel
     function with_permute(ex)
-        s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(0.5; capacity = 24), seed = 101, cache_pairs = false)
+        s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), ensemble = GrandCanonical(0.5; capacity = 24), seed = 101, cache_pairs = false)
         m = (worm_moves(s)..., Permute(4))
         r = Replicas(s, m; count = 4, executor = ex)
         thermalise!(r; steps = 2_000, executor = ex)

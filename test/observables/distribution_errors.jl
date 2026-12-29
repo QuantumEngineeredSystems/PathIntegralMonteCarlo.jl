@@ -70,7 +70,7 @@ include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
     @test e.error[2] > e.mean[2]
     # a histogram holds at most 10⁶ points, and a grid is refused before its size overflows
     @test_throws ArgumentError HistogramAccumulator(10^6 + 1)
-    s = System(NoPotential(); N = 1, M = 4, β = 1.0, L = 2.0, dim = 3, seed = 1)
+    s = System(NoPotential(); N = 1, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 3), seed = 1)
     @test_throws ArgumentError Density(s; nbins = 101)
     @test_throws ArgumentError WindingSuperfluidFraction(s, Cells(101))
     @test_throws ArgumentError Density(s; nbins = typemax(Int) ÷ 2)
@@ -300,7 +300,7 @@ end
     @test diag(C) ≈ estimate(acc).error .^ 2
     @test C ≈ transpose(C)
 
-    s = System(NoPotential(); N = 1, M = 4, β = 1.0, L = 2.0, seed = 2)
+    s = System(NoPotential(); N = 1, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 2), seed = 2)
     d = Density(s; nbins = 2)
     observe!(d, s)
     observe!(d, s)
@@ -328,7 +328,7 @@ end
 # The default grid of Density holds at most 10⁴ points, whatever the dimension, so that its 64
 # block histograms stay small; an explicit nbins is used as given.
 @testset "Density bounds its default grid, $(dim)D" for (dim, nbins) in ((1, 100), (2, 100), (3, 21))
-    s = System(NoPotential(); N = 1, M = 4, β = 1.0, L = 2.0, dim, seed = 1)
+    s = System(NoPotential(); N = 1, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim), seed = 1)
     d, explicit = Density(s), Density(s; nbins = 4)
     foreach(_ -> (observe!(d, s); observe!(explicit, s)), 1:2)
     @test length(distribution(d).axis) == nbins
@@ -447,7 +447,7 @@ naive_error(o::NaiveBin) = sqrt((o.squares / o.n - (o.sum / o.n)^2) / (o.n - 1))
     core = 13:20          # the bins within 2 of the centre, which hold most of the density
     pulls_density, pulls_naive, pulls_cycles = Float64[], Float64[], Float64[]
     for r in 1:100
-        s = System(HarmonicTrap(1.0); N, M, β, L, dim = 1, λ = 0.5, seed = 5000 + r, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed = 5000 + r, initial_extent = 2.0)
         moves = canonical_moves(s)
         thermalise!(s, moves; steps = 5_000)
         i = core[mod1(r, length(core))]
@@ -477,7 +477,7 @@ end
     β, M, L, d, N, mbar = 3.0, 6, 3.0, 2, 2, 3
     G = ring_trap_greens_function(β, M, L, d, N; mbar, nmax = 2)
     pulls_G = map(1:100) do r
-        s = System(HarmonicTrap(1.0); N, M, β, L, dim = d, λ = 0.5, seed = 6000 + r)
+        s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(L); dim = d), λ = 0.5, seed = 6000 + r)
         moves = (OpenClose(mbar; sector_weight = 0.2), AdvanceRecede(2), Swap(3), Reshape(3), Displace(0.5))
         measure!(s, moves, (); steps = 20_000)
         o = GreensFunction(s, moves; nmax = 2)
@@ -489,7 +489,7 @@ end
     β, M, L, λ, N, nbins = 1.0, 4, 2.5, 0.5, 3, 10
     exact = free_ring_density_matrix(β, M, L, λ, N; nbins, rmax = L / 2)
     pulls_n = map(1:100) do r
-        s = System(NoPotential(); N, M, β, L, λ, dim = 1, seed = 7000 + r)
+        s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 7000 + r)
         moves = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
         measure!(s, moves, (); steps = 20_000)
         o = OneBodyDensityMatrix(s, moves; nbins)

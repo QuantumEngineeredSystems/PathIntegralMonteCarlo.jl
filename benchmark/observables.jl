@@ -73,7 +73,7 @@ function benchmark_observables!(SUITE::BenchmarkGroup, starts)
         o = observables[findfirst(pick, observables)]
         SUITE["Observables"][scenario][string(workload)] = @benchmarkable observe!($o, $s) evals = 100 seconds = 1
     end
-    s = System(NoPotential(); N = 256, M = 4, β = 1.0, L = 2.0, seed = 1234)
+    s = System(NoPotential(); N = 256, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 2), seed = 1234)
     thermalise!(s, (Displace(0.5), Reshape(3), Permute(2)); steps = 2_000)
     W = WindingNumber(s)
     SUITE["Observables"]["WindingNumber"]["free bosons, N=256"] = @benchmarkable observe!($W, $s) evals = 100 seconds = 1

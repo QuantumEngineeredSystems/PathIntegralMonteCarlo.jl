@@ -21,13 +21,13 @@ include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger_bethe.jl"))
     @test !is_applicable(m, Sector.G)
 
     # Grand-canonical N = 0 refuses cleanly without throwing.
-    s0 = System(NoPotential(); N = 0, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-2.0; capacity = 4), seed = 1)
+    s0 = System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-2.0; capacity = 4), seed = 1)
     plan0 = propose!(m, s0, Solo())
     @test !is_possible(plan0)
     @test check_invariants(s0)
 
     # Single particle N = 1 winds around a ring and reproduces exact free-particle winding.
-    s1 = System(NoPotential(); N = 1, M = 8, β = 2.0, L = 2.0, dim = 1, λ = 0.5, seed = 2)
+    s1 = System(NoPotential(); N = 1, M = 8, β = 2.0, cell = Box(Periodic(2.0); dim = 1), λ = 0.5, seed = 2)
     m1 = (Displace(0.5; weight = 1.0), Reshape(3; weight = 2.0), Wind(; weight = 4.0))
     thermalise!(s1, m1; steps = 5_000)
     W1 = WindingNumber(s1; wmax = 4)
@@ -42,7 +42,7 @@ include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger_bethe.jl"))
     buf = IOBuffer()
     write_state(buf, s1, m1)
     seekstart(buf)
-    s1_copy = System(NoPotential(); N = 1, M = 8, β = 2.0, L = 2.0, dim = 1, λ = 0.5, seed = 2)
+    s1_copy = System(NoPotential(); N = 1, M = 8, β = 2.0, cell = Box(Periodic(2.0); dim = 1), λ = 0.5, seed = 2)
     m1_copy = (Displace(0.5; weight = 1.0), Reshape(3; weight = 2.0), Wind(; weight = 4.0))
     read_state!(buf, s1_copy, m1_copy)
     @test attempts(m1_copy[3]) == attempts(m1[3])
@@ -50,7 +50,7 @@ include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger_bethe.jl"))
     @test check_invariants(s1_copy)
 
     # Batching on KernelEx(HostLoop()) matches SerialEx invariants and winds cleanly.
-    s_b = System(NoPotential(), LiebLinigerInteraction(20.0); N = 3, M = 16, β = 1.5, L = 3.0, dim = 1, seed = 3)
+    s_b = System(NoPotential(), LiebLinigerInteraction(20.0); N = 3, M = 16, β = 1.5, cell = Box(Periodic(3.0); dim = 1), seed = 3)
     moves_b = (Displace(0.5), Reshape(3), Permute(3), Wind())
     ex = KernelEx(HostLoop())
     r = Replicas(s_b, moves_b; count = 2, executor = ex)
@@ -63,12 +63,12 @@ end
 
 @testset "Exact log_ratios vs log_weight across actions, dimensions, and interactions" begin
     cases = (
-        ("1D LiebLiniger, Primitive", System(NoPotential(), LiebLinigerInteraction(20.0); N = 4, M = 10, β = 1.5, L = 4.0, dim = 1, seed = 11)),
-        ("1D HardRod(0), Primitive", System(NoPotential(), HardRodInteraction(0.0); N = 4, M = 10, β = 1.5, L = 4.0, dim = 1, seed = 12)),
-        ("1D HardRod(0.25), Primitive", System(NoPotential(), HardRodInteraction(0.25); N = 3, M = 10, β = 1.0, L = 5.0, dim = 1, seed = 13)),
-        ("2D Harmonic, Chin(α = 0)", System(NoPotential(), HarmonicInteraction(0.4); N = 3, M = 6, β = 1.0, L = 4.0, dim = 2, action = Chin(; α = 0.0), seed = 15)),
-        ("2D Contact, Primitive (pruned)", System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, L = 8.0, dim = 2, seed = 16)),
-        ("2D InteractionSum, Primitive", System(NoPotential(), InteractionSum(ContactInteraction(0.5; rmax = 1.2, ngrid = 16), HarmonicInteraction(0.2)); N = 3, M = 6, β = 1.0, L = 6.0, dim = 2, seed = 18)),
+        ("1D LiebLiniger, Primitive", System(NoPotential(), LiebLinigerInteraction(20.0); N = 4, M = 10, β = 1.5, cell = Box(Periodic(4.0); dim = 1), seed = 11)),
+        ("1D HardRod(0), Primitive", System(NoPotential(), HardRodInteraction(0.0); N = 4, M = 10, β = 1.5, cell = Box(Periodic(4.0); dim = 1), seed = 12)),
+        ("1D HardRod(0.25), Primitive", System(NoPotential(), HardRodInteraction(0.25); N = 3, M = 10, β = 1.0, cell = Box(Periodic(5.0); dim = 1), seed = 13)),
+        ("2D Harmonic, Chin(α = 0)", System(NoPotential(), HarmonicInteraction(0.4); N = 3, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), action = Chin(; α = 0.0), seed = 15)),
+        ("2D Contact, Primitive (pruned)", System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 16)),
+        ("2D InteractionSum, Primitive", System(NoPotential(), InteractionSum(ContactInteraction(0.5; rmax = 1.2, ngrid = 16), HarmonicInteraction(0.2)); N = 3, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 18)),
     )
     for (label, s) in cases
         @testset "$label" begin
@@ -104,7 +104,7 @@ end
 # both energy and ⟨W²⟩ (and P(W = ±1)) must agree with the exact finite-M boson ring values.
 @testset "Exact finite-M stationarity with Wind dominating (N = 4 ideal bosons)" begin
     N, β, L, M, seed = 4, 2.0, 4.0, 8, 22
-    s = System(NoPotential(); N, M, β, L, dim = 1, λ = 0.5, seed)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed)
     moves = (Displace(0.6; weight = 1.0), Reshape(3; weight = 2.0), Permute(3; weight = 1.0), Wind(; weight = 12.0))
     thermalise!(s, moves; steps = 10_000)
     E = ThermodynamicEnergy(s)
@@ -126,7 +126,7 @@ end
     @testset "Three hard-core bosons (HardRodInteraction(0), β = 1, M = 16)" begin
         β, M, L = 1.0, 16, 3.0
         exact = ring_gas_sectors(3, β, L, Inf)
-        s = System(NoPotential(), HardRodInteraction(0); N = 3, M, β, L, λ = 0.5, dim = 1, seed = 31)
+        s = System(NoPotential(), HardRodInteraction(0); N = 3, M, β, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed = 31)
         moves = (canonical_moves(s)..., Wind(; weight = 2.0))
         thermalise!(s, moves; steps = 30_000)
         E, W = ThermodynamicEnergy(s), WindingNumber(s)
@@ -141,7 +141,7 @@ end
     @testset "Six Lieb-Liniger bosons (γ = 100, β = 2, ρ = 1, M = 32)" begin
         N, g, β, M, L = 6, 100.0, 2.0, 32, 6.0
         exact = ring_gas_sectors(N, β, L, g)
-        s = System(NoPotential(), LiebLinigerInteraction(g); N, M, β, L, λ = 0.5, dim = 1, seed = 32)
+        s = System(NoPotential(), LiebLinigerInteraction(g); N, M, β, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed = 32)
         moves = (canonical_moves(s)..., Wind(; weight = 2.0))
         thermalise!(s, moves; steps = 50_000)
         E, W = CentroidVirialEnergy(s), WindingNumber(s)

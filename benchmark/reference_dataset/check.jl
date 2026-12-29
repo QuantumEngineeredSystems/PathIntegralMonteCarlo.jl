@@ -92,12 +92,12 @@ function run_self_check(ref_path::AbstractString)
     refs = load_references(ref_path)
     results = NamedTuple{(:id, :mean, :error), Tuple{String, Float64, Float64}}[]
     cases = [
-        ("ideal_trap_1d_N3_M12_energy", () -> System(HarmonicTrap(1.0); N = 3, M = 12, β = 1.5, L = 16.0, dim = 1, seed = 101)),
-        ("harmonic_pair_2d_N2_M10_k2.0_energy", () -> System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, dim = 2, seed = 102, initial_extent = 2.0)),
-        ("free_box_2d_N4_L3.0_energy", () -> System(NoPotential(); N = 4, M = 16, β = 2.0, L = 3.0, dim = 2, seed = 103)),
-        ("ti_harmonic_pair_2d_N2_M8_k1.5_energy", () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, action = TakahashiImada(), seed = 104, initial_extent = 2.0)),
-        ("chin_harmonic_pair_2d_N2_M8_a0.0_k1.5_energy", () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, action = Chin(; α = 0.0), seed = 105, initial_extent = 2.0)),
-        ("calogero_trap_2d_N2_M8_g1.5_energy", () -> System(HarmonicTrap(1.0), InverseSquareInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 106, initial_extent = 2.0)),
+        ("ideal_trap_1d_N3_M12_energy", () -> System(HarmonicTrap(1.0); N = 3, M = 12, β = 1.5, cell = Box(Periodic(16.0); dim = 1), seed = 101)),
+        ("harmonic_pair_2d_N2_M10_k2.0_energy", () -> System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 102, initial_extent = 2.0)),
+        ("free_box_2d_N4_L3.0_energy", () -> System(NoPotential(); N = 4, M = 16, β = 2.0, cell = Box(Periodic(3.0); dim = 2), seed = 103)),
+        ("ti_harmonic_pair_2d_N2_M8_k1.5_energy", () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 104, initial_extent = 2.0)),
+        ("chin_harmonic_pair_2d_N2_M8_a0.0_k1.5_energy", () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.0), seed = 105, initial_extent = 2.0)),
+        ("calogero_trap_2d_N2_M8_g1.5_energy", () -> System(HarmonicTrap(1.0), InverseSquareInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 106, initial_extent = 2.0)),
     ]
     for (id, build) in cases
         s = build()

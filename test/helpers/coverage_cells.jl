@@ -111,10 +111,10 @@ function build(spec, topology, action, ensemble; seed, μ = 0.0)
     ens = ensemble == "Canonical" ? Canonical() : GrandCanonical(μ; capacity = 2)
     if topology == :trap
         U = prepared(spec, system.dim, β / M, system.λ, BOX)
-        return System(HarmonicTrap(system.k), U; N = 2, M, β, L = BOX, dim = system.dim, λ = system.λ, action, ensemble = ens, seed, initial_extent = 1.0)
+        return System(HarmonicTrap(system.k), U; N = 2, M, β, cell = Box(Periodic(BOX); dim = system.dim), λ = system.λ, action, ensemble = ens, seed, initial_extent = 1.0)
     end
     U = prepared(spec, 1, β / M, system.λ, system.L)
-    return System(NoPotential(), U; N = 2, M, β, L = system.L, dim = 1, λ = system.λ, action, ensemble = ens, seed)
+    return System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(system.L); dim = 1), λ = system.λ, action, ensemble = ens, seed)
 end
 
 # The exact finite-M reference of a system, shared by the cells that sample it. The exact

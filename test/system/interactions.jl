@@ -28,12 +28,12 @@ end
 
 @testset "A contact interaction is tabulated for the system's time step" begin
     spec = ContactInteraction(1.6; rmax = 1.5, ngrid = 8)
-    s = System(NoPotential(), spec; N = 2, M = 10, β = 1.0, L = 4.0, λ = 0.5, seed = 1)
+    s = System(NoPotential(), spec; N = 2, M = 10, β = 1.0, cell = Box(Periodic(4.0); dim = 2), λ = 0.5, seed = 1)
     @test s isa System{NoPotential, <:PathIntegralMonteCarlo.ContactPropagator}
     # a shared table must match the system it is used in
     U = prepare_interaction(spec, 2, 0.1, 0.5)
-    @test System(NoPotential(), U; N = 2, M = 10, β = 1.0, L = 4.0, λ = 0.5, seed = 1) isa System
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 20, β = 1.0, L = 4.0, λ = 0.5)
+    @test System(NoPotential(), U; N = 2, M = 10, β = 1.0, cell = Box(Periodic(4.0); dim = 2), λ = 0.5, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 20, β = 1.0, cell = Box(Periodic(4.0); dim = 2), λ = 0.5)
 end
 
 # Over the links of every pair of radii in [a, rmax] at 25 angles: the number with a positive
@@ -72,7 +72,7 @@ end
     # the fraction grows as τ shrinks: g0 = 2 at σ = 0.005 (a/√σ = 0.61, 16 %) is rejected
     @test_throws ArgumentError prepare_interaction(ContactInteraction(2.0; rmax = 1.0, ngrid = 40), 2, 0.025, 1 / π^2)
     # and a System built from the specification checks it too
-    @test_throws ArgumentError System(NoPotential(), ContactInteraction(4.0; rmax = 2.5, ngrid = 40); N = 2, M = 10, β = 0.5, L = 8.0, λ = 0.5)
+    @test_throws ArgumentError System(NoPotential(), ContactInteraction(4.0; rmax = 2.5, ngrid = 40); N = 2, M = 10, β = 0.5, cell = Box(Periodic(8.0); dim = 2), λ = 0.5)
 end
 
 @testset "The negative-weight guard does not depend on the table grid" begin
@@ -87,17 +87,17 @@ end
 
 @testset "A finite interaction range must fit in half the box" begin
     U = ContactInteraction(1.0; rmax = 2.0, ngrid = 8)
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 10, β = 1.0, L = 4.0, λ = 0.5, seed = 1)
-    @test System(NoPotential(), U; N = 2, M = 10, β = 1.0, L = 4.1, λ = 0.5, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 10, β = 1.0, cell = Box(Periodic(4.0); dim = 2), λ = 0.5, seed = 1)
+    @test System(NoPotential(), U; N = 2, M = 10, β = 1.0, cell = Box(Periodic(4.1); dim = 2), λ = 0.5, seed = 1) isa System
     # an interaction without a finite range, such as a harmonic pair in a trap, has no limit
-    @test System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 10, β = 1.0, L = 1.0, seed = 1) isa System
+    @test System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(1.0); dim = 2), seed = 1) isa System
 end
 
 @testset "A two-dimensional pair propagator needs a box of 8√σ" begin
     # at σ = 2λτ = 0.25, L = 4 is the smallest accepted, as for the one-dimensional contact
     U = ContactInteraction(3.0; rmax = 0.95, ngrid = 16)
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 3.99, λ = 0.5, seed = 1)
-    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 4.0, λ = 0.5, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(3.99); dim = 2), λ = 0.5, seed = 1)
+    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2), λ = 0.5, seed = 1) isa System
 end
 
 # A user interaction that forwards the one-dimensional hard core and declares only that it is
@@ -114,7 +114,7 @@ PathIntegralMonteCarlo.is_exact_propagator(::ExactOnly) = true
     L, o = 1.0, [0.0]
     a, a′, b, b′ = [0.1], [0.4], o, [-0.3]
     @test PathIntegralMonteCarlo.link_geometry(ExactOnly(), a, a′, b, b′, zeros(1), L) == PathIntegralMonteCarlo.link_geometry(hard_core, a, a′, b, b′, zeros(1), L)
-    @test System(NoPotential(), ExactOnly(); N = 2, M = 8, β = 1.0, L = 6.0, dim = 1, seed = 1) isa System
+    @test System(NoPotential(), ExactOnly(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed = 1) isa System
 end
 
 # A user interaction with a finite core that is not an exact propagator: its links are read per
@@ -132,8 +132,8 @@ PathIntegralMonteCarlo.pair_action_derivative(::UserCore, rr, rr′, dd, τ, λ)
 @testset "A core read per slice: a start of zero weight throws" begin
     U = UserCore(0.5)
     @test !PathIntegralMonteCarlo.is_exact_propagator(U)
-    @test_throws ArgumentError System(NoPotential(), U; N = 10, M = 8, β = 1.0, L = 4.0, λ = 0.5, dim = 1, seed = 1)
-    s = System(NoPotential(), U; N = 7, M = 8, β = 1.0, L = 4.0, λ = 0.5, dim = 1, seed = 1)
+    @test_throws ArgumentError System(NoPotential(), U; N = 10, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), λ = 0.5, seed = 1)
+    s = System(NoPotential(), U; N = 7, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), λ = 0.5, seed = 1)
     @test PathIntegralMonteCarlo.check_invariants(s)
     @test all(diff(sort(positions(s)[1, 1, :])) .> U.a)
 end

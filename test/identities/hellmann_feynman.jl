@@ -27,7 +27,7 @@ end
 @testset "Hellmann-Feynman, pair coupling, $(bosons ? "bosons" : "distinguishable")" for bosons in (false, true)
     # ∂U/∂κ = r²/2 for the one pair, so ∂F_M/∂κ = ⟨r²⟩/2 with the slice-averaged ⟨r²⟩.
     β, M, κ = 1.0, 10, 2.0
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 200.0, dim = 2, λ = 0.5, seed = 41 + bosons, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed = 41 + bosons, initial_extent = 2.0)
     moves = bosons ? (Displace(1.0), Reshape(5), Permute(5)) : (Displace(1.0), Reshape(5))
     (G,) = sample!(s, moves, (PairDistance(s),))
     exact = central(k -> -pair_lnz(β, M, 2, k; bosons) / β, κ)
@@ -48,7 +48,7 @@ PathIntegralMonteCarlo.observe!(o::SquaredRadius, s::System) = (push!(o.acc, sum
 @testset "Hellmann-Feynman, trap stiffness, bosons, N = $N" for N in (1, 3)
     # V = k |x|²/2 per particle, so ∂F_M/∂k = ⟨Σₚ |xₚ|²⟩/2 with the slice average.
     β, M, k = 2.0, 8, 1.5
-    s = System(HarmonicTrap(k); N, M, β, L = 200.0, dim = 2, λ = 0.5, seed = 43 + N, initial_extent = 2.0)
+    s = System(HarmonicTrap(k); N, M, β, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed = 43 + N, initial_extent = 2.0)
     (R2,) = sample!(s, canonical_moves(s), (SquaredRadius(),))
     exact = central(q -> -first(trapped_boson_cycles(β, M, 2, N; ω = sqrt(q))) / β, k)
     sampled = scaled(estimate(R2.acc), 1 / 2)

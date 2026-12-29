@@ -15,9 +15,9 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
             (Canonical(), s -> (Displace(0.8), Reshape(4), Permute(4))),
             (GrandCanonical(1.2; capacity = 8), s -> worm_moves(s)),
         )
-        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 4, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 202, initial_extent = 1.5, cache_pairs = false)
-        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 4, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 202, initial_extent = 1.5, cache_pairs = false)
-        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 4, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 202, initial_extent = 1.5, cache_pairs = false)
+        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 4, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), ensemble = ens, seed = 202, initial_extent = 1.5, cache_pairs = false)
+        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 4, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), ensemble = ens, seed = 202, initial_extent = 1.5, cache_pairs = false)
+        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 4, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), ensemble = ens, seed = 202, initial_extent = 1.5, cache_pairs = false)
         r_h = Replicas(s_h, make_moves(s_h); count = 4, executor = host_ex)
         r_1 = Replicas(s_1, make_moves(s_1); count = 4, executor = ka1_ex)
         r_w = Replicas(s_w, make_moves(s_w); count = 4, executor = ka4_ex)
@@ -37,7 +37,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
     # Exact finite-M agreement on 2D interacting bosons via workgroup CentroidVirialEnergy
     β, M, d, κ = 1.0, 10, 2, 1.5
-    s_ex = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim = d, seed = 204, initial_extent = 2.0, cache_pairs = false)
+    s_ex = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = d), seed = 204, initial_extent = 2.0, cache_pairs = false)
     r_ex = Replicas(s_ex, (Displace(1.0), Reshape(5), Permute(5)); count = 16, executor = ka4_ex)
     thermalise!(r_ex; steps = 2_000, executor = ka4_ex)
     o_ex = (ThermodynamicEnergy(s_ex), CentroidVirialEnergy(s_ex))

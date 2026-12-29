@@ -2,7 +2,7 @@ using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: check_invariants
 
 @testset "Every move runs and keeps beads in the box" begin
-    s = System(OpticalLattice(4.0, lattice_angles(1)); N = 4, M = 20, β = 1.0, L = 4.0, seed = 1)
+    s = System(OpticalLattice(4.0, lattice_angles(1)); N = 4, M = 20, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     for move in (Displace(1.0), Reshape(5), Permute(5))
         thermalise!(s, (move,); steps = 2_000)
         @test 0.0 <= acceptance_rate(move) <= 1.0
@@ -11,7 +11,7 @@ using PathIntegralMonteCarlo: check_invariants
 end
 
 @testset "Tuning only during thermalisation" begin
-    s = System(HarmonicTrap(1.0); N = 2, M = 10, β = 1.0, L = 100.0, seed = 2)
+    s = System(HarmonicTrap(1.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(100.0); dim = 2), seed = 2)
     com, reshape = Displace(40.0), Reshape(9)
     measure!(s, (com, reshape), (); steps = 5_000)
     @test move_size(com) == 40.0
@@ -22,7 +22,7 @@ end
 end
 
 @testset "Move weights select moves in proportion" begin
-    s = System(HarmonicTrap(1.0); N = 2, M = 10, β = 1.0, L = 100.0, seed = 3)
+    s = System(HarmonicTrap(1.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(100.0); dim = 2), seed = 3)
     com, reshape = Displace(1.0), Reshape(3; weight = 3)
     measure!(s, (com, reshape), (); steps = 20_000)
     @test attempts(reshape) / attempts(com) ≈ 3 rtol = 0.1
@@ -39,7 +39,7 @@ end
     )
     g0, L = 3.0, 3.6
     a = exp(-2π / g0)
-    s = System(NoPotential(), ContactInteraction(g0; rmax = 1.4, ngrid = 16); N = 10, M = 5, β = 1.0, L, λ = 0.5, seed = 4)
+    s = System(NoPotential(), ContactInteraction(g0; rmax = 1.4, ngrid = 16); N = 10, M = 5, β = 1.0, cell = Box(Periodic(L); dim = 2), λ = 0.5, seed = 4)
     moves = build(s)
     thermalise!(s, moves; steps = 2_000)
     closest = Inf

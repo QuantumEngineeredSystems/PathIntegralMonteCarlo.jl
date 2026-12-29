@@ -14,12 +14,12 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 # Systems in the units (s, c): lengths times s, energies times c.
 trapped(s, c; N = 3, seed) = System(
     HarmonicTrap(c / s^2), HarmonicInteraction(0.5 * c / s^2);
-    N, M = 12, β = 1.0 / c, L = 16.0 * s, λ = 0.5 * c * s^2, seed,
+    N, M = 12, β = 1.0 / c, cell = Box(Periodic(16.0 * s); dim = 2), λ = 0.5 * c * s^2, seed,
 )
-free(s, c; seed) = System(NoPotential(); N = 3, M = 12, β = 1.0 / c, L = 3.0 * s, λ = 0.5 * c * s^2, seed)
+free(s, c; seed) = System(NoPotential(); N = 3, M = 12, β = 1.0 / c, cell = Box(Periodic(3.0 * s); dim = 2), λ = 0.5 * c * s^2, seed)
 lattice(s, c; seed) = System(
     OpticalLattice(-4.0 * c, lattice_angles(1); scale = 1 / s);
-    N = 3, M = 12, β = 2.0 / c, L = 2.0 * s, λ = c * s^2 / π^2, seed,
+    N = 3, M = 12, β = 2.0 / c, cell = Box(Periodic(2.0 * s); dim = 2), λ = c * s^2 / π^2, seed,
 )
 
 function run!(s, moves)

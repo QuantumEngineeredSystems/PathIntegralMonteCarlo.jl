@@ -14,7 +14,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     killed = Set((4, 8, 12, 16))
 
     build_setup(seed) = begin
-        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, seed, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
         moves = (Displace(1.0), Reshape(5), Permute(5))
         obs = (E = ThermodynamicEnergy(s), Ev = VirialEnergy(s), cycles = PermutationCycles(s))
         (s, moves, obs)
@@ -68,7 +68,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 end
 
 @testset "run_checkpointed! wall-time guard and bit-identical resume" begin
-    s_ref = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 13)
+    s_ref = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 13)
     moves_ref = canonical_moves(s_ref)
     obs_ref = (E = ThermodynamicEnergy(s_ref), Ev = VirialEnergy(s_ref))
     thermalise!(s_ref, moves_ref; steps = 1_000)
@@ -76,7 +76,7 @@ end
 
     mktempdir() do dir
         path = joinpath(dir, "wall.bin")
-        s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 13)
+        s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 13)
         moves1 = canonical_moves(s1)
         obs1 = (E = ThermodynamicEnergy(s1), Ev = VirialEnergy(s1))
         thermalise!(s1, moves1; steps = 1_000)
@@ -87,7 +87,7 @@ end
         @test isfile(path)
 
         # Resume in a fresh system and finish the remaining steps.
-        s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 13)
+        s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 13)
         moves2 = canonical_moves(s2)
         obs2 = (E = ThermodynamicEnergy(s2), Ev = VirialEnergy(s2))
         load_state!(path, s2, moves2, obs2)
@@ -102,7 +102,7 @@ end
 end
 
 @testset "Replicas offset matches contiguous replica streams bit-for-bit" begin
-    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 5)
+    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 5)
     moves = canonical_moves(s)
 
     obs_full = (E = ThermodynamicEnergy(s),)
@@ -135,7 +135,7 @@ end
     every = 10
 
     templates = [
-        let s = System(HarmonicTrap(1.0); N = 2, M = Ms[k], β = betas[k], L = 20.0, seed = 100 + k)
+        let s = System(HarmonicTrap(1.0); N = 2, M = Ms[k], β = betas[k], cell = Box(Periodic(20.0); dim = 2), seed = 100 + k)
             moves = canonical_moves(s)
             obs = (E = ThermodynamicEnergy(s),)
             (s, moves, obs)
@@ -218,7 +218,7 @@ end
     @test_throws ArgumentError next_allocation([0.1, 0.2], [2, 2], [0.1, 0.0])
 
     # ArgumentError boundary checks for Replicas offset and run_checkpointed!.
-    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
+    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     moves = canonical_moves(s)
     obs = (E = ThermodynamicEnergy(s),)
     @test_throws ArgumentError Replicas(s, moves; count = 2, offset = -1)

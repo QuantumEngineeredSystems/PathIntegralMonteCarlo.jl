@@ -25,9 +25,9 @@ end
 
     # 1. Dense Harmonic interaction, both cache_pairs = false (W = 4 and W = 8) and cache_pairs = true (W = 4)
     for (cache_pairs, kaW_ex) in ((false, ka4_ex), (false, ka8_ex), (true, ka4_ex))
-        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, L = 16.0, seed = 71, initial_extent = 2.0, cache_pairs)
-        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, L = 16.0, seed = 71, initial_extent = 2.0, cache_pairs)
-        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, L = 16.0, seed = 71, initial_extent = 2.0, cache_pairs)
+        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 71, initial_extent = 2.0, cache_pairs)
+        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 71, initial_extent = 2.0, cache_pairs)
+        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 71, initial_extent = 2.0, cache_pairs)
         r_h = Replicas(s_h, canonical_moves(s_h); count = 4, executor = host_ex)
         r_1 = Replicas(s_1, canonical_moves(s_1); count = 4, executor = ka1_ex)
         r_w = Replicas(s_w, canonical_moves(s_w); count = 4, executor = kaW_ex)
@@ -47,8 +47,8 @@ end
     end
 
     # 2. Short-range ContactInteraction with active CellList and cache_pairs = false
-    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, L = 14.0, dim = 2, seed = 72, cache_pairs = false)
-    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, L = 14.0, dim = 2, seed = 72, cache_pairs = false)
+    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 72, cache_pairs = false)
+    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 72, cache_pairs = false)
     r_h = Replicas(s_h, canonical_moves(s_h); count = 4, executor = host_ex)
     r_w = Replicas(s_w, canonical_moves(s_w); count = 4, executor = ka4_ex)
     thermalise!(r_h; steps = 100, executor = host_ex)

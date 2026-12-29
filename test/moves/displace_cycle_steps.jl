@@ -15,7 +15,7 @@ PathIntegralMonteCarlo.pair_action(::RoundingSteps, rr, rr′, dd, τ, λ) = imp
 PathIntegralMonteCarlo.pair_action_derivative(::RoundingSteps, rr, rr′, dd, τ, λ) = impossible(rr) ? NaN : 0.0
 
 @testset "Displace never accepts a configuration of zero weight within its cycle" begin
-    s = System(HarmonicTrap(1.0), RoundingSteps(); N = 2, M = 4, β = 4.0, L = 16.0, seed = 5, initial_extent = 1.0)
+    s = System(HarmonicTrap(1.0), RoundingSteps(); N = 2, M = 4, β = 4.0, cell = Box(Periodic(16.0); dim = 2), seed = 5, initial_extent = 1.0)
     # thermalise until the two particles form one exchange cycle, so that every pair link
     # lies within the cycle that Displace shifts
     for _ in 1:100

@@ -27,7 +27,7 @@ end
 @testset "Position estimators: Density, PairDistance, RotationalSuperfluidFraction (#237)" begin
     # 1D Density against exact finite-M Chin two-Gaussian mixture
     β, M, α = 3.0, 6, 0.3
-    s1 = System(HarmonicTrap(1.0); N = 1, M, β, L = 20.0, dim = 1, action = Chin(; α), seed = 2371, initial_extent = 2.0)
+    s1 = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(20.0); dim = 1), action = Chin(; α), seed = 2371, initial_extent = 2.0)
     (D,) = sample!(s1, canonical_moves(s1), (Density(s1; nbins = 40),); thermalisation = 20_000, steps = 600_000)
     axis, mean_d, err_d = distribution(D)
     exact_d = chin_density_1d(axis, β, M, α)
@@ -38,7 +38,7 @@ end
     @test maximum(abs, pulls) < 4.0
 
     # 2D PairDistance and RotationalSuperfluidFraction for 2 bosons
-    s2 = System(HarmonicTrap(1.0); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed = 2372, initial_extent = 2.0)
+    s2 = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(40.0); dim = 2), action = Chin(; α), seed = 2372, initial_extent = 2.0)
     G, R, gr = sample!(
         s2, canonical_moves(s2), (PairDistance(s2; rmax = 6.0), RotationalSuperfluidFraction(s2; rmax = 6.0), PairCorrelation(s2; nbins = 30, rmax = 6.0));
         thermalisation = 30_000, steps = 800_000,
@@ -58,7 +58,7 @@ end
     @test maximum(abs, pulls_g) < 4.0
 
     # StructureFactor on a torus: S(0) = N in canonical ensemble
-    st = System(NoPotential(); N = 2, M = 6, β = 1.0, L = 4.0, dim = 2, action = Chin(; α), seed = 2373)
+    st = System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), action = Chin(; α), seed = 2373)
     (Sf,) = sample!(st, canonical_moves(st), (StructureFactor(st; nmax = 2),); thermalisation = 5_000, steps = 50_000)
     _, S_mean, _ = distribution(Sf)
     @test S_mean[1] ≈ 2.0 atol = 1.0e-12
@@ -72,7 +72,7 @@ end
 
     # 2 bosons with HarmonicInteraction(1.5), canonical moves
     β2, M2, κ2 = 3.0, 6, 1.5
-    s2 = System(HarmonicTrap(1.0), HarmonicInteraction(κ2); N = 2, M = M2, β = β2, L = 40.0, dim = 2, action = Chin(; α), seed = 2381, initial_extent = 2.0)
+    s2 = System(HarmonicTrap(1.0), HarmonicInteraction(κ2); N = 2, M = M2, β = β2, cell = Box(Periodic(40.0); dim = 2), action = Chin(; α), seed = 2381, initial_extent = 2.0)
     E, Ev, C, G = sample!(
         s2, canonical_moves(s2),
         (ThermodynamicEnergy(s2), VirialEnergy(s2), PermutationCycles(s2), PairDistance(s2; rmax = 6.0));
@@ -90,7 +90,7 @@ end
 
     # 3 bosons with HarmonicInteraction(1.0), worm moves (total force with 2 pair terms per particle)
     β3, M3, κ3 = 2.0, 6, 1.0
-    s3 = System(HarmonicTrap(1.0), HarmonicInteraction(κ3); N = 3, M = M3, β = β3, L = 40.0, dim = 2, action = Chin(; α), seed = 2382, initial_extent = 2.0)
+    s3 = System(HarmonicTrap(1.0), HarmonicInteraction(κ3); N = 3, M = M3, β = β3, cell = Box(Periodic(40.0); dim = 2), action = Chin(; α), seed = 2382, initial_extent = 2.0)
     E3, Ev3, C3 = sample!(
         s3, worm_moves(s3), (ThermodynamicEnergy(s3), VirialEnergy(s3), PermutationCycles(s3));
         thermalisation = 40_000, steps = 800_000,
@@ -109,7 +109,7 @@ end
         ("Swap", () -> (OpenClose(3; sector_weight = 0.2), AdvanceRecede(2), Reshape(3), Swap(3; weight = 6)), 2363),
     )
     β, M, α = 3.0, 6, 0.3
-    s = System(HarmonicTrap(1.0); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(40.0); dim = 2), action = Chin(; α), seed, initial_extent = 2.0)
     moves = moves_fn()
     E, Ev, C = sample!(s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s)); thermalisation = 30_000, steps = 600_000)
     @test PathIntegralMonteCarlo.check_invariants(s)
@@ -127,7 +127,7 @@ end
     exact_PG = chin_ring_trap_sector_probability(β, M, L, d, N, α; mbar, sector_weight = w, n = 160)
     exact_G = chin_ring_trap_greens_function(β, M, L, d, N, α; mbar, nmax = 1, n = 160)
 
-    s = System(HarmonicTrap(1.0); N, M, β, L, dim = d, action = Chin(; α), seed = 2364)
+    s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(L); dim = d), action = Chin(; α), seed = 2364)
     moves = (Displace(0.5), Reshape(3), OpenClose(mbar; sector_weight = w), AdvanceRecede(2), Swap(3))
     G = GreensFunction(s, moves; nmax = 1, regrowths = 4)
     thermalise!(s, moves; steps = 30_000)
@@ -153,7 +153,7 @@ end
 
     s = System(
         HarmonicTrap(1.0), HarmonicInteraction(κ);
-        N = 2, M, β, L = 40.0, dim = d, action = Chin(; α), seed = 2365, initial_extent = 2.0,
+        N = 2, M, β, cell = Box(Periodic(40.0); dim = d), action = Chin(; α), seed = 2365, initial_extent = 2.0,
         ensemble = GrandCanonical(μ; capacity = cap),
     )
     moves = (Displace(0.8), Reshape(3), OpenClose(3; sector_weight = 0.2), AdvanceRecede(2), Swap(3))
@@ -171,7 +171,7 @@ end
 @testset "CondensateFraction, OneBodyDensityMatrix, RegionDensityMatrix on Chin (#236)" begin
     # Free bosons on a torus: Chin = exact free propagator, so all G-sector estimators match exact free bosons
     β, M, L, d, N, α = 1.0, 6, 2.5, 2, 2, 0.3
-    s = System(NoPotential(); N, M, β, L, dim = d, action = Chin(; α), seed = 2366)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), action = Chin(; α), seed = 2366)
     moves = (Displace(0.8), Reshape(3), OpenClose(4; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     C = CondensateFraction(s, moves)
     O = OneBodyDensityMatrix(s, moves; nbins = 12, rmax = L / 2)

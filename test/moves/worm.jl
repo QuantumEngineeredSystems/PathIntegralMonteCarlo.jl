@@ -3,7 +3,7 @@
 # configurations are measured in the Z sector only.
 using PathIntegralMonteCarlo, Test
 
-trap_system(N; seed) = System(HarmonicTrap(1.0); N, M = 10, β = 1.0, L = 100.0, seed, initial_extent = 2.0)
+trap_system(N; seed) = System(HarmonicTrap(1.0); N, M = 10, β = 1.0, cell = Box(Periodic(100.0); dim = 2), seed, initial_extent = 2.0)
 
 @testset "Worm moves validate their arguments" begin
     @test_throws ArgumentError OpenClose(0)
@@ -15,7 +15,7 @@ trap_system(N; seed) = System(HarmonicTrap(1.0); N, M = 10, β = 1.0, L = 100.0,
     @test move_size(AdvanceRecede(3)) == 3
     @test move_size(Swap(5)) == 5
     @test sector_weight(OpenClose(4; sector_weight = 0.25)) == 0.25
-    s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L = 100.0, seed = 1)
+    s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, cell = Box(Periodic(100.0); dim = 2), seed = 1)
     @test_throws ArgumentError measure!(s, (OpenClose(4), OpenClose(5)), (); steps = 10)
     @test_throws ArgumentError thermalise!(s, (OpenClose(4), Reshape(3), OpenClose(4)); steps = 10)
 end
@@ -108,7 +108,7 @@ end
 within_tenfold(weights) = all(w -> 0.1 < w / sort(weights)[cld(length(weights), 2)] < 10, weights)
 
 @testset "The tuned sector weight is reproducible across seeds" begin
-    build(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 4.0, L = 40.0, seed)
+    build(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 4.0, cell = Box(Periodic(40.0); dim = 2), seed)
     weights = map(1:12) do seed
         s = build(seed)
         moves = worm_moves(s)
@@ -133,7 +133,7 @@ end
 # system is tested over 100 seeds in test/observables/calibration.jl.
 @testset "A short thermalisation leaves a usable sector weight on every seed" begin
     β, M, κ = 1.0, 10, 2.0
-    build(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 200.0, dim = 2, λ = 0.5, seed, initial_extent = 2.0)
+    build(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed, initial_extent = 2.0)
     seeds = 1001:1400
     weights = map(seeds) do seed
         s = build(seed)
@@ -167,7 +167,7 @@ end
         @test runs[1] == runs[2]
         @test 1.0e-2 < runs[1][1] < 1.0e2
     end
-    build() = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 4.0, L = 40.0, seed = 3)
+    build() = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 4.0, cell = Box(Periodic(40.0); dim = 2), seed = 3)
     runs = map(((1, 60_000), (60, 1_000))) do (calls, steps)
         s = build()
         moves = worm_moves(s)
@@ -226,7 +226,7 @@ end
 # weight settles within a million thermalisation steps on every seed, and the G sector then
 # takes about its target share of the time.
 @testset "The sector weight settles when the stays in a sector last many windows" begin
-    build(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(2000.0); N = 2, M = 10, β = 1.0, L = 200.0, dim = 2, λ = 0.5, seed, initial_extent = 2.0)
+    build(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(2000.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed, initial_extent = 2.0)
     shares = map(1:8) do seed
         s = build(seed)
         moves = worm_moves(s)
@@ -298,7 +298,7 @@ end
 end
 
 @testset "Configurations stay consistent across sector changes" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 12, β = 1.0, L = 40.0, seed = 4, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 12, β = 1.0, cell = Box(Periodic(40.0); dim = 2), seed = 4, initial_extent = 2.0)
     moves = (Reshape(4), Displace(1.0), Permute(4), OpenClose(11; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     thermalise!(s, moves; steps = 5_000)
     for _ in 1:200

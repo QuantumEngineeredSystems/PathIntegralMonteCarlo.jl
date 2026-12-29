@@ -217,7 +217,7 @@ end
 function build(spec, pot, action, ensemble, L; β = spec.β, Ufun = spec.U, Vobj = pot.V, key = (spec.name, nothing), seed = 17, N = N_CELL)
     τ = β / M_CELL
     U = get!(() -> prepare_interaction(Ufun, spec.dim, τ, spec.λ, L), PREPARED, (key, τ, L))
-    return System(Vobj, U; N, M = M_CELL, β, L, dim = spec.dim, λ = spec.λ, action, ensemble, seed)
+    return System(Vobj, U; N, M = M_CELL, β, cell = Box(Periodic(L); dim = spec.dim), λ = spec.λ, action, ensemble, seed)
 end
 
 # the smallest separation of two particles at one slice, and the winding of every cycle in boxes of L
@@ -588,7 +588,7 @@ end
 
 in_group("NoInteraction") && @testset "log_weight of free particles covaries with the scale" begin
     # ln W(sX; sL, τ) = ln W(X; L, τ/s²) - d N M ln s without potential and interaction
-    s = System(NoPotential(); N = 3, M = 6, β = 1.0, L = 6.0, dim = 2, seed = 3)
+    s = System(NoPotential(); N = 3, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 3)
     thermalise!(s, canonical_moves(s); steps = 200)
     for scale in (0.9, 1.3)
         lhs = log_weight(s; scale, scale_cell = true)
@@ -602,7 +602,7 @@ end
 
 in_group("NoInteraction") && @testset "copy_configuration! refuses systems that differ" begin
     mk(; N = 3, M = 6, L = 6.0, dim = 2, ensemble = Canonical()) =
-        System(NoPotential(); N, M, β = 1.0, L, dim, ensemble, seed = 5)
+        System(NoPotential(); N, M, β = 1.0, cell = Box(Periodic(L); dim), ensemble, seed = 5)
     base = mk()
     @test copy_configuration!(mk(), base) isa System
     @test_throws ArgumentError copy_configuration!(mk(; N = 2), base)

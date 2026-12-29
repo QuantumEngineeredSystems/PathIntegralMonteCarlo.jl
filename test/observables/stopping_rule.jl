@@ -8,7 +8,7 @@
 using PathIntegralMonteCarlo, Test
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
-trap(seed) = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L = 200.0, dim = 2, λ = 0.5, seed, initial_extent = 2.0)
+trap(seed) = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed, initial_extent = 2.0)
 
 function thermalised_trap(seed)
     s = trap(seed)

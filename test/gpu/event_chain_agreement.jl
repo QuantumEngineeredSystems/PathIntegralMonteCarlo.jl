@@ -11,8 +11,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     # (OpenCL/PoCL exp/log differs in the last ULP from libm, which diverges chaotically over
     # hundreds of steps; full statistical agreement is verified in event_chain_workgroup.jl).
     U_he = PrimitivePairInteraction(AzizPotential(); rmax = 5.0, cutoff = CutoffMode.ShiftedForce)
-    s_hh = System(NoPotential(), U_he; dim = 3, N = 6, M = 4, β = 0.25, L = 12.0, λ = 6.0596, seed = 503, cache_pairs = false)
-    s_h1 = System(NoPotential(), U_he; dim = 3, N = 6, M = 4, β = 0.25, L = 12.0, λ = 6.0596, seed = 503, cache_pairs = false)
+    s_hh = System(NoPotential(), U_he; N = 6, M = 4, β = 0.25, cell = Box(Periodic(12.0); dim = 3), λ = 6.0596, seed = 503, cache_pairs = false)
+    s_h1 = System(NoPotential(), U_he; N = 6, M = 4, β = 0.25, cell = Box(Periodic(12.0); dim = 3), λ = 6.0596, seed = 503, cache_pairs = false)
     r_hh = Replicas(s_hh, (EventChainDisplace(4.0; weight = 6), Reshape(2; weight = 2), Permute(2; weight = 2)); count = 4, executor = host_ex)
     r_h1 = Replicas(s_h1, (EventChainDisplace(4.0; weight = 6), Reshape(2; weight = 2), Permute(2; weight = 2)); count = 4, executor = ka1_ex)
     thermalise!(r_hh; steps = 5, executor = host_ex)
@@ -28,8 +28,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     # GrandCanonical worm + EventChainDisplace (both cache_pairs = false and true)
     ens = GrandCanonical(0.8; capacity = 10)
     for cache_pairs in (false, true)
-        s_gh = System(NoPotential(), HarmonicInteraction(0.5); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, ensemble = ens, seed = 504, cache_pairs)
-        s_g1 = System(NoPotential(), HarmonicInteraction(0.5); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, ensemble = ens, seed = 504, cache_pairs)
+        s_gh = System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = ens, seed = 504, cache_pairs)
+        s_g1 = System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = ens, seed = 504, cache_pairs)
         m_gh = (EventChainDisplace(2.5; weight = 4), Reshape(2; weight = 2), OpenClose(2; weight = 2), AdvanceRecede(2; weight = 2), Swap(2; weight = 2))
         m_g1 = (EventChainDisplace(2.5; weight = 4), Reshape(2; weight = 2), OpenClose(2; weight = 2), AdvanceRecede(2; weight = 2), Swap(2; weight = 2))
         r_gh = Replicas(s_gh, m_gh; count = 4, executor = host_ex)

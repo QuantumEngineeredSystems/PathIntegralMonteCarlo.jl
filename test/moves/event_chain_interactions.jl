@@ -23,7 +23,7 @@ end
 
 function check_pair_horizon(U, dim, L, λ; N = 2, M = 4, β = 1.0, smax = 0.45 * L, nkeys = 24, seed = 1)
     Up = prepare_interaction(U, dim, β / M, λ, L)
-    s = System(NoPotential(), Up; N, M, β, L, λ, dim, seed, cache_pairs = false, initial_extent = 1.0)
+    s = System(NoPotential(), Up; N, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = 1.0)
     rng = Xoshiro(seed + 7)
     found = same = 0
     for p in 1:N, q in 1:N, α in 1:dim, dir in (-1.0, 1.0)
@@ -91,7 +91,7 @@ survives(z; minimum_count = 12) = length(z) >= minimum_count && sqrt(sum(abs2, z
 function pair_survival_scores(spec, energy_of; dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2.0, crit = 0.5 * L, nsnap = 3, ndraw = 500, seed = 31)
     τ = β / M
     U = prepare_interaction(spec, dim, τ, λ, L)
-    s = System(NoPotential(), U; N = 2, M, β, L, λ, dim, seed, cache_pairs = false, initial_extent = min(1.5, 0.4 * L))
+    s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = min(1.5, 0.4 * L))
     moves = (Displace(0.8; weight = 8), Reshape(2))
     thermalise!(s, moves; steps = 150)
     rng = Xoshiro(seed + 1)
@@ -168,7 +168,7 @@ end
         M, β, L, λ, g = 4, 2.0, 8.0, 0.5, 2.0
         τ = β / M
         U = prepare_interaction(InverseSquareInteraction(g), dim, τ, λ, L)
-        s = System(NoPotential(), U; dim, N = 2, M, β, L, λ, seed = 43 + dim, cache_pairs = false)
+        s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim), λ, seed = 43 + dim, cache_pairs = false)
         X = zeros(dim, M, 2)
         for j in 1:M
             if isodd(j)
@@ -204,7 +204,7 @@ end
     let dim = 3, M = 3, β = 0.15, L = 8.0, λ = 0.5, g = 1.5
         τ = β / M
         U = prepare_interaction(InverseSquareInteraction(g), dim, τ, λ, L)
-        s = System(NoPotential(), U; dim, N = 2, M, β, L, λ, seed = 55, cache_pairs = false)
+        s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim), λ, seed = 55, cache_pairs = false)
         X = zeros(dim, M, 2)
         X[1, 1, 1] = -0.5
         X[2, 1, 1] = 0.12
@@ -276,7 +276,7 @@ end
     # 1. LiebLinigerInteraction in 1D HarmonicTrap vs exact pair_reference
     let β = 1.0, M = 4, U = LiebLinigerInteraction(2.5)
         ref = pair_reference(τ -> prepare_interaction(U, 1, τ, 0.5, 16.0), Primitive(), β, M; dim = 1, k = 1.0, λ = 0.5, n = 81, X = 8.0)
-        s = System(HarmonicTrap(1.0), U; dim = 1, N = 2, M, β, L = 16.0, seed = 801, initial_extent = 1.0)
+        s = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(16.0); dim = 1), seed = 801, initial_extent = 1.0)
         moves = (EventChainDisplace(2.0; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
         thermalise!(s, moves; steps = 1_000)
         E, C = ThermodynamicEnergy(s), PermutationCycles(s)
@@ -294,7 +294,7 @@ end
         U = InverseSquareInteraction(1.2)
         β, M = 1.0, 4
         ref = pair_reference(τ -> prepare_interaction(U, dim, τ, 0.5, 16.0), Primitive(), β, M; dim, k = 1.0, λ = 0.5, ref_kw...)
-        s = System(HarmonicTrap(1.0), U; dim, N = 2, M, β, L = 16.0, seed, initial_extent = 1.0)
+        s = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(16.0); dim), seed, initial_extent = 1.0)
         moves = (EventChainDisplace(1.5; weight = 9), Reshape(2))
         thermalise!(s, moves; steps = 800)
         E = ThermodynamicEnergy(s)
@@ -308,7 +308,7 @@ end
     for (cut, seed_base) in ((CutoffMode.Hard, 810), (CutoffMode.ShiftedForce, 820))
         U = PrimitivePairInteraction(tab; rmax = 2.5, cutoff = cut)
         compare_with_displace(
-            seed -> System(HarmonicTrap(0.5), U; dim = 3, N = 2, M = 4, β = 1.0, L = 16.0, seed = seed + seed_base, initial_extent = 1.5),
+            seed -> System(HarmonicTrap(0.5), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 3), seed = seed + seed_base, initial_extent = 1.5),
             2.5
         )
     end
@@ -319,7 +319,7 @@ end
         2, 0.25, 0.5, 16.0,
     )
     compare_with_displace(
-        seed -> System(HarmonicTrap(1.0), U_sum1; dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, seed = seed + 860, initial_extent = 1.5),
+        seed -> System(HarmonicTrap(1.0), U_sum1; N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = seed + 860, initial_extent = 1.5),
         2.0
     )
 end

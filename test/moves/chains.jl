@@ -121,7 +121,7 @@ end
     @test [normal(a) for _ in 1:10] == [randn(b) for _ in 1:10]
 end
 
-pair_system(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed, initial_extent = 2.0)
+pair_system(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
 
 moves_of_pair() = (Displace(1.0), Reshape(5), Permute(5))
 function run(s, moves, thermalise, measure; count, layout = ChainLast(), shared_choices = true)
@@ -252,7 +252,7 @@ end
 # selection of the move, and the chains select the same move at every step whatever their particle numbers.
 @testset "the choices of a batch: shared while N is fixed, the chain's own when it varies" begin
     ex = KernelEx(HostLoop(); shared_choices = true)
-    s = System(HarmonicTrap(1.0); N = 6, M = 4, β = 1.0, L = 16.0, seed = 31, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 6, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 31, initial_extent = 2.0)
     r = Replicas(s, (Displace(0.3),); count = 4, executor = ex)
     shared_moves = 0
     for _ in 1:40
@@ -266,7 +266,7 @@ end
     @test shared_moves > 20
     # the grand-canonical chains: OpenClose, Reshape and Displace act in both sectors, so their attempts count
     # the selections, and AdvanceRecede, which acts in G only, makes the particle numbers differ
-    g = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(1.0; capacity = 6), seed = 32, initial_extent = 1.0)
+    g = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(1.0; capacity = 6), seed = 32, initial_extent = 1.0)
     moves = (OpenClose(4; sector_weight = 0.5), AdvanceRecede(2), Reshape(2), Displace(1.0))
     rg = Replicas(g, moves; count = 4, executor = ex)
     numbers = Set{Vector{Int}}()
@@ -282,7 +282,7 @@ end
 
 # Permute dominates: its shared start (n₁, j₀) with the partner drawn by each chain
 @testset "energy of three bosons, Permute with shared choices" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 12, β = 1.0, L = 16.0, seed = 23, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 12, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 23, initial_extent = 2.0)
     o = run(s, (Displace(1.0), Reshape(4), Permute(4; weight = 10)), 10_000, (40_000,); count = 32)
     exact = pair_bosons(1.0, 12, 2, 3; κ = 1.0)[1]
     e = estimate(o)
@@ -293,7 +293,7 @@ end
 
 @testset "TakahashiImada on KernelEx(HostLoop())" begin
     host_ex = KernelEx(HostLoop(); layout = ChainFirst())
-    st = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 14, initial_extent = 2.0)
+    st = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 14, initial_extent = 2.0)
     mt = canonical_moves(st)
     rt = Replicas(st, mt; count = 4, executor = host_ex)
     obs_ti = (ThermodynamicEnergy(st), VirialEnergy(st))
@@ -304,7 +304,7 @@ end
 # The workgroup kernel (lanes_per_chain > 1) evaluates the link pair-action derivative itself;
 # under Chin it carries the slice weights, so the energy agrees with the host loop to rounding.
 @testset "Chin energy with a pair potential: workgroup kernel equals the host loop" begin
-    build() = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 4, β = 1.0, L = 14.0, dim = 2, action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
+    build() = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 4, β = 1.0, cell = Box(Periodic(14.0); dim = 2), action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
     energies = map((KernelEx(HostLoop(); layout = ChainLast()), KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4))) do executor
         s = build()
         r = Replicas(s, (Displace(0.8), Reshape(3)); count = 2, executor)
@@ -321,7 +321,7 @@ end
 # default cutoff is another one, which shows that the restricted set is in use.
 @testset "Permute partners within a cutoff: workgroup kernel equals the host loop" begin
     function energy(executor, cutoff)
-        s = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 64, M = 8, β = 1.0, L = 16.0, seed = 209, cache_pairs = false, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+        s = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 64, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 209, cache_pairs = false, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
         r = Replicas(s, (Displace(0.8), Reshape(3), Permute(2; weight = 4.0, cutoff)); count = 2, executor)
         E = ThermodynamicEnergy(s)
         measure!(r, (E,); steps = 400, every = 10, executor)
@@ -356,8 +356,8 @@ end
     host = KernelEx(HostLoop(); layout = ChainLast())
     lanes = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    pinned() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 211, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
-    crowded() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed = 212, cache_pairs = false, initial_extent = 2.5, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+    pinned() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 211, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+    crowded() = System(NoPotential(), U; N = 64, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 212, cache_pairs = false, initial_extent = 2.5, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
     for build in (pinned, crowded)
         Eh, rh = run_replicas(host, build)
         El, rl = run_replicas(lanes, build)
@@ -383,7 +383,7 @@ end
 # compile on a CI runner).
 @testset "Spilled cells: every executor refits after the step" begin
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    build(seed = 211) = System(NoPotential(), U; N = 64, M = 8, β = 1.0, L = 16.0, seed, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
+    build(seed = 211) = System(NoPotential(), U; N = 64, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, cache_pairs = false, cell_slots = 1, cell_path = PathIntegralMonteCarlo.CellPath.Cells)
     function spilled_after_reading(chain, reader)
         io = IOBuffer()
         write_state(io, chain)
@@ -429,7 +429,7 @@ end
 struct NoObservation end
 
 @testset "an observable without observe! is refused at the boundary on every executor" begin
-    s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, L = 12.0, dim = 2, seed = 3, cache_pairs = false)
+    s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 3, cache_pairs = false)
     for ex in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()), CheckerboardEx(HostLoop()))
         r = Replicas(s, (Displace(0.5), Reshape(2)); count = 2, executor = ex)
         @test_throws "has no method observe!" measure!(r, (NoObservation(),); steps = 2, executor = ex)
@@ -444,7 +444,7 @@ end
 PathIntegralMonteCarlo.observe!(o::Uniforms, s::System) = (push!(o.draws, uniform(generator(s))); nothing)
 
 @testset "an observable draws from the observer stream of its chain and position" begin
-    s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, L = 12.0, dim = 2, seed = 3, cache_pairs = false)
+    s = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 4, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 3, cache_pairs = false)
     r = Replicas(s, (Displace(0.5), Reshape(2)); count = 2, executor = SerialEx())
     u = [Uniforms(Float64[]) for _ in 1:2]
     foreach(i -> measure!(r[i], replica_moves(r, i), (u[i],); steps = 4, every = 1), 1:2)
@@ -483,7 +483,7 @@ PathIntegralMonteCarlo.sample_count(o::UniformMean) = length(o.acc)
     # change a coordinate, the worm move at a weight too small to be drawn): systems of the same seeds, copied before
     # the batch runs and counting their own observer streams, see the same configurations, so the uniforms of the
     # user's observable and the regrown ends of the Green's function are those of the batch, call after call.
-    g = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 6.0, dim = 1, ensemble = GrandCanonical(0.5; capacity = 4), seed = 9)
+    g = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 1), ensemble = GrandCanonical(0.5; capacity = 4), seed = 9)
     frozen = (Displace(1.0e-300), OpenClose(1; sector_weight = 0.8, weight = 1.0e-300))
     for ex in (KernelEx(HostLoop()), ThreadedEx())
         r = Replicas(g, frozen; count = 2, executor = ex)
@@ -542,6 +542,6 @@ end
     ex = KernelEx(HostLoop())
     r = Replicas(s, (Displace(1.0), UnknownMove(1.0)); count = 2, executor = ex)
     @test_throws ArgumentError thermalise!(r; steps = 10, executor = ex)
-    g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(0.0; capacity = 3), seed = 1)
+    g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 3), seed = 1)
     @test_throws ArgumentError thermalise!(Replicas(g, (Displace(1.0),); count = 2, executor = ex); steps = 10, executor = ex)
 end

@@ -3,7 +3,7 @@
 using PathIntegralMonteCarlo, Test
 
 @testset "measure! samples every sampling_interval(s) steps by default" begin
-    s = System(HarmonicTrap(1.0); N = 2, M = 16, β = 2.0, L = 50.0, dim = 2, seed = 1, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 2, M = 16, β = 2.0, cell = Box(Periodic(50.0); dim = 2), seed = 1, initial_extent = 2.0)
     moves = canonical_moves(s)
     k = sampling_interval(s)
     @test k >= 1
@@ -19,7 +19,7 @@ end
 # draws no random number: two systems of one seed thermalised for different lengths agree up
 # to the shorter length, which a probe drawing numbers would break.
 @testset "thermalise! sets the interval and leaves the chain alone" begin
-    build() = System(HarmonicTrap(1.0); N = 2, M = 32, β = 4.0, L = 50.0, dim = 2, seed = 3, initial_extent = 2.0)
+    build() = System(HarmonicTrap(1.0); N = 2, M = 32, β = 4.0, cell = Box(Periodic(50.0); dim = 2), seed = 3, initial_extent = 2.0)
     s = build()
     moves = canonical_moves(s)
     before = sampling_interval(s)

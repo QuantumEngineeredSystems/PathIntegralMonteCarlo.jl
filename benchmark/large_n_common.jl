@@ -14,17 +14,17 @@ PathIntegralMonteCarlo.pair_potential(V::GaussianPairPotential, r::Float64) = V.
 
 function gauss_trap(N::Integer; rmax::Float64 = 2.4)
     U = PairPotentialInteraction(GaussianPairPotential(2.0, 0.6); rmax, ngrid = 60, nangle = 16, nsquare = 8)
-    return System(HarmonicTrap(0.05), U; N, M = 24, β = 0.3, L = 60.0, dim = 3, λ = 0.5, seed = 1234)
+    return System(HarmonicTrap(0.05), U; N, M = 24, β = 0.3, cell = Box(Periodic(60.0); dim = 3), λ = 0.5, seed = 1234)
 end
 
 function build(workload::AbstractString, N::Integer; rmax::Float64 = 5.0, cutoff = CutoffMode.ShiftedForce)
     if workload == "contact"
         U = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
-        return System(NoPotential(), U; N, M = 20, β = 2.0, L = 2.0 * sqrt(N), seed = 1234)
+        return System(NoPotential(), U; N, M = 20, β = 2.0, cell = Box(Periodic(2.0 * sqrt(N)); dim = 2), seed = 1234)
     elseif workload == "helium"
         U = PairPotentialInteraction(AzizPotential(); rmax, ngrid = 60, nangle = 16, nsquare = 8, cutoff)
         L = cbrt(N / 0.02198)
-        return System(NoPotential(), U; N, M = 64, β = BETA_HE, L, dim = 3, λ = 6.0596, seed = 1234)
+        return System(NoPotential(), U; N, M = 64, β = BETA_HE, cell = Box(Periodic(L); dim = 3), λ = 6.0596, seed = 1234)
     elseif workload == "gauss_trap"
         return gauss_trap(N)
     end

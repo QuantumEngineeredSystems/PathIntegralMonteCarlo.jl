@@ -48,7 +48,7 @@ end
             @test_throws ArgumentError thermalise!(r; steps = 10, executor = DistributedEx(; workers = [pids[1], pids[1]]))
             @test_throws ArgumentError thermalise!(r; steps = 10, executor = DistributedEx(; workers = [maximum(pids) + 1]))
             @test_throws ArgumentError thermalise!(r; steps = 10, executor = DistributedEx(; workers = [1]))
-            g = System(NoPotential(); N = 0, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 3), seed = 2)
+            g = System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1.0; capacity = 3), seed = 2)
             @test_throws ArgumentError thermalise!(Replicas(g, (Displace(1.0),); count = 2); steps = 10, executor = DistributedEx())
         end
 

@@ -106,7 +106,7 @@ end
     # Hard-cut Aziz at rmax = 3.5 has a large jump at rmax and is rejected by virial estimators.
     L8 = (8 / 0.02198)^(1 / 3)
     U_hard = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 32, nangle = 12, nsquare = 6)
-    s_hard = System(NoPotential(), U_hard; N = 4, M = 8, β = 0.5, L = L8, dim = 3, λ = 6.0596, seed = 1)
+    s_hard = System(NoPotential(), U_hard; N = 4, M = 8, β = 0.5, cell = Box(Periodic(L8); dim = 3), λ = 6.0596, seed = 1)
     @test_throws ArgumentError CentroidVirialEnergy(s_hard)
 
     # ShiftedForce requires has_gradient on the pair potential.
@@ -114,20 +114,20 @@ end
 
     # ShiftedForce Aziz vanishes continuously at rmax and is accepted.
     U_sf = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 32, nangle = 12, nsquare = 6, cutoff = CutoffMode.ShiftedForce)
-    s_sf = System(NoPotential(), U_sf; N = 4, M = 8, β = 0.5, L = L8, dim = 3, λ = 6.0596, seed = 1)
+    s_sf = System(NoPotential(), U_sf; N = 4, M = 8, β = 0.5, cell = Box(Periodic(L8); dim = 3), λ = 6.0596, seed = 1)
     @test CentroidVirialEnergy(s_sf) isa CentroidVirialEnergy
 
     # ContactPropagator with too-small rmax throws; with vanishing boundary succeeds.
-    s_c_bad = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 4.0, dim = 2, seed = 1)
+    s_c_bad = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test_throws ArgumentError CentroidVirialEnergy(s_c_bad)
-    s_c_ok = System(NoPotential(), ContactInteraction(1.5; rmax = 2.0, ngrid = 48); N = 2, M = 16, β = 0.8, L = 4.5, dim = 2, seed = 1)
+    s_c_ok = System(NoPotential(), ContactInteraction(1.5; rmax = 2.0, ngrid = 48); N = 2, M = 16, β = 0.8, cell = Box(Periodic(4.5); dim = 2), seed = 1)
     @test CentroidVirialEnergy(s_c_ok) isa CentroidVirialEnergy
 end
 
 @testset "2D ContactPropagator: exact finite-M agreement (periodic box and harmonic trap)" begin
     # Periodic box across M = 8, 16 with permutations and winding
     for (idx, M) in enumerate((8, 16))
-        s = System(NoPotential(), ContactInteraction(1.5; rmax = 2.2, ngrid = 80); N = 4, M, β = 0.8, L = 4.5, dim = 2, λ = 0.5, seed = 200 + idx)
+        s = System(NoPotential(), ContactInteraction(1.5; rmax = 2.2, ngrid = 80); N = 4, M, β = 0.8, cell = Box(Periodic(4.5); dim = 2), λ = 0.5, seed = 200 + idx)
         Et, Ec = sample!(
             s, canonical_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
             thermalisation = 15_000, steps = 80_000, every = 4,
@@ -138,7 +138,7 @@ end
     end
 
     # Harmonic trap: both VirialEnergy and CentroidVirialEnergy agree with ThermodynamicEnergy
-    s_trap = System(HarmonicTrap(1.0), ContactInteraction(1.5; rmax = 2.5, ngrid = 80); N = 3, M = 16, β = 1.0, L = 16.0, dim = 2, λ = 0.5, seed = 210, initial_extent = 2.0)
+    s_trap = System(HarmonicTrap(1.0), ContactInteraction(1.5; rmax = 2.5, ngrid = 80); N = 3, M = 16, β = 1.0, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed = 210, initial_extent = 2.0)
     Et, Ev, Ec = sample!(
         s_trap, canonical_moves(s_trap), (ThermodynamicEnergy(s_trap), VirialEnergy(s_trap), CentroidVirialEnergy(s_trap));
         thermalisation = 15_000, steps = 80_000, every = 4,
@@ -152,7 +152,7 @@ end
 @testset "3D PairPotentialPropagator: exact finite-M agreement (HardCore)" begin
     # 3D HardCorePotential: zero bias and large variance reduction
     U_hc = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.5, ngrid = 48, nangle = 12, nsquare = 8)
-    s_hc = System(NoPotential(), U_hc; N = 4, M = 16, β = 0.8, L = 6.0, dim = 3, λ = 0.5, seed = 300)
+    s_hc = System(NoPotential(), U_hc; N = 4, M = 16, β = 0.8, cell = Box(Periodic(6.0); dim = 3), λ = 0.5, seed = 300)
     Et, Ec = sample!(
         s_hc, canonical_moves(s_hc), (ThermodynamicEnergy(s_hc), CentroidVirialEnergy(s_hc));
         thermalisation = 15_000, steps = 80_000, every = 4,

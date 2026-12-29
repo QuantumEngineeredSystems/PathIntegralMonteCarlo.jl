@@ -36,7 +36,7 @@ pkg> add https://github.com/QuantumEngineeredSystems/PathIntegralMonteCarlo.jl
 using PathIntegralMonteCarlo
 
 # two bosons in a 2D harmonic trap with a harmonic pair interaction
-s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, β = 1.0, τ = 0.1, L = 16.0, seed = 1)
+s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, β = 1.0, τ = 0.1, cell = Box(Periodic(16.0); dim = 2), seed = 1)
 
 moves = canonical_moves(s)    # or worm_moves(s) for the worm algorithm
 obs = (E = ThermodynamicEnergy(s), cycles = PermutationCycles(s), n = Density(s))

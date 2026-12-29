@@ -42,7 +42,7 @@ end
     ((0.0, 51), (-1.0, 52))
     β, M, L, λ, capacity = 1.0, 4, 2.5, 0.5, 4
     exact = free_ring_grand_canonical(β, L, λ, μ, capacity)
-    s = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+    s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
     moves = ring_moves(M)
     C, F = PermutationCycles(s), WindingSuperfluidFraction(s)
     thermalise!(s, moves; steps = 20_000)
@@ -60,7 +60,7 @@ end
     β, M, L, λ, μ, capacity, nbins = 1.0, 4, 2.5, 0.5, 0.0, 4, 8
     exact = free_ring_grand_canonical(β, L, λ, μ, capacity)
     rows = replicas(60_000 .+ (1:24)) do seed
-        s = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+        s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
         moves = ring_moves(M)
         C, F = PermutationCycles(s), WindingSuperfluidFraction(s, Cells(nbins))
         thermalise!(s, moves; steps = 20_000)
@@ -85,7 +85,7 @@ end
     _, r²₃, exchanged₃ = pair_bosons(β, M, d, 3; κ)
     r² = (P[3] * r²₂ + 3 * P[4] * r²₃) / (P[3] + 3 * P[4])
     exchange = (2 * P[3] * p₂ + 3 * P[4] * exchanged₃) / N
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, L, dim = d, seed = 53, ensemble = GrandCanonical(μ; capacity))
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, cell = Box(Periodic(L); dim = d), seed = 53, ensemble = GrandCanonical(μ; capacity))
     moves = (OpenClose(M ÷ 2; weight = 4), AdvanceRecede(3), Swap(4), Reshape(4), Displace(1.0))
     G, C = PairDistance(s), PermutationCycles(s)
     thermalise!(s, moves; steps = 20_000)
@@ -102,14 +102,14 @@ end
 # In the canonical ensemble the estimators keep their per-sample form, and in either
 # ensemble an observable fits only the ensemble it was built for.
 @testset "Ensemble of the per-particle estimators" begin
-    gc = System(NoPotential(); N = 0, M = 4, β = 1.0, L = 2.5, dim = 1, seed = 1, ensemble = GrandCanonical(0.0; capacity = 4))
+    gc = System(NoPotential(); N = 0, M = 4, β = 1.0, cell = Box(Periodic(2.5); dim = 1), seed = 1, ensemble = GrandCanonical(0.0; capacity = 4))
     # N equals the capacity of gc, so the sizes fit and only the ensemble differs
-    canonical = System(NoPotential(); N = 4, M = 4, β = 1.0, L = 2.5, dim = 1, seed = 1)
+    canonical = System(NoPotential(); N = 4, M = 4, β = 1.0, cell = Box(Periodic(2.5); dim = 1), seed = 1)
     for build in (PairDistance, PermutationCycles, WindingSuperfluidFraction, s -> WindingSuperfluidFraction(s, Cells(4)))
         @test_throws ArgumentError measure!(gc, ring_moves(4), (build(canonical),); steps = 10)
         @test_throws ArgumentError measure!(canonical, canonical_moves(canonical), (build(gc),); steps = 10)
     end
-    @test_throws ArgumentError PairDistance(System(NoPotential(); N = 0, M = 4, β = 1.0, L = 2.5, dim = 1, ensemble = GrandCanonical(0.0; capacity = 1)))
+    @test_throws ArgumentError PairDistance(System(NoPotential(); N = 0, M = 4, β = 1.0, cell = Box(Periodic(2.5); dim = 1), ensemble = GrandCanonical(0.0; capacity = 1)))
     # an empty system holds no particle and no pair: the ratios have nothing to divide by
     C, G = PermutationCycles(gc), PairDistance(gc)
     measure!(gc, (Displace(1.0),), (C, G); steps = 10)

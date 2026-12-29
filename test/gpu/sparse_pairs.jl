@@ -10,8 +10,8 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
         ex = KernelEx(HostLoop(); layout)
 
         # Unpruned harmonic interaction (dense O(N) partner loop, uncached vs cached)
-        s_c = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 4, M = 8, β = 1.0, L = 16.0, seed = 31, initial_extent = 2.0, cache_pairs = true)
-        s_u = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 4, M = 8, β = 1.0, L = 16.0, seed = 31, initial_extent = 2.0, cache_pairs = false)
+        s_c = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 4, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 31, initial_extent = 2.0, cache_pairs = true)
+        s_u = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 4, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 31, initial_extent = 2.0, cache_pairs = false)
         r_c = Replicas(s_c, canonical_moves(s_c); count = 4, executor = ex)
         r_u = Replicas(s_u, canonical_moves(s_u); count = 4, executor = ex)
         thermalise!(r_c; steps = 200, executor = ex)
@@ -26,8 +26,8 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
         @test check_invariants(r_u)
 
         # Short-range contact interaction in a box large enough for active cell lists (ncells >= 4)
-        sc_c = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, L = 14.0, dim = 2, seed = 32, cache_pairs = true)
-        sc_u = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, L = 14.0, dim = 2, seed = 32, cache_pairs = false)
+        sc_c = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 32, cache_pairs = true)
+        sc_u = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 32, cache_pairs = false)
         rc_c = Replicas(sc_c, canonical_moves(sc_c); count = 4, executor = ex)
         rc_u = Replicas(sc_u, canonical_moves(sc_u); count = 4, executor = ex)
         thermalise!(rc_c; steps = 200, executor = ex)
@@ -51,8 +51,8 @@ end
     U_hc = PairPotentialInteraction(HardCorePotential(0.15); rmax = 0.8, ngrid = 16)
     U_ct = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     for (dim, N, L, U) in ((1, 16, 20.0, U_hc), (2, 16, 14.0, U_ct), (3, 16, 10.0, U_hc))
-        sh = System(NoPotential(), U; N, M = 6, β = 1.0, L, dim, seed = 40 + dim, cache_pairs = false)
-        sk = System(NoPotential(), U; N, M = 6, β = 1.0, L, dim, seed = 40 + dim, cache_pairs = false)
+        sh = System(NoPotential(), U; N, M = 6, β = 1.0, cell = Box(Periodic(L); dim), seed = 40 + dim, cache_pairs = false)
+        sk = System(NoPotential(), U; N, M = 6, β = 1.0, cell = Box(Periodic(L); dim), seed = 40 + dim, cache_pairs = false)
         rh = Replicas(sh, canonical_moves(sh); count = 4, executor = host_ex)
         rk = Replicas(sk, canonical_moves(sk); count = 4, executor = ka_ex)
         thermalise!(rh; steps = 100, executor = host_ex)
@@ -68,8 +68,8 @@ end
     end
 
     # Harmonic uncached pairs on KernelAbstractions.CPU()
-    sh = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, L = 16.0, seed = 50, initial_extent = 2.0, cache_pairs = false)
-    sk = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, L = 16.0, seed = 50, initial_extent = 2.0, cache_pairs = false)
+    sh = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 50, initial_extent = 2.0, cache_pairs = false)
+    sk = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 50, initial_extent = 2.0, cache_pairs = false)
     rh = Replicas(sh, canonical_moves(sh); count = 4, executor = host_ex)
     rk = Replicas(sk, canonical_moves(sk); count = 4, executor = ka_ex)
     thermalise!(rh; steps = 100, executor = host_ex)
@@ -83,7 +83,7 @@ end
 end
 
 @testset "exact finite-M energy with cache_pairs = false on KernelEx" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 61, initial_extent = 2.0, cache_pairs = false)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 61, initial_extent = 2.0, cache_pairs = false)
     ex = KernelEx(HostLoop(); layout = ChainLast())
     r = Replicas(s, (Displace(1.0), Reshape(5), Permute(5)); count = 32, executor = ex)
     thermalise!(r; steps = 5_000, executor = ex)
