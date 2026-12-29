@@ -39,6 +39,8 @@ struct Open <: AbstractBoundary end
 @inline boundary_inverse(b::Periodic) = inv(b.length)
 @inline boundary_inverse(::Open) = 0.0
 
+struct ScaledBox end
+
 """
     Box(axis::AbstractBoundary; dim = 1)
     Box(a1::AbstractBoundary, a2::AbstractBoundary)
@@ -55,8 +57,6 @@ properties with `ndims(b)`, [`box_length`](@ref PathIntegralMonteCarlo.box_lengt
 [`is_cubic`](@ref PathIntegralMonteCarlo.is_cubic), and
 [`volume`](@ref PathIntegralMonteCarlo.volume).
 """
-struct ScaledBox end
-
 struct Box
     dim::Int
     length::NTuple{3, Float64}   # period per axis; Inf on open axes and beyond dim
@@ -290,7 +290,7 @@ struct Separation{A <: AbstractVector{Float64}, B <: AbstractVector{Float64}} <:
     z::Float64
 end
 Base.@propagate_inbounds function Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(a) == axes(b) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)")))
+    @boundscheck (axes(a) == axes(b) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
     n = cell.dim
     x = min_image_axis(a[1] - b[1], cell.fold[1], cell.inverse[1])
     y = n >= 2 ? min_image_axis(a[2] - b[2], cell.fold[2], cell.inverse[2]) : 0.0
@@ -320,7 +320,7 @@ end
 
 """Squared minimum-image distance |x - y|² between two points in `cell`."""
 Base.@propagate_inbounds @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)")))
+    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
     dim = cell.dim
     @inbounds begin # bounds: axes match 1:dim <= 3 checked above (or caller invariant)
         dx = min_image_axis(x[1] - y[1], cell.fold[1], cell.inverse[1])
@@ -880,7 +880,7 @@ the sum in double precision (`IMAGES_VANISH`). The sum stops at 64 box lengths: 
 paths spans more than β, so its image sums are complete.
 """
 @inline function torus_log_propagator(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, λ::Float64, t::Float64)
-    axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)"))
+    axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension"))
     c = 1 / (4 * λ * t)
     rr, images = 0.0, 1.0
     @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above
@@ -977,7 +977,7 @@ time t, with the images n of every coordinate weighted by exp(-(Δₐ + nL)²/4�
 contributes.
 """
 function link_image_moments(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, λ::Float64, t::Float64)
-    axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)"))
+    axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension"))
     c = 1 / (4 * λ * t)
     square, excess, spread = 0.0, 0.0, 0.0
     @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above
@@ -1059,7 +1059,7 @@ Squared minimum-image distance between two points in `cell`, and the largest coo
 their minimum-image difference in absolute value.
 """
 Base.@propagate_inbounds @inline function squared_distance_and_reach(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share axes 1:$(cell.dim)")))
+    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
     rr, reach = 0.0, 0.0
     @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above (or caller invariant)
         Δ = min_image_axis(x[d] - y[d], cell.fold[d], cell.inverse[d])
@@ -1077,7 +1077,7 @@ Base.getindex(::NoShift, _) = 0.0
 
 """Largest minimum-image distance from `centre` to a column of `points`."""
 Base.@propagate_inbounds function max_distance(points::AbstractMatrix{Float64}, centre::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(points, 1) == axes(centre, 1) == Base.OneTo(cell.dim) || throw(DimensionMismatch("points and centre must share first axis 1:$(cell.dim)")))
+    @boundscheck (axes(points, 1) == axes(centre, 1) == Base.OneTo(cell.dim) || throw(DimensionMismatch("points and centre must share a 1-based first axis matching the box dimension")))
     R = 0.0
     @inbounds for i in axes(points, 2) # bounds: i runs over the columns of points; first axes match 1:cell.dim by check above
         R = max(R, sqrt(squared_distance(view(points, :, i), centre, cell)))
