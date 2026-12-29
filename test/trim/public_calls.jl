@@ -183,8 +183,10 @@ for (i, (name, build)) in enumerate(pairs(WORKLOADS))
     rep && exercise_replicas(build(; seed = 1)...)
 end
 let (s, moves, observables) = pair_N2_M10(; seed = 1)
-    measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((observables[1], observables[4])); steps = 100)
     blank() = pair_N2_M10(; seed = 2)[3]
+    # a pool of replicas, which `measure!` of a system refuses, in observables of its own
+    pooled = blank()
+    measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((pooled[1], pooled[4])); steps = 100)
     exercise_state_io(s, moves, observables, blank)
     exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
 end
@@ -507,7 +509,7 @@ for build in (BinningAccumulator, RatioAccumulator)
 end
 pooled = HistogramAccumulator(4)
 for p in 1:2
-    histogram = HistogramAccumulator(4)
+    histogram = HistogramAccumulator(4; stream = p)
     for k in 1:(100 * p)
         add_numerator!(histogram, mod1(k, 4), sin(k))
         add_denominator!(histogram, 1, 2.0)

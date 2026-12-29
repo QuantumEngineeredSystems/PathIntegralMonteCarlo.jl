@@ -6,7 +6,8 @@
 # refused read leaves the ladder as it was. Every checkpoint falls after an odd number of swap rounds, so that the
 # parity of the next round is part of what is compared. The swap streams draw a distinct uniform for every pair and
 # every attempt, across the moves of the points and a restart. An observable of the user's own that draws resumes with
-# the observer streams of the rungs, and a swap leaves those streams with the rungs.
+# the observer streams of the rungs, and a swap leaves those streams with the rungs. A histogram resumes with its
+# projections and its read phase.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, swap_uniform, HostLoop, chain, nchains, BinningAccumulator, uniform, generator
 
@@ -25,9 +26,11 @@ function ladder_record(o, obs)
         rates = swap_rates(o), rejection = rejection_rates(o), attempts = swap_attempts(o), rounds = swap_rounds(o),
         trips = replica_round_trips(o), positions = [positions(s) for s in rungs_of(o)],
         permutations = [permutation(s) for s in rungs_of(o)],
-        estimates = [map(x -> (estimate(x), sample_count(x)), values(o_i)) for o_i in obs],
+        estimates = [map(record, values(o_i)) for o_i in obs],
     )
 end
+record(x) = (estimate(x), sample_count(x))
+record(x::Density) = (distribution(x), sample_count(x))
 
 # `make()` builds the ladder, `observe(o)` its observables, `run!(o, obs, steps)` one measurement. The second ladder
 # reads the state twice: the ladder first, so that its rungs sit at the stored points before its observables are made
@@ -88,7 +91,8 @@ PathIntegralMonteCarlo.observe!(o::Replay, s::System) = (o.sum[] = sum(_ -> unif
 
 @testset "Adapted Tempering resumes bit-identically and stays frozen" begin
     make() = Tempering(BUILD, MOVES, [0.4, 0.7, 1.1, 1.6]; seed = 11)
-    observe(t) = [(; E = ThermodynamicEnergy(t[i]), D = Draws()) for i in 1:length(t)]
+    # a histogram whose read falls inside its stride at the checkpoint (122 samples of a rung against a stride of 64)
+    observe(t) = [(; E = ThermodynamicEnergy(t[i]), D = Draws(), H = Density(t[i]; nbins = 8)) for i in 1:length(t)]
     therm!(t) = thermalise!(t; steps = 2_800, swap_every = 10, adapt = 2, executor = SerialEx())
     run!(t, obs, n) = measure!(t, obs; steps = n, swap_every = 10, every = 5, executor = SerialEx())
     b = test_ladder_resume(make, observe, therm!, run!; first_steps = 610, second_steps = 600)

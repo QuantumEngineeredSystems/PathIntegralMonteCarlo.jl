@@ -299,7 +299,7 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
     cumulatives = [PathIntegralMonteCarlo.check_measure(t.systems[i], t.moves[i], obs[i]) for i in eachindex(t)]
     abort_on_error(comm) do
         for i in rungs
-            PathIntegralMonteCarlo.select_stream!(obs[i], PathIntegralMonteCarlo.rng_seed(t.systems[i]))
+            PathIntegralMonteCarlo.select_stream!(obs[i], PathIntegralMonteCarlo.chain_label(t.systems[i]))
         end
         buf = SwapBuffers()
         done = 0

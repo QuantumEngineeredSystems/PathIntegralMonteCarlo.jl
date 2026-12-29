@@ -8,9 +8,9 @@
 # chains with exact finite-M references. Errors that ignore the autocorrelation are too small,
 # and the same test rejects them.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, observe!
+using PathIntegralMonteCarlo: HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jackknife, observe!, pool!
 using LinearAlgebra: diag
-using Random: Xoshiro, randn
+using Random: Xoshiro, randn, rand
 using SpecialFunctions: erf
 include(joinpath(@__DIR__, "..", "helpers", "distributions.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "worm_references.jl"))
@@ -41,7 +41,7 @@ include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
     end
     @test length(acc) == 1000
     e = estimate(acc)
-    @test keys(e) == (:mean, :error)
+    @test keys(e) == (:mean, :error, :slow_excess, :chains, :plateau)
     @test e.mean ≈ [1.5, 1001 / 4] rtol = 1.0e-14
     @test e.error[1] == 0
     @test e.error[2] > 0
@@ -74,6 +74,204 @@ include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
     @test_throws ArgumentError Density(s; nbins = 101)
     @test_throws ArgumentError WindingSuperfluidFraction(s, Cells(101))
     @test_throws ArgumentError Density(s; nbins = typemax(Int) ÷ 2)
+end
+
+# The tests of `estimate` read from the blocks of a histogram (ADR 0147). With 4 or more pooled chains the error of a point
+# is at least the scatter of its chain means, computed here from the chain sums by hand; chains stuck at different values
+# are flagged; a step in the middle of one run is a slow mode of its blocks; a state file keeps the chains. The projections
+# of the histogram add the drift test of the chains and the floor of effective samples of a scalar.
+@testset "Tests of a histogram estimate" begin
+    # chain c of n samples: point 1 a 0/1 event of probability p + offset, point 2 a normal variable shifted by offset,
+    # over a denominator of 1/2 a sample, so that the means of the linearised series differ from those of the samples
+    function run(stream, n; offset = 0.0, step = 0.0)
+        h, rng = HistogramAccumulator(2; stream), Xoshiro(stream)
+        for t in 1:n
+            shift = offset + (t > n ÷ 2 ? step : 0.0)
+            add_numerator!(h, 1, Float64(rand(rng) < 0.3 + shift))
+            add_numerator!(h, 2, randn(rng) + 10 * shift)
+            add_denominator!(h, 1, 0.5)
+            end_sample!(h)
+        end
+        return h
+    end
+    single = estimate(run(1, 20_000))
+    @test keys(single) == (:mean, :error, :slow_excess, :chains, :plateau)
+    @test single.chains == 0 && single.plateau
+    # the floor counts read samples, one in 64 for two points: 10⁴ samples give 156 of them, and 100 give one, which
+    # tells nothing; a histogram that never changes is exact and passes
+    @test !estimate(run(1, 10_000)).plateau && !estimate(run(1, 100)).plateau
+    constant = HistogramAccumulator(2)
+    foreach(_ -> (add_numerator!(constant, 1, 0.5); add_denominator!(constant, 1, 1.0); end_sample!(constant)), 1:200)
+    @test estimate(constant).error == [0.0, 0.0] && estimate(constant).plateau
+    # a step of 0.2 in the event probability and 2 standard deviations in the variable halfway; the level of two blocks
+    # has one degree of freedom and the plateau holds the step, so the score of one run stays moderate (3.9 here, null
+    # runs of this length 0 to 1.8 over 20 seeds; the fixed seeds make both checks deterministic)
+    stepped = estimate(run(2, 5_000; step = 0.2))
+    @test stepped.slow_excess > 2.5 && !stepped.plateau
+    # three chains are not read against each other
+    three = foldl(pool!, (run(4, 3_000), run(5, 3_000)); init = run(3, 3_000))
+    @test estimate(three).chains == 0
+    # four chains of unequal length stuck at offsets far apart
+    offsets, lengths = (0.0, 0.1, -0.1, 0.2), (3_000, 2_000, 4_000, 1_000)
+    parts = [run(10 + c, lengths[c]; offset = offsets[c]) for c in 1:4]
+    stuck = foldl(pool!, parts[2:end]; init = run(10 + 1, lengths[1]; offset = offsets[1]))
+    e = estimate(stuck)
+    # the drift test of the projections, as of a scalar, reads the levels that 4 chains reach and that hold half the
+    # samples, which these lengths do not have
+    @test e.chains == 0 && !e.plateau && e.slow_excess > 2.5
+    N = sum(lengths)
+    for i in 1:2
+        means = [estimate(part).mean[i] for part in parts]
+        T = sum(lengths .* (means .- e.mean[i]) .^ 2)
+        @test e.error[i] ≈ sqrt(T / (3 * N)) rtol = 1.0e-10
+    end
+    # the jackknife of the ratios reads the same chain means, from the values of f without each chain
+    @test jackknife(R -> R, stuck).error ≈ e.error rtol = 1.0e-10
+    # agreeing chains keep the blocked error where it is the larger, and pass
+    agreeing = foldl(pool!, [run(20 + c, 4_000) for c in 2:8]; init = run(21, 4_000))
+    a = estimate(agreeing)
+    @test a.chains == 8 && a.plateau
+    # a transient that 4 chains share, in a distribution with the slow mode of an AR(1) shift of correlation time τ: the
+    # shared transient fails the drift test of the projections, and one chain at τ = 100 fails the floor
+    function shifted(stream, n; τ = 1.0, transient = 0.0)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        a, x = 1 - 1 / τ, randn(rng)
+        for t in 1:n
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            s = x + transient * exp(-t / (n / 10))
+            foreach(i -> add_numerator!(h, i, exp(-(i - 4.5 - s)^2 / 4)), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    shared = estimate(foldl(pool!, [shifted(30 + c, 20_000; transient = 3.0) for c in 2:4]; init = shifted(31, 20_000; transient = 3.0)))
+    @test shared.chains == 4 && shared.slow_excess > 2.5 && !shared.plateau
+    # the same transient of one standard deviation in 16 chains of τ = 100: their added blocks score 2.3 here, and the drift
+    # test of the projection flags it
+    slower = estimate(foldl(pool!, [shifted(300 + c, 20_000; τ = 100.0, transient = 1.0) for c in 2:16]; init = shifted(301, 20_000; τ = 100.0, transient = 1.0)))
+    @test slower.chains == 16 && slower.slow_excess > 2.5 && !slower.plateau
+    slow = estimate(shifted(40, 20_000; τ = 100.0))
+    @test slow.slow_excess <= 2.5 && !slow.plateau
+    @test estimate(shifted(41, 20_000)).plateau
+    # a slow mode that only one projection sees (exactly orthogonal to the others on 8 points): the first moment, or the
+    # alternating sum; one chain of τ = 300 fails the floor of that projection (none of 8 seeds passes, 7 and 8 of 8 do
+    # without it)
+    function moded(v, stream, n; τ = 300.0)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        a, x = 1 - 1 / τ, randn(rng)
+        for t in 1:n
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            foreach(i -> add_numerator!(h, i, 1.0 + randn(rng) + 0.5 * x * v[i]), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    for v in ([-48, -61, -19, -7, 18, 13, 49, 55] ./ 61, [-168, 323, -139, 77, -198, 205, -191, 91] ./ 323)
+        @test !any(seed -> estimate(moded(v, seed, 20_000)).plateau, 1:4)
+    end
+    # a slow tilt on a 4 × 4 grid that only the mixed moment of the two axes sees (orthogonal to the total, the moments
+    # along each axis and both signed sums): one chain of τ = 300 fails its floor
+    tilted = [2, 1, -1, -2, 1, 0, 0, -1, -1, 0, 0, 1, -2, -1, 1, 2] ./ 2
+    function tilting(stream; τ = 300.0)
+        h, rng = HistogramAccumulator((4, 4); stream), Xoshiro(stream)
+        a, x = 1 - 1 / τ, randn(rng)
+        for t in 1:20_000
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            foreach(i -> add_numerator!(h, i, 1.0 + randn(rng) + 0.5 * x * tilted[i]), 1:16)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    @test !any(seed -> estimate(tilting(seed)).plateau, 1:4)
+    # a chain pooled into an empty histogram, and continued, reads the samples one run of it reads: a constant histogram of
+    # twice the stride of the reads passes with its two read samples, also when it is pooled after 100 samples
+    function constant(pooled_at)
+        h = HistogramAccumulator(1; stream = 63)
+        for t in 1:128
+            t == pooled_at && (h = pool!(HistogramAccumulator(1; stream = 63), h))
+            add_numerator!(h, 1, 1.0)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return estimate(h)
+    end
+    @test constant(0).plateau && constant(101).plateau
+    # one point fluctuating about a large mean, an AR(1) series of τ = 100 on 10¹²: its projections are kept by the
+    # rounding of their sums, not dropped as a fraction of the mean, so the floor fails as it does without the offset,
+    # and white noise on the same mean passes, tested by its projections
+    function offset_series(offset, stream; τ = 100)
+        h, rng = HistogramAccumulator(1; stream), Xoshiro(stream)
+        a, x = 1 - 1 / τ, randn(rng)
+        for t in 1:20_000
+            x = a * x + sqrt(1 - a^2) * randn(rng)
+            add_numerator!(h, 1, offset + x)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    far, near = estimate(offset_series(1.0e12, 60)), estimate(offset_series(0.0, 60))
+    @test !far.plateau && !near.plateau && isapprox(far.slow_excess, near.slow_excess; rtol = 1.0e-2)
+    @test estimate(offset_series(1.0e12, 61; τ = 1)).plateau
+    # eight chains stuck at offsets of 12 standard errors along a direction that every projection is blind to: the F test of
+    # the scatter of the point means fails, where the blocks, added across the chains, and the drift tests see nothing
+    w = [0, -1, 2, 0, -2, 1, 0, 0]
+    function along(stream, offset)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        for t in 1:4_000
+            foreach(i -> add_numerator!(h, i, 1.0 + randn(rng) + offset * w[i]), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    apart = estimate(foldl(pool!, [along(50 + c, 0.1 * (c % 3 - 1)) for c in 2:8]; init = along(51, 0.0)))
+    @test apart.chains == 8 && apart.slow_excess > 2.5 && !apart.plateau
+    # points that move along w alone, by whole numbers, so that every projection is exactly zero: they fluctuate, nothing
+    # tests the chains, and the estimate fails however the points score
+    blind, rng = HistogramAccumulator(8), Xoshiro(70)
+    for t in 1:20_000
+        x = Float64(rand(rng, -3:3))
+        foreach(i -> add_numerator!(blind, i, x * w[i]), 1:8)
+        add_denominator!(blind, 1, 1.0)
+        end_sample!(blind)
+    end
+    @test maximum(estimate(blind).error) > 0 && !estimate(blind).plateau
+    # probabilities normalised in every sample: their sum is 1 to rounding, a projection that does not fluctuate and is
+    # left out; scored, its rounding gives these two pools an infinite score
+    function normalised(stream)
+        h, rng = HistogramAccumulator(8; stream), Xoshiro(stream)
+        w = zeros(8)
+        for t in 1:5_000
+            w .= rand(rng, 8) .* 10.0^rand(rng, -3:3)
+            foreach(i -> add_numerator!(h, i, w[i] / sum(w)), 1:8)
+            add_denominator!(h, 1, 1.0)
+            end_sample!(h)
+        end
+        return h
+    end
+    for s in (10, 17)
+        @test estimate(foldl(pool!, [normalised(100s + c) for c in 2:4]; init = normalised(100s + 1))).plateau
+    end
+    # a pool is one chain per stream, and pooling a stream twice is refused
+    @test_throws ArgumentError pool!(agreeing, run(21, 100))
+    # a state file holds the chains: the estimate read back is the same
+    mktempdir() do dir
+        path = joinpath(dir, "h.bin")
+        save_state(path, (stuck,))
+        back = (HistogramAccumulator(2),)
+        open(io -> read_observables!(io, back), path, "r")
+        @test isequal(estimate(back[1]), e)
+        # a file cut short in the projections, after the blocks, leaves the histogram as it was
+        bytes = read(path)
+        write(path, bytes[1:(end - 200)])
+        empty = (HistogramAccumulator(2),)
+        @test_throws ArgumentError open(io -> read_observables!(io, empty), path, "r")
+        @test length(empty[1]) == 0
+    end
 end
 
 @testset "Histogram covariance" begin

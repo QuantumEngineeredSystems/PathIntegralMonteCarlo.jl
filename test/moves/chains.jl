@@ -3,7 +3,7 @@
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
-using PathIntegralMonteCarlo: pool!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
+using PathIntegralMonteCarlo: pool!, copy_configuration!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
 using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis, generator, replica_moves, BinningAccumulator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
@@ -208,6 +208,31 @@ end
         measure!(r, o; steps = 3_000, executor)
         @test sample_count(o[1]) == 6 * 300 + 100 * sum(1:6)
         @test replica_error(o[1]) > 0
+    end
+    # A call starts new streams, so calls split differently sample different trajectories. Frozen chains sample the same
+    # ones: six replicas thermalised apart, then measured with a displacement that moves no bead (x + 10⁻³⁰⁰ η rounds to
+    # x). A histogram reads every 64th sample of each chain whatever the calls and the devices, and every chain goes on
+    # where it stopped: one call and 10 calls of 30 samples, each shorter than the stride, give the same estimates and
+    # diagnostics, the histogram up to the order of its additions.
+    function frozen(executor, calls)
+        s = pair_system(9)
+        r = Replicas(s, (Displace(1.0), Reshape(5)); count = 6, executor)
+        thermalise!(r; steps = 1_000, executor)
+        f = Replicas(s, (Displace(1.0e-300),); count = 6, executor)
+        foreach(i -> copy_configuration!(f[i], r[i]), 1:6)
+        o = (Density(s; nbins = 8), ThermodynamicEnergy(s))
+        foreach(steps -> measure!(f, o; steps, executor), calls)
+        return o
+    end
+    for executor in (KernelEx(HostLoop()), KernelEx(HostLoop(), _ -> nothing, [1, 2]), KernelEx(HostLoop(), _ -> nothing, [1, 2, 3]))
+        once, split = frozen(executor, (3_000,)), frozen(executor, ntuple(_ -> 300, 10))
+        h, h1 = distribution(split[1]), distribution(once[1])
+        @test sample_count(split[1]) == sample_count(once[1]) == 6 * 300 && h.chains == h1.chains == 6
+        @test h.mean ≈ h1.mean rtol = 1.0e-12
+        @test h.error ≈ h1.error rtol = 1.0e-10
+        @test isapprox(h.slow_excess, h1.slow_excess; rtol = 1.0e-10) && h.plateau == h1.plateau
+        @test isequal(estimate(split[2]), estimate(once[2]))
+        @test maximum(h.error) > 0
     end
 end
 

@@ -65,13 +65,16 @@ function check_ensemble(f::SystemFacts, moves::Tuple)
     return nothing
 end
 
-check_all(::Tuple{}, ::SystemFacts, ::WormFacts) = nothing
-function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
-    o = first(observables)
-    hasmethod(observe!, Tuple{typeof(o), System}) ||
-        throw(ArgumentError("an observable has no method observe!(o, s::System) and cannot be measured"))
-    check_observable(o, f, w)
-    return check_all(Base.tail(observables), f, w)
+# Unrolled over the tuple by index, as `observe_all!` is.
+@generated function check_all(observables::Tuple, f::SystemFacts, w::WormFacts)
+    calls = (
+        quote
+            hasmethod(observe!, Tuple{typeof(observables[$i]), System}) ||
+                throw(ArgumentError("an observable has no method observe!(o, s::System) and cannot be measured"))
+            check_observable(observables[$i], f, w)
+        end for i in 1:fieldcount(observables)
+    )
+    return :($(calls...); nothing)
 end
 
 settle_all!(::Tuple{}) = nothing
@@ -108,18 +111,13 @@ end
 # The end of a sample time of `s`: the next sample draws after every block this one drew.
 @inline end_observation!(w) = set_observer_base!(w, observer_stop(w))
 
-# Each observable takes the sample on `v = observing(s)` if it observes the current sector (`observes`).
-observe_all!(::Tuple{}, ::System, ::Sector.T) = nothing
-function observe_all!(observables::Tuple, s::System, current::Sector.T)
-    observe_from!(observables, s, current, 1)
-    end_observation!(s.state)
-    return nothing
-end
-observe_from!(::Tuple{}, ::System, ::Sector.T, ::Int) = nothing
-function observe_from!(observables::Tuple, s::System, current::Sector.T, p::Int)
-    o = first(observables)
-    observes(o, current) && sample!(o, s, p)
-    return observe_from!(Base.tail(observables), s, current, p + 1)
+# Each observable takes the sample on `v = observing(s)` if it observes the current sector (`observes`). Unrolled over
+# the tuple by index: a recursion on `Base.tail` builds a new tuple of the remaining observables at every level, and
+# copies the histograms among them.
+@generated function observe_all!(observables::Tuple, s::System, current::Sector.T)
+    fieldcount(observables) == 0 && return :(nothing)
+    calls = (:(observes(observables[$i], current) && sample!(observables[$i], s, $i)) for i in 1:fieldcount(observables))
+    return :($(calls...); end_observation!(s.state); nothing)
 end
 
 # The steps of `thermalise!` and `measure!` after their entry: `steps` moves picked by
@@ -345,9 +343,17 @@ end
 
 Apply `steps` moves with frozen move sizes, each chosen with probability proportional to its
 weight, and take one sample of every observable after each `every` moves. By default
-`every` is the [`sampling_interval`](@ref) that [`thermalise!`](@ref) chose for `s`. `observables` is a
+`every` is the [`sampling_interval`](@ref) that [`thermalise!`](@ref) chose for `s`. The count of
+`every` moves starts at each call, so calls whose `steps` are multiples of `every` take the samples
+of one call of the same total, and give the same estimates, errors and diagnostics; the last
+`steps % every` moves of a call are not sampled. `observables` is a
 tuple or a named tuple, so results can be read by name; each must have been built for a
-system of the same shape as `s`. Pass `()` to advance the chain without observing.
+system of the same shape as `s`. Pass `()` to advance the chain without observing. The observables
+hold the samples of one system: this throws an `ArgumentError` for observables that hold samples of
+another system or the chains of a pool. Samples added without a system's stream (by
+[`observe!`](@ref PathIntegralMonteCarlo.observe!), [`measure_sweeps!`](@ref PathIntegralMonteCarlo.measure_sweeps!)
+or by hand, stream 0 unless the accumulator was built with another) are taken to be those of `s`. Measure each system into observables of its own and
+[`pool!`](@ref PathIntegralMonteCarlo.pool!) them, or measure [`Replicas`](@ref).
 
 Observables of closed configurations take their samples in the Z sector only: while a worm
 is open ([`sector`](@ref)) their scheduled sample is skipped. The G-sector estimators, those
@@ -375,7 +381,7 @@ function measure!(s::System, moves::Tuple, observables::Tuple; steps::Integer, e
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, observables)
-    select_stream!(observables, rng_seed(s))
+    select_stream!(observables, chain_label(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, Int(steps), Int(every))
 end
@@ -458,7 +464,7 @@ function measure!(s::System, moves::Tuple, observables, rule::Until; steps::Inte
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, values(observables))
-    select_stream!(values(observables), rng_seed(s))
+    select_stream!(values(observables), chain_label(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, rule, Int(steps), Int(every))
 end

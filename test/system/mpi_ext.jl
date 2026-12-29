@@ -126,19 +126,19 @@ end
         invariants = all(i -> check_invariants(t[i]), eachindex(t)), uniforms = [swap_uniform(t, i) for i in 1:(length(t) - 1)],
     )
 
-    # Two measure! calls, the first on observables that already hold a chain of another run of the ladder (other seeds),
-    # so that the gather carries chains measured before the call and the second call goes on from the swap streams of
-    # the first.
+    # Two measure! calls, so that the gather carries chains measured before the call and the second call goes on from
+    # the chains and the swap streams of the first; the observables of each rung then pool with a chain of another run of
+    # the ladder (other seeds), measured into observables of its own.
     function run_tempering(make, executor; adapt = 0)
         t = make(0)
         adapt > 0 && thermalise!(t; steps = 400, swap_every = 10, executor, adapt)
         obs = observe(t)
+        measure!(t, obs; steps = 1_000, swap_every = 10, every = 5, executor)
+        measure!(t, obs; steps = 500, swap_every = 10, every = 5, executor)
         other = make(10)
         pre = observe(other)
         measure!(other, pre; steps = 100, swap_every = 10, every = 10, executor = SerialEx())
         foreach(pool!, obs, pre)
-        measure!(t, obs; steps = 1_000, swap_every = 10, every = 5, executor)
-        measure!(t, obs; steps = 500, swap_every = 10, every = 5, executor)
         return (
             estimates = [(estimate(o.E), estimate(o.N), estimate(o.S), sample_count(o.E), sample_count(o.N)) for o in obs],
             rates = swap_rates(t), rejection = rejection_rates(t), attempts = swap_attempts(t), rounds = swap_rounds(t),

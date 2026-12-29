@@ -159,7 +159,7 @@ end
 
     # histograms add block by block and keep the count of the samples
     function histogram(seed, n)
-        h = HistogramAccumulator(3)
+        h = HistogramAccumulator(3; stream = seed)
         rng = Xoshiro(seed)
         for _ in 1:n
             foreach(i -> add_numerator!(h, i, i + randn(rng)), 1:3)
@@ -191,18 +191,26 @@ end
         s = pair(23)
         r = Replicas(s, PAIR_MOVES; count)
         thermalise!(r; steps = 2_000, executor)
-        o = (ThermodynamicEnergy(s), WindingNumber(s))
+        o = (ThermodynamicEnergy(s), WindingNumber(s), ParameterDerivative(s, ThermodynamicEnergy(s)), Density(s; nbins = 8))
         foreach(steps -> measure!(r, o; steps, executor), calls)
         return o
     end
     for executor in (SerialEx(), ThreadedEx())
         once = calls_of(executor, (6_000,))
-        for calls in ((3_000, 3_000), (2_000, 2_000, 2_000), (1_000, 1_000, 1_000, 3_000))
+        for calls in ((3_000, 3_000), (2_000, 2_000, 2_000), (1_000, 1_000, 1_000, 3_000), ntuple(_ -> 150, 40))
             many = calls_of(executor, calls)
             @test sample_count(many[1]) == sample_count(once[1]) == 4 * 600
             @test isequal(estimate(many[1]), estimate(once[1]))
             @test replica_error(many[1]) === replica_error(once[1])
             @test isequal(estimate(many[2]), estimate(once[2]))
+            # a histogram goes on with the blocks of each chain and reads the same samples of it, however short the
+            # calls: its points agree up to the order of the additions, and its diagnostics are those of one call
+            for (h, h1) in ((distribution(many[4]), distribution(once[4])), (estimate(many[3]), estimate(once[3])))
+                @test h.mean ≈ h1.mean rtol = 1.0e-12
+                @test h.error ≈ h1.error rtol = 1.0e-10
+                @test h.slow_excess ≈ h1.slow_excess rtol = 1.0e-10
+                @test h.chains == h1.chains == 4 && h.plateau == h1.plateau
+            end
         end
         e = estimate(once[1])
         # the pool holds four chains however the calls were made: a pool of the same four chains made apart
@@ -211,6 +219,33 @@ end
     # a chain is told by its replica: replicas that are not in the first positions still go on with their own
     one, three = calls_of(SerialEx(), (1_000, 2_000); count = 3), calls_of(SerialEx(), (3_000,); count = 3)
     @test isequal(estimate(one[1]), estimate(three[1]))
+end
+
+# A system measured in calls of multiples of `every` steps takes the samples of one call, and its observables report the
+# same to the bit. Observables that hold the samples of another system are refused: two systems are measured into
+# observables of their own and pooled, as `Replicas` does.
+@testset "The calls of measure! of a system are one chain" begin
+    function run(calls; seed = 31)
+        s, m = pair(seed), (Displace(1.0), Reshape(5), Permute(5))
+        thermalise!(s, m; steps = 2_000)
+        # the observables of the replicas above, whose measurement is compiled
+        o = (ThermodynamicEnergy(s), WindingNumber(s), ParameterDerivative(s, ThermodynamicEnergy(s)), Density(s; nbins = 8))
+        foreach(steps -> measure!(s, m, o; steps, every = 10), calls)
+        return s, m, o
+    end
+    once = run((12_800,))[3]
+    s, m, split = run((3_200, 6_400, 3_200))
+    @test isequal(estimate(split[1]), estimate(once[1]))
+    @test isequal(estimate(split[3]), estimate(once[3]))
+    @test isequal(distribution(split[4]), distribution(once[4]))
+    @test_throws ArgumentError measure!(pair(32), m, split; steps = 10, every = 10)
+    @test sample_count(split[1]) == sample_count(once[1])
+    # the stream a histogram takes is that of its projections too, so that the chains of two systems pool
+    other = run((640,); seed = 32)[3]
+    @test sample_count(pool!(pool!(Density(s; nbins = 8), split[4]), other[4])) == 1_344
+    # the samples of a system of seed 0 are its own, not those added by hand that another system takes over
+    seed0 = run((640,); seed = 0)[3]
+    @test_throws ArgumentError measure!(pair(32), m, seed0; steps = 10, every = 10)
 end
 
 # An observable of a histogram and then an accumulator, as `pool!` walks it field by field.
@@ -227,7 +262,7 @@ end
         return acc
     end
     function histogram(seed, n)
-        h, rng = HistogramAccumulator(3), Xoshiro(seed)
+        h, rng = HistogramAccumulator(3; stream = seed), Xoshiro(seed)
         for _ in 1:n
             add_numerator!(h, rand(rng, 1:3), 1.0)
             add_denominator!(h, 1, 1.0)
@@ -277,16 +312,19 @@ end
     twice = (ThermodynamicEnergy(s),)
     measure!(batch(0), twice; steps = 3_000, executor = SerialEx())
     @test_throws ArgumentError pool!(twice, forward)
-    # a system measured in two calls into the pool is one more chain, as the same system pooled after one call
+    # a system measured into the pool is refused; measured in two calls into observables of its own and pooled, it is one
+    # more chain, as the same system pooled after one call
     function lone()
         one, moves = pair(77), (Displace(1.0), Reshape(5), Permute(5))
         thermalise!(one, moves; steps = 2_000)
         return one, moves
     end
     one, moves = lone()
-    foreach(_ -> measure!(one, moves, forward; steps = 3_000, every = 10), 1:2)
-    alone = (ThermodynamicEnergy(s),)
+    @test_throws ArgumentError measure!(one, moves, forward; steps = 3_000, every = 10)
+    apart, alone = (ThermodynamicEnergy(s),), (ThermodynamicEnergy(s),)
+    foreach(_ -> measure!(one, moves, apart; steps = 3_000, every = 10), 1:2)
     measure!(lone()..., alone; steps = 6_000, every = 10)
+    pool!(forward, apart)
     pool!(backward, alone)
     @test sample_count(forward[1]) == sample_count(backward[1]) == 4 * 300 + 600
     @test estimate(forward[1]).mean ≈ estimate(backward[1]).mean rtol = 1.0e-12

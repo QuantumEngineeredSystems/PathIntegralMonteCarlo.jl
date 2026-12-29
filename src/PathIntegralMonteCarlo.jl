@@ -46,7 +46,7 @@ export anneal!, AnnealingResult
 
 # Extension interface for user potentials, interactions and observables, and building blocks.
 public AbstractPotential, AbstractInteraction, AbstractAction, AbstractEnsemble, AbstractMove, AbstractMomenta, BinningAccumulator, RatioAccumulator
-public HistogramAccumulator, add_numerator!, add_denominator!, end_sample!
+public HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jackknife
 public sum_pair_squared_distances!
 public AbstractExecutor, replica_seed, replica_moves, pool!
 public potential, virial, potential_and_gradient!, hessian!, has_gradient, has_hessian, is_confining, is_rotation_invariant, cloud_size, check_dimension, periods, is_inversion_symmetric
