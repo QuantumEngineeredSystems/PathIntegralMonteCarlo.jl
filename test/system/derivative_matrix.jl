@@ -68,11 +68,11 @@ const MATRIX_INTERACTIONS = (
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ContactInteraction", U = ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ContactInteraction(-2π / θ; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), θ0 = -2π, offset = 0.6, reach = CONTACT_RMAX, contact = Inf),
     (name = "LiebLinigerInteraction", U = LiebLinigerInteraction(2.0), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = LiebLinigerInteraction, θ0 = 2.0, offset = 0.5, reach = Inf, contact = Inf),
-    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 0.65, reach = Inf, contact = 0.66, exchange = false, core = 0.6),
-    (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
+    (name = "HardRodInteraction", U = HardRodInteraction(0.3), dim = 1, L = 6.0, β = 1.0, λ = 0.5, make = HardRodInteraction, θ0 = 0.3, offset = 0.65, reach = Inf, contact = 0.66, exchange = false, core = 0.6),
+    (name = "InverseSquareInteraction", U = InverseSquareInteraction(1.0), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = InverseSquareInteraction, θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "ScaledInteraction", U = ScaledInteraction(HarmonicInteraction(0.5), 0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(HarmonicInteraction(0.5), θ), θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
-    (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN, offset = 2.8, reach = 3.0, contact = Inf),
-    (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = nothing, θ0 = NaN, offset = 2.8, reach = 3.0, contact = Inf),
+    (name = "PrimitivePairInteraction", U = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
+    (name = "PairPotentialInteraction", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
 )
@@ -95,12 +95,13 @@ with_worm(moves, w) = (moves[1], moves[2], OpenClose(WORM_GAP; sector_weight = w
 # The refusals of the package that the matrix meets, by the start of the message, each with its
 # reason. A refusal that is not listed here is a failure.
 const REFUSALS = (
+    ("the system has no interaction, so Parameter.Interaction has no parameter", "physical: NoInteraction has no parameter to differentiate"),
     ("the virial estimator needs a confining potential", "physical: VirialEnergy rests on a density that vanishes at the box faces"),
     ("the area estimator needs a confining potential", "physical: the rotational superfluid fraction is defined about the centre of a trap"),
     ("the winding estimator needs paths free to go round the box", "physical: no winding in a confining trap"),
     ("a rotation needs at least two dimensions", "physical: the rotational superfluid fraction needs two axes"),
-    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative"),
-    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: the centroid virial of a tabulated contact propagator has no interaction derivative"),
+    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative (#344, #330)"),
+    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: the centroid virial of a tabulated contact propagator has no interaction derivative (#344, #330)"),
     ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
     ("the box side L", "physical: a pair propagator needs a box of 8√(2λτ), where the images of its pair links weigh below e⁻⁸"),
     ("the centroid virial estimator under", "physical: the squared force jumps where a pair separation crosses L/2 for an interaction that does not vanish before it, and the boundary term is negligible only from 8√(2λτ)"),
@@ -113,7 +114,7 @@ const REFUSALS = (
     ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
 )
 
-const PHYSICAL = ("the virial estimator", "the area estimator", "the winding estimator", "a rotation needs", "OpticalLattice is", "the box side L", "the centroid virial estimator under")
+const PHYSICAL = ("the system has no interaction", "the virial estimator", "the area estimator", "the winding estimator", "a rotation needs", "OpticalLattice is", "the box side L", "the centroid virial estimator under")
 
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
 # the package tabulates hold one τ, so that the incremental ratio at another τ does not apply to them:
@@ -343,7 +344,17 @@ end
 
 function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL)
     directions = Parameter.T[]
-    spec.make === nothing || push!(directions, Parameter.Interaction)
+    if spec.make === nothing
+        # an interaction without a parameter must say so at construction
+        try
+            FreeEnergyDerivative(s; parameter = Parameter.Interaction)
+            record!(cell, "FreeEnergyDerivative/Interaction", "fail: no parameter, yet the derivative was accepted")
+        catch err
+            refusal!(cell, "FreeEnergyDerivative/Interaction", err)
+        end
+    else
+        push!(directions, Parameter.Interaction)
+    end
     pot.make === nothing || push!(directions, Parameter.Potential)
     ensemble isa GrandCanonical && push!(directions, Parameter.ChemicalPotential)
     for direction in directions
@@ -447,7 +458,12 @@ function check_worm_constant!(cell, s, set, spec, pot, w)
 end
 
 # One configuration of the cell in the Z sector, then in G. `arrange` gives the configuration.
+# The chemical potential of a grand canonical cell in a trap, where the helium interactions at their λ need a larger μ than
+# the common one to hold two to four particles (`mu_trap`).
+cell_ensemble(spec, pot, ensemble) = ensemble isa GrandCanonical && pot.trap && haskey(spec, :mu_trap) ? GrandCanonical(spec.mu_trap; capacity = 6) : ensemble
+
 function check_cell!(cell, spec, pot, action, ensemble; arrange = arranged_system, N = N_CELL, swap = true, L = box_side(spec, pot), centroid_only = false)
+    ensemble = cell_ensemble(spec, pot, ensemble)
     set = Setting(spec.dim, L, spec.λ, ensemble isa GrandCanonical)
     s, moves = try
         arrange(spec, pot, action, ensemble, L)
@@ -535,6 +551,8 @@ const DEFAULT_CELLS = (
     ("PrimitivePairInteraction", "NoPotential", "Chin", "Canonical"),
     ("PrimitivePairInteraction", "NoPotential", "TakahashiImada", "GrandCanonical"),
     ("PairPotentialInteraction", "NoPotential", "Primitive", "GrandCanonical"),
+    ("PairPotentialInteraction", "HarmonicTrap", "Primitive", "Canonical"),
+    ("PrimitivePairInteraction", "HarmonicTrap", "TakahashiImada", "GrandCanonical"),
     ("PairPotentialInteraction", "NoPotential", "Chin", "Canonical"),
     ("EwaldCoulombInteraction", "NoPotential", "Primitive", "GrandCanonical"),
     ("EwaldCoulombInteraction", "HarmonicTrap", "Primitive", "Canonical"),
