@@ -400,6 +400,7 @@ end
     a = U.a
     σ = 2 * s.λ * s.τ
     L = s.cell.length[1]
+    fold = s.cell.fold[1]
     invL = s.cell.inverse[1]
     s_best = s_max
     seed = pair_seed(k, p, q)
@@ -407,12 +408,12 @@ end
         @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N ⊆ 1:capacity
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
-            dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
+            dx0 = dir * min_image_axis(s.r[1, j, p] - s.r[1, j, q], fold, invL)
             # Link relative displacement D = Δa - Δb is invariant under rigid shift of cycle.
-            da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
-            db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
+            da = dir * min_image_axis(s.r[1, j′, p′] - s.r[1, j, p], fold, invL)
+            db = dir * min_image_axis(s.r[1, j′, q′] - s.r[1, j, q], fold, invL)
             # Read the link against the contact image nearest to it, matching `link_geometry`.
-            dx1_min = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
+            dx1_min = dir * min_image_axis(s.r[1, j′, p′] - s.r[1, j′, q′], fold, invL)
         end
         D = da - db
         if abs(dx0) <= abs(dx1_min)
@@ -1229,7 +1230,7 @@ end
         # minimum image (x0_min, x0_min + D_α) or the image shifted by -L_α (approached from below
         # as s increases). The interval is that of the whole ray, s_exit = min(table exit, core), and the horizon
         # s_best only ends its walk, so that its event does not depend on the horizon.
-        for shift_idx in 0:1
+        for shift_idx in 0:(isfinite(Lα) ? 1 : 0) # an open axis has no second image
             shift = shift_idx == 0 ? 0.0 : -Lα
             x0 = x0_min + shift
             x1 = x0 + D_α
@@ -1789,6 +1790,7 @@ end
     scale == 0.0 && return Inf
     σ = 2.0 * s.λ * s.τ
     L = s.cell.length[1]
+    fold = s.cell.fold[1]
     halfL, invL = 0.5 * L, s.cell.inverse[1]
     s_best = s_max
     seed, seeded = UInt64(0), false
@@ -1796,10 +1798,10 @@ end
         @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N ⊆ 1:capacity
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
-            dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
-            da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
-            db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
-            dx1_min = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
+            dx0 = dir * min_image_axis(s.r[1, j, p] - s.r[1, j, q], fold, invL)
+            da = dir * min_image_axis(s.r[1, j′, p′] - s.r[1, j, p], fold, invL)
+            db = dir * min_image_axis(s.r[1, j′, q′] - s.r[1, j, q], fold, invL)
+            dx1_min = dir * min_image_axis(s.r[1, j′, p′] - s.r[1, j′, q′], fold, invL)
         end
         D = da - db
         d = 0.5 * abs(D)
@@ -1885,6 +1887,7 @@ end
     σ = 2.0 * s.λ * s.τ
     ν = sqrt(0.25 + U.g / (2.0 * s.λ))
     L = s.cell.length[1]
+    fold = s.cell.fold[1]
     halfL, invL = 0.5 * L, s.cell.inverse[1]
     s_best = s_max
     seed, seeded = UInt64(0), false
@@ -1892,10 +1895,10 @@ end
         @inbounds begin # bounds: s.dim == 1, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N ⊆ 1:capacity
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
-            dx0 = dir * min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
-            da = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j, p], L, invL)
-            db = dir * min_image_inv(s.r[1, j′, q′] - s.r[1, j, q], L, invL)
-            dx1_min = dir * min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
+            dx0 = dir * min_image_axis(s.r[1, j, p] - s.r[1, j, q], fold, invL)
+            da = dir * min_image_axis(s.r[1, j′, p′] - s.r[1, j, p], fold, invL)
+            db = dir * min_image_axis(s.r[1, j′, q′] - s.r[1, j, q], fold, invL)
+            dx1_min = dir * min_image_axis(s.r[1, j′, p′] - s.r[1, j′, q′], fold, invL)
         end
         D = da - db
         d = 0.5 * abs(D)
@@ -2214,7 +2217,7 @@ end
         )
         return ifelse(s_ev2 < s_best, s_ev2, s_best), true, E_end
     end
-    branch_A = c0 + 0.5 * c1 * dt <= 0.0
+    branch_A = isfinite(dt) ? (c0 + 0.5 * c1 * dt <= 0.0) : (c1 < 0.0 || (c1 == 0.0 && c0 <= 0.0))
     rp0, rp1, x0, x1 = branch_A ? (rperp0_2, far1_perp2, y0_a, y0_a + D_α) : (far0_perp2, rperp1_2, y1_a - D_α, y1_a)
     st = SplitMixStream(splitmix_draw(seed, base_idx), UInt64(0))
     s_ev, E_end = inverse_square_23d_piece_event(
@@ -4339,12 +4342,12 @@ end
     t = 0.0
     while t < s_hor && t < halfL
         s_bp = next_force_breakpoint(s, ncycle, j, α, dir, t, halfL + 1.0e-9)
-        has_jump = s_bp <= halfL
+        has_jump = isfinite(s_bp) && s_bp <= halfL
         ε = has_jump ? min(1.0e-11, 0.25 * (s_bp - t)) : 0.0
         s_seg_end = has_jump ? s_bp - ε : halfL
         s_walk_end = min(s_seg_end, s_hor)
         while t < s_walk_end
-            ds_rem = s_seg_end - t
+            ds_rem = isfinite(s_seg_end) ? s_seg_end - t : 1.0
             ds_rem <= 1.0e-14 && break
             Δs, M_local = coupled_force_slice_step(s, ncycle, j, α, dir, t, ds_rem, w_j, force_ctx)
             Δs == 0.0 && return t
@@ -4545,7 +4548,8 @@ function force_thinning_step(sys::System, p::Int, j::Int, α::Int, dir::Float64,
         return Δs, bound
     end
     if sys.potential isa HarmonicTrap
-        return ds_rem, 2.0 * w_j * sys.potential.k * sys.potential.k * (0.5 * sys.cell.length[α])
+        xmax = isfinite(sys.cell.length[α]) ? 0.5 * sys.cell.length[α] : abs(sys.r[α, j, p]) + s_end
+        return ds_rem, 2.0 * w_j * sys.potential.k * sys.potential.k * xmax
     end
     ext_fctx = first(force_ctx)
     return ds_rem, w_j * ext_uncoupled_bound(ext_fctx, α)
@@ -4604,6 +4608,7 @@ function ec_collect_slab!(
     )
     cl = s.cells
     nx, ny, nz = cl.ncells
+    px, py, pz = isfinite.(s.cell.length)
     k1, k2, k3 = ks
     jc = centre_slice(s)
     n_slab = 0
@@ -4613,12 +4618,13 @@ function ec_collect_slab!(
     slots, occ, lab = cell_slots(cl), cl.occupancy, cl.label   # in locals, so that the stores to near do not force reloads
     w = s.work
     near = w.near
-    # the slab is one cell wide along α (a window wider than the grid reaches round it more than once, so
-    # its coordinate is reduced with `mod`) and the transverse window wide on the other axes, clipped to
-    # the grid: a window wider than an axis is the whole axis, each cell once
-    xlo, xhi = α == 1 ? (mod(cx0 + d_α, nx), mod(cx0 + d_α, nx)) : axis_span(cx0, k1, nx)
-    ylo, yhi = s.dim < 2 ? (0, 0) : (α == 2 ? (mod(cy0 + d_α, ny), mod(cy0 + d_α, ny)) : axis_span(cy0, k2, ny))
-    zlo, zhi = s.dim < 3 ? (0, 0) : (α == 3 ? (mod(cz0 + d_α, nz), mod(cz0 + d_α, nz)) : axis_span(cz0, k3, nz))
+    # the slab is one cell wide along α (a window wider than the grid reaches round a periodic axis more than
+    # once, so its coordinate is reduced with `mod`, which leaves the offsets of an open axis as they are) and
+    # the transverse window wide on the other axes, clipped to the grid: a window wider than an axis is the
+    # whole axis, each cell once
+    xlo, xhi = α == 1 ? (mod(cx0 + d_α, nx), mod(cx0 + d_α, nx)) : axis_span(cx0, k1, nx, px)
+    ylo, yhi = s.dim < 2 ? (0, 0) : (α == 2 ? (mod(cy0 + d_α, ny), mod(cy0 + d_α, ny)) : axis_span(cy0, k2, ny, py))
+    zlo, zhi = s.dim < 3 ? (0, 0) : (α == 3 ? (mod(cz0 + d_α, nz), mod(cz0 + d_α, nz)) : axis_span(cz0, k3, nz, pz))
     for uz in zlo:zhi, uy in ylo:yhi, ux in xlo:xhi
         wx = wrap_cell(ux, nx)
         idx = if s.dim == 1
@@ -4642,25 +4648,33 @@ function ec_collect_slab!(
     return n_slab
 end
 
-# The slabs of the walk along the ray, in the order of visit: from `k_α` behind to the last one before the
-# walk returns to it round the grid of `nc` cells; one cell wide each, so every cell of the axis once.
-@inline slab_range(k_α::Int, nc::Int) = (-k_α):(nc - 1 - k_α)
+# The slabs of the walk along the ray, in the order of visit: on a periodic axis, from `k_α` behind
+# to the last one before the walk returns to it round the grid of `nc` cells; on an open axis, the
+# non-wrapping range of offsets keeping `c0 + step_sign * m` inside `0:(nc - 1)`.
+@inline function slab_range(k_α::Int, nc::Int, c0::Int, step_sign::Int, per::Bool)
+    per && return (-k_α):(nc - 1 - k_α)
+    if step_sign > 0
+        return (-min(k_α, c0)):(nc - 1 - c0)
+    end
+    return (-min(k_α, nc - 1 - c0)):c0
+end
 
 # Whether the walk along the ray stops before slab `m`: the nearest point of a slab beyond the first
 # k + 1 is at least `(m - 1) w - D` ahead, which is not before the horizon.
 @inline slab_beyond(m::Int, k_α::Int, w_cell::Float64, D_perp::Float64, horizon::Float64) =
     m > k_α + 1 && (m - 1) * w_cell - D_perp >= horizon
 
-# The cell of the centre bead of `p` and the sizes of its slab walk along axis `α`: `cx0, cy0, cz0, w_cell, D_perp`.
+# The cell of the centre bead of `p` and the sizes of its slab walk along axis `α`:
+# `cx0, cy0, cz0`, the one of them along α, `w_cell` and `D_perp`.
 @inline function slab_origin(s::System, p::Int, jc::Int, α::Int, reach::Float64)
     cl = s.cells
-    cell = s.cell
     nx, ny, nz = cl.ncells
     invx, invy, invz = cl.inv_cell
-    cx0 = cell_coord(s.r[1, jc, p], 0.5 * cell.length[1], invx, nx)
-    cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], 0.5 * cell.length[2], invy, ny) : 0
-    cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], 0.5 * cell.length[3], invz, nz) : 0
-    return cx0, cy0, cz0, cell.length[α] / cl.ncells[α], reach + cl.max_radius[]
+    hx, hy, hz = cl.half
+    cx0 = cell_coord(s.r[1, jc, p], hx, invx, nx)
+    cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], hy, invy, ny) : 0
+    cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], hz, invz, nz) : 0
+    return cx0, cy0, cz0, (cx0, cy0, cz0)[α], cell_widths(cl)[α], reach + cl.max_radius[]
 end
 
 # Scan partner particles for active cycle member `p`: when `query_window` decides for the cells (at
@@ -4690,8 +4704,8 @@ function ec_find_partner(
     cx0, cy0, cz0 = 0, 0, 0
 
     if slabs
-        cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, p, jc, α, s.radius[p] + interaction_range(U) * (1 + 1.0e-9))
-        ms = slab_range(k_α, cl.ncells[α])
+        cx0, cy0, cz0, c0, w_cell, D_perp = slab_origin(s, p, jc, α, s.radius[p] + interaction_range(U) * (1 + 1.0e-9))
+        ms = slab_range(k_α, cl.ncells[α], c0, step_sign, isfinite(s.cell.length[α]))
     end
 
     # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at the
@@ -4745,7 +4759,7 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
     direction != 0 || throw(ArgumentError("direction must not be zero"))
     α = Int(axis)
     Lα = s.cell.length[α]
-    0 <= horizon <= Lα / 2 || throw(ArgumentError("horizon must lie in 0:$(Lα / 2), got $horizon"))
+    0 <= horizon < Inf && horizon <= Lα / 2 || throw(ArgumentError("horizon must be finite and lie in 0:$(Lα / 2), got $horizon"))
     w, jc, invLα, h = s.work, centre_slice(s), s.cell.inverse[α], Float64(horizon)
     ncycle = collect_cycle!(w, s, Int(p), true)
     sgn = direction > 0 ? 1 : -1
@@ -4754,8 +4768,8 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
     out = Int[]
     if ks[1] > 0
         k_α = ks[α]
-        cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, Int(p), jc, α, reach)
-        for m in slab_range(k_α, s.cells.ncells[α])
+        cx0, cy0, cz0, c0, w_cell, D_perp = slab_origin(s, Int(p), jc, α, reach)
+        for m in slab_range(k_α, s.cells.ncells[α], c0, sgn, isfinite(Lα))
             slab_beyond(m, k_α, w_cell, D_perp, h) && break
             n = ec_collect_slab!(s, Int(p), α, sgn * m, cx0, cy0, cz0, ks)
             append!(out, view(w.near, 1:n))
@@ -4766,9 +4780,13 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
             (w.incycle[q] || transverse_apart(s, Int(p), q, α, jc)) && continue
             x0 = sgn * min_image(s.r[α, jc, q] - s.r[α, jc, p], s.cell, α)
             slack = s.radius[p] + s.radius[q] + interaction_range(s.interaction) * (1 + 1.0e-9)
-            # the first image of the centre bead of q that is not behind p by more than the slack
-            ahead = x0 + Lα * ceil((-slack - x0) * invLα)
-            ahead <= h + slack && push!(out, q)
+            if isfinite(Lα)
+                # the first image of the centre bead of q that is not behind p by more than the slack
+                ahead = x0 + Lα * ceil((-slack - x0) * invLα)
+                ahead <= h + slack && push!(out, q)
+            else
+                -slack <= x0 <= h + slack && push!(out, q)
+            end
         end
     end
     clear_cycle!(w, ncycle)

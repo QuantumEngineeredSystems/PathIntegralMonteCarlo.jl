@@ -713,7 +713,7 @@ end
 
 function batched(cl::CellList, layout::ChainLayout, R::Int)
     return CellList(
-        cl.ncells, cl.inv_cell,
+        cl.ncells, cl.inv_cell, cl.half,
         batched(layout, zero(cl.occupancy), R),
         batched(layout, zero(cl.label), R),
         batched(layout, zero(cl.centre), R),
@@ -728,7 +728,8 @@ end
 @inline function chain_view(cl::CellList, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
     return CellList(
-        cl.ncells, cl.inv_cell, v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell_radius), v(cl.cell), v(cl.slot),
+        cl.ncells, cl.inv_cell, cl.half,
+        v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell_radius), v(cl.cell), v(cl.slot),
         v(cl.max_radius), v(cl.spilled), v(cl.freed), cl.pinned, v(cl.paths), cl.path,
     )
 end

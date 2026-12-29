@@ -159,7 +159,11 @@ function refuse_open_time_move(name::String, f::SystemFacts)
     return nothing
 end
 check_move(::Permute, f::SystemFacts) = refuse_open_time_move("Permute", f)
-check_move(::Wind, f::SystemFacts) = refuse_open_time_move("Wind", f)
+function check_move(::Wind, f::SystemFacts)
+    refuse_open_time_move("Wind", f)
+    has_periodic_axis(f.cell) || throw(ArgumentError("Wind requires at least one periodic axis, got $(f.cell)"))
+    return nothing
+end
 check_move(::OpenClose, f::SystemFacts) = refuse_open_time_move("OpenClose", f)
 check_move(::AdvanceRecede, f::SystemFacts) = refuse_open_time_move("AdvanceRecede", f)
 check_move(::Swap, f::SystemFacts) = refuse_open_time_move("Swap", f)

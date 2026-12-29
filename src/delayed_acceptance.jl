@@ -597,7 +597,7 @@ function displace_coarse_slice_stage1!(s::System, ncycle::Int, δ::Float64, step
             Δ1 == -Inf && return (-Inf, -Inf)
         end
     end
-    ε = shift_rounding(s, step)
+    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: c < e ∈ 1:ncycle ≤ N
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
         p, q = w.cycle[c], w.cycle[e]
@@ -737,7 +737,7 @@ function displace_coarse_slice_stage2!(s::System, ncycle::Int, δ::Float64, step
             end
         end
     end
-    ε = shift_rounding(s, step)
+    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: c < e ∈ 1:ncycle ≤ N
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
         p, q = w.cycle[c], w.cycle[e]
@@ -829,7 +829,7 @@ function displace_short_range_stage1(s::System, ncycle::Int, δ::Float64, step::
             Δ1 == -Inf && return -Inf
         end
     end
-    ε = shift_rounding(s, step)
+    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: c < e ∈ 1:ncycle ≤ n under System shape invariant
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
         p, q = w.cycle[c], w.cycle[e]

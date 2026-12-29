@@ -11,8 +11,9 @@ External one-body potential. A subtype implements
 - optionally `hessian!(H, V, x::AbstractVector{Float64}) -> H`, which writes the Hessian of V
   at x to `H`, together with `has_hessian(V) = true`, which enables
   [`VirialEnergy`](@ref) under the [`TakahashiImada`](@ref) action;
-- optionally `is_confining(V) = true` for a potential that confines the particles, which enables
-  [`VirialEnergy`](@ref) and halves the largest worm gap of [`worm_moves`](@ref);
+- optionally `is_confining(V) = true` for a potential that confines the particles along all
+  axes (enabling [`VirialEnergy`](@ref) and halving the largest worm gap of [`worm_moves`](@ref)),
+  or `is_confining(V, d::Integer)` for per-axis confinement along open axes of a mixed [`Box`](@ref);
 - optionally `cloud_size(V, λ, β)`, the width of the thermal cloud of one particle, from which
   a [`System`](@ref) chooses where its worldlines start;
 - optionally `check_dimension(V, dim)`, throwing an `ArgumentError` for unsupported `dim`;
@@ -126,13 +127,18 @@ end
 
 """
     is_confining(V::AbstractPotential) -> Bool
+    is_confining(V::AbstractPotential, d::Integer) -> Bool
 
-Whether `V` confines the particles, so that the virial theorem behind
-[`VirialEnergy`](@ref) holds. [`worm_moves`](@ref) then opens worms of at most half the
-worldline, because a worm short of most of its worldline would spread beyond the thermal
-cloud. Default `false`.
+Whether `V` confines the particles. The one-argument form asks whether `V` confines along every
+axis, so that the virial theorem behind [`VirialEnergy`](@ref) holds and [`worm_moves`](@ref)
+halves the largest worm gap. The two-argument form asks whether `V` confines along axis `d`,
+which [`System`](@ref) checks for every [`Open`](@ref) axis of a [`Box`](@ref) (for example,
+confinement along `z` only in a 3D slab `Box(Periodic(Lx), Periodic(Ly), Open())`, where the
+periodic axes stay free for [`WindingSuperfluidFraction`](@ref)). The two-argument form defaults
+to `is_confining(V)`, and the one-argument form defaults to `false`.
 """
 is_confining(::AbstractPotential) = false
+is_confining(V::AbstractPotential, ::Integer) = is_confining(V)
 
 """
     is_rotation_invariant(V::AbstractPotential) -> Bool

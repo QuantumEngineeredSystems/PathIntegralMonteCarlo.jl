@@ -1217,6 +1217,10 @@ struct HarmonicInteraction <: AbstractInteraction
     HarmonicInteraction(κ::Real) = isfinite(κ) ? new(Float64(κ)) : throw(ArgumentError("κ must be finite"))
 end
 
+# The coefficient κ of the unbounded harmonic part κ r²/2 of a pair interaction.
+harmonic_coupling(::AbstractInteraction) = 0.0
+harmonic_coupling(U::HarmonicInteraction) = U.κ
+
 pair_action(U::HarmonicInteraction, rr, rr′, dd, τ, λ) = -τ / 2 * (U.κ / 2) * (rr + rr′)
 pair_action_derivative(U::HarmonicInteraction, rr, rr′, dd, τ, λ) = -(U.κ / 2) * (rr + rr′) / 2
 has_virial(::HarmonicInteraction) = true
@@ -2284,6 +2288,7 @@ struct ScaledInteraction{U <: AbstractInteraction} <: AbstractInteraction
     end
 end
 
+harmonic_coupling(S::ScaledInteraction) = S.scale * harmonic_coupling(S.interaction)
 Base.:(==)(a::ScaledInteraction, b::ScaledInteraction) = a.scale == b.scale && a.interaction == b.interaction
 interacting(S::ScaledInteraction) = interacting(S.interaction)
 has_bead_terms(S::ScaledInteraction) = has_bead_terms(S.interaction)
