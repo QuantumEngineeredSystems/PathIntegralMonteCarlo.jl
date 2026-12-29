@@ -82,10 +82,13 @@ end
 
 # The steps of `thermalise!` and `measure!` after their entry: `steps` moves picked by
 # `cumulative = cumulative_weights(moves)`, each observable sampled every `every` steps, the move sizes
-# tuned when `tune`. It makes no check and allocates nothing.
+# tuned when `tune`. After each step `refit_cells!` stores again a worldline that a step spilled from a full
+# cell, so that the queries do not scan until the next call; every loop that steps a system does the same.
+# It makes no check and allocates nothing; the host loop of the chains of a batch runs this loop.
 function sweep!(s::System, moves::Tuple, cumulative::Tuple, steps::Int, observables::Tuple, every::Int, tune::Bool)
     for step in 1:steps
         select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo())
+        refit_cells!(s)
         step % every == 0 && observe_all!(observables, s, sector(s))
     end
     return nothing
@@ -148,7 +151,8 @@ end
 The steps of [`thermalise!`](@ref) after its entry, with the probe of the sampling interval: the loop
 that `test/quality/allocations.jl` proves allocation-free. It is the boundary that checks what the loop
 assumes: `thermalise!` validates `moves` against `s` (the moves, the sector and the ensemble), resumes the
-tuning and gives the cell list room (`fit_cells!`, which allocates when the grid grows). Call this only with
+tuning and gives the cell list room (`fit_cells!`, which allocates when the grid grows; the loop places the
+worldlines again when a step spills one, without growing the arrays). Call this only with
 arguments that `thermalise!` accepts and after those two steps; otherwise the result is undefined (a move
 that does not apply to `s` samples a wrong distribution). It throws an `ArgumentError` only for `moves`
 that are empty or hold more than one [`OpenClose`](@ref). Returns `nothing`.
@@ -311,8 +315,7 @@ the rule holds. This is the loop that `test/quality/allocations.jl` proves alloc
 `rule.done` is the caller's and is read between chunks). It is the boundary that checks what the loop
 assumes: `measure!` validates `moves` and `observables` against `s` (the moves, the observables, the sector
 and that every move is tuned) and gives the cell list room (`fit_cells!`, which allocates when the grid
-grows, once per call and not between the chunks of an [`Until`](@ref), which scan until the next call if a
-worldline spills meanwhile). Call this only with arguments that `measure!` accepts (`every ≥ 1` among them: `every = 0`
+grows; the loop places the worldlines again when a step spills one, without growing the arrays). Call this only with arguments that `measure!` accepts (`every ≥ 1` among them: `every = 0`
 is a `DivideError`) and after the fit;
 otherwise the result is undefined (for example [`EventChainDisplace`](@ref) in an external potential samples
 a wrong distribution). It throws an `ArgumentError` only for `moves` that are empty or hold more than one
@@ -412,6 +415,7 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
     fit_cells!(s)
     for _ in 1:Int(max_steps)
         select_and_step!(moves, cumulative, uniform(s.choices), s, false, Solo())
+        refit_cells!(s)
         sector(s) == target && return nothing
     end
     error("the sector $target was not reached within $max_steps moves")

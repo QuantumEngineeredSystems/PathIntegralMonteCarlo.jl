@@ -6,7 +6,7 @@
 using PathIntegralMonteCarlo, Test
 import PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, interaction_range, potential_range, has_virial
 using PathIntegralMonteCarlo: ChainFirst, HostLoop, prepare_interaction, interaction_range, near_worldlines, partner_candidates, cell_window,
-    cells_ready, spilled_worldlines, check_invariants, CellPath, query_paths, reset_query_paths!, slab_candidates
+    cells_ready, spilled_worldlines, check_invariants, CellPath, query_paths, reset_query_paths!, slab_candidates, default_slots
 
 # A zero-valued interaction of finite range: the cell list in one dimension, where no pair action
 # of the package has a finite range, and the neighbour sets do not depend on the action.
@@ -248,4 +248,15 @@ end
     check_queries(s2, U, L, M, β; radii = (0.0, 0.5, 1.5, 3.0))
     q2 = query_paths(s2)
     @test q2.near.scan > 0 && q2.near.cells == 0
+end
+
+# The default slots per cell are the least s with cells * P(X > s) <= 1e-3 for a Poisson count of mean n / cells.
+# The tail is summed here term by term, and the slots are stated as numbers: n = 64 worldlines in 16 cells
+# (mean 4) take 14, the contact gas at N = 4096 in 7225 cells 8, and N = 65536 in 65536 cells 10.
+@testset "Default slots per cell: the union bound over the cells" begin
+    overfull(n, cells, s) = cells * (1 - sum(exp(-n / cells) * (n / cells)^k / factorial(k) for k in 0:s))
+    for (n, cells, slots) in ((64, 16, 14), (4096, 7225, 8), (65536, 65536, 10))
+        @test default_slots(n, cells) == slots
+        @test overfull(n, cells, slots) <= 1.0e-3 < overfull(n, cells, slots - 1)
+    end
 end
