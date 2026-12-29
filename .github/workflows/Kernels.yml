@@ -27,13 +27,17 @@ concurrency:
 jobs:
   # The files of test/gpu in shards (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md):
   # `PIMC_SHARD = "k/n"` keeps every n-th file by name. Almost all of the time is PoCL compiling
-  # the kernels, which no cache keeps across runs.
+  # the kernels; its kernel cache, kept with the depot, holds those whose SPIR-V did not change.
   kernels:
     name: Kernels on the CPU backend ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       POCL_MAX_PTHREAD_COUNT: 1
+      # PoCL's cache of the kernels it compiled, kept in the depot cache: a kernel whose SPIR-V is
+      # unchanged since the cached run is loaded instead of compiled again
+      # (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
+      POCL_CACHE_DIR: /home/runner/.julia/scratchspaces/pocl-kernels
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
       PIMC_SHARD: ${{ matrix.shard }}
       PIMC_TEST_PULLS: ${{ github.workspace }}/pulls
@@ -65,6 +69,9 @@ jobs:
         with:
           coverage: false
           test_args: gpu
+      # The kernel cache keeps the kernels of every cached run; above 2 GB it starts again empty.
+      - run: d=~/.julia/scratchspaces/pocl-kernels; [ ! -d "$d" ] || [ "$(du -sm "$d" | cut -f1)" -lt 2000 ] || rm -rf "$d"
+        if: ${{ !cancelled() }}
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
         with:

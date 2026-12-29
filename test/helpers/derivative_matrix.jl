@@ -75,6 +75,9 @@ const ENSEMBLES = (
 # longer than one, a named gap of the check.
 # the sum of the composition matrix, with the contact table of the contact cells
 contact_tabulated_sum() = InteractionSum(ContactInteraction(1.0; rmax = CONTACT_RMAX, ngrid = CONTACT_NGRID), PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce))
+# an anisotropic term with a term without bead terms, whose links carry the separation vectors of their ends
+# (a charge g ≠ 1, so that the factor 1/g of the derivative of the Coulomb term enters the cells)
+coulomb_harmonic_sum() = InteractionSum(EwaldCoulombInteraction(1.5; tol = 1.0e-4), HarmonicInteraction(0.3))
 const MATRIX_INTERACTIONS = (
     (name = "NoInteraction", U = NoInteraction(), dim = 2, L = 6.0, β = 1.0, λ = 0.5, make = nothing, θ0 = NaN, offset = 1.0, reach = Inf, contact = Inf),
     (name = "HarmonicInteraction", U = HarmonicInteraction(0.5), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = HarmonicInteraction, θ0 = 0.5, offset = 1.0, reach = Inf, contact = Inf),
@@ -90,6 +93,13 @@ const MATRIX_INTERACTIONS = (
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
+    (
+        name = "InteractionSum (Ewald Coulomb + harmonic)", U = coulomb_harmonic_sum(), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(coulomb_harmonic_sum(), θ), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf,
+        # the parameter of its first term alone (`Parameter.InteractionTerm(k)`), the charge of the Coulomb term
+        terms = (
+            (k = 1, make = θ -> InteractionSum(EwaldCoulombInteraction(θ; tol = 1.0e-4), HarmonicInteraction(0.3)), θ0 = 1.5),
+        ),
+    ),
 )
 
 # The external potentials: none, a harmonic trap and a lattice, with the constructor of their
@@ -116,8 +126,9 @@ const REFUSALS = (
     ("the area estimator needs a confining potential", "physical: the rotational superfluid fraction is defined about the centre of a trap"),
     ("the winding estimator needs paths free to go round the box", "physical: no winding in a confining trap"),
     ("a rotation needs at least two dimensions", "physical: the rotational superfluid fraction needs two axes"),
-    ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported", "debt: the virial of a tabulated contact propagator has no interaction derivative (#344, #330)"),
-    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported", "debt: no interaction derivative of the centroid virial for the contact table (#330) and no derivative of the pair gradients of HardRodInteraction and InverseSquarePropagator with respect to the parameter (#344)"),
+    # (of the whole interaction, or of one term: the contact term of a sum)
+    ("ParameterDerivative of VirialEnergy with Parameter.Interaction", "debt: the virial of a tabulated contact propagator has no interaction derivative (#344, #330)"),
+    ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction", "debt: no interaction derivative of the centroid virial for the contact table (#330) and no derivative of the pair gradients of HardRodInteraction and InverseSquarePropagator with respect to the parameter (#344)"),
     ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
     ("the box side L", "physical: a pair propagator needs a box of 8√(2λτ), where the images of its pair links weigh below e⁻⁸"),
     ("the centroid virial estimator under", "physical: the squared force jumps where a pair separation crosses L/2 for an interaction that does not vanish before it, and the boundary term is negligible only from 8√(2λτ)"),
@@ -126,8 +137,9 @@ const REFUSALS = (
     ("the centroid virial estimator needs a smooth primitive pair potential", "LiebLinigerInteraction", "debt: the gradients of LiebLinigerInteraction are on b7-lieb-liniger-reference (#344)"),
     ("the centroid virial estimator needs a smooth primitive pair potential", "EwaldDipolarInteraction", "physical: with rcore > 0 the weight jumps at the core, a surface term of docs/derivations.md §18.1 that no configuration carries"),
     ("the interaction has no pair virial", "physical: EwaldDipolarInteraction with rcore > 0, the weight jumps at the core (surface term of docs/derivations.md §18.1)"),
-    ("TakahashiImada takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
-    ("Chin takes the pair forces", "debt: fourth-order actions for anisotropic interactions (#324 item 1)"),
+    ("TakahashiImada needs the force of the pair potential, which jumps at the hard core", "debt: the fourth-order force terms of an anisotropic interaction with a core (#324 item 1)"),
+    ("Chin needs the force of the pair potential, which jumps at the hard core", "debt: the fourth-order force terms of an anisotropic interaction with a core (#324 item 1)"),
+    ("Chin with α = 0.0 has slices without the force term", "debt: an attractive channel without bound under an action that cannot normalise its weight (#337)"),
 )
 
 # Comparisons that are not made, by interaction and quantity, with the reason. The pair propagators that
@@ -157,7 +169,7 @@ const DERIVATIVE_GROUPS = (
     a = ("NoInteraction", "ContactInteraction"),
     b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction", "InteractionSum (contact + tabulated)"),
     c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)"),
-    d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction"),
+    d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction", "InteractionSum (Ewald Coulomb + harmonic)"),
     e = ("HarmonicInteraction",),
 )
 in_group(name) = name in getfield(DERIVATIVE_GROUPS, DERIVATIVE_GROUP)
@@ -358,11 +370,30 @@ function near_face(s, L)
     return false
 end
 
+# The interaction of a cell at the parameter θ of `direction`, the key of its prepared table and the value θ0 of the cell:
+# the interaction itself for a parameter that is not of the interaction, and for `Parameter.InteractionTerm(k)` that of
+# the entry of the `terms` of the interaction whose term is k.
+function interaction_at(spec, direction, θ)
+    direction == Parameter.Interaction && return spec.make(θ), (spec.name, θ)
+    for t in get(spec, :terms, ())
+        direction == Parameter.InteractionTerm(t.k) && return t.make(θ), (spec.name, t.k, θ)
+    end
+    return spec.U, (spec.name, nothing)
+end
+function interaction_value(spec, direction)
+    direction == Parameter.Interaction && return spec.θ0
+    for t in get(spec, :terms, ())
+        direction == Parameter.InteractionTerm(t.k) && return t.θ0
+    end
+    return NaN
+end
+# the name of a direction in the rows: "Interaction", "InteractionTerm(2)", "Potential", "ChemicalPotential"
+direction_name(direction) = replace(string(direction), "Parameter." => "")
+
 # The system with its parameter θ of `direction` replaced, holding the configuration of `s`.
 function system_at(s, spec, pot, action, ensemble, L, direction, θ; N = N_CELL)
     Vobj = direction == Parameter.Potential ? pot.make(θ) : pot.V
-    Ufun = direction == Parameter.Interaction ? spec.make(θ) : spec.U
-    key = direction == Parameter.Interaction ? (spec.name, θ) : (spec.name, nothing)
+    Ufun, key = interaction_at(spec, direction, θ)
     return copy_configuration!(build(spec, pot, action, ensemble, L; Ufun, Vobj, key, N), s)
 end
 
@@ -398,21 +429,21 @@ function check_parameters!(cell, s, set, spec, pot, action, ensemble; N = N_CELL
         end
     else
         push!(directions, Parameter.Interaction)
+        append!(directions, [Parameter.InteractionTerm(t.k) for t in get(spec, :terms, ())])
     end
     pot.make === nothing || push!(directions, Parameter.Potential)
     ensemble isa GrandCanonical && push!(directions, Parameter.ChemicalPotential)
     for direction in directions
-        θ0 = direction == Parameter.Interaction ? spec.θ0 : direction == Parameter.Potential ? pot.θ0 : 0.5
+        θ0 = direction == Parameter.Potential ? pot.θ0 : direction == Parameter.ChemicalPotential ? 0.5 : interaction_value(spec, direction)
         h = DERIVATIVE_STEP * abs(θ0)
-        name = string(direction)
+        name = direction_name(direction)
         table = spec.name == "ContactInteraction" && direction == Parameter.Interaction
         # ∂_θ S = -∂_θ ln W
         function lnw(θ)
             direction == Parameter.ChemicalPotential &&
                 return weight(Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED); μ = θ)
             V = direction == Parameter.Potential ? pot.make(θ) : pot.V
-            Ufun = direction == Parameter.Interaction ? spec.make(θ) : spec.U
-            key = direction == Parameter.Interaction ? (spec.name, θ) : (spec.name, nothing)
+            Ufun, key = interaction_at(spec, direction, θ)
             return weight(Derivatives(s, set, V, Ufun, key, PREPARED))
         end
         try
@@ -640,11 +671,14 @@ const NOT_IN_ORACLE = (
     ("PairPotentialInteraction (HardCore)", 378),
 )
 
-# The Ewald interactions under the fourth-order actions are not cells of the design: their estimators are refused for the
-# Hessian of the anisotropic pair potential (rows of `REFUSALS`, #324 item 1), so that a cell carries no value to compare;
-# the optical lattice is two-dimensional, and a system of another dimension refuses it at construction.
+# The cells whose system is refused at construction carry no value to compare and are not cells of the design (rows of
+# `REFUSALS`): the dipolar interaction with a core under the fourth-order actions, whose force jumps at the core, and
+# without one under Chin at α = 0, where a slice without the force term does not bound its attraction. The optical
+# lattice is two-dimensional, and a system of another dimension refuses it.
 live_cell(spec, pot, action, ensemble) =
-    !(startswith(spec.name, "Ewald") && action != "Primitive") && !(pot.name == "OpticalLattice" && spec.dim != 2)
+    !(spec.name == "EwaldDipolarInteraction" && action != "Primitive") &&
+    !(spec.name == "EwaldDipolarInteraction (rcore 0)" && action == "Chin") &&
+    !(pot.name == "OpticalLattice" && spec.dim != 2)
 
 # What an estimator sees of an interaction is its class (`INTERACTION_CLASSES` of the composition matrix); the design is a
 # pairwise cover of class × potential × action × ensemble, whose cells take the members of the class in turn, and every
@@ -710,6 +744,14 @@ end
         # the images: a winding worldline in a small box
         let spec = IMAGE_SPEC, pot = POTENTIALS[1]
             check_cell!((spec.name, pot.name, "Primitive", "Canonical"), spec, pot, Primitive(), Canonical(); arrange = winding_system, N = 1, swap = false)
+        end
+    end
+    # an anisotropic term next to a pair potential in a trap under TakahashiImada, where the virial estimators and their
+    # derivatives take the Hessian tensor of the force term composed over the terms (docs/derivations.md §36); the
+    # pairwise design holds the sum, the trap and the action in pairs, not together
+    let name = "InteractionSum (Ewald Coulomb + harmonic)"
+        if in_group(name) && get(ENV, "PIMC_FULL_MATRIX", "0") != "1"
+            check_cell!((name, POTENTIALS[2].name, ACTIONS[2][1], "Canonical"), only(filter(x -> x.name == name, MATRIX_INTERACTIONS)), POTENTIALS[2], ACTIONS[2][2], Canonical())
         end
     end
     for cell in SMALLEST_BOX_CELLS
