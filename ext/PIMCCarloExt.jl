@@ -4,9 +4,9 @@
 module PIMCCarloExt
 
 using Carlo: Carlo, AbstractEvaluator, AbstractMC, HDF5, MCContext, evaluate!
-using PathIntegralMonteCarlo: PathIntegralMonteCarlo, Canonical, ContactInteraction, GrandCanonical, HardRodInteraction,
+using PathIntegralMonteCarlo: PathIntegralMonteCarlo, Box, Canonical, ContactInteraction, GrandCanonical, HardRodInteraction,
     HarmonicInteraction, HarmonicTrap, LiebLinigerInteraction, NoInteraction, NoPotential,
-    OpticalLattice, Primitive, Sector, System, TakahashiImada, canonical_moves,
+    OpticalLattice, Periodic, Primitive, Sector, System, TakahashiImada, canonical_moves,
     lattice_angles, nparticles, read_state!, rng_seed, sector, worm_moves, write_state
 using Random: Random, Xoshiro
 
@@ -86,6 +86,7 @@ function build_system(params::AbstractDict, seed::Int128)
     β = Float64(params[:β])
     L = Float64(params[:L])
     dim = Int(get(params, :dim, 2))
+    cell = Box(Periodic(L); dim)
     λ = Float64(get(params, :λ, 0.5))
 
     V = build_potential(params)
@@ -94,7 +95,7 @@ function build_system(params::AbstractDict, seed::Int128)
     ensemble = build_ensemble(params, N)
 
     kwargs = Pair{Symbol, Any}[
-        :N => N, :β => β, :L => L, :dim => dim, :λ => λ,
+        :N => N, :β => β, :cell => cell, :λ => λ,
         :action => action, :ensemble => ensemble, :seed => seed,
     ]
     haskey(params, :M) && push!(kwargs, :M => Int(params[:M]))
@@ -182,7 +183,7 @@ function run_measure!(r::CarloRunner, ctx::MCContext)
 
     reach = PathIntegralMonteCarlo.winding_sum!(r.winding, s)
     w2 = PathIntegralMonteCarlo.mean_square_winding(PathIntegralMonteCarlo.GlobalWinding(), r.winding, s, reach)
-    Carlo.measure!(ctx, :winding_num, s.L^2 * w2)
+    Carlo.measure!(ctx, :winding_num, PathIntegralMonteCarlo.box_side(s.cell)^2 * w2)
     Carlo.measure!(ctx, :winding_den, 2 * s.dim * s.λ * s.β * N)
     return nothing
 end

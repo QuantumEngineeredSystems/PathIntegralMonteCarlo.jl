@@ -173,7 +173,7 @@ function cb_resolve_permute_slices(L::Float64, λ::Float64, τ::Float64, M::Int,
 end
 
 cb_resolve_permute_slices(s::System, nc::Int, executor::CheckerboardEx) =
-    cb_resolve_permute_slices(s.L, s.λ, s.τ, s.M, nc, executor)
+    cb_resolve_permute_slices(box_side(s.cell), s.λ, s.τ, s.M, nc, executor)
 
 is_wl_move(m) = m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace
 is_worm_move(m) = m isa OpenClose || m isa AdvanceRecede || m isa Swap
@@ -248,8 +248,8 @@ function check_checkerboard(systems::AbstractVector{<:System}, moves_list::Abstr
         τ_max = max(τ_max, s.τ)
         cap_max = max(cap_max, capacity(s))
     end
-    nc = checkerboard_ncells(s1.L, s1.dim, cap_max, eff_cut_max, executor.ncells)
-    cb_resolve_permute_slices(s1.L, s1.λ, τ_max, s1.M, nc, executor)
+    nc = checkerboard_ncells(box_side(s1.cell), s1.dim, cap_max, eff_cut_max, executor.ncells)
+    cb_resolve_permute_slices(box_side(s1.cell), s1.λ, τ_max, s1.M, nc, executor)
     return nothing
 end
 
@@ -279,7 +279,7 @@ function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
 end
 
 # Extract the worldline move step size from a moves tuple, or a sensible default if none is present.
-initial_cb_step(::Tuple{}, s::System, nc::Int) = min(s.L / (2.0 * nc), sqrt(2.0 * s.λ * s.β))
+initial_cb_step(::Tuple{}, s::System, nc::Int) = min(box_side(s.cell) / (2.0 * nc), sqrt(2.0 * s.λ * s.β))
 function initial_cb_step(moves::Tuple, s::System, nc::Int)
     m = first(moves)
     (m isa Displace || m isa MultiTryDisplace) && return m.step[]
@@ -384,11 +384,11 @@ function CheckerboardState(
     eff_cut = maximum(cb_effective_cutoff, systems)
     τ_max = maximum(sys -> sys.τ, systems)
     r_cut2 = r_cut > 0.0 ? (r_cut * (1.0 + 1.0e-9))^2 : 0.0
-    nc = checkerboard_ncells(s.L, D, cap, eff_cut, executor.ncells)
+    nc = checkerboard_ncells(box_side(s.cell), D, cap, eff_cut, executor.ncells)
     ntotal = nc^D
     ncolors = 1 << D
     ncells_color = ntotal ÷ ncolors
-    permute_m = cb_resolve_permute_slices(s.L, s.λ, τ_max, M, nc, executor)
+    permute_m = cb_resolve_permute_slices(box_side(s.cell), s.λ, τ_max, M, nc, executor)
     need_wl = executor.worldline_sweeps > 0
     need_tune_buf = need_wl && cb_wl_tunable(find_wl_move(first(moves_list)))
     need_perm_buf = executor.permute_sweeps > 0 && permute_m >= 2
@@ -714,7 +714,7 @@ end
     # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
     @inbounds p = Int(head[cell_linear, j, c])
     p == 0 && return nothing
-    L = s.L
+    L = box_side(s.cell)
     U = s.interaction
     r = s.r
     F = s.force_cache.forces
@@ -766,7 +766,7 @@ end
         x_old::RegVec3, x_new::RegVec3,
         cell::CheckerboardCell, grid::CheckerboardGrid{D},
     ) where {D}
-    L = s.L
+    L = box_side(s.cell)
     U = s.interaction
     r = s.r
     F = s.force_cache.forces
@@ -837,7 +837,7 @@ end
         fp_n1::Float64, fp_n2::Float64, fp_n3::Float64,
         cell::CheckerboardCell, grid::CheckerboardGrid{D},
     ) where {D}
-    L = s.L
+    L = box_side(s.cell)
     U = s.interaction
     r = s.r
     F = s.force_cache.forces
@@ -904,7 +904,7 @@ end
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ::Val{OPEN},
     ) where {D, OPEN}
     interacting(s.interaction) || return 0.0
-    L = s.L
+    L = box_side(s.cell)
     M = s.M
     τ = s.τ
     U = s.interaction
@@ -994,7 +994,7 @@ end
     @inbounds p = Int(head[cell_linear, j, c])
     p == 0 && return (0, 0)
     nc = grid.ncells
-    L = s.L
+    L = box_side(s.cell)
     halfL = 0.5 * L
     inv_cell = nc / L
     M = s.M
@@ -1116,7 +1116,7 @@ end
     if !cb_has_any_bead_terms(U)
         return pair_link(s, a, a′, b, b′, j)
     end
-    link = link_geometry(U, a, a′, b, b′, NoShift(), s.L)
+    link = link_geometry(U, a, a′, b, b′, NoShift(), box_side(s.cell))
     return sum_terms(t -> has_bead_terms(t) ? 0.0 : term_link_action(s, t, link, s.τ, j), U)
 end
 
@@ -1127,7 +1127,7 @@ end
     if !cb_has_any_bead_terms(U)
         return pair_link(s, a, a′, b, b′, j, δ)
     end
-    link = link_geometry(U, a, a′, b, b′, δ, s.L)
+    link = link_geometry(U, a, a′, b, b′, δ, box_side(s.cell))
     return sum_terms(t -> has_bead_terms(t) ? 0.0 : term_link_action(s, t, link, s.τ, j), U)
 end
 
@@ -1137,7 +1137,7 @@ end
         cell::CheckerboardCell, grid::CheckerboardGrid{D},
     ) where {D}
     interacting(s.interaction) || return 0.0
-    L = s.L
+    L = box_side(s.cell)
     M = s.M
     τ = s.τ
     U = s.interaction
@@ -1223,7 +1223,7 @@ end
     @inbounds p = Int(wl_head[cell_linear, c])
     p == 0 && return (0, 0)
     nc_wl = grid.ncells
-    L = s.L
+    L = box_side(s.cell)
     halfL = 0.5 * L
     inv_cell = nc_wl / L
     M = s.M
@@ -1300,7 +1300,7 @@ end
     logratio = 0.0
     if !(s.potential isa NoPotential)
         M = s.M
-        L = s.L
+        L = box_side(s.cell)
         τ = s.τ
         r = s.r
         # bounds: j ∈ 1:M, p ∈ 1:N ≤ capacity on s.r and s.pot
@@ -1343,7 +1343,7 @@ end
     @inbounds p = Int(wl_head[cell_linear, c])
     p == 0 && return (0, 0)
     nc_wl = grid.ncells
-    L = s.L
+    L = box_side(s.cell)
     halfL = 0.5 * L
     inv_cell = nc_wl / L
     M = s.M
@@ -1446,7 +1446,7 @@ end
 
 @inline function cb_ec_shift_particle!(s::System, p::Int, α::Int, delta::Float64, ::Val{D}) where {D}
     delta == 0.0 && return nothing
-    L = s.L
+    L = box_side(s.cell)
     r = s.r
     has_ext = !(s.potential isa NoPotential)
     v_self = interaction_self_energy(s.interaction)
@@ -1494,7 +1494,7 @@ end
     end
     k1 == 0 && return (0, 0)
     nc_wl = grid.ncells
-    L = s.L
+    L = box_side(s.cell)
     halfL = 0.5 * L
     invL = inv(L)
     h_wl = L / nc_wl
@@ -1745,7 +1745,7 @@ end
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
         cs::CellStream,
     ) where {D}
-    L = s.L
+    L = box_side(s.cell)
     halfL = 0.5 * L
     nc = grid.ncells
     inv_cell = nc / L
@@ -1813,7 +1813,7 @@ end
     has_bead = cb_has_any_bead_terms(U)
     has_link = cb_has_any_link_terms(U)
     !has_link && m == 1 && return 0.0
-    L = s.L
+    L = box_side(s.cell)
     M = s.M
     τ = s.τ
     r = s.r
@@ -1948,7 +1948,7 @@ end
         p::Int, q::Int, j0::Int, m::Int,
         cell::CheckerboardCell, grid::CheckerboardGrid{D},
     ) where {D}
-    L = s.L
+    L = box_side(s.cell)
     U = s.interaction
     r = s.r
     F = s.force_cache.forces
@@ -2067,7 +2067,7 @@ end
         cell::CheckerboardCell, grid::CheckerboardGrid{D},
     ) where {D}
     force_weight(s, j) == 0.0 && return nothing
-    L = s.L
+    L = box_side(s.cell)
     U = s.interaction
     r = s.r
     F = s.force_cache.forces
@@ -2175,7 +2175,7 @@ end
     @inbounds first_p = Int(head[cell_linear, j0, c])
     first_p == 0 && return (0, 0)
     nc = grid.ncells
-    L = s.L
+    L = box_side(s.cell)
     halfL = 0.5 * L
     inv_cell = nc / L
     r = s.r
@@ -2297,7 +2297,7 @@ end
 # ThermodynamicEnergy, WindingNumber / WindingSuperfluidFraction, CentroidVirialEnergy, PairCorrelation.
 
 @inline function cb_winding_particle(s::System, p::Int, ::Val{D}) where {D}
-    L = s.L
+    L = box_side(s.cell)
     M = s.M
     r = s.r
     s1 = 0.0
@@ -2364,7 +2364,7 @@ end
         @inbounds cv_pot[cell_linear, j, c] = 0.0 # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
         return nothing
     end
-    L = s.L
+    L = box_side(s.cell)
     M = s.M
     τ = s.τ
     λ = s.λ
@@ -2549,7 +2549,7 @@ end
         end
         return nothing
     end
-    L = s.L
+    L = box_side(s.cell)
     M = s.M
     τ = s.τ
     λ = s.λ
@@ -2573,7 +2573,7 @@ end
             p_next = j == M ? s.next[p] : p
             pj = cb_load_vec(r, j, p, Val(D))
             pj_next = cb_load_vec(r, j_next, p_next, Val(D))
-            rr_link, far = squared_distance_and_reach(pj_next, pj, L)
+            rr_link, far = squared_distance_and_reach(pj_next, pj, s.cell)
             kin += rr_link
             reach = ifelse(far > reach, far, reach)
             pot += cb_energy_potential(s, j, p, Val(D), grad_buf, cell_linear, c)
@@ -2682,7 +2682,7 @@ end
     open = cb_worm_open(s, can_open)
     (wl_move isa EventChainDisplace && open) && return -1
     (wl_move isa EventChainDisplace && !(s.action isa Primitive)) && return 0
-    if !coupled_forces(s) && !open && has_one_cycle && cb_wl_ncells(s.L, cb.r_cut, max_rad, cb.ncells) >= 4
+    if !coupled_forces(s) && !open && has_one_cycle && cb_wl_ncells(box_side(s.cell), cb.r_cut, max_rad, cb.ncells) >= 4
         return 1
     end
     return 0
@@ -2694,7 +2694,7 @@ end
 function cb_build_slice_cells_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     R = nchains(b)
     M = b.setup.M
-    L = b.setup.L
+    L = box_side(b.setup.cell)
     halfL = 0.5 * L
     nc = cb.ncells
     inv_cell = nc / L
@@ -2755,7 +2755,7 @@ end
 
 function cb_build_wl_cells_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     R = nchains(b)
-    L = b.setup.L
+    L = box_side(b.setup.cell)
     halfL = 0.5 * L
     nc_max = cb.ncells
     for c in 1:R
@@ -2888,7 +2888,7 @@ function cb_sweep_step_host!(
     ) where {D}
     R = nchains(b)
     M = b.setup.M
-    L = b.setup.L
+    L = box_side(b.setup.cell)
     is_prim = cb.is_primitive
     coupled = cb.coupled
     has_worm = has_worm_moves(b.moves)
@@ -2940,7 +2940,7 @@ function cb_sweep_step_host!(
             # bounds: 1:N ⊆ 1:capacity(s), c ∈ 1:R on cb.max_radius, cb.wl_mode
             @inbounds begin
                 for p in 1:N
-                    rp = max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.L)
+                    rp = max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.cell)
                     s.radius[p] = rp
                     max_rad_c = max(max_rad_c, rp)
                     s.next[p] == p && (has_one_cycle = true)

@@ -402,11 +402,12 @@ PhiloxStream(key::UInt64, label::ObserverLabel, counter::ObserverCounter) = Phil
 struct NoProbe end
 
 """
-    System(potential, interaction = NoInteraction(); N, β, M or τ, L, dim = 2, λ = 0.5,
+    System(potential, interaction = NoInteraction(); N, β, cell, M or τ, λ = 0.5,
            action = Primitive(), ensemble = Canonical(), seed, initial_extent, cache_pairs, cell_slots = 0, cell_path = CellPath.Auto)
 
 `N` bosons, each a closed imaginary-time worldline of `M` beads at inverse temperature `β`,
-in the periodic box [-L/2, L/2)^dim of side `L`. `λ = ħ²/2m` sets the kinetic scale, and
+in the simulation cell `cell::`[`Box`](@ref) (currently periodic cubic `Box(Periodic(L); dim = d)`
+with `1 <= d <= 3`, coordinates in `[-L/2, L/2)^d`). `λ = ħ²/2m` sets the kinetic scale, and
 `action` the factorisation of one time step: [`Primitive`](@ref), with an error of order τ²,
 [`TakahashiImada`](@ref) or [`Chin`](@ref), of order τ⁴. `ensemble` is [`Canonical`](@ref), with N fixed, or
 [`GrandCanonical`](@ref), where N is the initial particle number, 0 allowed, and varies up to
@@ -468,7 +469,7 @@ struct System{
     M::Int
     β::Float64
     τ::Float64
-    L::Float64
+    cell::Box
     λ::Float64
     potential::P
     interaction::I
@@ -572,14 +573,14 @@ end
 
 function System(
         potential::AbstractPotential, interaction::AbstractInteraction = NoInteraction();
-        N::Integer, β::Real, L::Real, M::Integer = 0, τ::Real = 0.0, dim::Integer = 2, λ::Real = 0.5,
+        N::Integer, β::Real, cell::Box, M::Integer = 0, τ::Real = 0.0, λ::Real = 0.5,
         action::AbstractAction = Primitive(), ensemble::AbstractEnsemble = Canonical(),
         seed::Integer = rand(RandomDevice(), UInt64),
-        initial_extent::Real = min(L / 2, 3 * cloud_size(potential, Float64(λ), Float64(β))),
+        initial_extent::Real = min(min_periodic_half(cell), 3 * cloud_size(potential, Float64(λ), Float64(β))),
         cache_pairs::Bool = default_cache_pairs(interaction, ensemble, N, β, M, τ),
         cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
-    dim, beads, β, step, L, λ, U = check_system(potential, interaction, action, ensemble, N, seed, dim, β, L, M, τ, λ, initial_extent, cell_slots)
+    dim, beads, β, step, L, λ, U = check_system(potential, interaction, action, ensemble, N, seed, cell, β, M, τ, λ, initial_extent, cell_slots)
     n = stored_particles(ensemble, Int(N))
     coupled = coupled_forces(action, U)
     b = system_buffers(
@@ -587,7 +588,7 @@ function System(
         interacting(U) && isfinite(interaction_range(U)), interaction_range(U), Int(cell_slots), cell_path,
     )
     s = System(
-        dim, beads, β, step, L, λ, potential, U, action, own(ensemble), b.r, b.pot, b.radius, b.pairs, b.next, b.prev,
+        dim, beads, β, step, cell, λ, potential, U, action, own(ensemble), b.r, b.pot, b.radius, b.pairs, b.next, b.prev,
         b.state, b.seed, b.rng, b.rng, b.probe, b.work, b.force_cache, b.cells,
     )
     initialise_paths!(s, Float64(initial_extent))
@@ -599,13 +600,14 @@ end
 # action with them. Returns the plain values and the prepared interaction.
 function check_system(
         potential::AbstractPotential, interaction::AbstractInteraction, action::AbstractAction, ensemble::AbstractEnsemble,
-        N::Integer, seed::Integer, dim::Integer, β::Real, L::Real, M::Integer, τ::Real, λ::Real, initial_extent::Real, cell_slots::Integer,
+        N::Integer, seed::Integer, cell::Box, β::Real, M::Integer, τ::Real, λ::Real, initial_extent::Real, cell_slots::Integer,
     )
     cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
     cell_slots <= typemax(Int) || throw(ArgumentError("cell_slots must fit in an Int, got $cell_slots"))
     check_particle_number(ensemble, N)
-    dim, β, L, λ = Int(dim), Float64(β), Float64(L), Float64(λ)
-    beads, step = check_box_and_beads(dim, β, L, λ, Int(M), Float64(τ), Float64(initial_extent), seed)
+    dim, β, λ = cell.dim, Float64(β), Float64(λ)
+    beads, step = check_box_and_beads(cell, β, λ, Int(M), Float64(τ), Float64(initial_extent), seed)
+    L = box_side(cell)
     check_dimension(potential, dim)
     check_box(potential, L, dim)
     U = prepare_interaction(interaction, dim, step, λ, L)
@@ -620,7 +622,7 @@ function check_system(
 end
 
 """
-    system_facts(potential, interaction = NoInteraction(); N, β, L, M, τ, dim, λ, action, ensemble, seed,
+    system_facts(potential, interaction = NoInteraction(); N, β, cell, M, τ, λ, action, ensemble, seed,
         initial_extent, cache_pairs, cell_slots, cell_path) -> SystemFacts
 
 The checks of the [`System`](@ref) constructor with the same arguments, without building the system:
@@ -632,25 +634,28 @@ the worldlines is not part of it: a start that cannot be placed is refused only 
 """
 function system_facts(
         potential::AbstractPotential, interaction::AbstractInteraction = NoInteraction();
-        N::Integer, β::Real, L::Real, M::Integer = 0, τ::Real = 0.0, dim::Integer = 2, λ::Real = 0.5,
+        N::Integer, β::Real, cell::Box, M::Integer = 0, τ::Real = 0.0, λ::Real = 0.5,
         action::AbstractAction = Primitive(), ensemble::AbstractEnsemble = Canonical(),
-        seed::Integer = 0, initial_extent::Real = min(L / 2, 3 * cloud_size(potential, Float64(λ), Float64(β))),
+        seed::Integer = 0,
+        initial_extent::Real = min(min_periodic_half(cell), 3 * cloud_size(potential, Float64(λ), Float64(β))),
         cache_pairs::Bool = false, cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
-    dim, beads, β, step, L, λ, U = check_system(potential, interaction, action, ensemble, N, seed, dim, β, L, M, τ, λ, initial_extent, cell_slots)
+    dim, beads, β, step, _, λ, U = check_system(potential, interaction, action, ensemble, N, seed, cell, β, M, τ, λ, initial_extent, cell_slots)
     return SystemFacts(
-        potential, U, action, dim, beads, β, step, L, λ, stored_particles(ensemble, Int(N)), ensemble isa Canonical, Sector.Z, 0,
+        potential, U, action, dim, beads, β, step, cell, λ, stored_particles(ensemble, Int(N)), ensemble isa Canonical, Sector.Z, 0,
     )
 end
 
 # The checks of the plain values of the `System` constructor, and the bead count and time
 # step they give. Not inlined, as `system_buffers`: the constructor is compiled for every
 # potential, interaction, action and ensemble, and these parts of it once.
-@noinline function check_box_and_beads(dim::Int, β::Float64, L::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, seed::Integer)
-    0 < β < Inf && 0 < L < Inf && 0 < λ < Inf || throw(ArgumentError("β, L and λ must be positive and finite"))
+@noinline function check_box_and_beads(cell::Box, β::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, seed::Integer)
+    is_all_periodic(cell) && is_cubic(cell) ||
+        throw(ArgumentError("only periodic cubic cells are supported for now, got $cell"))
+    L = box_side(cell)
+    0 < β < Inf && 0 < L < Inf && 0 < λ < Inf || throw(ArgumentError("β, cell length and λ must be positive and finite"))
     beads = bead_count(β, M, τ)
     beads >= 3 || throw(ArgumentError("need at least three beads per worldline, got M = $beads"))
-    dim >= 1 || throw(ArgumentError("dim must be positive"))
     0 < initial_extent <= L / 2 || throw(ArgumentError("initial_extent must lie in (0, L/2]"))
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     # The image sums stop at MAX_IMAGES box lengths, where the Gaussian exp(-x²/4λt) of a
@@ -687,7 +692,7 @@ ln of the free propagator over several links, ρ₀(x, y; t) on the torus up to 
 (see `torus_log_propagator`): the weight of all the paths a bridge from x to y can take.
 """
 @inline free_log_propagator(s::System, x::AbstractVector{Float64}, y::AbstractVector{Float64}, t::Float64) =
-    torus_log_propagator(x, y, s.L, s.λ, t)
+    torus_log_propagator(x, y, s.cell, s.λ, t)
 
 # Deep copy of immutable-setup / mutable-buffer structures for independent replicas.
 duplicate(x::AbstractPotential) = x
@@ -710,7 +715,7 @@ function reseeded(s::System, seed::Int128)
     set_observer_next!(state, UInt64(0))
     set_observer_stop!(state, UInt64(0))
     return System(
-        s.dim, s.M, s.β, s.τ, s.L, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
+        s.dim, s.M, s.β, s.τ, s.cell, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
         duplicate(s.r), duplicate(s.pot), duplicate(s.radius), duplicate(s.pairs), duplicate(s.next), duplicate(s.prev), state,
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), duplicate(s.force_cache), duplicate(s.cells),
     )
@@ -725,10 +730,10 @@ function reseeded(s::System, β::Float64, seed::Int128)
     set_observer_next!(state, UInt64(0))
     set_observer_stop!(state, UInt64(0))
     copy_s = System(
-        s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
+        s.dim, s.M, β, τ, s.cell, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
         duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), state,
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
-        CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
+        CellList(s.dim, box_side(s.cell), capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
     )
     refresh_caches!(copy_s)
     return copy_s
@@ -759,7 +764,7 @@ generator(s::System) = s.rng
 # A `System` view sharing the mutable arrays of `s`, drawing its random numbers from `rng`.
 function with_rng(s::System, rng::AbstractRNG)
     return System(
-        s.dim, s.M, s.β, s.τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble,
+        s.dim, s.M, s.β, s.τ, s.cell, s.λ, s.potential, s.interaction, s.action, s.ensemble,
         s.r, s.pot, s.radius, s.pairs, s.next, s.prev, s.state, s.seed, rng, s.choices, s.probe, s.work, s.force_cache, s.cells,
     )
 end
@@ -768,7 +773,7 @@ end
 # and prepared interaction `interaction` (of the same concrete type as `s.interaction`).
 function with_stage(s::System, β::Float64, τ::Float64, interaction)
     return System(
-        s.dim, s.M, β, τ, s.L, s.λ, s.potential, interaction, s.action, s.ensemble,
+        s.dim, s.M, β, τ, s.cell, s.λ, s.potential, interaction, s.action, s.ensemble,
         s.r, s.pot, s.radius, s.pairs, s.next, s.prev, s.state, s.seed, s.rng, s.choices, s.probe, s.work, s.force_cache, s.cells,
     )
 end
@@ -797,7 +802,7 @@ struct SystemFacts
     M::Int
     β::Float64
     τ::Float64
-    L::Float64
+    cell::Box
     λ::Float64
     capacity::Int
     canonical::Bool
@@ -854,17 +859,17 @@ end
 # Not inlined: the methods of the System that call it stay one call long, and this one is
 # compiled once for each type of system.
 @noinline SystemFacts(s::System) = SystemFacts(
-    s.potential, s.interaction, s.action, s.dim, s.M, s.β, s.τ, s.L, s.λ, capacity(s), fixed_particle_number(s),
+    s.potential, s.interaction, s.action, s.dim, s.M, s.β, s.τ, s.cell, s.λ, capacity(s), fixed_particle_number(s),
     sector(s), state_limit(s.state),
 )
 
 # The facts from the components and the plain values: the traits are evaluated here only.
 function SystemFacts(
-        V::AbstractPotential, U::AbstractInteraction, A::AbstractAction, dim::Int, M::Int, β::Float64, τ::Float64, L::Float64,
+        V::AbstractPotential, U::AbstractInteraction, A::AbstractAction, dim::Int, M::Int, β::Float64, τ::Float64, cell::Box,
         λ::Float64, capacity::Int, canonical::Bool, sector::Sector.T, worm_limit::Int,
     )
     return SystemFacts(
-        dim, M, β, τ, L, λ, capacity, canonical, sector, worm_limit,
+        dim, M, β, τ, cell, λ, capacity, canonical, sector, worm_limit,
         typeof(V), V isa NoPotential, is_confining(V), cloud_size(V, λ, β), has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
@@ -936,6 +941,13 @@ nslices(s::System) = s.M
 
 """Imaginary time step τ = β/M."""
 timestep(s::System) = s.τ
+
+"""
+    cell(s::System) -> Box
+
+The simulation [`Box`](@ref) of `s`.
+"""
+cell(s::System) = s.cell
 
 seed_words(seed::Int128) = (reinterpret(UInt128, seed) % UInt64, (reinterpret(UInt128, seed) >> 64) % UInt64)
 seed_value(words::NTuple{2, UInt64}) = reinterpret(Int128, UInt128(words[1]) | (UInt128(words[2]) << 64))
@@ -1220,7 +1232,7 @@ function slice_forces!(s::System)
         present[p] || continue
         for q in (p + 1):n
             present[q] || continue
-            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            Δv = Separation(view(x, :, p), view(x, :, q), s.cell)
             h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
             for d in 1:s.dim
                 f = gradient_component(h, Δv, d)
@@ -1391,7 +1403,7 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
     checkbounds(s.work.trial, 1:s.dim, p)
     checkbounds(x, 1:s.dim)
     xs, present, F, g = s.work.trial, s.work.present, s.work.forces, s.work.gradient
-    n, L, U, dim = trial_particles(s), s.L, s.interaction, s.dim
+    n, cell, U, dim = trial_particles(s), s.cell, s.interaction, s.dim
     was = present[p]
     Δ = 0.0
     scale = s.force_cache.running[1]
@@ -1409,7 +1421,7 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         (q == p || !present[q]) && continue
         # the force on q from p is the pair gradient at x_q - x_p, the separation at its minimum image
         xq = view(xs, :, q)
-        Δo, Δn = Separation(xq, xp, L), Separation(xq, x, L)
+        Δo, Δn = Separation(xq, xp, cell), Separation(xq, x, cell)
         ho = was ? pair_gradient_vec(U, Δo, squared_norm(Δo)) : zero_gradient(U)
         hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
@@ -1555,7 +1567,7 @@ function place_paths!(s::System, extent::Float64)
                     loop[d, 1] = extent * (2 * uniform(s.rng) - 1)
                     loop[d, s.M + 1] = loop[d, 1]
                 end
-                straight ? (loop .= view(loop, :, 1)) : levy_bridge!(s.rng, loop, s.L, s.τ, s.λ)
+                straight ? (loop .= view(loop, :, 1)) : levy_bridge!(s.rng, loop, s.cell, s.τ, s.λ)
             end
             if core
                 has_forbidden_link(s, loop, p) || break
@@ -1611,7 +1623,7 @@ function has_soft_overlap(s::System, loop::Matrix{Float64}, p::Int)
     a = view(loop, :, 1)
     for q in 1:(p - 1)
         b = view(s.r, :, 1, q)
-        rr = squared_distance(a, b, s.L)
+        rr = squared_distance(a, b, s.cell)
         rr > R2 && continue
         pair_link(s, a, a, b, b, 1) < threshold && return true
     end
@@ -1635,7 +1647,7 @@ function has_forbidden_link(s::System, loop::Matrix{Float64}, p::Int)
     a = view(loop, :, 1)
     for q in 1:(p - 1)
         b = view(s.r, :, 1, q)
-        rr = squared_distance(a, b, s.L)
+        rr = squared_distance(a, b, s.cell)
         rr > R2 && continue
         pair_link(s, a, a, b, b, 1) == -Inf && return true
     end
@@ -1668,7 +1680,7 @@ pruned(s::System) = interacting(s.interaction) && isfinite(interaction_range(s.i
 centre_slice(s::System) = (s.M + 1) ÷ 2
 
 """Largest torus distance from a bead of worldline p to its centre bead."""
-Base.@propagate_inbounds worldline_bound(s::System, p::Int) = max_distance(view(s.r, :, :, p), view(s.r, :, centre_slice(s), p), s.L)
+Base.@propagate_inbounds worldline_bound(s::System, p::Int) = max_distance(view(s.r, :, :, p), view(s.r, :, centre_slice(s), p), s.cell)
 
 """Recompute radius[p] and update the cell list when pruning is active."""
 @noinline function refresh_bounds!(s::System, p::Int)
@@ -1795,12 +1807,17 @@ function move_worldline!(s::System, p::Int, beads::AbstractMatrix{Float64}, pot:
     return nothing
 end
 
-@inline function bead_term_at(U::AbstractInteraction, a::AbstractVector{Float64}, b::AbstractVector{Float64}, L::Float64)
+@inline function bead_term_at(U::AbstractInteraction, a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box)
     if is_anisotropic(U)
         # bounds: anisotropic interactions require dim == 3 (checked by check_bead_terms)
-        @inbounds return bead_term_vec(U, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
+        @inbounds return bead_term_vec(
+            U,
+            min_image_axis(a[1] - b[1], cell.fold[1], cell.inverse[1]),
+            min_image_axis(a[2] - b[2], cell.fold[2], cell.inverse[2]),
+            min_image_axis(a[3] - b[3], cell.fold[3], cell.inverse[3]),
+        )
     end
-    return bead_term(U, squared_distance(a, b, L))
+    return bead_term(U, squared_distance(a, b, cell))
 end
 
 """
@@ -1811,13 +1828,13 @@ function link_action(s::System, p::Int, q::Int, j::Int)
     p′, j′ = successor(s, p, j)
     q′, _ = successor(s, q, j)
     if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
-        g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
-        g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+        g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+        g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
         return slice_bead_pair_action(s, g, g′, j)
     end
     link = link_geometry(
         s.interaction,
-        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
+        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
     )
     return slice_pair_action(s, link, j)
 end
@@ -1826,13 +1843,13 @@ end
     p′, j′ = successor(s, p, j)
     q′, _ = successor(s, q, j)
     if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
-        g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
-        g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+        g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+        g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
         return slice_bead_pair_action_derivative(s, g, g′, j)
     end
     link = link_geometry(
         s.interaction,
-        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
+        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
     )
     return slice_pair_action_derivative(s, link, j)
 end
@@ -2187,7 +2204,7 @@ function force_term_scale(s::System)
         magnitude = sqrt(sum(abs2, g))
         for q in 1:n
             (q == p || !present[q]) && continue
-            Δv = Separation(view(x, :, p), view(x, :, q), s.L)
+            Δv = Separation(view(x, :, p), view(x, :, q), s.cell)
             h = pair_gradient_vec(s.interaction, Δv, squared_norm(Δv))
             magnitude += sqrt(sum(d -> gradient_component(h, Δv, d)^2, 1:s.dim))
         end
@@ -2217,7 +2234,7 @@ end
 @inline beyond_range(s::System, gap::Float64) = gap > range_threshold(s)
 
 @inline torus_distance(s::System, x::AbstractVector{Float64}, y::AbstractVector{Float64}) =
-    sqrt(squared_distance(x, y, s.L))
+    sqrt(squared_distance(x, y, s.cell))
 
 """
 Particle whose link M ends at an open worm head on slice 1 (distinct from itself), or `0`.
@@ -2255,7 +2272,7 @@ end
 
 Base.@propagate_inbounds @inline function cell_index(s::System, x::AbstractVector{Float64})
     cl = s.cells
-    nc, inv_c, halfL = cl.ncells, cl.inv_cell, s.L / 2
+    nc, inv_c, halfL = cl.ncells, cl.inv_cell, box_side(s.cell) / 2
     @boundscheck checkbounds(x, 1:s.dim)
     # bounds: x has s.dim entries by the check above (or System shape invariant), and s.dim ∈ 1:3 whenever cells_active(s)
     @inbounds begin
@@ -2725,8 +2742,8 @@ This is how the same configuration is evaluated at another parameter θ. The sam
 is tuned per system and stays with `dst`.
 """
 function copy_configuration!(dst::System, src::System)
-    dst.dim == src.dim && dst.M == src.M && size(dst.r, 3) == size(src.r, 3) && dst.L == src.L ||
-        throw(ArgumentError("the systems differ in dimension, bead count, capacity or box side"))
+    dst.dim == src.dim && dst.M == src.M && size(dst.r, 3) == size(src.r, 3) && dst.cell == src.cell ||
+        throw(ArgumentError("the systems differ in dimension, bead count, capacity or cell"))
     fixed_particle_number(dst) == fixed_particle_number(src) ||
         throw(ArgumentError("a canonical and a grand canonical system do not exchange configurations"))
     fixed_particle_number(dst) && nparticles(dst) != nparticles(src) &&
@@ -2885,12 +2902,13 @@ end
 
 function shift_cycle_positions!(s::System, ncycle::Int, α::Int, delta::Float64)
     w = s.work
-    L = s.L
+    len = @inbounds s.cell.length[α] # bounds: α ∈ 1:s.dim <= 3
+    fold = @inbounds s.cell.fold[α]
     has_ext = !(s.potential isa NoPotential)
     @inbounds for c in 1:ncycle # bounds: w.cycle[1:ncycle] ⊆ 1:N, j ∈ 1:M, α ∈ 1:dim
         p = w.cycle[c]
         for j in 1:s.M
-            s.r[α, j, p] = wrap(s.r[α, j, p] + delta, L)
+            s.r[α, j, p] = wrap_axis(s.r[α, j, p] + delta, len, fold)
             has_ext && (s.pot[j, p] = bead_potential(s, view(s.r, :, j, p), j))
         end
     end
@@ -3145,7 +3163,7 @@ function kinetic_log_weight(s_cfg::System, τ::Float64)
         link_present(s_cfg, p, j) || continue
         p′, j′ = successor(s_cfg, p, j)
         total += torus_log_propagator(
-            view(s_cfg.r, :, j, p), view(s_cfg.r, :, j′, p′), s_cfg.L, s_cfg.λ, τ,
+            view(s_cfg.r, :, j, p), view(s_cfg.r, :, j′, p′), s_cfg.cell, s_cfg.λ, τ,
         )
     end
     return total
@@ -3216,7 +3234,7 @@ end
 function bead_term_pair_action_sum(s_eval::System, U::AbstractInteraction, s_cfg::System)
     n = nparticles(s_cfg)
     n <= 1 && return 0.0
-    M, L, τ = s_cfg.M, s_eval.L, s_eval.τ
+    M, cell, τ = s_cfg.M, s_eval.cell, s_eval.τ
     chin = s_eval.action isa Chin && coupled_forces(s_eval.action, U)
     aniso = is_anisotropic(U)
     rcut = pair_cutoff(U)
@@ -3242,9 +3260,9 @@ function bead_term_pair_action_sum(s_eval::System, U::AbstractInteraction, s_cfg
                 w == 0.0 && continue
                 xq = view(s_cfg.r, :, j, q)
                 g = if aniso
-                    bead_term_at(U, xp, xq, L)
+                    bead_term_at(U, xp, xq, cell)
                 else
-                    rr = squared_distance(xp, xq, L)
+                    rr = squared_distance(xp, xq, cell)
                     rr > rcut2 && continue
                     bead_term(U, rr)
                 end
@@ -3266,8 +3284,8 @@ end
         p′, j′ = successor(s_cfg, p, j)
         q′, _ = successor(s_cfg, q, j)
         u = if is_anisotropic(U) && has_bead_terms(U)
-            g = bead_term_at(U, view(s_cfg.r, :, j, p), view(s_cfg.r, :, j, q), s_eval.L)
-            g′ = bead_term_at(U, view(s_cfg.r, :, j′, p′), view(s_cfg.r, :, j′, q′), s_eval.L)
+            g = bead_term_at(U, view(s_cfg.r, :, j, p), view(s_cfg.r, :, j, q), s_eval.cell)
+            g′ = bead_term_at(U, view(s_cfg.r, :, j′, p′), view(s_cfg.r, :, j′, q′), s_eval.cell)
             if s_eval.action isa Chin && coupled_forces(s_eval.action, U)
                 c1, _ = slice_weights(s_eval.action, j)
                 c2, _ = slice_weights(s_eval.action, j + 1)
@@ -3280,7 +3298,7 @@ end
                 U,
                 view(s_cfg.r, :, j, p), view(s_cfg.r, :, j′, p′),
                 view(s_cfg.r, :, j, q), view(s_cfg.r, :, j′, q′),
-                NoShift(), s_eval.L,
+                NoShift(), box_side(s_eval.cell),
             )
             slice_pair_action_at(s_eval, U, link, s_eval.τ, j)
         end
@@ -3320,7 +3338,7 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
     x, present, F, g = s_eval.work.trial, s_eval.work.present, s_eval.work.forces, s_eval.work.gradient
     n = nparticles(s_cfg)
     dim = s_eval.dim
-    L = s_eval.L
+    cell = s_eval.cell
     rcut = pair_cutoff(s_eval.interaction)
     rcut2 = isfinite(rcut) ? rcut * rcut : Inf
     @inbounds for p in 1:n # bounds: n <= capacity(s_cfg) == capacity(s_eval), j in 1:M, d in 1:dim
@@ -3339,7 +3357,7 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
     if pruned(s_cfg) && isfinite(potential_range(s_eval.interaction))
         fold_pairs_within(s_cfg, potential_range(s_eval.interaction), 0.0) do _, p, q
             @inbounds if present[p] && present[q] # bounds: p < q <= n <= capacity(s_eval)
-                Δv = Separation(view(x, :, p), view(x, :, q), L)
+                Δv = Separation(view(x, :, p), view(x, :, q), cell)
                 rr = squared_norm(Δv)
                 if rr <= rcut2
                     h = pair_gradient_vec(s_eval.interaction, Δv, rr)
@@ -3357,7 +3375,7 @@ function cross_slice_force_sum(s_eval::System, s_cfg::System, j::Int)
             present[p] || continue
             for q in (p + 1):n
                 present[q] || continue
-                Δv = Separation(view(x, :, p), view(x, :, q), L)
+                Δv = Separation(view(x, :, p), view(x, :, q), cell)
                 rr = squared_norm(Δv)
                 rr > rcut2 && continue
                 h = pair_gradient_vec(s_eval.interaction, Δv, rr)
@@ -3546,7 +3564,7 @@ the table of a [`PairPotentialInteraction`](@ref)) holds one τ, so the ratio at
 function log_weight_ratio(s::System, τ_new::Real)
     τ = Float64(τ_new)
     0 < τ < Inf || throw(ArgumentError("τ_new must be positive and finite, got $τ_new"))
-    τ == s.τ || prepare_interaction(s.interaction, s.dim, τ, s.λ, s.L)
+    τ == s.τ || prepare_interaction(s.interaction, s.dim, τ, s.λ, box_side(s.cell))
     return cached_log_weight_ratio(s, τ, true)
 end
 
@@ -3566,7 +3584,7 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
         p′, j′ = successor(s, p, j)
         x = view(s.r, :, j, p)
         y = view(s.r, :, j′, p′)
-        logw += torus_log_propagator(x, y, s.L, s.λ, τ_new) - torus_log_propagator(x, y, s.L, s.λ, τ_old)
+        logw += torus_log_propagator(x, y, s.cell, s.λ, τ_new) - torus_log_propagator(x, y, s.cell, s.λ, τ_old)
     end
     if s.action isa Primitive || coupled_forces(s)
         logw -= (τ_new - τ_old) * cached_potential_sum(s)
@@ -3589,8 +3607,8 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
                     p′, j′ = successor(s, p, j)
                     q′, _ = successor(s, q, j)
                     u_new, u_old = if is_anisotropic(U) && has_bead_terms(U)
-                        g = bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), s.L)
-                        g′ = bead_term_at(U, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.L)
+                        g = bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+                        g′ = bead_term_at(U, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
                         (
                             slice_bead_pair_action_at(s, g, g′, τ_new, j),
                             cached ? s.pairs[q, p, j] : slice_bead_pair_action_at(s, g, g′, τ_old, j),
@@ -3600,7 +3618,7 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
                             U,
                             view(s.r, :, j, p), view(s.r, :, j′, p′),
                             view(s.r, :, j, q), view(s.r, :, j′, q′),
-                            NoShift(), s.L,
+                            NoShift(), box_side(s.cell),
                         )
                         (
                             slice_pair_action_at(s, link, τ_new, j),
@@ -3644,7 +3662,12 @@ worm, if open, has a head inside the system and a gap of at most its limit, whic
 checked in the worm's gap too, where they are stale but consistent. Throws an `ErrorException` naming the first violation. Intended for tests and debugging.
 """
 function check_invariants(s::System)
-    all(x -> -s.L / 2 <= x < s.L / 2, s.r) || error("a bead lies outside the box [-L/2, L/2)")
+    for p in 1:capacity(s), j in 1:s.M, d in 1:s.dim
+        Ld = s.cell.length[d]
+        x = s.r[d, j, p]
+        isfinite(x) && (!isfinite(Ld) || -Ld / 2 <= x < Ld / 2) ||
+            error("a bead lies outside the cell")
+    end
     check_state(s.state)
     0 <= nparticles(s) <= capacity(s) || error("the particle number $(nparticles(s)) is not in 0:capacity")
     fixed_particle_number(s) && nparticles(s) != capacity(s) && error("a canonical system has lost or gained a particle")

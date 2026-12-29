@@ -243,7 +243,7 @@ end
 
 # Transverse distance between the centre beads of worldlines p and q (all axes except α).
 @inline function centre_transverse_distance(s::System, p::Int, q::Int, α::Int, jc::Int, invL::Float64)
-    L = s.L
+    L = box_side(s.cell)
     rperp2 = 0.0
     @inbounds for d in 1:s.dim # bounds: s.dim == size(s.r, 1), jc ∈ 1:M, p, q ∈ 1:N
         d == α && continue
@@ -324,7 +324,8 @@ end
     )
     c_base = 0.5 * s.τ * U.κ * scale
     c_base == 0.0 && return Inf
-    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    L = box_side(s.cell)
+    halfL, invL = 0.5 * L, inv(L)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -394,7 +395,8 @@ end
     scale == 0.0 && return Inf
     a = U.a
     σ = 2 * s.λ * s.τ
-    L, invL = s.L, inv(s.L)
+    L = box_side(s.cell)
+    invL = inv(L)
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
@@ -639,7 +641,8 @@ end
     rmax2 = U.rmax * U.rmax
     rmin, v_cut = ctx
     rmin2 = rmin * rmin
-    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    L = box_side(s.cell)
+    halfL, invL = 0.5 * L, inv(L)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -1159,7 +1162,8 @@ end
     )
     R, R2 = propagator_rmax(U)
     a = U.grid.a
-    L, invL = s.L, inv(s.L)
+    L = box_side(s.cell)
+    invL = inv(L)
     D_gate = 0.999 * (L - 2R)
     s_best = s_max
     seed, seeded = UInt64(0), false
@@ -1444,7 +1448,8 @@ end
     )
     scale == 0.0 && return Inf
     σ = 2.0 * s.λ * s.τ
-    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    L = box_side(s.cell)
+    halfL, invL = 0.5 * L, inv(L)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -1539,7 +1544,8 @@ end
     )
     σ = 2.0 * s.λ * s.τ
     ν = sqrt(0.25 + U.g / (2.0 * s.λ))
-    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    L = box_side(s.cell)
+    halfL, invL = 0.5 * L, inv(L)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -1882,7 +1888,8 @@ end
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64,
     )
     γ = U.g / (2.0 * s.λ)
-    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    L = box_side(s.cell)
+    halfL, invL = 0.5 * L, inv(L)
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
@@ -2243,7 +2250,8 @@ end
     τ_base == 0.0 && return Inf
     R_eff, v_cut = ctx
     R_eff2 = R_eff * R_eff
-    L, halfL, invL = s.L, 0.5 * s.L, inv(s.L)
+    L = box_side(s.cell)
+    halfL, invL = 0.5 * L, inv(L)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -2680,7 +2688,7 @@ external_event_distance(::NoPotential, ::System, ::Int, ::Int, ::Float64, ::Floa
     )
     c_base = 0.5 * s.τ * V.k
     c_base == 0.0 && return Inf
-    halfL = 0.5 * s.L
+    halfL = 0.5 * box_side(s.cell)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -3666,7 +3674,8 @@ end
 # Next breakpoint in (s_cur, s_lim) across all cycle beads and inter-cycle pairs on slice j.
 function next_force_breakpoint(s::System, ncycle::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, s_lim::Float64)
     w = s.work
-    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    L = box_side(s.cell)
+    N, dim, invL = nparticles(s), s.dim, inv(L)
     halfL = 0.5 * L
     s_bp = s_lim
     has_ext = !(s.potential isa NoPotential)
@@ -3695,7 +3704,8 @@ end
 # Total force F_{p,j}(t) on a cycle member p ∈ C at displacement t (pure registers, reads non-stale force_cache).
 @inline function particle_force_in_cycle(s::System, j::Int, p::Int, α::Int, dir::Float64, t::Float64)
     w = s.work
-    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    L = box_side(s.cell)
+    N, dim, invL = nparticles(s), s.dim, inv(L)
     fc = s.force_cache.forces
     # bounds: j ∈ 1:M, p ∈ 1:N ≤ capacity, d ∈ 1:dim
     @inbounds begin
@@ -3745,7 +3755,8 @@ end
 # Total force F_{q,j}(t) on a non-cycle particle q ∉ C at displacement t (pure registers).
 @inline function particle_force_outside_cycle(s::System, ncycle::Int, j::Int, q::Int, α::Int, dir::Float64, t::Float64)
     w = s.work
-    dim, L, invL = s.dim, s.L, inv(s.L)
+    L = box_side(s.cell)
+    dim, invL = s.dim, inv(L)
     fc = s.force_cache.forces
     # bounds: j ∈ 1:M, q ∈ 1:N ≤ capacity, d ∈ 1:dim
     @inbounds begin
@@ -3785,7 +3796,8 @@ end
 # Exact ray derivative dE_{force,j}/ds at displacement t for coupled forces.
 function coupled_force_slice_deriv(s::System, ncycle::Int, j::Int, α::Int, dir::Float64, t::Float64, w_j::Float64)
     w = s.work
-    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    L = box_side(s.cell)
+    N, dim, invL = nparticles(s), s.dim, inv(L)
     dt = dir * t
     U = s.interaction
     V = s.potential
@@ -3849,7 +3861,8 @@ function coupled_force_slice_step(
         s::System, ncycle::Int, j::Int, α::Int, dir::Float64, t::Float64, ds_rem::Float64, w_j::Float64, force_ctx,
     )
     w = s.work
-    N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
+    L = box_side(s.cell)
+    N, dim, invL = nparticles(s), s.dim, inv(L)
     dt = dir * t
     U = s.interaction
     ext_fctx, pair_fctx = force_ctx
@@ -3977,7 +3990,7 @@ end
     dj == 0.0 && return Inf
     w_j = dj * s.τ * s.τ * s.τ * s.λ
     w_j == 0.0 && return Inf
-    halfL = 0.5 * s.L
+    halfL = 0.5 * box_side(s.cell)
     st = SplitMixStream(splitmix_draw(force_seed(k), j), UInt64(0))
     t = 0.0
     while t < s_hor && t < halfL
@@ -4032,7 +4045,7 @@ end
     )
     c_base = s.τ * s.τ * s.τ * s.λ * V.k * V.k
     c_base == 0.0 && return Inf
-    halfL = 0.5 * s.L
+    halfL = 0.5 * box_side(s.cell)
     s_best = s_max
     seed, seeded = UInt64(0), false
     for j in 1:s.M
@@ -4068,7 +4081,7 @@ end
     ext_fctx = first(force_ctx)
     M_unit = ext_uncoupled_bound(ext_fctx, α)
     M_unit <= 0.0 && return Inf
-    dim, L = s.dim, s.L
+    dim, L = s.dim, box_side(s.cell)
     w_base = s.τ * s.τ * s.τ * s.λ
     s_best = s_max
     seed = splitmix_draw(force_seed(k), p)
@@ -4188,7 +4201,7 @@ function force_thinning_step(sys::System, p::Int, j::Int, α::Int, dir::Float64,
         return Δs, bound
     end
     if sys.potential isa HarmonicTrap
-        return ds_rem, 2.0 * w_j * sys.potential.k * sys.potential.k * (0.5 * sys.L)
+        return ds_rem, 2.0 * w_j * sys.potential.k * sys.potential.k * (0.5 * box_side(sys.cell))
     end
     ext_fctx = first(force_ctx)
     return ds_rem, w_j * ext_uncoupled_bound(ext_fctx, α)
@@ -4222,7 +4235,7 @@ function force_thinning_rate(sys::System, p::Int, j::Int, α::Int, dir::Float64,
     end
     V = sys.potential
     V isa NoPotential && return 0.0
-    dim, L = sys.dim, sys.L
+    dim, L = sys.dim, box_side(sys.cell)
     dt = dir * s_cur
     # bounds: j ∈ 1:M, p ∈ 1:N, d ∈ 1:dim
     @inbounds begin
@@ -4294,11 +4307,12 @@ end
 # The cell of the centre bead of `p` and the sizes of its slab walk: `cx0, cy0, cz0, w_cell, D_perp`.
 @inline function slab_origin(s::System, p::Int, jc::Int, reach::Float64)
     cl = s.cells
-    nc, inv_c, halfL = cl.ncells, cl.inv_cell, 0.5 * s.L
+    L = box_side(s.cell)
+    nc, inv_c, halfL = cl.ncells, cl.inv_cell, 0.5 * L
     cx0 = cell_coord(s.r[1, jc, p], halfL, inv_c, nc)
     cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], halfL, inv_c, nc) : 0
     cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], halfL, inv_c, nc) : 0
-    return cx0, cy0, cz0, s.L / nc, reach + cl.max_radius[]
+    return cx0, cy0, cz0, L / nc, reach + cl.max_radius[]
 end
 
 # Scan partner particles for active cycle member `p`: when `query_window` decides for the cells (at
@@ -4315,7 +4329,7 @@ function ec_find_partner(
     near = w.near
     is_pruned = pruned(s)
     jc = centre_slice(s)
-    invL = inv(s.L)
+    invL = inv(box_side(s.cell))
 
     # the decision of this search, at the moment of the query (the moves of a chain can spill a
     # worldline from its cell): the slab window along the move, or the scan
@@ -4381,8 +4395,9 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
     1 <= p <= nparticles(s) || throw(ArgumentError("p must lie in 1:$(nparticles(s)), got $p"))
     1 <= axis <= s.dim || throw(ArgumentError("axis must lie in 1:$(s.dim), got $axis"))
     direction != 0 || throw(ArgumentError("direction must not be zero"))
-    0 <= horizon <= s.L / 2 || throw(ArgumentError("horizon must lie in 0:$(s.L / 2), got $horizon"))
-    w, jc, invL, α, h = s.work, centre_slice(s), inv(s.L), Int(axis), Float64(horizon)
+    L = box_side(s.cell)
+    0 <= horizon <= L / 2 || throw(ArgumentError("horizon must lie in 0:$(L / 2), got $horizon"))
+    w, jc, invL, α, h = s.work, centre_slice(s), inv(L), Int(axis), Float64(horizon)
     ncycle = collect_cycle!(w, s, Int(p), true)
     sgn = direction > 0 ? 1 : -1
     reach = s.radius[p] + interaction_range(s.interaction) * (1 + 1.0e-9)
@@ -4399,10 +4414,10 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
     else
         for q in 1:nparticles(s)
             (w.incycle[q] || transverse_apart(s, Int(p), q, α, jc, invL)) && continue
-            x0 = sgn * min_image_inv(s.r[α, jc, q] - s.r[α, jc, p], s.L, invL)
+            x0 = sgn * min_image_inv(s.r[α, jc, q] - s.r[α, jc, p], L, invL)
             slack = s.radius[p] + s.radius[q] + interaction_range(s.interaction) * (1 + 1.0e-9)
             # the first image of the centre bead of q that is not behind p by more than the slack
-            ahead = x0 + s.L * ceil((-slack - x0) * invL)
+            ahead = x0 + L * ceil((-slack - x0) * invL)
             ahead <= h + slack && push!(out, q)
         end
     end
@@ -4501,7 +4516,7 @@ end
     has_force = !(s.action isa Primitive) && (has_ext || (is_coupled && ncycles > 1))
     ℓ_rem = move.chain_length
     ℓ_tol = 1.0e-14 * move.chain_length
-    halfL = 0.5 * s.L
+    halfL = 0.5 * box_side(s.cell)
 
     while ℓ_rem > ℓ_tol
         # Collect the active permutation cycle into w.cycle[1:ncycle] and mark w.incycle.

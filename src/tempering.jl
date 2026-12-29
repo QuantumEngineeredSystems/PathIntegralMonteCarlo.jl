@@ -188,7 +188,7 @@ function check_ladder(systems::AbstractVector{<:System}, moves::AbstractVector{<
         si = systems[i]
         si.dim == s1.dim || throw(ArgumentError("replica $i has dim = $(si.dim), expected $(s1.dim)"))
         si.M == s1.M || throw(ArgumentError("replica $i has M = $(si.M), expected $(s1.M)"))
-        si.L == s1.L || throw(ArgumentError("replica $i has L = $(si.L), expected $(s1.L)"))
+        si.cell == s1.cell || throw(ArgumentError("replica $i has cell = $(si.cell), expected $(s1.cell)"))
         si.λ == s1.λ || throw(ArgumentError("replica $i has λ = $(si.λ), expected $(s1.λ)"))
         capacity(si) == capacity(s1) ||
             throw(ArgumentError("replica $i has capacity $(capacity(si)), expected $(capacity(s1))"))

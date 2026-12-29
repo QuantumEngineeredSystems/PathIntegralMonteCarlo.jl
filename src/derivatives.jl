@@ -125,7 +125,7 @@ function add_pair_link_derivative(s::System, D::AbstractInteraction, p::Int, q::
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         link = link_geometry(
-            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
+            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
         )
         total += mixed ? slice_pair_action_mixed_derivative(s, D, link, j) :
             slice_pair_action_parameter_derivative(s, D, link, j)
@@ -138,18 +138,18 @@ function add_beaded_pair_link_derivative(s::System, U0::AbstractInteraction, fac
     rr_buf = s.work.pair_rr
     acc = 0.0
     if is_anisotropic(U0)
-        g = @inbounds bead_term_at(U0, view(s.r, :, 1, p), view(s.r, :, 1, q), s.L)
+        g = @inbounds bead_term_at(U0, view(s.r, :, 1, p), view(s.r, :, 1, q), s.cell)
         @inbounds for j in 1:(M - 1) # bounds: p, q ∈ 1:N and j, j+1 ∈ 1:M under the System shape invariant
-            g′ = bead_term_at(U0, view(s.r, :, j + 1, p), view(s.r, :, j + 1, q), s.L)
+            g′ = bead_term_at(U0, view(s.r, :, j + 1, p), view(s.r, :, j + 1, q), s.cell)
             acc += scaled_bead_link_term(s, U0, g, g′, j, mixed)
             g = g′
         end
         p′, q′ = @inbounds s.next[p], s.next[q]
-        g′ = @inbounds bead_term_at(U0, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.L)
+        g′ = @inbounds bead_term_at(U0, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell)
         acc += scaled_bead_link_term(s, U0, g, g′, M, mixed)
         return total + factor * acc
     end
-    worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.L, M, dim)
+    worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.cell, M)
     g = @inbounds bead_term(U0, rr_buf[1])
     @inbounds for j in 1:(M - 1) # bounds: p, q ∈ 1:N and j, j+1 ∈ 1:M under the System shape invariant
         g′ = bead_term(U0, rr_buf[j + 1])
@@ -157,7 +157,7 @@ function add_beaded_pair_link_derivative(s::System, U0::AbstractInteraction, fac
         g = g′
     end
     p′, q′ = @inbounds s.next[p], s.next[q]
-    g′ = @inbounds bead_term(U0, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.L))
+    g′ = @inbounds bead_term(U0, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell))
     acc += scaled_bead_link_term(s, U0, g, g′, M, mixed)
     return total + factor * acc
 end
@@ -201,11 +201,11 @@ end
 function coupled_interaction_force_dot(s::System, D::AbstractInteraction, j::Int)
     load_forces!(s, j)
     F = s.work.forces
-    dim, L = s.dim, s.L
+    dim, cell = s.dim, s.cell
     total = fold_interacting_pairs(s, 0.0) do acc, p, q
         # bounds: p, q ∈ 1:n ≤ capacity and j ∈ 1:M under the System shape invariant
         @inbounds begin
-            Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), L)
+            Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), cell)
             h = pair_gradient_vec_parameter_derivative(D, Δv, squared_norm(Δv))
             acc + gradient_force_difference(h, Δv, F, p, q, dim)
         end
@@ -215,7 +215,7 @@ end
 
 # Populate `dF[:, 1:n]` with ∂_θ F_{p,j} on slice j for the parameter of the differentiated interaction `D`.
 function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::System, D::AbstractInteraction, j::Int)
-    n, dim, L = nparticles(s), s.dim, s.L
+    n, dim, cell = nparticles(s), s.dim, s.cell
     checkbounds(dF, 1:dim, 1:n)
     @inbounds for p in 1:n, a in 1:dim # bounds: checked above
         dF[a, p] = 0.0
@@ -223,7 +223,7 @@ function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::Syst
     foreach_interacting_pair(s) do p, q
         # bounds: dF checked above; s.r by System shape invariant with p, q ∈ 1:n ≤ capacity, j ∈ 1:M
         @inbounds begin
-            Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), L)
+            Δv = Separation(view(s.r, :, j, p), view(s.r, :, j, q), cell)
             h = pair_gradient_vec_parameter_derivative(D, Δv, squared_norm(Δv))
             for a in 1:dim
                 f = gradient_component(h, Δv, a)
@@ -516,7 +516,7 @@ function add_pair_virial_derivatives(s::System, D::AbstractInteraction, p::Int, 
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
             link = link_geometry(
-                s.interaction, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.L,
+                s.interaction, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
             )
             total += pair_action_virial_parameter_derivative(U, term_link(U, link)..., s.τ, s.λ)
         end
@@ -524,15 +524,15 @@ function add_pair_virial_derivatives(s::System, D::AbstractInteraction, p::Int, 
         # linear in the coupling: ∂_θ (V + r·∇V/2) = factor (V + r·∇V/2) of the base interaction
         U_base, factor = derivative_interaction(U)
         @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant, and the coordinate 3 ≤ dim since `check_bead_terms` requires dim = 3 of an anisotropic interaction when the System is built
-            rx = min_image(s.r[1, j, p] - s.r[1, j, q], s.L)
-            ry = min_image(s.r[2, j, p] - s.r[2, j, q], s.L)
-            rz = min_image(s.r[3, j, p] - s.r[3, j, q], s.L)
+            rx = min_image(s.r[1, j, p] - s.r[1, j, q], s.cell, 1)
+            ry = min_image(s.r[2, j, p] - s.r[2, j, q], s.cell, 2)
+            rz = min_image(s.r[3, j, p] - s.r[3, j, q], s.cell, 3)
             u, gx, gy, gz = pair_value_and_gradient_vec(U_base, rx, ry, rz)
             total += factor * slice_position_weight(s, j) * (u + 0.5 * (rx * gx + ry * gy + rz * gz))
         end
     else
         @inbounds for j in 1:s.M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
-            total += slice_position_weight(s, j) * pair_virial_parameter_derivative(U, squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), s.L))
+            total += slice_position_weight(s, j) * pair_virial_parameter_derivative(U, squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), s.cell))
         end
     end
     return total
@@ -554,7 +554,7 @@ end
 
 function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
     x, F, H = s.work.trial, s.work.forces, s.work.hessian
-    n, dim, L = nparticles(s), s.dim, s.L
+    n, dim, L = nparticles(s), s.dim, box_side(s.cell)
     F_dot, dQ = 0.0, 0.0
     @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity, a, b ∈ 1:dim on x, F, dF, H
         for a in 1:dim
@@ -696,7 +696,7 @@ end
 
 function centroid_coupled_slice_derivative(s::System, D::AbstractInteraction, delta::AbstractArray{Float64, 3}, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
     x, F, H = s.work.trial, s.work.forces, s.work.hessian
-    n, dim, L = nparticles(s), s.dim, s.L
+    n, dim, L = nparticles(s), s.dim, box_side(s.cell)
     checkbounds(delta, 1:dim, j, 1:n)
     F_dot, dQ = 0.0, 0.0
     @inbounds for p in 1:n # bounds: delta checked above; x, F, dF, H follow System shape invariant
@@ -790,7 +790,7 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead_derivative(
 end
 
 function add_centroid_pair_virial_derivatives(s::System, D::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
-    U, M, dim, L, τ, λ = D, s.M, s.dim, s.L, s.τ, s.λ
+    U, M, dim, L, τ, λ = D, s.M, s.dim, box_side(s.cell), s.τ, s.λ
     invL = inv(L)
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     if summed(U)
@@ -894,7 +894,7 @@ end
 # PairDistance numerator Σ_j c_j Σ_{p<q} |x̃_{p,j} - x̃_{q,j}|² and its exact explicit derivative
 # ∂_θ (non-zero under TakahashiImada/Chin where the shifted beads x̃ depend on θ through F).
 function observable_sample_and_derivative(::PairDistance, s::System, parameter::Parameter.T)
-    n, dim, L, M = nparticles(s), s.dim, s.L, s.M
+    n, dim, L, M = nparticles(s), s.dim, box_side(s.cell), s.M
     denom = Float64(M * n * (n - 1) ÷ 2)
     n >= 2 || return (0.0, denom, 0.0, 0.0)
     total, dtotal = 0.0, 0.0
@@ -904,7 +904,7 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
             x = observed_slice(s, j)
             w = slice_position_weight(s, j)
             for p in 1:(n - 1)
-                matrix_squared_distances!(rr_buf, x, p, L, n, dim)
+                matrix_squared_distances!(rr_buf, x, p, s.cell, n)
                 for q in (p + 1):n
                     total += w * rr_buf[q]
                 end
@@ -997,7 +997,7 @@ function observable_sample_and_derivative(::WindingSuperfluidFraction, s::System
     total = s.work.gradient
     reach = winding_sum!(total, s)
     square = mean_square_winding(GlobalWinding(), total, s, reach)
-    return (s.L^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s), 0.0, 0.0)
+    return (box_side(s.cell)^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s), 0.0, 0.0)
 end
 
 # Under Chin the area estimator reads the shifted beads x̃_{p,j} = x_{p,j} + s_j F_{p,j}, s_j = (2 d_j / c_j) τ²λ, in the

@@ -29,7 +29,7 @@ function unwrapped_cycle(s::System, p0::Int)
         p, j = cycle[(k - 1) ÷ s.M % length(cycle) + 1], (k - 1) % s.M + 1
         x = view(s.r, :, j, p)
         for d in 1:s.dim
-            R[d, k] = k == 1 ? x[d] : R[d, k - 1] + min_image(x[d] - R[d, k - 1], s.L)
+            R[d, k] = k == 1 ? x[d] : R[d, k - 1] + min_image(x[d] - R[d, k - 1], s.cell, d)
         end
     end
     return cycle, R
@@ -50,7 +50,7 @@ function centroid_scaled_positions(s::System, scale::Float64)
             p, j = cycle[(k - 1) ÷ s.M + 1], (k - 1) % s.M + 1
             seen[p] = true
             for d in 1:s.dim
-                x[d, j, p] = wrap(R[d, k] + (scale - 1) * (u[d, k] - ū[d]), s.L)
+                x[d, j, p] = wrap(R[d, k] + (scale - 1) * (u[d, k] - ū[d]), s.cell, d)
             end
         end
     end
@@ -120,12 +120,12 @@ function log_weight(
     0 < τ < Inf && 0 < scale < Inf || throw(ArgumentError("τ and scale must be positive and finite, got τ = $τ, scale = $scale"))
     scale_cell && about != Centre.Origin && throw(ArgumentError("a scaled cell goes with Centre.Origin"))
     fixed_particle_number(s) && μ != 0 && throw(ArgumentError("a canonical system has no chemical potential"))
-    L = scale_cell ? Float64(scale) * s.L : s.L
-    Up = prepare_interaction(U, s.dim, Float64(τ), s.λ, L)
+    cell = scale_cell ? scale_box(s.cell, Float64(scale)) : s.cell
+    Up = prepare_interaction(U, s.dim, Float64(τ), s.λ, box_side(cell))
     x = scaled_positions(s, Float64(scale), about)
     worm_open(s) && !isfinite(sector_weight) &&
         throw(ArgumentError("a worm is open: give the sector weight w of the OpenClose that holds it (sector_weight(move)), which the system does not store"))
-    return configuration_log_weight(s, x, V, Up, Float64(τ), L, Float64(μ), Float64(sector_weight), Int(largest_gap))
+    return configuration_log_weight(s, x, V, Up, Float64(τ), cell, Float64(μ), Float64(sector_weight), Int(largest_gap))
 end
 
 # Whether the link leaving bead j of particle p is present and whether the bead is, from the worm
@@ -145,9 +145,10 @@ end
 
 function configuration_log_weight(
         s::System, x::Array{Float64, 3}, V::AbstractPotential, U::AbstractInteraction,
-        τ::Float64, L::Float64, μ::Float64, sector_weight::Float64, mbar::Int,
+        τ::Float64, cell::Box, μ::Float64, sector_weight::Float64, mbar::Int,
     )
     n, M, dim, λ = nparticles(s), s.M, s.dim, s.λ
+    L = box_side(cell)
     link, bead = present_beads_and_links(s)
     succ(p, j) = j < M ? (p, j + 1) : (s.next[p], 1)
     coupled = coupled_forces(s.action, U)
@@ -155,7 +156,7 @@ function configuration_log_weight(
     for p in 1:n, j in 1:M
         link[j, p] || continue
         p′, j′ = succ(p, j)
-        logw += torus_log_propagator(view(x, :, j, p), view(x, :, j′, p′), L, λ, τ)
+        logw += torus_log_propagator(view(x, :, j, p), view(x, :, j′, p′), cell, λ, τ)
     end
     # the potential term of every present bead
     g = zeros(dim)
