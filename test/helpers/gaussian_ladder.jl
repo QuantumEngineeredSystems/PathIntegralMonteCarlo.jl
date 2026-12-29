@@ -25,7 +25,7 @@ end
 # The system of the ladder at coordinate x.
 function gaussian_system(g::GaussianLadder, x, seed)
     k, β = stiffness_and_beta(g, x)
-    return System(HarmonicTrap(k); N = 1, M = GAUSSIAN_M, β, L = 40.0, dim = 1, seed, initial_extent = 0.5)
+    return System(HarmonicTrap(k); N = 1, M = GAUSSIAN_M, β, cell = Box(Periodic(40.0); dim = 1), seed, initial_extent = 0.5)
 end
 
 # The exact finite-M thermodynamic energy -∂_β ln Z_M of the model at β (k fixed): Z_M = (4πλτ)^(-M/2) (2π)^(M/2) Π_m μ_m^(-1/2).

@@ -63,7 +63,7 @@ end
     worst = 0.0
     for L in 0.05 * 1.02 .^ (0:90)
         admits = try
-            System(NoPotential(); N = 1, M = M, β = β, L = L, dim = 1, λ = λ, seed = 1)
+            System(NoPotential(); N = 1, M = M, β = β, cell = Box(Periodic(L); dim = 1), λ = λ, seed = 1)
             true
         catch e
             e isa ArgumentError || rethrow()

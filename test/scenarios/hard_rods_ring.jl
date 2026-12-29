@@ -38,7 +38,7 @@ end
     (("canonical", canonical_moves, 81, 1_000_000), ("worm", worm_moves, 82, 2_000_000))
     a, L, M = 0.5, 4.0, 20
     exact = hard_rod_pair(a, β, L).energy
-    s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, L, λ, dim = 1, seed)
+    s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     E, W = sample!(s, build(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s)); steps)
     @info "two hard rods on a ring, $name moves" exact energy = estimate(E) centroid_virial = estimate(W)
     @test agrees(estimate(E), exact)
@@ -55,7 +55,7 @@ end
     (("canonical", canonical_moves, 83, 1_500_000), ("worm", worm_moves, 84, 2_000_000))
     a, L, M = 0.5, 5.0, 4
     exact = hard_rod_pair(a, β, L).energy
-    s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, L, λ, dim = 1, seed)
+    s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     E, = sample!(s, build(s), (ThermodynamicEnergy(s),); steps)
     @info "two hard rods on a small hot ring, $name moves" exact energy = estimate(E)
     @test agrees(estimate(E), exact)
@@ -70,7 +70,7 @@ end
     N, a, L, M = 4, 1.0, 10.0, 10
     exact = hard_rod_ring_energy(N, a, β, L; window = 25)
     untwisted = hard_rod_ring_energy(N, 0.0, β, L - N * a; window = 25)
-    s = System(NoPotential(), HardRodInteraction(a); N, M, β, L, λ, dim = 1, seed = 85)
+    s = System(NoPotential(), HardRodInteraction(a); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 85)
     E, = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 10_000_000)
     @info "four hard rods on a ring" exact untwisted energy = estimate(E)
     @test agrees(estimate(E), exact)

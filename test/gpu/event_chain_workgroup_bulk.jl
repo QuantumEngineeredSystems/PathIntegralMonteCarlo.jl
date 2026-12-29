@@ -13,8 +13,8 @@ include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
 
     # 3D liquid He-4 (AzizPotential, ShiftedForce): HostLoop vs 4w stationarity
     U_he = PrimitivePairInteraction(AzizPotential(); rmax = 5.0, cutoff = CutoffMode.ShiftedForce)
-    s_he1 = System(NoPotential(), U_he; dim = 3, N = 6, M = 4, β = 0.25, L = 12.0, λ = 6.0596, seed = 603, cache_pairs = false)
-    s_hew = System(NoPotential(), U_he; dim = 3, N = 6, M = 4, β = 0.25, L = 12.0, λ = 6.0596, seed = 604, cache_pairs = false)
+    s_he1 = System(NoPotential(), U_he; N = 6, M = 4, β = 0.25, cell = Box(Periodic(12.0); dim = 3), λ = 6.0596, seed = 603, cache_pairs = false)
+    s_hew = System(NoPotential(), U_he; N = 6, M = 4, β = 0.25, cell = Box(Periodic(12.0); dim = 3), λ = 6.0596, seed = 604, cache_pairs = false)
     r_he1 = Replicas(s_he1, (EventChainDisplace(4.0; weight = 6), Reshape(2; weight = 2), Permute(2; weight = 2)); count = 8, executor = host_ex)
     r_hew = Replicas(s_hew, (EventChainDisplace(4.0; weight = 6), Reshape(2; weight = 2), Permute(2; weight = 2)); count = 8, executor = ka4_ex)
     thermalise!(r_he1; steps = 2_000, executor = host_ex)
@@ -36,8 +36,8 @@ include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
         2, 0.25, 0.5,
     )
     ens = GrandCanonical(0.8; capacity = 16)
-    s_g1 = System(NoPotential(), U_hc2; dim = 2, N = 4, M = 4, β = 1.0, L = 6.0, ensemble = ens, seed = 605, cache_pairs = false)
-    s_gw = System(NoPotential(), U_hc2; dim = 2, N = 4, M = 4, β = 1.0, L = 6.0, ensemble = ens, seed = 606, cache_pairs = false)
+    s_g1 = System(NoPotential(), U_hc2; N = 4, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = ens, seed = 605, cache_pairs = false)
+    s_gw = System(NoPotential(), U_hc2; N = 4, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = ens, seed = 606, cache_pairs = false)
     m_g1 = (EventChainDisplace(3.0; weight = 4), Reshape(2; weight = 2), OpenClose(2; weight = 2), AdvanceRecede(2; weight = 2), Swap(2; weight = 2))
     m_gw = (EventChainDisplace(3.0; weight = 4), Reshape(2; weight = 2), OpenClose(2; weight = 2), AdvanceRecede(2; weight = 2), Swap(2; weight = 2))
     r_g1 = Replicas(s_g1, m_g1; count = 8, executor = host_ex)
@@ -61,7 +61,7 @@ end
         2, 0.25, 0.5,
     )
     ens = GrandCanonical(0.8; capacity = 16)
-    worm_disks = () -> System(NoPotential(), U_hc2; dim = 2, N = 4, M = 4, β = 1.0, L = 6.0, ensemble = ens, seed = 605, cache_pairs = false)
+    worm_disks = () -> System(NoPotential(), U_hc2; N = 4, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = ens, seed = 605, cache_pairs = false)
     m_g = s -> (EventChainDisplace(3.0; weight = 4), Reshape(2; weight = 2), OpenClose(2; weight = 2), AdvanceRecede(2; weight = 2), Swap(2; weight = 2))
     @test agrees_with_host(worm_disks, m_g; lanes_per_chain = 4, thermalisation = 10, steps = 10)
 end

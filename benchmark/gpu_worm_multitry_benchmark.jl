@@ -24,7 +24,7 @@ function make_gc_contact(N::Int, M::Int; seed::Int = 42, cache_pairs::Bool = fal
     cap = max(N + 16, round(Int, 1.5 * N))
     return System(
         NoPotential(), ContactInteraction(0.5; rmax = 1.5);
-        N, M, β = 1.0, λ = 0.5, L, dim = 2,
+        N, M, β = 1.0, λ = 0.5, cell = Box(Periodic(L); dim = 2),
         ensemble = GrandCanonical(0.2; capacity = cap),
         seed, cache_pairs,
     )
@@ -46,7 +46,7 @@ function make_stiff_he4(N::Int, M::Int; seed::Int = 42, cache_pairs::Bool = fals
     n = 0.02198
     L = (N / n)^(1 / 3)
     U = PrimitivePairInteraction(AzizPotential(); rmax = min(4.5, L / 2))
-    return System(NoPotential(), U; N, M, β = 0.5, L, dim = 3, λ = 6.0596, seed, cache_pairs)
+    return System(NoPotential(), U; N, M, β = 0.5, cell = Box(Periodic(L); dim = 3), λ = 6.0596, seed, cache_pairs)
 end
 
 function bytes_per_chain(s::System, moves, ex::KernelEx)

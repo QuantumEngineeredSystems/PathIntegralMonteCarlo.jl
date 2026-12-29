@@ -17,7 +17,7 @@ include(joinpath(@__DIR__, "..", "helpers", "cosine_lattice.jl"))
 @testset "Green's function at |n| ≤ 2 of $N bosons in a trap on a torus, m̄ = $mbar" for (N, mbar, base) in
     ((1, 5, 21_000), (3, 5, 22_000), (2, 3, 23_000))
     β, M, L, d = 3.0, 6, 3.0, 2
-    build(seed) = System(HarmonicTrap(1.0); N, M, β, L, dim = d, λ = 0.5, seed)
+    build(seed) = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(L); dim = d), λ = 0.5, seed)
     moves(s) = (OpenClose(mbar; sector_weight = 0.2), AdvanceRecede(2), Swap(3), Reshape(3), Displace(0.5))
     x = estimator_replicas(build, moves, seeds(base); nmax = 2, steps = 100_000)
     G = vec(ring_trap_greens_function(β, M, L, d, N; mbar, nmax = 2))
@@ -28,7 +28,7 @@ end
 @testset "Green's function and condensate fraction of $N free bosons on a torus in $d dimensions, $name" for (N, d, name, base) in
     ((1, 2, "worm moves", 24_000), (3, 2, "worm moves", 25_000), (3, 2, "worm_moves", 26_000), (3, 1, "worm moves", 27_000))
     β, M, L, λ = 1.0, 4, 2.5, 0.5
-    build(seed) = System(NoPotential(); N, M, β, L, λ, dim = d, seed)
+    build(seed) = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed)
     explicit(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     mbar = name == "worm_moves" ? move_size(worm_moves(build(0))[3]) : M - 1
     x = estimator_replicas(build, name == "worm_moves" ? worm_moves : explicit, seeds(base); nmax = 2, condensate = true, steps = 100_000, thermalisation = name == "worm_moves" ? 20_000 : 0)
@@ -55,7 +55,7 @@ end
 @testset "Green's function and condensate fraction of $N bosons in a periodic well" for (N, base) in ((1, 30_000), (3, 31_000))
     β, M, L, λ, depth = 1.0, 4, 2.5, 0.5, 2.0
     @test close_ratio_bound(; L, λ, τ = β / M, d = 1, sector_weight = 0.3, mbar = M - 1, vmax = depth) < 100
-    build(seed) = System(CosineLattice(depth, L); N, M, β, L, λ, dim = 1, seed)
+    build(seed) = System(CosineLattice(depth, L); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nmax = 2, condensate = true, steps = 100_000)
     closed, open, moments = coordinate_chains(y -> -depth * cospi(y / L)^2, β / M, L, λ, N * M)
@@ -83,7 +83,7 @@ PathIntegralMonteCarlo.check_dimension(::CosineSlab, dim::Int) = dim == 2 ? noth
     β, M, L, λ, depth = 1.0, 4, 2.5, 0.5, 2.0
     τ = β / M
     @test close_ratio_bound(; L, λ, τ, d = 2, sector_weight = 0.3, mbar = M - 1, vmax = depth) < 100
-    build(seed) = System(CosineSlab(depth, L); N, M, β, L, λ, dim = 2, seed)
+    build(seed) = System(CosineSlab(depth, L); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nmax = 2, momenta = MomentumGrid(), steps = 100_000)
     closed, open, moments = coordinate_chains(y -> -depth * cospi(y / L)^2, τ, L, λ, N * M)
@@ -106,7 +106,7 @@ end
     β, M, L, d, mbar = 3.0, 6, 3.0, 2, 5
     τ = β / M
     @test close_ratio_bound(; L, λ = 0.5, τ, d, sector_weight = 0.2, mbar, vmax = ti_scale(τ) * d * L^2 / 8) < 100
-    build(seed) = System(HarmonicTrap(1.0); N, M, β, L, dim = d, λ = 0.5, action = TakahashiImada(), seed)
+    build(seed) = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(L); dim = d), λ = 0.5, action = TakahashiImada(), seed)
     moves(s) = (OpenClose(mbar; sector_weight = 0.2), AdvanceRecede(2), Swap(3), Reshape(3), Displace(0.5))
     x = estimator_replicas(build, moves, seeds(base); nmax = 2, steps = 1_200_000)
     exact = vec(ring_trap_greens_function(β, M, L, d, N; mbar, nmax = 2, stiffness = ti_scale(τ)))

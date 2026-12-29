@@ -15,13 +15,13 @@ using BenchmarkTools: BenchmarkGroup, @benchmarkable
 # Every sample of a chain starts from a copy of the same thermalised configuration, so it runs
 # the same trajectory.
 function scaling_system(U, N, M; action = Primitive())
-    s = System(HarmonicTrap(1.0), U; N, M, β = 2.0, L = 32.0, action, seed = 1234, initial_extent = 4.0)
+    s = System(HarmonicTrap(1.0), U; N, M, β = 2.0, cell = Box(Periodic(32.0); dim = 2), action, seed = 1234, initial_extent = 4.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     thermalise!(s, moves; steps = 2_000)
     return s, moves
 end
 
-fixed_density_box(N) = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 32); N, M = 20, β = 2.0, L = 2.0 * sqrt(N), seed = 1234)
+fixed_density_box(N) = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 32); N, M = 20, β = 2.0, cell = Box(Periodic(2.0 * sqrt(N)); dim = 2), seed = 1234)
 sweep_steps(s) = round(Int, nparticles(s) * (1 + 2 * max(1.0, nslices(s) / 2)))
 
 function benchmark_scaling!(SUITE::BenchmarkGroup)

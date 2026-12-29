@@ -162,7 +162,7 @@ end
 
 @testset "Finite-M PIMC: Coulomb ThermodynamicEnergy vs CentroidVirialEnergy and invariants" begin
     U = EwaldCoulombInteraction(1.0; tol = 1.0e-8)
-    s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, L = 6.0, dim = 3, seed = 101)
+    s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 101)
     moves = canonical_moves(s)
     r = Replicas(s, moves; count = 4)
     thermalise!(r; steps = 5_000, executor = ThreadedEx())
@@ -174,7 +174,7 @@ end
     @test abs(m_th - m_cv) < 4.0 * hypot(err_th, err_cv)
 
     # Uncached pair-action path and worm moves preserve invariants.
-    s_unc = System(NoPotential(), U; N = 3, M = 6, β = 0.8, L = 6.0, dim = 3, seed = 202, cache_pairs = false)
+    s_unc = System(NoPotential(), U; N = 3, M = 6, β = 0.8, cell = Box(Periodic(6.0); dim = 3), seed = 202, cache_pairs = false)
     m_worm = worm_moves(s_unc)
     thermalise!(s_unc, m_worm; steps = 1_000)
     @test check_invariants(s_unc)
@@ -182,7 +182,7 @@ end
 
 @testset "Finite-M PIMC: Dipolar with hard core, canonical vs worm and invariants" begin
     U = EwaldDipolarInteraction(0.5; rcore = 0.4, tol = 1.0e-8)
-    s = System(NoPotential(), U; N = 3, M = 6, β = 0.8, L = 5.0, dim = 3, seed = 303)
+    s = System(NoPotential(), U; N = 3, M = 6, β = 0.8, cell = Box(Periodic(5.0); dim = 3), seed = 303)
     moves = canonical_moves(s)
     thermalise!(s, moves; steps = 3_000)
     e_can = ThermodynamicEnergy(s)
@@ -198,7 +198,7 @@ end
         @test dx^2 + dy^2 + dz^2 >= 0.4^2 - 1.0e-12
     end
 
-    sw = System(NoPotential(), U; N = 3, M = 6, β = 0.8, L = 5.0, dim = 3, seed = 304)
+    sw = System(NoPotential(), U; N = 3, M = 6, β = 0.8, cell = Box(Periodic(5.0); dim = 3), seed = 304)
     mw = worm_moves(sw)
     thermalise!(sw, mw; steps = 5_000)
     e_worm = ThermodynamicEnergy(sw)
@@ -226,7 +226,7 @@ end
     N_exact = z / (1.0 + z)
     E_exact = N_exact * E1_exact
 
-    s = System(NoPotential(), U; N = 1, M, β, L, dim = 3, λ, ensemble = GrandCanonical(μ; capacity = 1), seed = 404)
+    s = System(NoPotential(), U; N = 1, M, β, cell = Box(Periodic(L); dim = 3), λ, ensemble = GrandCanonical(μ; capacity = 1), seed = 404)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 20_000)
     en = ThermodynamicEnergy(s)
@@ -266,25 +266,25 @@ end
     end
 
     # CentroidVirialEnergy rejects dipolar Ewald with hard core; the fourth-order actions need the vector gradient.
-    s_dip = System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, seed = 1)
+    s_dip = System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, cell = Box(Periodic(5.0); dim = 3), seed = 1)
     @test_throws ArgumentError CentroidVirialEnergy(s_dip)
     # the fourth-order actions take the force from the vector gradient, which the hard core of the
     # dipolar interaction does not have: the refusal names the core
     for action in (TakahashiImada(), Chin(; α = 0.3))
-        @test_throws "hard core" System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
-        @test_throws "hard core" System(NoPotential(), ScaledInteraction(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 0.5); N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
+        @test_throws "hard core" System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8); N = 2, M = 6, β = 0.6, cell = Box(Periodic(5.0); dim = 3), action, seed = 1)
+        @test_throws "hard core" System(NoPotential(), ScaledInteraction(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 0.5); N = 2, M = 6, β = 0.6, cell = Box(Periodic(5.0); dim = 3), action, seed = 1)
     end
     # Chin refuses the dipolar attraction (-2D/r³, not bounded without the force term) at an α for which a slice
     # has no force term, at both ends, and accepts it for 0 < α < 1; TakahashiImada has the term on every slice
     dipolar = EwaldDipolarInteraction(0.5; tol = 1.0e-8)
-    build(U, action) = System(NoPotential(), U; N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
+    build(U, action) = System(NoPotential(), U; N = 2, M = 6, β = 0.6, cell = Box(Periodic(5.0); dim = 3), action, seed = 1)
     for U in (dipolar, ScaledInteraction(dipolar, 0.7)), α in (0.0, 1.0)
         @test_throws "has_unbounded_attraction" build(U, Chin(; α))
     end
     # the primitive action has no force term at all, so it refuses the same channel, alone and in a sum, on the facts too
     for U in (dipolar, ScaledInteraction(dipolar, 0.7), InteractionSum(dipolar, PrimitivePairInteraction(AzizPotential(); rmax = 2.0, cutoff = CutoffMode.ShiftedForce)))
         @test_throws "has_unbounded_attraction" build(U, Primitive())
-        @test_throws "has_unbounded_attraction" system_facts(NoPotential(), U; N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, seed = 1)
+        @test_throws "has_unbounded_attraction" system_facts(NoPotential(), U; N = 2, M = 6, β = 0.6, cell = Box(Periodic(5.0); dim = 3), seed = 1)
     end
     @test check_invariants(build(ScaledInteraction(dipolar, 0.0), Primitive()))
     for U in (dipolar, ScaledInteraction(dipolar, 0.7))
@@ -295,7 +295,7 @@ end
     @test check_invariants(build(EwaldCoulombInteraction(1.0; tol = 1.0e-8), Chin()))
     @test check_invariants(build(ScaledInteraction(dipolar, 0.0), Chin()))
     for action in (TakahashiImada(), Chin(; α = 0.3)), U in (EwaldCoulombInteraction(1.0; tol = 1.0e-8), EwaldDipolarInteraction(0.5; tol = 1.0e-8))
-        s = System(NoPotential(), U; N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, action, seed = 1)
+        s = System(NoPotential(), U; N = 2, M = 6, β = 0.6, cell = Box(Periodic(5.0); dim = 3), action, seed = 1)
         @test check_invariants(s)
     end
 end

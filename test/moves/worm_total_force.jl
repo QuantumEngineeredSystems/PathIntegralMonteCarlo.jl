@@ -113,7 +113,7 @@ const V, U = CosineWell(1.5, 2π / L), CosinePair(1.0, 2π / L)
 end
 
 @testset "Gap distribution of the worm, $(nameof(typeof(action)))" for (action, seed) in ((Primitive(), 21_000), (TakahashiImada(), 22_000))
-    build(r) = System(V, U; N = 2, M, β, L, dim = 1, λ, action, seed = seed + r)
+    build(r) = System(V, U; N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, action, seed = seed + r)
     moves() = (OpenClose(mbar; sector_weight = 0.3, weight = 2), AdvanceRecede(2; weight = 4), Reshape(2), Displace(0.5))
     sampled = gap_sample(build, moves; mbar)
     exact = pair_gap_distribution(V, U, action; L, λ, τ = β / M, M, mbar)

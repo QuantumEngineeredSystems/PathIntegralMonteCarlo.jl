@@ -83,7 +83,7 @@ end
 function survival_scores(spec, energy_of; L, β, λ, M = 4, dim = 2, nsnap, crit, smax, ndraw = 3000, seed = 1, fractions = [0.075, 0.15, 0.3, 0.5, 1.0])
     τ = β / M
     U = prepare_interaction(spec, dim, τ, λ)
-    s = System(NoPotential(), U; N = 2, M, β, L, λ, dim, seed, cache_pairs = false)
+    s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false)
     moves = (Displace(1.0; weight = 10), Reshape(3))
     thermalise!(s, moves; steps = 2000)
     rng = Xoshiro(seed + 1)
@@ -174,7 +174,7 @@ end
     spec = PairPotentialInteraction(SquareWell(-3.0); rmax = par.rmax, ngrid = par.ngrid, nangle = par.nangle, nsquare = 8)
     U = prepare_interaction(spec, 2, par.β / par.M, par.λ)
     exact = mean_square_separation(U; par...)
-    s = System(NoPotential(), U; N = 2, M = par.M, β = par.β, L = par.L, λ = par.λ, dim = 2, seed = 81, cache_pairs = false)
+    s = System(NoPotential(), U; N = 2, M = par.M, β = par.β, cell = Box(Periodic(par.L); dim = 2), λ = par.λ, seed = 81, cache_pairs = false)
     moves = (EventChainDisplace(3.0; weight = 10), Reshape(3))
     R, = sample!(s, moves, (PairDistance(s),); steps = 120_000, every = 5)
     @test agrees(estimate(R), exact)
@@ -186,7 +186,7 @@ end
 # `bound > 0`, and `max_zero_rate = max(rate)` over steps with `bound == 0`.
 function scan_thinning_bounds(spec; dim, N, M, β, L, λ, chain_length, snapshots = 6, steps_between = 40, nsub = 8, seed = 41)
     U = prepare_interaction(spec, dim, β / M, λ)
-    s = System(NoPotential(), U; N, M, β, L, λ, dim, seed, cache_pairs = false)
+    s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false)
     moves = (EventChainDisplace(chain_length; weight = 6), Reshape(max(2, M ÷ 2)))
     thermalise!(s, moves; steps = 200)
     R = interaction_range(U)

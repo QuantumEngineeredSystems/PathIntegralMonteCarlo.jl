@@ -97,7 +97,7 @@ SHARD == 1 && @testset "inference: ScaledInteraction tempering" begin
     base = HarmonicInteraction(1.5)
     for action in (Primitive(), TakahashiImada())
         systems = [
-            System(HarmonicTrap(1.0), ScaledInteraction(base, α); N = 2, M = 6, β = 1.0, L = 16.0, action, seed = i, initial_extent = 2.0)
+            System(HarmonicTrap(1.0), ScaledInteraction(base, α); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action, seed = i, initial_extent = 2.0)
                 for (i, α) in enumerate((0.0, 0.5, 1.0))
         ]
         moves = [canonical_moves(s) for s in systems]
@@ -115,7 +115,7 @@ SHARD == 1 && @testset "inference: ScaledInteraction tempering" begin
 end
 
 SHARD == 1 && @testset "inference: adaptive tempering" begin
-    rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β, L = 16.0, seed, initial_extent = 2.0)
+    rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     moves = canonical_moves(rung(1.0, Int128(1)))
     points = [0.6, 0.9, 1.5]
     t = Tempering(rung, moves, points; seed = 1)
@@ -165,7 +165,7 @@ end
 end
 
 SHARD == 1 && @testset "inference, TemperingBatch" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
     moves = canonical_moves(s)
     betas = [0.8, 1.2]
     ex = KernelEx(HostLoop())
@@ -183,7 +183,7 @@ SHARD == 1 && @testset "inference, TemperingBatch" begin
     @test_call target_modules = (PathIntegralMonteCarlo,) round_trips(tb)
 
     # General-coordinate TemperingBatch: per-τ contact tables, ScaledInteraction, OpticalLattice, GrandCanonical μ
-    build_contact(β, seed) = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 16); N = 2, M = 6, β, L = 16.0, seed, initial_extent = 2.0)
+    build_contact(β, seed) = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 16); N = 2, M = 6, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     tb_c = TemperingBatch(build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.8, 1.2]; ladders = 2, seed = 2)
     obs_c = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_c, k)),) for k in 1:2]
     @test_opt target_modules = (PathIntegralMonteCarlo,) TemperingBatch(build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.8, 1.2]; ladders = 2, seed = 2)
@@ -194,7 +194,7 @@ SHARD == 1 && @testset "inference, TemperingBatch" begin
     @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tb_c, obs_c; steps = 10, every = 5, swap_every = 5, executor = ex)
 
     angles = lattice_angles(1)
-    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), ScaledInteraction(HarmonicInteraction(1.0), 0.5); N = 2, M = 6, β = 1.0, L = 8.0, seed)
+    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), ScaledInteraction(HarmonicInteraction(1.0), 0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
     tb_l = TemperingBatch(build_lat, canonical_moves(build_lat(1.0, Int128(1))), [0.5, 1.5, 3.0]; ladders = 2, seed = 3)
     obs_l = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_l, k)),) for k in 1:3]
     @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(tb_l; steps = 80, swap_every = 10, executor = ex, adapt = 1)
@@ -202,7 +202,7 @@ SHARD == 1 && @testset "inference, TemperingBatch" begin
     @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(tb_l, obs_l; steps = 10, every = 5, swap_every = 5, executor = ex)
     @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tb_l, obs_l; steps = 10, every = 5, swap_every = 5, executor = ex)
 
-    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 8), seed)
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     tb_mu = TemperingBatch(build_mu, wm, [0.3, 1.0]; ladders = 2, seed = 4)
     obs_mu = [
@@ -222,7 +222,7 @@ SHARD == 1 && @testset "inference, unified Tempering and anneal! executors" begi
     ex_k = KernelEx(HostLoop())
     ex_cb = CheckerboardEx(HostLoop())
     # Tempering on KernelEx (canonical + GrandCanonical) and CheckerboardEx (ContactInteraction + adaptive)
-    build_c(β, seed) = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 2, M = 6, β, L = 8.0, seed)
+    build_c(β, seed) = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 2, M = 6, β, cell = Box(Periodic(8.0); dim = 2), seed)
     cm = (Displace(0.5), Reshape(3))
     tc = Tempering(build_c, cm, [0.6, 0.9, 1.2]; seed = 5)
     obs_tc = [(ThermodynamicEnergy(tc[i]),) for i in eachindex(tc)]
@@ -232,7 +232,7 @@ SHARD == 1 && @testset "inference, unified Tempering and anneal! executors" begi
         @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(tc, obs_tc; steps = 10, swap_every = 5, every = 5, executor = ex)
         @test_call target_modules = (PathIntegralMonteCarlo,) measure!(tc, obs_tc; steps = 10, swap_every = 5, every = 5, executor = ex)
     end
-    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 8), seed)
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     t_mu = Tempering(build_mu, wm, [0.3, 1.0]; seed = 6)
     obs_tmu = [(ThermodynamicEnergy(t_mu[i]), ParticleNumber(t_mu[i])) for i in eachindex(t_mu)]
@@ -259,7 +259,7 @@ end
 
 SHARD == 1 && @testset "inference: MultiTryDisplace" begin
     for cache_pairs in (false, true)
-        s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0, cache_pairs)
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0, cache_pairs)
         moves = (MultiTryDisplace(1.0; trials = 4), Reshape(4), Permute(4))
         obs = (ThermodynamicEnergy(s),)
         @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(s, moves; steps = 10)
@@ -283,7 +283,7 @@ end
 
 SHARD == 1 && @testset "inference: EventChainDisplace" begin
     for cache_pairs in (false, true)
-        s = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, seed = 1, cache_pairs)
+        s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 1, cache_pairs)
         moves = (EventChainDisplace(2.0), Reshape(2), Permute(2))
         obs = (ThermodynamicEnergy(s),)
         @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(s, moves; steps = 10)
@@ -306,21 +306,21 @@ SHARD == 1 && @testset "inference: EventChainDisplace" begin
     r_tab = collect(range(0.4, 3.0; length = 20))
     U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
     ec_cases = (
-        System(HarmonicTrap(1.0), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, seed = 2, initial_extent = 1.5),
-        System(OpticalLattice(2.0, lattice_angles(1)), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, seed = 3),
-        System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, seed = 4),
-        System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); dim = 1, N = 2, M = 4, β = 1.0, L = 16.0, seed = 5, initial_extent = 1.5),
-        System(HarmonicTrap(1.0), InverseSquareInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, seed = 6, initial_extent = 1.5),
-        System(NoPotential(), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 7),
-        System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 8),
-        System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 9),
-        System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 3, M = 4, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 10, initial_extent = 1.5),
-        System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, action = Chin(; α = 0.4), seed = 11, initial_extent = 1.5),
-        System(OpticalLattice(2.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 12),
-        System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, action = Chin(; α = 0.0), seed = 13),
-        System(NoPotential(), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 14),
-        System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = Chin(; α = 0.4), seed = 15),
-        System(NoPotential(), EwaldDipolarInteraction(0.4; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 16),
+        System(HarmonicTrap(1.0), NoInteraction(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 2, initial_extent = 1.5),
+        System(OpticalLattice(2.0, lattice_angles(1)), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 3),
+        System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 4),
+        System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 1), seed = 5, initial_extent = 1.5),
+        System(HarmonicTrap(1.0), InverseSquareInteraction(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 6, initial_extent = 1.5),
+        System(NoPotential(), U_tab; N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 7),
+        System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 8),
+        System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 9),
+        System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 10, initial_extent = 1.5),
+        System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.4), seed = 11, initial_extent = 1.5),
+        System(OpticalLattice(2.0, lattice_angles(1)), NoInteraction(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), action = TakahashiImada(), seed = 12),
+        System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.0), seed = 13),
+        System(NoPotential(), U_tab; N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = TakahashiImada(), seed = 14),
+        System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.4), seed = 15),
+        System(NoPotential(), EwaldDipolarInteraction(0.4; tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = TakahashiImada(), seed = 16),
     )
     for sc in ec_cases
         moves = (EventChainDisplace(1.0), Reshape(2))
@@ -328,7 +328,7 @@ SHARD == 1 && @testset "inference: EventChainDisplace" begin
         @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(sc, moves; steps = 5)
     end
     for act in (TakahashiImada(), Chin(; α = 0.4))
-        s4 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, action = act, seed = 17, initial_extent = 1.5, cache_pairs = false)
+        s4 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = act, seed = 17, initial_extent = 1.5, cache_pairs = false)
         moves4 = (EventChainDisplace(1.0), Reshape(2))
         obs4 = (ThermodynamicEnergy(s4),)
         ex4 = KernelEx(HostLoop())
@@ -345,7 +345,7 @@ SHARD == 1 && @testset "inference: CheckerboardEx fourth-order and GrandCanonica
     U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
     for act in (TakahashiImada(), Chin())
-        s = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, L = 10.5, dim = 2, action = act, seed = 1)
+        s = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, cell = Box(Periodic(10.5); dim = 2), action = act, seed = 1)
         r = Replicas(s, (Displace(0.5), Reshape(2), Permute(2)); count = 2, executor = ex)
         obs = (ThermodynamicEnergy(s), CentroidVirialEnergy(s))
         @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(r; steps = 4, executor = ex)
@@ -353,7 +353,7 @@ SHARD == 1 && @testset "inference: CheckerboardEx fourth-order and GrandCanonica
         @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(r, obs; steps = 4, every = 2, executor = ex)
         @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r, obs; steps = 4, every = 2, executor = ex)
     end
-    s_gc = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.0, L = 6.0, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 8), seed = 1)
+    s_gc = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(-0.5; capacity = 8), seed = 1)
     ex_gc = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
     wm = worm_moves(s_gc)
     r_gc = Replicas(s_gc, wm; count = 2, executor = ex_gc)
@@ -364,7 +364,7 @@ SHARD == 1 && @testset "inference: CheckerboardEx fourth-order and GrandCanonica
     @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r_gc, obs_gc; steps = 4, every = 2, executor = ex_gc)
 
     for wl_move in (MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
-        s_wl = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, L = 14.0, dim = 2, seed = 2, initial_extent = 1.0)
+        s_wl = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, cell = Box(Periodic(14.0); dim = 2), seed = 2, initial_extent = 1.0)
         r_wl = Replicas(s_wl, (wl_move, Reshape(2)); count = 2, executor = ex_gc)
         obs_wl = (ThermodynamicEnergy(s_wl),)
         @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(r_wl; steps = 4, executor = ex_gc)

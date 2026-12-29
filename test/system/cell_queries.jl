@@ -62,7 +62,7 @@ end
 # configurations are the same on every path
 function build(dim, N, L, M, β, slots, path; rmax = 1.5, steps = 400, kwargs...)
     U = prepare_interaction(PairPotentialInteraction(SoftPair(2.0, 0.5); rmax, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
-    s = System(NoPotential(), U; dim, N, M, β, L, seed = 11, cache_pairs = false, cell_slots = slots, cell_path = path, kwargs...)
+    s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim), seed = 11, cache_pairs = false, cell_slots = slots, cell_path = path, kwargs...)
     steps > 0 && thermalise!(s, (Displace(0.9; weight = 2), Reshape(4), Permute(3)); steps)
     return s
 end
@@ -245,7 +245,7 @@ end
     dim, M, β, L = 2, 8, 2.0, 9.0
     U = prepare_interaction(PairPotentialInteraction(SoftPair(2.0, 0.5); rmax = 1.5, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
     make(path) = System(
-        NoPotential(), U; dim, N = 24, M, β, L, seed = 7, cache_pairs = false, cell_path = path,
+        NoPotential(), U; N = 24, M, β, cell = Box(Periodic(L); dim), seed = 7, cache_pairs = false, cell_path = path,
         ensemble = GrandCanonical(0.3; capacity = 80),
     )
     cells, scan = make(CellPath.Cells), make(CellPath.Scan)

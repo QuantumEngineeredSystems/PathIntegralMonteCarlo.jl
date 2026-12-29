@@ -26,7 +26,7 @@ function main()
     isempty(files) && error("no state_<r>.bin files found in $outdir")
 
     # Template system matching array_task.jl to allocate empty observables.
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 2.0, L = 20.0, seed = 1)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 2.0, cell = Box(Periodic(20.0); dim = 2), seed = 1)
     obs = (E = ThermodynamicEnergy(s), Ev = VirialEnergy(s), cycles = PermutationCycles(s))
 
     for (_, path) in files

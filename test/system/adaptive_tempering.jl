@@ -124,7 +124,7 @@ end
 
 @testset "adapt_ladder! changes nothing when a rung cannot be built" begin
     calls, fail_at = Ref(0), Ref(0)
-    other(s) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 1, M = 3, β = 3.0, L = 40.0, dim = 1, seed = s)
+    other(s) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 1, M = 3, β = 3.0, cell = Box(Periodic(40.0); dim = 1), seed = s)
     build(x, s) = (calls[] += 1; calls[] == fail_at[] ? other(s) : gaussian_system(MODEL, x, s))
     t = Tempering(build, canonical_moves(build(1.0, Int128(1))), [0.05, 0.4, 3.2, 12.8]; seed = 2)
     thermalise!(t; steps = 2_000, swap_every = 20, executor = SerialEx())
@@ -166,7 +166,7 @@ end
     @test_throws ArgumentError Tempering(build, moves, [1.0, 3.0, 2.0]; seed = 1)
     @test_throws ArgumentError Tempering(build, moves, [1.0, NaN, 2.0]; seed = 1)
     @test_throws ArgumentError Tempering((x, s) -> 1.0, moves, [1.0, 2.0]; seed = 1)
-    mixed(x, s) = x < 2 ? build(x, s) : System(HarmonicTrap(x), HarmonicInteraction(1.0); N = 1, M = 3, β = 3.0, L = 40.0, dim = 1, seed = s)
+    mixed(x, s) = x < 2 ? build(x, s) : System(HarmonicTrap(x), HarmonicInteraction(1.0); N = 1, M = 3, β = 3.0, cell = Box(Periodic(40.0); dim = 1), seed = s)
     @test_throws ArgumentError Tempering(mixed, moves, [1.0, 3.0]; seed = 1)
     t = Tempering(build, moves, [0.5, 2.0, 8.0]; seed = 5)
     @test_throws ArgumentError thermalise!(t; steps = 100, swap_every = 10, adapt = 3)   # too few rounds per stage

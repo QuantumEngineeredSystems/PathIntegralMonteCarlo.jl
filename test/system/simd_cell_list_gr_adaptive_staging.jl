@@ -13,9 +13,9 @@ is_exact_propagator(w::UnprunedWrapper) = is_exact_propagator(w.U)
 core_radius(w::UnprunedWrapper) = core_radius(w.U)
 
 @testset "PairCorrelation validation and basic API" begin
-    s1 = System(NoPotential(); N = 1, M = 4, β = 1.0, L = 10.0, dim = 2, seed = 1)
-    s2 = System(NoPotential(); N = 4, M = 4, β = 1.0, L = 10.0, dim = 2, seed = 2)
-    s3 = System(NoPotential(); N = 4, M = 4, β = 1.0, L = 12.0, dim = 2, seed = 3)
+    s1 = System(NoPotential(); N = 1, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 1)
+    s2 = System(NoPotential(); N = 4, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 2)
+    s3 = System(NoPotential(); N = 4, M = 4, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 3)
 
     @test_throws ArgumentError PairCorrelation(s1)
     @test_throws ArgumentError PairCorrelation(s2; nbins = 0)
@@ -46,8 +46,8 @@ end
         (3, 128, 8, 0.5, 24.0, 2.5, PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 3, 0.5 / 8, 0.5)),
     )
     for (dim, N, M, β, L, rmax, U) in cases
-        s_cell = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 910 + dim, cache_pairs = false)
-        s_brute = System(NoPotential(), UnprunedWrapper(U); N, M, β, L, dim, λ = 0.5, seed = 910 + dim, cache_pairs = false)
+        s_cell = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 910 + dim, cache_pairs = false)
+        s_brute = System(NoPotential(), UnprunedWrapper(U); N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 910 + dim, cache_pairs = false)
         g_cell = PairCorrelation(s_cell; nbins = 25, rmax)
         g_brute = PairCorrelation(s_brute; nbins = 25, rmax)
         for _ in 1:3
@@ -114,16 +114,16 @@ end
     hc3 = PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 3, 0.5 / 8, 0.5)
     aziz = PairPotentialInteraction(AzizPotential(); rmax = 5.0, ngrid = 24)
     cases = (
-        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 40.0, 4.0),
-        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, L = 40.0, dim = 1, λ = 0.5, seed = 951, cache_pairs = false), 40.0, 19.9),
-        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 10.0),
-        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 30.0),
-        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, L = 230.0, dim = 1, λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 114.0),
-        (System(NoPotential(), contact8; N = 256, M = 8, β = 1.0, L = 64.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 64.0, 10.0),
-        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 32.0, 3.5),
-        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 952, cache_pairs = false), 32.0, 15.9),
-        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 24.0, 2.5),
-        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, L = 24.0, dim = 3, λ = 0.5, seed = 953, cache_pairs = false), 24.0, 11.9),
+        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, cell = Box(Periodic(40.0); dim = 1), λ = 0.5, seed = 951, cache_pairs = false), 40.0, 4.0),
+        (System(NoPotential(), hc1; N = 64, M = 10, β = 1.0, cell = Box(Periodic(40.0); dim = 1), λ = 0.5, seed = 951, cache_pairs = false), 40.0, 19.9),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, cell = Box(Periodic(230.0); dim = 1), λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 10.0),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, cell = Box(Periodic(230.0); dim = 1), λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 30.0),
+        (System(NoPotential(), aziz; N = 64, M = 8, β = 1 / 2.17, cell = Box(Periodic(230.0); dim = 1), λ = 6.0596, seed = 961, cache_pairs = false), 230.0, 114.0),
+        (System(NoPotential(), contact8; N = 256, M = 8, β = 1.0, cell = Box(Periodic(64.0); dim = 2), λ = 0.5, seed = 952, cache_pairs = false), 64.0, 10.0),
+        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, cell = Box(Periodic(32.0); dim = 2), λ = 0.5, seed = 952, cache_pairs = false), 32.0, 3.5),
+        (System(NoPotential(), contact; N = 64, M = 10, β = 1.0, cell = Box(Periodic(32.0); dim = 2), λ = 0.5, seed = 952, cache_pairs = false), 32.0, 15.9),
+        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, cell = Box(Periodic(24.0); dim = 3), λ = 0.5, seed = 953, cache_pairs = false), 24.0, 2.5),
+        (System(NoPotential(), hc3; N = 128, M = 8, β = 0.5, cell = Box(Periodic(24.0); dim = 3), λ = 0.5, seed = 953, cache_pairs = false), 24.0, 11.9),
     )
     for (s, L, rmax) in cases
         dim = size(positions(s), 1)
@@ -156,7 +156,7 @@ end
     # Free distinguishable particles (no Permute) in a periodic box have uniform uncorrelated
     # pair distances, so g(r) = 1 identically in every bin r < L / 2.
     for (dim, N, L, rmax) in ((1, 20, 20.0, 6.0), (2, 24, 14.0, 5.0), (3, 24, 10.0, 4.0))
-        s = System(NoPotential(); N, M = 4, β = 0.2, L, dim, λ = 0.5, seed = 920 + dim)
+        s = System(NoPotential(); N, M = 4, β = 0.2, cell = Box(Periodic(L); dim), λ = 0.5, seed = 920 + dim)
         moves = (Displace(L / 4), Reshape(2))
         thermalise!(s, moves; steps = 4_000)
         g = PairCorrelation(s; nbins = 8, rmax)
@@ -171,7 +171,7 @@ end
 
 @testset "PairDistance zero allocations under CellList and on the scan" begin
     U = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.5; rmax = 1.0, ngrid = 24), 2, 0.1, 0.5)
-    s = System(NoPotential(), U; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 931, cache_pairs = false)
+    s = System(NoPotential(), U; N = 64, M = 10, β = 1.0, cell = Box(Periodic(32.0); dim = 2), λ = 0.5, seed = 931, cache_pairs = false)
     for rmax in (3.0, 16.0)
         g = PairDistance(s; nbins = 40, rmax)
         PathIntegralMonteCarlo.observe!(g, s)
@@ -181,7 +181,7 @@ end
 
 @testset "PairCorrelation zero allocations under CellList" begin
     U = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.5; rmax = 1.0, ngrid = 24), 2, 0.1, 0.5)
-    s = System(NoPotential(), U; N = 64, M = 10, β = 1.0, L = 32.0, dim = 2, λ = 0.5, seed = 930, cache_pairs = false)
+    s = System(NoPotential(), U; N = 64, M = 10, β = 1.0, cell = Box(Periodic(32.0); dim = 2), λ = 0.5, seed = 930, cache_pairs = false)
     g = PairCorrelation(s; nbins = 40, rmax = 3.0)
     PathIntegralMonteCarlo.observe!(g, s)
     @test (@allocated PathIntegralMonteCarlo.observe!(g, s)) == 0
@@ -198,13 +198,13 @@ end
     # and too-large (120) initial staging lengths into an interior optimum for [0.3, 0.5],
     # and freezes strictly during measure!.
     M = 128
-    s_lo = System(HarmonicTrap(16.0); N = 4, M, β = 8.0, L = 24.0, dim = 2, λ = 0.5, seed = 940)
+    s_lo = System(HarmonicTrap(16.0); N = 4, M, β = 8.0, cell = Box(Periodic(24.0); dim = 2), λ = 0.5, seed = 940)
     r_lo = Reshape(2; target = (0.3, 0.5), scale = 1.25)
     thermalise!(s_lo, (r_lo,); steps = 6_000)
     m_lo = move_size(r_lo)
     @test 10 < m_lo < 100
 
-    s_hi = System(HarmonicTrap(16.0); N = 4, M, β = 8.0, L = 24.0, dim = 2, λ = 0.5, seed = 941)
+    s_hi = System(HarmonicTrap(16.0); N = 4, M, β = 8.0, cell = Box(Periodic(24.0); dim = 2), λ = 0.5, seed = 941)
     r_hi = Reshape(120; target = (0.3, 0.5), scale = 1.25)
     thermalise!(s_hi, (r_hi,); steps = 6_000)
     m_hi = move_size(r_hi)
@@ -220,7 +220,7 @@ end
     @test move_size(r_lo) == m_lo
 
     # Exact finite-M stationarity with adaptive Reshape dominating the chain.
-    s_stat = System(HarmonicTrap(1.0); N = 2, M = 32, β = 2.0, L = 20.0, dim = 2, λ = 0.5, seed = 942)
+    s_stat = System(HarmonicTrap(1.0); N = 2, M = 32, β = 2.0, cell = Box(Periodic(20.0); dim = 2), λ = 0.5, seed = 942)
     moves = (Displace(0.5; weight = 1.0), Reshape(2; weight = 10.0, target = (0.3, 0.5), scale = 1.25))
     thermalise!(s_stat, moves; steps = 20_000)
     frozen_m = move_size(moves[2])

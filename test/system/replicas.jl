@@ -9,7 +9,7 @@ include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 const β, M, κ = 1.0, 10, 2.0
-pair(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, seed, initial_extent = 2.0)
+pair(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
 const PAIR_MOVES = (Displace(1.0), Reshape(5), Permute(5))
 
 # Thermalised and measured replicas of the pair; returns the observables and the replicas.
@@ -59,7 +59,7 @@ end
     # the same call in a fresh multi-threaded process (1-thread case is verified by SerialEx above)
     code = """
     using PathIntegralMonteCarlo
-    s = System(HarmonicTrap(1.0), HarmonicInteraction($κ); N = 2, M = $M, β = $β, L = 16.0, seed = 3, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction($κ); N = 2, M = $M, β = $β, cell = Box(Periodic(16.0); dim = 2), seed = 3, initial_extent = 2.0)
     r = Replicas(s, (Displace(1.0), Reshape(5), Permute(5)); count = 4)
     thermalise!(r; steps = 2_000)
     observables = (ThermodynamicEnergy(s),)
@@ -367,9 +367,9 @@ end
     @test_throws ArgumentError replica_seed(1, 0)
     @test_throws ArgumentError replica_error(observables[1])
     # a grand-canonical system is thermalised with OpenClose
-    g = System(NoPotential(); N = 0, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 3), seed = 2)
+    g = System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1.0; capacity = 3), seed = 2)
     @test_throws ArgumentError thermalise!(Replicas(g, (Displace(1.0),); count = 2); steps = 10)
     # an observable of another shape than the system
-    other = System(HarmonicTrap(1.0); N = 3, M = 8, β = 1.0, L = 8.0, seed = 4)
+    other = System(HarmonicTrap(1.0); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 4)
     @test_throws ArgumentError measure!(r, (PermutationCycles(other),); steps = 10)
 end

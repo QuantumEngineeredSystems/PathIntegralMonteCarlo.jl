@@ -34,7 +34,7 @@ PathIntegralMonteCarlo.pair_gradient(U::CosinePair, rr) = rr > 1.0e-16 ? U.u * U
 @testset "End regrowth of the one-body density matrix, total force" begin
     L = 3.0
     function difference(seed)
-        s = System(CosineWell(1.5, 2π / L), CosinePair(2.0, 2π / L); N = 2, M = 4, β = 4.0, L, dim = 1, λ = 0.5, action = TakahashiImada(), seed)
+        s = System(CosineWell(1.5, 2π / L), CosinePair(2.0, 2π / L); N = 2, M = 4, β = 4.0, cell = Box(Periodic(L); dim = 1), λ = 0.5, action = TakahashiImada(), seed)
         moves = (OpenClose(2; sector_weight = 0.5), AdvanceRecede(1), Swap(2), Reshape(2), Displace(0.5))
         stored, regrown = OneBodyDensityMatrix(s, moves; nbins = 6, regrowths = 0), OneBodyDensityMatrix(s, moves; nbins = 6, regrowths = 8)
         thermalise!(s, moves; steps = 20_000)

@@ -12,7 +12,7 @@ include(joinpath(@__DIR__, "..", "helpers", "transfer_matrix.jl"))
 # ---- (i) Horizon independence ---------------------------------------------------------------
 
 function check_external_horizon(V, dim, L; N = 2, M = 4, β = 1.0, λ = 0.5, smax = 0.45 * L, nkeys = 24, seed = 1)
-    s = System(V, NoInteraction(); N, M, β, L, λ, dim, seed, cache_pairs = false, initial_extent = 1.0)
+    s = System(V, NoInteraction(); N, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = 1.0)
     rng = Xoshiro(seed + 13)
     found = same = 0
     for p in 1:N, α in 1:dim, dir in (-1.0, 1.0)
@@ -74,7 +74,7 @@ survives(z; minimum_count = 12) = length(z) >= minimum_count && sqrt(sum(abs2, z
 
 function external_survival_scores(V; dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2.0, nsnap = 4, ndraw = 800, seed = 21)
     τ = β / M
-    s = System(V, NoInteraction(); N = 1, M, β, L, λ, dim, seed, cache_pairs = false, initial_extent = min(1.5, 0.4 * L))
+    s = System(V, NoInteraction(); N = 1, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = min(1.5, 0.4 * L))
     moves = (Displace(0.8; weight = 8), Reshape(2))
     thermalise!(s, moves; steps = 500)
     rng = Xoshiro(seed + 1)
@@ -143,7 +143,7 @@ end
 @testset "EventChainDisplace: exact finite-M stationarity (external potentials)" begin
     # 1. Single particle in 1D HarmonicTrap (N = 1: velocity reflection alone) vs exact_energy_1
     let β = 1.0, M = 4
-        s = System(HarmonicTrap(1.0), NoInteraction(); dim = 1, N = 1, M, β, L = 16.0, seed = 701, initial_extent = 1.0)
+        s = System(HarmonicTrap(1.0), NoInteraction(); N = 1, M, β, cell = Box(Periodic(16.0); dim = 1), seed = 701, initial_extent = 1.0)
         moves = (EventChainDisplace(2.0; weight = 9), Reshape(2))
         thermalise!(s, moves; steps = 2_000)
         E, V = ThermodynamicEnergy(s), VirialEnergy(s)
@@ -157,7 +157,7 @@ end
     # 2. Two non-interacting bosons in 1D HarmonicTrap at high exchange (β = 2.5): exercises
     #    external events on every member c >= 2 of a multi-particle permutation cycle.
     let β = 2.5, M = 4
-        s = System(HarmonicTrap(1.0), NoInteraction(); dim = 1, N = 2, M, β, L = 16.0, seed = 705, initial_extent = 1.0)
+        s = System(HarmonicTrap(1.0), NoInteraction(); N = 2, M, β, cell = Box(Periodic(16.0); dim = 1), seed = 705, initial_extent = 1.0)
         moves = (EventChainDisplace(2.5; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
         thermalise!(s, moves; steps = 2_000)
         E, V, C = ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s)
@@ -171,7 +171,7 @@ end
 
     # 3. Two interacting bosons in 2D HarmonicTrap vs exact_energy_2, exact_pair_r2, exchange_probability
     let β = 1.0, M = 4, κ = 0.8
-        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); dim = 2, N = 2, M, β, L = 16.0, seed = 702, initial_extent = 1.0)
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = 2), seed = 702, initial_extent = 1.0)
         moves = (EventChainDisplace(2.0; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
         thermalise!(s, moves; steps = 2_000)
         E, R, C = ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s)
@@ -185,7 +185,7 @@ end
     # 4. Single particle in 1D StandingWaves vs exact finite-M transfer matrix
     let V = StandingWaves([2.5 => [π]]), β = 1.0, M = 4, L = 4.0, λ = 0.5
         ref = transfer_matrix(V, L, λ, β / M, M; n = 48, dim = 1)
-        s = System(V, NoInteraction(); dim = 1, N = 1, M, β, L, λ, seed = 703)
+        s = System(V, NoInteraction(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 703)
         moves = (EventChainDisplace(1.5; weight = 9), Reshape(2))
         thermalise!(s, moves; steps = 2_000)
         E = ThermodynamicEnergy(s)
@@ -197,7 +197,7 @@ end
     # 5. Single particle in 2D OpticalLattice (paired) vs exact 2D transfer matrix
     let V = OpticalLattice(2.0, lattice_angles(1)), β = 1.0, M = 4, L = 2.0, λ = 0.5
         ref = transfer_matrix(V, L, λ, β / M, M; n = 12, dim = 2)
-        s = System(V, NoInteraction(); dim = 2, N = 1, M, β, L, λ, seed = 704)
+        s = System(V, NoInteraction(); N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, seed = 704)
         moves = (EventChainDisplace(1.0; weight = 9), Reshape(2))
         thermalise!(s, moves; steps = 2_000)
         E = ThermodynamicEnergy(s)
@@ -209,12 +209,12 @@ end
     # 6. Interacting bosons in 2D OpticalLattice (unpaired) and multi-wave StandingWaves vs Displace
     V_unp = OpticalLattice(2.0, [2π, -2π, 0.0], [0.0, 2π, -2π])
     compare_with_displace(
-        seed -> System(V_unp, HarmonicInteraction(0.4); dim = 2, N = 2, M = 4, β = 1.0, L = 4.0, seed),
+        seed -> System(V_unp, HarmonicInteraction(0.4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed),
         1.5; steps = 8_000, therm = 1_500,
     )
     V_sw = StandingWaves([1.5 => [π, 0.0], 1.5 => [0.0, π], 1.0 => [π, π]])
     compare_with_displace(
-        seed -> System(V_sw, HarmonicInteraction(0.4); dim = 2, N = 2, M = 4, β = 1.0, L = 4.0, seed),
+        seed -> System(V_sw, HarmonicInteraction(0.4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed),
         1.5; steps = 8_000, therm = 1_500,
     )
 end

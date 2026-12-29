@@ -35,7 +35,7 @@ function trap(kv)
     N = geti(kv, "N", 2)
     U = κ == 0 ? NoInteraction() : HarmonicInteraction(κ)
     ensemble = haskey(kv, "mu") ? GrandCanonical(getf(kv, "mu", -0.3); capacity = geti(kv, "capacity", 30)) : Canonical()
-    return System(HarmonicTrap(ω), U; N, M, β, L, dim, λ, ensemble, seed = geti(kv, "seed", 11))
+    return System(HarmonicTrap(ω), U; N, M, β, cell = Box(Periodic(L); dim), λ, ensemble, seed = geti(kv, "seed", 11))
 end
 
 # Ideal bosons in a periodic box (matches worm-pimc `validate_pbc.sh`).
@@ -44,7 +44,7 @@ function free_box(kv)
     L, dim, λ = getf(kv, "L", 3.0), geti(kv, "dim", 3), getf(kv, "lambda", 0.5)
     N = geti(kv, "N", 4)
     ensemble = haskey(kv, "mu") ? GrandCanonical(getf(kv, "mu", -0.1); capacity = geti(kv, "capacity", 60)) : Canonical()
-    return System(NoPotential(); N, M, β, L, dim, λ, ensemble, seed = geti(kv, "seed", 11))
+    return System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim), λ, ensemble, seed = geti(kv, "seed", 11))
 end
 
 # Bulk ⁴He in a periodic cube: N atoms at density n (Å⁻³), β in K⁻¹, M slices.
@@ -61,7 +61,7 @@ function helium(kv)
         PairPotentialInteraction(AzizPotential(); rmax = rc)
     end
     ensemble = haskey(kv, "mu") ? GrandCanonical(getf(kv, "mu", 0); capacity = geti(kv, "capacity", 2N)) : Canonical()
-    return System(NoPotential(), U; N, M, β, L, dim = 3, λ = 6.0596, ensemble, seed = geti(kv, "seed", 1))
+    return System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = 3), λ = 6.0596, ensemble, seed = geti(kv, "seed", 1))
 end
 
 function main(args)

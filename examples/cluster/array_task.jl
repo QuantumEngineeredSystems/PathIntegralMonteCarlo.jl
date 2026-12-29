@@ -33,7 +33,7 @@ end
 
 function build_task(r::Int, base_seed::Int)
     seed = replica_seed(base_seed, r)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 2.0, L = 20.0, seed)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 4, M = 16, β = 2.0, cell = Box(Periodic(20.0); dim = 2), seed)
     moves = canonical_moves(s)
     obs = (E = ThermodynamicEnergy(s), Ev = VirialEnergy(s), cycles = PermutationCycles(s))
     return s, moves, obs

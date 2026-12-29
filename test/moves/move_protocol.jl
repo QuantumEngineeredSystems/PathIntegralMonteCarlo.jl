@@ -18,9 +18,9 @@ function protocol_systems()
     contact = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
     harmonic = HarmonicInteraction(1.0)
     trap = HarmonicTrap(1.0)
-    closed = (; N = 3, M = 8, β = 2.0, L = 16.0, initial_extent = 2.0, seed = 7)
-    grand = (; M = 8, β = 2.0, L = 16.0, initial_extent = 2.0, seed = 7)
-    helium = (; M = 6, β = 0.5, L = 7.2, dim = 3, λ = 6.0596, seed = 7)
+    closed = (; N = 3, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), initial_extent = 2.0, seed = 7)
+    grand = (; M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), initial_extent = 2.0, seed = 7)
+    helium = (; M = 6, β = 0.5, cell = Box(Periodic(7.2); dim = 3), λ = 6.0596, seed = 7)
     return (
         "harmonic pair, Primitive" => System(trap, harmonic; closed...),
         "harmonic pair, Chin" => System(trap, harmonic; closed..., action = Chin(; α = 0.3)),
@@ -159,7 +159,7 @@ function possible_plan!(move, s)
 end
 
 @testset "accept! of a proposal of weight zero throws and leaves the plan to reject!" begin
-    s = System(NoPotential(), HardRodInteraction(0.8); N = 4, M = 16, β = 1.0, L = 6.0, dim = 1, seed = 7)
+    s = System(NoPotential(), HardRodInteraction(0.8); N = 4, M = 16, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed = 7)
     move = Displace(2.0)
     found = false
     for _ in 1:200
@@ -180,7 +180,7 @@ end
 end
 
 @testset "accept! and reject! of a plan that is stale or spent throw" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, L = 16.0, initial_extent = 2.0, seed = 7)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), initial_extent = 2.0, seed = 7)
     thermalise!(s, (Displace(1.0), Reshape(4)); steps = 50)
     for move in (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4), Wind())
         # a plan that another proposal has followed
@@ -252,10 +252,10 @@ function brute_log_weight(s, V, L, μ, w)
 end
 
 @testset "log_ratios target is the brute-force weight ratio: $label" for (label, s, V, L, μ) in (
-        ("free, small box", System(NoPotential(); N = 3, M = 8, β = 2.0, L = 2.0, initial_extent = 1.0, seed = 3), x -> 0.0, 2.0, 0.0),
-        ("free, small box, grand canonical", System(NoPotential(); N = 2, M = 8, β = 2.0, L = 2.0, initial_extent = 1.0, seed = 4, ensemble = GrandCanonical(1.0; capacity = 6)), x -> 0.0, 2.0, 1.0),
-        ("trap", System(HarmonicTrap(1.0); N = 3, M = 8, β = 2.0, L = 16.0, initial_extent = 2.0, seed = 5), x -> 0.5 * sum(abs2, x), 16.0, 0.0),
-        ("trap, grand canonical", System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, L = 16.0, initial_extent = 2.0, seed = 6, ensemble = GrandCanonical(1.0; capacity = 6)), x -> 0.5 * sum(abs2, x), 16.0, 1.0),
+        ("free, small box", System(NoPotential(); N = 3, M = 8, β = 2.0, cell = Box(Periodic(2.0); dim = 2), initial_extent = 1.0, seed = 3), x -> 0.0, 2.0, 0.0),
+        ("free, small box, grand canonical", System(NoPotential(); N = 2, M = 8, β = 2.0, cell = Box(Periodic(2.0); dim = 2), initial_extent = 1.0, seed = 4, ensemble = GrandCanonical(1.0; capacity = 6)), x -> 0.0, 2.0, 1.0),
+        ("trap", System(HarmonicTrap(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), initial_extent = 2.0, seed = 5), x -> 0.5 * sum(abs2, x), 16.0, 0.0),
+        ("trap, grand canonical", System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), initial_extent = 2.0, seed = 6, ensemble = GrandCanonical(1.0; capacity = 6)), x -> 0.5 * sum(abs2, x), 16.0, 1.0),
     )
     mixture = (Displace(0.5), Reshape(4), Permute(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     thermalise!(s, mixture; steps = 200)

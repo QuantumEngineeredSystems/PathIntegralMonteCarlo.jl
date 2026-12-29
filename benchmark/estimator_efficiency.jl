@@ -26,47 +26,47 @@ end
 
 function build_lattice(M::Int; action = Primitive())
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    return (; seed) -> System(V; N = 16, M, β = 4.0, L = 8.0, action, seed)
+    return (; seed) -> System(V; N = 16, M, β = 4.0, cell = Box(Periodic(8.0); dim = 2), action, seed)
 end
 
 function build_harmonic_interacting(M::Int)
     return (; seed) -> System(
         HarmonicTrap(1.0), HarmonicInteraction(2.0);
-        N = 4, M, β = 2.0, L = 16.0, seed, initial_extent = 2.0,
+        N = 4, M, β = 2.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0,
     )
 end
 
 function build_free_periodic(M::Int)
-    return (; seed) -> System(NoPotential(); N = 4, M, β = 1.0, L = 4.0, seed)
+    return (; seed) -> System(NoPotential(); N = 4, M, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed)
 end
 
 function build_helium_3d()
     U = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 40, nangle = 16, nsquare = 8)
-    return (; seed) -> System(NoPotential(), U; N = 4, M = 20, β = 0.5, L = 7.2, dim = 3, λ = 6.0596, seed)
+    return (; seed) -> System(NoPotential(), U; N = 4, M = 20, β = 0.5, cell = Box(Periodic(7.2); dim = 3), λ = 6.0596, seed)
 end
 
 function build_helium_3d_sf(M::Int)
     N, n_dens = 8, 0.02198
     L = (N / n_dens)^(1 / 3)
     U = PrimitivePairInteraction(AzizPotential(); rmax = L / 2, cutoff = CutoffMode.ShiftedForce)
-    return (; seed) -> System(NoPotential(), U; N, M, β = 0.5, L, dim = 3, λ = 6.0596, seed)
+    return (; seed) -> System(NoPotential(), U; N, M, β = 0.5, cell = Box(Periodic(L); dim = 3), λ = 6.0596, seed)
 end
 
 function build_contact_2d(M::Int)
     U = ContactInteraction(1.5; rmax = 2.2, ngrid = 80)
-    return (; seed) -> System(NoPotential(), U; N = 4, M, β = 0.8, L = 5.0, dim = 2, λ = 0.5, seed)
+    return (; seed) -> System(NoPotential(), U; N = 4, M, β = 0.8, cell = Box(Periodic(5.0); dim = 2), λ = 0.5, seed)
 end
 
 function build_hardcore_3d_pair_prop(M::Int)
     U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.5, ngrid = 48, nangle = 12, nsquare = 8)
-    return (; seed) -> System(NoPotential(), U; N = 4, M, β = 0.8, L = 6.0, dim = 3, λ = 0.5, seed)
+    return (; seed) -> System(NoPotential(), U; N = 4, M, β = 0.8, cell = Box(Periodic(6.0); dim = 3), λ = 0.5, seed)
 end
 
 function build_helium_3d_pair_prop(M::Int)
     N, n_dens = 8, 0.02198
     L = (N / n_dens)^(1 / 3)
     U = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 64, nangle = 16, nsquare = 8, cutoff = CutoffMode.ShiftedForce)
-    return (; seed) -> System(NoPotential(), U; N, M, β = 0.5, L, dim = 3, λ = 6.0596, seed)
+    return (; seed) -> System(NoPotential(), U; N, M, β = 0.5, cell = Box(Periodic(L); dim = 3), λ = 6.0596, seed)
 end
 
 const CASES = (

@@ -19,7 +19,7 @@ const ACTIONS = (
 # the other rung equals the cached one, and every swap is accepted. A wrong pair gradient in the cross force sum shows.
 @testset "$name, two equal rungs swap with certainty" for (a, (name, (action, _))) in enumerate(ACTIONS)
     systems = [
-        System(HarmonicTrap(1.0), AnisotropicPair(κ); N = 3, M, β, L = 40.0, dim = 3, action, seed = 50a + i, initial_extent = 2.0)
+        System(HarmonicTrap(1.0), AnisotropicPair(κ); N = 3, M, β, cell = Box(Periodic(40.0); dim = 3), action, seed = 50a + i, initial_extent = 2.0)
             for i in 1:2
     ]
     t = Tempering(systems, [(Displace(1.0), Reshape(3), Permute(3)) for _ in systems])
@@ -30,7 +30,7 @@ end
 @testset "$name, coupling ladder of an anisotropic pair potential" for (a, (name, (action, weights))) in enumerate(ACTIONS)
     scales = [0.5, 1.0]
     systems = [
-        System(HarmonicTrap(1.0), ScaledInteraction(AnisotropicPair(κ), c); N = 2, M, β, L = 40.0, dim = 3, action, seed = 10a + i, initial_extent = 2.0)
+        System(HarmonicTrap(1.0), ScaledInteraction(AnisotropicPair(κ), c); N = 2, M, β, cell = Box(Periodic(40.0); dim = 3), action, seed = 10a + i, initial_extent = 2.0)
             for (i, c) in enumerate(scales)
     ]
     t = Tempering(systems, [(Displace(1.0), Reshape(3), Permute(3)) for _ in systems])
@@ -52,7 +52,7 @@ end
     exact = quadratic_pair_reference(weights, βf, M, curvatures; bosons = true)
     exact_dβF = -(exact.lnz - quadratic_pair_reference(weights, β0, M, curvatures; bosons = true).lnz)
     dβFs = map(1:4) do run
-        s = System(HarmonicTrap(1.0), AnisotropicPair(κ); N = 2, M, β = β0, L = 40.0, dim = 3, action, seed = 100a + run, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), AnisotropicPair(κ); N = 2, M, β = β0, cell = Box(Periodic(40.0); dim = 3), action, seed = 100a + run, initial_extent = 2.0)
         r = Replicas(s, (Displace(1.0), Reshape(3), Permute(3)); count = 64, executor = KernelEx(PathIntegralMonteCarlo.HostLoop()))
         res = anneal!(r, schedule; steps_per_stage = 100, thermalise_initial = 300)
         @test check_invariants(r)

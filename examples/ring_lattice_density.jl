@@ -38,7 +38,7 @@ function ring_lattice(
         thermalisation = 100_000, steps = 500_000, every = 50, nbins = 200, moves = worm_moves
     )
     U = ContactInteraction(g; rmax = 1.0, ngrid = 200)
-    s = System(OpticalLattice(-V₀, lattice_angles(n)), U; N, M, β, L, λ = 1 / π^2, seed, action = TakahashiImada())
+    s = System(OpticalLattice(-V₀, lattice_angles(n)), U; N, M, β, cell = Box(Periodic(L); dim = 2), λ = 1 / π^2, seed, action = TakahashiImada())
     set = moves(s)
     obs = (
         density = Density(s; nbins), superfluid = WindingSuperfluidFraction(s),

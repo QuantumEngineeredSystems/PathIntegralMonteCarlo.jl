@@ -13,8 +13,8 @@ include(joinpath(ARGS[1], "workloads", "workloads.jl"))
 # an earlier file on the same worker may have initialised MPI (Carlo's SingleScheduler calls MPI.Init).
 @testset "Boundary checks before MPI.Init" begin
     @test !MPI.Initialized()
-    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
-    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
+    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
+    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), seed = 2)
     m = canonical_moves(s1)
     r = Replicas(s1, m; count = 2)
     @test_throws ArgumentError thermalise!(r; steps = 10, executor = MPIEx(MPI.COMM_WORLD))
@@ -52,8 +52,8 @@ end
 
 @testset "MPI rank $rank" begin
     @testset "Boundary checks inside MPI" begin
-        s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
-        s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
+        s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
+        s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), seed = 2)
         t2 = Tempering([s1, s2], canonical_moves(s1))
         @test_throws ArgumentError thermalise!(t2; steps = 10, executor = MPIEx(comm))
         obs2 = [(ThermodynamicEnergy(t2[i]),) for i in eachindex(t2)]
@@ -101,12 +101,12 @@ end
     # β ladder built from a rung constructor whose points `thermalise!` adapts (#375). The worm ladders are measured
     # without `thermalise!`, so that their `OpenClose` keeps the sector weight it is built with and nothing has to settle.
     chin_rung(β, μ, seed) = System(
-        HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, L = 16.0, dim = 2, action = Chin(; α = 0.3),
+        HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.3),
         ensemble = GrandCanonical(μ; capacity = 10), seed,
     )
-    chin_canonical(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, L = 16.0, dim = 2, action = Chin(; α = 0.3), seed)
+    chin_canonical(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.3), seed)
     contact = ContactInteraction(2.0; rmax = 3.0, ngrid = 32)
-    contact_rung(μ, seed) = System(HarmonicTrap(1.0), contact; N = 4, M = 10, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 32), seed)
+    contact_rung(μ, seed) = System(HarmonicTrap(1.0), contact; N = 4, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 32), seed)
     worm(s) = (Displace(0.5), Reshape(4), OpenClose(4; sector_weight = 1.0), AdvanceRecede(4), Swap(4))
     ladder(ss) = Tempering(ss, [worm(s) for s in ss])
     tempering_ladders = (
@@ -214,12 +214,12 @@ MPI.Finalize()
 @testset "Missing extension without MPI" begin
     code = """
     using PathIntegralMonteCarlo, Test
-    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
+    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     m = canonical_moves(s)
     r = Replicas(s, m; count = 2)
     @test_throws ArgumentError thermalise!(r; steps = 10, executor = MPIEx(nothing))
     @test_throws ArgumentError measure!(r, (ThermodynamicEnergy(s),); steps = 10, executor = MPIEx(nothing))
-    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
+    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), seed = 2)
     t = Tempering([s, s2], m)
     @test_throws ArgumentError thermalise!(t; steps = 10, executor = MPIEx(nothing))
     @test_throws ArgumentError measure!(t, [(ThermodynamicEnergy(s),), (ThermodynamicEnergy(s2),)]; steps = 10, executor = MPIEx(nothing))

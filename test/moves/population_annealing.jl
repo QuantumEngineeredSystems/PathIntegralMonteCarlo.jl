@@ -27,7 +27,7 @@ exact_lnZ_2bosons(β, M, d; κ) = log(pair_ladder(β, M, d, 2; κ)[1][3])
     ex = KernelEx(HostLoop())
     local last_r
     for run in 1:nruns
-        s = System(HarmonicTrap(1.0); N = 1, M, β = β0, L = 24.0, dim = d, seed = 200 + run, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0); N = 1, M, β = β0, cell = Box(Periodic(24.0); dim = d), seed = 200 + run, initial_extent = 2.0)
         moves = (Displace(1.0), Reshape(4))
         r = Replicas(s, moves; count = 64, executor = ex)
         res = anneal!(r, schedule; steps_per_stage = 200, thermalise_initial = 500, executor = ex)
@@ -44,7 +44,7 @@ exact_lnZ_2bosons(β, M, d; κ) = log(pair_ladder(β, M, d, 2; κ)[1][3])
     @info "PA 2D harmonic oscillator Δ(βF)" exact_dβF mean_dβF se_dβF
     @test abs(mean_dβF - exact_dβF) < 4 * max(se_dβF, 1.0e-3)
 
-    sf = System(HarmonicTrap(1.0); N = 1, M, β = βf, L = 24.0, dim = d, seed = 1)
+    sf = System(HarmonicTrap(1.0); N = 1, M, β = βf, cell = Box(Periodic(24.0); dim = d), seed = 1)
     obs = (E = ThermodynamicEnergy(sf),)
     measure!(last_r, obs; steps = 1_500, every = 10, executor = ex)
     e = estimate(obs.E)
@@ -67,7 +67,7 @@ end
     for run in 1:nruns
         s = System(
             HarmonicTrap(1.0), HarmonicInteraction(κ);
-            N = 2, M, β = β0, L = 20.0, dim = d, seed = 300 + run, initial_extent = 2.0,
+            N = 2, M, β = β0, cell = Box(Periodic(20.0); dim = d), seed = 300 + run, initial_extent = 2.0,
         )
         moves = (Displace(1.0), Reshape(4), Permute(4))
         r = Replicas(s, moves; count = 64, executor = ex)
@@ -81,7 +81,7 @@ end
     @info "PA 2D interacting harmonic pair Δ(βF)" exact_dβF mean_dβF se_dβF
     @test abs(mean_dβF - exact_dβF) < 4 * max(se_dβF, 1.0e-3)
 
-    sf = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = βf, L = 20.0, dim = d, seed = 1)
+    sf = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = βf, cell = Box(Periodic(20.0); dim = d), seed = 1)
     obs = (E = ThermodynamicEnergy(sf),)
     measure!(last_r, obs; steps = 2_000, every = 10, executor = ex)
     e = estimate(obs.E)
@@ -96,7 +96,7 @@ end
     schedule = [0.5, 0.8, 1.2]
     s = System(
         HarmonicTrap(1.0), HarmonicInteraction(κ);
-        N = 2, M, β = β0, L = 20.0, dim = d, action = TakahashiImada(), seed = 501, initial_extent = 2.0,
+        N = 2, M, β = β0, cell = Box(Periodic(20.0); dim = d), action = TakahashiImada(), seed = 501, initial_extent = 2.0,
     )
     moves = (Displace(1.0), Reshape(3), Permute(3))
     r_serial = Replicas(s, moves; count = 8, executor = SerialEx())
@@ -112,7 +112,7 @@ end
 
 @testset "family-size diagnostics: bounds, ordering, and identity schedule" begin
     R = 64
-    s = System(HarmonicTrap(1.0); N = 1, M = 8, β = 0.5, L = 24.0, dim = 1, seed = 601)
+    s = System(HarmonicTrap(1.0); N = 1, M = 8, β = 0.5, cell = Box(Periodic(24.0); dim = 1), seed = 601)
     moves = (Displace(1.0), Reshape(4))
     ex = KernelEx(HostLoop())
 
@@ -143,7 +143,7 @@ end
 end
 
 @testset "boundary ArgumentError validation" begin
-    s = System(HarmonicTrap(1.0); N = 1, M = 8, β = 0.5, L = 24.0, dim = 1, seed = 701)
+    s = System(HarmonicTrap(1.0); N = 1, M = 8, β = 0.5, cell = Box(Periodic(24.0); dim = 1), seed = 701)
     moves = (Displace(1.0), Reshape(4))
     ex = KernelEx(HostLoop())
     r = Replicas(s, moves; count = 4, executor = ex)
@@ -163,7 +163,7 @@ end
     @test_throws ArgumentError anneal!(r, [0.5, 1.0]; steps_per_stage = 10, thermalise_initial = -1, executor = ex)
 
     # Grand-canonical system without OpenClose rejected
-    sgc = System(HarmonicTrap(1.0); N = 1, M = 8, β = 0.5, L = 24.0, dim = 1, ensemble = GrandCanonical(0.0; capacity = 4), seed = 702)
+    sgc = System(HarmonicTrap(1.0); N = 1, M = 8, β = 0.5, cell = Box(Periodic(24.0); dim = 1), ensemble = GrandCanonical(0.0; capacity = 4), seed = 702)
     rgc_bad = Replicas(sgc, (Displace(1.0), Reshape(4)); count = 2, executor = SerialEx())
     @test_throws ArgumentError anneal!(rgc_bad, [0.5, 1.0]; steps_per_stage = 10, executor = SerialEx())
 
@@ -178,14 +178,14 @@ end
     res_cb_gc = anneal!(rgc, [0.5, 1.0]; steps_per_stage = 10, executor = CheckerboardEx())
     @test isfinite(res_cb_gc.free_energy_diff)
     @test check_invariants(rgc)
-    sh = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 0.5, L = 24.0, dim = 2, seed = 703)
+    sh = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 0.5, cell = Box(Periodic(24.0); dim = 2), seed = 703)
     rh = Replicas(sh, (Displace(1.0), Reshape(4)); count = 2, executor = SerialEx())
     @test_throws ArgumentError anneal!(rh, [0.5, 1.0]; steps_per_stage = 10, executor = CheckerboardEx())
 
     # τ-tabulated interaction rejected when τ changes without `interaction`, and mismatched `interaction` rejected
     U_c1 = ContactInteraction(1.0; rmax = 2.0, ngrid = 8)
     U_c2 = ContactInteraction(2.0; rmax = 2.0, ngrid = 8)
-    sc = System(NoPotential(), U_c1; N = 2, M = 8, β = 0.5, L = 16.0, dim = 2, seed = 704)
+    sc = System(NoPotential(), U_c1; N = 2, M = 8, β = 0.5, cell = Box(Periodic(16.0); dim = 2), seed = 704)
     rc = Replicas(sc, (Displace(1.0), Reshape(4)); count = 2, executor = SerialEx())
     @test_throws ArgumentError anneal!(rc, [0.5, 1.0]; steps_per_stage = 10, executor = SerialEx())
     @test_throws ArgumentError anneal!(rc, [0.5, 1.0]; steps_per_stage = 10, executor = SerialEx(), interaction = U_c2)
@@ -194,7 +194,7 @@ end
 @testset "Anisotropic interaction (EwaldDipolar) annealing invariants" begin
     s = System(
         NoPotential(), EwaldDipolarInteraction(0.5; axis = (0.0, 0.0, 1.0), rcore = 0.3);
-        N = 2, M = 4, β = 0.4, L = 6.0, dim = 3, seed = 706,
+        N = 2, M = 4, β = 0.4, cell = Box(Periodic(6.0); dim = 3), seed = 706,
     )
     moves = (Displace(0.5), Reshape(2))
     r = Replicas(s, moves; count = 4, executor = SerialEx())
@@ -221,7 +221,7 @@ end
     nruns = 8
     dβFs = Float64[]
     for run in 1:nruns
-        s = System(HarmonicTrap(1.0), U; N, M, β = β0, L = 20.0, dim = d, action = Chin(; α), seed = 700 + run, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), U; N, M, β = β0, cell = Box(Periodic(20.0); dim = d), action = Chin(; α), seed = 700 + run, initial_extent = 2.0)
         r = Replicas(s, moves(); count = 64, executor = SerialEx())
         res = anneal!(r, schedule; steps_per_stage = 250, thermalise_initial = 800, executor)
         @test check_invariants(r)
@@ -235,7 +235,7 @@ end
 
 @testset "Zero-step anneal! stage weight matches log_weight oracle (GrandCanonical, worms, per-τ tables)" begin
     # Grand-canonical Z-sector and mixed Z/G-sector (open worm + Z-sector projection)
-    sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.8, L = 16.0, dim = 2, ensemble = GrandCanonical(0.7; capacity = 6), seed = 801)
+    sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.8, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.7; capacity = 6), seed = 801)
     wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.6), AdvanceRecede(2), Swap(3))
     thermalise!(sgc, wm; steps = 200)
     to_sector!(sgc, wm, Sector.Z)
@@ -269,7 +269,7 @@ end
 
     # Per-τ ContactInteraction table
     U_c = ContactInteraction(1.0; rmax = 2.4, ngrid = 8)
-    sc = System(HarmonicTrap(1.0), U_c; N = 2, M = 6, β = 0.8, L = 16.0, dim = 2, seed = 802, initial_extent = 1.5)
+    sc = System(HarmonicTrap(1.0), U_c; N = 2, M = 6, β = 0.8, cell = Box(Periodic(16.0); dim = 2), seed = 802, initial_extent = 1.5)
     exact_c = log_weight(sc; τ = τ_new, U = U_c) - log_weight(sc)
     rc = Replicas(sc, (Displace(1.0), Reshape(3)); count = 1, executor = SerialEx())
     res_c = anneal!(rc, [0.8, 1.2]; steps_per_stage = 0, thermalise_initial = 0, executor = SerialEx(), interaction = U_c)
@@ -277,7 +277,7 @@ end
 
     # Per-τ PairPotentialInteraction table
     U_p = PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.6, ngrid = 8, nangle = 4, nsquare = 4)
-    sp = System(NoPotential(), U_p; N = 2, M = 6, β = 0.8, L = 10.0, dim = 3, seed = 803, initial_extent = 2.0)
+    sp = System(NoPotential(), U_p; N = 2, M = 6, β = 0.8, cell = Box(Periodic(10.0); dim = 3), seed = 803, initial_extent = 2.0)
     exact_p = log_weight(sp; τ = τ_new, U = U_p) - log_weight(sp)
     rp = Replicas(sp, (Displace(1.0), Reshape(3)); count = 1, executor = SerialEx())
     res_p = anneal!(rp, [0.8, 1.2]; steps_per_stage = 0, thermalise_initial = 0, executor = SerialEx(), interaction = U_p)
@@ -308,7 +308,7 @@ end
     for run in 1:nruns
         s = System(
             HarmonicTrap(1.0);
-            N = 2, M, β = β0, L = 16.0, dim = d, ensemble = GrandCanonical(μ; capacity = cap), seed = 820 + run,
+            N = 2, M, β = β0, cell = Box(Periodic(16.0); dim = d), ensemble = GrandCanonical(μ; capacity = cap), seed = 820 + run,
         )
         r = Replicas(s, worm_moves(s); count = 48, executor = ex)
         res = anneal!(r, schedule; steps_per_stage = 220, thermalise_initial = 700, executor = ex)
@@ -323,7 +323,7 @@ end
     @info "PA GrandCanonical Δ(βΩ)" exact_dβΩ mean_dβΩ se_dβΩ
     @test abs(mean_dβΩ - exact_dβΩ) < 4 * max(se_dβΩ, 1.0e-3)
 
-    sf = System(HarmonicTrap(1.0); N = 2, M, β = βf, L = 16.0, dim = d, ensemble = GrandCanonical(μ; capacity = cap), seed = 1)
+    sf = System(HarmonicTrap(1.0); N = 2, M, β = βf, cell = Box(Periodic(16.0); dim = d), ensemble = GrandCanonical(μ; capacity = cap), seed = 1)
     obs = (E = ThermodynamicEnergy(sf), N = ParticleNumber(sf))
     measure!(last_r, obs; steps = 2_000, every = 10, executor = ex)
     eE, eN = estimate(obs.E), estimate(obs.N)
@@ -332,7 +332,7 @@ end
     @test agrees(eN, mom_f.N)
 
     # SerialEx and ThreadedEx bit-identical agreement in GrandCanonical
-    sg = System(HarmonicTrap(1.0); N = 2, M, β = β0, L = 16.0, dim = d, ensemble = GrandCanonical(μ; capacity = cap), seed = 830)
+    sg = System(HarmonicTrap(1.0); N = 2, M, β = β0, cell = Box(Periodic(16.0); dim = d), ensemble = GrandCanonical(μ; capacity = cap), seed = 830)
     rs = Replicas(sg, worm_moves(sg); count = 4, executor = SerialEx())
     rt = Replicas(sg, worm_moves(sg); count = 4, executor = ThreadedEx())
     res_s = anneal!(rs, [0.5, 0.8, 1.1]; steps_per_stage = 10, thermalise_initial = 40, executor = SerialEx())
@@ -358,7 +358,7 @@ end
     ex = KernelEx(HostLoop())
     local last_r
     for run in 1:nruns
-        s = System(HarmonicTrap(1.0), U_spec; N = 2, M, β = β0, L = 16.0, dim = d, seed = 850 + run, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), U_spec; N = 2, M, β = β0, cell = Box(Periodic(16.0); dim = d), seed = 850 + run, initial_extent = 2.0)
         moves = (Displace(1.0), Reshape(4), Permute(4))
         r = Replicas(s, moves; count = 32, executor = ex)
         res = anneal!(r, schedule; steps_per_stage = 120, thermalise_initial = 300, executor = ex, interaction = U_spec)
@@ -372,7 +372,7 @@ end
     @info "PA 2D ContactInteraction Δ(βF)" exact_dβF mean_dβF se_dβF
     @test abs(mean_dβF - exact_dβF) < max(4 * se_dβF, 0.03)
 
-    sf = System(HarmonicTrap(1.0), U_spec; N = 2, M, β = βf, L = 16.0, dim = d, seed = 1)
+    sf = System(HarmonicTrap(1.0), U_spec; N = 2, M, β = βf, cell = Box(Periodic(16.0); dim = d), seed = 1)
     obs = (E = ThermodynamicEnergy(sf),)
     measure!(last_r, obs; steps = 800, every = 10, executor = ex)
     e = estimate(obs.E)
@@ -392,7 +392,7 @@ end
     dβFs = Float64[]
     local last_r
     for run in 1:nruns
-        s = System(HarmonicTrap(1.0); N = 2, M, β = β0, L = 20.0, dim = d, seed = 870 + run, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0); N = 2, M, β = β0, cell = Box(Periodic(20.0); dim = d), seed = 870 + run, initial_extent = 2.0)
         moves = (Displace(1.0), Reshape(4), Permute(4))
         r = Replicas(s, moves; count = 32, executor = ex)
         res = anneal!(r, schedule; steps_per_stage = 15, thermalise_initial = 35, executor = ex)
@@ -408,7 +408,7 @@ end
     @test se_dβF < 0.5
     @test abs(mean_dβF - exact_dβF) < 4 * max(se_dβF, 1.0e-3)
 
-    sf = System(HarmonicTrap(1.0); N = 2, M, β = βf, L = 20.0, dim = d, seed = 1)
+    sf = System(HarmonicTrap(1.0); N = 2, M, β = βf, cell = Box(Periodic(20.0); dim = d), seed = 1)
     obs = (E = ThermodynamicEnergy(sf),)
     measure!(last_r, obs; steps = 120, every = 2, executor = ex)
     e = estimate(obs.E)
@@ -417,7 +417,7 @@ end
 
     # CheckerboardEx + per-τ ContactInteraction (and verify equilibration updates configurations)
     U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 8)
-    sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, L = 10.0, dim = 2, seed = 880)
+    sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 880)
     rc = Replicas(sc, (Displace(0.5), Reshape(3)); count = 4, executor = CheckerboardEx(HostLoop()))
     r0 = copy(positions(rc[1]))
     res_c = anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 4, thermalise_initial = 0, executor = CheckerboardEx(HostLoop()), interaction = U_c)

@@ -6,8 +6,8 @@ using PathIntegralMonteCarlo: HostLoop, check_invariants, pair_action, prepare_i
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 @testset "Boundary checks" begin
-    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
-    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, L = 16.0, seed = 2)
+    s1 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
+    s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), seed = 2)
     m = canonical_moves(s1)
 
     @test_throws ArgumentError Tempering([s1], m)
@@ -15,19 +15,19 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     @test_throws ArgumentError Tempering([s1, s1], m)
     @test_throws ArgumentError Tempering([s1, s2], ())
 
-    s_dim = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 1, seed = 3)
-    s_M = System(HarmonicTrap(1.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 4)
-    s_L = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 12.0, seed = 5)
-    s_λ = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, λ = 1.0, seed = 6)
-    s_N = System(HarmonicTrap(1.0); N = 3, M = 8, β = 1.0, L = 16.0, seed = 7)
+    s_dim = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 1), seed = 3)
+    s_M = System(HarmonicTrap(1.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 4)
+    s_L = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 5)
+    s_λ = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), λ = 1.0, seed = 6)
+    s_N = System(HarmonicTrap(1.0); N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 7)
     @test_throws ArgumentError Tempering([s1, s_dim], m)
     @test_throws ArgumentError Tempering([s1, s_M], m)
     @test_throws ArgumentError Tempering([s1, s_L], m)
     @test_throws ArgumentError Tempering([s1, s_λ], m)
     @test_throws ArgumentError Tempering([s1, s_N], m)
 
-    g1 = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(0.5; capacity = 8), seed = 8)
-    g2 = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(1.0; capacity = 10), seed = 9)
+    g1 = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.5; capacity = 8), seed = 8)
+    g2 = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(1.0; capacity = 10), seed = 9)
     @test_throws ArgumentError Tempering([g1, g2], worm_moves(g1))
 
     t = Tempering([s1, s2], m)
@@ -60,7 +60,7 @@ end
     function run_beta_ladder(executor)
         βs = [0.6, 0.9, 1.3, 1.8]
         systems = [
-            System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β, L = 16.0, seed = 10 + i, initial_extent = 2.0)
+            System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed = 10 + i, initial_extent = 2.0)
                 for (i, β) in enumerate(βs)
         ]
         moves = [canonical_moves(s) for s in systems]
@@ -86,7 +86,7 @@ end
     function run_mu_ladder(executor)
         μs = [0.2, 0.8, 1.4, 2.0]
         systems = [
-            System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 12), seed = 20 + i)
+            System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 12), seed = 20 + i)
                 for (i, μ) in enumerate(μs)
         ]
         moves = [worm_moves(s) for s in systems]
@@ -113,7 +113,7 @@ end
 # A swap between an open and a closed worm is the one where the worm constants of the two rungs do not cancel (their
 # sector weights, largest gaps and time steps differ here): the log ratio against the four weights of `log_weight`.
 @testset "Swap of an open and a closed worm against log_weight" begin
-    rung(μ, β, seed) = System(HarmonicTrap(1.0); N = 2, M = 8, β, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 8), seed)
+    rung(μ, β, seed) = System(HarmonicTrap(1.0); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 8), seed)
     worm(slices, w) = (Displace(1.0), Reshape(4), OpenClose(slices; sector_weight = w), AdvanceRecede(3), Swap(4))
     sa, sb = rung(0.5, 1.0, 1), rung(1.2, 1.3, 2)
     ma, mb = worm(6, 0.3), worm(5, 0.7)
@@ -132,7 +132,7 @@ end
     systems_ti = [
         System(
             HarmonicTrap(1.0), HarmonicInteraction(1.0);
-            N = 2, M = 6, β, L = 16.0, action = TakahashiImada(), seed = 30 + i, initial_extent = 2.0,
+            N = 2, M = 6, β, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 30 + i, initial_extent = 2.0,
         )
             for (i, β) in enumerate([0.6, 1.0, 1.5])
     ]
@@ -149,7 +149,7 @@ end
     systems_gc = [
         System(
             HarmonicTrap(1.0);
-            N = 2, M = 6, β = 1.0, L = 16.0, action = TakahashiImada(),
+            N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(),
             ensemble = GrandCanonical(μ; capacity = 10), seed = 40 + i,
         )
             for (i, μ) in enumerate([0.3, 0.9, 1.5])
@@ -165,7 +165,7 @@ end
 
     # Varying trap stiffness k with Takahashi-Imada.
     systems_k = [
-        System(HarmonicTrap(k); N = 2, M = 6, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 50 + i)
+        System(HarmonicTrap(k); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 50 + i)
             for (i, k) in enumerate([0.5, 1.0, 2.0])
     ]
     t_k = Tempering(systems_k, [canonical_moves(s) for s in systems_k])
@@ -180,7 +180,7 @@ end
 # step 23 and keeps, in its slices, the rounding of the pair forces of the particles that left, which only the terms
 # that passed through the slices bound. With one particle on both rungs of a μ ladder, every swap is accepted.
 @testset "A swap moves the force-cache tolerance with the forces" begin
-    gc(μ, N, seed) = System(NoPotential(), HarmonicInteraction(1.0); N, M = 8, β = 1.0, L = 10.0, λ = 0.5, action = TakahashiImada(), ensemble = GrandCanonical(μ; capacity = 4), seed)
+    gc(μ, N, seed) = System(NoPotential(), HarmonicInteraction(1.0); N, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 2), λ = 0.5, action = TakahashiImada(), ensemble = GrandCanonical(μ; capacity = 4), seed)
     a, b = gc(0.0, 2, 33), gc(0.5, 1, 34)
     thermalise!(a, (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3)); steps = 23)
     @test nparticles(a) == nparticles(b) == 1
@@ -197,7 +197,7 @@ end
     β, M, dim, cap = 1.0, 8, 2, 14
     μs = [0.2, 0.8, 1.4, 2.0]
     systems = [
-        System(HarmonicTrap(1.0); N = 2, M, β, L = 16.0, dim, ensemble = GrandCanonical(μ; capacity = cap), seed = 100 + i)
+        System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(16.0); dim), ensemble = GrandCanonical(μ; capacity = cap), seed = 100 + i)
             for (i, μ) in enumerate(μs)
     ]
     moves = [worm_moves(s) for s in systems]
@@ -230,7 +230,7 @@ end
     M, dim, κ = 8, 2, 1.0
     βs = [0.5, 0.8, 1.2, 1.8]
     systems = [
-        System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed = 200 + i, initial_extent = 2.0)
+        System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim), seed = 200 + i, initial_extent = 2.0)
             for (i, β) in enumerate(βs)
     ]
     moves = [canonical_moves(s) for s in systems]
@@ -252,7 +252,7 @@ end
     β, M, dim = 1.0, 8, 2
     κs = [0.0, 1.0, 2.5]
     systems = [
-        System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed = 300 + i, initial_extent = 2.0)
+        System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim), seed = 300 + i, initial_extent = 2.0)
             for (i, κ) in enumerate(κs)
     ]
     moves = [canonical_moves(s) for s in systems]
@@ -287,7 +287,7 @@ end
     scales = [0.0, 0.25, 0.5, 0.75, 1.0]
     base = HarmonicInteraction(κ_max)
     systems = [
-        System(HarmonicTrap(1.0), ScaledInteraction(base, α); N = 2, M, β, L = 16.0, dim, seed = 400 + i, initial_extent = 2.0)
+        System(HarmonicTrap(1.0), ScaledInteraction(base, α); N = 2, M, β, cell = Box(Periodic(16.0); dim), seed = 400 + i, initial_extent = 2.0)
             for (i, α) in enumerate(scales)
     ]
     moves = [canonical_moves(s) for s in systems]
@@ -314,7 +314,7 @@ end
         systems = [
             System(
                 HarmonicTrap(1.0), ScaledInteraction(base, α);
-                N = 2, M, β, L = 16.0, dim, action = TakahashiImada(), seed = 500 + i, initial_extent = 2.0,
+                N = 2, M, β, cell = Box(Periodic(16.0); dim), action = TakahashiImada(), seed = 500 + i, initial_extent = 2.0,
             )
                 for (i, α) in enumerate(scales)
         ]
@@ -343,7 +343,7 @@ end
     U_prep = prepare_interaction(ContactInteraction(1.0; rmax = 3.0, ngrid = 32), dim, τ, λ)
     scales = [0.0, 0.5, 1.0]
     systems = [
-        System(HarmonicTrap(1.0), ScaledInteraction(U_prep, α); N = 2, M, β, L = 16.0, dim, λ, seed = 600 + i, initial_extent = 2.0)
+        System(HarmonicTrap(1.0), ScaledInteraction(U_prep, α); N = 2, M, β, cell = Box(Periodic(16.0); dim), λ, seed = 600 + i, initial_extent = 2.0)
             for (i, α) in enumerate(scales)
     ]
     t = Tempering(systems, [canonical_moves(s) for s in systems])
@@ -365,7 +365,7 @@ end
     angles = lattice_angles(1)
     depths = [0.0, 2.0, 4.0]
     systems = [
-        System(OpticalLattice(depth, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M, β, L = 8.0, dim, seed = 700 + i)
+        System(OpticalLattice(depth, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M, β, cell = Box(Periodic(8.0); dim), seed = 700 + i)
             for (i, depth) in enumerate(depths)
     ]
     t = Tempering(systems, [canonical_moves(s) for s in systems])
@@ -385,7 +385,7 @@ end
     systems = [
         System(
             HarmonicTrap(1.0), HarmonicInteraction(κ);
-            N = 2, M, β, L = 16.0, dim, action = Chin(; α), seed = 810 + i, initial_extent = 2.0,
+            N = 2, M, β, cell = Box(Periodic(16.0); dim), action = Chin(; α), seed = 810 + i, initial_extent = 2.0,
         )
             for (i, β) in enumerate(βs)
     ]
@@ -411,7 +411,7 @@ end
     systems = [
         System(
             NoPotential(), ScaledInteraction(base, α);
-            N = 0, M, β, L, dim, λ, ensemble = GrandCanonical(μ; capacity = 1), seed = 900 + i,
+            N = 0, M, β, cell = Box(Periodic(L); dim), λ, ensemble = GrandCanonical(μ; capacity = 1), seed = 900 + i,
         )
             for (i, α) in enumerate(scales)
     ]
@@ -437,7 +437,7 @@ end
     ex = KernelEx(HostLoop())
     # Adaptive canonical β ladder
     M, dim, κ = 8, 2, 1.0
-    build_β(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
+    build_β(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim), seed, initial_extent = 2.0)
     moves = canonical_moves(build_β(1.0, Int128(1)))
     t = Tempering(build_β, moves, [0.6, 0.75, 1.3]; seed = 950)
     thermalise!(t; steps = 2_000, swap_every = 20, executor = ex, adapt = 2)
@@ -456,7 +456,7 @@ end
     β, cap = 1.0, 12
     μs = [0.2, 0.9, 1.6]
     systems_gc = [
-        System(HarmonicTrap(1.0); N = 2, M, β, L = 16.0, dim, ensemble = GrandCanonical(μ; capacity = cap), seed = 960 + i)
+        System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(16.0); dim), ensemble = GrandCanonical(μ; capacity = cap), seed = 960 + i)
             for (i, μ) in enumerate(μs)
     ]
     t_gc = Tempering(systems_gc, [worm_moves(s) for s in systems_gc])
@@ -477,7 +477,7 @@ end
     @test round_trips(t_gc) > 0
 
     # `Wind` move on `KernelEx(HostLoop())` tempering ladder
-    s_w = [System(NoPotential(), LiebLinigerInteraction(10.0); N = 3, M = 8, β, L = 4.0, dim = 1, seed = 965 + i) for (i, β) in enumerate((0.8, 1.2))]
+    s_w = [System(NoPotential(), LiebLinigerInteraction(10.0); N = 3, M = 8, β, cell = Box(Periodic(4.0); dim = 1), seed = 965 + i) for (i, β) in enumerate((0.8, 1.2))]
     t_w = Tempering(s_w, (Displace(0.5), Reshape(3), Wind()))
     thermalise!(t_w; steps = 200, swap_every = 10, executor = ex)
     @test all(i -> check_invariants(t_w[i]), eachindex(t_w))
@@ -487,7 +487,7 @@ end
 @testset "Tempering and adaptive Tempering on CheckerboardEx(HostLoop()): exact finite-M" begin
     M, dim = 8, 2
     ex = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 3)
-    build_cb(β, seed) = System(HarmonicTrap(1.0); N = 2, M, β, L = 20.0, dim, seed, initial_extent = 2.0)
+    build_cb(β, seed) = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(20.0); dim), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     t = Tempering(build_cb, moves, [0.6, 0.75, 1.3]; seed = 970)
     thermalise!(t; steps = 160, swap_every = 4, executor = ex, adapt = 2)
@@ -507,7 +507,7 @@ end
     βs = [0.6, 1.0, 1.5]
     make_c() = begin
         ss = [
-            System(HarmonicTrap(1.0), U_c; N = 2, M = 6, β, L = 8.0, dim = 2, seed = 980 + i, initial_extent = 1.5)
+            System(HarmonicTrap(1.0), U_c; N = 2, M = 6, β, cell = Box(Periodic(8.0); dim = 2), seed = 980 + i, initial_extent = 1.5)
                 for (i, β) in enumerate(βs)
         ]
         Tempering(ss, (Displace(0.5), Reshape(3)))
@@ -537,8 +537,8 @@ end
     U_gauss = PrimitivePairInteraction(TabulatedPairPotential(rs, 12.0 .* exp.(-2.0 .* rs .^ 2)); rmax = 1.5, cutoff = CutoffMode.ShiftedForce)
     make_sc() = Tempering(
         [
-            System(HarmonicTrap(0.5), ScaledInteraction(U_gauss, 0.1); N = 4, M = 6, β = 1.0, L = 6.2, dim = 2, seed = 985, initial_extent = 0.05),
-            System(HarmonicTrap(0.5), ScaledInteraction(U_gauss, 1.0); N = 4, M = 6, β = 1.0, L = 6.2, dim = 2, seed = 986, initial_extent = 2.5),
+            System(HarmonicTrap(0.5), ScaledInteraction(U_gauss, 0.1); N = 4, M = 6, β = 1.0, cell = Box(Periodic(6.2); dim = 2), seed = 985, initial_extent = 0.05),
+            System(HarmonicTrap(0.5), ScaledInteraction(U_gauss, 1.0); N = 4, M = 6, β = 1.0, cell = Box(Periodic(6.2); dim = 2), seed = 986, initial_extent = 2.5),
         ],
         (Displace(0.5), Reshape(3)),
     )
@@ -600,8 +600,8 @@ end
     # 1. PrimitivePairInteraction (Aziz): β ladder (linear-in-τ), cached and uncached, closed and open worm.
     for cache_pairs in (true, false)
         U_aziz = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
-        sa = System(NoPotential(), U_aziz; N = 4, M = 6, β = 0.4, L = 8.0, dim = 3, λ = 6.0596, seed = 1001, cache_pairs)
-        sb = System(NoPotential(), U_aziz; N = 4, M = 6, β = 0.6, L = 8.0, dim = 3, λ = 6.0596, seed = 1002, cache_pairs)
+        sa = System(NoPotential(), U_aziz; N = 4, M = 6, β = 0.4, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, seed = 1001, cache_pairs)
+        sb = System(NoPotential(), U_aziz; N = 4, M = 6, β = 0.6, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, seed = 1002, cache_pairs)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 40)
         thermalise!(sb, mb; steps = 40)
@@ -610,8 +610,8 @@ end
     end
     let
         U_aziz = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
-        sa = System(NoPotential(), U_aziz; N = 3, M = 6, β = 0.4, L = 8.0, dim = 3, λ = 6.0596, ensemble = GrandCanonical(0.2; capacity = 6), seed = 1003, cache_pairs = false)
-        sb = System(NoPotential(), U_aziz; N = 3, M = 6, β = 0.6, L = 8.0, dim = 3, λ = 6.0596, ensemble = GrandCanonical(0.5; capacity = 6), seed = 1004, cache_pairs = false)
+        sa = System(NoPotential(), U_aziz; N = 3, M = 6, β = 0.4, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, ensemble = GrandCanonical(0.2; capacity = 6), seed = 1003, cache_pairs = false)
+        sb = System(NoPotential(), U_aziz; N = 3, M = 6, β = 0.6, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, ensemble = GrandCanonical(0.5; capacity = 6), seed = 1004, cache_pairs = false)
         ma = (Displace(0.5), OpenClose(3; sector_weight = 0.4))
         mb = (Displace(0.5), OpenClose(3; sector_weight = 0.6))
         thermalise!(sa, ma; steps = 40)
@@ -630,8 +630,8 @@ end
             (false, 1, CellPath.Auto),
         )
         U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-        sa = System(NoPotential(), U_c; N = 24, M = 6, β = 0.8, L = 16.0, dim = 2, seed = 1011, cache_pairs, cell_slots, cell_path)
-        sb = System(NoPotential(), U_c; N = 24, M = 6, β = 1.2, L = 16.0, dim = 2, seed = 1012, cache_pairs, cell_slots, cell_path)
+        sa = System(NoPotential(), U_c; N = 24, M = 6, β = 0.8, cell = Box(Periodic(16.0); dim = 2), seed = 1011, cache_pairs, cell_slots, cell_path)
+        sb = System(NoPotential(), U_c; N = 24, M = 6, β = 1.2, cell = Box(Periodic(16.0); dim = 2), seed = 1012, cache_pairs, cell_slots, cell_path)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 30)
         thermalise!(sb, mb; steps = 30)
@@ -641,8 +641,8 @@ end
     # 3. Potential-depth ladders: OpticalLattice and HarmonicTrap (Primitive, TakahashiImada, Chin).
     angles = lattice_angles(1)
     for act in (Primitive(), TakahashiImada(), Chin(; α = 0.3))
-        sa = System(OpticalLattice(2.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, L = 8.0, dim = 2, action = act, seed = 1021)
-        sb = System(OpticalLattice(5.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, L = 8.0, dim = 2, action = act, seed = 1022)
+        sa = System(OpticalLattice(2.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = act, seed = 1021)
+        sb = System(OpticalLattice(5.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = act, seed = 1022)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 40)
         thermalise!(sb, mb; steps = 40)
@@ -651,8 +651,8 @@ end
     let
         # TakahashiImada with NoPotential + ScaledInteraction (O(M) force scaling).
         base = HarmonicInteraction(1.0)
-        sa = System(NoPotential(), ScaledInteraction(base, 0.5); N = 3, M = 6, β = 1.0, L = 8.0, dim = 2, action = TakahashiImada(), seed = 1025)
-        sb = System(NoPotential(), ScaledInteraction(base, 1.0); N = 3, M = 6, β = 1.4, L = 8.0, dim = 2, action = TakahashiImada(), seed = 1026)
+        sa = System(NoPotential(), ScaledInteraction(base, 0.5); N = 3, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = TakahashiImada(), seed = 1025)
+        sb = System(NoPotential(), ScaledInteraction(base, 1.0); N = 3, M = 6, β = 1.4, cell = Box(Periodic(8.0); dim = 2), action = TakahashiImada(), seed = 1026)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 40)
         thermalise!(sb, mb; steps = 40)
@@ -660,8 +660,8 @@ end
     end
     let
         # Chin(α = 0.0) vs Chin(α = 0.5) on a β + depth ladder (exercises force_weight == 0 on odd slices of sa).
-        sa = System(HarmonicTrap(1.0), HarmonicInteraction(0.6); N = 3, M = 6, β = 1.0, L = 16.0, dim = 2, action = Chin(; α = 0.0), seed = 1027, initial_extent = 2.0)
-        sb = System(HarmonicTrap(2.0), HarmonicInteraction(0.6); N = 3, M = 6, β = 1.2, L = 16.0, dim = 2, action = Chin(; α = 0.5), seed = 1028, initial_extent = 2.0)
+        sa = System(HarmonicTrap(1.0), HarmonicInteraction(0.6); N = 3, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.0), seed = 1027, initial_extent = 2.0)
+        sb = System(HarmonicTrap(2.0), HarmonicInteraction(0.6); N = 3, M = 6, β = 1.2, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.5), seed = 1028, initial_extent = 2.0)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 40)
         thermalise!(sb, mb; steps = 40)
@@ -670,16 +670,16 @@ end
 
     # 4. EwaldCoulomb: β + coupling ladder (cached & uncached) and Chin open worm.
     for cache_pairs in (true, false)
-        sa = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 4, M = 6, β = 0.8, L = 6.0, dim = 3, seed = 1031, cache_pairs)
-        sb = System(NoPotential(), EwaldCoulombInteraction(1.5; tol = 1.0e-5); N = 4, M = 6, β = 1.2, L = 6.0, dim = 3, seed = 1032, cache_pairs)
+        sa = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 4, M = 6, β = 0.8, cell = Box(Periodic(6.0); dim = 3), seed = 1031, cache_pairs)
+        sb = System(NoPotential(), EwaldCoulombInteraction(1.5; tol = 1.0e-5); N = 4, M = 6, β = 1.2, cell = Box(Periodic(6.0); dim = 3), seed = 1032, cache_pairs)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 30)
         thermalise!(sb, mb; steps = 30)
         check_pair_exact(sa, ma, sb, mb)
     end
     let
-        sa = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 6, β = 0.8, L = 6.0, dim = 3, action = Chin(; α = 0.3), ensemble = GrandCanonical(0.2; capacity = 6), seed = 1033, cache_pairs = false)
-        sb = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 6, β = 1.2, L = 6.0, dim = 3, action = Chin(; α = 0.3), ensemble = GrandCanonical(0.5; capacity = 6), seed = 1034, cache_pairs = false)
+        sa = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 6, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.3), ensemble = GrandCanonical(0.2; capacity = 6), seed = 1033, cache_pairs = false)
+        sb = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-5); N = 3, M = 6, β = 1.2, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.3), ensemble = GrandCanonical(0.5; capacity = 6), seed = 1034, cache_pairs = false)
         ma = (Displace(0.5), OpenClose(3; sector_weight = 0.4))
         mb = (Displace(0.5), OpenClose(3; sector_weight = 0.7))
         thermalise!(sa, ma; steps = 40)
@@ -691,8 +691,8 @@ end
     let
         # EwaldDipolar with mismatched rcore (0.2 vs 0.4) and a pair placed inside (0.2, 0.4):
         # must reject with -Inf rather than falsely scaling across different hard-core radii.
-        sa = System(NoPotential(), EwaldDipolarInteraction(0.4; rcore = 0.2, tol = 1.0e-5); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1035, initial_extent = 0.115)
-        sb = System(NoPotential(), EwaldDipolarInteraction(0.4; rcore = 0.4, tol = 1.0e-5); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1036, initial_extent = 1.0)
+        sa = System(NoPotential(), EwaldDipolarInteraction(0.4; rcore = 0.2, tol = 1.0e-5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1035, initial_extent = 0.115)
+        sb = System(NoPotential(), EwaldDipolarInteraction(0.4; rcore = 0.4, tol = 1.0e-5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1036, initial_extent = 1.0)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         @test log_weight_ratio(sa, ma, sb, mb) == -Inf
         @test log_weight_difference(sa, ma, sb, mb) == -Inf
@@ -703,8 +703,8 @@ end
     let
         U_a = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-5), HarmonicInteraction(0.2))
         U_b = InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-5), HarmonicInteraction(0.8))
-        sa = System(NoPotential(), U_a; N = 4, M = 6, β = 1.0, L = 6.0, dim = 3, seed = 1041, cache_pairs = false)
-        sb = System(NoPotential(), U_b; N = 4, M = 6, β = 1.0, L = 6.0, dim = 3, seed = 1042, cache_pairs = false)
+        sa = System(NoPotential(), U_a; N = 4, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1041, cache_pairs = false)
+        sb = System(NoPotential(), U_b; N = 4, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1042, cache_pairs = false)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 30)
         thermalise!(sb, mb; steps = 30)
@@ -713,8 +713,8 @@ end
     let
         U_free = InteractionSum(ScaledInteraction(HardRodInteraction(0.8), 0.0), HarmonicInteraction(0.2))
         U_core = InteractionSum(ScaledInteraction(HardRodInteraction(0.8), 1.0), HarmonicInteraction(0.5))
-        sa = System(NoPotential(), U_free; N = 4, M = 6, β = 1.0, L = 6.0, dim = 1, seed = 1045)
-        sb = System(NoPotential(), U_core; N = 4, M = 6, β = 1.0, L = 6.0, dim = 1, seed = 1046)
+        sa = System(NoPotential(), U_free; N = 4, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed = 1045)
+        sb = System(NoPotential(), U_core; N = 4, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed = 1046)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 40)
         thermalise!(sb, mb; steps = 40)

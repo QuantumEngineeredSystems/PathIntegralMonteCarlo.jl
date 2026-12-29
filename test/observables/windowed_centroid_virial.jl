@@ -8,21 +8,21 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "calibration.jl"))
 
 @testset "Boundary checks for window" begin
-    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1)
+    s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws ArgumentError CentroidVirialEnergy(s; window = -1)
     @test_throws ArgumentError CentroidVirialEnergy(s; window = 9)
     e = CentroidVirialEnergy(s; window = 4)
     @test sample_count(e) == 0
-    s_small = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, L = 16.0, seed = 1)
+    s_small = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws ArgumentError measure!(s_small, canonical_moves(s_small), (e,); steps = 10)
 end
 
 @testset "window = 1 matches ThermodynamicEnergy when single-link images are negligible" begin
     for (label, s) in (
-            ("Primitive trap+pair", System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 12, β = 2.0, L = 20.0, dim = 2, λ = 0.5, seed = 11)),
-            ("TI coupled pair", System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 2.0, L = 20.0, dim = 2, λ = 0.5, action = TakahashiImada(), seed = 12)),
-            ("Contact 2D", System(NoPotential(), ContactInteraction(2.0; rmax = 3.5); N = 4, M = 12, β = 1.0, L = 8.0, dim = 2, λ = 0.5, seed = 13)),
-            ("Free 3D winding", System(NoPotential(); N = 4, M = 12, β = 2.0, L = 6.0, dim = 3, λ = 0.5, seed = 14)),
+            ("Primitive trap+pair", System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 12, β = 2.0, cell = Box(Periodic(20.0); dim = 2), λ = 0.5, seed = 11)),
+            ("TI coupled pair", System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 2.0, cell = Box(Periodic(20.0); dim = 2), λ = 0.5, action = TakahashiImada(), seed = 12)),
+            ("Contact 2D", System(NoPotential(), ContactInteraction(2.0; rmax = 3.5); N = 4, M = 12, β = 1.0, cell = Box(Periodic(8.0); dim = 2), λ = 0.5, seed = 13)),
+            ("Free 3D winding", System(NoPotential(); N = 4, M = 12, β = 2.0, cell = Box(Periodic(6.0); dim = 3), λ = 0.5, seed = 14)),
         )
         moves = worm_moves(s)
         thermalise!(s, moves; steps = 5_000)
@@ -35,7 +35,7 @@ end
 end
 
 @testset "Primitive interacting bosons in a trap: W = 1, 4, M = 12" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 12, β = 2.0, L = 20.0, dim = 2, λ = 0.5, seed = 21)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 12, β = 2.0, cell = Box(Periodic(20.0); dim = 2), λ = 0.5, seed = 21)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 15_000)
     obs = (CentroidVirialEnergy(s; window = 1), CentroidVirialEnergy(s; window = 4), CentroidVirialEnergy(s; window = 12))
@@ -47,7 +47,7 @@ end
 end
 
 @testset "Takahashi-Imada coupled pair forces: W = 1, 3, M = 8" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 2.0, L = 20.0, dim = 2, λ = 0.5, action = TakahashiImada(), seed = 22)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 2.0, cell = Box(Periodic(20.0); dim = 2), λ = 0.5, action = TakahashiImada(), seed = 22)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 15_000)
     obs = (CentroidVirialEnergy(s; window = 1), CentroidVirialEnergy(s; window = 3), CentroidVirialEnergy(s; window = 8))
@@ -60,7 +60,7 @@ end
 
 @testset "Chin coupled pair forces: W = 1, 3, M = 6, α = $α" for α in (0.0, 0.3)
     β, M, κ = 3.0, 6, 1.5
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 40.0, dim = 2, action = Chin(; α), seed = 23, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(40.0); dim = 2), action = Chin(; α), seed = 23, initial_extent = 2.0)
     moves = canonical_moves(s)
     thermalise!(s, moves; steps = 30_000)
     obs = (CentroidVirialEnergy(s; window = 1), CentroidVirialEnergy(s; window = 3), CentroidVirialEnergy(s; window = M))
@@ -72,7 +72,7 @@ end
 end
 
 @testset "Periodic 3D free bosons with winding: W = 1, 4, M = 12" begin
-    s = System(NoPotential(); N = 4, M = 12, β = 2.0, L = 6.0, dim = 3, λ = 0.5, seed = 23)
+    s = System(NoPotential(); N = 4, M = 12, β = 2.0, cell = Box(Periodic(6.0); dim = 3), λ = 0.5, seed = 23)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 15_000)
     obs = (CentroidVirialEnergy(s; window = 1), CentroidVirialEnergy(s; window = 4), CentroidVirialEnergy(s; window = 12))
@@ -85,7 +85,7 @@ end
 
 @testset "Grand-canonical trap bosons: W = 1, 4, M = 8" begin
     β, M, dim, μ, cap = 1.5, 8, 2, 0.5, 14
-    s = System(HarmonicTrap(1.0); N = 2, M, β, L = 16.0, dim, λ = 0.5, ensemble = GrandCanonical(μ; capacity = cap), seed = 24)
+    s = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(16.0); dim), λ = 0.5, ensemble = GrandCanonical(μ; capacity = cap), seed = 24)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 15_000)
     obs = (CentroidVirialEnergy(s; window = 1), CentroidVirialEnergy(s; window = 4), CentroidVirialEnergy(s; window = 8))
@@ -101,7 +101,7 @@ end
 end
 
 @testset "2D ContactInteraction exact pair propagator: W = 1, 4, M = 12" begin
-    s = System(NoPotential(), ContactInteraction(2.0; rmax = 3.5); N = 4, M = 12, β = 1.0, L = 8.0, dim = 2, λ = 0.5, seed = 25)
+    s = System(NoPotential(), ContactInteraction(2.0; rmax = 3.5); N = 4, M = 12, β = 1.0, cell = Box(Periodic(8.0); dim = 2), λ = 0.5, seed = 25)
     moves = worm_moves(s)
     thermalise!(s, moves; steps = 15_000)
     Et = ThermodynamicEnergy(s)
@@ -115,13 +115,13 @@ end
 end
 
 @testset "Replicas and KernelEx(HostLoop()) agree statistically" begin
-    s1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, L = 16.0, dim = 2, λ = 0.5, seed = 31)
+    s1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed = 31)
     r1 = Replicas(s1, canonical_moves(s1); count = 4)
     o1 = (CentroidVirialEnergy(s1; window = 3),)
     thermalise!(r1; steps = 2_000, executor = KernelEx(PathIntegralMonteCarlo.HostLoop()))
     measure!(r1, o1; steps = 10_000, every = 10, executor = KernelEx(PathIntegralMonteCarlo.HostLoop()))
 
-    s2 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, L = 16.0, dim = 2, λ = 0.5, seed = 32)
+    s2 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed = 32)
     r2 = Replicas(s2, canonical_moves(s2); count = 4)
     o2 = (CentroidVirialEnergy(s2; window = 3),)
     thermalise!(r2; steps = 2_000, executor = ThreadedEx())

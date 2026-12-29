@@ -13,7 +13,7 @@ const U_HC2 = prepare_interaction(
     2, 0.25, 0.5,
 )
 
-make(seed, cell_slots) = System(NoPotential(), U_HC2; dim = 2, N = 30, M = 4, β = 1.0, L = 9.0, seed, cache_pairs = false, cell_slots, cell_path = CellPath.Cells)
+make(seed, cell_slots) = System(NoPotential(), U_HC2; N = 30, M = 4, β = 1.0, cell = Box(Periodic(9.0); dim = 2), seed, cache_pairs = false, cell_slots, cell_path = CellPath.Cells)
 
 # The smallest distance between beads of two worldlines on one slice, on the torus of side L.
 function closest_pair(s, L)

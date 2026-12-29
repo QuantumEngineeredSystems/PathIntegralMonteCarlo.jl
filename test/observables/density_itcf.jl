@@ -45,7 +45,7 @@ function exact_grid_matrix(f_vec, D::Int, nmax::Int, times)
 end
 
 @testset "DensityITCF contract, validation, zero allocations, and state I/O" begin
-    s = System(NoPotential(); N = 3, M = 8, β = 1.0, L = 3.0, dim = 2, seed = 101)
+    s = System(NoPotential(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 101)
     F_shells = DensityITCF(s; nmax = 2)
     F_grid = DensityITCF(s, MomentumGrid(); nmax = 1)
     F_zero = DensityITCF(s; nmax = 0)
@@ -54,15 +54,15 @@ end
     @test_throws ArgumentError distribution(F_shells)
     @test_throws ArgumentError DensityITCF(s; nmax = -1)
     @test_throws ArgumentError DensityITCF(s; nmax = 50) # > largest_nmax(2) = 49
-    s_chin = System(StandingWaves([2.0 => [2π / 3.0, 0.0]]); N = 3, M = 8, β = 1.0, L = 3.0, dim = 2, action = Chin(; α = 0.3), seed = 101)
+    s_chin = System(StandingWaves([2.0 => [2π / 3.0, 0.0]]); N = 3, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 2), action = Chin(; α = 0.3), seed = 101)
     F_chin = DensityITCF(s_chin; nmax = 1)
     PathIntegralMonteCarlo.observe!(F_chin, s_chin)
     @test (@allocated PathIntegralMonteCarlo.observe!(F_chin, s_chin)) == 0
 
     # Mismatched system throws in measure! and observe!
-    s_other_M = System(NoPotential(); N = 3, M = 6, β = 1.0, L = 3.0, dim = 2, seed = 102)
-    s_other_L = System(NoPotential(); N = 3, M = 8, β = 1.0, L = 4.0, dim = 2, seed = 103)
-    s_other_d = System(NoPotential(); N = 3, M = 8, β = 1.0, L = 3.0, dim = 3, seed = 104)
+    s_other_M = System(NoPotential(); N = 3, M = 6, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 102)
+    s_other_L = System(NoPotential(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 103)
+    s_other_d = System(NoPotential(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 3), seed = 104)
     moves = (Displace(0.5), Reshape(3))
     @test_throws ArgumentError measure!(s_other_M, moves, (F_shells,); steps = 10)
     @test_throws ArgumentError measure!(s_other_L, moves, (F_shells,); steps = 10)
@@ -117,7 +117,7 @@ end
     λ = 0.5
     N = 2
     nmax = 1
-    s0 = System(NoPotential(); N, M, β, L, λ, dim = d, seed)
+    s0 = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed)
     moves = (Displace(0.8), Reshape(max(2, M ÷ 2)))
     R = 8
     r = Replicas(s0, moves; count = R)
@@ -153,7 +153,7 @@ end
     ((1, 4, 8, 1.5, 4.0, 2001), (2, 4, 6, 1.5, 4.0, 2002), (3, 4, 6, 1.5, 3.5, 2003))
     λ = 0.5
     nmax = 1
-    s0 = System(NoPotential(); N, M, β, L, λ, dim = d, seed)
+    s0 = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed)
     moves = (Displace(0.8), Reshape(max(2, M ÷ 2)), Permute(max(2, M ÷ 2)))
     R = 8
     r = Replicas(s0, moves; count = R)
@@ -192,7 +192,7 @@ end
     μ = -0.3
     cap = 8
     nmax = 1
-    s0 = System(NoPotential(); N = 2, M, β, L, λ, dim = d, ensemble = GrandCanonical(μ; capacity = cap), seed = 3001)
+    s0 = System(NoPotential(); N = 2, M, β, cell = Box(Periodic(L); dim = d), λ, ensemble = GrandCanonical(μ; capacity = cap), seed = 3001)
     moves = (OpenClose(M - 1; sector_weight = 0.25), AdvanceRecede(2), Swap(2), Reshape(2), Displace(0.8))
     R = 8
     r = Replicas(s0, moves; count = R)
@@ -214,13 +214,13 @@ end
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
     R = 8
 
-    s_host = System(NoPotential(), U; N, M, β, L, λ, dim = d, seed = 4002)
+    s_host = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 4002)
     r_host = Replicas(s_host, (Displace(0.6), Reshape(3), Permute(3)); count = R)
     thermalise!(r_host; steps = 2_000, executor = KernelEx(PathIntegralMonteCarlo.HostLoop()))
     F_host = DensityITCF(s_host; nmax = 1)
     measure!(r_host, (F_host,); steps = 10_000, every = 10, executor = KernelEx(PathIntegralMonteCarlo.HostLoop()))
 
-    s_threaded = System(NoPotential(), U; N, M, β, L, λ, dim = d, seed = 4003)
+    s_threaded = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 4003)
     r_threaded = Replicas(s_threaded, (Displace(0.6), Reshape(3), Permute(3)); count = R)
     thermalise!(r_threaded; steps = 2_000, executor = ThreadedEx())
     F_threaded = DensityITCF(s_threaded; nmax = 1)
@@ -300,7 +300,7 @@ end
     # 1. Exact single-configuration and finite-M MC check at α = 0.8 (interior α where
     # source-derivative shift fails at odd lags and parity swap fails on odd/even slices)
     M, β, α, nmax = 6, 2.0, 0.8, 2
-    s0 = System(V; N = 1, M, β, L, λ, dim = 1, action = Chin(; α), seed = 5001)
+    s0 = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, action = Chin(; α), seed = 5001)
     moves = (Displace(0.8), Reshape(4))
     thermalise!(s0, moves; steps = 2_000)
     F_one = DensityITCF(s0; nmax)
@@ -354,7 +354,7 @@ end
     M2, β2, α2 = 6, 1.5, 0.4
     τ2 = β2 / M2
     Up = PathIntegralMonteCarlo.prepare_interaction(U_tab, 1, τ2, λ, L)
-    s2 = System(NoPotential(), U_tab; N = 2, M = M2, β = β2, L, λ, dim = 1, action = Chin(; α = α2), seed = 5002)
+    s2 = System(NoPotential(), U_tab; N = 2, M = M2, β = β2, cell = Box(Periodic(L); dim = 1), λ, action = Chin(; α = α2), seed = 5002)
     moves2 = (Displace(0.8), Reshape(3), Permute(3))
     thermalise!(s2, moves2; steps = 2_000)
     F2_one = DensityITCF(s2; nmax = 1)

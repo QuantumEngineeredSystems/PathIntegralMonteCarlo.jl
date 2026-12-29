@@ -19,9 +19,9 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
             (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 3, 0.75, 4.0, TakahashiImada()),
             (OpticalLattice(4.0, lattice_angles(1); scale = 0.5), 4, 1.0, 4.0, Chin()),
         )
-        s_h = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
-        s_1 = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
-        s_w = System(V_lat; N = 4, M, β, L, dim = 2, action, seed = 201, cache_pairs = false)
+        s_h = System(V_lat; N = 4, M, β, cell = Box(Periodic(L); dim = 2), action, seed = 201, cache_pairs = false)
+        s_1 = System(V_lat; N = 4, M, β, cell = Box(Periodic(L); dim = 2), action, seed = 201, cache_pairs = false)
+        s_w = System(V_lat; N = 4, M, β, cell = Box(Periodic(L); dim = 2), action, seed = 201, cache_pairs = false)
         m_lat() = (Displace(0.8), Reshape(4), Permute(4))
         r_h = Replicas(s_h, m_lat(); count = 4, executor = host_ex)
         r_1 = Replicas(s_1, m_lat(); count = 4, executor = ka1_ex)

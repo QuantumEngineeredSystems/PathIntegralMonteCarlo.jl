@@ -9,7 +9,7 @@ include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
 @testset "Harmonic trap, $N bosons, $name moves" for (N, name, build, seed) in
     ((3, "canonical", canonical_moves, 31), (4, "worm", worm_moves, 32))
     β, M = 1.5, 12
-    s = System(HarmonicTrap(1.0); N, M, β, L = 200.0, seed)
+    s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(200.0); dim = 2), seed)
     E, Ev, C = sample!(
         s, build(s), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s));
         thermalisation = 50_000, steps = 1_500_000,

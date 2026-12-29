@@ -4,19 +4,19 @@ using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: observe!, check_invariants
 
 trap(; N = 2, action = Primitive(), kwargs...) =
-    System(HarmonicTrap(1.0); N, M = 8, β = 2.0, L = 12.0, seed = 1, initial_extent = 2.0, action, kwargs...)
+    System(HarmonicTrap(1.0); N, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, initial_extent = 2.0, action, kwargs...)
 
 @testset "The action is chosen at construction" begin
     @test trap() isa System{HarmonicTrap, NoInteraction, Primitive}
     @test trap(action = TakahashiImada()) isa System{HarmonicTrap, NoInteraction, TakahashiImada}
     # an exact pair propagator is accepted, and a pair potential that gives its gradient
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    c = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, L = 12.0, seed = 1, initial_extent = 2.0, action = TakahashiImada())
+    c = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, initial_extent = 2.0, action = TakahashiImada())
     @test check_invariants(c)
     @test PathIntegralMonteCarlo.is_exact_propagator(PathIntegralMonteCarlo.prepare_interaction(U, 2, 0.25, 0.5)) && PathIntegralMonteCarlo.is_exact_propagator(NoInteraction())
     @test !PathIntegralMonteCarlo.is_exact_propagator(HarmonicInteraction(1.0))
     @test PathIntegralMonteCarlo.has_gradient(HarmonicInteraction(1.0)) && !PathIntegralMonteCarlo.has_gradient(U)
-    h = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, L = 12.0, seed = 1, action = TakahashiImada())
+    h = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, action = TakahashiImada())
     @test h isa System{HarmonicTrap, HarmonicInteraction, TakahashiImada}
     @test ThermodynamicEnergy(h) isa ThermodynamicEnergy
     # the virial estimator needs the Hessian of the pair potential as well as that of the trap
@@ -42,7 +42,7 @@ PathIntegralMonteCarlo.has_gradient(::UserPairGradient) = true
 PathIntegralMonteCarlo.pair_gradient(U::UserPairGradient, rr) = U.κ
 
 @testset "A user interaction is refused unless it declares an exact pair propagator or its gradient" begin
-    build(U, action; seed = 1) = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 2.0, L = 12.0, seed, initial_extent = 2.0, action)
+    build(U, action; seed = 1) = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed, initial_extent = 2.0, action)
     @test build(UserPair(1.0), Primitive()) isa System
     @test_throws ArgumentError build(UserPair(1.0), TakahashiImada())
     # with the gradient it samples the chain of the shipped pair potential, bit for bit
@@ -102,7 +102,7 @@ PathIntegralMonteCarlo.has_hessian(::UserAnisotropicHessianPair) = true
 PathIntegralMonteCarlo.has_parameter_derivative(::UserParameterPair) = true
 
 @testset "An anisotropic interaction is refused where its vector gradient is needed" begin
-    build(U, action) = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, L = 12.0, dim = 3, seed = 1, initial_extent = 2.0, action)
+    build(U, action) = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 3), seed = 1, initial_extent = 2.0, action)
     s = build(UserAnisotropicPair(1.0), Primitive())
     measure!(s, canonical_moves(s), (); steps = 200)
     @test check_invariants(s)
@@ -150,7 +150,7 @@ PathIntegralMonteCarlo.has_gradient(::GradientBowl) = true
 PathIntegralMonteCarlo.potential_and_gradient!(g::AbstractVector{Float64}, ::GradientBowl, x::AbstractVector{Float64}) = (g .= x; sum(abs2, x) / 2)
 
 @testset "A potential without the derivatives the action needs is refused at construction" begin
-    build(V, action) = System(V; N = 1, M = 8, β = 2.0, L = 12.0, seed = 1, initial_extent = 2.0, action)
+    build(V, action) = System(V; N = 1, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, initial_extent = 2.0, action)
     @test VirialEnergy(build(Bowl(), Primitive())) isa VirialEnergy
     @test_throws ArgumentError build(Bowl(), TakahashiImada())
     s = build(GradientBowl(), TakahashiImada())
@@ -160,7 +160,7 @@ end
 
 @testset "Without a potential the two actions sample the same chain" begin
     chains = map((Primitive(), TakahashiImada())) do action
-        s = System(NoPotential(); N = 3, M = 8, β = 1.0, L = 4.0, seed = 5, action)
+        s = System(NoPotential(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 5, action)
         E = ThermodynamicEnergy(s)
         measure!(s, canonical_moves(s), (E,); steps = 2_000)
         copy(positions(s)), estimate(E).mean
@@ -189,7 +189,7 @@ end
     # holds (τ²/8) Σ|F|² per slice beside V and the pair potential, and a position
     # observable reads x_p + (τ²/12) F_p.
     κ, τ, N, M = 0.7, 0.25, 3, 8
-    build(action) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β = 2.0, L = 40.0, seed = 9, initial_extent = 2.0, action)
+    build(action) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β = 2.0, cell = Box(Periodic(40.0); dim = 2), seed = 9, initial_extent = 2.0, action)
     s, p = build(TakahashiImada()), build(Primitive())
     x = copy(positions(s))
     @test x == positions(p)   # the start draws no weight
@@ -208,7 +208,7 @@ end
     # trap k = 1 and pair κ, λ = 1/2: H_V = 1 and U″ = κ, so per slice the estimator holds
     # (τ²/24) (3 Σ_p |F_p|² + Σ_p x_p·F_p + κ Σ_{p<q} (x_p - x_q)·(F_p - F_q)) beside the primitive one
     κ, τ, N, M = 0.7, 0.25, 3, 8
-    build(action) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β = 2.0, L = 40.0, seed = 9, initial_extent = 2.0, action)
+    build(action) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β = 2.0, cell = Box(Periodic(40.0); dim = 2), seed = 9, initial_extent = 2.0, action)
     s, p = build(TakahashiImada()), build(Primitive())
     x = copy(positions(s))
     F = [x[:, j, a] + κ * sum(x[:, j, a] - x[:, j, b] for b in 1:N) for j in 1:M, a in 1:N]
@@ -222,7 +222,7 @@ end
     # a box narrower than the cloud: some pairs are closer through the boundary, and the
     # force between them points that way
     κ, N, M, L = 0.7, 3, 8, 3.0
-    build(action) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β = 2.0, L, seed = 9, initial_extent = 1.5, action)
+    build(action) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β = 2.0, cell = Box(Periodic(L); dim = 2), seed = 9, initial_extent = 1.5, action)
     s, p = build(TakahashiImada()), build(Primitive())
     τ = 2.0 / M
     x = copy(positions(s))

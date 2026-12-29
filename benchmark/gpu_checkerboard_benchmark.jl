@@ -25,21 +25,21 @@ function make_model(model::String, N::Int; M::Int = 16, seed::Int = 42)
         n = 0.05
         L = sqrt(N / n)
         U = ContactInteraction(0.5; rmax = 1.5, ngrid = 32)
-        s = System(NoPotential(), U; N, M, β = 1.0, L, dim = 2, λ = 0.5, seed, cache_pairs = false)
+        s = System(NoPotential(), U; N, M, β = 1.0, cell = Box(Periodic(L); dim = 2), λ = 0.5, seed, cache_pairs = false)
         moves = (Displace(0.5), Reshape(2; weight = Float64(M)))
         return s, moves
     elseif model == "hardcore3d"
         ρ = 0.05
         L = (N / ρ)^(1 / 3)
         U = PairPotentialInteraction(HardCorePotential(0.2); rmax = 1.0, ngrid = 32)
-        s = System(NoPotential(), U; N, M, β = 1.0, L, dim = 3, λ = 0.5, seed, cache_pairs = false)
+        s = System(NoPotential(), U; N, M, β = 1.0, cell = Box(Periodic(L); dim = 3), λ = 0.5, seed, cache_pairs = false)
         moves = (Displace(0.4), Reshape(2; weight = Float64(M)))
         return s, moves
     elseif model == "helium3d"
         ρ = 0.021836
         L = (N / ρ)^(1 / 3)
         U = PrimitivePairInteraction(AzizPotential(); rmax = 6.0, cutoff = CutoffMode.ShiftedForce)
-        s = System(NoPotential(), U; N, M, β = 0.5, L, dim = 3, λ = 6.0596, seed, cache_pairs = false)
+        s = System(NoPotential(), U; N, M, β = 0.5, cell = Box(Periodic(L); dim = 3), λ = 6.0596, seed, cache_pairs = false)
         moves = (Displace(0.4), Reshape(2; weight = Float64(M)))
         return s, moves
     else
@@ -54,18 +54,18 @@ function verify_backends()
     for (name, s_cpu, s_gpu) in (
             (
                 "2D Contact",
-                System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 32, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 501, cache_pairs = false),
-                System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 32, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 501, cache_pairs = false),
+                System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 32, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 501, cache_pairs = false),
+                System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 32, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 501, cache_pairs = false),
             ),
             (
                 "3D HardCore",
-                System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.2); rmax = 1.0, ngrid = 16); N = 32, M = 8, β = 1.0, L = 8.0, dim = 3, seed = 502, cache_pairs = false),
-                System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.2); rmax = 1.0, ngrid = 16); N = 32, M = 8, β = 1.0, L = 8.0, dim = 3, seed = 502, cache_pairs = false),
+                System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.2); rmax = 1.0, ngrid = 16); N = 32, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 3), seed = 502, cache_pairs = false),
+                System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.2); rmax = 1.0, ngrid = 16); N = 32, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 3), seed = 502, cache_pairs = false),
             ),
             (
                 "3D Aziz He-4",
-                System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce); N = 32, M = 8, β = 0.25, L = 22.0, λ = 6.0596, dim = 3, seed = 503, cache_pairs = false),
-                System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce); N = 32, M = 8, β = 0.25, L = 22.0, λ = 6.0596, dim = 3, seed = 503, cache_pairs = false),
+                System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce); N = 32, M = 8, β = 0.25, cell = Box(Periodic(22.0); dim = 3), λ = 6.0596, seed = 503, cache_pairs = false),
+                System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce); N = 32, M = 8, β = 0.25, cell = Box(Periodic(22.0); dim = 3), λ = 6.0596, seed = 503, cache_pairs = false),
             ),
         )
         r_cpu = Replicas(s_cpu, (Displace(0.4), Reshape(2)); count = 2, executor = ka_cpu)

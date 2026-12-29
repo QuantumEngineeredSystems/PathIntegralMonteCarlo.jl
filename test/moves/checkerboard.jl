@@ -21,7 +21,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     ex = CheckerboardEx(HostLoop())
 
     # Infinite-range interaction is rejected
-    s_harm = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, L = 12.0, seed = 1, cache_pairs = false)
+    s_harm = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, cache_pairs = false)
     r_harm = Replicas(s_harm, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
     @test_throws "finite-range interaction" thermalise!(r_harm; steps = 2, executor = ex)
 
@@ -29,17 +29,17 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     r_tab = collect(range(0.1, 1.5; length = 32))
     U_prim = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.5 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
-    s_ti_small = System(NoPotential(), U_prim; N = 4, M = 6, β = 1.0, L = 8.0, dim = 2, action = TakahashiImada(), seed = 2, cache_pairs = false)
+    s_ti_small = System(NoPotential(), U_prim; N = 4, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = TakahashiImada(), seed = 2, cache_pairs = false)
     r_ti_small = Replicas(s_ti_small, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
     @test_throws "too small for checkerboard" thermalise!(r_ti_small; steps = 2, executor = ex)
-    s_ti_ok = System(HarmonicTrap(1.0), U_prim; N = 4, M = 6, β = 1.0, L = 14.0, dim = 2, action = Chin(), seed = 2, initial_extent = 1.5, cache_pairs = false)
+    s_ti_ok = System(HarmonicTrap(1.0), U_prim; N = 4, M = 6, β = 1.0, cell = Box(Periodic(14.0); dim = 2), action = Chin(), seed = 2, initial_extent = 1.5, cache_pairs = false)
     r_ti_ok = Replicas(s_ti_ok, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
     @test_throws "must exceed interaction cutoff" thermalise!(r_ti_ok; steps = 2, executor = CheckerboardEx(HostLoop(); ncells = 6))
     thermalise!(r_ti_ok; steps = 3, executor = ex)
     @test check_invariants(r_ti_ok)
 
     # A tuple that is not what the checkerboard runs is rejected, and the tuples it runs are accepted
-    s_mv = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+    s_mv = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 4, cache_pairs = false)
     bosons = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2)
     no_wl = CheckerboardEx(HostLoop(); worldline_sweeps = 0)
     for (moves, executor, msg) in (
@@ -62,7 +62,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
             ((EventChainDisplace(0.5), Reshape(2)), ex),
             ((EventChainDisplace(0.5), Reshape(2), Permute(2)), bosons),
         )
-        s_acc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 4, cache_pairs = false)
+        s_acc = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 4, cache_pairs = false)
         r_acc = Replicas(s_acc, moves; count = 1, executor)
         thermalise!(r_acc; steps = 3, executor)
         @test check_invariants(r_acc)
@@ -78,7 +78,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     @test check_invariants(s_ti_a) && check_invariants(s_ti_b)
 
     # GrandCanonical with worm moves pairs with permute_sweeps = 0, or with Permute when permute_sweeps > 0
-    s_gc = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 1.0, L = 10.0, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 12), seed = 3, cache_pairs = false)
+    s_gc = System(NoPotential(), NoInteraction(); N = 4, M = 6, β = 1.0, cell = Box(Periodic(10.0); dim = 2), ensemble = GrandCanonical(-0.5; capacity = 12), seed = 3, cache_pairs = false)
     r_gc = Replicas(s_gc, worm_moves(s_gc); count = 1, executor = ex)
     thermalise!(r_gc; steps = 3, executor = ex)
     @test check_invariants(r_gc)
@@ -88,12 +88,12 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     @test check_invariants(r_gc_p)
 
     # Box too small for 4 cells of width > r_cut
-    s_small = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, L = 4.0, dim = 2, seed = 4, cache_pairs = false)
+    s_small = System(NoPotential(), U_c; N = 4, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 4, cache_pairs = false)
     r_small = Replicas(s_small, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
     @test_throws "too small for checkerboard" thermalise!(r_small; steps = 2, executor = ex)
 
     # Explicit ncells too fine (L / ncells <= r_cut)
-    s_ok = System(NoPotential(), U_c; N = 8, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 5, cache_pairs = false)
+    s_ok = System(NoPotential(), U_c; N = 8, M = 6, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 5, cache_pairs = false)
     r_ok = Replicas(s_ok, (Displace(0.5), Reshape(2)); count = 1, executor = ex)
     @test_throws "must exceed interaction cutoff" thermalise!(r_ok; steps = 2, executor = CheckerboardEx(HostLoop(); ncells = 10))
 
@@ -109,7 +109,7 @@ end
 
 @testset "CheckerboardEx(HostLoop()) exact finite-M harmonic trap" begin
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    s = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 201, initial_extent = 1.5, cache_pairs = false)
+    s = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 201, initial_extent = 1.5, cache_pairs = false)
     r = Replicas(s, (Displace(0.6), Reshape(4)); count = 8, executor = ex)
     thermalise!(r; steps = 200, executor = ex)
     o = (ThermodynamicEnergy(s),)
@@ -123,7 +123,7 @@ end
 # A chain is a replica of the batch, and a second call goes on with it (see test/moves/chains.jl).
 @testset "CheckerboardEx(HostLoop()) calls of measure! go on with the same chains" begin
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    s = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 211, initial_extent = 1.5, cache_pairs = false)
+    s = System(HarmonicTrap(1.0), NoInteraction(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 211, initial_extent = 1.5, cache_pairs = false)
     r = Replicas(s, (Displace(0.6), Reshape(4)); count = 6, executor = ex)
     thermalise!(r; steps = 200, executor = ex)
     o = (ThermodynamicEnergy(s),)
@@ -149,7 +149,7 @@ end
 @testset "CheckerboardEx(HostLoop()) bosonic permutations and superfluidity" begin
     N_id, M_id, β_id, L_id, λ_id = 4, 8, 2.0, 4.0, 0.5
     bos_ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 2, permute_slices = 2)
-    s_id = System(NoPotential(), NoInteraction(); N = N_id, M = M_id, β = β_id, L = L_id, λ = λ_id, dim = 2, seed = 401, cache_pairs = false)
+    s_id = System(NoPotential(), NoInteraction(); N = N_id, M = M_id, β = β_id, cell = Box(Periodic(L_id); dim = 2), λ = λ_id, seed = 401, cache_pairs = false)
     r_id = Replicas(s_id, (Displace(0.5), Reshape(3), Permute(3)); count = 8, executor = bos_ex)
     thermalise!(r_id; steps = 300, executor = bos_ex)
     o_id = (
@@ -176,8 +176,8 @@ end
 
 @testset "CheckerboardEx(HostLoop()) adaptive step tuning freezes during measure!" begin
     host_ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    s_t = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, L = 16.0, dim = 2, seed = 610, initial_extent = 1.5, cache_pairs = false)
-    s_fr = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, L = 16.0, dim = 2, seed = 610, initial_extent = 1.5, cache_pairs = false)
+    s_t = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 610, initial_extent = 1.5, cache_pairs = false)
+    s_fr = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 610, initial_extent = 1.5, cache_pairs = false)
     r_t = Replicas(s_t, (Displace(0.01), Reshape(2)); count = 2, executor = host_ex)
     r_fr = Replicas(s_fr, (Displace(0.01), Reshape(2)); count = 2, executor = host_ex)
     thermalise!(r_t; steps = 60, executor = host_ex)
@@ -197,8 +197,8 @@ end
 
     # 2D ContactInteraction
     U_c = ContactInteraction(1.5; rmax = 2.0, ngrid = 48)
-    s_cb = System(NoPotential(), U_c; N = 6, M = 16, β = 0.8, L = 9.0, dim = 2, λ = 0.5, seed = 701, cache_pairs = false)
-    s_rf = System(NoPotential(), U_c; N = 6, M = 16, β = 0.8, L = 9.0, dim = 2, λ = 0.5, seed = 801, cache_pairs = false)
+    s_cb = System(NoPotential(), U_c; N = 6, M = 16, β = 0.8, cell = Box(Periodic(9.0); dim = 2), λ = 0.5, seed = 701, cache_pairs = false)
+    s_rf = System(NoPotential(), U_c; N = 6, M = 16, β = 0.8, cell = Box(Periodic(9.0); dim = 2), λ = 0.5, seed = 801, cache_pairs = false)
     r_cb = Replicas(s_cb, (Displace(0.5), Reshape(4)); count = 8, executor = ex)
     r_rf = Replicas(s_rf, (Displace(0.5), Reshape(4)); count = 8, executor = ref_ex)
     thermalise!(r_cb; steps = 150, executor = ex)
@@ -216,8 +216,8 @@ end
 
     # 3D PairPotentialInteraction (ShiftedForce AzizPotential)
     U_p = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 32, nangle = 12, nsquare = 6, cutoff = CutoffMode.ShiftedForce)
-    s_pcb = System(NoPotential(), U_p; N = 6, M = 8, β = 0.25, L = 16.0, dim = 3, λ = 6.0596, seed = 702, cache_pairs = false)
-    s_prf = System(NoPotential(), U_p; N = 6, M = 8, β = 0.25, L = 16.0, dim = 3, λ = 6.0596, seed = 802, cache_pairs = false)
+    s_pcb = System(NoPotential(), U_p; N = 6, M = 8, β = 0.25, cell = Box(Periodic(16.0); dim = 3), λ = 6.0596, seed = 702, cache_pairs = false)
+    s_prf = System(NoPotential(), U_p; N = 6, M = 8, β = 0.25, cell = Box(Periodic(16.0); dim = 3), λ = 6.0596, seed = 802, cache_pairs = false)
     r_pcb = Replicas(s_pcb, (Displace(0.5), Reshape(3)); count = 8, executor = ex)
     r_prf = Replicas(s_prf, (Displace(0.5), Reshape(3)); count = 8, executor = ref_ex)
     thermalise!(r_pcb; steps = 150, executor = ex)
@@ -238,8 +238,8 @@ end
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
     ref_ex = ThreadedEx()
     U_sc = ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce), 0.5)
-    s_cb = System(NoPotential(), U_sc; N = 8, M = 6, β = 0.25, L = 19.0, dim = 3, λ = 6.0596, seed = 703, cache_pairs = false)
-    s_rf = System(NoPotential(), U_sc; N = 8, M = 6, β = 0.25, L = 19.0, dim = 3, λ = 6.0596, seed = 803, cache_pairs = false)
+    s_cb = System(NoPotential(), U_sc; N = 8, M = 6, β = 0.25, cell = Box(Periodic(19.0); dim = 3), λ = 6.0596, seed = 703, cache_pairs = false)
+    s_rf = System(NoPotential(), U_sc; N = 8, M = 6, β = 0.25, cell = Box(Periodic(19.0); dim = 3), λ = 6.0596, seed = 803, cache_pairs = false)
     r_cb = Replicas(s_cb, (Displace(0.5), Reshape(2)); count = 8, executor = ex)
     r_rf = Replicas(s_rf, (Displace(0.5), Reshape(2)); count = 8, executor = ref_ex)
     thermalise!(r_cb; steps = 150, executor = ex)
@@ -262,7 +262,7 @@ end
     # three particles in a cluster far narrower than a cell of a box of four cells: every permutation pass of one slice
     # finds the three in one cell and proposes three exchanges, the bead pass regrows each of the N M beads once a sweep
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 1, permute_slices = 1)
-    s = System(NoPotential(), NoInteraction(); N = 3, M = 4, β = 0.01, L = 400.0, dim = 1, seed = 7, initial_extent = 0.01, cache_pairs = false)
+    s = System(NoPotential(), NoInteraction(); N = 3, M = 4, β = 0.01, cell = Box(Periodic(400.0); dim = 1), seed = 7, initial_extent = 0.01, cache_pairs = false)
     r = Replicas(s, (Displace(1.0e-3), Reshape(2), Permute(2)); count = 1, executor = ex)
     measure!(r, (ThermodynamicEnergy(s),); steps = 10, every = 1, executor = ex)
     d, b, p = replica_moves(r, 1)
@@ -275,7 +275,7 @@ end
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
     function box(; ws, ps, seed = 101)
         ex = CheckerboardEx(HostLoop(); worldline_sweeps = ws, permute_sweeps = ps)
-        s = System(NoPotential(), U_c; N = 64, M = 8, β = 0.5, L = 30.0, dim = 2, seed, cache_pairs = false)
+        s = System(NoPotential(), U_c; N = 64, M = 8, β = 0.5, cell = Box(Periodic(30.0); dim = 2), seed, cache_pairs = false)
         moves = ps > 0 ? (Displace(0.4), Reshape(2), Permute(2)) : (Displace(0.4), Reshape(2))
         r = Replicas(s, moves; count = 2, executor = ex)
         thermalise!(r; steps = 40, executor = ex)
@@ -308,7 +308,7 @@ end
 
     # the passes sample the exact finite-M energy of ideal particles in a trap
     ex = CheckerboardEx(HostLoop(); worldline_sweeps = 1)
-    s = System(HarmonicTrap(1.0), NoInteraction(); N = 6, M = 8, β = 1.0, L = 30.0, dim = 2, seed = 205, initial_extent = 1.5, cache_pairs = false)
+    s = System(HarmonicTrap(1.0), NoInteraction(); N = 6, M = 8, β = 1.0, cell = Box(Periodic(30.0); dim = 2), seed = 205, initial_extent = 1.5, cache_pairs = false)
     r = Replicas(s, (Displace(0.6), Reshape(4)); count = 8, executor = ex)
     thermalise!(r; steps = 300, executor = ex)
     o = (ThermodynamicEnergy(s),)
@@ -321,7 +321,7 @@ end
     # Exact #408 regime: 3D He-4 Aziz with L = 19, r_cut = 4.5, where r_cut + 2 * max_radius > L / 4
     U_sc = ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 4.5, cutoff = CutoffMode.ShiftedForce), 0.5)
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    s = System(NoPotential(), U_sc; N = 16, M = 8, β = 0.5, L = 19.0, λ = 6.0596, dim = 3, seed = 408, cache_pairs = false)
+    s = System(NoPotential(), U_sc; N = 16, M = 8, β = 0.5, cell = Box(Periodic(19.0); dim = 3), λ = 6.0596, seed = 408, cache_pairs = false)
     r = Replicas(s, (Displace(0.4), Reshape(2)); count = 2, executor = ex)
     thermalise!(r; steps = 10, executor = ex)
     o = (ThermodynamicEnergy(s),)
@@ -344,8 +344,8 @@ end
     U_soft_c = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 4.0 .* exp.(-1.6 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
     ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0, permute_sweeps = 16, permute_slices = 2)
     ref_ex = ThreadedEx()
-    s_cb = System(HarmonicTrap(2.0), U_soft_c; N = 5, M = 4, β = 2.8, L = 12.0, λ = 2.0, dim = 2, action = Chin(; α = 0.4), seed = 822, initial_extent = 0.4, cache_pairs = false)
-    s_rf = System(HarmonicTrap(2.0), U_soft_c; N = 5, M = 4, β = 2.8, L = 12.0, λ = 2.0, dim = 2, action = Chin(; α = 0.4), seed = 922, initial_extent = 0.4, cache_pairs = false)
+    s_cb = System(HarmonicTrap(2.0), U_soft_c; N = 5, M = 4, β = 2.8, cell = Box(Periodic(12.0); dim = 2), λ = 2.0, action = Chin(; α = 0.4), seed = 822, initial_extent = 0.4, cache_pairs = false)
+    s_rf = System(HarmonicTrap(2.0), U_soft_c; N = 5, M = 4, β = 2.8, cell = Box(Periodic(12.0); dim = 2), λ = 2.0, action = Chin(; α = 0.4), seed = 922, initial_extent = 0.4, cache_pairs = false)
     r_cb = Replicas(s_cb, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ex_cb)
     r_rf = Replicas(s_rf, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ref_ex)
     thermalise!(r_cb; steps = 200, executor = ex_cb)
@@ -365,8 +365,8 @@ end
     #    and Permute: guards exact bead-term vs link-term split in cb_permute_pair_delta.
     U_trunc = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 8.0 .* exp.(-0.2 .* r_tab)); rmax = 0.8, cutoff = CutoffMode.Hard)
     U_mix = InteractionSum(U_trunc, ContactInteraction(0.5; rmax = 0.8, ngrid = 16))
-    s_mcb = System(HarmonicTrap(0.6), U_mix; N = 6, M = 4, β = 2.0, L = 10.5, λ = 1.5, dim = 2, action = Primitive(), seed = 824, initial_extent = 0.8, cache_pairs = false)
-    s_mrf = System(HarmonicTrap(0.6), U_mix; N = 6, M = 4, β = 2.0, L = 10.5, λ = 1.5, dim = 2, action = Primitive(), seed = 924, initial_extent = 0.8, cache_pairs = false)
+    s_mcb = System(HarmonicTrap(0.6), U_mix; N = 6, M = 4, β = 2.0, cell = Box(Periodic(10.5); dim = 2), λ = 1.5, action = Primitive(), seed = 824, initial_extent = 0.8, cache_pairs = false)
+    s_mrf = System(HarmonicTrap(0.6), U_mix; N = 6, M = 4, β = 2.0, cell = Box(Periodic(10.5); dim = 2), λ = 1.5, action = Primitive(), seed = 924, initial_extent = 0.8, cache_pairs = false)
     r_mcb = Replicas(s_mcb, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ex_cb)
     r_mrf = Replicas(s_mrf, (Displace(0.6), Reshape(2), Permute(2)); count = 8, executor = ref_ex)
     thermalise!(r_mcb; steps = 200, executor = ex_cb)
@@ -386,7 +386,7 @@ end
     # 1. Ideal 2D bosons vs exact analytic grand-canonical references
     M_gc, β_gc, L_gc, λ_gc, μ_gc, cap_gc = 6, 1.5, 4.0, 0.5, -0.5, 20
     ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    s = System(NoPotential(), NoInteraction(); N = 2, M = M_gc, β = β_gc, L = L_gc, λ = λ_gc, dim = 2, ensemble = GrandCanonical(μ_gc; capacity = cap_gc), seed = 901, cache_pairs = false)
+    s = System(NoPotential(), NoInteraction(); N = 2, M = M_gc, β = β_gc, cell = Box(Periodic(L_gc); dim = 2), λ = λ_gc, ensemble = GrandCanonical(μ_gc; capacity = cap_gc), seed = 901, cache_pairs = false)
     moves = worm_moves(s)
     r = Replicas(s, moves; count = 8, executor = ex)
     thermalise!(r; steps = 200, executor = ex)
@@ -427,8 +427,8 @@ end
     U_gc = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 6.0 .* exp.(-0.6 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.Hard)
     ex_gc = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 0)
     ref_ex = ThreadedEx()
-    s_icb = System(HarmonicTrap(2.0), U_gc; N = 3, M = 3, β = 2.4, L = 10.5, λ = 0.5, dim = 2, ensemble = GrandCanonical(10.0; capacity = 8), seed = 915, initial_extent = 0.4, cache_pairs = true)
-    s_irf = System(HarmonicTrap(2.0), U_gc; N = 3, M = 3, β = 2.4, L = 10.5, λ = 0.5, dim = 2, ensemble = GrandCanonical(10.0; capacity = 8), seed = 916, initial_extent = 0.4, cache_pairs = true)
+    s_icb = System(HarmonicTrap(2.0), U_gc; N = 3, M = 3, β = 2.4, cell = Box(Periodic(10.5); dim = 2), λ = 0.5, ensemble = GrandCanonical(10.0; capacity = 8), seed = 915, initial_extent = 0.4, cache_pairs = true)
+    s_irf = System(HarmonicTrap(2.0), U_gc; N = 3, M = 3, β = 2.4, cell = Box(Periodic(10.5); dim = 2), λ = 0.5, ensemble = GrandCanonical(10.0; capacity = 8), seed = 916, initial_extent = 0.4, cache_pairs = true)
     m_icb = (Displace(0.6), Reshape(2), OpenClose(1; sector_weight = 0.5, weight = 0.25), AdvanceRecede(1; weight = 1.0), Swap(1; weight = 0.5))
     m_irf = (Displace(0.6), Reshape(2), OpenClose(1; sector_weight = 0.5, weight = 0.25), AdvanceRecede(1; weight = 1.0), Swap(1; weight = 0.5))
     r_icb = Replicas(s_icb, m_icb; count = 8, executor = ex_gc)
@@ -450,8 +450,8 @@ end
     # 3. Canonical ensemble + worm_moves(s) with an interaction vs SerialEx():
     #    verifies open-worm head/tail and absent-bead handling works on Canonical() too,
     #    not only GrandCanonical().
-    s_cw_cb = System(NoPotential(), U_gc; N = 4, M = 4, β = 1.6, L = 5.5, λ = 0.5, dim = 2, seed = 931, cache_pairs = false)
-    s_cw_rf = System(NoPotential(), U_gc; N = 4, M = 4, β = 1.6, L = 5.5, λ = 0.5, dim = 2, seed = 932, cache_pairs = false)
+    s_cw_cb = System(NoPotential(), U_gc; N = 4, M = 4, β = 1.6, cell = Box(Periodic(5.5); dim = 2), λ = 0.5, seed = 931, cache_pairs = false)
+    s_cw_rf = System(NoPotential(), U_gc; N = 4, M = 4, β = 1.6, cell = Box(Periodic(5.5); dim = 2), λ = 0.5, seed = 932, cache_pairs = false)
     m_cw_cb = (Displace(0.6), Reshape(2), OpenClose(2; sector_weight = 0.5, weight = 0.25), AdvanceRecede(2; weight = 1.0), Swap(2; weight = 0.5))
     m_cw_rf = (Displace(0.6), Reshape(2), OpenClose(2; sector_weight = 0.5, weight = 0.25), AdvanceRecede(2; weight = 1.0), Swap(2; weight = 0.5))
     r_cw_cb = Replicas(s_cw_cb, m_cw_cb; count = 8, executor = ex_gc)
@@ -477,8 +477,8 @@ end
     # 1. Cell-parallel narrow mode (wl_mode == 1) with MultiTryDisplace dominating:
     #    L = 12.0, r_cut = 1.0, β = 0.6, M = 4 keeps r_cut + 2 * max_radius < L / 4 = 3.0.
     ex_mt = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 6)
-    s_cb = System(HarmonicTrap(1.5), U_soft; N = 6, M = 4, β = 0.6, L = 12.0, dim = 2, seed = 1001, initial_extent = 1.2, cache_pairs = false)
-    s_rf = System(HarmonicTrap(1.5), U_soft; N = 6, M = 4, β = 0.6, L = 12.0, dim = 2, seed = 1101, initial_extent = 1.2, cache_pairs = false)
+    s_cb = System(HarmonicTrap(1.5), U_soft; N = 6, M = 4, β = 0.6, cell = Box(Periodic(12.0); dim = 2), seed = 1001, initial_extent = 1.2, cache_pairs = false)
+    s_rf = System(HarmonicTrap(1.5), U_soft; N = 6, M = 4, β = 0.6, cell = Box(Periodic(12.0); dim = 2), seed = 1101, initial_extent = 1.2, cache_pairs = false)
     r_cb = Replicas(s_cb, (MultiTryDisplace(0.8; trials = 4), Reshape(2)); count = 8, executor = ex_mt)
     r_rf = Replicas(s_rf, (MultiTryDisplace(0.8; trials = 4), Reshape(2)); count = 8, executor = ref_ex)
     thermalise!(r_cb; steps = 150, executor = ex_mt)
@@ -497,8 +497,8 @@ end
 
     # 2. Coupled fourth-order Chin fallback mode (wl_mode == 0) with MultiTryDisplace dominating
     ex_mt4 = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 4)
-    s_c4 = System(HarmonicTrap(1.5), U_soft; N = 4, M = 4, β = 1.2, L = 10.0, dim = 2, action = Chin(; α = 0.4), seed = 1002, initial_extent = 1.0, cache_pairs = false)
-    s_r4 = System(HarmonicTrap(1.5), U_soft; N = 4, M = 4, β = 1.2, L = 10.0, dim = 2, action = Chin(; α = 0.4), seed = 1102, initial_extent = 1.0, cache_pairs = false)
+    s_c4 = System(HarmonicTrap(1.5), U_soft; N = 4, M = 4, β = 1.2, cell = Box(Periodic(10.0); dim = 2), action = Chin(; α = 0.4), seed = 1002, initial_extent = 1.0, cache_pairs = false)
+    s_r4 = System(HarmonicTrap(1.5), U_soft; N = 4, M = 4, β = 1.2, cell = Box(Periodic(10.0); dim = 2), action = Chin(; α = 0.4), seed = 1102, initial_extent = 1.0, cache_pairs = false)
     r_c4 = Replicas(s_c4, (MultiTryDisplace(0.8; trials = 4), Reshape(2)); count = 8, executor = ex_mt4)
     r_r4 = Replicas(s_r4, (MultiTryDisplace(0.8; trials = 4), Reshape(2)); count = 8, executor = ref_ex)
     thermalise!(r_c4; steps = 150, executor = ex_mt4)
@@ -516,8 +516,8 @@ end
 
     # 3. Adaptive step tuning during thermalise! and frozen during measure!, plus observer invariance (#413)
     ex_t = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    s_t1 = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, L = 16.0, dim = 2, seed = 1003, initial_extent = 1.5, cache_pairs = false)
-    s_t2 = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, L = 16.0, dim = 2, seed = 1003, initial_extent = 1.5, cache_pairs = false)
+    s_t1 = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1003, initial_extent = 1.5, cache_pairs = false)
+    s_t2 = System(HarmonicTrap(1.0), NoInteraction(); N = 8, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1003, initial_extent = 1.5, cache_pairs = false)
     r_t1 = Replicas(s_t1, (MultiTryDisplace(0.01; trials = 4), Reshape(2)); count = 2, executor = ex_t)
     r_t2 = Replicas(s_t2, (MultiTryDisplace(0.01; trials = 4), Reshape(2)); count = 2, executor = ex_t)
     thermalise!(r_t1; steps = 60, executor = ex_t)
@@ -537,8 +537,8 @@ end
     @test positions(r_inv1[2]) == positions(r_inv2[2])
 
     # 4. Tempering and anneal! with MultiTryDisplace on CheckerboardEx
-    s_ta = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.5, L = 10.0, dim = 2, seed = 1004, cache_pairs = false)
-    s_tb = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.8, L = 10.0, dim = 2, seed = 1005, cache_pairs = false)
+    s_ta = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.5, cell = Box(Periodic(10.0); dim = 2), seed = 1004, cache_pairs = false)
+    s_tb = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.8, cell = Box(Periodic(10.0); dim = 2), seed = 1005, cache_pairs = false)
     t_mt = Tempering([s_ta, s_tb], (MultiTryDisplace(0.5; trials = 3), Reshape(2)))
     thermalise!(t_mt; steps = 16, swap_every = 4, executor = ex_t)
     @test check_invariants(s_ta) && check_invariants(s_tb)
@@ -556,8 +556,8 @@ end
     #    exercises cell-wall reflection, external-potential reflection, same-cell 1-cycle pair
     #    lifting, and frozen-neighbour + multi-particle-cycle reflection simultaneously.
     ex_ec = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 6, permute_sweeps = 1, permute_slices = 2)
-    s_cb = System(HarmonicTrap(1.0), U_soft; N = 6, M = 4, β = 0.8, L = 12.0, dim = 2, seed = 1011, initial_extent = 1.2, cache_pairs = false)
-    s_rf = System(HarmonicTrap(1.0), U_soft; N = 6, M = 4, β = 0.8, L = 12.0, dim = 2, seed = 1111, initial_extent = 1.2, cache_pairs = false)
+    s_cb = System(HarmonicTrap(1.0), U_soft; N = 6, M = 4, β = 0.8, cell = Box(Periodic(12.0); dim = 2), seed = 1011, initial_extent = 1.2, cache_pairs = false)
+    s_rf = System(HarmonicTrap(1.0), U_soft; N = 6, M = 4, β = 0.8, cell = Box(Periodic(12.0); dim = 2), seed = 1111, initial_extent = 1.2, cache_pairs = false)
     r_cb = Replicas(s_cb, (EventChainDisplace(1.2), Reshape(2), Permute(2)); count = 8, executor = ex_ec)
     r_rf = Replicas(s_rf, (EventChainDisplace(1.2), Reshape(2), Permute(2)); count = 8, executor = ref_ex)
     thermalise!(r_cb; steps = 150, executor = ex_ec)
@@ -579,8 +579,8 @@ end
     #    L = 6.0, rmax = 1.2, λ = 1.5, β = 1.6 makes r_cut + 2 * max_radius > L / 4 = 1.5.
     U_wide = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
     ex_ec_fb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 4)
-    s_wcb = System(NoPotential(), U_wide; N = 4, M = 4, β = 1.6, L = 6.0, λ = 1.5, dim = 2, seed = 1012, cache_pairs = false)
-    s_wrf = System(NoPotential(), U_wide; N = 4, M = 4, β = 1.6, L = 6.0, λ = 1.5, dim = 2, seed = 1112, cache_pairs = false)
+    s_wcb = System(NoPotential(), U_wide; N = 4, M = 4, β = 1.6, cell = Box(Periodic(6.0); dim = 2), λ = 1.5, seed = 1012, cache_pairs = false)
+    s_wrf = System(NoPotential(), U_wide; N = 4, M = 4, β = 1.6, cell = Box(Periodic(6.0); dim = 2), λ = 1.5, seed = 1112, cache_pairs = false)
     r_wcb = Replicas(s_wcb, (EventChainDisplace(1.0), Reshape(2)); count = 8, executor = ex_ec_fb)
     r_wrf = Replicas(s_wrf, (EventChainDisplace(1.0), Reshape(2)); count = 8, executor = ref_ex)
     thermalise!(r_wcb; steps = 150, executor = ex_ec_fb)
@@ -597,7 +597,7 @@ end
 
     # 3. Observer-stream invariance (#413) + Tempering and anneal! with EventChainDisplace
     ex_t = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    s_inv = System(HarmonicTrap(1.0), U_soft; N = 4, M = 4, β = 0.6, L = 12.0, dim = 2, seed = 1013, initial_extent = 1.0, cache_pairs = false)
+    s_inv = System(HarmonicTrap(1.0), U_soft; N = 4, M = 4, β = 0.6, cell = Box(Periodic(12.0); dim = 2), seed = 1013, initial_extent = 1.0, cache_pairs = false)
     r_inv1 = Replicas(deepcopy(s_inv), (EventChainDisplace(0.8), Reshape(2)); count = 2, executor = ex_t)
     r_inv2 = Replicas(deepcopy(s_inv), (EventChainDisplace(0.8), Reshape(2)); count = 2, executor = ex_t)
     measure!(r_inv1, (ThermodynamicEnergy(s_inv),); steps = 20, every = 2, executor = ex_t)
@@ -605,8 +605,8 @@ end
     @test positions(r_inv1[1]) == positions(r_inv2[1])
     @test positions(r_inv1[2]) == positions(r_inv2[2])
 
-    s_ta = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.5, L = 10.0, dim = 2, seed = 1014, cache_pairs = false)
-    s_tb = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.8, L = 10.0, dim = 2, seed = 1015, cache_pairs = false)
+    s_ta = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.5, cell = Box(Periodic(10.0); dim = 2), seed = 1014, cache_pairs = false)
+    s_tb = System(NoPotential(), U_soft; N = 4, M = 4, β = 0.8, cell = Box(Periodic(10.0); dim = 2), seed = 1015, cache_pairs = false)
     t_ec = Tempering([s_ta, s_tb], (EventChainDisplace(0.8), Reshape(2)))
     thermalise!(t_ec; steps = 16, swap_every = 4, executor = ex_t)
     @test check_invariants(s_ta) && check_invariants(s_tb)
@@ -618,8 +618,8 @@ end
     #    the per-chain fallback path cleanly with exact finite-M stationarity against SerialEx()
     ex_ec4 = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 4)
     for (U_case, seed_cb, seed_rf) in ((NoInteraction(), 1021, 1121), (U_soft, 1022, 1122))
-        s_4cb = System(HarmonicTrap(1.5), U_case; N = 4, M = 4, β = 1.0, L = 10.0, dim = 2, action = Chin(; α = 0.4), seed = seed_cb, initial_extent = 1.0, cache_pairs = false)
-        s_4rf = System(HarmonicTrap(1.5), U_case; N = 4, M = 4, β = 1.0, L = 10.0, dim = 2, action = Chin(; α = 0.4), seed = seed_rf, initial_extent = 1.0, cache_pairs = false)
+        s_4cb = System(HarmonicTrap(1.5), U_case; N = 4, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 2), action = Chin(; α = 0.4), seed = seed_cb, initial_extent = 1.0, cache_pairs = false)
+        s_4rf = System(HarmonicTrap(1.5), U_case; N = 4, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 2), action = Chin(; α = 0.4), seed = seed_rf, initial_extent = 1.0, cache_pairs = false)
         r_4cb = Replicas(s_4cb, (EventChainDisplace(0.8), Reshape(2)); count = 8, executor = ex_ec4)
         r_4rf = Replicas(s_4rf, (EventChainDisplace(0.8), Reshape(2)); count = 8, executor = SerialEx())
         thermalise!(r_4cb; steps = 150, executor = ex_ec4)

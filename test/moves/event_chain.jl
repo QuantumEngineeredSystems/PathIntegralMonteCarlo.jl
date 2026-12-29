@@ -23,12 +23,12 @@ using Test
     struct UnsupportedECPotential <: PathIntegralMonteCarlo.AbstractPotential end
     PathIntegralMonteCarlo.potential(::UnsupportedECPotential, x::AbstractVector{Float64}) = 0.0
     PathIntegralMonteCarlo.virial(::UnsupportedECPotential, x::AbstractVector{Float64}) = 0.0
-    s_bad_pot = System(UnsupportedECPotential(), HarmonicInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, seed = 1)
+    s_bad_pot = System(UnsupportedECPotential(), HarmonicInteraction(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 1)
     @test_throws ArgumentError thermalise!(s_bad_pot, (EventChainDisplace(1.0), Reshape(2)); steps = 10)
     @test_throws ArgumentError measure!(s_bad_pot, (EventChainDisplace(1.0), Reshape(2)), (ThermodynamicEnergy(s_bad_pot),); steps = 10)
 
     # Rejection-free acceptance rate == 1.0 and state_io round-trip
-    s_io = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, seed = 7)
+    s_io = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 7)
     moves_io = (EventChainDisplace(2.0; weight = 4), Reshape(2))
     thermalise!(s_io, moves_io; steps = 100)
     @test PathIntegralMonteCarlo.check_invariants(s_io)
@@ -38,7 +38,7 @@ using Test
     buf = IOBuffer()
     write_state(buf, s_io, moves_io)
     seekstart(buf)
-    s_io2 = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, seed = 7)
+    s_io2 = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 7)
     moves_io2 = (EventChainDisplace(2.0; weight = 4), Reshape(2))
     read_state!(buf, s_io2, moves_io2)
     @test positions(s_io2) == positions(s_io)
@@ -52,7 +52,7 @@ using Test
 
     # Replicas + Chains (KernelEx(HostLoop())) compatibility
     ex = KernelEx(PathIntegralMonteCarlo.HostLoop())
-    s_r = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, seed = 11, cache_pairs = false)
+    s_r = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 11, cache_pairs = false)
     r = Replicas(s_r, (EventChainDisplace(2.0; weight = 4), Reshape(2), Permute(2)); count = 2, executor = ex)
     thermalise!(r; steps = 100, executor = ex)
     obs = (E = ThermodynamicEnergy(s_r), R = PairDistance(s_r))
@@ -100,7 +100,7 @@ const U_HC2 = PathIntegralMonteCarlo.prepare_interaction(
 
 @testset "EventChainDisplace: exact finite-M stationarity (2D/3D hard-core bosons + bosonic exchange)" begin
     # 2D hard-core bosons with strong bosonic permutation cycles (superfluid phase)
-    make_sf(seed) = System(NoPotential(), U_HC2; dim = 2, N = 4, M = 8, β = 2.0, L = 4.5, seed)
+    make_sf(seed) = System(NoPotential(), U_HC2; N = 4, M = 8, β = 2.0, cell = Box(Periodic(4.5); dim = 2), seed)
     s_ref = make_sf(11)
     m_ref = (Displace(0.8; weight = 6), Reshape(4; weight = 1), Permute(4; weight = 3))
     thermalise!(s_ref, m_ref; steps = 5_000)
@@ -132,7 +132,7 @@ const U_HC2 = PathIntegralMonteCarlo.prepare_interaction(
         3, 0.125, 0.5,
     )
     verify_stationarity(
-        seed -> System(NoPotential(), U_hc3; dim = 3, N = 8, M = 4, β = 0.5, L = 7.0, seed, cache_pairs = false),
+        seed -> System(NoPotential(), U_hc3; N = 8, M = 4, β = 0.5, cell = Box(Periodic(7.0); dim = 3), seed, cache_pairs = false),
         3.0; steps = 20_000, therm = 3_000,
     )
 end
@@ -140,12 +140,12 @@ end
 @testset "EventChainDisplace: exact finite-M stationarity (AzizSF He-4, HardRod)" begin
     U_he = PrimitivePairInteraction(AzizPotential(); rmax = 5.0, cutoff = CutoffMode.ShiftedForce)
     verify_stationarity(
-        seed -> System(NoPotential(), U_he; dim = 3, N = 4, M = 4, β = 0.25, L = 10.5, λ = 6.0596, seed),
+        seed -> System(NoPotential(), U_he; N = 4, M = 4, β = 0.25, cell = Box(Periodic(10.5); dim = 3), λ = 6.0596, seed),
         4.0; steps = 25_000, therm = 4_000, check_virial = true,
     )
 
     verify_stationarity(
-        seed -> System(NoPotential(), HardRodInteraction(0.4); dim = 1, N = 3, M = 4, β = 1.0, L = 8.0, seed),
+        seed -> System(NoPotential(), HardRodInteraction(0.4); N = 3, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 1), seed),
         3.0; steps = 25_000, therm = 4_000,
     )
 end
@@ -154,7 +154,7 @@ end
     # 2D hard-core bosons in GrandCanonical ensemble: hybrid worm + EventChainDisplace
     # leaves Sector.G untouched and preserves π(R, P) in Sector.Z.
     ens = GrandCanonical(0.8; capacity = 12)
-    make_gc(seed) = System(NoPotential(), U_HC2; dim = 2, N = 3, M = 4, β = 1.0, L = 4.5, ensemble = ens, seed, cache_pairs = false)
+    make_gc(seed) = System(NoPotential(), U_HC2; N = 3, M = 4, β = 1.0, cell = Box(Periodic(4.5); dim = 2), ensemble = ens, seed, cache_pairs = false)
 
     s_ref = make_gc(301)
     m_ref = (Displace(0.8; weight = 4), Reshape(2; weight = 2), OpenClose(2; weight = 2), AdvanceRecede(2; weight = 2), Swap(2; weight = 2))
@@ -194,7 +194,7 @@ end
             (ScaledInteraction(HarmonicInteraction(1.0), 0.0), 2, 6.0),
             (ScaledInteraction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0), 0.0), 3, 9.0),
         )
-        s = System(NoPotential(), U; dim, N = 3, M = 4, β = 1.0, L, seed = 77)
+        s = System(NoPotential(), U; N = 3, M = 4, β = 1.0, cell = Box(Periodic(L); dim), seed = 77)
         m = EventChainDisplace(2.0)
         thermalise!(s, (m,); steps = 50)
         @test PathIntegralMonteCarlo.check_invariants(s)

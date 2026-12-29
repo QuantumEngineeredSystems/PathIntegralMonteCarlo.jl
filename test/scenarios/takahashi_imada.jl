@@ -25,7 +25,7 @@ end
 # errors with probability 6·10⁻⁵, and the correct one fails it with a probability below 10⁻⁷.
 @testset "Harmonic trap, one particle, $dim dimensions" for (dim, β, M, steps, seed) in
     ((2, 4.0, 8, 400_000, 51), (3, 2.0, 4, 800_000, 52))
-    s = System(HarmonicTrap(1.0); N = 1, M, β, L = 200.0, dim, action = TakahashiImada(), seed)
+    s = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(200.0); dim), action = TakahashiImada(), seed)
     E, Ev = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), VirialEnergy(s)); steps)
     exact = dim * ti_mode_energy(periodic(M), β / M, M)
     @info "Takahashi-Imada, N=1, dim=$dim" exact energy = estimate(E) virial = estimate(Ev) primitive = exact_energy_1(β, M, dim)
@@ -38,7 +38,7 @@ end
 @testset "Harmonic trap, $N bosons, $name moves" for (N, name, build, seed) in
     ((2, "canonical", canonical_moves, 53), (3, "canonical", canonical_moves, 54), (3, "worm", worm_moves, 55))
     β, M = 3.0, 6
-    s = System(HarmonicTrap(1.0); N, M, β, L = 200.0, action = TakahashiImada(), seed)
+    s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(200.0); dim = 2), action = TakahashiImada(), seed)
     E, Ev, C, G = sample!(
         s, build(s), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s), PairDistance(s; rmax = 6.0));
         thermalisation = 30_000, steps = 500_000,
@@ -105,7 +105,7 @@ end
     other = action isa Primitive ? TakahashiImada() : Primitive()
     exact = transfer_matrix(lattice(), L, λ, β / M, M; n = 32, dim = 2, action).energy
     wrong = transfer_matrix(lattice(), L, λ, β / M, M; n = 32, dim = 2, action = other).energy
-    s = System(lattice(); N = 1, M, β, L, λ, action, seed)
+    s = System(lattice(); N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, action, seed)
     (E,) = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 1_600_000)
     @info "Optical lattice, one particle" action M exact other = wrong energy = estimate(E)
     @test agrees(estimate(E), exact)
@@ -120,7 +120,7 @@ end
     V = TrappedLattice(HarmonicTrap(1.0), OpticalLattice(-2.0, lattice_angles(1); scale = 0.5))
     exact = transfer_matrix(V, L, λ, β / M, M; n = 56, dim = 2, action = TakahashiImada()).energy
     wrong = transfer_matrix(V, L, λ, β / M, M; n = 56, dim = 2, action = Primitive()).energy
-    s = System(V; N = 1, M, β, L, λ, action = TakahashiImada(), seed = 59)
+    s = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, action = TakahashiImada(), seed = 59)
     E, Ev = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), VirialEnergy(s)); steps = 400_000)
     @info "Trapped lattice, Takahashi-Imada" exact primitive = wrong energy = estimate(E) virial = estimate(Ev)
     @test agrees(estimate(E), exact)
@@ -157,7 +157,7 @@ end
     β, M, L, λ, k, nbins = 16.0, 8, 3.4, 0.5, 40.0, 24
     τ = β / M
     shifted, unshifted = ti_boson_observable_references(HarmonicTrap(k), L, λ, τ, M, k; n = 1032, nbins)
-    s = System(HarmonicTrap(k); N = 2, M, β, L, λ, dim = 1, action = TakahashiImada(), seed = 60)
+    s = System(HarmonicTrap(k); N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, action = TakahashiImada(), seed = 60)
     moves = canonical_moves(s)
     G = PairDistance(s)
     thermalise!(s, moves; steps = 20_000)
@@ -194,7 +194,7 @@ end
     exact = exact_contact_energy(β, g0; bosons = false)
     U = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(g0; rmax = 2.5, ngrid = 160), 2, β / M, 0.5)
     E = map(((Primitive(), 61), (TakahashiImada(), 62))) do (action, seed)
-        s = System(HarmonicTrap(1.0), U; N = 2, M, β, L = 16.0, seed, initial_extent = 2.0, action)
+        s = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0, action)
         (e,) = sample!(s, (Displace(1.0), Reshape(2)), (ThermodynamicEnergy(s),); thermalisation = 50_000, steps = 2_000_000)
         estimate(e)
     end
@@ -222,7 +222,7 @@ end
     reference(action) = ideal_bosons(c -> exp(ring(action, c * M).lnz), c -> c * ring(action, c * M).energy, N)
     exact, fractions = reference(TakahashiImada())
     primitive, _ = reference(Primitive())
-    s = System(HarmonicTrap(k); N, M, β, L, λ, dim = 1, action = TakahashiImada(), seed)
+    s = System(HarmonicTrap(k); N, M, β, cell = Box(Periodic(L); dim = 1), λ, action = TakahashiImada(), seed)
     E, Ev, C = sample!(s, build(s), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s)); steps = 500_000)
     @info "Takahashi-Imada, coarse links, $name" exact primitive energy = estimate(E) virial = estimate(Ev) exchange = estimate(C) exact_exchange = 1 - fractions[1]
     @test agrees(estimate(E), exact)

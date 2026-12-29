@@ -77,7 +77,7 @@ end
     N, M, β, L = 3, 12, 1.0, 16.0
     V = HarmonicTrap(1.0)
     results = map(1:40) do seed
-        s = System(V, HarmonicInteraction(0.5); N, M, β, L, seed)
+        s = System(V, HarmonicInteraction(0.5); N, M, β, cell = Box(Periodic(L); dim = 2), seed)
         run!(s, moves(s), (ZeroModes(harmonics, 16), Density(s; nbins = 32), LabelSums(V, zeros(N), zeros(N))))
     end
     angular = replicas(i -> results[i][1].sums, eachindex(results))
@@ -105,7 +105,7 @@ end
 @testset "The density of free bosons on the torus is flat, $name moves" for (name, moves) in sets
     N, M, β, L, nbins = 3, 12, 1.0, 3.0, 6
     results = map(41:80) do seed
-        s = System(NoPotential(); N, M, β, L, seed)
+        s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 2), seed)
         run!(s, moves(s), (ZeroModes(plane_waves(L), 16), Density(s; nbins)); steps = 60_000)
     end
     waves = replicas(i -> results[i][1].sums, eachindex(results))

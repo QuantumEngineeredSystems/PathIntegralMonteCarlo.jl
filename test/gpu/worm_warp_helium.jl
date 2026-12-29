@@ -9,8 +9,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 
     # 3D Aziz He-4 with worm moves + CellList + cache_pairs = false
     U_he = PrimitivePairInteraction(AzizPotential(); rmax = 4.0)
-    s_he_h = System(NoPotential(), U_he; N = 8, M = 8, β = 0.5, L = 9.0, dim = 3, λ = 6.0596, seed = 103, cache_pairs = false)
-    s_he_w = System(NoPotential(), U_he; N = 8, M = 8, β = 0.5, L = 9.0, dim = 3, λ = 6.0596, seed = 103, cache_pairs = false)
+    s_he_h = System(NoPotential(), U_he; N = 8, M = 8, β = 0.5, cell = Box(Periodic(9.0); dim = 3), λ = 6.0596, seed = 103, cache_pairs = false)
+    s_he_w = System(NoPotential(), U_he; N = 8, M = 8, β = 0.5, cell = Box(Periodic(9.0); dim = 3), λ = 6.0596, seed = 103, cache_pairs = false)
     m_he_h = (Displace(0.4), Reshape(3), OpenClose(4; sector_weight = 3.0), AdvanceRecede(2), Swap(3))
     m_he_w = (Displace(0.4), Reshape(3), OpenClose(4; sector_weight = 3.0), AdvanceRecede(2), Swap(3))
     r_he_h = Replicas(s_he_h, m_he_h; count = 4, executor = host_ex)

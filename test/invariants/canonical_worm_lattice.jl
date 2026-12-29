@@ -16,7 +16,7 @@ const contact = prepare_interaction(ContactInteraction(2.0; rmax = 0.9, ngrid = 
 # Energy, exchange fraction, mean square pair distance, the density on a grid of 4 × 4 cells
 # per unit cell folded onto one cell, and the pair-distance histogram.
 function observables(moves, seed; steps = 150_000)
-    s = System(lattice, contact; N, M, β, L, λ, seed)
+    s = System(lattice, contact; N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
     set = moves(s)
     E, C, G, D = ThermodynamicEnergy(s), PermutationCycles(s), PairDistance(s; nbins = 10), Density(s; nbins = 8)
     thermalise!(s, set; steps = 40_000)

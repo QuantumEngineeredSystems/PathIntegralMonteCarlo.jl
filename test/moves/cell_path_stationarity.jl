@@ -39,7 +39,7 @@ end
 const N, M, β, L, λ = 49, 8, 1.0, 14.0, 0.5
 
 function ideal_torus(seed; cell_slots = 0, U = ZeroRangeInteraction(0.8))
-    return System(NoPotential(), U; N, M, β, L, dim = 2, λ, seed, cache_pairs = false, initial_extent = L / 2, cell_slots, cell_path = CellPath.Cells)
+    return System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed, cache_pairs = false, initial_extent = L / 2, cell_slots, cell_path = CellPath.Cells)
 end
 
 function run_energy(s, moves; steps = 100_000)
@@ -128,7 +128,7 @@ pooled(e) = (sum(x -> x.mean, e) / length(e), sqrt(sum(x -> x.error^2, e)) / len
     moves = (EventChainDisplace(2.0; weight = 6), Permute(2; weight = 2), Reshape(2))
     energies, exchanges = [], []
     for slots in (0, 1), chain in 1:3
-        s = System(NoPotential(), prepare(βr / Mr); N = 2, M = Mr, β = βr, L = Lr, dim = 1, λ = 0.5, seed = 1000chain + slots, cell_slots = slots, cell_path = CellPath.Cells)
+        s = System(NoPotential(), prepare(βr / Mr); N = 2, M = Mr, β = βr, cell = Box(Periodic(Lr); dim = 1), λ = 0.5, seed = 1000chain + slots, cell_slots = slots, cell_path = CellPath.Cells)
         E, C = ThermodynamicEnergy(s), PermutationCycles(s)
         thermalise!(s, moves; steps = 2_000)
         reset_query_paths!(s)

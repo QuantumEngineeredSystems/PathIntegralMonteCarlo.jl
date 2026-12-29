@@ -18,7 +18,7 @@ include(joinpath(@__DIR__, "..", "helpers", "worm_references.jl"))
     β, M, L, λ, capacity, nbins = 1.0, 4, 2.5, 0.5, 4, 10
     mbar = M - 1
     x = replicas(base .+ (1:24)) do seed
-        s = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+        s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
         moves = (OpenClose(mbar; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
         thermalise!(s, moves; steps = 20_000)
         G, f, n = GreensFunction(s, moves; nmax = 2), CondensateFraction(s, moves), OneBodyDensityMatrix(s, moves; nbins)

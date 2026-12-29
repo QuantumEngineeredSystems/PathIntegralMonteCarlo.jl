@@ -10,7 +10,7 @@ include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
         ("three bosons, canonical moves", 3, 2, 2.0, 16, canonical_moves, 52),
         ("three bosons in 3D, worm moves", 3, 3, 2.0, 16, worm_moves, 53),
     )
-    s = System(HarmonicTrap(1.0); N, M, β, L = 200.0, dim = d, seed)
+    s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(200.0); dim = d), seed)
     (F,) = sample!(s, build(s), (RotationalSuperfluidFraction(s),); thermalisation = 50_000, steps = 1_500_000)
     exact, _, _ = trapped_bosons_rotation(β, M, d, N)
     @info "rotating trap, $name" exact sampled = estimate(F) deviation = (estimate(F).mean - exact) / estimate(F).error
@@ -19,7 +19,7 @@ end
 
 @testset "Rotating distinguishable pair with harmonic interaction" begin
     β, M, κ = 2.0, 8, 2.0
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 200.0, dim = 2, seed = 54)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(200.0); dim = 2), seed = 54)
     moves = (Displace(1.0), Reshape(4))
     (F,) = sample!(s, moves, (RotationalSuperfluidFraction(s),); thermalisation = 50_000, steps = 300_000)
     exact, _, _ = trapped_pair_rotation(β, M, κ)

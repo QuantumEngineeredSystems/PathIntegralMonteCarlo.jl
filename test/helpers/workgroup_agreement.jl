@@ -20,6 +20,6 @@ function agrees_with_host(make_system, moves; lanes_per_chain, thermalisation = 
     return check_invariants(r_k) && isapprox(estimate(o_h).mean, estimate(o_k).mean; rtol = 1.0e-10)
 end
 
-canonical(; kwargs...) = () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 4, β = 1.0, L = 8.0, seed = 11, initial_extent = 1.0, kwargs...)
-bulk(; kwargs...) = () -> System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 4, β = 1.0, L = 6.0, dim = 2, seed = 12, kwargs...)
-worm(; kwargs...) = () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, L = 8.0, dim = 2, ensemble = GrandCanonical(1.0; capacity = 6), seed = 15, initial_extent = 1.0, kwargs...)
+canonical(; kwargs...) = () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 11, initial_extent = 1.0, kwargs...)
+bulk(; kwargs...) = () -> System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 12, kwargs...)
+worm(; kwargs...) = () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), ensemble = GrandCanonical(1.0; capacity = 6), seed = 15, initial_extent = 1.0, kwargs...)

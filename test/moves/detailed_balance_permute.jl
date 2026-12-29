@@ -98,7 +98,7 @@ end
     r_tab = collect(range(0.0, 1.5; length = 40))
     U = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 3.0 .* exp.(-2.0 .* r_tab .^ 2)); rmax = 1.4, cutoff = CutoffMode.ShiftedForce)
     ref = three_bosons_ring_M3_reference(U, L, λ, β; n = 12)
-    s0 = System(NoPotential(), U; N = 3, M, β, L, dim = 1, λ, seed = 389, initial_extent = 1.0)
+    s0 = System(NoPotential(), U; N = 3, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 389, initial_extent = 1.0)
     moves = (Permute(2; weight = 6), Reshape(2; weight = 1), Displace(0.8; weight = 1))
     r = Replicas(s0, moves; count = 4)
     thermalise!(r; steps = 10_000)

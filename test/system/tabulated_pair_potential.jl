@@ -131,8 +131,8 @@ end
 
     # 3D He-4 dimer/few-body gas at finite M: both Primitive and TakahashiImada
     for (act_name, action) in (("Primitive", Primitive()), ("TakahashiImada", TakahashiImada()))
-        s_a = System(NoPotential(), U_aziz; dim = 3, N = 4, M = 8, β = 0.2, L = 8.5, λ = 6.0596, action, seed = 701)
-        s_t = System(NoPotential(), U_tab; dim = 3, N = 4, M = 8, β = 0.2, L = 8.5, λ = 6.0596, action, seed = 702)
+        s_a = System(NoPotential(), U_aziz; N = 4, M = 8, β = 0.2, cell = Box(Periodic(8.5); dim = 3), λ = 6.0596, action, seed = 701)
+        s_t = System(NoPotential(), U_tab; N = 4, M = 8, β = 0.2, cell = Box(Periodic(8.5); dim = 3), λ = 6.0596, action, seed = 702)
         m_a = (Displace(0.8), Reshape(4), Permute(4))
         m_t = (Displace(0.8), Reshape(4), Permute(4))
         thermalise!(s_a, m_a; steps = 5_000)
@@ -164,7 +164,7 @@ end
 
     # KernelEx(HostLoop()) runs cleanly and preserves invariants
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
-    s_h = System(NoPotential(), U_tab; dim = 3, N = 4, M = 6, β = 0.2, L = 9.0, λ = 6.0596, seed = 801)
+    s_h = System(NoPotential(), U_tab; N = 4, M = 6, β = 0.2, cell = Box(Periodic(9.0); dim = 3), λ = 6.0596, seed = 801)
     moves = (Displace(0.8), Reshape(3), Permute(3))
     r_h = Replicas(s_h, moves; count = 2, executor = host_ex)
     thermalise!(r_h; steps = 50, executor = host_ex)
@@ -176,7 +176,7 @@ end
 
     # CheckerboardEx(HostLoop()) runs cleanly and preserves invariants (requires L > 4 * rmax)
     cb_ex = CheckerboardEx(HostLoop())
-    s_cb = System(NoPotential(), U_tab; dim = 3, N = 6, M = 6, β = 0.2, L = 17.0, λ = 6.0596, seed = 802)
+    s_cb = System(NoPotential(), U_tab; N = 6, M = 6, β = 0.2, cell = Box(Periodic(17.0); dim = 3), λ = 6.0596, seed = 802)
     r_cb = Replicas(s_cb, (Displace(0.8), Reshape(3)); count = 1, executor = cb_ex)
     thermalise!(r_cb; steps = 20, executor = cb_ex)
     o_cb = (ThermodynamicEnergy(s_cb), CentroidVirialEnergy(s_cb))

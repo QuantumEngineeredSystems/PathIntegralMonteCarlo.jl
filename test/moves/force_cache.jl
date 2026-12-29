@@ -14,7 +14,7 @@ PathIntegralMonteCarlo.pair_gradient(U::CountedHarmonic, rr) = (U.gradient_calls
 function counted_system(seed)
     U = CountedHarmonic(0.5, Ref(0))
     s = System(
-        HarmonicTrap(1.0), U; N = 2, M = 4, β = 2.0, L = 100.0,
+        HarmonicTrap(1.0), U; N = 2, M = 4, β = 2.0, cell = Box(Periodic(100.0); dim = 2),
         action = TakahashiImada(), seed, initial_extent = 1.0,
     )
     return s, U
@@ -70,13 +70,13 @@ PathIntegralMonteCarlo.pair_gradient(U::GaussianPair, rr) = -gaussian(U, rr) / U
 @testset "committed forces after every step, $name" for (name, build, moves) in (
         (
             "Permute",
-            () -> System(HarmonicTrap(1.0), GaussianPair(2.0, 0.5); N = 4, M = 6, β = 2.0, L = 100.0, action = TakahashiImada(), seed = 7, initial_extent = 1.0),
+            () -> System(HarmonicTrap(1.0), GaussianPair(2.0, 0.5); N = 4, M = 6, β = 2.0, cell = Box(Periodic(100.0); dim = 2), action = TakahashiImada(), seed = 7, initial_extent = 1.0),
             s -> (Displace(0.5), Reshape(3), Permute(3; weight = 6)),
         ),
         (
             "grand-canonical worm",
             () -> System(
-                HarmonicTrap(1.0), GaussianPair(2.0, 0.5); N = 2, M = 6, β = 2.0, L = 100.0, dim = 2,
+                HarmonicTrap(1.0), GaussianPair(2.0, 0.5); N = 2, M = 6, β = 2.0, cell = Box(Periodic(100.0); dim = 2),
                 action = TakahashiImada(), seed = 8, initial_extent = 1.0, ensemble = GrandCanonical(1.0; capacity = 4),
             ),
             worm_moves,

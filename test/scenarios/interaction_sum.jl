@@ -89,7 +89,7 @@ end
 const β, M = 2.0, 4
 const S1D = InteractionSum(LiebLinigerInteraction(2.0), tabulated(20.0; rmax = 2.0), tabulated(10.0; rmax = 2.0))
 const REFERENCE = pair_reference(t -> prepare_interaction(S1D, 1, t, λ, 20.0), Chin(), β, M; dim = 1, n = 101, X = 9.0)
-trap_system(; seed = 63) = System(HarmonicTrap(1.0), S1D; N = 2, M, β, L = 20.0, λ, dim = 1, action = Chin(), seed, initial_extent = 2.0)
+trap_system(; seed = 63) = System(HarmonicTrap(1.0), S1D; N = 2, M, β, cell = Box(Periodic(20.0); dim = 1), λ, action = Chin(), seed, initial_extent = 2.0)
 
 @testset "Lieb-Liniger + two pair potentials in a trap, Chin, against exact finite-M" begin
     s = trap_system()
@@ -116,7 +116,7 @@ end
     S = InteractionSum(HarmonicInteraction(3.0), HarmonicInteraction(3.0))
     ref = pair_ring_reference(t -> prepare_interaction(S, 1, t, λ), Primitive(), β, M; L, λ, n = 24)
     weak = pair_ring_reference(t -> prepare_interaction(HarmonicInteraction(3.0), 1, t, λ), Primitive(), β, M; L, λ, n = 24)
-    s = System(NoPotential(), S; N = 2, M, β, L, dim = 1, λ, seed = 81, initial_extent = 1.0)
+    s = System(NoPotential(), S; N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 81, initial_extent = 1.0)
     (E,) = sample!(s, (EventChainDisplace(1.0; weight = 9), Reshape(2)), (ThermodynamicEnergy(s),); steps = 200_000)
     @test agrees(estimate(E), ref.energy_distinguishable)
     @test !agrees(estimate(E), weak.energy_distinguishable)
@@ -128,7 +128,7 @@ end
 # exact 1.4497) fails at once.
 const RING = (β = 1.0, M = 4, L = 5.0)
 const S_RING = InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0.3))
-ring_system(U; N = 2, seed = 5, kw...) = System(NoPotential(), U; N, RING.M, RING.β, RING.L, dim = 1, λ, seed, initial_extent = 1.0, kw...)
+ring_system(U; N = 2, seed = 5, kw...) = System(NoPotential(), U; N, RING.M, RING.β, cell = Box(Periodic(RING.L); dim = 1), λ, seed, initial_extent = 1.0, kw...)
 
 @testset "Lieb-Liniger + harmonic on a ring, each term in its own image convention, against exact finite-M" begin
     ref = pair_ring_reference(t -> prepare_interaction(S_RING, 1, t, λ, RING.L), Primitive(), RING.β, RING.M; RING.L, λ, n = 24)
@@ -273,7 +273,7 @@ end
 @testset "Parameter.Interaction of a scaled sum is the derivative with respect to the scale" begin
     x = reshape(0.6 .* randn(Xoshiro(37), 2 * RING.M), 1, RING.M, 2)
     systems = map((0.5, 0.0, 1.0)) do α
-        s = System(HarmonicTrap(1.0), ScaledInteraction(S_RING, α); N = 2, RING.M, RING.β, L = 16.0, dim = 1, λ, seed = 5, initial_extent = 1.0)
+        s = System(HarmonicTrap(1.0), ScaledInteraction(S_RING, α); N = 2, RING.M, RING.β, cell = Box(Periodic(16.0); dim = 1), λ, seed = 5, initial_extent = 1.0)
         copy_configuration!(s, x, [1, 2])
         s
     end
@@ -306,7 +306,7 @@ end
 # term, and of a ladder in the scale of a shared sum, against the four weights of the oracle.
 @testset "Parameter.InteractionTerm differentiates one term" begin
     x = reshape(0.6 .* randn(Xoshiro(43), 2 * RING.M), 1, RING.M, 2)
-    trap(U; action = Primitive()) = copy_configuration!(System(HarmonicTrap(1.0), U; N = 2, RING.M, RING.β, L = 16.0, dim = 1, λ, seed = 5, initial_extent = 1.0, action), x, [1, 2])
+    trap(U; action = Primitive()) = copy_configuration!(System(HarmonicTrap(1.0), U; N = 2, RING.M, RING.β, cell = Box(Periodic(16.0); dim = 1), λ, seed = 5, initial_extent = 1.0, action), x, [1, 2])
     LL, H = interaction_terms(S_RING)
     s = trap(ScaledInteraction(S_RING, 0.5))
     @test interaction_terms(ScaledInteraction(S_RING, 0.5)) == (ScaledInteraction(LL, 0.5), ScaledInteraction(H, 0.5))
@@ -375,7 +375,7 @@ PathIntegralMonteCarlo.has_gradient(::GradientOnlyPotential) = true
 # anisotropic term alone. A pair potential next to an anisotropic term, against the oracle derivatives under every
 # action, is a cell of system/derivative_matrix_d.jl; the kernels against the host loop are test/gpu/anisotropic_sum.jl.
 hybrid_system(U; action = Chin(), seed = 5, kwargs...) =
-    System(HarmonicTrap(6.0), U; N = 3, M = 6, β = 1.0, L = 6.0, dim = 3, λ, seed, action, initial_extent = 1.0, kwargs...)
+    System(HarmonicTrap(6.0), U; N = 3, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 3), λ, seed, action, initial_extent = 1.0, kwargs...)
 const HYBRID = InteractionSum(
     EwaldCoulombInteraction(1.0; tol = 1.0e-4),
     PairPotentialInteraction(HardCorePotential(0.2); rmax = 2.6, ngrid = 8, nangle = 4, cutoff = CutoffMode.Hard),
@@ -415,21 +415,21 @@ end
         (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
     # sums compose Pressure and SpecificHeat over their terms, refusing only genuinely discontinuous or core-jumping terms
     contact = ContactInteraction(1.0; rmax = 2.0, ngrid = 40)
-    box = System(NoPotential(), InteractionSum(contact, HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1)
+    box = System(NoPotential(), InteractionSum(contact, HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test Pressure(box) isa Pressure
     @test SpecificHeat(box) isa SpecificHeat
-    ewald = System(NoPotential(), InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5)); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    ewald = System(NoPotential(), InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5)); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1)
     @test SpecificHeat(ewald) isa SpecificHeat
     @test_throws "pair_gradient" Pressure(ewald)
-    dip_hc = System(NoPotential(), InteractionSum(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), HarmonicInteraction(0.3)); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    dip_hc = System(NoPotential(), InteractionSum(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), HarmonicInteraction(0.3)); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1)
     @test_throws "anisotropic interaction" Pressure(dip_hc)
     # the jump of the sum at its outer cutoff is that of its worst term, here the first
-    cut = System(HarmonicTrap(1.0), InteractionSum(ContactInteraction(1.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1, initial_extent = 2.0)
+    cut = System(HarmonicTrap(1.0), InteractionSum(ContactInteraction(1.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test_throws "discontinuity" VirialEnergy(cut)
-    cut_box = System(NoPotential(), InteractionSum(ContactInteraction(1.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1)
+    cut_box = System(NoPotential(), InteractionSum(ContactInteraction(1.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws "discontinuity" Pressure(cut_box)
     # the force term of a fourth-order action holds the pair-potential terms of a sum that also has an exact propagator
     mixed = InteractionSum(contact, PrimitivePairInteraction(GradientOnlyPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce))
-    ti = System(HarmonicTrap(1.0), mixed; N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, action = TakahashiImada(), seed = 1, initial_extent = 2.0)
+    ti = System(HarmonicTrap(1.0), mixed; N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 1, initial_extent = 2.0)
     @test_throws "with a pair potential needs its Hessian" VirialEnergy(ti)
 end

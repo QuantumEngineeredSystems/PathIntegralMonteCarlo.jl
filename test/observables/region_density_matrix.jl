@@ -40,7 +40,7 @@ worm_set(mbar) = s -> (OpenClose(mbar; sector_weight = 0.2), AdvanceRecede(2), S
 @testset "Cells: $N bosons in a trap on a torus in $d dimensions" for (N, d, nbins, base) in
     ((3, 1, 6, 52_000), (3, 2, 4, 53_000))
     β, M, L, λ = 3.0, 6, 3.0, 0.5
-    build(seed) = System(HarmonicTrap(1.0); N, M, β, L, dim = d, λ, seed)
+    build(seed) = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed)
     exact = region_matrix_reference(y -> y^2 / 2, β, M, L, λ, N, d, cells(L, nbins))
     # the reference projected on the uniform mode is the Green's function of that mode
     w = fill(sqrt((L / nbins)^d / L^d), nbins^d)
@@ -56,7 +56,7 @@ end
 @testset "Cells: $N free bosons on a torus in $d dimensions, against CondensateFraction" for (N, d, nbins, base) in
     ((3, 1, 5, 54_000), (3, 2, 4, 55_000))
     β, M, L, λ = 1.0, 4, 2.5, 0.5
-    build(seed) = System(NoPotential(); N, M, β, L, λ, dim = d, seed)
+    build(seed) = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     K = nbins^d
     uniform = fill(1 / sqrt(K), K)
@@ -78,7 +78,7 @@ end
 # reference and P(n) ∝ e^{βμn} Zₙ up to the capacity.
 @testset "Cells: free bosons on a ring, grand-canonical, μ = $μ" for (μ, base) in ((0.0, 58_000), (-1.0, 59_000))
     β, M, L, λ, capacity, nbins = 1.0, 4, 2.5, 0.5, 4, 5
-    build(seed) = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+    build(seed) = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = region_replicas(build, moves, (s, mv) -> (RegionDensityMatrix(s, mv, Cells(nbins)),), seeds(base); steps)
     Z = canonical_partition_functions(k -> free_cycle(k, β, L, λ).z, capacity)
@@ -135,7 +135,7 @@ PathIntegralMonteCarlo.check_dimension(::DoubleWellRing, dim::Int) = dim == 1 ? 
         c, rmin, rmax = bounds[a]
         return rmin <= abs(xi - L * round((xi - c) / L) - c) < rmax
     end
-    build(seed) = System(DoubleWellRing(depth, L); N, M, β, L, λ, dim = 1, seed)
+    build(seed) = System(DoubleWellRing(depth, L); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = region_replicas(build, moves, (s, mv) -> (RegionDensityMatrix(s, mv, shells),), seeds(base); steps = 1_000_000)
     exact = region_matrix_reference(
@@ -146,7 +146,7 @@ PathIntegralMonteCarlo.check_dimension(::DoubleWellRing, dim::Int) = dim == 1 ? 
 end
 
 @testset "Contract of RegionDensityMatrix" begin
-    s = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 3.0, seed = 1)
+    s = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 1)
     moves = (OpenClose(4; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     other = (OpenClose(4; sector_weight = 0.3), Reshape(2), Displace(1.0))
     @test_throws ArgumentError Cells(0)
@@ -190,7 +190,7 @@ end
     o = natural_orbital(regions)
     @test length(o.orbital) == 3 && sum(abs2, o.orbital) ≈ 1 && sum(o.orbital) > 0
     @test o.fraction > 0 && o.error > 0
-    line = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 3.0, dim = 1, seed = 1)
+    line = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 1), seed = 1)
     one = RegionDensityMatrix(line, moves)
     measure!(line, moves, (one,); steps = 2_000, every = 1)
     @test size(distribution(one).mean) == (140, 140)
@@ -214,8 +214,8 @@ end
 # When every closed sample with particles lies in one block, leaving that block out leaves no
 # normalisation: the jackknife of the fraction throws instead of returning a number.
 @testset "natural_orbital with the normalisation in one block" begin
-    s = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 3.0, dim = 1, seed = 1, ensemble = GrandCanonical(0.0; capacity = 4))
-    vacuum = System(NoPotential(); N = 0, M = 8, β = 1.0, L = 3.0, dim = 1, seed = 1, ensemble = GrandCanonical(0.0; capacity = 4))
+    s = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 1), seed = 1, ensemble = GrandCanonical(0.0; capacity = 4))
+    vacuum = System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 1), seed = 1, ensemble = GrandCanonical(0.0; capacity = 4))
     moves = (OpenClose(4; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     ρ = RegionDensityMatrix(s, moves, Cells(3))
     observe!(ρ, s)
@@ -246,7 +246,7 @@ end
     @test_throws ArgumentError OscillatorBasis(; length = 0.0, nmax)
     @test_throws ArgumentError OscillatorBasis(; length = Inf, nmax)
     @test_throws ArgumentError OscillatorBasis(; length = a, nmax = 11)
-    s2 = System(NoPotential(); N = 1, M, β, L, λ, dim = 2, seed = 1)
+    s2 = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, seed = 1)
     moves2 = (OpenClose(M - 1), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     @test_throws ArgumentError RegionDensityMatrix(s2, moves2, basis)
 
@@ -259,7 +259,7 @@ end
     @test minimum(eigvals(Symmetric(S))) > 0
     @test norm(S - Matrix{Float64}(I, size(S)...)) > 1.0e-5
 
-    build(seed) = System(HarmonicTrap(1.0); N = 1, M, β, L, λ, dim = 3, seed)
+    build(seed) = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(L); dim = 3), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     rows = region_replicas(build, moves, (s, mv) -> (RegionDensityMatrix(s, mv, basis),), 67_000 .+ (1:24); steps = 500_000)
     K = size(exact, 1)

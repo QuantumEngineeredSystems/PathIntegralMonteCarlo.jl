@@ -7,7 +7,7 @@ using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: ChainLast, HostLoop, chain, nchains, check_invariants
 
 @testset "KernelEx(CPU; lanes_per_chain = 1) canonical matches HostLoop" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 4, M = 8, β = 1.0, L = 16.0, seed = 11, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 4, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 11, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1)
@@ -43,7 +43,7 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, chain, nchains, check_invaria
 end
 
 @testset "KernelEx(CPU; lanes_per_chain = 1) GrandCanonical worm and RegionDensityMatrix" begin
-    s = System(NoPotential(); N = 2, M = 6, β = 1.0, L = 6.0, dim = 2, ensemble = GrandCanonical(0.2; capacity = 6), seed = 15)
+    s = System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(0.2; capacity = 6), seed = 15)
     moves = worm_moves(s)
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1)
@@ -76,8 +76,8 @@ end
     host_ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
     ka_ex = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1)
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
-    s_h = System(NoPotential(), U_c; N = 12, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 101, cache_pairs = false)
-    s_k = System(NoPotential(), U_c; N = 12, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 101, cache_pairs = false)
+    s_h = System(NoPotential(), U_c; N = 12, M = 6, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 101, cache_pairs = false)
+    s_k = System(NoPotential(), U_c; N = 12, M = 6, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 101, cache_pairs = false)
     r_h = Replicas(s_h, (Displace(0.4), Reshape(2)); count = 2, executor = host_ex)
     r_k = Replicas(s_k, (Displace(0.4), Reshape(2)); count = 2, executor = ka_ex)
     thermalise!(r_h; steps = 10, executor = host_ex)
@@ -94,7 +94,7 @@ end
 
 @testset "TemperingBatch on KernelEx(CPU) matches HostLoop" begin
     betas = [0.7, 1.0, 1.4, 1.9]
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 42, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 42, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
@@ -119,7 +119,7 @@ end
 
 @testset "Population annealing (anneal!) on KernelEx(CPU) matches HostLoop" begin
     schedule = [0.6, 1.0, 1.4]
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 0.6, L = 16.0, seed = 401, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 0.6, cell = Box(Periodic(16.0); dim = 2), seed = 401, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())

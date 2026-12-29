@@ -35,7 +35,7 @@ end
 # The steps of 2.5·10⁵ keep the energy and the exchange probability of the same particles without
 # their pair interaction at 8 errors or more.
 function trapped_run(U, build, seed; steps = 250_000)
-    s = System(HarmonicTrap(1.0), U; N = 2, M, β, L = 16.0, λ, dim = 1, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(16.0); dim = 1), λ, seed, initial_extent = 2.0)
     E, C = sample!(s, build(s), (ThermodynamicEnergy(s), PermutationCycles(s)); steps)
     return estimate(E), estimate(C)
 end

@@ -90,7 +90,7 @@ has_hessian(w::UnprunedInteraction) = has_hessian(w.U)
                 (2, 16, 12, 1.5, 40.0, 2),
             ), cutoff in (1.5,)
         U = ZeroRangeInteraction(1.0)
-        s = System(HarmonicTrap(1.0), U; N, M, β, L, dim, λ = 0.5, seed = 700 + dim, cache_pairs = false)
+        s = System(HarmonicTrap(1.0), U; N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 700 + dim, cache_pairs = false)
         moves = (
             Displace(1.0; weight = 1.0),
             Reshape(3; weight = 4.0),
@@ -127,7 +127,7 @@ has_hessian(w::UnprunedInteraction) = has_hessian(w.U)
     @testset "Grand-canonical worm with CellList Swap preserves all invariants" begin
         U = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.5; rmax = 1.0, ngrid = 24), 2, 1.0 / 12, 0.5)
         s = System(
-            NoPotential(), U; N = 48, M = 12, β = 1.0, L = 36.0, dim = 2, λ = 0.5, seed = 710,
+            NoPotential(), U; N = 48, M = 12, β = 1.0, cell = Box(Periodic(36.0); dim = 2), λ = 0.5, seed = 710,
             ensemble = GrandCanonical(0.2; capacity = 96), cache_pairs = false,
         )
         moves = (
@@ -157,7 +157,7 @@ end
         )
         E_exact, frac_exact = trapped_bosons(β, M, dim, N)
         rates = map((6.0, 1.5)) do cutoff
-            s = System(HarmonicTrap(1.0), ZeroRangeInteraction(1.0); N, M, β, L, dim, λ = 0.5, seed = 720 + dim, cache_pairs = false)
+            s = System(HarmonicTrap(1.0), ZeroRangeInteraction(1.0); N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 720 + dim, cache_pairs = false)
             moves = (Displace(1.0; weight = 1.0), Reshape(3; weight = 2.0), Permute(2; weight = 12.0, cutoff))
             thermalise!(s, moves; steps = 100_000)
             energy = ThermodynamicEnergy(s)
@@ -189,8 +189,8 @@ end
             (3, 128, 8, 0.5, 24.0, PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 3, 0.5 / 8, 0.5)),
         )
         for (dim, N, M, β, L, U) in cases
-            s_cell = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 800 + dim, cache_pairs = false)
-            s_brute = System(NoPotential(), UnprunedInteraction(U); N, M, β, L, dim, λ = 0.5, seed = 800 + dim, cache_pairs = false)
+            s_cell = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 800 + dim, cache_pairs = false)
+            s_brute = System(NoPotential(), UnprunedInteraction(U); N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 800 + dim, cache_pairs = false)
             e_cell = ThermodynamicEnergy(s_cell)
             e_brute = ThermodynamicEnergy(s_brute)
             for _ in 1:2
@@ -205,11 +205,11 @@ end
         U_bump = CompactBumpInteraction(1.5, 1.2)
         for (action_name, act) in (("Primitive", Primitive()), ("TakahashiImada", TakahashiImada()))
             s_cell = System(
-                HarmonicTrap(0.5), U_bump; N = 48, M = 8, β = 1.0, L = 32.0, dim = 2, λ = 0.5,
+                HarmonicTrap(0.5), U_bump; N = 48, M = 8, β = 1.0, cell = Box(Periodic(32.0); dim = 2), λ = 0.5,
                 action = act, seed = 810, initial_extent = 4.0, cache_pairs = false,
             )
             s_brute = System(
-                HarmonicTrap(0.5), UnprunedInteraction(U_bump); N = 48, M = 8, β = 1.0, L = 32.0, dim = 2, λ = 0.5,
+                HarmonicTrap(0.5), UnprunedInteraction(U_bump); N = 48, M = 8, β = 1.0, cell = Box(Periodic(32.0); dim = 2), λ = 0.5,
                 action = act, seed = 810, initial_extent = 4.0, cache_pairs = false,
             )
             v_cell = VirialEnergy(s_cell)
@@ -224,11 +224,11 @@ end
         # Exact pair propagator with pair_action_virial (1D HardRodInteraction).
         U_rod = HardRodInteraction(0.2)
         s_cell = System(
-            HarmonicTrap(0.5), U_rod; N = 24, M = 8, β = 1.0, L = 32.0, dim = 1, λ = 0.5,
+            HarmonicTrap(0.5), U_rod; N = 24, M = 8, β = 1.0, cell = Box(Periodic(32.0); dim = 1), λ = 0.5,
             seed = 811, initial_extent = 4.0, cache_pairs = false,
         )
         s_brute = System(
-            HarmonicTrap(0.5), UnprunedInteraction(U_rod); N = 24, M = 8, β = 1.0, L = 32.0, dim = 1, λ = 0.5,
+            HarmonicTrap(0.5), UnprunedInteraction(U_rod); N = 24, M = 8, β = 1.0, cell = Box(Periodic(32.0); dim = 1), λ = 0.5,
             seed = 811, initial_extent = 4.0, cache_pairs = false,
         )
         v_cell = VirialEnergy(s_cell)
@@ -244,7 +244,7 @@ end
 @testset "Zero allocations on CellList Swap and observables" begin
     U_bump = CompactBumpInteraction(1.5, 1.2)
     s = System(
-        HarmonicTrap(0.5), U_bump; N = 64, M = 10, β = 1.0, L = 36.0, dim = 2, λ = 0.5,
+        HarmonicTrap(0.5), U_bump; N = 64, M = 10, β = 1.0, cell = Box(Periodic(36.0); dim = 2), λ = 0.5,
         seed = 900, initial_extent = 4.0, cache_pairs = false,
     )
     energy = ThermodynamicEnergy(s)

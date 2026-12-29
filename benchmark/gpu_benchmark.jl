@@ -54,13 +54,13 @@ function make_system(model::String, N::Int, M::Int; cache_pairs::Bool, seed::Int
     if model == "harmonic"
         return System(
             HarmonicTrap(1.0), HarmonicInteraction(1.0);
-            N, M, β = 1.0, λ = 0.5, L = 16.0, dim = 2, seed, initial_extent = 2.0, cache_pairs,
+            N, M, β = 1.0, λ = 0.5, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0, cache_pairs,
         )
     elseif model == "contact"
         L = sqrt(N / 0.05)
         return System(
             NoPotential(), ContactInteraction(0.5; rmax = 1.5);
-            N, M, β = 1.0, λ = 0.5, L, dim = 2, seed, cache_pairs,
+            N, M, β = 1.0, λ = 0.5, cell = Box(Periodic(L); dim = 2), seed, cache_pairs,
         )
     else
         throw(ArgumentError("unknown model: $model (expected harmonic or contact)"))

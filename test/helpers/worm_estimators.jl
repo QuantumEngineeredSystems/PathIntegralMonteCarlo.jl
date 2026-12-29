@@ -71,7 +71,7 @@ seeds(base) = base .+ (1:24)
 function test_end_regrowth(name, U, L, base, steps)
     β, M, λ, nbins, nmax = 1.0, 4, 0.5, 10, 2
     shells, columns = 4, 4 * (M - 1) # |n|² = 0, 1, 2, 4 at the gaps g = 1..M - 1
-    build(seed) = System(NoPotential(), U; N = 3, M, β, L, λ, dim = 2, seed)
+    build(seed) = System(NoPotential(), U; N = 3, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     values = 1:(columns + nbins)
     regrown = estimator_replicas(build, moves, seeds(base); nmax, nbins, steps)[:, values]

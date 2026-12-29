@@ -25,7 +25,7 @@ end
     U = prepare_interaction(interaction, dim, β / M, 0.5)
     moves() = (Displace(0.8; weight = 2), EventChainDisplace(1.5; weight = 2), Reshape(6), Permute(4))
     runs = map(PATHS) do path
-        s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 21, cache_pairs = false, cell_path = path)
+        s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 21, cache_pairs = false, cell_path = path)
         thermalise!(s, moves(); steps = 200)
         reset_query_paths!(s)
         g = PairCorrelation(s; rmax = 1.6)
@@ -56,7 +56,7 @@ end
     U = prepare_interaction(interaction, dim, β / M, λ)
     moves() = (EventChainDisplace(1.5; weight = 4), Reshape(4), Permute(4))
     runs = map(PATHS) do path
-        s = System(NoPotential(), U; N, M, β, L, dim, λ, seed = 23, cache_pairs = false, cell_path = path)
+        s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim), λ, seed = 23, cache_pairs = false, cell_path = path)
         thermalise!(s, moves(); steps = 100)
         reset_query_paths!(s)
         measure!(s, moves(), (); steps = 40)
@@ -80,7 +80,7 @@ end
     U = prepare_interaction(interaction, dim, β / M, 0.5)
     rmax, nb = 1.6, 16
     systems = map(PATHS) do path
-        s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 22, cache_pairs = false, cell_path = path, cell_slots = slots)
+        s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim), λ = 0.5, seed = 22, cache_pairs = false, cell_path = path, cell_slots = slots)
         thermalise!(s, (Displace(0.8), Reshape(6)); steps = 150)
         slots > 0 && @test spilled_worldlines(s) > 0
         return s
