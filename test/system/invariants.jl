@@ -72,7 +72,7 @@ end
     @testset "bead outside the box" begin
         s = contact_gas()
         parent(positions(s))[2, 3, 2] = 7.0
-        @test_throws "outside the box" PathIntegralMonteCarlo.check_invariants(s)
+        @test_throws "outside the cell" PathIntegralMonteCarlo.check_invariants(s)
     end
 end
 
