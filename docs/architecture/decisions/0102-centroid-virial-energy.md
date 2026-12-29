@@ -39,8 +39,7 @@ Meanwhile, all three built-in external potentials (`NoPotential`, `HarmonicTrap`
    both `Canonical` and `GrandCanonical` ensembles (`docs/derivations.md` §9.1).
    - `CentroidVirialEnergy` owns preallocated, concrete-typed buffers (`visited`, `delta`,
      `pos`, `mean_u`) so `observe!` is allocation-free and trim-safe.
-   - `check_observable` requires `L >= 8 sqrt(2 lambda tau)` (so single-link periodic images
-     have negligible weight), `has_gradient(V)`, `!interacting(U) || has_gradient(U)`, and
+   - `check_observable` requires `has_gradient(V)`, `!interacting(U) || has_gradient(U)`, and
      `check_virial(action, V, U)` for `TakahashiImada` Hessians.
    - `VirialEnergy` is kept untouched: it remains the right estimator for trapped exact pair
      propagators (`LiebLinigerInteraction`, `HardRodInteraction`, `InverseSquarePropagator`)
