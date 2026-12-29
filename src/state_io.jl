@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(2)
+const STATE_VERSION = UInt32(4)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -177,7 +177,10 @@ function read_system!(io::IO, s::System)
     fixed_particle_number(s) && N != cap &&
         throw(ArgumentError("canonical state particle count N = $N does not match system N = $cap"))
 
-    _seed = read_scalar(io, Int128)
+    seed = read_scalar(io, Int128)
+    # the generator state is that of the stream of `seed`, which names the chains the system's measurements continue
+    seed == rng_seed(s) ||
+        throw(ArgumentError("the state was written by a system of seed $seed, not $(rng_seed(s)): build the system with `seed = $seed`"))
     s0 = read_scalar(io, UInt64)
     s1 = read_scalar(io, UInt64)
     s2 = read_scalar(io, UInt64)
@@ -486,9 +489,11 @@ function write_binning(io::IO, acc::BinningAccumulator)
     write_array(io, acc.pending)
     write_scalar(io, acc.sums[TOTAL])
     write_scalar(io, acc.sums[SHIFT])
-    write_scalar(io, Int64(acc.sums[PARTS]))
-    write_scalar(io, acc.sums[PART_DEVIATIONS])
-    write_scalar(io, acc.sums[PART_SQUARES])
+    write_scalar(io, Int64(length(acc.chains) ÷ CHAIN_STRIDE))
+    write_array(io, acc.chains)
+    for w in 1:(STREAM_WORDS * nchains(acc))
+        write_scalar(io, Int64(acc.streams[w]))
+    end
     return nothing
 end
 
@@ -511,19 +516,24 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     read_array!(io, pending)
     total = read_scalar(io, Float64)
     shift = read_scalar(io, Float64)
-    parts = Int(read_scalar(io, Int64))
-    parts >= 0 || throw(ArgumentError("negative part count $parts in BinningAccumulator"))
-    part_deviations = read_scalar(io, Float64)
-    part_squares = read_scalar(io, Float64)
+    nchains = Int(read_scalar(io, Int64))
+    nchains >= 0 || throw(ArgumentError("negative chain count $nchains in BinningAccumulator"))
+    chains = Vector{Float64}(undef, CHAIN_STRIDE * nchains)
+    read_array!(io, chains)
+    streams = Vector{Int}(undef, STREAM_WORDS * (nchains + 1))
+    for w in eachindex(streams)
+        streams[w] = Int(read_scalar(io, Int64))
+    end
     copyto!(acc.deviations, deviations)
     copyto!(acc.squares, squares)
     copyto!(acc.counts, counts)
     copyto!(acc.pending, pending)
     acc.sums[TOTAL] = total
     acc.sums[SHIFT] = shift
-    acc.sums[PARTS] = Float64(parts)
-    acc.sums[PART_DEVIATIONS] = part_deviations
-    acc.sums[PART_SQUARES] = part_squares
+    resize!(acc.chains, CHAIN_STRIDE * nchains)
+    copyto!(acc.chains, chains)
+    length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
+    copyto!(acc.streams, streams)
     return acc
 end
 
@@ -659,6 +669,39 @@ function read_obs_tuple!(io::IO, obs::Tuple)
     return read_obs_tuple!(io, Base.tail(obs))
 end
 
+# The refusals of pooling the observables of a stream into `obs`, read from the stream without changing `obs`.
+function check_obs_field(io::IO, acc::BinningAccumulator)
+    tmp = BinningAccumulator()
+    read_binning!(io, tmp)
+    return check_pool(acc, tmp)
+end
+function check_obs_field(io::IO, acc::RatioAccumulator)
+    tmp = RatioAccumulator()
+    read_ratio!(io, tmp)
+    return check_pool(acc, tmp)
+end
+function check_obs_field(io::IO, acc::HistogramAccumulator)
+    tmp = HistogramAccumulator(npoints(acc); denominators = size(acc.denominators, 1))
+    read_histogram!(io, tmp)
+    return check_pool(acc, tmp)
+end
+check_obs_field(io::IO, d::ParameterDerivative) = check_obs_field(io, d.moments)
+check_obs_field(::IO, ::AbstractArray) = nothing
+check_obs_field(::IO, ::OpenClose) = nothing
+@generated function check_obs_field(io::IO, x::T) where {T}
+    isbitstype(T) && return :nothing
+    return quote
+        $((:(check_obs_field(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
+        return nothing
+    end
+end
+
+check_obs_tuple(::IO, ::Tuple{}) = nothing
+function check_obs_tuple(io::IO, obs::Tuple)
+    check_obs_field(io, first(obs))
+    return check_obs_tuple(io, Base.tail(obs))
+end
+
 pool_obs_tuple!(::IO, ::Tuple{}) = nothing
 function pool_obs_tuple!(io::IO, obs::Tuple)
     pool_obs_field!(io, first(obs))
@@ -678,9 +721,15 @@ function read_observables_payload!(io::IO, obs::Tuple)
     return obs
 end
 
+# Every refusal is found in a first pass that only reads, and the stream is pooled in a second, so that a refusal
+# leaves `obs` as it was.
 function pool_observables_payload!(io::IO, obs::Tuple)
+    start = position(io)
     nobs = Int(read_scalar(io, Int64))
     nobs == length(obs) || throw(ArgumentError("state holds $nobs observables, expected $(length(obs))"))
+    check_obs_tuple(io, obs)
+    seek(io, start)
+    read_scalar(io, Int64)
     pool_obs_tuple!(io, obs)
     return obs
 end
@@ -741,7 +790,9 @@ Restore a versioned binary checkpoint from `io` into `s`, `moves` and/or `observ
 `Tuple` or `NamedTuple`). Validates the format header, system dimensions, ensemble,
 parameters, move types and accumulator shapes, throwing an `ArgumentError` on any mismatch or
 truncation, and recomputes all derived caches of `s` so [`PathIntegralMonteCarlo.check_invariants`](@ref)
-passes. Returns `nothing`.
+passes. A system section is read only into a system of the seed ([`rng_seed`](@ref)) that wrote it, since its
+generator goes on with the stream of that seed, which names the chains its measurements continue; another seed
+throws an `ArgumentError`. The accumulators keep the stream of each chain. Returns `nothing`.
 """
 function read_state!(io::IO, s::System)
     flags = read_header(io)
@@ -808,7 +859,9 @@ read_observables!(io::IO, observables::NamedTuple) = read_observables!(io, value
 
 Read the observables section from a saved state stream or file and pool its accumulators into
 `observables` (a `Tuple` or `NamedTuple`) via [`PathIntegralMonteCarlo.pool!`](@ref), preserving blocked errors
-and between-replica moments for [`replica_error`](@ref). Skips any system or moves sections
+and between-replica moments for [`replica_error`](@ref). As `pool!`, throws an `ArgumentError` when the file holds a
+chain of a stream that `observables` hold already, such as the same file pooled twice, and every refusal is found
+before anything is pooled, so that `observables` are left as they were; `io` must therefore be seekable. Skips any system or moves sections
 in the file, so independent cluster tasks can be merged offline without constructing a
 [`System`](@ref) or moves for each file. Returns `observables`.
 """
