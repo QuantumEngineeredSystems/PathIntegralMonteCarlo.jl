@@ -47,20 +47,6 @@ function exact_contact_exchange(β, g0)
 end
 
 """
-ThermodynamicEnergy and exchange-cycle estimates for two particles with coupling `g0` in the unit trap
-at β = 1, M = 20, the setting of the contact scenario tests.
-"""
-function contact_run(g0, moves, seed)
-    β, M, λ = 1.0, 20, 0.5
-    U = ContactInteraction(g0; rmax = 2.5, ngrid = 160)
-    s = System(HarmonicTrap(1.0), U; N = 2, M, β, L = 16.0, λ, seed, initial_extent = 2.0)
-    energy, cycles = ThermodynamicEnergy(s), PermutationCycles(s)
-    thermalise!(s, moves; steps = 50_000)
-    measure!(s, moves, (energy, cycles); steps = 3_000_000, every = 10)
-    return estimate(energy), estimate(cycles)
-end
-
-"""
 Scattering correction T(r1, r2; σ) of the 2D contact propagator in the relative coordinate,
 from the s-wave scattering states ψ_k = cos δ J0(kr) - sin δ Y0(kr) with
 tan δ = 1/((2/π)(γ + ln(ka/2))): T = (1/2π) ∫ k dk e^{-σk²} (ψ_k(r1) ψ_k(r2) - J0(kr1) J0(kr2)).
