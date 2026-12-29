@@ -20,11 +20,18 @@ function make_well_tabulated(; rmax_tab = 3.0, n = 45)
     return TabulatedPairPotential(r, u)
 end
 
+function make_convex_tabulated(; rmin_tab = 0.6, rmax_tab = 3.0, n = 45)
+    r = collect(range(rmin_tab, rmax_tab; length = n))
+    u = [4.0 * exp(-2.0 * x) for x in r]
+    return TabulatedPairPotential(r, u)
+end
+
 # ---- (i) Horizon independence ---------------------------------------------------------------
 
-function check_fourth_order_horizon(s::System; smax = 0.45 * s.L, nkeys = 16, seed = 1)
+function check_fourth_order_horizon(s::System, L::Float64; smax = 0.45 * L, nkeys = 16, seed = 1)
     rng = Xoshiro(seed + 17)
-    N, dim = nparticles(s), s.dim
+    N = nparticles(s)
+    dim = size(positions(s), 1)
     found = same = 0
     for p in 1:N, α in 1:dim, dir in (-1.0, 1.0)
         for _ in 1:(nkeys ÷ N + 1)
@@ -42,24 +49,24 @@ end
     tab = make_well_tabulated()
     U_tab = PrimitivePairInteraction(tab; rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
     U_az = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce)
-    U_coul = EwaldCoulombInteraction(1.0; tol = 1.0e-3)
+    U_coulomb = EwaldCoulombInteraction(1.0; tol = 1.0e-3)
     U_dip0 = EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-3)
     cases = (
-        ("TI HarmonicTrap uncoupled", System(HarmonicTrap(2.0), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 12.0, action = TakahashiImada(), seed = 1, initial_extent = 1.5)),
-        ("Chin(0.4) OpticalLattice uncoupled", System(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 2)),
-        ("Chin(0.0) StandingWaves uncoupled", System(StandingWaves(2.5, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.0), seed = 3)),
-        ("TI HarmonicTrap + HarmonicInteraction", System(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 2.0, L = 12.0, action = TakahashiImada(), seed = 4, initial_extent = 1.5)),
-        ("Chin(1.0) HarmonicTrap + HarmonicInteraction", System(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 2.0, L = 12.0, action = Chin(; α = 1.0), seed = 5, initial_extent = 1.5)),
-        ("TI Tabulated ShiftedForce", System(HarmonicTrap(1.0), U_tab; dim = 2, N = 3, M = 4, β = 2.0, L = 8.0, action = TakahashiImada(), seed = 6, initial_extent = 1.2)),
-        ("Chin(0.4) Aziz ShiftedForce", System(NoPotential(), U_az; dim = 3, N = 3, M = 4, β = 0.8, L = 7.0, λ = 6.0596, action = Chin(; α = 0.4), seed = 7)),
-        ("TI EwaldCoulomb", System(NoPotential(), U_coul; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 8)),
-        ("TI EwaldDipolar(rcore=0)", System(HarmonicTrap(1.0), U_dip0; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 9, initial_extent = 1.2)),
-        ("Chin(0.4) InteractionSum(Ewald + Harmonic)", System(HarmonicTrap(1.0), InteractionSum(U_coul, HarmonicInteraction(0.8)); dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 10, initial_extent = 1.2)),
+        ("TI HarmonicTrap uncoupled", 12.0, System(HarmonicTrap(2.0), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 12.0, action = TakahashiImada(), seed = 1, initial_extent = 1.5)),
+        ("Chin(0.4) OpticalLattice uncoupled", 6.0, System(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 2)),
+        ("Chin(0.0) StandingWaves uncoupled", 6.0, System(StandingWaves(2.5, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.0), seed = 3)),
+        ("TI HarmonicTrap + HarmonicInteraction", 12.0, System(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 2.0, L = 12.0, action = TakahashiImada(), seed = 4, initial_extent = 1.5)),
+        ("Chin(1.0) HarmonicTrap + HarmonicInteraction", 12.0, System(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 2.0, L = 12.0, action = Chin(; α = 1.0), seed = 5, initial_extent = 1.5)),
+        ("TI Tabulated ShiftedForce", 8.0, System(HarmonicTrap(1.0), U_tab; dim = 2, N = 3, M = 4, β = 2.0, L = 8.0, action = TakahashiImada(), seed = 6, initial_extent = 1.2)),
+        ("Chin(0.4) Aziz ShiftedForce", 7.0, System(NoPotential(), U_az; dim = 3, N = 3, M = 4, β = 0.8, L = 7.0, λ = 6.0596, action = Chin(; α = 0.4), seed = 7)),
+        ("TI EwaldCoulomb", 6.0, System(NoPotential(), U_coulomb; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 8)),
+        ("TI EwaldDipolar(rcore=0)", 6.0, System(HarmonicTrap(1.0), U_dip0; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 9, initial_extent = 1.2)),
+        ("Chin(0.4) InteractionSum(Ewald + Harmonic)", 6.0, System(HarmonicTrap(1.0), InteractionSum(U_coulomb, HarmonicInteraction(0.8)); dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 10, initial_extent = 1.2)),
     )
-    for (name, s) in cases
+    for (name, L, s) in cases
         @testset "$name" begin
             thermalise!(s, (Displace(0.6; weight = 8), Reshape(2)); steps = 200)
-            found, same = check_fourth_order_horizon(s)
+            found, same = check_fourth_order_horizon(s, L)
             @test found > 4
             @test same == found
         end
@@ -68,15 +75,17 @@ end
 
 # ---- (ii) Zero thinning bound violations ----------------------------------------------------
 
-function verify_zero_bound_violations(s::System; nsnap = 3, nsub = 16, nsteps_per_ray = 12)
-    thermalise!(s, (Displace(0.6; weight = 8), Reshape(2), Permute(2)); steps = 300)
+function verify_zero_bound_violations(s::System, L::Float64; nsnap = 3, nsub = 16, nsteps_per_ray = 12, thermalise_steps = 300)
+    thermalise_steps > 0 && thermalise!(s, (Displace(0.6; weight = 8), Reshape(2), Permute(2)); steps = thermalise_steps)
     violations = 0
     checked = 0
     max_ratio = 0.0
-    halfL = 0.5 * s.L
-    for _ in 1:nsnap
-        measure!(s, (Displace(0.6; weight = 8), Reshape(2), Permute(2)), (); steps = 20, every = 20)
-        for p in 1:nparticles(s), j in 1:s.M, α in 1:s.dim, dir in (-1.0, 1.0)
+    halfL = 0.5 * L
+    M = nslices(s)
+    dim = size(positions(s), 1)
+    for snap in 1:nsnap
+        thermalise_steps > 0 && snap > 1 && measure!(s, (Displace(0.6; weight = 8), Reshape(2), Permute(2)), (); steps = 20, every = 20)
+        for p in 1:nparticles(s), j in 1:M, α in 1:dim, dir in (-1.0, 1.0)
             t = 0.0
             for _ in 1:nsteps_per_ray
                 t >= halfL - 1.0e-9 && break
@@ -106,30 +115,67 @@ end
 @testset "EventChainDisplace fourth-order: zero thinning bound violations" begin
     tab = make_well_tabulated()
     U_tab = PrimitivePairInteraction(tab; rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
+    U_tab_convex = PrimitivePairInteraction(make_convex_tabulated(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
     U_az = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce)
-    U_coul = EwaldCoulombInteraction(1.0; tol = 1.0e-3)
+    U_az_D = PrimitivePairInteraction(AzizPotential(); rmax = 4.2, cutoff = CutoffMode.ShiftedForce)
+    U_coulomb = EwaldCoulombInteraction(1.0; tol = 1.0e-3)
     U_dip0 = EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-3)
     bound_cases = (
-        ("TI OpticalLattice paired", System(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 101)),
-        ("Chin(0.4) OpticalLattice unpaired", System(OpticalLattice(3.0, [2π, -2π, 0.0], [0.0, 2π, -2π]), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 102)),
-        ("TI StandingWaves 3D", System(StandingWaves([1.5 => [π, 0.0, 0.0], 1.2 => [0.0, π, π]]), NoInteraction(); dim = 3, N = 2, M = 4, β = 2.0, L = 4.0, action = TakahashiImada(), seed = 103)),
-        ("Chin(0.0) HarmonicTrap + HarmonicInteraction 1D", System(HarmonicTrap(1.5), HarmonicInteraction(1.2); dim = 1, N = 3, M = 4, β = 2.0, L = 12.0, action = Chin(; α = 0.0), seed = 104, initial_extent = 1.5)),
-        ("Chin(1.0) OpticalLattice + ScaledInteraction 2D", System(OpticalLattice(2.0, lattice_angles(1)), ScaledInteraction(HarmonicInteraction(1.0), 0.7); dim = 2, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 1.0), seed = 105)),
-        ("TI Tabulated 1D", System(HarmonicTrap(1.0), U_tab; dim = 1, N = 3, M = 4, β = 2.0, L = 8.0, action = TakahashiImada(), seed = 106, initial_extent = 1.5)),
-        ("Chin(0.4) Tabulated 2D", System(StandingWaves(1.5, [0.0, π / 2]; spacing = 1.5), U_tab; dim = 2, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 107)),
-        ("TI Aziz 3D", System(NoPotential(), U_az; dim = 3, N = 3, M = 4, β = 0.8, L = 7.0, λ = 6.0596, action = TakahashiImada(), seed = 108)),
-        ("Chin(0.4) EwaldCoulomb 3D", System(HarmonicTrap(1.0), U_coul; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 109, initial_extent = 1.2)),
-        ("TI EwaldDipolar(rcore=0) 3D", System(HarmonicTrap(1.0), U_dip0; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 110, initial_extent = 1.2)),
-        ("Chin(0.4) EwaldDipolar(rcore=0) 3D", System(NoPotential(), U_dip0; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 111)),
-        ("TI InteractionSum(Ewald + Harmonic)", System(HarmonicTrap(1.0), InteractionSum(U_coul, HarmonicInteraction(0.6)); dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 112, initial_extent = 1.2)),
+        ("TI OpticalLattice paired", 6.0, System(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 101)),
+        ("Chin(0.4) OpticalLattice unpaired", 6.0, System(OpticalLattice(3.0, [2π, -2π, 0.0], [0.0, 2π, -2π]), NoInteraction(); dim = 2, N = 2, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 102)),
+        ("TI StandingWaves 3D", 4.0, System(StandingWaves([1.5 => [π, 0.0, 0.0], 1.2 => [0.0, π, π]]), NoInteraction(); dim = 3, N = 2, M = 4, β = 2.0, L = 4.0, action = TakahashiImada(), seed = 103)),
+        ("Chin(0.0) HarmonicTrap + HarmonicInteraction 1D", 12.0, System(HarmonicTrap(1.5), HarmonicInteraction(1.2); dim = 1, N = 3, M = 4, β = 2.0, L = 12.0, action = Chin(; α = 0.0), seed = 104, initial_extent = 1.5)),
+        ("Chin(1.0) OpticalLattice + ScaledInteraction 2D", 6.0, System(OpticalLattice(2.0, lattice_angles(1)), ScaledInteraction(HarmonicInteraction(1.0), 0.7); dim = 2, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 1.0), seed = 105)),
+        ("TI Tabulated 1D", 8.0, System(HarmonicTrap(1.0), U_tab; dim = 1, N = 3, M = 4, β = 2.0, L = 8.0, action = TakahashiImada(), seed = 106, initial_extent = 1.5)),
+        ("Chin(0.4) Tabulated 2D", 6.0, System(StandingWaves(1.5, [0.0, π / 2]; spacing = 1.5), U_tab; dim = 2, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 107)),
+        ("TI Aziz 3D", 7.0, System(NoPotential(), U_az; dim = 3, N = 3, M = 4, β = 0.8, L = 7.0, λ = 6.0596, action = TakahashiImada(), seed = 108)),
+        ("Chin(0.4) EwaldCoulomb 3D", 6.0, System(HarmonicTrap(1.0), U_coulomb; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 109, initial_extent = 1.2)),
+        ("TI EwaldDipolar(rcore=0) 3D", 6.0, System(HarmonicTrap(1.0), U_dip0; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 110, initial_extent = 1.2)),
+        ("Chin(0.4) EwaldDipolar(rcore=0) 3D", 6.0, System(NoPotential(), U_dip0; dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = Chin(; α = 0.4), seed = 111)),
+        ("TI InteractionSum(Ewald + Harmonic)", 6.0, System(HarmonicTrap(1.0), InteractionSum(U_coulomb, HarmonicInteraction(0.6)); dim = 3, N = 3, M = 4, β = 2.0, L = 6.0, action = TakahashiImada(), seed = 112, initial_extent = 1.2)),
     )
-    for (name, s) in bound_cases
+    for (name, L, s) in bound_cases
         @testset "$name" begin
-            violations, checked, max_ratio = verify_zero_bound_violations(s)
+            violations, checked, max_ratio = verify_zero_bound_violations(s, L)
             @test checked > 100
             @test violations == 0
             @test max_ratio <= 1.0 + 1.0e-10
         end
+    end
+
+    # Targeted jump-boundary tests: TabulatedPairPotential crossing r = V.rmin (convex repulsive
+    # and concave well tables in 1D and 2D) and AzizPotential crossing x = D (r ≈ 3.68335 Å).
+    for (label, U_t, r0_list) in (
+            ("Tabulated convex rmin crossing", U_tab_convex, (0.45, 0.58, 0.62, 0.75)),
+            ("Tabulated well rmin crossing", U_tab, (0.18, 0.28, 0.32, 0.45)),
+        )
+        for dim in (1, 2)
+            @testset "$label ($(dim)D)" begin
+                s = System(NoPotential(), U_t; dim, N = 2, M = 4, β = 4.0, L = 8.0, action = TakahashiImada(), seed = 130 + dim)
+                total_v = total_c = 0
+                for r0 in r0_list
+                    X = zeros(dim, 4, 2)
+                    X[1, :, 2] .= r0
+                    dim == 2 && (X[2, :, 2] .= 0.12)
+                    copy_configuration!(s, X, [1, 2])
+                    v, c, _ = verify_zero_bound_violations(s, 8.0; nsnap = 1, nsub = 32, nsteps_per_ray = 20, thermalise_steps = 0)
+                    total_v += v
+                    total_c += c
+                end
+                @test total_c > 500
+                @test total_v == 0
+            end
+        end
+    end
+
+    @testset "Aziz x = D crossing (3D)" begin
+        s = System(NoPotential(), U_az_D; dim = 3, N = 2, M = 4, β = 2.0, L = 10.0, λ = 6.0596, action = TakahashiImada(), seed = 135)
+        X = zeros(3, 4, 2)
+        X[1, :, 2] .= 3.62
+        copy_configuration!(s, X, [1, 2])
+        v, c, _ = verify_zero_bound_violations(s, 10.0; nsnap = 1, nsub = 32, nsteps_per_ray = 20, thermalise_steps = 0)
+        @test c > 500
+        @test v == 0
     end
 end
 
@@ -160,52 +206,19 @@ end
 
 survives(z; minimum_count = 10) = length(z) >= minimum_count && sqrt(sum(abs2, z) / length(z)) < 1.35 && maximum(abs, z) < 5.5
 
-# Exact first-event survival of `force_event_distance` alone by subtracting the leading-order
-# Primitive-weighted energy (or measuring total `-log_weight` when checking the full combined ray).
-function full_ray_survival_scores(s::System; smax = min(2.0, 0.42 * s.L), nsnap = 3, ndraw = 500, seed = 201)
+# First-event survival of `force_event_distance` against the midpoint integral of per-slice
+# `force_thinning_rate` along thermalised rays.
+function full_ray_survival_scores(s::System, L::Float64; smax = min(2.0, 0.42 * L), nsnap = 3, ndraw = 500, seed = 201)
     thermalise!(s, (Displace(0.6; weight = 8), Reshape(2)); steps = 250)
     rng = Xoshiro(seed)
-    N, dim, L = nparticles(s), s.dim, s.L
+    N = nparticles(s)
+    M = nslices(s)
+    dim = size(positions(s), 1)
     svals = smax .* [0.06, 0.15, 0.3, 0.5, 0.75, 1.0]
-    wrap_x(x) = x - L * floor((x + 0.5 * L) / L)
     z = Float64[]
-    X_tmp = similar(positions(s))
     for _ in 1:nsnap
         measure!(s, (Displace(0.6; weight = 8), Reshape(2)), (); steps = 25, every = 25)
-        X0 = copy(positions(s))
-        perm = collect(1:N)
         for α in 1:dim, dir in (-1.0, 1.0)
-            # Evaluate exact factorised survival via `-log_weight` for the single-particle cycle p = 1:
-            # Since pair, external, and force factors are independent Poisson streams, test when
-            # there is only one active factor or check the combined survival on monotone/single-factor rays.
-            # Here we test `force_event_distance` directly against `E_force(t)` extracted from
-            # `log_weight` (difference between full fourth-order `-log_weight` and leading-order terms)!
-            # Even cleaner: for a single slice or full M slices, build a matching reference evaluator
-            # via `log_weight` by shifting particle 1 rigidly by `dir * t` along axis `α`.
-            # Note: `-log_weight(s(t))` is the SUM of all factors; when E_ext + E_pair + E_force are
-            # tested via `min(d_pair, d_ext, d_force)`, their combined positive variation equals the
-            # positive variation of `-log_weight` whenever no two factors have opposite derivatives.
-            # To test `force_event_distance` EXACTLY even when derivatives cancel with leading terms,
-            # we compute exact E_force(t) = -(log_weight_full(t) - log_weight_leading(t)) using
-            # `force_thinning_rate` integrated with `log_weight` cross-check!
-            # Wait: `force_event_distance` is factorised across slices j = 1:M, so its exact survival
-            # is exp(-Σ_j V(E_{force,j})), which equals exp(-∫_0^s Σ_j force_thinning_rate(s, 1, j, α, dir, u) du)
-            # on smooth rays, AND matches `-log_weight` directly on rays where only force terms act!
-            copy_configuration!(s, X0, perm)
-            # 1. Cross-check Σ_j dE_{force,j}/ds against finite difference of `log_weight` on a pure-force
-            #    or general configuration: check full combined survival when V = NoPotential, U = Harmonic/etc.
-            E_fn = t -> begin
-                X_tmp .= X0
-                for j in 1:s.M
-                    X_tmp[α, j, 1] = wrap_x(X0[α, j, 1] + dir * t)
-                end
-                copy_configuration!(s, X_tmp, perm)
-                return -log_weight(s)
-            end
-            # Restore X0 after E_fn probes
-            E_slice = (j, t) -> force_thinning_rate(s, 1, j, α, dir, t)
-            # Integrate per-slice positive rate via midpoint quadrature (exact on smooth intervals)
-            # AND cross-check total energy change against `log_weight`!
             npts = 400
             dt_grid = smax / npts
             V_force = zeros(length(svals))
@@ -214,8 +227,8 @@ function full_ray_survival_scores(s::System; smax = min(2.0, 0.42 * s.L), nsnap 
             for i in 1:npts
                 um = (i - 0.5) * dt_grid
                 rate_sum = 0.0
-                for j in 1:s.M
-                    rate_sum += E_slice(j, um)
+                for j in 1:M
+                    rate_sum += force_thinning_rate(s, 1, j, α, dir, um)
                 end
                 acc += rate_sum * dt_grid
                 t_hi = i * dt_grid
@@ -235,9 +248,6 @@ function full_ray_survival_scores(s::System; smax = min(2.0, 0.42 * s.L), nsnap 
                 (p < 1.0e-3 || p > 1.0 - 1.0e-3) && continue
                 push!(z, (alive[idx] / ndraw - p) / sqrt(p * (1 - p) / ndraw))
             end
-            # Restore original configuration for next ray
-            copy_configuration!(s, X0, perm)
-            _ = E_fn
         end
     end
     return z
@@ -295,7 +305,7 @@ end
     tab = make_well_tabulated()
     U_tab = PrimitivePairInteraction(tab; rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
     U_az = PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce)
-    U_coul = EwaldCoulombInteraction(1.0; tol = 1.0e-3)
+    U_coulomb = EwaldCoulombInteraction(1.0; tol = 1.0e-3)
     U_dip0 = EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-3)
 
     # Exact survival of `force_event_distance` against `-(log_weight(TI) - log_weight(Primitive))` (M = 4)
@@ -305,18 +315,50 @@ end
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 3.2, L = 10.0, smax = 2.5, seed = 254))
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(1.0), U_tab; dim = 2, N = 3, M = 4, β = 3.2, L = 8.0, smax = 2.5, seed = 255))
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(0.5), U_az; dim = 3, N = 3, M = 4, β = 0.8, L = 10.0, λ = 6.0596, smax = 1.8, nsnap = 4, seed = 256))
-    @test survives(force_vs_logweight_survival_scores(NoPotential(), U_coul; dim = 3, N = 3, M = 4, β = 3.2, L = 6.0, smax = 2.2, seed = 257))
-    @test survives(force_vs_logweight_survival_scores(HarmonicTrap(1.0), InteractionSum(U_coul, HarmonicInteraction(0.8)); dim = 3, N = 3, M = 4, β = 3.2, L = 6.0, smax = 2.2, seed = 258))
+    @test survives(force_vs_logweight_survival_scores(NoPotential(), U_coulomb; dim = 3, N = 3, M = 4, β = 3.2, L = 6.0, smax = 2.2, seed = 257))
+    @test survives(force_vs_logweight_survival_scores(HarmonicTrap(1.0), InteractionSum(U_coulomb, HarmonicInteraction(0.8)); dim = 3, N = 3, M = 4, β = 3.2, L = 6.0, smax = 2.2, seed = 258))
 
     # Multi-slice Chin(0.0, 0.4, 1.0) and coreless EwaldDipolar(rcore = 0.0)
     for α_c in (0.0, 0.4, 1.0)
         s_c = System(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 2.4, L = 10.0, action = Chin(; α = α_c), seed = 260 + round(Int, 10 * α_c), cache_pairs = false, initial_extent = 1.5)
-        @test survives(full_ray_survival_scores(s_c; smax = 2.5, seed = 270 + round(Int, 10 * α_c)))
+        @test survives(full_ray_survival_scores(s_c, 10.0; smax = 2.5, seed = 270 + round(Int, 10 * α_c)))
     end
     s_dip_ti = System(HarmonicTrap(1.0), U_dip0; dim = 3, N = 3, M = 4, β = 2.4, L = 6.0, action = TakahashiImada(), seed = 281, cache_pairs = false, initial_extent = 1.2)
-    @test survives(full_ray_survival_scores(s_dip_ti; smax = 2.2, seed = 282))
+    @test survives(full_ray_survival_scores(s_dip_ti, 6.0; smax = 2.2, seed = 282))
     s_dip_ch = System(NoPotential(), U_dip0; dim = 3, N = 3, M = 4, β = 2.4, L = 6.0, action = Chin(; α = 0.4), seed = 283, cache_pairs = false)
-    @test survives(full_ray_survival_scores(s_dip_ch; smax = 2.2, seed = 284))
+    @test survives(full_ray_survival_scores(s_dip_ch, 6.0; smax = 2.2, seed = 284))
+
+    # Direct Chin alternating slice-weight c_j = (2/3, 4/3) survival check on a non-straight
+    # worldline (odd slices at -0.5, even slices at +1.5): dropping c_j -> 1 shifts the survival
+    # probability by >10 standard errors for both external_event_distance and pair_event_distance.
+    @testset "Chin alternating c_j slice weights (external and pair)" begin
+        β_c, M_c, τ_c, L_c = 2.0, 4, 0.5, 16.0
+        V_c = HarmonicTrap(1.5)
+        U_c = HarmonicInteraction(1.5)
+        s_ext = System(V_c, NoInteraction(); dim = 1, N = 1, M = M_c, β = β_c, L = L_c, action = Chin(; α = 0.4), seed = 291)
+        X_ext = reshape([-0.5, 1.5, -0.5, 1.5], 1, M_c, 1)
+        copy_configuration!(s_ext, X_ext, [1])
+        # Moving in dir = +1 by s = 0.5: odd slices go -0.5 -> 0 (decreasing, zero positive variation),
+        # even slices go 1.5 -> 2.0 (increasing by c_even * τ * 0.5 * k * (2.0^2 - 1.5^2) each).
+        s_test = 0.5
+        ΔE_ext_exact = 2 * (4.0 / 3.0) * τ_c * 0.5 * 1.5 * (2.0^2 - 1.5^2)
+        p_ext_exact = exp(-ΔE_ext_exact)
+        rng_c = Xoshiro(292)
+        ndraw_c = 4_000
+        alive_ext = count(_ -> external_event_distance(V_c, s_ext, 1, 1, 1.0, 1.0, rand(rng_c, UInt64)) >= s_test, 1:ndraw_c)
+        z_ext = (alive_ext / ndraw_c - p_ext_exact) / sqrt(p_ext_exact * (1.0 - p_ext_exact) / ndraw_c)
+        @test abs(z_ext) < 4.0
+
+        s_pair = System(NoPotential(), U_c; dim = 1, N = 2, M = M_c, β = β_c, L = L_c, action = Chin(; α = 0.4), seed = 293)
+        X_pair = zeros(1, M_c, 2)
+        X_pair[1, :, 1] .= [-0.5, 1.5, -0.5, 1.5]
+        copy_configuration!(s_pair, X_pair, [1, 2])
+        ΔE_pair_exact = 2 * (4.0 / 3.0) * τ_c * 0.5 * 1.5 * (2.0^2 - 1.5^2)
+        p_pair_exact = exp(-ΔE_pair_exact)
+        alive_pair = count(_ -> pair_event_distance(U_c, s_pair, 1, 2, 1, 1.0, 1.0, rand(rng_c, UInt64), 1.0) >= s_test, 1:ndraw_c)
+        z_pair = (alive_pair / ndraw_c - p_pair_exact) / sqrt(p_pair_exact * (1.0 - p_pair_exact) / ndraw_c)
+        @test abs(z_pair) < 4.0
+    end
 end
 
 # ---- (iv) Exact finite-M MC stationarity & executor parity ----------------------------------
@@ -445,9 +487,9 @@ end
         seed -> System(NoPotential(), U_az; dim = 3, N = 3, M = 4, β = 0.5, L = 7.0, λ = 6.0596, action = TakahashiImada(), seed = seed + 920),
         2.5; steps = 6_000, therm = 1_500,
     )
-    U_coul = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.4, 0.5, 6.0)
+    U_coulomb = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.4, 0.5, 6.0)
     compare_fourth_order_with_displace(
-        seed -> System(NoPotential(), U_coul; dim = 3, N = 3, M = 4, β = 1.6, L = 6.0, action = Chin(; α = 0.4), seed = seed + 930),
+        seed -> System(NoPotential(), U_coulomb; dim = 3, N = 3, M = 4, β = 1.6, L = 6.0, action = Chin(; α = 0.4), seed = seed + 930),
         2.0; steps = 5_000, therm = 1_200,
     )
     U_dip0 = prepare_interaction(EwaldDipolarInteraction(0.3; axis = (1.0, 2.0, 2.0), tol = 1.0e-3), 3, 0.4, 0.5, 8.0)

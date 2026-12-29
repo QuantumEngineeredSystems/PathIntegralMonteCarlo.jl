@@ -549,6 +549,13 @@ function chin_box_N3_M8(; seed::Integer = 1234)
     return s, (Displace(1.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
 end
 
+# EventChainDisplace under a coupled fourth-order Chin action: slice-weighted leading external
+# and pair factors plus the coupled squared-force reflection factor.
+function chin_event_chain_N3_M8(; seed::Integer = 1234)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 3, M = 8, β = 1.6, L = 12.0, dim = 2, action = Chin(; α = 0.4), seed, initial_extent = 1.5)
+    return s, (EventChainDisplace(2.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
+end
+
 const INTERACTIONS = let
     helium = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 12, nangle = 8, nsquare = 4)
     helium_sf = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 12, nangle = 8, nsquare = 4, cutoff = CutoffMode.ShiftedForce)
@@ -578,7 +585,7 @@ const WORKLOADS = (;
     grand_canonical_lattice_N2_M8, lieb_liniger_N4_M16, lieb_liniger_wind_N4_M16, tonks_N4_M16, hard_rods_N4_M16, calogero_N4_M16, inverse_square_N3_M8,
     helium_N4_M20, helium_trap_N3_M8, primitive_pair_trap_N3_M8, helium_primitive_N64_M50, hard_spheres_N8_M12, ring_lattice_N20_M40, grand_canonical_contact_N4_M10,
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
-    scaled_pair_N2_M10, event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
+    scaled_pair_N2_M10, event_chain_N3_M8, chin_event_chain_N3_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
     sum_contact_tabulated_N4_M10, sum_takahashi_worm_N3_M8, takahashi_sum_ewald_harmonic_trap_N3_M8,
 )
 

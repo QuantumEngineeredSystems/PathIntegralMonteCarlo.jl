@@ -5607,10 +5607,11 @@ Running `Tempering` (§21) on `KernelEx` or `CheckerboardEx` packs the $K$ rung 
 (`deo_swap_pair!`, keyed by `ladder_key(t.seed)` so every adjacent pair draws from the same
 Philox stream as `SerialEx` / `ThreadedEx` / `MPIEx`) after every `swap_every` sweeps. On
 `CheckerboardEx`, each checkerboard sweep leaves every rung's target distribution $\pi_k$
-invariant (§28, §29) and maintains `s.pot`, while leaving `s.pairs` empty (`keep_pair_cache = false`)
-and refreshing worldline bounds and cells (`refresh_bounds_and_cells!`) before each DEO swap
-round so `deo_swap_pair!` computes exact pair actions directly from `s.r`. The combined kernel of
-checkerboard sweeps and DEO swaps therefore leaves $\prod_{k=1}^K \pi_k$ invariant.
+invariant (§28, §29, §38) and maintains `s.pot`, while leaving `s.pairs` empty (`keep_pair_cache = false`)
+and synchronising bounds, cells, and coupled force caches (`cb_sync_system_caches!`) before each
+DEO swap round so `deo_swap_pair!` computes exact pair and fourth-order force actions directly from
+`s.r`. The combined kernel of checkerboard sweeps and DEO swaps therefore leaves $\prod_{k=1}^K \pi_k$
+invariant.
 
 **Validated by** `test/moves/population_annealing.jl` (deterministic `pa_log_weight_ratio` vs
 `log_weight` to $10^{-12}$ in `Sector.Z`, `Sector.G`, `ContactInteraction`, and
@@ -5621,6 +5622,60 @@ stationarity and adaptive schedules on `KernelEx(HostLoop())` and `CheckerboardE
 `test/system/tempering_state_files.jl` (bit-identical checkpoint resume on `KernelEx` and
 `CheckerboardEx`), `test/gpu/tempering.jl` (`KernelAbstractions.CPU()` vs `HostLoop()` parity),
 and `test/system/matrix_runlevel.jl` (zero run-level driver debt rows remaining).
+
+## 38. Checkerboard fourth-order actions, grand-canonical worms, and wide-worldline fallback (`CheckerboardEx`)
+
+This section extends the checkerboard spatial domain decomposition of §28 and §29 to fourth-order actions (`TakahashiImada`, `Chin`), the `GrandCanonical` ensemble with worm moves (`OpenClose`, `AdvanceRecede`, `Swap`), and whole-worldline displacements on wide worldlines (issue #408).
+
+### 38.1 Fourth-order locality and coupled-force checkerboard passes
+
+Under `TakahashiImada` (§17) and `Chin` (§23), the potential and force action on time slice $j$ is
+$$S_j = \tau\, c_j \Big(\sum_{p} V(x_{p,j}) + \sum_{p < q} U_{\mathcal{P}}(|x_{p,j} - x_{q,j}|)\Big) + w_j \sum_{p} |F_{p,j}|^2,$$
+with slice weights $(c_j, d_j)$ equal to $(1, 1/12)$ for `TakahashiImada` and the parity weights of §23 for `Chin`, force weight $w_j = d_j \tau^3 \lambda$, and total force
+$$F_{p,j} = \nabla V(x_{p,j}) + \sum_{q \neq p} \nabla U_{\mathcal{P}}(x_{p,j} - x_{q,j}).$$
+Exact pair propagators $U_{\mathcal{E}}$ contribute link weights $u_{\mathcal{E}}(r_j, r_{j+1})$ and do not enter $F_{p,j}$.
+
+**Uncoupled fourth-order actions** (`coupled_forces(s) == false`: `NoInteraction` or exact pair propagators alone). The force $F_{p,j} = \nabla V(x_{p,j})$ depends only on bead $(p, j)$ itself. Folded into the single-bead potential $W_j(x) = c_j V(x) + d_j \tau^2 \lambda |\nabla V(x)|^2$, the spatial interaction range remains $r_c$, so the stride-2 checkerboard grid with cell width $h = L / n_c > r_c$ ($2^d$ colours) is unchanged. To avoid concurrent writes to `s.work.gradient`, built-in potentials (`NoPotential`, `HarmonicTrap`, `OpticalLattice`, `StandingWaves`) evaluate $(V, \nabla V)$ in registers; custom `AbstractPotential` types use a per-`(cell, slice, chain)` scratch buffer `grad_buf` of shape `(D, ntotal, M, R)`.
+
+**Coupled fourth-order actions** (`coupled_forces(s) == true`: a finite-range primitive pair potential with cutoff $r_c$, possibly inside `ScaledInteraction` or `InteractionSum`). Moving bead $(p, j)$ from $x$ to $x'$ changes both $F_{p,j}$ and the forces $F_{q,j}$ of every neighbour $q$ with $|x_{q,j} - x| \le r_c$ or $|x_{q,j} - x'| \le r_c$. Consequently, the squared-force change
+$$\Delta(|F_j|^2) = |F'_{p,j}|^2 - |F_{p,j}|^2 + \sum_{q \in \mathcal{N}_j(p)} \big(|F'_{q,j}|^2 - |F_{q,j}|^2\big)$$
+couples bead $p$ to any other moving bead $p'$ that shares a neighbour $q$, i.e. up to distance $|x_{p,j} - x_{p',j}| \le 2 r_c$. On a stride-2 checkerboard of $2^d$ colours, distinct cells of the same colour are separated by at least one full cell width $h = L / n_c$ along at least one axis. Requiring
+$$h = \frac{L}{n_c} > 2 r_c \qquad (L > 8 r_c \text{ for } n_c \ge 4 \text{ even})$$
+guarantees that for any two beads $p \in C_1$ and $p' \in C_2$ in distinct same-colour cells, no third bead $q$ can simultaneously lie within $r_c$ of both $p$ and $p'$ (by the triangle inequality, $|x_p - x_{p'}| \le |x_p - x_q| + |x_q - x_{p'}| \le 2 r_c < h$, contradiction). Therefore:
+1. Every neighbour $q$ of $p$ lies in the $3^d$ Moore neighbourhood of $C_1$ and is disjoint from the $r_c$-neighbourhood of every other active cell $C_2$ of the same colour.
+2. Concurrent evaluation of $\Delta(|F_j|^2)$ and in-place updates of `s.force_cache.forces[:, j, q]` across all cells of one colour are completely race-free and reproduce the exact sequential acceptance ratio.
+3. For 2-particle permutation updates (`cb_update_permute_cell!`) on slices $j \in (j_0 + 1):M$, both $p$ and $q$ stay inside cell $C$, so the same $h > 2 r_c$ bound makes simultaneous permutation force updates across same-colour cells race-free.
+
+A stride-3 colouring ($3^d$ colours with $h > r_c$) would relax the box bound to $L > 6 r_c$ in exchange for $3^d / 2^d = 3.375\times$ more colour launches in 3D; stride-2 with $h > 2 r_c$ preserves the existing $2^d$ colour schedule and kernel structure.
+
+On slice $j$, the bead-update acceptance ratio is
+$$A(x \to x') = \min\!\Big(1, \exp\!\big(-\tau (W_j(x') - W_j(x)) + \Delta U_{\text{pair}} - w_j \Delta(|F_j|^2)\big)\Big),$$
+where $W_j(x) = c_j (V(x) + v_{\text{self}})$ when `coupled_forces(s)` holds, and $\Delta U_{\text{pair}}$ carries the slice weight $c_j$ on every primitive pair-potential term (with exact propagators unweighted). The `ThermodynamicEnergy` cell fold evaluates the exact finite-$M$ energy derivative of §17 and §23, adding $3 d_j \tau^2 \lambda |F_{p,j}|^2$ per bead and multiplying primitive pair terms by $c_j$.
+
+### 38.2 Grand-canonical ensemble and worm moves on `CheckerboardEx`
+
+In `GrandCanonical` (or `Canonical` with worm moves), each chain carries $N \in 0:\text{capacity}$ worldlines and an optional open worm in `Sector.G` with head $(p_h, j_h)$ and tail $(p_t, j_t)$ separated by `gap` absent links.
+
+1. **Per-slice cell list and present beads.** `cb_build_slice_cells` inserts only present beads (`bead_present(s, p, j)`), indexing particles $p \in 1:N$ inside buffers sized to `capacity(s)`.
+2. **Bead pass in `Sector.G`.** The single-bead Levy bridge update requires both adjacent links $(j-1 \to j)$ and $(j \to j+1)$ to be present, so `cb_update_bead_cell!` skips the worm head $(p_h, j_h)$ and tail $(p_t, j_t)$ and updates every present interior bead. Because neither head nor tail moves during the bead pass, their identities are invariant and detailed balance holds identically on every interior bead.
+3. **Pair weights at the worm head and tail.** In `Sector.G`, pair actions sum over pairs of present links (§12, `src/log_weight.jl`). For a primitive pair potential with `has_bead_terms(U) == true`, each present link $(q, j) \to (q', j+1)$ contributes $-\tfrac{\tau}{2}(c_j U_j + c_{j+1} U_{j+1})$. Therefore, when interior bead $(p, j)$ interacts with another present bead $(q, j)$, the pair weight is
+$$w_q = \frac{1}{2}\Big(\mathbf{1}[\text{link}(q, j) \text{ present}] + \mathbf{1}[\text{link}(q_{\text{prev}}, j-1) \text{ present}]\Big),$$
+which equals $1$ for every interior bead $q$ and $\tfrac{1}{2}$ when $(q, j)$ is the worm head or tail (and $0$ only if a single-bead worm has both links absent). For interactions without bead terms (`!has_bead_terms(U)`), the forward link $j$ and backward link $j-1$ are each included if and only if `link_present(s, q, j)` and `link_present(s, q_prev, j_prev)` respectively. By contrast, the fourth-order force sum $\sum_{p \text{ present}} |F_{p,j}|^2$ sums over all present beads on slice $j$, including head and tail at weight $1$, matching the present-bead slice cell list.
+4. **Permutation pass in `Sector.G`.** `cb_update_permute_cell!` acts only in `Sector.Z` with $N \ge 2$; in `Sector.G` it returns $(0, 0)$ (bosonic exchange in `Sector.G` is sampled by `Swap`).
+5. **Worm pass per chain.** When the move tuple contains worm moves (`OpenClose`, `AdvanceRecede`, `Swap`), each checkerboard sweep concludes with $K_{\text{worm}} = \max(4, \min(\text{capacity}, 16))$ calls to the canonical `select_and_step!` per chain (parallel across chains $1:R$ on both `HostLoop` and device backends) after synchronising system caches (`cb_sync_system_caches!`). Because $K_{\text{worm}}$ depends only on the fixed `capacity` and not on the instantaneous particle number $N$, the worm pass is strictly state-independent and preserves detailed balance across particle-number changes.
+6. **Sector-gated observation.** Every parallel observable kernel (`ThermodynamicEnergy`, `WindingNumber`, `WindingSuperfluidFraction`, `CentroidVirialEnergy`, `PairCorrelation`, `DensityITCF`) and `cb_observe_host_tuple!` gates sampling on `observes(o, sector(s))` and reads `nparticles(s)` per chain, while grand-canonical G-sector estimators (`GreensFunction`, `OneBodyDensityMatrix`, `CondensateFraction`, `RegionDensityMatrix`) and `Compressibility` run through `sample!` / `observe_kernel!` with synced caches and per-chain observer streams.
+
+### 38.3 Wide-worldline whole-cycle `Displace` fallback (issue #408)
+
+The cell-parallel whole-worldline checkerboard pass (§28) requires a grid of $n_{\text{wl}} \ge 4$ even cells per axis with cell width $h_{\text{wl}} > r_c + 2 r_{\max}$, where $r_{\max} = \max_{1 \le p \le N} r_p$ is the largest worldline radius, and updates 1-cycles (`next[p] == p`) in `Sector.Z` without coupled forces. Whenever any of these preconditions fails for chain $c$:
+- wide worldlines: $L / (r_c + 2 r_{\max}) < 4$ (as in bulk $^4\text{He}$ with $r_c = 4.5$, $L = 20$, where $r_{\max} \gtrsim 0.5$ violates $r_c + 2 r_{\max} < 5$),
+- coupled fourth-order forces (`coupled_forces(s) == true`),
+- an open worm (`worm_open(s) == true`), or
+- every particle belongs to a multi-particle exchange cycle (`!has_one_cycle`),
+
+chain $c$ selects `wl_mode[c] = 0` (when $N > 0$, and `-1` when $N = 0$) and runs `worldline_sweeps * N` whole-cycle `Displace` proposals via the canonical `attempt!(d_move, s, Solo())` (parallel across chains $1:R$ on both `HostLoop` and device backends), counting directly into `Displace` and feeding the adaptive step tuner with bounds $[10^{-3} s_{\max}, s_{\max}]$ where $s_{\max} = L / (2 n_c)$ for `wl_mode == 1` and $s_{\max} = L / 2$ for `wl_mode == 0`.
+
+**Detailed balance of mode selection.** A rigid worldline or cycle translation `Displace` preserves the particle number $N$, the permutation `next`, the worm state, `coupled_forces`, and every individual worldline radius $r_p$ (hence $r_{\max}$). Therefore `wl_mode[c]` is an exact invariant of the worldline pass: forward and reverse transitions always choose the identical branch (`wl_mode == 1` cell-parallel or `wl_mode == 0` whole-cycle), preserving exact detailed balance while guaranteeing `attempts(Displace) > 0` whenever `worldline_sweeps > 0` and $N > 0$.
 
 ## 39. Collective winding shear (`Wind`) and exact fast tempering swaps
 
@@ -5690,7 +5745,7 @@ Section 27 derives `EventChainDisplace` for the `Primitive` action, where the po
 2. **Weighted leading pair action:** for every pair-potential term (`!is_exact_propagator(U)`), slice $j$ carries the weight $c_j$:
    $$E_{\mathrm{pair}, p, q, j}(s) = \tau c_j U(r_{p,j}(s) - r_{q,j}(s)),$$
    while exact pair propagators (`ContactPropagator`, `LiebLinigerInteraction`, `HardRodInteraction`, `InverseSquarePropagator`, `PairPotentialPropagator`) retain weight $1$, matching `log_weight` (§34). Pair factors continue to lift activity forward $(C_a, \sigma) \to (C_b, \sigma)$.
-3. **Fourth-order squared-force term:** on every slice $j$ with $d_j > 0$ ($d_j = 1/12$ for `TakahashiImada`, alternating $d_j = \alpha / 9$ and $(1 - \alpha) / 9$ for `Chin`), letting $w_j = d_j \tau^3 \lambda$,
+3. **Fourth-order squared-force term:** on every slice $j$ with $d_j > 0$ ($d_j = 1/12$ for `TakahashiImada`, alternating $d_j = 2\alpha / 9$ and $2(1 - \alpha) / 9$ for `Chin`), letting $w_j = d_j \tau^3 \lambda$,
    $$E_{\mathrm{force}, j}(s) = \begin{cases}
    w_j \sum_{p \in C} |\nabla V(r_{p,j}(s))|^2, & \text{uncoupled } (\texttt{coupled\_forces} = \mathrm{false}), \\[4pt]
    w_j \sum_{w=1}^{N} |F_{w,j}(s)|^2, & \text{coupled } (\texttt{coupled\_forces} = \mathrm{true}),
@@ -5738,7 +5793,7 @@ The Hessian column norm $\|h_{V,\alpha}\|_2$ and $\|h_{U,\alpha}\|_2$ are bounde
 - **`HarmonicInteraction(κ)`:** $H_{pq} = |\kappa|$.
 - **Isotropic `PrimitivePairInteraction` (`AzizPotential`, `TabulatedPairPotential`):** for a radial potential $U(r)$ with shifted-force derivative $U'_{\mathrm{sf}}(r)$, the Hessian has eigenvalues $U''(r)$ (radial) and $U'_{\mathrm{sf}}(r)/r$ (transverse, for $d \ge 2$), so $\|h_{U,\alpha}\|_2 \le \max(|U''(r)|, |U'_{\mathrm{sf}}(r)| / r)$ for $d \ge 2$ and $|U''(r)|$ for $d = 1$. Over the exact radial range $[r_{\mathrm{lo}}, r_{\mathrm{hi}}]$ of the step, `AzizPotential` bounds the repulsive exponential and damped dispersion derivatives monotonically on $[r_{\mathrm{lo}}, \min(r_{\mathrm{hi}}, r_{\max})]$, while `TabulatedPairPotential` takes the exact analytical extrema of the linear second derivative and quadratic first derivative on every active cubic spline interval.
 - **`EwaldCoulomb`:** the reciprocal sum contributes $K_{2,\alpha} = \sum_m |w_m| |k_{m,\alpha}| \|k_m\|_2$. Each active real-space image (§30.5) has Hessian $g (C R_a R_b - B \delta_{ab})$ with spectral norm $|g|(2 B(R) + 4 \alpha^3 \pi^{-1/2} e^{-\alpha^2 R^2})$, which is strictly decreasing in $R$ and therefore bounded by its value at $R_{\mathrm{lo}}$.
-- **`EwaldDipolar`:** the reciprocal sum contributes $K_{2,\alpha} = \sum_m |w_m| |k_{m,\alpha}| \|k_m\|_2$. Each active real-space image (§30.5) has Hessian $D[(t^2 R^2 D_{\mathrm{ew}} - C) I + (R^2 D_{\mathrm{ew}} - t^2(7 R^2 D_{\mathrm{ew}} + 16 \alpha^7 \pi^{-1/2} e^{-\alpha^2 R^2})) \hat{R}\hat{R}^T + 2 t R^2 D_{\mathrm{ew}}(\hat{n}\hat{R}^T + \hat{R}\hat{n}^T) - 2 C \hat{n}\hat{n}^T]$ with $t = \hat{R}\cdot\hat{n} \in [-1, 1]$. By the triangle inequality, $\|H_{\mathrm{image}}\|_2 \le D (11 R^2 D_{\mathrm{ew}}(R) + 2 C(R) + 16 \alpha^7 \pi^{-1/2} e^{-\alpha^2 R^2})$, where every term is strictly decreasing in $R$ and bounded by its value at $R_{\mathrm{lo}}$.
+- **`EwaldDipolar`:** the reciprocal sum contributes $K_{2,\alpha} = \sum_m |w_m| |k_{m,\alpha}| \|k_m\|_2$. Each active real-space image (§30.5) has Hessian $D[(t^2 R^2 D_{\mathrm{ew}} - C) I + (R^2 D_{\mathrm{ew}} - t^2(7 R^2 D_{\mathrm{ew}} + 16 \alpha^7 \pi^{-1/2} R^2 e^{-\alpha^2 R^2})) \hat{R}\hat{R}^T + 2 t R^2 D_{\mathrm{ew}}(\hat{n}\hat{R}^T + \hat{R}\hat{n}^T) - 2 C \hat{n}\hat{n}^T]$ with $t = \hat{R}\cdot\hat{n} \in [-1, 1]$. By the triangle inequality, $\|H_{\mathrm{image}}\|_2 \le D (12 R^2 D_{\mathrm{ew}}(R_{\mathrm{lo}}) + 2 C(R_{\mathrm{lo}}) + 16 \alpha^7 \pi^{-1/2} R_*^2 e^{-\alpha^2 R_*^2})$, where $R^2 D_{\mathrm{ew}}$ and $C$ are strictly decreasing in $R$ and $R_* = \operatorname{clamp}(1/\alpha, R_{\mathrm{lo}}, R_{\mathrm{hi}})$ maximises $R^2 e^{-\alpha^2 R^2}$ on $[R_{\mathrm{lo}}, R_{\mathrm{hi}}]$.
 - **`ScaledInteraction` and `InteractionSum`:** scale by $|s|$ and sum term-by-term.
 
 **Breakpoints and horizon independence.** Any coordinate where $\nabla V$ or $\nabla U$ can jump along $[0, L/2]$ (periodic box wraps at $\pm L/2$ for external potentials, harmonic, Ewald, and finite-range pairs; $r = 0$ cusps when $r_\perp = 0$; Ewald real-space sphere crossings $R = r_{\mathrm{cut}}$) is located independently of the search horizon $s_{\mathrm{hor}}$. Smooth thinning stops at $s_{\mathrm{bp}} - \varepsilon$, evaluates the exact jump $\Delta E = E_{\mathrm{force}, j}(s_{\mathrm{bp}} + \varepsilon) - E_{\mathrm{force}, j}(s_{\mathrm{bp}} - \varepsilon)$, triggers a reflection if $\Delta E > 0$ and an $\mathrm{Exp}(1)$ budget falls below $\Delta E$, and resumes at $s_{\mathrm{bp}} + \varepsilon$. For singular potentials (`AzizPotential`, `TabulatedPairPotential`, `EwaldCoulomb`, `EwaldDipolar`), an adaptive step cap keeps $r_{\mathrm{lo}} > 0$ strictly inside every step and depends only on the current displacement $t$ and the next breakpoint, never on $s_{\mathrm{hor}}$.

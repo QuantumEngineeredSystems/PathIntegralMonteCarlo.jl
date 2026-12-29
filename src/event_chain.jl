@@ -3179,6 +3179,8 @@ function pair_hess_and_third_bound(
     x_hi = r_hi_c / rm
     α_az = 13.353384
     D = 1.241314
+    crosses_D = x_lo <= D * (1.0 + 1.0e-12) && x_hi >= D * (1.0 - 1.0e-12)
+    crosses_jump = crosses_cut || crosses_D
     rep1 = α_az * 0.5448504e6 * exp(-α_az * x_lo)
     rep2 = α_az * rep1
     rep3 = α_az * rep2
@@ -3266,11 +3268,11 @@ function pair_hess_and_third_bound(
     d3U_max = (10.8 / (rm * rm * rm)) * (rep3 + d3_disp)
     asc = abs(scale)
     if dim == 1
-        return asc * d2U_max, crosses_cut ? Inf : asc * d3U_max
+        return asc * d2U_max, crosses_jump ? Inf : asc * d3U_max
     end
     r_lo_c <= 0.0 && return (Inf, Inf)
     H_b = asc * max(d2U_max, dU_max / r_lo_c)
-    T_b = crosses_cut ? Inf : asc * (d3U_max + 4.0 * (d2U_max + dU_max / r_lo_c) / r_lo_c)
+    T_b = crosses_jump ? Inf : asc * (d3U_max + 4.0 * (d2U_max + dU_max / r_lo_c) / r_lo_c)
     return H_b, T_b
 end
 
@@ -3286,6 +3288,8 @@ function pair_hess_and_third_bound(
     crosses_cut = r_hi >= R_eff * (1.0 - 1.0e-12)
     r_lo_c = min(r_lo, R_eff)
     r_hi_c = min(r_hi, R_eff)
+    crosses_rmin = V.rmin > 0.0 && r_lo_c <= V.rmin * (1.0 + 1.0e-12) && r_hi_c >= V.rmin * (1.0 - 1.0e-12)
+    crosses_jump = crosses_cut || crosses_rmin
     dv_cut = U.cutoff == CutoffMode.ShiftedForce ? U.dv_rmax : 0.0
     max_d1 = 0.0
     max_d2 = 0.0
@@ -3294,7 +3298,7 @@ function pair_hess_and_third_bound(
         # bounds: TabulatedPairPotential constructor guarantees length(V.b) >= 3
         max_d1 = max(max_d1, abs(@inbounds(V.b[1]) - dv_cut))
     end
-    if r_hi_c > V.rmin
+    if r_hi_c >= V.rmin
         r_spl_lo = max(r_lo_c, V.rmin)
         i_lo = spline_interval(V, r_spl_lo)
         i_hi = spline_interval(V, r_hi_c)
@@ -3321,11 +3325,11 @@ function pair_hess_and_third_bound(
     end
     asc = abs(scale)
     if dim == 1
-        return asc * max_d2, crosses_cut ? Inf : asc * max_d3
+        return asc * max_d2, crosses_jump ? Inf : asc * max_d3
     end
     r_lo_c <= 0.0 && return (Inf, Inf)
     H_b = asc * max(max_d2, max_d1 / r_lo_c)
-    T_b = crosses_cut ? Inf : asc * (max_d3 + 4.0 * (max_d2 + max_d1 / r_lo_c) / r_lo_c)
+    T_b = crosses_jump ? Inf : asc * (max_d3 + 4.0 * (max_d2 + max_d1 / r_lo_c) / r_lo_c)
     return H_b, T_b
 end
 
@@ -3397,6 +3401,7 @@ function pair_hess_and_third_bound(
     sixteen_a7_invsqpi = 16.0 * a * a2 * a2 * a2 * INV_SQRT_PI
     thirtytwo_a9_invsqpi = 32.0 * a * a2 * a2 * a2 * a2 * INV_SQRT_PI
     r1_peak = inv(a * sqrt(2.0))
+    r2_peak = inv(a)
     r3_peak = sqrt(1.5) / a
     real_H = 0.0
     real_T = 0.0
@@ -3430,8 +3435,9 @@ function pair_hess_and_third_bound(
                 R2Dew = 5.0 * C + eight_a5 * INV_SQRT_PI * e
                 RDew = R2Dew * invR
                 R1 = clamp(r1_peak, R_lo, R_hi)
+                R2 = clamp(r2_peak, R_lo, R_hi)
                 R3 = clamp(r3_peak, R_lo, R_hi)
-                real_H += 11.0 * R2Dew + 2.0 * C + sixteen_a7_invsqpi * e
+                real_H += 12.0 * R2Dew + 2.0 * C + sixteen_a7_invsqpi * (R2 * R2) * exp(-a2 * R2 * R2)
                 real_T += 148.0 * RDew + 19.0 * sixteen_a7_invsqpi * R1 * exp(-a2 * R1 * R1) +
                     thirtytwo_a9_invsqpi * (R3 * R3 * R3) * exp(-a2 * R3 * R3)
             end
@@ -3626,11 +3632,12 @@ end
     return min_pair_next_breakpoint(Base.tail(terms), dx0, dy0, dz0, α, dir, s_cur, bp, L, dim)
 end
 
-# Next breakpoint in (s_cur, halfL] across all cycle beads and inter-cycle pairs on slice j.
-function next_force_breakpoint(s::System, ncycle::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, halfL::Float64)
+# Next breakpoint in (s_cur, s_lim) across all cycle beads and inter-cycle pairs on slice j.
+function next_force_breakpoint(s::System, ncycle::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, s_lim::Float64)
     w = s.work
     N, dim, L, invL = nparticles(s), s.dim, s.L, inv(s.L)
-    s_bp = halfL
+    halfL = 0.5 * L
+    s_bp = s_lim
     has_ext = !(s.potential isa NoPotential)
     # bounds: w.cycle[1:ncycle] ⊆ 1:N, j ∈ 1:M, α ∈ 1:dim
     @inbounds for c in 1:ncycle
@@ -3943,10 +3950,10 @@ end
     st = SplitMixStream(splitmix_draw(force_seed(k), j), UInt64(0))
     t = 0.0
     while t < s_hor && t < halfL
-        s_bp = next_force_breakpoint(s, ncycle, j, α, dir, t, halfL)
-        has_jump = s_bp < halfL
+        s_bp = next_force_breakpoint(s, ncycle, j, α, dir, t, halfL + 1.0e-9)
+        has_jump = s_bp <= halfL
         ε = has_jump ? min(1.0e-11, 0.25 * (s_bp - t)) : 0.0
-        s_seg_end = s_bp - ε
+        s_seg_end = has_jump ? s_bp - ε : halfL
         s_walk_end = min(s_seg_end, s_hor)
         while t < s_walk_end
             ds_rem = s_seg_end - t
@@ -4117,10 +4124,12 @@ end
     force_thinning_step(sys, p, j, α, dir, s_cur, s_end) -> (Δs, bound)
 
 One thinning step `(Δs, bound)` of the fourth-order squared-force factor on slice `j` at
-displacement `s_cur` along axis `α` in direction `dir` (`±1.0`) when the permutation cycle of `p`
-moves rigidly over a breakpoint-free interval ending at `s_end > s_cur`. `bound` is a rigorous
-upper bound on [`force_thinning_rate`](@ref) at every `t ∈ [s_cur, s_cur + Δs]`. Returns
-`(s_end - s_cur, 0.0)` under [`Primitive`](@ref) or when slice `j` has `d_j == 0`.
+displacement `s_cur` along axis `α` in direction `dir` (`±1.0`). When forces are coupled, the
+factor is the slice total `E_{force,j}` as the permutation cycle of `p` moves rigidly over a
+breakpoint-free interval ending at `s_end > s_cur`; when forces are uncoupled, it is the
+single-particle external factor `d_j τ³ λ |∇V(r_{p,j})|²` for particle `p`. `bound` is a
+rigorous upper bound on [`force_thinning_rate`](@ref) at every `t ∈ [s_cur, s_cur + Δs]`.
+Returns `(s_end - s_cur, 0.0)` under [`Primitive`](@ref) or when slice `j` has `d_j == 0`.
 """
 function force_thinning_step(sys::System, p::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, s_end::Float64)
     ds_rem = s_end - s_cur
@@ -4134,8 +4143,8 @@ function force_thinning_step(sys::System, p::Int, j::Int, α::Int, dir::Float64,
         w = sys.work
         ncycle = collect_cycle!(w, sys, p, true)
         force_sum(sys, j)
-        s_bp = next_force_breakpoint(sys, ncycle, j, α, dir, s_cur, s_end)
-        seg = s_bp < s_end ? max(0.0, s_bp - s_cur - min(1.0e-11, 0.25 * (s_bp - s_cur))) : ds_rem
+        s_bp = next_force_breakpoint(sys, ncycle, j, α, dir, s_cur, s_end + 1.0e-9)
+        seg = s_bp <= s_end ? max(0.0, s_bp - s_cur - min(1.0e-11, 0.25 * (s_bp - s_cur))) : ds_rem
         Δs, bound = seg > 0.0 ? coupled_force_slice_step(sys, ncycle, j, α, dir, s_cur, seg, w_j, force_ctx) : (0.0, 0.0)
         clear_cycle!(w, ncycle)
         return Δs, bound
@@ -4151,8 +4160,10 @@ end
     force_thinning_rate(sys, p, j, α, dir, s_cur) -> Float64
 
 Exact fourth-order squared-force event rate `max(0, ∂_s E_{force,j})` on slice `j` at displacement
-`s_cur` along axis `α` in direction `dir` (`±1.0`) when the permutation cycle of `p` moves rigidly.
-Bounded above over each step returned by [`force_thinning_step`](@ref).
+`s_cur` along axis `α` in direction `dir` (`±1.0`). When forces are coupled, `E_{force,j}` is the
+slice total as the permutation cycle of `p` moves rigidly; when forces are uncoupled, it is the
+single-particle external factor `d_j τ³ λ |∇V(r_{p,j})|²` for particle `p`. Bounded above over
+each step returned by [`force_thinning_step`](@ref).
 """
 function force_thinning_rate(sys::System, p::Int, j::Int, α::Int, dir::Float64, s_cur::Float64)
     sys.action isa Primitive && return 0.0

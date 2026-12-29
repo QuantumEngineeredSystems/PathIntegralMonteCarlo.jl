@@ -43,32 +43,36 @@ whole-worldline `Displace` checkerboard passes, and optional checkerboard-parall
 - `permute_slices`: number of links `m` in the closing permutation window (`0` = auto, choosing
   the largest `m ∈ 1:min(M - 1, 8)` with `sqrt(2 * λ * m * τ) <= 0.35 * L / ncells`).
 
-Requires the [`Canonical`](@ref) ensemble in `Sector.Z`, the [`Primitive`](@ref) action,
-`1 <= dim <= 3`, and a finite-range interaction (or [`NoInteraction`](@ref)). Throws an
-`ArgumentError` if any precondition is violated. Every observable runs: the energy, the centroid
-virial, the winding, the pair correlation and the density correlation over the cells of the
-checkerboard, the others through `observe!` on each replica, and one that does not declare
-[`kernel_observable`](@ref PathIntegralMonteCarlo.kernel_observable) on the host, which on a device
-backend copies the whole batch to the host at every sample time.
+Supports [`Primitive`](@ref), [`TakahashiImada`](@ref), and [`Chin`](@ref) actions, both
+[`Canonical`](@ref) and [`GrandCanonical`](@ref) ensembles, `1 <= dim <= 3`, and any isotropic
+finite-range interaction (or [`NoInteraction`](@ref)). For fourth-order actions with coupled
+pair forces, the force-squared term couples beads up to `2 * r_cut`, so the cell width must
+exceed `2 * r_cut` (`L > 8 * r_cut`; `docs/derivations.md` §38). Throws an `ArgumentError` if
+any precondition is violated. Every observable runs: the energy and winding over the cells of
+the checkerboard for every action (and the centroid virial, pair correlation, and density ITCF
+under [`Primitive`](@ref)), the others through `observe!` on each replica, and one that does not
+declare [`kernel_observable`](@ref PathIntegralMonteCarlo.kernel_observable) on the host, which
+on a device backend copies the whole batch to the host at every sample time.
 
-The move tuple of every replica must hold exactly the moves the executor runs: a
-[`Displace`](@ref), a [`Reshape`](@ref), and a [`Permute`](@ref) exactly when
-`permute_sweeps > 0`. The step of `Displace` is the initial step of the bead and worldline
-updates and is tuned during thermalisation. The executor does not yet read the level of
-`Reshape`, the weights of the moves or the number of links of `Permute`: the bead update is
-the single-bead one, and the permutation window is `permute_slices`. Any other move, a missing
-move, or `Permute` against `permute_sweeps` is an `ArgumentError`.
+The move tuple of every replica must hold a [`Displace`](@ref) and a [`Reshape`](@ref), may
+hold worm moves ([`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), and must hold a
+[`Permute`](@ref) when `permute_sweeps > 0` and no [`Permute`](@ref) when
+`permute_sweeps == 0`. The step of `Displace` is the initial step of the worldline updates and
+is tuned during thermalisation. Any other move, a missing `Displace` or `Reshape`, or `Permute`
+against `permute_sweeps` is an `ArgumentError`.
 
 The moves count what the passes attempt and accept ([`attempts`](@ref), [`acceptance_rate`](@ref)),
 one proposal one attempt as on the other executors, and a proposal that leaves its cell is a rejected
-attempt. The bead pass counts in `Reshape`: one attempt per bead and sweep, the regrowth of a single
-bead (a window of two links). The worldline passes count in `Displace`: one attempt per rigid shift
-of a worldline that is a cycle of its own and whose centre bead lies in a cell of the pass, so
-worldlines in an exchange cycle, and a pass whose cells would be narrower than the worldlines allow,
-take none. The permutation passes count in `Permute`: one attempt per proposed exchange of an ordered
-pair, `k` of them in a cell of `k >= 2` particles that can exchange. [`move_size`](@ref) of
-`Displace` is the step of the worldline passes, tuned by [`thermalise!`](@ref) and frozen by
-[`measure!`](@ref).
+attempt. The bead pass counts in `Reshape`: one attempt per present interior bead and sweep, the
+regrowth of a single bead (a window of two links). The worldline passes count in `Displace`: when
+worldlines fit four or more cells of width above `r_cut + 2 * max_radius` (in `Sector.Z` without
+coupled forces and with at least one 1-cycle), each pass runs cell-parallel rigid shifts;
+otherwise each chain runs `nparticles(s)` whole-cycle `Displace` attempts per pass, so `Displace`
+always acts when `worldline_sweeps > 0` and `nparticles(s) > 0`. The permutation passes count in
+`Permute`: one attempt per proposed exchange of an ordered pair, `k` of them in a cell of `k >= 2`
+particles that can exchange. Worm moves (`OpenClose`, `AdvanceRecede`, `Swap`) run per chain
+after the checkerboard passes and count in themselves. [`move_size`](@ref) of `Displace` is the
+step of the worldline passes, tuned by [`thermalise!`](@ref) and frozen by [`measure!`](@ref).
 """
 struct CheckerboardEx{B, L <: ChainLayout} <: AbstractExecutor
     backend::B
@@ -153,23 +157,70 @@ end
 cb_resolve_permute_slices(s::System, nc::Int, executor::CheckerboardEx) =
     cb_resolve_permute_slices(s.L, s.λ, s.τ, s.M, nc, executor)
 
+is_worm_move(m) = m isa OpenClose || m isa AdvanceRecede || m isa Swap
+is_cb_move(m) = m isa Displace || m isa Reshape || m isa Permute || is_worm_move(m)
+
+@inline worm_subtuple(::Tuple{}) = ()
+@inline function worm_subtuple(moves::Tuple)
+    m = first(moves)
+    rest = worm_subtuple(Base.tail(moves))
+    return is_worm_move(m) ? (m, rest...) : rest
+end
+
+@inline has_worm_moves(moves::Tuple) = !isempty(worm_subtuple(moves))
+
+@inline find_displace(moves::Tuple{Displace, Vararg}) = first(moves)
+@inline find_displace(moves::Tuple) = find_displace(Base.tail(moves))
+
+# Effective spatial coupling cutoff of the checkerboard grid (docs/derivations.md §38):
+# under fourth-order actions with coupled pair forces, moving bead p changes pair forces on
+# neighbors q within r_cut, so |F_q|^2 couples beads up to 2 * r_cut apart.
+function cb_effective_cutoff(s::System)
+    r_cut = pair_cutoff(s.interaction)
+    return coupled_forces(s) ? 2.0 * r_cut : r_cut
+end
+
+# Fixed number of worm move steps per checkerboard sweep (state-independent, preserving exact
+# detailed balance in GrandCanonical where nparticles(s) varies).
+@inline cb_worm_steps(s::System) = max(4, min(capacity(s), 16))
+
+# Compile-time-elided open-worm check: `false` whenever the move tuple has no worm moves (and
+# `check_checkerboard` forbids starting in `Sector.G` without worm moves), so non-worm device
+# kernels dead-code-eliminate open-worm branches while both `Canonical` and `GrandCanonical`
+# systems with worm moves track open worms identically.
+@inline cb_worm_open(s::System, ::Val{true}) = worm_open(s)
+@inline cb_worm_open(::System, ::Val{false}) = false
+@inline cb_worm_open(s::System, b::Chains) = has_worm_moves(b.moves) && worm_open(s)
+
+# Bring a chain's System caches into exact sync before running generic moves (`Displace`,
+# worm moves), DEO tempering swaps, or non-parallel observables that read `radius`, `cells`,
+# `pairs`, or `force_cache`.
+@noinline function cb_sync_system_caches!(s::System)
+    pruned(s) && refresh_bounds_and_cells!(s)
+    pair_cached(s) && refresh_pairs!(s)
+    coupled_forces(s) && invalidate_forces!(s)
+    return nothing
+end
+
 function check_checkerboard(systems::AbstractVector{<:System}, moves_list::AbstractVector{<:Tuple}, executor::CheckerboardEx)
     s1 = first(systems)
-    r_cut_max = 0.0
+    eff_cut_max = 0.0
     τ_max = 0.0
+    cap_max = 0
     for (s, moves) in zip(systems, moves_list)
-        s.ensemble isa Canonical || throw(ArgumentError("CheckerboardEx requires the Canonical ensemble"))
-        sector(s) == Sector.Z || throw(ArgumentError("CheckerboardEx requires closed worldlines in Sector.Z"))
-        s.action isa Primitive || throw(ArgumentError("CheckerboardEx requires the Primitive action"))
         check_checkerboard_moves(moves, executor)
+        (!worm_open(s) || has_worm_moves(moves)) || throw(
+            ArgumentError("CheckerboardEx requires worm moves when a system starts in Sector.G"),
+        )
         1 <= s.dim <= 3 || throw(ArgumentError("CheckerboardEx requires 1 <= dim <= 3, got $(s.dim)"))
         !is_anisotropic(s.interaction) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(s.interaction))"))
         r_cut = pair_cutoff(s.interaction)
         isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(s.interaction))"))
-        r_cut_max = max(r_cut_max, r_cut)
+        eff_cut_max = max(eff_cut_max, cb_effective_cutoff(s))
         τ_max = max(τ_max, s.τ)
+        cap_max = max(cap_max, capacity(s))
     end
-    nc = checkerboard_ncells(s1.L, s1.dim, nparticles(s1), r_cut_max, executor.ncells)
+    nc = checkerboard_ncells(s1.L, s1.dim, cap_max, eff_cut_max, executor.ncells)
     cb_resolve_permute_slices(s1.L, s1.λ, τ_max, s1.M, nc, executor)
     return nothing
 end
@@ -177,54 +228,61 @@ end
 check_checkerboard(r::Replicas, executor::CheckerboardEx) = check_checkerboard(r.systems, r.moves, executor)
 
 # The checkerboard runs its own passes (bead updates, whole-worldline displacements and pair
-# permutations, in the numbers its executor states) instead of the moves of the tuple. It reads
-# from the tuple the step of `Displace`, as the initial step of the bead and worldline updates,
-# and writes the tuned step back. It does not read the level of `Reshape`, the move weights or
-# the number of links of `Permute`. A move of another kind would be accepted and not run, and
-# permutations decide between bosons and distinguishable particles, so the tuple must hold
-# `Displace` and `Reshape`, and `Permute` exactly when permutation passes run, and nothing else.
+# permutations, in the numbers its executor states) together with any worm moves in the tuple
+# (`OpenClose`, `AdvanceRecede`, `Swap`). It reads from the tuple the step of `Displace`, as
+# the initial step of the worldline updates, and writes the tuned step back. Any move outside
+# this set is refused, and `Permute` must be present in the move tuple if and only if
+# `permute_sweeps > 0` (worm-only exchange tuples such as `worm_moves(s)` pair with
+# `permute_sweeps = 0`, or include `Permute` alongside worm moves when `permute_sweeps > 0`).
 function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
-    all(m -> m isa Displace || m isa Reshape || m isa Permute, moves) || throw(
-        ArgumentError("CheckerboardEx accepts only Displace, Reshape and Permute moves, got $(map(m -> nameof(typeof(m)), moves))"),
+    all(is_cb_move, moves) || throw(
+        ArgumentError("CheckerboardEx accepts only Displace, Reshape, Permute, OpenClose, AdvanceRecede and Swap moves, got $(map(m -> nameof(typeof(m)), moves))"),
     )
     any(m -> m isa Displace, moves) || throw(ArgumentError("CheckerboardEx requires a Displace move in the move tuple"))
     any(m -> m isa Reshape, moves) || throw(ArgumentError("CheckerboardEx requires a Reshape move in the move tuple"))
-    any(m -> m isa Permute, moves) == (executor.permute_sweeps > 0) || throw(
+    has_perm = any(m -> m isa Permute, moves)
+    has_perm == (executor.permute_sweeps > 0) || throw(
         ArgumentError("CheckerboardEx requires a Permute move exactly when permute_sweeps > 0, got permute_sweeps = $(executor.permute_sweeps)"),
     )
     return nothing
 end
 
 # Extract the Displace step size from a moves tuple, or a sensible default if none is present.
+initial_cb_step(::Tuple{}, s::System, nc::Int) = min(s.L / (2.0 * nc), sqrt(2.0 * s.λ * s.β))
 function initial_cb_step(moves::Tuple, s::System, nc::Int)
-    for m in moves
-        m isa Displace && return m.step[]
-    end
-    return min(s.L / (2.0 * nc), sqrt(2.0 * s.λ * s.β))
+    m = first(moves)
+    m isa Displace && return m.step[]
+    return initial_cb_step(Base.tail(moves), s, nc)
 end
 
+writeback_cb_step!(::Tuple{}, ::Float64) = nothing
 function writeback_cb_step!(moves::Tuple, step::Float64)
-    for m in moves
-        if m isa Displace
-            m.step[] = step
-            return nothing
-        end
+    m = first(moves)
+    if m isa Displace
+        m.step[] = step
+        return nothing
     end
-    return nothing
+    return writeback_cb_step!(Base.tail(moves), step)
 end
 
-is_checkerboard_parallel(::Any) = false
-is_checkerboard_parallel(::ThermodynamicEnergy) = true
-is_checkerboard_parallel(::WindingNumber) = true
-is_checkerboard_parallel(::WindingSuperfluidFraction{GlobalWinding}) = true
-is_checkerboard_parallel(::CentroidVirialEnergy) = true
-is_checkerboard_parallel(::PairCorrelation) = true
-is_checkerboard_parallel(::DensityITCF) = true
+is_checkerboard_parallel(::Any, ::AbstractAction) = false
+is_checkerboard_parallel(::ThermodynamicEnergy, ::AbstractAction) = true
+is_checkerboard_parallel(::WindingNumber, ::AbstractAction) = true
+is_checkerboard_parallel(::WindingSuperfluidFraction{GlobalWinding}, ::AbstractAction) = true
+is_checkerboard_parallel(o::CentroidVirialEnergy, ::Primitive) = o.window == 0
+is_checkerboard_parallel(::PairCorrelation, ::Primitive) = true
+is_checkerboard_parallel(::DensityITCF, ::Primitive) = true
 
-uses_slice_cells(::Any) = false
-uses_slice_cells(::ThermodynamicEnergy) = true
-uses_slice_cells(::CentroidVirialEnergy) = true
-uses_slice_cells(::PairCorrelation) = true
+uses_slice_cells(::Any, ::AbstractAction) = false
+uses_slice_cells(::ThermodynamicEnergy, ::AbstractAction) = true
+uses_slice_cells(o::CentroidVirialEnergy, ::Primitive) = o.window == 0
+uses_slice_cells(::PairCorrelation, ::Primitive) = true
+
+is_builtin_cb_potential(::NoPotential) = true
+is_builtin_cb_potential(::HarmonicTrap) = true
+is_builtin_cb_potential(::OpticalLattice) = true
+is_builtin_cb_potential(::StandingWaves) = true
+is_builtin_cb_potential(::AbstractPotential) = false
 
 # Device- and host-resident working buffers for CheckerboardEx. Concrete field types, zero Unions.
 struct CheckerboardState{
@@ -261,10 +319,12 @@ struct CheckerboardState{
     cv_kin::F1
     cv_pot::F3
     gr_hist::I3
+    grad_buf::F4
     max_radius::F1
     step::F1
     wl_attempted::I1
     wl_accepted::I1
+    wl_mode::I1
     tune_att::I2
     tune_acc::I2
     # the attempts and acceptances of the passes, counts[:, i, k, c] = (attempted, accepted), of the bead pass
@@ -279,13 +339,14 @@ function CheckerboardState(
     )
     s = first(systems)
     R = length(systems)
-    N = nparticles(s)
+    cap = maximum(capacity, systems)
     M = s.M
     D = s.dim
     r_cut = maximum(sys -> pair_cutoff(sys.interaction), systems)
+    eff_cut = maximum(cb_effective_cutoff, systems)
     τ_max = maximum(sys -> sys.τ, systems)
     r_cut2 = r_cut > 0.0 ? (r_cut * (1.0 + 1.0e-9))^2 : 0.0
-    nc = checkerboard_ncells(s.L, D, N, r_cut, executor.ncells)
+    nc = checkerboard_ncells(s.L, D, cap, eff_cut, executor.ncells)
     ntotal = nc^D
     ncolors = 1 << D
     ncells_color = ntotal ÷ ncolors
@@ -294,20 +355,22 @@ function CheckerboardState(
     need_tune_buf = need_wl
     need_perm_buf = executor.permute_sweeps > 0 && permute_m >= 2
     is_device = !(executor.backend isa HostLoop)
+    is_prim = s.action isa Primitive
     need_energy = any(o -> o isa ThermodynamicEnergy, observables)
     need_winding = is_device && any(o -> o isa WindingNumber || o isa WindingSuperfluidFraction{GlobalWinding}, observables)
-    need_cv = any(o -> o isa CentroidVirialEnergy, observables)
-    gr_nbins = is_device ? mapreduce(o -> o isa PairCorrelation ? npoints(o.profile) : 0, max, observables; init = 0) : 0
+    need_cv = is_prim && any(o -> o isa CentroidVirialEnergy && o.window == 0, observables)
+    gr_nbins = is_device && is_prim ? mapreduce(o -> o isa PairCorrelation ? npoints(o.profile) : 0, max, observables; init = 0) : 0
     gr_tiles = gr_nbins > 0 ? min(8, ntotal) : 0
+    need_grad_buf = any(sys -> !(sys.action isa Primitive) && !is_builtin_cb_potential(sys.potential), systems)
     steps = Float64[initial_cb_step(moves_list[c], systems[c], nc) for c in 1:R]
     return CheckerboardState(
         nc, ncolors, ncells_color, permute_m, gr_tiles, r_cut, r_cut2,
         zeros(Int32, ntotal, M, R),
-        zeros(Int32, N, M, R),
-        zeros(Int32, N, M, R),
+        zeros(Int32, cap, M, R),
+        zeros(Int32, cap, M, R),
         need_wl ? zeros(Int32, ntotal, R) : zeros(Int32, 0, 0),
-        need_wl ? zeros(Int32, N, R) : zeros(Int32, 0, 0),
-        need_wl ? zeros(Int32, N, R) : zeros(Int32, 0, 0),
+        need_wl ? zeros(Int32, cap, R) : zeros(Int32, 0, 0),
+        need_wl ? zeros(Int32, cap, R) : zeros(Int32, 0, 0),
         zeros(Float64, 3, R),
         need_perm_buf ? zeros(Float64, 3, 2 * (permute_m - 1), ncells_color, R) : zeros(Float64, 0, 0, 0, 0),
         need_perm_buf ? zeros(Float64, 2 * (permute_m - 1), ncells_color, R) : zeros(Float64, 0, 0, 0),
@@ -315,12 +378,14 @@ function CheckerboardState(
         need_energy ? zeros(Float64, ntotal, M, R) : zeros(Float64, 0, 0, 0),
         need_energy ? zeros(Float64, ntotal, M, R) : zeros(Float64, 0, 0, 0),
         need_energy ? zeros(Float64, ntotal, M, R) : zeros(Float64, 0, 0, 0),
-        need_winding ? zeros(Float64, 4, N, R) : zeros(Float64, 0, 0, 0),
+        need_winding ? zeros(Float64, 4, cap, R) : zeros(Float64, 0, 0, 0),
         need_cv ? zeros(Float64, R) : zeros(Float64, 0),
         need_cv ? zeros(Float64, ntotal, M, R) : zeros(Float64, 0, 0, 0),
         gr_nbins > 0 ? zeros(Int32, gr_nbins, M * gr_tiles, R) : zeros(Int32, 0, 0, 0),
+        need_grad_buf ? zeros(Float64, D, ntotal, M, R) : zeros(Float64, 0, 0, 0, 0),
         zeros(Float64, R),
         steps,
+        zeros(Int, R),
         zeros(Int, R),
         zeros(Int, R),
         need_tune_buf ? zeros(Int32, ncells_color, R) : zeros(Int32, 0, 0),
@@ -477,21 +542,328 @@ Base.@propagate_inbounds @inline function cb_store_vec!(r, j::Int, p::Int, v::Re
 end
 
 # ---------------------------------------------------------------------------------------------
-# Canonical single-bead checkerboard cell update.
+# Race-free potential and gradient evaluation for checkerboard passes (register-only for all
+# built-in potentials; per-(cell, slice, chain) scratch for custom user potentials).
+
+@inline function cb_potential_and_gradient(::NoPotential, ::RegVec3, ::Val{D}, ::Any, ::Int, ::Int, ::Int) where {D}
+    return (0.0, 0.0, 0.0, 0.0)
+end
+
+@inline function cb_potential_and_gradient(V::HarmonicTrap, x::RegVec3, ::Val{D}, ::Any, ::Int, ::Int, ::Int) where {D}
+    k = V.k
+    g1 = k * x.x1
+    g2 = D >= 2 ? k * x.x2 : 0.0
+    g3 = D == 3 ? k * x.x3 : 0.0
+    s2 = x.x1 * x.x1 + (D >= 2 ? x.x2 * x.x2 : 0.0) + (D == 3 ? x.x3 * x.x3 : 0.0)
+    return (0.5 * k * s2, g1, g2, g3)
+end
+
+@inline function cb_potential_and_gradient(V::OpticalLattice, x::RegVec3, ::Val{D}, ::Any, ::Int, ::Int, ::Int) where {D}
+    I, g1, g2 = lattice_intensity_and_gradient(V, x)
+    s = V.depth * 2.0 / V.nbeams
+    return (V.depth * I, s * g1, s * g2, 0.0)
+end
+
+@inline function cb_potential_and_gradient(V::StandingWaves, x::RegVec3, ::Val{D}, ::Any, ::Int, ::Int, ::Int) where {D}
+    v, g1, g2, g3 = 0.0, 0.0, 0.0, 0.0
+    wv = V.wavevectors
+    amps = V.amplitudes
+    # bounds: wavevectors has D rows (checked by check_dimension) and length(amps) columns
+    @inbounds for k in eachindex(amps)
+        φ = wv[1, k] * x.x1
+        D >= 2 && (φ += wv[2, k] * x.x2)
+        D == 3 && (φ += wv[3, k] * x.x3)
+        sφ, cφ = sincos(φ)
+        a = amps[k]
+        v += a * cφ * cφ
+        f = a * 2.0 * sφ * cφ
+        g1 -= f * wv[1, k]
+        D >= 2 && (g2 -= f * wv[2, k])
+        D == 3 && (g3 -= f * wv[3, k])
+    end
+    return (v, g1, g2, g3)
+end
+
+@inline function cb_potential_and_gradient(V::AbstractPotential, x::RegVec3, ::Val{D}, grad_buf, cell_linear::Int, j::Int, c::Int) where {D}
+    # bounds: grad_buf is sized (D, ntotal, M, R) whenever a custom potential runs with a fourth-order action
+    g = @inbounds view(grad_buf, :, cell_linear, j, c)
+    v = potential_and_gradient!(g, V, x)
+    @inbounds begin
+        g1 = g[1]
+        g2 = D >= 2 ? g[2] : 0.0
+        g3 = D == 3 ? g[3] : 0.0
+    end
+    return (v, g1, g2, g3)
+end
+
+@inline cb_bead_potential(s::System, x::RegVec3, j::Int, ::Val{D}, grad_buf, cell_linear::Int, c::Int) where {D} =
+    cb_bead_potential(s.action, s, x, j, Val(D), grad_buf, cell_linear, c)
+
+@inline cb_bead_potential(::Primitive, s::System, x::RegVec3, ::Int, ::Val{D}, ::Any, ::Int, ::Int) where {D} =
+    potential(s.potential, x) + interaction_self_energy(s.interaction)
+
+@inline function cb_bead_potential(::TakahashiImada, s::System, x::RegVec3, j::Int, ::Val{D}, grad_buf, cell_linear::Int, c::Int) where {D}
+    v_self = interaction_self_energy(s.interaction)
+    coupled_forces(s) && return potential(s.potential, x) + v_self
+    v, g1, g2, g3 = cb_potential_and_gradient(s.potential, x, Val(D), grad_buf, cell_linear, j, c)
+    g2sum = (g1 * g1 + (D >= 2 ? g2 * g2 : 0.0)) + (D == 3 ? g3 * g3 : 0.0)
+    return v + v_self + (s.τ^2 * s.λ / 12.0) * g2sum
+end
+
+@inline function cb_bead_potential(a::Chin, s::System, x::RegVec3, j::Int, ::Val{D}, grad_buf, cell_linear::Int, c::Int) where {D}
+    c_j, d_j = slice_weights(a, j)
+    v_self = interaction_self_energy(s.interaction)
+    coupled_forces(s) && return c_j * (potential(s.potential, x) + v_self)
+    v, g1, g2, g3 = cb_potential_and_gradient(s.potential, x, Val(D), grad_buf, cell_linear, j, c)
+    g2sum = (g1 * g1 + (D >= 2 ? g2 * g2 : 0.0)) + (D == 3 ? g3 * g3 : 0.0)
+    return c_j * (v + v_self) + d_j * s.τ^2 * s.λ * g2sum
+end
+
+@inline cb_energy_potential(s::System, j::Int, p::Int, ::Val{D}, grad_buf, cell_linear::Int, c::Int) where {D} =
+    cb_energy_potential(s.action, s, j, p, Val(D), grad_buf, cell_linear, c)
+
+@inline cb_energy_potential(::Primitive, s::System, j::Int, p::Int, ::Val{D}, ::Any, ::Int, ::Int) where {D} =
+    @inbounds s.pot[j, p] # bounds: j ∈ 1:M, p ∈ 1:N ≤ capacity
+
+@inline function cb_energy_potential(::TakahashiImada, s::System, j::Int, p::Int, ::Val{D}, grad_buf, cell_linear::Int, c::Int) where {D}
+    # bounds: j ∈ 1:M, p ∈ 1:N ≤ capacity on s.pot, s.r, s.force_cache.forces
+    @inbounds if coupled_forces(s)
+        F = s.force_cache.forces
+        f1 = F[1, j, p]
+        f2 = D >= 2 ? F[2, j, p] : 0.0
+        f3 = D == 3 ? F[3, j, p] : 0.0
+        return s.pot[j, p] + (s.τ^2 * s.λ / 4.0) * ((f1 * f1 + f2 * f2) + f3 * f3)
+    end
+    x = @inbounds cb_load_vec(s.r, j, p, Val(D))
+    v, g1, g2, g3 = cb_potential_and_gradient(s.potential, x, Val(D), grad_buf, cell_linear, j, c)
+    g2sum = (g1 * g1 + (D >= 2 ? g2 * g2 : 0.0)) + (D == 3 ? g3 * g3 : 0.0)
+    return v + interaction_self_energy(s.interaction) + (s.τ^2 * s.λ / 4.0) * g2sum
+end
+
+@inline function cb_energy_potential(a::Chin, s::System, j::Int, p::Int, ::Val{D}, grad_buf, cell_linear::Int, c::Int) where {D}
+    c_j, d_j = slice_weights(a, j)
+    # bounds: j ∈ 1:M, p ∈ 1:N ≤ capacity on s.pot, s.r, s.force_cache.forces
+    @inbounds if coupled_forces(s)
+        f2sum = 0.0
+        if d_j > 0.0
+            F = s.force_cache.forces
+            f1 = F[1, j, p]
+            f2 = D >= 2 ? F[2, j, p] : 0.0
+            f3 = D == 3 ? F[3, j, p] : 0.0
+            f2sum = (f1 * f1 + f2 * f2) + f3 * f3
+        end
+        return s.pot[j, p] + 3.0 * d_j * s.τ^2 * s.λ * f2sum
+    end
+    x = @inbounds cb_load_vec(s.r, j, p, Val(D))
+    v, g1, g2, g3 = cb_potential_and_gradient(s.potential, x, Val(D), grad_buf, cell_linear, j, c)
+    g2sum = (g1 * g1 + (D >= 2 ? g2 * g2 : 0.0)) + (D == 3 ? g3 * g3 : 0.0)
+    return c_j * (v + interaction_self_energy(s.interaction)) + 3.0 * d_j * s.τ^2 * s.λ * g2sum
+end
+
+# ---------------------------------------------------------------------------------------------
+# Coupled fourth-order force-cache helpers for CheckerboardEx (docs/derivations.md §38).
+# When `coupled_forces(s)` holds, cell width h = L / nc > 2 * r_cut guarantees that distinct
+# cells of the same color share no force-coupled neighbor q (|x_p - x_q| <= r_cut), so force
+# evaluations and updates are strictly local and race-free.
+
+@inline function cb_build_slice_forces_cell!(
+        s::System, head, next, grad_buf, j::Int, c::Int,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D},
+    ) where {D}
+    force_weight(s, j) == 0.0 && return nothing
+    cell_linear = cell.linear
+    # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
+    @inbounds p = Int(head[cell_linear, j, c])
+    p == 0 && return nothing
+    L = s.L
+    U = s.interaction
+    r = s.r
+    F = s.force_cache.forces
+    nc = grid.ncells
+    r_cut2 = grid.r_cut2
+    dy_range = D >= 2 ? (-1:1) : (0:0)
+    dz_range = D == 3 ? (-1:1) : (0:0)
+    # bounds: p, q ∈ 1:N ≤ capacity, j ∈ 1:M, nidx ∈ 1:nc^D, c ∈ 1:R
+    @inbounds while p != 0
+        xp = cb_load_vec(r, j, p, Val(D))
+        _, f1, f2, f3 = cb_potential_and_gradient(s.potential, xp, Val(D), grad_buf, cell_linear, j, c)
+        for dz in dz_range
+            nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
+            for dy in dy_range
+                ny = D >= 2 ? wrap_cell(cell.cy + dy, nc) : 0
+                for dx in -1:1
+                    nx = wrap_cell(cell.cx + dx, nc)
+                    nidx = cb_linear_cell(nx, ny, nz, nc, Val(D))
+                    q = Int(head[nidx, j, c])
+                    while q != 0
+                        if q != p
+                            xq = cb_load_vec(r, j, q, Val(D))
+                            dx1 = min_image(xp.x1 - xq.x1, L)
+                            dx2 = D >= 2 ? min_image(xp.x2 - xq.x2, L) : 0.0
+                            dx3 = D == 3 ? min_image(xp.x3 - xq.x3, L) : 0.0
+                            rr = (dx1 * dx1 + dx2 * dx2) + dx3 * dx3
+                            if rr <= r_cut2
+                                g = pair_gradient(U, rr)
+                                f1 += g * dx1
+                                D >= 2 && (f2 += g * dx2)
+                                D == 3 && (f3 += g * dx3)
+                            end
+                        end
+                        q = Int(next[q, j, c])
+                    end
+                end
+            end
+        end
+        F[1, j, p] = f1
+        D >= 2 && (F[2, j, p] = f2)
+        D == 3 && (F[3, j, p] = f3)
+        p = Int(next[p, j, c])
+    end
+    return nothing
+end
+
+@inline function cb_bead_force_delta(
+        s::System, head, next, grad_buf, j::Int, c::Int, p::Int,
+        x_old::RegVec3, x_new::RegVec3,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D},
+    ) where {D}
+    L = s.L
+    U = s.interaction
+    r = s.r
+    F = s.force_cache.forces
+    nc = grid.ncells
+    r_cut2 = grid.r_cut2
+    dy_range = D >= 2 ? (-1:1) : (0:0)
+    dz_range = D == 3 ? (-1:1) : (0:0)
+    # bounds: p, q ∈ 1:N ≤ capacity, j ∈ 1:M, nidx ∈ 1:nc^D, c ∈ 1:R
+    @inbounds begin
+        fp_o1 = F[1, j, p]
+        fp_o2 = D >= 2 ? F[2, j, p] : 0.0
+        fp_o3 = D == 3 ? F[3, j, p] : 0.0
+        ΔF2 = -((fp_o1 * fp_o1 + fp_o2 * fp_o2) + fp_o3 * fp_o3)
+        _, fp_n1, fp_n2, fp_n3 = cb_potential_and_gradient(s.potential, x_new, Val(D), grad_buf, cell.linear, j, c)
+        for dz in dz_range
+            nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
+            for dy in dy_range
+                ny = D >= 2 ? wrap_cell(cell.cy + dy, nc) : 0
+                for dx in -1:1
+                    nx = wrap_cell(cell.cx + dx, nc)
+                    nidx = cb_linear_cell(nx, ny, nz, nc, Val(D))
+                    q = Int(head[nidx, j, c])
+                    while q != 0
+                        if q != p
+                            xq = cb_load_vec(r, j, q, Val(D))
+                            do1 = min_image(xq.x1 - x_old.x1, L)
+                            do2 = D >= 2 ? min_image(xq.x2 - x_old.x2, L) : 0.0
+                            do3 = D == 3 ? min_image(xq.x3 - x_old.x3, L) : 0.0
+                            rro = (do1 * do1 + do2 * do2) + do3 * do3
+                            dn1 = min_image(xq.x1 - x_new.x1, L)
+                            dn2 = D >= 2 ? min_image(xq.x2 - x_new.x2, L) : 0.0
+                            dn3 = D == 3 ? min_image(xq.x3 - x_new.x3, L) : 0.0
+                            rrn = (dn1 * dn1 + dn2 * dn2) + dn3 * dn3
+                            if rro <= r_cut2 || rrn <= r_cut2
+                                go = rro <= r_cut2 ? pair_gradient(U, rro) : 0.0
+                                gn = rrn <= r_cut2 ? pair_gradient(U, rrn) : 0.0
+                                fq_o1 = F[1, j, q]
+                                fq_n1 = fq_o1 - go * do1 + gn * dn1
+                                ΔF2 += fq_n1 * fq_n1 - fq_o1 * fq_o1
+                                fp_n1 -= gn * dn1
+                                if D >= 2
+                                    fq_o2 = F[2, j, q]
+                                    fq_n2 = fq_o2 - go * do2 + gn * dn2
+                                    ΔF2 += fq_n2 * fq_n2 - fq_o2 * fq_o2
+                                    fp_n2 -= gn * dn2
+                                end
+                                if D == 3
+                                    fq_o3 = F[3, j, q]
+                                    fq_n3 = fq_o3 - go * do3 + gn * dn3
+                                    ΔF2 += fq_n3 * fq_n3 - fq_o3 * fq_o3
+                                    fp_n3 -= gn * dn3
+                                end
+                            end
+                        end
+                        q = Int(next[q, j, c])
+                    end
+                end
+            end
+        end
+        ΔF2 += (fp_n1 * fp_n1 + fp_n2 * fp_n2) + fp_n3 * fp_n3
+    end
+    return ΔF2, fp_n1, fp_n2, fp_n3
+end
+
+@inline function cb_bead_force_commit!(
+        s::System, head, next, j::Int, c::Int, p::Int,
+        x_old::RegVec3, x_new::RegVec3,
+        fp_n1::Float64, fp_n2::Float64, fp_n3::Float64,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D},
+    ) where {D}
+    L = s.L
+    U = s.interaction
+    r = s.r
+    F = s.force_cache.forces
+    nc = grid.ncells
+    r_cut2 = grid.r_cut2
+    dy_range = D >= 2 ? (-1:1) : (0:0)
+    dz_range = D == 3 ? (-1:1) : (0:0)
+    # bounds: p, q ∈ 1:N ≤ capacity, j ∈ 1:M, nidx ∈ 1:nc^D, c ∈ 1:R
+    @inbounds begin
+        F[1, j, p] = fp_n1
+        D >= 2 && (F[2, j, p] = fp_n2)
+        D == 3 && (F[3, j, p] = fp_n3)
+        for dz in dz_range
+            nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
+            for dy in dy_range
+                ny = D >= 2 ? wrap_cell(cell.cy + dy, nc) : 0
+                for dx in -1:1
+                    nx = wrap_cell(cell.cx + dx, nc)
+                    nidx = cb_linear_cell(nx, ny, nz, nc, Val(D))
+                    q = Int(head[nidx, j, c])
+                    while q != 0
+                        if q != p
+                            xq = cb_load_vec(r, j, q, Val(D))
+                            do1 = min_image(xq.x1 - x_old.x1, L)
+                            do2 = D >= 2 ? min_image(xq.x2 - x_old.x2, L) : 0.0
+                            do3 = D == 3 ? min_image(xq.x3 - x_old.x3, L) : 0.0
+                            rro = (do1 * do1 + do2 * do2) + do3 * do3
+                            dn1 = min_image(xq.x1 - x_new.x1, L)
+                            dn2 = D >= 2 ? min_image(xq.x2 - x_new.x2, L) : 0.0
+                            dn3 = D == 3 ? min_image(xq.x3 - x_new.x3, L) : 0.0
+                            rrn = (dn1 * dn1 + dn2 * dn2) + dn3 * dn3
+                            if rro <= r_cut2 || rrn <= r_cut2
+                                go = rro <= r_cut2 ? pair_gradient(U, rro) : 0.0
+                                gn = rrn <= r_cut2 ? pair_gradient(U, rrn) : 0.0
+                                F[1, j, q] = F[1, j, q] - go * do1 + gn * dn1
+                                D >= 2 && (F[2, j, q] = F[2, j, q] - go * do2 + gn * dn2)
+                                D == 3 && (F[3, j, q] = F[3, j, q] - go * do3 + gn * dn3)
+                            end
+                        end
+                        q = Int(next[q, j, c])
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------------------------
+# Single-bead checkerboard cell update (exact detailed balance for Primitive, TakahashiImada,
+# Chin, Canonical and GrandCanonical; docs/derivations.md §28, §38).
 #
-# Acceptance formula (exact detailed balance, docs/derivations.md §28):
+# For any present interior bead (p, j) (skipping the open worm head and tail in Sector.G):
 # Propose x' from the exact 2-link torus Levy bridge between a = r(p_prev, j-1)
 # and b = r(p_next, j+1), with density T(x' | a, b) = rho_0(a, x'; tau) rho_0(x', b; tau) / rho_0(a, b; 2 tau).
 # Reject immediately if cell_xi(x') != cell_xi(x) (symmetric boundary rejection).
 # Otherwise accept with
-#     A(x -> x') = min(1, exp(-tau * (V(x') - V(x)) + Delta U_pair(j - 1) + Delta U_pair(j))).
+#     A(x -> x') = min(1, exp(-tau * (W_j(x') - W_j(x)) + Delta U_pair - d_j * tau^3 * lambda * Delta(|F_j|^2))).
 # The kinetic propagators cancel identically.
 
 @inline function cb_bead_pair_delta(
         s::System, head, next, j::Int, c::Int, p::Int,
         x_old::RegVec3, x_new::RegVec3, a::RegVec3, b::RegVec3,
-        cell::CheckerboardCell, grid::CheckerboardGrid{D},
-    ) where {D}
+        cell::CheckerboardCell, grid::CheckerboardGrid{D}, ::Val{OPEN},
+    ) where {D, OPEN}
     interacting(s.interaction) || return 0.0
     L = s.L
     M = s.M
@@ -500,6 +872,7 @@ end
     r = s.r
     j_prev = j == 1 ? M : j - 1
     j_next = j == M ? 1 : j + 1
+    c_j, _ = action_slice_weights(s.action, j)
     nc = grid.ncells
     r_cut2 = grid.r_cut2
     dy_range = D >= 2 ? (-1:1) : (0:0)
@@ -522,24 +895,34 @@ end
                         rr_new = cb_reg_sqdist(x_new, qj, L, Val(D))
                         if rr_old <= r_cut2 || rr_new <= r_cut2
                             if has_bead_terms(U)
+                                w_q = if !OPEN
+                                    1.0
+                                else
+                                    q_prev = j == 1 ? s.prev[q] : q
+                                    0.5 * (Float64(link_present(s, q, j)) + Float64(link_present(s, q_prev, j_prev)))
+                                end
                                 g_new = bead_term(U, rr_new)
                                 g_new == Inf && return -Inf
                                 g_old = bead_term(U, rr_old)
-                                acc -= τ * (g_new - g_old)
+                                acc -= τ * c_j * w_q * (g_new - g_old)
                             else
-                                q_next = j == M ? s.next[q] : q
-                                q_jnext = cb_load_vec(r, j_next, q_next, Val(D))
-                                u_new = pair_link(s, x_new, b, qj, q_jnext, j)
-                                u_new == -Inf && return -Inf
-                                u_old = pair_link(s, x_old, b, qj, q_jnext, j)
-                                acc += u_new - u_old
+                                if !OPEN || link_present(s, q, j)
+                                    q_next = j == M ? s.next[q] : q
+                                    q_jnext = cb_load_vec(r, j_next, q_next, Val(D))
+                                    u_new = pair_link(s, x_new, b, qj, q_jnext, j)
+                                    u_new == -Inf && return -Inf
+                                    u_old = pair_link(s, x_old, b, qj, q_jnext, j)
+                                    acc += u_new - u_old
+                                end
 
                                 q_prev = j == 1 ? s.prev[q] : q
-                                q_jprev = cb_load_vec(r, j_prev, q_prev, Val(D))
-                                u_new_p = pair_link(s, a, x_new, q_jprev, qj, j_prev)
-                                u_new_p == -Inf && return -Inf
-                                u_old_p = pair_link(s, a, x_old, q_jprev, qj, j_prev)
-                                acc += u_new_p - u_old_p
+                                if !OPEN || link_present(s, q_prev, j_prev)
+                                    q_jprev = cb_load_vec(r, j_prev, q_prev, Val(D))
+                                    u_new_p = pair_link(s, a, x_new, q_jprev, qj, j_prev)
+                                    u_new_p == -Inf && return -Inf
+                                    u_old_p = pair_link(s, a, x_old, q_jprev, qj, j_prev)
+                                    acc += u_new_p - u_old_p
+                                end
                             end
                         end
                     end
@@ -552,10 +935,21 @@ end
 end
 
 @inline function cb_update_bead_cell!(
-        s::System, head, next, j::Int, c::Int,
+        s::System, head, next, grad_buf, j::Int, c::Int,
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
-        stream::SweepStream,
-    ) where {D}
+        stream::SweepStream, can_open::Val{CAN_OPEN},
+    ) where {D, CAN_OPEN}
+    if cb_worm_open(s, can_open)
+        return cb_update_bead_cell_inner!(s, head, next, grad_buf, j, c, cell, grid, ξ, stream, Val(true))
+    end
+    return cb_update_bead_cell_inner!(s, head, next, grad_buf, j, c, cell, grid, ξ, stream, Val(false))
+end
+
+@inline function cb_update_bead_cell_inner!(
+        s::System, head, next, grad_buf, j::Int, c::Int,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
+        stream::SweepStream, ::Val{OPEN},
+    ) where {D, OPEN}
     cell_linear = cell.linear
     # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
     @inbounds p = Int(head[cell_linear, j, c])
@@ -572,12 +966,32 @@ end
     j_next = j == M ? 1 : j + 1
     c_img = 1.0 / (8.0 * λ * τ)
     σ = sqrt(λ * τ)
+    whead = OPEN ? state_head(s.state) : 0
+    wslice = OPEN ? state_slice(s.state) : 0
+    wtail_p = 0
+    wtail_j = 0
+    if OPEN
+        tj = wslice + state_gap(s.state)
+        if tj <= M
+            wtail_p = whead
+            wtail_j = tj
+        else
+            wtail_p = @inbounds s.next[whead] # bounds: whead ∈ 1:N ≤ capacity
+            wtail_j = tj - M
+        end
+    end
+    use_force = coupled_forces(s) && force_weight(s, j) > 0.0
+    fw = use_force ? force_weight(s, j) : 0.0
     cs = CellStream(stream, UInt32(cell_linear) | (UInt32(j) << 17), UInt32(c))
-    # every bead of the cell is one attempt; a proposal that leaves the cell is a rejected one
+    # every present interior bead of the cell is one attempt; a proposal that leaves the cell is a rejected one
     attempted = 0
     accepted = 0
     # bounds: p ∈ 1:N, j/j_prev/j_next ∈ 1:M, next[p, j, c] ∈ 0:N
     @inbounds while p != 0
+        if OPEN && ((p == whead && j == wslice) || (p == wtail_p && j == wtail_j))
+            p = Int(next[p, j, c])
+            continue
+        end
         attempted += 1
         x_old = cb_load_vec(r, j, p, Val(D))
         p_prev = j == 1 ? s.prev[p] : p
@@ -605,14 +1019,22 @@ end
         # Symmetric boundary-rejection rule: reject immediately if proposal leaves cell.
         if cb_in_cell(nx1, nx2, nx3, ξ, halfL, L, inv_cell, nc, cell, Val(D))
             x_new = RegVec3(nx1, nx2, nx3, D)
-            v_new = bead_potential(s, x_new, j)
+            v_new = cb_bead_potential(s, x_new, j, Val(D), grad_buf, cell_linear, c)
             logratio = -τ * (v_new - s.pot[j, p])
-            logratio += cb_bead_pair_delta(s, head, next, j, c, p, x_old, x_new, a, b, cell, grid)
+            logratio += cb_bead_pair_delta(s, head, next, j, c, p, x_old, x_new, a, b, cell, grid, Val(OPEN))
+            fp_n1, fp_n2, fp_n3 = 0.0, 0.0, 0.0
+            if use_force && isfinite(logratio)
+                ΔF2, fp_n1, fp_n2, fp_n3 = cb_bead_force_delta(s, head, next, grad_buf, j, c, p, x_old, x_new, cell, grid)
+                logratio = isfinite(ΔF2) ? logratio - fw * ΔF2 : -Inf
+            end
             acc, cs = draw_metropolis(cs, logratio)
             if acc
                 accepted += 1
                 cb_store_vec!(r, j, p, x_new, Val(D))
                 s.pot[j, p] = v_new
+                if use_force
+                    cb_bead_force_commit!(s, head, next, j, c, p, x_old, x_new, fp_n1, fp_n2, fp_n3, cell, grid)
+                end
             end
         end
         p = Int(next[p, j, c])
@@ -632,6 +1054,44 @@ end
 # Because a rigid translation preserves every worldline's radius, max_radius and nc_wl are
 # invariant across the entire pass.
 
+# Helpers splitting mixed `InteractionSum` into bead-level (`has_bead_terms(t)`) and link-level
+# (`!has_bead_terms(t)`) contributions. For a primitive pair-potential term inside a mixed sum,
+# the link action -τ/2 (c_j U(r_j) + c_{j+1} U(r_{j+1})) is nonzero even when only the j+1 end
+# lies within r_cut; evaluating `has_bead_terms(t)` terms per slice on the moved beads and
+# `!has_bead_terms(t)` terms per link (whose finite `interaction_range` guarantees zero whenever
+# either end exceeds r_cut) is exact for all interactions and compiles away cleanly for single-kind
+# interactions.
+@inline cb_has_any_bead_terms(U::AbstractInteraction) =
+    summed(U) ? term_any(has_bead_terms, interaction_terms(U)) : has_bead_terms(U)
+
+@inline cb_has_any_link_terms(U::AbstractInteraction) =
+    summed(U) ? term_any(t -> !has_bead_terms(t), interaction_terms(U)) : !has_bead_terms(U)
+
+@inline cb_bead_terms_sum(U::AbstractInteraction, rr::Float64) =
+    sum_terms(t -> has_bead_terms(t) ? bead_term(t, rr) : 0.0, U)
+
+@inline function cb_link_terms_action(
+        s::System, a::RegVec3, a′::RegVec3, b::RegVec3, b′::RegVec3, j::Int,
+    )
+    U = s.interaction
+    if !cb_has_any_bead_terms(U)
+        return pair_link(s, a, a′, b, b′, j)
+    end
+    link = link_geometry(U, a, a′, b, b′, NoShift(), s.L)
+    return sum_terms(t -> has_bead_terms(t) ? 0.0 : term_link_action(s, t, link, s.τ, j), U)
+end
+
+@inline function cb_link_terms_action(
+        s::System, a::RegVec3, a′::RegVec3, b::RegVec3, b′::RegVec3, j::Int, δ::RegVec3,
+    )
+    U = s.interaction
+    if !cb_has_any_bead_terms(U)
+        return pair_link(s, a, a′, b, b′, j, δ)
+    end
+    link = link_geometry(U, a, a′, b, b′, δ, s.L)
+    return sum_terms(t -> has_bead_terms(t) ? 0.0 : term_link_action(s, t, link, s.τ, j), U)
+end
+
 @inline function cb_wl_pair_delta(
         s::System, wl_head, wl_next, c::Int, p::Int,
         δ::RegVec3, xc_old::RegVec3, xc_new::RegVec3,
@@ -650,6 +1110,8 @@ end
     r_cut2 = grid.r_cut2
     dy_range = D >= 2 ? (-1:1) : (0:0)
     dz_range = D == 3 ? (-1:1) : (0:0)
+    has_bead = cb_has_any_bead_terms(U)
+    has_link = cb_has_any_link_terms(U)
     acc = 0.0
     # bounds: nidx ∈ 1:nc_wl^D, q ∈ 0:N, j ∈ 1:M under the System shape invariant
     @inbounds for dz in dz_range
@@ -667,7 +1129,7 @@ end
                         bound2 = bound * bound
                         if cb_reg_sqdist(xc_old, qc, L, Val(D)) <= bound2 ||
                                 cb_reg_sqdist(xc_new, qc, L, Val(D)) <= bound2
-                            if has_bead_terms(U)
+                            if has_bead
                                 for j in 1:M
                                     pj = cb_load_vec(r, j, p, Val(D))
                                     qj = cb_load_vec(r, j, q, Val(D))
@@ -680,13 +1142,15 @@ end
                                     rr_old = cb_reg_sqdist(pj, qj, L, Val(D))
                                     rr_new = cb_reg_sqdist(pj_new, qj, L, Val(D))
                                     if rr_old <= r_cut2 || rr_new <= r_cut2
-                                        g_new = bead_term(U, rr_new)
+                                        c_j, _ = action_slice_weights(s.action, j)
+                                        g_new = cb_bead_terms_sum(U, rr_new)
                                         g_new == Inf && return -Inf
-                                        g_old = bead_term(U, rr_old)
-                                        acc -= τ * (g_new - g_old)
+                                        g_old = cb_bead_terms_sum(U, rr_old)
+                                        acc -= τ * c_j * (g_new - g_old)
                                     end
                                 end
-                            else
+                            end
+                            if has_link
                                 for j in 1:M
                                     j_next = j == M ? 1 : j + 1
                                     q_next = j == M ? s.next[q] : q
@@ -694,9 +1158,9 @@ end
                                     pj_next = cb_load_vec(r, j_next, p, Val(D))
                                     qj = cb_load_vec(r, j, q, Val(D))
                                     qj_next = cb_load_vec(r, j_next, q_next, Val(D))
-                                    u_new = pair_link(s, pj, pj_next, qj, qj_next, j, δ)
+                                    u_new = cb_link_terms_action(s, pj, pj_next, qj, qj_next, j, δ)
                                     u_new == -Inf && return -Inf
-                                    u_old = pair_link(s, pj, pj_next, qj, qj_next, j)
+                                    u_old = cb_link_terms_action(s, pj, pj_next, qj, qj_next, j)
                                     acc += u_new - u_old
                                 end
                             end
@@ -711,7 +1175,7 @@ end
 end
 
 @inline function cb_update_wl_cell!(
-        s::System, wl_head, wl_next, c::Int,
+        s::System, wl_head, wl_next, grad_buf, c::Int,
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
         stream::SweepStream, pass_idx::Int, step::Float64,
     ) where {D}
@@ -762,7 +1226,7 @@ end
                         D == 3 ? wrap(pj.x3 + δ3, L) : 0.0,
                         D,
                     )
-                    logratio -= τ * (bead_potential(s, pj_new, j) - s.pot[j, p])
+                    logratio -= τ * (cb_bead_potential(s, pj_new, j, Val(D), grad_buf, cell_linear, c) - s.pot[j, p])
                 end
                 logratio += cb_wl_pair_delta(s, wl_head, wl_next, c, p, δ, xc_old, xc_new, cell, grid)
                 acc, cs = draw_metropolis(cs, logratio)
@@ -777,7 +1241,7 @@ end
                             D,
                         )
                         cb_store_vec!(r, j, p, pj_new, Val(D))
-                        s.pot[j, p] = bead_potential(s, pj_new, j)
+                        s.pot[j, p] = cb_bead_potential(s, pj_new, j, Val(D), grad_buf, cell_linear, c)
                     end
                 end
             end
@@ -785,6 +1249,50 @@ end
         p = Int(wl_next[p, c])
     end
     return (attempted, accepted)
+end
+
+# Per-chain generic whole-cycle `Displace` pass used when the cell-parallel worldline grid
+# cannot run on chain `c` (wide worldlines with `L / (r_cut + 2 * max_radius) < 4`, coupled
+# fourth-order forces, open worm in `Sector.G`, or all particles in multi-particle exchange
+# cycles). Callers synchronise caches (`cb_sync_system_caches!`) before calling. Because `N`,
+# `next`, `max_radius`, and `sector` are strict invariants of `Displace`, switching on `wl_mode`
+# preserves exact detailed balance (docs/derivations.md §38).
+@noinline function cb_wl_fallback_chain!(
+        s::System, d_move::Displace, step, counts, tune_att, tune_acc,
+        c::Int, worldline_sweeps::Int, tune::Bool,
+    )
+    N = nparticles(s)
+    N == 0 && return nothing
+    # bounds: c ∈ 1:R on step, counts, tune_att, tune_acc
+    @inbounds d_move.step[] = step[c]
+    att = 0
+    acc = 0
+    for _ in 1:worldline_sweeps
+        for _ in 1:N
+            att += 1
+            acc += Int(attempt!(d_move, s, Solo()))
+        end
+    end
+    # bounds: cell index 1 ∈ 1:ncells_color, k = 2, c ∈ 1:R; exclusive with wl_mode == 1
+    @inbounds begin
+        cb_count!(counts, 1, 2, c, att, acc)
+        if tune
+            tune_att[1, c] += Int32(att)
+            tune_acc[1, c] += Int32(acc)
+        end
+    end
+    return nothing
+end
+
+# Per-chain canonical worm pass (`OpenClose`, `AdvanceRecede`, `Swap`) on `CheckerboardEx`:
+# reuses `select_and_step!` from `src/run.jl` with zero duplicated worm physics. Callers
+# synchronise caches (`cb_sync_system_caches!`) before calling.
+@noinline function cb_worm_chain!(s::System, wmoves::Tuple, wcum::Tuple, nsteps::Int, tune::Bool)
+    for _ in 1:nsteps
+        select_and_step!(wmoves, wcum, uniform(s.choices), s, tune, Solo(), Inlined())
+        refit_cells!(s)
+    end
+    return nothing
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -911,8 +1419,9 @@ end
     ) where {D}
     U = s.interaction
     interacting(U) || return 0.0
-    is_prim = has_bead_terms(U)
-    is_prim && m == 1 && return 0.0
+    has_bead = cb_has_any_bead_terms(U)
+    has_link = cb_has_any_link_terms(U)
+    !has_link && m == 1 && return 0.0
     L = s.L
     M = s.M
     τ = s.τ
@@ -925,9 +1434,10 @@ end
     logratio = 0.0
     # bounds: j, j_next ∈ 1:M, nidx ∈ 1:nc^D by wrap_cell, w, w_next ∈ 0:N,
     # perm_buf columns ∈ 1:(2*(m-1)), cell_in_col ∈ 1:ncells_color, c ∈ 1:R
-    @inbounds if is_prim
+    @inbounds if has_bead && m > 1
         for i in 1:m1
             j = j0 + i
+            c_j, _ = action_slice_weights(s.action, j)
             xp_old = cb_load_vec(r, j, p, Val(D))
             xq_old = cb_load_vec(r, j, q, Val(D))
             xp_new = cb_load_perm_vec(perm_buf, i, cell_in_col, c, Val(D))
@@ -935,9 +1445,9 @@ end
             rr_old = cb_reg_sqdist(xp_old, xq_old, L, Val(D))
             rr_new = cb_reg_sqdist(xp_new, xq_new, L, Val(D))
             if rr_old <= r_cut2 || rr_new <= r_cut2
-                g_new = bead_term(U, rr_new)
+                g_new = cb_bead_terms_sum(U, rr_new)
                 g_new == Inf && return -Inf
-                logratio -= τ * (g_new - bead_term(U, rr_old))
+                logratio -= τ * c_j * (g_new - cb_bead_terms_sum(U, rr_old))
             end
             for dz in dz_range
                 nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
@@ -953,16 +1463,16 @@ end
                                 rr_po = cb_reg_sqdist(xp_old, xw, L, Val(D))
                                 rr_pnew = cb_reg_sqdist(xp_new, xw, L, Val(D))
                                 if rr_po <= r_cut2 || rr_pnew <= r_cut2
-                                    g_new = bead_term(U, rr_pnew)
+                                    g_new = cb_bead_terms_sum(U, rr_pnew)
                                     g_new == Inf && return -Inf
-                                    logratio -= τ * (g_new - bead_term(U, rr_po))
+                                    logratio -= τ * c_j * (g_new - cb_bead_terms_sum(U, rr_po))
                                 end
                                 rr_qo = cb_reg_sqdist(xq_old, xw, L, Val(D))
                                 rr_qn = cb_reg_sqdist(xq_new, xw, L, Val(D))
                                 if rr_qo <= r_cut2 || rr_qn <= r_cut2
-                                    g_new = bead_term(U, rr_qn)
+                                    g_new = cb_bead_terms_sum(U, rr_qn)
                                     g_new == Inf && return -Inf
-                                    logratio -= τ * (g_new - bead_term(U, rr_qo))
+                                    logratio -= τ * c_j * (g_new - cb_bead_terms_sum(U, rr_qo))
                                 end
                             end
                             w = Int(next[w, j, c])
@@ -971,7 +1481,8 @@ end
                 end
             end
         end
-    else
+    end
+    @inbounds if has_link
         for i in 0:m1
             j = j0 + i
             j_next = j == M ? 1 : j + 1
@@ -990,9 +1501,9 @@ end
                 xp_n_new = cb_load_perm_vec(perm_buf, i + 1, cell_in_col, c, Val(D))
                 xq_n_new = cb_load_perm_vec(perm_buf, m1 + i + 1, cell_in_col, c, Val(D))
             end
-            u_mut_new = pair_link(s, xp_new, xp_n_new, xq_new, xq_n_new, j)
+            u_mut_new = cb_link_terms_action(s, xp_new, xp_n_new, xq_new, xq_n_new, j)
             u_mut_new == -Inf && return -Inf
-            u_mut_old = pair_link(s, xp_old, xp_n_old, xq_old, xq_n_old, j)
+            u_mut_old = cb_link_terms_action(s, xp_old, xp_n_old, xq_old, xq_n_old, j)
             logratio += u_mut_new - u_mut_old
             for dz in dz_range
                 nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
@@ -1015,15 +1526,15 @@ end
                                     w_next = j == M ? s.next[w] : w
                                     xw_next = cb_load_vec(r, j_next, w_next, Val(D))
                                     if hit_p
-                                        u_new = pair_link(s, xp_new, xp_n_new, xw, xw_next, j)
+                                        u_new = cb_link_terms_action(s, xp_new, xp_n_new, xw, xw_next, j)
                                         u_new == -Inf && return -Inf
-                                        u_old = pair_link(s, xp_old, xp_n_old, xw, xw_next, j)
+                                        u_old = cb_link_terms_action(s, xp_old, xp_n_old, xw, xw_next, j)
                                         logratio += u_new - u_old
                                     end
                                     if hit_q
-                                        u_new = pair_link(s, xq_new, xq_n_new, xw, xw_next, j)
+                                        u_new = cb_link_terms_action(s, xq_new, xq_n_new, xw, xw_next, j)
                                         u_new == -Inf && return -Inf
-                                        u_old = pair_link(s, xq_old, xq_n_old, xw, xw_next, j)
+                                        u_old = cb_link_terms_action(s, xq_old, xq_n_old, xw, xw_next, j)
                                         logratio += u_new - u_old
                                     end
                                 end
@@ -1038,11 +1549,231 @@ end
     return logratio
 end
 
-@inline function cb_update_permute_cell!(
-        s::System, head, next, perm_buf, perm_pot, cell_in_col::Int, c::Int,
-        cell::CheckerboardCell, grid::CheckerboardGrid{D}, m::Int, ξ::NTuple{3, Float64},
-        stream::SweepStream, pass_idx::Int,
+@inline function cb_permute_force_delta(
+        s::System, head, next, perm_buf, grad_buf, cell_in_col::Int, c::Int,
+        p::Int, q::Int, j0::Int, m::Int,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D},
     ) where {D}
+    L = s.L
+    U = s.interaction
+    r = s.r
+    F = s.force_cache.forces
+    nc = grid.ncells
+    r_cut2 = grid.r_cut2
+    dy_range = D >= 2 ? (-1:1) : (0:0)
+    dz_range = D == 3 ? (-1:1) : (0:0)
+    m1 = m - 1
+    logratio = 0.0
+    # bounds: p, q, w ∈ 1:N ≤ capacity, j ∈ (j0+1):M ⊆ 1:M, nidx ∈ 1:nc^D, perm_buf columns ∈ 1:(2*m1)
+    @inbounds for i in 1:m1
+        j = j0 + i
+        fw = force_weight(s, j)
+        fw == 0.0 && continue
+        xp_old = cb_load_vec(r, j, p, Val(D))
+        xq_old = cb_load_vec(r, j, q, Val(D))
+        xp_new = cb_load_perm_vec(perm_buf, i, cell_in_col, c, Val(D))
+        xq_new = cb_load_perm_vec(perm_buf, m1 + i, cell_in_col, c, Val(D))
+        fp_o1 = F[1, j, p]
+        fp_o2 = D >= 2 ? F[2, j, p] : 0.0
+        fp_o3 = D == 3 ? F[3, j, p] : 0.0
+        fq_o1 = F[1, j, q]
+        fq_o2 = D >= 2 ? F[2, j, q] : 0.0
+        fq_o3 = D == 3 ? F[3, j, q] : 0.0
+        ΔF2 = -((fp_o1 * fp_o1 + fp_o2 * fp_o2) + fp_o3 * fp_o3) -
+            ((fq_o1 * fq_o1 + fq_o2 * fq_o2) + fq_o3 * fq_o3)
+        _, fp_n1, fp_n2, fp_n3 = cb_potential_and_gradient(s.potential, xp_new, Val(D), grad_buf, cell.linear, j, c)
+        _, fq_n1, fq_n2, fq_n3 = cb_potential_and_gradient(s.potential, xq_new, Val(D), grad_buf, cell.linear, j, c)
+        # Mutual pair (p, q) at new positions: force on p is +g * (xp_new - xq_new)
+        dpq1 = min_image(xp_new.x1 - xq_new.x1, L)
+        dpq2 = D >= 2 ? min_image(xp_new.x2 - xq_new.x2, L) : 0.0
+        dpq3 = D == 3 ? min_image(xp_new.x3 - xq_new.x3, L) : 0.0
+        rr_pq = (dpq1 * dpq1 + dpq2 * dpq2) + dpq3 * dpq3
+        if rr_pq <= r_cut2
+            gpq = pair_gradient(U, rr_pq)
+            fp_n1 += gpq * dpq1
+            fq_n1 -= gpq * dpq1
+            if D >= 2
+                fp_n2 += gpq * dpq2
+                fq_n2 -= gpq * dpq2
+            end
+            if D == 3
+                fp_n3 += gpq * dpq3
+                fq_n3 -= gpq * dpq3
+            end
+        end
+        for dz in dz_range
+            nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
+            for dy in dy_range
+                ny = D >= 2 ? wrap_cell(cell.cy + dy, nc) : 0
+                for dx in -1:1
+                    nx = wrap_cell(cell.cx + dx, nc)
+                    nidx = cb_linear_cell(nx, ny, nz, nc, Val(D))
+                    w = Int(head[nidx, j, c])
+                    while w != 0
+                        if w != p && w != q
+                            xw = cb_load_vec(r, j, w, Val(D))
+                            dpo1 = min_image(xw.x1 - xp_old.x1, L)
+                            dpo2 = D >= 2 ? min_image(xw.x2 - xp_old.x2, L) : 0.0
+                            dpo3 = D == 3 ? min_image(xw.x3 - xp_old.x3, L) : 0.0
+                            rpo = (dpo1 * dpo1 + dpo2 * dpo2) + dpo3 * dpo3
+                            dpn1 = min_image(xw.x1 - xp_new.x1, L)
+                            dpn2 = D >= 2 ? min_image(xw.x2 - xp_new.x2, L) : 0.0
+                            dpn3 = D == 3 ? min_image(xw.x3 - xp_new.x3, L) : 0.0
+                            rpn = (dpn1 * dpn1 + dpn2 * dpn2) + dpn3 * dpn3
+                            dqo1 = min_image(xw.x1 - xq_old.x1, L)
+                            dqo2 = D >= 2 ? min_image(xw.x2 - xq_old.x2, L) : 0.0
+                            dqo3 = D == 3 ? min_image(xw.x3 - xq_old.x3, L) : 0.0
+                            rqo = (dqo1 * dqo1 + dqo2 * dqo2) + dqo3 * dqo3
+                            dqn1 = min_image(xw.x1 - xq_new.x1, L)
+                            dqn2 = D >= 2 ? min_image(xw.x2 - xq_new.x2, L) : 0.0
+                            dqn3 = D == 3 ? min_image(xw.x3 - xq_new.x3, L) : 0.0
+                            rqn = (dqn1 * dqn1 + dqn2 * dqn2) + dqn3 * dqn3
+                            if rpo <= r_cut2 || rpn <= r_cut2 || rqo <= r_cut2 || rqn <= r_cut2
+                                gpo = rpo <= r_cut2 ? pair_gradient(U, rpo) : 0.0
+                                gpn = rpn <= r_cut2 ? pair_gradient(U, rpn) : 0.0
+                                gqo = rqo <= r_cut2 ? pair_gradient(U, rqo) : 0.0
+                                gqn = rqn <= r_cut2 ? pair_gradient(U, rqn) : 0.0
+                                fw_o1 = F[1, j, w]
+                                fw_n1 = fw_o1 - gpo * dpo1 + gpn * dpn1 - gqo * dqo1 + gqn * dqn1
+                                ΔF2 += fw_n1 * fw_n1 - fw_o1 * fw_o1
+                                fp_n1 -= gpn * dpn1
+                                fq_n1 -= gqn * dqn1
+                                if D >= 2
+                                    fw_o2 = F[2, j, w]
+                                    fw_n2 = fw_o2 - gpo * dpo2 + gpn * dpn2 - gqo * dqo2 + gqn * dqn2
+                                    ΔF2 += fw_n2 * fw_n2 - fw_o2 * fw_o2
+                                    fp_n2 -= gpn * dpn2
+                                    fq_n2 -= gqn * dqn2
+                                end
+                                if D == 3
+                                    fw_o3 = F[3, j, w]
+                                    fw_n3 = fw_o3 - gpo * dpo3 + gpn * dpn3 - gqo * dqo3 + gqn * dqn3
+                                    ΔF2 += fw_n3 * fw_n3 - fw_o3 * fw_o3
+                                    fp_n3 -= gpn * dpn3
+                                    fq_n3 -= gqn * dqn3
+                                end
+                            end
+                        end
+                        w = Int(next[w, j, c])
+                    end
+                end
+            end
+        end
+        ΔF2 += ((fp_n1 * fp_n1 + fp_n2 * fp_n2) + fp_n3 * fp_n3) +
+            ((fq_n1 * fq_n1 + fq_n2 * fq_n2) + fq_n3 * fq_n3)
+        isfinite(ΔF2) || return -Inf
+        logratio -= fw * ΔF2
+    end
+    return logratio
+end
+
+@inline function cb_permute_force_commit_slice!(
+        s::System, head, next, grad_buf, j::Int, c::Int, p::Int, q::Int,
+        xp_old::RegVec3, xq_old::RegVec3, xp_new::RegVec3, xq_new::RegVec3,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D},
+    ) where {D}
+    force_weight(s, j) == 0.0 && return nothing
+    L = s.L
+    U = s.interaction
+    r = s.r
+    F = s.force_cache.forces
+    nc = grid.ncells
+    r_cut2 = grid.r_cut2
+    dy_range = D >= 2 ? (-1:1) : (0:0)
+    dz_range = D == 3 ? (-1:1) : (0:0)
+    # bounds: p, q, w ∈ 1:N ≤ capacity, j ∈ 1:M, nidx ∈ 1:nc^D, c ∈ 1:R
+    @inbounds begin
+        _, fp_n1, fp_n2, fp_n3 = cb_potential_and_gradient(s.potential, xp_new, Val(D), grad_buf, cell.linear, j, c)
+        _, fq_n1, fq_n2, fq_n3 = cb_potential_and_gradient(s.potential, xq_new, Val(D), grad_buf, cell.linear, j, c)
+        dpq1 = min_image(xp_new.x1 - xq_new.x1, L)
+        dpq2 = D >= 2 ? min_image(xp_new.x2 - xq_new.x2, L) : 0.0
+        dpq3 = D == 3 ? min_image(xp_new.x3 - xq_new.x3, L) : 0.0
+        rr_pq = (dpq1 * dpq1 + dpq2 * dpq2) + dpq3 * dpq3
+        if rr_pq <= r_cut2
+            gpq = pair_gradient(U, rr_pq)
+            fp_n1 += gpq * dpq1
+            fq_n1 -= gpq * dpq1
+            if D >= 2
+                fp_n2 += gpq * dpq2
+                fq_n2 -= gpq * dpq2
+            end
+            if D == 3
+                fp_n3 += gpq * dpq3
+                fq_n3 -= gpq * dpq3
+            end
+        end
+        for dz in dz_range
+            nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
+            for dy in dy_range
+                ny = D >= 2 ? wrap_cell(cell.cy + dy, nc) : 0
+                for dx in -1:1
+                    nx = wrap_cell(cell.cx + dx, nc)
+                    nidx = cb_linear_cell(nx, ny, nz, nc, Val(D))
+                    w = Int(head[nidx, j, c])
+                    while w != 0
+                        if w != p && w != q
+                            xw = cb_load_vec(r, j, w, Val(D))
+                            dpo1 = min_image(xw.x1 - xp_old.x1, L)
+                            dpo2 = D >= 2 ? min_image(xw.x2 - xp_old.x2, L) : 0.0
+                            dpo3 = D == 3 ? min_image(xw.x3 - xp_old.x3, L) : 0.0
+                            rpo = (dpo1 * dpo1 + dpo2 * dpo2) + dpo3 * dpo3
+                            dpn1 = min_image(xw.x1 - xp_new.x1, L)
+                            dpn2 = D >= 2 ? min_image(xw.x2 - xp_new.x2, L) : 0.0
+                            dpn3 = D == 3 ? min_image(xw.x3 - xp_new.x3, L) : 0.0
+                            rpn = (dpn1 * dpn1 + dpn2 * dpn2) + dpn3 * dpn3
+                            dqo1 = min_image(xw.x1 - xq_old.x1, L)
+                            dqo2 = D >= 2 ? min_image(xw.x2 - xq_old.x2, L) : 0.0
+                            dqo3 = D == 3 ? min_image(xw.x3 - xq_old.x3, L) : 0.0
+                            rqo = (dqo1 * dqo1 + dqo2 * dqo2) + dqo3 * dqo3
+                            dqn1 = min_image(xw.x1 - xq_new.x1, L)
+                            dqn2 = D >= 2 ? min_image(xw.x2 - xq_new.x2, L) : 0.0
+                            dqn3 = D == 3 ? min_image(xw.x3 - xq_new.x3, L) : 0.0
+                            rqn = (dqn1 * dqn1 + dqn2 * dqn2) + dqn3 * dqn3
+                            if rpo <= r_cut2 || rpn <= r_cut2 || rqo <= r_cut2 || rqn <= r_cut2
+                                gpo = rpo <= r_cut2 ? pair_gradient(U, rpo) : 0.0
+                                gpn = rpn <= r_cut2 ? pair_gradient(U, rpn) : 0.0
+                                gqo = rqo <= r_cut2 ? pair_gradient(U, rqo) : 0.0
+                                gqn = rqn <= r_cut2 ? pair_gradient(U, rqn) : 0.0
+                                F[1, j, w] = F[1, j, w] - gpo * dpo1 + gpn * dpn1 - gqo * dqo1 + gqn * dqn1
+                                fp_n1 -= gpn * dpn1
+                                fq_n1 -= gqn * dqn1
+                                if D >= 2
+                                    F[2, j, w] = F[2, j, w] - gpo * dpo2 + gpn * dpn2 - gqo * dqo2 + gqn * dqn2
+                                    fp_n2 -= gpn * dpn2
+                                    fq_n2 -= gqn * dqn2
+                                end
+                                if D == 3
+                                    F[3, j, w] = F[3, j, w] - gpo * dpo3 + gpn * dpn3 - gqo * dqo3 + gqn * dqn3
+                                    fp_n3 -= gpn * dpn3
+                                    fq_n3 -= gqn * dqn3
+                                end
+                            end
+                        end
+                        w = Int(next[w, j, c])
+                    end
+                end
+            end
+        end
+        F[1, j, p] = fp_n1
+        F[1, j, q] = fq_n1
+        if D >= 2
+            F[2, j, p] = fp_n2
+            F[2, j, q] = fq_n2
+        end
+        if D == 3
+            F[3, j, p] = fp_n3
+            F[3, j, q] = fq_n3
+        end
+    end
+    return nothing
+end
+
+@inline function cb_update_permute_cell!(
+        s::System, head, next, perm_buf, perm_pot, grad_buf, cell_in_col::Int, c::Int,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D}, m::Int, ξ::NTuple{3, Float64},
+        stream::SweepStream, pass_idx::Int, can_open::Val{CAN_OPEN},
+    ) where {D, CAN_OPEN}
+    (cb_worm_open(s, can_open) || nparticles(s) < 2) && return (0, 0)
     M = s.M
     j0 = M - m + 1
     cell_linear = cell.linear
@@ -1068,6 +1799,7 @@ end
     τ = s.τ
     t = m * τ
     m1 = m - 1
+    coupled = coupled_forces(s)
     cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(3) << 28))
     accepted = 0
     # bounds: p, q, p_next, q_next ∈ 1:N, j ∈ j0:M ⊆ 1:M, perm_buf/perm_pot sized for m1
@@ -1117,8 +1849,8 @@ end
                     j = j0 + i
                     xp_new = cb_load_perm_vec(perm_buf, i, cell_in_col, c, Val(D))
                     xq_new = cb_load_perm_vec(perm_buf, m1 + i, cell_in_col, c, Val(D))
-                    vp = bead_potential(s, xp_new, j)
-                    vq = bead_potential(s, xq_new, j)
+                    vp = cb_bead_potential(s, xp_new, j, Val(D), grad_buf, cell_linear, c)
+                    vq = cb_bead_potential(s, xq_new, j, Val(D), grad_buf, cell_linear, c)
                     perm_pot[i, cell_in_col, c] = vp
                     perm_pot[m1 + i, cell_in_col, c] = vq
                     logratio -= τ * ((vp - s.pot[j, p]) + (vq - s.pot[j, q]))
@@ -1128,6 +1860,11 @@ end
                 s, head, next, perm_buf, cell_in_col, c, p, q, bp, bq, j0, m,
                 cell, grid,
             )
+            if coupled && m >= 2 && isfinite(logratio)
+                logratio += cb_permute_force_delta(
+                    s, head, next, perm_buf, grad_buf, cell_in_col, c, p, q, j0, m, cell, grid,
+                )
+            end
             acc, cs = draw_metropolis(cs, logratio)
             if acc
                 accepted += 1
@@ -1138,8 +1875,18 @@ end
                 if m >= 2
                     for i in 1:m1
                         j = j0 + i
-                        cb_store_vec!(r, j, p, cb_load_perm_vec(perm_buf, i, cell_in_col, c, Val(D)), Val(D))
-                        cb_store_vec!(r, j, q, cb_load_perm_vec(perm_buf, m1 + i, cell_in_col, c, Val(D)), Val(D))
+                        xp_new = cb_load_perm_vec(perm_buf, i, cell_in_col, c, Val(D))
+                        xq_new = cb_load_perm_vec(perm_buf, m1 + i, cell_in_col, c, Val(D))
+                        if coupled
+                            xp_old = cb_load_vec(r, j, p, Val(D))
+                            xq_old = cb_load_vec(r, j, q, Val(D))
+                            cb_permute_force_commit_slice!(
+                                s, head, next, grad_buf, j, c, p, q,
+                                xp_old, xq_old, xp_new, xq_new, cell, grid,
+                            )
+                        end
+                        cb_store_vec!(r, j, p, xp_new, Val(D))
+                        cb_store_vec!(r, j, q, xq_new, Val(D))
                         s.pot[j, p] = perm_pot[i, cell_in_col, c]
                         s.pot[j, q] = perm_pot[m1 + i, cell_in_col, c]
                     end
@@ -1216,9 +1963,13 @@ end
 @inline function cb_cv_cell!(
         cv_pot, s::System, o::CentroidVirialEnergy, head, next,
         j::Int, c::Int, cell::CheckerboardCell, grid::CheckerboardGrid{D},
-        g_buf::AbstractVector{Float64},
-    ) where {D}
+        g_buf::AbstractVector{Float64}, can_open::Val{CAN_OPEN},
+    ) where {D, CAN_OPEN}
     cell_linear = cell.linear
+    if cb_worm_open(s, can_open)
+        @inbounds cv_pot[cell_linear, j, c] = 0.0 # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
+        return nothing
+    end
     L = s.L
     M = s.M
     τ = s.τ
@@ -1335,14 +2086,37 @@ function cb_record_attempts!(moves::Tuple, cb::CheckerboardState, c::Int)
         worldline = cb_count_sum(cb.counts, 2, c),
         permute = cb_count_sum(cb.counts, 3, c),
     )
-    foreach(m -> cb_record_attempts!(m, counts), moves)
+    cb_record_attempts!(moves, counts)
     return nothing
+end
+cb_record_attempts!(::Tuple{}, ::NamedTuple) = nothing
+function cb_record_attempts!(moves::Tuple, counts::NamedTuple)
+    cb_record_attempts!(first(moves), counts)
+    return cb_record_attempts!(Base.tail(moves), counts)
 end
 cb_record_attempts!(m::Reshape, counts::NamedTuple) = add_attempts!(m.stats, counts.bead...)
 cb_record_attempts!(m::Displace, counts::NamedTuple) = add_attempts!(m.stats, counts.worldline...)
 cb_record_attempts!(m::Permute, counts::NamedTuple) = add_attempts!(m.stats, counts.permute...)
+cb_record_attempts!(::OpenClose, ::NamedTuple) = nothing
+cb_record_attempts!(::AdvanceRecede, ::NamedTuple) = nothing
+cb_record_attempts!(::Swap, ::NamedTuple) = nothing
 
-function cb_tune_step_host!(cb::CheckerboardState, ncells_active::Int, step_min::Float64, step_max::Float64, R::Int)
+cb_writeback_worm!(::Tuple{}, ::Tuple{}) = nothing
+function cb_writeback_worm!(dst::Tuple, src::Tuple)
+    cb_writeback_one_worm!(first(dst), first(src))
+    return cb_writeback_worm!(Base.tail(dst), Base.tail(src))
+end
+cb_writeback_one_worm!(dst::OpenClose, src::OpenClose) = (copy_move!(dst, src); nothing)
+cb_writeback_one_worm!(dst::AdvanceRecede, src::AdvanceRecede) = (copy_move!(dst, src); nothing)
+cb_writeback_one_worm!(dst::Swap, src::Swap) = (copy_move!(dst, src); nothing)
+cb_writeback_one_worm!(::AbstractMove, ::AbstractMove) = nothing
+
+@inline function cb_wl_step_bounds(wl_mode::Int, L::Float64, nc::Int)
+    step_max = wl_mode == 1 ? 0.5 * L / nc : 0.5 * L
+    return (1.0e-3 * step_max, step_max)
+end
+
+function cb_tune_step_host!(cb::CheckerboardState, ncells_active::Int, L::Float64, nc::Int, R::Int)
     # bounds: i ∈ 1:ncells_active ≤ size(cb.tune_att, 1), c ∈ 1:R
     @inbounds for c in 1:R
         att = 0
@@ -1353,6 +2127,7 @@ function cb_tune_step_host!(cb::CheckerboardState, ncells_active::Int, step_min:
             cb.tune_att[i, c] = Int32(0)
             cb.tune_acc[i, c] = Int32(0)
         end
+        step_min, step_max = cb_wl_step_bounds(cb.wl_mode[c], L, nc)
         # bounds: c ∈ 1:R on cb.wl_attempted, cb.wl_accepted, cb.step
         cb_close_window!(cb, c, att, acc, step_min, step_max)
     end
@@ -1363,16 +2138,28 @@ end
 # Parallel O(N M) ThermodynamicEnergy accumulation using the per-slice checkerboard cell list.
 
 @inline function cb_energy_cell!(
-        e_kin, e_pot, e_pair, e_reach, s::System, head, next,
+        e_kin, e_pot, e_pair, e_reach, s::System, head, next, grad_buf,
         j::Int, c::Int, cell::CheckerboardCell, grid::CheckerboardGrid{D},
-    ) where {D}
+        can_open::Val{CAN_OPEN},
+    ) where {D, CAN_OPEN}
     cell_linear = cell.linear
+    if cb_worm_open(s, can_open)
+        # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
+        @inbounds begin
+            e_kin[cell_linear, j, c] = 0.0
+            e_pot[cell_linear, j, c] = 0.0
+            e_pair[cell_linear, j, c] = 0.0
+            e_reach[cell_linear, j, c] = 0.0
+        end
+        return nothing
+    end
     L = s.L
     M = s.M
     τ = s.τ
     λ = s.λ
     U = s.interaction
     r = s.r
+    c_j, _ = action_slice_weights(s.action, j)
     nc = grid.ncells
     r_cut2 = grid.r_cut2
     dy_range = D >= 2 ? (-1:1) : (0:0)
@@ -1393,7 +2180,7 @@ end
             rr_link, far = squared_distance_and_reach(pj_next, pj, L)
             kin += rr_link
             reach = ifelse(far > reach, far, reach)
-            pot += s.pot[j, p]
+            pot += cb_energy_potential(s, j, p, Val(D), grad_buf, cell_linear, c)
             if is_inter
                 for dz in dz_range
                     nz = D == 3 ? wrap_cell(cell.cz + dz, nc) : 0
@@ -1409,19 +2196,19 @@ end
                                     rr = cb_reg_sqdist(pj, qj, L, Val(D))
                                     if rr <= r_cut2
                                         if has_bead_terms(U)
-                                            pair -= bead_term(U, rr)
+                                            pair -= c_j * bead_term(U, rr)
                                         else
                                             q_next = j == M ? s.next[q] : q
                                             qj_next = cb_load_vec(r, j_next, q_next, Val(D))
                                             link = link_geometry(U, pj, pj_next, qj, qj_next, NoShift(), L)
                                             # An exact term reads the link, which lies inside its range only when the pair
                                             # is inside it at bead j. A pair-potential term reads its two ends alone,
-                                            # -τ/2 (U(r) + U(r′)), and is counted at bead j, -U(r_j), the end the cell search
-                                            # holds: read at both ends, a link of a pair beyond the cutoff at j and inside
-                                            # it at j + 1 would lose its half at j + 1.
+                                            # -τ/2 (c_j U(r) + c_{j+1} U(r′)), and is counted at bead j, -c_j U(r_j), the end
+                                            # the cell search holds: read at both ends, a link of a pair beyond the cutoff
+                                            # at j and inside it at j + 1 would lose its half at j + 1.
                                             pair += sum_terms(U) do t
                                                 is_exact_propagator(t) ? pair_action_derivative(t, term_link(t, link)..., τ, λ) :
-                                                    pair_action_derivative(t, rr, rr, 0.0, τ, λ)
+                                                    c_j * pair_action_derivative(t, rr, rr, 0.0, τ, λ)
                                             end
                                         end
                                     end
@@ -1494,6 +2281,14 @@ end
     return nc < 4 ? 0 : min(nc, nc_max)
 end
 
+@inline function cb_chain_wl_mode(s::System, cb, max_rad::Float64, has_one_cycle::Bool, can_open::Val{CAN_OPEN}) where {CAN_OPEN}
+    nparticles(s) == 0 && return -1
+    if !coupled_forces(s) && !cb_worm_open(s, can_open) && has_one_cycle && cb_wl_ncells(s.L, cb.r_cut, max_rad, cb.ncells) >= 4
+        return 1
+    end
+    return 0
+end
+
 # ---------------------------------------------------------------------------------------------
 # HostLoop implementation of CheckerboardEx.
 
@@ -1508,20 +2303,53 @@ function cb_build_slice_cells_host!(b::Chains, cb::CheckerboardState, ::Val{D}) 
     for c in 1:R
         s = chain(b, c)
         N = nparticles(s)
-        # bounds: shifts has size (3, R), head/next have size (nc^D, M, R) and (N, M, R)
+        open = cb_worm_open(s, b)
+        # bounds: shifts has size (3, R), head/next have size (nc^D, M, R) and (cap, M, R)
         @inbounds begin
             ξ1, ξ2, ξ3 = cb.shifts[1, c], cb.shifts[2, c], cb.shifts[3, c]
-            for j in 1:M
-                for p in 1:N
-                    cx = cb_cell_coord(s.r[1, j, p], ξ1, halfL, L, inv_cell, nc)
-                    cy = D >= 2 ? cb_cell_coord(s.r[2, j, p], ξ2, halfL, L, inv_cell, nc) : 0
-                    cz = D == 3 ? cb_cell_coord(s.r[3, j, p], ξ3, halfL, L, inv_cell, nc) : 0
-                    idx = cb_linear_cell(cx, cy, cz, nc, Val(D))
-                    cb.next[p, j, c] = cb.head[idx, j, c]
-                    cb.head[idx, j, c] = Int32(p)
+            if !open
+                for j in 1:M
+                    for p in 1:N
+                        cx = cb_cell_coord(s.r[1, j, p], ξ1, halfL, L, inv_cell, nc)
+                        cy = D >= 2 ? cb_cell_coord(s.r[2, j, p], ξ2, halfL, L, inv_cell, nc) : 0
+                        cz = D == 3 ? cb_cell_coord(s.r[3, j, p], ξ3, halfL, L, inv_cell, nc) : 0
+                        idx = cb_linear_cell(cx, cy, cz, nc, Val(D))
+                        cb.next[p, j, c] = cb.head[idx, j, c]
+                        cb.head[idx, j, c] = Int32(p)
+                    end
+                end
+            else
+                for j in 1:M
+                    for p in 1:N
+                        bead_present(s, p, j) || continue
+                        cx = cb_cell_coord(s.r[1, j, p], ξ1, halfL, L, inv_cell, nc)
+                        cy = D >= 2 ? cb_cell_coord(s.r[2, j, p], ξ2, halfL, L, inv_cell, nc) : 0
+                        cz = D == 3 ? cb_cell_coord(s.r[3, j, p], ξ3, halfL, L, inv_cell, nc) : 0
+                        idx = cb_linear_cell(cx, cy, cz, nc, Val(D))
+                        cb.next[p, j, c] = cb.head[idx, j, c]
+                        cb.head[idx, j, c] = Int32(p)
+                    end
                 end
             end
         end
+    end
+    return nothing
+end
+
+function cb_build_slice_forces_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
+    R = nchains(b)
+    M = b.setup.M
+    grid = CheckerboardGrid{D}(cb)
+    nc = grid.ncells
+    ntotal = nc^D
+    Threads.@threads for idx in 1:(R * M * ntotal)
+        tmp = idx - 1
+        cell_linear = tmp % ntotal + 1
+        tmp ÷= ntotal
+        j = tmp % M + 1
+        c = tmp ÷ M + 1
+        cell = cb_cell_from_linear(cell_linear, nc, Val(D))
+        cb_build_slice_forces_cell!(chain(b, c), cb.head, cb.next, cb.grad_buf, j, c, cell, grid)
     end
     return nothing
 end
@@ -1532,7 +2360,11 @@ function cb_build_wl_cells_host!(b::Chains, cb::CheckerboardState, ::Val{D}) whe
     halfL = 0.5 * L
     nc_max = cb.ncells
     for c in 1:R
-        @inbounds max_rad = cb.max_radius[c] # bounds: c ∈ 1:R on cb.max_radius
+        # bounds: c ∈ 1:R on cb.wl_mode, cb.max_radius
+        @inbounds begin
+            cb.wl_mode[c] == 1 || continue
+            max_rad = cb.max_radius[c]
+        end
         nc_wl = cb_wl_ncells(L, cb.r_cut, max_rad, nc_max)
         nc_wl < 4 && continue
         inv_cell = nc_wl / L
@@ -1560,7 +2392,7 @@ function cb_build_wl_cells_host!(b::Chains, cb::CheckerboardState, ::Val{D}) whe
 end
 
 function cb_observe_host_one!(
-        o::ThermodynamicEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, ::Int,
+        o::ThermodynamicEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, can_open::Val, ::Int,
     ) where {D}
     M = s.M
     grid = CheckerboardGrid{D}(cb)
@@ -1571,7 +2403,7 @@ function cb_observe_host_one!(
     for j in 1:M
         for cell_linear in 1:ntotal
             cell = cb_cell_from_linear(cell_linear, nc, Val(D))
-            cb_energy_cell!(cb.e_kin, cb.e_pot, cb.e_pair, cb.e_reach, s, cb.head, cb.next, j, c, cell, grid)
+            cb_energy_cell!(cb.e_kin, cb.e_pot, cb.e_pair, cb.e_reach, s, cb.head, cb.next, cb.grad_buf, j, c, cell, grid, can_open)
             # bounds: cell_linear ∈ 1:ntotal, j ∈ 1:M, c ∈ 1:R
             @inbounds begin
                 kin += cb.e_kin[cell_linear, j, c]
@@ -1592,15 +2424,18 @@ function cb_observe_winding_host!(o, s::System, ::Val{D}) where {D}
     return nothing
 end
 
-cb_observe_host_one!(o::WindingNumber, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} =
+cb_observe_host_one!(o::WindingNumber, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Val, ::Int) where {D} =
     cb_observe_winding_host!(o, s, Val(D))
 
-cb_observe_host_one!(o::WindingSuperfluidFraction{GlobalWinding}, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} =
+cb_observe_host_one!(o::WindingSuperfluidFraction{GlobalWinding}, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Val, ::Int) where {D} =
     cb_observe_winding_host!(o, s, Val(D))
 
 function cb_observe_host_one!(
-        o::CentroidVirialEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, ::Int,
+        o::CentroidVirialEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, can_open::Val, p::Int,
     ) where {D}
+    if !(s.action isa Primitive) || o.window != 0
+        return sample!(o, s, p)
+    end
     M = s.M
     N = nparticles(s)
     grid = CheckerboardGrid{D}(cb)
@@ -1611,7 +2446,7 @@ function cb_observe_host_one!(
     for j in 1:M
         for cell_linear in 1:ntotal
             cell = cb_cell_from_linear(cell_linear, nc, Val(D))
-            cb_cv_cell!(cb.cv_pot, s, o, cb.head, cb.next, j, c, cell, grid, s.work.gradient)
+            cb_cv_cell!(cb.cv_pot, s, o, cb.head, cb.next, j, c, cell, grid, s.work.gradient, can_open)
             # bounds: cell_linear ∈ 1:ntotal, j ∈ 1:M, c ∈ 1:R
             @inbounds pot += cb.cv_pot[cell_linear, j, c]
         end
@@ -1621,44 +2456,57 @@ function cb_observe_host_one!(
 end
 
 # Any other observable is observed as on every executor, with the observer stream of its position `p` (`sample!`).
-cb_observe_host_one!(o, s::System, ::CheckerboardState, ::Int, ::Val, p::Int) = sample!(o, s, p)
+cb_observe_host_one!(o, s::System, ::CheckerboardState, ::Int, ::Val, ::Val, p::Int) = sample!(o, s, p)
 
-cb_observe_host_tuple!(::Tuple{}, ::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} = nothing
-function cb_observe_host_tuple!(obs::Tuple, s::System, cb::CheckerboardState, c::Int, ::Val{D}, p::Int) where {D}
-    cb_observe_host_one!(first(obs), s, cb, c, Val(D), p)
-    return cb_observe_host_tuple!(Base.tail(obs), s, cb, c, Val(D), p + 1)
+cb_observe_host_tuple!(::Tuple{}, ::System, ::CheckerboardState, ::Int, ::Val{D}, ::Val, ::Int) where {D} = nothing
+function cb_observe_host_tuple!(obs::Tuple, s::System, cb::CheckerboardState, c::Int, ::Val{D}, can_open::Val, p::Int) where {D}
+    o = first(obs)
+    observes(o, sector(s)) && cb_observe_host_one!(o, s, cb, c, Val(D), can_open, p)
+    return cb_observe_host_tuple!(Base.tail(obs), s, cb, c, Val(D), can_open, p + 1)
 end
 
 function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     R = nchains(b)
-    need_sys_cells = any(o -> !is_checkerboard_parallel(o) || o isa PairCorrelation, b.observables)
+    act = chain(b, 1).action
+    can_open = Val(has_worm_moves(b.moves))
+    need_sys_cells = any(o -> !is_checkerboard_parallel(o, act) || o isa PairCorrelation || o isa DensityITCF, b.observables)
     for c in 1:R
         s = chain(b, c)
-        need_sys_cells && cells_active(s) && refresh_bounds_and_cells!(s)
-        cb_observe_host_tuple!(chain_observables(b, c), observing(s), cb, c, Val(D), 1)
+        need_sys_cells && cb_sync_system_caches!(s)
+        cb_observe_host_tuple!(chain_observables(b, c), observing(s), cb, c, Val(D), can_open, 1)
         end_observation!(s.state)
     end
     return nothing
 end
 
-# One full checkerboard sweep (bead, worldline, and permutation passes plus optional observation)
-# on `HostLoop`, shared by `Replicas` (`sweep_checkerboard_host!`) and `Tempering`.
+# One full checkerboard sweep (bead, worldline, permutation, and optional worm passes plus
+# optional observation) on `HostLoop`, shared by `Replicas` (`sweep_checkerboard_host!`) and
+# `Tempering`.
 function cb_sweep_step_host!(
         executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState,
         sw::Int, key::NTuple{2, UInt32}, grid::CheckerboardGrid{D},
-        step_min::Float64, step_max::Float64,
         every::Int, tune::Bool, observe::Bool, ::Val{D},
     ) where {D}
     R = nchains(b)
-    M = b.setup.M
-    L = b.setup.L
+    s1 = chain(b, 1)
+    M = s1.M
+    L = s1.L
+    act = s1.action
+    coupled = coupled_forces(act, s1.interaction)
+    has_worm = has_worm_moves(b.moves)
+    can_open = Val(has_worm)
+    wcum = has_worm ? cumulative_weights(worm_subtuple(b.moves)) : ()
+    wsteps = has_worm ? cb_worm_steps(s1) : 0
     nc = grid.ncells
     ncolors = cb.ncolors
     ncells_color = cb.ncells_color
     ngroups = cb_slice_group_count(M)
+    need_energy = observe && any(o -> o isa ThermodynamicEnergy, b.observables)
+    need_slice_cells_obs = observe && any(o -> uses_slice_cells(o, act) && !(o isa PairCorrelation), b.observables)
     stream = SweepStream(key, sw)
     cb_draw_shifts!(cb.shifts, stream, 0, L, R)
     cb_build_slice_cells_host!(b, cb, Val(D))
+    coupled && cb_build_slice_forces_host!(b, cb, Val(D))
     rev = iseven(sw)
     for g in 1:ngroups
         glen = cb_slice_group_len(M, g)
@@ -1674,65 +2522,92 @@ function cb_sweep_step_host!(
                 cell = cb_color_cell(cell_in_col, col, nc, Val(D))
                 # bounds: shifts has size (3, R)
                 ξ = @inbounds cb_load_shift(cb.shifts, c)
-                att, acc = cb_update_bead_cell!(chain(b, c), cb.head, cb.next, j, c, cell, grid, ξ, stream)
+                att, acc = cb_update_bead_cell!(chain(b, c), cb.head, cb.next, cb.grad_buf, j, c, cell, grid, ξ, stream, can_open)
                 # bounds: cell_in_col ∈ 1:ncells_color, k_slice ∈ 1:glen ⊆ 1:max(1, M >> 1), c ∈ 1:R, the shape of counts
                 att > 0 && @inbounds cb_count!(cb.counts, cell_in_col + ncells_color * (k_slice - 1), 1, c, att, acc)
             end
         end
     end
     if executor.worldline_sweeps > 0
+        any_par = false
+        any_fb = false
         for c in 1:R
             s = chain(b, c)
+            N = nparticles(s)
             jc = centre_slice(s)
             max_rad_c = 0.0
-            # bounds: 1:nparticles(s) ⊆ 1:capacity(s), c ∈ 1:R on cb.max_radius
+            has_one_cycle = false
+            # bounds: 1:N ⊆ 1:capacity(s), c ∈ 1:R on cb.max_radius, cb.wl_mode
             @inbounds begin
-                for p in 1:nparticles(s)
+                for p in 1:N
                     rp = max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.L)
                     s.radius[p] = rp
                     max_rad_c = max(max_rad_c, rp)
+                    s.next[p] == p && (has_one_cycle = true)
                 end
                 cb.max_radius[c] = max_rad_c
+                mode = cb_chain_wl_mode(s, cb, max_rad_c, has_one_cycle, can_open)
+                cb.wl_mode[c] = mode
+                any_par |= (mode == 1)
+                any_fb |= (mode == 0)
             end
         end
-        for wpass in 1:executor.worldline_sweeps
-            cb_draw_shifts!(cb.shifts, stream, wpass, L, R)
-            cb_build_wl_cells_host!(b, cb, Val(D))
-            for ci in 0:(ncolors - 1)
-                col = rev ? (ncolors - 1 - ci) : ci
-                Threads.@threads for idx in 1:(R * ncells_color)
-                    tmp = idx - 1
-                    cell_in_col = tmp % ncells_color + 1
-                    c = tmp ÷ ncells_color + 1
-                    @inbounds max_rad = cb.max_radius[c] # bounds: c ∈ 1:R on cb.max_radius
-                    nc_wl = cb_wl_ncells(L, cb.r_cut, max_rad, nc)
-                    nc_wl < 4 && continue
-                    ncells_wl_col = (nc_wl^D) ÷ ncolors
-                    cell_in_col > ncells_wl_col && continue
-                    wl_grid = CheckerboardGrid{D}(nc_wl, cb)
-                    cell = cb_color_cell(cell_in_col, col, nc_wl, Val(D))
-                    # bounds: shifts has size (3, R), step has length R
-                    @inbounds begin
-                        ξ = cb_load_shift(cb.shifts, c)
-                        st = cb.step[c]
-                    end
-                    att, acc = cb_update_wl_cell!(
-                        chain(b, c), cb.wl_head, cb.wl_next, c, cell, wl_grid, ξ, stream, wpass, st,
-                    )
-                    # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
-                    att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
-                    if tune
-                        # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
+        if any_par
+            for wpass in 1:executor.worldline_sweeps
+                cb_draw_shifts!(cb.shifts, stream, wpass, L, R)
+                cb_build_wl_cells_host!(b, cb, Val(D))
+                for ci in 0:(ncolors - 1)
+                    col = rev ? (ncolors - 1 - ci) : ci
+                    Threads.@threads for idx in 1:(R * ncells_color)
+                        tmp = idx - 1
+                        cell_in_col = tmp % ncells_color + 1
+                        c = tmp ÷ ncells_color + 1
+                        # bounds: c ∈ 1:R on cb.wl_mode, cb.max_radius
                         @inbounds begin
-                            cb.tune_att[cell_in_col, c] += Int32(att)
-                            cb.tune_acc[cell_in_col, c] += Int32(acc)
+                            cb.wl_mode[c] == 1 || continue
+                            max_rad = cb.max_radius[c]
+                        end
+                        nc_wl = cb_wl_ncells(L, cb.r_cut, max_rad, nc)
+                        nc_wl < 4 && continue
+                        ncells_wl_col = (nc_wl^D) ÷ ncolors
+                        cell_in_col > ncells_wl_col && continue
+                        wl_grid = CheckerboardGrid{D}(nc_wl, cb)
+                        cell = cb_color_cell(cell_in_col, col, nc_wl, Val(D))
+                        # bounds: shifts has size (3, R), step has length R
+                        @inbounds begin
+                            ξ = cb_load_shift(cb.shifts, c)
+                            st = cb.step[c]
+                        end
+                        att, acc = cb_update_wl_cell!(
+                            chain(b, c), cb.wl_head, cb.wl_next, cb.grad_buf, c, cell, wl_grid, ξ, stream, wpass, st,
+                        )
+                        # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
+                        att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
+                        if tune
+                            # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
+                            @inbounds begin
+                                cb.tune_att[cell_in_col, c] += Int32(att)
+                                cb.tune_acc[cell_in_col, c] += Int32(acc)
+                            end
                         end
                     end
                 end
             end
         end
+        if any_fb
+            Threads.@threads for c in 1:R
+                @inbounds cb.wl_mode[c] == 0 || continue # bounds: c ∈ 1:R
+                s = chain(b, c)
+                cb_sync_system_caches!(s)
+                cb_wl_fallback_chain!(
+                    s, find_displace(chain_moves(b, c)),
+                    cb.step, cb.counts, cb.tune_att, cb.tune_acc,
+                    c, executor.worldline_sweeps, tune,
+                )
+            end
+        end
         if tune
-            cb_tune_step_host!(cb, ncells_color, step_min, step_max, R)
+            cb_tune_step_host!(cb, ncells_color, L, nc, R)
         end
     end
     if executor.permute_sweeps > 0
@@ -1740,6 +2615,7 @@ function cb_sweep_step_host!(
         for ppass in 1:executor.permute_sweeps
             cb_draw_shifts!(cb.shifts, stream, 1000 + ppass, L, R)
             cb_build_slice_cells_host!(b, cb, Val(D))
+            coupled && ppass == 1 && executor.worldline_sweeps > 0 && cb_build_slice_forces_host!(b, cb, Val(D))
             for ci in 0:(ncolors - 1)
                 col = rev ? (ncolors - 1 - ci) : ci
                 Threads.@threads for idx in 1:(R * ncells_color)
@@ -1750,8 +2626,8 @@ function cb_sweep_step_host!(
                     # bounds: shifts has size (3, R)
                     @inbounds ξ = cb_load_shift(cb.shifts, c)
                     att, acc = cb_update_permute_cell!(
-                        chain(b, c), cb.head, cb.next, cb.perm_buf, cb.perm_pot,
-                        cell_in_col, c, cell, grid, pm, ξ, stream, ppass,
+                        chain(b, c), cb.head, cb.next, cb.perm_buf, cb.perm_pot, cb.grad_buf,
+                        cell_in_col, c, cell, grid, pm, ξ, stream, ppass, can_open,
                     )
                     # bounds: cell_in_col ∈ 1:ncells_color, c ∈ 1:R, the shape of counts
                     att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 3, c, att, acc)
@@ -1759,12 +2635,20 @@ function cb_sweep_step_host!(
             end
         end
     end
+    if has_worm
+        Threads.@threads for c in 1:R
+            s = chain(b, c)
+            cb_sync_system_caches!(s)
+            cb_worm_chain!(s, worm_subtuple(chain_moves(b, c)), wcum, wsteps, tune)
+        end
+    end
     if observe && sw % every == 0
-        # Rebuild slice cell list if worldline pass moved particles and no permute pass
-        # rebuilt it afterward, so cell-based host observables use exact current assignments.
-        if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 &&
-                any(o -> o isa ThermodynamicEnergy || o isa CentroidVirialEnergy, b.observables)
+        # Rebuild slice cell list (and coupled forces if needed) if worldline or worm passes
+        # moved particles after the last slice-cell build.
+        moved_after_cells = (executor.permute_sweeps == 0 && executor.worldline_sweeps > 0) || has_worm
+        if moved_after_cells && need_slice_cells_obs
             cb_build_slice_cells_host!(b, cb, Val(D))
+            coupled && need_energy && cb_build_slice_forces_host!(b, cb, Val(D))
         end
         cb_observe_host!(b, cb, Val(D))
     end
@@ -1775,13 +2659,10 @@ function sweep_checkerboard_host!(
         executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState,
         steps::Int, every::Int, tune::Bool, observe::Bool, ::Val{D},
     ) where {D}
-    L = b.setup.L
     grid = CheckerboardGrid{D}(cb)
     key = split64(b.key)
-    step_max = 0.5 * L / grid.ncells
-    step_min = 1.0e-3 * step_max
     for sw in 1:steps
-        cb_sweep_step_host!(executor, b, cb, sw, key, grid, step_min, step_max, every, tune, observe, Val(D))
+        cb_sweep_step_host!(executor, b, cb, sw, key, grid, every, tune, observe, Val(D))
     end
     return nothing
 end
@@ -1806,13 +2687,12 @@ sweep_checkerboard!(executor::CheckerboardEx, b::Chains, cb::CheckerboardState, 
 
 function run_checkerboard_batch!(r::Replicas, observables::Tuple, executor::CheckerboardEx, steps::Int, every::Int, tune::Bool)
     check_checkerboard(r, executor)
-    s = first(r.systems)
-    b_raw = build_chains(
-        r.systems, r.moves, fill(observables, length(r)), KernelEx(HostLoop(); layout = executor.layout),
-        s.β, s.τ, s.potential, s.interaction, s.action, s.ensemble;
-        keep_pair_cache = false,
-    )
-    b_host = with_chains(b_raw, observables, r)
+    if tune
+        foreach(resume_all!, r.moves)
+    else
+        foreach(check_tuned_all, r.moves)
+    end
+    b_host = with_chains(Chains(r, observables, KernelEx(HostLoop(); layout = executor.layout, shared_choices = false)), observables, r)
     cb_host = CheckerboardState(r, observables, executor)
     b_dev = to_device(executor, b_host)
     cb_dev = to_device(executor, cb_host)
@@ -1827,6 +2707,8 @@ function run_checkerboard_batch!(r::Replicas, observables::Tuple, executor::Chec
         set_observer_stop!(dst.state, observer_stop(src.state))
         writeback_cb_step!(r.moves[c], cb_out.step[c])
         cb_record_attempts!(r.moves[c], cb_out, c)
+        cb_writeback_worm!(r.moves[c], chain_moves(h, c))
+        tune && settle_all!(r.moves[c])
     end
     return h
 end

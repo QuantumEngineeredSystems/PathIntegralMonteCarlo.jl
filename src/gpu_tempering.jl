@@ -682,9 +682,9 @@ run_tempering_thermalise!(::Tempering, ::Int, ::Int, executor::MultiDeviceKernel
 run_tempering_measure!(::Tempering, ::Vector{<:Tuple}, ::Int, ::Int, ::Int, executor::MultiDeviceKernelEx) =
     throw(ArgumentError("Tempering requires a single-device KernelEx executor, got $(typeof(executor))"))
 
-function refresh_bounds_and_cells_host!(b::Chains)
+function sync_checkerboard_caches_host!(b::Chains)
     Threads.@threads for c in 1:nchains(b)
-        refresh_bounds_and_cells!(chain(b, c))
+        cb_sync_system_caches!(chain(b, c))
     end
     return nothing
 end
@@ -693,17 +693,14 @@ function tempering_checkerboard_host!(
         executor::CheckerboardEx{HostLoop}, b::Chains, cb::CheckerboardState, ts::TemperingState,
         steps::Int, every::Int, swap_every::Int, tune::Bool, observe::Bool, parity::Int, ::Val{D},
     ) where {D}
-    L = b.setup.L
     grid = CheckerboardGrid{D}(cb)
     key = split64(b.key)
-    step_max = 0.5 * L / grid.ncells
-    step_min = 1.0e-3 * step_max
     for sw in 1:steps
-        cb_sweep_step_host!(executor, b, cb, sw, key, grid, step_min, step_max, every, tune, observe, Val(D))
+        cb_sweep_step_host!(executor, b, cb, sw, key, grid, every, tune, observe, Val(D))
         if sw % swap_every == 0
             npairs = deo_pair_count(ts.K, parity)
             if npairs > 0
-                refresh_bounds_and_cells_host!(b)
+                sync_checkerboard_caches_host!(b)
                 deo_swap_host!(b, ts, parity, npairs)
             end
             parity = 1 - parity
@@ -738,6 +735,7 @@ function run_tempering_checkerboard!(
     if tune
         for i in 1:K
             check_thermalise(t.systems[i], t.moves[i])
+            resume_all!(t.moves[i])
         end
     else
         isconcretetype(O) ||
@@ -777,6 +775,8 @@ function run_tempering_checkerboard!(
         set_observer_stop!(dst.state, observer_stop(src.state))
         writeback_cb_step!(t.moves[i], cb_out.step[i])
         cb_record_attempts!(t.moves[i], cb_out, i)
+        cb_writeback_worm!(t.moves[i], chain_moves(h, i))
+        tune && settle_all!(t.moves[i])
     end
     copyto!(t.swap_counters, vec(ts_out.swap_counters))
     copyto!(t.stats, ts_out.stats)

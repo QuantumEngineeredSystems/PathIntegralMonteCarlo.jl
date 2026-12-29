@@ -319,6 +319,24 @@ let
     thermalise!(r; steps = 40, executor = ex)
     measure!(r, o; steps = 40, every = 4, executor = ex)
     estimate(o[1]), replica_error(o[1])
+
+    # CheckerboardEx with coupled fourth-order actions (TakahashiImada and Chin) and GrandCanonical worm moves
+    r_tab = collect(range(0.1, 1.5; length = 20))
+    U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+    for act in (TakahashiImada(), Chin())
+        s4 = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, L = 10.5, dim = 2, action = act, seed = 13)
+        r4 = Replicas(s4, (Displace(0.5), Reshape(2), Permute(2)); count = 2, executor = ex)
+        o4 = (ThermodynamicEnergy(s4), CentroidVirialEnergy(s4))
+        thermalise!(r4; steps = 10, executor = ex)
+        measure!(r4, o4; steps = 10, every = 2, executor = ex)
+    end
+    s_gc = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.0, L = 6.0, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 8), seed = 13)
+    ex_gc = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    wm = worm_moves(s_gc)
+    r_gc = Replicas(s_gc, wm; count = 2, executor = ex_gc)
+    o_gc = (ThermodynamicEnergy(s_gc), ParticleNumber(s_gc), Compressibility(s_gc), CondensateFraction(s_gc, wm), GreensFunction(s_gc, wm; nmax = 1))
+    thermalise!(r_gc; steps = 20, executor = ex_gc)
+    measure!(r_gc, o_gc; steps = 20, every = 2, executor = ex_gc)
 end
 # Observables of the user's own on the batch executors: one measured on the host from a copy per chain, one declaring
 # `kernel_observable`, next to one of the package measured on the host.

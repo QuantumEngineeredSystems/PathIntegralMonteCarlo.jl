@@ -339,3 +339,27 @@ SHARD == 1 && @testset "inference: EventChainDisplace" begin
         @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r4, obs4; steps = 5, executor = ex4)
     end
 end
+
+SHARD == 1 && @testset "inference: CheckerboardEx fourth-order and GrandCanonical" begin
+    r_tab = collect(range(0.1, 1.5; length = 20))
+    U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+    for act in (TakahashiImada(), Chin())
+        s = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, L = 10.5, dim = 2, action = act, seed = 1)
+        r = Replicas(s, (Displace(0.5), Reshape(2), Permute(2)); count = 2, executor = ex)
+        obs = (ThermodynamicEnergy(s), CentroidVirialEnergy(s))
+        @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(r; steps = 4, executor = ex)
+        @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(r; steps = 4, executor = ex)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(r, obs; steps = 4, every = 2, executor = ex)
+        @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r, obs; steps = 4, every = 2, executor = ex)
+    end
+    s_gc = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.0, L = 6.0, dim = 2, ensemble = GrandCanonical(-0.5; capacity = 8), seed = 1)
+    ex_gc = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+    wm = worm_moves(s_gc)
+    r_gc = Replicas(s_gc, wm; count = 2, executor = ex_gc)
+    obs_gc = (ThermodynamicEnergy(s_gc), ParticleNumber(s_gc), Compressibility(s_gc), CondensateFraction(s_gc, wm), GreensFunction(s_gc, wm; nmax = 1))
+    @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(r_gc; steps = 4, executor = ex_gc)
+    @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(r_gc; steps = 4, executor = ex_gc)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(r_gc, obs_gc; steps = 4, every = 2, executor = ex_gc)
+    @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r_gc, obs_gc; steps = 4, every = 2, executor = ex_gc)
+end
