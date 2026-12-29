@@ -991,7 +991,7 @@ const OBSERVABLE_EXECUTOR_SYSTEMS = (
 )
 # the box of a system of the observable axis: that of its member, wider for the pair potential alone, so that the
 # checkerboard holds four cells of its cutoff
-observable_executor_system(key) = key[1] == "PrimitivePairInteraction (Tabulated)" ? executor_system(key; L = 12.0) : executor_system(key)
+observable_executor_system(key) = key[1] == "PrimitivePairInteraction (Tabulated)" ? executor_system(key; cell = Box(Periodic(12.0); dim = 3)) : executor_system(key)
 const OBSERVABLE_EXECUTOR_RTOL = 1.0e-10
 const SAMPLES_PER_CELL = 8
 const CHAINS_PER_CELL = 2

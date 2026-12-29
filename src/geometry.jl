@@ -1172,8 +1172,29 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, cell::B
     return bridge
 end
 
-levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, L::Float64, τ::Float64, λ::Float64) =
-    levy_bridge!(rng, bridge, Box(Periodic(L); dim = size(bridge, 1)), τ, λ)
+function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, L::Float64, τ::Float64, λ::Float64)
+    Base.require_one_based_indexing(bridge)
+    dim, npoints = size(bridge)
+    npoints >= 2 || throw(ArgumentError("a bridge needs its two end points"))
+    c = 1 / (4 * λ * τ * (npoints - 1))
+    @inbounds for d in 1:dim # bounds: d ∈ 1:dim, i ∈ 1:npoints on a one-based dim × npoints matrix
+        Δ = min_image(bridge[d, npoints] - bridge[d, 1], L)
+        n_img = first(draw_image(rng, Δ, L, c))
+        bridge[d, npoints] = bridge[d, 1] + Δ + L * n_img
+    end
+    @inbounds for i in 2:(npoints - 1) # bounds: see above
+        K = npoints - i + 1
+        α = (K - 1) / K
+        σ = sqrt(2λ * τ * α)
+        for d in 1:dim
+            bridge[d, i] = α * bridge[d, i - 1] + (1 - α) * bridge[d, npoints] + σ * normal(rng)
+        end
+    end
+    @inbounds for i in 1:npoints, d in 1:dim # bounds: see above
+        bridge[d, i] = wrap(bridge[d, i], L)
+    end
+    return bridge
+end
 
 # Iterative sum of squares for small coordinate/gradient vectors; avoids Base.mapreduce_impl's
 # recursive pairwise path, which SPIR-V / OpenCL backends forbid in kernels.
