@@ -53,10 +53,12 @@ end
         @test (@test_noalloc sample_count(m); true)
         @test (@test_noalloc observe!(m, s); true)
     end
-    @test (@test_noalloc measure!(s, moves, measurements; steps = 100); true)
+    # sampled every ten steps, so that the stopping rule below has its samples whatever the
+    # sampling interval of a workload of this size
+    @test (@test_noalloc measure!(s, moves, measurements; steps = 100, every = 10); true)
     # the stopping rule with a closure over its condition, read between chunks
     target = 1.0e-3
     done = observables -> estimate(first(observables)).error < target
-    @test (@test_noalloc measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300); true)
+    @test (@test_noalloc measure!(s, moves, measurements, Until(done; chunk = 100, min_steps = 100); steps = 300, every = 10); true)
     @test (@test_noalloc thermalise!(s, moves; steps = 100); true)
 end

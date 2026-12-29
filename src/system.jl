@@ -57,7 +57,7 @@ struct Workspace{
     point::F1         # dim: one shifted bead
     logweights::F1    # N: permutation weights
     incycle::B        # N: membership of the moved permutation cycle
-    cycle::Z          # N: particles of the moved cycle
+    cycle::Z          # N: particles of the moved cycle (Displace), or the partners of Permute and Swap within their cutoff
     pot_a::F1         # M + 1: external potential along proposed chain A
     pot_b::F1         # M: external potential along proposed chain B
     moved_cycle::F3   # dim × M × N: beads of the shifted cycle, wrapped into the box
