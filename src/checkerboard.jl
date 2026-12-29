@@ -26,8 +26,9 @@ Instead of parallelising across many replicas alone, `CheckerboardEx` parallelis
 each chain across all active spatial cells of a `2^dim`-color checkerboard grid (and across
 non-adjacent imaginary-time slices simultaneously). One step of [`thermalise!`](@ref) or
 [`measure!`](@ref) performs one full checkerboard sweep over all `N * M` beads, optional
-whole-worldline `Displace` checkerboard passes, and optional checkerboard-parallel bosonic
-2-particle permutation passes.
+whole-worldline displacement checkerboard passes ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
+or [`EventChainDisplace`](@ref)), and optional checkerboard-parallel bosonic 2-particle
+permutation passes.
 
 - `backend`: [`HostLoop`](@ref) (CPU threads) or a KernelAbstractions backend
   (`CUDABackend()`, `ROCBackend()`, `oneAPIBackend()`, `KernelAbstractions.CPU()`).
@@ -36,7 +37,7 @@ whole-worldline `Displace` checkerboard passes, and optional checkerboard-parall
 - `ncells`: number of checkerboard cells per axis. `0` (default) chooses the largest even
   integer `>= 4` with cell width `L / ncells > r_cut` capped near `N^(1 / dim)` cells per
   axis; an explicit value must be even, `>= 4`, and satisfy `L / ncells > r_cut`.
-- `worldline_sweeps`: number of whole-worldline `Displace` checkerboard passes per sweep
+- `worldline_sweeps`: number of whole-worldline displacement checkerboard passes per sweep
   (default `1`, set `0` to run single-bead checkerboard updates only).
 - `permute_sweeps`: number of checkerboard-parallel bosonic 2-particle permutation passes per
   sweep (default `0`, set `>= 1` to sample bosonic exchange cycles and superfluid winding).
@@ -54,25 +55,34 @@ under [`Primitive`](@ref)), the others through `observe!` on each replica, and o
 declare [`kernel_observable`](@ref PathIntegralMonteCarlo.kernel_observable) on the host, which
 on a device backend copies the whole batch to the host at every sample time.
 
-The move tuple of every replica must hold a [`Displace`](@ref) and a [`Reshape`](@ref), may
-hold worm moves ([`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), and must hold a
-[`Permute`](@ref) when `permute_sweeps > 0` and no [`Permute`](@ref) when
-`permute_sweeps == 0`. The step of `Displace` is the initial step of the worldline updates and
-is tuned during thermalisation. Any other move, a missing `Displace` or `Reshape`, or `Permute`
+The move tuple of every replica must hold a [`Reshape`](@ref) and exactly one worldline move
+([`Displace`](@ref), [`MultiTryDisplace`](@ref), or [`EventChainDisplace`](@ref)), may hold
+worm moves ([`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), and must hold a
+[`Permute`](@ref) when `permute_sweeps > 0` and no [`Permute`](@ref) when `permute_sweeps == 0`.
+For `Displace` and `MultiTryDisplace`, the move's step is the initial step of the worldline
+updates and is tuned during thermalisation; for `EventChainDisplace`, its `chain_length` is
+fixed. Any other move, a missing `Reshape`, zero or multiple worldline moves, or `Permute`
 against `permute_sweeps` is an `ArgumentError`.
 
 The moves count what the passes attempt and accept ([`attempts`](@ref), [`acceptance_rate`](@ref)),
 one proposal one attempt as on the other executors, and a proposal that leaves its cell is a rejected
 attempt. The bead pass counts in `Reshape`: one attempt per present interior bead and sweep, the
-regrowth of a single bead (a window of two links). The worldline passes count in `Displace`: when
-worldlines fit four or more cells of width above `r_cut + 2 * max_radius` (in `Sector.Z` without
-coupled forces and with at least one 1-cycle), each pass runs cell-parallel rigid shifts;
-otherwise each chain runs `nparticles(s)` whole-cycle `Displace` attempts per pass, so `Displace`
-always acts when `worldline_sweeps > 0` and `nparticles(s) > 0`. The permutation passes count in
-`Permute`: one attempt per proposed exchange of an ordered pair, `k` of them in a cell of `k >= 2`
-particles that can exchange. Worm moves (`OpenClose`, `AdvanceRecede`, `Swap`) run per chain
-after the checkerboard passes and count in themselves. [`move_size`](@ref) of `Displace` is the
-step of the worldline passes, tuned by [`thermalise!`](@ref) and frozen by [`measure!`](@ref).
+regrowth of a single bead (a window of two links). The worldline passes count in the worldline move
+(`Displace`, `MultiTryDisplace`, or `EventChainDisplace`): when worldlines fit four or more cells of
+width above `r_cut + 2 * max_radius` (in `Sector.Z` without coupled forces, with at least one
+1-cycle, and under `Primitive()` for `EventChainDisplace`), each pass runs cell-parallel updates on
+1-cycles (rigid shifts for `Displace`, cell-restricted `K`-try shifts for `MultiTryDisplace`, and
+cell-confined lifted event chains with same-cell 1-cycle lifting and cell-wall/frozen-neighbour
+velocity reflection for `EventChainDisplace`; `docs/derivations.md` §41); otherwise (including
+fourth-order `TakahashiImada` and `Chin` actions for `EventChainDisplace`, `docs/derivations.md` §40)
+each chain runs `nparticles(s)` whole-cycle attempts of the worldline move per pass (skipped in
+`Sector.G` for `EventChainDisplace`), so the worldline move acts whenever `worldline_sweeps > 0` and
+`nparticles(s) > 0` (and in `Sector.Z` for `EventChainDisplace`).
+The permutation passes count in `Permute`: one attempt per proposed exchange of an ordered pair, `k`
+of them in a cell of `k >= 2` particles that can exchange. Worm moves (`OpenClose`, `AdvanceRecede`,
+`Swap`) run per chain after the checkerboard passes and count in themselves. [`move_size`](@ref) of
+`Displace` or `MultiTryDisplace` is the step of the worldline passes, tuned by [`thermalise!`](@ref)
+and frozen by [`measure!`](@ref).
 """
 struct CheckerboardEx{B, L <: ChainLayout} <: AbstractExecutor
     backend::B
@@ -157,8 +167,13 @@ end
 cb_resolve_permute_slices(s::System, nc::Int, executor::CheckerboardEx) =
     cb_resolve_permute_slices(s.L, s.λ, s.τ, s.M, nc, executor)
 
+is_wl_move(m) = m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace
 is_worm_move(m) = m isa OpenClose || m isa AdvanceRecede || m isa Swap
-is_cb_move(m) = m isa Displace || m isa Reshape || m isa Permute || is_worm_move(m)
+is_cb_move(m) = is_wl_move(m) || m isa Reshape || m isa Permute || is_worm_move(m)
+
+@inline cb_wl_tunable(::Displace) = true
+@inline cb_wl_tunable(::MultiTryDisplace) = true
+@inline cb_wl_tunable(::EventChainDisplace) = false
 
 @inline worm_subtuple(::Tuple{}) = ()
 @inline function worm_subtuple(moves::Tuple)
@@ -169,8 +184,10 @@ end
 
 @inline has_worm_moves(moves::Tuple) = !isempty(worm_subtuple(moves))
 
-@inline find_displace(moves::Tuple{Displace, Vararg}) = first(moves)
-@inline find_displace(moves::Tuple) = find_displace(Base.tail(moves))
+@inline find_wl_move(moves::Tuple{Displace, Vararg}) = first(moves)
+@inline find_wl_move(moves::Tuple{MultiTryDisplace, Vararg}) = first(moves)
+@inline find_wl_move(moves::Tuple{EventChainDisplace, Vararg}) = first(moves)
+@inline find_wl_move(moves::Tuple) = find_wl_move(Base.tail(moves))
 
 # Effective spatial coupling cutoff of the checkerboard grid (docs/derivations.md §38):
 # under fourth-order actions with coupled pair forces, moving bead p changes pair forces on
@@ -227,18 +244,21 @@ end
 
 check_checkerboard(r::Replicas, executor::CheckerboardEx) = check_checkerboard(r.systems, r.moves, executor)
 
-# The checkerboard runs its own passes (bead updates, whole-worldline displacements and pair
-# permutations, in the numbers its executor states) together with any worm moves in the tuple
-# (`OpenClose`, `AdvanceRecede`, `Swap`). It reads from the tuple the step of `Displace`, as
-# the initial step of the worldline updates, and writes the tuned step back. Any move outside
-# this set is refused, and `Permute` must be present in the move tuple if and only if
-# `permute_sweeps > 0` (worm-only exchange tuples such as `worm_moves(s)` pair with
-# `permute_sweeps = 0`, or include `Permute` alongside worm moves when `permute_sweeps > 0`).
+# The checkerboard runs its own passes (bead updates, whole-worldline displacements via
+# `Displace`, `MultiTryDisplace`, or `EventChainDisplace`, and pair permutations, in the
+# numbers its executor states) together with any worm moves in the tuple (`OpenClose`,
+# `AdvanceRecede`, `Swap`). For `Displace` and `MultiTryDisplace`, it reads the initial step
+# and writes the tuned step back. Any move outside this set is refused, exactly one worldline
+# move must be present, and `Permute` must be present in the move tuple if and only if
+# `permute_sweeps > 0`.
 function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
     all(is_cb_move, moves) || throw(
-        ArgumentError("CheckerboardEx accepts only Displace, Reshape, Permute, OpenClose, AdvanceRecede and Swap moves, got $(map(m -> nameof(typeof(m)), moves))"),
+        ArgumentError("CheckerboardEx accepts only Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, OpenClose, AdvanceRecede and Swap moves, got $(map(m -> nameof(typeof(m)), moves))"),
     )
-    any(m -> m isa Displace, moves) || throw(ArgumentError("CheckerboardEx requires a Displace move in the move tuple"))
+    n_wl = count(is_wl_move, moves)
+    n_wl == 1 || throw(
+        ArgumentError("CheckerboardEx requires exactly one worldline move (Displace, MultiTryDisplace, or EventChainDisplace), got $n_wl"),
+    )
     any(m -> m isa Reshape, moves) || throw(ArgumentError("CheckerboardEx requires a Reshape move in the move tuple"))
     has_perm = any(m -> m isa Permute, moves)
     has_perm == (executor.permute_sweeps > 0) || throw(
@@ -247,21 +267,23 @@ function check_checkerboard_moves(moves::Tuple, executor::CheckerboardEx)
     return nothing
 end
 
-# Extract the Displace step size from a moves tuple, or a sensible default if none is present.
+# Extract the worldline move step size from a moves tuple, or a sensible default if none is present.
 initial_cb_step(::Tuple{}, s::System, nc::Int) = min(s.L / (2.0 * nc), sqrt(2.0 * s.λ * s.β))
 function initial_cb_step(moves::Tuple, s::System, nc::Int)
     m = first(moves)
-    m isa Displace && return m.step[]
+    (m isa Displace || m isa MultiTryDisplace) && return m.step[]
+    m isa EventChainDisplace && return m.chain_length
     return initial_cb_step(Base.tail(moves), s, nc)
 end
 
 writeback_cb_step!(::Tuple{}, ::Float64) = nothing
 function writeback_cb_step!(moves::Tuple, step::Float64)
     m = first(moves)
-    if m isa Displace
+    if m isa Displace || m isa MultiTryDisplace
         m.step[] = step
         return nothing
     end
+    m isa EventChainDisplace && return nothing
     return writeback_cb_step!(Base.tail(moves), step)
 end
 
@@ -352,7 +374,7 @@ function CheckerboardState(
     ncells_color = ntotal ÷ ncolors
     permute_m = cb_resolve_permute_slices(s.L, s.λ, τ_max, M, nc, executor)
     need_wl = executor.worldline_sweeps > 0
-    need_tune_buf = need_wl
+    need_tune_buf = need_wl && cb_wl_tunable(find_wl_move(first(moves_list)))
     need_perm_buf = executor.permute_sweeps > 0 && permute_m >= 2
     is_device = !(executor.backend isa HostLoop)
     is_prim = s.action isa Primitive
@@ -1175,7 +1197,7 @@ end
 end
 
 @inline function cb_update_wl_cell!(
-        s::System, wl_head, wl_next, grad_buf, c::Int,
+        ::Displace, s::System, wl_head, wl_next, grad_buf, c::Int,
         cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
         stream::SweepStream, pass_idx::Int, step::Float64,
     ) where {D}
@@ -1251,12 +1273,318 @@ end
     return (attempted, accepted)
 end
 
-# Per-chain generic whole-cycle `Displace` pass used when the cell-parallel worldline grid
-# cannot run on chain `c` (wide worldlines with `L / (r_cut + 2 * max_radius) < 4`, coupled
-# fourth-order forces, open worm in `Sector.G`, or all particles in multi-particle exchange
-# cycles). Callers synchronise caches (`cb_sync_system_caches!`) before calling. Because `N`,
-# `next`, `max_radius`, and `sector` are strict invariants of `Displace`, switching on `wl_mode`
-# preserves exact detailed balance (docs/derivations.md §38).
+# Log-weight change Δ ln π(x + δ; x) for a rigid shift δ of 1-cycle worldline p whose centre
+# moves from xc_old to xc_new inside cell C (reusing cb_bead_potential and cb_wl_pair_delta).
+@inline function cb_wl_shift_logratio(
+        s::System, wl_head, wl_next, grad_buf, cell_linear::Int, c::Int, p::Int,
+        δ::RegVec3, xc_old::RegVec3, xc_new::RegVec3,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D},
+    ) where {D}
+    logratio = 0.0
+    if !(s.potential isa NoPotential)
+        M = s.M
+        L = s.L
+        τ = s.τ
+        r = s.r
+        # bounds: j ∈ 1:M, p ∈ 1:N ≤ capacity on s.r and s.pot
+        @inbounds for j in 1:M
+            pj = cb_load_vec(r, j, p, Val(D))
+            pj_new = RegVec3(
+                wrap(pj.x1 + δ.x1, L),
+                D >= 2 ? wrap(pj.x2 + δ.x2, L) : 0.0,
+                D == 3 ? wrap(pj.x3 + δ.x3, L) : 0.0,
+                D,
+            )
+            logratio -= τ * (cb_bead_potential(s, pj_new, j, Val(D), grad_buf, cell_linear, c) - s.pot[j, p])
+        end
+    end
+    return logratio + cb_wl_pair_delta(s, wl_head, wl_next, c, p, δ, xc_old, xc_new, cell, grid)
+end
+
+# Canonical whole-worldline checkerboard MultiTryDisplace cell update (1-cycles only).
+#
+# Acceptance formula (exact detailed balance with zero boundary normalisation ratio,
+# docs/derivations.md §41.1):
+# For each 1-cycle worldline p (next[p] == p) in active cell C of a grid with cell width
+# h_wl > r_cut + 2 * max_radius, define the cell-restricted target weight
+#     w_C(z) = (pi(z) / pi(x)) * 1_{z_c in C}
+# (zero whenever the shifted centre z_c leaves C).
+# 1. Draw K forward shifts delta_k ~ Unif([-step, step]^d), evaluate lw_k = ln w_C(x + delta_k)
+#    (-Inf if outside C or hard-core overlap), and select y = x + delta* with probability
+#    w_C(y) / sum_k w_C(x + delta_k) via exact online weighted reservoir sampling.
+#    If all K forward trials have lw_k == -Inf, reject immediately.
+# 2. Draw K - 1 reverse shifts delta*_m ~ Unif([-step, step]^d) from y, set x*_K = x (lw = 0),
+#    evaluate lw*_m = ln w_C(y + delta*_m) (-Inf if outside C or hard-core overlap).
+# 3. Accept y with probability min(1, (sum_k w_C(y_k)) / (sum_m w_C(x*_m))) in log space.
+@inline function cb_update_wl_cell!(
+        move::MultiTryDisplace, s::System, wl_head, wl_next, grad_buf, c::Int,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
+        stream::SweepStream, pass_idx::Int, step::Float64,
+    ) where {D}
+    cell_linear = cell.linear
+    # bounds: cell_linear ∈ 1:nc_wl^D, c ∈ 1:R
+    @inbounds p = Int(wl_head[cell_linear, c])
+    p == 0 && return (0, 0)
+    nc_wl = grid.ncells
+    L = s.L
+    halfL = 0.5 * L
+    inv_cell = nc_wl / L
+    M = s.M
+    r = s.r
+    jc = centre_slice(s)
+    K = move.trials
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(1) << 28))
+    attempted = 0
+    accepted = 0
+    # bounds: p ∈ 1:N ≤ capacity, j ∈ 1:M, wl_next[p, c] ∈ 0:N
+    @inbounds while p != 0
+        if s.next[p] == p
+            attempted += 1
+            xc_old = cb_load_vec(r, jc, p, Val(D))
+            log_sum_y = -Inf
+            chosen = RegVec3(0.0, 0.0, 0.0, D)
+            xc_chosen = xc_old
+            for _ in 1:K
+                u1, cs = draw_uniform(cs)
+                δ1 = step * (2.0 * u1 - 1.0)
+                δ2 = 0.0
+                δ3 = 0.0
+                if D >= 2
+                    u2, cs = draw_uniform(cs)
+                    δ2 = step * (2.0 * u2 - 1.0)
+                end
+                if D == 3
+                    u3, cs = draw_uniform(cs)
+                    δ3 = step * (2.0 * u3 - 1.0)
+                end
+                u_sel, cs = draw_uniform(cs)
+                yc1 = wrap(xc_old.x1 + δ1, L)
+                yc2 = D >= 2 ? wrap(xc_old.x2 + δ2, L) : 0.0
+                yc3 = D == 3 ? wrap(xc_old.x3 + δ3, L) : 0.0
+                if cb_in_cell(yc1, yc2, yc3, ξ, halfL, L, inv_cell, nc_wl, cell, Val(D))
+                    δ = RegVec3(δ1, δ2, δ3, D)
+                    yc = RegVec3(yc1, yc2, yc3, D)
+                    lw = cb_wl_shift_logratio(s, wl_head, wl_next, grad_buf, cell_linear, c, p, δ, xc_old, yc, cell, grid)
+                    if lw != -Inf
+                        first_finite = log_sum_y == -Inf
+                        log_sum_y = logaddexp_exact(log_sum_y, lw)
+                        if first_finite || u_sel < exp(lw - log_sum_y)
+                            chosen = δ
+                            xc_chosen = yc
+                        end
+                    end
+                end
+            end
+            if log_sum_y != -Inf
+                log_sum_x = 0.0
+                for _ in 1:(K - 1)
+                    u1, cs = draw_uniform(cs)
+                    δ1 = step * (2.0 * u1 - 1.0)
+                    δ2 = 0.0
+                    δ3 = 0.0
+                    if D >= 2
+                        u2, cs = draw_uniform(cs)
+                        δ2 = step * (2.0 * u2 - 1.0)
+                    end
+                    if D == 3
+                        u3, cs = draw_uniform(cs)
+                        δ3 = step * (2.0 * u3 - 1.0)
+                    end
+                    rx1 = wrap(xc_chosen.x1 + δ1, L)
+                    rx2 = D >= 2 ? wrap(xc_chosen.x2 + δ2, L) : 0.0
+                    rx3 = D == 3 ? wrap(xc_chosen.x3 + δ3, L) : 0.0
+                    if cb_in_cell(rx1, rx2, rx3, ξ, halfL, L, inv_cell, nc_wl, cell, Val(D))
+                        δ_tot = RegVec3(
+                            min_image(chosen.x1 + δ1, L),
+                            D >= 2 ? min_image(chosen.x2 + δ2, L) : 0.0,
+                            D == 3 ? min_image(chosen.x3 + δ3, L) : 0.0,
+                            D,
+                        )
+                        rx = RegVec3(rx1, rx2, rx3, D)
+                        lw_ref = cb_wl_shift_logratio(s, wl_head, wl_next, grad_buf, cell_linear, c, p, δ_tot, xc_old, rx, cell, grid)
+                        log_sum_x = logaddexp_exact(log_sum_x, lw_ref)
+                    end
+                end
+                acc, cs = draw_metropolis(cs, log_sum_y - log_sum_x)
+                if acc
+                    accepted += 1
+                    for j in 1:M
+                        pj = cb_load_vec(r, j, p, Val(D))
+                        pj_new = RegVec3(
+                            wrap(pj.x1 + chosen.x1, L),
+                            D >= 2 ? wrap(pj.x2 + chosen.x2, L) : 0.0,
+                            D == 3 ? wrap(pj.x3 + chosen.x3, L) : 0.0,
+                            D,
+                        )
+                        cb_store_vec!(r, j, p, pj_new, Val(D))
+                        s.pot[j, p] = cb_bead_potential(s, pj_new, j, Val(D), grad_buf, cell_linear, c)
+                    end
+                end
+            end
+        end
+        p = Int(wl_next[p, c])
+    end
+    return (attempted, accepted)
+end
+
+@inline function cb_ec_shift_particle!(s::System, p::Int, α::Int, delta::Float64, ::Val{D}) where {D}
+    delta == 0.0 && return nothing
+    L = s.L
+    r = s.r
+    has_ext = !(s.potential isa NoPotential)
+    v_self = interaction_self_energy(s.interaction)
+    # bounds: α ∈ 1:D == size(r, 1), j ∈ 1:M, p ∈ 1:N ≤ capacity
+    @inbounds for j in 1:s.M
+        r[α, j, p] = wrap(r[α, j, p] + delta, L)
+        if has_ext
+            x = cb_load_vec(r, j, p, Val(D))
+            s.pot[j, p] = potential(s.potential, x) + v_self
+        end
+    end
+    return nothing
+end
+
+# Canonical whole-worldline checkerboard EventChainDisplace cell update (1-cycles only).
+#
+# Event and lifting rules (exact global balance on the cell-confined conditional measure,
+# docs/derivations.md §41.2):
+# Let P_1(C) = {p in cell C : next[p] == p} be the k_1 >= 1 mobile 1-cycles in active cell C
+# of a grid with h_wl > r_cut + 2 * max_radius. All other particles (neighbors in adjacent
+# frozen cells C' != C and any multi-particle cycles with next[q] != q) are static during the
+# pass. Run k_1 independent lifted event chains of length move.chain_length:
+# - Pick active_p uniformly from P_1(C), axis alpha uniformly in 1:D, direction dir in {-1, +1}.
+# - Cell boundary wall along alpha: distance s_wall = max(0, h_wl/2 - dir * min_image(x_c - x_mid, L)),
+#   triggering velocity reflection (active_p, dir) -> (active_p, -dir).
+# - External potential V(r_p): exact external_event_distance, triggering velocity reflection.
+# - Pair factor (active_p, q) over the 3^D neighborhood of C: exact pair_event_distance.
+#   If q in P_1(C) (same cell and next[q] == q): forward pair lifting (active_p, dir) -> (q, dir).
+#   Otherwise (frozen neighbor cell or multi-particle cycle): velocity reflection (active_p, dir) -> (active_p, -dir).
+@inline function cb_update_wl_cell!(
+        move::EventChainDisplace, s::System, wl_head, wl_next, ::Any, c::Int,
+        cell::CheckerboardCell, grid::CheckerboardGrid{D}, ξ::NTuple{3, Float64},
+        stream::SweepStream, pass_idx::Int, ::Float64,
+    ) where {D}
+    cell_linear = cell.linear
+    # bounds: cell_linear ∈ 1:nc_wl^D, c ∈ 1:R
+    @inbounds first_p = Int(wl_head[cell_linear, c])
+    first_p == 0 && return (0, 0)
+    k1 = 0
+    cur = first_p
+    # bounds: cur ∈ 0:N ≤ capacity on s.next and wl_next
+    @inbounds while cur != 0
+        s.next[cur] == cur && (k1 += 1)
+        cur = Int(wl_next[cur, c])
+    end
+    k1 == 0 && return (0, 0)
+    nc_wl = grid.ncells
+    L = s.L
+    halfL = 0.5 * L
+    invL = inv(L)
+    h_wl = L / nc_wl
+    half_h = 0.5 * h_wl
+    jc = centre_slice(s)
+    r = s.r
+    U = s.interaction
+    has_ext = !(s.potential isa NoPotential)
+    has_int = interacting(U)
+    is_pruned = pruned(s)
+    ctx = ec_context(U)
+    ext_ctx = external_ec_context(s.potential)
+    dy_range = D >= 2 ? (-1:1) : (0:0)
+    dz_range = D == 3 ? (-1:1) : (0:0)
+    ℓ_total = move.chain_length
+    ℓ_tol = 1.0e-14 * ℓ_total
+    cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(1) << 28))
+    # bounds: cell coordinates, wl_head/wl_next ∈ 0:N ≤ capacity, α ∈ 1:D, jc ∈ 1:M
+    @inbounds for _ in 1:k1
+        u_p, cs = draw_uniform(cs)
+        idx_p = clamp(floor(Int, u_p * k1) + 1, 1, k1)
+        active_p = 0
+        seen = 0
+        cur = first_p
+        while cur != 0
+            if s.next[cur] == cur
+                seen += 1
+                if seen == idx_p
+                    active_p = cur
+                    break
+                end
+            end
+            cur = Int(wl_next[cur, c])
+        end
+        u_α, cs = draw_uniform(cs)
+        α = clamp(floor(Int, u_α * D) + 1, 1, D)
+        u_dir, cs = draw_uniform(cs)
+        dir = u_dir < 0.5 ? 1.0 : -1.0
+        c_α = α == 1 ? cell.cx : (α == 2 ? cell.cy : cell.cz)
+        ξ_α = α == 1 ? ξ[1] : (α == 2 ? ξ[2] : ξ[3])
+        x_mid_α = wrap((c_α + 0.5) * h_wl + ξ_α - halfL, L)
+        ℓ_rem = ℓ_total
+        while ℓ_rem > ℓ_tol
+            block, cs = draw_block(cs)
+            key = EventKey(join64(block[1], block[2]))
+            s_best = min(ℓ_rem, halfL)
+            winner = 0
+            δ_c = min_image(r[α, jc, active_p] - x_mid_α, L)
+            s_wall = max(0.0, half_h - dir * δ_c)
+            if s_wall < s_best
+                s_best = s_wall
+                winner = -1
+            end
+            if s_best > 0.0
+                if has_ext
+                    s_ev = external_event_distance(s.potential, s, active_p, α, dir, s_best, key, ext_ctx)
+                    if s_ev < s_best
+                        s_best = s_ev
+                        winner = -1
+                    end
+                end
+                if has_int && s_best > 0.0
+                    for dz in dz_range
+                        nz = D == 3 ? wrap_cell(cell.cz + dz, nc_wl) : 0
+                        for dy in dy_range
+                            ny = D >= 2 ? wrap_cell(cell.cy + dy, nc_wl) : 0
+                            for dx in -1:1
+                                nx = wrap_cell(cell.cx + dx, nc_wl)
+                                nidx = cb_linear_cell(nx, ny, nz, nc_wl, Val(D))
+                                same_cell = (nidx == cell_linear)
+                                q = Int(wl_head[nidx, c])
+                                while q != 0
+                                    if q != active_p
+                                        if !is_pruned || !transverse_apart(s, active_p, q, α, jc, invL)
+                                            s_ev = pair_event_distance(U, s, active_p, q, α, dir, s_best, key, 1.0, ctx)
+                                            if s_ev < s_best
+                                                s_best = s_ev
+                                                winner = (same_cell && s.next[q] == q) ? q : -1
+                                            end
+                                        end
+                                    end
+                                    q = Int(wl_next[q, c])
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            cb_ec_shift_particle!(s, active_p, α, dir * s_best, Val(D))
+            ℓ_rem -= s_best
+            if winner > 0
+                active_p = winner
+            elseif winner < 0
+                dir = -dir
+            end
+        end
+    end
+    return (k1, k1)
+end
+
+# Per-chain generic whole-cycle worldline pass (`Displace`, `MultiTryDisplace`, or
+# `EventChainDisplace`) used when the cell-parallel worldline grid cannot run on chain `c`
+# (wide worldlines with `L / (r_cut + 2 * max_radius) < 4`, coupled fourth-order forces, open
+# worm in `Sector.G`, or all particles in multi-particle exchange cycles). Callers synchronise
+# caches (`cb_sync_system_caches!`) before calling. Because `N`, `next`, `max_radius`, and
+# `sector` are strict invariants of every rigid worldline move, switching on `wl_mode`
+# preserves exact detailed/global balance (docs/derivations.md §38, §41).
 @noinline function cb_wl_fallback_chain!(
         s::System, d_move::Displace, step, counts, tune_att, tune_acc,
         c::Int, worldline_sweeps::Int, tune::Bool,
@@ -1281,6 +1609,52 @@ end
             tune_acc[1, c] += Int32(acc)
         end
     end
+    return nothing
+end
+
+@noinline function cb_wl_fallback_chain!(
+        s::System, mt_move::MultiTryDisplace, step, counts, tune_att, tune_acc,
+        c::Int, worldline_sweeps::Int, tune::Bool,
+    )
+    N = nparticles(s)
+    N == 0 && return nothing
+    # bounds: c ∈ 1:R on step, counts, tune_att, tune_acc
+    @inbounds mt_move.step[] = step[c]
+    att = 0
+    acc = 0
+    for _ in 1:worldline_sweeps
+        for _ in 1:N
+            att += 1
+            acc += Int(attempt!(mt_move, s, Solo()))
+        end
+    end
+    # bounds: cell index 1 ∈ 1:ncells_color, k = 2, c ∈ 1:R; exclusive with wl_mode == 1
+    @inbounds begin
+        cb_count!(counts, 1, 2, c, att, acc)
+        if tune
+            tune_att[1, c] += Int32(att)
+            tune_acc[1, c] += Int32(acc)
+        end
+    end
+    return nothing
+end
+
+@noinline function cb_wl_fallback_chain!(
+        s::System, ec_move::EventChainDisplace, ::Any, counts, ::Any, ::Any,
+        c::Int, worldline_sweeps::Int, ::Bool,
+    )
+    N = nparticles(s)
+    (N == 0 || sector(s) != Sector.Z) && return nothing
+    att = 0
+    acc = 0
+    for _ in 1:worldline_sweeps
+        for _ in 1:N
+            att += 1
+            acc += Int(attempt!(ec_move, s, Solo()))
+        end
+    end
+    # bounds: cell index 1 ∈ 1:ncells_color, k = 2, c ∈ 1:R; exclusive with wl_mode == 1
+    @inbounds cb_count!(counts, 1, 2, c, att, acc)
     return nothing
 end
 
@@ -2096,6 +2470,8 @@ function cb_record_attempts!(moves::Tuple, counts::NamedTuple)
 end
 cb_record_attempts!(m::Reshape, counts::NamedTuple) = add_attempts!(m.stats, counts.bead...)
 cb_record_attempts!(m::Displace, counts::NamedTuple) = add_attempts!(m.stats, counts.worldline...)
+cb_record_attempts!(m::MultiTryDisplace, counts::NamedTuple) = add_attempts!(m.stats, counts.worldline...)
+cb_record_attempts!(m::EventChainDisplace, counts::NamedTuple) = add_attempts!(m.stats, counts.worldline...)
 cb_record_attempts!(m::Permute, counts::NamedTuple) = add_attempts!(m.stats, counts.permute...)
 cb_record_attempts!(::OpenClose, ::NamedTuple) = nothing
 cb_record_attempts!(::AdvanceRecede, ::NamedTuple) = nothing
@@ -2281,9 +2657,12 @@ end
     return nc < 4 ? 0 : min(nc, nc_max)
 end
 
-@inline function cb_chain_wl_mode(s::System, cb, max_rad::Float64, has_one_cycle::Bool, can_open::Val{CAN_OPEN}) where {CAN_OPEN}
+@inline function cb_chain_wl_mode(wl_move, s::System, cb, max_rad::Float64, has_one_cycle::Bool, can_open::Val{CAN_OPEN}) where {CAN_OPEN}
     nparticles(s) == 0 && return -1
-    if !coupled_forces(s) && !cb_worm_open(s, can_open) && has_one_cycle && cb_wl_ncells(s.L, cb.r_cut, max_rad, cb.ncells) >= 4
+    open = cb_worm_open(s, can_open)
+    (wl_move isa EventChainDisplace && open) && return -1
+    (wl_move isa EventChainDisplace && !(s.action isa Primitive)) && return 0
+    if !coupled_forces(s) && !open && has_one_cycle && cb_wl_ncells(s.L, cb.r_cut, max_rad, cb.ncells) >= 4
         return 1
     end
     return 0
@@ -2529,6 +2908,8 @@ function cb_sweep_step_host!(
         end
     end
     if executor.worldline_sweeps > 0
+        wl_move = find_wl_move(b.moves)
+        tune_wl = tune && cb_wl_tunable(wl_move)
         any_par = false
         any_fb = false
         for c in 1:R
@@ -2546,7 +2927,7 @@ function cb_sweep_step_host!(
                     s.next[p] == p && (has_one_cycle = true)
                 end
                 cb.max_radius[c] = max_rad_c
-                mode = cb_chain_wl_mode(s, cb, max_rad_c, has_one_cycle, can_open)
+                mode = cb_chain_wl_mode(wl_move, s, cb, max_rad_c, has_one_cycle, can_open)
                 cb.wl_mode[c] = mode
                 any_par |= (mode == 1)
                 any_fb |= (mode == 0)
@@ -2579,11 +2960,11 @@ function cb_sweep_step_host!(
                             st = cb.step[c]
                         end
                         att, acc = cb_update_wl_cell!(
-                            chain(b, c), cb.wl_head, cb.wl_next, cb.grad_buf, c, cell, wl_grid, ξ, stream, wpass, st,
+                            wl_move, chain(b, c), cb.wl_head, cb.wl_next, cb.grad_buf, c, cell, wl_grid, ξ, stream, wpass, st,
                         )
                         # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
                         att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
-                        if tune
+                        if tune_wl
                             # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
                             @inbounds begin
                                 cb.tune_att[cell_in_col, c] += Int32(att)
@@ -2600,13 +2981,13 @@ function cb_sweep_step_host!(
                 s = chain(b, c)
                 cb_sync_system_caches!(s)
                 cb_wl_fallback_chain!(
-                    s, find_displace(chain_moves(b, c)),
+                    s, find_wl_move(chain_moves(b, c)),
                     cb.step, cb.counts, cb.tune_att, cb.tune_acc,
-                    c, executor.worldline_sweeps, tune,
+                    c, executor.worldline_sweeps, tune_wl,
                 )
             end
         end
-        if tune
+        if tune_wl
             cb_tune_step_host!(cb, ncells_color, L, nc, R)
         end
     end
