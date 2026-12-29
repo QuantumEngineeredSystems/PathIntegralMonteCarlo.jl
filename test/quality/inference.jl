@@ -4,8 +4,12 @@
 using PathIntegralMonteCarlo, JET, Test
 using PathIntegralMonteCarlo: Chains, HostLoop, observe!
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
+# CI splits this gate over jobs (Quality.yml): the shard `PIMC_SHARD` keeps every n-th workload,
+# and shard 1 also the checks of single features.
+include(joinpath(@__DIR__, "..", "helpers", "shard.jl"))
+selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if in_shard(i)]
 
-@testset "inference: $name" for (name, build) in pairs(WORKLOADS)
+@testset "inference: $name" for (name, build) in selected
     s, moves, measurements = build()
     @test_opt target_modules = (PathIntegralMonteCarlo,) build()
     @test_call target_modules = (PathIntegralMonteCarlo,) build()
@@ -77,7 +81,7 @@ include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
     end
 end
 
-@testset "inference: next_allocation" begin
+SHARD == 1 && @testset "inference: next_allocation" begin
     errs = [0.2, 0.5, 0.1]
     cnts = [2, 2, 2]
     tgts = [0.1, 0.4, 0.2]
@@ -89,7 +93,7 @@ end
     @test_call target_modules = (PathIntegralMonteCarlo,) next_allocation(errs, cnts, tgts)
 end
 
-@testset "inference: ScaledInteraction tempering" begin
+SHARD == 1 && @testset "inference: ScaledInteraction tempering" begin
     base = HarmonicInteraction(1.5)
     for action in (Primitive(), TakahashiImada())
         systems = [
@@ -110,7 +114,7 @@ end
     end
 end
 
-@testset "inference: adaptive tempering" begin
+SHARD == 1 && @testset "inference: adaptive tempering" begin
     rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β, L = 16.0, seed, initial_extent = 2.0)
     moves = canonical_moves(rung(1.0, Int128(1)))
     points = [0.6, 0.9, 1.5]
@@ -138,7 +142,7 @@ end
 end
 
 # The replicas of every workload that a batch takes, run by KernelEx on the CPU threads.
-@testset "inference, KernelEx of $name" for (name, build) in pairs(WORKLOADS)
+@testset "inference, KernelEx of $name" for (name, build) in selected
     s, moves, measurements = build()
     observables = Tuple(measurements)
     ex = KernelEx(HostLoop())
@@ -160,7 +164,7 @@ end
     end
 end
 
-@testset "inference, TemperingBatch" begin
+SHARD == 1 && @testset "inference, TemperingBatch" begin
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
     moves = canonical_moves(s)
     betas = [0.8, 1.2]
@@ -179,7 +183,7 @@ end
     @test_call target_modules = (PathIntegralMonteCarlo,) round_trips(tb)
 end
 
-@testset "inference: MultiTryDisplace" begin
+SHARD == 1 && @testset "inference: MultiTryDisplace" begin
     for cache_pairs in (false, true)
         s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0, cache_pairs)
         moves = (MultiTryDisplace(1.0; trials = 4), Reshape(4), Permute(4))
@@ -203,7 +207,7 @@ end
     end
 end
 
-@testset "inference: EventChainDisplace" begin
+SHARD == 1 && @testset "inference: EventChainDisplace" begin
     for cache_pairs in (false, true)
         s = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, seed = 1, cache_pairs)
         moves = (EventChainDisplace(2.0), Reshape(2), Permute(2))
