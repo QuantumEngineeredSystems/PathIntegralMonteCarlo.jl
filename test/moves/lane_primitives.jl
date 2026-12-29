@@ -1,5 +1,5 @@
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: Solo, lane_sum, once, share, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
+using PathIntegralMonteCarlo: Solo, lane_sum, lane_logsumexp, lane_logsumexp!, once, share, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
 
 # The order of `lane_sum` written out from its definition (docs/architecture/decisions/0136-lane-primitives.md):
 # term t of T goes to partial sum mod1(t, V), V the power of two that holds T terms, at most 64,
@@ -53,6 +53,36 @@ end
         done[] += 1
     end === nothing
     @test done[] == 1
+
+    # lane_logsumexp! and lane_logsumexp match ordered_sum of shifted exponentials bit for bit
+    lterm(t) = -0.13 * ((t * 17) % 23) + sinpi(0.19t) * 2.0
+    for n in (0, 1, 2, 3, 4, 5, 8, 9, 17, 63, 64, 65, 100, 256, 257)
+        vals = [lterm(t) for t in 1:n]
+        buf = copy(vals)
+        if n == 0
+            @test lane_logsumexp(ctx, buf, 0) === -Inf
+            @test lane_logsumexp!(ctx, buf, 0) === (-Inf, 0.0)
+        else
+            expected_max = maximum(vals)
+            expected_exp = [exp(v - expected_max) for v in vals]
+            expected_tot = ordered_sum(expected_exp)
+            @test lane_logsumexp(ctx, buf, n) === expected_max + log(expected_tot)
+            @test buf == vals
+            @test lane_logsumexp!(ctx, buf, n) === (expected_max, expected_tot)
+            @test buf == expected_exp
+        end
+    end
+    all_neg_inf = fill(-Inf, 9)
+    @test lane_logsumexp(ctx, all_neg_inf, 9) === -Inf
+    @test lane_logsumexp!(ctx, all_neg_inf, 9) === (-Inf, 0.0)
+    @test all(==(0.0), all_neg_inf)
+    mixed = [-Inf, -3.5, -Inf, -1.25, -4.0]
+    mixed_copy = copy(mixed)
+    m_max = -1.25
+    m_exp = [exp(v - m_max) for v in mixed]
+    @test lane_logsumexp(ctx, mixed_copy, 5) === m_max + log(ordered_sum(m_exp))
+    @test lane_logsumexp!(ctx, mixed_copy, 5) === (m_max, ordered_sum(m_exp))
+    @test mixed_copy == m_exp
 end
 
 # The log acceptance of a window of `Reshape` is the change of the interaction between the

@@ -3,7 +3,7 @@
 # 1-thread-per-chain `KernelEx` across cached/uncached pairs and dense/pruned+CellList
 # interactions (hard core, TakahashiImada and the exact energy are in warp_per_chain_hard_core.jl).
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants, in_workgroup, lane_sum, once, share
+using PathIntegralMonteCarlo: CellPath, ChainFirst, ChainLast, HostLoop, check_invariants, in_workgroup, lane_logsumexp, lane_logsumexp!, lane_sum, once, query_paths, reset_query_paths!, share, worm_state
 
 @testset "lanes_per_chain argument validation" begin
     for bad in (0, -1, 3, 5, 12, 128)
@@ -161,5 +161,177 @@ lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((Float64(t) + 0.1) / (t % 7 + 1.5
         end
         expected = ordered_sum([t * 0.25 + 7 for t in 1:6]) + 0.5 * ordered_sum([lane_term(t) + 1.75 for t in 1:40]) + 20.0
         @test value === expected
+    end
+end
+
+@testset "lane_logsumexp in a workgroup: exact parity with host order" begin
+    ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
+    lval(t) = -0.25 * ((t * 11) % 19) - ldexp(Float64((t * 7) % 13), -3)
+    for n in (1, 2, 3, 5, 8, 9, 17, 64, 65, 100, 257)
+        vals = [lval(t) for t in 1:n]
+        expected_max = maximum(vals)
+        expected_exp = [exp(v - expected_max) for v in vals]
+        expected_lse = expected_max + log(ordered_sum(expected_exp))
+        # Evaluate at 2 lanes as the device reference, verify exact ordered_sum reduction on the
+        # device's own exp values, then require bit-identical results across 2, 4, 8 and 16 lanes.
+        ref_buf = adapt(ex.backend, copy(vals))
+        ref_lse = in_workgroup(ctx -> lane_logsumexp(ctx, ref_buf, n), ex; lanes = 2)
+        @test Array(ref_buf) == vals
+        @test isapprox(ref_lse, expected_lse; rtol = 1.0e-15)
+        ref_tot = in_workgroup(ctx -> last(lane_logsumexp!(ctx, ref_buf, n)), ex; lanes = 2)
+        ref_exp = Array(ref_buf)
+        @test ref_tot === ordered_sum(ref_exp)
+        @test isapprox(ref_exp, expected_exp; rtol = 1.0e-15)
+        for lanes in (4, 8, 16)
+            buf = adapt(ex.backend, copy(vals))
+            @test in_workgroup(ctx -> lane_logsumexp(ctx, buf, n), ex; lanes) === ref_lse
+            @test Array(buf) == vals
+            tot = in_workgroup(ctx -> last(lane_logsumexp!(ctx, buf, n)), ex; lanes)
+            @test tot === ref_tot
+            @test Array(buf) == ref_exp
+        end
+    end
+    for lanes in (2, 8)
+        neg = adapt(ex.backend, fill(-Inf, 10))
+        @test in_workgroup(ctx -> lane_logsumexp(ctx, neg, 10), ex; lanes) === -Inf
+        @test in_workgroup(ctx -> first(lane_logsumexp!(ctx, neg, 10)), ex; lanes) === -Inf
+        @test all(==(0.0), Array(neg))
+    end
+end
+
+# Permute and Swap run through the same lane primitives on host and workgroup (1, 4 and 8 lanes):
+# every chain takes the exact same configurations bit for bit across scan and CellList partner
+# paths, cached/uncached pairs (both m * n <= 64 item sums and m * n > 64 link sums), and bead terms.
+# Sharing the `(Permute, Swap, Reshape)` tuple lets Sector.Z (Permute) and Sector.G (Swap) reuse
+# the same compiled kernel per system type without executing non-lane moves.
+@testset "Permute and Swap: host, 1, 4 and 8 lanes take the same chain" begin
+    host_ex = KernelEx(HostLoop(); layout = ChainLast())
+    lane_moves(m; cutoff = 6.0) = (Permute(max(m, 2); weight = 6, cutoff), Swap(m; weight = 6, cutoff), Reshape(max(m, 2)))
+    function bead_term_system(seed)
+        r_tab = collect(range(0.1, 3.0; length = 24))
+        U = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-2.0 .* r_tab)); rmax = 2.5)
+        return System(NoPotential(), U; N = 6, M = 6, β = 0.5, cell = Box(Periodic(7.2); dim = 3), seed, cache_pairs = true)
+    end
+
+    permute_cases = (
+        (
+            "Permute scan, cached (m * n <= 64)",
+            () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 91, initial_extent = 2.0, cache_pairs = true),
+            s -> lane_moves(4),
+            CellPath.Scan,
+        ),
+        (
+            "Permute scan, cached (m * n > 64)",
+            () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 24, M = 10, β = 1.0, cell = Box(Periodic(20.0); dim = 2), seed = 92, initial_extent = 2.0, cache_pairs = true),
+            s -> lane_moves(4),
+            CellPath.Scan,
+        ),
+        (
+            "Permute CellList partner cutoff, uncached",
+            () -> System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 20, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 93, cache_pairs = false, cell_path = CellPath.Cells),
+            s -> lane_moves(4; cutoff = 3.0),
+            CellPath.Cells,
+        ),
+        (
+            "Permute scan partner cutoff, uncached",
+            () -> System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 20, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 93, cache_pairs = false, cell_path = CellPath.Scan),
+            s -> lane_moves(4; cutoff = 3.0),
+            CellPath.Scan,
+        ),
+        (
+            "Permute bead terms",
+            () -> bead_term_system(94),
+            s -> lane_moves(3),
+            CellPath.Scan,
+        ),
+    )
+    for (label, build, moves_of, expected_path) in permute_cases
+        @testset "$label" begin
+            s_h = build()
+            r_h = Replicas(s_h, moves_of(s_h); count = 4, executor = host_ex)
+            measure!(r_h, (); steps = 200, executor = host_ex)
+            for lanes in (1, 4, 8)
+                ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = lanes)
+                s_w = build()
+                r_w = Replicas(s_w, moves_of(s_w); count = 4, executor = ex)
+                measure!(r_w, (); steps = 200, executor = ex)
+                for c in 1:4
+                    @test positions(r_h[c]) == positions(r_w[c])
+                    @test permutation(r_h[c]) == permutation(r_w[c])
+                end
+                if expected_path == CellPath.Cells
+                    @test query_paths(r_w[1]).partner.cells > 0
+                else
+                    @test query_paths(r_w[1]).partner.scan > 0
+                end
+                @test check_invariants(r_w)
+            end
+        end
+    end
+
+    # Open a worm on the host once, then run pure (Permute, Swap, Reshape) chains in Sector.G on host and 1/4/8 lanes.
+    function open_worm_system(build)
+        s = build()
+        thermalise!(s, (Displace(0.4), Reshape(min(4, nslices(s) - 1))); steps = 100)
+        to_sector!(s, (OpenClose(min(4, nslices(s) - 1); sector_weight = 1.0),), Sector.G)
+        reset_query_paths!(s)
+        return s
+    end
+
+    swap_cases = (
+        (
+            "Swap scan, cached",
+            open_worm_system(() -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 95, initial_extent = 2.0, cache_pairs = true)),
+            s -> lane_moves(4),
+            CellPath.Scan,
+        ),
+        (
+            "Swap single link (m = 1), uncached",
+            open_worm_system(() -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 96, initial_extent = 2.0, cache_pairs = false)),
+            s -> lane_moves(1),
+            CellPath.Scan,
+        ),
+        (
+            "Swap CellList partner cutoff, uncached",
+            open_worm_system(() -> System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 20, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 97, cache_pairs = false, cell_path = CellPath.Cells)),
+            s -> lane_moves(4; cutoff = 3.0),
+            CellPath.Cells,
+        ),
+        (
+            "Swap scan partner cutoff, uncached",
+            open_worm_system(() -> System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 20, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 97, cache_pairs = false, cell_path = CellPath.Scan)),
+            s -> lane_moves(4; cutoff = 3.0),
+            CellPath.Scan,
+        ),
+        (
+            "Swap bead terms",
+            open_worm_system(() -> bead_term_system(98)),
+            s -> lane_moves(3),
+            CellPath.Scan,
+        ),
+    )
+    for (label, s0, moves_of, expected_path) in swap_cases
+        @testset "$label" begin
+            s_h = deepcopy(s0)
+            r_h = Replicas(s_h, moves_of(s_h); count = 4, executor = host_ex)
+            measure!(r_h, (); steps = 200, executor = host_ex)
+            for lanes in (1, 4, 8)
+                ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = lanes)
+                s_w = deepcopy(s0)
+                r_w = Replicas(s_w, moves_of(s_w); count = 4, executor = ex)
+                measure!(r_w, (); steps = 200, executor = ex)
+                for c in 1:4
+                    @test positions(r_h[c]) == positions(r_w[c])
+                    @test permutation(r_h[c]) == permutation(r_w[c])
+                    @test worm_state(r_h[c]) == worm_state(r_w[c])
+                end
+                if expected_path == CellPath.Cells
+                    @test query_paths(r_w[1]).partner.cells > 0
+                else
+                    @test query_paths(r_w[1]).partner.scan > 0
+                end
+                @test check_invariants(r_w)
+            end
+        end
     end
 end

@@ -8,8 +8,8 @@
 
 The execution context of a move: how its single-lane sections run. [`Solo`](@ref) is the host,
 the workgroup of the KernelAbstractions extension has a leading lane. The primitives are
-[`once`](@ref), [`share`](@ref) and [`lane_sum`](@ref), and [`in_workgroup`](@ref) runs a function
-in a workgroup.
+[`once`](@ref), [`share`](@ref), [`lane_sum`](@ref), [`lane_logsumexp`](@ref) and
+[`lane_logsumexp!`](@ref), and [`in_workgroup`](@ref) runs a function in a workgroup.
 """
 abstract type Lanes end
 
@@ -93,6 +93,75 @@ a barrier. The host inlines it on its `lane_partials`.
         end
     end
     return halve_partials!(q, m)
+end
+
+# Shared implementation of `lane_logsumexp!` and `lane_logsumexp` on the host (`Solo`): finds the
+# maximum `maxw` of `lw[1:n]`, accumulates `exp(lw[i] - maxw)` into `ctx.partials` in the exact
+# order of `lane_sum` (overwriting `lw[i]` when `write_exp` holds), and returns `(maxw, total)`.
+@inline function lane_logsumexp_impl!(
+        ctx::Solo, lw::AbstractVector{Float64}, n::Int, write_exp::Bool,
+    )
+    n < 1 && return -Inf, 0.0
+    checkbounds(lw, 1:n)
+    maxw = -Inf
+    # bounds: checkbounds above
+    @inbounds for i in 1:n
+        v = lw[i]
+        maxw = ifelse(v > maxw, v, maxw)
+    end
+    if maxw == -Inf
+        if write_exp
+            # bounds: checkbounds above
+            @inbounds for i in 1:n
+                lw[i] = 0.0
+            end
+        end
+        return -Inf, 0.0
+    end
+    q = ctx.partials
+    m = min(n, MAX_PARTIALS)
+    checkbounds(q, 1:m)
+    # bounds: checkbounds above on lw and q; v ∈ 1:m
+    @inbounds begin
+        for i in 1:m
+            ew = exp(lw[i] - maxw)
+            write_exp && (lw[i] = ew)
+            q[i] = ew
+        end
+        for i in (m + 1):n
+            v = ((i - 1) & (m - 1)) + 1
+            ew = exp(lw[i] - maxw)
+            write_exp && (lw[i] = ew)
+            q[v] += ew
+        end
+    end
+    return maxw, halve_partials!(q, m)
+end
+
+"""
+    lane_logsumexp!(ctx::Lanes, lw::AbstractVector{Float64}, n::Int) -> Tuple{Float64, Float64}
+
+Stable log-sum-exp normalisation of `lw[1:n]` across the lanes of `ctx`: finds `maxw = maximum(lw[1:n])`,
+replaces each `lw[i]` (`i ∈ 1:n`) in place with `exp(lw[i] - maxw)` (or `0.0` when `maxw == -Inf`),
+and sums those weights in the fixed reduction order of [`lane_sum`](@ref) so that every execution
+context and lane count produces the same bits. Returns `(maxw, total)` on the leading lane (so that
+`ln Σ exp(lw[i]) = maxw + log(total)`) and `(-Inf, 0.0)` on the other lanes; for `n < 1` or all
+`-Inf` entries returns `(-Inf, 0.0)`. Every lane must call it with the same `n`.
+"""
+@inline lane_logsumexp!(ctx::Lanes, lw::AbstractVector{Float64}, n::Int) =
+    lane_logsumexp_impl!(ctx, lw, n, true)
+
+"""
+    lane_logsumexp(ctx::Lanes, lw::AbstractVector{Float64}, n::Int) -> Float64
+
+Stable `ln Σ_{i=1}^n exp(lw[i])` across the lanes of `ctx`, without modifying `lw`: computes
+`maxw = maximum(lw[1:n])`, sums `exp(lw[i] - maxw)` in the fixed reduction order of
+[`lane_sum`](@ref), and returns `maxw + log(total)` on the leading lane (`-Inf` on the other lanes,
+for `n < 1`, or when all entries are `-Inf`). Every lane must call it with the same `n`.
+"""
+@inline function lane_logsumexp(ctx::Lanes, lw::AbstractVector{Float64}, n::Int)
+    maxw, total = lane_logsumexp_impl!(ctx, lw, n, false)
+    return maxw == -Inf ? -Inf : maxw + log(total)
 end
 
 """
