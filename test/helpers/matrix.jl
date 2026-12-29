@@ -831,12 +831,9 @@ const CHECKERBOARDS = ("CheckerboardEx (HostLoop)", "CheckerboardEx (HostLoop, P
 const KERNEL_CPU = ("KernelEx (CPU, 1 lane)", "KernelEx (CPU, 4 lanes)")
 const DECLARED_EXECUTORS = (
     (cell = ("*", "*", "*", NOT_PRIMITIVE, "*", "event chain"), message = "requires Primitive() action", why = debt(324, "item 6: EventChainDisplace for every action")),
-    (cell = (CHECKERBOARDS, "*", "*", "*", "GrandCanonical", "*"), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
-    (cell = (CHECKERBOARDS, "*", "*", NOT_PRIMITIVE, "*", "*"), message = "requires the Primitive action", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it every action")),
-    (cell = (CHECKERBOARDS, "*", "*", "*", "*", ("multi-try", "event chain")), message = "accepts only Displace, Reshape and Permute", why = debt(353, "MultiTryDisplace and EventChainDisplace on a cell region")),
-    (cell = (CHECKERBOARDS, "*", "*", "*", "*", "worm"), message = "accepts only Displace, Reshape and Permute", why = debt(322, "steps 9 to 11: the worm on the checkerboard")),
+    (cell = (CHECKERBOARDS, "*", "*", "*", "*", ("multi-try", "event chain")), message = "accepts only Displace, Reshape, Permute, OpenClose, AdvanceRecede and Swap", why = debt(353, "MultiTryDisplace and EventChainDisplace on a cell region")),
     (cell = ("CheckerboardEx (HostLoop)", "*", "*", "*", "*", "canonical"), message = "Permute move exactly when", why = physical("the executor without permute sweeps runs no Permute")),
-    (cell = ("CheckerboardEx (HostLoop, Permute)", "*", "*", "*", "*", "checkerboard"), message = "Permute move exactly when", why = physical("the executor with permute sweeps runs the Permute that the tuple holds")),
+    (cell = ("CheckerboardEx (HostLoop, Permute)", "*", "*", "*", "*", ("checkerboard", "worm")), message = "Permute move exactly when", why = physical("the executor with permute sweeps runs the Permute that the tuple holds")),
     (cell = (CHECKERBOARDS, ("LiebLinigerInteraction", "HarmonicInteraction"), "*", "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
     (cell = (KERNEL_CPU, "*", "*", "*", "*", "event chain"), skip = true, message = "", why = debt(365, "the first call of EventChainDisplace compiles for minutes on the KernelAbstractions CPU backend")),
 )
@@ -1012,7 +1009,6 @@ const GRAND_CANONICAL_ESTIMATORS = (
 # The cells (executor, observable) that are refused or not compared, as in `DECLARED_MOVES`; a row with `skip` is not run.
 const DECLARED_OBSERVABLE_EXECUTORS = (
     (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis is three-dimensional and the systems of the executor axis are two-dimensional; its host path is that of the other regions")),
-    (cell = (CHECKERBOARDS, GRAND_CANONICAL_ESTIMATORS), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
 )
 
 # An observable of the user's own, a method of the public `observe!` that pushes the sum of the squared coordinates of
@@ -1038,7 +1034,12 @@ const EXECUTOR_OBSERVABLES = (map(on_executors, OBSERVABLES)..., (name = "UserOb
 # The moves of an executor on a system of the observable axis, with the moves that the system or the executor requires.
 # The worm opens one link, so that the estimators that read the ends of a worm one link apart (the regions) sample it.
 function observable_executor_moves(exname, key)
-    key[4] == "GrandCanonical" && return (Displace(0.5), OpenClose(1; sector_weight = 0.8))
+    if key[4] == "GrandCanonical"
+        exname in CHECKERBOARDS || return (Displace(0.5), OpenClose(1; sector_weight = 0.8))
+        return exname == "CheckerboardEx (HostLoop, Permute)" ?
+            (Displace(0.5), Reshape(2), Permute(2), OpenClose(1; sector_weight = 0.8, weight = 3.0)) :
+            (Displace(0.5), Reshape(2), OpenClose(1; sector_weight = 0.8, weight = 2.0))
+    end
     exname in CHECKERBOARDS || return (Displace(0.5),)
     return exname == "CheckerboardEx (HostLoop, Permute)" ? (Displace(0.5), Reshape(2), Permute(2)) : (Displace(0.5), Reshape(2))
 end
@@ -1188,9 +1189,7 @@ const RUNLEVEL = (
 const RUNLEVEL_SYSTEMS = EXECUTOR_SYSTEMS[[1, 2, 3, 5]]
 
 const DECLARED_RUNLEVEL = (
-    (cell = ("*", "CheckerboardEx (HostLoop)", "*", "*", "*", "GrandCanonical"), message = "requires the Canonical ensemble", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it the grand canonical ensemble")),
-    (cell = ("*", "CheckerboardEx (HostLoop)", "*", "*", NOT_PRIMITIVE, "*"), message = "requires the Primitive action", why = debt(322, "steps 9 to 11: the checkerboard on the generic moves gives it every action")),
-    (cell = ("*", "CheckerboardEx (HostLoop)", "LiebLinigerInteraction", "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
+    (cell = ("*", "CheckerboardEx (HostLoop)", ("LiebLinigerInteraction", "HarmonicInteraction"), "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
 )
 
 function runlevel_cell(driver, ex, key)

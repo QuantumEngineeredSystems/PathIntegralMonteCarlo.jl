@@ -11,7 +11,7 @@ using PathIntegralMonteCarlo: HostLoop, check_invariants
     host_ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
     ka_ex = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1)
     U_c = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
-    make() = System(NoPotential(), U_c; N = 12, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 101, cache_pairs = false)
+    make() = System(NoPotential(), U_c; N = 12, M = 6, β = 0.5, L = 16.0, dim = 2, seed = 101, cache_pairs = false)
     s_h, s_k = make(), make()
     r_h = Replicas(s_h, (Displace(0.4), Reshape(2)); count = 2, executor = host_ex)
     r_k = Replicas(s_k, (Displace(0.4), Reshape(2)); count = 2, executor = ka_ex)

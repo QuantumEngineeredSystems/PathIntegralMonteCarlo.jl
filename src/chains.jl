@@ -224,6 +224,12 @@ function Chains(r::Replicas, observables::Tuple, executor::KernelEx)
 end
 
 # The tuned size and the statistics of the move `src` in `dst`.
+copy_moves!(::Tuple{}, ::Tuple{}) = nothing
+function copy_moves!(dst::Tuple, src::Tuple)
+    copy_move!(first(dst), first(src))
+    return copy_moves!(Base.tail(dst), Base.tail(src))
+end
+
 function copy_move!(dst::Displace, src::Displace)
     dst.step[] = src.step[]
     copyto!(dst.stats.counts, src.stats.counts)
@@ -253,12 +259,6 @@ function copy_move!(dst::OpenClose, src::OpenClose)
 end
 copy_move!(dst::AdvanceRecede, src::AdvanceRecede) = (copyto!(dst.stats.counts, src.stats.counts); dst)
 copy_move!(dst::Swap, src::Swap) = (copyto!(dst.stats.counts, src.stats.counts); dst)
-
-copy_moves!(::Tuple{}, ::Tuple{}) = nothing
-function copy_moves!(dst::Tuple, src::Tuple)
-    copy_move!(first(dst), first(src))
-    return copy_moves!(Base.tail(dst), Base.tail(src))
-end
 
 is_batchable_move(m) =
     m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa Permute ||
