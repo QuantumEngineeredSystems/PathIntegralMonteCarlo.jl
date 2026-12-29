@@ -63,7 +63,7 @@ struct BetaOffset{A}
     β::Float64
     acc::A
 end
-PathIntegralMonteCarlo.observe!(o::BetaOffset, s::System) = (push!(o.acc, o.β - s.β); nothing)
+PathIntegralMonteCarlo.observe!(o::BetaOffset, s::System) = (push!(o.acc, o.β - nslices(s) * timestep(s)); nothing)
 PathIntegralMonteCarlo.estimate(o::BetaOffset) = estimate(o.acc)
 PathIntegralMonteCarlo.sample_count(o::BetaOffset) = length(o.acc)
 struct NoObservation end

@@ -350,6 +350,23 @@ let
     o_ec = (ThermodynamicEnergy(s_ec),)
     thermalise!(r_ec; steps = 10, executor = ex_gc)
     measure!(r_ec, o_ec; steps = 10, every = 2, executor = ex_gc)
+
+    # CheckerboardEx worldline fallback paths: wide worldlines under Primitive, and fourth-order
+    # MultiTryDisplace and EventChainDisplace (wl_mode == 0).
+    s_wide = System(NoPotential(), U_soft; N = 3, M = 8, β = 4.0, L = 5.5, dim = 2, seed = 13)
+    for wl in (Displace(0.5), MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
+        r_wide = Replicas(s_wide, (wl, Reshape(2)); count = 2, executor = ex_gc)
+        thermalise!(r_wide; steps = 6, executor = ex_gc)
+        measure!(r_wide, (ThermodynamicEnergy(s_wide),); steps = 6, every = 2, executor = ex_gc)
+    end
+    for act in (TakahashiImada(), Chin())
+        s4_wl = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, L = 10.5, dim = 2, action = act, seed = 13)
+        for wl in (MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
+            r4_wl = Replicas(s4_wl, (wl, Reshape(2)); count = 2, executor = ex_gc)
+            thermalise!(r4_wl; steps = 6, executor = ex_gc)
+            measure!(r4_wl, (ThermodynamicEnergy(s4_wl),); steps = 6, every = 2, executor = ex_gc)
+        end
+    end
 end
 # Observables of the user's own on the batch executors: one measured on the host from a copy per chain, one declaring
 # `kernel_observable`, next to one of the package measured on the host.
@@ -382,23 +399,38 @@ end
 let
     r_tab = collect(range(0.4, 3.0; length = 20))
     U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
-    for sc in (
-            System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); dim = 1, N = 2, M = 4, β = 1.0, L = 16.0, seed = 16, initial_extent = 1.5),
-            System(OpticalLattice(2.0, lattice_angles(1)), InverseSquareInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, seed = 17),
-            System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 2, M = 4, β = 1.0, L = 6.0, seed = 18),
-            System(HarmonicTrap(1.0), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 16.0, seed = 19, initial_extent = 1.5),
-            System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 20),
-            System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = 21),
+    for (V, U_spec, dim, L, seed, ext) in (
+            (HarmonicTrap(1.0), LiebLinigerInteraction(2.0), 1, 16.0, 16, 1.5),
+            (OpticalLattice(2.0, lattice_angles(1)), InverseSquareInteraction(1.0), 2, 8.0, 17, 0.0),
+            (StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(), 2, 6.0, 18, 0.0),
+            (HarmonicTrap(1.0), U_tab, 3, 16.0, 19, 1.5),
+            (NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 6.0, 20, 0.0),
+            (NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), 3, 6.0, 21, 0.0),
         )
+        U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, L)
+        sc = ext > 0 ?
+            System(V, U_prep; dim, N = 2, M = 4, β = 1.0, L, seed, initial_extent = ext) :
+            System(V, U_prep; dim, N = 2, M = 4, β = 1.0, L, seed)
         thermalise!(sc, (EventChainDisplace(1.0), Reshape(2)); steps = 40)
+        PathIntegralMonteCarlo.pair_event_distance(U_prep, sc, 1, 2, 1, 1.0, 1.0, UInt64(1), 1.0)
+        PathIntegralMonteCarlo.external_event_distance(V, sc, 1, 1, 1.0, 1.0, UInt64(1))
+        PathIntegralMonteCarlo.force_event_distance(sc, 1, 1, 1.0, 1.0, UInt64(1))
+        PathIntegralMonteCarlo.force_thinning_step(sc, 1, 2, 1, 1.0, 0.0, 0.5)
+        PathIntegralMonteCarlo.force_thinning_rate(sc, 1, 2, 1, 1.0, 0.0)
     end
-    for sc in (
-            System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 2, M = 4, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 22, initial_extent = 1.5),
-            System(HarmonicTrap(1.0), U_tab; dim = 3, N = 2, M = 4, β = 1.0, L = 16.0, action = Chin(; α = 0.4), seed = 23, initial_extent = 1.5),
-            System(OpticalLattice(2.0, lattice_angles(1)), ContactInteraction(1.0; rmax = 1.5, ngrid = 12); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, action = Chin(; α = 0.0), seed = 24),
-            System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, action = TakahashiImada(), seed = 25),
+    for (V, U_spec, dim, L, action, seed, ext) in (
+            (HarmonicTrap(1.0), HarmonicInteraction(0.5), 2, 16.0, TakahashiImada(), 22, 1.5),
+            (HarmonicTrap(1.0), U_tab, 3, 16.0, Chin(; α = 0.4), 23, 1.5),
+            (OpticalLattice(2.0, lattice_angles(1)), ContactInteraction(1.0; rmax = 1.5, ngrid = 12), 2, 8.0, Chin(; α = 0.0), 24, 0.0),
+            (NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 6.0, TakahashiImada(), 25, 0.0),
         )
+        U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, L)
+        sc = ext > 0 ?
+            System(V, U_prep; dim, N = 2, M = 4, β = 1.0, L, action, seed, initial_extent = ext) :
+            System(V, U_prep; dim, N = 2, M = 4, β = 1.0, L, action, seed)
         thermalise!(sc, (EventChainDisplace(1.0), Reshape(2)); steps = 20)
+        PathIntegralMonteCarlo.pair_event_distance(U_prep, sc, 1, 2, 1, 1.0, 1.0, UInt64(1), 1.0)
+        PathIntegralMonteCarlo.external_event_distance(V, sc, 1, 1, 1.0, 1.0, UInt64(1))
         PathIntegralMonteCarlo.force_event_distance(sc, 1, 1, 1.0, 1.0, UInt64(1))
         PathIntegralMonteCarlo.force_thinning_step(sc, 1, 2, 1, 1.0, 0.0, 0.5)
         PathIntegralMonteCarlo.force_thinning_rate(sc, 1, 2, 1, 1.0, 0.0)

@@ -1003,7 +1003,7 @@ const GRAND_CANONICAL_ESTIMATORS = (
 
 # The cells (executor, observable) that are refused or not compared, as in `DECLARED_MOVES`; a row with `skip` is not run.
 const DECLARED_OBSERVABLE_EXECUTORS = (
-    (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis is three-dimensional and the systems of the executor axis are two-dimensional; its host path is that of the other regions")),
+    (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis requires a three-dimensional worm system, whereas the worm system of OBSERVABLE_EXECUTOR_SYSTEMS is two-dimensional and the three-dimensional system has no OpenClose move; its executor path is the host-copy path shared with RegionDensityMatrix (shells)")),
 )
 
 # An observable of the user's own, a method of the public `observe!` that pushes the sum of the squared coordinates of
@@ -1110,8 +1110,6 @@ function run_observable_executor(exname, key, names; compare = true)
     for (n, o, h) in zip(names, obs, host[1])
         @test sample_count(o) == sample_count(h)
         a, b = estimate_values(o), estimate_values(h)
-        # one sample per call leaves each part of a ratio estimate without a complete block: the counts alone are compared
-        a isa AbstractString && startswith(a, "the jackknife needs two complete blocks") && b isa Vector && continue
         # the regions read the open worms of the chains, each with the sector weight of its own replica
         opened > 0 && startswith(n, "RegionDensityMatrix") && @test a isa Vector && any(!iszero, a)
         same = same_values(a, b)
@@ -1187,14 +1185,15 @@ const DECLARED_RUNLEVEL = (
     (cell = ("*", "CheckerboardEx (HostLoop)", ("LiebLinigerInteraction", "HarmonicInteraction"), "*", "*", "*"), message = "requires a finite-range interaction", why = physical("the decomposition into cells needs an interaction that vanishes beyond a cutoff")),
 )
 
-function runlevel_cell(driver, ex, key)
+function runlevel_cell(driver, exname, key)
+    ex = by_name(EXECUTORS, exname).make()
     I, A, E = by_name(INTERACTIONS, key[1]), by_name(ACTIONS, key[3]), by_name(ENSEMBLES, key[4])
     sa = system(I, A, E, key[2]; N = 4, seed = 1)
     β2 = 1.3 * I.β
     # the second system holds the configuration setup of the first at another β
     sb = system(I, A, E, key[2]; N = 4, seed = 2, β = β2)
-    cb_moves = ex isa CheckerboardEx && ex.permute_sweeps == 0
-    is_cb = ex isa CheckerboardEx
+    is_cb = exname in CHECKERBOARDS
+    cb_moves = exname == "CheckerboardEx (HostLoop)"
     if driver == "Tempering"
         moves = E.name == "GrandCanonical" ? worm_moves(sa) : (cb_moves ? (Displace(0.5), Reshape(3)) : canonical_moves(sa))
         t = Tempering([sa, sb], moves)
@@ -1241,7 +1240,7 @@ function test_runlevel_cells(; drivers = map(d -> d.name, RUNLEVEL))
     for d in RUNLEVEL, exname in d.executors, key in RUNLEVEL_SYSTEMS
         d.name in drivers || continue
         cell = (d.name, exname, key...)
-        result = outcome(() -> runlevel_cell(d.name, by_name(EXECUTORS, exname).make(), key))
+        result = outcome(() -> runlevel_cell(d.name, exname, key))
         k = check_outcome(DECLARED_RUNLEVEL, cell, result)
         k === nothing || push!(used, k)
     end

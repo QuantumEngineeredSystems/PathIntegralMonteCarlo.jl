@@ -72,7 +72,7 @@ end
 Derivatives(s::System, set::Setting, V, U, key, prepared) = Derivatives(s, set, V, U, key, prepared, Dict{Flow, Float64}())
 
 # the interaction prepared at τ and L once, so that the tables of one τ are shared by every cell
-function weight(D::Derivatives; τ = timestep(D.s), scale = 1.0, scale_cell = false, about = Centre.Origin, μ = 0.0, sector_weight = NaN, largest_gap = nothing)
+function weight(D::Derivatives; τ = timestep(D.s), scale = 1.0, scale_cell = false, about = Centre.Origin, μ = D.set.grand ? chemical_potential(D.s) : 0.0, sector_weight = NaN, largest_gap = nothing)
     L = scale_cell ? scale * D.set.L : D.set.L
     Lkey = needs_box(D.U) ? Float64(L) : 0.0
     U = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L), D.prepared, (D.key, Float64(τ), Lkey))
@@ -94,7 +94,7 @@ end
 
 function (D::Derivatives)(flow::Flow)
     return get!(D.memo, flow) do
-        flow == TimeStep && return richardson(t -> weight(D; τ = t), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
+        flow == TimeStep && return richardson(t -> weight(D; τ = t, μ = 0.0), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
         flow == SecondTimeStep && return -nslices(D.s) * richardson(t -> energy_at(D, t), timestep(D.s), DERIVATIVE_STEP * timestep(D.s))
         flow == Scaling && return richardson(x -> weight(D; scale = x), 1.0, SCALE_STEP)
         flow == CellScaling && return richardson(x -> weight(D; scale = x, scale_cell = true), 1.0, SCALE_STEP)
@@ -195,7 +195,7 @@ function centroid_reference(D, s)
         torus_log_propagator(view(positions(t), :, j, p), view(positions(t), :, j < M ? j + 1 : 1, j < M ? p : permutation(t)[p]), L, λ, τ′)
             for p in 1:nparticles(t), j in 1:M
     )
-    interaction(t, τ′) = weight(Derivatives(t, D.set, D.V, D.U, D.key, D.prepared); τ = τ′) - kinetic_log(t, τ′)
+    interaction(t, τ′) = weight(Derivatives(t, D.set, D.V, D.U, D.key, D.prepared); τ = τ′, μ = 0.0) - kinetic_log(t, τ′)
     moved = deepcopy(s)
     work = deepcopy(s)
     dτ = richardson(τ′ -> interaction(s, τ′), τ, DERIVATIVE_STEP * τ)

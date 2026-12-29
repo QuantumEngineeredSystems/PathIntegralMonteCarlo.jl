@@ -381,15 +381,22 @@ Base.rand(r::PhiloxStream) = uniform(r)
 Base.randn(r::PhiloxStream, ::Type{Float64}) = normal(r)
 Base.randn(r::PhiloxStream) = normal(r)
 
+# Throw-free uniform draw in a:b assuming a <= b (caller invariant).
 # Bitmask rejection on 64-bit draws: exact, division-free, and free of 128-bit integer
-# arithmetic (which SPIR-V backends forbid in kernels).
-@inline function Base.rand(r::PhiloxStream, range::UnitRange{Int})
-    n = max(length(range), 0) % UInt64
-    n <= 1 && return first(range)
-    mask = (~UInt64(0)) >> leading_zeros(n - 1)
+# arithmetic (which SPIR-V backends forbid in kernels) and free of throw/GC allocations.
+@inline function rand_range(r::PhiloxStream, a::Int, b::Int)
+    span = reinterpret(UInt64, b) - reinterpret(UInt64, a)
+    span == 0 && return a
+    mask = (~UInt64(0)) >> leading_zeros(span)
     while true
         x = rand(r, UInt64) & mask
-        x < n && return first(range) + (x % Int)
+        x <= span && return a + (x % Int)
     end
-    return
+    return a
+end
+@inline rand_range(r::AbstractRNG, a::Int, b::Int) = rand(r, a:b)
+
+@inline function Base.rand(r::PhiloxStream, range::UnitRange{Int})
+    isempty(range) && throw(ArgumentError("cannot sample from an empty range"))
+    return rand_range(r, first(range), last(range))
 end

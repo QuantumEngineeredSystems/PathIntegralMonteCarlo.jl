@@ -70,6 +70,7 @@ struct Separation{A <: AbstractVector{Float64}, B <: AbstractVector{Float64}} <:
     z::Float64
 end
 Base.@propagate_inbounds function Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, L::Float64)
+    @boundscheck (axes(a) == axes(b) || throw(DimensionMismatch("the two vectors must share their axes")))
     n = length(a)
     x = n >= 1 ? min_image(a[1] - b[1], L) : 0.0
     y = n >= 2 ? min_image(a[2] - b[2], L) : 0.0
@@ -95,7 +96,7 @@ end
     n >= 2 && (rr += Δ.y^2)
     n >= 3 && (rr += Δ.z^2)
     for d in 4:n
-        # bounds: d ∈ 4:length(Δ.a), and Δ.b has the length of Δ.a
+        # bounds: d ∈ 4:length(Δ.a), and Separation enforces axes(Δ.a) == axes(Δ.b)
         rr += @inbounds Δ[d]^2
     end
     return rr
@@ -441,7 +442,7 @@ Link geometry `(rr[k], rr′[k], dd[k])` for `a → a′` against `r[:, j, near[
 over `k in 1:n` (`dim ∈ 1:3`, `j < M`). Specialised on `dim` and `exact` with independent SoA
 writes so LLVM vectorises across `k` with zero floating-point reassociation.
 """
-function indexed_slice_pair_link_geometry!(
+Base.@propagate_inbounds function indexed_slice_pair_link_geometry!(
         rr::AbstractVector{Float64}, rr′::AbstractVector{Float64}, dd::AbstractVector{Float64},
         near::AbstractVector{Int}, a::AbstractVector{Float64}, a′::AbstractVector{Float64},
         r::AbstractArray{Float64, 3}, j::Int, L::Float64, n::Int, dim::Int, exact::Bool,
@@ -453,14 +454,17 @@ function indexed_slice_pair_link_geometry!(
     checkbounds(a, 1:dim)
     checkbounds(a′, 1:dim)
     checkbounds(r, 1:dim, j:(j + 1), :)
+    @boundscheck for k in 1:n
+        checkbounds(r, 1:dim, j:(j + 1), near[k])
+    end
     invL = inv(L)
     halfL = L / 2
     j′ = j + 1
     if dim == 3
         ax, ay, az = @inbounds a[1], a[2], a[3] # bounds: checked above
-        a′x, a′y, a′z = @inbounds a′[1], a′[2], a′[3]
+        a′x, a′y, a′z = @inbounds a′[1], a′[2], a′[3] # bounds: checked above
         if exact
-            @inbounds @simd for k in 1:n # bounds: checked above; near[1:n] ⊆ 1:N
+            @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
                 rx = min_image_inv(ax - r[1, j, q], L, invL)
                 ry = min_image_inv(ay - r[2, j, q], L, invL)
@@ -476,7 +480,7 @@ function indexed_slice_pair_link_geometry!(
                 dd[k] = (Δx * Δx + Δy * Δy) + Δz * Δz
             end
         else
-            @inbounds @simd for k in 1:n # bounds: checked above; near[1:n] ⊆ 1:N
+            @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
                 rx = min_image_inv(ax - r[1, j, q], L, invL)
                 ry = min_image_inv(ay - r[2, j, q], L, invL)
@@ -497,9 +501,9 @@ function indexed_slice_pair_link_geometry!(
         end
     elseif dim == 2
         ax, ay = @inbounds a[1], a[2] # bounds: checked above
-        a′x, a′y = @inbounds a′[1], a′[2]
+        a′x, a′y = @inbounds a′[1], a′[2] # bounds: checked above
         if exact
-            @inbounds @simd for k in 1:n # bounds: checked above; near[1:n] ⊆ 1:N
+            @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
                 rx = min_image_inv(ax - r[1, j, q], L, invL)
                 ry = min_image_inv(ay - r[2, j, q], L, invL)
@@ -512,7 +516,7 @@ function indexed_slice_pair_link_geometry!(
                 dd[k] = Δx * Δx + Δy * Δy
             end
         else
-            @inbounds @simd for k in 1:n # bounds: checked above; near[1:n] ⊆ 1:N
+            @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
                 rx = min_image_inv(ax - r[1, j, q], L, invL)
                 ry = min_image_inv(ay - r[2, j, q], L, invL)
@@ -529,9 +533,9 @@ function indexed_slice_pair_link_geometry!(
         end
     else
         ax = @inbounds a[1] # bounds: checked above
-        a′x = @inbounds a′[1]
+        a′x = @inbounds a′[1] # bounds: checked above
         if exact
-            @inbounds @simd for k in 1:n # bounds: checked above; near[1:n] ⊆ 1:N
+            @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
                 rx = min_image_inv(ax - r[1, j, q], L, invL)
                 r′x = min_image_inv(a′x - r[1, j′, q], L, invL)
@@ -541,7 +545,7 @@ function indexed_slice_pair_link_geometry!(
                 dd[k] = Δx * Δx
             end
         else
-            @inbounds @simd for k in 1:n # bounds: checked above; near[1:n] ⊆ 1:N
+            @inbounds @simd for k in 1:n # bounds: all arrays and near[1:n] checked above (or caller @inbounds)
                 q = near[k]
                 rx = min_image_inv(ax - r[1, j, q], L, invL)
                 r′x = min_image_inv(a′x - r[1, j′, q], L, invL)

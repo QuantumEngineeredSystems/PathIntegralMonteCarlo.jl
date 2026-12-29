@@ -13,6 +13,7 @@ include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
         ("Displace", canonical(), s -> (Displace(1.0),)),
         ("Reshape", canonical(), s -> (Reshape(2),)),
         ("Permute", canonical(), s -> (Permute(2),)),
+        ("Wind", bulk(), s -> (Wind(),)),
         ("EventChainDisplace", bulk(), s -> (EventChainDisplace(1.0),)),
     )
     @test agrees_with_host(make_system, moves; lanes_per_chain = 4)

@@ -43,6 +43,61 @@ function mark_all!(s::System)
     return nothing
 end
 
+"""List every present particle 1:N in `s.work.near`, for callers on a pruned system."""
+function mark_all_present!(s::System)
+    N = nparticles(s)
+    near = s.work.near
+    # bounds: near has capacity(s) + 1 >= N entries by the System shape invariant
+    @inbounds for q in 1:N
+        near[q] = q
+    end
+    s.work.nnear[] = N
+    return nothing
+end
+
+"""Ensure particle `p` appears in the ascending list `s.work.near[1:nnear[]]`."""
+@inline function include_near!(s::System, p::Int)
+    near = s.work.near
+    n = s.work.nnear[]
+    # bounds: near has capacity(s) + 1 entries, 0 <= n <= nparticles(s), 1 <= p <= nparticles(s)
+    @inbounds begin
+        i = 1
+        while i <= n && near[i] < p
+            i += 1
+        end
+        i <= n && near[i] == p && return nothing
+        for k in n:-1:i
+            near[k + 1] = near[k]
+        end
+        near[i] = p
+        s.work.nnear[] = n + 1
+    end
+    return nothing
+end
+
+"""
+Ensure `prev[r]` is in `s.work.near` for every `r` already listed with `prev[r] != r`.
+Used for open-worm windows crossing slice M, where link M of `prev[r]` ends at `(r, 1)`.
+"""
+function include_near_predecessors!(s::System)
+    near = s.work.near
+    n0 = s.work.nnear[]
+    # bounds: near[1:n0] ⊆ 1:N <= capacity(s); s.work.cycle has capacity(s) entries
+    nadd = 0
+    @inbounds for k in 1:n0
+        r = near[k]
+        pr = s.prev[r]
+        if pr != r
+            nadd += 1
+            s.work.cycle[nadd] = pr
+        end
+    end
+    @inbounds for k in 1:nadd
+        include_near!(s, s.work.cycle[k])
+    end
+    return nothing
+end
+
 """
 List in `s.work.near`, in ascending order, the particles that may interact with a window of
 beads that lies within distance `R` of `centre`, old and new positions included. Every pair
@@ -57,20 +112,25 @@ nonzero terms of a scan over all particles, and are bit-identical to it.
         return nothing
     end
     k = query_window(s, centre, R + interaction_range(s.interaction) * (1 + 1.0e-9), QueryKind.Near)
-    k > 0 && return mark_within_cells!(s, centre, R, k)
-    jc = centre_slice(s)
-    rr_buf = s.work.pair_rr
-    # bounds: rr_buf has length capacity(s) >= N, centre has s.dim entries, s.r is dim × M × capacity(s)
-    @inbounds slice_squared_distances!(rr_buf, centre, s.r, jc, s.L, N, s.dim)
-    n = 0
-    # bounds: q ∈ 1:N, rr_buf filled over 1:N, and n ≤ q, System shape invariant
-    @inbounds for q in 1:N
-        gap = sqrt(rr_buf[q]) - R - s.radius[q]
-        beyond_range(s, gap) && continue
-        n += 1
-        s.work.near[n] = q
+    if k > 0
+        mark_within_cells!(s, centre, R, k)
+    else
+        jc = centre_slice(s)
+        rr_buf = s.work.pair_rr
+        # bounds: rr_buf has length capacity(s) >= N, centre has s.dim entries, s.r is dim × M × capacity(s)
+        @inbounds slice_squared_distances!(rr_buf, centre, s.r, jc, s.L, N, s.dim)
+        n = 0
+        # bounds: q ∈ 1:N, rr_buf filled over 1:N, and n ≤ q, System shape invariant
+        @inbounds for q in 1:N
+            gap = sqrt(rr_buf[q]) - R - s.radius[q]
+            beyond_range(s, gap) && continue
+            n += 1
+            s.work.near[n] = q
+        end
+        s.work.nnear[] = n
     end
-    s.work.nnear[] = n
+    ph = worm_head_predecessor(s)
+    ph != 0 && include_near!(s, ph)
     return nothing
 end
 
@@ -176,8 +236,7 @@ end
     mean_cost < N || return 0
     cost_cells + 4 * (mean_cost - cost_cells) < N && return k
     occ = cl.occupancy
-    # bounds: point has s.dim entries from caller invariant
-    slots = @inbounds fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
+    slots = fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
         acc + @inbounds(occ[idx]) # bounds: idx ∈ 1:ncells^dim from fold_neighbor_cells
     end
     return cost_cells + slot_cost * slots < N ? k : 0
@@ -392,13 +451,14 @@ Base.@propagate_inbounds @inline function fold_neighbor_cells(
 end
 
 function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, k::Int)
+    checkbounds(centre, 1:s.dim)
     slots, L, threshold, arrays = cell_slots(s.cells), s.L, range_threshold(s), cell_arrays(s)
     invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
-    # bounds: centre has s.dim entries and s.work.near has capacity(s) >= n entries
+    # bounds: centre checked above; s.work.near has capacity(s) + 1 >= n + 1 entries by System shape invariant
     n = @inbounds fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
         visit_cell!(arrays, idx, dmin2, centre, R, threshold, pad, slots, L, invL, acc, valD)
     end
-    n > 1 && @inbounds sort_labels!(s.work.near, n)
+    n > 1 && @inbounds sort_labels!(s.work.near, n) # bounds: n <= N < length(s.work.near)
     s.work.nnear[] = n
     return nothing
 end
@@ -692,15 +752,33 @@ otherwise when `pruned(s) && isfinite(rmax)`, and all pairs when unpruned or inf
         jc = centre_slice(s)
         near = s.work.near
         rmax_pad = rmax * (1 + 1.0e-9)
+        ph = worm_head_predecessor(s)
         if cells_active(s)
             # bounds: p ∈ 1:n ≤ capacity, near[1:ncand] ⊆ 1:n under System shape invariant
             @inbounds for p in 1:(n - 1)
+                if p == ph
+                    for q in (p + 1):n
+                        acc = f(acc, p, q)
+                        acc == -Inf && return -Inf
+                    end
+                    continue
+                end
                 centre = view(s.r, :, jc, p)
                 rp = s.radius[p]
                 R_pad = rmax_pad + rp
                 k = query_window(s, centre, R_pad, QueryKind.Pairs)
                 if k > 0
                     ncand = collect_pairs_within_cells!(s, p, rmax, k)
+                    if ph > p
+                        found = false
+                        for i in 1:ncand
+                            near[i] == ph && (found = true; break)
+                        end
+                        if !found
+                            ncand += 1
+                            near[ncand] = ph
+                        end
+                    end
                     ncand > 1 && sort_labels!(near, ncand)
                     for i in 1:ncand
                         acc = f(acc, p, near[i])
@@ -708,7 +786,7 @@ otherwise when `pruned(s) && isfinite(rmax)`, and all pairs when unpruned or inf
                     end
                 else
                     for q in (p + 1):n
-                        torus_distance(s, centre, view(s.r, :, jc, q)) <= R_pad + s.radius[q] || continue
+                        q == ph || torus_distance(s, centre, view(s.r, :, jc, q)) <= R_pad + s.radius[q] || continue
                         acc = f(acc, p, q)
                         acc == -Inf && return -Inf
                     end
@@ -717,10 +795,17 @@ otherwise when `pruned(s) && isfinite(rmax)`, and all pairs when unpruned or inf
         else
             # bounds: p, q ∈ 1:n ≤ capacity under System shape invariant
             @inbounds for p in 1:(n - 1)
+                if p == ph
+                    for q in (p + 1):n
+                        acc = f(acc, p, q)
+                        acc == -Inf && return -Inf
+                    end
+                    continue
+                end
                 centre = view(s.r, :, jc, p)
                 R_pad = rmax_pad + s.radius[p]
                 for q in (p + 1):n
-                    torus_distance(s, centre, view(s.r, :, jc, q)) <= R_pad + s.radius[q] || continue
+                    q == ph || torus_distance(s, centre, view(s.r, :, jc, q)) <= R_pad + s.radius[q] || continue
                     acc = f(acc, p, q)
                     acc == -Inf && return -Inf
                 end
@@ -747,8 +832,15 @@ worldlines may interact, using the cell list when ready and `apart` pruning othe
     if cells_active(s)
         jc = centre_slice(s)
         near = s.work.near
+        ph = worm_head_predecessor(s)
         # bounds: p ∈ 1:n ≤ capacity and near[1:nnear[]] ⊆ 1:n under the System shape invariant
         @inbounds for p in 1:(n - 1)
+            if p == ph
+                for q in (p + 1):n
+                    acc = f(acc, p, q)
+                end
+                continue
+            end
             mark_within!(s, view(s.r, :, jc, p), s.radius[p])
             for k in 1:s.work.nnear[]
                 q = near[k]

@@ -161,8 +161,8 @@ end
     check_thermalise(s, moves::Tuple)
 
 The boundary checks of [`thermalise!`](@ref), without a step: `moves` must be non-empty, hold at most one
-[`OpenClose`](@ref), be defined for `s` (for example [`EventChainDisplace`](@ref) needs the
-primitive action), act in the current sector, and change N when the ensemble is
+[`OpenClose`](@ref), be defined for `s` (for example [`EventChainDisplace`](@ref) needs a
+supported potential and interaction), act in the current sector, and change N when the ensemble is
 [`GrandCanonical`](@ref). Throws an `ArgumentError` otherwise and returns the cumulative weights of the
 moves. The checks read the facts of `s` (`SystemFacts`), so only the first line is compiled for each type
 of system, and a table of the combinations that the package refuses can be read without compiling a sweep.
@@ -401,8 +401,7 @@ assumes: `measure!` validates `moves` and `observables` against `s` (the moves, 
 and that every move is tuned) and gives the cell list room (`fit_cells!`, which allocates when the grid
 grows; the loop places the worldlines again when a step spills one, without growing the arrays). Call this only with arguments that `measure!` accepts (`every ≥ 1` among them: `every = 0`
 is a `DivideError`) and after the fit;
-otherwise the result is undefined (for example [`EventChainDisplace`](@ref) under a fourth-order action samples
-a wrong distribution). It throws an `ArgumentError` only for `moves` that are empty or hold more than one
+otherwise the result is undefined (for example an unsupported interaction or an untuned move). It throws an `ArgumentError` only for `moves` that are empty or hold more than one
 [`OpenClose`](@ref). Returns `nothing`.
 """
 measure_sweeps!(s::System, moves::Tuple, observables::Tuple, steps::Int, every::Int) =

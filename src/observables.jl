@@ -286,21 +286,24 @@ observe!(e::CentroidVirialEnergy, s::System) = (push!(e.acc, centroid_virial_ene
 # ∂(τ·bead_potential)/∂τ at bead j of particle p: V for the primitive action, from the cache,
 # and V + (τ²λ/4)|∇V|² for Takahashi-Imada, from one evaluation of V and ∇V. With coupled
 # forces the bead holds V alone and `force_energy` adds the squared forces of the slices.
-Base.@propagate_inbounds energy_potential(::Primitive, s::System, j::Int, p::Int) = s.pot[j, p]
-function energy_potential(::TakahashiImada, s::System, j::Int, p::Int)
+Base.@propagate_inbounds energy_potential(::Primitive, s::System, j::Int, p::Int, _) = s.pot[j, p]
+function energy_potential(::TakahashiImada, s::System, j::Int, p::Int, grad)
     coupled_forces(s) && return s.pot[j, p]
-    v = potential_and_gradient!(s.work.gradient, s.potential, view(s.r, :, j, p))
-    return v + interaction_self_energy(s.interaction) + s.τ^2 * s.λ / 4 * sum_abs2(s.work.gradient)
+    v = potential_and_gradient!(grad, s.potential, view(s.r, :, j, p))
+    return v + interaction_self_energy(s.interaction) + s.τ^2 * s.λ / 4 * sum_abs2(grad)
 end
 
 # ∂(τ U_j)/∂τ for Chin (docs/derivations.md §23): c V + 3 d τ²λ|∇V|² with the weights of slice j.
 # With coupled forces the bead holds c V alone and `force_energy` adds the squared forces.
-function energy_potential(a::Chin, s::System, j::Int, p::Int)
+function energy_potential(a::Chin, s::System, j::Int, p::Int, grad)
     coupled_forces(s) && return s.pot[j, p]
     c, d = slice_weights(a, j)
-    v = potential_and_gradient!(s.work.gradient, s.potential, view(s.r, :, j, p))
-    return c * (v + interaction_self_energy(s.interaction)) + 3d * s.τ^2 * s.λ * sum_abs2(s.work.gradient)
+    v = potential_and_gradient!(grad, s.potential, view(s.r, :, j, p))
+    return c * (v + interaction_self_energy(s.interaction)) + 3d * s.τ^2 * s.λ * sum_abs2(grad)
 end
+
+Base.@propagate_inbounds energy_potential(a::AbstractAction, s::System, j::Int, p::Int) =
+    energy_potential(a, s, j, p, s.work.gradient)
 
 # The bead term of the virial estimator (docs/derivations.md §9 and §17): V + x·∇V/2 for the
 # primitive action, and V + (τ²λ/4)|g|² + x·g/2 + (τ²λ/12) x·Hg for Takahashi-Imada, with
