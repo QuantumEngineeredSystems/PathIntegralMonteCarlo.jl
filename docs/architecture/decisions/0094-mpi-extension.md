@@ -38,6 +38,8 @@ pooling order is identical, `estimate`, `distribution`, `replica_error`, and `sa
 match `SerialEx()` and `ThreadedEx()` to the bit on every rank, for any rank count (including
 `nprocs > count` and `nprocs < count`).
 
+(The swap protocol below is replaced by ADR 0150: blocks of rungs per rank, the swap evaluated by configuration and drawn from the keyed Philox stream of the pair, so the chain is the `SerialEx` chain for any number of ranks.)
+
 **Coupled multi-node NRPT (`Tempering` on `MPIEx`) uses pairwise `MPI.Sendrecv!`.** With
 `MPI.Comm_size(comm) == length(t)`, rank `r` owns replica `idx = r + 1` and runs `swap_every`
 local Monte Carlo steps on `t.systems[idx]`. On each DEO swap round (parity alternating

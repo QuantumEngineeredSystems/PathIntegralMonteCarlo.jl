@@ -3654,6 +3654,21 @@ Substituting ln π_k(X) into Δ gives:
   whenever τ_a = τ_b and U_a = U_b (and otherwise refreshes symmetrically over p < q), and the
   pruning bounds swap in place whenever both replicas prune (since they depend only on r and L).
 
+**Evaluation by configuration.** Δ groups into one term per configuration,
+
+    Δ = R_{a→b}(X_a) + R_{b→a}(X_b),    R_{k→l}(X_k) = ln π_l(X_k) - ln π_k(X_k),
+
+and each term needs the caches of the replica that holds the configuration and only the
+parameters of the other (its β, τ, V, U, μ, action, and the sector weight w_l and largest gap
+m̄_l of its `OpenClose`): `log_weight_ratio(s_k, moves_k, s_l, moves_l)`. Every executor evaluates
+Δ as this sum, lower rung first (`log_weight_difference`), so a pair whose two replicas sit on
+different MPI ranks is decided from the same two numbers, each computed on the rank that holds
+its configuration. A ladder of `ScaledInteraction(U, α_k)` rungs at one τ reads
+u_l(X_k) = (α_l / α_k) u_k(X_k) from the cached pair sum of X_k when both scales are positive.
+The uniform of the Metropolis test of pair (i, i + 1) is block n_i of the Philox stream i under
+a key from the ladder seed, with n_i the attempts the pair has drawn so far; the draw does not
+depend on the order in which pairs, rounds or ranks are visited (ADR 0150).
+
 **Interaction-strength and generalised parameter ladders (Zhao & Todo, arXiv:2602.05500).**
 Strong repulsive interactions suppress particle exchanges and winding-number fluctuations,
 slowing single-chain sampling even when β and μ are fixed. Following Zhao & Todo (Phys. Rev. E

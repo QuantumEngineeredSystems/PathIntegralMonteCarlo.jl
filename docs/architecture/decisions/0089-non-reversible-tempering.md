@@ -26,6 +26,8 @@ stored particle capacity. Parameter ladders (varying μ, β, potential parameter
 interaction couplings) stay runtime data inside one concrete `S`, matching the design rule
 that problem data stays data.
 
+(The dedicated `Xoshiro` below is replaced by ADR 0150: the decision of each pair is drawn from a Philox stream keyed by the ladder seed and the pair.)
+
 **Deterministic even-odd swaps with a dedicated generator.** `Tempering` holds its own
 `Xoshiro` generator (seeded deterministically from the replica seeds by SplitMix64 mixing, or
 from an explicit `seed` keyword) and a parity flag `even::Bool`. Each `swap_every` local

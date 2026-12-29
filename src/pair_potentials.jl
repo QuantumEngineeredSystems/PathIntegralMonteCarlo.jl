@@ -17,6 +17,10 @@ Isotropic pair potential V(r) of two particles at separation r, from which
 - optionally `pair_potential_second_derivative(V, r::Float64) -> Float64` together with
   `has_hessian(V) = true`: the second radial derivative V″(r) = d²V/dr², which enables
   [`VirialEnergy`](@ref) and [`CentroidVirialEnergy`](@ref) under [`TakahashiImada`](@ref).
+- [`PathIntegralMonteCarlo.parameter_hash`](@ref)`(x, h)` identifies the pair potential in a state file; the generic method
+  hashes the fields of the type, so a type whose fields hold values computed from its arguments (a table, a fit)
+  stores the `parameter_hash` of those arguments at construction and returns it: no floating-point result enters
+  a hash.
 
 `pair_potential` is called for radii above the core radius only, with one exception: in one
 dimension without a core it is also called at contact, r = 0, where a potential that
@@ -215,6 +219,7 @@ struct TabulatedPairPotential{V <: AbstractVector{Float64}} <: AbstractPairPoten
     rmax::Float64
     inv_dr::Float64
     core::Float64
+    source::UInt64   # `parameter_hash` of the table r, u and core it was fitted to
 end
 
 function not_a_knot_spline(r::Vector{Float64}, u::Vector{Float64})
@@ -318,7 +323,8 @@ function TabulatedPairPotential(r::AbstractVector{<:Real}, u::AbstractVector{<:R
         end
     end
     inv_dr = uniform ? inv(dr) : 0.0
-    return TabulatedPairPotential(rf, a, b, c, d, rmin, rmax, inv_dr, core_f)
+    source = parameter_hash((rf, uf, core_f), name_hash("TabulatedPairPotential", UInt64(0)))
+    return TabulatedPairPotential(rf, a, b, c, d, rmin, rmax, inv_dr, core_f, source)
 end
 
 @inline function spline_interval(V::TabulatedPairPotential, r::Float64)
@@ -754,15 +760,16 @@ struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}} <: AbstractIntera
     # ∂v/∂τ on the same grid
     derivative::A
     virial_jump::Float64 # `virial_boundary_jump` of the table, computed once with it
-    function PairPotentialPropagator(dim::Int, grid::PairTableGrid, rmax::Float64, action::A, derivative::A, virial_jump::Float64) where {A <: AbstractArray{Float64, 3}}
-        return new{A}(dim, grid, rmax, action, derivative, virial_jump)
+    source::UInt64       # `parameter_hash` of the interaction, dim, τ and λ the table was computed from
+    function PairPotentialPropagator(dim::Int, grid::PairTableGrid, rmax::Float64, action::A, derivative::A, virial_jump::Float64, source::UInt64) where {A <: AbstractArray{Float64, 3}}
+        return new{A}(dim, grid, rmax, action, derivative, virial_jump, source)
     end
-    function PairPotentialPropagator(dim::Int, τ::Float64, λ::Float64, a::Float64, Δr::Float64, rmax::Float64, action::Array{Float64, 3}, derivative::Array{Float64, 3})
+    function PairPotentialPropagator(source::UInt64, dim::Int, τ::Float64, λ::Float64, a::Float64, Δr::Float64, rmax::Float64, action::Array{Float64, 3}, derivative::Array{Float64, 3})
         n = size(action, 2)
         n >= 4 && size(action, 3) == n && size(derivative) == size(action) && size(action, 1) >= (dim == 1 ? 2 : 4) ||
             throw(ArgumentError("the tables must be equal in size, square in the radii, with at least 4 radii and enough angles"))
         grid = PairTableGrid(τ, λ, a, Δr, rmax)
-        return new{Array{Float64, 3}}(dim, grid, rmax, action, derivative, pair_table_jump(grid, rmax, action))
+        return new{Array{Float64, 3}}(dim, grid, rmax, action, derivative, pair_table_jump(grid, rmax, action), source)
     end
 end
 
@@ -842,7 +849,7 @@ function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64,
     if U.cutoff == CutoffMode.ShiftedForce
         taper_pair_action!(action, derivative, a, Δr, U.rmax)
     end
-    return PairPotentialPropagator(dim, τ, λ, a, Δr, U.rmax, action, derivative)
+    return PairPotentialPropagator(parameter_hash((U, dim, τ, λ), UInt64(0)), dim, τ, λ, a, Δr, U.rmax, action, derivative)
 end
 
 # ---------------------------------------------------------------------------------------

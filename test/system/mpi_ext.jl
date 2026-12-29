@@ -1,13 +1,12 @@
 # MPIEx weak-dependency extension (PIMCMPIExt): missing-extension and uninitialised-MPI
-# boundary checks, bit-identical Replicas across 4 MPI ranks on canonical and worm workloads,
-# and coupled 4-rank non-reversible parallel tempering against exact finite-M references.
+# boundary checks, and Replicas and coupled non-reversible parallel tempering bit-identical to
+# SerialEx across 4, 2 and 1 MPI ranks, with every rung on every rank after a call and checkpoints written and
+# resumed across MPIEx and SerialEx.
 using PathIntegralMonteCarlo, MPI, Test
 
 const WORKER_SCRIPT = raw"""
 using PathIntegralMonteCarlo, MPI, Test
-using PathIntegralMonteCarlo: check_invariants, swap_rounds, swap_attempts, pool!
-include(joinpath(ARGS[1], "test", "helpers", "references.jl"))
-include(joinpath(ARGS[1], "test", "helpers", "calibration.jl"))
+using PathIntegralMonteCarlo: swap_rounds, swap_attempts, swap_uniform, pool!, check_invariants
 include(joinpath(ARGS[1], "workloads", "workloads.jl"))
 
 # Each rank is a fresh process, so it checks the boundary before MPI.Init. The test worker cannot:
@@ -30,9 +29,6 @@ comm = MPI.COMM_WORLD
 rank = MPI.Comm_rank(comm)
 nprocs = MPI.Comm_size(comm)
 @assert nprocs == 4
-# Every rank checks the gathered observables with `agrees`, so only rank 0 records
-# pulls to avoid four identical entries per test set in `test_recorded_pulls`.
-rank != 0 && delete!(ENV, "PIMC_TEST_PULLS")
 
 function read_out(f, o)
     hasmethod(f, Tuple{typeof(o)}) || return nothing
@@ -94,103 +90,120 @@ end
         @test isequal(mpi_threaded, serial)
     end
 
-    # Under Chin the pair interaction enters the total force, so the swap weight of each rank
-    # evaluates the forces of the configuration it received from its partner. Four beads, a
-    # stiff pair and frequent swaps make the force term large enough that forces read from a
-    # stale cache of the received configuration fail the energies and the swap rates.
-    @testset "Tempering 4-temperature harmonic-trap ladder, $name" for (name, action, exact_energy) in (
-            ("Primitive", Primitive(), (β, M, dim; κ) -> exact_energy_2(β, M, dim; κ, bosons = true)),
-            ("Chin", Chin(; α = 0.3), (β, M, dim; κ) -> chin_energy_2(β, M, dim, 0.3; κ, bosons = true)),
+    # Tempering under MPIEx is the SerialEx chain for any number of ranks (ADR 0150): one launch of four ranks runs
+    # the ladders on the whole communicator, on two communicators of two ranks (blocks of two rungs, a pair inside a
+    # block and one across) and on four of one rank, and compares every rank with SerialEx. The physics of the swap is
+    # owned by the SerialEx tests against exact finite-M ladders (system/tempering.jl); this file asserts only that the
+    # exchange path ran (an accepted swap at every pair) and bit identity. The ladders cover what an exchange across
+    # ranks carries, on two system types: grand-canonical Chin rungs with worms in a β ladder (every cache rebuilt, the
+    # total forces re-evaluated) and in a μ ladder (the sector weight of the partner, open worms, potentials, pair
+    # actions and total forces moved), a μ ladder of a contact gas (bounds and cell list moved), and a canonical Chin
+    # β ladder built from a rung constructor whose points `thermalise!` adapts (#375). The worm ladders are measured
+    # without `thermalise!`, so that their `OpenClose` keeps the sector weight it is built with and nothing has to settle.
+    chin_rung(β, μ, seed) = System(
+        HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, L = 16.0, dim = 2, action = Chin(; α = 0.3),
+        ensemble = GrandCanonical(μ; capacity = 10), seed,
+    )
+    chin_canonical(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, L = 16.0, dim = 2, action = Chin(; α = 0.3), seed)
+    contact = ContactInteraction(2.0; rmax = 3.0, ngrid = 32)
+    contact_rung(μ, seed) = System(HarmonicTrap(1.0), contact; N = 4, M = 10, β = 1.0, L = 16.0, ensemble = GrandCanonical(μ; capacity = 32), seed)
+    worm(s) = (Displace(0.5), Reshape(4), OpenClose(4; sector_weight = 1.0), AdvanceRecede(4), Swap(4))
+    ladder(ss) = Tempering(ss, [worm(s) for s in ss])
+    tempering_ladders = (
+        chin_beta = offset -> ladder([chin_rung(β, 1.0, 200 + i + offset) for (i, β) in enumerate([0.6, 0.9, 1.3, 1.8])]),
+        chin_mu = offset -> ladder([chin_rung(1.0, μ, 100 + i + offset) for (i, μ) in enumerate([0.6, 1.0, 1.4, 1.8])]),
+        contact_mu = offset -> ladder([contact_rung(μ, 300 + i + offset) for (i, μ) in enumerate([2.0, 2.5, 3.0, 3.5])]),
+        chin_adapted = offset -> Tempering(chin_canonical, canonical_moves(chin_canonical(1.0, 1)), [0.4, 0.6, 1.2, 1.8]; seed = 40 + offset),
+    )
+    adapt = (chin_beta = 0, chin_mu = 0, contact_mu = 0, chin_adapted = 2)
+    observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in eachindex(t)]
+
+    # Every rung on every rank: after a call each rank holds the whole ladder of SerialEx, its rungs' configurations,
+    # caches (`check_invariants`) and swap streams included.
+    rung_record(t) = (
+        positions = [positions(t[i]) for i in eachindex(t)], counts = [nparticles(t[i]) for i in eachindex(t)],
+        invariants = all(i -> check_invariants(t[i]), eachindex(t)), uniforms = [swap_uniform(t, i) for i in 1:(length(t) - 1)],
+    )
+
+    # Two measure! calls, the first on observables that already hold a chain of another run of the ladder (other seeds),
+    # so that the gather carries chains measured before the call and the second call goes on from the swap streams of
+    # the first.
+    function run_tempering(make, executor; adapt = 0)
+        t = make(0)
+        adapt > 0 && thermalise!(t; steps = 400, swap_every = 10, executor, adapt)
+        obs = observe(t)
+        other = make(10)
+        pre = observe(other)
+        measure!(other, pre; steps = 100, swap_every = 10, every = 10, executor = SerialEx())
+        foreach(pool!, obs, pre)
+        measure!(t, obs; steps = 1_000, swap_every = 10, every = 5, executor)
+        measure!(t, obs; steps = 500, swap_every = 10, every = 5, executor)
+        return (
+            estimates = [(estimate(o.E), estimate(o.N), sample_count(o.E), sample_count(o.N)) for o in obs],
+            rates = swap_rates(t), rejection = rejection_rates(t), attempts = swap_attempts(t), rounds = swap_rounds(t),
+            trips = replica_round_trips(t), round_trips = round_trips(t), points = adapt > 0 ? ladder_points(t) : Float64[],
+            rungs = rung_record(t),
         )
-        M, dim, κ = 4, 2, 2.0
-        βs = [1.0, 1.5, 2.2, 3.2]
-        systems = [
-            System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, action, seed = 200 + i, initial_extent = 2.0)
-                for (i, β) in enumerate(βs)
-        ]
-        moves = [canonical_moves(s) for s in systems]
-        t = Tempering(systems, moves)
-        ex = MPIEx(comm)
-        thermalise!(t; steps = 8_000, swap_every = 5, executor = ex)
-        obs = [(; E = ThermodynamicEnergy(s)) for s in systems]
-        measure!(t, obs; steps = 50_000, swap_every = 5, every = 10, executor = ex)
-
-        @test check_invariants(t[rank + 1])
-        for (i, β) in enumerate(βs)
-            exact = exact_energy(β, M, dim; κ)
-            @test agrees(estimate(obs[i].E), exact)
-        end
-        rates = swap_rates(t)
-        @test length(rates) == 3
-        @test all(>(0.1), rates)
-        @test round_trips(t) > 0
-        # All ranks hold identical swap_rates and round_trips
-        @test rates == MPI.bcast(rates, 0, comm)
-        @test round_trips(t) == MPI.bcast(round_trips(t), 0, comm)
-        # the ladder diagnostics of the shared statistics: 11 600 rounds, pairs (1,2) and (3,4) on even rounds, (2,3) on odd
-        rounds = 8_000 ÷ 5 + 50_000 ÷ 5
-        @test swap_rounds(t) == rounds
-        @test swap_attempts(t) == fill(rounds ÷ 2, 3)
-        r = rejection_rates(t)
-        @test all(x -> 0 < x < 1, r) && all(abs.(r .- (1 .- rates)) .< 0.05)
-        @test communication_barrier(t) ≈ sum(r)
-        @test sum(replica_round_trips(t)) == round_trips(t) && all(>=(0), replica_round_trips(t))
-        @test r == MPI.bcast(r, 0, comm)
-        @test replica_round_trips(t) == MPI.bcast(replica_round_trips(t), 0, comm)
-        @test round_trip_rate(t) == round_trips(t) / rounds
     end
 
-    # The gather of a tempering run serialises the accumulator of the user whole, which can hold several chains: the chains of
-    # 10, 20 and 30 samples that the observables hold before the call arrive with the samples of the run, whichever rank
-    # measured them.
-    @testset "Tempering gather carries the chains of an accumulator" begin
-        M, dim, κ = 4, 2, 2.0
-        βs = [1.0, 1.5, 2.2, 3.2]
-        make(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
-        systems = [make(β, 400 + i) for (i, β) in enumerate(βs)]
-        t = Tempering(systems, [canonical_moves(s) for s in systems])
-        ex = MPIEx(comm)
-        thermalise!(t; steps = 500, swap_every = 5, executor = ex)
-        obs = [(; E = ThermodynamicEnergy(s)) for s in systems]
-        for (i, β) in enumerate(βs), j in 1:3
-            other = make(β, 500 + 10i + j)
-            pre = (; E = ThermodynamicEnergy(other))
-            measure!(Replicas(other, canonical_moves(other); count = 1), pre; steps = 100j, every = 10, executor = SerialEx())
-            pool!(obs[i], pre)
-        end
-        measure!(t, obs; steps = 500, swap_every = 5, every = 10, executor = ex)
-        for i in eachindex(βs)
-            @test sample_count(obs[i].E) == 10 + 20 + 30 + 50
-            @test replica_error(obs[i].E) > 0
-        end
+    # A checkpoint written after a run under `write_ex` (by `run_checkpointed!`, from rank 0 under MPIEx) and resumed
+    # under `read_ex` continues the uninterrupted SerialEx chain. Under MPIEx the other ranks are given a path that does
+    # not exist: rank 0 reads the file and sends it. The checkpoint falls after an odd number of rounds.
+    function run_resumed(make, write_ex, read_ex, path, comm; adapt = 0)
+        a = make(0)
+        adapt > 0 && thermalise!(a; steps = 400, swap_every = 10, executor = write_ex, adapt)
+        obs_a = observe(a)
+        run_checkpointed!(path, a, obs_a; total_steps = 1_050, chunk_steps = 350, swap_every = 10, every = 5, executor = write_ex)
+        MPI.Barrier(comm)
+        source = read_ex isa MPIEx && MPI.Comm_rank(comm) > 0 ? path * ".absent" : path
+        b = make(0)
+        load_state!(source, b; executor = read_ex)
+        obs_b = observe(b)
+        load_state!(source, b, obs_b; executor = read_ex)
+        MPI.Barrier(comm)
+        measure!(b, obs_b; steps = 500, swap_every = 10, every = 5, executor = read_ex)
+        return (
+            estimates = [(estimate(o.E), estimate(o.N), sample_count(o.E), sample_count(o.N)) for o in obs_b],
+            rejection = rejection_rates(b), attempts = swap_attempts(b), rounds = swap_rounds(b), trips = replica_round_trips(b),
+            points = adapt > 0 ? ladder_points(b) : Float64[], rungs = rung_record(b),
+        )
     end
 
-    @testset "Tempering 4-point grand-canonical μ ladder" begin
-        β, M, dim, cap = 1.0, 8, 2, 14
-        μs = [0.2, 0.8, 1.4, 2.0]
-        systems = [
-            System(HarmonicTrap(1.0); N = 2, M, β, L = 16.0, dim, ensemble = GrandCanonical(μ; capacity = cap), seed = 100 + i)
-                for (i, μ) in enumerate(μs)
-        ]
-        moves = [worm_moves(s) for s in systems]
-        t = Tempering(systems, moves)
-        ex = MPIEx(comm)
-        thermalise!(t; steps = 10_000, swap_every = 50, executor = ex)
-        obs = [(; E = ThermodynamicEnergy(s), N = ParticleNumber(s)) for s in systems]
-        measure!(t, obs; steps = 60_000, swap_every = 50, every = 10, executor = ex)
-
-        @test check_invariants(t[rank + 1])
-        τ = β / M
-        z(k) = exp(dim * mode_lnz(periodic(k * M), τ, 1.0))
-        ε(k) = dim * k * mode_energy(periodic(k * M), τ, 1.0, k * M)
-        Z, E_canon = ideal_boson_ladder(z, ε, cap)
-        for (i, μ) in enumerate(μs)
-            exact = grand_canonical_moments(Z, E_canon, β, μ; V = 16.0^dim)
-            @test agrees(estimate(obs[i].E), exact.energy)
-            @test agrees(estimate(obs[i].N), exact.N)
+    @testset "Tempering bit-identical to SerialEx on $size rank(s)" for size in (4, 2, 1)
+        sub = MPI.Comm_split(comm, rank ÷ size, rank)
+        @test MPI.Comm_size(sub) == size
+        for (name, make) in pairs(tempering_ladders)
+            serial = run_tempering(make, SerialEx(); adapt = adapt[name])
+            mpi = run_tempering(make, MPIEx(sub); adapt = adapt[name])
+            @test isequal(mpi, serial)
+            @test all(>(0), serial.rates) && serial.rungs.invariants
         end
-        @test all(>(0.1), swap_rates(t))
-        @test round_trips(t) > 0
+        # hybrid: ThreadedEx inside each rank
+        size == 2 && @test isequal(run_tempering(tempering_ladders.chin_mu, MPIEx(sub; local_executor = ThreadedEx())), run_tempering(tempering_ladders.chin_mu, SerialEx()))
+        # checkpoints: written and resumed under MPIEx, and either side under SerialEx, against the SerialEx chain
+        if size > 1
+            for name in (:chin_mu, :chin_adapted)
+                make = tempering_ladders[name]
+                path = joinpath(ARGS[2], "ladder_$(name)_$(size)_$(rank ÷ size).bin")
+                serial = run_resumed(make, SerialEx(), SerialEx(), path * ".serial", sub; adapt = adapt[name])
+                for (write_ex, read_ex) in ((MPIEx(sub), MPIEx(sub)), (MPIEx(sub), SerialEx()), (SerialEx(), MPIEx(sub)))
+                    @test isequal(run_resumed(make, write_ex, read_ex, path, sub; adapt = adapt[name]), serial)
+                end
+            end
+        end
+        MPI.free(sub)
+    end
+
+    # A checkpointed run with a wall-time limit stops on every rank after the same chunk, however far apart the ranks
+    # started: the last rank starts after the first is already out of time.
+    @testset "Ranks of a checkpointed run stop together" begin
+        t = tempering_ladders.chin_mu(0)
+        obs = observe(t)
+        path = joinpath(ARGS[2], "stop.bin")
+        rank == nprocs - 1 && sleep(2.0)
+        done = run_checkpointed!(path, t, obs; total_steps = 1_000_000, chunk_steps = 20, swap_every = 10, every = 5, wall_seconds = 1.0, executor = MPIEx(comm))
+        @test 0 < done < 1_000_000
+        @test allequal(MPI.Allgather(done, comm))
     end
 end
 
@@ -216,10 +229,15 @@ end
 
 @testset "MPIEx 4-rank execution" begin
     repo_root = normpath(joinpath(@__DIR__, "..", ".."))
-    mktemp() do path, io
-        write(io, WORKER_SCRIPT)
-        close(io)
-        cmd = `$(MPI.mpiexec()) -n 4 $(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no $path $repo_root`
-        @test success(pipeline(cmd; stdout = stdout, stderr = stderr))
+    mktempdir() do dir
+        path = joinpath(dir, "worker.jl")
+        write(path, WORKER_SCRIPT)
+        cmd = `$(MPI.mpiexec()) -n 4 $(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no $path $repo_root $dir`
+        # an exception inside a call aborts every rank; a hang the code does not foresee fails the test at about
+        # twice the normal run time instead of holding the job
+        p = run(pipeline(cmd; stdout = stdout, stderr = stderr); wait = false)
+        timedwait(() -> !process_running(p), 300.0)
+        process_running(p) && kill(p)
+        @test success(p)
     end
 end
