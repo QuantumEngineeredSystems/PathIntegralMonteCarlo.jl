@@ -92,6 +92,13 @@ The single-system readers, `read_observables!` and `pool_state!` refuse a ladder
 multiples of `swap_every` as well as of `every`. Under `MPIEx` every rank holds the whole ladder after
 a call (ADR 0150), so rank 0 writes the checkpoint of the run and it is the `SerialEx` one.
 
+**The observer counter (version 7).** The system payload holds, after the worm, the block from which
+the observables of the next sample draw (ADR 0152); their key is a function of the seed, which the
+payload already checks. Every rung of a ladder has its own payload, so a resumed ladder draws for its
+observables what the uninterrupted one draws, on `SerialEx`, a `TemperingBatch` and every rank of
+`MPIEx`, whose rung transport is this payload. The counter is state, not weight: it does not enter
+`hamiltonian_hash`. Version 7 holds the ladder sections and the observer counter in one layout.
+
 **The Hamiltonian of a system payload (version 6).** The system payload ends with a 64-bit hash of
 the parameters that define the weight of a configuration: dim, M, β, τ, L, λ, the action, the
 potential, the interaction and the ensemble (`hamiltonian_hash`). Reading compares it with the hash of

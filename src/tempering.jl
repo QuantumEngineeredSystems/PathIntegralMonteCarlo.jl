@@ -310,10 +310,11 @@ function sweep_from!(
         observables::Tuple, every::Int, tune::Bool,
     )
     fit_cells!(s)
+    v = observing(s)
     for step in (offset + 1):(offset + chunk)
         select_and_step!(moves, cumulative, rand(s.rng), s, tune, Solo())
         refit_cells!(s)
-        step % every == 0 && observe_all!(observables, s, sector(s))
+        step % every == 0 && observe_all!(observables, v, sector(s))
     end
     return nothing
 end

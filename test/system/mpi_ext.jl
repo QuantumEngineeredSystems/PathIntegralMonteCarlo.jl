@@ -116,7 +116,8 @@ end
         chin_adapted = offset -> Tempering(chin_canonical, canonical_moves(chin_canonical(1.0, 1)), [0.4, 0.6, 1.2, 1.8]; seed = 40 + offset),
     )
     adapt = (chin_beta = 0, chin_mu = 0, contact_mu = 0, chin_adapted = 2)
-    observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in eachindex(t)]
+    # `SquaredCoordinates` (workloads) draws a uniform from its observer stream at every sample
+    observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i]), S = SquaredCoordinates()) for i in eachindex(t)]
 
     # Every rung on every rank: after a call each rank holds the whole ladder of SerialEx, its rungs' configurations,
     # caches (`check_invariants`) and swap streams included.
@@ -139,7 +140,7 @@ end
         measure!(t, obs; steps = 1_000, swap_every = 10, every = 5, executor)
         measure!(t, obs; steps = 500, swap_every = 10, every = 5, executor)
         return (
-            estimates = [(estimate(o.E), estimate(o.N), sample_count(o.E), sample_count(o.N)) for o in obs],
+            estimates = [(estimate(o.E), estimate(o.N), estimate(o.S), sample_count(o.E), sample_count(o.N)) for o in obs],
             rates = swap_rates(t), rejection = rejection_rates(t), attempts = swap_attempts(t), rounds = swap_rounds(t),
             trips = replica_round_trips(t), round_trips = round_trips(t), points = adapt > 0 ? ladder_points(t) : Float64[],
             rungs = rung_record(t),
@@ -163,7 +164,7 @@ end
         MPI.Barrier(comm)
         measure!(b, obs_b; steps = 500, swap_every = 10, every = 5, executor = read_ex)
         return (
-            estimates = [(estimate(o.E), estimate(o.N), sample_count(o.E), sample_count(o.N)) for o in obs_b],
+            estimates = [(estimate(o.E), estimate(o.N), estimate(o.S), sample_count(o.E), sample_count(o.N)) for o in obs_b],
             rejection = rejection_rates(b), attempts = swap_attempts(b), rounds = swap_rounds(b), trips = replica_round_trips(b),
             points = adapt > 0 ? ladder_points(b) : Float64[], rungs = rung_record(b),
         )

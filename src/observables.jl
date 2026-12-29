@@ -3,7 +3,12 @@
 
 Accumulate one sample of observable `o` from the current configuration of `s`.
 [`measure!`](@ref) calls it for every observable it is given. A user-defined observable is a
-type with a method of this function.
+type with a method of this function for every `System` (`s::System`); `measure!` refuses an
+observable without one with an `ArgumentError` on every executor.
+
+An observable that draws random numbers draws them from [`generator`](@ref)`(s)`, the generator it is handed:
+on every executor that is the observer stream of its chain and of its position in the tuple of
+observables, which leaves the chain as it is. It never draws from a generator it keeps itself.
 """
 function observe! end
 
@@ -2608,9 +2613,9 @@ the run time; at M = 64 it breaks even at the lowest shell |n| = 1 and wins abov
 `regrowths = 0` then saves the run time. The uniform mode does not depend on the ends, so
 with `nmax = 0` nothing is regrown, and `regrowths = 0` keeps the stored ends at every k. With
 regrowths the k = 0 row of `nmax > 0` equals that of `nmax = 0` up to the rounding of the
-normalised weights, 10⁻¹² relative. The draws take the generator of the system, so a chain
-that measures G(k ≠ 0, t) with `regrowths > 0`, on either set of momenta, differs in its
-random numbers from one that does not. Each sample costs one complex exponential per axis
+normalised weights, 10⁻¹² relative. The draws take the generator that `observe!` is handed,
+the observer stream of the chain and position, so measuring G(k ≠ 0, t) with `regrowths > 0`
+leaves the chain as it is. Each sample costs one complex exponential per axis
 and candidate, nmax products for the other harmonics, and per vector of the ball (shells) or
 the cube (grid) one product over the axes per candidate for the head and one for the tail.
 The grid sums over all (2nmax + 1)^d vectors of the cube: as many as the shells in one
@@ -3045,9 +3050,9 @@ the number of beads M, as the spread √(2λτ) of the candidates shrinks agains
 three bosons on a ring or torus of side 2.5 at β = 1 with ten bins, `regrowths = 4` divides
 the CPU time of n(r) at fixed error by 5 to 7 at M = 4, 4 to 6 at M = 16 and about 3 at
 M = 64, where gap-one samples are rare and the regrowth costs under 1 % of the run time.
-`regrowths = 0` is the histogram of the stored ends. The draws take the generator of the
-system, so a chain that measures n(r) with `regrowths > 0` differs, in its random numbers,
-from one that does not.
+`regrowths = 0` is the histogram of the stored ends. The draws take the generator that
+`observe!` is handed, the observer stream of the chain and position, so measuring n(r) with
+`regrowths > 0` leaves the chain as it is.
 
 Reading at the hole time τ instead of 0 biases n(r) against the continuum equal-time density
 matrix at order τ, at every order of the action, so under `TakahashiImada` this bias

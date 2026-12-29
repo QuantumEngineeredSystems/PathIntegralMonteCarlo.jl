@@ -45,7 +45,11 @@ whole-worldline `Displace` checkerboard passes, and optional checkerboard-parall
 
 Requires the [`Canonical`](@ref) ensemble in `Sector.Z`, the [`Primitive`](@ref) action,
 `1 <= dim <= 3`, and a finite-range interaction (or [`NoInteraction`](@ref)). Throws an
-`ArgumentError` if any precondition is violated.
+`ArgumentError` if any precondition is violated. Every observable runs: the energy, the centroid
+virial, the winding, the pair correlation and the density correlation over the cells of the
+checkerboard, the others through `observe!` on each replica, and one that does not declare
+[`kernel_observable`](@ref PathIntegralMonteCarlo.kernel_observable) on the host, which on a device
+backend copies the whole batch to the host at every sample time.
 
 The move tuple of every replica must hold exactly the moves the executor runs: a
 [`Displace`](@ref), a [`Reshape`](@ref), and a [`Permute`](@ref) exactly when
@@ -54,6 +58,17 @@ updates and is tuned during thermalisation. The executor does not yet read the l
 `Reshape`, the weights of the moves or the number of links of `Permute`: the bead update is
 the single-bead one, and the permutation window is `permute_slices`. Any other move, a missing
 move, or `Permute` against `permute_sweeps` is an `ArgumentError`.
+
+The moves count what the passes attempt and accept ([`attempts`](@ref), [`acceptance_rate`](@ref)),
+one proposal one attempt as on the other executors, and a proposal that leaves its cell is a rejected
+attempt. The bead pass counts in `Reshape`: one attempt per bead and sweep, the regrowth of a single
+bead (a window of two links). The worldline passes count in `Displace`: one attempt per rigid shift
+of a worldline that is a cycle of its own and whose centre bead lies in a cell of the pass, so
+worldlines in an exchange cycle, and a pass whose cells would be narrower than the worldlines allow,
+take none. The permutation passes count in `Permute`: one attempt per proposed exchange of an ordered
+pair, `k` of them in a cell of `k >= 2` particles that can exchange. [`move_size`](@ref) of
+`Displace` is the step of the worldline passes, tuned by [`thermalise!`](@ref) and frozen by
+[`measure!`](@ref).
 """
 struct CheckerboardEx{B, L <: ChainLayout} <: AbstractExecutor
     backend::B
@@ -135,7 +150,7 @@ function cb_resolve_permute_slices(s::System, nc::Int, executor::CheckerboardEx)
     return cb_default_permute_slices(s.L, nc, s.λ, s.τ, s.M)
 end
 
-function check_checkerboard(r::Replicas, observables::Tuple, executor::CheckerboardEx)
+function check_checkerboard(r::Replicas, executor::CheckerboardEx)
     s = first(r.systems)
     s.ensemble isa Canonical || throw(ArgumentError("CheckerboardEx requires the Canonical ensemble"))
     sector(s) == Sector.Z || throw(ArgumentError("CheckerboardEx requires closed worldlines in Sector.Z"))
@@ -147,9 +162,6 @@ function check_checkerboard(r::Replicas, observables::Tuple, executor::Checkerbo
     isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(s.interaction))"))
     nc = checkerboard_ncells(s.L, s.dim, nparticles(s), r_cut, executor.ncells)
     cb_resolve_permute_slices(s, nc, executor)
-    all(is_batchable_observable, observables) ||
-        throw(ArgumentError("CheckerboardEx does not support this observable"))
-    check_gpu_observables(observables, executor.backend)
     return nothing
 end
 
@@ -212,6 +224,7 @@ struct CheckerboardState{
         F2 <: AbstractArray{Float64, 2},
         F1 <: AbstractArray{Float64, 1},
         I1 <: AbstractArray{Int, 1},
+        C4 <: AbstractArray{Int, 4},
     }
     ncells::Int
     ncolors::Int
@@ -243,6 +256,10 @@ struct CheckerboardState{
     wl_accepted::I1
     tune_att::I2
     tune_acc::I2
+    # the attempts and acceptances of the passes, counts[:, i, k, c] = (attempted, accepted), of the bead pass
+    # (k = 1) in the cell i = cell_in_col + ncells_color * (k_slice - 1) of a launch, of the worldline (k = 2) and
+    # permutation (k = 3) passes in the cell i = cell_in_col: the work-items of a launch write in order
+    counts::C4
 end
 
 function CheckerboardState(r::Replicas, observables::Tuple, executor::CheckerboardEx)
@@ -293,6 +310,7 @@ function CheckerboardState(r::Replicas, observables::Tuple, executor::Checkerboa
         zeros(Int, R),
         need_tune_buf ? zeros(Int32, ncells_color, R) : zeros(Int32, 0, 0),
         need_tune_buf ? zeros(Int32, ncells_color, R) : zeros(Int32, 0, 0),
+        zeros(Int, 2, ncells_color * max(1, M >> 1), 3, R),
     )
 end
 
@@ -523,7 +541,7 @@ end
     cell_linear = cell.linear
     # bounds: cell_linear ∈ 1:nc^D, j ∈ 1:M, c ∈ 1:R
     @inbounds p = Int(head[cell_linear, j, c])
-    p == 0 && return nothing
+    p == 0 && return (0, 0)
     nc = grid.ncells
     L = s.L
     halfL = 0.5 * L
@@ -537,8 +555,12 @@ end
     c_img = 1.0 / (8.0 * λ * τ)
     σ = sqrt(λ * τ)
     cs = CellStream(stream, UInt32(cell_linear) | (UInt32(j) << 17), UInt32(c))
+    # every bead of the cell is one attempt; a proposal that leaves the cell is a rejected one
+    attempted = 0
+    accepted = 0
     # bounds: p ∈ 1:N, j/j_prev/j_next ∈ 1:M, next[p, j, c] ∈ 0:N
     @inbounds while p != 0
+        attempted += 1
         x_old = cb_load_vec(r, j, p, Val(D))
         p_prev = j == 1 ? s.prev[p] : p
         p_next = j == M ? s.next[p] : p
@@ -570,13 +592,14 @@ end
             logratio += cb_bead_pair_delta(s, head, next, j, c, p, x_old, x_new, a, b, cell, grid)
             acc, cs = draw_metropolis(cs, logratio)
             if acc
+                accepted += 1
                 cb_store_vec!(r, j, p, x_new, Val(D))
                 s.pot[j, p] = v_new
             end
         end
         p = Int(next[p, j, c])
     end
-    return nothing
+    return (attempted, accepted)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1007,7 +1030,7 @@ end
     cell_linear = cell.linear
     # bounds: cell_linear ∈ 1:nc^D, j0 ∈ 1:M, c ∈ 1:R
     @inbounds first_p = Int(head[cell_linear, j0, c])
-    first_p == 0 && return nothing
+    first_p == 0 && return (0, 0)
     nc = grid.ncells
     L = s.L
     halfL = 0.5 * L
@@ -1023,11 +1046,12 @@ end
         end
         cur = Int(next[cur, j0, c])
     end
-    k < 2 && return nothing
+    k < 2 && return (0, 0)
     τ = s.τ
     t = m * τ
     m1 = m - 1
     cs = CellStream(stream, UInt32(cell_linear) | (UInt32(pass_idx) << 17), UInt32(c) | (UInt32(3) << 28))
+    accepted = 0
     # bounds: p, q, p_next, q_next ∈ 1:N, j ∈ j0:M ⊆ 1:M, perm_buf/perm_pot sized for m1
     @inbounds for _ in 1:k
         u1, cs = draw_uniform(cs)
@@ -1088,6 +1112,7 @@ end
             )
             acc, cs = draw_metropolis(cs, logratio)
             if acc
+                accepted += 1
                 s.next[p] = q_next
                 s.next[q] = p_next
                 s.prev[q_next] = p
@@ -1104,7 +1129,8 @@ end
             end
         end
     end
-    return nothing
+    # the k proposals of the cell are its attempts, a bridge that leaves the cell a rejected one
+    return (k, accepted)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1264,6 +1290,39 @@ Base.@propagate_inbounds @inline function cb_close_window!(cb, c::Int, att::Int,
     end
     return nothing
 end
+
+# The attempts `att` and acceptances `acc` of the cell `i` of a launch of the pass `k` (see `CheckerboardState`) of
+# replica `c`. The cells of one launch are distinct, so no two work-items add to one entry.
+Base.@propagate_inbounds @inline function cb_count!(counts, i::Int, k::Int, c::Int, att::Int, acc::Int)
+    counts[1, i, k, c] += att
+    counts[2, i, k, c] += acc
+    return nothing
+end
+
+# The attempts and acceptances of replica `c` in the pass `k`, summed over the cells.
+function cb_count_sum(counts::AbstractArray{Int, 4}, k::Int, c::Int)
+    att, acc = 0, 0
+    for i in axes(counts, 2)
+        att += counts[1, i, k, c]
+        acc += counts[2, i, k, c]
+    end
+    return (att, acc)
+end
+
+# The counts of the passes of replica `c` added to its moves (see `CheckerboardEx`): the bead pass to `Reshape`,
+# the worldline passes to `Displace` and the permutation passes to `Permute`.
+function cb_record_attempts!(moves::Tuple, cb::CheckerboardState, c::Int)
+    counts = (
+        bead = cb_count_sum(cb.counts, 1, c),
+        worldline = cb_count_sum(cb.counts, 2, c),
+        permute = cb_count_sum(cb.counts, 3, c),
+    )
+    foreach(m -> cb_record_attempts!(m, counts), moves)
+    return nothing
+end
+cb_record_attempts!(m::Reshape, counts::NamedTuple) = add_attempts!(m.stats, counts.bead...)
+cb_record_attempts!(m::Displace, counts::NamedTuple) = add_attempts!(m.stats, counts.worldline...)
+cb_record_attempts!(m::Permute, counts::NamedTuple) = add_attempts!(m.stats, counts.permute...)
 
 function cb_tune_step_host!(cb::CheckerboardState, ncells_active::Int, step_min::Float64, step_max::Float64, R::Int)
     # bounds: i ∈ 1:ncells_active ≤ size(cb.tune_att, 1), c ∈ 1:R
@@ -1483,7 +1542,7 @@ function cb_build_wl_cells_host!(b::Chains, cb::CheckerboardState, ::Val{D}) whe
 end
 
 function cb_observe_host_one!(
-        o::ThermodynamicEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D},
+        o::ThermodynamicEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, ::Int,
     ) where {D}
     M = s.M
     grid = CheckerboardGrid{D}(cb)
@@ -1515,14 +1574,14 @@ function cb_observe_winding_host!(o, s::System, ::Val{D}) where {D}
     return nothing
 end
 
-cb_observe_host_one!(o::WindingNumber, s::System, ::CheckerboardState, ::Int, ::Val{D}) where {D} =
+cb_observe_host_one!(o::WindingNumber, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} =
     cb_observe_winding_host!(o, s, Val(D))
 
-cb_observe_host_one!(o::WindingSuperfluidFraction{GlobalWinding}, s::System, ::CheckerboardState, ::Int, ::Val{D}) where {D} =
+cb_observe_host_one!(o::WindingSuperfluidFraction{GlobalWinding}, s::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} =
     cb_observe_winding_host!(o, s, Val(D))
 
 function cb_observe_host_one!(
-        o::CentroidVirialEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D},
+        o::CentroidVirialEnergy, s::System, cb::CheckerboardState, c::Int, ::Val{D}, ::Int,
     ) where {D}
     M = s.M
     N = nparticles(s)
@@ -1543,13 +1602,13 @@ function cb_observe_host_one!(
     return nothing
 end
 
-cb_observe_host_one!(o, s::System, ::CheckerboardState, ::Int, ::Val) =
-    observe!(o, s)
+# Any other observable is observed as on every executor, with the observer stream of its position `p` (`sample!`).
+cb_observe_host_one!(o, s::System, ::CheckerboardState, ::Int, ::Val, p::Int) = sample!(o, s, p)
 
-cb_observe_host_tuple!(::Tuple{}, ::System, ::CheckerboardState, ::Int, ::Val{D}) where {D} = nothing
-function cb_observe_host_tuple!(obs::Tuple, s::System, cb::CheckerboardState, c::Int, ::Val{D}) where {D}
-    cb_observe_host_one!(first(obs), s, cb, c, Val(D))
-    return cb_observe_host_tuple!(Base.tail(obs), s, cb, c, Val(D))
+cb_observe_host_tuple!(::Tuple{}, ::System, ::CheckerboardState, ::Int, ::Val{D}, ::Int) where {D} = nothing
+function cb_observe_host_tuple!(obs::Tuple, s::System, cb::CheckerboardState, c::Int, ::Val{D}, p::Int) where {D}
+    cb_observe_host_one!(first(obs), s, cb, c, Val(D), p)
+    return cb_observe_host_tuple!(Base.tail(obs), s, cb, c, Val(D), p + 1)
 end
 
 function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
@@ -1558,7 +1617,8 @@ function cb_observe_host!(b::Chains, cb::CheckerboardState, ::Val{D}) where {D}
     for c in 1:R
         s = chain(b, c)
         need_sys_cells && cells_active(s) && refresh_bounds_and_cells!(s)
-        cb_observe_host_tuple!(chain_observables(b, c), s, cb, c, Val(D))
+        cb_observe_host_tuple!(chain_observables(b, c), observing(s), cb, c, Val(D), 1)
+        end_observation!(s.state)
     end
     return nothing
 end
@@ -1597,7 +1657,9 @@ function sweep_checkerboard_host!(
                     cell = cb_color_cell(cell_in_col, col, nc, Val(D))
                     # bounds: shifts has size (3, R)
                     ξ = @inbounds cb_load_shift(cb.shifts, c)
-                    cb_update_bead_cell!(chain(b, c), cb.head, cb.next, j, c, cell, grid, ξ, stream)
+                    att, acc = cb_update_bead_cell!(chain(b, c), cb.head, cb.next, j, c, cell, grid, ξ, stream)
+                    # bounds: cell_in_col ∈ 1:ncells_color, k_slice ∈ 1:glen ⊆ 1:max(1, M >> 1), c ∈ 1:R, the shape of counts
+                    att > 0 && @inbounds cb_count!(cb.counts, cell_in_col + ncells_color * (k_slice - 1), 1, c, att, acc)
                 end
             end
         end
@@ -1640,6 +1702,8 @@ function sweep_checkerboard_host!(
                         att, acc = cb_update_wl_cell!(
                             chain(b, c), cb.wl_head, cb.wl_next, c, cell, wl_grid, ξ, stream, wpass, st,
                         )
+                        # bounds: cell_in_col ∈ 1:ncells_wl_col ⊆ 1:ncells_color, c ∈ 1:R, the shape of counts
+                        att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 2, c, att, acc)
                         if tune
                             # bounds: cell_in_col ∈ 1:ncells_wl_col ≤ ncells_color, c ∈ 1:R; unique per launch
                             @inbounds begin
@@ -1668,10 +1732,12 @@ function sweep_checkerboard_host!(
                         cell = cb_color_cell(cell_in_col, col, nc, Val(D))
                         # bounds: shifts has size (3, R)
                         @inbounds ξ = cb_load_shift(cb.shifts, c)
-                        cb_update_permute_cell!(
+                        att, acc = cb_update_permute_cell!(
                             chain(b, c), cb.head, cb.next, cb.perm_buf, cb.perm_pot,
                             cell_in_col, c, cell, grid, pm, ξ, stream, ppass,
                         )
+                        # bounds: cell_in_col ∈ 1:ncells_color, c ∈ 1:R, the shape of counts
+                        att > 0 && @inbounds cb_count!(cb.counts, cell_in_col, 3, c, att, acc)
                     end
                 end
             end
@@ -1708,7 +1774,7 @@ sweep_checkerboard!(executor::CheckerboardEx, b::Chains, cb::CheckerboardState, 
     throw(missing_extension(executor))
 
 function run_checkerboard_batch!(r::Replicas, observables::Tuple, executor::CheckerboardEx, steps::Int, every::Int, tune::Bool)
-    check_checkerboard(r, observables, executor)
+    check_checkerboard(r, executor)
     b_host = with_chains(Chains(r, observables, KernelEx(HostLoop(); layout = executor.layout)), observables, r)
     cb_host = CheckerboardState(r, observables, executor)
     b_dev = to_device(executor, b_host)
@@ -1721,6 +1787,7 @@ function run_checkerboard_batch!(r::Replicas, observables::Tuple, executor::Chec
         src = chain(h, c)
         copy_configuration!(dst, src)
         writeback_cb_step!(r.moves[c], cb_out.step[c])
+        cb_record_attempts!(r.moves[c], cb_out, c)
     end
     return h
 end
