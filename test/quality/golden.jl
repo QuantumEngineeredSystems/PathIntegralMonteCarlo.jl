@@ -76,7 +76,7 @@ function checkerboard_record(; dim, worldline_sweeps, permute_sweeps)
         U = PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.0, ngrid = 16)
         s = System(NoPotential(), U; N = 64, M = 8, β = 0.3, L = 16.0, dim, seed = 103, cache_pairs = false)
     end
-    moves = (Displace(0.4), Reshape(2))
+    moves = permute_sweeps > 0 ? (Displace(0.4), Reshape(2), Permute(2)) : (Displace(0.4), Reshape(2))
     r = Replicas(s, moves; count = 2, executor = ex)
     thermalise!(r; steps = 40, executor = ex)
     observables = (ThermodynamicEnergy(s), PairCorrelation(s; rmax = 4.0, nbins = 20), PermutationCycles(s))
