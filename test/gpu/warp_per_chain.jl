@@ -3,7 +3,7 @@
 # 1-thread-per-chain `KernelEx` across cached/uncached pairs and dense/pruned+CellList
 # interactions (hard core, TakahashiImada and the exact energy are in warp_per_chain_hard_core.jl).
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants, in_workgroup, lane_sum, once, share
 
 @testset "lanes_per_chain argument validation" begin
     for bad in (0, -1, 3, 5, 12, 128)
@@ -60,4 +60,96 @@ end
     @test isapprox(estimate(o_h[1]).mean, estimate(o_w[1]).mean; rtol = 1.0e-12)
     @test isapprox(estimate(o_h[2]).mean, estimate(o_w[2]).mean; rtol = 1.0e-12)
     @test check_invariants(r_w)
+end
+
+# Reshape runs as the one body of the host in the lanes of a workgroup (the lane primitives of
+# docs/architecture/decisions/0136-lane-primitives.md), whose sums add in one order for every
+# width, one lane being the per-chain kernel on the host context: the chains agree to the bit,
+# not only in their energies.
+@testset "Reshape: host, one, two and four lanes take the same chain" begin
+    host_ex = KernelEx(HostLoop(); layout = ChainLast())
+    cases = (
+        (
+            () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 81, initial_extent = 2.0, cache_pairs = true),
+            s -> (Displace(0.8), Reshape(4), Permute(4)),
+        ),
+        (
+            () -> System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 16, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 82, cache_pairs = false),
+            canonical_moves,
+        ),
+        (
+            () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 12, β = 2.0, cell = Box(Periodic(16.0); dim = 2), seed = 83, initial_extent = 2.0),
+            s -> (Displace(1.0), Reshape(4), OpenClose(6; sector_weight = 0.2), AdvanceRecede(3), Swap(4)),
+        ),
+        (   # windows of up to 10 links: the sum of a window has up to 16 partial sums, owned by the lanes
+            () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 24, M = 12, β = 1.0, cell = Box(Periodic(20.0); dim = 2), seed = 84, initial_extent = 2.0, cache_pairs = true),
+            s -> (Displace(0.8), Reshape(10)),
+        ),
+    )
+    for (build, moves_of) in cases, lanes in (1, 2, 4)
+        ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = lanes)
+        s_h, s_w = build(), build()
+        r_h = Replicas(s_h, moves_of(s_h); count = 4, executor = host_ex)
+        r_w = Replicas(s_w, moves_of(s_w); count = 4, executor = ex)
+        thermalise!(r_h; steps = 300, executor = host_ex)
+        thermalise!(r_w; steps = 300, executor = ex)
+        for c in 1:4
+            @test positions(r_h[c]) == positions(r_w[c])
+            @test permutation(r_h[c]) == permutation(r_w[c])
+        end
+        @test check_invariants(r_w)
+    end
+end
+
+# The sum of `lane_sum` in a workgroup has the bits of the order that it is defined by, for every
+# number of lanes: term t of T goes to the partial sum mod1(t, V), V the power of two that holds T
+# terms, at most 64, added in increasing t, and the partial sums are halved. A sum that a lane
+# adds in blocks of its own, or in reverse, changes the last bits of terms of mixed size.
+function ordered_sum(terms::Vector{Float64})
+    T = length(terms)
+    T == 0 && return 0.0
+    V = min(64, nextpow(2, T))
+    q = zeros(V)
+    for t in 1:T
+        q[mod1(t, V)] += terms[t]
+    end
+    k = V ÷ 2
+    while k >= 1
+        for v in 1:k
+            q[v] += q[v + k]
+        end
+        k ÷= 2
+    end
+    return q[1]
+end
+
+# terms of mixed size and sign from correctly rounded operations that no device fuses (a product
+# added to a term is contracted to an fma on a GPU), so that the device and the host evaluate them
+# to the same bits
+lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((Float64(t) + 0.1) / (t % 7 + 1.5), 9 * (t % 5) - 20)
+
+@testset "lane_sum in a workgroup: the order is that of the host for every number of lanes" begin
+    ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
+    for lanes in (2, 4, 8, 16), n in (1, 2, 3, 5, 8, 9, 17, 64, 65, 100, 257)
+        @test in_workgroup(ctx -> lane_sum(lane_term, ctx, n), ex; lanes) === ordered_sum([lane_term(t) for t in 1:n])
+    end
+    for lanes in (2, 4), hit in (1, 6, 9)
+        @test in_workgroup(ctx -> lane_sum(t -> t == hit ? -Inf : lane_term(t), ctx, 9), ex; lanes) == -Inf
+    end
+    # `share` gives the lanes that are not leading the value that the leading lane staged, and a
+    # second sum follows the first without the buffer of the partial sums being read and written
+    # at once
+    for lanes in (2, 8)
+        value = in_workgroup(ex; lanes) do ctx
+            staged = once(ctx, ((0,), (0.0,))) do
+                ((7,), (0.25,))
+            end
+            (k,), (x,) = share(ctx, staged)
+            head = lane_sum(t -> t * x + k, ctx, 6)
+            tail = lane_sum(t -> lane_term(t) + x, ctx, 40)
+            return head + 0.5 * tail
+        end
+        expected = ordered_sum([t * 0.25 + 7 for t in 1:6]) + 0.5 * ordered_sum([lane_term(t) + 0.25 for t in 1:40])
+        @test value === expected
+    end
 end

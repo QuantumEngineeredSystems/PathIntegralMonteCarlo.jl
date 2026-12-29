@@ -67,7 +67,7 @@ A Metropolis move is three functions and one datum, and one generic function dec
   produced it. A move with several updates (`OpenClose`, `AdvanceRecede`)
   has one data type with a scoped enum (`OpenCloseUpdate`, `WormStep`) that `commit!` dispatches
   on, so that `propose!` has one concrete return type. An attempt that has no proposal returns
-  `refused(s, data)`, which stages nothing and claims no scratch: a field, not a sentinel ratio, because a ratio of -Inf is a proposal that
+  `refused(ctx, s, data)`, which stages nothing and claims no scratch: a field, not a sentinel ratio, because a ratio of -Inf is a proposal that
   still draws its uniform.
 - `commit!(move, s, plan)` writes the staged proposal into the configuration and the caches
   that the move keeps. `release!(move, s, plan)` frees the scratch that `propose!` claimed (the

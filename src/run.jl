@@ -13,20 +13,23 @@ struct Inlined <: StepCall end
 # (docs/architecture/decisions/0145-precompile-workload-and-compilation-boundaries.md).
 @inline take_step!(::Inlined, s::System, moves::Tuple, cumulative::Tuple, tune::Bool) =
     @inline advance!(s, moves, cumulative, tune, Inlined())
-@inline take_move!(::AcrossBoundary, move::AbstractMove, s::System, tune::Bool, ctx::Solo) = step!(move, s, tune, ctx)
-@inline take_move!(::Inlined, move::AbstractMove, s::System, tune::Bool, ctx::Solo) = @inline step!(move, s, tune, ctx)
+@inline take_move!(::AcrossBoundary, move::AbstractMove, s::System, tune::Bool, ctx::Lanes) = step!(move, s, tune, ctx)
+@inline take_move!(::Inlined, move::AbstractMove, s::System, tune::Bool, ctx::Lanes) = @inline step!(move, s, tune, ctx)
 
 # A compilation boundary per move: the step of one move is compiled once per system and shared by
 # every tuple that holds that move, so that a tuple of moves costs a chain of calls.
-@noinline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Solo)
+@noinline function step!(move::AbstractMove, s::System, tune::Bool, ctx::Lanes)
     is_applicable(move, sector(s)) || return nothing
-    record!(move.stats, attempt!(move, s, ctx))
-    tune && tune!(move, s)
+    accepted = attempt!(move, s, ctx)
+    once(ctx) do
+        record!(move.stats, accepted)
+        tune && tune!(move, s)
+    end
     return nothing
 end
 
-@inline select_and_step!(::Tuple{}, ::Tuple{}, u::Float64, s::System, tune::Bool, ::Solo, call::StepCall = AcrossBoundary()) = nothing
-@inline function select_and_step!(moves::Tuple, cumulative::Tuple, u::Float64, s::System, tune::Bool, ctx::Solo, call::StepCall = AcrossBoundary())
+@inline select_and_step!(::Tuple{}, ::Tuple{}, u::Float64, s::System, tune::Bool, ::Lanes, call::StepCall = AcrossBoundary()) = nothing
+@inline function select_and_step!(moves::Tuple, cumulative::Tuple, u::Float64, s::System, tune::Bool, ctx::Lanes, call::StepCall = AcrossBoundary())
     if u <= first(cumulative) || length(moves) == 1
         take_move!(call, first(moves), s, tune, ctx)
     else
@@ -144,7 +147,7 @@ end
 # per system and shared by every loop over that tuple, whatever the observables and whichever
 # of `thermalise!`, its probe and `measure!` runs it, and the loop itself is a few calls.
 @noinline function advance!(s::System, moves::Tuple, cumulative::Tuple, tune::Bool, call::StepCall = AcrossBoundary())
-    select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo(), call)
+    select_and_step!(moves, cumulative, uniform(s.choices), s, tune, Solo(s), call)
     refit_cells!(s)
     return nothing
 end
@@ -501,8 +504,9 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
     any(m -> m isa OpenClose, moves) || throw(ArgumentError("only OpenClose changes the sector, and the moves hold none"))
     check_tuned_all(moves)
     fit_cells!(s)
+    ctx = Solo(s)
     for _ in 1:Int(max_steps)
-        select_and_step!(moves, cumulative, uniform(s.choices), s, false, Solo())
+        select_and_step!(moves, cumulative, uniform(s.choices), s, false, ctx)
         refit_cells!(s)
         sector(s) == target && return nothing
     end

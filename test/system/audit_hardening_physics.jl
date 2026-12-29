@@ -64,7 +64,7 @@ using PathIntegralMonteCarlo:
         # outside the hard core at (head, 1) and keep caches and invariants exact.
         for mv in (Displace(0.35), MultiTryDisplace(0.35; trials = 4))
             for _ in 1:200
-                plan = propose!(mv, s, Solo())
+                plan = propose!(mv, s, Solo(s))
                 if is_possible(plan)
                     if isfinite(log_acceptance(plan)) && log_acceptance(plan) > -5.0
                         accept!(mv, s, plan)
@@ -109,7 +109,7 @@ using PathIntegralMonteCarlo:
     copy_configuration!(s_gc, tmp_gc)
     @test check_invariants(s_gc)
     for _ in 1:500
-        plan = propose!(oc_gc, s_gc, Solo())
+        plan = propose!(oc_gc, s_gc, Solo(s_gc))
         if is_possible(plan) && isfinite(log_acceptance(plan)) && log_acceptance(plan) > -20.0
             accept!(oc_gc, s_gc, plan)
             @test isfinite(log_weight(s_gc; sector_weight = sector_weight(oc_gc)))
@@ -366,7 +366,7 @@ end
 @testset "NB-11, NB-12, NB-16, NH-3: Moves, RNG, and interaction traits" begin
     # NB-11: AdvanceRecede on closed GrandCanonical system returns refused plan
     s_gc = System(HarmonicTrap(1.0); N = 2, M = 4, β = 0.4, cell = Box(Periodic(10.0); dim = 1), ensemble = GrandCanonical(0.0; capacity = 4), seed = 5)
-    plan_ar = propose!(AdvanceRecede(2), s_gc, Solo())
+    plan_ar = propose!(AdvanceRecede(2), s_gc, Solo(s_gc))
     @test !is_possible(plan_ar)
 
     # NB-12: PhiloxStream UnitRange checks empty range and handles full Int span
