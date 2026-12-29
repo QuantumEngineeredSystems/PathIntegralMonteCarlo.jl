@@ -1336,8 +1336,8 @@ end
                                         else
                                             q_next = j == M ? s.next[q] : q
                                             qj_next = cb_load_vec(r, j_next, q_next, Val(D))
-                                            rr0, rr′, dd = link_geometry(U, pj, pj_next, qj, qj_next, NoShift(), L)
-                                            pair += pair_action_derivative(U, rr0, rr′, dd, τ, λ)
+                                            link = link_geometry(U, pj, pj_next, qj, qj_next, NoShift(), L)
+                                            pair += sum_terms(t -> pair_action_derivative(t, term_link(t, link)..., τ, λ), U)
                                         end
                                     end
                                 end

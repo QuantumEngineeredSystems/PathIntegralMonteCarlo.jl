@@ -52,6 +52,7 @@ tune!(::EventChainDisplace, ::System) = nothing
     return (rmin, v_cut)
 end
 @inline ec_context(U::ScaledInteraction) = ec_context(U.interaction)
+@inline ec_context(S::InteractionSum) = map(ec_context, S.terms)
 
 # Interactions with exact event-rate implementations for EventChainDisplace.
 event_chain_supported(::AbstractInteraction) = false
@@ -62,6 +63,7 @@ event_chain_supported(::PrimitivePairInteraction{AzizPotential}) = true
 event_chain_supported(::PairPotentialPropagator) = true
 event_chain_supported(::ContactPropagator) = true
 event_chain_supported(U::ScaledInteraction) = event_chain_supported(U.interaction)
+event_chain_supported(S::InteractionSum) = term_all(event_chain_supported, S.terms)
 
 function check_move(::EventChainDisplace, s::System)
     s.potential isa NoPotential || throw(
@@ -155,6 +157,22 @@ pair_event_distance(::NoInteraction, ::System, ::Int, ::Int, ::Int, ::Float64, :
     eff_scale = scale * U.scale
     eff_scale == 0.0 && return s_max
     return pair_event_distance(U.interaction, s, p, q, α, dir, s_max, rng, eff_scale, ctx)
+end
+
+# InteractionSum: the weight of a sum is the product of the factors of its terms, so the events are those of the
+# factors of every term, each with its own budget, and the first of all of them is the event of the sum (the
+# minimum of independent exponential budgets is the first event of the product). Each term gets the distance
+# found so far as its upper limit, which only shortens the search.
+function pair_event_distance(
+        S::InteractionSum, s::System, p::Int, q::Int, α::Int, dir::Float64, s_max::Float64, rng, scale::Float64, ctx::Tuple,
+    )
+    return first_term_event(S.terms, ctx, s, p, q, α, dir, s_max, rng, scale)
+end
+
+@inline first_term_event(::Tuple{}, ::Tuple{}, ::System, ::Int, ::Int, ::Int, ::Float64, s_best::Float64, rng, ::Float64) = s_best
+@inline function first_term_event(terms::Tuple, ctx::Tuple, s::System, p::Int, q::Int, α::Int, dir::Float64, s_best::Float64, rng, scale::Float64)
+    d = pair_event_distance(first(terms), s, p, q, α, dir, s_best, rng, scale, first(ctx))
+    return first_term_event(Base.tail(terms), Base.tail(ctx), s, p, q, α, dir, ifelse(d < s_best, d, s_best), rng, scale)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1179,7 +1197,7 @@ end
 # keeps GPU/SPIR-V/PoCL kernel IR compact.
 function ec_find_partner(
         s::System, p::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
-        ctx::Tuple{Float64, Float64},
+        ctx::Tuple,
     )
     cl = s.cells
     w = s.work
