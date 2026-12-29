@@ -102,17 +102,28 @@ end
 end
 
 @testset "Box dimension and axis bounds errors" begin
-    for bad_dim in (-1, 0, 4, 5)
+    for bad_dim in (-1, 0, 4, 5, Int128(10)^20)
         @test_throws ArgumentError Box(Periodic(4.0); dim = bad_dim)
         @test_throws ArgumentError Box(Open(); dim = bad_dim)
     end
+    @test_throws MethodError Box(5, (1.0, 1.0, 1.0), (1.0, 1.0, 1.0), (1.0, 1.0, 1.0))
     for d in 1:3
         b = Box(Periodic(4.0); dim = d)
         @test_throws ArgumentError box_length(b, 0)
         @test_throws ArgumentError box_length(b, d + 1)
+        @test_throws ArgumentError box_length(b, Int128(10)^20)
         @test_throws ArgumentError is_periodic(b, 0)
         @test_throws ArgumentError is_periodic(b, d + 1)
+        @test_throws ArgumentError is_periodic(b, Int128(10)^20)
     end
+
+    # Open-axis sum_pair_squared_distances! stays exact and non-negative for shifted clouds
+    b_open = Box(Open(); dim = 2)
+    x = [1.0e8 + 0.0 1.0e8 + 1.0 1.0e8 + 3.0; -1.0e8 + 0.0 -1.0e8 + 2.0 -1.0e8 + 2.0]
+    buf = zeros(3)
+    s2 = PathIntegralMonteCarlo.sum_pair_squared_distances!(buf, x, 3, b_open)
+    # Pairwise squared distances: (1^2+2^2) + (3^2+2^2) + (2^2+0^2) = 5 + 13 + 4 = 22
+    @test isapprox(s2, 22.0; rtol = 1.0e-12, atol = 1.0e-12)
 end
 
 @testset "System cell accessor and cubic periodic gate" begin
