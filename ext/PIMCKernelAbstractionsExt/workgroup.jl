@@ -207,19 +207,6 @@ end
     return PathIntegralMonteCarlo.halve_partials!(q, m)
 end
 
-@inline function PathIntegralMonteCarlo.lane_sum_bounded(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
-    @synchronize()
-    q = wg.partials
-    checkbounds(q, 1:n)
-    # bounds: checkbounds above on q (1 <= n <= MAX_PARTIALS)
-    @inbounds for v in wg.lane:W:n
-        q[v] = @inline f(v)
-    end
-    @synchronize()
-    wg.lane == 1 || return 0.0
-    return PathIntegralMonteCarlo.halve_partials!(q, n)
-end
-
 # Workgroup log-sum-exp over `lw[1:n]` in the exact reduction order of `lane_sum`: reduces the
 # maximum through `wg.smem`, then accumulates `exp(lw[i] - maxw)` into `wg.partials` by partial
 # sum `mod1(i, V)` (writing `lw[i]` in place when `write_exp` holds) and halves on lane 1.

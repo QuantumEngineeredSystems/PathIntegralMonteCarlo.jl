@@ -599,33 +599,6 @@ function cached_window_item_action(ctx::Solo, s::System, p0::Int, j0::Int, m::In
     return halve_partials!(partials, m * n)
 end
 
-function cached_window_item_action(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, n::Int)
-    pairs = s.pairs
-    checkbounds(pairs, 1:n, 1:n, 1:s.M)
-    return lane_sum_bounded(ctx, m * n) do t
-        i, q = divrem(t - 1, n)
-        i += 1
-        q += 1
-        p, j = chain_bead(s, p0, j0 + i - 1)
-        # bounds: checkbounds above on pairs; chain_bead stays in 1:n × 1:M
-        @inbounds q == p ? 0.0 : pairs[q, p, j]
-    end
-end
-
-@inline function uncached_window_segment(
-        ctx::Lanes, s::System, p_seg::Int, j_start::Int, m_seg::Int, remark::Bool,
-    )
-    if remark
-        once(ctx) do
-            pruned(s) ? mark_worldline_near!(s, p_seg) : mark_all!(s)
-        end
-    end
-    return lane_sum(ctx, m_seg) do i
-        p, j = chain_bead(s, p_seg, j_start + i - 1)
-        uncached_pair_sum(s, p, j, 0, can_batch_geometry(ctx))
-    end
-end
-
 """
 Cached pair action of the `m` present links of the chain starting at particle `p0`, slice
 `j0`, against every particle, 1 ≤ m ≤ M so that the links lie on distinct slices, reduced
@@ -640,30 +613,49 @@ function cached_window_action(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
     n <= 1 && return 0.0
     checkbounds(s.r, :, j0, p0)
     1 <= m <= s.M || throw(ArgumentError("a chain of links needs 1 ≤ m ≤ M of them"))
-    if pair_cached(s)
-        1 <= m * n <= MAX_PARTIALS && return cached_window_item_action(ctx, s, p0, j0, m, n)
-        pairs = s.pairs
-        checkbounds(pairs, 1:n, 1:n, 1:s.M)
-        return lane_sum(ctx, m) do i
-            p, j = chain_bead(s, p0, j0 + i - 1)
-            col = 0.0
-            # bounds: checkbounds above on pairs; chain_bead stays in 1:n × 1:M
-            @inbounds for q in 1:n
-                q == p && continue
-                col += pairs[q, p, j]
-            end
-            col
-        end
-    end
-    # A window of 1 ≤ m ≤ M links from (p0, j0) spans at most two particles when pruned: p0 on
-    # j0..M and s.next[p0] on 1..(j0 + m - 1 - M). When unpruned, one segment covers all m links.
-    m1 = pruned(s) ? min(m, s.M - j0 + 1) : m
+    cached = pair_cached(s)
+    by_item = cached && 1 <= m * n <= MAX_PARTIALS
+    ctx isa Solo && by_item && return cached_window_item_action(ctx, s, p0, j0, m, n)
+    cached && checkbounds(s.pairs, 1:n, 1:n, 1:s.M)
+    # A window of 1 ≤ m ≤ M links from (p0, j0) spans at most two particles when uncached and
+    # pruned: p0 on j0..M and s.next[p0] on 1..(j0 + m - 1 - M). Otherwise one segment covers all m.
+    m1 = (!cached && pruned(s)) ? min(m, s.M - j0 + 1) : m
     nseg = m1 < m ? 2 : 1
     total = 0.0
     for seg in 1:nseg
         # bounds: p0 ∈ 1:N checked above on s.r
         p_seg, j_start, m_seg = seg == 1 ? (p0, j0, m1) : (@inbounds(s.next[p0]), 1, m - m1)
-        total += uncached_window_segment(ctx, s, p_seg, j_start, m_seg, seg == 1 || p_seg != p0)
+        if !cached && (seg == 1 || p_seg != p0)
+            once(ctx) do
+                pruned(s) ? mark_worldline_near!(s, p_seg) : mark_all!(s)
+            end
+        end
+        nterms = by_item ? m_seg * n : m_seg
+        total += lane_sum(ctx, nterms) do t
+            if cached
+                if by_item
+                    i, q0 = divrem(t - 1, n)
+                    i += 1
+                    q_lo = q0 + 1
+                    q_hi = q_lo
+                else
+                    i = t
+                    q_lo = 1
+                    q_hi = n
+                end
+                p, j = chain_bead(s, p_seg, j_start + i - 1)
+                col = 0.0
+                # bounds: checkbounds above on s.pairs; chain_bead stays in 1:n × 1:M
+                @inbounds for q in q_lo:q_hi
+                    q == p && continue
+                    col += s.pairs[q, p, j]
+                end
+                col
+            else
+                p, j = chain_bead(s, p_seg, j_start + t - 1)
+                uncached_pair_sum(s, p, j, 0, can_batch_geometry(ctx))
+            end
+        end
     end
     return total
 end
@@ -1654,15 +1646,14 @@ end
 # the items in the order `t = (i - 1) n + k` while there are at most `MAX_PARTIALS` of them, so that
 # every item has a partial sum of its own and may run on a lane of its own; otherwise (and without
 # the cache) a term is a link against all its partners. Shared by `Reshape` and `Swap`.
-function window_pair_delta(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, n::Int = s.work.nnear[])
+function window_pair_delta(ctx::Solo, s::System, p0::Int, j0::Int, m::Int, n::Int = s.work.nnear[])
     pair_cached(s) && 1 <= m * n <= MAX_PARTIALS && return window_pair_item_delta(ctx, s, p0, j0, m, n)
     new = s.work.bridge_a
     return lane_sum(ctx, m) do i
         p, j = chain_bead(s, p0, j0 + i - 1)
-        batch = can_batch_geometry(ctx)
-        u = pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, batch)
+        u = pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, Val(true))
         u == -Inf && return -Inf
-        u - cached_pair_sum(s, p, j, 0, batch)
+        u - cached_pair_sum(s, p, j, 0, Val(true))
     end
 end
 
@@ -1684,37 +1675,58 @@ function window_pair_item_delta(ctx::Solo, s::System, p0::Int, j0::Int, m::Int, 
     return halve_partials!(q, m * n)
 end
 
-# The lanes of a workgroup evaluate the items one by one, each writing its own entry `pair_trial[q, i, 1]`.
-function window_pair_item_delta(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, n::Int)
-    new, near, trial = s.work.bridge_a, s.work.near, s.work.pair_trial
+# Workgroup path: one `lane_sum` covers both the `m * n <= MAX_PARTIALS` item split and the
+# per-link sum (`k_lo:k_hi` is a single element when `by_item` holds, or `1:n` otherwise), keeping
+# one pair-evaluation loop and one pair of barriers in the kernel.
+function window_pair_delta(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, n::Int = s.work.nnear[])
+    n < 1 && return 0.0
+    new, near, trial, pairs = s.work.bridge_a, s.work.near, s.work.pair_trial, s.pairs
+    cached = pair_cached(s)
+    by_item = cached && 1 <= m * n <= MAX_PARTIALS
+    open = worm_open(s)
     check_window(s, new, p0, j0, m)
     checkbounds(near, 1:n)
-    checkbounds(trial, :, 1:m, 1)
+    cached && checkbounds(trial, :, 1:m, 1)
+    cached && checkbounds(pairs, 1:nparticles(s), 1:nparticles(s), 1:s.M)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
-    return lane_sum_bounded(ctx, m * n) do t
-        i, k = divrem(t - 1, n)
-        i += 1
-        k += 1
+    nterms = by_item ? m * n : m
+    return lane_sum(ctx, nterms) do t
+        if by_item
+            i, k0 = divrem(t - 1, n)
+            i += 1
+            k_lo = k0 + 1
+            k_hi = k_lo
+        else
+            i = t
+            k_lo = 1
+            k_hi = n
+        end
         p, j = chain_bead(s, p0, j0 + i - 1)
-        # bounds: check_window (p0 ∈ 1:N, j0 ∈ 1:M, m < M, so chain_bead gives a particle of 1:N and a
-        # slice of 1:M for i ∈ 1:m), the checks above (k ≤ n, i ≤ m), and the shapes that the
-        # constructor fixes: the near list holds particles q of 1:N (mark_near!), `r` is dim × M ×
-        # capacity, `pairs` capacity × capacity × M, and q′ ∈ 1:N
-        @inbounds begin
+        p′, j_old′ = successor(s, p, j)
+        a_old, a_old′ = view(s.r, :, j, p), view(s.r, :, j_old′, p′)
+        total_new = 0.0
+        total_old = 0.0
+        # bounds: check_window and checks above on near/trial/pairs/bead_terms; near holds 1:N,
+        # r is dim × M × capacity, and p′, q′ ∈ 1:N
+        @inbounds for k in k_lo:k_hi
             qk = near[k]
-            if qk == p || (worm_open(s) && !link_present(s, qk, j))
-                trial[qk, i, 1] = 0.0
-                return 0.0
+            if qk == p || (open && !link_present(s, qk, j))
+                cached && (trial[qk, i, 1] = 0.0)
+                continue
             end
             q′, j′ = successor(s, qk, j)
+            b, b′ = view(s.r, :, j, qk), view(s.r, :, j′, q′)
             u = if has_bead_terms(s.interaction)
                 slice_bead_pair_action(s, s.work.bead_terms[qk, i, 1], s.work.bead_terms[q′, i + 1, 1], j)
             else
-                pair_link(s, view(new, :, i), view(new, :, i + 1), view(s.r, :, j, qk), view(s.r, :, j′, q′), j)
+                pair_link(s, view(new, :, i), view(new, :, i + 1), b, b′, j)
             end
-            trial[qk, i, 1] = u
-            return u - s.pairs[qk, p, j]
+            u == -Inf && return -Inf
+            cached && (trial[qk, i, 1] = u)
+            total_new += u
+            total_old += cached ? pairs[qk, p, j] : pair_link(s, a_old, a_old′, b, b′, j)
         end
+        total_new - total_old
     end
 end
 
@@ -1871,7 +1883,7 @@ function permute_item_sum(ctx::Lanes, s::System, n1::Int, n2::Int, j0::Int, m::I
     checkbounds(near, 1:n)
     checkbounds(trial, :, 1:m, 1:2)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1:2)
-    return lane_sum_bounded(ctx, m * n) do t
+    return lane_sum(ctx, m * n) do t
         i, k = divrem(t - 1, n)
         i += 1
         k += 1
@@ -2561,14 +2573,14 @@ end
 # Mirrors `window_pair_delta`: one term per `(i, k)` item while `pair_cached(s)` and
 # `1 <= m * n <= MAX_PARTIALS`, otherwise one term per link `i` via `lane_sum(ctx, m)`.
 function window_pair_action(
-        ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, skip_self::Bool, n::Int = s.work.nnear[],
+        ctx::Solo, s::System, p0::Int, j0::Int, m::Int, skip_self::Bool, n::Int = s.work.nnear[],
     )
     n < 1 && return 0.0
     pair_cached(s) && 1 <= m * n <= MAX_PARTIALS && return window_pair_item_action(ctx, s, p0, j0, m, skip_self, n)
     new = s.work.bridge_a
     return lane_sum(ctx, m) do i
         p, j = skip_self ? chain_bead(s, p0, j0 + i - 1) : (0, mod1(j0 + i - 1, s.M))
-        pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, can_batch_geometry(ctx))
+        pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, Val(true))
     end
 end
 
@@ -2589,27 +2601,42 @@ function window_pair_item_action(
     return halve_partials!(q, m * n)
 end
 
-function window_pair_item_action(
-        ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, skip_self::Bool, n::Int,
+# Workgroup path: one `lane_sum` covers both the `m * n <= MAX_PARTIALS` item split and the
+# per-link sum (`k_lo:k_hi` is a single element when `by_item` holds, or `1:n` otherwise).
+function window_pair_action(
+        ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, skip_self::Bool, n::Int = s.work.nnear[],
     )
+    n < 1 && return 0.0
     new, near, trial = s.work.bridge_a, s.work.near, s.work.pair_trial
+    cached = pair_cached(s)
+    by_item = cached && 1 <= m * n <= MAX_PARTIALS
+    open = worm_open(s)
     checkbounds(new, 1:s.dim, 1:(m + 1))
     checkbounds(near, 1:n)
-    checkbounds(trial, :, 1:m, 1)
+    cached && checkbounds(trial, :, 1:m, 1)
     skip_self && checkbounds(s.r, :, j0, p0)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
-    return lane_sum_bounded(ctx, m * n) do t
-        i, k = divrem(t - 1, n)
-        i += 1
-        k += 1
+    nterms = by_item ? m * n : m
+    return lane_sum(ctx, nterms) do t
+        if by_item
+            i, k0 = divrem(t - 1, n)
+            i += 1
+            k_lo = k0 + 1
+            k_hi = k_lo
+        else
+            i = t
+            k_lo = 1
+            k_hi = n
+        end
         p, j = skip_self ? chain_bead(s, p0, j0 + i - 1) : (0, mod1(j0 + i - 1, s.M))
+        total = 0.0
         # bounds: checks above on new/near/trial/bead_terms and p0/j0; 1 ≤ m ≤ M, near holds 1:N,
         # r is dim × M × capacity, and q′ ∈ 1:N
-        @inbounds begin
+        @inbounds for k in k_lo:k_hi
             qk = near[k]
-            if qk == p || (worm_open(s) && !link_present(s, qk, j))
-                trial[qk, i, 1] = 0.0
-                return 0.0
+            if qk == p || (open && !link_present(s, qk, j))
+                cached && (trial[qk, i, 1] = 0.0)
+                continue
             end
             q′, j′ = successor(s, qk, j)
             u = if has_bead_terms(s.interaction)
@@ -2617,9 +2644,11 @@ function window_pair_item_action(
             else
                 pair_link(s, view(new, :, i), view(new, :, i + 1), view(s.r, :, j, qk), view(s.r, :, j′, q′), j)
             end
-            trial[qk, i, 1] = u
-            return u
+            u == -Inf && return -Inf
+            cached && (trial[qk, i, 1] = u)
+            total += u
         end
+        total
     end
 end
 
