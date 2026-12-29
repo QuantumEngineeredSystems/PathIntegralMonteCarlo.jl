@@ -57,6 +57,7 @@ public Plan, Solo, attempt!, propose!, accept!, reject!, log_ratios, is_possible
 public has_parameter_derivative, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative
 public uniform, normal, metropolis, PhiloxStream, philox4x32
 public tuned_step, CellStream, draw_block, draw_uniform, draw_normal, draw_image, draw_metropolis
+public LinkImages, image_link
 public log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!
 public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains
 
