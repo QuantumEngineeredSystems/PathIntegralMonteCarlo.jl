@@ -352,7 +352,7 @@ function check_parameter_support(f::SystemFacts, parameter::Parameter.T)
         f.coupled_forces && !selected(f.vector_force_parameter_derivative, k) &&
             throw(ArgumentError("the derivative of the total force of $(nameof(f.action_type)) needs the derivative of the vector pair gradient: implement PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative and declare PathIntegralMonteCarlo.has_vector_gradient_parameter_derivative(U) = true for $(f.interaction_type)"))
         selected(f.scaled_away_core, k) &&
-            throw(ArgumentError("$parameter on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
+            throw(ArgumentError("$parameter on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has an impenetrable core"))
         selected(f.moving_core_bounded, k) || throw(
             ArgumentError(
                 "$parameter of $(f.interaction_type) moves its hard core, on which the weight jumps, and leaves out the surface term " *

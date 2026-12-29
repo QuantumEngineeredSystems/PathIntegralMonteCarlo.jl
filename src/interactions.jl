@@ -352,7 +352,8 @@ Whether an anisotropic interaction implements
 [`pair_value_and_gradient_vec_parameter_derivative`](@ref PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative).
 Default `false`.
 """
-has_vector_gradient_parameter_derivative(::AbstractInteraction) = false
+has_vector_gradient_parameter_derivative(U::AbstractInteraction) =
+    has_strength_parameter(U) && has_vector_gradient(U)
 """
     repulsion_order(U) -> Float64
 
@@ -658,8 +659,13 @@ const MOVING_CORE_LIMIT = 0.02
 # box scaling L → sL (where a/L moves even when the interaction is scaled or part of a sum).
 box_moving_core_ratio(U::AbstractInteraction) = moving_core_ratio(U)
 
-# Whether the interaction is a ScaledInteraction at scale 0 of an interaction with a hard core,
-# where the derivative with respect to the scale is undefined.
+# Whether `U` has a positive-measure configuration region of exact zero pair weight
+# (`pair_action == -Inf`), such as a finite hard core (`core_radius(U) > 0`) or a 1D
+# impenetrable contact barrier (`HardRodInteraction` with any a >= 0, 1D `InverseSquarePropagator`).
+has_impenetrable_core(U::AbstractInteraction) = core_radius(U) > 0.0
+
+# Whether the interaction is a ScaledInteraction at scale 0 of an interaction with an impenetrable
+# region, where the derivative with respect to the scale is undefined.
 scaled_away_core(::AbstractInteraction) = false
 
 """
@@ -1051,6 +1057,7 @@ function ContactInteraction(g0::Real; rmax::Real, ngrid::Integer = 200, rtol::Re
     rmax < Inf || throw(ArgumentError("rmax must be finite"))
     ngrid >= 2 || throw(ArgumentError("ngrid must be at least 2"))
     a = exp(-2π / g0)
+    a > 0.0 && a * a > 0.0 || throw(ArgumentError("g0 = $g0 is too small: the scattering length a = exp(-2π/g0) underflows"))
     rmax > a || throw(ArgumentError("rmax must exceed the scattering length $a"))
     return ContactInteraction(Float64(g0), Float64(rmax), Int(ngrid), Float64(rtol))
 end
@@ -1376,9 +1383,11 @@ function pair_action_derivative(U::ContactPropagator, rr, rr′, dd, τ, λ)
     E = exp(-gap / (4σ))
     cell = table_cell(U, r, r′)
     R = interpolate_table(U.R, cell)
+    F = 1 + R * E
+    F > 0.0 || return 0.0
     dR = interpolate_table(U.dRdσ, cell)
     dratio = (dR + R * gap / (4σ^2)) * E    # ∂(T/ρ₀)/∂σ
-    return 2U.grid.λ * dratio / (1 + R * E)   # ∂σ/∂τ = 2λ
+    return 2U.grid.λ * dratio / F           # ∂σ/∂τ = 2λ
 end
 
 # ∂²_τ ln(1 + R E) = 4λ² (F_{σσ}/F - (F_σ/F)²) at fixed (r, r′, dd), with E = exp(-gap/(4σ)),
@@ -1856,6 +1865,7 @@ end
 is_exact_propagator(::HardRodInteraction) = true
 has_pair_action_second_derivative(::HardRodInteraction) = true
 core_radius(U::HardRodInteraction) = U.a
+has_impenetrable_core(::HardRodInteraction) = true
 
 # b = (|x| - a)(|x′| - a)/σ for a link on one side of contact with both ends outside the
 # core, and 0 otherwise: ρ/ρ₀ = 1 - e⁻ᵇ. At a = 0 it is |x||x′|/σ when the link stays on one
@@ -1950,43 +1960,50 @@ function pair_action_parameter_derivative(U::HardRodInteraction, rr, rr′, dd, 
 end
 
 # ∂_τ ln W = φ(b)/τ with φ(b) = -b/(eᵇ - 1) (`pair_action_derivative`, 2λ/σ = 1/τ), so
-# ∂_a ∂_τ ln W = φ′(b) ∂_a b/τ with φ′(b) = (b eᵇ - (eᵇ - 1))/(eᵇ - 1)².
+# ∂_a ∂_τ ln W = φ′(b) ∂_a b/τ with φ′(b) = -wall_log_second_operator(b)/b = e⁻ᵇ(b - (1 - e⁻ᵇ))/(1 - e⁻ᵇ)².
+# Written via `wall_log_second_operator` so it never overflows for large b and stays free of cancellation for small b.
 function pair_action_mixed_derivative(U::HardRodInteraction, rr, rr′, dd, τ, λ)
     σ = 2λ * τ
     b = rod_exponent(U.a, rr, rr′, dd, σ)
     b > 0 || return 0.0
     gaps = sqrt(rr) + sqrt(rr′) - 2U.a
-    E = expm1(b)
-    return (b * (E + 1) - E) / E^2 * (-gaps / σ) / τ
+    return wall_log_second_operator(b) * gaps / (b * σ * τ)
 end
 
-# ∂_a of the link coefficients (`pair_action_gradients`): with w = 1/(σE), E = eᵇ - 1 and h = g + g′,
-# ∂_a E = -(E + 1) h/σ, so ∂_a w = (E + 1) h/(σ²E²), and ∂_a A = -(w + a ∂_a w)/|x|, ∂_a B = -(w + a ∂_a w)/|x′|,
-# ∂_a C = ∂_a w; ∂_a ∂_τ u is `pair_action_mixed_derivative`. The weight vanishes at contact, which moves with a, so
-# the expectation has no surface term there.
+# ∂_a of the link coefficients (`pair_action_gradients`): with w = 1/(σE) = e⁻ᵇ/(σ(1 - e⁻ᵇ)),
+# E = eᵇ - 1 and h = g + g′, ∂_a w = (E + 1) h/(σ²E²) = e⁻ᵇ h/(σ(1 - e⁻ᵇ))², and
+# ∂_a A = -(w + a ∂_a w)/|x|, ∂_a B = -(w + a ∂_a w)/|x′|, ∂_a C = ∂_a w; ∂_a ∂_τ u is
+# `pair_action_mixed_derivative`. Written in e⁻ᵇ and 1 - e⁻ᵇ = -expm1(-b) so large b never
+# overflows to NaN. The weight vanishes at contact, which moves with a, so the expectation has
+# no surface term there.
 function pair_action_derivative_and_gradients_parameter_derivative(U::HardRodInteraction, rr, rr′, dd, τ, λ)
     σ = 2λ * τ
     b = rod_exponent(U.a, rr, rr′, dd, σ)
     b > 0 || return 0.0, 0.0, 0.0, 0.0
+    em = exp(-b)
+    em == 0.0 && return 0.0, 0.0, 0.0, 0.0
     r, r′ = sqrt(rr), sqrt(rr′)
     h = r + r′ - 2U.a
-    E = expm1(b)
-    w = inv(σ * E)
-    dw = (E + 1) * h / (σ * E)^2
+    om = -expm1(-b)
+    w = em / (σ * om)
+    dw = em * h / (σ * om)^2
     k = -(w + U.a * dw)
     return pair_action_mixed_derivative(U, rr, rr′, dd, τ, λ), k / r, k / r′, dw
 end
 
 # ∂_a of `pair_action_virial` = -a h/(2τσ E) with h = g + g′ and E = eᵇ - 1: ∂_a h = -2 and
-# ∂_a E = eᵇ ∂_a b = -(E + 1) h/σ.
+# ∂_a E = eᵇ ∂_a b = -(E + 1) h/σ. Written in e⁻ᵇ and 1 - e⁻ᵇ = -expm1(-b) to avoid overflow.
 function pair_action_virial_parameter_derivative(U::HardRodInteraction, rr, rr′, dd, τ, λ)
     rr + rr′ > dd || return 0.0
     gap, gap′ = sqrt(rr) - U.a, sqrt(rr′) - U.a
     gap > 0 && gap′ > 0 || return 0.0
     σ = 2λ * τ
+    b = gap * gap′ / σ
+    em = exp(-b)
+    em == 0.0 && return 0.0
     h = gap + gap′
-    E = expm1(gap * gap′ / σ)
-    return -((h - 2U.a) / E + U.a * (E + 1) * h^2 / (σ * E^2)) / (2τ * σ)
+    om = -expm1(-b)
+    return -((h - 2U.a) * em / om + U.a * em * h^2 / (σ * om^2)) / (2τ * σ)
 end
 
 # Zero-size tag for unchecked device-side reconstruction of validated structs in `Chains` (`rung_at`).
@@ -2038,10 +2055,12 @@ has_cell_scaling(S::ScaledInteraction) = has_cell_scaling(S.interaction)
 cell_scaling_degree(S::ScaledInteraction) = cell_scaling_degree(S.interaction)
 box_moving_core_ratio(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : box_moving_core_ratio(S.interaction)
 has_virial(S::ScaledInteraction) = has_virial(S.interaction)
+has_centroid_virial_gradient(S::ScaledInteraction) = has_centroid_virial_gradient(S.interaction)
 has_pair_action_virial(S::ScaledInteraction) = has_pair_action_virial(S.interaction)
 has_pair_action_gradients(S::ScaledInteraction) = has_pair_action_gradients(S.interaction)
-virial_boundary_jump(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : virial_boundary_jump(S.interaction)
-scaled_away_core(S::ScaledInteraction) = S.scale == 0.0 && core_radius(S.interaction) > 0.0
+virial_boundary_jump(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * virial_boundary_jump(S.interaction)
+has_impenetrable_core(S::ScaledInteraction) = S.scale > 0.0 && has_impenetrable_core(S.interaction)
+scaled_away_core(S::ScaledInteraction) = S.scale == 0.0 && has_impenetrable_core(S.interaction)
 has_gradient(S::ScaledInteraction) = has_gradient(S.interaction)
 has_hessian(S::ScaledInteraction) = has_hessian(S.interaction)
 has_vector_hessian(S::ScaledInteraction) = has_vector_hessian(S.interaction)

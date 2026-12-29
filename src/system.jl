@@ -705,9 +705,13 @@ end
 # The system `s` with the generator of `seed`, sharing nothing mutable with it.
 function reseeded(s::System, seed::Int128)
     rng = Xoshiro(seed)
+    state = duplicate(s.state)
+    set_observer_base!(state, UInt64(0))
+    set_observer_next!(state, UInt64(0))
+    set_observer_stop!(state, UInt64(0))
     return System(
         s.dim, s.M, s.β, s.τ, s.L, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
-        duplicate(s.r), duplicate(s.pot), duplicate(s.radius), duplicate(s.pairs), duplicate(s.next), duplicate(s.prev), duplicate(s.state),
+        duplicate(s.r), duplicate(s.pot), duplicate(s.radius), duplicate(s.pairs), duplicate(s.next), duplicate(s.prev), state,
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), duplicate(s.force_cache), duplicate(s.cells),
     )
 end
@@ -716,9 +720,13 @@ end
 function reseeded(s::System, β::Float64, seed::Int128)
     τ = β / s.M
     rng = Xoshiro(seed)
+    state = duplicate(s.state)
+    set_observer_base!(state, UInt64(0))
+    set_observer_next!(state, UInt64(0))
+    set_observer_stop!(state, UInt64(0))
     copy_s = System(
         s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, own(s.ensemble),
-        duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), duplicate(s.state),
+        duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), state,
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
         CellList(s.dim, s.L, capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
     )
@@ -738,6 +746,7 @@ generator(s::System) = s.rng
 # system handed to a chain of a batch (`copy_system!`).
 @inline observer_key(s::System) = observer_key(s.state, s.seed)
 @inline observer_key(::IntegerState, seed::NTuple{2, UInt64}) = observer_key(seed)
+# bounds: w has STATE_ENTRIES >= OBSERVER_KEY entries by the System shape invariant
 @inline observer_key(w::AbstractVector{Int}, ::NTuple{2, UInt64}) = reinterpret(UInt64, @inbounds w[OBSERVER_KEY])
 # SplitMix64 of the seed words, apart from the replica seeds (`replica_seed`) by the first word of the mix.
 @inline observer_key(seed::NTuple{2, UInt64}) = splitmix64(splitmix64(splitmix64(OBSERVER_STREAMS ⊻ seed[1]) ⊻ seed[2]))
@@ -2210,9 +2219,25 @@ end
 @inline torus_distance(s::System, x::AbstractVector{Float64}, y::AbstractVector{Float64}) =
     sqrt(squared_distance(x, y, s.L))
 
+"""
+Particle whose link M ends at an open worm head on slice 1 (distinct from itself), or `0`.
+Because `worldline_bound` covers beads 1..M of each worldline and omits `(next[p], 1)`, while
+the worm head's outgoing link 1 is absent, pruning must not skip this particle against
+slice-1 neighbours.
+"""
+@inline function worm_head_predecessor(s::System)
+    worm_open(s) && worm_state(s).slice == 1 || return 0
+    h = worm_state(s).head
+    # bounds: worm_open guarantees 1 <= h <= nparticles(s) <= capacity(s)
+    ph = @inbounds s.prev[h]
+    return ph == h ? 0 : ph
+end
+
 """Whether worldlines p and q, with p displaced by at most `δ`, cannot interact."""
 @inline function apart(s::System, p::Int, q::Int, δ::Float64)
     pruned(s) || return false   # an infinite range never prunes; skip the distance
+    ph = worm_head_predecessor(s)
+    ph != 0 && (p == ph || q == ph) && return false
     jc = centre_slice(s)
     gap = torus_distance(s, view(s.r, :, jc, p), view(s.r, :, jc, q)) - s.radius[p] - s.radius[q] - δ
     return beyond_range(s, gap)
@@ -3109,7 +3134,8 @@ end
 same_potential(s_a::System, s_b::System) =
     s_a.τ == s_b.τ && same_model(s_a.potential, s_b.potential) && same_model(s_a.action, s_b.action) &&
     interaction_self_energy(s_a.interaction) == interaction_self_energy(s_b.interaction)
-same_interaction(s_a::System, s_b::System) = s_a.τ == s_b.τ && same_model(s_a.interaction, s_b.interaction)
+same_interaction(s_a::System, s_b::System) =
+    s_a.τ == s_b.τ && same_model(s_a.interaction, s_b.interaction) && (s_a.action isa Chin) == (s_b.action isa Chin)
 same_hamiltonian(s_a::System, s_b::System) = same_potential(s_a, s_b) && same_interaction(s_a, s_b)
 
 function kinetic_log_weight(s_cfg::System, τ::Float64)
@@ -3534,6 +3560,7 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
     n = nparticles(s)
     M = s.M
     logw = include_norm ? 0.5 * s.dim * present_links(s) * log(τ_old / τ_new) : 0.0
+    logw += M * (τ_new - τ_old) * ensemble_μ(s.ensemble) * n
     for p in 1:n, j in 1:M
         link_present(s, p, j) || continue
         p′, j′ = successor(s, p, j)

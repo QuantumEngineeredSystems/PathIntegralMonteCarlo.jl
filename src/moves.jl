@@ -450,7 +450,8 @@ function pair_sum_trial!(
             end
             return total
         elseif n >= 4
-            indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.L, n, s.dim, exact)
+            # bounds: mark_near! fills near[1:n] ⊆ 1:N ≤ size(s.r, 3); rr_buf, rr′_buf, dd_buf have length ≥ N
+            @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.L, n, s.dim, exact)
             R = interaction_range(U)
             R2 = R * R
             j′ = j + 1
@@ -524,7 +525,8 @@ function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
             rr_buf, rr′_buf, dd_buf = s.work.pair_rr, s.work.pair_rr_next, s.work.pair_sep[1]
             U = s.interaction
             exact = is_exact_propagator(U)
-            indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.L, n, s.dim, exact)
+            # bounds: mark_near! fills near[1:n] ⊆ 1:N ≤ size(s.r, 3); rr_buf, rr′_buf, dd_buf have length ≥ N
+            @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.L, n, s.dim, exact)
             R = interaction_range(U)
             R2 = R * R
             @inbounds for k in 1:n # bounds: indexed_slice_pair_link_geometry! checked 1:n; near ⊆ 1:N
@@ -581,7 +583,11 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
             link_present(s, p, j) || continue
             if p != last_p
                 if pruned(s)
-                    mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
+                    if p == worm_head_predecessor(s)
+                        mark_all_present!(s)
+                    else
+                        mark_within!(s, view(s.r, :, centre_slice(s), p), s.radius[p])
+                    end
                 else
                     mark_all!(s)
                 end
@@ -1164,10 +1170,11 @@ end
     logratio += force_change_shifted(s, ncycle)
     if interacting(s.interaction)
         cached = pair_cached(s)
-        use_cells = cells_active(s)
+        cells_on = cells_active(s)
         jc = centre_slice(s)
         δ = sqrt(sum_abs2(w.shift))
         open = worm_open(s)
+        ph = worm_head_predecessor(s)
         # bounds: see above. Each column c of partners (N × N) receives distinct particles other
         # than its member p: here each q ∉ cycle at most once, below each other member at most
         # once, so npartners[c] ≤ N - 1 and every write lies inside the column.
@@ -1177,6 +1184,7 @@ end
             # s.next[p] is bead 1 of the next member
             c′ = c == ncycle ? 1 : c + 1
             cached && (w.npartners[c] = 0)
+            use_cells = cells_on && p != ph
             if use_cells
                 mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
                 n_cand = w.nnear[]
@@ -1332,15 +1340,17 @@ function eval_multitry_displace_trial(
     end
     if has_int
         cached = pair_cached(s)
-        use_cells = cells_active(s)
+        cells_on = cells_active(s)
         jc = centre_slice(s)
         open = worm_open(s)
+        ph = worm_head_predecessor(s)
         δ_shift = sqrt(sum_abs2(shift))
         δ_bound = from_chosen ? δ_chosen + δ_shift : δ_shift
         # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, q ∈ 1:N on System arrays
         @inbounds for c in 1:ncycle
             p = w.cycle[c]
             c′ = c == ncycle ? 1 : c + 1
+            use_cells = cells_on && p != ph
             if use_cells
                 mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ_bound))
                 n_cand = w.nnear[]
@@ -1366,7 +1376,7 @@ function eval_multitry_displace_trial(
             end
         end
         if ncycle > 1
-            ε = shift_rounding(s, from_chosen ? 2 * step : step)
+            ε = from_chosen ? 2 * shift_rounding(s, step) : shift_rounding(s, step)
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
@@ -1427,15 +1437,17 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
         force_change_shifted(s, ncycle)
     end
     if interacting(s.interaction) && pair_cached(s)
-        use_cells = cells_active(s)
+        cells_on = cells_active(s)
         jc = centre_slice(s)
         δ = sqrt(sum_abs2(chosen))
         open = worm_open(s)
+        ph = worm_head_predecessor(s)
         # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, q ∈ 1:N on System arrays
         @inbounds for c in 1:ncycle
             p = w.cycle[c]
             c′ = c == ncycle ? 1 : c + 1
             w.npartners[c] = 0
+            use_cells = cells_on && p != ph
             if use_cells
                 mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
                 n_cand = w.nnear[]
@@ -2330,6 +2342,7 @@ function window_pair_action(s::System, window::AbstractMatrix{Float64}, p0::Int,
     interacting(s.interaction) || return 0.0
     centre = view(window, :, 1)
     mark_near!(s, centre, m, window)
+    pruned(s) && worm_open(s) && j0 + m > s.M && include_near_predecessors!(s)
     bead_terms!(s, window, j0, m, 1)
     total = 0.0
     for i in 1:m
@@ -2493,6 +2506,7 @@ on, against the present particles, left in layer 1 of the trial buffer for `comm
 function new_worldline_pair_action(s::System, window::AbstractMatrix{Float64}, j0::Int, m::Int)
     interacting(s.interaction) || return 0.0
     mark_near!(s, view(window, :, 1), m, window)
+    pruned(s) && worm_open(s) && include_near_predecessors!(s)
     bead_terms!(s, window, j0, m, 1)
     total = 0.0
     for i in 1:m
@@ -2621,8 +2635,10 @@ end
 # Grand canonical: the step is k ∈ 1..K or a whole worldline, each with probability
 # 1/(K + 1), which K depends on through m̄ only (docs/derivations.md §12.10).
 @inline function propose!(move::AdvanceRecede, s::System, ::Solo, ensemble::GrandCanonical)
+    worm_open(s) || return refused(s, WormStepData(WormStep.AdvanceHead))
     rng = s.rng
     K = min(move.slices, worm_state(s).limit - 1)
+    K >= 0 || return refused(s, WormStepData(WormStep.AdvanceHead))
     at_head, advance = rand(rng, Bool), rand(rng, Bool)
     k = rand(rng, 1:(K + 1))
     k <= K && return step_worm!(s, at_head, advance, k)
