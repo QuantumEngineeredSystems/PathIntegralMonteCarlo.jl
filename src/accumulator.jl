@@ -253,7 +253,13 @@ size is σ²/error², with σ² the sample variance of the linearised series, so
 it means for a single series: n_eff well above 200 for a calibrated error, and 0 when the
 error is 0.
 """
-estimate(acc::RatioAccumulator) = delta_method((ā, b̄) -> (ā / b̄, 1.0, -ā / b̄, b̄), acc)
+estimate(acc::RatioAccumulator) = delta_method(ratio_terms, acc)
+
+"""The terms `(value, ca, cb, d)` of the ratio ā/b̄ for `delta_method`; throws when b̄ is zero."""
+function ratio_terms(ā::Float64, b̄::Float64)
+    b̄ != 0 || throw(ArgumentError("the mean of the denominator is zero"))
+    return (ā / b̄, 1.0, -ā / b̄, b̄)
+end
 
 """
     delta_method(g, acc::RatioAccumulator) -> (; mean, error, effective_samples)
@@ -261,14 +267,13 @@ estimate(acc::RatioAccumulator) = delta_method((ā, b̄) -> (ā / b̄, 1.0, -ā 
 Estimate of a function of the means ⟨a⟩ and ⟨b⟩ of the two series, to first order in their
 errors. `g(ā, b̄)` returns `(value, ca, cb, d)`: the value of the function at the means and
 the linearised series (ca·a + cb·b)/d, whose blocked error ([`BinningAccumulator`](@ref)) is
-the error of the value. Throws an `ArgumentError` with fewer than two samples or when ⟨b⟩ is
-zero.
+the error of the value. Throws an `ArgumentError` with fewer than two samples, and whatever `g`
+throws at means where the function is undefined (`ratio_terms` at ⟨b⟩ = 0).
 """
 function delta_method(g::G, acc::RatioAccumulator) where {G}
     n = length(acc)
     n > 1 || throw(ArgumentError("need at least two samples, have $n"))
     ā, b̄ = acc.numerator.sums[TOTAL] / n, acc.denominator.sums[TOTAL] / n
-    b̄ != 0 || throw(ArgumentError("the mean of the denominator is zero"))
     value, ca, cb, d = g(ā, b̄)
     variance = level -> combined_variance(acc, level, ca, cb) / d^2
     err, effective_samples = blocked_error(variance, acc.numerator.counts)
@@ -303,7 +308,7 @@ Standard error of the ratio ⟨a⟩/⟨b⟩ from the spread of the pooled replic
 those of a, b and a + b as in `estimate`. Throws an `ArgumentError` unless at least two
 replicas were pooled.
 """
-replica_error(acc::RatioAccumulator) = delta_replica_error((ā, b̄) -> (ā / b̄, 1.0, -ā / b̄, b̄), acc)
+replica_error(acc::RatioAccumulator) = delta_replica_error(ratio_terms, acc)
 
 # As `delta_method`, with the variance over replicas of the series (ca·a + cb·b)/d.
 function delta_replica_error(g::G, acc::RatioAccumulator) where {G}
@@ -312,7 +317,6 @@ function delta_replica_error(g::G, acc::RatioAccumulator) where {G}
     vsum, _ = replica_variance(acc.sum)
     n = length(acc)
     ā, b̄ = acc.numerator.sums[TOTAL] / n, acc.denominator.sums[TOTAL] / n
-    b̄ != 0 || throw(ArgumentError("the mean of the denominator is zero"))
     _, ca, cb, d = g(ā, b̄)
     return sqrt(combine_variances(va, vb, vsum, ca, cb) / d^2 / parts)
 end
