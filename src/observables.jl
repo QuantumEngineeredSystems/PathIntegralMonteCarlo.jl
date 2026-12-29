@@ -378,31 +378,9 @@ forms is a buffer of the system, valid until the next call.
 """
 Base.@propagate_inbounds observed_slice(s::System, j::Int) = observed_slice(s.action, s, j)
 Base.@propagate_inbounds observed_slice(::Primitive, s::System, j::Int) = view(s.r, :, j, :)
-function observed_slice(::TakahashiImada, s::System, j::Int)
+@inline function shifted_slice(s::System, j::Int, shift::Float64)
     checkbounds(s.r, :, j, :)
     x̃, g = s.work.slice, s.work.gradient
-    c = s.τ^2 * s.λ / 6
-    if coupled_forces(s)
-        load_forces!(s, j)
-        F = s.work.forces
-        @inbounds for p in 1:nparticles(s), d in 1:s.dim # bounds: the check above; x̃ and F are dim × capacity
-            x̃[d, p] = wrap(s.r[d, j, p] + c * F[d, p], s.L)
-        end
-        return x̃
-    end
-    @inbounds for p in 1:nparticles(s) # bounds: the check above and the System shape invariant
-        potential_and_gradient!(g, s.potential, view(s.r, :, j, p))
-        for d in 1:s.dim
-            x̃[d, p] = wrap(s.r[d, j, p] + c * g[d], s.L)
-        end
-    end
-    return x̃
-end
-function observed_slice(a::Chin, s::System, j::Int)
-    checkbounds(s.r, :, j, :)
-    x̃, g = s.work.slice, s.work.gradient
-    c, d = slice_weights(a, j)
-    shift = (2d / c) * s.τ^2 * s.λ
     if coupled_forces(s)
         load_forces!(s, j)
         F = s.work.forces
@@ -418,6 +396,12 @@ function observed_slice(a::Chin, s::System, j::Int)
         end
     end
     return x̃
+end
+
+@inline observed_slice(::TakahashiImada, s::System, j::Int) = shifted_slice(s, j, s.τ^2 * s.λ / 6)
+@inline function observed_slice(a::Chin, s::System, j::Int)
+    c, d = slice_weights(a, j)
+    return shifted_slice(s, j, (2d / c) * s.τ^2 * s.λ)
 end
 
 # The force term of the virial estimator with a pair potential (docs/derivations.md §17, §23):
@@ -2839,13 +2823,15 @@ Density imaginary-time correlation function (ITCF) F(q, t) = ⟨ρ(q, t) ρ(-q, 
 closed configuration (Z sector), with Fourier density modes ρ_j(q) = Σ_{p=1}^N e^{-i q·r_{p,j}},
 for the reciprocal-lattice wavevectors q = 2πn/L of the box and imaginary-time lags
 t = kτ for k = 0, 1, …, ⌊M/2⌋ (using time-translation and time-reversal symmetry
-F(q, t) = F(q, β - t); docs/derivations.md §30).
+F(q, t) = F(q, β - t); docs/derivations.md §31).
 
 With `momenta` = [`MomentumShells`](@ref)(), the default, F(q, t) is averaged over each shell
 of equal |n| of the ball |n| ≤ `nmax`; with [`MomentumGrid`](@ref)() it is resolved at every
 vector of the cube |n_a| ≤ `nmax`. At t = 0, F(q, 0) = S(q) is the static structure factor,
 and at q = 0, F(0, t) = ⟨N²⟩/⟨N⟩ (equal to N in [`Canonical`](@ref)). Under the
-[`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)∇V(x).
+[`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)F(x). Under the
+[`Chin`](@ref) action odd slices are read unshifted and even slices at x + (τ²λ/3)F(x),
+which makes every lag (even and odd) fourth order for every α ∈ [0, 1] (docs/derivations.md §31).
 
 In the [`GrandCanonical`](@ref) ensemble the shared denominator of the
 [`HistogramAccumulator`](@ref) is M N per Z-sector sample, giving
@@ -2904,7 +2890,6 @@ DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) =
 end
 
 function check_observable(o::DensityITCF, f::SystemFacts)
-    f.alternating_slices && throw(ArgumentError("DensityITCF is not supported for the Chin action because alternating slice weights break uniform time-translation invariance across lags: the weighted average over the first slice is fourth order at even lags only (docs/architecture/decisions/0133-one-formula-for-the-centroid-virial.md)"))
     o.M == f.M && o.τ == f.τ && o.L == f.L && size(o.vectors, 1) == f.dim &&
         npoints(o.profile) == length(o.multiplicity) * (f.M ÷ 2 + 1) ||
         throw(ArgumentError("DensityITCF was built for a different bead count, time step, box or dimension"))
@@ -2930,6 +2915,34 @@ end
     return waves
 end
 
+# Accumulate Fourier density modes ρ_j(q) for one time slice `j` from bead coordinates `x`.
+@inline function accumulate_itcf_slice!(
+        rho::AbstractMatrix{ComplexF64}, waves::AbstractMatrix{ComplexF64}, vectors::AbstractMatrix{Int},
+        x::AbstractMatrix{Float64}, n::Int, j::Int, L::Float64, d::Int, V::Int, nmax::Int,
+    )
+    checkbounds(rho, 1:V, j)
+    checkbounds(vectors, 1:d, 1:V)
+    checkbounds(waves, 1:(2 * nmax + 1), 1:d)
+    checkbounds(x, 1:d, 1:n)
+    # bounds: all array dimensions checked above; vectors entries lie in -nmax:nmax by construction in momentum_rows
+    @inbounds begin
+        for v in 1:V
+            rho[v, j] = zero(ComplexF64)
+        end
+        for p in 1:n
+            bead_plane_waves!(waves, x, p, L, d, nmax)
+            for v in 1:V
+                z = waves[vectors[1, v] + nmax + 1, 1]
+                for a in 2:d
+                    z *= waves[vectors[a, v] + nmax + 1, a]
+                end
+                rho[v, j] += z
+            end
+        end
+    end
+    return nothing
+end
+
 function observe!(o::DensityITCF, s::System)
     M = o.M
     d = size(o.vectors, 1)
@@ -2947,22 +2960,21 @@ function observe!(o::DensityITCF, s::System)
         row = o.row
         terms = o.terms
         L = o.L
-        # bounds: s.M == M, s.dim == d checked above; vectors entries lie in -nmax:nmax and
-        # row entries in 1:rows by construction in momentum_rows; rho is V × M, waves is (2nmax+1) × d
-        @inbounds for j in 1:M
-            x = observed_slice(s, j)
-            for v in 1:V
-                rho[v, j] = zero(ComplexF64)
-            end
-            for p in 1:n
-                bead_plane_waves!(waves, x, p, L, d, nmax)
-                for v in 1:V
-                    z = waves[vectors[1, v] + nmax + 1, 1]
-                    for a in 2:d
-                        z *= waves[vectors[a, v] + nmax + 1, a]
-                    end
-                    rho[v, j] += z
+        if s.action isa Chin
+            # Operator similarity shift (docs/derivations.md §31, ADR 0155): odd slices sit
+            # between full fourth-order Chin steps (unshifted), even slices at the midpoint
+            # (shifted by (τ²λ/3) F), giving O(τ⁴) accuracy at all lags for every α ∈ [0, 1].
+            shift = s.τ^2 * s.λ / 3
+            for j in 1:M
+                if isodd(j)
+                    accumulate_itcf_slice!(rho, waves, vectors, view(s.r, :, j, :), n, j, L, d, V, nmax)
+                else
+                    accumulate_itcf_slice!(rho, waves, vectors, shifted_slice(s, j, shift), n, j, L, d, V, nmax)
                 end
+            end
+        else
+            for j in 1:M
+                accumulate_itcf_slice!(rho, waves, vectors, observed_slice(s, j), n, j, L, d, V, nmax)
             end
         end
         # bounds: k ∈ 0:(lags - 1), j, j2 ∈ 1:M, v ∈ 1:V, row[v] ∈ 1:rows, i ∈ 1:rows by construction

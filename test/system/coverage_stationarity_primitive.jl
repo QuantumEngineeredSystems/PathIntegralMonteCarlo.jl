@@ -8,5 +8,5 @@ include(joinpath(@__DIR__, "..", "helpers", "coverage_cells.jl"))
 end
 
 @testset "Coverage matrix stationarity: primitive pair terms" begin
-    test_coverage_stationarity(("NoInteraction", "HarmonicInteraction", "ScaledInteraction"))
+    test_coverage_stationarity(("NoInteraction", "HarmonicInteraction", "ScaledInteraction", "PrimitivePairInteraction (Tabulated)"))
 end
