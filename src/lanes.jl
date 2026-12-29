@@ -107,7 +107,7 @@ end
     # bounds: checkbounds above
     @inbounds for i in 1:n
         v = lw[i]
-        maxw = ifelse(v > maxw, v, maxw)
+        maxw = ifelse(v > maxw || isnan(v), v, maxw)
     end
     if maxw == -Inf
         if write_exp

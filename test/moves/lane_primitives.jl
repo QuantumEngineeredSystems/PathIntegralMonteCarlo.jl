@@ -83,6 +83,10 @@ end
     @test lane_logsumexp(ctx, mixed_copy, 5) === m_max + log(ordered_sum(m_exp))
     @test lane_logsumexp!(ctx, mixed_copy, 5) === (m_max, ordered_sum(m_exp))
     @test mixed_copy == m_exp
+    with_nan = [-1.0, NaN, -2.0]
+    @test isnan(lane_logsumexp(ctx, with_nan, 3))
+    nan_max, nan_tot = lane_logsumexp!(ctx, with_nan, 3)
+    @test isnan(nan_max) && isnan(nan_tot)
 end
 
 # The log acceptance of a window of `Reshape` is the change of the interaction between the

@@ -216,7 +216,9 @@ end
 # Workgroup log-sum-exp over `lw[1:n]` in the exact reduction order of `lane_sum`: reduces the
 # maximum through `wg.smem`, then accumulates `exp(lw[i] - maxw)` into `wg.partials` by partial
 # sum `mod1(i, V)` (writing `lw[i]` in place when `write_exp` holds) and halves on lane 1.
-@inline function PathIntegralMonteCarlo.lane_logsumexp_impl!(
+# Kept out of line (it takes no closure) with a single unified exit barrier so SPIR-V/PoCL's
+# barrier CFG analysis never splits exit paths when `n` is a compile-time constant.
+function PathIntegralMonteCarlo.lane_logsumexp_impl!(
         wg::WorkgroupScratch{W}, lw::AbstractVector{Float64}, n::Int, write_exp::Bool,
     ) where {W}
     if n < 1
@@ -233,7 +235,7 @@ end
     # bounds: checkbounds above
     @inbounds for i in wg.lane:W:n
         v = lw[i]
-        local_max = ifelse(v > local_max, v, local_max)
+        local_max = ifelse(v > local_max || isnan(v), v, local_max)
     end
     @inbounds smem[wg.lane] = local_max # bounds: wg.lane ∈ 1:W on W-element smem
     @synchronize()
@@ -242,7 +244,7 @@ end
         # bounds: l ∈ 2:W on W-element smem
         @inbounds for l in 2:W
             v = smem[l]
-            maxw = ifelse(v > maxw, v, maxw)
+            maxw = ifelse(v > maxw || isnan(v), v, maxw)
         end
         @inbounds smem[1] = maxw # bounds: W ≥ 1 on W-element smem
     end
@@ -255,10 +257,7 @@ end
                 lw[i] = 0.0
             end
         end
-        @synchronize()
-        return -Inf, 0.0
-    end
-    if n <= V
+    elseif n <= V
         # bounds: v ≤ m ≤ V ≤ MAX_PARTIALS = length(q), and checkbounds above on lw
         @inbounds for v in wg.lane:W:m
             ew = exp(lw[v] - maxw)
@@ -278,7 +277,7 @@ end
         end
     end
     @synchronize()
-    wg.lane == 1 || return -Inf, 0.0
+    (maxw == -Inf || wg.lane != 1) && return -Inf, 0.0
     return maxw, PathIntegralMonteCarlo.halve_partials!(q, m)
 end
 
