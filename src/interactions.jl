@@ -261,7 +261,8 @@ pair_virial_parameter_derivative(U::AbstractInteraction, rr) =
     has_strength_parameter(U) && !has_pair_action_virial(U) ? pair_virial_parameter_derivative(strength_family(U), rr) : 0.0
 pair_action_virial_parameter_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) =
     has_strength_parameter(U) && has_pair_action_virial(U) ? pair_action_virial_parameter_derivative(strength_family(U), rr, rr′, dd, τ, λ) : 0.0
-has_centroid_virial_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_centroid_virial_parameter_derivative(strength_family(U))
+has_centroid_virial_parameter_derivative(U::AbstractInteraction) =
+    has_pair_action_gradients_parameter_derivative(U) || has_strength_parameter(U) && has_centroid_virial_parameter_derivative(strength_family(U))
 pair_value_and_gradient_parameter_derivative(U::AbstractInteraction, rr, τ, λ) =
     has_strength_parameter(U) && has_gradient(U) ? pair_value_and_gradient_parameter_derivative(strength_family(U), rr, τ, λ) : (0.0, 0.0)
 """
@@ -291,8 +292,11 @@ has_vector_gradient_parameter_derivative(::AbstractInteraction) = false
 Whether the pair potential has an attractive channel without a lower bound at coincidence, so that
 the primitive weight exp(-τU) of a collapsing pair is not normalisable (an aligned dipole pair,
 -2D/r³). Only the force term of a fourth-order action bounds it: |F|² ~ 1/r⁸ makes the weight vanish
-at coincidence. [`Chin`](@ref) therefore refuses such an interaction for an α at which a slice has no
-force term (docs/derivations.md §17). Default `false`.
+at coincidence. [`Primitive`](@ref) therefore refuses such an interaction, and [`Chin`](@ref) refuses it for an α at
+which a slice has no force term (docs/derivations.md §17). A sum carries the trait when one of its terms does,
+which is exact for the sums the package builds but refuses a sum whose other term bounds the attraction at
+coincidence, such as a user's pair potential with an r⁻¹² core added to coreless dipoles: the right rule needs the
+short-distance behaviour of the sum, a trait a user type could declare (issue 422). Default `false`.
 """
 has_unbounded_attraction(::AbstractInteraction) = false
 has_linear_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_linear_parameter_derivative(strength_family(U))
@@ -508,6 +512,33 @@ has_pair_action_gradients(::AbstractInteraction) = false
     return du, A, B, C
 end
 
+"""
+    has_pair_action_gradients_parameter_derivative(U::AbstractInteraction) -> Bool
+
+Whether the exact pair propagator `U` implements
+[`pair_action_derivative_and_gradients_parameter_derivative`](@ref PathIntegralMonteCarlo.pair_action_derivative_and_gradients_parameter_derivative),
+which [`ParameterDerivative`](@ref) of [`CentroidVirialEnergy`](@ref) with `Parameter.Interaction` then uses. Declare it
+together with [`has_pair_action_gradients`](@ref PathIntegralMonteCarlo.has_pair_action_gradients) and
+[`has_parameter_derivative`](@ref PathIntegralMonteCarlo.has_parameter_derivative). Default `false`.
+"""
+has_pair_action_gradients_parameter_derivative(::AbstractInteraction) = false
+
+"""
+    pair_action_derivative_and_gradients_parameter_derivative(U::AbstractInteraction, rr, rr′, dd, τ, λ) -> NTuple{4, Float64}
+
+The derivatives ∂_θ(∂_τu, A, B, C) with respect to the parameter θ of `Parameter.Interaction` of the four link
+coefficients of the centroid virial of an exact pair propagator, at fixed squared radii `rr`, `rr′`, squared link
+length `dd`, `τ` and `λ`: ∂_τu = [`pair_action_derivative`](@ref PathIntegralMonteCarlo.pair_action_derivative) and
+(A, B, C) = [`pair_action_gradients`](@ref PathIntegralMonteCarlo.pair_action_gradients), with
+∇_r u = A r + C r′ and ∇_r′ u = B r′ + C r. The first entry is
+[`pair_action_mixed_derivative`](@ref PathIntegralMonteCarlo.pair_action_mixed_derivative). Every entry is the derivative
+of the value the corresponding function returns, including where it is held constant, and all are zero where the link
+has zero weight. The link term of the centroid virial, -∂_τu - (A r·δr + B r′·δr′ + C(r′·δr + r·δr′))/(2τ), is linear
+in them at fixed geometry (`docs/derivations.md` §33). Implemented together with
+[`has_pair_action_gradients_parameter_derivative`](@ref PathIntegralMonteCarlo.has_pair_action_gradients_parameter_derivative)`(U) = true`.
+"""
+function pair_action_derivative_and_gradients_parameter_derivative end
+
 # Maximum allowed weighted discontinuity of a tabulated pair action at its outer cutoff rmax
 # for virial estimators (which integrate by parts and would otherwise omit a boundary delta).
 const VIRIAL_BOUNDARY_TOL = 1.0e-3
@@ -516,6 +547,15 @@ const VIRIAL_BOUNDARY_TOL = 1.0e-3
 # VirialEnergy and CentroidVirialEnergy require below VIRIAL_BOUNDARY_TOL: a table that does not
 # vanish continuously there leaves a boundary term out of the integration by parts.
 virial_boundary_jump(::AbstractInteraction) = 0.0
+
+# a/√(2λτ) of a hard core of radius a that moves with its parameter and on which the weight
+# jumps (F(a⁺) > 0), zero for every other interaction. The derivative of ln Z then has the surface term of the moving
+# core, which no configuration carries; its size relative to the estimator grows as (a/√(2λτ))^3.5 (docs/derivations.md §33).
+moving_core_ratio(::AbstractInteraction) = 0.0
+
+# The largest `moving_core_ratio` for which the parameter derivatives are offered: there the surface term is below
+# 10⁻⁶ of the estimator, for two particles at any τ, grid and rmax measured (docs/derivations.md §33).
+const MOVING_CORE_LIMIT = 0.02
 
 # Whether the interaction is a ScaledInteraction at scale 0 of an interaction with a hard core,
 # where the derivative with respect to the scale is undefined.
@@ -934,7 +974,7 @@ end
 # A table serves the τ and λ it was built for alone, so preparing it again checks them.
 function check_table_step(name::String, g::PairTableGrid, τ::Float64, λ::Float64)
     isapprox(τ, g.τ; rtol = 1.0e-12) && isapprox(λ, g.λ; rtol = 1.0e-12) || throw(
-        ArgumentError("$name was tabulated for τ = $(g.τ), λ = $(g.λ); the system has τ = $τ, λ = $λ"),
+        ArgumentError("$name was tabulated for τ = $(g.τ), λ = $(g.λ); it is asked for τ = $τ, λ = $λ"),
     )
     return nothing
 end
@@ -956,8 +996,8 @@ struct ContactPropagator{M <: AbstractMatrix{Float64}} <: AbstractInteraction
     grid::PairTableGrid
     R::M         # T/ρ₀ at |r - r′| = r + r′
     dRdσ::M      # ∂R/∂σ at fixed r, r′
-    dRdlna::M    # ∂R/∂(ln a) at fixed r, r′, σ (2D Tan contact)
-    d2Rdσdlna::M # ∂²R/(∂σ ∂(ln a)) at fixed r, r′
+    dRdlna::M    # d/d(ln a) of the node value of R at fixed σ, the node radii moving with a (2D Tan contact)
+    d2Rdσdlna::M # d/d(ln a) of the node value of ∂R/∂σ, the node radii moving with a
     virial_jump::Float64 # `virial_boundary_jump` of the table, computed once with it
     function ContactPropagator(grid::PairTableGrid, R::M, dRdσ::M, dRdlna::M, d2Rdσdlna::M, virial_jump::Float64) where {M <: AbstractMatrix{Float64}}
         return new{M}(grid, R, dRdσ, dRdlna, d2Rdσdlna, virial_jump)
@@ -996,8 +1036,10 @@ function prepare_interaction(U::ContactInteraction, dim::Int, τ::Float64, λ::F
     dRdσ = zeros(U.ngrid, U.ngrid)
     dRdlna = zeros(U.ngrid, U.ngrid)
     d2Rdσdlna = zeros(U.ngrid, U.ngrid)
+    # The node rᵢ = a + (i - 1)(rmax - a)/(ngrid - 1) moves with a at drᵢ/d(ln a) = a (ngrid - i)/(ngrid - 1).
+    node_speed(i) = a * (U.ngrid - i) / (U.ngrid - 1)
     for i in 1:U.ngrid, j in i:U.ngrid
-        R[i, j], dRdσ[i, j], dRdlna[i, j], d2Rdσdlna[i, j] = through_origin_ratios(U.g0, σ, rs[i], rs[j], U.rtol)
+        R[i, j], dRdσ[i, j], dRdlna[i, j], d2Rdσdlna[i, j] = through_origin_ratios(U.g0, σ, rs[i], rs[j], node_speed(i), node_speed(j), U.rtol)
         R[j, i], dRdσ[j, i], dRdlna[j, i], d2Rdσdlna[j, i] = R[i, j], dRdσ[i, j], dRdlna[i, j], d2Rdσdlna[i, j]
     end
     return ContactPropagator(τ, λ, a, step(rs), a + (U.ngrid - 1) * step(rs), R, dRdσ, dRdlna, d2Rdσdlna)
@@ -1022,14 +1064,20 @@ Base.zero(::Type{ContactQuad}) = ContactQuad(0.0, 0.0, 0.0, 0.0)
 Base.zero(::ContactQuad) = ContactQuad(0.0, 0.0, 0.0, 0.0)
 contact_quad_norm(a::ContactQuad) = hypot(a.T, a.σdT)
 
-# R = T/ρ₀ at |r - r′| = r + r′ and its σ, ln(a), and mixed derivatives at fixed radii.
-function through_origin_ratios(g0::Float64, σ::Float64, r1::Float64, r2::Float64, rtol::Float64)
+# R = T/ρ₀ at |r - r′| = r + r′ and ∂R/∂σ at fixed radii, and the derivatives of both with respect to ln a
+# along the motion of a table node, whose radii move as dr₁/d(ln a) = w₁ and dr₂/d(ln a) = w₂ (the table
+# derivative the estimators read, docs/derivations.md §10). With q = 1/ρ₀ = 4πσ exp(s/(4σ)), s = (r₁ + r₂)²,
+# d ln q/d(ln a) = ρ = (r₁ + r₂)(w₁ + w₂)/(2σ), cσ = ∂ ln q/∂σ = 1/σ - s/(4σ²) and dcσ/d(ln a) = -ρ/σ:
+# dR/d(ln a) = q (Ṫ + T ρ) and d(∂R/∂σ)/d(ln a) = q (∂Ṫ/∂σ + ∂T/∂σ ρ + cσ (Ṫ + T ρ) - T ρ/σ), Ṫ the total
+# derivative of T along the node.
+function through_origin_ratios(g0::Float64, σ::Float64, r1::Float64, r2::Float64, w1::Float64, w2::Float64, rtol::Float64)
     s = (r1 + r2)^2
     s <= 2σ * log(1.0e4 / rtol) || return 0.0, 0.0, 0.0, 0.0
-    T, dT, dTlna, d2T = scattering_correction_full(g0, σ, r1, r2, rtol)
+    T, dT, Ṫ, dṪ = scattering_correction_full(g0, σ, r1, r2, w1, w2, rtol)
     q = 4π * σ * exp(s / (4σ))   # 1/ρ₀ at |r - r′| = r + r′
     cσ = 1 / σ - s / (4σ^2)
-    return T * q, dT * q + T * q * cσ, dTlna * q, d2T * q + dTlna * q * cσ
+    ρ = (r1 + r2) * (w1 + w2) / (2σ)
+    return T * q, dT * q + T * q * cσ, q * (Ṫ + T * ρ), q * (dṪ + dT * ρ + cσ * (Ṫ + T * ρ) - T * ρ / σ)
 end
 
 # R = T/ρ₀ at |r - r′| = r + r′ and ∂R/∂σ at fixed radii (used by `negative_weight_fraction`).
@@ -1106,20 +1154,28 @@ function integrate(f, split::Bool, kstar::Float64, rtol, atol)
     return quadgk(f, 0.0, Inf; rtol, atol)[1]
 end
 
-# T, ∂T/∂σ, ∂T/∂(ln a), and ∂²T/(∂σ ∂(ln a)) from one quadrature pass sharing Bessel calls.
-function scattering_correction_full(g0, σ, r1, r2, rtol)
+# T, ∂T/∂σ, the derivative Ṫ of T with respect to ln a along dr₁/d(ln a) = w₁, dr₂/d(ln a) = w₂, and ∂Ṫ/∂σ, from one
+# quadrature pass sharing Bessel calls (J₀′ = -J₁, Y₀′ = -Y₁).
+function scattering_correction_full(g0, σ, r1, r2, w1, w2, rtol)
     function integrand(k)
         t = contact_t(k, g0)
         j1, j2 = besselj0(k * r1), besselj0(k * r2)
         y1, y2 = bessely0(k * r1), bessely0(k * r2)
         w = t^2 / (1 + t^2)
-        f = k * exp(-σ * k^2) * (-w * j1 * j2 - t / (1 + t^2) * (j1 * y2 + j2 * y1) + w * y1 * y2) / (2π)
+        sc = t / (1 + t^2)
+        f = k * exp(-σ * k^2) * (-w * j1 * j2 - sc * (j1 * y2 + j2 * y1) + w * y1 * y2) / (2π)
         # ∂t/∂(ln a) = -(2/π) t² since 1/t = (2/π)(γ + ln(k/2) + ln a)
         inv1t2 = 1 / (1 + t^2)
         dt = -(2 / π) * t^2
         dw = 2t * inv1t2^2 * dt
         dsc = (1 - t^2) * inv1t2^2 * dt
-        df = k * exp(-σ * k^2) * (-dw * j1 * j2 - dsc * (j1 * y2 + j2 * y1) + dw * y1 * y2) / (2π)
+        # the motion of the radii: d(J₀(k r₁))/d(ln a) = -k J₁(k r₁) w₁, and so for Y₀ and r₂
+        ḋj1, ḋy1 = -k * w1 * besselj1(k * r1), -k * w1 * bessely1(k * r1)
+        ḋj2, ḋy2 = -k * w2 * besselj1(k * r2), -k * w2 * bessely1(k * r2)
+        df = k * exp(-σ * k^2) * (
+            -dw * j1 * j2 - dsc * (j1 * y2 + j2 * y1) + dw * y1 * y2 -
+                w * (ḋj1 * j2 + j1 * ḋj2) - sc * (ḋj1 * y2 + j1 * ḋy2 + ḋj2 * y1 + j2 * ḋy1) + w * (ḋy1 * y2 + y1 * ḋy2)
+        ) / (2π)
         return ContactQuad(f, -σ * k^2 * f, df, -σ * k^2 * df)
     end
     kstar = 2 * exp(2π / g0 - Base.MathConstants.eulergamma)
@@ -1146,6 +1202,7 @@ interaction_range(U::ContactPropagator) = sqrt(U.grid.rmax2)
 core_radius(U::ContactPropagator) = U.grid.a
 
 virial_boundary_jump(U::ContactPropagator) = U.virial_jump
+moving_core_ratio(U::ContactPropagator) = U.grid.a / sqrt(U.grid.σ)
 
 # The largest weighted jump of the contact table `R` on `g` at its outer cutoff (`virial_boundary_jump`).
 function contact_table_jump(g::PairTableGrid, R::AbstractMatrix{Float64})
@@ -1252,17 +1309,40 @@ function pair_action_virial(U::ContactPropagator, rr, rr′, dd, τ, λ)
     return -du - (A * rr + B * rr′ + C * (rr + rr′ - dd)) / (2 * τ)
 end
 
+# The interpolant of `table` at fixed (r, r′) and its derivative with respect to ln a, when the node values change at
+# the rates `rates` (the table of their derivatives along the moving nodes): the nodes move with the core radius a at
+# drᵢ/d(ln a) = a (n - i)/(n - 1), so that the point (r, r′) moves through the grid at -a (n - x)/(n - 1) in each
+# radius, x = i + fx its fractional index, and the interpolant changes by its slope times that motion. This is the
+# derivative of the sampled bilinear table at fixed (r, r′), to the quadrature tolerance of the table; the core that
+# moves with a adds a surface term to the expectation, which no configuration carries (docs/derivations.md §33).
+@inline function table_value_and_lna_rate(U::ContactPropagator, table::AbstractMatrix{Float64}, rates::AbstractMatrix{Float64}, (i, j, fx, fy)::Tuple{Int, Int, Float64, Float64})
+    n = size(table, 1)
+    checkbounds(table, i, j)
+    checkbounds(table, i + 1, j + 1)
+    checkbounds(rates, i, j)
+    checkbounds(rates, i + 1, j + 1)
+    # bounds: the two corners checked above span the cell on both tables
+    @inbounds begin
+        T00, T10, T01, T11 = table[i, j], table[i + 1, j], table[i, j + 1], table[i + 1, j + 1]
+        D00, D10, D01, D11 = rates[i, j], rates[i + 1, j], rates[i, j + 1], rates[i + 1, j + 1]
+    end
+    w00, w10, w01, w11 = (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy
+    value = w00 * T00 + w10 * T10 + w01 * T01 + w11 * T11
+    slope_x = (1 - fy) * (T10 - T00) + fy * (T11 - T01)   # per grid step
+    slope_y = (1 - fx) * (T01 - T00) + fx * (T11 - T10)
+    stretch = U.grid.a / ((n - 1) * U.grid.Δr)   # -dx/d(ln a) = stretch (n - x), in grid steps
+    return value, w00 * D00 + w10 * D10 + w01 * D01 + w11 * D11 - stretch * (slope_x * (n - i - fx) + slope_y * (n - j - fy))
+end
+
 function pair_action_parameter_derivative(U::ContactPropagator, rr, rr′, dd, τ, λ)
     inside_core(U.grid, rr, rr′) && return 0.0
     beyond_table(U.grid, rr, rr′) && return 0.0
     r, r′ = sqrt(rr), sqrt(rr′)
     σ = U.grid.σ
     E = exp(-((r + r′)^2 - dd) / (4σ))
-    cell = table_cell(U, r, r′)
-    R = interpolate_table(U.R, cell)
+    R, dR = table_value_and_lna_rate(U, U.R, U.dRdlna, table_cell(U, r, r′))
     F = 1 + R * E
     F > 0.0 || return 0.0
-    dR = interpolate_table(U.dRdlna, cell)
     return dR * E / F
 end
 
@@ -1274,12 +1354,10 @@ function pair_action_mixed_derivative(U::ContactPropagator, rr, rr′, dd, τ, �
     gap = (r + r′)^2 - dd
     E = exp(-gap / (4σ))
     cell = table_cell(U, r, r′)
-    R = interpolate_table(U.R, cell)
+    R, dRa = table_value_and_lna_rate(U, U.R, U.dRdlna, cell)
     F = 1 + R * E
     F > 0.0 || return 0.0
-    dRσ = interpolate_table(U.dRdσ, cell)
-    dRa = interpolate_table(U.dRdlna, cell)
-    d2R = interpolate_table(U.d2Rdσdlna, cell)
+    dRσ, d2R = table_value_and_lna_rate(U, U.dRdσ, U.d2Rdσdlna, cell)
     Fσ = (dRσ + R * gap / (4σ^2)) * E
     Fa = dRa * E
     Faσ = (d2R + dRa * gap / (4σ^2)) * E
@@ -1335,6 +1413,7 @@ has_pair_action_gradients(::LiebLinigerInteraction) = true
 has_parameter_derivative(::LiebLinigerInteraction) = true
 has_pair_action_mixed_derivative(::LiebLinigerInteraction) = true
 has_pair_virial_parameter_derivative(::LiebLinigerInteraction) = true
+has_pair_action_gradients_parameter_derivative(::LiebLinigerInteraction) = true
 
 function prepare_interaction(U::LiebLinigerInteraction, dim::Int, ::Float64, ::Float64)
     dim == 1 || throw(ArgumentError("LiebLinigerInteraction needs dim = 1, got $dim"))
@@ -1444,6 +1523,27 @@ function pair_action_gradients(U::LiebLinigerInteraction, rr, rr′, dd, τ, λ)
     EwhF = E * w * h / (F * s)
     # A r → ±EwhF as r → 0±: the gradient jumps at contact, and A = 0 there is its mean, which keeps A r finite
     return r > 0 ? EwhF / r : 0.0, r′ > 0 ? EwhF / r′ : 0.0, a > 0 ? E * w * q / (F * σ) : 0.0
+end
+
+# ∂_g of the coefficients of `pair_action_gradients`: only w = g√σ/(4λ) depends on g, ∂_g w = w/g, and through
+# z = w + u, ∂_g q = -2h w/g and ∂_g h = h′ w/g, so that ∂_g (w h) = (w/g)(h + w h′), ∂_g (w q) = (w/g)(q - 2w h) and
+# ∂_g F = E (h′ - 2u h) w/g; ∂_g ∂_τ u is `pair_action_mixed_derivative`.
+function pair_action_derivative_and_gradients_parameter_derivative(U::LiebLinigerInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    s = sqrt(σ)
+    a = rod_exponent(0.0, rr, rr′, dd, σ)
+    r, r′ = sqrt(rr), sqrt(rr′)
+    w = U.g / (4λ) * s
+    u = (r + r′) / (2s)
+    q, h, h′ = reflection_terms(w + u)
+    E = exp(-a)
+    F = -expm1(-a) + E * (h + u * q)
+    k = w / U.g
+    dF = E * (h′ - 2u * h) * k
+    dwh = k * (h + w * h′)
+    dEwhF = E * (dwh / F - w * h * dF / F^2) / s
+    dC = a > 0 ? E * (k * (q - 2w * h) / F - w * q * dF / F^2) / σ : 0.0
+    return pair_action_mixed_derivative(U, rr, rr′, dd, τ, λ), r > 0 ? dEwhF / r : 0.0, r′ > 0 ? dEwhF / r′ : 0.0, dC
 end
 
 # Under a uniform scale of the endpoints, the exact propagator's dimensionless variables
@@ -1559,6 +1659,7 @@ has_parameter_derivative(::HardRodInteraction) = true
 has_pair_action_mixed_derivative(::HardRodInteraction) = true
 has_pair_virial_parameter_derivative(::HardRodInteraction) = true
 has_pair_action_gradients(::HardRodInteraction) = true
+has_pair_action_gradients_parameter_derivative(::HardRodInteraction) = true
 
 function prepare_interaction(U::HardRodInteraction, dim::Int, ::Float64, ::Float64)
     dim == 1 || throw(ArgumentError("HardRodInteraction needs dim = 1, got $dim"))
@@ -1645,6 +1746,23 @@ function pair_action_mixed_derivative(U::HardRodInteraction, rr, rr′, dd, τ, 
     gaps = sqrt(rr) + sqrt(rr′) - 2U.a
     E = expm1(b)
     return (b * (E + 1) - E) / E^2 * (-gaps / σ) / τ
+end
+
+# ∂_a of the link coefficients (`pair_action_gradients`): with w = 1/(σE), E = eᵇ - 1 and h = g + g′,
+# ∂_a E = -(E + 1) h/σ, so ∂_a w = (E + 1) h/(σ²E²), and ∂_a A = -(w + a ∂_a w)/|x|, ∂_a B = -(w + a ∂_a w)/|x′|,
+# ∂_a C = ∂_a w; ∂_a ∂_τ u is `pair_action_mixed_derivative`. The weight vanishes at contact, which moves with a, so
+# the expectation has no surface term there.
+function pair_action_derivative_and_gradients_parameter_derivative(U::HardRodInteraction, rr, rr′, dd, τ, λ)
+    σ = 2λ * τ
+    b = rod_exponent(U.a, rr, rr′, dd, σ)
+    b > 0 || return 0.0, 0.0, 0.0, 0.0
+    r, r′ = sqrt(rr), sqrt(rr′)
+    h = r + r′ - 2U.a
+    E = expm1(b)
+    w = inv(σ * E)
+    dw = (E + 1) * h / (σ * E)^2
+    k = -(w + U.a * dw)
+    return pair_action_mixed_derivative(U, rr, rr′, dd, τ, λ), k / r, k / r′, dw
 end
 
 # ∂_a of `pair_action_virial` = -a h/(2τσ E) with h = g + g′ and E = eᵇ - 1: ∂_a h = -2 and

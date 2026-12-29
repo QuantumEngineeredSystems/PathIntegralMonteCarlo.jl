@@ -49,14 +49,16 @@ function action_excess(s, U, weights, k, L)
 end
 
 @testset "$name, $iname: the energy of a configuration from the public pair gradient" for (name, (action, weights)) in ACTIONS,
-        (iname, spec) in (
-            "Coulomb" => EwaldCoulombInteraction(2.0; tol = 1.0e-8),
-            "tilted dipolar" => EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-8),
+        (iname, (spec, control)) in (
+            "Coulomb" => (EwaldCoulombInteraction(2.0; tol = 1.0e-8), EwaldCoulombInteraction(2.0; tol = 1.0e-8)),
+            # the primitive action refuses the coreless dipoles (no force term bounds their attraction), so the primitive
+            # control holds a core of 10⁻³, far inside every separation of the configuration, where the pair potential is the same
+            "tilted dipolar" => (EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-8), EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), rcore = 1.0e-3, tol = 1.0e-8)),
         )
     L, M, β, k = 8.0, 6, 3.0, 1.0
     U = prepare_interaction(spec, 3, β / M, 0.5, L)
-    build(a) = System(HarmonicTrap(k), spec; N = 3, M, β, L, dim = 3, action = a, seed = 5, initial_extent = 1.5)
-    s, p = build(action), build(Primitive())
+    build(a, V = spec) = System(HarmonicTrap(k), V; N = 3, M, β, L, dim = 3, action = a, seed = 5, initial_extent = 1.5)
+    s, p = build(action), build(Primitive(), control)
     @test positions(s) == positions(p)
     E, Ep = ThermodynamicEnergy(s), ThermodynamicEnergy(p)
     # the same configuration twice, for the two samples an estimate needs

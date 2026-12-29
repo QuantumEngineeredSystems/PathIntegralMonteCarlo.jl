@@ -13,7 +13,7 @@ using PrecompileTools: @setup_workload, @compile_workload
         HardRodInteraction(0.3)
         InverseSquareInteraction(1.0)
         System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-6); N = 3, M = 8, β = 1.0, L = 6.0, dim = 3, seed = 1)
-        System(NoPotential(), EwaldDipolarInteraction(0.5; tol = 1.0e-6); N = 3, M = 8, β = 1.0, L = 6.0, dim = 3, seed = 1)
+        System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-6); N = 3, M = 8, β = 1.0, L = 6.0, dim = 3, seed = 1)
         function run_workload(s::System, moves::Tuple, observables::Tuple)
             thermalise!(s, moves; steps)
             measure!(s, moves, observables; steps, every = 1)

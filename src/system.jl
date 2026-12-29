@@ -175,16 +175,21 @@ struct ForceCache{F1 <: AbstractVector{Float64}, F3 <: AbstractArray{Float64, 3}
     proposal_forces::F3 # dim × M × capacity, or empty: candidate forces
     proposal_sums::F1   # M, or empty: candidate force sums
     proposed::B         # M, or empty: slices with a candidate
+    scales::F1          # M, or empty: largest force term that entered the slice by an update since its last recompute
+    proposal_scales::F1 # M, or empty: the same for the candidates
+    running::F1         # 1, or empty: the same for the loaded slice, as `move_bead!` updates it
 end
 
 # Rounding allowed in a committed force, relative to the largest sum of the magnitudes of the
-# terms that make up one bead's force on its slice (`force_term_scale`).
+# terms that make up one bead's force on its slice (`force_term_scale`), or to the largest term
+# that an update added to it or took from it since the slice was last recomputed (`scales`): a
+# term that has left the slice leaves its rounding behind, also where no term remains.
 const FORCE_CACHE_RTOL = 1.0e-12
 
 ForceCache(dim::Int, M::Int, N::Int, coupled::Bool) =
     coupled ?
-    ForceCache(zeros(dim, M, N), zeros(M), fill(true, M), zeros(dim, M, N), zeros(M), fill(false, M)) :
-    ForceCache(zeros(0, 0, 0), zeros(0), fill(true, 0), zeros(0, 0, 0), zeros(0), fill(false, 0))
+    ForceCache(zeros(dim, M, N), zeros(M), fill(true, M), zeros(dim, M, N), zeros(M), fill(false, M), zeros(M), zeros(M), zeros(1)) :
+    ForceCache(zeros(0, 0, 0), zeros(0), fill(true, 0), zeros(0, 0, 0), zeros(0), fill(false, 0), zeros(0), zeros(0), zeros(0))
 
 # The near list starts as the identity: a system that does not prune keeps it, and only the
 # count changes (see mark_near!).
@@ -736,6 +741,7 @@ struct SystemFacts
     pair_virial_parameter_derivative::UInt64
     centroid_virial_parameter_derivative::UInt64
     scaled_away_core::UInt64        # a ScaledInteraction at scale 0 of an interaction (or sum) with a hard core
+    moving_core_bounded::UInt64     # no hard core moves with the parameter at a/√(2λτ) above MOVING_CORE_LIMIT
     event_chain::Bool               # event_chain_supported by every term
     action_type::DataType
     primitive::Bool
@@ -765,6 +771,7 @@ function SystemFacts(
         term_facts(t -> !is_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),
         term_facts(has_pair_action_mixed_derivative, U), term_facts(has_pair_virial_parameter_derivative, U),
         term_facts(has_centroid_virial_parameter_derivative, U), term_facts(scaled_away_core, U),
+        term_facts(t -> moving_core_ratio(t) <= MOVING_CORE_LIMIT, U),
         event_chain_supported(U),
         typeof(A), A isa Primitive, A isa Chin, coupled_forces(A, U),
     )
@@ -1157,12 +1164,14 @@ function load_forces!(s::System, j::Int)
         end
         c.sums[j] = total
         c.stale[j] = false
+        c.scales[j] = 0.0
     else
         F = s.work.forces
         @inbounds for p in 1:n, d in 1:s.dim # bounds: as above, and work.forces is dim × capacity
             F[d, p] = c.forces[d, j, p]
         end
     end
+    c.running[1] = c.scales[j]
     return c.sums[j]
 end
 
@@ -1184,6 +1193,7 @@ function propose_forces!(s::System, j::Int)
         is_present && (total += f^2)
     end
     c.proposal_sums[j] = total
+    c.proposal_scales[j] = c.running[1]
     c.proposed[j] = true
     return nothing
 end
@@ -1203,6 +1213,7 @@ function finish_force_proposal!(s::System, accepted::Bool)
                 c.forces[d, j, p] = c.proposal_forces[d, j, p]
             end
             c.sums[j] = c.proposal_sums[j]
+            c.scales[j] = c.proposal_scales[j]
             c.stale[j] = false
         end
         c.proposed[j] = false
@@ -1266,6 +1277,7 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
     n, L, U, dim = trial_particles(s), s.L, s.interaction, s.dim
     was = present[p]
     Δ = 0.0
+    scale = s.force_cache.running[1]
     # bounds: p, q ∈ 1:n ⊆ 1:capacity, d ∈ 1:dim, and work.trial, work.present, work.forces and
     # work.gradient are dim × capacity, capacity, dim × capacity and dim by the System shape
     # invariant; x has dim entries by the check above
@@ -1285,8 +1297,9 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         hn = now ? pair_gradient_vec(U, Δn, squared_norm(Δn)) : zero_gradient(U)
         for d in 1:dim
             Fold = F[d, q]
-            fn = gradient_component(hn, Δn, d)
-            Fnew = Fold - gradient_component(ho, Δo, d) + fn
+            fn, f_old = gradient_component(hn, Δn, d), gradient_component(ho, Δo, d)
+            Fnew = Fold - f_old + fn
+            scale = max(scale, abs(f_old), abs(fn))
             F[d, q] = Fnew
             Δ += Fnew^2 - Fold^2
             g[d] -= fn
@@ -1298,6 +1311,7 @@ function move_bead!(s::System, p::Int, x::AbstractVector{Float64}, now::Bool)
         now && (Δ += g[d]^2)
     end
     present[p] = now
+    s.force_cache.running[1] = scale
     return Δ
 end
 
@@ -2560,6 +2574,8 @@ function copy_system!(dst::System, src::System)
     copyto!(df.proposal_forces, sf.proposal_forces)
     copyto!(df.proposal_sums, sf.proposal_sums)
     copyto!(df.proposed, sf.proposed)
+    copyto!(df.scales, sf.scales)
+    copyto!(df.proposal_scales, sf.proposal_scales)
     return dst
 end
 
@@ -2652,6 +2668,7 @@ function swap_configurations!(
             swap_arrays!(s_a.force_cache.forces, s_b.force_cache.forces)
             swap_arrays!(s_a.force_cache.sums, s_b.force_cache.sums)
             swap_arrays!(s_a.force_cache.stale, s_b.force_cache.stale)
+            swap_arrays!(s_a.force_cache.scales, s_b.force_cache.scales)
         else
             invalidate_forces!(s_a)
             fill!(s_a.force_cache.forces, 0.0)
@@ -2882,21 +2899,30 @@ function pair_action_swap_delta(s_a::System, s_b::System)
 end
 
 """
-    log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true) -> Float64
+    log_weight_ratio(s::System, τ_new::Real) -> Float64
 
 The importance log-weight ratio ln[W(X; τ_new) / W(X; τ)] of the configuration X of `s` at
 fixed bead count, for [`Primitive`](@ref), [`TakahashiImada`](@ref) and [`Chin`](@ref), from
 the caches of `s`: the incremental form of `log_weight(s; τ = τ_new) - log_weight(s)`
 ([`log_weight`](@ref)), which it is checked against. It excludes the τ dependence of the
-worm constant of an open worm, and with `include_norm = false` the normalisation of the links.
+worm constant of an open worm.
 The pair action is evaluated at `τ_new` by the interaction of `s`, which is prepared for the
-τ of `s`: a tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator) and the
-like) does not apply at another τ, and this function does not refuse it, since it also runs inside device
-kernels where an error cannot be thrown. `anneal!` and `Tempering` refuse such tables before they call it
-(`prepare_interaction`); a direct call has to do the same. GPU-safe positional form:
-it fuses the kinetic and uncached pair-action loops into one geometry pass per pair.
+τ of `s`. A tabulated pair propagator ([`ContactPropagator`](@ref PathIntegralMonteCarlo.ContactPropagator),
+the table of a [`PairPotentialInteraction`](@ref)) holds one τ, so the ratio at another τ throws an
+`ArgumentError` (the check of `prepare_interaction`), as does a `τ_new` that is not positive and finite.
 """
-function log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool = true)
+function log_weight_ratio(s::System, τ_new::Real)
+    τ = Float64(τ_new)
+    0 < τ < Inf || throw(ArgumentError("τ_new must be positive and finite, got $τ_new"))
+    τ == s.τ || prepare_interaction(s.interaction, s.dim, τ, s.λ, s.L)
+    return cached_log_weight_ratio(s, τ, true)
+end
+
+# The ratio of `log_weight_ratio` from the caches, without the checks of its boundary, so that it runs inside device
+# kernels; `anneal!` and `Tempering` make those checks for every τ of their schedule before they call it. With
+# `include_norm = false` it leaves out the normalisation of the links. It fuses the kinetic and uncached pair-action
+# loops into one geometry pass per pair.
+function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
     τ_old = s.τ
     τ_new == τ_old && return 0.0
     n = nparticles(s)
@@ -3016,7 +3042,7 @@ function check_invariants(s::System)
             c.stale[j] && continue
             load_slice!(s, j)
             total = trial_force_sum(s)
-            tolerance = FORCE_CACHE_RTOL * max(force_term_scale(s), largest_scale)
+            tolerance = FORCE_CACHE_RTOL * max(force_term_scale(s), largest_scale, c.scales[j])
             abs(c.sums[j] - total) <= 2 * sqrt(nparticles(s) * max(total, c.sums[j])) * tolerance ||
                 error("cached force sum of slice $j is stale")
             for p in 1:nparticles(s), d in 1:s.dim

@@ -2,7 +2,7 @@
 # (ADR 0115; docs/derivations.md §30). Public API only.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: prepare_interaction, bead_term_vec, pair_value_and_gradient_vec,
-    interaction_self_energy, check_invariants, has_vector_gradient, is_anisotropic, pair_hessian_vec, has_vector_hessian
+    interaction_self_energy, check_invariants, has_vector_gradient, is_anisotropic, pair_hessian_vec, has_vector_hessian, system_facts
 
 # Simple-cubic Wigner lattice Madelung constant ξ_SC and NaCl (rocksalt) Madelung constant.
 const XI_SC = -2.8372974794806194
@@ -281,6 +281,12 @@ end
     for U in (dipolar, ScaledInteraction(dipolar, 0.7)), α in (0.0, 1.0)
         @test_throws "has_unbounded_attraction" build(U, Chin(; α))
     end
+    # the primitive action has no force term at all, so it refuses the same channel, alone and in a sum, on the facts too
+    for U in (dipolar, ScaledInteraction(dipolar, 0.7), InteractionSum(dipolar, PrimitivePairInteraction(AzizPotential(); rmax = 2.0, cutoff = CutoffMode.ShiftedForce)))
+        @test_throws "has_unbounded_attraction" build(U, Primitive())
+        @test_throws "has_unbounded_attraction" system_facts(NoPotential(), U; N = 2, M = 6, β = 0.6, L = 5.0, dim = 3, seed = 1)
+    end
+    @test check_invariants(build(ScaledInteraction(dipolar, 0.0), Primitive()))
     for U in (dipolar, ScaledInteraction(dipolar, 0.7))
         @test check_invariants(build(U, Chin(; α = 0.3)))
         @test check_invariants(build(U, TakahashiImada()))

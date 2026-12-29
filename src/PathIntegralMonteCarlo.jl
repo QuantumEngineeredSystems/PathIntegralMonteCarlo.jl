@@ -20,7 +20,7 @@ using EnumX: @enumx
 using LinearAlgebra: I, Symmetric, eigen, eigvals
 using QuadGK: quadgk
 using Random: Random, AbstractRNG, RandomDevice, Xoshiro
-using SpecialFunctions: besselj0, bessely0
+using SpecialFunctions: besselj0, besselj1, bessely0, bessely1
 
 export System, nparticles, nslices, positions, permutation, timestep, rng_seed, Sector, sector
 export worm_head, worm_tail, worm_gap
@@ -57,7 +57,7 @@ public interaction_terms, pair_gradient_vec, has_force_gradient, has_vector_grad
 public pair_event_distance
 public cell_window, query_paths, reset_query_paths!, CellPath, QueryKind, near_worldlines, partner_candidates, slab_candidates, cells_ready, spilled_worldlines, slice_weights, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
 public Plan, Solo, attempt!, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, worm_state
-public has_parameter_derivative, has_strength_parameter, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative
+public has_parameter_derivative, has_strength_parameter, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, has_pair_action_gradients_parameter_derivative, pair_action_derivative_and_gradients_parameter_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative
 public uniform, normal, metropolis, PhiloxStream, philox4x32
 public SystemFacts, system_facts, per_particle_accumulator
 public tuned_step, CellStream, draw_block, draw_uniform, draw_normal, draw_image, draw_metropolis
