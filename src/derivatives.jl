@@ -273,19 +273,18 @@ function thermodynamic_energy_parameter_derivative(s::System, parameter::Paramet
     end
 end
 
-function check_parameter_support(s::System, parameter::Parameter.T)
+function check_parameter_support(f::SystemFacts, parameter::Parameter.T)
     if parameter == Parameter.ChemicalPotential
-        fixed_particle_number(s) && throw(ArgumentError("Parameter.ChemicalPotential requires the GrandCanonical ensemble"))
+        f.canonical && throw(ArgumentError("Parameter.ChemicalPotential requires the GrandCanonical ensemble"))
     elseif parameter == Parameter.Potential
-        has_parameter_derivative(s.potential) || throw(ArgumentError("potential $(typeof(s.potential)) does not implement has_parameter_derivative"))
+        f.potential_parameter_derivative || throw(ArgumentError("potential $(f.potential_type) does not implement has_parameter_derivative"))
     else # Parameter.Interaction
-        interacting(s.interaction) || throw(ArgumentError("the system has no interaction, so Parameter.Interaction has no parameter to differentiate"))
-        has_parameter_derivative(s.interaction) || throw(ArgumentError("interaction $(typeof(s.interaction)) does not implement has_parameter_derivative"))
-        coupled_forces(s) && is_anisotropic(s.interaction) && !has_vector_gradient_parameter_derivative(s.interaction) &&
-            throw(ArgumentError("the derivative of the total force of $(typeof(s.action).name.name) needs the derivative of the vector pair gradient: implement PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative and declare PathIntegralMonteCarlo.has_vector_gradient_parameter_derivative(U) = true for $(typeof(s.interaction))"))
-        if s.interaction isa ScaledInteraction && s.interaction.scale == 0.0 && core_radius(s.interaction.interaction) > 0.0
+        f.interacting || throw(ArgumentError("the system has no interaction, so Parameter.Interaction has no parameter to differentiate"))
+        f.interaction_parameter_derivative || throw(ArgumentError("interaction $(f.interaction_type) does not implement has_parameter_derivative"))
+        f.coupled_forces && f.anisotropic && !f.vector_gradient_parameter_derivative &&
+            throw(ArgumentError("the derivative of the total force of $(nameof(f.action_type)) needs the derivative of the vector pair gradient: implement PathIntegralMonteCarlo.pair_value_and_gradient_vec_parameter_derivative and declare PathIntegralMonteCarlo.has_vector_gradient_parameter_derivative(U) = true for $(f.interaction_type)"))
+        f.scaled_away_core &&
             throw(ArgumentError("Parameter.Interaction on ScaledInteraction at scale = 0 is undefined when the wrapped interaction has a hard core"))
-        end
     end
     return nothing
 end
@@ -326,13 +325,14 @@ struct FreeEnergyDerivative{A <: BinningAccumulator}
     acc::A
 end
 
-function FreeEnergyDerivative(s::System; parameter::Parameter.T = Parameter.Interaction)
+FreeEnergyDerivative(s::System; kwargs...) = FreeEnergyDerivative(SystemFacts(s); kwargs...)
+@noinline function FreeEnergyDerivative(f::SystemFacts; parameter::Parameter.T = Parameter.Interaction)
     d = FreeEnergyDerivative(parameter, BinningAccumulator())
-    check_observable(d, s)
+    check_observable(d, f)
     return d
 end
 
-check_observable(d::FreeEnergyDerivative, s::System) = check_parameter_support(s, d.parameter)
+check_observable(d::FreeEnergyDerivative, f::SystemFacts) = check_parameter_support(f, d.parameter)
 
 function observe!(d::FreeEnergyDerivative, s::System)
     push!(d.acc, action_parameter_derivative(s, d.parameter) / s.β)
@@ -379,31 +379,31 @@ has_observable_derivative(::RotationalSuperfluidFraction) = true
 
 # Only CentroidVirialEnergy mutates its scratch buffers inside `observable_sample_and_derivative`;
 # all other built-ins read `s` alone and never mutate the observable passed to ParameterDerivative.
-own_derivative_observable(obs, ::System) = obs
-own_derivative_observable(e::CentroidVirialEnergy, s::System) = CentroidVirialEnergy(s; window = e.window)
+own_derivative_observable(obs, ::SystemFacts) = obs
+own_derivative_observable(e::CentroidVirialEnergy, f::SystemFacts) = CentroidVirialEnergy(f; window = e.window)
 
 same_observable_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
 same_observable_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
 
-function check_observable_derivative_support(::ThermodynamicEnergy, s::System, parameter::Parameter.T)
-    if parameter == Parameter.Interaction && !has_pair_action_mixed_derivative(s.interaction)
+function check_observable_derivative_support(::ThermodynamicEnergy, f::SystemFacts, parameter::Parameter.T)
+    if parameter == Parameter.Interaction && !f.pair_action_mixed_derivative
         throw(ArgumentError("ParameterDerivative of ThermodynamicEnergy with Parameter.Interaction requires has_pair_action_mixed_derivative(s.interaction) == true"))
     end
     return nothing
 end
-function check_observable_derivative_support(::VirialEnergy, s::System, parameter::Parameter.T)
-    if parameter == Parameter.Interaction && !has_pair_virial_parameter_derivative(s.interaction)
-        throw(ArgumentError("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for $(typeof(s.interaction))"))
+function check_observable_derivative_support(::VirialEnergy, f::SystemFacts, parameter::Parameter.T)
+    if parameter == Parameter.Interaction && !f.pair_virial_parameter_derivative
+        throw(ArgumentError("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for $(f.interaction_type)"))
     end
     return nothing
 end
-function check_observable_derivative_support(::CentroidVirialEnergy, s::System, parameter::Parameter.T)
-    if parameter == Parameter.Interaction && !has_centroid_virial_parameter_derivative(s.interaction)
-        throw(ArgumentError("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported for $(typeof(s.interaction))"))
+function check_observable_derivative_support(::CentroidVirialEnergy, f::SystemFacts, parameter::Parameter.T)
+    if parameter == Parameter.Interaction && !f.centroid_virial_parameter_derivative
+        throw(ArgumentError("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported for $(f.interaction_type)"))
     end
     return nothing
 end
-function check_observable_derivative_support(obs, ::System, ::Parameter.T)
+function check_observable_derivative_support(obs, ::SystemFacts, ::Parameter.T)
     has_observable_derivative(obs) ||
         throw(ArgumentError("ParameterDerivative does not support observable $(typeof(obs)); implement PathIntegralMonteCarlo.has_observable_derivative and PathIntegralMonteCarlo.observable_sample_and_derivative"))
     return nothing
@@ -942,17 +942,18 @@ struct ParameterDerivative{O, H <: HistogramAccumulator}
     moments::H
 end
 
-function ParameterDerivative(s::System, observable; parameter::Parameter.T = Parameter.Interaction)
-    check_observable(observable, s)
-    d = ParameterDerivative(parameter, own_derivative_observable(observable, s), HistogramAccumulator(4))
-    check_observable(d, s)
+ParameterDerivative(s::System, observable; kwargs...) = ParameterDerivative(SystemFacts(s), observable; kwargs...)
+@noinline function ParameterDerivative(f::SystemFacts, observable; parameter::Parameter.T = Parameter.Interaction)
+    check_observable(observable, f)
+    d = ParameterDerivative(parameter, own_derivative_observable(observable, f), HistogramAccumulator(4))
+    check_observable(d, f)
     return d
 end
 
-function check_observable(d::ParameterDerivative, s::System)
-    check_parameter_support(s, d.parameter)
-    check_observable(d.observable, s)
-    check_observable_derivative_support(d.observable, s, d.parameter)
+function check_observable(d::ParameterDerivative, f::SystemFacts)
+    check_parameter_support(f, d.parameter)
+    check_observable(d.observable, f)
+    check_observable_derivative_support(d.observable, f, d.parameter)
     return nothing
 end
 

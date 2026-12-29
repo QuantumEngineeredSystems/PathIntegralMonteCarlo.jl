@@ -281,6 +281,12 @@ end
 end
 
 # (f) The refusals of the boundary.
+# A pair potential with a gradient and no Hessian, through the public extension interface.
+struct GradientOnlyPotential <: PathIntegralMonteCarlo.AbstractPairPotential end
+PathIntegralMonteCarlo.pair_potential(::GradientOnlyPotential, r::Float64) = exp(-r^2)
+PathIntegralMonteCarlo.pair_potential_derivative(::GradientOnlyPotential, r::Float64) = -2r * exp(-r^2)
+PathIntegralMonteCarlo.has_gradient(::GradientOnlyPotential) = true
+
 @testset "A sum refuses what it cannot weigh exactly" begin
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0))
     @test_throws ArgumentError InteractionSum(HarmonicInteraction(1.0), NoInteraction())
@@ -288,4 +294,18 @@ end
     @test_throws ArgumentError prepare_interaction(InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), HarmonicInteraction(1.0)), 3, τ, λ, 6.0)
     @test interaction_terms(InteractionSum(InteractionSum(HarmonicInteraction(1.0), HarmonicInteraction(2.0)), HarmonicInteraction(3.0))) ==
         (HarmonicInteraction(1.0), HarmonicInteraction(2.0), HarmonicInteraction(3.0))
+    # a term that is an exact propagator, or one that is anisotropic, refuses the estimator for the whole sum
+    contact = ContactInteraction(1.0; rmax = 2.0, ngrid = 40)
+    box = System(NoPotential(), InteractionSum(contact, HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1)
+    @test_throws "pressure estimator is not supported for exact pair propagators" Pressure(box)
+    @test_throws "specific heat is not supported for exact pair propagators" SpecificHeat(box)
+    ewald = System(NoPotential(), InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5)); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    @test_throws "specific heat is not supported for anisotropic interactions" SpecificHeat(ewald)
+    # the jump of the sum at its outer cutoff is that of its worst term, here the first
+    cut = System(HarmonicTrap(1.0), InteractionSum(ContactInteraction(1.0; rmax = 0.6, ngrid = 12), HarmonicInteraction(0.3)); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1, initial_extent = 2.0)
+    @test_throws "discontinuity" VirialEnergy(cut)
+    # the force term of a fourth-order action holds the pair-potential terms of a sum that also has an exact propagator
+    mixed = InteractionSum(contact, PrimitivePairInteraction(GradientOnlyPotential(); rmax = 3.0, cutoff = CutoffMode.ShiftedForce))
+    ti = System(HarmonicTrap(1.0), mixed; N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, action = TakahashiImada(), seed = 1, initial_extent = 2.0)
+    @test_throws "with a pair potential needs its Hessian" VirialEnergy(ti)
 end

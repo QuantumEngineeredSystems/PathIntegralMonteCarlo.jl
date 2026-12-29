@@ -68,7 +68,7 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
     cumulative_weights(moves)
     all(m -> m isa Displace || m isa Reshape || m isa Permute, moves) ||
         throw(ArgumentError("a tempering batch applies Displace, Reshape and Permute only"))
-    check_sector(s, moves)
+    check_sector(sector(s), moves)
     for β in beta_vec
         0 < β < Inf || throw(ArgumentError("all inverse temperatures must be positive and finite, got $β"))
         (MAX_IMAGES * s.L)^2 >= 4 * IMAGES_VANISH * s.λ * β ||

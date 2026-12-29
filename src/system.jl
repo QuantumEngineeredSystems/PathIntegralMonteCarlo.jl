@@ -520,42 +520,62 @@ function System(
     )
     cell_slots >= 0 || throw(ArgumentError("cell_slots must not be negative, got $cell_slots"))
     check_particle_number(ensemble, N)
+    dim, β, L, λ = Int(dim), Float64(β), Float64(L), Float64(λ)
+    beads, step = check_box_and_beads(dim, β, L, λ, Int(M), Float64(τ), Float64(initial_extent), seed)
+    check_dimension(potential, dim)
+    check_box(potential, L, dim)
+    U = prepare_interaction(interaction, dim, step, λ, L)
+    check_pair_box(U, dim, L, step, λ)
+    # A finite range describes a pair through its minimum image, which is unique only below L/2.
+    reach = potential_range(U)
+    isfinite(reach) && 2reach >= L &&
+        throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(L / 2)"))
+    check_action(action, potential, U, beads, ensemble)
+    check_bead_terms(U, dim)
+    n = stored_particles(ensemble, Int(N))
+    coupled = coupled_forces(action, U)
+    b = system_buffers(
+        dim, beads, n, Int(N), β, L, λ, Int128(seed), interacting(U) && cache_pairs, has_bead_terms(U), coupled,
+        interacting(U) && isfinite(interaction_range(U)), interaction_range(U), Int(cell_slots), cell_path,
+    )
+    s = System(
+        dim, beads, β, step, L, λ, potential, U, action, own(ensemble), b.r, b.pot, b.radius, b.pairs, b.next, b.prev,
+        b.state, b.seed, b.rng, b.rng, b.probe, b.work, b.force_cache, b.cells,
+    )
+    initialise_paths!(s, Float64(initial_extent))
+    return s
+end
+
+# The checks of the plain values of the `System` constructor, and the bead count and time
+# step they give. Not inlined, as `system_buffers`: the constructor is compiled for every
+# potential, interaction, action and ensemble, and these parts of it once.
+@noinline function check_box_and_beads(dim::Int, β::Float64, L::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, seed::Integer)
     0 < β < Inf && 0 < L < Inf && 0 < λ < Inf || throw(ArgumentError("β, L and λ must be positive and finite"))
     beads = bead_count(β, M, τ)
     beads >= 3 || throw(ArgumentError("need at least three beads per worldline, got M = $beads"))
     dim >= 1 || throw(ArgumentError("dim must be positive"))
     0 < initial_extent <= L / 2 || throw(ArgumentError("initial_extent must lie in (0, L/2]"))
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
-    step = convert(Float64, β) / beads
     # The image sums stop at MAX_IMAGES box lengths, where the Gaussian exp(-x²/4λt) of a
     # segment must have vanished: its relative weight there is exp(-IMAGES_VANISH) at the
     # bound. The longest segment any image sum spans is the closed loop of M links, t = β,
     # that starts every worldline; the windows and gaps of the moves span at most M - 1.
     (MAX_IMAGES * L)^2 >= 4 * IMAGES_VANISH * λ * β ||
         throw(ArgumentError("the box side L = $L is too small for β = $β: L must be at least $(sqrt(4 * IMAGES_VANISH * λ * β) / MAX_IMAGES), so that a free path over β reaches no further than $MAX_IMAGES box lengths"))
-    check_dimension(potential, Int(dim))
-    check_box(potential, Float64(L), Int(dim))
-    U = prepare_interaction(interaction, Int(dim), step, Float64(λ), Float64(L))
-    check_pair_box(U, Int(dim), Float64(L), step, Float64(λ))
-    # A finite range describes a pair through its minimum image, which is unique only below L/2.
-    reach = potential_range(U)
-    isfinite(reach) && 2reach >= L &&
-        throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(L / 2)"))
-    check_action(action, potential, U, beads, ensemble)
-    check_bead_terms(U, Int(dim))
-    n = stored_particles(ensemble, Int(N))
-    cached = interacting(U) && cache_pairs
-    is_pruned = interacting(U) && isfinite(interaction_range(U))
-    rng = Xoshiro(Int128(seed))
-    s = System(
-        Int(dim), beads, Float64(β), step, Float64(L), Float64(λ), potential, U, action, own(ensemble),
-        zeros(dim, beads, n), zeros(beads, n), zeros(n), cached ? zeros(n, n, beads) : zeros(0, 0, 0), collect(1:n), collect(1:n),
-        IntegerState(Int(N), sweep_steps(Int(N), beads)), seed_words(Int128(seed)), rng, rng, BinningAccumulator(), Workspace(Int(dim), beads, n, cached, has_bead_terms(U), coupled_forces(action, U)),
-        ForceCache(Int(dim), beads, n, coupled_forces(action, U)),
-        CellList(Int(dim), Float64(L), n, is_pruned, interaction_range(U), Float64(λ), Float64(β), Int(cell_slots), cell_path),
+    return beads, β / beads
+end
+
+# The arrays, generator and caches of a new `System` of `n` stored worldlines of which `N` are present.
+@noinline function system_buffers(
+        dim::Int, beads::Int, n::Int, N::Int, β::Float64, L::Float64, λ::Float64, seed::Int128, cached::Bool, beaded::Bool,
+        coupled::Bool, is_pruned::Bool, range::Float64, cell_slots::Int, cell_path::CellPath.T,
     )
-    initialise_paths!(s, Float64(initial_extent))
-    return s
+    return (
+        r = zeros(dim, beads, n), pot = zeros(beads, n), radius = zeros(n), pairs = cached ? zeros(n, n, beads) : zeros(0, 0, 0),
+        next = collect(1:n), prev = collect(1:n), state = IntegerState(N, sweep_steps(N, beads)), seed = seed_words(seed),
+        rng = Xoshiro(seed), probe = BinningAccumulator(), work = Workspace(dim, beads, n, cached, beaded, coupled),
+        force_cache = ForceCache(dim, beads, n, coupled), cells = CellList(dim, L, n, is_pruned, range, λ, β, cell_slots, cell_path),
+    )
 end
 
 default_window(M::Int) = clamp(M ÷ 4, 2, M - 1)
@@ -614,6 +634,82 @@ function with_temperature(s::System, β::Float64, τ::Float64)
     return System(
         s.dim, s.M, β, τ, s.L, s.λ, s.potential, s.interaction, s.action, s.ensemble,
         s.r, s.pot, s.radius, s.pairs, s.next, s.prev, s.state, s.seed, s.rng, s.choices, s.probe, s.work, s.force_cache, s.cells,
+    )
+end
+
+"""
+The values of a [`System`](@ref) that the constructors of the observables and the checks of
+`thermalise!` and `measure!` read before their loop: its shape, its sector, and the traits of
+its potential, interaction and action, evaluated once. The boundary code takes these plain
+values instead of the `System`, so that it is compiled once and not again for every `System`
+type; `SystemFacts(s)` is the one method of it that is specialised on the type of `s`, and the
+methods on the facts are not inlined into the one-line methods of the `System` that call them
+(docs/architecture/decisions/0146-boundary-facts.md). The types are kept for the messages only.
+`SystemFacts(s)` runs at every `thermalise!` and `measure!` call, so each fact is a field or a
+trait of constant cost; a fact that needs a loop is stored where its source is built.
+"""
+struct SystemFacts
+    dim::Int
+    M::Int
+    β::Float64
+    τ::Float64
+    L::Float64
+    λ::Float64
+    capacity::Int
+    canonical::Bool
+    sector::Sector.T
+    worm_limit::Int                 # the largest gap of the open worm, 0 in Sector.Z
+    potential_type::DataType
+    no_potential::Bool              # NoPotential: a translation-invariant box
+    confining::Bool
+    cloud_size::Float64
+    potential_gradient::Bool
+    potential_hessian::Bool
+    rotation_invariant::Bool
+    potential_parameter_derivative::Bool
+    # The traits of the interaction as a whole. For an InteractionSum each reduces over the terms as its trait
+    # does (src/interaction_sum.jl), and each check reads it with that meaning: "any" for interacting,
+    # exact_propagator, anisotropic and coupled_forces; "all" for bead_terms, virial, centroid_virial_gradient and
+    # event_chain; the gradient and the Hessian of every pair-potential term of an isotropic sum; the largest
+    # term for pair_cutoff and virial_boundary_jump.
+    interaction_type::DataType
+    interacting::Bool               # some term interacts
+    exact_propagator::Bool          # some term is an exact propagator
+    anisotropic::Bool               # some term is anisotropic
+    interaction_gradient::Bool      # isotropic, and every pair-potential term has pair_gradient
+    interaction_hessian::Bool       # isotropic, and every pair-potential term has pair_hessian
+    bead_terms::Bool                # every term has bead terms
+    virial::Bool                    # every term has a pair virial (has_virial)
+    centroid_virial_gradient::Bool  # every term has the gradient of the centroid virial
+    pair_cutoff::Float64            # the largest cutoff of the terms
+    virial_boundary_jump::Float64   # the largest weighted jump of a pair table at its outer cutoff
+    interaction_parameter_derivative::Bool
+    vector_gradient_parameter_derivative::Bool
+    pair_action_mixed_derivative::Bool
+    pair_virial_parameter_derivative::Bool
+    centroid_virial_parameter_derivative::Bool
+    scaled_away_core::Bool          # a ScaledInteraction at scale 0 of an interaction (or sum) with a hard core
+    event_chain::Bool               # event_chain_supported by every term
+    action_type::DataType
+    primitive::Bool
+    alternating_slices::Bool        # Chin: slice weights that alternate along the worldline
+    coupled_forces::Bool            # a fourth-order action and some term that is a pair potential
+end
+
+# Not inlined: the methods of the System that call it stay one call long, and this one is
+# compiled once for each type of system.
+@noinline function SystemFacts(s::System)
+    V, U, A = s.potential, s.interaction, s.action
+    return SystemFacts(
+        s.dim, s.M, s.β, s.τ, s.L, s.λ, capacity(s), fixed_particle_number(s), sector(s), state_limit(s.state),
+        typeof(V), V isa NoPotential, is_confining(V), cloud_size(V, s.λ, s.β), has_gradient(V), has_hessian(V),
+        is_rotation_invariant(V), has_parameter_derivative(V),
+        typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U),
+        has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
+        has_parameter_derivative(U), has_vector_gradient_parameter_derivative(U), has_pair_action_mixed_derivative(U),
+        has_pair_virial_parameter_derivative(U), has_centroid_virial_parameter_derivative(U), scaled_away_core(U),
+        event_chain_supported(U),
+        typeof(A), A isa Primitive, A isa Chin, coupled_forces(A, U),
     )
 end
 
