@@ -87,7 +87,7 @@ end
         @test isfile(path)
 
         # Resume in a fresh system and finish the remaining steps.
-        s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 999)
+        s2 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 13)
         moves2 = canonical_moves(s2)
         obs2 = (E = ThermodynamicEnergy(s2), Ev = VirialEnergy(s2))
         load_state!(path, s2, moves2, obs2)

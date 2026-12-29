@@ -192,8 +192,9 @@ and return it; [`chemical_potential`](@ref) reads it afterwards. Each round
 [`thermalise!`](@ref)s `steps` moves at the current μ, measures [`ParticleNumber`](@ref)
 over `steps` moves with one sample per `every` (by default the [`sampling_interval`](@ref) of `s`
 when the call starts), and stops when |⟨N⟩ - target| is at most
-`tolerance` standard errors of the estimate, whose effective sample size must be at least
-200 ([`estimate`](@ref)). Otherwise μ moves by the Newton step (target - ⟨N⟩)/(β⟨δN²⟩),
+`tolerance` standard errors of the estimate, which must be on its `plateau` ([`estimate`](@ref):
+at least 200 effective samples and no excess of the coarse levels; a necessary condition, not a
+guarantee of the error, which cannot see a mode slower than the round). Otherwise μ moves by the Newton step (target - ⟨N⟩)/(β⟨δN²⟩),
 which is 1/∂⟨N⟩/∂μ of [`Compressibility`](@ref), with |Δβμ| at most 2, and by bisection of
 the bracket of the target when the step would leave the bracket the rounds have found.
 
@@ -224,7 +225,7 @@ function tune_chemical_potential!(
         measure!(s, moves, (n,); steps, every)
         e, p = estimate(n), distribution(n).mean
         N = e.mean
-        abs(N - target) <= tolerance * e.error && e.effective_samples >= 200 && return μ
+        abs(N - target) <= tolerance * e.error && e.plateau && return μ
         N < target ? (lo = max(lo, μ)) : (hi = min(hi, μ))
         lo < hi || ((N < target) ? (hi = Inf) : (lo = -Inf))
         slope = s.β * (sum(k^2 * p[k + 1] for k in 0:capacity(s)) - N^2)
@@ -301,6 +302,7 @@ function measure!(s::System, moves::Tuple, observables::Tuple; steps::Integer, e
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, observables)
+    select_stream!(observables, rng_seed(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, Int(steps), Int(every))
 end
@@ -310,7 +312,8 @@ end
     measure_sweeps!(s, moves::Tuple, observables, rule::Until, steps::Int, every::Int)
 
 The steps of [`measure!`](@ref) after its entry: `steps` moves at their frozen sizes with a sample of
-every observable each `every` steps, and with a rule, in chunks that stop at the first check where
+every observable each `every` steps, pushed to the first chain of every accumulator as it stands (`measure!` makes
+that the chain of the stream of `s`), and with a rule, in chunks that stop at the first check where
 the rule holds. This is the loop that `test/quality/allocations.jl` proves allocation-free (the stopping rule
 `rule.done` is the caller's and is read between chunks). It is the boundary that checks what the loop
 assumes: `measure!` validates `moves` and `observables` against `s` (the moves, the observables, the sector
@@ -342,7 +345,7 @@ depend on the observables alone and change nothing: whether a run stopped on it 
 ```julia
 rule = Until(chunk = 10_000, min_steps = 50_000) do obs
     e = estimate(obs.E)
-    e.effective_samples >= 200 && e.error < 0.01 * abs(e.mean)
+    e.plateau && e.error < 0.01 * abs(e.mean)
 end
 measure!(s, moves, (; E), rule; steps = 10^7)
 ```
@@ -355,7 +358,11 @@ by `every` steps across chunk boundaries and the chain and its samples are those
 Stopping the first time an estimated error falls below a target selects runs whose error is
 underestimated. A condition on the error alone reaches it early on runs too short for their
 autocorrelation time, whose error is far too small (see [`estimate`](@ref)); the condition
-should also require `effective_samples` of at least 200. With that floor, what is left was
+should also require `plateau` (at least 200 effective samples and no excess of the coarse levels
+or of the chain means, see [`estimate`](@ref)); it is necessary and not sufficient, and cannot see a
+mode slower than the run. The measurement below used the floor of 200 effective samples alone, not
+`plateau`, whose two further conditions were not part of it: it covers the floor, and says nothing of how
+stopping on `plateau` selects. With the floor alone, what is left was
 measured on one particle in a harmonic trap stopped at a 10 % energy error, where the stop
 falls at 200 to 400 effective samples, over 4000 seeds: the pulls (mean - exact)/error at
 the stop have a variance of 1.07 and 67 % of them lie within one error, as for chains of a
@@ -378,6 +385,7 @@ function measure!(s::System, moves::Tuple, observables, rule::Until; steps::Inte
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure(s, moves, values(observables))
+    select_stream!(values(observables), rng_seed(s))
     fit_cells!(s)
     return measure_sweeps!(s, moves, observables, rule, Int(steps), Int(every))
 end
