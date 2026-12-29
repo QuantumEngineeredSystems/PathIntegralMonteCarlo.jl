@@ -207,7 +207,7 @@ function bead_term_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64)
     recip_sum = 0.0
     kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
     # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
-    @inbounds for m in eachindex(wk, kx, ky, kz)
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
         recip_sum += wk[m] * cos(kx[m] * dx + ky[m] * dy + kz[m] * dz)
     end
     return U.g * real_sum + recip_sum + U.bg
@@ -250,7 +250,7 @@ function pair_value_and_gradient_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, 
     gx, gy, gz = g * gx_r, g * gy_r, g * gz_r
     kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
     # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
-    @inbounds for m in eachindex(wk, kx, ky, kz)
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
         kxm, kym, kzm, wm = kx[m], ky[m], kz[m], wk[m]
         s, c = sincos(kxm * dx + kym * dy + kzm * dz)
         val += wm * c
@@ -501,7 +501,7 @@ function bead_term_vec(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64)
     recip_sum = 0.0
     kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
     # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
-    @inbounds for m in eachindex(wk, kx, ky, kz)
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
         recip_sum += wk[m] * cos(kx[m] * dx + ky[m] * dy + kz[m] * dz)
     end
     return U.D * real_sum + recip_sum + U.surface
@@ -559,7 +559,7 @@ function pair_value_and_gradient_vec(U::EwaldDipolar, dx::Float64, dy::Float64, 
     gx, gy, gz = D * gx_r, D * gy_r, D * gz_r
     kx, ky, kz, wk = U.kx, U.ky, U.kz, U.wk
     # bounds: kx, ky, kz, wk are constructed with identical length by prepare_interaction
-    @inbounds for m in eachindex(wk, kx, ky, kz)
+    @inbounds for m in shared_axis(wk, kx, ky, kz)
         kxm, kym, kzm, wm = kx[m], ky[m], kz[m], wk[m]
         s, c = sincos(kxm * dx + kym * dy + kzm * dz)
         val += wm * c

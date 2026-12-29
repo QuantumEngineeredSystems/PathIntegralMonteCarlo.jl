@@ -1,7 +1,7 @@
 # inlined, compiled once per (potential, interaction, action, moves) regardless of observables.
 @kernel function move_kernel!(b, cumulative, steps::Int, tune::Bool)
     c = @index(Global, Linear)
-    PathIntegralMonteCarlo.sweep!(PathIntegralMonteCarlo.chain(b, c), PathIntegralMonteCarlo.chain_moves(b, c), cumulative, steps, (), typemax(Int), tune)
+    PathIntegralMonteCarlo.sweep!(PathIntegralMonteCarlo.chain(b, c), PathIntegralMonteCarlo.chain_moves(b, c), cumulative, steps, (), typemax(Int), tune, PathIntegralMonteCarlo.Inlined())
 end
 
 # ---------------------------------------------------------------------------------------------

@@ -37,6 +37,7 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 | `checkerboard.jl` | `CheckerboardEx` spatial domain decomposition for large-N bosons and parallel observables ([0109](decisions/0109-gpu-checkerboard-domain-decomposition.md), [0110](decisions/0110-gpu-checkerboard-bosons-and-observables.md)) |
 | `population_annealing.jl` | GPU/batched sequential Monte Carlo cooling `anneal!` and free-energy estimator ([0090](decisions/0090-population-annealing.md)) |
 | `gpu_tempering.jl` | GPU-resident `TemperingBatch` with device-side DEO swaps ([0092](decisions/0092-gpu-tempering.md)) |
+| `precompile.jl` | the precompile workload: the interaction tables and two canonical systems are built, thermalised, measured and read once while the package is precompiled; the workspace turns it off through its preferences and the Juliac job precompiles it ([0145](decisions/0145-precompile-workload-and-compilation-boundaries.md)) |
 | `ext/PIMCDistributedExt.jl` | `DistributedEx` methods on `Distributed` workers; exempt from trim ([0088](decisions/0088-distributed-executor.md)) |
 | `ext/PIMCMPIExt.jl` | `MPIEx` methods for `Replicas` and coupled `Tempering` via `MPI.jl`; exempt from trim ([0094](decisions/0094-mpi-extension.md)) |
 | `ext/PIMCKernelAbstractionsExt.jl` (+ `ext/PIMCKernelAbstractionsExt/*.jl`) | `KernelAbstractions`/`Adapt` device kernels for `Chains`, workgroup moves, `CheckerboardEx`, `TemperingBatch` and `anneal!`; exempt from trim |
