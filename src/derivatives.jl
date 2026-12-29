@@ -1050,7 +1050,10 @@ Exact finite-`M` derivative ∂⟨O⟩/∂θ of the expectation value of a scala
 which reduces to `⟨∂_θ O⟩ - Cov(O, ∂_θ S)` for direct observables (`B = 1`). Samples are
 accumulated into a 4-channel [`HistogramAccumulator`](@ref) and read by `estimate(d)` via
 the delete-one-block jackknife, giving both autocorrelation-corrected errors and O(1/k)
-bias removal for the covariance product. `CentroidVirialEnergy` receives an independent
+bias removal for the covariance product. `estimate(d)` returns `(; mean, error, slow_excess,
+chains, plateau)`, the tests of the jackknife (`PathIntegralMonteCarlo.jackknife`): the slow test of the
+blocks of its linearised series and, for 4 or more pooled chains, the scatter of its chain means
+as a lower bound of the error and scored against the blocks. `CentroidVirialEnergy` receives an independent
 scratch copy so `observable` may be measured alongside `ParameterDerivative(s, observable)`
 in the same [`measure!`](@ref) call without aliasing; the other built-in observables are
 never mutated during sampling. Custom observables implementing

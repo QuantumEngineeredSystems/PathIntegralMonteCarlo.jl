@@ -913,6 +913,12 @@ seed_value(words::NTuple{2, UInt64}) = reinterpret(Int128, UInt128(words[1]) | (
 """Seed of the random number generator of `s`; `System(...; seed = rng_seed(s))` repeats the run."""
 rng_seed(s::System) = seed_value(s.seed)
 
+# The chain label of the samples of `s` in an accumulator (see `BinningAccumulator`): a hash of its seed, odd and so
+# never the stream 0 of the samples added by hand, which `measure!` takes over. This identifies which chain a sample
+# belongs to in an accumulator; `stream_label(::ObserverLabel)` and `OBSERVER_KEY` are separate and key the Philox
+# stream the observables draw random numbers from.
+chain_label(s::System) = (h = splitmix64(splitmix64(s.seed[1]) ⊻ s.seed[2]); reinterpret(Int128, (UInt128(h) << 64) | (splitmix64(h) | 1)))
+
 """
     sector(s::System) -> Sector.T
 

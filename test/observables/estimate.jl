@@ -394,6 +394,21 @@ end
     @test e.effective_samples >= 200
     @test e.slow_excess == 0
     @test e.plateau
+    # the floor reads the blocks, not the scatter of 3 degrees of freedom that is the error of 4 chains (ADR 0147): 4 chains
+    # of 20000 samples of an AR(1) of τ = 100 (seed 15, one of the 10 % of such pools whose scatter is the larger) whose
+    # error the scatter sets at 180 effective samples, with about 400 in the blocks and no score above 2.5
+    rng, ϕ = Xoshiro(15), exp(-1 / 100)
+    parts = map(1:4) do c
+        acc, x = PathIntegralMonteCarlo.BinningAccumulator(; stream = c), randn(rng)
+        for _ in 1:20_000
+            x = ϕ * x + sqrt(1 - ϕ^2) * randn(rng)
+            push!(acc, x)
+        end
+        acc
+    end
+    e = estimate(foldl(pool!, parts[2:end]; init = pool!(PathIntegralMonteCarlo.BinningAccumulator(; stream = 0), parts[1])))
+    @test e.chains == 4 && e.effective_samples < 200 && e.slow_excess <= 2.5
+    @test e.plateau
 end
 
 @testset "Pooled chains report how many there are" begin

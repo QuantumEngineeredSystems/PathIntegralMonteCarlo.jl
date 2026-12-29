@@ -522,12 +522,18 @@ function batched(acc::HistogramAccumulator, layout::ChainLayout, R::Int)
     return HistogramAccumulator(
         batched(layout, zero(acc.numerators), R),
         batched(layout, zero(acc.denominators), R),
-        batched(layout, [1, 0, 0, 0], R),
+        batched(layout, histogram_state(npoints(acc), acc.state[HIST_N1], acc.state[HIST_N2]), R),
+        batched(layout, similar(acc.chains, 0), R),
+        batched(layout, fill!(similar(acc.streams, STREAM_WORDS), 0), R),
+        ntuple(q -> batched(acc.projections[q], layout, R), Val(NPROJECTIONS)),
     )
 end
 @inline function chain_view(acc::HistogramAccumulator, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return HistogramAccumulator(v(acc.numerators), v(acc.denominators), v(acc.state))
+    return HistogramAccumulator(
+        v(acc.numerators), v(acc.denominators), v(acc.state), v(acc.chains), v(acc.streams),
+        ntuple(q -> chain_view(acc.projections[q], layout, c), Val(NPROJECTIONS)),
+    )
 end
 
 batched(p::GlobalWinding, ::ChainLayout, ::Int) = p
@@ -788,7 +794,7 @@ measure_replicas!(r::Replicas, observables::NamedTuple, steps::Int, every::Int, 
 # continues (see `load_chains!`).
 function with_chains(b::Chains, observables::Tuple, r::Replicas)
     for c in 1:nchains(b)
-        load_chains!(chain_observables(b, c), observables, (rng_seed(r.systems[c]),))
+        load_chains!(chain_observables(b, c), observables, (chain_label(r.systems[c]),))
     end
     return b
 end
@@ -830,9 +836,11 @@ function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::I
         Threads.@spawn begin
             activate(dev)
             sub = Replicas(r.systems[range], r.moves[range])
+            # every chain of the shard continues the chain of its stream in `observables`, which the shards only read
+            # until all are done, and hands its samples to the shard's own observables
+            h = run_batch!(sub, observables, single, steps, every, false)
             local_obs = fresh(observables, first(sub.moves))
-            load_chains!(local_obs, observables, map(rng_seed, sub.systems))
-            measure_replicas!(sub, local_obs, steps, every, single)
+            foreach(c -> store_chains!(local_obs, chain_observables(h, c)), 1:length(sub))
             local_obs
         end
     end
