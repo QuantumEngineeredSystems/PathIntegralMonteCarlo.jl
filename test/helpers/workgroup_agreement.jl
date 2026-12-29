@@ -3,9 +3,10 @@
 using PathIntegralMonteCarlo, Test, KernelAbstractions
 using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 
-# `exact = false` for EventChainDisplace, whose lanes draw from their own streams: the chain then
-# has to keep its invariants and a finite energy.
-function agrees_with_host(make_system, moves; lanes_per_chain, exact = true, thermalisation = 6, steps = 6)
+# The lanes make the chain of the host loop: the energies agree to 1e-10 over a short horizon (the lane sums round
+# differently from the host loop, and the kernel evaluates `exp` and `log` with the library of the device, so a
+# chain parts from the host chain over tens of steps).
+function agrees_with_host(make_system, moves; lanes_per_chain, thermalisation = 6, steps = 6)
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain)
     s_h, s_k = make_system(), make_system()
@@ -16,7 +17,7 @@ function agrees_with_host(make_system, moves; lanes_per_chain, exact = true, the
     o_h, o_k = ThermodynamicEnergy(s_h), ThermodynamicEnergy(s_k)
     measure!(r_h, (o_h,); steps, every = 2, executor = host_ex)
     measure!(r_k, (o_k,); steps, every = 2, executor = ka_ex)
-    return check_invariants(r_k) && (exact ? isapprox(estimate(o_h).mean, estimate(o_k).mean; rtol = 1.0e-10) : isfinite(estimate(o_k).mean))
+    return check_invariants(r_k) && isapprox(estimate(o_h).mean, estimate(o_k).mean; rtol = 1.0e-10)
 end
 
 canonical(; kwargs...) = () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 4, β = 1.0, L = 8.0, seed = 11, initial_extent = 1.0, kwargs...)

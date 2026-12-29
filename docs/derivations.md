@@ -4282,7 +4282,26 @@ segment, every factor proposes an independent event distance s_f:
    ray derivatives dE/ds are thinned against provable local upper bounds M_local on
    [s, s + Δs] derived from directional finite differences of the cubic/bilinear table and
    exact core-gap bounds on `wall_log_weight` (or 1 + R G for `ContactPropagator`), giving
-   zero discretization error. The table is the pair action inside r ≤ r_max and zero beyond,
+   zero discretization error. For `PairPotentialPropagator` the action v is the tensor product of
+   4-point cubic Lagrange stencils in the grid coordinates of r, r′ and η, and the rate of a link is
+   max(0, -dv/ds) with -dv/ds = -(p′_r r_s + p′_r′ r′_s)/Δr - ∂_η v η_s, r_s = dr/ds = x/r. Along the
+   r axis p′_r = ∑ₘ βₘ(y) Dₘ, m = 1, 2, 3, where Dₘ interpolates the node differences Δ_r v over the
+   other axes. Those weights sum to 1 and in modulus to at most Λ_r′ Λ_η, so their negative part is at
+   most c = (Λ_r′ Λ_η - 1)/2 and every Dₘ lies in [Lo, Hi] = [Δmin - c w₀, Δmax + c w₀], with Δmin and
+   Δmax the extreme differences over the nodes that the stencils of the step reach and w₀ = Δmax - Δmin.
+   Since ∑ₘ βₘ = 1 (a linear function has the slope of its differences), writing Dₘ = Lo + eₘ or
+   Dₘ = Hi - fₘ with eₘ, fₘ ∈ [0, w], w = Hi - Lo, gives Lo - B w ≤ p′_r ≤ Lo + A w and
+   Hi - A w ≤ p′_r ≤ Hi + B w, with A = ∑ₘ max βₘ⁺ and B = ∑ₘ max βₘ⁻ over the stencil coordinates the
+   step can take; |p′_r| ≤ D Λ_r′ Λ_η max|Δ_r v| with D = max ∑ₘ |βₘ| holds as well, and the tightest
+   of these is used. On the middle interval y ∈ [1, 2] of an unclamped stencil β₁, β₃ ∈ [-1/6, 1/3] and
+   β₂ ∈ [5/6, 13/12], so A = 7/4, B = 1/3, D = 4/3 and Λ = 5/4; on a stencil clamped at an edge of the
+   table y ∈ [0, 3], where A = 19/4, B = 3/2, D = 10/3 and Λ = 1.6311. The ray slope r_s = x/r
+   increases with x, so over a step [x, x + Δs] it lies between its values at the two ends, and the
+   term -p′_r r_s is bounded by the largest product at the corners of the two intervals. The η term is
+   bounded in modulus by D Λ_r Λ_r′ max|Δ_η v| (nη - 1) times the bound of |dη/ds|. The sum of the three
+   bounds, clipped at zero, bounds the rate at every point of the step, so the thinning stays exact; on
+   a monotone table a link that recedes along a repulsion has a bound of zero and draws no proposal.
+   The table is the pair action inside r ≤ r_max and zero beyond,
    so the energy E of a link jumps at the entry s_in and at the exit s_out of its active
    interval, where an end crosses r = r_max. The jump is read as the limit from inside the
    table, E(s_in⁺) and E(s_out⁻), which is the value of E at the boundary with the squared
@@ -4295,14 +4314,129 @@ segment, every factor proposes an independent event distance s_f:
    stationary distribution that has too many pairs inside the range of a repulsion, and too
    few inside that of an attraction.
 
+**Images of a link.** A link j of the pair (p, q) joins the separations r = r_p,j - r_q,j and
+r′ = r_p′,j′ - r_q′,j′ on two slices through the relative displacement D = Δ_p - Δ_q of the two
+link displacements, each taken at its minimum image. The action reads the link from its end
+nearer contact, at the minimum image of that end, and puts the other end at D from it
+(`link_geometry`): (r, r + D) when |r| ≤ |r′|, (r′ - D, r′) otherwise. For a finite range R < L/2
+the link energy is nonzero only where both ends of that reading lie inside R. An end inside R
+is the minimum image of its separation, so a reading inside the range has D = r′ - r on every
+axis, and a link whose minimum images differ from D by L on some axis has a far end at distance
+at least L - R > R: its energy is zero.
+
+Along the ray v = dir e_α the transverse coordinates of r, r′ and D are fixed, so a link with
+D_d ≠ r′_d - r_d on an axis d ≠ α has zero energy on the whole segment and no event. This is
+possible only when |r_d| + |r′_d| ≥ L - |D_d|, that is in practice when 2R > L/2: for R > L/4
+the minimum images of the two ends can lie inside the range on opposite sides of the box while
+the link itself crosses the antipode. An event code that reads such a link at the two minimum
+images places both ends inside the range and samples events of an energy the action does not
+have.
+
+On the axis α the separation of slice j moves as x(s) = x_0 + s, and the segment s ≤ L/2 meets
+at most two images of it: x_0 and x_0 - L, x_0 the coordinate of the minimum image along v at
+s = 0. Each image k ∈ {0, -L} carries its own link (x_0 + k + s, x_0 + k + D_α + s) with an energy
+E_jk(s) that is nonzero only on the active interval where both ends lie inside the range; by
+the argument above, the reading of the action equals E_j0 or E_j,-L wherever it is nonzero, and
+the two active intervals do not overlap, since an end cannot lie inside R < L/2 at two images at
+once. The link energy is therefore the sum E_j = E_j0 + E_j,-L, a sum of two factors with
+disjoint supports, and its positive variation along the ray is the sum of theirs. The first
+event of the link is the minimum over the two images of independent first events, each image
+with its own Exp(1) budget (the stream `link_stream(seed, j, image)` of §27 "Budgets keyed by
+candidate"); a budget shared by the two images would make their events comonotone and the
+survival of the link exp(-max(V_j0, V_j,-L)) instead of exp(-V_j0 - V_j,-L). Both images of a
+partner are evaluated inside one call of `pair_event_distance`, so a partner met at either image
+has both, and a second visit returns the same distance because the budgets are keyed by the
+candidate. For R > L/4 the cells are at least R wide, fewer than four fit on a side, and the cell
+list is not built (`CellList`): the partners come from the scan, which visits each once.
+
+The same holds for every family. The primitive actions (Aziz, harmonic, hard rods) are sums
+of bead terms read at the minimum image of one separation, with no link to cross the antipode;
+the tabulated pair and contact propagators, and hard cores through them, share the image loop
+above; a sum of interactions is a sum of factors with independent keys.
+
 When `CellList` is active, partner search sweeps cell slabs along v within the transverse
 interaction tube and stops as soon as the next slab's minimum possible longitudinal approach
 exceeds the current earliest event s*.
 
-**Validated by** `test/moves/event_chain_table_boundary.jl` (first-event survival of
+### Budgets keyed by candidate
+
+The first event of a segment is s* = min over the candidates q (and the members p of the active
+cycle, the links j, the terms of a sum) of the first event s_f of each factor f, with independent
+Exp(1) budgets; the minimum of independent first events of the factors is the first event of
+their product, which is what global balance needs (factorised Metropolis filter, above). Nothing
+in this argument fixes where the budgets come from, only that they are independent of each other
+and of the past. Drawn in sequence from one generator, the budget of a factor depends on how many
+draws the candidates visited before it consumed, which depends on the order of the visit and on
+the horizon s_best at which earlier candidates stopped (the slab walk stops early, the scan does
+not, a lane of a kernel has its own order). Each path is then a valid chain, but a different one.
+
+Every segment therefore draws one 64-bit key k from the generator of the system. Write
+g(x, i) = mix64(x + γ i) for draw i ≥ 1 of the SplitMix64 stream of the seed x, itself a seed. Term t
+of a sum has the key g(k, t), the pair (p, q) the seed σ = g(g(k_t, p), q), a link j whose event is an
+exact inversion the single budget e(g(σ, j)), and the draws of the thinning on link j and
+periodic image i ∈ {0, 1} are the stream of the seed g(σ, 2(j - 1) + i + 1), one index per draw.
+A budget e(w) is an Exp(1) deviate that is a function of one word w alone (`keyed_exponential`): the
+256-layer Marsaglia-Tsang ziggurat of the density e^{-x}, whose low 8 bits of w choose a layer and
+whose top 56 bits give the abscissa. A word accepted at once (98.9 %) costs a table lookup and a
+multiply; a refused one goes on with the words g(w, 1), g(w, 2), … of its own stream, through the
+wedge test of the layer and the tail beyond R = 7.697, where R plus a fresh deviate is exact because
+Exp(1) is memoryless. The ziggurat is an exact rejection sampler of Exp(1), so e(w) of a uniform
+word is Exp(1) up to the 56-bit resolution of the abscissa, and the stream g(w, ·) is a function of w,
+so the budget stays keyed.
+Every index is a small consecutive integer, so no particle number, slice count, term count or draw
+count can overflow a field of the index; two streams share a draw only if two of the 64-bit seeds,
+each the output of a mix, differ by γ times the difference of two indices in use, a chance of order
+(draws per segment)² 2⁻⁶⁴. The draws are then independent uniforms to the quality of SplitMix64, and
+a fresh key per segment makes them independent of every earlier segment: the joint law of the
+budgets is the one the balance argument assumes. What changes is that the draws of a factor no longer
+depend on any other factor. The seed of a pair is computed at its first link that can have an event,
+and the draw of a link is skipped where it cannot have one before the horizon (out of range, or a
+harmonic, primitive Aziz or tabulated link whose energy only falls on its segment of the ray): such a
+link has no event there whatever its budget, and a budget keyed by the link is the same whichever
+horizon draws it, so skipping its draw changes no event.
+
+The horizon must not change the event of a factor either. A factor is searched up to the current
+s_best only, and its answer must be the same for every horizon h at which its event lies before h:
+s_f(h) = s_f(∞) if s_f(∞) < h and s_f(h) ≥ h otherwise. Then the minimum over the candidates, and the
+candidate that attains it, are the same in any order and with any early stop that only skips
+candidates whose events cannot lie before s_best. The exact inversions satisfy this directly:
+the root of ∫ max(0, E') ds = ΔE does not depend on where the search ends, provided the bracket of
+the Newton-bisection of the Aziz action is the whole monotone piece [lo, i_hi], not the piece cut at
+the horizon. The thinning of the tables walks the active interval [s_in, s_out] of the link with
+steps Δs and bounds M_local computed from s_out, never from the horizon, and the horizon only ends
+the walk: a candidate point beyond h is no event before h, and a bound over a step that reaches
+beyond h is still a bound over the part before it, so the thinning stays exact. The sequence of
+candidate points and their acceptances is thus the same for every horizon up to h. The exit jump
+at s_out is tested only when s_out < h. The exact inversions first compare the rise of the energy on a
+piece with the budget; for a horizon within the precision of the root (the rounding of the energy over
+its slope, up to 10⁻⁹ where the Aziz action is flat) that comparison can round either way, so the
+identity holds for every horizon beyond s_f by more than that precision, and an event of another
+candidate that close to s_f is a tie in floating point: the paths may then part, each a valid chain.
+
+Consequences: the slab walk and the scan find the same event and partner, so the chain does not
+depend on the path of the cell queries, while the early stop of the slab walk at the shrinking
+horizon stays. The lanes of the workgroup kernel draw the same budgets and find the same partner,
+but the kernel evaluates `exp` and `log` with the library of its device (on the PoCL backend of
+`KernelAbstractions.CPU()` about one value in ten differs from Julia's in the last bit), so a kernel
+chain agrees with the host chain to rounding and parts from it over tens of steps, each a valid
+chain. Ties between candidates
+(equal s_f) have probability zero except for equal deterministic contact distances, which a
+continuous configuration does not produce.
+
+**Validated by** `test/moves/cell_path_pinned.jl` (the event chain is the same chain bit for bit on
+the pinned cells, the scan and the cost decision, for both tables and a sum of two),
+`test/moves/event_chain_horizon.jl` (the event of a pair is the same for every horizon beyond it, for
+the tables, the primitive Aziz action, the harmonic links and a sum; the joint survival of the events
+of one particle against two partners is the product of their survivals),
+`test/gpu/event_chain_workgroup.jl` and `test/gpu/event_chain_workgroup_bulk.jl` (four lanes per chain
+follow the chain of the host loop to rounding over a short horizon, and have its stationary averages
+over long runs), `test/moves/cell_path_stationarity.jl` (two bosons on a ring with the table of a compact bump on the
+pinned cells, 16 chains with and 16 without spilled worldlines, against the exact finite-M energy and
+exchange probability of a transfer matrix converged far below the errors), `test/moves/event_chain_table_boundary.jl` (first-event survival of
 `pair_event_distance` against the exact survival, with the jumps at the entry and the exit,
 for a repulsive and an attractive `PairPotentialPropagator`, `ContactPropagator`, and the
-hard-cut `AzizPotential` on both sides of r_min, and a sampled 2D well against the exact
+hard-cut `AzizPotential` on both sides of r_min and on a link that wraps with an event on both of its
+pieces, and a sampled 2D well against the exact
 finite-M mean square separation from the angular-momentum decomposition), `test/moves/event_chain.jl`
 and `test/quality/inference.jl`: exact finite-M
 stationarity with `EventChainDisplace` dominating the chain against `Displace` on 2D/3D

@@ -1,8 +1,7 @@
 # The path of a query (cells or scan) changes the time and never the answer (ADR 0127). Systems that
 # pin `CellPath.Cells`, `CellPath.Scan` or decide by cost (`CellPath.Auto`) make the same chain bit
-# for bit when the moves read the near lists and the partners, and their pair histograms equal a
-# brute-force count. The event chain is the exception: each path is a valid chain with its own draws
-# (issue #348), and the chain on the pinned cells has the statistics of the chain on the scan.
+# for bit when the moves read the near lists, the partners and the slabs of the event chain, whose
+# budgets are keyed by candidate (ADR 0153), and their pair histograms equal a brute-force count.
 using PathIntegralMonteCarlo, Test
 include(joinpath(@__DIR__, "..", "helpers", "replicas.jl"))
 using PathIntegralMonteCarlo: CellPath, query_paths, reset_query_paths!, observe!, prepare_interaction, spilled_worldlines
@@ -24,7 +23,7 @@ end
         (3, PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 24), 700, 5.3, 12, 1.0),
     )
     U = prepare_interaction(interaction, dim, β / M, 0.5)
-    moves() = (Displace(0.8; weight = 2), Reshape(6), Permute(4))
+    moves() = (Displace(0.8; weight = 2), EventChainDisplace(1.5; weight = 2), Reshape(6), Permute(4))
     runs = map(PATHS) do path
         s = System(NoPotential(), U; N, M, β, L, dim, λ = 0.5, seed = 21, cache_pairs = false, cell_path = path)
         thermalise!(s, moves(); steps = 200)
@@ -44,8 +43,30 @@ end
     @test qc.near.cells > 0 && qc.near.scan == 0 && qc.partner.cells > 0 && qc.partner.scan == 0
     @test qs.near.cells == 0 && qs.near.scan > 0 && qs.partner.cells == 0 && qs.partner.scan > 0
     @test qc.pairs.scan == 0 && qs.pairs.cells == 0
+    @test qc.slab.cells > 0 && qc.slab.scan == 0 && qs.slab.cells == 0 && qs.slab.scan > 0
     qa = query_paths(auto)
     @test qa.near.cells + qa.near.scan == qc.near.cells
+end
+
+# The event chain on a sum of two tables, whose factors have budgets of their own. The other pair events
+# with a finite range are the tables of the testset above; the infinite ranges have no cells.
+@testset "The event chain on a sum is one chain on cells, scan and the cost decision" begin
+    dim, N, L, M, β, λ = 2, 200, 6.3, 8, 1.0, 0.5
+    interaction = InteractionSum(ContactInteraction(2.0; rmax = 0.8, ngrid = 24), PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.6, ngrid = 24))
+    U = prepare_interaction(interaction, dim, β / M, λ)
+    moves() = (EventChainDisplace(1.5; weight = 4), Reshape(4), Permute(4))
+    runs = map(PATHS) do path
+        s = System(NoPotential(), U; N, M, β, L, dim, λ, seed = 23, cache_pairs = false, cell_path = path)
+        thermalise!(s, moves(); steps = 100)
+        reset_query_paths!(s)
+        measure!(s, moves(), (); steps = 40)
+        return s
+    end
+    auto, cells, scan = runs
+    @test positions(cells) == positions(scan) == positions(auto)
+    @test permutation(cells) == permutation(scan) == permutation(auto)
+    qc, qs = query_paths(cells).slab, query_paths(scan).slab
+    @test qc.cells > 0 && qc.scan == 0 && qs.cells == 0 && qs.scan == qc.cells
 end
 
 # The pair histogram of one configuration against a count of the bead pairs, with room and with
@@ -87,44 +108,4 @@ end
         path == CellPath.Cells && slots == 0 && @test q.cells > 0 && q.scan == 0
         path == CellPath.Scan && @test q.cells == 0 && q.scan > 0
     end
-end
-
-# The event chain reads the slabs of the grid or scans, and each path is a valid chain with its own
-# draws (the budgets come from one sequential stream, so the chain depends on the path: issue #348).
-# The scan has the statistics of a Displace chain (`moves/event_chain`); the chain on the pinned cells
-# has those of the chain on the scan: the energy and the pair distance of N = 12 hard-core bosons on a
-# grid of 4 cells per axis. The errors come from the scatter of `CHAINS` independent chains per path, not
-# from blocking: at this length the blocked error of the energy is about 35 % too small (issue #364).
-# The interaction raises the pair distance from 5.50 to 6.38 and the difference below has an error of
-# 0.0095, so a slab walk that removes 5 % of that effect is at 5 errors. The energy is raised by 4.5
-# against an error of 1.2: it guards against errors larger than the interaction itself only. Spilled worldlines under the
-# event chain are in `cell_list_spill`, the exact ideal-gas energy under the pinned cells in
-# `cell_path_stationarity`.
-const CHAINS = 10
-
-@testset "The event chain on the pinned cells has the statistics of the event chain on the scan" begin
-    Uec = prepare_interaction(
-        PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
-        2, 2.0 / 8, 0.5,
-    )
-    function run(seed, path)
-        s = System(NoPotential(), Uec; dim = 2, N = 12, M = 8, β = 2.0, L = 6.0, seed, cache_pairs = false, cell_path = path)
-        moves = (EventChainDisplace(2.25; weight = 8), Reshape(2; weight = 1), Permute(7; weight = 4))
-        thermalise!(s, moves; steps = 500)
-        reset_query_paths!(s)
-        o = (E = ThermodynamicEnergy(s), R = PairDistance(s))
-        measure!(s, moves, o; steps = 1_500, every = 10)
-        return s, [estimate(o.E).mean, estimate(o.R).mean]
-    end
-    scan = [run(100 + k, CellPath.Scan) for k in 1:CHAINS]
-    cells = [run(200 + k, CellPath.Cells) for k in 1:CHAINS]
-    for (s, _) in scan
-        q = query_paths(s)
-        @test q.slab.cells == 0 && q.slab.scan > 0
-    end
-    for (s, _) in cells
-        q = query_paths(s)
-        @test q.slab.cells > 0 && q.slab.scan == 0 && q.partner.cells > 0
-    end
-    @test vanishes(reduce(vcat, permutedims.(last.(scan))) .- reduce(vcat, permutedims.(last.(cells))); nσ = 3.5)
 end

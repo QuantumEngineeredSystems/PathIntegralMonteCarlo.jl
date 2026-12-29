@@ -2,11 +2,11 @@
 # Lane 1 draws from the chain's PhiloxStreams and writes state updates; all `W` lanes split the
 # O(N) / O(nnear * M) particle and pair-action loops and reduce via `@localmem` + `@synchronize()`.
 
-# Workgroup scratch bundle for `move_workgroup_kernel!`: holds the lane index and the 9 `@localmem`
+# Workgroup scratch bundle for `move_workgroup_kernel!`: holds the lane index and the 8 `@localmem`
 # buffers allocated for a workgroup of `W` lanes. On GPU backends where `@localmem` yields `isbits`
 # device views, `WorkgroupScratch` is `isbits`; on `KernelAbstractions.CPU()`, it is fully concrete
 # and scalar-replaced with zero boxing.
-struct WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6}
+struct WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, U6}
     lane::Int
     smem::SM
     imem::IM
@@ -15,16 +15,15 @@ struct WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6}
     trial_shifts::TS
     trial_u::TU
     trial_lw::TL
-    lane_ctr::LC
     u64scratch::U6
 end
 
 @inline function WorkgroupScratch(
         ::Val{W}, lane::Int, smem::SM, imem::IM, iscratch::IS, fscratch::FS,
-        trial_shifts::TS, trial_u::TU, trial_lw::TL, lane_ctr::LC, u64scratch::U6,
-    ) where {W, SM, IM, IS, FS, TS, TU, TL, LC, U6}
-    return WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, LC, U6}(
-        lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch,
+        trial_shifts::TS, trial_u::TU, trial_lw::TL, u64scratch::U6,
+    ) where {W, SM, IM, IS, FS, TS, TU, TL, U6}
+    return WorkgroupScratch{W, SM, IM, IS, FS, TS, TU, TL, U6}(
+        lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, u64scratch,
     )
 end
 
@@ -1349,8 +1348,9 @@ function attempt_wg!(move::MultiTryDisplace, s, tune::Bool, wg::WorkgroupScratch
 end
 
 # Workgroup-per-chain rejection-free EventChainDisplace: all `W` lanes evaluate candidate
-# inter-cycle partner collision distances in parallel using independent per-lane Philox4x32
-# streams seeded from one block of `s.rng` per event segment, then reduce via `wg_argmin`.
+# inter-cycle partner collision distances in parallel and reduce via `wg_argmin`. The budgets of a
+# pair are keyed by the draw of lane 1 for the segment, as on the host (`EventKey`), so the lanes find
+# the event and the partner of the host loop.
 function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
     lane = wg.lane
     N = PathIntegralMonteCarlo.nparticles(s)
@@ -1411,24 +1411,18 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
     while ℓ_rem > ℓ_tol
         if lane == 1
             ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, active_rep, true)
-            blk = PathIntegralMonteCarlo.next_block!(s.rng)
-            # bounds: iscratch has 8 entries (slot 5 disjoint from outer 1:4); u64scratch has 2 entries when EC is active
+            # bounds: iscratch has 8 entries (slot 5 disjoint from outer 1:4); u64scratch has 1 entry
             @inbounds begin
                 wg.iscratch[5] = ncycle
-                wg.u64scratch[1] = PathIntegralMonteCarlo.join64(blk[1], blk[2])
-                wg.u64scratch[2] = PathIntegralMonteCarlo.join64(blk[3], blk[4])
+                wg.u64scratch[1] = rand(s.rng, UInt64)
             end
         end
         @synchronize()
-        # bounds: iscratch has 8 entries; u64scratch has 2 entries when EC is active
+        # bounds: iscratch has 8 entries; u64scratch has 1 entry
         @inbounds begin
             ncycle = wg.iscratch[5]
-            sub_key = wg.u64scratch[1]
-            sub_stream_base = wg.u64scratch[2]
+            key = PathIntegralMonteCarlo.EventKey(wg.u64scratch[1])
         end
-        sub_stream = sub_stream_base ⊻ UInt64(lane)
-        @inbounds wg.lane_ctr[lane] = UInt64(0) # bounds: lane_ctr has W entries when EventChainDisplace is active
-        lane_rng = PathIntegralMonteCarlo.PhiloxStream(sub_key, sub_stream, view(wg.lane_ctr, lane))
 
         local_s_best = min(ℓ_rem, halfL)
         local_winner = 0
@@ -1438,7 +1432,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
             for q in lane:W:N
                 w.incycle[q] && continue
                 is_pruned && PathIntegralMonteCarlo.transverse_apart(s, p, q, α, jc, invL) && continue
-                s_ev = PathIntegralMonteCarlo.pair_event_distance(U, s, p, q, α, dir, local_s_best, lane_rng, 1.0, ctx)
+                s_ev = PathIntegralMonteCarlo.pair_event_distance(U, s, p, q, α, dir, local_s_best, key, 1.0, ctx)
                 if s_ev < local_s_best
                     local_s_best = s_ev
                     local_winner = q
@@ -1523,9 +1517,8 @@ end
     trial_shifts = @localmem Float64 (MTR ? 3 : 1, MTR ? W : 1)
     trial_u = @localmem Float64 (MTR ? W : 1,)
     trial_lw = @localmem Float64 (MTR ? W : 1,)
-    lane_ctr = @localmem UInt64 (EC ? W : 1,)
-    u64scratch = @localmem UInt64 (EC ? 2 : 1,)
-    wg = WorkgroupScratch(Val(W), lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, lane_ctr, u64scratch)
+    u64scratch = @localmem UInt64 (1,)
+    wg = WorkgroupScratch(Val(W), lane, smem, imem, iscratch, fscratch, trial_shifts, trial_u, trial_lw, u64scratch)
     s = PathIntegralMonteCarlo.chain(b, c)
     moves = PathIntegralMonteCarlo.chain_moves(b, c)
     for _ in 1:steps
