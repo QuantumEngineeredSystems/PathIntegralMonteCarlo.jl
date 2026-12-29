@@ -616,17 +616,18 @@ const ZERO_WEIGHT_CELLS = (
     step_cell!(I, A, E, V, mv)
 
 Steps of the move `mv` on a fresh system of the cell, read without a chain. Level (iii): the target of `log_ratios` of
-every proposal that is accepted is the change of `log_weight`, the sampled weight read from the positions and the
-permutation alone, so that a move that runs with a wrong weight fails here. The move is called directly, so no other
-path can stand in for it. The worm moves act once the OpenClose of the cell has opened a worm. The lifted
-`EventChainDisplace` has no log ratio: it takes sweeps, and its counter shows that it acted (level ii).
+every proposal of finite weight, accepted by force, is the change of `log_weight`, the sampled weight read from the
+positions and the permutation alone, to a relative 10⁻⁹ of the weight, so that a move that runs with a wrong weight fails
+here. The move is called directly, so no other path can stand in for it. A move is read in every sector it acts in that
+the ensemble of the cell reaches: the worm moves once the OpenClose of the cell has opened a worm, and a move of both
+sectors in Z and, where the cell has an OpenClose, in G. The lifted `EventChainDisplace` has no log ratio: it takes sweeps, and
+its counter shows that it acted (level ii).
 """
 function step_cell!(I, A, E, V, mv)
     # an exchange needs partners within reach, so its system starts with the worldlines close together
     s = mv.name in ("Permute", "Swap") ? system(I, A, E, V; initial_extent = 1.0) : system(I, A, E, V)
     moves = step_moves(mv, E)
-    move = last(moves)
-    is_applicable(move, Sector.Z) || @test open_worm!(s, first(moves))
+    move, oc = last(moves), first(moves)
     if move isa EventChainDisplace
         for _ in 1:40
             attempts(move) > 0 && break
@@ -634,28 +635,33 @@ function step_cell!(I, A, E, V, mv)
         end
         @test attempts(move) > 0
     else
-        checked = possible = 0
-        for _ in 1:400
-            checked >= 3 && break
-            plan = propose!(move, s, Solo())
-            # a worm move that finds no partner at this worm takes another worm
-            worm = !is_applicable(move, Sector.Z)
-            is_possible(plan) || (worm && to_sector_by!(s, first(moves), Sector.Z) && open_worm!(s, first(moves)); continue)
-            possible += 1
-            logw = log_ratios(move, s, plan).target
-            if isfinite(logw)
-                lw0 = log_weight(s; sector_weight = CELL_SECTOR_WEIGHT)
-                accept!(move, s, plan)
-                @test logw ≈ log_weight(s; sector_weight = CELL_SECTOR_WEIGHT) - lw0 atol = 1.0e-8 rtol = 1.0e-8
-                checked += 1
-            else
-                reject!(move, s, plan)
-            end
-            is_applicable(move, sector(s)) || open_worm!(s, first(moves))
-        end
         zero = any(row -> all(matches(p, n) for (p, n) in zip(row.cell, (I.name, V, A.name, E.name, mv.name))), ZERO_WEIGHT_CELLS)
-        @test zero ? checked == 0 && possible > 0 : checked > 0
-        zero || checked > 0 || @info "no proposal of finite weight" I.name V A.name E.name mv.name
+        # G is reached through the OpenClose of the cell (a move of G alone opens its worm as before)
+        reach_g = oc isa OpenClose || !is_applicable(move, Sector.Z)
+        sectors = filter(t -> is_applicable(move, t) && (t == Sector.Z || reach_g), (Sector.Z, Sector.G))
+        for target in sectors
+            @test to_sector_by!(s, oc, target)
+            checked = possible = 0
+            for _ in 1:400
+                checked >= 3 && break
+                plan = propose!(move, s, Solo())
+                # a worm move that finds no partner at this worm takes another worm
+                is_possible(plan) || (target == Sector.G && to_sector_by!(s, oc, Sector.Z) && open_worm!(s, oc); continue)
+                possible += 1
+                logw = log_ratios(move, s, plan).target
+                if isfinite(logw)
+                    lw0 = log_weight(s; sector_weight = CELL_SECTOR_WEIGHT)
+                    accept!(move, s, plan)
+                    @test logw ≈ log_weight(s; sector_weight = CELL_SECTOR_WEIGHT) - lw0 atol = 1.0e-9 * max(1.0, abs(lw0)) rtol = 1.0e-9
+                    checked += 1
+                else
+                    reject!(move, s, plan)
+                end
+                sector(s) == target || to_sector_by!(s, oc, target)
+            end
+            @test zero ? checked == 0 && possible > 0 : checked > 0
+            zero || checked > 0 || @info "no proposal of finite weight" I.name V A.name E.name mv.name target
+        end
     end
     @test check_invariants(s)
     return nothing

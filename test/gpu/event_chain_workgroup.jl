@@ -1,8 +1,13 @@
+# pocl-kernels
 # GPU KernelEx tests for EventChainDisplace on workgroup-per-chain (lanes_per_chain = 4): deterministic
 # reproducibility, invariants and stationarity on 2D hard disks and 2D ContactInteraction + CellList
-# (He-4 and the worm are in event_chain_workgroup_bulk.jl).
+# (He-4 and the worm are in event_chain_workgroup_bulk.jl). The budgets of a pair are keyed by the pair
+# (ADR 0153), so the lanes, which visit the candidates in their own order with their own horizons, draw the
+# budgets of the host loop and find its partners; the kernel evaluates `exp` and `log` with the library of the
+# device, so its chain follows the host chain to rounding over a short horizon and its statistics over a long run.
 using PathIntegralMonteCarlo, Test, KernelAbstractions
-using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
+using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants, CellPath
+include(joinpath(@__DIR__, "..", "helpers", "workgroup_agreement.jl"))
 
 @testset "EventChainDisplace on KernelEx: workgroup-per-chain (W = 4) stationarity & invariants" begin
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
@@ -53,4 +58,17 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
         e1, ew = estimate(o_c1[k]), estimate(o_cw[k])
         @test abs(e1.mean - ew.mean) / hypot(e1.error, ew.error) < 3.5
     end
+end
+
+@testset "EventChainDisplace on KernelEx: workgroup-per-chain (W = 4) follows HostLoop to rounding" begin
+    moves = s -> (EventChainDisplace(2.5; weight = 6), Reshape(2; weight = 2), Permute(2; weight = 2))
+    U_hc2 = PathIntegralMonteCarlo.prepare_interaction(
+        PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8),
+        2, 0.25, 0.5,
+    )
+    disks = () -> System(NoPotential(), U_hc2; dim = 2, N = 6, M = 4, β = 1.0, L = 5.0, seed = 601, cache_pairs = false)
+    @test agrees_with_host(disks, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
+    U_c2 = PathIntegralMonteCarlo.prepare_interaction(ContactInteraction(1.5; rmax = 1.2, ngrid = 24), 2, 0.25, 0.5)
+    contact = () -> System(NoPotential(), U_c2; dim = 2, N = 10, M = 4, β = 1.0, L = 12.0, seed = 607, cache_pairs = false, cell_path = CellPath.Cells)
+    @test agrees_with_host(contact, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
 end
