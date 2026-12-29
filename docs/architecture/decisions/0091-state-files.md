@@ -77,6 +77,57 @@ skipped. `pool_state!` reads each accumulator into a temporary accumulator and c
 paths live in the same directory, the rename is atomic on POSIX filesystems, so a job killed
 mid-write never corrupts an existing checkpoint.
 
+**Tempering ladders (version 6).** A `Tempering` or `TemperingBatch` is written whole under a fourth
+section flag, `SECTION_LADDER = 8`: the ladder section (kind, number of rungs and ladders, the ladder
+seed or swap key, the seed of the rungs and the points of a ladder built from a rung constructor or
+the inverse temperatures of a batch, parity, round count, frozen flag, the Philox counters of the
+swap streams, and the swap statistics), then one system payload and one move payload per rung in the
+system and moves sections, and one observables payload per entry of the observables vector. The
+caller builds the ladder the same way, as for a `System`; a ladder whose interior points moved is
+rebuilt at the stored points before its rungs are read, so each rung has the Hamiltonian its
+configuration was drawn with, and its observables are made from the rungs after a first
+`read_state!` of the ladder. The same-seed rule holds for the ladder seed and the seed of the rungs.
+The single-system readers, `read_observables!` and `pool_state!` refuse a ladder state.
+`run_checkpointed!` of a ladder shares the loop of the single system and needs chunks that are
+multiples of `swap_every` as well as of `every`. Under `MPIEx` every rank holds the whole ladder after
+a call (ADR 0150), so rank 0 writes the checkpoint of the run and it is the `SerialEx` one.
+
+**The Hamiltonian of a system payload (version 6).** The system payload ends with a 64-bit hash of
+the parameters that define the weight of a configuration: dim, M, β, τ, L, λ, the action, the
+potential, the interaction and the ensemble (`hamiltonian_hash`). Reading compares it with the hash of
+the receiving system before anything is committed, so a state read into a system of another chemical
+potential, interaction or potential, or into a rung of a ladder of other coordinates, is refused. The
+hash is O(1) in the configuration. It is built by the public `parameter_hash(x, h)`: numbers by their
+bits, arrays by shape and elements, tuples by entries, and any other struct by its type name and its
+fields in order, through a `@generated` method that unrolls the fields of the concrete type at compile
+time, so it is resolved statically and compiles under `--trim=safe` (no runtime reflection over
+`fieldnames`, no `Base.hash`, whose values are not promised across versions). No floating-point
+result enters a hash: its inputs are the bits the user gave, so a file moves between machines however
+they round. The one derived input is the dipole axis of `EwaldDipolarInteraction`, normalised by a
+square root and a division, which IEEE 754 rounds correctly and so alike on every machine. A value computed from its arguments stores, at construction, one `UInt64`, the
+`parameter_hash` of those arguments, and its `parameter_hash` returns it: a contact propagator or
+pair-potential table the hash of its interaction (with the potential, grid, rmax, tolerances and
+cutoff mode), dim, τ and λ; Ewald sums that of their interaction and box side; a tabulated pair
+potential that of the r, u and core it was fitted to; an optical lattice or standing waves that of
+the depth and angles (with scale or spacing) or the wave vectors they were built from. A primitive pair
+interaction or a pair-potential interaction leaves out the V(rmax) and V′(rmax) it derives for its cutoff. The field is
+a bits value, so the structs stay concrete and pass through `Adapt` to a device unchanged. One
+consequence: the same lattice built from angles and from the wave vectors they give has two hashes, so
+a file is continued only by a system built the same way. A user's potential or interaction gets the
+generic method; one whose fields hold values computed from its arguments stores the hash of those
+arguments the same way (the extension interface says so). Not adopted: a fingerprint of the computed
+table (its grid and the sum of its action rounded to a number of digits), which would refuse a valid
+file whenever two machines round the sum across a digit boundary. Not adopted either: the log
+weight of the stored configuration recomputed on reading, which needs no per-model code but is the
+reference O(N²M) evaluation per rung on every write and read (seconds and GiB per rung at N = 1024 under
+Chin, ADR 0150), and needs a tolerance on a difference of large terms.
+
+**Atomic reads.** Every `read_state!` of a system or a ladder first writes the state of its targets
+to a buffer and, when the read is refused, reads that buffer back, which restores them bit for bit,
+so that a refused read leaves them as they were (as `pool_state!` does). Not adopted: reading into
+copies first, since `deepcopy` does not compile under `--trim=safe`, and a parse into staged payloads
+cannot check the Hamiltonian of a configuration without a system to hold it.
+
 **Errors at the boundary.** Invalid magic bytes, unsupported versions, unknown section
 flags, missing sections, truncated streams (`EOFError`), dimension/parameter mismatches,
 corrupt counts, and mismatched move or observable types all throw `ArgumentError`.

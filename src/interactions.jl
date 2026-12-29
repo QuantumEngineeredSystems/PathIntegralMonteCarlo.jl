@@ -45,6 +45,10 @@ it implements
 - optionally `prepare_interaction(U, dim, τ, λ)`, which validates `U` for a system and
   returns `U` itself (the default); a prepared interaction tied to one time step (such as a
   tabulated propagator) throws here when the system's τ or λ differ from its own.
+- [`PathIntegralMonteCarlo.parameter_hash`](@ref)`(x, h)` identifies the interaction in a state file; the generic method
+  hashes the fields of the type, so a type whose fields hold values computed from its arguments (a table, a fit)
+  stores the `parameter_hash` of those arguments at construction and returns it: no floating-point result enters
+  a hash.
 
 The interface takes squared lengths, so isotropic interactions are dimension-generic and
 evaluation never allocates.
@@ -999,11 +1003,12 @@ struct ContactPropagator{M <: AbstractMatrix{Float64}} <: AbstractInteraction
     dRdlna::M    # d/d(ln a) of the node value of R at fixed σ, the node radii moving with a (2D Tan contact)
     d2Rdσdlna::M # d/d(ln a) of the node value of ∂R/∂σ, the node radii moving with a
     virial_jump::Float64 # `virial_boundary_jump` of the table, computed once with it
-    function ContactPropagator(grid::PairTableGrid, R::M, dRdσ::M, dRdlna::M, d2Rdσdlna::M, virial_jump::Float64) where {M <: AbstractMatrix{Float64}}
-        return new{M}(grid, R, dRdσ, dRdlna, d2Rdσdlna, virial_jump)
+    source::UInt64       # `parameter_hash` of the interaction, τ and λ the table was computed from
+    function ContactPropagator(grid::PairTableGrid, R::M, dRdσ::M, dRdlna::M, d2Rdσdlna::M, virial_jump::Float64, source::UInt64) where {M <: AbstractMatrix{Float64}}
+        return new{M}(grid, R, dRdσ, dRdlna, d2Rdσdlna, virial_jump, source)
     end
     function ContactPropagator(
-            τ::Float64, λ::Float64, a::Float64, Δr::Float64, rlast::Float64,
+            source::UInt64, τ::Float64, λ::Float64, a::Float64, Δr::Float64, rlast::Float64,
             R::Matrix{Float64}, dRdσ::Matrix{Float64},
             dRdlna::Matrix{Float64} = zeros(size(R)), d2Rdσdlna::Matrix{Float64} = zeros(size(R)),
         )
@@ -1011,7 +1016,7 @@ struct ContactPropagator{M <: AbstractMatrix{Float64}} <: AbstractInteraction
         n >= 2 && size(R) == (n, n) && size(dRdσ) == (n, n) && size(dRdlna) == (n, n) && size(d2Rdσdlna) == (n, n) ||
             throw(ArgumentError("the tables must be square, equal in size and at least 2 × 2"))
         grid = PairTableGrid(τ, λ, a, Δr, rlast)
-        return new{Matrix{Float64}}(grid, R, dRdσ, dRdlna, d2Rdσdlna, contact_table_jump(grid, R))
+        return new{Matrix{Float64}}(grid, R, dRdσ, dRdlna, d2Rdσdlna, contact_table_jump(grid, R), source)
     end
 end
 
@@ -1042,7 +1047,7 @@ function prepare_interaction(U::ContactInteraction, dim::Int, τ::Float64, λ::F
         R[i, j], dRdσ[i, j], dRdlna[i, j], d2Rdσdlna[i, j] = through_origin_ratios(U.g0, σ, rs[i], rs[j], node_speed(i), node_speed(j), U.rtol)
         R[j, i], dRdσ[j, i], dRdlna[j, i], d2Rdσdlna[j, i] = R[i, j], dRdσ[i, j], dRdlna[i, j], d2Rdσdlna[i, j]
     end
-    return ContactPropagator(τ, λ, a, step(rs), a + (U.ngrid - 1) * step(rs), R, dRdσ, dRdlna, d2Rdσdlna)
+    return ContactPropagator(parameter_hash((U, dim, τ, λ), UInt64(0)), τ, λ, a, step(rs), a + (U.ngrid - 1) * step(rs), R, dRdσ, dRdlna, d2Rdσdlna)
 end
 
 # Four-component integrand for `quadgk` sharing Bessel evaluations across T, σ ∂T/∂σ,

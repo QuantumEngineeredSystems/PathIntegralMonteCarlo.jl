@@ -1181,15 +1181,27 @@ function runlevel_cell(driver, ex, key)
         return swap_rates(t)
     elseif driver == "Tempering (adaptive)"
         moves = E.name == "GrandCanonical" ? worm_moves(sa) : canonical_moves(sa)
-        t = Tempering((β, seed) -> system(I, A, E, key[2]; N = 4, seed, β), moves, [I.β, 1.15 * I.β, β2]; seed = 3)
+        build = (β, seed) -> system(I, A, E, key[2]; N = 4, seed, β)
+        t = Tempering(build, moves, [I.β, 1.15 * I.β, β2]; seed = 3)
         thermalise!(t; steps = 80, swap_every = 10, executor = ex, adapt = 1)
         @test all(i -> check_invariants(t[i]), eachindex(t))
         @test issorted(ladder_points(t)) && ladder_points(t)[[1, 3]] == [I.β, β2]
+        # the checkpoint of the adapted ladder, read into a ladder built the same way, holds its points and rungs
+        buf = IOBuffer()
+        write_state(buf, t)
+        t2 = Tempering(build, moves, [I.β, 1.15 * I.β, β2]; seed = 3)
+        read_state!(seekstart(buf), t2)
+        @test ladder_points(t2) == ladder_points(t) && all(i -> positions(t2[i]) == positions(t[i]), eachindex(t))
         return swap_rates(t)
     elseif driver == "TemperingBatch"
         tb = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
         thermalise!(tb; steps = 60, swap_every = 10, executor = ex)
         @test all(c -> check_invariants(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
+        buf = IOBuffer()
+        write_state(buf, tb)
+        tb2 = TemperingBatch(sa, canonical_moves(sa), [I.β, β2]; ladders = 2)
+        read_state!(seekstart(buf), tb2)
+        @test all(c -> positions(PathIntegralMonteCarlo.chain(tb2, c)) == positions(PathIntegralMonteCarlo.chain(tb, c)), 1:PathIntegralMonteCarlo.nchains(tb))
         return swap_rates(tb)
     end
     moves = E.name == "GrandCanonical" ? worm_moves(sa) : (Displace(0.5), Reshape(3))

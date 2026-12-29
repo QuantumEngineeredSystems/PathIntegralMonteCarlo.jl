@@ -18,6 +18,10 @@ External one-body potential. A subtype implements
 - optionally `check_dimension(V, dim)`, throwing an `ArgumentError` for unsupported `dim`;
 - optionally `periods(V)`, the periods of a potential that repeats along the box axes, which
   the periodic box of a [`System`](@ref) must fit.
+- [`PathIntegralMonteCarlo.parameter_hash`](@ref)`(x, h)` identifies the potential in a state file; the generic method
+  hashes the fields of the type, so a type whose fields hold values computed from its arguments (a table, a fit)
+  stores the `parameter_hash` of those arguments at construction and returns it: no floating-point result enters
+  a hash.
 
 `System` is parameterised on the potential type, so evaluation is statically dispatched.
 """
@@ -277,14 +281,18 @@ struct OpticalLattice{V <: AbstractVector{Float64}} <: AbstractPotential
     ky::V
     nbeams::Int
     paired::Bool           # every beam has a partner at -k, and kx, ky hold one of each pair
-    function OpticalLattice(depth::Float64, kx::V, ky::V, nbeams::Int, paired::Bool) where {V <: AbstractVector{Float64}}
-        return new{V}(depth, kx, ky, nbeams, paired)
+    source::UInt64         # `parameter_hash` of the arguments the lattice was built from
+    function OpticalLattice(depth::Float64, kx::V, ky::V, nbeams::Int, paired::Bool, source::UInt64) where {V <: AbstractVector{Float64}}
+        return new{V}(depth, kx, ky, nbeams, paired, source)
     end
-    function OpticalLattice(depth::Float64, kx::Vector{Float64}, ky::Vector{Float64})
+    function OpticalLattice(
+            depth::Float64, kx::Vector{Float64}, ky::Vector{Float64},
+            source::UInt64 = parameter_hash((depth, kx, ky), name_hash("OpticalLattice", UInt64(0))),
+        )
         axes(kx) == axes(ky) || throw(ArgumentError("kx and ky need one entry per beam"))
         half = inversion_half(kx, ky)
-        isempty(half) && return new{Vector{Float64}}(depth, copy(kx), copy(ky), length(kx), false)
-        return new{Vector{Float64}}(depth, kx[half], ky[half], length(kx), true)
+        isempty(half) && return new{Vector{Float64}}(depth, copy(kx), copy(ky), length(kx), false, source)
+        return new{Vector{Float64}}(depth, kx[half], ky[half], length(kx), true, source)
     end
 end
 
@@ -321,7 +329,8 @@ function OpticalLattice(depth::Real, angles::AbstractVector{<:Real}; scale::Real
     isempty(angles) && throw(ArgumentError("an optical lattice needs at least one beam"))
     isfinite(depth) && all(isfinite, angles) || throw(ArgumentError("depth and angles must be finite"))
     0 < scale < Inf || throw(ArgumentError("scale must be positive and finite"))
-    return OpticalLattice(Float64(depth), [2π * scale * sin(a) for a in angles], [2π * scale * cos(a) for a in angles])
+    source = parameter_hash((Float64(depth), Float64.(angles), Float64(scale)), name_hash("OpticalLattice", UInt64(0)))
+    return OpticalLattice(Float64(depth), [2π * scale * sin(a) for a in angles], [2π * scale * cos(a) for a in angles], source)
 end
 
 # V is Σᵢⱼ exp(i(kᵢ - kⱼ)·x) times depth/n², a sum of Fourier components at the wave-vector
@@ -531,10 +540,11 @@ not finite.
 struct StandingWaves{V <: AbstractVector{Float64}, M <: AbstractMatrix{Float64}} <: AbstractPotential
     amplitudes::V
     wavevectors::M   # column k is Gₖ
-    function StandingWaves(amplitudes::V, wavevectors::M) where {V <: AbstractVector{Float64}, M <: AbstractMatrix{Float64}}
-        return new{V, M}(amplitudes, wavevectors)
+    source::UInt64   # `parameter_hash` of the arguments the waves were built from
+    function StandingWaves(amplitudes::V, wavevectors::M, source::UInt64) where {V <: AbstractVector{Float64}, M <: AbstractMatrix{Float64}}
+        return new{V, M}(amplitudes, wavevectors, source)
     end
-    function StandingWaves(waves::AbstractVector{<:Pair{<:Real, <:AbstractVector{<:Real}}})
+    function StandingWaves(waves::AbstractVector{<:Pair{<:Real, <:AbstractVector{<:Real}}}, source::UInt64 = waves_hash(waves))
         isempty(waves) && throw(ArgumentError("StandingWaves needs at least one wave"))
         dim = length(last(first(waves)))
         dim >= 1 || throw(ArgumentError("a wave vector needs at least one component"))
@@ -542,14 +552,18 @@ struct StandingWaves{V <: AbstractVector{Float64}, M <: AbstractMatrix{Float64}}
         amplitudes = Float64[first(w) for w in waves]
         wavevectors = stack(Float64.(collect(last(w))) for w in waves)
         all(isfinite, amplitudes) && all(isfinite, wavevectors) || throw(ArgumentError("the amplitudes and wave vectors must be finite"))
-        return new{Vector{Float64}, Matrix{Float64}}(amplitudes, wavevectors)
+        return new{Vector{Float64}, Matrix{Float64}}(amplitudes, wavevectors, source)
     end
 end
+
+waves_hash(waves) =
+    foldl((h, w) -> parameter_hash(Float64.(last(w)), parameter_hash(Float64(first(w)), h)), waves; init = name_hash("StandingWaves", UInt64(0)))
 
 function StandingWaves(depth::Real, angles::AbstractVector{<:Real}; spacing::Real = 1.0)
     0 < spacing < Inf || throw(ArgumentError("spacing must be positive and finite, got $spacing"))
     G = π / Float64(spacing)
-    return StandingWaves([Float64(depth) => [G * sin(a), G * cos(a)] for a in angles])
+    source = parameter_hash((Float64(depth), Float64.(angles), Float64(spacing)), name_hash("StandingWaves", UInt64(0)))
+    return StandingWaves([Float64(depth) => [G * sin(a), G * cos(a)] for a in angles], source)
 end
 
 function check_dimension(V::StandingWaves, dim::Int)
