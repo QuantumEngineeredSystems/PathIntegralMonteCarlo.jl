@@ -206,6 +206,29 @@ end
     test_ladder_resume(make, observe, therm!, run!; first_steps = 400, second_steps = 400)
 end
 
+@testset "Adapted general-coordinate TemperingBatch resumes bit-identically" begin
+    ex = KernelEx(HostLoop())
+    angles = lattice_angles(1)
+    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, L = 8.0, dim = 2, seed)
+    moves_lat = canonical_moves(build_lat(2.0, Int128(1)))
+    make_lat() = TemperingBatch(build_lat, moves_lat, [0.0, 1.0, 3.0, 6.0]; ladders = 2, seed = 17)
+    observe_lat(tb) = [(; E = ThermodynamicEnergy(chain(tb, k)), D = Draws()) for k in 1:length(ladder_points(tb))]
+    therm_lat!(tb) = thermalise!(tb; steps = 1_400, swap_every = 10, adapt = 1, executor = ex)
+    run_lat!(tb, obs, n) = measure!(tb, obs; steps = n, swap_every = 10, every = 5, executor = ex)
+    b = test_ladder_resume(make_lat, observe_lat, therm_lat!, run_lat!; first_steps = 410, second_steps = 400)
+    @test ladder_points(b) != [0.0, 1.0, 3.0, 6.0]
+    @test_throws ArgumentError thermalise!(b; steps = 1_400, swap_every = 10, adapt = 1, executor = ex)
+
+    # Grand-canonical μ TemperingBatch with worms resumes bit-identically
+    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed)
+    moves_mu = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
+    make_mu() = TemperingBatch(build_mu, moves_mu, [0.3, 1.0, 1.7]; ladders = 2, seed = 19)
+    observe_mu(tb) = [(; E = ThermodynamicEnergy(chain(tb, k)), N = ParticleNumber(chain(tb, k))) for k in 1:length(ladder_points(tb))]
+    therm_mu!(tb) = thermalise!(tb; steps = 600, swap_every = 10, executor = ex)
+    run_mu!(tb, obs, n) = measure!(tb, obs; steps = n, swap_every = 10, every = 5, executor = ex)
+    test_ladder_resume(make_mu, observe_mu, therm_mu!, run_mu!; first_steps = 310, second_steps = 300)
+end
+
 @testset "run_checkpointed! of a ladder equals one measure! call" begin
     make() = Tempering(BUILD, MOVES, [0.4, 0.8, 1.6]; seed = 5)
     observe(t) = [(; E = ThermodynamicEnergy(t[i])) for i in 1:length(t)]

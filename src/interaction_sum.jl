@@ -29,6 +29,7 @@ cannot be summed with an exact propagator or a pair potential without bead terms
 """
 struct InteractionSum{T <: Tuple} <: AbstractInteraction
     terms::T
+    InteractionSum(::Unchecked, terms::T) where {T <: Tuple} = new{T}(terms)
     function InteractionSum(terms::AbstractInteraction...)
         flat = flatten_terms(terms)
         length(flat) >= 2 || throw(ArgumentError("a sum of interactions needs at least two terms, got $(length(flat))"))
@@ -50,7 +51,7 @@ interaction_terms(S::InteractionSum) = S.terms
 # stays a `ScaledInteraction`, whose parameter is α (`derivative_interaction`) and whose rungs of a tempering ladder
 # share the sum.
 interaction_terms(S::ScaledInteraction) =
-    summed(S.interaction) ? map(t -> ScaledInteraction(t, S.scale), interaction_terms(S.interaction)) : (S,)
+    summed(S.interaction) ? map(t -> ScaledInteraction(Unchecked(), t, S.scale), interaction_terms(S.interaction)) : (S,)
 
 # a term that is a sum, scaled or not, adds its terms, so that every term of a sum is a single interaction
 flatten_terms(::Tuple{}) = ()

@@ -2866,10 +2866,42 @@ end
 
 present_links(s::System) = nparticles(s) * s.M - worm_gap(s)
 
+# Scalar-only equality for GPU-safe `same_potential` / `same_interaction`: avoids `===` on
+# large isbits structs (such as GPU-adapted array-backed propagators and sums), which LLVM
+# lowers to a runtime `memcmp` call forbidden on SPIR-V.
+@inline same_model(a::T, b::T) where {T <: ContactPropagator} =
+    a.source != UInt64(0) && a.source == b.source && a.virial_jump == b.virial_jump && same_model(a.grid, b.grid)
+@inline same_model(a::T, b::T) where {T <: PairPotentialPropagator} =
+    a.source != UInt64(0) && a.dim == b.dim && a.rmax == b.rmax && a.source == b.source &&
+    a.virial_jump == b.virial_jump && same_model(a.grid, b.grid)
+@inline same_model(a::T, b::T) where {T <: TabulatedPairPotential} =
+    a.source != UInt64(0) && a.source == b.source && a.rmin == b.rmin && a.rmax == b.rmax && a.core == b.core
+@inline same_model(a::T, b::T) where {T <: OpticalLattice} =
+    a.source != UInt64(0) && a.depth == b.depth && a.nbeams == b.nbeams && a.paired == b.paired && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: StandingWaves} = a.source != UInt64(0) && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: EwaldCoulomb} =
+    a.source != UInt64(0) && a.g == b.g && a.L == b.L && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: EwaldDipolar} =
+    a.source != UInt64(0) && a.D == b.D && a.L == b.L && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: ScaledInteraction} =
+    a.scale == b.scale && same_model(a.interaction, b.interaction)
+@inline same_model(::T, ::T) where {T <: AbstractArray} = false
+@generated function same_model(a::T, b::T) where {T}
+    (T <: Number || T <: Enum || isprimitivetype(T)) && return :(a == b)
+    n = fieldcount(T)
+    n == 0 && return :(true)
+    expr = :(same_model(getfield(a, 1), getfield(b, 1)))
+    for i in 2:n
+        expr = :($expr && same_model(getfield(a, $i), getfield(b, $i)))
+    end
+    return expr
+end
+@inline same_model(::Any, ::Any) = false
+
 same_potential(s_a::System, s_b::System) =
-    s_a.τ == s_b.τ && s_a.potential == s_b.potential && s_a.action == s_b.action &&
+    s_a.τ == s_b.τ && same_model(s_a.potential, s_b.potential) && same_model(s_a.action, s_b.action) &&
     interaction_self_energy(s_a.interaction) == interaction_self_energy(s_b.interaction)
-same_interaction(s_a::System, s_b::System) = s_a.τ == s_b.τ && s_a.interaction == s_b.interaction
+same_interaction(s_a::System, s_b::System) = s_a.τ == s_b.τ && same_model(s_a.interaction, s_b.interaction)
 same_hamiltonian(s_a::System, s_b::System) = same_potential(s_a, s_b) && same_interaction(s_a, s_b)
 
 function kinetic_log_weight(s_cfg::System, τ::Float64)
