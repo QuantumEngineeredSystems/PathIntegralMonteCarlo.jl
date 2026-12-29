@@ -593,13 +593,27 @@ end
 function cached_window_item_action(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int, n::Int)
     pairs = s.pairs
     checkbounds(pairs, 1:n, 1:n, 1:s.M)
-    return lane_sum(ctx, m * n) do t
+    return lane_sum_bounded(ctx, m * n) do t
         i, q = divrem(t - 1, n)
         i += 1
         q += 1
         p, j = chain_bead(s, p0, j0 + i - 1)
         # bounds: checkbounds above on pairs; chain_bead stays in 1:n × 1:M
         @inbounds q == p ? 0.0 : pairs[q, p, j]
+    end
+end
+
+@inline function uncached_window_segment(
+        ctx::Lanes, s::System, p_seg::Int, j_start::Int, m_seg::Int, remark::Bool,
+    )
+    if remark
+        once(ctx) do
+            pruned(s) ? mark_worldline_near!(s, p_seg) : mark_all!(s)
+        end
+    end
+    return lane_sum(ctx, m_seg) do i
+        p, j = chain_bead(s, p_seg, j_start + i - 1)
+        cached_pair_sum(s, p, j, 0, can_batch_geometry(ctx))
     end
 end
 
@@ -632,34 +646,15 @@ function cached_window_action(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
             col
         end
     end
-    if !pruned(s)
-        once(ctx) do
-            mark_all!(s)
-        end
-        return lane_sum(ctx, m) do i
-            p, j = chain_bead(s, p0, j0 + i - 1)
-            cached_pair_sum(s, p, j, 0, can_batch_geometry(ctx))
-        end
-    end
-    # A window of 1 ≤ m ≤ M links from (p0, j0) spans at most two particles: p0 on j0..M and
-    # s.next[p0] on 1..(j0 + m - 1 - M).
-    m1 = min(m, s.M - j0 + 1)
-    once(ctx) do
-        mark_worldline_near!(s, p0)
-    end
-    total = lane_sum(ctx, m1) do i
-        cached_pair_sum(s, p0, j0 + i - 1, 0, can_batch_geometry(ctx))
-    end
-    if m1 < m
-        p2 = @inbounds s.next[p0] # bounds: p0 ∈ 1:N checked above on s.r
-        if p2 != p0
-            once(ctx) do
-                mark_worldline_near!(s, p2)
-            end
-        end
-        total += lane_sum(ctx, m - m1) do i
-            cached_pair_sum(s, p2, i, 0, can_batch_geometry(ctx))
-        end
+    # A window of 1 ≤ m ≤ M links from (p0, j0) spans at most two particles when pruned: p0 on
+    # j0..M and s.next[p0] on 1..(j0 + m - 1 - M). When unpruned, one segment covers all m links.
+    m1 = pruned(s) ? min(m, s.M - j0 + 1) : m
+    nseg = m1 < m ? 2 : 1
+    total = 0.0
+    for seg in 1:nseg
+        # bounds: p0 ∈ 1:N checked above on s.r
+        p_seg, j_start, m_seg = seg == 1 ? (p0, j0, m1) : (@inbounds(s.next[p0]), 1, m - m1)
+        total += uncached_window_segment(ctx, s, p_seg, j_start, m_seg, seg == 1 || p_seg != p0)
     end
     return total
 end
@@ -1687,7 +1682,7 @@ function window_pair_item_delta(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int,
     checkbounds(near, 1:n)
     checkbounds(trial, :, 1:m, 1)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
-    return lane_sum(ctx, m * n) do t
+    return lane_sum_bounded(ctx, m * n) do t
         i, k = divrem(t - 1, n)
         i += 1
         k += 1
@@ -1867,7 +1862,7 @@ function permute_item_sum(ctx::Lanes, s::System, n1::Int, n2::Int, j0::Int, m::I
     checkbounds(near, 1:n)
     checkbounds(trial, :, 1:m, 1:2)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1:2)
-    return lane_sum(ctx, m * n) do t
+    return lane_sum_bounded(ctx, m * n) do t
         i, k = divrem(t - 1, n)
         i += 1
         k += 1
@@ -2594,7 +2589,7 @@ function window_pair_item_action(
     checkbounds(trial, :, 1:m, 1)
     skip_self && checkbounds(s.r, :, j0, p0)
     has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
-    return lane_sum(ctx, m * n) do t
+    return lane_sum_bounded(ctx, m * n) do t
         i, k = divrem(t - 1, n)
         i += 1
         k += 1
@@ -2625,16 +2620,11 @@ end
 # `WORM_PAIR_NEW_WORLDLINE` adds `window_pair_action` for a new worldline (`skip_self = false`).
 const WORM_PAIR_REFUSED, WORM_PAIR_PLACED, WORM_PAIR_REMOVED, WORM_PAIR_NEW_WORLDLINE = 0, 1, 2, 3
 
-@inline function worm_window_pairs(ctx::Lanes, s::System, kind::Int, p::Int, j::Int, m::Int, nnear::Int)
+function worm_window_pairs(ctx::Lanes, s::System, kind::Int, p::Int, j::Int, m::Int, nnear::Int)
     interacting(s.interaction) || return 0.0
-    if kind == WORM_PAIR_PLACED
-        return window_pair_action(ctx, s, p, j, m, true, nnear)
-    elseif kind == WORM_PAIR_REMOVED
-        return -cached_window_action(ctx, s, p, j, m)
-    elseif s.ensemble isa GrandCanonical
-        return window_pair_action(ctx, s, 0, j, m, false, nnear)
-    end
-    return 0.0
+    kind == WORM_PAIR_REMOVED && return -cached_window_action(ctx, s, p, j, m)
+    skip_self = s.ensemble isa GrandCanonical ? (kind == WORM_PAIR_PLACED) : true
+    return window_pair_action(ctx, s, p, j, m, skip_self, nnear)
 end
 
 # The four updates of OpenClose, in the order of the sector change they make: a closed worldline

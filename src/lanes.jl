@@ -95,6 +95,20 @@ a barrier. The host inlines it on its `lane_partials`.
     return halve_partials!(q, m)
 end
 
+# Fast path of `lane_sum` when the caller has already established `1 <= n <= MAX_PARTIALS`,
+# so every term owns its own partial sum and the `n > MAX_PARTIALS` loop is omitted.
+@inline function lane_sum_bounded(f::F, ctx::Solo, n::Int) where {F}
+    q = ctx.partials
+    checkbounds(q, 1:n)
+    # bounds: checkbounds above
+    @inbounds for i in 1:n
+        t = @inline f(i)
+        t == -Inf && return -Inf
+        q[i] = t
+    end
+    return halve_partials!(q, n)
+end
+
 # Shared implementation of `lane_logsumexp!` and `lane_logsumexp` on the host (`Solo`): finds the
 # maximum `maxw` of `lw[1:n]`, accumulates `exp(lw[i] - maxw)` into `ctx.partials` in the exact
 # order of `lane_sum` (overwriting `lw[i]` when `write_exp` holds), and returns `(maxw, total)`.
