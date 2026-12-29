@@ -336,13 +336,100 @@ batch_columns(observables::AbstractVector{<:Tuple}, layout::ChainLayout, batched
     (batch_columns(observables, layout, batched_moves, moves, Val(N - 1))..., batch_observable(column(observables, Val(N)), N, layout, batched_moves, moves))
 column(observables::AbstractVector{<:Tuple}, ::Val{I}) where {I} = [t[I] for t in observables]
 
+same_winding_profile(::GlobalWinding, ::GlobalWinding) = true
+same_winding_profile(a::LocalWinding, b::LocalWinding) = a.nbins == b.nbins && a.L == b.L
+same_winding_profile(::Any, ::Any) = false
+
+same_batched_observable(::ThermodynamicEnergy, ::ThermodynamicEnergy) = true
+same_batched_observable(::VirialEnergy, ::VirialEnergy) = true
+same_batched_observable(a::CentroidVirialEnergy, b::CentroidVirialEnergy) =
+    a.window == b.window && size(a.delta) == size(b.delta)
+same_batched_observable(a::Density, b::Density) =
+    a.nbins == b.nbins && a.dim == b.dim && a.L == b.L && a.M == b.M
+same_batched_observable(a::PairDistance, b::PairDistance) =
+    a.rmax == b.rmax && npoints(a.profile) == npoints(b.profile)
+same_batched_observable(a::PairCorrelation, b::PairCorrelation) =
+    a.rmax == b.rmax && a.dim == b.dim && a.L == b.L && npoints(a.profile) == npoints(b.profile)
+same_batched_observable(a::PermutationCycles, b::PermutationCycles) =
+    npoints(a.profile) == npoints(b.profile) && length(a.visited) == length(b.visited)
+same_batched_observable(a::WindingNumber, b::WindingNumber) =
+    a.wmax == b.wmax && length(a.total) == length(b.total)
+same_batched_observable(a::WindingSuperfluidFraction, b::WindingSuperfluidFraction) =
+    same_winding_profile(a.profile, b.profile) && length(a.total) == length(b.total)
+same_batched_observable(a::RotationalSuperfluidFraction, b::RotationalSuperfluidFraction) =
+    a.rmax == b.rmax && npoints(a.profile) == npoints(b.profile)
+same_batched_observable(a::ParticleNumber, b::ParticleNumber) =
+    npoints(a.profile) == npoints(b.profile)
+same_batched_observable(::Compressibility, ::Compressibility) = true
+same_batched_observable(::CondensateFraction, ::CondensateFraction) = true
+same_batched_observable(a::OneBodyDensityMatrix, b::OneBodyDensityMatrix) =
+    a.dim == b.dim && a.L == b.L && a.rmax == b.rmax &&
+    npoints(a.profile) == npoints(b.profile) && size(a.ends.heads) == size(b.ends.heads)
+same_batched_observable(a::GreensFunction, b::GreensFunction) =
+    a.L == b.L && a.volume == b.volume && a.vectors == b.vectors &&
+    a.row == b.row && a.multiplicity == b.multiplicity &&
+    npoints(a.profile) == npoints(b.profile) && size(a.ends.heads) == size(b.ends.heads)
+same_batched_observable(a::DensityITCF, b::DensityITCF) =
+    a.M == b.M && a.L == b.L && a.vectors == b.vectors &&
+    a.row == b.row && a.multiplicity == b.multiplicity && npoints(a.profile) == npoints(b.profile)
+same_batched_observable(a::StructureFactor, b::StructureFactor) =
+    a.L == b.L && a.M == b.M && a.vectors == b.vectors &&
+    a.row == b.row && a.multiplicity == b.multiplicity && a.partner == b.partner &&
+    npoints(a.profile) == npoints(b.profile)
+same_batched_observable(a::RegionDensityMatrix{<:Cells}, b::RegionDensityMatrix{<:Cells}) =
+    a.dim == b.dim && a.L == b.L && a.regions == b.regions && a.scale == b.scale &&
+    npoints(a.matrix) == npoints(b.matrix) && size(a.ends.heads) == size(b.ends.heads)
+same_batched_observable(a::FreeEnergyDerivative, b::FreeEnergyDerivative) =
+    a.parameter == b.parameter
+same_batched_observable(a::ParameterDerivative, b::ParameterDerivative) =
+    a.parameter == b.parameter && same_batched_observable(a.observable, b.observable)
+same_batched_observable(::Any, ::Any) = true
+
+function check_batched_observable_column(column::AbstractVector{O}) where {O}
+    isempty(column) && return nothing
+    o = first(column)
+    kernel_observable(o) || return nothing
+    for c in 2:length(column)
+        same_batched_observable(o, column[c]) ||
+            throw(ArgumentError("batched kernel observable $(nameof(O)) requires identical static parameters across all rungs"))
+    end
+    return nothing
+end
+
+check_batched_observables(observables::AbstractVector{T}) where {T <: Tuple} =
+    check_batched_columns(observables, Val(fieldcount(T)))
+check_batched_columns(::AbstractVector{<:Tuple}, ::Val{0}) = nothing
+function check_batched_columns(observables::AbstractVector{<:Tuple}, ::Val{N}) where {N}
+    check_batched_columns(observables, Val(N - 1))
+    check_batched_observable_column(column(observables, Val(N)))
+    return nothing
+end
+
+function batched_column(column::AbstractVector, layout::ChainLayout, R::Int, batched_moves::Tuple)
+    check_batched_observable_column(column)
+    return batched(first(column), layout, R, batched_moves)
+end
+
+function batched_column(column::AbstractVector{<:WindingNumber}, layout::ChainLayout, R::Int, ::Tuple)
+    check_batched_observable_column(column)
+    o = first(column)
+    span = maximum(w -> length(w.work), column)
+    return WindingNumber(
+        o.wmax, batched(o.profile, layout, R),
+        batched(layout, zero(o.total), R),
+        batched(layout, zeros(Float64, span), R),
+        batched(layout, zeros(Float64, span), R),
+        batched(o.acc, layout, R),
+    )
+end
+
 # The observable at position `i`, of which chain c has `column[c]`: with a chain index when it is measured in a kernel,
 # with the batched moves `batched_moves`, and as one copy per chain otherwise. A copy refers to the moves of its
 # replica, which live on the host; a G-sector estimator reads the sector weight of its `OpenClose`, which `measure!`
 # freezes, so that weight is the one of its chain throughout the measurement.
 function batch_observable(column::AbstractVector, i::Int, layout::ChainLayout, batched_moves::Tuple, moves::AbstractVector{<:Tuple})
     o = first(column)
-    kernel_observable(o) && return batched(o, layout, length(moves), batched_moves)
+    kernel_observable(o) && return batched_column(column, layout, length(moves), batched_moves)
     copies = [fresh(column[c], moves[c]) for c in eachindex(moves)]
     return ChainCopies(copies)
 end

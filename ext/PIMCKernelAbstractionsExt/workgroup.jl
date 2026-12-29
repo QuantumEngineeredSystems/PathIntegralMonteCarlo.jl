@@ -1607,16 +1607,21 @@ end
     c = @index(Group, Linear)
     lane = @index(Local, Linear)
     smem = @localmem Float64 (W,)
+    g_smem = @localmem Float64 (3, W)
     s = PathIntegralMonteCarlo.chain(b, c)
     o = PathIntegralMonteCarlo.chain_observable(observable, b.layout, c)
     active = PathIntegralMonteCarlo.observes(o, PathIntegralMonteCarlo.sector(s))
     N = active ? PathIntegralMonteCarlo.nparticles(s) : 0
     M = s.M
+    dim = s.dim
+    known_grad_action = s.action isa PathIntegralMonteCarlo.TakahashiImada || s.action isa PathIntegralMonteCarlo.Chin
+    parallel_pot = s.action isa PathIntegralMonteCarlo.Primitive || PathIntegralMonteCarlo.coupled_forces(s) || (known_grad_action && dim <= 3)
+    g_lane = view(g_smem, 1:min(dim, 3), lane)
     local_kin = 0.0
     local_pot = 0.0
     local_reach = 0.0
     total_beads = N * M
-    # bounds: p ∈ 1:N, j ∈ 1:M under the System shape invariant
+    # bounds: p ∈ 1:N, j ∈ 1:M, d ∈ 1:min(dim, 3) on System arrays and g_smem
     @inbounds for idx in lane:W:total_beads
         p = (idx - 1) ÷ M + 1
         j = idx - (p - 1) * M
@@ -1624,7 +1629,15 @@ end
         rr, far = PathIntegralMonteCarlo.squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), s.L)
         local_kin += rr
         local_reach = ifelse(far > local_reach, far, local_reach)
-        local_pot += PathIntegralMonteCarlo.energy_potential(s.action, s, j, p)
+        if parallel_pot
+            local_pot += PathIntegralMonteCarlo.energy_potential(s.action, s, j, p, g_lane)
+        end
+    end
+    if !parallel_pot && lane == 1
+        # bounds: p ∈ 1:N, j ∈ 1:M under the System shape invariant
+        @inbounds for p in 1:N, j in 1:M
+            local_pot += PathIntegralMonteCarlo.energy_potential(s.action, s, j, p)
+        end
     end
     kinetic = wg_sum(smem, local_kin, lane, Val(W))
     pot = wg_sum(smem, local_pot, lane, Val(W))
@@ -1783,7 +1796,7 @@ end
         hist_smem, lane::Int, rr::Float64, rmax2::Float64, Δ::Float64, bin_lo::Int, bin_hi::Int,
     )
     rr <= rmax2 || return nothing
-    i = floor(Int, sqrt(rr) / Δ) + 1
+    i = PathIntegralMonteCarlo.clamped_floor(sqrt(rr) / Δ, 0, bin_hi) + 1
     if bin_lo <= i <= bin_hi
         # bounds: lane ∈ 1:W and i - bin_lo + 1 ∈ 1:tile_len ≤ B on (W, B) hist_smem
         @inbounds hist_smem[lane, i - bin_lo + 1] += Int32(1)
@@ -1890,7 +1903,7 @@ end
                         if lane == 1
                             # bounds: p ∈ 1:N on s.radius, iscratch has 1 entry
                             @inbounds begin
-                                kp = floor(Int, (rmax_pad + s.radius[p] + max_rad) * inv_c_pad) + 1
+                                kp = PathIntegralMonteCarlo.clamped_floor((rmax_pad + s.radius[p] + max_rad) * inv_c_pad, 0, cl.ncells) + 1
                                 iscratch[1] = PathIntegralMonteCarlo.collect_pairs_within_cells!(s, p, o.rmax, kp)
                             end
                         end

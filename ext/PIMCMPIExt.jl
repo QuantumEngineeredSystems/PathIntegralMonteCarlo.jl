@@ -68,8 +68,13 @@ end
 function PathIntegralMonteCarlo.run_measure!(r, parts, steps::Int, every::Int, executor::MPIEx)
     comm, nprocs, rank = check_mpi(executor)
     local_range = rank_replicas(length(r), nprocs, rank)
-    run_local_range(i -> measure!(r.systems[i], r.moves[i], parts[i]; steps, every), executor.local_executor, local_range)
-    gather_observable_parts!(parts, local_range, comm)
+    abort_on_error(comm) do
+        for i in local_range
+            PathIntegralMonteCarlo.check_tuned_all(r.moves[i])
+        end
+        run_local_range(i -> measure!(r.systems[i], r.moves[i], parts[i]; steps, every), executor.local_executor, local_range)
+        gather_observable_parts!(parts, local_range, comm)
+    end
     return nothing
 end
 

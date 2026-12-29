@@ -1056,7 +1056,10 @@ Read only the observables section from a state stream `io` into `observables` (a
 if the stream is invalid, lacks an observables section, or does not match the shapes of
 `observables`. Returns `nothing`.
 """
-function read_observables!(io::IO, observables::Tuple)
+read_observables!(io::IO, observables::Tuple) =
+    read_or_restore!(read_observables_unchecked!, io, (observables,))
+
+function read_observables_unchecked!(io::IO, observables::Tuple)
     flags = read_header(io)
     check_not_ladder(flags)
     (flags & SECTION_OBSERVABLES) != 0 || throw(ArgumentError("state stream does not contain an observables section"))

@@ -331,13 +331,25 @@ function pool_worm_weight(ocs)
     return w0, is_settled
 end
 
-function unify_worm_weight!(moves_list::Vector{<:Tuple})
+function unify_worm_weight!(moves_list::Vector{<:Tuple}; pool_ledger::Bool = true)
     ocs = [worm_move(m) for m in moves_list]
-    w0, is_settled = pool_worm_weight(ocs)
+    if pool_ledger
+        w0, is_settled = pool_worm_weight(ocs)
+        for oc in ocs
+            oc.weights[OC_WEIGHT] = w0
+            oc.weights[OC_ESTIMATE] = w0
+            oc.tuned[] = is_settled
+        end
+        return w0
+    end
+    w_first = sector_weight(first(ocs))
+    if all(oc -> sector_weight(oc) == w_first, ocs)
+        return w_first
+    end
+    w0 = exp(sum(oc -> log(sector_weight(oc)), ocs) / length(ocs))
     for oc in ocs
         oc.weights[OC_WEIGHT] = w0
         oc.weights[OC_ESTIMATE] = w0
-        oc.tuned[] = is_settled
     end
     return w0
 end
@@ -428,7 +440,7 @@ function check_anneal(
             !is_anisotropic(Uk) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(Uk))"))
             r_cut = pair_cutoff(Uk)
             isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(Uk))"))
-            checkerboard_ncells(s.L, s.dim, nparticles(s), r_cut, executor.ncells)
+            checkerboard_ncells(s.L, s.dim, capacity(s), cb_effective_cutoff(s.action, Uk), executor.ncells)
         end
     end
     check_thermalise(s, first(r.moves))
@@ -447,10 +459,19 @@ function anneal_chains_impl!(
     nstages = length(sched) - 1
     M = first(r.systems).M
     worm = has_worm(first(r.moves))
+    stage1_worm_shift = zeros(Float64, R)
     if thermalise_initial > 0
         foreach(resume_all!, r.moves)
     else
-        worm && unify_worm_weight!(r.moves)
+        if worm
+            initial_w = Float64[sector_weight(worm_move(m)) for m in r.moves]
+            w0 = unify_worm_weight!(r.moves; pool_ledger = false)
+            for c in 1:R
+                if worm_open(r.systems[c]) && initial_w[c] != w0
+                    stage1_worm_shift[c] = log(w0 / initial_w[c])
+                end
+            end
+        end
         foreach(check_tuned_all, r.moves)
     end
     b = to_device(executor, Chains(r, obs, executor))
@@ -460,20 +481,20 @@ function anneal_chains_impl!(
         if thermalise_initial > 0
             tune_steps = thermalise_initial ÷ 2
             eq_steps = thermalise_initial - tune_steps
+            burn_steps = eq_steps ÷ 2
+            obs_steps = eq_steps - burn_steps
             if tune_steps > 0
                 sweep_chains!(executor, b, cumulative, tune_steps, typemax(Int), true, false)
             end
             pa_unify_worm_weight!(executor, b)
             pa_check_tuned_chains!(executor, b)
-            z_snap = pa_z_count(executor, b)
-            if eq_steps > 0
-                obs_every = max(1, eq_steps ÷ 20)
-                sweep_chains!(executor, b, cumulative, eq_steps, obs_every, false, true)
-                z_obs, n_obs = pa_read_and_reset_sector_counter!(executor, b)
-                p_Z_prev = (z_snap + z_obs) / (R + n_obs)
-            else
-                p_Z_prev = z_snap / R
+            if burn_steps > 0
+                sweep_chains!(executor, b, cumulative, burn_steps, typemax(Int), false, false)
             end
+            obs_every = max(1, obs_steps ÷ 20)
+            sweep_chains!(executor, b, cumulative, obs_steps, obs_every, false, true)
+            z_obs, n_obs = pa_read_and_reset_sector_counter!(executor, b)
+            p_Z_prev = z_obs / n_obs
         else
             p_Z_prev = pa_z_count(executor, b) / R
         end
@@ -498,6 +519,11 @@ function anneal_chains_impl!(
         τ_new = β_new / M
         U_dev = tables[k + 1] === tables[k] ? b.setup.interaction : to_device(executor, tables[k + 1])
         pa_log_weights!(executor, logw, b, τ_new, U_dev)
+        if k == 1 && worm && thermalise_initial == 0
+            for c in 1:R
+                logw[c] += stage1_worm_shift[c]
+            end
+        end
         log_Q_ext, rs, rt = pa_resample_step!(logw, parents, ancestors, new_ancestors, counts, resample_rng)
         rho_s[k] = rs
         rho_t[k] = rt
@@ -568,26 +594,33 @@ function anneal_replicas!(
     M = first(r.systems).M
     worm = has_worm(first(r.moves))
     p_Z_prev = 1.0
+    stage1_worm_shift = zeros(Float64, R)
     if worm
         if thermalise_initial > 0
             tune_steps = thermalise_initial ÷ 2
             eq_steps = thermalise_initial - tune_steps
+            burn_steps = eq_steps ÷ 2
+            obs_steps = eq_steps - burn_steps
             if tune_steps > 0
                 thermalise_replicas!(r, tune_steps, executor)
             end
             unify_worm_weight!(r.moves)
             foreach(check_tuned_all, r.moves)
-            z_snap = count_z_sector(r.systems)
-            if eq_steps > 0
-                sc = SectorCounter()
-                obs_every = max(1, eq_steps ÷ 20)
-                measure_replicas!(r, (sc,), eq_steps, obs_every, executor)
-                p_Z_prev = (z_snap + sc.counts[1]) / (R + sc.counts[2])
-            else
-                p_Z_prev = z_snap / R
+            if burn_steps > 0
+                measure_replicas!(r, (), burn_steps, typemax(Int), executor)
             end
+            sc = SectorCounter()
+            obs_every = max(1, obs_steps ÷ 20)
+            measure_replicas!(r, (sc,), obs_steps, obs_every, executor)
+            p_Z_prev = sc.counts[1] / sc.counts[2]
         else
-            unify_worm_weight!(r.moves)
+            initial_w = Float64[sector_weight(worm_move(m)) for m in r.moves]
+            w0 = unify_worm_weight!(r.moves; pool_ledger = false)
+            for c in 1:R
+                if worm_open(r.systems[c]) && initial_w[c] != w0
+                    stage1_worm_shift[c] = log(w0 / initial_w[c])
+                end
+            end
             foreach(check_tuned_all, r.moves)
             p_Z_prev = count_z_sector(r.systems) / R
         end
@@ -612,6 +645,11 @@ function anneal_replicas!(
         τ_new = β_new / M
         U_new = tables[k + 1]
         foreach_replica(c -> (logw[c] = pa_log_weight_ratio(r.systems[c], τ_new, U_new)), executor, R)
+        if k == 1 && worm && thermalise_initial == 0
+            for c in 1:R
+                logw[c] += stage1_worm_shift[c]
+            end
+        end
         log_Q_ext, rs, rt = pa_resample_step!(logw, parents, ancestors, new_ancestors, counts, resample_rng)
         rho_s[k] = rs
         rho_t[k] = rt
