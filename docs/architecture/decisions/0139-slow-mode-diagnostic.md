@@ -1,8 +1,8 @@
 # 0139. `estimate` states whether a slow mode could be missed
 
 Date: 2026-12-26
-Status: Accepted
-Related: ADR 0024, ADR 0051, issue 364, issue 351
+Status: Accepted; the pooled-chain parts are superseded by ADR 0141
+Related: ADR 0024, ADR 0051, ADR 0141, issue 364, issue 351
 
 ## Context
 
@@ -20,6 +20,8 @@ Two defects: the estimator cannot see a slow mode (a), and a run that has not th
 transient, is not detected (b).
 
 ## Decision
+
+ADR 0141 replaces, for 4 or more pooled chains, the `replica_excess` score and its reference, the length rule, the error rule, `plateau`'s between-chain term and the pooled levels of `slow_excess`, and drops the field `replica_excess`. What follows for those parts is the history of the decision and the measured limit that led to ADR 0141; the rules for one chain and for 2 or 3 chains stand.
 
 `estimate` of a `BinningAccumulator` and of a `RatioAccumulator` returns
 `(; mean, error, effective_samples, slow_excess, chains, replica_excess, plateau)`.

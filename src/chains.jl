@@ -387,13 +387,13 @@ function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
     levels = zero(acc.deviations)
     return BinningAccumulator(
         batched(layout, levels, R), batched(layout, levels, R), batched(layout, zero(acc.counts), R),
-        batched(layout, levels, R), batched(layout, zero(acc.sums), R), batched(layout, similar(acc.chains, 0), R),
+        batched(layout, levels, R), batched(layout, zero(acc.sums), R), batched(layout, zero(acc.first_blocks), R), batched(layout, similar(acc.chains, 0), R),
         batched(layout, fill!(similar(acc.streams, STREAM_WORDS), 0), R),
     )
 end
 @inline function chain_view(acc::BinningAccumulator, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums), v(acc.chains), v(acc.streams))
+    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums), v(acc.first_blocks), v(acc.chains), v(acc.streams))
 end
 
 function batched(acc::RatioAccumulator, layout::ChainLayout, R::Int)

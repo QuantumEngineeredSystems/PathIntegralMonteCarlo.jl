@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(4)
+const STATE_VERSION = UInt32(5)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -489,6 +489,7 @@ function write_binning(io::IO, acc::BinningAccumulator)
     write_array(io, acc.pending)
     write_scalar(io, acc.sums[TOTAL])
     write_scalar(io, acc.sums[SHIFT])
+    write_array(io, acc.first_blocks)
     write_scalar(io, Int64(length(acc.chains) ÷ CHAIN_STRIDE))
     write_array(io, acc.chains)
     for w in 1:(STREAM_WORDS * nchains(acc))
@@ -516,6 +517,8 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     read_array!(io, pending)
     total = read_scalar(io, Float64)
     shift = read_scalar(io, Float64)
+    first_blocks = Vector{Float64}(undef, NLEVELS)
+    read_array!(io, first_blocks)
     nchains = Int(read_scalar(io, Int64))
     nchains >= 0 || throw(ArgumentError("negative chain count $nchains in BinningAccumulator"))
     chains = Vector{Float64}(undef, CHAIN_STRIDE * nchains)
@@ -530,6 +533,7 @@ function read_binning!(io::IO, acc::BinningAccumulator)
     copyto!(acc.pending, pending)
     acc.sums[TOTAL] = total
     acc.sums[SHIFT] = shift
+    copyto!(acc.first_blocks, first_blocks)
     resize!(acc.chains, CHAIN_STRIDE * nchains)
     copyto!(acc.chains, chains)
     length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
