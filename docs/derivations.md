@@ -2954,6 +2954,16 @@ h′ = 2z h - q,
     ∂P/∂σ = (w/(2σ)) (h′ - 4u h),   ∂(ρ/ρ₀)/∂σ = E (∂P/∂σ - Q a/σ),
     ∂_τ u = 2λ ∂(ρ/ρ₀)/∂σ / (ρ/ρ₀).
 
+**Gradient of the contact action.** With u = ln F, F = 1 - E Q, ∂E = -E ∂a and
+∂Q = w q′ ∂z = -2w h ∂z, for either end ∂u = (E/F)(Q ∂a + 2w h ∂z). Here ∂z/∂x = sgn(x)/(2√σ),
+and ∂a/∂x = x′/σ for a link that stays on one side of contact (a = |x||x′|/σ) and 0 for one
+that crosses (a = 0). In the form ∇ᵣ u = A r + C r′, ∇ᵣ′ u = B r′ + C r of
+`pair_action_gradients` this is A = E w h/(F √σ |x|), B = E w h/(F √σ |x′|) and
+C = E Q/(F σ) for a link on one side, C = 0 for a crossing link. u is continuous at contact,
+its gradient jumps there, which the integration by parts of §9.1 does not need to resolve.
+These make `CentroidVirialEnergy` available for `LiebLinigerInteraction`
+(test/observables/propagator_virial.jl: finite differences on both sides of contact and across it).
+
 **Conditioning.** For a crossing link at strong coupling ρ/ρ₀ = P = h + u q, where
 h ≈ 1/(2z²) and P ≈ u/z: forming 1 - Q directly loses 2z² ulp. The code forms
 ρ/ρ₀ = (1 - E) + E (h + u q) with 1 - E = -expm1(-a), both terms non-negative, and log1p(-E Q)
