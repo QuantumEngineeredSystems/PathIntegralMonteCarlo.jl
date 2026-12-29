@@ -254,7 +254,7 @@ cover_builders(moves) = (
 )
 plain_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
-    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
+    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, Pressure, SpecificHeat, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
     s -> OneBodyDensityMatrix(s, moves), s -> RegionDensityMatrix(s, moves),
 )
 keyword_builders(moves) = (

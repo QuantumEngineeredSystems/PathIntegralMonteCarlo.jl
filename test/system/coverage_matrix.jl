@@ -234,6 +234,8 @@ end
             @test_obs "ThermodynamicEnergy" ThermodynamicEnergy(s) s aname ename spec.name
             @test_obs "VirialEnergy" VirialEnergy(s) s aname ename spec.name
             @test_obs "CentroidVirialEnergy" CentroidVirialEnergy(s) s aname ename spec.name
+            @test_obs "Pressure" Pressure(s) s aname ename spec.name
+            @test_obs "SpecificHeat" SpecificHeat(s) s aname ename spec.name
             @test_obs "RegionDensityMatrix" RegionDensityMatrix(s, moves, Cells(4)) s aname ename spec.name
             if full_axes
                 @test_obs "Density" Density(s; nbins = 8) s aname ename spec.name
