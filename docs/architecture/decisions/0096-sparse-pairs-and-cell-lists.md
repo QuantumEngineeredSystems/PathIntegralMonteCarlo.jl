@@ -1,6 +1,6 @@
 # 0096: Uncached pair evaluation and linked cell lists for large N
 
-Status: accepted
+Status: accepted; the linked list of the cell list is superseded by fixed slots per cell in [0127](0127-cell-list-fixed-slots.md)
 
 ## Context
 
