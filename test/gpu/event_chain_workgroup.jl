@@ -73,4 +73,8 @@ end
     @test agrees_with_host(contact, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
     trapped = () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 4, M = 4, β = 1.0, L = 16.0, seed = 611, cache_pairs = false, initial_extent = 1.5)
     @test agrees_with_host(trapped, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
+    ti_coupled = () -> System(HarmonicTrap(1.0), HarmonicInteraction(0.5); dim = 2, N = 4, M = 4, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 612, cache_pairs = false, initial_extent = 1.5)
+    @test agrees_with_host(ti_coupled, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
+    chin_uncoupled = () -> System(HarmonicTrap(1.0), U_c2; dim = 2, N = 4, M = 4, β = 1.0, L = 16.0, action = Chin(; α = 0.4), seed = 613, cache_pairs = false, initial_extent = 1.5)
+    @test agrees_with_host(chin_uncoupled, moves; lanes_per_chain = 4, thermalisation = 10, steps = 10)
 end
