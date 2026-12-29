@@ -166,4 +166,15 @@ cases = Dict{Type, Function}(
         @test agrees(estimate(G), r2_exact)
         return @test agrees(estimate(C), p_ex)
     end,
+    Wind => function ()
+        # Three ideal bosons on a 1D periodic ring with Wind dominating the chain: both energy
+        # and ⟨W²⟩ match exact finite-M boson ring values (docs/derivations.md §39.1).
+        s = System(NoPotential(); N = 3, M = 8, β = 2.0, L = 3.0, dim = 1, λ = 0.5, seed = 56)
+        moves = (Displace(0.6; weight = 1.0), Reshape(3; weight = 2.0), Permute(3; weight = 1.0), Wind(; weight = 12.0))
+        E, W = dominated_run(s, moves, (ThermodynamicEnergy(s), WindingNumber(s; wmax = 4)); steps = 120_000)
+        E_exact, _ = free_bosons(2.0, 3.0, 0.5, 1, 3)
+        w2_exact, _ = free_boson_winding(2.0, 3.0, 0.5, 1, 3)
+        @test agrees(estimate(E), E_exact)
+        return @test agrees(estimate(W), w2_exact)
+    end,
 )

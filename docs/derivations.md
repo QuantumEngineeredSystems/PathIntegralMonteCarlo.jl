@@ -5494,3 +5494,61 @@ which holds the cross terms of term $k$ with every other potential and vanishes 
 An anisotropic term $k \in \mathcal{A}$ (Ewald) is a pair potential of the displacement vector, $u_k = -\tfrac{\tau}{2}(U_k(\mathbf{r}) + U_k(\mathbf{r}'))$ with $\mathbf{r}, \mathbf{r}'$ the minimum-image separation vectors of the two ends of the link; it is not a function of $(r^2, r'^2, d^2)$. When every term has bead terms the pair loops read the beads alone and each term takes its bead term $g_k(\mathbf{r})$. A term without bead terms (an exact propagator, a harmonic pair potential) reads the link, so a sum of the two kinds carries both readings on every link: the link of the sum is the reading of its other terms, $(r^2, r'^2_{\text{joint}}, D^2, |r|^2, |r'|^2)$ as above, followed by the two separation vectors $\mathbf{r}, \mathbf{r}'$ (`vector_link`, `link_reading`). The pair action of the link is
 $$-\frac{\tau}{2}\sum_{k \in \mathcal{A}} \big(c_j\, U_k(\mathbf{r}) + c_{j+1}\, U_k(\mathbf{r}')\big) + \sum_{k \notin \mathcal{A}} u_k(\text{its reading}),$$
 with $U_k(\mathbf{r})$ the bead term $g_k$ of the bead pair at slice $j$ and $c_j, c_{j+1}$ the slice weights of the two ends under `Chin` (1 otherwise), since the anisotropic terms are pair potentials. Each factor is again the one its term has alone, read in its own convention, and the same link enters every move, estimator and kernel that reads a pair: the moves and the workgroup kernel through `pair_link`, the energy through the $\tau$ derivative of the same sum, the force term through the summed gradient $\sum_{k\in\mathcal{P}\cup\mathcal{A}}\nabla U_k(\mathbf{r})$. The vectors are filled only for such a sum; for any other interaction the reading is unchanged. The deterministic checks compare the estimators of a Coulomb term next to a harmonic pair potential with the finite differences of the weight (`test/system/derivative_matrix_d.jl`), the move ratios of a Coulomb term next to an exact propagator under `Chin` with the oracle, and the weight and the linear estimators of that sum with the terms evaluated separately, $X_{A+B} = X_A + X_B - X_{\text{free}}$, to $10^{-12}$; no exact finite-$M$ value exists for an Ewald term, whose two-body problem is a point of a six-dimensional torus, so the kernels of `KernelEx(KernelAbstractions.CPU())` are compared with the host loop on the same chain (`test/gpu/anisotropic_sum.jl`).
+
+## 39. Collective winding shear (`Wind`) and exact fast tempering swaps
+
+### 39.1 Collective cyclic winding shear (`Wind`)
+
+Consider a closed configuration $X = (r, \text{next})$ of $N \ge 1$ bosons with $M$ slices in a $d$-dimensional periodic box $[-L/2, L/2)^d$. On a one-dimensional ring with a hard core (`HardRodInteraction`) or strong contact repulsion (`LiebLinigerInteraction` at large $\gamma$), two worldlines cannot cross, so every permutation between the identity and the cyclic $N$-cycle has near-zero weight. Two-particle exchanges (`Permute`) then cannot reach the winding sectors $W \neq 0$ for $N \ge 3$ (#314, ADR 0125).
+
+The collective winding shear `Wind` changes the total winding number along one axis by $\Delta W_\alpha = \pm 1$ in a single step while preserving the non-crossing structure of one-dimensional worldlines and without dependence on $M$.
+
+**Proposal.** Draw an axis $\alpha \in \{1, \dots, d\}$ and a direction $\sigma \in \{+1, -1\}$ uniformly (probability $1/(2d)$ each). Order the $N$ particles $o_1, \dots, o_N$ by their coordinate $r[\alpha, 1, p]$ at slice $1$ ascending, breaking exact ties by particle label $p$ ascending. Define the cyclic neighbour permutation
+$$\pi_\sigma(o_k) = o_{k + \sigma \pmod N}, \qquad k = 1, \dots, N,$$
+so that $\pi_{-\sigma} = \pi_\sigma^{-1}$. For each particle $p \in \{1, \dots, N\}$, let $q = \text{next}[p]$ and $q' = \pi_\sigma(q)$. Define the shift vector $\Delta_p \in \mathbb{R}^d$ from $x_q(1)$ to $x_{q'}(1)$:
+- Along axis $\alpha$, for $N = 1$ take $\Delta_p^{(\alpha)} = \sigma L$. For $N \ge 2$ take the exact ring gap in the direction $\sigma$:
+  $$\Delta_p^{(\alpha)} = \begin{cases}
+  r[\alpha, 1, q'] - r[\alpha, 1, q] + L\, \mathbb{1}[q = o_N], & \sigma = +1, \\
+  r[\alpha, 1, q'] - r[\alpha, 1, q] - L\, \mathbb{1}[q = o_1], & \sigma = -1.
+  \end{cases}$$
+  Summing over all $p \in \{1, \dots, N\}$ (since $\text{next}$ is a bijection) gives $\sum_{p=1}^N \Delta_p^{(\alpha)} = \sigma L$ identically.
+- Along every other axis $\beta \neq \alpha$, take the minimum-image displacement $\Delta_p^{(\beta)} = \operatorname{min\_image}(r[\beta, 1, q'] - r[\beta, 1, q], L)$. If any pair lies on the exact antipode $|r[\beta, 1, q'] - r[\beta, 1, q]| = L/2$ where $\operatorname{min\_image}(b - a, L) \neq -\operatorname{min\_image}(a - b, L)$, the proposal is refused symmetrically (the condition is invariant under exchanging $a$ and $b$).
+
+Now define the deterministic map $T_{\alpha, \sigma}(r, \text{next}) = (r', \text{next}')$ by
+$$r'[c, j, p] = \operatorname{wrap}\!\left(r[c, j, p] + \frac{j - 1}{M}\, \Delta_p^{(c)},\; L\right), \quad j = 1, \dots, M, \qquad \text{next}'[p] = \pi_\sigma(\text{next}[p]).$$
+
+**Reversibility and Jacobian.**
+1. At slice $j = 1$, $(j - 1)/M = 0$, so $r'[:, 1, p] = r[:, 1, p]$ for every particle $p$. Neither the coordinates nor the particle labels at slice $1$ change, so the sorted order $(o_1, \dots, o_N)$ and the cyclic permutation $\pi_\sigma$ are strictly invariant under $T_{\alpha, \sigma}$.
+2. In the transformed configuration, particle $p$ has $\text{next}'[p] = q' = \pi_\sigma(q)$. Applying $T_{\alpha, -\sigma}$ maps $\text{next}''[p] = \pi_{-\sigma}(q') = q = \text{next}[p]$, and its shift vector is the gap from $x_{q'}(1)$ back to $x_q(1)$, which satisfies $\Delta_p'(-\sigma) = -\Delta_p(\sigma)$ identically for every $p$ and every axis (including exact coordinate ties, where $q = o_N$ wraps forward by $+L$ and $q' = o_1$ wraps backward by $-L$). Hence $T_{\alpha, -\sigma} \circ T_{\alpha, \sigma} = \mathrm{id}$.
+3. Ordering the coordinates with slice $1$ first and slices $2, \dots, M$ after, $\partial r'[:, 1, :] / \partial r[:, 1, :] = I$, and for $j \ge 2$ the map adds a function of slice $1$ alone to $r[:, j, :]$. The Jacobian $\partial r' / \partial r$ is unit lower-triangular and therefore has determinant $|\det(\partial r' / \partial r)| = 1$.
+
+Because $(\alpha, \sigma)$ and $(\alpha, -\sigma)$ are chosen with equal probability $1/(2d)$ and $T_{\alpha, \sigma}$ is a measure-preserving involution, the proposal ratio is identically $1$ ($\ln q(X' \to X) / q(X \to X') = 0$). Exact detailed balance holds with the Metropolis acceptance probability
+$$A(X \to X') = \min\!\left(1,\; \frac{\pi(X')}{\pi(X)}\right).$$
+
+**Continuum-limit link velocity and $N$-scaling.**
+For every interior link $j \to j + 1$ ($1 \le j < M$), the displacement shifts by $\Delta_p / M$. For the closing link $M \to 1$ from $(p, M)$ to $(q', 1)$, since $r[\alpha, 1, q'] \equiv r[\alpha, 1, q] + \Delta_p^{(\alpha)} \pmod L$,
+$$r'[\alpha, 1, q'] - r'[\alpha, M, p] \equiv \big(r[\alpha, 1, q] - r[\alpha, M, p]\big) + \Delta_p^{(\alpha)} - \frac{M - 1}{M}\Delta_p^{(\alpha)} = \big(r[\alpha, 1, q] - r[\alpha, M, p]\big) + \frac{\Delta_p^{(\alpha)}}{M}.$$
+Every link of worldline $p$ shifts by the uniform velocity $\Delta_p / M$, with no seam at $M \to 1$. Summing the Gaussian kinetic change over all $M$ links yields $-\sum_{p=1}^N (2 \Delta_p \cdot W_p + |\Delta_p|^2)/(4\lambda\beta)$, which depends on $\beta = M\tau$ alone and is independent of $M$. On a 1D ring at density $\rho = N/L$, adjacent particles are separated by $\Delta_p \approx 1/\rho$, so the kinetic action change from $W = 0$ to $W = \pm 1$ is approximately $-N / (4\lambda \rho^2 \beta)$, giving high acceptance at moderate $N$ (for example $\approx 15\%$ to $25\%$ at $N = 6, \rho = 1, \beta = 2, \lambda = 1/2$) while preserving the non-crossing relative fluctuations between neighbouring worldlines by linearly interpolating between positive gaps $d_+(o_k)$ and $d_+(o_{k+1})$. At large $N$ the acceptance decays exponentially as $\exp(-N/(4\lambda \rho^2 \beta))$, where `worm_moves` remains the general algorithm.
+
+### 39.2 Exact fast evaluation of parallel-tempering swap ratios
+
+In `log_weight_ratio(s, m_s, o, m_o)` (§21), the cross weight ratio $\ln[\pi_o(X_s)/\pi_s(X_s)]$ separates into kinetic, external-potential, pair-action, and coupled-force terms. Every optimisation below is an exact algebraic identity to machine rounding:
+
+1. **External potential and self-energy.** Under `Primitive` or coupled fourth-order actions (`TakahashiImada` or `Chin` with a pair potential), the cache holds $s.\mathrm{pot}[j, p] = c_j (V_s(x_{p,j}) + v_{\mathrm{self},s})$. Whenever $V_o(x) = \alpha V_s(x)$ identically (`NoPotential`, `HarmonicTrap`, `OpticalLattice` sharing beam wave vectors, `StandingWaves` sharing wave vectors with uniformly scaled amplitudes),
+   $$-\tau_o \sum_{\text{present}} c_j (V_o + v_{\mathrm{self},o}) + \tau_s \sum_{\text{present}} c_j (V_s + v_{\mathrm{self},s}) = (\tau_s - \alpha \tau_o) \sum_{\text{present}} s.\mathrm{pot}[j, p] - \tau_o (v_{\mathrm{self},o} - \alpha v_{\mathrm{self},s}) \sum_{\text{present}} c_j.$$
+   For closed configurations $\sum c_j = N M$ ($O(1)$); for an open worm of gap $g$, $g - 1$ absent beads are subtracted in $O(g)$.
+
+2. **Linear-in-$\tau$ and scalable pair actions.** For every built-in pair potential whose link action is strictly linear in $\tau$ (`HarmonicInteraction`, `PrimitivePairInteraction`, `EwaldCoulomb`, `EwaldDipolar`, and compositions under `ScaledInteraction` and `InteractionSum`), whenever $u_o(\text{link}; \tau_o) = \gamma u_s(\text{link}; \tau_s)$ with no new hard-core exclusions (same model at another $\tau$ gives $\gamma = \tau_o/\tau_s$; positive `ScaledInteraction` scales give $\gamma = (\alpha_o/\alpha_s)(\tau_o/\tau_s)$; harmonic or same-grid Ewald couplings scale linearly with $\kappa$, $g$, or $D$),
+   $$U_o(X_s) - U_s(X_s) = (\gamma - 1)\, U_s(X_s),$$
+   read from the cached pair sum (`cached_pair_action_sum`) without evaluating pair potentials.
+
+3. **Single-pass bead-term summation.** For uncached (`cache_pairs = false`) linear-in-$\tau$ interactions with bead terms ($u_j = -\frac{\tau}{2}(c_j g_j + c_{j+1} g_{j+1})$), regrouping by slice $j$ evaluates each bead pair $(p, q)$ once instead of twice per link:
+   $$\sum_{j=1}^M \sum_{\substack{p<q \\ \text{links present}}} -\frac{\tau}{2}\big(c_j g_{pq,j} + c_{j+1} g_{pq,j+1}\big) = -\tau \sum_{j=1}^M c_j \sum_{p<q} w_{pq,j}\, g_{pq,j},$$
+   where $w_{pq,j} = 1$ in `Sector.Z` and $w_{pq,j} = \frac{1}{2}(\mathbb{1}[\text{out}_{p,j} \land \text{out}_{q,j}] + \mathbb{1}[\text{in}_{p,j} \land \text{in}_{q,j}])$ in `Sector.G`, using the bijection `prev` across slice $M \to 1$.
+
+4. **Cell-list-restricted cross sums.** For finite-range interactions (`pruned(s)` with finite `interaction_range(U_o)`), pairs whose worldline centre beads exceed `max(R_s, R_o)(1 + 10^{-9}) + radius[p] + radius[q]` have identically zero pair action on every slice. Iterating via `fold_pairs_within` (using the active cell list of `s` with ascending label sort when `cells_ready(s)` and falling back to bound-pruned scanning on spilled cells) reduces per-swap pair evaluations from $O(N^2 M)$ to $O(N M)$ at fixed density.
+
+5. **`InteractionSum` term decomposition and delayed long-range evaluation.** For a sum $U = \sum_k U_k$, unchanged terms ($\gamma_k = 1$) are skipped, scalable terms reuse a single pass, and finite-range or hard-core terms are evaluated before infinite-range terms so any hard-core overlap returns $-\infty$ before long-range Ewald sums run.
+
+6. **Coupled fourth-order force reuse.** For `TakahashiImada` and `Chin` with pair potentials, the total force $F_p = \nabla V(x_p) + \sum_{q\neq p}\nabla U(x_p - x_q)$ does not depend on $\tau$ or `Chin.α`. Thus when $V$ and $U$ are unchanged, the force-action difference is $-\sum_j (w_{o,j} - w_{s,j}) \sum_p |F_p|^2$ in $O(M)$ from `s.force_cache`; when $V = 0$ and $\nabla U_o = \alpha \nabla U_s$, it is $-\sum_j (\alpha^2 w_{o,j} - w_{s,j}) \sum_p |F_p|^2$ in $O(M)$; and when $U$ is unchanged while $V$ varies (potential-depth ladder), $F_{o,p} = F_{s,p} + \nabla V_o(x_p) - \nabla V_s(x_p)$ evaluates the new force sum in $O(N M)$ without recomputing pair gradients.
+

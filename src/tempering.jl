@@ -49,8 +49,11 @@ external-potential, pair-action and (for coupled forces) total-force action of r
 differ. It equals the difference of [`log_weight`](@ref) of the four configuration and Hamiltonian
 pairs, which is how it is checked.
 """
-log_weight_difference(s_a::System, m_a::Tuple, s_b::System, m_b::Tuple) =
-    log_weight_ratio(s_a, m_a, s_b, m_b) + log_weight_ratio(s_b, m_b, s_a, m_a)
+function log_weight_difference(s_a::System, m_a::Tuple, s_b::System, m_b::Tuple)
+    Δ1 = log_weight_ratio(s_a, m_a, s_b, m_b)
+    Δ1 == -Inf && return -Inf
+    return Δ1 + log_weight_ratio(s_b, m_b, s_a, m_a)
+end
 
 """
     log_weight_ratio(s::System, moves::Tuple, other::System, other_moves::Tuple) -> Float64
@@ -85,7 +88,7 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
     end
 
     if !same_potential(s, o)
-        Δ += -o.τ * cross_potential_sum(o, s) + s.τ * cached_potential_sum(s)
+        Δ += potential_action_ratio(s, o)
     end
 
     if interacting(s.interaction) && !same_interaction(s, o)
@@ -94,8 +97,12 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
         Δ += Δ_pair
     end
 
-    if coupled_forces(s)
-        Δ += -cross_weighted_force_sum(o, s) + cached_weighted_force_sum(s)
+    if coupled_forces(s) && coupled_forces(o)
+        Δ += force_action_ratio(s, o)
+    elseif coupled_forces(o)
+        Δ -= cross_weighted_force_sum(o, s)
+    elseif coupled_forces(s)
+        Δ += cached_weighted_force_sum(s)
     end
 
     return Δ
