@@ -3,7 +3,7 @@
 # invariant checks after restore, atomic save/load with Tuple and NamedTuple observables,
 # offline pooling against in-memory pool!, and ArgumentError on invalid or mismatched files.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: check_invariants, pool!
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, check_invariants, pool!
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 
 function read_out(f, o)
@@ -281,6 +281,34 @@ end
         # and the stream of each chain: the restored chains are those of the pool, which `pool!` does not count twice
         @test_throws ArgumentError pool!(restored, inmem_named)
         @test_throws ArgumentError pool_state!(from_obs, obs_paths[1])
+    end
+end
+
+# The first two blocks of every level of every chain are the state that the drift of a pool is read from.
+@testset "A saved pool keeps the drift of its chains" begin
+    mktempdir() do dir
+        pool, ratio = BinningAccumulator(), RatioAccumulator()
+        for c in 1:5
+            # each chain a stream of its own: `pool!` refuses two chains of one stream
+            chain, rchain = BinningAccumulator(; stream = c), RatioAccumulator(; stream = c)
+            for i in 1:2048
+                x = (-1)^i + (i > 1024 ? 0.125 + (c - 3) / 64 : 0.0)
+                push!(chain, x)
+                push!(rchain, x, 2.0)
+            end
+            pool!(pool, chain)
+            pool!(ratio, rchain)
+        end
+        e = estimate(pool)
+        @test e.chains == 5
+        @test 0 < e.slow_excess < Inf
+        path = joinpath(dir, "pool.bin")
+        save_state(path, (; pool, ratio))
+        restored = (; pool = BinningAccumulator(), ratio = RatioAccumulator())
+        load_state!(path, restored)
+        @test isequal(estimate(restored.pool), e)
+        @test isequal(estimate(restored.ratio), estimate(ratio))
+        @test estimate(restored.ratio).slow_excess > 0
     end
 end
 
