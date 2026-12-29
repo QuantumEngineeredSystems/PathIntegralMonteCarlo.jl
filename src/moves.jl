@@ -2697,7 +2697,7 @@ function commit!(::OpenClose, s::System, plan::Plan{OpenCloseData})
     return nothing
 end
 
-@inline function stage_open!(move::OpenClose, s::System)
+function stage_open!(move::OpenClose, s::System)
     # an empty grand-canonical system has no bead to open at
     nparticles(s) >= 1 || return OpenCloseData(OpenCloseUpdate.Open, 0, 0, 0, 0), ((WORM_PAIR_REFUSED, 0, 0, 0, 0), (0.0,))
     mbar = largest_gap(move, s)
@@ -2714,7 +2714,7 @@ end
 end
 
 # The open worm owns its largest gap m̄, which also enters C; g ≤ m̄ holds by construction.
-@inline function stage_close!(move::OpenClose, s::System)
+function stage_close!(move::OpenClose, s::System)
     p, j, g, mbar = worm_state(s)
     w = s.work
     ends = gather_chain!(w.old_a, s, p, j, g)   # columns 1 and g+1: head and tail
@@ -2796,7 +2796,7 @@ log_insert_weight(s::System, move::OpenClose, mbar::Int, μ::Float64, n::Int, q:
 # walk from there. With the walk density cancelling the kinetic weight of the new links,
 #     A = min(1, e^{βμ} C(N + 1) M m̄ / q(x) · e^{-τ ΣV_new + Σu_new}),
 # which for the uniform q = L^{-d} carries L^d.
-@inline function stage_insert!(move::OpenClose, s::System, ensemble::GrandCanonical)
+function stage_insert!(move::OpenClose, s::System, ensemble::GrandCanonical)
     # the sampled ensemble ends at the capacity
     nparticles(s) < capacity(s) || return OpenCloseData(OpenCloseUpdate.Insert, 0, 0, 0, 0), ((WORM_PAIR_REFUSED, 0, 0, 0, 0), (0.0,))
     mbar = largest_gap(move, s)
@@ -2828,7 +2828,7 @@ end
 # its M - g present links and M - g + 1 beads, m̄ is the one the worm recorded, and q is
 # evaluated at its tail x,
 #     A = min(1, q(x) e^{τ ΣV_removed - Σu_removed} / (e^{βμ} C(N + 1) M m̄)).
-@inline function stage_remove!(move::OpenClose, s::System, ensemble::GrandCanonical)
+function stage_remove!(move::OpenClose, s::System, ensemble::GrandCanonical)
     p, j, g, mbar = worm_state(s)
     # the open worldline spans other particles; bounds: p ∈ 1:N from worm_state
     @inbounds s.next[p] == p || return OpenCloseData(OpenCloseUpdate.Remove, p, j, g, mbar), ((WORM_PAIR_REFUSED, 0, 0, 0, 0), (0.0,))
@@ -2985,7 +2985,7 @@ end
 #     A = min(1, e^{βμ} n/(n + 1) · e^{-τ ΣV_new + Σu_new}),
 # with V the bead potential of the action (W under Takahashi-Imada). An advance into a system
 # at its capacity is refused.
-@inline function stage_advance_worldline!(s::System, ensemble::GrandCanonical, at_head::Bool)
+function stage_advance_worldline!(s::System, ensemble::GrandCanonical, at_head::Bool)
     update = at_head ? WormStep.AdvanceHeadWorldline : WormStep.AdvanceTailWorldline
     n = nparticles(s)
     # the sampled ensemble ends at the capacity
@@ -3031,7 +3031,7 @@ end
 # cycle of the open worldline spans two particles or more, next[head] ≠ head; the open
 # worldline of its own leaves through Remove instead (OpenClose).
 #     A = min(1, e^{-βμ} n/(n - 1) · e^{τ ΣV_removed - Σu_removed})
-@inline function stage_recede_worldline!(s::System, ensemble::GrandCanonical, at_head::Bool)
+function stage_recede_worldline!(s::System, ensemble::GrandCanonical, at_head::Bool)
     p = worm_state(s).head
     update = at_head ? WormStep.RecedeHeadWorldline : WormStep.RecedeTailWorldline
     # bounds: p ∈ 1:N from worm_state
@@ -3056,7 +3056,7 @@ end
     return nothing
 end
 
-@inline function stage_advance_worm!(s::System, k::Int)
+function stage_advance_worm!(s::System, k::Int)
     p, j, g = worm_state(s)
     k < g || return WormStepData(WormStep.AdvanceHead), ((WORM_PAIR_REFUSED, 0, 0, 0, 0), (0.0,))
     w = s.work
@@ -3081,7 +3081,7 @@ end
     return nothing
 end
 
-@inline function stage_recede_worm!(s::System, k::Int)
+function stage_recede_worm!(s::System, k::Int)
     p, j, g, limit = worm_state(s)
     g + k <= limit || return WormStepData(WormStep.RecedeHead), ((WORM_PAIR_REFUSED, 0, 0, 0, 0), (0.0,))
     # new head: k beads back along the chain, on the predecessor of p past slice 1
@@ -3092,7 +3092,7 @@ end
 
 # The tail grows backwards in imaginary time: the k absent beads before it are filled by a
 # free walk that starts at the tail, and the head stays where it is.
-@inline function stage_advance_tail!(s::System, k::Int)
+function stage_advance_tail!(s::System, k::Int)
     p, j, g = worm_state(s)
     k < g || return WormStepData(WormStep.AdvanceTail), ((WORM_PAIR_REFUSED, 0, 0, 0, 0), (0.0,))
     w = s.work
@@ -3122,7 +3122,7 @@ end
     return nothing
 end
 
-@inline function stage_recede_tail!(s::System, k::Int)
+function stage_recede_tail!(s::System, k::Int)
     p, j, g, limit = worm_state(s)
     g + k <= limit || return WormStepData(WormStep.RecedeTail), ((WORM_PAIR_REFUSED, 0, 0, 0, 0), (0.0,))
     pt, jt = chain_bead(s, p, j + g)   # the tail and the k - 1 beads after it leave

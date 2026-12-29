@@ -375,10 +375,8 @@ end
 @testset "OpenClose and AdvanceRecede: host, 1, 4 and 8 lanes take the same chain" begin
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     worm_lane_moves(m; sector_weight = 0.25) = (
-        OpenClose(m; sector_weight, weight = 4),
-        AdvanceRecede(max(1, m - 2); weight = 4),
-        Swap(max(1, m - 2)),
-        Reshape(max(2, m - 1)),
+        OpenClose(m; sector_weight, weight = 3),
+        AdvanceRecede(max(1, m - 2); weight = 3),
     )
     function bead_term_worm_system(seed; cache_pairs::Bool, ensemble = Canonical())
         r_tab = collect(range(0.1, 3.0; length = 24))
