@@ -233,7 +233,7 @@ for executor in (SerialEx(), ThreadedEx())
 end
 # A ladder with adapted interior points, host and device, and the diagnostics a user reads.
 rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, L = 16.0, seed, initial_extent = 2.0)
-for executor in (SerialEx(), ThreadedEx())
+for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
     t = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
     thermalise!(t; steps = 400, swap_every = 10, executor, adapt = 2)
     obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
@@ -241,6 +241,17 @@ for executor in (SerialEx(), ThreadedEx())
     ladder_points(t), rejection_rates(t), communication_barrier(t), round_trip_rate(t), PathIntegralMonteCarlo.predicted_round_trip_rate(t), replica_round_trips(t)
     PathIntegralMonteCarlo.swap_uniform(t, 1)
     exercise_ladder_state(t, obs; swap_every = 10, every = 10, executor)
+end
+# Unified Tempering on CheckerboardEx (adaptive, per-τ ContactInteraction, and checkpointing).
+let
+    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+    U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    rung_cb(β, seed) = System(NoPotential(), U_c; N = 3, M = 6, β, L = 10.0, dim = 2, seed)
+    t_cb = Tempering(rung_cb, (Displace(0.5), Reshape(3), Permute(3)), [0.6, 0.9, 1.3]; seed = 26)
+    thermalise!(t_cb; steps = 20, swap_every = 5, executor = ex, adapt = 1)
+    obs_cb = [(ThermodynamicEnergy(t_cb[i]),) for i in eachindex(t_cb)]
+    measure!(t_cb, obs_cb; steps = 20, every = 5, swap_every = 5, executor = ex)
+    exercise_ladder_state(t_cb, obs_cb; swap_every = 5, every = 5, executor = ex)
 end
 let
     tb = TemperingBatch(rung(1.0, Int128(22)), (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; ladders = 2)
@@ -284,6 +295,21 @@ for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
     s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, L = 16.0, seed = 12, initial_extent = 2.0)
     r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor)
     anneal!(r, [0.5, 0.8, 1.0]; steps_per_stage = 50, thermalise_initial = 50, executor)
+end
+# Population annealing in GrandCanonical, with per-τ ContactInteraction, and on CheckerboardEx.
+let
+    sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.5, L = 16.0, dim = 2, ensemble = GrandCanonical(0.7; capacity = 6), seed = 27)
+    for executor in (SerialEx(), KernelEx(HostLoop()))
+        rgc = Replicas(sgc, worm_moves(sgc); count = 4, executor)
+        anneal!(rgc, [0.5, 0.8, 1.0]; steps_per_stage = 20, thermalise_initial = 40, executor)
+    end
+    U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, L = 10.0, dim = 2, seed = 28)
+    ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+    for executor in (KernelEx(HostLoop()), ex_cb)
+        rc = Replicas(sc, (Displace(0.5), Reshape(3), Permute(3)); count = 3, executor)
+        anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 10, thermalise_initial = 20, executor, interaction = U_c)
+    end
 end
 let
     s = System(NoPotential(), NoInteraction(); N = 3, M = 8, β = 1.0, L = 8.0, dim = 2, seed = 13)

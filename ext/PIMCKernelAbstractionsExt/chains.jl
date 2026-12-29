@@ -74,6 +74,7 @@ launch_kernel_observables!(backend, b_state, observables::Tuple{PathIntegralMont
 # The batch goes to the device of the backend and comes back as host arrays.
 PathIntegralMonteCarlo.to_device(executor::KernelEx{<:Backend, <:ChainLayout, SingleDevice}, b::Chains) = adapt(executor.backend, b)
 PathIntegralMonteCarlo.to_host(::KernelEx{<:Backend, <:ChainLayout, SingleDevice}, b::Chains) = adapt(Array, b)
+PathIntegralMonteCarlo.to_device(executor::KernelEx{<:Backend, <:ChainLayout, SingleDevice}, U::PathIntegralMonteCarlo.AbstractInteraction) = adapt(executor.backend, U)
 
 # Runs `steps` moves on `backend` for a single compile-time lane width `W`, so Julia compiles
 # only the requested kernel width instead of all seven workgroup sizes at once.

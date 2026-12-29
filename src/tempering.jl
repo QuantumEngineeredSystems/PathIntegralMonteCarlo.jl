@@ -391,8 +391,10 @@ end
 Apply `steps` local Monte Carlo moves per replica with move-size tuning, performing one
 deterministic even-odd swap round after every `swap_every` moves, and settle all move sizes
 at the end. Local exploration runs through `executor` ([`SerialEx`](@ref),
-[`ThreadedEx`](@ref), or [`MPIEx`](@ref) on any number of ranks up to `length(t)`), all of which
-give bit-identical results. Returns `nothing`.
+[`ThreadedEx`](@ref), [`MPIEx`](@ref) on any number of ranks up to `length(t)`,
+[`KernelEx`](@ref), or [`CheckerboardEx`](@ref)). `SerialEx`, `ThreadedEx` and `MPIEx` give
+bit-identical results; `KernelEx` and `CheckerboardEx` use Philox streams and share the same
+DEO swap schedule. Returns `nothing`.
 
 With `adapt = A > 0`, a ladder built from a rung constructor moves its interior points `A` times,
 with the end points and the number of replicas fixed: `A` stages of doubling length fill the first
@@ -479,8 +481,8 @@ Apply `steps` local Monte Carlo moves per replica with frozen move sizes, sampli
 `observables[i]` on replica `i` every `every` moves and performing one deterministic
 even-odd swap round after every `swap_every` moves. `observables` is a vector of `length(t)`
 tuples or named tuples, one per replica. Local exploration runs through `executor`
-([`SerialEx`](@ref), [`ThreadedEx`](@ref), or [`MPIEx`](@ref) on any number of ranks up to
-`length(t)`), all of which give bit-identical results. Returns `nothing`.
+([`SerialEx`](@ref), [`ThreadedEx`](@ref), [`MPIEx`](@ref) on any number of ranks up to
+`length(t)`, [`KernelEx`](@ref), or [`CheckerboardEx`](@ref)). Returns `nothing`.
 """
 function measure!(
         t::Tempering, observables::AbstractVector{O}; steps::Integer, swap_every::Integer = 100,
