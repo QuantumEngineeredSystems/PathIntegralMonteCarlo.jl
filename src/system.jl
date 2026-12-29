@@ -2867,6 +2867,7 @@ function shift_cycle_positions!(s::System, ncycle::Int, α::Int, delta::Float64)
     @inbounds for c in 1:ncycle # bounds: w.cycle[1:ncycle] ⊆ 1:N
         refresh_bounds!(s, w.cycle[c])
     end
+    invalidate_forces!(s)
     return nothing
 end
 

@@ -5733,3 +5733,73 @@ In `log_weight_ratio(s, m_s, o, m_o)` (§21), the cross weight ratio $\ln[\pi_o(
 5. **`InteractionSum` term decomposition and delayed long-range evaluation.** For a sum $U = \sum_k U_k$, unchanged terms ($\gamma_k = 1$) are skipped, scalable terms reuse a single pass, and finite-range or hard-core terms are evaluated before infinite-range terms so any hard-core overlap returns $-\infty$ before long-range Ewald sums run.
 
 6. **Coupled fourth-order force reuse.** For `TakahashiImada` and `Chin` with pair potentials, the total force $F_p = \nabla V(x_p) + \sum_{q\neq p}\nabla U(x_p - x_q)$ does not depend on $\tau$ or `Chin.α`. Thus when $V$ and $U$ are unchanged, the force-action difference is $-\sum_j (w_{o,j} - w_{s,j}) \sum_p |F_p|^2$ in $O(M)$ from `s.force_cache`; when $V = 0$ and $\nabla U_o = \alpha \nabla U_s$, it is $-\sum_j (\alpha^2 w_{o,j} - w_{s,j}) \sum_p |F_p|^2$ in $O(M)$; and when $U$ is unchanged while $V$ varies (potential-depth ladder), $F_{o,p} = F_{s,p} + \nabla V_o(x_p) - \nabla V_s(x_p)$ evaluates the new force sum in $O(N M)$ without recomputing pair gradients.
+
+
+## 40. Event-chain moves for fourth-order actions (`TakahashiImada` and `Chin`)
+
+Section 27 derives `EventChainDisplace` for the `Primitive` action, where the potential weight consists of unweighted slice external potentials $\tau V(r_{p,j})$ and pair terms. Under the fourth-order `TakahashiImada` and `Chin` actions (§9, §16), the closed-sector (`Sector.Z`) weight decomposes into three independent factor classes:
+
+1. **Weighted leading external potential:**
+   $$E_{\mathrm{ext}, p, j}(s) = \tau c_j V(r_{p,j}(s)),$$
+   with $c_j = 1$ for `TakahashiImada` and $c_j = 2/3$ (odd $j$) or $4/3$ (even $j$) for `Chin`.
+2. **Weighted leading pair action:** for every pair-potential term (`!is_exact_propagator(U)`), slice $j$ carries the weight $c_j$:
+   $$E_{\mathrm{pair}, p, q, j}(s) = \tau c_j U(r_{p,j}(s) - r_{q,j}(s)),$$
+   while exact pair propagators (`ContactPropagator`, `LiebLinigerInteraction`, `HardRodInteraction`, `InverseSquarePropagator`, `PairPotentialPropagator`) retain weight $1$, matching `log_weight` (§34). Pair factors continue to lift activity forward $(C_a, \sigma) \to (C_b, \sigma)$.
+3. **Fourth-order squared-force term:** on every slice $j$ with $d_j > 0$ ($d_j = 1/12$ for `TakahashiImada`, alternating $d_j = 2\alpha / 9$ and $2(1 - \alpha) / 9$ for `Chin`), letting $w_j = d_j \tau^3 \lambda$,
+   $$E_{\mathrm{force}, j}(s) = \begin{cases}
+   w_j \sum_{p \in C} |\nabla V(r_{p,j}(s))|^2, & \text{uncoupled } (\texttt{coupled\_forces} = \mathrm{false}), \\[4pt]
+   w_j \sum_{w=1}^{N} |F_{w,j}(s)|^2, & \text{coupled } (\texttt{coupled\_forces} = \mathrm{true}),
+   \end{cases}$$
+   where $F_{w,j} = \nabla V(r_{w,j}) + \sum_{u \neq w} \nabla U(r_{w,j} - r_{u,j})$ is the total force on bead $(w, j)$.
+
+### 40.1 Global balance by factorised velocity reflection
+
+On the lifted state space $(R, P, C_a, \sigma)$ with stationary measure $\tilde{\pi}(R, P, C_a, \sigma) = \pi(R, P) / (2 N_c(P))$ (§27), assign the squared-force factor $E_{\mathrm{force}, j}(R)$ a velocity-reflection event rate
+$$\lambda_{\mathrm{force}, j}(R, C_a, \sigma) = \max\!\left(0,\; \partial_{C_a, \sigma e_\alpha} E_{\mathrm{force}, j}(R)\right), \qquad (C_a, \sigma) \to (C_a, -\sigma).$$
+Because $E_{\mathrm{force}, j}$ is a scalar function of the configuration $R$ alone and reversing $\sigma \to -\sigma$ negates the directional derivative $\partial_{C_a, -\sigma e_\alpha} E_{\mathrm{force}, j} = -\partial_{C_a, \sigma e_\alpha} E_{\mathrm{force}, j}$, the net event flux out of $(R, P, C_a, \sigma)$ from factor $E_{\mathrm{force}, j}$ is
+$$\lambda_{\mathrm{force}, j}(R, C_a, \sigma) - \lambda_{\mathrm{force}, j}(R, C_a, -\sigma) = \max(g, 0) - \max(-g, 0) = g = \partial_{C_a, \sigma e_\alpha} E_{\mathrm{force}, j}(R)$$
+identically for every configuration $R$, active cycle $C_a$, and direction $\sigma \in \{-1, +1\}$, regardless of how many particles interact through $F_{w,j}$. Summing over all pair, external, and force factors yields $\sum_f (\lambda_f(\sigma) - \lambda_f^{\mathrm{in}}(\sigma)) = \partial_{C_a, \sigma e_\alpha} E_{\mathrm{tot}}(R)$, proving exact global balance for `TakahashiImada` and `Chin` (including all $\alpha \in [0, 1]$ and arbitrary multi-particle permutation cycles $C_a$).
+
+Because the force factor is $O(\tau^3)$ whereas the leading pair action is $O(\tau)$, pair lifting $(C_a, \sigma) \to (C_b, \sigma)$ dominates the dynamics while force reflections occur only rarely, preserving irreversible forward momentum transport.
+
+### 40.2 Exact directional derivative and rigorous local thinning bound
+
+When the active cycle $C$ shifts rigidly by $s \sigma e_\alpha$ on a breakpoint-free sub-interval of $[0, L/2]$, all intra-cycle separations $r_{p,j} - r_{p',j}$ ($p, p' \in C$) and all non-cycle external coordinates $r_{q,j}$ ($q \notin C$) are constant. Therefore:
+$$\frac{\mathrm{d} F_{p,j}}{\mathrm{d} s} = \sigma \left( h_{V,\alpha}(r_{p,j}) + \sum_{q \notin C} h_{U,\alpha}(\Delta_{pq,j}) \right) \quad (p \in C), \qquad
+\frac{\mathrm{d} F_{q,j}}{\mathrm{d} s} = -\sigma \sum_{p \in C} h_{U,\alpha}(\Delta_{pq,j}) \quad (q \notin C),$$
+where $h_{V,\alpha}(r) = \partial_\alpha \nabla V(r)$ and $h_{U,\alpha}(\Delta) = \partial_\alpha \nabla U(\Delta)$ are the $\alpha$-columns of the external and pair Hessians, and $\Delta_{pq,j} = \mathrm{min\_image}(r_{p,j} - r_{q,j})$. Regrouping by inter-cycle pairs $(p, q) \in C \times (V \setminus C)$ gives the exact ray derivative
+$$\frac{\mathrm{d} E_{\mathrm{force}, j}}{\mathrm{d} s} = 2 w_j \sigma \left[ \sum_{p \in C} F_{p,j}(s) \cdot h_{V,\alpha}(r_{p,j}(s)) + \sum_{p \in C} \sum_{q \notin C} \big(F_{p,j}(s) - F_{q,j}(s)\big) \cdot h_{U,\alpha}(\Delta_{pq,j}(s)) \right].$$
+
+Let $H_V \ge \sup_{u \in [t, t+\Delta s]} \|h_{V,\alpha}(r_{p,j}(u))\|_2$ and $H_{pq} \ge \sup_{u \in [t, t+\Delta s]} \|h_{U,\alpha}(\Delta_{pq,j}(u))\|_2$ be upper bounds on the Euclidean norms of the Hessian columns over a breakpoint-free step $[t, t + \Delta s]$. By the mean value theorem, for every $u \in [t, t + \Delta s]$,
+$$\|F_{p,j}(u) - F_{p,j}(t)\|_2 \le \Delta F_p := \Big(H_V + \sum_{q \notin C} H_{pq}\Big) \Delta s, \qquad
+\|F_{q,j}(u) - F_{q,j}(t)\|_2 \le \Delta F_q := \Big(\sum_{p \in C} H_{pq}\Big) \Delta s.$$
+Applying the triangle and Cauchy-Schwarz inequalities to the derivative identity yields a rigorous unsigned local Lewis-Shedler thinning bound valid for all $u \in [t, t + \Delta s]$:
+$$M_{\mathrm{abs}}(t, \Delta s) = 2 w_j \left[ \sum_{p \in C} \big(\|F_{p,j}(t)\|_2 + \Delta F_p\big) H_V + \sum_{p \in C} \sum_{q \notin C} \big(\|F_{p,j}(t) - F_{q,j}(t)\|_2 + \Delta F_p + \Delta F_q\big) H_{pq} \right] = 2 w_j (A + B\,\Delta s),$$
+where $B = \sum_{p \in C} S_p H_V + \sum_{p \in C}\sum_{q \notin C}(S_p + S_q) H_{pq} = \sum_{p \in C} S_p^2 + \sum_{q \notin C} S_q^2$ bounds $\sum_{w=1}^N \|F'_{w,j}(u)\|_2^2$ identically.
+
+**Signed-derivative bound on steeply decreasing rays.** Near a stiff repulsive core (such as `AzizPotential` at $r < 2\,\text{\AA}$) on a receding ray where $g(t) := \mathrm{d}E_{\mathrm{force},j}/\mathrm{d}s|_{t} \ll 0$, the true event rate $\max(0, g(u))$ vanishes while $M_{\mathrm{abs}}$ remains large. Differentiating $g(s)$ once more on a smooth sub-interval gives
+$$g'(s) = 2 w_j \left[ \sum_{w=1}^N \|F'_{w,j}(s)\|_2^2 + \sum_{p \in C} F_{p,j}(s) \cdot \partial_\alpha^2 \nabla V(r_{p,j}(s)) + \sum_{p \in C} \sum_{q \notin C} \big(F_{p,j}(s) - F_{q,j}(s)\big) \cdot \partial_\alpha^2 \nabla U(\Delta_{pq,j}(s)) \right].$$
+Let $T_V \ge \sup_{u \in [t, t+\Delta s]} \|\partial_\alpha^2 \nabla V\|_2$ and $T_{pq} \ge \sup_{u \in [t, t+\Delta s]} \|\partial_\alpha^2 \nabla U\|_2$ (returning $\infty$ if $U''$ crosses a finite-range cutoff inside the step). Then
+$$|g'(u)| \le L_g(t, \Delta s) := 2 w_j \left[ B + \sum_{p \in C} \big(\|F_{p,j}(t)\|_2 + S_p \Delta s\big) T_V + \sum_{p \in C} \sum_{q \notin C} \big(\|F_{p,j}(t) - F_{q,j}(t)\|_2 + (S_p + S_q)\Delta s\big) T_{pq} \right],$$
+and by the mean value theorem $\max(0, g(u)) \le \min(M_{\mathrm{abs}}, \max(0, g(t) + L_g(t, \Delta s)\,\Delta s))$ for every $u \in [t, t + \Delta s]$. When $g(t) < 0$ and $M_{\mathrm{abs}}\,\Delta s > 1$, capping the step at $\Delta s_{\mathrm{zero}} = 0.99\,(-g(t)) / L_g$ (when $\Delta s_{\mathrm{zero}} \ge \min(\Delta s, 10^{-9})$) satisfies $g(t) + L_g\,\Delta s_{\mathrm{zero}} < 0$ and therefore yields $M_{\mathrm{local}} = 0$ with zero thinning draws, escaping steep repulsive cores in $O(\log(1/r))$ steps without affecting horizon independence.
+
+### 40.3 Hessian column bounds and breakpoints
+
+The Hessian column norm $\|h_{V,\alpha}\|_2$ and $\|h_{U,\alpha}\|_2$ are bounded analytically for every built-in potential and force-coupled interaction on a breakpoint-free step $[t, t + \Delta s]$:
+
+- **`HarmonicTrap(k)`:** $H_V = |k|$. Uncoupled forces invert $E_{\mathrm{force}, p, j}(s) = d_j \tau^3 \lambda k^2 |r_{p,j}(s)|^2$ in exact closed form via the piecewise-quadratic solver of §27.
+- **`OpticalLattice`:** $H_{V,\alpha} = \sqrt{H_{1\alpha}^2 + H_{2\alpha}^2}$ with $H_{ab} = 2 |V_0| (K_a K_b + K_{ab})$, where $K_a = (w / N_b) \sum_m |k_{m,a}|$ and $K_{ab} = (w / N_b) \sum_m |k_{m,a} k_{m,b}|$ ($w = 2$ if paired, $1$ otherwise).
+- **`StandingWaves`:** $H_{V,\alpha} = 2 \sum_k |V_k| |G_{k,\alpha}| \|G_k\|_2$. Uncoupled `OpticalLattice` and `StandingWaves` use constant-bound Lewis-Shedler thinning with the global derivative bound $2 w_j \sum_\beta G_\beta H_{\alpha\beta}$.
+- **`HarmonicInteraction(κ)`:** $H_{pq} = |\kappa|$.
+- **Isotropic `PrimitivePairInteraction` (`AzizPotential`, `TabulatedPairPotential`):** for a radial potential $U(r)$ with shifted-force derivative $U'_{\mathrm{sf}}(r)$, the Hessian has eigenvalues $U''(r)$ (radial) and $U'_{\mathrm{sf}}(r)/r$ (transverse, for $d \ge 2$), so $\|h_{U,\alpha}\|_2 \le \max(|U''(r)|, |U'_{\mathrm{sf}}(r)| / r)$ for $d \ge 2$ and $|U''(r)|$ for $d = 1$. Over the exact radial range $[r_{\mathrm{lo}}, r_{\mathrm{hi}}]$ of the step, `AzizPotential` bounds the repulsive exponential and damped dispersion derivatives monotonically on $[r_{\mathrm{lo}}, \min(r_{\mathrm{hi}}, r_{\max})]$, while `TabulatedPairPotential` takes the exact analytical extrema of the linear second derivative and quadratic first derivative on every active cubic spline interval.
+- **`EwaldCoulomb`:** the reciprocal sum contributes $K_{2,\alpha} = \sum_m |w_m| |k_{m,\alpha}| \|k_m\|_2$. Each active real-space image (§30.5) has Hessian $g (C R_a R_b - B \delta_{ab})$ with spectral norm $|g|(2 B(R) + 4 \alpha^3 \pi^{-1/2} e^{-\alpha^2 R^2})$, which is strictly decreasing in $R$ and therefore bounded by its value at $R_{\mathrm{lo}}$.
+- **`EwaldDipolar`:** the reciprocal sum contributes $K_{2,\alpha} = \sum_m |w_m| |k_{m,\alpha}| \|k_m\|_2$. Each active real-space image (§30.5) has Hessian $D[(t^2 R^2 D_{\mathrm{ew}} - C) I + (R^2 D_{\mathrm{ew}} - t^2(7 R^2 D_{\mathrm{ew}} + 16 \alpha^7 \pi^{-1/2} R^2 e^{-\alpha^2 R^2})) \hat{R}\hat{R}^T + 2 t R^2 D_{\mathrm{ew}}(\hat{n}\hat{R}^T + \hat{R}\hat{n}^T) - 2 C \hat{n}\hat{n}^T]$ with $t = \hat{R}\cdot\hat{n} \in [-1, 1]$. By the triangle inequality, $\|H_{\mathrm{image}}\|_2 \le D (12 R^2 D_{\mathrm{ew}}(R_{\mathrm{lo}}) + 2 C(R_{\mathrm{lo}}) + 16 \alpha^7 \pi^{-1/2} R_*^2 e^{-\alpha^2 R_*^2})$, where $R^2 D_{\mathrm{ew}}$ and $C$ are strictly decreasing in $R$ and $R_* = \operatorname{clamp}(1/\alpha, R_{\mathrm{lo}}, R_{\mathrm{hi}})$ maximises $R^2 e^{-\alpha^2 R^2}$ on $[R_{\mathrm{lo}}, R_{\mathrm{hi}}]$.
+- **`ScaledInteraction` and `InteractionSum`:** scale by $|s|$ and sum term-by-term.
+
+**Breakpoints and horizon independence.** Any coordinate where $\nabla V$ or $\nabla U$ can jump along $[0, L/2]$ (periodic box wraps at $\pm L/2$ for external potentials, harmonic, Ewald, and finite-range pairs; $r = 0$ cusps when $r_\perp = 0$; Ewald real-space sphere crossings $R = r_{\mathrm{cut}}$) is located independently of the search horizon $s_{\mathrm{hor}}$. Smooth thinning stops at $s_{\mathrm{bp}} - \varepsilon$, evaluates the exact jump $\Delta E = E_{\mathrm{force}, j}(s_{\mathrm{bp}} + \varepsilon) - E_{\mathrm{force}, j}(s_{\mathrm{bp}} - \varepsilon)$, triggers a reflection if $\Delta E > 0$ and an $\mathrm{Exp}(1)$ budget falls below $\Delta E$, and resumes at $s_{\mathrm{bp}} + \varepsilon$. For singular potentials (`AzizPotential`, `TabulatedPairPotential`, `EwaldCoulomb`, `EwaldDipolar`), an adaptive step cap keeps $r_{\mathrm{lo}} > 0$ strictly inside every step and depends only on the current displacement $t$ and the next breakpoint, never on $s_{\mathrm{hor}}$.
+
+### 40.4 Key space, caches, and workgroup parallelism
+
+Force budgets use domain `(0, 0)` of the segment key (`force_seed(k) = splitmix_draw(splitmix_draw(k.key, 0), 0)`), strictly disjoint from pair keys `(p >= 1, q >= 1)` and leading external keys `(0, p >= 1)`. For coupled forces, slice $j$ owns stream `splitmix_draw(force_seed(k), j)`; for uncoupled forces, particle $p$ and slice $j$ own `splitmix_draw(splitmix_draw(force_seed(k), p), j)`.
+
+Because `particle_force_in_cycle` and `particle_force_outside_cycle` compute $F_w(t)$ purely in registers from the cached initial forces `s.force_cache.forces` plus the $O(|C| + N)$ pair/external gradient deltas along the ray, the force solver allocates nothing, uses no mutable workspace buffers, and runs in parallel across slices $j$ (or cycle beads $c$) in `attempt_wg!`. On `lane == 1` before the barrier, stale slices of `s.force_cache` with $d_j > 0$ are refreshed once via `force_sum(s, j)`; after shifting coordinates in `shift_cycle_positions!`, `invalidate_forces!(s)` marks `s.force_cache` stale (a compile-time no-op when `!coupled_forces(s)`).

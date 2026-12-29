@@ -1401,6 +1401,9 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
     U = s.interaction
     ctx = PathIntegralMonteCarlo.ec_context(U)
     ext_ctx = PathIntegralMonteCarlo.external_ec_context(s.potential)
+    force_ctx = PathIntegralMonteCarlo.force_ec_context(s.potential, U, s.action)
+    is_coupled = PathIntegralMonteCarlo.coupled_forces(s)
+    has_force = !(s.action isa PathIntegralMonteCarlo.Primitive) && (has_ext || (is_coupled && ncycles > 1))
     is_pruned = PathIntegralMonteCarlo.pruned(s)
     cached = PathIntegralMonteCarlo.pair_cached(s)
     jc = PathIntegralMonteCarlo.centre_slice(s)
@@ -1414,6 +1417,12 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
     while ℓ_rem > ℓ_tol
         if lane == 1
             ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, active_rep, true)
+            if has_force && is_coupled
+                for j in 1:M
+                    _, dj = PathIntegralMonteCarlo.action_slice_weights(s.action, j)
+                    dj > 0.0 && PathIntegralMonteCarlo.force_sum(s, j)
+                end
+            end
             # bounds: iscratch has 8 entries (slot 5 disjoint from outer 1:4); u64scratch has 1 entry
             @inbounds begin
                 wg.iscratch[5] = ncycle
@@ -1455,6 +1464,27 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
                 end
             end
         end
+        if has_force
+            if is_coupled
+                for j in lane:W:M
+                    s_ev = PathIntegralMonteCarlo.coupled_force_slice_event(s, ncycle, j, α, dir, local_s_best, key, force_ctx)
+                    if s_ev < local_s_best
+                        local_s_best = s_ev
+                        local_winner = -1
+                    end
+                end
+            else
+                # bounds: c ∈ 1:ncycle ≤ N
+                @inbounds for c in lane:W:ncycle
+                    p = w.cycle[c]
+                    s_ev = PathIntegralMonteCarlo.uncoupled_force_event(s.potential, s, p, α, dir, local_s_best, key, force_ctx)
+                    if s_ev < local_s_best
+                        local_s_best = s_ev
+                        local_winner = -1
+                    end
+                end
+            end
+        end
 
         s_best, winner = wg_argmin(wg, local_s_best, local_winner)
         delta = dir * s_best
@@ -1465,19 +1495,32 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
                 end
             else
                 # Parallelize uncached worldline coordinate updates across lanes for GPU throughput.
+                # Uncoupled fourth-order `bead_potential` writes `s.work.gradient`, so update `s.pot`
+                # on lane 1 after synchronizing in that case to avoid a multi-lane data race.
+                pot_serial = has_ext && !(s.action isa PathIntegralMonteCarlo.Primitive) && !is_coupled
                 # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, α ∈ 1:dim
                 @inbounds for c in 1:ncycle
                     p = w.cycle[c]
                     for j in lane:W:M
                         s.r[α, j, p] = PathIntegralMonteCarlo.wrap(s.r[α, j, p] + delta, L)
-                        has_ext && (s.pot[j, p] = PathIntegralMonteCarlo.bead_potential(s, view(s.r, :, j, p), j))
+                        has_ext && !pot_serial && (s.pot[j, p] = PathIntegralMonteCarlo.bead_potential(s, view(s.r, :, j, p), j))
                     end
                 end
                 @synchronize()
                 if lane == 1
+                    if pot_serial
+                        # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M
+                        @inbounds for c in 1:ncycle
+                            p = w.cycle[c]
+                            for j in 1:M
+                                s.pot[j, p] = PathIntegralMonteCarlo.bead_potential(s, view(s.r, :, j, p), j)
+                            end
+                        end
+                    end
                     @inbounds for c in 1:ncycle # bounds: c ∈ 1:ncycle ≤ N
                         PathIntegralMonteCarlo.refresh_bounds!(s, w.cycle[c])
                     end
+                    PathIntegralMonteCarlo.invalidate_forces!(s)
                 end
             end
         end

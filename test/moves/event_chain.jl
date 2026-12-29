@@ -19,16 +19,13 @@ using Test
     @test PathIntegralMonteCarlo.is_applicable(m, Sector.Z)
     @test !PathIntegralMonteCarlo.is_applicable(m, Sector.G)
 
-    # Boundary validation: requires supported potential and Primitive() action
+    # Boundary validation: requires a supported external potential
     struct UnsupportedECPotential <: PathIntegralMonteCarlo.AbstractPotential end
     PathIntegralMonteCarlo.potential(::UnsupportedECPotential, x::AbstractVector{Float64}) = 0.0
     PathIntegralMonteCarlo.virial(::UnsupportedECPotential, x::AbstractVector{Float64}) = 0.0
     s_bad_pot = System(UnsupportedECPotential(), HarmonicInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, seed = 1)
     @test_throws ArgumentError thermalise!(s_bad_pot, (EventChainDisplace(1.0), Reshape(2)); steps = 10)
     @test_throws ArgumentError measure!(s_bad_pot, (EventChainDisplace(1.0), Reshape(2)), (ThermodynamicEnergy(s_bad_pot),); steps = 10)
-
-    s_ti = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 2, M = 4, β = 1.0, L = 8.0, action = TakahashiImada(), seed = 1)
-    @test_throws ArgumentError thermalise!(s_ti, (EventChainDisplace(1.0), Reshape(2)); steps = 10)
 
     # Rejection-free acceptance rate == 1.0 and state_io round-trip
     s_io = System(NoPotential(), HarmonicInteraction(1.0); dim = 2, N = 3, M = 4, β = 1.0, L = 6.0, seed = 7)
