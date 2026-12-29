@@ -119,6 +119,95 @@ function matrix_squared_distances!(
     return nothing
 end
 
+# In-place ascending heapsort of `a[1:n]`: no recursion, no allocation and nothing that throws,
+# so that it compiles in a device kernel and under `juliac --trim=safe`, in O(n log n) worst case.
+function heapsort!(a::AbstractVector{Float64}, n::Int)
+    checkbounds(a, 1:n)
+    # bounds: every index below is in 1:n, the children 2i and 2i + 1 are tested against `last`
+    # before they are read, and the root and the last element are in 1:n by the check above
+    @inbounds begin
+        for root in (n ÷ 2):-1:1
+            sift_down!(a, root, n)
+        end
+        for last in n:-1:2
+            a[1], a[last] = a[last], a[1]
+            sift_down!(a, 1, last - 1)
+        end
+    end
+    return nothing
+end
+
+@inline function sift_down!(a::AbstractVector{Float64}, root::Int, last::Int)
+    # bounds: root ∈ 1:last and last ≤ length(a) (heapsort!), the children are tested against last
+    @inbounds begin
+        v = a[root]
+        child = 2 * root
+        while child <= last
+            child < last && a[child + 1] > a[child] && (child += 1)
+            a[child] > v || break
+            a[root] = a[child]
+            root = child
+            child = 2 * root
+        end
+        a[root] = v
+    end
+    return nothing
+end
+
+"""
+    sum_pair_squared_distances!(buf, x, n, L, dim)
+
+Sum of the squared minimum-image distances over the pairs p < q of the columns 1..n of the
+`dim × n` matrix `x` in a periodic box of side `L`, in O(dim n log n) and exact up to rounding
+(ADR 0123). The squared minimum-image distance is a sum over axes, and f(d) = (d - L round(d/L))²
+is L-periodic, so on one axis the sum is unchanged by a common shift of the coordinates. The
+coordinates are shifted to their circular mean and folded into [-L/2, L/2], which puts a cloud
+of small spread at the origin whatever its position and the seam of the box, so the sums below
+do not cancel; in sorted order a pair at distance d ∈ [0, L] has f = d² for d ≤ L/2 and
+(d - L)² beyond, and for each q the partners at d ≤ L/2 are a contiguous run that moves forward
+with q, so the sums over the partners follow from running sums of the coordinates and their
+squares. `buf` holds at least n entries and is overwritten.
+"""
+function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, L::Float64, dim::Int)
+    checkbounds(buf, 1:n)
+    checkbounds(x, 1:dim, 1:n)
+    invL, halfL = inv(L), L / 2
+    y = view(buf, 1:n)
+    total = 0.0
+    for d in 1:dim
+        sc = ss = 0.0
+        @inbounds for p in 1:n # bounds: checked above
+            sn, cs = sincos((2π * invL) * x[d, p])
+            ss += sn
+            sc += cs
+        end
+        ref = atan(ss, sc) * (L / 2π)
+        @inbounds for p in 1:n # bounds: checked above
+            y[p] = min_image_inv(x[d, p] - ref, L, invL)
+        end
+        heapsort!(y, n)
+        # the partners p < q at distance at most L/2 are lo:(q - 1), the others 1:(lo - 1)
+        lo = 1
+        s1w = s2w = s1f = s2f = 0.0
+        @inbounds for q in 1:n # bounds: q ∈ 1:n, lo ∈ 1:q, and y has n entries
+            yq = y[q]
+            while lo < q && yq - y[lo] > halfL
+                yl = y[lo]
+                s1w -= yl
+                s2w -= yl * yl
+                s1f += yl
+                s2f += yl * yl
+                lo += 1
+            end
+            u = yq - L
+            total += (q - lo) * yq * yq - 2 * yq * s1w + s2w + (lo - 1) * u * u - 2 * u * s1f + s2f
+            s1w += yq
+            s2w += yq * yq
+        end
+    end
+    return total
+end
+
 """
 Squared minimum-image distances `out[j] = |a[:, j, ca] - b[:, j, cb]|²` for `j in 1:M`.
 Specialised on `dim ∈ 1:3` for auto-vectorisation across `j`.
