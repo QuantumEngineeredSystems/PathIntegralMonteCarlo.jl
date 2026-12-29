@@ -120,7 +120,7 @@ end
     other = pair_gap_distribution(V, U, action isa Primitive ? TakahashiImada() : Primitive(); L, λ, τ = β / M, M, mbar)
     pulls = [(sampled[g][1] - exact[g]) / sampled[g][2] for g in 1:mbar]
     @info "gap distribution, total force" action exact = repr(round.(exact; sigdigits = 4)) other = repr(round.(other; sigdigits = 4)) pulls = repr(round.(pulls; digits = 2))
-    # 3 comparisons with errors from 24 replicas: 5 errors each, as in worm_head_tail.jl
+    # 3 comparisons with errors from 24 replicas: 5 errors each, as in worm_ring_trap.jl
     @test all(agrees(sampled[g], exact[g]; nσ = 5) for g in 1:mbar)
     @test !all(agrees(sampled[g], other[g]; nσ = 5) for g in 1:mbar)
 end

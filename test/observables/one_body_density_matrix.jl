@@ -3,7 +3,7 @@
 # two bosons with a harmonic attraction, normalised to the particle number
 # through the closed sector (test/helpers/worm_references.jl).
 #
-# The systems are those of test/moves/worm_normalisation.jl, on which Close is bounded
+# The systems are those of test/moves/worm_ring_trap.jl, on which Close is bounded
 # (§12.5), so the replica spread is an error bar. The steps are such that end
 # candidates drawn from a link 10 % too wide, or weighed without the potential, are found at
 # 6 errors or more: 2·10⁵ for one particle and 4·10⁵ for three.
