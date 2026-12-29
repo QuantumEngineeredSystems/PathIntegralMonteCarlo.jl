@@ -101,6 +101,23 @@ function window_rate!(c::MoveStats)
     return rate
 end
 
+"""
+    tuned_step(step, rate, step_min, step_max) -> Float64
+
+The step of a displacement after a tuning window of acceptance `rate`: shrunk by 10 % below
+20 % acceptance, grown by 10 % above 30 %, and kept within [`step_min`, `step_max`]. The single
+rule by which `Displace`, `MultiTryDisplace` and the cells of a checkerboard tune their step,
+during thermalisation only. The mobility of a worldline, its mean-square displacement per
+step, is flat from 15 % to 30 % acceptance and falls beyond, and where the acceptance hardly
+depends on the step it is largest at the largest step, which a window below that acceptance
+reaches (ADR 0129).
+"""
+@inline function tuned_step(step::Float64, rate::Float64, step_min::Float64, step_max::Float64)
+    rate < 0.2 && (step *= 0.9)
+    rate > 0.3 && (step *= 1.1)
+    return clamp(step, step_min, step_max)
+end
+
 window_full(c::MoveStats) = @inbounds(c.counts[WINDOW_ATTEMPTED]) >= TUNE_EVERY   # bounds: see record!
 
 # The stream of the choices that do not depend on the configuration (which particle, slice and
@@ -681,7 +698,7 @@ links to other particles and the links between two of its members. A common shif
 those last separations only up to rounding, which can cross a step of the pair action
 (a hard core, the edge of a table), so they are evaluated like the others. Acts in
 both sectors: in the G sector the sums run over the present beads and links only, and the
-beads of the worm's gap move with their worldline. Tuned towards 40–60 % acceptance, with
+beads of the worm's gap move with their worldline. Tuned towards 20–30 % acceptance ([`tuned_step`](@ref)), with
 step ≤ L/2.
 """
 struct Displace{F, S <: MoveStats} <: AbstractMove
@@ -1048,10 +1065,7 @@ end
 function tune!(move::Displace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    step = move.step[]
-    rate < 0.4 && (step *= 0.9)
-    rate > 0.6 && (step *= 1.1)
-    move.step[] = clamp(step, 1.0e-3 * (s.L / 2), s.L / 2)
+    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * (s.L / 2), s.L / 2)
     return nothing
 end
 
@@ -1085,7 +1099,7 @@ Because the box proposal T(x, y) is symmetric and every particle in the cycle se
 cycle with the same probability, the move satisfies exact detailed balance in both sectors and
 both ensembles (docs/derivations.md). On `KernelEx` with `lanes_per_chain > 1`, all lanes in
 the workgroup evaluate the K trial and K - 1 reference proposals in parallel. Tuned towards
-40–60 % acceptance, with step ≤ L/2.
+20–30 % acceptance ([`tuned_step`](@ref)), with step ≤ L/2.
 """
 struct MultiTryDisplace{F, S <: MoveStats} <: AbstractMove
     step::F       # a cell holding the current maximal displacement
@@ -1337,10 +1351,7 @@ end
 function tune!(move::MultiTryDisplace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    step = move.step[]
-    rate < 0.4 && (step *= 0.9)
-    rate > 0.6 && (step *= 1.1)
-    move.step[] = clamp(step, 1.0e-3 * (s.L / 2), s.L / 2)
+    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * (s.L / 2), s.L / 2)
     return nothing
 end
 

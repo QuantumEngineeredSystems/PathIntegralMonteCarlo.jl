@@ -52,7 +52,7 @@ end
 end
 
 @kernel function cb_bead_color_kernel!(
-        b, cb, g::Int, glen::Int, col::Int, stream::PathIntegralMonteCarlo.SweepStream, tune::Bool, ::Val{D},
+        b, cb, g::Int, glen::Int, col::Int, stream::PathIntegralMonteCarlo.SweepStream, ::Val{D},
     ) where {D}
     idx = @index(Global, Linear)
     ncells_color = cb.ncells_color
@@ -65,21 +65,9 @@ end
     j = PathIntegralMonteCarlo.cb_slice_in_group(s.M, g, k_slice)
     grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(cb)
     cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, grid.ncells, Val(D))
-    # bounds: shifts has size (3, R), step has length R, c ∈ 1:R
-    @inbounds begin
-        ξ = PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
-        st = cb.step[c]
-    end
-    att, acc = PathIntegralMonteCarlo.cb_update_bead_cell!(
-        s, cb.head, cb.next, j, c, cell, grid, ξ, stream, st,
-    )
-    if tune && s.M == 1
-        # bounds: cell_in_col ∈ 1:ncells_color, c ∈ 1:R; when M == 1, glen == 1 so (cell_in_col, c) is unique
-        @inbounds begin
-            cb.tune_att[cell_in_col, c] += Int32(att)
-            cb.tune_acc[cell_in_col, c] += Int32(acc)
-        end
-    end
+    # bounds: shifts has size (3, R), c ∈ 1:R
+    ξ = @inbounds PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
+    PathIntegralMonteCarlo.cb_update_bead_cell!(s, cb.head, cb.next, j, c, cell, grid, ξ, stream)
 end
 
 @kernel function cb_refresh_radii_kernel!(b, N::Int)
@@ -204,16 +192,7 @@ end
     if lane == 1
         # bounds: c ∈ 1:R on cb.wl_attempted, cb.wl_accepted, cb.step
         @inbounds begin
-            total_att = cb.wl_attempted[c] + att
-            total_acc = cb.wl_accepted[c] + acc
-            if total_att >= PathIntegralMonteCarlo.CB_TUNE_WINDOW
-                cb.step[c] = PathIntegralMonteCarlo.cb_tune_step(cb.step[c], total_att, total_acc, step_min, step_max)
-                cb.wl_attempted[c] = 0
-                cb.wl_accepted[c] = 0
-            else
-                cb.wl_attempted[c] = total_att
-                cb.wl_accepted[c] = total_acc
-            end
+            PathIntegralMonteCarlo.cb_close_window!(cb, c, att, acc, step_min, step_max)
         end
     end
 end
@@ -689,13 +668,10 @@ function sweep_checkerboard_backend!(
             glen = PathIntegralMonteCarlo.cb_slice_group_len(M, g)
             for ci in 0:(ncolors - 1)
                 col = rev ? (ncolors - 1 - ci) : ci
-                bead_color!(b_state, cb, g, glen, col, stream, tune, Val(D); ndrange = R * glen * ncells_color)
+                bead_color!(b_state, cb, g, glen, col, stream, Val(D); ndrange = R * glen * ncells_color)
             end
         end
-        if tune && M == 1
-            tune_step!(cb, ncells_color, step_min, step_max, Val(64); ndrange = R * 64)
-        end
-        if executor.worldline_sweeps > 0 && M >= 2
+        if executor.worldline_sweeps > 0
             refresh_radii!(b_state, N; ndrange = R * N)
             max_rad!(b_state, cb, N; ndrange = R)
             for wpass in 1:executor.worldline_sweeps
@@ -728,7 +704,7 @@ function sweep_checkerboard_backend!(
             end
         end
         if observe && sw % every == 0
-            if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 && M >= 2 && need_slice_cells_obs
+            if executor.permute_sweeps == 0 && executor.worldline_sweeps > 0 && need_slice_cells_obs
                 assign_slice!(b_state, cb, N, M, Val(D); ndrange = R * M * N)
                 fill!(cb.head, Int32(0))
                 link_slice!(cb, N, M; ndrange = R * M)
