@@ -226,8 +226,8 @@ const DECLARED_MOVES = (
         why = debt(324, "item 1: the fourth-order force terms of an anisotropic interaction with a core"),
     ),
     (
-        cell = ("EwaldDipolarInteraction (rcore 0)", "*", "Chin", "*", "*"), message = "does not bound the attractive channel",
-        why = debt(337, "an interaction with an unbounded attractive channel under an action that cannot normalise its weight"),
+        cell = ("EwaldDipolarInteraction (rcore 0)", "*", ("Primitive", "Chin"), "*", "*"), message = "does not bound the attractive channel",
+        why = physical("the attraction -2D/r³ of coreless dipoles is not integrable at r = 0 on a slice without the force term (every slice of Primitive, the odd or even slices of Chin at α = 0 or 1), so the weight is not normalisable (docs/derivations.md §17)"),
     ),
     (
         cell = ("*", "*", "*", "Canonical", ("AdvanceRecede", "Swap")), message = "no move acts in the current sector",
@@ -270,11 +270,9 @@ const DECLARED_OBSERVABLES = (
     (cell = ("RegionDensityMatrix (oscillator)", ("ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
     (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
     # the interaction decides next
-    (cell = ("ParameterDerivative (centroid virial)", ("HardRodInteraction", "InverseSquareInteraction"), "*", "*", "*"), message = "is not supported for", why = debt(344, "the parameter derivative of the pair gradients is not derived")),
-    (cell = ("ParameterDerivative (centroid virial)", "LiebLinigerInteraction", "*", "*", "*"), message = "is not supported for", why = debt(344, "LiebLinigerInteraction gradients")),
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = debt(344, "the contact table jumps at its cutoff: #330")),
+    (cell = ((VIRIALS..., CENTROIDS...), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
     (cell = (("Pressure", "SpecificHeat"), SUMS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(372, "a sum inherits the refusal of its exact term")),
     (cell = (("Pressure", "SpecificHeat"), EXACT_PROPAGATORS, "*", "*", "Canonical"), message = "not supported for exact pair propagators", why = debt(323, "item 1: the volume and second τ derivative of the exact pair propagators")),
     (cell = (("Pressure", "SpecificHeat"), ANISOTROPIC, "*", "*", "Canonical"), message = "not supported for anisotropic interactions", why = debt(323, "item 1: the volume and second τ derivative of anisotropic interactions")),
@@ -292,6 +290,24 @@ PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
 # member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
 # `outside_refusals` reads its refusal on the facts and on the built system.
 const DECLARED_OUTSIDE = (
+    (
+        name = "ContactInteraction (g0 = 2), free-energy derivative",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> FreeEnergyDerivative(s; parameter = Parameter.Interaction),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
+    (
+        name = "ContactInteraction (g0 = 2), energy derivative",
+        make = () -> ContactInteraction(2.0; rmax = 2.4, ngrid = 8),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
+    (
+        name = "InteractionSum (contact g0 = 2 + harmonic), free-energy derivative of the contact term",
+        make = () -> InteractionSum(ContactInteraction(2.0; rmax = 2.4, ngrid = 8), HarmonicInteraction(0.3)),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive", call = s -> FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(1)),
+        message = "moves its hard core", why = debt(416, "the surface term of the moving hard core exceeds 10⁻⁶ of the estimator above a/√(2λτ) = 0.02 (docs/derivations.md §33)"),
+    ),
     (
         name = "LiebLinigerInteraction (box below 8√(2λτ))",
         make = () -> LiebLinigerInteraction(2.0),
@@ -314,7 +330,13 @@ const DECLARED_OUTSIDE = (
         name = "InteractionSum (Ewald dipolar without core + Aziz)",
         make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
         dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Chin", call = nothing,
-        message = "does not bound the attractive channel", why = debt(337, "an attractive channel without bound in any term of a sum, under an action that cannot normalise its weight"),
+        message = "does not bound the attractive channel", why = physical("a bounded term does not cancel the divergence of the attraction of the coreless dipolar term on a slice without the force term (docs/derivations.md §17)"),
+    ),
+    (
+        name = "InteractionSum (Ewald dipolar without core + Aziz, primitive)",
+        make = () -> InteractionSum(EwaldDipolarInteraction(0.5; tol = 1.0e-4), PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
+        dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
+        message = "does not bound the attractive channel", why = physical("a bounded term does not cancel the divergence of the attraction of the coreless dipolar term, and Primitive has no force term (docs/derivations.md §17)"),
     ),
     (
         name = "ScaledInteraction (sum with a hard core, scale 0)",
