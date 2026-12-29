@@ -56,6 +56,10 @@ fresh(d::ParameterDerivative, moves::Tuple) =
     ParameterDerivative(d.parameter, fresh_wrapped_observable(d.observable, moves), fresh(d.moments, moves))
 fresh(o::CanonicalProjection, moves::Tuple) =
     CanonicalProjection(fresh(o.profile, moves), fresh_wrapped_observable(o.observable, moves))
+fresh(o::OperatorITCF, moves::Tuple) =
+    OperatorITCF(o.op_a, o.op_b, o.M, o.τ, o.even_odd, copy(o.buf_a), copy(o.buf_b), fresh(o.profile, moves))
+fresh(o::FidelitySusceptibility, moves::Tuple) =
+    FidelitySusceptibility(o.parameter, o.M, o.chin, copy(o.d_slice), copy(o.d_link), fresh(o.moments, moves))
 fresh(x::AbstractArray, moves::Tuple) = isbitstype(eltype(x)) ? copy(x) : map(e -> fresh(e, moves), x)
 fresh(x::Tuple, moves::Tuple) = map(e -> fresh(e, moves), x)
 fresh(x::NamedTuple, moves::Tuple) = map(e -> fresh(e, moves), x)
@@ -87,6 +91,16 @@ function check_pool(dest::CanonicalProjection, src::CanonicalProjection)
     check_pool(dest.profile, src.profile)
     return nothing
 end
+function check_pool(dest::OperatorITCF, src::OperatorITCF)
+    same_operator_itcf(dest, src)
+    check_pool(dest.profile, src.profile)
+    return nothing
+end
+function check_pool(dest::FidelitySusceptibility, src::FidelitySusceptibility)
+    same_fidelity(dest, src)
+    check_pool(dest.moments, src.moments)
+    return nothing
+end
 @generated function check_pool(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))")))
@@ -107,6 +121,14 @@ function add_pool!(dest::CanonicalProjection, src::CanonicalProjection)
     add_pool!(dest.profile, src.profile)
     return dest
 end
+function add_pool!(dest::OperatorITCF, src::OperatorITCF)
+    add_pool!(dest.profile, src.profile)
+    return dest
+end
+function add_pool!(dest::FidelitySusceptibility, src::FidelitySusceptibility)
+    add_pool!(dest.moments, src.moments)
+    return dest
+end
 @generated function add_pool!(dest::T1, src::T2) where {T1, T2}
     isbitstype(T1) && return :dest
     return quote
@@ -125,6 +147,17 @@ function same_projection(dest::CanonicalProjection, src::CanonicalProjection)
         throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
     return nothing
 end
+function same_operator_itcf(dest::OperatorITCF, src::OperatorITCF)
+    dest.M == src.M && dest.τ == src.τ && dest.even_odd == src.even_odd &&
+        dest.op_a == src.op_a && dest.op_b == src.op_b ||
+        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
+    return nothing
+end
+function same_fidelity(dest::FidelitySusceptibility, src::FidelitySusceptibility)
+    dest.parameter == src.parameter && dest.M == src.M && dest.chin == src.chin ||
+        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
+    return nothing
+end
 
 # The chains of a measurement, matched by their stream (see `BinningAccumulator`). `measure!` of `Replicas` measures
 # replica `i` into a copy of the observables without samples, the part, which first takes over the blocking hierarchy
@@ -138,7 +171,12 @@ end
 load_chains!(::AbstractArray, ::AbstractArray, streams) = nothing
 load_chains!(::OpenClose, ::OpenClose, streams) = nothing
 load_chains!(dest::ParameterDerivative, src::ParameterDerivative, streams) = load_chains!(dest.moments, src.moments, streams)
+<<<<<<< HEAD
 load_chains!(dest::CanonicalProjection, src::CanonicalProjection, streams) = load_chains!(dest.profile, src.profile, streams)
+=======
+load_chains!(dest::OperatorITCF, src::OperatorITCF, streams) = load_chains!(dest.profile, src.profile, streams)
+load_chains!(dest::FidelitySusceptibility, src::FidelitySusceptibility, streams) = load_chains!(dest.moments, src.moments, streams)
+>>>>>>> d0c1555e (Add OperatorITCF, frequency_moments, and exact finite-M FidelitySusceptibility (#323, ADR 0169))
 @generated function load_chains!(dest::T1, src::T2, streams) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot load $(typeof(dest)) from $(typeof(src))")))
@@ -156,11 +194,24 @@ function store_chains!(dest::ParameterDerivative, src::ParameterDerivative)
     store_chains!(dest.moments, src.moments)
     return nothing
 end
+<<<<<<< HEAD
 function store_chains!(dest::CanonicalProjection, src::CanonicalProjection)
     same_projection(dest, src)
     store_chains!(dest.profile, src.profile)
     return nothing
 end
+=======
+function store_chains!(dest::OperatorITCF, src::OperatorITCF)
+    same_operator_itcf(dest, src)
+    store_chains!(dest.profile, src.profile)
+    return nothing
+end
+function store_chains!(dest::FidelitySusceptibility, src::FidelitySusceptibility)
+    same_fidelity(dest, src)
+    store_chains!(dest.moments, src.moments)
+    return nothing
+end
+>>>>>>> d0c1555e (Add OperatorITCF, frequency_moments, and exact finite-M FidelitySusceptibility (#323, ADR 0169))
 @generated function store_chains!(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot store $(typeof(src)) in $(typeof(dest))")))
@@ -174,7 +225,12 @@ end
 select_stream!(::AbstractArray, ::Int128) = nothing
 select_stream!(::OpenClose, ::Int128) = nothing
 select_stream!(d::ParameterDerivative, key::Int128) = select_stream!(d.moments, key)
+<<<<<<< HEAD
 select_stream!(o::CanonicalProjection, key::Int128) = select_stream!(o.profile, key)
+=======
+select_stream!(o::OperatorITCF, key::Int128) = select_stream!(o.profile, key)
+select_stream!(o::FidelitySusceptibility, key::Int128) = select_stream!(o.moments, key)
+>>>>>>> d0c1555e (Add OperatorITCF, frequency_moments, and exact finite-M FidelitySusceptibility (#323, ADR 0169))
 @generated function select_stream!(x::T, key::Int128) where {T}
     isbitstype(T) && return :nothing
     return quote

@@ -5912,6 +5912,78 @@ To prevent singular logarithms or silent zero-denominator substitutions, jackkni
 
 Validated against exact finite-$M$ ideal and interacting harmonic-trap canonical ladders in `test/observables/n_resolved.jl`.
 
+## 46. Diagonal-operator imaginary-time correlators, frequency moments, and fidelity susceptibility (`OperatorITCF`, `FidelitySusceptibility`)
+
+### 46.1 Symmetrised diagonal-operator imaginary-time correlator (`OperatorITCF`)
+
+Let $A(R_j)$ and $B(R_j)$ be real diagonal operators evaluated on imaginary-time slice $j \in \{1, \dots, M\}$ of a closed configuration $X = (R_1, \dots, R_M; \pi)$ with $\beta = M \tau$. In continuum imaginary time, for real symmetric $\hat{H}$ and real diagonal $\hat{A}, \hat{B}$,
+$$C_{AB}(t) = \frac{1}{Z} \operatorname{Tr}\!\left(e^{-(\beta - t)\hat{H}} \hat{A} e^{-t \hat{H}} \hat{B}\right) = C_{AB}(\beta - t), \qquad t \in [0, \beta].$$
+In the discrete path integral, the time-reversal involution $R'_j = R_{(M + 2 - j - 1) \bmod M + 1}$ with inverted permutation $\pi^{-1}$ maps odd slices to odd slices and even slices to even slices (preserving the alternating weights $(c_j, d_j)$ of `Chin` as well as `Primitive` and `TakahashiImada`), reverses every link, and leaves the discrete Boltzmann weight $W(X)$ invariant. Averaging each lag $k \in \{0, 1, \dots, \lfloor M/2 \rfloor\}$ over all $M$ starting slices and over time reversal gives the Rao-Blackwellised estimator
+$$c_k(X) = \frac{1}{2M} \sum_{j=1}^{M} \left(A(R_{j+k}) B(R_j) + A(R_j) B(R_{j+k})\right)$$
+(with slice indices wrapped modulo $M$ to $1, \dots, M$), which satisfies $c_{M - k}(X) = c_k(X)$ identically sample by sample and reduces to $c_k(X) = \frac{1}{M}\sum_{j=1}^M A(R_{j+k}) A(R_j)$ when $A = B$.
+
+**Connected correlator and `Chin` parity subtraction.** For `Primitive` and `TakahashiImada`, every slice has identical marginal distribution, so $\langle A(R_j) \rangle = \langle \bar{A} \rangle$ with $\bar{A} = \frac{1}{M}\sum_{j=1}^M A(R_j)$, and
+$$C_{AB}^{\mathrm{conn}}(k\tau) = \langle c_k \rangle - \langle \bar{A} \rangle \langle \bar{B} \rangle.$$
+Under `Chin`, odd and even slices carry weights $(c_{\mathrm{odd}}, d_{\mathrm{odd}}) \neq (c_{\mathrm{even}}, d_{\mathrm{even}})$, so $\langle A_{\mathrm{odd}} \rangle \neq \langle A_{\mathrm{even}} \rangle$ in general (for `ParameterOperator`, $c_{\mathrm{even}} / c_{\mathrm{odd}} = 2$). Defining the odd-slice and even-slice averages $\bar{A}_{\mathrm{odd}} = \frac{2}{M}\sum_{j\text{ odd}} A(R_j)$ and $\bar{A}_{\mathrm{even}} = \frac{2}{M}\sum_{j\text{ even}} A(R_j)$ (and similarly for $B$), two slices separated by an even lag $k$ have the same parity while slices separated by an odd lag $k$ have opposite parity. The exact finite-$M$ connected correlator is therefore
+$$C_{AB}^{\mathrm{conn}}(k\tau) = \langle c_k \rangle - \begin{cases} \tfrac{1}{2}\left(\langle \bar{A}_{\mathrm{odd}} \rangle \langle \bar{B}_{\mathrm{odd}} \rangle + \langle \bar{A}_{\mathrm{even}} \rangle \langle \bar{B}_{\mathrm{even}} \rangle\right), & k \text{ even}, \\ \tfrac{1}{2}\left(\langle \bar{A}_{\mathrm{odd}} \rangle \langle \bar{B}_{\mathrm{even}} \rangle + \langle \bar{A}_{\mathrm{even}} \rangle \langle \bar{B}_{\mathrm{odd}} \rangle\right), & k \text{ odd}, \end{cases}$$
+which reduces identically to $\langle c_k \rangle - \langle \bar{A} \rangle \langle \bar{B} \rangle$ whenever odd and even expectations coincide.
+
+### 46.2 Static susceptibility, Matsubara components, and frequency moments (`frequency_moments`)
+
+Let $w_k$ be the lag folding multiplicity for $k = 0, \dots, \lfloor M/2 \rfloor$: $w_0 = 1$, $w_k = 2$ for $1 \le k < M/2$, and $w_{M/2} = 1$ when $M$ is even (so $\sum_{k=0}^{\lfloor M/2 \rfloor} w_k = M$). Summing $C_{AB}^{\mathrm{conn}}(k\tau)$ over all $M$ lags cancels the parity-split cross terms identically and yields the exact finite-$M$ static susceptibility:
+$$\chi_{AB} = \tau \sum_{k=0}^{M-1} C_{AB}^{\mathrm{conn}}(k\tau) = \tau \sum_{k=0}^{\lfloor M/2 \rfloor} w_k \, C_{AB}^{\mathrm{conn}}(k\tau) = \beta \, \mathrm{Cov}(\bar{A}, \bar{B}).$$
+For a linear perturbation $S \to S + \tau \sum_{j=1}^M (h_A A_j + h_B B_j)$, $\chi_{AB} = -\partial_{h_A}\partial_{h_B} F_M$ is exact at every finite $M$.
+
+At the bosonic Matsubara frequencies $\omega_m = 2\pi m / \beta$ ($m = 0, 1, \dots, \lfloor M/2 \rfloor$), time-reversal symmetry makes the discrete Fourier transform purely real:
+$$\tilde{C}_{AB}(i\omega_m) = \tau \sum_{k=0}^{M-1} e^{i \omega_m k \tau} C_{AB}^{\mathrm{conn}}(k\tau) = \tau \sum_{k=0}^{\lfloor M/2 \rfloor} w_k \cos\!\left(\frac{2\pi m k}{M}\right) C_{AB}^{\mathrm{conn}}(k\tau),$$
+with $\tilde{C}_{AB}(i\omega_0) = \chi_{AB}$. From the spectral representation $C_{AA}^{\mathrm{conn}}(t) = \int_{-\infty}^\infty e^{-t \omega} S_{AA}^{\mathrm{conn}}(\omega)\,d\omega$:
+- **Zeroth frequency moment:** $m_0 = \langle \omega^0 \rangle = C_{AB}^{\mathrm{conn}}(0)$.
+- **First frequency moment ($f$-sum chord):** $m_1 = \langle \omega^1 \rangle = -(C_{AB}^{\mathrm{conn}}(\tau) - C_{AB}^{\mathrm{conn}}(0)) / \tau$ for $M \ge 2$ (and $0$ for $M = 1$). Because $C_{AB}(t)$ has a cusp at $t = 0$ (right derivative $-m_1$, left derivative $+m_1$), the one-sided forward difference is required.
+- **Inverse-square moment (fidelity integral):** $\int_0^{\beta/2} t \, C_{AB}^{\mathrm{conn}}(t)\,dt$, discretised by the exact half-ring weights of §46.3 below: $\tau^2 (\sum_{k=1}^{H-1} k C^{\mathrm{conn}}(k\tau) + \frac{H}{2} C^{\mathrm{conn}}(H\tau))$ for even $M = 2H$ and $\tau^2 (\frac{1}{8} C^{\mathrm{conn}}(0) + \sum_{k=1}^H k C^{\mathrm{conn}}(k\tau))$ for odd $M = 2H + 1$.
+
+All nonlinear functionals of the raw lag and mean channels are evaluated via delete-one-block jackknife (`HistogramAccumulator`, §16), removing $O(1/k)$ product bias and providing autocorrelation-corrected errors.
+
+### 46.3 Exact finite-$M$ quantum fidelity susceptibility (`FidelitySusceptibility`)
+
+Following Wang, Liu, Imriška, Ma, and Troyer (PRL 114, 177202 (2015)), define the mixed-state thermal fidelity between two parameter values $\theta$ and $\theta' = \theta + \delta$ from the half-ring partition function $Z_M(\theta, \theta')$:
+$$F_M(\theta, \theta') = \sqrt{\frac{Z_M(\theta, \theta')}{\sqrt{Z_M(\theta) Z_M(\theta')}}}, \qquad \ln F_M(\theta, \theta + \delta) = -\frac{1}{2} \chi_F^{(M)}(\theta)\, \delta^2 + O(\delta^3).$$
+In the continuum limit $M \to \infty$, $Z_M(\theta, \theta') \to \operatorname{Tr}(e^{-\frac{\beta}{2}\hat{H}(\theta)} e^{-\frac{\beta}{2}\hat{H}(\theta')})$, and as $\beta \to \infty$, $F(\theta, \theta') \to |\langle \psi_0(\theta) \mid \psi_0(\theta') \rangle|$, recovering the exact ground-state fidelity susceptibility $\chi_F^{(0)} = \sum_{n \neq 0} |\langle n | \partial_\theta \hat{H} | 0 \rangle|^2 / (E_n - E_0)^2$.
+
+Write the discrete path-integral action (§33) as
+$$S(X; \theta) = S_{\mathrm{kin}}(X) + \sum_{j=1}^M \left(s_{\mathrm{slice}, j}(X; \theta) + s_{\mathrm{link}, j}(X; \theta)\right),$$
+where $s_{\mathrm{slice}, j}$ holds all slice-local terms on slice $j$ (external potential, primitive pair potentials, self-energy, coupled fourth-order force terms, and $-\tau \mu N$) and $s_{\mathrm{link}, j}$ holds exact pair-propagator link terms on link $j \to j + 1$. Denote their exact $\theta$-derivatives by $d_{\mathrm{slice}}[j] = \partial_\theta s_{\mathrm{slice}, j}$ and $d_{\mathrm{link}}[j] = \partial_\theta s_{\mathrm{link}, j}$, so that $\sum_{j=1}^M (d_{\mathrm{slice}}[j] + d_{\mathrm{link}}[j]) = \partial_\theta S(X; \theta) = D_{\mathrm{tot}}(X)$.
+
+Partition the ring into two halves with slice weights $a_j \in [0, 1]$ ($b_j = 1 - a_j$) and link weights $\tilde{a}_j \in [0, 1]$ ($\tilde{b}_j = 1 - \tilde{a}_j$) such that the two halves are equivalent under imaginary-time translation, giving $\langle S_1 \rangle = \langle S_2 \rangle = \frac{1}{2}\langle D_{\mathrm{tot}} \rangle$ and $\langle \partial_\theta S_1 \rangle = \langle \partial_\theta S_2 \rangle = \frac{1}{2}\langle \partial_\theta^2 S \rangle$, where
+$$S_1 = \sum_{j=1}^M (a_j d_{\mathrm{slice}}[j] + \tilde{a}_j d_{\mathrm{link}}[j]), \qquad S_2 = D_{\mathrm{tot}} - S_1.$$
+Expanding $\ln F_M(\theta, \theta + \delta) = \frac{1}{2}\ln Z_M(\theta, \theta + \delta) - \frac{1}{4}\ln Z_M(\theta) - \frac{1}{4}\ln Z_M(\theta + \delta)$ to second order in $\delta$, the second-derivative terms $\partial_\theta^2 s$ cancel identically, leaving
+$$\chi_F^{(M)}(\theta) = -\left.\frac{\partial^2 \ln F_M}{\partial \delta^2}\right|_{\delta=0} = \frac{1}{2}\left[\frac{1}{2}\mathrm{Var}(S_1 + S_2) - \mathrm{Var}(S_1)\right] = \frac{1}{2}\mathrm{Cov}(S_1, S_2) = \frac{1}{2}\left(\langle S_1 S_2 \rangle - \frac{1}{4}\langle D_{\mathrm{tot}} \rangle^2\right).$$
+
+The exact discrete-$M$ half-ring partitions for the three actions are:
+
+1. **`Primitive` and `TakahashiImada`, even $M = 2H$:** With single-step transfer operator $T(\theta) = \rho_{\mathrm{step}}(\theta) e^{-\tau W(\theta)}$ and $Z_M(\theta, \theta') = \operatorname{Tr}(T(\theta)^H T(\theta')^H)$, step $j$ owns both $d_{\mathrm{slice}}[j]$ and $d_{\mathrm{link}}[j]$ ($D_j = d_{\mathrm{slice}}[j] + d_{\mathrm{link}}[j]$). For each cut $j_0 \in \{1, \dots, H\}$, $S_1(j_0) = \sum_{m=0}^{H-1} D_{j_0 + m}$. Averaging over all $H$ distinct cuts is identical to the trapezoidal quadrature
+   $$\chi_F^{(M)} = \sum_{k=1}^{H-1} k \, C_D^{\mathrm{conn}}(k) + \frac{H}{2} C_D^{\mathrm{conn}}(H),$$
+   which has Euler-Maclaurin error $-\frac{\tau^2}{12}[C_{OO}^{\mathrm{conn}}(0) - C_{OO}^{\mathrm{conn}}(\beta/2)] + O(\tau^4)$ relative to $\int_0^{\beta/2} \tau C_{OO}^{\mathrm{conn}}(\tau)\,d\tau$.
+2. **`Primitive` and `TakahashiImada`, odd $M = 2H + 1$:** The midpoint slice/link $j_0 + H$ is split half-and-half between $S_1$ and $S_2$: $S_1(j_0) = \sum_{m=0}^{H-1} D_{j_0 + m} + \frac{1}{2} D_{j_0 + H}$, averaged over $j_0 = 1, \dots, M$, giving $\chi_F^{(M)} = \frac{1}{8} C_D^{\mathrm{conn}}(0) + \sum_{k=1}^H k C_D^{\mathrm{conn}}(k)$.
+3. **`Chin` (always even $M = 2H$):** One full fourth-order step of duration $2\tau$ is $G(\theta) = e^{-\varepsilon P(\theta)} e^{-\varepsilon T/2} e^{-\varepsilon R(\theta)} e^{-\varepsilon T/2} e^{-\varepsilon P(\theta)}$ (§23), which splits the odd boundary slice $2\varepsilon P$ into two equal halves $\varepsilon P$ at each end while keeping any link-local exact pair propagator unsplit across the $H$ links strictly between the two cut boundaries $j_0$ and $j_0 + H$:
+   $$S_1(j_0) = \frac{1}{2} d_{\mathrm{slice}}[j_0] + \sum_{m=1}^{H-1} d_{\mathrm{slice}}[j_0 + m] + \frac{1}{2} d_{\mathrm{slice}}[j_0 + H] + \sum_{m=0}^{H-1} d_{\mathrm{link}}[j_0 + m].$$
+   - For $M = 4L$ ($H = 2L$ even), averaging over all $L$ odd cuts $j_0 \in \{1, 3, \dots, H - 1\}$ yields the exact fidelity susceptibility of the Hermitian positive-definite fourth-order density matrix $\rho_M(\theta) \propto G(\theta)^{2L}$ with $Z_M(\theta, \theta') = \operatorname{Tr}(G(\theta)^L G(\theta')^L)$, which is simultaneously exact at finite $M$ and $O(\tau^4)$-accurate to the continuum fidelity susceptibility (the weights $(\frac{1}{3}, \frac{4}{3}, \frac{2}{3}, \dots, \frac{4}{3}, \frac{1}{3})\tau$ are Simpson's rule on $[0, \beta/2]$).
+   - For $M = 4L + 2$ ($H = 2L + 1$ odd), $j_0$ and $j_0 + H$ have opposite parity for every cut $j_0 \in \{1, \dots, H\}$, splitting one odd slice and one even slice so both halves hold $L + \frac{1}{2}$ odd slices, $L + \frac{1}{2}$ even slices, and $2L + 1$ links, matching $Z_M(\theta, \theta') = \operatorname{Tr}(G_{\mathrm{half}}(\theta)^\dagger G_{\mathrm{half}}(\theta'))$ with $G_{\mathrm{half}}(\theta) = G_{\mathrm{right}}(\theta) G(\theta)^L$.
+4. **Chemical potential (`Parameter.ChemicalPotential`):** Since $d_{\mathrm{slice}}[j] = -\tau N$ is uniform across slices in the closed sector, $S_1 = S_2 = -\frac{\beta}{2} N$ and $\chi_F(\mu) = \frac{\beta^2}{8}\mathrm{Var}(N)$.
+
+In every case, the Rao-Blackwellised mean $\overline{S_1 S_2}$ across all valid cuts is computed in $O(M)$ time per sample by a sliding window over $d_{\mathrm{slice}}$ and $d_{\mathrm{link}}$, and accumulated with $D_{\mathrm{tot}}$ in a 2-channel `HistogramAccumulator` read via delete-one-block jackknife.
+
+### 46.4 Exact finite-$M$ harmonic-oscillator references
+
+For a single particle of unit mass ($\lambda = \frac{1}{2}$) in a $d$-dimensional harmonic trap $V(\mathbf{x}) = \frac{1}{2} k |\mathbf{x}|^2$ on $M$ beads ($\tau = \beta/M$):
+- Under `Primitive`, the normal modes $\theta_q = 2\pi q / M$ ($q = 0, \dots, M - 1$) have $\lambda_q = 2 - 2\cos\theta_q + \tau^2 k$, giving for each coordinate:
+  $$C_{xx}(m\tau) = \frac{1}{M}\sum_{q=0}^{M-1} \frac{\tau \cos(m\theta_q)}{\lambda_q}, \qquad \chi_{xx} = \frac{1}{k}, \qquad \tilde{C}_{xx}(i\omega_m) = \frac{\tau^2}{\lambda_m}, \qquad m_1 = \frac{1}{2}(1 - \tau k C_{xx}(0)).$$
+  For a linear displacement perturbation $V \to V - \theta x$ with even $M$, $\chi_F^{(M)} = \frac{2\tau}{M k}\sum_{q\text{ odd}} \lambda_q^{-1} \to \frac{1}{2\omega^3}\tanh(\beta\omega / 4)$ as $M \to \infty$.
+- Under any of `Primitive`, `TakahashiImada`, or `Chin(; α)`, the quadratic action for one coordinate has the $M \times M$ cyclic tridiagonal precision matrix $P_{jj}(k) = 2/\tau + \tau (c_j k + d_j \tau^2 k^2)$, $P_{j, j\pm 1} = -1/\tau$, with covariance $G = P(k)^{-1}$. By Wick's theorem, for $O_j = \frac{1}{2}(\partial_k k_j) |\mathbf{x}_j|^2$ ($\partial_k k_j = c_j + 2 d_j \tau^2 k$),
+  $$\mathrm{Cov}(O_i, O_j) = \frac{d}{2} (\partial_k k_i)(\partial_k k_j) G_{ij}^2, \qquad \chi_F^{(M)}(k) = \frac{d \tau^2}{4}\sum_{i, j=1}^M a_i (1 - a_j) (\partial_k k_i)(\partial_k k_j) G_{ij}^2,$$
+  which equals $-\partial_\delta^2 \ln F_M(k, k + \delta)\big|_{\delta=0}$ with $\ln F_M(k, k') = -\frac{d}{4}\ln\det P_{\mathrm{mix}}(k, k') + \frac{d}{8}\ln\det P(k) + \frac{d}{8}\ln\det P(k')$.
+
+**Validated by** `test/observables/operator_itcf_and_fidelity.jl`: contract and validation checks, exact sum invariant $\sum_j O_j \tau = \partial_\theta S$ across all actions/interactions/ensembles, zero-allocation `observe!`, pooling and state I/O round-trip, executor equivalence (`SerialEx`, `ThreadedEx`, `KernelEx(HostLoop())`), and exact finite-$M$ statistical agreement for 1D harmonic oscillator `OperatorITCF(x)` and `frequency_moments`, `Primitive` (even and odd $M$), `TakahashiImada`, and `Chin` ($M = 4L$ and $M = 4L + 2$) `FidelitySusceptibility` and `OperatorITCF(Parameter.Potential)`, interacting 2-boson `HarmonicInteraction` fidelity susceptibility and cross-susceptibility, grand-canonical chemical-potential fidelity susceptibility, and 1D `LiebLinigerInteraction` exact-propagator fidelity susceptibility.
+
 ## 53. Covariance-aware analytic continuation (`MaxEnt`, `analytic_continue`)
 
 ### 53.1 Bosonic kernels and detailed balance

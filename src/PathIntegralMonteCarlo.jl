@@ -36,7 +36,7 @@ export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, a
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
 export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction
 export ParticleNumber, Compressibility, CanonicalFreeEnergy, CanonicalProjection, free_energy, Pressure, SpecificHeat, luttinger_parameter
-export Parameter, FreeEnergyDerivative, ParameterDerivative
+export Parameter, FreeEnergyDerivative, ParameterDerivative, ParameterOperator, OperatorITCF, FidelitySusceptibility, frequency_moments
 export StructureFactor, GreensFunction, DensityITCF, MomentumShells, MomentumGrid, OneBodyDensityMatrix, CondensateFraction, RegionDensityMatrix, Cells, Shell, OscillatorBasis, natural_orbital, occupations, coherence
 export estimate, distribution, sample_count, covariance
 export Replicas, SerialEx, ThreadedEx, DistributedEx, MPIEx, KernelEx, CheckerboardEx, replica_error, carlo_mc
@@ -87,6 +87,7 @@ include("event_chain.jl")
 include("observables.jl")
 include("analytic_continuation.jl")
 include("derivatives.jl")
+include("correlators.jl")
 include("log_weight.jl")
 include("run.jl")
 include("replicas.jl")

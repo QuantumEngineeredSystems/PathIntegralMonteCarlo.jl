@@ -161,6 +161,13 @@ const OBSERVABLES = (
     (name = "ParameterDerivative (chemical potential)", make = (s, m, c) -> ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.ChemicalPotential)),
     (name = "ParameterDerivative (virial)", make = (s, m, c) -> ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Potential)),
     (name = "ParameterDerivative (centroid virial)", make = (s, m, c) -> ParameterDerivative(s, CentroidVirialEnergy(s); parameter = Parameter.Interaction)),
+    (name = "OperatorITCF (potential)", make = (s, m, c) -> OperatorITCF(s, ParameterOperator(Parameter.Potential))),
+    (name = "OperatorITCF (interaction)", make = (s, m, c) -> OperatorITCF(s, ParameterOperator(Parameter.Interaction))),
+    (name = "OperatorITCF (cross)", make = (s, m, c) -> OperatorITCF(s, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential))),
+    (name = "FidelitySusceptibility (interaction)", make = (s, m, c) -> FidelitySusceptibility(s; parameter = Parameter.Interaction)),
+    (name = "FidelitySusceptibility (interaction term)", make = (s, m, c) -> FidelitySusceptibility(s; parameter = Parameter.InteractionTerm(1)), interactions = startswith("InteractionSum")),
+    (name = "FidelitySusceptibility (potential)", make = (s, m, c) -> FidelitySusceptibility(s; parameter = Parameter.Potential)),
+    (name = "FidelitySusceptibility (chemical potential)", make = (s, m, c) -> FidelitySusceptibility(s; parameter = Parameter.ChemicalPotential)),
 )
 
 # The moves of a cell: the move under test, with OpenClose where the ensemble needs it to reach the sector
@@ -252,10 +259,10 @@ const DECLARED_OBSERVABLES = (
     # the ensemble and the external potential decide first
     (cell = (("Pressure", "SpecificHeat"), "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
     (cell = (("Compressibility", "CanonicalFreeEnergy", "CanonicalProjection (energy)", "CanonicalProjection (cycles)"), "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility, N-resolved free energies and canonical projection require particle-number fluctuations")),
-    (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
-    (cell = (("FreeEnergyDerivative (interaction)", "FreeEnergyDerivative (interaction term)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
+    (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)", "FidelitySusceptibility (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
+    (cell = (("FreeEnergyDerivative (interaction)", "FreeEnergyDerivative (interaction term)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)", "OperatorITCF (interaction)", "OperatorITCF (cross)", "FidelitySusceptibility (interaction)", "FidelitySusceptibility (interaction term)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
     (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
-    (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
+    (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)", "OperatorITCF (potential)", "OperatorITCF (cross)", "FidelitySusceptibility (potential)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
     (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
