@@ -4848,6 +4848,29 @@ In `Canonical` ($N$ fixed) this equals $\frac{1}{N M \cdot \mathrm{mult}_i} \sum
 2. **Zero-momentum mode:** Since $\rho_j(\mathbf{0}) = N$, $F(\mathbf{0}, k\tau) = \langle N^2 \rangle / \langle N \rangle$ independently of $k$ (equal to $N$ in `Canonical`).
 3. **$f$-sum rule:** Differentiating $F(\mathbf{q}, t)$ at $t = 0^+$ yields $-\partial_t F(\mathbf{q}, t)\big|_{t=0^+} = \frac{1}{2\langle N \rangle} \langle [\hat{\rho}_{\mathbf{q}}, [\hat{H}, \hat{\rho}_{-\mathbf{q}}]] \rangle = \lambda q^2$ for any velocity-independent potential. By convexity of $F(\mathbf{q}, t)$, the discrete-time finite-difference slope satisfies $-\frac{F(\mathbf{q}, \tau) - F(\mathbf{q}, 0)}{\tau} \le \lambda q^2$, approaching $\lambda q^2$ as $\tau \to 0$.
 
+### Chin action: operator similarity shift at all lags
+
+Under the `Chin(; α)` factorisation (§23), one full fourth-order step of duration $\varepsilon = 2\tau$ is
+$$G(\varepsilon) = e^{-\varepsilon P} e^{-\varepsilon T/2} e^{-\varepsilon R} e^{-\varepsilon T/2} e^{-\varepsilon P} = e^{-2\tau \hat H} + O(\tau^5),$$
+with $P = \frac{1}{6} V + \varepsilon^2 g_1 C_2$, $R = \frac{2}{3} V + \varepsilon^2 g_2 C_2$, $g_1 = \alpha / 144$, $g_2 = (1 - \alpha) / 72$, and $C_2 = [V, [T, V]] = 2\lambda \sum_p |\mathbf F_p|^2$. Gluing $M/2$ steps on a closed ring puts the odd slices $j = 1, 3, \dots, M - 1$ at the boundaries between full steps (where adjacent $e^{-\varepsilon P}$ factors merge into $e^{-2\varepsilon P} = e^{-\tau U_{\mathrm{odd}}}$) and the even slices $j = 2, 4, \dots, M$ at the step midpoints ($e^{-\varepsilon R} = e^{-\tau U_{\mathrm{even}}}$).
+
+The single-time estimator `observed_slice` (§23) differentiates $\ln Z$ with respect to a source added to $V$, giving shifts $(2 d_j / c_j)\tau^2\lambda\mathbf F$ that depend on $\alpha$ and rely on the weights $c_j$ cancelling odd and even errors under the trace; at odd lags, where every pair joins one odd slice and one even slice, that cancellation fails and leaves an $O(\tau^2)$ error proportional to $\alpha$ (ADR 0133).
+
+For two-time correlators, every slice is instead brought to $O(\tau^4)$ individually by the operator similarity transform of the half step:
+
+1. **Odd slices ($j$ odd):** $P$ is a function of positions alone, so it commutes with any diagonal operator $A(\mathbf R)$. Hence $e^{-\varepsilon P} A(\mathbf R) e^{-\varepsilon P} = A(\mathbf R) e^{-2\varepsilon P}$, and inserting the **unshifted** operator $A(\mathbf R_j)$ sits directly between fourth-order propagators $G(\varepsilon) = e^{-2\tau\hat H} + O(\tau^5)$, with error $O(\tau^4)$ for every $\alpha \in [0, 1]$.
+2. **Even slices ($j$ even):** Split the full step at its midpoint as $G(\varepsilon) = G_{\mathrm{left}} G_{\mathrm{right}}$ with $G_{\mathrm{right}} = e^{-\varepsilon R/2} e^{-\varepsilon T/2} e^{-\varepsilon P}$ and $G_{\mathrm{left}} = G_{\mathrm{right}}^\dagger$. Write $G_{\mathrm{right}} = e^{K} e^{-\tau \hat H}$ and $G_{\mathrm{left}} = e^{-\tau \hat H} e^{K^\dagger}$. Expanding by Baker-Campbell-Hausdorff with $-\varepsilon R/2 = -\frac{2}{3}\tau V + O(\tau^3)$ and $-\varepsilon P = -\frac{1}{3}\tau V + O(\tau^3)$ gives
+   $$K = K_2 + K_3 + O(\tau^4), \qquad K_2 = \frac{\tau^2}{6}[V, T].$$
+   Since $T$ and $V$ are real symmetric, $K_2$ is anti-Hermitian ($K_2^\dagger = -K_2$), whereas every order-$\tau^3$ nested commutator and force term in $K_3$ is Hermitian ($K_3^\dagger = +K_3$). Because $G_{\mathrm{left}} G_{\mathrm{right}} = e^{-\tau\hat H} e^{K^\dagger} e^K e^{-\tau\hat H} = e^{-2\tau\hat H + O(\tau^5)}$, we have $K^\dagger + K = 2 K_3 + O(\tau^4) = O(\tau^5)$, so $K_3 \equiv 0$ identically for every $\alpha \in [0, 1]$. Therefore $G_{\mathrm{left}} \tilde A \, G_{\mathrm{right}} = e^{-\tau\hat H} A \, e^{-\tau\hat H} + O(\tau^4)$ when
+   $$\tilde A = e^K A e^{-K} = A + [K_2, A] + O(\tau^4) = A + \frac{\tau^2}{6}[[V, T], A] + O(\tau^4).$$
+   With $T = -\lambda \sum_p \nabla_p^2$ and total force $\mathbf F_p = \nabla_p V_{\mathrm{tot}}$, applying $[[V_{\mathrm{tot}}, T], A]$ to a test function cancels the $\nabla_p^2 V_{\mathrm{tot}}$ and $\nabla_p^2 A$ terms identically, leaving the pure multiplication operator
+   $$[[V_{\mathrm{tot}}, T], A] = 2\lambda \sum_{p=1}^N \mathbf F_p \cdot \nabla_p A.$$
+   Thus, for any smooth position observable $A$ (in particular $\hat\rho_{\mathbf q} = \sum_p e^{-i\mathbf q \cdot \mathbf r_p}$),
+   $$\tilde A(\mathbf R) = A(\mathbf R) + \frac{\tau^2\lambda}{3} \sum_{p=1}^N \mathbf F_p \cdot \nabla_p A(\mathbf R) + O(\tau^4) = A\!\left(\mathbf R + \frac{\tau^2\lambda}{3}\mathbf F\right) + O(\tau^4).$$
+   With an exact pair propagator $U_{\mathrm{pair}}$, $[V, U_{\mathrm{pair}}] = 0$, so $[V, T + U_{\mathrm{pair}}] = [V, T]$ and $\mathbf F_p = \nabla V(\mathbf r_p)$.
+
+Reading odd slices unshifted and even slices at $\tilde{\mathbf r}_{p, j} = \mathbf r_{p, j} + \frac{\tau^2\lambda}{3}\mathbf F_{p, j}$ (wrapped into the box), with uniform slice weights in $A_k(\mathbf q) = \sum_{j=1}^M \operatorname{Re}[\rho_j(\mathbf q)\rho^*_{j+k}(\mathbf q)]$, preserves sample-by-sample $A_{M-k}(\mathbf q) = A_k(\mathbf q)$ symmetry and gives $O(\tau^4)$ accuracy at every lag $k = 0, 1, \dots, \lfloor M/2 \rfloor$ (both even and odd) for every $\alpha \in [0, 1]$ (ADR 0155). At $\alpha = 0$ the shifts $(0, \frac{1}{3}\tau^2\lambda\mathbf F)$ coincide with `observed_slice`.
+
 ### Exact finite-$M$ analytical references on a $d$-torus
 
 Because the free-particle torus propagator $\rho_0(\mathbf{r}, \mathbf{r}'; \tau)$ is exact for any finite Trotter step $\tau = \beta/M$, the discrete-time path integral reproduces the exact continuum ITCF for non-interacting particles at every $M$.

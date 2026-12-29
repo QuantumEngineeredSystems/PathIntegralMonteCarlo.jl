@@ -180,7 +180,7 @@ end
 function chin_trap_N2_M8(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, L = 16.0, action = Chin(; α = 0.3), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
-    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), SpecificHeat(s))
+    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), SpecificHeat(s), DensityITCF(s; nmax = 1))
 end
 
 # The Chin action with a pair propagator: only the external potential is corrected.
@@ -208,7 +208,7 @@ function chin_grand_canonical_pair_N2_M8(; seed::Integer = 1234)
     moves = (Displace(1.0), Reshape(4), OpenClose(5; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
             ThermodynamicEnergy(s), Density(s; nbins = 16), ParticleNumber(s), Compressibility(s), PairDistance(s; rmax = 4.0), PermutationCycles(s),
-            GreensFunction(s, moves), OneBodyDensityMatrix(s, moves; nbins = 16), StructureFactor(s),
+            GreensFunction(s, moves), DensityITCF(s; nmax = 1), OneBodyDensityMatrix(s, moves; nbins = 16), StructureFactor(s),
         )
 end
 
