@@ -1773,7 +1773,7 @@ end
 # Workgroup-per-chain PairCorrelation g(r) observable kernel: accumulates exact integer bin counts
 # per lane in bank-conflict-free `@localmem Int32 (W, B)` tiles (16 KB total, single pass for
 # `nbins <= B`, e.g. `B = 128` at `W = 32`), then reduces disjoint bins across lanes with zero
-# atomics and zero race conditions. Uses `CellList` when `pair_correlation_uses_cells(o, s)` holds.
+# atomics and zero race conditions. Uses `CellList` when `pair_histogram_uses_cells(o.rmax, s)` holds.
 # Under `Chin`, `slice_position_weight(s, j)` depends only on `isodd(j)`, so odd and even slices
 # are accumulated in two parity passes and flushed once per parity.
 @kernel function observe_pair_correlation_workgroup_kernel!(b, observable, ::Val{W}, ::Val{B}) where {W, B}
@@ -1793,7 +1793,7 @@ end
     L = s.L
     invL = inv(L)
     twoV = 2.0 * L^dim
-    use_cells = active && PathIntegralMonteCarlo.pair_correlation_uses_cells(o, s)
+    use_cells = active && PathIntegralMonteCarlo.pair_histogram_uses_cells(o.rmax, s)
 
     bin_lo = 1
     while bin_lo <= nbins
