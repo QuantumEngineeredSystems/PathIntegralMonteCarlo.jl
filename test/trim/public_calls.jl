@@ -80,6 +80,13 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
         hasmethod(natural_orbital, Tuple{typeof(o)}) && read_out(natural_orbital, o)
         hasmethod(occupations, Tuple{typeof(o)}) && read_out(occupations, o)
         hasmethod(coherence, Tuple{typeof(o), Int, Int}) && read_out(o -> coherence(o, 1, 2), o)
+        if o isa CanonicalFreeEnergy
+            read_out(free_energy, o)
+            read_out(x -> free_energy(x, 1; reference = 0), o)
+            read_out(chemical_potential, o)
+            read_out(x -> chemical_potential(x, 1), o)
+        end
+        o isa CanonicalProjection && read_out(x -> estimate(x, 1), o)
     end
     # a function of two observables: it refuses a fixed particle number or a dimension above one
     for n in filter(o -> o isa ParticleNumber, observables), w in filter(o -> o isa WindingNumber, observables)
@@ -569,7 +576,9 @@ cover_builders(moves) = (
 )
 plain_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
-    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, Pressure, SpecificHeat, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
+    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, CanonicalFreeEnergy,
+    s -> CanonicalProjection(s, ThermodynamicEnergy(s)), s -> CanonicalProjection(s, PermutationCycles(s)), s -> CanonicalProjection(s, CentroidVirialEnergy(s)),
+    Pressure, SpecificHeat, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
     s -> OneBodyDensityMatrix(s, moves), s -> RegionDensityMatrix(s, moves),
 )
 keyword_builders(moves) = (
@@ -723,6 +732,14 @@ end
 if in_shard(16)
     let held = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 5),
             beads = zeros(2, 8, 2), column = zeros(2, 9), g = zeros(2), H = zeros(2, 2)
+        for obs in (ThermodynamicEnergy(held), VirialEnergy(held), CentroidVirialEnergy(held), ParticleNumber(held), PairDistance(held), PermutationCycles(held), WindingNumber(held), RotationalSuperfluidFraction(held), FreeEnergyDerivative(held; parameter = Parameter.Potential))
+            PathIntegralMonteCarlo.has_observable_sample(obs) && PathIntegralMonteCarlo.observable_sample(obs, held)
+        end
+        let free_held = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 5)
+            for obs in (WindingSuperfluidFraction(free_held), WindingSuperfluidFraction(free_held, Cells(4)))
+                PathIntegralMonteCarlo.has_observable_sample(obs) && PathIntegralMonteCarlo.observable_sample(obs, free_held)
+            end
+        end
         for V in (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(1)), StandingWaves(4.0, [0.0, π / 2]))
             potential(V, view(positions(held), :, 1, 1))
             for bead in (view(beads, :, 1, 1), view(column, :, 1))

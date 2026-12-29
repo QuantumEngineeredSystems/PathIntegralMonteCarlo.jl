@@ -311,6 +311,8 @@ kernel_observable(::WindingSuperfluidFraction) = true
 kernel_observable(::RotationalSuperfluidFraction) = true
 kernel_observable(::ParticleNumber) = true
 kernel_observable(::Compressibility) = true
+kernel_observable(::CanonicalFreeEnergy) = true
+kernel_observable(o::CanonicalProjection) = kernel_observable(o.observable)
 kernel_observable(::CondensateFraction) = true
 kernel_observable(::OneBodyDensityMatrix) = true
 kernel_observable(::GreensFunction) = true
@@ -361,6 +363,10 @@ same_batched_observable(a::RotationalSuperfluidFraction, b::RotationalSuperfluid
 same_batched_observable(a::ParticleNumber, b::ParticleNumber) =
     npoints(a.profile) == npoints(b.profile)
 same_batched_observable(::Compressibility, ::Compressibility) = true
+same_batched_observable(a::CanonicalFreeEnergy, b::CanonicalFreeEnergy) =
+    npoints(a.profile) == npoints(b.profile)
+same_batched_observable(a::CanonicalProjection, b::CanonicalProjection) =
+    same_batched_observable(a.observable, b.observable) && npoints(a.profile) == npoints(b.profile)
 same_batched_observable(::CondensateFraction, ::CondensateFraction) = true
 same_batched_observable(a::OneBodyDensityMatrix, b::OneBodyDensityMatrix) =
     a.cell == b.cell && a.rmax == b.rmax &&
@@ -868,20 +874,32 @@ batched(o::ParticleNumber, layout::ChainLayout, R::Int) = ParticleNumber(batched
 batched(o::Compressibility, layout::ChainLayout, R::Int) = Compressibility(o.βV, batched(o.moments, layout, R))
 @inline chain_observable(o::Compressibility, layout::ChainLayout, c::Int) = Compressibility(o.βV, chain_view(o.moments, layout, c))
 
+batched(o::CanonicalFreeEnergy, layout::ChainLayout, R::Int) = CanonicalFreeEnergy(o.β, o.μ, batched(o.profile, layout, R))
+@inline chain_observable(o::CanonicalFreeEnergy, layout::ChainLayout, c::Int) = CanonicalFreeEnergy(o.β, o.μ, chain_view(o.profile, layout, c))
+
 batched(o::FreeEnergyDerivative, layout::ChainLayout, R::Int) = FreeEnergyDerivative(o.parameter, batched(o.acc, layout, R))
 @inline chain_observable(o::FreeEnergyDerivative, layout::ChainLayout, c::Int) = FreeEnergyDerivative(o.parameter, chain_view(o.acc, layout, c))
 
 batched(o, layout::ChainLayout, R::Int, ::Tuple) = batched(o, layout, R)
 
-batched_derivative_observable(o, ::ChainLayout, ::Int, ::Tuple) = o
-batched_derivative_observable(o::CentroidVirialEnergy, layout::ChainLayout, R::Int, moves::Tuple) = batched(o, layout, R, moves)
-@inline chain_derivative_observable(o, ::ChainLayout, ::Int) = o
-@inline chain_derivative_observable(o::CentroidVirialEnergy, layout::ChainLayout, c::Int) = chain_observable(o, layout, c)
+# Batch stateless wrapped observables with R = 1 so histogram-bearing built-ins replace
+# ProjectionStore (Vector{Vector{Float64}}) with flat tuple-stored arrays that Adapt maps to
+# GPU-isbits device types; CentroidVirialEnergy needs per-chain scratch storage (R chains).
+batched_wrapped_observable(o, layout::ChainLayout, ::Int, moves::Tuple) = batched(o, layout, 1, moves)
+batched_wrapped_observable(o::CentroidVirialEnergy, layout::ChainLayout, R::Int, moves::Tuple) = batched(o, layout, R, moves)
+@inline chain_wrapped_observable(o, layout::ChainLayout, ::Int) = chain_observable(o, layout, 1)
+@inline chain_wrapped_observable(o::CentroidVirialEnergy, layout::ChainLayout, c::Int) = chain_observable(o, layout, c)
+
+batched(o::CanonicalProjection, layout::ChainLayout, R::Int) = batched(o, layout, R, ())
+batched(o::CanonicalProjection, layout::ChainLayout, R::Int, moves::Tuple) =
+    CanonicalProjection(batched(o.profile, layout, R), batched_wrapped_observable(o.observable, layout, R, moves))
+@inline chain_observable(o::CanonicalProjection, layout::ChainLayout, c::Int) =
+    CanonicalProjection(chain_view(o.profile, layout, c), chain_wrapped_observable(o.observable, layout, c))
 
 batched(o::ParameterDerivative, layout::ChainLayout, R::Int, moves::Tuple) =
-    ParameterDerivative(o.parameter, batched_derivative_observable(o.observable, layout, R, moves), batched(o.moments, layout, R))
+    ParameterDerivative(o.parameter, batched_wrapped_observable(o.observable, layout, R, moves), batched(o.moments, layout, R))
 @inline chain_observable(o::ParameterDerivative, layout::ChainLayout, c::Int) =
-    ParameterDerivative(o.parameter, chain_derivative_observable(o.observable, layout, c), chain_view(o.moments, layout, c))
+    ParameterDerivative(o.parameter, chain_wrapped_observable(o.observable, layout, c), chain_view(o.moments, layout, c))
 
 function batched(c::EndCandidates, layout::ChainLayout, R::Int)
     return EndCandidates(

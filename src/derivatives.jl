@@ -421,6 +421,10 @@ estimate(d::FreeEnergyDerivative) = estimate(d.acc)
 sample_count(d::FreeEnergyDerivative) = length(d.acc)
 replica_error(d::FreeEnergyDerivative) = replica_error(d.acc)
 
+has_observable_sample(::FreeEnergyDerivative) = true
+observable_sample(d::FreeEnergyDerivative, s::System) = (action_parameter_derivative(s, d.parameter) / s.β, 1.0)
+same_observable_kind(a::FreeEnergyDerivative, b::FreeEnergyDerivative) = a.parameter == b.parameter
+
 # ---------------------------------------------------------------------------------------------
 # ParameterDerivative
 
@@ -454,14 +458,6 @@ has_observable_derivative(::PermutationCycles) = true
 has_observable_derivative(::WindingNumber) = true
 has_observable_derivative(::WindingSuperfluidFraction) = true
 has_observable_derivative(::RotationalSuperfluidFraction) = true
-
-# Only CentroidVirialEnergy mutates its scratch buffers inside `observable_sample_and_derivative`;
-# all other built-ins read `s` alone and never mutate the observable passed to ParameterDerivative.
-own_derivative_observable(obs, ::SystemFacts) = obs
-own_derivative_observable(e::CentroidVirialEnergy, f::SystemFacts) = CentroidVirialEnergy(f; window = e.window)
-
-same_observable_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
-same_observable_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
 
 function check_observable_derivative_support(::ThermodynamicEnergy, f::SystemFacts, parameter::Parameter.T)
     if is_interaction(parameter) && !selected(f.pair_action_mixed_derivative, parameter.term)
@@ -887,8 +883,9 @@ function interaction_centroid_virial_energy_derivative(delta::AbstractArray{Floa
     return total / M
 end
 
-function observable_sample_and_derivative(::ParticleNumber, s::System, ::Parameter.T)
-    return (Float64(nparticles(s)), 1.0, 0.0, 0.0)
+function observable_sample_and_derivative(o::ParticleNumber, s::System, ::Parameter.T)
+    a, b = observable_sample(o, s)
+    return (a, b, 0.0, 0.0)
 end
 
 # PairDistance numerator Σ_j c_j Σ_{p<q} |x̃_{p,j} - x̃_{q,j}|² and its exact explicit derivative
@@ -978,26 +975,19 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
     return (total, denom, dtotal, 0.0)
 end
 
-function observable_sample_and_derivative(::PermutationCycles, s::System, ::Parameter.T)
-    n = nparticles(s)
-    exchanged = 0
-    @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity under the System shape invariant
-        exchanged += ifelse(s.next[p] != p, 1, 0)
-    end
-    return (Float64(exchanged), Float64(n), 0.0, 0.0)
+function observable_sample_and_derivative(o::PermutationCycles, s::System, ::Parameter.T)
+    a, b = observable_sample(o, s)
+    return (a, b, 0.0, 0.0)
 end
 
-function observable_sample_and_derivative(::WindingNumber, s::System, ::Parameter.T)
-    total = s.work.gradient
-    reach = winding_sum!(total, s)
-    return (mean_square_winding(GlobalWinding(), total, s, reach), 1.0, 0.0, 0.0)
+function observable_sample_and_derivative(o::WindingNumber, s::System, ::Parameter.T)
+    a, b = observable_sample(o, s)
+    return (a, b, 0.0, 0.0)
 end
 
-function observable_sample_and_derivative(::WindingSuperfluidFraction, s::System, ::Parameter.T)
-    total = s.work.gradient
-    reach = winding_sum!(total, s)
-    square = mean_square_winding(GlobalWinding(), total, s, reach)
-    return (box_side(s.cell)^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s), 0.0, 0.0)
+function observable_sample_and_derivative(o::WindingSuperfluidFraction, s::System, ::Parameter.T)
+    a, b = observable_sample(o, s)
+    return (a, b, 0.0, 0.0)
 end
 
 # Under Chin the area estimator reads the shifted beads x̃_{p,j} = x_{p,j} + s_j F_{p,j}, s_j = (2 d_j / c_j) τ²λ, in the
@@ -1074,7 +1064,7 @@ end
 ParameterDerivative(s::System, observable; kwargs...) = ParameterDerivative(SystemFacts(s), observable; kwargs...)
 @noinline function ParameterDerivative(f::SystemFacts, observable; parameter::Parameter.T = Parameter.Interaction)
     check_observable(observable, f)
-    d = ParameterDerivative(parameter, own_derivative_observable(observable, f), HistogramAccumulator(4))
+    d = ParameterDerivative(parameter, own_wrapped_observable(observable, f), HistogramAccumulator(4))
     check_observable(d, f)
     return d
 end

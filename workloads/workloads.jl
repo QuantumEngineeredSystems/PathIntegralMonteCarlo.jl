@@ -259,7 +259,9 @@ function grand_canonical_N2_M10(; seed::Integer = 1234)
     )
     moves = (Displace(1.0), Reshape(4), OpenClose(5; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
-            ThermodynamicEnergy(s), Density(s; nbins = 16), ParticleNumber(s), Compressibility(s), RotationalSuperfluidFraction(s; rmax = 4.0),
+            ThermodynamicEnergy(s), Density(s; nbins = 16), ParticleNumber(s), Compressibility(s), CanonicalFreeEnergy(s),
+            CanonicalProjection(s, ThermodynamicEnergy(s)), CanonicalProjection(s, CentroidVirialEnergy(s)),
+            RotationalSuperfluidFraction(s; rmax = 4.0),
             PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves), DensityITCF(s; nmax = 1), OneBodyDensityMatrix(s, moves; nbins = 16),
             RegionDensityMatrix(s, moves, Cells(8)),
             FreeEnergyDerivative(s; parameter = Parameter.ChemicalPotential),
@@ -292,7 +294,7 @@ function grand_canonical_lattice_N2_M8(; seed::Integer = 1234)
     s = System(V; N = 2, M = 8, β = 2.0, cell = Box(Periodic(4.0); dim = 2), seed, ensemble = GrandCanonical(0.75; capacity = 8))
     moves = (Displace(0.5), Reshape(4), OpenClose(7; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
-            ThermodynamicEnergy(s), ParticleNumber(s), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
+            ThermodynamicEnergy(s), ParticleNumber(s), CanonicalProjection(s, PermutationCycles(s)), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
             WindingSuperfluidFraction(s, Cells(16)),
         )
 end

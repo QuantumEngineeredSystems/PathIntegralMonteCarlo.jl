@@ -139,6 +139,10 @@ const OBSERVABLES = (
     (name = "RotationalSuperfluidFraction", make = (s, m, c) -> RotationalSuperfluidFraction(s; rmax = 2.0)),
     (name = "ParticleNumber", make = (s, m, c) -> ParticleNumber(s)),
     (name = "Compressibility", make = (s, m, c) -> Compressibility(s)),
+    (name = "CanonicalFreeEnergy", make = (s, m, c) -> CanonicalFreeEnergy(s)),
+    (name = "CanonicalProjection (energy)", make = (s, m, c) -> CanonicalProjection(s, ThermodynamicEnergy(s))),
+    (name = "CanonicalProjection (cycles)", make = (s, m, c) -> CanonicalProjection(s, per_particle(PermutationCycles, s, c))),
+    (name = "CanonicalProjection (centroid virial)", make = (s, m, c) -> CanonicalProjection(s, CentroidVirialEnergy(s))),
     (name = "GreensFunction (shells)", make = (s, m, c) -> GreensFunction(s, m, MomentumShells(); nmax = 1)),
     (name = "GreensFunction (grid)", make = (s, m, c) -> GreensFunction(s, m, MomentumGrid(); nmax = 1)),
     (name = "OneBodyDensityMatrix", make = (s, m, c) -> OneBodyDensityMatrix(s, m; nbins = 8, rmax = 2.0)),
@@ -239,7 +243,7 @@ const DECLARED_MOVES = (
 
 # The cells of an observable: (observable, interaction, potential, action, ensemble).
 const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
-const CENTROIDS = ("CentroidVirialEnergy", "ParameterDerivative (centroid virial)")
+const CENTROIDS = ("CentroidVirialEnergy", "ParameterDerivative (centroid virial)", "CanonicalProjection (centroid virial)")
 const EXACT_PROPAGATORS = ("ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
 const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
@@ -247,7 +251,7 @@ const NOT_TRAP = !=("HarmonicTrap")
 const DECLARED_OBSERVABLES = (
     # the ensemble and the external potential decide first
     (cell = (("Pressure", "SpecificHeat"), "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
-    (cell = ("Compressibility", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility is the fluctuation of N")),
+    (cell = (("Compressibility", "CanonicalFreeEnergy", "CanonicalProjection (energy)", "CanonicalProjection (cycles)"), "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility, N-resolved free energies and canonical projection require particle-number fluctuations")),
     (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
     (cell = (("FreeEnergyDerivative (interaction)", "FreeEnergyDerivative (interaction term)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
     (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
@@ -262,6 +266,7 @@ const DECLARED_OBSERVABLES = (
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "Canonical"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ((VIRIALS..., CENTROIDS..., "Pressure"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
+    (cell = ("CanonicalProjection (centroid virial)", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("canonical projection conditions a grand-canonical sample on N")),
 )
 
 # An anisotropic interaction of the user's own, which declares its bead terms: the check of the bead terms
@@ -997,7 +1002,8 @@ const SAMPLES_PER_CELL = 8
 const CHAINS_PER_CELL = 2
 # the observables that only the grand canonical system of the axis accepts
 const GRAND_CANONICAL_ESTIMATORS = (
-    "Compressibility", "GreensFunction (shells)", "GreensFunction (grid)", "OneBodyDensityMatrix", "CondensateFraction",
+    "Compressibility", "CanonicalFreeEnergy", "CanonicalProjection (energy)", "CanonicalProjection (cycles)", "CanonicalProjection (centroid virial)",
+    "GreensFunction (shells)", "GreensFunction (grid)", "OneBodyDensityMatrix", "CondensateFraction",
     "RegionDensityMatrix (cells)", "RegionDensityMatrix (shells)", "FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)",
 )
 

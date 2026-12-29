@@ -2469,6 +2469,454 @@ end
 estimate(k::Compressibility) = delta_method(compressibility_terms(k), k.moments)
 replica_error(k::Compressibility) = delta_replica_error(compressibility_terms(k), k.moments)
 
+# ---------------------------------------------------------------------------------------------
+# N-resolved canonical free energies and canonical projection of closed-sector observables
+# (docs/derivations.md §45, ADR 0168).
+
+"""
+    has_observable_sample(obs) -> Bool
+
+Whether closed-sector scalar observable `obs` implements
+[`observable_sample`](@ref PathIntegralMonteCarlo.observable_sample) for use with
+[`CanonicalProjection`](@ref). Default `false`.
+"""
+has_observable_sample(::Any) = false
+has_observable_sample(::ThermodynamicEnergy) = true
+has_observable_sample(::VirialEnergy) = true
+has_observable_sample(::CentroidVirialEnergy) = true
+has_observable_sample(::ParticleNumber) = true
+has_observable_sample(::PairDistance) = true
+has_observable_sample(::PermutationCycles) = true
+has_observable_sample(::WindingNumber) = true
+has_observable_sample(::WindingSuperfluidFraction) = true
+has_observable_sample(::RotationalSuperfluidFraction) = true
+
+"""
+    observable_sample(obs, s::System) -> Tuple{Float64, Float64}
+
+Configuration sample `(A, B)` of a closed-sector scalar observable `obs` whose expectation
+value is `⟨A⟩ / ⟨B⟩` (with `B = 1.0` for a direct average). Used by
+[`CanonicalProjection`](@ref) to accumulate conditional expectations `⟨O⟩_N = ⟨A ⋅ 1_{N_cur = N}⟩ / ⟨B ⋅ 1_{N_cur = N}⟩`
+from a [`GrandCanonical`](@ref) chain. User-defined closed-sector scalar observables can
+extend [`has_observable_sample`](@ref PathIntegralMonteCarlo.has_observable_sample) and this
+function.
+"""
+function observable_sample end
+
+observable_sample(::ThermodynamicEnergy, s::System) = (thermodynamic_energy(s), 1.0)
+observable_sample(::VirialEnergy, s::System) = (virial_energy(s), 1.0)
+observable_sample(e::CentroidVirialEnergy, s::System) = (centroid_virial_energy(e, s), 1.0)
+observable_sample(::ParticleNumber, s::System) = (Float64(nparticles(s)), 1.0)
+
+function observable_sample(::PairDistance, s::System)
+    n, M = nparticles(s), s.M
+    denom = Float64(M * n * (n - 1) ÷ 2)
+    n >= 2 || return (0.0, denom)
+    total = 0.0
+    for j in 1:M
+        x = observed_slice(s, j)
+        w = slice_position_weight(s, j)
+        total += w * sum_pair_squared_distances!(s.work.pair_rr, x, n, s.cell)
+    end
+    return (total, denom)
+end
+
+function observable_sample(::PermutationCycles, s::System)
+    n = nparticles(s)
+    exchanged = 0
+    @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity under the System shape invariant
+        exchanged += ifelse(s.next[p] != p, 1, 0)
+    end
+    return (Float64(exchanged), Float64(n))
+end
+
+function observable_sample(::WindingNumber, s::System)
+    total = s.work.gradient
+    reach = winding_sum!(total, s)
+    return (mean_square_winding(GlobalWinding(), total, s, reach), 1.0)
+end
+
+function observable_sample(::WindingSuperfluidFraction, s::System)
+    total = s.work.gradient
+    reach = winding_sum!(total, s)
+    square = mean_square_winding(GlobalWinding(), total, s, reach)
+    return (box_side(s.cell)^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s))
+end
+
+function observable_sample(::RotationalSuperfluidFraction, s::System)
+    num, den, _ = rotational_superfluid_sample(s)
+    return (num, den)
+end
+
+# Only CentroidVirialEnergy mutates its scratch buffers during evaluation; all other built-ins
+# read `s` alone and never mutate the wrapped observable held by ParameterDerivative or
+# CanonicalProjection.
+own_wrapped_observable(obs, ::SystemFacts) = obs
+own_wrapped_observable(e::CentroidVirialEnergy, f::SystemFacts) = CentroidVirialEnergy(f; window = e.window)
+
+same_observable_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
+same_observable_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
+
+"""
+    CanonicalFreeEnergy(s)
+
+N-resolved canonical free energies and addition chemical potentials from the grand-canonical
+particle-number distribution `P_μ(N) = Z_N exp(β μ N) / Ξ(μ)` (docs/derivations.md §45).
+Throws an `ArgumentError` in the [`Canonical`](@ref) ensemble, where `N` does not fluctuate.
+
+Samples are accumulated in a block-binned [`HistogramAccumulator`](@ref PathIntegralMonteCarlo.HistogramAccumulator)
+over `N = 0..capacity` so that autocorrelation, bin-to-bin covariance and `O(1/k)` logarithmic
+bias are handled jointly by delete-one-block jackknife:
+
+- [`distribution`](@ref)`(o)` returns `P_μ(N)` over `0..capacity` with block errors.
+- [`free_energy`](@ref)`(o; reference = 0)` and `free_energy(o, N; reference = 0)` return
+  `F(N) - F(reference) = μ (N - reference) - (1 / β) ln(P_μ(N) / P_μ(reference))` (equal to
+  the exact canonical free energy `F(N) = -(1 / β) ln Z_N` when `reference = 0`, since `Z_0 = 1`).
+- [`chemical_potential`](@ref)`(o)` and `chemical_potential(o, N)` return the addition chemical
+  potential `μ(N) = F(N) - F(N - 1) = μ - (1 / β) ln(P_μ(N) / P_μ(N - 1))`.
+- [`covariance`](@ref)`(o; points)` returns the autocorrelation-corrected block covariance
+  matrix of `P_μ(N)`.
+
+Records the temperature `β` and chemical potential `μ` of `s` at construction and verifies both
+when [`measure!`](@ref) starts or when two instances are combined with [`pool!`](@ref PathIntegralMonteCarlo.pool!).
+If [`tune_chemical_potential!`](@ref) changes `μ`, build `CanonicalFreeEnergy(s)` afterwards.
+"""
+struct CanonicalFreeEnergy{H <: HistogramAccumulator}
+    β::Float64
+    μ::Float64
+    profile::H
+end
+
+CanonicalFreeEnergy(s::System) = CanonicalFreeEnergy(SystemFacts(s))
+@noinline function CanonicalFreeEnergy(f::SystemFacts)
+    f.canonical && throw(ArgumentError("CanonicalFreeEnergy needs the grand-canonical ensemble, where N fluctuates"))
+    o = CanonicalFreeEnergy(f.β, f.μ, HistogramAccumulator(f.capacity + 1))
+    check_observable(o, f)
+    return o
+end
+
+function check_observable(o::CanonicalFreeEnergy, f::SystemFacts)
+    f.canonical && throw(ArgumentError("CanonicalFreeEnergy needs the grand-canonical ensemble, where N fluctuates"))
+    npoints(o.profile) == f.capacity + 1 || throw(ArgumentError("CanonicalFreeEnergy was built for a different capacity"))
+    o.β == f.β && o.μ == f.μ ||
+        throw(ArgumentError("CanonicalFreeEnergy was built for a different temperature or chemical potential"))
+    return nothing
+end
+
+function observe!(o::CanonicalFreeEnergy, s::System)
+    add_numerator!(o.profile, nparticles(s) + 1, 1.0)
+    add_denominator!(o.profile, 1, 1.0)
+    end_sample!(o.profile)
+    return nothing
+end
+
+"""
+    distribution(o::CanonicalFreeEnergy) -> (; axis, mean, error, slow_excess, chains, plateau)
+
+The particle numbers `0..capacity` and the grand-canonical probabilities `P_μ(N)` with their
+autocorrelation-corrected errors.
+"""
+function distribution(o::CanonicalFreeEnergy)
+    (; mean, error, slow_excess, chains, plateau) = estimate(o.profile)
+    return (; axis = 0:(npoints(o.profile) - 1), mean, error, slow_excess, chains, plateau)
+end
+
+# Entry `entry` of chain `c` in `acc` without allocating `chain_sums`: stored directly for c ≥ 2,
+# and the residual of `total` over all chains for c == 1.
+function chain_entry_sum(acc::HistogramAccumulator, c::Int, total::Float64, entry::Int)
+    c >= 2 && return stored_chain(acc, c, entry)
+    val = total
+    for j in 2:nchains(acc)
+        val -= stored_chain(acc, j, entry)
+    end
+    return val
+end
+
+# Whether point `i` of a count histogram `acc` (non-negative counts in `acc.numerators`) has
+# strictly positive total in all `k` complete blocks, after leaving out any single complete
+# block, and (for R ≥ MIN_REPLICAS) after leaving out any single active chain.
+function jackknife_count_supported(acc::HistogramAccumulator, i::Int)
+    k = acc.state[HIST_COMPLETE]
+    k >= 2 || return false
+    nonzero_blocks = 0
+    for l in 1:k
+        acc.numerators[i, l] > 0.0 && (nonzero_blocks += 1)
+    end
+    nonzero_blocks >= 2 || return false
+    R = held_chains(acc)
+    R < MIN_REPLICAS && return true
+    total = 0.0
+    for l in 1:columns_in_use(acc)
+        total += acc.numerators[i, l]
+    end
+    nonzero_chains = 0
+    for c in 1:nchains(acc)
+        chain_samples(acc, c) > 0 || continue
+        v = chain_entry_sum(acc, c, total, i)
+        v > 0.0 && (nonzero_chains += 1)
+    end
+    return nonzero_chains >= 2
+end
+
+# Whether point `i` of a per-point-denominator histogram `acc` has a nonzero denominator in all
+# `k` complete blocks, after leaving out any single complete block, and (for R ≥ MIN_REPLICAS)
+# after leaving out any single active chain. A scale-aware tolerance based on the sum of
+# magnitudes prevents O(ULP) cancellation residuals between block sums and per-chain totals
+# from masquerading as a second populated chain.
+function jackknife_denom_supported(acc::HistogramAccumulator, i::Int)
+    k = acc.state[HIST_COMPLETE]
+    k >= 2 || return false
+    B = acc.denominators
+    sum_complete = 0.0
+    abs_complete = 0.0
+    for l in 1:k
+        v = B[i, l]
+        sum_complete += v
+        abs_complete += abs(v)
+    end
+    abs_complete > 0.0 || return false
+    scale_factor = max(64.0, sqrt(Float64(max(length(acc), 1)))) * eps(Float64)
+    tol_complete = scale_factor * abs_complete
+    abs(sum_complete) > tol_complete || return false
+    nonzero_blocks = 0
+    for l in 1:k
+        v = B[i, l]
+        abs(v) > tol_complete && (nonzero_blocks += 1)
+        abs(sum_complete - v) > tol_complete || return false
+    end
+    nonzero_blocks >= 2 || return false
+    R = held_chains(acc)
+    R < MIN_REPLICAS && return true
+    total = 0.0
+    abs_total = 0.0
+    for l in 1:columns_in_use(acc)
+        v = B[i, l]
+        total += v
+        abs_total += abs(v)
+    end
+    entry = size(acc.numerators, 1) + i
+    for c in 2:nchains(acc)
+        chain_samples(acc, c) > 0 || continue
+        abs_total = max(abs_total, abs(stored_chain(acc, c, entry)))
+    end
+    abs_total > 0.0 || return false
+    tol = scale_factor * abs_total
+    abs(total) > tol || return false
+    nonzero_chains = 0
+    for c in 1:nchains(acc)
+        chain_samples(acc, c) > 0 || continue
+        v = chain_entry_sum(acc, c, total, entry)
+        abs(v) > tol && (nonzero_chains += 1)
+        abs(total - v) > tol || return false
+    end
+    return nonzero_chains >= 2
+end
+
+function check_free_energy_index(o::CanonicalFreeEnergy, n::Int)
+    cap = npoints(o.profile) - 1
+    0 <= n <= cap || throw(ArgumentError("particle number N = $n lies outside 0:$cap"))
+    k = o.profile.state[HIST_COMPLETE]
+    k >= 2 || throw(ArgumentError("the jackknife needs two complete blocks, have $k"))
+    jackknife_count_supported(o.profile, n + 1) || throw(
+        ArgumentError(
+            "particle number N = $n has insufficient samples for jackknife (must appear in at least two complete blocks and, for pooled replicas, at least two chains)",
+        ),
+    )
+    return nothing
+end
+
+"""
+    free_energy(o::CanonicalFreeEnergy; reference = 0) -> (; axis, mean, error, slow_excess, chains, plateau)
+    free_energy(o::CanonicalFreeEnergy, N; reference = 0) -> (; mean, error, slow_excess, chains, plateau)
+
+Canonical free energy difference
+
+    F(N) - F(reference) = μ (N - reference) - (1 / β) ln(P_μ(N) / P_μ(reference))
+
+from the grand-canonical particle-number distribution `P_μ(N)` of `o` (docs/derivations.md §45).
+When `reference = 0` (the default), `F(0) = -(1 / β) ln Z_0 = 0`, so the result is the exact
+canonical free energy `F(N) = -(1 / β) ln Z_N`.
+
+The two-argument form returns the scalar delete-one-block jackknife estimate at `N`. The
+one-argument form returns a vector estimate over `axis`, the particle numbers in `0..capacity`
+that appear in at least two complete blocks (and at least two chains for 4 or more pooled
+replicas), removing the `O(1/k)` logarithmic bias and accounting for both autocorrelation and
+the covariance between `P_μ(N)` and `P_μ(reference)`. Throws an `ArgumentError` if fewer than
+two complete blocks are present or if `N` or `reference` lies outside `0..capacity` or lacks
+jackknife support.
+"""
+function free_energy(o::CanonicalFreeEnergy, N::Integer; reference::Integer = 0)
+    n, n0 = Int(N), Int(reference)
+    check_free_energy_index(o, n)
+    check_free_energy_index(o, n0)
+    β, μ = o.β, o.μ
+    return jackknife(o.profile) do R
+        return μ * (n - n0) - log(R[n + 1] / R[n0 + 1]) / β
+    end
+end
+
+function free_energy(o::CanonicalFreeEnergy; reference::Integer = 0)
+    n0 = Int(reference)
+    check_free_energy_index(o, n0)
+    cap = npoints(o.profile) - 1
+    axis = [n for n in 0:cap if jackknife_count_supported(o.profile, n + 1)]
+    β, μ = o.β, o.μ
+    res = jackknife(o.profile) do R
+        p0 = R[n0 + 1]
+        return [μ * (n - n0) - log(R[n + 1] / p0) / β for n in axis]
+    end
+    return (; axis, res.mean, res.error, res.slow_excess, res.chains, res.plateau)
+end
+
+"""
+    chemical_potential(o::CanonicalFreeEnergy) -> (; axis, mean, error, slow_excess, chains, plateau)
+    chemical_potential(o::CanonicalFreeEnergy, N) -> (; mean, error, slow_excess, chains, plateau)
+
+Addition chemical potential
+
+    μ(N) = F(N) - F(N - 1) = μ - (1 / β) ln(P_μ(N) / P_μ(N - 1))
+
+for `N ≥ 1`, estimated by delete-one-block jackknife from the grand-canonical particle-number
+histogram of `o` (docs/derivations.md §45). The two-argument form evaluates `μ(N)` at a single
+`N ∈ 1..capacity`; the one-argument form evaluates `μ(N)` over `axis`, every `N ∈ 1..capacity`
+for which both `N` and `N - 1` have jackknife support. Throws an `ArgumentError` when fewer
+than two complete blocks exist, when `N` is outside `1..capacity`, or when no adjacent pair
+`(N - 1, N)` has jackknife support.
+"""
+function chemical_potential(o::CanonicalFreeEnergy, N::Integer)
+    n = Int(N)
+    cap = npoints(o.profile) - 1
+    1 <= n <= cap || throw(ArgumentError("addition chemical potential requires N in 1:$cap, got $n"))
+    return free_energy(o, n; reference = n - 1)
+end
+
+function chemical_potential(o::CanonicalFreeEnergy)
+    k = o.profile.state[HIST_COMPLETE]
+    k >= 2 || throw(ArgumentError("the jackknife needs two complete blocks, have $k"))
+    cap = npoints(o.profile) - 1
+    axis = [n for n in 1:cap if jackknife_count_supported(o.profile, n + 1) && jackknife_count_supported(o.profile, n)]
+    isempty(axis) && throw(
+        ArgumentError(
+            "no adjacent particle-number pair (N - 1, N) has sufficient samples for jackknife",
+        ),
+    )
+    β, μ = o.β, o.μ
+    res = jackknife(o.profile) do R
+        return [μ - log(R[n + 1] / R[n]) / β for n in axis]
+    end
+    return (; axis, res.mean, res.error, res.slow_excess, res.chains, res.plateau)
+end
+
+"""
+    CanonicalProjection(s, observable)
+
+Canonical expectation `⟨O⟩_N` at every particle number `N ∈ 0..capacity` projected from a
+[`GrandCanonical`](@ref) chain (docs/derivations.md §45):
+
+    ⟨O⟩_N = ⟨A ⋅ 1_{N_cur = N}⟩_μ / ⟨B ⋅ 1_{N_cur = N}⟩_μ,
+
+where `(A, B)` is the configuration sample of the closed-sector scalar `observable`
+([`observable_sample`](@ref PathIntegralMonteCarlo.observable_sample), with `B = 1` for direct
+estimators such as [`ThermodynamicEnergy`](@ref), [`VirialEnergy`](@ref),
+[`CentroidVirialEnergy`](@ref), [`ParticleNumber`](@ref), [`WindingNumber`](@ref) and
+[`FreeEnergyDerivative`](@ref), and the `N`-dependent or fluctuating denominator for
+[`PairDistance`](@ref), [`PermutationCycles`](@ref), [`WindingSuperfluidFraction`](@ref) and
+[`RotationalSuperfluidFraction`](@ref)). Throws an `ArgumentError` in the [`Canonical`](@ref)
+ensemble or if `observable` is incompatible with `s` or does not implement
+[`has_observable_sample`](@ref PathIntegralMonteCarlo.has_observable_sample).
+
+Samples are accumulated in a [`HistogramAccumulator`](@ref PathIntegralMonteCarlo.HistogramAccumulator)
+with one denominator per particle number:
+
+- [`distribution`](@ref)`(o)` returns `(; axis, mean, error, slow_excess, chains, plateau)`
+  over `axis = 0..capacity` using the batch-means delta method (unvisited bins and bins whose
+  denominator vanishes report `mean = 0`, `error = 0`).
+- [`estimate`](@ref)`(o, N)` returns `(; mean, error, slow_excess, chains, plateau)` at a single
+  particle number `N` via delete-one-block jackknife, removing the `O(1/k)` ratio bias.
+- [`covariance`](@ref)`(o; points)` returns the autocorrelation-corrected block covariance
+  matrix across particle numbers.
+
+[`CentroidVirialEnergy`](@ref) receives an independent scratch copy so `observable` may be
+measured alongside `CanonicalProjection(s, observable)` in the same [`measure!`](@ref) call
+without aliasing.
+"""
+struct CanonicalProjection{H <: HistogramAccumulator, O}
+    profile::H
+    observable::O
+end
+
+CanonicalProjection(s::System, observable) = CanonicalProjection(SystemFacts(s), observable)
+@noinline function CanonicalProjection(f::SystemFacts, observable)
+    f.canonical && throw(ArgumentError("CanonicalProjection needs the grand-canonical ensemble, where N fluctuates"))
+    has_observable_sample(observable) || throw(
+        ArgumentError(
+            "CanonicalProjection does not support observable $(typeof(observable)); implement PathIntegralMonteCarlo.has_observable_sample and PathIntegralMonteCarlo.observable_sample",
+        ),
+    )
+    check_observable(observable, f)
+    o = CanonicalProjection(
+        HistogramAccumulator(f.capacity + 1; denominators = f.capacity + 1),
+        own_wrapped_observable(observable, f),
+    )
+    check_observable(o, f)
+    return o
+end
+
+function check_observable(o::CanonicalProjection, f::SystemFacts)
+    f.canonical && throw(ArgumentError("CanonicalProjection needs the grand-canonical ensemble, where N fluctuates"))
+    has_observable_sample(o.observable) || throw(
+        ArgumentError(
+            "CanonicalProjection does not support observable $(typeof(o.observable)); implement PathIntegralMonteCarlo.has_observable_sample and PathIntegralMonteCarlo.observable_sample",
+        ),
+    )
+    check_observable(o.observable, f)
+    npoints(o.profile) == f.capacity + 1 || throw(ArgumentError("CanonicalProjection was built for a different capacity"))
+    return nothing
+end
+
+function observe!(o::CanonicalProjection, s::System)
+    n = nparticles(s)
+    a, b = observable_sample(o.observable, s)
+    add_numerator!(o.profile, n + 1, a)
+    add_denominator!(o.profile, n + 1, b)
+    end_sample!(o.profile)
+    return nothing
+end
+
+"""
+    distribution(o::CanonicalProjection) -> (; axis, mean, error, slow_excess, chains, plateau)
+
+The particle numbers `0..capacity` and the canonical projected expectations `⟨O⟩_N` with their
+autocorrelation-corrected batch-means delta-method errors.
+"""
+function distribution(o::CanonicalProjection)
+    (; mean, error, slow_excess, chains, plateau) = estimate(o.profile)
+    return (; axis = 0:(npoints(o.profile) - 1), mean, error, slow_excess, chains, plateau)
+end
+
+"""
+    estimate(o::CanonicalProjection, N) -> (; mean, error, slow_excess, chains, plateau)
+
+Delete-one-block jackknife estimate of the canonical expectation `⟨O⟩_N` at fixed particle
+number `N ∈ 0..capacity`. Throws an `ArgumentError` if `N` lies outside `0..capacity`, if fewer
+than two complete blocks exist, or if bin `N` lacks a nonzero denominator in every
+leave-one-block-out (and, for 4 or more pooled chains, leave-one-chain-out) replicate.
+"""
+function estimate(o::CanonicalProjection, N::Integer)
+    n = Int(N)
+    cap = npoints(o.profile) - 1
+    0 <= n <= cap || throw(ArgumentError("particle number N = $n lies outside 0:$cap"))
+    k = o.profile.state[HIST_COMPLETE]
+    k >= 2 || throw(ArgumentError("the jackknife needs two complete blocks, have $k"))
+    idx = n + 1
+    jackknife_denom_supported(o.profile, idx) || throw(
+        ArgumentError(
+            "particle number N = $n has insufficient denominator support for jackknife (must have nonzero denominator in at least two complete blocks and, for pooled replicas, at least two chains)",
+        ),
+    )
+    return jackknife(R -> R[idx], o.profile)
+end
+
 # G-sector estimators (docs/derivations.md §12.7). They take a sample at every scheduled step
 # in either sector: a closed configuration adds one to their count of Z samples, an open one
 # adds its worm with the weight 1/(C M), C the constant of the extended weight (§12). The
@@ -3863,6 +4311,8 @@ sample_count(f::WindingSuperfluidFraction) = length(f.acc)
 sample_count(f::RotationalSuperfluidFraction) = length(f.acc)
 sample_count(n::ParticleNumber) = length(n.profile)
 sample_count(k::Compressibility) = length(k.moments)
+sample_count(o::CanonicalFreeEnergy) = length(o.profile)
+sample_count(o::CanonicalProjection) = length(o.profile)
 sample_count(o::GreensFunction) = length(o.profile)
 sample_count(o::DensityITCF) = length(o.profile)
 sample_count(o::OneBodyDensityMatrix) = length(o.profile)
@@ -3890,6 +4340,8 @@ covariance(o::WindingNumber; points) = covariance(o.profile; points)
 covariance(o::WindingSuperfluidFraction{<:LocalWinding}; points) = covariance(o.profile.profile; points)
 covariance(o::RotationalSuperfluidFraction; points) = covariance(o.profile; points)
 covariance(o::ParticleNumber; points) = covariance(o.profile; points)
+covariance(o::CanonicalFreeEnergy; points) = covariance(o.profile; points)
+covariance(o::CanonicalProjection; points) = covariance(o.profile; points)
 covariance(o::GreensFunction; points) = covariance(o.profile; points)
 covariance(o::DensityITCF; points) = covariance(o.profile; points)
 covariance(o::OneBodyDensityMatrix; points) = covariance(o.profile; points)

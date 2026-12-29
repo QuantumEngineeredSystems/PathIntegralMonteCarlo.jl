@@ -680,6 +680,7 @@ write_obs_field(io::IO, acc::BinningAccumulator) = (write_binning(io, acc); noth
 write_obs_field(io::IO, acc::RatioAccumulator) = (write_ratio(io, acc); nothing)
 write_obs_field(io::IO, acc::HistogramAccumulator) = (write_histogram(io, acc); nothing)
 write_obs_field(io::IO, d::ParameterDerivative) = (write_histogram(io, d.moments); nothing)
+write_obs_field(io::IO, o::CanonicalProjection) = (write_histogram(io, o.profile); nothing)
 write_obs_field(::IO, ::AbstractArray) = nothing
 write_obs_field(::IO, ::OpenClose) = nothing
 @generated function write_obs_field(io::IO, x::T) where {T}
@@ -694,6 +695,7 @@ read_obs_field!(io::IO, acc::BinningAccumulator) = (read_binning!(io, acc); noth
 read_obs_field!(io::IO, acc::RatioAccumulator) = (read_ratio!(io, acc); nothing)
 read_obs_field!(io::IO, acc::HistogramAccumulator) = (read_histogram!(io, acc); nothing)
 read_obs_field!(io::IO, d::ParameterDerivative) = (read_histogram!(io, d.moments); nothing)
+read_obs_field!(io::IO, o::CanonicalProjection) = (read_histogram!(io, o.profile); nothing)
 read_obs_field!(::IO, ::AbstractArray) = nothing
 read_obs_field!(::IO, ::OpenClose) = nothing
 @generated function read_obs_field!(io::IO, x::T) where {T}
@@ -723,6 +725,7 @@ function pool_obs_field!(io::IO, acc::HistogramAccumulator)
     return nothing
 end
 pool_obs_field!(io::IO, d::ParameterDerivative) = pool_obs_field!(io, d.moments)
+pool_obs_field!(io::IO, o::CanonicalProjection) = pool_obs_field!(io, o.profile)
 pool_obs_field!(::IO, ::AbstractArray) = nothing
 pool_obs_field!(::IO, ::OpenClose) = nothing
 @generated function pool_obs_field!(io::IO, x::T) where {T}
@@ -762,6 +765,7 @@ function check_obs_field(io::IO, acc::HistogramAccumulator)
     return check_pool(acc, tmp)
 end
 check_obs_field(io::IO, d::ParameterDerivative) = check_obs_field(io, d.moments)
+check_obs_field(io::IO, o::CanonicalProjection) = check_obs_field(io, o.profile)
 check_obs_field(::IO, ::AbstractArray) = nothing
 check_obs_field(::IO, ::OpenClose) = nothing
 @generated function check_obs_field(io::IO, x::T) where {T}

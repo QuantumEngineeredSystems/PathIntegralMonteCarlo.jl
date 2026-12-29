@@ -5848,3 +5848,66 @@ Summing the streaming drift $-\sigma \partial_{x_p} \tilde\pi$ with the three in
 ### 41.3 Mode-switched fallback invariance
 
 When `wl_mode == 0` (wide worldlines with $L / (r_{\mathrm{cut}} + 2 R_{\max}) < 4$, coupled fourth-order forces, fourth-order `TakahashiImada` or `Chin` actions under `EventChainDisplace` (§40), open worm for `MultiTryDisplace`, or no 1-cycles), each chain synchronises its caches (`cb_sync_system_caches!`) and runs `worldline_sweeps * N` canonical whole-cycle attempts `attempt!(wl_move, s, Solo())` (parallel across chains $1:R$). For `EventChainDisplace` in `Sector.G`, `wl_mode == -1` skips the worldline pass (identity kernel, matching `is_applicable`). Because every rigid worldline move preserves $N$, $\mathrm{next}$, $R_{\max}$, `sector`, `action`, and `coupled_forces`, `wl_mode` is strictly invariant across the pass and the mode-switched kernel preserves exact stationarity (§38.3).
+
+## 45. $N$-resolved canonical free energies and canonical projections (`CanonicalFreeEnergy`, `CanonicalProjection`)
+
+In the grand-canonical ensemble at inverse temperature $\beta$ and chemical potential $\mu$, restricted to $0 \le N \le N_{\max}$ (`capacity`), the closed-sector ($Z$) partition function at finite Trotter number $M$ is
+
+$$\Xi_M(\beta, \mu) = \sum_{N=0}^{N_{\max}} Z_{M,N}(\beta)\, e^{\beta \mu N},$$
+
+where $Z_{M,N}(\beta)$ is the exact finite-$M$ canonical partition function of $N$ bosons ($Z_{M,0} = 1$). Every closed-sector configuration with $N$ particles carries the exact canonical weight multiplied by $e^{\beta \mu N}$, so the marginal probability of observing $N$ particles in `Sector.Z` is
+
+$$P_\mu(N) = \frac{Z_{M,N}(\beta)\, e^{\beta \mu N}}{\Xi_M(\beta, \mu)}.$$
+
+### 45.1 Canonical free energy differences and addition chemical potential
+
+Writing the canonical free energy $F_M(N) = -\beta^{-1} \ln Z_{M,N}(\beta)$ (with $F_M(0) = -\beta^{-1} \ln 1 = 0$), taking the ratio of $P_\mu(N)$ to $P_\mu(N_0)$ eliminates the unknown grand partition function $\Xi_M(\beta, \mu)$ identically:
+
+$$\frac{P_\mu(N)}{P_\mu(N_0)} = \frac{Z_{M,N}}{Z_{M,N_0}}\, e^{\beta \mu (N - N_0)} = \exp\!\Bigl(\beta \mu (N - N_0) - \beta [F_M(N) - F_M(N_0)]\Bigr).$$
+
+Solving for the free energy difference gives the exact finite-$M$ identity
+
+$$F_M(N) - F_M(N_0) = \mu (N - N_0) - \frac{1}{\beta} \ln \frac{P_\mu(N)}{P_\mu(N_0)}.$$
+
+Two special cases are of direct physical interest:
+
+1. **Reference $N_0 = 0$:** since $Z_{M,0} = 1$ and $F_M(0) = 0$, the expression yields the absolute canonical free energy $F_M(N) = \mu N - \beta^{-1} \ln(P_\mu(N) / P_\mu(0))$.
+2. **Addition chemical potential ($N_0 = N - 1$, $N \ge 1$):**
+
+$$\mu_M(N) \equiv F_M(N) - F_M(N - 1) = \mu - \frac{1}{\beta} \ln \frac{P_\mu(N)}{P_\mu(N - 1)}.$$
+
+The estimator holds for any finite $M$ and any capacity $N_{\max} \ge \max(N, N_0)$ because the cutoff at $N_{\max}$ rescales $\Xi_M$ alone and cancels out of the ratio $P_\mu(N) / P_\mu(N_0)$.
+
+### 45.2 Canonical projection of closed-sector observables
+
+Let $O$ be any closed-sector scalar observable whose canonical expectation at fixed $N$ is the ratio of configuration averages $\langle O \rangle_N = \langle A \rangle_N / \langle B \rangle_N$ (with $B = 1$ for direct estimators such as `ThermodynamicEnergy`, `VirialEnergy`, `CentroidVirialEnergy`, `WindingNumber`, and `FreeEnergyDerivative`, and $N$-dependent or configuration-dependent $B$ for `PairDistance`, `PermutationCycles`, `WindingSuperfluidFraction`, and `RotationalSuperfluidFraction`). Conditioning the grand-canonical average on the event $N_{\mathrm{cur}} = N$ gives
+
+$$\langle A \cdot \mathbf{1}_{N_{\mathrm{cur}} = N} \rangle_\mu = P_\mu(N)\, \langle A \rangle_N, \qquad \langle B \cdot \mathbf{1}_{N_{\mathrm{cur}} = N} \rangle_\mu = P_\mu(N)\, \langle B \rangle_N.$$
+
+Whenever $P_\mu(N) > 0$ and $\langle B \rangle_N \neq 0$, the unknown weight $P_\mu(N)$ cancels in the quotient:
+
+$$\langle O \rangle_N = \frac{\langle A \cdot \mathbf{1}_{N_{\mathrm{cur}} = N} \rangle_\mu}{\langle B \cdot \mathbf{1}_{N_{\mathrm{cur}} = N} \rangle_\mu}.$$
+
+`CanonicalProjection` accumulates $(A \cdot \mathbf{1}_{N_{\mathrm{cur}} = N},\, B \cdot \mathbf{1}_{N_{\mathrm{cur}} = N})$ into a `HistogramAccumulator` of `capacity + 1` points with one denominator per point (`denominators = capacity + 1`). Each bin $i = N + 1$ therefore directly estimates $\langle O \rangle_N$.
+
+### 45.3 Autocorrelation-aware jackknife error propagation and bias removal
+
+Because grand-canonical particle-number fluctuations are autocorrelated and the histogram bins $P_\mu(N)$ are correlated across $N$ (in particular $\sum_N P_\mu(N) = 1$), both `CanonicalFreeEnergy` and `CanonicalProjection` store block sums in a `HistogramAccumulator` (§16), maintaining $k \in [32, 63]$ equal-length consecutive blocks (and per-chain totals across independent replicas).
+
+Let $\hat{R}^{(l)}$ be the vector of bin ratios obtained after deleting complete block $l \in \{1, \dots, k\}$, and $\hat{R}$ the ratios from all $k$ complete blocks. For any smooth nonlinear functional $g(R)$, in particular
+
+$$g_{\mathrm{FE}}(R) = \mu (N - N_0) - \frac{1}{\beta} \ln \frac{R_{N+1}}{R_{N_0+1}}$$
+
+or the per-bin canonical ratio $g_{\mathrm{proj}}(R) = R_{N+1}$, the delete-one-block jackknife computes $\theta = g(\hat{R})$, $\theta_{(l)} = g(\hat{R}^{(l)})$, and $\bar{\theta} = k^{-1} \sum_{l=1}^k \theta_{(l)}$, returning
+
+$$\hat{\theta}_{\mathrm{JK}} = k \theta - (k - 1) \bar{\theta}, \qquad \hat{\sigma}_{\mathrm{JK}} = \sqrt{\frac{k - 1}{k} \sum_{l=1}^k (\theta_{(l)} - \bar{\theta})^2}.$$
+
+Expanding $g(\hat{R}) = g(R) + \nabla g \cdot \delta R + \tfrac{1}{2} \delta R^{\mathsf{T}} (\nabla^2 g) \delta R + O(n^{-3/2})$ shows that:
+
+1. **Bias removal:** the leading $O(1/k)$ Jensen bias of $\ln(\hat{P}_N / \hat{P}_{N_0})$ (which equals $-\tfrac{1}{2\beta}(\mathrm{Var}(\hat{P}_N)/P_N^2 - \mathrm{Var}(\hat{P}_{N_0})/P_{N_0}^2)$) and the $O(1/k)$ ratio bias of $\langle A \mathbf{1}_N \rangle / \langle B \mathbf{1}_N \rangle$ are cancelled by $k\theta - (k - 1)\bar{\theta}$.
+2. **Exact covariance propagation:** to first order, $\hat{\sigma}_{\mathrm{JK}}^2$ equals $\nabla g^{\mathsf{T}} \hat{\Sigma}_{\mathrm{block}} \nabla g$, automatically incorporating the cross-covariance $\mathrm{Cov}(\hat{P}_N, \hat{P}_{N_0})$ across blocks that are longer than the particle-number autocorrelation time.
+3. **Replica scatter and stationarity checks:** for $R \ge 4$ pooled chains, the jackknife pseudo-values $\tilde{\theta}_l = k\theta - (k - 1)\theta_{(l)}$ and leave-one-chain-out chain means $m_c = (\theta - \theta_{(c)})(n - n_c)/n_c$ feed directly into the block-level slow-mode test and the inter-replica scatter lower bound of §16.
+
+To prevent singular logarithms or silent zero-denominator substitutions, jackknife evaluation requires every referenced bin $N$ to have positive count (for `CanonicalFreeEnergy`) or nonzero denominator (for `CanonicalProjection`, remaining nonzero under every leave-one-out deletion) in at least two complete blocks and, for $R \ge 4$ chains, in at least two active chains.
+
+Validated against exact finite-$M$ ideal and interacting harmonic-trap canonical ladders in `test/observables/n_resolved.jl`.

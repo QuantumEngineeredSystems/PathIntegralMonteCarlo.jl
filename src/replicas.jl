@@ -47,10 +47,12 @@ fresh(h::HistogramAccumulator, ::Tuple) = empty_like(h)
 fresh(::OpenClose, moves::Tuple) = worm_move(moves)
 fresh(x::OscillatorBasis, ::Tuple) = x
 fresh(x::Shell, ::Tuple) = x
-fresh_derivative_observable(o, ::Tuple) = o
-fresh_derivative_observable(o::CentroidVirialEnergy, moves::Tuple) = fresh(o, moves)
+fresh_wrapped_observable(o, ::Tuple) = o
+fresh_wrapped_observable(o::CentroidVirialEnergy, moves::Tuple) = fresh(o, moves)
 fresh(d::ParameterDerivative, moves::Tuple) =
-    ParameterDerivative(d.parameter, fresh_derivative_observable(d.observable, moves), fresh(d.moments, moves))
+    ParameterDerivative(d.parameter, fresh_wrapped_observable(d.observable, moves), fresh(d.moments, moves))
+fresh(o::CanonicalProjection, moves::Tuple) =
+    CanonicalProjection(fresh(o.profile, moves), fresh_wrapped_observable(o.observable, moves))
 fresh(x::AbstractArray, moves::Tuple) = isbitstype(eltype(x)) ? copy(x) : map(e -> fresh(e, moves), x)
 fresh(x::Tuple, moves::Tuple) = map(e -> fresh(e, moves), x)
 fresh(x::NamedTuple, moves::Tuple) = map(e -> fresh(e, moves), x)
@@ -71,6 +73,17 @@ function check_pool(dest::ParameterDerivative, src::ParameterDerivative)
     check_pool(dest.moments, src.moments)
     return nothing
 end
+function check_pool(dest::CanonicalFreeEnergy, src::CanonicalFreeEnergy)
+    dest.β == src.β && dest.μ == src.μ ||
+        throw(ArgumentError("cannot pool CanonicalFreeEnergy from different temperatures or chemical potentials"))
+    check_pool(dest.profile, src.profile)
+    return nothing
+end
+function check_pool(dest::CanonicalProjection, src::CanonicalProjection)
+    same_projection(dest, src)
+    check_pool(dest.profile, src.profile)
+    return nothing
+end
 @generated function check_pool(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))")))
@@ -87,6 +100,10 @@ function add_pool!(dest::ParameterDerivative, src::ParameterDerivative)
     add_pool!(dest.moments, src.moments)
     return dest
 end
+function add_pool!(dest::CanonicalProjection, src::CanonicalProjection)
+    add_pool!(dest.profile, src.profile)
+    return dest
+end
 @generated function add_pool!(dest::T1, src::T2) where {T1, T2}
     isbitstype(T1) && return :dest
     return quote
@@ -97,6 +114,11 @@ end
 
 function same_derivative(dest::ParameterDerivative, src::ParameterDerivative)
     dest.parameter == src.parameter && same_observable_kind(dest.observable, src.observable) ||
+        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
+    return nothing
+end
+function same_projection(dest::CanonicalProjection, src::CanonicalProjection)
+    same_observable_kind(dest.observable, src.observable) ||
         throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
     return nothing
 end
@@ -113,6 +135,7 @@ end
 load_chains!(::AbstractArray, ::AbstractArray, streams) = nothing
 load_chains!(::OpenClose, ::OpenClose, streams) = nothing
 load_chains!(dest::ParameterDerivative, src::ParameterDerivative, streams) = load_chains!(dest.moments, src.moments, streams)
+load_chains!(dest::CanonicalProjection, src::CanonicalProjection, streams) = load_chains!(dest.profile, src.profile, streams)
 @generated function load_chains!(dest::T1, src::T2, streams) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot load $(typeof(dest)) from $(typeof(src))")))
@@ -130,6 +153,11 @@ function store_chains!(dest::ParameterDerivative, src::ParameterDerivative)
     store_chains!(dest.moments, src.moments)
     return nothing
 end
+function store_chains!(dest::CanonicalProjection, src::CanonicalProjection)
+    same_projection(dest, src)
+    store_chains!(dest.profile, src.profile)
+    return nothing
+end
 @generated function store_chains!(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot store $(typeof(src)) in $(typeof(dest))")))
@@ -143,6 +171,7 @@ end
 select_stream!(::AbstractArray, ::Int128) = nothing
 select_stream!(::OpenClose, ::Int128) = nothing
 select_stream!(d::ParameterDerivative, key::Int128) = select_stream!(d.moments, key)
+select_stream!(o::CanonicalProjection, key::Int128) = select_stream!(o.profile, key)
 @generated function select_stream!(x::T, key::Int128) where {T}
     isbitstype(T) && return :nothing
     return quote
