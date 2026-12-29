@@ -86,6 +86,9 @@ const NOT_IN_STATIONARITY = (
     ("PrimitivePairInteraction (Tabulated)", 378),
     ("PairPotentialInteraction (Aziz)", 378),
     ("InteractionSum (contact + tabulated)", 378),
+    # an Ewald term has no exact finite-M value (EXCLUSIONS below); the moves of the sum are checked against log_weight in
+    # system/matrix_cells_*.jl and scenarios/interaction_sum.jl
+    ("InteractionSum (Ewald Coulomb + harmonic)", 378),
 )
 
 const BOX = 16.0     # of the trap systems
