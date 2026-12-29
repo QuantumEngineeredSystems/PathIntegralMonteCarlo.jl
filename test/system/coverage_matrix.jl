@@ -8,7 +8,8 @@
 #  and test/gpu/.)
 #
 # Every cell must either succeed cleanly with valid invariants or throw ArgumentError at the
-# API boundary. MethodError, BoundsError, UndefVarError, InexactError, or invariant failures
+# API boundary. Stationarity of every cell against exact values, with the exclusions stated, is in
+# coverage_stationarity_*.jl. MethodError, BoundsError, UndefVarError, InexactError, or invariant failures
 # are always test failures. Public API only.
 
 using PathIntegralMonteCarlo, Test
