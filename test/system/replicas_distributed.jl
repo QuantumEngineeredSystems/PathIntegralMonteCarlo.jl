@@ -55,9 +55,9 @@ end
         # canonical, worm with the G-sector estimators, and grand canonical with the ratios
         @testset "Bit identity with SerialEx: $name" for name in (:pair_N2_M10, :worm_N4_M16, :grand_canonical_N2_M10)
             build = WORKLOADS[name]
-            serial = run_workload(build, SerialEx(); count = 3, steps = 2_000)
-            @test isequal(run_workload(build, DistributedEx(); count = 3, steps = 2_000), serial)
-            @test isequal(run_workload(build, DistributedEx(; workers = pids[1:1]); count = 3, steps = 2_000), serial)
+            serial = run_workload(build, SerialEx(); count = 3, steps = 6_000)
+            @test isequal(run_workload(build, DistributedEx(); count = 3, steps = 6_000), serial)
+            @test isequal(run_workload(build, DistributedEx(; workers = pids[1:1]); count = 3, steps = 6_000), serial)
         end
 
         @testset "The replicas are sent and come back" begin
