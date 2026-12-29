@@ -189,20 +189,10 @@ const EXCLUSIONS = (
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
     ),
     (
-        interaction = ("ContactInteraction", "InteractionSum (contact + tabulated)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "EventChainDisplace",
-        reason = "EventChainDisplace needs the translation-invariant bulk (NoPotential), where the pair of a two-dimensional contact interaction is a point of a four-dimensional torus, beyond a dense transfer matrix; it is refused in a trap",
-        holds = refuses("EventChainDisplace requires"),
-    ),
-    (
-        interaction = ("NoInteraction", "HarmonicInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
+        interaction = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
         action = ("TakahashiImada", "Chin"), move = "EventChainDisplace",
         reason = "EventChainDisplace is defined for the Primitive action only",
         holds = refuses("requires Primitive() action"),
-    ),
-    (
-        interaction = ("LiebLinigerInteraction", "InverseSquareInteraction", "PrimitivePairInteraction (Tabulated)"), action = ("Primitive",), move = "EventChainDisplace",
-        reason = "EventChainDisplace has no event rate for these interactions",
-        holds = refuses("does not support interaction"),
     ),
 )
 
@@ -259,8 +249,9 @@ end
 # systems, one per action, with both ensembles among them, and spreads the seven moves over them
 # so that, across the interactions of a file, every move meets every action and both ensembles.
 # `j` counts the interactions of the file that have sampled cells, `m` is the index of the move in
-# `DESIGN_MOVES`. `EventChainDisplace` is defined for `Primitive` on the ring only and takes the
-# ensemble of the Primitive system of its interaction.
+# `DESIGN_MOVES`. `EventChainDisplace` is defined for `Primitive` only (on the ring where a 1D
+# ring reference exists, and in the trap otherwise) and takes the ensemble of the Primitive
+# system of its interaction.
 const DESIGN_MOVES = filter(!=("EventChainDisplace"), collect(MOVES))
 
 function designed_cell(j, move)
@@ -323,7 +314,7 @@ function test_coverage_stationarity(names)
             push!(design, (j, move, a, e))
             @testset "$(spec.name), $aname, $ensemble, $move" begin
                 seed = 10_000 + 1_000 * i + 100 * a + 10 * e + m
-                sample_cell(spec, move == "EventChainDisplace" ? :ring : :trap, aname, action, ensemble, move; seed)
+                sample_cell(spec, move == "EventChainDisplace" && spec.ring !== nothing ? :ring : :trap, aname, action, ensemble, move; seed)
             end
         end
     end

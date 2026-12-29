@@ -4266,8 +4266,9 @@ round-trip and JET inference checks.
 
 `EventChainDisplace(chain_length; weight = 1.0)` implements continuous-time lifted Event-Chain
 Monte Carlo (Michel, Kapfer and Krauth, J. Chem. Phys. 140, 054116 (2014); Krauth, Front.
-Phys. 9, 663457 (2021); ADR 0108) for closed worldline configurations (`Sector.Z`) in a
-translation-invariant periodic box (`NoPotential()`, `Primitive()` action).
+Phys. 9, 663457 (2021); ADR 0108, ADR 0157) for closed worldline configurations (`Sector.Z`)
+under the `Primitive()` action, both in translation-invariant boxes (`NoPotential()`) and in
+external potentials (`HarmonicTrap`, `OpticalLattice`, `StandingWaves`).
 
 ### Lifted state space and kinetic invariance
 
@@ -4497,14 +4498,175 @@ chain. Ties between candidates
 (equal s_f) have probability zero except for equal deterministic contact distances, which a
 continuous configuration does not produce.
 
-**Validated by** `test/moves/cell_path_pinned.jl` (the event chain is the same chain bit for bit on
+### External potentials and velocity reflection
+
+With an external potential V, the target weight acquires the single-particle factor
+
+    exp(-Σ_{p=1}^N E^ext_p(R)),    E^ext_p(R) = τ Σ_{j=1}^M V(r_{p,j}).
+
+Rigidly translating cycle C_a along v = σ e_α changes E^ext_{C_a} = Σ_{p ∈ C_a} E^ext_p
+without an antisymmetric partner cycle, so an external-potential event cannot transfer activity
+to another cycle. Instead, extend the lifted state space to (R, P, C_a, σ) with sign
+σ ∈ {-1, +1} along the chosen axis α, and stationary distribution uniform over both cycles
+and directions:
+
+    π̃(R, P, C_a, σ) = π(R, P) / (2 N_c(P)).
+
+Pair-interaction events preserve σ and lift (C_a, σ) → (C_b, σ) with rate λ_{C_a → C_b}(R, σ)
+as above. External-potential factors instead reflect the velocity of the active cycle,
+(C_a, σ) → (C_a, -σ), with factorised per-bead (or per-term) rate
+
+    λ^ext_{C_a}(R, σ) = Σ_{p ∈ C_a} Σ_{j=1}^M Σ_f max(0, ∂_{x_{p, σ e_α}} E^ext_{p,j,f}(R)).
+
+The continuity equation at (R, P, C_a, σ) gains the streaming term -π̃ ∂_{x_{C_a, σ e_α}} E^ext_{C_a}
+and the reflection balance term
+
+    π̃(R, P, C_a, σ) λ^ext_{C_a}(R, σ) - π̃(R, P, C_a, -σ) λ^ext_{C_a}(R, -σ).
+
+Because π̃(R, P, C_a, σ) = π̃(R, P, C_a, -σ) and ∂_{x_{p, -σ e_α}} E = -∂_{x_{p, σ e_α}} E,
+the identity max(0, y) - max(0, -y) = y gives
+
+    λ^ext_{C_a}(R, σ) - λ^ext_{C_a}(R, -σ) = ∂_{x_{C_a, σ e_α}} E^ext_{C_a}(R),
+
+cancelling the external streaming divergence identically alongside every inter-cycle pair term.
+Global balance therefore holds for any particle count N ≥ 1 (including N = 1 and single-cycle
+permutations N_c = 1, where external reflection alone drives events) and any permutation P.
+At the start of a move, the axis α ∈ {1, ..., d}, the cycle C_a ∈ {1, ..., N_c}, and the sign
+σ ∈ {-1, +1} are drawn uniformly; integrating the lifted semigroup for total length ℓ =
+`chain_length` and discarding (C_a, σ) leaves the marginal π(R, P) invariant with acceptance
+probability 1.
+
+In the keyed-budget scheme (ADR 0153, ADR 0157), external factors of particle p use key domain
+0, `external_seed(k, p) = g(g(k, 0), p)`, which is strictly disjoint from pair/term keys
+(indices ≥ 1). For `NoPotential()` no external draw is performed and the event loop preserves
+the exact shortcut and RNG sequence of translation-invariant chains.
+
+The supported external potentials compute `external_event_distance` without discretisation error:
+
+- **`HarmonicTrap(k)`:** On each non-wrapping segment x(s) = x_0 + s of bead j (up to two
+  pieces when x crosses ±L/2 for s ≤ L/2), E(s) = (τ k / 2) x(s)² + const. Because
+  (+L/2)² = (-L/2)², E(s) is continuous at the periodic wrap ±L/2 for both signs of k; only
+  its derivative E′(s) = τ k x(s) changes sign there (no boundary jump in E). For k > 0, E
+  rises on x > 0; for k < 0, E rises on x < 0. On each non-wrapping piece, the rising portion
+  is inverted in closed form by a single square root.
+- **`StandingWaves`:** The potential is a sum of independent cosine terms V(r) = Σ_m A_m cos²(k_m · r)
+  = const + Σ_m (A_m / 2) cos(2 k_m · r). Factorising over beads j and waves m gives scalar
+  factors E(s) = a cos(ω s + φ) with |a| = τ |A_m| / 2 and ω = 2 σ k_{m,α}. Each half-period
+  where E increases contributes a rise of 2|a|, so any budget ΔE ~ Exp(1) decomposes into an
+  integer number of full periods plus a single `acos` inversion on the final rising half-period.
+- **`OpticalLattice`:** For paired (inversion-symmetric) beams V(r) = V_0 |Σ_b c_b e^{i k_b · r}|²
+  has derivative ∂_α V = 2 V_0 Re(E* ∂_α E) bounded globally by
+  |∂_α V| ≤ 2 |V_0| (Σ_b |c_b|) (Σ_b |c_b k_{b,α}|); for unpaired beams with real intensity
+  V_0 Σ_b |c_b|² + 2 V_0 Σ_{a < b} Re(c_a* c_b e^{i(k_b - k_a)·r}), the same global bound
+  applies (specifically 2 |V_0| (Σ_b |c_b|) (Σ_b |c_b k_{b,α}|) holds for all r since
+  |Σ_b c_b e^{i k_b·r}| ≤ Σ_b |c_b| and |Σ_b i k_{b,α} c_b e^{i k_b·r}| ≤ Σ_b |c_b k_{b,α}|).
+  Multiplying by τ yields a constant global rate bound M_ext per bead, and constant-rate
+  Lewis-Shedler thinning against exact scalar `optical_lattice_deriv` produces exact,
+  horizon-independent event distances.
+
+### Remaining `Primitive` pair interactions
+
+Continuing the numbered list of pair event-distance solvers under `Primitive()`:
+
+4. **`LiebLinigerInteraction` (1D exact propagator):** In 1D, `link_geometry` represents the
+   relative link on the torus by its midpoint m = (x + x′)/2 ∈ [-L/2, L/2] and difference
+   D = Δ_p - Δ_q (with half-span d = |D|/2). Under translation of particle p along σ e_1,
+   m(s) = wrap(m_0 + s, L) moves linearly with D fixed. By §18, with σ = 2 λ τ, κ = g/(4λ)
+   and w = κ √σ, the pair action is u(x, x′) = ln(1 - E_0 √π w erfcx(z)) where
+   z = w + (|x| + |x′|)/(2√σ), |x| + |x′| = 2 max(|m|, d), and
+   E_0 = exp(-(m² - d²)/σ) on same-sign links (|m| > d) with E_0 = 1 on crossing links
+   (|m| ≤ d). Hence E(m) = -u(m) is constant on m ∈ [-d, d], strictly increasing on
+   m ∈ [-L/2, -d] (where both a = (m² - d²)/σ and z decrease toward contact), and strictly
+   decreasing on m ∈ [d, L/2]. For s ≤ L/2, at most one non-wrapping segment of m(s) intersects
+   [-L/2, -d]; on that single monotone piece, the exact root of E(s) - E(s_lo) = ΔE is found to
+   machine precision by safeguarded Newton-bisection using the exact derivative of `erfcx`.
+5. **`InverseSquarePropagator` (1D, 2D and 3D exact propagator):**
+   - *1D:* By §19, the pair action u(x, x′) = ln(√(2π z) Ĩ_ν(z)) is finite only on the
+     same-sign sector x x′ > 0 (hard wall at x = 0 or x′ = 0, i.e. |m| = d), with
+     z = |x x′| / (2 λ τ) = (m² - d²) / (2 λ τ) and ν = √(1/4 + g/(2λ)). Because
+     z ↦ √(2π z) Ĩ_ν(z) is strictly increasing for ν > 1/2, E(m) = -u(m) is strictly
+     increasing on m ∈ [-L/2, -d), diverging to +∞ at the hard wall m = -d, and strictly
+     decreasing on (d, L/2]. The single increasing segment on [-L/2, -d) is inverted by
+     safeguarded Newton-bisection using `scaled_besseli_slope(ν, z)` (with exact fallback to
+     the hard wall s_wall = -d - m_0 when the budget stays finite).
+   - *2D and 3D:* `link_geometry` selects the end nearer the origin on the torus, switching when
+     r² = r′² or when either coordinate wraps across ±L/2. For s ≤ L/2, this partitions [0, L/2]
+     into at most six smooth sub-intervals independent of the horizon, with exact upward jump
+     checks at any internal switching point where E(s⁺) > E(s⁻). On each smooth sub-interval
+     [s_a, s_b], the relative displacement D = r′ - r is fixed so ρ_0 is independent of s and
+     ∂_s u = ∂_s ln ρ_rel. By reflection positivity of the Trotter-decomposed heat kernel of
+     the even repulsive potential V(r) = g/r² along axis α (convolution with the symmetric
+     Gaussian preserves p(y) ≥ p(-y) for y ≥ 0, and V′(y) ≤ 0 for y > 0), every smooth piece
+     splits by the zeros of x(s) and x′(s) into three regions:
+     - Region I (x(s) ≤ 0 and x′(s) ≤ 0): E′(s) ≥ 0 strictly, inverted to machine precision on
+       the unclipped bracket by safeguarded Newton-bisection;
+     - Region III (x(s) ≥ 0 and x′(s) ≥ 0): E′(s) ≤ 0 strictly, generating zero events;
+     - Region II (x(s) x′(s) < 0): exact ray derivatives ∂_s u are thinned with a rigorous
+       exponent-free local upper bound M_local. Because u(x, t) = ρ_rel(x, y; t) solves
+       ∂_t u = κ Δ_x u - (g/|x|²) u with κ = 2λ and 0 < u ≤ (2πσ)^{-d/2} exp(-d_min²/(4σ))
+       on B̄(x_0, R) × [τ/2, τ] (where d_min = max(0, |x_0 - y| - R) and 0 < R < |x_0|),
+       applying the local Souplet-Zhang (2006) parabolic gradient estimate to
+       f = ln(M/u) ≥ 2 with cutoff ψ(x, t) = (1 - |x - x_0|²/R²)² (t - τ/2)/(τ/2) gives
+       |∇_x ln ρ_rel| ≤ K(R, |x_0|) (C(R) + E(x_0, y; τ)) where
+       K(R, r_lo) = 4/R + √(1/(2σ) + 6/R²) + (γ/2)^{1/3}/(r_lo - R) and
+       C(R) = 2 + (d/2) ln 2 + (d² - d_min²)/(4σ). Applying the same estimate symmetrically to y
+       gives |E′(t)| ≤ K_sum (C_eff + E(t)) on [s, s + Δs]; Gronwall's lemma then yields
+       |E′(t)| ≤ exp(K_sum Δs) K_sum (C_eff + E(s)) with Δs ≤ ln(2)/K_sum. This bound depends
+       only logarithmically on F = ρ/ρ_0 and never overflows at large spread = z(1 - c) or
+       small τ. When spread < 3 and F > 10⁻³, it is combined with the Bessel-ratio
+       Jacobi-Anger/Rayleigh bound (which decays as O(γ/r³) at large separation) by taking the
+       smaller rate when both step sizes are comparable.
+6. **`PrimitivePairInteraction{TabulatedPairPotential}`:** Each spline knot interval [r_k, r_{k+1}]
+   of the cubic spline U(r) has a quadratic derivative U′(r) with at most two real roots inside
+   [r_k, r_{k+1}], so U(r) is partitioned analytically into monotone radial sub-intervals on
+   [r_min, R_eff] (R_eff = min(rmax, V.rmax)) plus the linear extrapolation on [0, r_min].
+   Along a bead's chord x(s) = x_0 + s, every monotone sub-interval where E = τ U(r(s)) increases
+   is visited in order of s and inverted directly by safeguarded Newton-bisection. For
+   `CutoffMode.Hard`, upward jumps at entry/exit of R_eff are handled exactly as for
+   `AzizPotential`.
+7. **`EwaldCoulomb` and `EwaldDipolar`:** By §30, the pair potential separates linearly into a
+   smooth periodic reciprocal-space sum and a finite-range real-space image sum:
+   U_Ewald(r) = U_rec(r) + Σ_n U_real(r + n L), plus an exact hard-core sphere |r| ≤ r_core for
+   `EwaldDipolar` (with r_core > 0; r_core = 0 is singular and refused under `Primitive`).
+   Factorising each bead j into its reciprocal-space factor (key sub-index 0 under
+   `splitmix_draw(seed, j)`) and its real-space lattice images n ∈ {-(n_max+1), ..., n_max+1}³
+   (sub-indices ≥ 1) preserves exact global balance:
+   - *Reciprocal space:* U_rec(r) = Σ_m w_m cos(k_m · r) has exact derivative
+     ∂_α U_rec(r) = -Σ_m w_m k_{m,α} sin(k_m · r), globally bounded by
+     K_max = Σ_m |w_m k_{m,α}| (precomputed once in `ec_context`). Constant-bound Lewis-Shedler
+     thinning with rate bound τ K_max is exact and horizon-independent.
+   - *Real space (`EwaldCoulomb`):* Each image contribution g erfc(α R) / R is strictly
+     decreasing in R = |r + n L| on (0, r_cut] (for g > 0; strictly increasing for g < 0), with a
+     discontinuity at R = r_cut. The entry/exit jump and the unique monotone chord interval are
+     inverted exactly by safeguarded Newton-bisection.
+   - *Real space (`EwaldDipolar`):* Inside each image sphere R ∈ (r_core, r_cut], the hard core
+     gives an exact collision distance s_core (rounded defensively with `prevfloat` when positive
+     to avoid 1-ulp inward rounding), boundary crossings at R = r_cut are tested for exact
+     upward jumps, and the smooth interior is sampled by local-bound Lewis-Shedler thinning
+     using the sharp gradient norm max_{n̂, R̂} |∇ v_n(R)| = D (P(R) - 3 Q(R)) (since P = R³ Dew
+     and Q = R C satisfy P > 4 Q > 0, making |∇ v_n|² convex in (n̂·R̂)² ∈ [0, 1] with maximum at
+     R̂ = ±n̂).
+
+**Validated by** `test/moves/event_chain_external.jl`, `test/moves/event_chain_interactions.jl`
+and `test/moves/event_chain_ewald.jl`
+(bit-for-bit horizon independence, first-event survival against exact positive variation along
+rays including pure Region II 2D/3D `InverseSquareInteraction` at small τ and real-space plus
+hard-core `EwaldDipolarInteraction`, and exact finite-M stationarity with `EventChainDisplace`
+dominating the chain for `HarmonicTrap` N = 1 and N = 2 including high-exchange multi-particle
+cycles against exact analytic references, `StandingWaves` and `OpticalLattice` against exact
+finite-M transfer matrices and `Displace`, `LiebLinigerInteraction` and 1D/2D
+`InverseSquareInteraction` against exact `pair_reference`,
+`PrimitivePairInteraction{TabulatedPairPotential}` under `Hard` and `ShiftedForce`,
+`EwaldCoulombInteraction`, `EwaldDipolarInteraction`, and `InteractionSum` combinations
+`contact + tabulated` and `Ewald Coulomb + harmonic`),
+`test/moves/cell_path_pinned.jl` (the event chain is the same chain bit for bit on
 the pinned cells, the scan and the cost decision, for both tables and a sum of two),
 `test/moves/event_chain_horizon.jl` (the event of a pair is the same for every horizon beyond it, for
 the tables, the primitive Aziz action, the harmonic links and a sum; the joint survival of the events
 of one particle against two partners is the product of their survivals),
 `test/gpu/event_chain_workgroup.jl` and `test/gpu/event_chain_workgroup_bulk.jl` (four lanes per chain
-follow the chain of the host loop to rounding over a short horizon, and have its stationary averages
-over long runs), `test/moves/cell_path_stationarity.jl` (two bosons on a ring with the table of a compact bump on the
+follow the chain of the host loop to rounding over a short horizon, including in `HarmonicTrap`,
+and have its stationary averages over long runs), `test/moves/cell_path_stationarity.jl` (two bosons on a ring with the table of a compact bump on the
 pinned cells, 16 chains with and 16 without spilled worldlines, against the exact finite-M energy and
 exchange probability of a transfer matrix converged far below the errors), `test/moves/event_chain_table_boundary.jl` (first-event survival of
 `pair_event_distance` against the exact survival, with the jumps at the entry and the exit,
