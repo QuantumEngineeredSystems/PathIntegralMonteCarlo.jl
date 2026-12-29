@@ -914,11 +914,9 @@ is_applicable(::Displace, ::Sector.T) = true
 # Accumulate term `t` (`1 <= t`) into `partials[1:npartials]` in the exact reduction order of
 # `lane_sum` (`npartials == min(total, MAX_PARTIALS)`). Returns `true` when `val == -Inf` so the
 # caller can short-circuit to `-Inf`.
-@inline function accumulate_partial!(partials::AbstractVector{Float64}, t::Int, npartials::Int, val::Float64)
+Base.@propagate_inbounds @inline function accumulate_partial!(partials::AbstractVector{Float64}, t::Int, npartials::Int, val::Float64)
     val == -Inf && return true
-    # bounds: callers checkbounds(partials, 1:npartials) with npartials == min(total, MAX_PARTIALS);
-    # when t > npartials, npartials == MAX_PARTIALS is a power of two so v ∈ 1:npartials
-    @inbounds if t <= npartials
+    if t <= npartials
         partials[t] = val
     else
         v = ((t - 1) & (npartials - 1)) + 1
