@@ -96,7 +96,7 @@ end
     β, M, κ = 24.0, 3, -0.3
     s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 3, M, β, L = 200.0, action = TakahashiImada(), seed = 5, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2; weight = 8), Swap(2))
-    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 50_000, steps = 2_000_000)
+    (E,) = sample!(s, moves, (ThermodynamicEnergy(s),); thermalisation = 200_000, steps = 2_000_000)
     exact, _ = ti_pair_bosons(β, M, 2, 3; κ)
     @info "total force, three bosons, recede steps, attractive pair" exact energy = estimate(E)
     @test agrees(estimate(E), exact)
