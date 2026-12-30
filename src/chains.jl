@@ -882,13 +882,17 @@ batched(o::FreeEnergyDerivative, layout::ChainLayout, R::Int) = FreeEnergyDeriva
 
 batched(o, layout::ChainLayout, R::Int, ::Tuple) = batched(o, layout, R)
 
-# Batch stateless wrapped observables with R = 1 so histogram-bearing built-ins replace
-# ProjectionStore (Vector{Vector{Float64}}) with flat tuple-stored arrays that Adapt maps to
-# GPU-isbits device types; CentroidVirialEnergy needs per-chain scratch storage (R chains).
-batched_wrapped_observable(o, layout::ChainLayout, ::Int, moves::Tuple) = batched(o, layout, 1, moves)
-batched_wrapped_observable(o::CentroidVirialEnergy, layout::ChainLayout, R::Int, moves::Tuple) = batched(o, layout, R, moves)
-@inline chain_wrapped_observable(o, layout::ChainLayout, ::Int) = chain_observable(o, layout, 1)
-@inline chain_wrapped_observable(o::CentroidVirialEnergy, layout::ChainLayout, c::Int) = chain_observable(o, layout, c)
+# Built-in stateless wrapped observables become zero-byte / isbits tokens in a batch so
+# KernelEx / GPU runs never allocate or transfer unused histograms, projection accumulators,
+# or LocalWinding link buffers. Stateful observables (CentroidVirialEnergy and arbitrary user
+# types) are batched with R per-chain slots so chains never race on mutable scratch fields.
+batched_wrapped_observable(o, layout::ChainLayout, R::Int, moves::Tuple) =
+    batched_wrapped_observable_impl(Val(is_stateless_wrapped(o)), o, layout, R, moves)
+batched_wrapped_observable_impl(::Val{true}, o, ::ChainLayout, ::Int, ::Tuple) = stateless_sample_token(o)
+batched_wrapped_observable_impl(::Val{false}, o, layout::ChainLayout, R::Int, moves::Tuple) = batched(o, layout, R, moves)
+@inline chain_wrapped_observable(o::StatelessSample, ::ChainLayout, ::Int) = o
+@inline chain_wrapped_observable(o::FreeEnergyDerivativeSample, ::ChainLayout, ::Int) = o
+@inline chain_wrapped_observable(o, layout::ChainLayout, c::Int) = chain_observable(o, layout, c)
 
 batched(o::CanonicalProjection, layout::ChainLayout, R::Int) = batched(o, layout, R, ())
 batched(o::CanonicalProjection, layout::ChainLayout, R::Int, moves::Tuple) =
@@ -896,6 +900,7 @@ batched(o::CanonicalProjection, layout::ChainLayout, R::Int, moves::Tuple) =
 @inline chain_observable(o::CanonicalProjection, layout::ChainLayout, c::Int) =
     CanonicalProjection(chain_view(o.profile, layout, c), chain_wrapped_observable(o.observable, layout, c))
 
+batched(o::ParameterDerivative, layout::ChainLayout, R::Int) = batched(o, layout, R, ())
 batched(o::ParameterDerivative, layout::ChainLayout, R::Int, moves::Tuple) =
     ParameterDerivative(o.parameter, batched_wrapped_observable(o.observable, layout, R, moves), batched(o.moments, layout, R))
 @inline chain_observable(o::ParameterDerivative, layout::ChainLayout, c::Int) =

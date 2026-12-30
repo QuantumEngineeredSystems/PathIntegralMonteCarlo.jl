@@ -5904,7 +5904,7 @@ $$\hat{\theta}_{\mathrm{JK}} = k \theta - (k - 1) \bar{\theta}, \qquad \hat{\sig
 
 Expanding $g(\hat{R}) = g(R) + \nabla g \cdot \delta R + \tfrac{1}{2} \delta R^{\mathsf{T}} (\nabla^2 g) \delta R + O(n^{-3/2})$ shows that:
 
-1. **Bias removal:** the leading $O(1/k)$ Jensen bias of $\ln(\hat{P}_N / \hat{P}_{N_0})$ (which equals $-\tfrac{1}{2\beta}(\mathrm{Var}(\hat{P}_N)/P_N^2 - \mathrm{Var}(\hat{P}_{N_0})/P_{N_0}^2)$) and the $O(1/k)$ ratio bias of $\langle A \mathbf{1}_N \rangle / \langle B \mathbf{1}_N \rangle$ are cancelled by $k\theta - (k - 1)\bar{\theta}$.
+1. **Bias removal:** the leading $O(1/k)$ Jensen bias of $g_{\mathrm{FE}}(\hat{R})$ (which equals $+\tfrac{1}{2\beta}(\mathrm{Var}(\hat{P}_N)/P_N^2 - \mathrm{Var}(\hat{P}_{N_0})/P_{N_0}^2)$) and the $O(1/k)$ ratio bias of $\langle A \mathbf{1}_N \rangle / \langle B \mathbf{1}_N \rangle$ are cancelled by $k\theta - (k - 1)\bar{\theta}$.
 2. **Exact covariance propagation:** to first order, $\hat{\sigma}_{\mathrm{JK}}^2$ equals $\nabla g^{\mathsf{T}} \hat{\Sigma}_{\mathrm{block}} \nabla g$, automatically incorporating the cross-covariance $\mathrm{Cov}(\hat{P}_N, \hat{P}_{N_0})$ across blocks that are longer than the particle-number autocorrelation time.
 3. **Replica scatter and stationarity checks:** for $R \ge 4$ pooled chains, the jackknife pseudo-values $\tilde{\theta}_l = k\theta - (k - 1)\theta_{(l)}$ and leave-one-chain-out chain means $m_c = (\theta - \theta_{(c)})(n - n_c)/n_c$ feed directly into the block-level slow-mode test and the inter-replica scatter lower bound of §16.
 

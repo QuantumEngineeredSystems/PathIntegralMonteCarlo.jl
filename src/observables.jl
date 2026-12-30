@@ -2499,16 +2499,54 @@ value is `⟨A⟩ / ⟨B⟩` (with `B = 1.0` for a direct average). Used by
 [`CanonicalProjection`](@ref) to accumulate conditional expectations `⟨O⟩_N = ⟨A ⋅ 1_{N_cur = N}⟩ / ⟨B ⋅ 1_{N_cur = N}⟩`
 from a [`GrandCanonical`](@ref) chain. User-defined closed-sector scalar observables can
 extend [`has_observable_sample`](@ref PathIntegralMonteCarlo.has_observable_sample) and this
-function.
+function. Implementations must leave `s` unmodified; [`CanonicalProjection`](@ref) isolates
+non-built-in observables across replicas and batched chains so mutable scratch fields on `obs`
+do not alias or race.
 """
 function observable_sample end
 
-observable_sample(::ThermodynamicEnergy, s::System) = (thermodynamic_energy(s), 1.0)
-observable_sample(::VirialEnergy, s::System) = (virial_energy(s), 1.0)
-observable_sample(e::CentroidVirialEnergy, s::System) = (centroid_virial_energy(e, s), 1.0)
-observable_sample(::ParticleNumber, s::System) = (Float64(nparticles(s)), 1.0)
+# Zero-byte isbits dispatch tokens for the built-in observables whose `observable_sample` and
+# `observable_sample_and_derivative` depend only on the observable type (never reading or
+# mutating any field). Using these tokens in batched KernelEx / GPU wrappers avoids allocating
+# and transferring unused histograms, projection accumulators, and LocalWinding link buffers.
+@enumx StatelessSampleKind begin
+    ThermodynamicEnergy
+    VirialEnergy
+    ParticleNumber
+    PairDistance
+    PermutationCycles
+    WindingNumber
+    WindingSuperfluidFraction
+    RotationalSuperfluidFraction
+end
 
-function observable_sample(::PairDistance, s::System)
+struct StatelessSample{K} end
+
+is_stateless_wrapped(::Any) = false
+is_stateless_wrapped(::ThermodynamicEnergy) = true
+is_stateless_wrapped(::VirialEnergy) = true
+is_stateless_wrapped(::ParticleNumber) = true
+is_stateless_wrapped(::PairDistance) = true
+is_stateless_wrapped(::PermutationCycles) = true
+is_stateless_wrapped(::WindingNumber) = true
+is_stateless_wrapped(::WindingSuperfluidFraction) = true
+is_stateless_wrapped(::RotationalSuperfluidFraction) = true
+
+stateless_sample_token(::ThermodynamicEnergy) = StatelessSample{StatelessSampleKind.ThermodynamicEnergy}()
+stateless_sample_token(::VirialEnergy) = StatelessSample{StatelessSampleKind.VirialEnergy}()
+stateless_sample_token(::ParticleNumber) = StatelessSample{StatelessSampleKind.ParticleNumber}()
+stateless_sample_token(::PairDistance) = StatelessSample{StatelessSampleKind.PairDistance}()
+stateless_sample_token(::PermutationCycles) = StatelessSample{StatelessSampleKind.PermutationCycles}()
+stateless_sample_token(::WindingNumber) = StatelessSample{StatelessSampleKind.WindingNumber}()
+stateless_sample_token(::WindingSuperfluidFraction) = StatelessSample{StatelessSampleKind.WindingSuperfluidFraction}()
+stateless_sample_token(::RotationalSuperfluidFraction) = StatelessSample{StatelessSampleKind.RotationalSuperfluidFraction}()
+
+observable_sample(::StatelessSample{StatelessSampleKind.ThermodynamicEnergy}, s::System) = (thermodynamic_energy(s), 1.0)
+observable_sample(::StatelessSample{StatelessSampleKind.VirialEnergy}, s::System) = (virial_energy(s), 1.0)
+observable_sample(e::CentroidVirialEnergy, s::System) = (centroid_virial_energy(e, s), 1.0)
+observable_sample(::StatelessSample{StatelessSampleKind.ParticleNumber}, s::System) = (Float64(nparticles(s)), 1.0)
+
+function observable_sample(::StatelessSample{StatelessSampleKind.PairDistance}, s::System)
     n, M = nparticles(s), s.M
     denom = Float64(M * n * (n - 1) ÷ 2)
     n >= 2 || return (0.0, denom)
@@ -2521,7 +2559,7 @@ function observable_sample(::PairDistance, s::System)
     return (total, denom)
 end
 
-function observable_sample(::PermutationCycles, s::System)
+function observable_sample(::StatelessSample{StatelessSampleKind.PermutationCycles}, s::System)
     n = nparticles(s)
     exchanged = 0
     @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity under the System shape invariant
@@ -2530,31 +2568,46 @@ function observable_sample(::PermutationCycles, s::System)
     return (Float64(exchanged), Float64(n))
 end
 
-function observable_sample(::WindingNumber, s::System)
+function observable_sample(::StatelessSample{StatelessSampleKind.WindingNumber}, s::System)
     total = s.work.gradient
     reach = winding_sum!(total, s)
     return (mean_square_winding(GlobalWinding(), total, s, reach), 1.0)
 end
 
-function observable_sample(::WindingSuperfluidFraction, s::System)
+function observable_sample(::StatelessSample{StatelessSampleKind.WindingSuperfluidFraction}, s::System)
     total = s.work.gradient
     reach = winding_sum!(total, s)
     square = mean_square_winding(GlobalWinding(), total, s, reach)
     return (box_side(s.cell)^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s))
 end
 
-function observable_sample(::RotationalSuperfluidFraction, s::System)
+function observable_sample(::StatelessSample{StatelessSampleKind.RotationalSuperfluidFraction}, s::System)
     num, den, _ = rotational_superfluid_sample(s)
     return (num, den)
 end
 
-# Only CentroidVirialEnergy mutates its scratch buffers during evaluation; all other built-ins
-# read `s` alone and never mutate the wrapped observable held by ParameterDerivative or
-# CanonicalProjection.
-own_wrapped_observable(obs, ::SystemFacts) = obs
-own_wrapped_observable(e::CentroidVirialEnergy, f::SystemFacts) = CentroidVirialEnergy(f; window = e.window)
+observable_sample(o::ThermodynamicEnergy, s::System) = observable_sample(stateless_sample_token(o), s)
+observable_sample(o::VirialEnergy, s::System) = observable_sample(stateless_sample_token(o), s)
+observable_sample(o::ParticleNumber, s::System) = observable_sample(stateless_sample_token(o), s)
+observable_sample(o::PairDistance, s::System) = observable_sample(stateless_sample_token(o), s)
+observable_sample(o::PermutationCycles, s::System) = observable_sample(stateless_sample_token(o), s)
+observable_sample(o::WindingNumber, s::System) = observable_sample(stateless_sample_token(o), s)
+observable_sample(o::WindingSuperfluidFraction, s::System) = observable_sample(stateless_sample_token(o), s)
+observable_sample(o::RotationalSuperfluidFraction, s::System) = observable_sample(stateless_sample_token(o), s)
+
+# Known stateless built-in observables are shared without copying; CentroidVirialEnergy and
+# arbitrary user-defined observables receive isolated copies so scratch buffers never alias.
+own_wrapped_observable(obs, f::SystemFacts) = own_wrapped_observable_impl(Val(is_stateless_wrapped(obs)), obs, f)
+own_wrapped_observable_impl(::Val{true}, obs, ::SystemFacts) = obs
+own_wrapped_observable_impl(::Val{false}, obs, ::SystemFacts) = fresh(obs, ())
+own_wrapped_observable_impl(::Val{false}, e::CentroidVirialEnergy, f::SystemFacts) = CentroidVirialEnergy(f; window = e.window)
 
 same_observable_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
+same_observable_kind(::StatelessSample{K1}, ::StatelessSample{K2}) where {K1, K2} = K1 === K2
+same_observable_kind(a, b::StatelessSample) = same_stateless_token(Val(is_stateless_wrapped(a)), a, b)
+same_observable_kind(a::StatelessSample, b) = same_stateless_token(Val(is_stateless_wrapped(b)), b, a)
+same_stateless_token(::Val{true}, obs, token::StatelessSample) = stateless_sample_token(obs) === token
+same_stateless_token(::Val{false}, obs, ::StatelessSample) = false
 same_observable_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
 
 """
@@ -2590,9 +2643,7 @@ end
 CanonicalFreeEnergy(s::System) = CanonicalFreeEnergy(SystemFacts(s))
 @noinline function CanonicalFreeEnergy(f::SystemFacts)
     f.canonical && throw(ArgumentError("CanonicalFreeEnergy needs the grand-canonical ensemble, where N fluctuates"))
-    o = CanonicalFreeEnergy(f.β, f.μ, HistogramAccumulator(f.capacity + 1))
-    check_observable(o, f)
-    return o
+    return CanonicalFreeEnergy(f.β, f.μ, HistogramAccumulator(f.capacity + 1))
 end
 
 function check_observable(o::CanonicalFreeEnergy, f::SystemFacts)
@@ -2695,10 +2746,12 @@ function jackknife_denom_supported(acc::HistogramAccumulator, i::Int)
         abs_total += abs(v)
     end
     entry = size(acc.numerators, 1) + i
+    chain_abs = 0.0
     for c in 2:nchains(acc)
         chain_samples(acc, c) > 0 || continue
-        abs_total = max(abs_total, abs(stored_chain(acc, c, entry)))
+        chain_abs += abs(stored_chain(acc, c, entry))
     end
+    abs_total = max(abs_total, chain_abs)
     abs_total > 0.0 || return false
     tol = scale_factor * abs_total
     abs(total) > tol || return false
@@ -2836,17 +2889,17 @@ with one denominator per particle number:
 - [`covariance`](@ref)`(o; points)` returns the autocorrelation-corrected block covariance
   matrix across particle numbers.
 
-[`CentroidVirialEnergy`](@ref) receives an independent scratch copy so `observable` may be
-measured alongside `CanonicalProjection(s, observable)` in the same [`measure!`](@ref) call
-without aliasing.
+[`CentroidVirialEnergy`](@ref) and user-defined observables receive isolated copies at
+construction, per replica, and per batched chain so `observable` may be measured alongside
+`CanonicalProjection(s, observable)` in the same [`measure!`](@ref) call without aliasing
+or data races.
 """
 struct CanonicalProjection{H <: HistogramAccumulator, O}
     profile::H
     observable::O
 end
 
-CanonicalProjection(s::System, observable) = CanonicalProjection(SystemFacts(s), observable)
-@noinline function CanonicalProjection(f::SystemFacts, observable)
+function check_projection_target(observable, f::SystemFacts)
     f.canonical && throw(ArgumentError("CanonicalProjection needs the grand-canonical ensemble, where N fluctuates"))
     has_observable_sample(observable) || throw(
         ArgumentError(
@@ -2854,22 +2907,20 @@ CanonicalProjection(s::System, observable) = CanonicalProjection(SystemFacts(s),
         ),
     )
     check_observable(observable, f)
-    o = CanonicalProjection(
+    return nothing
+end
+
+CanonicalProjection(s::System, observable) = CanonicalProjection(SystemFacts(s), observable)
+@noinline function CanonicalProjection(f::SystemFacts, observable)
+    check_projection_target(observable, f)
+    return CanonicalProjection(
         HistogramAccumulator(f.capacity + 1; denominators = f.capacity + 1),
         own_wrapped_observable(observable, f),
     )
-    check_observable(o, f)
-    return o
 end
 
 function check_observable(o::CanonicalProjection, f::SystemFacts)
-    f.canonical && throw(ArgumentError("CanonicalProjection needs the grand-canonical ensemble, where N fluctuates"))
-    has_observable_sample(o.observable) || throw(
-        ArgumentError(
-            "CanonicalProjection does not support observable $(typeof(o.observable)); implement PathIntegralMonteCarlo.has_observable_sample and PathIntegralMonteCarlo.observable_sample",
-        ),
-    )
-    check_observable(o.observable, f)
+    check_projection_target(o.observable, f)
     npoints(o.profile) == f.capacity + 1 || throw(ArgumentError("CanonicalProjection was built for a different capacity"))
     return nothing
 end

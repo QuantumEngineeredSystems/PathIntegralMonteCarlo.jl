@@ -421,9 +421,19 @@ estimate(d::FreeEnergyDerivative) = estimate(d.acc)
 sample_count(d::FreeEnergyDerivative) = length(d.acc)
 replica_error(d::FreeEnergyDerivative) = replica_error(d.acc)
 
+struct FreeEnergyDerivativeSample
+    parameter::Parameter.T
+end
+
 has_observable_sample(::FreeEnergyDerivative) = true
-observable_sample(d::FreeEnergyDerivative, s::System) = (action_parameter_derivative(s, d.parameter) / s.β, 1.0)
+is_stateless_wrapped(::FreeEnergyDerivative) = true
+stateless_sample_token(d::FreeEnergyDerivative) = FreeEnergyDerivativeSample(d.parameter)
+observable_sample(d::FreeEnergyDerivativeSample, s::System) = (action_parameter_derivative(s, d.parameter) / s.β, 1.0)
+observable_sample(d::FreeEnergyDerivative, s::System) = observable_sample(stateless_sample_token(d), s)
 same_observable_kind(a::FreeEnergyDerivative, b::FreeEnergyDerivative) = a.parameter == b.parameter
+same_observable_kind(a::FreeEnergyDerivative, b::FreeEnergyDerivativeSample) = a.parameter == b.parameter
+same_observable_kind(a::FreeEnergyDerivativeSample, b::FreeEnergyDerivative) = a.parameter == b.parameter
+same_observable_kind(a::FreeEnergyDerivativeSample, b::FreeEnergyDerivativeSample) = a.parameter == b.parameter
 
 # ---------------------------------------------------------------------------------------------
 # ParameterDerivative
@@ -438,6 +448,9 @@ value is `⟨A⟩ / ⟨B⟩` (with `B = 1.0`, `∂_θ B = 0.0` for a direct aver
     ∂_θ (⟨A⟩ / ⟨B⟩) = ⟨∂_θ A - A ∂_θ S⟩ / ⟨B⟩ - (⟨A⟩ / ⟨B⟩²) ⟨∂_θ B - B ∂_θ S⟩.
 
 User-defined scalar observables can extend this function to support [`ParameterDerivative`](@ref).
+Implementations must leave `s` unmodified; [`ParameterDerivative`](@ref) isolates non-built-in
+observables across replicas and batched chains so mutable scratch fields on `obs` do not alias
+or race.
 """
 function observable_sample_and_derivative end
 
@@ -483,13 +496,18 @@ function check_observable_derivative_support(obs, ::SystemFacts, ::Parameter.T)
     return nothing
 end
 
-function observable_sample_and_derivative(::ThermodynamicEnergy, s::System, parameter::Parameter.T)
+function observable_sample_and_derivative(::StatelessSample{StatelessSampleKind.ThermodynamicEnergy}, s::System, parameter::Parameter.T)
     return (thermodynamic_energy(s), 1.0, thermodynamic_energy_parameter_derivative(s, parameter), 0.0)
 end
 
-function observable_sample_and_derivative(::VirialEnergy, s::System, parameter::Parameter.T)
+function observable_sample_and_derivative(::StatelessSample{StatelessSampleKind.VirialEnergy}, s::System, parameter::Parameter.T)
     return (virial_energy(s), 1.0, virial_energy_parameter_derivative(s, parameter), 0.0)
 end
+
+observable_sample_and_derivative(o::ThermodynamicEnergy, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
+observable_sample_and_derivative(o::VirialEnergy, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
 
 function observable_sample_and_derivative(e::CentroidVirialEnergy, s::System, parameter::Parameter.T)
     val = centroid_virial_energy(e, s)
@@ -883,14 +901,14 @@ function interaction_centroid_virial_energy_derivative(delta::AbstractArray{Floa
     return total / M
 end
 
-function observable_sample_and_derivative(o::ParticleNumber, s::System, ::Parameter.T)
+function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind.ParticleNumber}, s::System, ::Parameter.T)
     a, b = observable_sample(o, s)
     return (a, b, 0.0, 0.0)
 end
 
 # PairDistance numerator Σ_j c_j Σ_{p<q} |x̃_{p,j} - x̃_{q,j}|² and its exact explicit derivative
 # ∂_θ (non-zero under TakahashiImada/Chin where the shifted beads x̃ depend on θ through F).
-function observable_sample_and_derivative(::PairDistance, s::System, parameter::Parameter.T)
+function observable_sample_and_derivative(::StatelessSample{StatelessSampleKind.PairDistance}, s::System, parameter::Parameter.T)
     n, dim, L, M = nparticles(s), s.dim, box_side(s.cell), s.M
     denom = Float64(M * n * (n - 1) ÷ 2)
     n >= 2 || return (0.0, denom, 0.0, 0.0)
@@ -975,17 +993,17 @@ function observable_sample_and_derivative(::PairDistance, s::System, parameter::
     return (total, denom, dtotal, 0.0)
 end
 
-function observable_sample_and_derivative(o::PermutationCycles, s::System, ::Parameter.T)
+function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind.PermutationCycles}, s::System, ::Parameter.T)
     a, b = observable_sample(o, s)
     return (a, b, 0.0, 0.0)
 end
 
-function observable_sample_and_derivative(o::WindingNumber, s::System, ::Parameter.T)
+function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind.WindingNumber}, s::System, ::Parameter.T)
     a, b = observable_sample(o, s)
     return (a, b, 0.0, 0.0)
 end
 
-function observable_sample_and_derivative(o::WindingSuperfluidFraction, s::System, ::Parameter.T)
+function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind.WindingSuperfluidFraction}, s::System, ::Parameter.T)
     a, b = observable_sample(o, s)
     return (a, b, 0.0, 0.0)
 end
@@ -1019,12 +1037,25 @@ function rotational_shifted_derivative(s::System, parameter::Parameter.T)
     return total / (s.λ * M)
 end
 
-function observable_sample_and_derivative(::RotationalSuperfluidFraction, s::System, parameter::Parameter.T)
+function observable_sample_and_derivative(::StatelessSample{StatelessSampleKind.RotationalSuperfluidFraction}, s::System, parameter::Parameter.T)
     num, den, _ = rotational_superfluid_sample(s)
     (s.action isa Chin && parameter != Parameter.ChemicalPotential) || return (num, den, 0.0, 0.0)
     d = rotational_shifted_derivative(s, parameter)
     return (num, den, d, d)
 end
+
+observable_sample_and_derivative(o::ParticleNumber, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
+observable_sample_and_derivative(o::PairDistance, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
+observable_sample_and_derivative(o::PermutationCycles, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
+observable_sample_and_derivative(o::WindingNumber, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
+observable_sample_and_derivative(o::WindingSuperfluidFraction, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
+observable_sample_and_derivative(o::RotationalSuperfluidFraction, s::System, parameter::Parameter.T) =
+    observable_sample_and_derivative(stateless_sample_token(o), s, parameter)
 
 """
     ParameterDerivative(s, observable; parameter = Parameter.Interaction)
@@ -1047,7 +1078,9 @@ as a lower bound of the error and scored against the blocks. `CentroidVirialEner
 scratch copy so `observable` may be measured alongside `ParameterDerivative(s, observable)`
 in the same [`measure!`](@ref) call without aliasing; the other built-in observables are
 never mutated during sampling. Custom observables implementing
-[`PathIntegralMonteCarlo.observable_sample_and_derivative`](@ref) are stored directly.
+[`PathIntegralMonteCarlo.observable_sample_and_derivative`](@ref) receive an independent copy
+at construction, per replica, and per batched chain so mutable scratch fields never alias or
+race.
 For `ContactInteraction` with `Parameter.Interaction` the hard core moves with the scattering
 length and the weight jumps on it: the samples are exact per configuration, the expectation
 leaves out the surface term of the moving core (below 10⁻⁶ of the estimate where it is offered,

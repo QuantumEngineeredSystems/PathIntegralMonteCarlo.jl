@@ -322,6 +322,8 @@ if in_shard(6)
             (
                 ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
                 ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
+                CanonicalFreeEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+                CanonicalProjection(PathIntegralMonteCarlo.chain(tb_mu, k), ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k))),
                 OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
             ) for k in 1:2
         ]

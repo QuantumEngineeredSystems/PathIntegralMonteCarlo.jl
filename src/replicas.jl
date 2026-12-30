@@ -47,8 +47,9 @@ fresh(h::HistogramAccumulator, ::Tuple) = empty_like(h)
 fresh(::OpenClose, moves::Tuple) = worm_move(moves)
 fresh(x::OscillatorBasis, ::Tuple) = x
 fresh(x::Shell, ::Tuple) = x
-fresh_wrapped_observable(o, ::Tuple) = o
-fresh_wrapped_observable(o::CentroidVirialEnergy, moves::Tuple) = fresh(o, moves)
+fresh_wrapped_observable(o, moves::Tuple) = fresh_wrapped_observable_impl(Val(is_stateless_wrapped(o)), o, moves)
+fresh_wrapped_observable_impl(::Val{true}, o, ::Tuple) = o
+fresh_wrapped_observable_impl(::Val{false}, o, moves::Tuple) = fresh(o, moves)
 fresh(d::ParameterDerivative, moves::Tuple) =
     ParameterDerivative(d.parameter, fresh_wrapped_observable(d.observable, moves), fresh(d.moments, moves))
 fresh(o::CanonicalProjection, moves::Tuple) =

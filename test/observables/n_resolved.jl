@@ -206,6 +206,9 @@ end
     @test_throws ArgumentError pool!(pe1, pe_virial)
     pc_win = CanonicalProjection(s_other_mu, CentroidVirialEnergy(s_other_mu; window = 2))
     @test_throws ArgumentError pool!(pc1, pc_win)
+    pf_pot = CanonicalProjection(s1, FreeEnergyDerivative(s1; parameter = Parameter.Potential))
+    pf_mu = CanonicalProjection(s2, FreeEnergyDerivative(s2; parameter = Parameter.ChemicalPotential))
+    @test_throws ArgumentError pool!(pf_pot, pf_mu)
 
     # SerialEx vs ThreadedEx bit-identical agreement, plus KernelEx(HostLoop()) execution
     s_base = make_sys(4520)
@@ -224,12 +227,46 @@ end
 
     r_ker = Replicas(s_base, moves; count = 2, executor = KernelEx(HostLoop()))
     thermalise!(r_ker; steps = 1_000, executor = KernelEx(HostLoop()))
-    obs_ker = (CanonicalFreeEnergy(s_base), CanonicalProjection(s_base, ThermodynamicEnergy(s_base)), CanonicalProjection(s_base, CentroidVirialEnergy(s_base)))
+    obs_ker = (
+        CanonicalFreeEnergy(s_base),
+        CanonicalProjection(s_base, ThermodynamicEnergy(s_base)),
+        CanonicalProjection(s_base, CentroidVirialEnergy(s_base)),
+        CanonicalProjection(s_base, FreeEnergyDerivative(s_base; parameter = Parameter.ChemicalPotential)),
+        ParameterDerivative(s_base, ParticleNumber(s_base); parameter = Parameter.ChemicalPotential),
+    )
     measure!(r_ker, obs_ker; steps = 2_000, every = 5, executor = KernelEx(HostLoop()))
     @test sample_count(obs_ker[1]) > 0
     @test isapprox(sum(distribution(obs_ker[1]).mean), 1.0; atol = 1.0e-12)
     @test all(isfinite, distribution(obs_ker[2]).mean)
     @test all(isfinite, distribution(obs_ker[3]).mean)
+    @test all(isfinite, distribution(obs_ker[4]).mean)
+    @test sample_count(obs_ker[5]) == sample_count(obs_ker[1])
+
+    # Multi-rung TemperingBatch μ-ladder: verifies same_batched_observable across differing rung μ
+    # and that store_chains! preserves each rung's own μ parameter.
+    build_mu(μ_rung, seed) = System(
+        HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(L); dim = d), seed,
+        initial_extent = 1.5, ensemble = GrandCanonical(μ_rung; capacity),
+    )
+    tb_mu = TemperingBatch(build_mu, moves, [0.2, 0.7]; ladders = 2, seed = 4525)
+    ex_k = KernelEx(HostLoop())
+    thermalise!(tb_mu; steps = 2_000, swap_every = 10, executor = ex_k)
+    obs_mu = [
+        (
+            CanonicalFreeEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+            CanonicalProjection(PathIntegralMonteCarlo.chain(tb_mu, k), ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k))),
+        ) for k in 1:2
+    ]
+    measure!(tb_mu, obs_mu; steps = 10_000, every = 5, swap_every = 10, executor = ex_k)
+    exact_tb = exact_trap_n_resolved(β, M, d, 0.2, capacity)
+    for k in 1:2
+        fe_k, pe_k = obs_mu[k]
+        @test sample_count(fe_k) > 0
+        @test isapprox(sum(distribution(fe_k).mean), 1.0; atol = 1.0e-12)
+        @test all(isfinite, distribution(pe_k).mean)
+        # Each rung must have kept its own μ so both rungs estimate the same canonical F(1).
+        @test agrees(free_energy(fe_k, 1; reference = 0), exact_tb.F[2])
+    end
 
     # State IO round-trip (write_state / read_state! / pool_state!)
     buf = IOBuffer()
@@ -332,17 +369,69 @@ end
             CanonicalProjection(s_trap, WindingNumber(s_trap)),
             CanonicalProjection(s_trap, RotationalSuperfluidFraction(s_trap)),
             CanonicalProjection(s_trap, FreeEnergyDerivative(s_trap; parameter = Parameter.ChemicalPotential)),
+            ParameterDerivative(s_trap, ParticleNumber(s_trap); parameter = Parameter.ChemicalPotential),
         )
         adapted = Adapt.adapt(MockGPUAdaptor(), batched(o, ChainLast(), 2))
         @test isbitstype(typeof(adapted))
     end
-    for o in (
-            CanonicalProjection(s_free, WindingSuperfluidFraction(s_free)),
-            CanonicalProjection(s_free, WindingSuperfluidFraction(s_free, Cells(4))),
-        )
-        adapted = Adapt.adapt(MockGPUAdaptor(), batched(o, ChainLast(), 2))
-        @test isbitstype(typeof(adapted))
+    adapted_global = Adapt.adapt(MockGPUAdaptor(), batched(CanonicalProjection(s_free, WindingSuperfluidFraction(s_free)), ChainLast(), 2))
+    adapted_local = Adapt.adapt(MockGPUAdaptor(), batched(CanonicalProjection(s_free, WindingSuperfluidFraction(s_free, Cells(4))), ChainLast(), 2))
+    adapted_pd_local = Adapt.adapt(
+        MockGPUAdaptor(),
+        batched(ParameterDerivative(s_free, WindingSuperfluidFraction(s_free, Cells(4)); parameter = Parameter.ChemicalPotential), ChainLast(), 2),
+    )
+    @test isbitstype(typeof(adapted_global))
+    @test isbitstype(typeof(adapted_local))
+    @test isbitstype(typeof(adapted_pd_local))
+    # Stateless wrapped tokens strip LocalWinding and unused histograms on the device.
+    @test typeof(adapted_local) === typeof(adapted_global)
+
+    # End-to-end KernelEx(HostLoop()) run with wrapped LocalWinding observable
+    moves_free = worm_moves(s_free)
+    r_free = Replicas(s_free, moves_free; count = 2, executor = KernelEx(HostLoop()))
+    thermalise!(r_free; steps = 200, executor = KernelEx(HostLoop()))
+    o_free = (
+        CanonicalProjection(s_free, WindingSuperfluidFraction(s_free, Cells(4))),
+        ParameterDerivative(s_free, WindingSuperfluidFraction(s_free, Cells(4)); parameter = Parameter.ChemicalPotential),
+    )
+    measure!(r_free, o_free; steps = 400, every = 5, executor = KernelEx(HostLoop()))
+    @test sample_count(o_free[1]) > 0
+    @test sample_count(o_free[2]) == sample_count(o_free[1])
+end
+
+struct StatefulScratchRadius
+    scratch::Vector{Float64}
+end
+StatefulScratchRadius() = StatefulScratchRadius(zeros(1))
+PathIntegralMonteCarlo.has_observable_sample(::StatefulScratchRadius) = true
+function PathIntegralMonteCarlo.observable_sample(o::StatefulScratchRadius, s::System)
+    n = nparticles(s)
+    r = positions(s)
+    acc = 0.0
+    for p in 1:n, j in 1:nslices(s), a in axes(r, 1)
+        acc += r[a, j, p]^2
     end
+    o.scratch[1] = acc / nslices(s)
+    return (o.scratch[1], 1.0)
+end
+
+@testset "Stateful user-defined observable isolation under ThreadedEx replicas" begin
+    s = System(
+        HarmonicTrap(1.0); N = 1, M = 6, β = 1.0, cell = Box(Periodic(14.0); dim = 1), seed = 4550,
+        initial_extent = 1.5, ensemble = GrandCanonical(0.35; capacity = 4),
+    )
+    moves = (OpenClose(3; sector_weight = 0.3, weight = 3), AdvanceRecede(2), Swap(3), Reshape(3), Displace(1.0))
+    r_ser = Replicas(s, moves; count = 4, executor = SerialEx())
+    r_thr = Replicas(s, moves; count = 4, executor = ThreadedEx())
+    thermalise!(r_ser; steps = 500, executor = SerialEx())
+    thermalise!(r_thr; steps = 500, executor = ThreadedEx())
+    user_obs = StatefulScratchRadius()
+    p_ser = CanonicalProjection(s, user_obs)
+    p_thr = CanonicalProjection(s, user_obs)
+    measure!(r_ser, (p_ser,); steps = 2_000, every = 5, executor = SerialEx())
+    measure!(r_thr, (p_thr,); steps = 2_000, every = 5, executor = ThreadedEx())
+    @test user_obs.scratch[1] == 0.0
+    @test distribution(p_ser).mean == distribution(p_thr).mean
 end
 
 @testset "Single-chain floating-point denominator support refusal across R >= 4 pooled chains" begin
