@@ -104,6 +104,11 @@ has_potential_terms(U::AbstractInteraction) = !is_exact_propagator(U)
 has_potential_terms(S::InteractionSum) = term_any(has_potential_terms, S.terms)
 has_potential_terms(S::ScaledInteraction) = has_potential_terms(S.interaction)
 
+# Whether `U` has an interacting exact-propagator term (link-local action on link j -> j + 1).
+has_exact_propagator_terms(U::AbstractInteraction) = interacting(U) && is_exact_propagator(U)
+has_exact_propagator_terms(S::InteractionSum) = term_any(has_exact_propagator_terms, S.terms)
+has_exact_propagator_terms(S::ScaledInteraction) = has_exact_propagator_terms(S.interaction)
+
 # ---- structure ---------------------------------------------------------------------------------
 
 """

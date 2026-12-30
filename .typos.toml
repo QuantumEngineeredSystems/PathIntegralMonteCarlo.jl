@@ -3,3 +3,6 @@ extend-exclude = ["test/golden/", "*.toml"]
 
 [default.extend-identifiers]
 NetKet = "NetKet"
+
+[default.extend-words]
+Strang = "Strang"

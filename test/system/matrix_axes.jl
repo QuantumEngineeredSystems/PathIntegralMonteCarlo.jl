@@ -58,6 +58,7 @@ const NOT_AXIS = (
     ("OscillatorBasis", "the regions of `RegionDensityMatrix (oscillator)`"),
     ("MomentumShells", "the momenta of `GreensFunction (shells)` and `DensityITCF (shells)`"),
     ("MomentumGrid", "the momenta of `GreensFunction (grid)` and `DensityITCF (grid)`"),
+    ("ParameterOperator", "slice operator conjugate to a Parameter for `OperatorITCF`"),
     ("PhiloxStream", "the random stream of the batch executors"),
     ("CellStream", "the random stream of the device kernels"),
     ("LinkImages", "a helper of the pair links"),

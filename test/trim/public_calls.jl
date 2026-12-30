@@ -76,6 +76,7 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tun
         observe!(o, s)
         hasmethod(estimate, Tuple{typeof(o)}) && read_out(estimate, o)
         hasmethod(distribution, Tuple{typeof(o)}) && read_out(distribution, o)
+        hasmethod(frequency_moments, Tuple{typeof(o)}) && read_out(frequency_moments, o)
         hasmethod(covariance, Tuple{typeof(o)}) && read_out(o -> covariance(o; points = 1:2), o)
         hasmethod(natural_orbital, Tuple{typeof(o)}) && read_out(natural_orbital, o)
         hasmethod(occupations, Tuple{typeof(o)}) && read_out(occupations, o)
@@ -114,6 +115,12 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tun
                 e isa Union{ArgumentError, ErrorException} || rethrow()
             end
         end
+    end
+    if any(o -> o isa FidelitySusceptibility || o isa OperatorITCF, observables)
+        ParameterOperator()(s, 1)
+        ParameterOperator(Parameter.Potential)(s, 1)
+        ParameterOperator(Parameter.ChemicalPotential)(s, 1)
+        ParameterOperator(Parameter.InteractionTerm(1))(s, 1)
     end
     return nothing
 end
@@ -588,7 +595,8 @@ plain_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
     Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, CanonicalFreeEnergy,
     s -> CanonicalProjection(s, ThermodynamicEnergy(s)), s -> CanonicalProjection(s, PermutationCycles(s)), s -> CanonicalProjection(s, CentroidVirialEnergy(s)),
-    Pressure, SpecificHeat, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
+    Pressure, SpecificHeat, FidelitySusceptibility, s -> OperatorITCF(s, ParameterOperator(Parameter.Potential)),
+    s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
     s -> OneBodyDensityMatrix(s, moves), s -> RegionDensityMatrix(s, moves),
 )
 keyword_builders(moves) = (
@@ -606,6 +614,9 @@ keyword_builders(moves) = (
     s -> OneBodyDensityMatrix(s, moves; nbins = 10), s -> OneBodyDensityMatrix(s, moves; rmax = 2.0),
     s -> OneBodyDensityMatrix(s, moves; nbins = 10, rmax = 2.0), s -> OneBodyDensityMatrix(s, moves; regrowths = 0),
     s -> RegionDensityMatrix(s, moves, Cells(4)), s -> RegionDensityMatrix(s, moves, [Shell(zeros(size(positions(s), 1)); rmax = 1.0), Shell(fill(2.0, size(positions(s), 1)); rmax = 1.0)]),
+    s -> FidelitySusceptibility(s; parameter = Parameter.Potential),
+    s -> FidelitySusceptibility(s; parameter = Parameter.ChemicalPotential),
+    s -> OperatorITCF(s, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential)),
 )
 
 # The interactions of `INTERACTIONS` as `System` holds them: prepared once at the time step and

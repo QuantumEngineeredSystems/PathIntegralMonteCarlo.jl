@@ -61,6 +61,10 @@ selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) 
             @test_opt target_modules = (PathIntegralMonteCarlo,) covariance(m; points = 1:2)
             @test_call target_modules = (PathIntegralMonteCarlo,) covariance(m; points = 1:2)
         end
+        if hasmethod(frequency_moments, Tuple{typeof(m)})
+            @test_opt target_modules = (PathIntegralMonteCarlo,) frequency_moments(m)
+            @test_call target_modules = (PathIntegralMonteCarlo,) frequency_moments(m)
+        end
     end
     buf = IOBuffer()
     @test_opt target_modules = (PathIntegralMonteCarlo,) write_state(buf, s, moves, measurements)
