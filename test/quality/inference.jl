@@ -405,3 +405,33 @@ SHARD == 1 && @testset "inference: CanonicalFreeEnergy and CanonicalProjection" 
     @test_opt target_modules = (PathIntegralMonteCarlo,) estimate(pc, 1)
     @test_call target_modules = (PathIntegralMonteCarlo,) estimate(pc, 1)
 end
+
+SHARD == 1 && @testset "inference: analytic continuation (MaxEnt)" begin
+    β = 2.0
+    τ = collect(range(0.0, β / 2; length = 9))
+    F = [exp(-t * 2.0) + exp(-(β - t) * 2.0) for t in τ]
+    C = [1.0e-6 * (0.8^abs(i - j)) + (i == j ? 1.0e-7 : 0.0) for i in eachindex(τ), j in eachindex(τ)]
+    m = MaxEnt(; n_alpha = 12)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) MaxEnt(; n_alpha = 12)
+    @test_call target_modules = (PathIntegralMonteCarlo,) MaxEnt(; n_alpha = 12)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) analytic_continue(m, τ, F, C; β)
+    @test_call target_modules = (PathIntegralMonteCarlo,) analytic_continue(m, τ, F, C; β)
+    samples = [F[i] + 1.0e-4 * sin(3.0 * i + b) for i in eachindex(τ), b in 1:6]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) analytic_continue(m, τ, samples; β)
+    @test_call target_modules = (PathIntegralMonteCarlo,) analytic_continue(m, τ, samples; β)
+    s_ac = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 31)
+    F_ac = DensityITCF(s_ac; nmax = 1)
+    measure!(s_ac, (Displace(0.5), Reshape(3)), (F_ac,); steps = 200, every = 5)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) analytic_continue(m, F_ac; momentum = 2)
+    @test_call target_modules = (PathIntegralMonteCarlo,) analytic_continue(m, F_ac; momentum = 2)
+    io = IOBuffer()
+    @test_opt target_modules = (PathIntegralMonteCarlo,) write_itcf(io, τ, F, C; β, q = 1.0)
+    @test_call target_modules = (PathIntegralMonteCarlo,) write_itcf(io, τ, F, C; β, q = 1.0)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) write_itcf(io, F_ac; momentum = 2)
+    @test_call target_modules = (PathIntegralMonteCarlo,) write_itcf(io, F_ac; momentum = 2)
+    truncate(io, 0)
+    write_itcf(io, F_ac; momentum = 2)
+    seekstart(io)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) read_itcf(io)
+    @test_call target_modules = (PathIntegralMonteCarlo,) read_itcf(io)
+end

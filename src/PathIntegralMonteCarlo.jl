@@ -17,7 +17,7 @@ annealing workflows are provided by [`Tempering`](@ref), [`TemperingBatch`](@ref
 module PathIntegralMonteCarlo
 
 using EnumX: @enumx
-using LinearAlgebra: I, Symmetric, eigen, eigvals
+using LinearAlgebra: I, Symmetric, dot, eigen, eigvals, issuccess, ldiv!, lu, mul!, svd, svdvals
 using QuadGK: quadgk
 using Random: Random, AbstractRNG, RandomDevice, Xoshiro
 using SpecialFunctions: besselj0, besselj1, bessely0, bessely1
@@ -44,6 +44,7 @@ export Tempering, TemperingBatch, swap_rates, round_trips, rejection_rates, comm
 export write_state, read_state!, save_state, load_state!, read_observables!, pool_state!, run_checkpointed!
 export next_allocation
 export anneal!, AnnealingResult
+export MaxEnt, SpectralResult, SpectralKernel, CovarianceMode, AlphaSelection, analytic_continue, write_itcf, read_itcf
 
 # Extension interface for user potentials, interactions and observables, and building blocks.
 public AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume
@@ -84,6 +85,7 @@ include("moves.jl")
 include("proposal_ratio.jl")
 include("event_chain.jl")
 include("observables.jl")
+include("analytic_continuation.jl")
 include("derivatives.jl")
 include("log_weight.jl")
 include("run.jl")

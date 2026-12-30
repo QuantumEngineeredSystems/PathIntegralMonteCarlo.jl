@@ -1,0 +1,28 @@
+# 0178. Covariance-aware analytic continuation (`MaxEnt`) and plain-text ITCF export
+
+Date: 2026-12-30
+Status: Accepted
+Related: #323, ADR 0113, ADR 0155, docs/derivations.md §31, §53
+
+## Context
+
+`DensityITCF` measures the bosonic density imaginary-time correlation function $F(\mathbf{q}, \tau)$ and exposes its full batch-means covariance matrix across imaginary-time lags via `covariance(F; points)`. Reconstructing the dynamic structure factor $S(\mathbf{q}, \omega)$ from $F(\mathbf{q}, \tau)$ is a severely ill-conditioned inverse Laplace problem in which strong correlations between adjacent imaginary-time lags make diagonal-only $\chi^2$ fits statistically invalid and prone to spurious peaks or missed structure. Epic B item 10 (#323) calls for covariance-aware analytic continuation and a clean export path so that users can both perform reconstruction inside `PathIntegralMonteCarlo` (with zero extra dependencies and full `--trim=safe` compatibility) and hand the data and full covariance to external tools such as SAC or SOM.
+
+## Decision
+
+1. **Bryan's Maximum Entropy Method in SVD singular space (`MaxEnt`, `analytic_continue`, `SpectralResult`).**
+   Implemented in `src/analytic_continuation.jl` using only `Base` and `LinearAlgebra` (already a package dependency), with zero `Union` types, concrete struct fields, and deterministic execution (no RNG).
+   - **Full covariance whitening:** Eigendecompose the symmetrised covariance matrix $C = Q \Lambda Q^T$, validate positive semidefiniteness, and form the whitening operator $W = \Lambda_r^{-1/2} Q_r^T$ so that $\chi^2(A) = \|\tilde{K} A - \tilde{F}\|_2^2 = (K A - F)^T C^+ (K A - F)$ is exact. Near-singular or zero-variance eigenmodes below `covariance_cutoff * λ_max` are governed explicitly by `CovarianceMode` (`CovarianceMode.Truncate` by default for rank-deficient sample covariances, or `CovarianceMode.Floor` to retain exact zero-variance boundary points), and the retained mode count is reported in `SpectralResult.retained_modes`.
+   - **Bosonic kernels (`SpectralKernel`):** `SpectralKernel.Symmetric` uses the exact folded bosonic kernel $K(\tau, \omega) = e^{-\tau\omega} + e^{-(\beta-\tau)\omega}$ on $\omega \ge 0$, encoding detailed balance $S(-\omega) = e^{-\beta\omega} S(\omega)$ identically. `SpectralKernel.Asymmetric` uses the general two-sided kernel $K(\tau, \omega) = e^{-\tau\omega}$ on $(-\infty, \infty)$, internally conditioned by factoring out $b(\omega) = e^{-\beta \max(0, -\omega)}$ so every effective kernel entry lies in $(0, 1]$ without overflow while preserving detailed balance identically whenever $F(\beta - \tau) = F(\tau)$.
+   - **Numerically stable Bryan solver and evidence:** Work in quadrature-weighted amplitudes $A_j = \tilde{S}_j \Delta\omega_j$ and singular space $\ln(A/m) = V_s u$ of the whitened kernel $\tilde{K} = U_s \Sigma_s V_s^T$. Solve the Levenberg-Marquardt step $[(\alpha + \mu) I_s + \Sigma_s^2 T(u)] \delta u = -(\alpha u + g(u))$ with row equilibration (avoiding any division by small singular values $\sigma_k$), evaluate entropy as $A_j(1 - (V_s u)_j) - m_j$ (avoiding $0 \ln 0$ hazards), and compute the Gull-Skilling eigenvalues $\gamma_k$ via `svdvals(B)` on $B_{kj} = \sigma_k V_{jk} \sqrt{A_j}$ without squaring the condition number.
+   - **Alpha selection (`AlphaSelection`) and diagnostics:** Scan $\alpha$ descending with continuation warm-starts and report `bryan_spectrum` (Jeffreys-prior posterior average, default), `classic_spectrum` (maximum evidence), `alpha_chi2_kink` (two-piece hinge fit to $\log_{10}\chi^2$ vs $\log_{10}\alpha$ up to the steepest-slope inflection), `alpha_historic` ($\chi^2 \approx N_{\mathrm{eff}}$), and exact physical moments `(M₀, M₁, M₂)` over $(-\infty, \infty)$.
+   - **Convenience overloads:** `analytic_continue(method, τ, F, C; β, ...)`, `analytic_continue(method, τ, samples; β, ...)` (computing sample mean and covariance of the mean from $B \ge 2$ blocks), and `analytic_continue(method, itcf::DensityITCF; momentum, ...)`.
+
+2. **Self-describing plain-text ITCF export and import (`write_itcf`, `read_itcf`).**
+   `write_itcf(io::IO, ...)` and `read_itcf(io::IO)` serialise `β`, `q`, `(τ, F, σ)`, and the full $N_\tau \times N_\tau$ covariance matrix `C` in a `#`-commented plain-text format using pure `Base` I/O on a caller-supplied `IO` stream (never printing to global streams). External tools (SAC, SOM, standalone MaxEnt scripts) can parse the file directly without JSON or binary dependencies, and `read_itcf` provides exact round-trip recovery.
+
+## Not adopted
+
+- **External optimisation or MaxEnt package dependencies (e.g. Optim.jl, NLopt, JSON).** Adding dependencies outside `Base` and stdlibs increases binary size, load time, and trim risk; Bryan's singular-space problem has dimension $s \lesssim 25$ where a dedicated row-equilibrated Levenberg-Marquardt solver is ~150 lines of `Base` + `LinearAlgebra`, converges in milliseconds, and compiles cleanly under `juliac --trim=safe`.
+- **Silent diagonal fallback when `C` is rank-deficient.** Dropping off-diagonal covariance silently hides autocorrelation and biases spectral peaks; explicit `CovarianceMode.Truncate` / `CovarianceMode.Floor` with reported `retained_modes` preserves the full correlated geometry.
+- **Stochastic Analytic Continuation (SAC) as the sole built-in solver.** SAC requires tuning an annealing temperature and an MCMC chain over delta-function amplitudes, whereas deterministic Bryan MaxEnt provides a reproducible, RNG-free, fast baseline while `write_itcf` exports the exact covariance-equipped dataset for external SAC/SOM workflows.
