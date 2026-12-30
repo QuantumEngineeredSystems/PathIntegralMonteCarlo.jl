@@ -57,9 +57,9 @@ fresh(d::ParameterDerivative, moves::Tuple) =
 fresh(o::CanonicalProjection, moves::Tuple) =
     CanonicalProjection(fresh(o.profile, moves), fresh_wrapped_observable(o.observable, moves))
 fresh(o::OperatorITCF, moves::Tuple) =
-    OperatorITCF(o.op_a, o.op_b, o.M, o.τ, o.even_odd, copy(o.buf_a), copy(o.buf_b), fresh(o.profile, moves))
+    OperatorITCF(o.op_a, o.op_b, o.M, o.τ, o.even_odd, o.chin_weighted, o.half_step_offset, copy(o.buf_a), copy(o.buf_b), fresh(o.profile, moves))
 fresh(o::FidelitySusceptibility, moves::Tuple) =
-    FidelitySusceptibility(o.parameter, o.M, o.chin, copy(o.d_slice), copy(o.d_link), fresh(o.moments, moves))
+    FidelitySusceptibility(o.parameter, o.M, o.chin, o.split_boundary, copy(o.d_slice), copy(o.d_link), fresh(o.moments, moves))
 fresh(x::AbstractArray, moves::Tuple) = isbitstype(eltype(x)) ? copy(x) : map(e -> fresh(e, moves), x)
 fresh(x::Tuple, moves::Tuple) = map(e -> fresh(e, moves), x)
 fresh(x::NamedTuple, moves::Tuple) = map(e -> fresh(e, moves), x)
@@ -149,12 +149,14 @@ function same_projection(dest::CanonicalProjection, src::CanonicalProjection)
 end
 function same_operator_itcf(dest::OperatorITCF, src::OperatorITCF)
     dest.M == src.M && dest.τ == src.τ && dest.even_odd == src.even_odd &&
+        dest.chin_weighted == src.chin_weighted && dest.half_step_offset == src.half_step_offset &&
         dest.op_a == src.op_a && dest.op_b == src.op_b ||
         throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
     return nothing
 end
 function same_fidelity(dest::FidelitySusceptibility, src::FidelitySusceptibility)
-    dest.parameter == src.parameter && dest.M == src.M && dest.chin == src.chin ||
+    dest.parameter == src.parameter && dest.M == src.M && dest.chin == src.chin &&
+        dest.split_boundary == src.split_boundary ||
         throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
     return nothing
 end

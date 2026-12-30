@@ -453,6 +453,8 @@ function ewald_coulomb_N4_M8(; seed::Integer = 1234)
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), Pressure(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction),
             ParameterDerivative(s, CentroidVirialEnergy(s); parameter = Parameter.Interaction),
+            OperatorITCF(s, ParameterOperator(Parameter.Interaction)),
+            FidelitySusceptibility(s; parameter = Parameter.Interaction),
         )
 end
 
@@ -522,6 +524,7 @@ function sum_contact_tabulated_N4_M10(; seed::Integer = 1234)
     return s, (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), FreeEnergyDerivative(s; parameter = Parameter.InteractionTerm(2)),
+            FidelitySusceptibility(s; parameter = Parameter.Interaction),
             FidelitySusceptibility(s; parameter = Parameter.InteractionTerm(2)),
         )
 end

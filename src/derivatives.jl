@@ -5,8 +5,9 @@
     Parameter
 
 Model parameter with respect to which [`FreeEnergyDerivative`](@ref),
-[`ParameterDerivative`](@ref) and [`action_parameter_derivative`](@ref
-PathIntegralMonteCarlo.action_parameter_derivative) differentiate at fixed bead count `M`, a value of type
+[`ParameterDerivative`](@ref), [`ParameterOperator`](@ref), [`FidelitySusceptibility`](@ref),
+and [`action_parameter_derivative`](@ref PathIntegralMonteCarlo.action_parameter_derivative)
+differentiate at fixed bead count `M`, a value of type
 `Parameter.T`:
 
 - `Parameter.Interaction`: the primary coupling parameter of the system's pair interaction

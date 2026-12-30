@@ -33,8 +33,13 @@ function add_single_term_pair_slices!(
     M, τ, λ, L = s.M, s.τ, s.λ, box_side(s.cell)
     checkbounds(d_slice, 1:M)
     checkbounds(d_link, 1:M)
+    checkbounds(s.r, :, 1:M, p)
+    checkbounds(s.r, :, 1:M, q)
+    checkbounds(s.next, p)
+    checkbounds(s.next, q)
     if is_exact_propagator(t)
-        # bounds: d_link checked above; p, q in 1:N and j in 1:M under the System shape invariant
+        # bounds: d_link, s.r[:, 1:M, p], s.r[:, 1:M, q], s.next[p], and s.next[q] checked above;
+        # successor indices lie in 1:capacity × 1:M under the System shape invariant
         @inbounds for j in 1:M
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
@@ -48,7 +53,7 @@ function add_single_term_pair_slices!(
     # Primitive pair potential (slice-local, weighted by c_j under Chin)
     if is_anisotropic(t)
         U0, f0 = single_term_bead_target(t, factor, scale)
-        # bounds: d_slice checked above; p, q in 1:N and j in 1:M under the System shape invariant
+        # bounds: d_slice, s.r[:, 1:M, p], and s.r[:, 1:M, q] checked above
         @inbounds for j in 1:M
             c, _ = action_slice_weights(s.action, j)
             g = bead_term_at(U0, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
@@ -60,7 +65,7 @@ function add_single_term_pair_slices!(
         U0, f0 = single_term_bead_target(t, factor, scale)
         rr_buf = s.work.pair_rr
         worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.cell, M)
-        # bounds: d_slice checked above; rr_buf has length M under the System shape invariant
+        # bounds: d_slice checked above; rr_buf has length max(capacity, M) >= M under the System shape invariant
         @inbounds for j in 1:M
             c, _ = action_slice_weights(s.action, j)
             g = bead_term(U0, rr_buf[j])
@@ -70,7 +75,7 @@ function add_single_term_pair_slices!(
     end
     rr_buf = s.work.pair_rr
     worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.cell, M)
-    # bounds: d_slice checked above; rr_buf has length M under the System shape invariant
+    # bounds: d_slice checked above; rr_buf has length max(capacity, M) >= M under the System shape invariant
     @inbounds for j in 1:M
         c, _ = action_slice_weights(s.action, j)
         rr = rr_buf[j]
@@ -96,6 +101,49 @@ function add_interaction_pair_slices!(
     return add_single_term_pair_slices!(d_slice, d_link, s, D, p, q, 1.0, Val(false))
 end
 
+# Slice-local external-potential action derivative ∂_θ s_j on slice j across Primitive,
+# coupled-force fourth-order, and uncoupled fourth-order actions.
+@inline function potential_slice_action_derivative(s::System, j::Int)
+    1 <= j <= s.M || throw(BoundsError(s.r, (:, j, :)))
+    n = nparticles(s)
+    τ, λ, dim = s.τ, s.λ, s.dim
+    if s.action isa Primitive
+        acc = 0.0
+        # bounds: j checked above; p in 1:n <= capacity under System shape invariant
+        @inbounds for p in 1:n
+            acc += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
+        end
+        return τ * acc
+    end
+    c, d = action_slice_weights(s.action, j)
+    if coupled_forces(s)
+        pot = 0.0
+        # bounds: j checked above; p in 1:n <= capacity under System shape invariant
+        @inbounds for p in 1:n
+            pot += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
+        end
+        force = d != 0.0 ? d * coupled_potential_force_dot(s, j) : 0.0
+        return τ * c * pot + τ^3 * λ * force
+    end
+    g = s.work.gradient
+    dg = view(s.work.hessian, :, 1)
+    pot, force = 0.0, 0.0
+    # bounds: j checked above; p in 1:n <= capacity and a in 1:dim under System shape invariant
+    @inbounds for p in 1:n
+        x = view(s.r, :, j, p)
+        pot += potential_and_gradient_parameter_derivative!(dg, s.potential, x)
+        if d != 0.0
+            potential_and_gradient!(g, s.potential, x)
+            dot = 0.0
+            for a in 1:dim
+                dot += g[a] * dg[a]
+            end
+            force += 2.0 * dot
+        end
+    end
+    return τ * c * pot + τ^3 * λ * d * force
+end
+
 # Evaluate slice-local and link-local action parameter derivatives for all slices 1:M.
 # Passing `d_link === d_slice` is valid and sums both parts into `d_slice` without extra storage.
 function fill_action_derivative_slices!(
@@ -117,7 +165,7 @@ function fill_action_derivative_slices!(
     end
     n = nparticles(s)
     n == 0 && return nothing
-    τ, λ, dim = s.τ, s.λ, s.dim
+    τ, λ = s.τ, s.λ
     if parameter.kind == Parameter.Kind.ChemicalPotential
         val = -τ * Float64(n)
         # bounds: checked above
@@ -126,50 +174,9 @@ function fill_action_derivative_slices!(
         end
         return nothing
     elseif parameter.kind == Parameter.Kind.Potential
-        if s.action isa Primitive
-            # bounds: d_slice checked above; j in 1:M and p in 1:n <= capacity under System shape invariant
-            @inbounds for j in 1:M
-                acc = 0.0
-                for p in 1:n
-                    acc += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
-                end
-                d_slice[j] = τ * acc
-            end
-            return nothing
-        end
-        if coupled_forces(s)
-            # bounds: d_slice checked above; j in 1:M and p in 1:n <= capacity under System shape invariant
-            @inbounds for j in 1:M
-                c, d = action_slice_weights(s.action, j)
-                pot = 0.0
-                for p in 1:n
-                    pot += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
-                end
-                force = d != 0.0 ? d * coupled_potential_force_dot(s, j) : 0.0
-                d_slice[j] = τ * c * pot + τ^3 * λ * force
-            end
-            return nothing
-        end
-        g = s.work.gradient
-        dg = view(s.work.hessian, :, 1)
-        # bounds: d_slice checked above; j in 1:M, p in 1:n <= capacity, a in 1:dim on g and hessian[:, 1]
+        # bounds: d_slice checked above
         @inbounds for j in 1:M
-            c, d = action_slice_weights(s.action, j)
-            pot, force = 0.0, 0.0
-            for p in 1:n
-                x = view(s.r, :, j, p)
-                dv = potential_and_gradient_parameter_derivative!(dg, s.potential, x)
-                pot += dv
-                if d != 0.0
-                    potential_and_gradient!(g, s.potential, x)
-                    dot = 0.0
-                    for a in 1:dim
-                        dot += g[a] * dg[a]
-                    end
-                    force += 2.0 * dot
-                end
-            end
-            d_slice[j] = τ * c * pot + τ^3 * λ * d * force
+            d_slice[j] = potential_slice_action_derivative(s, j)
         end
         return nothing
     end
@@ -205,25 +212,20 @@ function single_term_pair_at_slice(
     interacting(t) || return 0.0
     τ, λ, L = s.τ, s.λ, box_side(s.cell)
     if is_exact_propagator(t)
-        # bounds: p, q in 1:N and j in 1:M checked by caller
-        @inbounds begin
-            p′, j′ = successor(s, p, j)
-            q′, _ = successor(s, q, j)
-            rr, rr′, dd = link_geometry(
-                t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), L,
-            )
-            return -single_term_link_du(t, rr, rr′, dd, τ, λ, factor, scale)
-        end
+        p′, j′ = successor(s, p, j)
+        q′, _ = successor(s, q, j)
+        rr, rr′, dd = link_geometry(
+            t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), L,
+        )
+        return -single_term_link_du(t, rr, rr′, dd, τ, λ, factor, scale)
     end
     c, _ = action_slice_weights(s.action, j)
     if is_anisotropic(t)
         U0, f0 = single_term_bead_target(t, factor, scale)
-        # bounds: p, q in 1:N and j in 1:M checked by caller
-        g = @inbounds bead_term_at(U0, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+        g = bead_term_at(U0, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
         return -f0 * c * bead_pair_action(U0, g, g, τ)
     end
-    # bounds: p, q in 1:N and j in 1:M checked by caller
-    rr = @inbounds squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+    rr = squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
     if has_bead_terms(t) && (scale_action || has_linear_parameter_derivative(t))
         U0, f0 = single_term_bead_target(t, factor, scale)
         g = bead_term(U0, rr)
@@ -237,45 +239,11 @@ function slice_action_parameter_derivative(s::System, parameter::Parameter.T, j:
     1 <= j <= s.M || throw(BoundsError(s.r, (:, j, :)))
     n = nparticles(s)
     n == 0 && return 0.0
-    τ, λ, dim = s.τ, s.λ, s.dim
+    τ, λ = s.τ, s.λ
     if parameter.kind == Parameter.Kind.ChemicalPotential
         return -τ * Float64(n)
     elseif parameter.kind == Parameter.Kind.Potential
-        if s.action isa Primitive
-            acc = 0.0
-            # bounds: j checked above; p in 1:n <= capacity under System shape invariant
-            @inbounds for p in 1:n
-                acc += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
-            end
-            return τ * acc
-        end
-        c, d = action_slice_weights(s.action, j)
-        if coupled_forces(s)
-            pot = 0.0
-            # bounds: j checked above; p in 1:n <= capacity under System shape invariant
-            @inbounds for p in 1:n
-                pot += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
-            end
-            force = d != 0.0 ? d * coupled_potential_force_dot(s, j) : 0.0
-            return τ * c * pot + τ^3 * λ * force
-        end
-        g = s.work.gradient
-        dg = view(s.work.hessian, :, 1)
-        pot, force = 0.0, 0.0
-        # bounds: j checked above; p in 1:n <= capacity and a in 1:dim under System shape invariant
-        @inbounds for p in 1:n
-            x = view(s.r, :, j, p)
-            pot += potential_and_gradient_parameter_derivative!(dg, s.potential, x)
-            if d != 0.0
-                potential_and_gradient!(g, s.potential, x)
-                dot = 0.0
-                for a in 1:dim
-                    dot += g[a] * dg[a]
-                end
-                force += 2.0 * dot
-            end
-        end
-        return τ * c * pot + τ^3 * λ * d * force
+        return potential_slice_action_derivative(s, j)
     end
     return with_differentiated(s.interaction, parameter.term) do D
         total = fold_interacting_pairs(s, 0.0) do acc, p, q
@@ -311,6 +279,17 @@ path-integral action `S(X; θ)`. Its time-slice average `(1/M) Σ_j O_j = (1/β)
 sample of [`FreeEnergyDerivative`](@ref)`(s; parameter)` to machine precision for every action
 ([`Primitive`](@ref), [`TakahashiImada`](@ref), [`Chin`](@ref)), potential, interaction
 (including [`InteractionSum`](@ref) and [`ScaledInteraction`](@ref)), and ensemble.
+
+Direct evaluation `op(s, j)` is a zero-allocation hot-path call that skips
+`check_parameter_support` (matching [`action_parameter_derivative`](@ref
+PathIntegralMonteCarlo.action_parameter_derivative)); [`OperatorITCF`](@ref) validates parameter
+support and finite second-order correlator variance at construction (refusing
+[`HardRodInteraction`](@ref)'s rod-length derivative, while still allowing common-strength
+scaling on an [`InteractionSum`](@ref)).
+
+Under [`Chin`](@ref), slice-local terms embed the alternating Simpson weights `c_odd = 2/3` and
+`c_even = 4/3`. For exact pair propagators, link-local terms `d_link[j]` live on link
+`j -> j + 1` (centred at `(j + 1/2) τ`). See `docs/derivations.md` §46.
 """
 struct ParameterOperator
     parameter::Parameter.T
@@ -319,8 +298,46 @@ ParameterOperator() = ParameterOperator(Parameter.Interaction)
 
 (op::ParameterOperator)(s::System, j::Int) = slice_action_parameter_derivative(s, op.parameter, j) / s.τ
 
+function check_correlator_parameter_support(f::SystemFacts, parameter::Parameter.T)
+    check_parameter_support(f, parameter)
+    if parameter.kind == Parameter.Kind.Interaction
+        selected(f.correlator_variance_finite, parameter.term) || throw(
+            ArgumentError(
+                "$parameter of $(f.interaction_type) has infinite second-order correlator variance " *
+                    "(link derivatives diverge as 1/g at rod contact, docs/derivations.md §46)",
+            ),
+        )
+    end
+    return nothing
+end
+
 check_slice_operator(::Any, ::SystemFacts) = nothing
-check_slice_operator(op::ParameterOperator, f::SystemFacts) = check_parameter_support(f, op.parameter)
+check_slice_operator(op::ParameterOperator, f::SystemFacts) = check_correlator_parameter_support(f, op.parameter)
+
+# Whether `op` carries slice-local terms (at j τ) and/or link-local exact-propagator terms
+# (at (j + 1/2) τ), and whether it embeds Chin's alternating slice weights c_odd = 2/3, c_even = 4/3.
+operator_centering(::Any, ::SystemFacts) = (true, false)
+function operator_centering(op::ParameterOperator, f::SystemFacts)
+    if op.parameter.kind == Parameter.Kind.Interaction
+        k = op.parameter.term
+        return (selected(f.interaction_potential_terms, k), selected(f.interaction_exact_propagator_terms, k))
+    end
+    return (true, false)
+end
+
+operator_chin_weighted(::Any, ::SystemFacts) = false
+function operator_chin_weighted(op::ParameterOperator, f::SystemFacts)
+    f.action_type === Chin || return false
+    op.parameter.kind == Parameter.Kind.Potential && return true
+    op.parameter.kind == Parameter.Kind.Interaction && return selected(f.interaction_potential_terms, op.parameter.term)
+    return false
+end
+
+function parameter_is_mixed_slice_link(f::SystemFacts, parameter::Parameter.T)
+    parameter.kind == Parameter.Kind.Interaction || return false
+    k = parameter.term
+    return selected(f.interaction_potential_terms, k) && selected(f.interaction_exact_propagator_terms, k)
+end
 
 # ---------------------------------------------------------------------------------------------
 # OperatorITCF
@@ -332,6 +349,15 @@ check_slice_operator(::SameOperator, ::SystemFacts) = nothing
 
 is_auto_correlator(::SameOperator) = true
 is_auto_correlator(::Any) = false
+
+function correlator_flags(op_a, op_b, f::SystemFacts)
+    sa, la = operator_centering(op_a, f)
+    if is_auto_correlator(op_b)
+        return operator_chin_weighted(op_a, f), sa && la
+    end
+    sb, lb = operator_centering(op_b, f)
+    return operator_chin_weighted(op_a, f) && operator_chin_weighted(op_b, f), (sa && lb) || (la && sb)
+end
 
 # Fill `buf[1:s.M]` with slice values of `op`. `ParameterOperator` uses the single-pass bulk
 # evaluator; any user callable `op(s, j)` is called on each slice `j = 1:s.M`.
@@ -381,13 +407,17 @@ Read-outs (all via delete-one-block jackknife with autocorrelation-corrected err
 - [`distribution`](@ref)`(o)` returns `(; axis, mean, error, slow_excess, chains, plateau,
   connected, connected_error)` for both the raw correlator `C_AB(kτ)` and the connected
   correlator `C_AB^conn(kτ) = C_AB(kτ) - ⟨A⟩⟨B⟩` (with exact odd/even parity subtraction under
-  [`Chin`](@ref)).
+  [`Chin`](@ref); note that for Chin-weighted [`ParameterOperator`](@ref) correlators, the
+  alternating Simpson slice weights `c_odd = 2/3, c_even = 4/3` scale even lags by `10/9` and
+  odd lags by `8/9` in the continuum limit, which cancels identically in `estimate(o)`).
 - [`estimate`](@ref)`(o)` returns the static susceptibility `χ_AB = τ Σ_{k=0}^{M-1} C_AB^conn(kτ)
-  = β Cov(Ā, B̄)`.
+  = β Cov(Ā, B̄)` (exact at every finite `M`, including under [`Chin`](@ref)).
 - [`frequency_moments`](@ref)`(o)` returns `χ_AB`, the discrete fidelity integral
   `∫_0^{β/2} τ C_AB^conn(τ) dτ`, the zeroth and first spectral moments `m0 = C_AB^conn(0)` and
-  `m1 = -(C_AB^conn(τ) - C_AB^conn(0)) / τ`, and the discrete Matsubara transform
+  `m1` (forward chord `-(C_AB^conn(τ) - C_AB^conn(0)) / τ`, or `-(C_AB^conn(2τ) - C_AB^conn(τ)) / τ`
+  for half-step-offset link-vs-slice correlators), and the discrete Matsubara transform
   `C̃_AB(iω_m) = τ Σ_{k=0}^{M-1} cos(2πmk/M) C_AB^conn(kτ)` at `ω_m = 2πm/β` for `m = 0..⌊M/2⌋`.
+  Refused with an `ArgumentError` for Chin-weighted [`ParameterOperator`](@ref) correlators.
 - [`covariance`](@ref)`(o; points)` returns the batch-means covariance matrix of the selected
   raw lag points `1:(⌊M/2⌋ + 1)`.
 """
@@ -397,6 +427,8 @@ struct OperatorITCF{OA, OB, V <: AbstractArray{Float64}, H <: HistogramAccumulat
     M::Int
     τ::Float64
     even_odd::Bool
+    chin_weighted::Bool
+    half_step_offset::Bool
     buf_a::V
     buf_b::V
     profile::H
@@ -408,8 +440,9 @@ OperatorITCF(s::System, op_a, op_b) = OperatorITCF(SystemFacts(s), op_a, op_b)
 @noinline function OperatorITCF(f::SystemFacts, op)
     lags = f.M ÷ 2 + 1
     even_odd = f.action_type === Chin
+    chin_weighted, half_step_offset = correlator_flags(op, SameOperator(), f)
     channels = operator_itcf_channels(lags, true, even_odd)
-    o = OperatorITCF(op, SameOperator(), f.M, f.τ, even_odd, zeros(f.M), zeros(0), HistogramAccumulator(channels))
+    o = OperatorITCF(op, SameOperator(), f.M, f.τ, even_odd, chin_weighted, half_step_offset, zeros(f.M), zeros(0), HistogramAccumulator(channels))
     check_observable(o, f)
     return o
 end
@@ -417,8 +450,9 @@ end
 @noinline function OperatorITCF(f::SystemFacts, op_a, op_b)
     lags = f.M ÷ 2 + 1
     even_odd = f.action_type === Chin
+    chin_weighted, half_step_offset = correlator_flags(op_a, op_b, f)
     channels = operator_itcf_channels(lags, false, even_odd)
-    o = OperatorITCF(op_a, op_b, f.M, f.τ, even_odd, zeros(f.M), zeros(f.M), HistogramAccumulator(channels))
+    o = OperatorITCF(op_a, op_b, f.M, f.τ, even_odd, chin_weighted, half_step_offset, zeros(f.M), zeros(f.M), HistogramAccumulator(channels))
     check_observable(o, f)
     return o
 end
@@ -427,7 +461,9 @@ function check_observable(o::OperatorITCF, f::SystemFacts)
     auto = is_auto_correlator(o.op_b)
     lags = f.M ÷ 2 + 1
     expected = operator_itcf_channels(lags, auto, f.action_type === Chin)
+    chin_weighted, half_step_offset = correlator_flags(o.op_a, o.op_b, f)
     o.M == f.M && o.τ == f.τ && o.even_odd == (f.action_type === Chin) &&
+        o.chin_weighted == chin_weighted && o.half_step_offset == half_step_offset &&
         length(o.buf_a) == f.M && (auto || length(o.buf_b) == f.M) && npoints(o.profile) == expected ||
         throw(ArgumentError("OperatorITCF was built for a different bead count, time step or action"))
     check_slice_operator(o.op_a, f)
@@ -638,25 +674,46 @@ delete-one-block jackknife with autocorrelation-corrected errors (docs/derivatio
 - `susceptibility`: static susceptibility `χ_AB = τ Σ_{k=0}^{M-1} C_AB^conn(kτ)` (equal to
   `matsubara[1]` at `ω_0 = 0`, inverse frequency moment `m_{-1}`);
 - `fidelity_integral`: discrete imaginary-time moment `∫_0^{β/2} τ C_AB^conn(τ) dτ` using
-  trapezoidal quadrature on even `M` (half-weight at `k = M/2`) and midpoint-corrected
-  quadrature on odd `M` (inverse-square moment `m_{-2}`);
+  `Primitive`/`TakahashiImada` quadrature weights (trapezoidal on even `M` with half-weight at
+  `k = M/2`; midpoint-corrected on odd `M`; inverse-square moment `m_{-2}`);
 - `m0`: zeroth connected frequency moment `⟨ω^0⟩ = C_AB^conn(0)`;
-- `m1`: first frequency moment `⟨ω^1⟩ = -(C_AB^conn(τ) - C_AB^conn(0)) / τ` (discrete forward
-  chord for `M ≥ 2`, `0.0` for `M = 1`);
+- `m1`: first frequency moment `⟨ω^1⟩`: forward chord `-(C_AB^conn(τ) - C_AB^conn(0)) / τ` for
+  same-centre operators (`M ≥ 2`, `0.0` for `M = 1`), and `-(C_AB^conn(2τ) - C_AB^conn(τ)) / τ`
+  for half-step-offset link-vs-slice or mixed-sum [`ParameterOperator`](@ref) correlators
+  (`M ≥ 4`, `0.0` for `M < 4`) so the continuum limit is unbiased;
 - `frequencies`: bosonic Matsubara frequencies `ω_m = 2πm / β` for `m = 0..⌊M/2⌋`;
 - `matsubara`: discrete Matsubara components `C̃_AB(iω_m) = τ Σ_{k=0}^{M-1} cos(2πmk/M) C_AB^conn(kτ)`.
 
-Throws an `ArgumentError` before two complete blocks of samples.
+Throws an `ArgumentError` before two complete blocks of samples, or when called on a
+Chin-weighted [`ParameterOperator`](@ref) correlator (whose alternating Simpson slice weights
+`c_odd = 2/3, c_even = 4/3` scale even lags by `10/9` and odd lags by `8/9`; use
+[`estimate`](@ref)`(o)` for the exact finite-`M` static susceptibility,
+[`FidelitySusceptibility`](@ref) for the fourth-order fidelity susceptibility, or an unweighted
+slice operator / [`Primitive`](@ref) or [`TakahashiImada`](@ref) for spectral moments).
 """
 function frequency_moments(o::OperatorITCF)
+    o.chin_weighted && throw(
+        ArgumentError(
+            "frequency_moments is not defined for Chin-weighted ParameterOperator correlators: " *
+                "the alternating Simpson slice weights c_odd = 2/3, c_even = 4/3 scale even lags by 10/9 " *
+                "and odd lags by 8/9 (docs/derivations.md §46); use estimate(o) for the exact finite-M " *
+                "static susceptibility, FidelitySusceptibility for the fourth-order fidelity susceptibility, " *
+                "or Primitive/TakahashiImada (or an unweighted slice operator) for spectral moments",
+        ),
+    )
     M, τ = o.M, o.τ
     lags = M ÷ 2 + 1
+    half_step = o.half_step_offset
     r = jackknife(o.profile) do R
         conn = operator_itcf_connected!(Vector{Float64}(undef, lags), o, R)
         out = Vector{Float64}(undef, 3 + lags)
         out[1] = operator_itcf_fidelity_integral(conn, M, τ)
         out[2] = conn[1]
-        out[3] = M >= 2 ? -(conn[2] - conn[1]) / τ : 0.0
+        out[3] = if half_step
+            M >= 4 ? -(conn[3] - conn[2]) / τ : 0.0
+        else
+            M >= 2 ? -(conn[2] - conn[1]) / τ : 0.0
+        end
         for m in 0:(lags - 1)
             acc = 0.0
             for k in 0:(lags - 1)
@@ -699,7 +756,10 @@ end
 
 # Exact Rao-Blackwellized half-ring overlap product mean_{j0} S_1(j0) S_2(j0) and total action
 # derivative D_tot in O(M) time using a sliding window (docs/derivations.md §46).
-function fidelity_half_ring_sample(d_slice::AbstractVector{Float64}, d_link::AbstractVector{Float64}, M::Int, chin::Bool)
+function fidelity_half_ring_sample(
+        d_slice::AbstractVector{Float64}, d_link::AbstractVector{Float64},
+        M::Int, chin::Bool, split_boundary::Bool,
+    )
     checkbounds(d_slice, 1:M)
     checkbounds(d_link, 1:M)
     H = M ÷ 2
@@ -708,25 +768,25 @@ function fidelity_half_ring_sample(d_slice::AbstractVector{Float64}, d_link::Abs
     @inbounds for j in 1:M
         D_tot += d_slice[j] + d_link[j]
     end
-    if chin
-        # Chin has even M = 2H: slice terms split 1/2 at both cut boundaries j0 and j0 + H,
-        # while exact-propagator link terms belong unsplit to the H links between j0 and j0 + H.
-        # For M = 4L (H even), odd cuts j0 = 1, 3, ..., H - 1 preserve the O(τ^4) operator
-        # product G(θ)^L G(θ')^L (Simpson endpoint weights c_odd/2 = 1/3, interior c_even = 4/3,
-        # c_odd = 2/3); for M = 4L + 2 (H odd), every cut j0 = 1..H has opposite-parity endpoints
-        # j0 and j0 + H so both halves carry equal odd/even slice weight (G_half(θ)† G_half(θ')).
+    if split_boundary
+        # Even M = 2H with slice terms split 1/2 at both cut boundaries j0 and j0 + H and
+        # exact-propagator link terms kept unsplit across the H links between j0 and j0 + H:
+        # - Chin with M = 4L (H even): odd cuts j0 = 1, 3, ..., H - 1 preserve the O(τ^4) product
+        #   G(θ)^L G(θ')^L; Chin with M = 4L + 2 (H odd): all cuts j0 = 1..H give G_half(θ)† G_half(θ').
+        # - Primitive/TakahashiImada with mixed slice+link InteractionSum: all cuts j0 = 1..H give
+        #   the Hermitian positive-definite Strang product Tr(T_Strang(θ)^H T_Strang(θ')^H).
         w_slice, w_link = 0.0, 0.0
         # bounds: H <= M and arrays checked above
         @inbounds for j in 1:H
             w_slice += d_slice[j]
             w_link += d_link[j]
         end
-        even_H = iseven(H)
+        odd_cuts_only = chin && iseven(H)
         acc = 0.0
         cuts = 0
         # bounds: j0 in 1:H gives j0 + H in (H + 1):M, checked above
         @inbounds for j0 in 1:H
-            if !even_H || isodd(j0)
+            if !odd_cuts_only || isodd(j0)
                 s1 = w_slice - 0.5 * d_slice[j0] + 0.5 * d_slice[j0 + H] + w_link
                 acc += s1 * (D_tot - s1)
                 cuts += 1
@@ -790,20 +850,32 @@ docs/derivations.md §46):
 where `S_1` and `S_2` are the exact half-ring action derivatives (`S_1 + S_2 = ∂_θ S`), averaged
 over all symmetry-preserving half-ring cuts in `O(M)` time per sample without allocations:
 
-- Under [`Primitive`](@ref) and [`TakahashiImada`](@ref) for even `M = 2H`,
-  `χ_F = Σ_{k=1}^{H-1} k C_D^conn(k) + (H/2) C_D^conn(H)` equals both the exact discrete-`M`
-  fidelity susceptibility of `Tr(T(θ)^H T(θ')^H)` and the trapezoidal quadrature of
-  `∫_0^{β/2} τ C_{OO}^conn(τ) dτ` (with half-weight at `τ = β/2`); for odd `M = 2H + 1`, the
-  midpoint slice is split half-and-half (`(1/8) C_D^conn(0) + Σ_{k=1}^H k C_D^conn(k)`).
+- Under [`Primitive`](@ref) and [`TakahashiImada`](@ref) for even `M = 2H`, pure slice-local
+  or pure link-local derivatives use `χ_F = Σ_{k=1}^{H-1} k C_D^conn(k) + (H/2) C_D^conn(H)`,
+  matching both `Tr(T(θ)^H T(θ')^H)` and the trapezoidal quadrature of
+  `∫_0^{β/2} τ C_{OO}^conn(τ) dτ` (with half-weight at `τ = β/2`); when both slice-local and
+  link-local derivatives vary with `θ` (`Parameter.Interaction` on a mixed [`InteractionSum`](@ref)),
+  boundary slices are split half-and-half to match the Hermitian positive-definite Strang
+  transfer operator `Tr(T_Strang(θ)^H T_Strang(θ')^H)` so `χ_F ≥ 0` strictly. For odd
+  `M = 2H + 1`, the midpoint slice is split half-and-half
+  (`(1/8) C_D^conn(0) + Σ_{k=1}^H k C_D^conn(k)`).
 - Under [`Chin`](@ref), slice-local terms are split half-and-half at the two cut boundaries
   while link-local exact-propagator terms stay unsplit, matching the exact fourth-order
   operator product `Tr(G(θ)^{M/4} G(θ')^{M/4})` for `M` divisible by 4 (and the exact half-step
   product `Tr(G_half(θ)† G_half(θ'))` for `M ≡ 2 (mod 4)`).
 - For `Parameter.ChemicalPotential` in [`GrandCanonical`](@ref), `χ_F(μ) = (β² / 8) Var(N)`.
 
-Reuses the exact action-derivative interface of [`FreeEnergyDerivative`](@ref) and supports
-every parameter that `FreeEnergyDerivative` supports (`Parameter.Potential`,
-`Parameter.Interaction`, `Parameter.InteractionTerm(k)`, `Parameter.ChemicalPotential`).
+Physical caveats (docs/derivations.md §46.3):
+- [`HardRodInteraction`](@ref)'s rod-length derivative (`Parameter.Interaction` directly or via
+  `Parameter.InteractionTerm(k)`) is refused because adjacent link derivatives diverge as `1/g`
+  at rod contact, giving infinite variance for `S_1 S_2` (common-strength scaling of an
+  [`InteractionSum`](@ref) containing a hard rod remains valid and has finite variance).
+- For [`ContactInteraction`](@ref) (`Parameter.Interaction` with respect to `ln a`), the moving
+  hard core introduces a boundary cusp `ln F_M(θ, θ + δ) = -(c_surf / 4 Z_M) |δ| - (1/2) χ_F^bulk δ² + O(δ³)`
+  at the two cut-boundary slices, so the literal finite-`M` second derivative has a Dirac-delta
+  boundary spike at `δ = 0`; `FidelitySusceptibility` computes the interior bulk covariance
+  `χ_F^bulk` (refused where `a / √(2λτ) > 0.02`, matching [`FreeEnergyDerivative`](@ref)).
+
 `estimate(f)` returns `(; mean, error, slow_excess, chains, plateau)` via delete-one-block
 jackknife with `O(1/k)` bias removal and autocorrelation-corrected errors. Throws an
 `ArgumentError` at construction if `s` does not support `parameter`.
@@ -812,6 +884,7 @@ struct FidelitySusceptibility{V <: AbstractArray{Float64}, H <: HistogramAccumul
     parameter::Parameter.T
     M::Int
     chin::Bool
+    split_boundary::Bool
     d_slice::V
     d_link::V
     moments::H
@@ -819,14 +892,18 @@ end
 
 FidelitySusceptibility(s::System; kwargs...) = FidelitySusceptibility(SystemFacts(s); kwargs...)
 @noinline function FidelitySusceptibility(f::SystemFacts; parameter::Parameter.T = Parameter.Interaction)
-    o = FidelitySusceptibility(parameter, f.M, f.action_type === Chin, zeros(f.M), zeros(f.M), HistogramAccumulator(2))
+    chin = f.action_type === Chin
+    split_boundary = chin || (iseven(f.M) && parameter_is_mixed_slice_link(f, parameter))
+    o = FidelitySusceptibility(parameter, f.M, chin, split_boundary, zeros(f.M), zeros(f.M), HistogramAccumulator(2))
     check_observable(o, f)
     return o
 end
 
 function check_observable(o::FidelitySusceptibility, f::SystemFacts)
-    check_parameter_support(f, o.parameter)
-    o.M == f.M && o.chin == (f.action_type === Chin) &&
+    check_correlator_parameter_support(f, o.parameter)
+    chin = f.action_type === Chin
+    split_boundary = chin || (iseven(f.M) && parameter_is_mixed_slice_link(f, o.parameter))
+    o.M == f.M && o.chin == chin && o.split_boundary == split_boundary &&
         length(o.d_slice) == f.M && length(o.d_link) == f.M ||
         throw(ArgumentError("FidelitySusceptibility was built for a different bead count or action"))
     return nothing
@@ -836,7 +913,7 @@ function observe!(o::FidelitySusceptibility, s::System)
     s.M == o.M && (s.action isa Chin) == o.chin ||
         throw(ArgumentError("FidelitySusceptibility was built for a different bead count or action"))
     fill_action_derivative_slices!(o.d_slice, o.d_link, s, o.parameter)
-    mean_s1_s2, d_tot = fidelity_half_ring_sample(o.d_slice, o.d_link, o.M, o.chin)
+    mean_s1_s2, d_tot = fidelity_half_ring_sample(o.d_slice, o.d_link, o.M, o.chin, o.split_boundary)
     add_numerator!(o.moments, 1, mean_s1_s2)
     add_numerator!(o.moments, 2, d_tot)
     add_denominator!(o.moments, 1, 1.0)

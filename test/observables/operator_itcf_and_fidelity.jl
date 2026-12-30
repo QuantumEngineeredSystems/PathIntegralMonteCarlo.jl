@@ -239,6 +239,29 @@ end
     @test_throws ArgumentError OperatorITCF(s_free, ParameterOperator(Parameter.Interaction))
     @test_throws ArgumentError OperatorITCF(s_free, ParameterOperator(Parameter.Potential))
     @test_throws ArgumentError OperatorITCF(s_free, SumX1(), ParameterOperator(Parameter.Interaction))
+    @test ParameterOperator() == ParameterOperator(Parameter.Interaction)
+
+    # HardRodInteraction rod-length derivative has infinite second-order correlator variance
+    # (refused directly and as an InteractionSum term), while InteractionSum common-strength
+    # scaling and non-rod terms remain valid.
+    s_rod = System(HarmonicTrap(1.0), HardRodInteraction(0.3); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 1), seed = 13, initial_extent = 1.5)
+    @test_throws ArgumentError FidelitySusceptibility(s_rod; parameter = Parameter.Interaction)
+    @test_throws ArgumentError OperatorITCF(s_rod, ParameterOperator(Parameter.Interaction))
+    @test_throws ArgumentError OperatorITCF(s_rod, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential))
+    @test sample_count(FidelitySusceptibility(s_rod; parameter = Parameter.Potential)) == 0
+    s_rod_sum = System(
+        HarmonicTrap(1.0), InteractionSum(HardRodInteraction(0.3), HarmonicInteraction(0.5));
+        N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 1), seed = 14, initial_extent = 1.5,
+    )
+    @test_throws ArgumentError FidelitySusceptibility(s_rod_sum; parameter = Parameter.InteractionTerm(1))
+    @test_throws ArgumentError OperatorITCF(s_rod_sum, ParameterOperator(Parameter.InteractionTerm(1)))
+    f_rod_sum = FidelitySusceptibility(s_rod_sum; parameter = Parameter.Interaction)
+    c_rod_sum = OperatorITCF(s_rod_sum, ParameterOperator(Parameter.Interaction))
+    observe!(f_rod_sum, s_rod_sum)
+    observe!(c_rod_sum, s_rod_sum)
+    @test (@allocated observe!(f_rod_sum, s_rod_sum)) == 0
+    @test (@allocated observe!(c_rod_sum, s_rod_sum)) == 0
+    @test sample_count(FidelitySusceptibility(s_rod_sum; parameter = Parameter.InteractionTerm(2))) == 0
 
     # Mismatched systems throw on observe! and measure!
     s_trap = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 12, initial_extent = 2.0)
@@ -315,6 +338,40 @@ end
     @test d_ec1.mean[1] ≈ (10.0 / 9.0) * self_avg^2 rtol = 1.0e-12
     @test d_ec1.mean[2] ≈ (8.0 / 9.0) * self_avg^2 rtol = 1.0e-12
     @test all(abs.(d_ec1.connected) .< 1.0e-12)
+    # Chin-weighted ParameterOperator refuses frequency_moments, while unweighted user operators
+    # and pure exact-propagator ParameterOperator under Chin allow frequency_moments.
+    @test_throws ArgumentError frequency_moments(c_ec1)
+    c_chin_x = OperatorITCF(s_chin, SumX1())
+    for _ in 1:4
+        observe!(c_chin_x, s_chin)
+    end
+    @test isfinite(frequency_moments(c_chin_x).m1)
+    s_ll_chin = System(NoPotential(), LiebLinigerInteraction(2.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 1), action = Chin(; α = 0.2), seed = 30)
+    c_ll_chin = OperatorITCF(s_ll_chin, ParameterOperator(Parameter.Interaction))
+    for _ in 1:4
+        observe!(c_ll_chin, s_ll_chin)
+    end
+    @test isfinite(frequency_moments(c_ll_chin).m1)
+
+    # Half-step-offset link-vs-slice cross-correlator uses -(conn[3] - conn[2]) / τ for m1
+    s_ll_trap = System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); N = 2, M = 6, β = 1.2, cell = Box(Periodic(16.0); dim = 1), seed = 32, initial_extent = 1.5)
+    mv_ll_trap = (Displace(0.6), Reshape(3))
+    c_ls = OperatorITCF(s_ll_trap, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential))
+    measure!(s_ll_trap, mv_ll_trap, (c_ls,); steps = 200, every = 2)
+    d_ls = distribution(c_ls)
+    fm_ls = frequency_moments(c_ls)
+    @test fm_ls.m1 ≈ -(d_ls.connected[3] - d_ls.connected[2]) / timestep(s_ll_trap) rtol = 1.0e-12
+
+    # Mixed InteractionSum (exact propagator + pair potential) under Primitive uses Hermitian Strang
+    # boundary split in FidelitySusceptibility (matching Tr(T_Strang(θ)^H T_Strang(θ')^H)).
+    s_mix = System(
+        HarmonicTrap(1.0), InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0.5));
+        N = 2, M = 6, β = 1.2, cell = Box(Periodic(16.0); dim = 1), seed = 33, initial_extent = 1.5,
+    )
+    f_mix = FidelitySusceptibility(s_mix; parameter = Parameter.Interaction)
+    measure!(s_mix, (Displace(0.6), Reshape(3)), (f_mix,); steps = 200, every = 2)
+    @test estimate(f_mix).mean >= 0.0
+    @test (@allocated observe!(f_mix, s_mix)) == 0
 
     # State I/O round-trip preserves estimates bit-for-bit
     mktempdir() do dir
@@ -465,13 +522,15 @@ end
         f_est = estimate(fid)
         c_est = estimate(itcf)
         c_dist = distribution(itcf)
-        fm = frequency_moments(itcf)
 
         @test abs(f_est.mean - ex.χ_F) < 3.5 * f_est.error
         @test abs(c_est.mean - ex.susceptibility) < 3.5 * c_est.error
         @test maximum(abs(c_dist.connected[i] - ex.conn[i]) / c_dist.connected_error[i] for i in eachindex(ex.conn)) < 3.5
-        # For Primitive and TakahashiImada, OperatorITCF(ParameterOperator).fidelity_integral equals FidelitySusceptibility identically
-        if !(act isa Chin)
+        if act isa Chin
+            @test_throws ArgumentError frequency_moments(itcf)
+        else
+            # For Primitive and TakahashiImada, OperatorITCF(ParameterOperator).fidelity_integral equals FidelitySusceptibility identically
+            fm = frequency_moments(itcf)
             @test fm.fidelity_integral ≈ f_est.mean rtol = 1.0e-12
         end
     end

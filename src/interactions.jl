@@ -668,6 +668,12 @@ has_impenetrable_core(U::AbstractInteraction) = core_radius(U) > 0.0
 # region, where the derivative with respect to the scale is undefined.
 scaled_away_core(::AbstractInteraction) = false
 
+# Whether second-order correlators of the parameter derivative (`FidelitySusceptibility`,
+# `OperatorITCF(ParameterOperator)`) have finite variance: false when adjacent link derivatives
+# diverge at contact so that E[(d_link[j-1] * d_link[j])^2] = +Inf, as for `HardRodInteraction`'s
+# rod-length derivative (docs/derivations.md §46).
+has_finite_correlator_variance(::AbstractInteraction) = true
+
 """
     has_virial(U::AbstractInteraction) -> Bool
 
@@ -1866,6 +1872,7 @@ is_exact_propagator(::HardRodInteraction) = true
 has_pair_action_second_derivative(::HardRodInteraction) = true
 core_radius(U::HardRodInteraction) = U.a
 has_impenetrable_core(::HardRodInteraction) = true
+has_finite_correlator_variance(::HardRodInteraction) = false
 
 # b = (|x| - a)(|x′| - a)/σ for a link on one side of contact with both ends outside the
 # core, and 0 otherwise: ρ/ρ₀ = 1 - e⁻ᵇ. At a = 0 it is |x||x′|/σ when the link stays on one

@@ -278,8 +278,9 @@ On a device backend (any KernelAbstractions backend, `KernelAbstractions.CPU()` 
 sample time then waits for the device and copies the whole batch to the host before calling
 `observe!`: such an observable costs a transfer of the batch per sample. Among the package's
 observables these are [`Pressure`](@ref), [`SpecificHeat`](@ref), [`RegionDensityMatrix`](@ref) with
-[`Shell`](@ref) or [`OscillatorBasis`](@ref) regions, and a [`ParameterDerivative`](@ref) of one of
-them; every other observable of the package declares `true`.
+[`Shell`](@ref) or [`OscillatorBasis`](@ref) regions, [`OperatorITCF`](@ref),
+[`FidelitySusceptibility`](@ref), and a [`ParameterDerivative`](@ref) of one of them; every other
+observable of the package declares `true`.
 
 Whichever path it takes, an observable draws its random numbers from the observer stream of its chain
 and of its position in the tuple of observables, as on every executor (`observe!`), so the chains do
