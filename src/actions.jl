@@ -180,3 +180,20 @@ had without the force term.
 coupled_forces(::Primitive, ::AbstractInteraction) = false
 coupled_forces(::Chin, U::AbstractInteraction) = has_potential_terms(U)
 coupled_forces(::TakahashiImada, U::AbstractInteraction) = has_potential_terms(U)
+
+"""
+    trotter_order(action::AbstractAction) -> Int
+    trotter_order(s::System) -> Int
+
+Leading Trotter time-step convergence order `p` of the action in the asymptotic expansion
+`⟨O⟩(τ) = c₀ + c₁ τᵖ + c₂ τᵖ⁺² + ...` for partition-function and shifted-bead estimators:
+`2` for [`Primitive`](@ref) and `4` for [`TakahashiImada`](@ref) and [`Chin`](@ref).
+
+For `s::System`, returns `trotter_order(s.action)`. Note that pair-product propagators for
+three or more particles or unshifted position observables can carry lower-order discretisation
+errors than the action order alone; pass an explicit `order` to [`extrapolate_tau`](@ref) or
+[`converge`](@ref) when fitting such observables.
+"""
+trotter_order(::Primitive) = 2
+trotter_order(::TakahashiImada) = 4
+trotter_order(::Chin) = 4

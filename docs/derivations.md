@@ -6093,6 +6093,43 @@ For a single particle of unit mass ($\lambda = \frac{1}{2}$) in a $d$-dimensiona
 
 **Validated by** `test/observables/operator_itcf_and_fidelity.jl`: contract and validation checks, exact sum invariant $\sum_j O_j \tau = \partial_\theta S$ across all actions/interactions/ensembles, zero-allocation `observe!`, pooling and state I/O round-trip, executor equivalence (`SerialEx`, `ThreadedEx`, `KernelEx(HostLoop())`), and exact finite-$M$ statistical agreement for 1D harmonic oscillator `OperatorITCF(x)` and `frequency_moments`, `Primitive` (even and odd $M$), `TakahashiImada`, and `Chin` ($M = 4L$ and $M = 4L + 2$) `FidelitySusceptibility` and `OperatorITCF(Parameter.Potential)`, interacting 2-boson `HarmonicInteraction` fidelity susceptibility and cross-susceptibility, grand-canonical chemical-potential fidelity susceptibility, and 1D `LiebLinigerInteraction` exact-propagator fidelity susceptibility.
 
+## 47. Continuum $\tau \to 0$ extrapolation and Trotter convergence orders (`extrapolate_tau`, `converge`)
+
+At fixed inverse temperature $\beta = M \tau$, a time-symmetric Trotter factorisation of the imaginary-time propagator produces an even asymptotic expansion of expectation values around $\tau = 0$,
+$$\langle O \rangle(\tau) = c_0 + \sum_{j=1}^{k} c_j\,\tau^{p + 2(j - 1)} + \mathcal{O}(\tau^{p + 2k}),$$
+where $c_0 = \lim_{\tau \to 0} \langle O \rangle(\tau)$ is the continuum expectation value and $p$ is the leading convergence order (`trotter_order`):
+- **`Primitive` ($p = 2$):** symmetric primitive splitting $e^{-\tau V/2} e^{-\tau T} e^{-\tau V/2} = e^{-\tau H + \mathcal{O}(\tau^3)}$ yields global trace error $\mathcal{O}(M \tau^3) = \mathcal{O}(\beta \tau^2)$, so all partition-function and position observables converge with $p = 2$.
+- **`TakahashiImada` ($p = 4$):** adding the effective potential correction $(\tau^2 \lambda / 12)\sum_p |F_p|^2$ cancels the $\mathcal{O}(\tau^2)$ commutator in the trace, giving $\ln Z_M(\beta) = \ln Z(\beta) + \mathcal{O}(\tau^4)$. Consequently thermodynamic derivatives (`ThermodynamicEnergy`, `VirialEnergy`, `SpecificHeat`, `Pressure`, `PermutationCycles`) and shifted-bead position estimators (`Density`, `PairDistance`) converge at $p = 4$.
+- **`Chin` ($p = 4$):** the alternating-slice GSF factorisation equals $e^{-2\tau H}$ to $\mathcal{O}(\tau^5)$ per pair of slices as an operator (§23), so trace observables, the many-body propagator $e^{-2\tau H}$, and shifted Z-sector imaginary-time correlations (`DensityITCF`, §31) converge at $p = 4$. By contrast, G-sector one-body density-matrix and Green's-function estimators (`OneBodyDensityMatrix`, `RegionDensityMatrix`, `CondensateFraction`, `GreensFunction`) evaluate the one-step Matsubara Green's function at lag $\tau$ with unsymmetrised full end bead weights $e^{-\tau U_j}$, and therefore retain a leading $\mathcal{O}(\tau)$ ($p = 1$) bias against the equal-time continuum density matrix at every action order including `TakahashiImada` and `Chin`.
+- **Caveats for pair-product and discontinuous interactions:** with exact two-body pair propagators (`ContactInteraction`, `PairPotentialInteraction`, etc.) for $N \ge 3$ particles, three-body commutator errors in the pair-product approximation can introduce lower-order corrections independent of the external-potential action; similarly, primitive hard-core or step-discontinuous interactions (`EwaldDipolarInteraction` with `rcore > 0` giving $\mathcal{O}(\sqrt{\tau})$, or `PrimitivePairInteraction` with `CutoffMode.Hard`) do not follow the smooth $\mathcal{O}(\tau^2)$ expansion. Callers can specify `order` explicitly whenever the effective leading power differs from `trotter_order(action)`.
+
+### 47.1 Column-scaled weighted least squares (WLS) and exact covariance
+
+Given $n$ independent finite-$\tau$ measurements $(\tau_i, y_i, \sigma_i)$ at distinct $\tau_i > 0$ with standard errors $\sigma_i > 0$, let $m = k + 1 \le n$ be the number of parameters, $q_1 = 0$, $q_{j+1} = p + 2(j - 1)$ for $j = 1, \dots, k$, $\tau_{\max} = \max_i \tau_i$, and $\sigma_{\mathrm{scale}} = \min_i \sigma_i$. Rescaling the time steps to $u_i = \tau_i / \tau_{\max} \in (0, 1]$ and the error weights to $w_i = \sigma_{\mathrm{scale}} / \sigma_i \in [0, 1]$ defines the scaled parameters $\tilde{c}_r = s_r c_r$ with $s_r = \tau_{\max}^{q_r}$ ($s_1 = 1$, so $\tilde{c}_1 = c_0$) and the weighted linear model
+$$B_{i, r} = w_i u_i^{q_r}, \qquad b_i = w_i y_i, \qquad \sigma_{\mathrm{scale}}^2\,\chi^2(\tilde{c}) = \|B \tilde{c} - b\|_2^2 = \sigma_{\mathrm{scale}}^2 \sum_{i=1}^{n} \left(\frac{y_i - \hat{y}_i(\tilde{c})}{\sigma_i}\right)^2.$$
+Because $w_i \in [0, 1]$ and $u_i \in (0, 1]$, every entry of $B$ lies in $[0, 1]$ and $b_i$ never overflows even when $\sigma_i$ spans extreme orders of magnitude. Computing the thin Householder QR factorisation $B = Q R$ ($Q \in \mathbb{R}^{n \times m}$ with $Q^\top Q = I_m$ and upper-triangular $R \in \mathbb{R}^{m \times m}$) gives the unique minimiser via back-substitution,
+$$R \tilde{c} = Q^\top b, \qquad c_r = \frac{\tilde{c}_r}{s_r},$$
+without squaring the condition number as in normal equations $B^\top B$. Because the measurements $y_i$ are statistically independent with $\operatorname{Cov}(b) = \sigma_{\mathrm{scale}}^2 I_n$, the exact propagated covariance matrix of the fitted parameters is
+$$\operatorname{Cov}(\tilde{c}) = \sigma_{\mathrm{scale}}^2 (B^\top B)^{-1} = \sigma_{\mathrm{scale}}^2 (R^\top R)^{-1} = \sigma_{\mathrm{scale}}^2 R^{-1} (R^{-1})^\top, \qquad \operatorname{Cov}(c)_{a, b} = \frac{\operatorname{Cov}(\tilde{c})_{a, b}}{s_a s_b}.$$
+In particular, the continuum estimate $c_0 = \tilde{c}_1$ has standard error
+$$\sigma(c_0) = \sqrt{\operatorname{Cov}(c)_{1, 1}} = \sigma_{\mathrm{scale}} \left(\sum_{r=1}^{m} (R^{-1})_{1, r}^2\right)^{1/2}.$$
+
+### 47.2 Exact two-point Richardson extrapolation ($n = 2$, $k = 1$)
+
+When $n = 2$ and $k = 1$ ($m = 2$, $\nu = n - m = 0$), the fit is an exact linear interpolation in $x_i = (\tau_i / \tau_{\max})^p$ with $\Delta = x_2 - x_1 \neq 0$:
+$$c_0 = \frac{x_2 y_1 - x_1 y_2}{x_2 - x_1}, \qquad c_1 = \frac{y_2 - y_1}{\tau_{\max}^p (x_2 - x_1)}.$$
+For two independent measurements with variances $\sigma_1^2, \sigma_2^2$, exact error propagation yields
+$$\operatorname{Var}(c_0) = \frac{x_2^2 \sigma_1^2 + x_1^2 \sigma_2^2}{(x_2 - x_1)^2}, \qquad \operatorname{Var}(c_1) = \frac{\sigma_1^2 + \sigma_2^2}{\tau_{\max}^{2p} (x_2 - x_1)^2}, \qquad \operatorname{Cov}(c_0, c_1) = -\frac{x_2 \sigma_1^2 + x_1 \sigma_2^2}{\tau_{\max}^p (x_2 - x_1)^2}.$$
+In the standard step-halving pair $\tau_2 = \tau_1 / 2$ ($M_2 = 2 M_1$), $x_1 = 1$ and $x_2 = 2^{-p}$, giving
+$$c_0 = \frac{2^p y_2 - y_1}{2^p - 1}, \qquad \sigma(c_0) = \frac{\sqrt{4^p \sigma_2^2 + \sigma_1^2}}{2^p - 1},$$
+that is $(4 y_2 - y_1)/3$ with error $\sqrt{16 \sigma_2^2 + \sigma_1^2}/3$ for $p = 2$, and $(16 y_2 - y_1)/15$ with error $\sqrt{256 \sigma_2^2 + \sigma_1^2}/15$ for $p = 4$.
+
+### 47.3 Goodness of fit
+
+When $\nu = n - m > 0$ and the model is unbiased with Gaussian errors $\sigma_i$, the weighted residual sum of squares $\chi^2 = \sum_{i=1}^n ((y_i - \hat{y}_i)/\sigma_i)^2$ follows the central $\chi^2_\nu$ distribution with mean $\nu$. The reduced chi-squared is $\chi^2_{\mathrm{red}} = \chi^2 / \nu$, and the upper-tail goodness-of-fit $p$-value is the regularised upper incomplete gamma function
+$$p_{\mathrm{val}} = Q\!\left(\frac{\nu}{2},\, \frac{\chi^2}{2}\right) = \frac{1}{\Gamma(\nu / 2)} \int_{\chi^2 / 2}^{\infty} t^{\nu / 2 - 1} e^{-t}\,dt.$$
+A fit is flagged consistent (`good_fit == true`) when $\nu > 0$ and $p_{\mathrm{val}} \ge \alpha$ (default $\alpha = 0.05$). When $\nu = 0$ (exact interpolation, including two-point Richardson extrapolation), $\chi^2 = 0$, $\chi^2_{\mathrm{red}}$ and $p_{\mathrm{val}}$ are `NaN`, and `good_fit` is `false` because no degrees of freedom remain to test the scaling assumption.
+
 ## 53. Covariance-aware analytic continuation (`MaxEnt`, `analytic_continue`)
 
 ### 53.1 Bosonic kernels and detailed balance

@@ -51,6 +51,8 @@ const NOT_AXIS = (
     ("MaxEnt", "the covariance-aware Maximum Entropy analytic continuation configuration"),
     ("SpectralResult", "the reconstructed spectrum and diagnostics of `analytic_continue`"),
     ("MBARResult", "the result of `mbar`"),
+    ("TauExtrapolation", "the result of `extrapolate_tau`"),
+    ("ConvergenceResult", "the result of `converge`"),
     ("BinningAccumulator", "the accumulator inside the observables"),
     ("HistogramAccumulator", "the accumulator inside the observables"),
     ("RatioAccumulator", "the accumulator inside the observables"),

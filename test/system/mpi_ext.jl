@@ -90,6 +90,26 @@ end
         @test isequal(mpi_threaded, serial)
     end
 
+    @testset "converge bit-identical to SerialEx (explicit every and every = 0)" begin
+        build_conv(M, seed) = System(
+            HarmonicTrap(1.0); N = 1, M, β = 1.6, cell = Box(Periodic(16.0); dim = 1), seed, initial_extent = 1.5,
+        )
+        for ev in (5, 0)
+            serial = converge(
+                build_conv, [4, 8], canonical_moves, ThermodynamicEnergy;
+                thermalise_steps = 200, measure_steps = 400, every = ev, replicas = 4, executor = SerialEx(), seed = 77,
+            )
+            mpi = converge(
+                build_conv, [4, 8], canonical_moves, ThermodynamicEnergy;
+                thermalise_steps = 200, measure_steps = 400, every = ev, replicas = 4, executor = MPIEx(comm), seed = 77,
+            )
+            @test mpi.extrapolation.mean === serial.extrapolation.mean
+            @test mpi.extrapolation.error === serial.extrapolation.error
+            @test mpi.extrapolation.means == serial.extrapolation.means
+            @test mpi.extrapolation.errors == serial.extrapolation.errors
+        end
+    end
+
     # Tempering under MPIEx is the SerialEx chain for any number of ranks (ADR 0150): one launch of four ranks runs
     # the ladders on the whole communicator, on two communicators of two ranks (blocks of two rungs, a pair inside a
     # block and one across) and on four of one rank, and compares every rank with SerialEx. The physics of the swap is
@@ -223,6 +243,8 @@ MPI.Finalize()
     t = Tempering([s, s2], m)
     @test_throws ArgumentError thermalise!(t; steps = 10, executor = MPIEx(nothing))
     @test_throws ArgumentError measure!(t, [(ThermodynamicEnergy(s),), (ThermodynamicEnergy(s2),)]; steps = 10, executor = MPIEx(nothing))
+    build_c(M, seed) = System(HarmonicTrap(1.0); N = 1, M, β = 1.6, cell = Box(Periodic(16.0); dim = 1), seed, initial_extent = 1.5)
+    @test_throws ArgumentError converge(build_c, [4, 8], canonical_moves, ThermodynamicEnergy; thermalise_steps = 10, measure_steps = 20, replicas = 2, executor = MPIEx(nothing), seed = 1)
     """
     cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $code`
     @test success(cmd)

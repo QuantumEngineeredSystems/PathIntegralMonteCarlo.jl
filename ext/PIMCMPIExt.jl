@@ -65,6 +65,13 @@ function PathIntegralMonteCarlo.run_thermalise!(r, steps::Int, executor::MPIEx)
     return nothing
 end
 
+function PathIntegralMonteCarlo.converge_interval(r::PathIntegralMonteCarlo.Replicas, executor::MPIEx)
+    comm, _, _ = check_mpi(executor)
+    buf = Int[PathIntegralMonteCarlo.sampling_interval(r[1])]
+    MPI.Bcast!(buf, comm; root = 0)
+    return buf[1]
+end
+
 function PathIntegralMonteCarlo.run_measure!(r, parts, steps::Int, every::Int, executor::MPIEx)
     comm, nprocs, rank = check_mpi(executor)
     local_range = rank_replicas(length(r), nprocs, rank)
