@@ -153,6 +153,32 @@ function exercise_replicas(s, moves, observables)
     return nothing
 end
 
+# Continuum τ → 0 extrapolation (`extrapolate_tau`), `trotter_order`, and `converge`.
+if in_shard(17)
+    let
+        PathIntegralMonteCarlo.trotter_order(Primitive())
+        PathIntegralMonteCarlo.trotter_order(TakahashiImada())
+        PathIntegralMonteCarlo.trotter_order(Chin())
+        extrapolate_tau([0.5, 0.25], [1.0, 1.1], [0.02, 0.01]; order = 2)
+        extrapolate_tau([0.4, 0.2, 0.1], [1.0, 1.1, 1.12], [0.02, 0.015, 0.01]; order = 2, terms = 1)
+        extrapolate_tau([0.4, 0.2, 0.1, 0.05], [1.0, 1.1, 1.12, 1.125], [0.02, 0.015, 0.01, 0.008]; order = 2, terms = 2)
+        extrapolate_tau(Primitive(), [0.4, 0.2, 0.1], [1.0, 1.1, 1.12], [0.02, 0.015, 0.01])
+        extrapolate_tau(TakahashiImada(), [0.4, 0.2, 0.1], [1.0, 1.01, 1.011], [0.02, 0.015, 0.01])
+        extrapolate_tau(Chin(), [0.4, 0.2, 0.1], [1.0, 1.01, 1.011], [0.02, 0.015, 0.01])
+        build_M(M, seed) = System(HarmonicTrap(1.0); N = 1, M, β = 1.6, cell = Box(Periodic(16.0); dim = 1), seed, initial_extent = 1.5)
+        build_τ(τ, seed) = System(HarmonicTrap(1.0); N = 1, τ, β = 1.6, cell = Box(Periodic(16.0); dim = 1), seed, initial_extent = 1.5)
+        build_cb(M, seed) = System(NoPotential(), NoInteraction(); N = 2, M, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
+        PathIntegralMonteCarlo.trotter_order(build_M(4, Int128(1)))
+        converge(build_M, [4, 8, 16], canonical_moves, ThermodynamicEnergy; thermalise_steps = 40, measure_steps = 80, every = 5, executor = SerialEx(), seed = 1)
+        converge(build_M, [4, 8, 16], canonical_moves, s -> (ThermodynamicEnergy(s), VirialEnergy(s)); thermalise_steps = 40, measure_steps = 80, every = 5, executor = ThreadedEx(), seed = 1)
+        converge(build_M, [4, 8], canonical_moves, ThermodynamicEnergy; thermalise_steps = 40, measure_steps = 80, replicas = 2, executor = SerialEx(), seed = 1)
+        converge(build_M, [4, 8], canonical_moves, ThermodynamicEnergy; thermalise_steps = 40, measure_steps = 80, replicas = 2, executor = ThreadedEx(), seed = 1)
+        converge(build_M, [4, 8], canonical_moves, s -> (E = ThermodynamicEnergy(s), Ev = VirialEnergy(s)); thermalise_steps = 40, measure_steps = 80, replicas = 2, executor = KernelEx(HostLoop()), seed = 1)
+        converge(build_cb, [4, 8], canonical_moves, ThermodynamicEnergy; thermalise_steps = 40, measure_steps = 80, replicas = 2, executor = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1), seed = 1)
+        converge(build_τ, [0.4, 0.2], canonical_moves, ThermodynamicEnergy; thermalise_steps = 40, measure_steps = 80, every = 5, seed = 1)
+    end
+end
+
 # `blank()` makes observables of the shape of `observables` without samples, to pool the state into: the chains of a
 # state are not pooled into the observables that hold them already.
 function exercise_state_io(s, moves, observables, blank)

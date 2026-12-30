@@ -20,7 +20,7 @@ using EnumX: @enumx
 using LinearAlgebra: I, Symmetric, dot, eigen, eigen!, eigvals, issuccess, ldiv!, lu!, mul!, svd!, svdvals!
 using QuadGK: quadgk
 using Random: Random, AbstractRNG, RandomDevice, Xoshiro
-using SpecialFunctions: besselj0, besselj1, bessely0, bessely1
+using SpecialFunctions: besselj0, besselj1, bessely0, bessely1, gamma_inc
 
 export Box, Periodic, Open, cell
 export System, nparticles, nslices, positions, permutation, timestep, rng_seed, Sector, sector
@@ -47,6 +47,7 @@ export TimeSeries, read_series, reweight, MBARResult, mbar, mbar_weights, mbar_e
 export next_allocation
 export anneal!, AnnealingResult
 export MaxEnt, SpectralResult, SpectralKernel, CovarianceMode, AlphaSelection, analytic_continue, write_itcf, read_itcf
+export extrapolate_tau, TauExtrapolation, converge, ConvergenceResult
 
 # Extension interface for user potentials, interactions and observables, and building blocks.
 public AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume
@@ -60,7 +61,7 @@ public AbstractPairPotential, pair_potential, pair_potential_derivative, pair_po
 public measure_sweeps!, thermalise_sweeps!, check_thermalise, default_slots
 public interaction_terms, pair_gradient_vec, has_force_gradient, has_vector_gradient_parameter_derivative, pair_value_and_gradient_vec_parameter_derivative, has_unbounded_attraction, repulsion_order, attraction_order
 public pair_event_distance, external_event_distance, force_event_distance, thinning_step, thinning_rate, force_thinning_step, force_thinning_rate
-public cell_window, query_paths, reset_query_paths!, CellPath, QueryKind, near_worldlines, partner_candidates, slab_candidates, cells_ready, spilled_worldlines, slice_weights, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
+public cell_window, query_paths, reset_query_paths!, CellPath, QueryKind, near_worldlines, partner_candidates, slab_candidates, cells_ready, spilled_worldlines, slice_weights, trotter_order, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
 public Plan, Solo, attempt!, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, worm_state
 public has_parameter_derivative, has_strength_parameter, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, has_pair_virial_parameter_derivative, pair_action_virial_parameter_derivative, has_pair_action_gradients_parameter_derivative, pair_action_derivative_and_gradients_parameter_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative, has_observable_sample, observable_sample
 public is_energy_estimator, energy_sample, optimal_control_variate_weights
@@ -106,6 +107,7 @@ include("chains.jl")
 include("checkerboard.jl")
 include("population_annealing.jl")
 include("gpu_tempering.jl")
+include("converge.jl")
 include("precompile.jl")
 
 end # module

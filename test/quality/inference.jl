@@ -97,6 +97,39 @@ SHARD == 1 && @testset "inference: next_allocation" begin
     @test_call target_modules = (PathIntegralMonteCarlo,) next_allocation(errs, cnts, tgts)
 end
 
+SHARD == 1 && @testset "inference: trotter_order, extrapolate_tau and converge" begin
+    τs = [0.4, 0.2, 0.1]
+    means = [1.0, 1.1, 1.12]
+    errs = [0.02, 0.015, 0.01]
+    for act in (Primitive(), TakahashiImada(), Chin())
+        @test_opt target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.trotter_order(act)
+        @test_call target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.trotter_order(act)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) extrapolate_tau(act, τs, means, errs)
+        @test_call target_modules = (PathIntegralMonteCarlo,) extrapolate_tau(act, τs, means, errs)
+    end
+    @test_opt target_modules = (PathIntegralMonteCarlo,) extrapolate_tau(τs, means, errs; order = 2, terms = 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) extrapolate_tau(τs, means, errs; order = 2, terms = 1)
+
+    build_M(M, seed) = System(HarmonicTrap(1.0); N = 1, M, β = 1.6, cell = Box(Periodic(16.0); dim = 1), seed, initial_extent = 1.5)
+    build_τ(τ, seed) = System(HarmonicTrap(1.0); N = 1, τ, β = 1.6, cell = Box(Periodic(16.0); dim = 1), seed, initial_extent = 1.5)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.trotter_order(build_M(4, Int128(1)))
+    @test_call target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.trotter_order(build_M(4, Int128(1)))
+    for ex in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
+        @test_opt target_modules = (PathIntegralMonteCarlo,) converge(build_M, [4, 8, 16], canonical_moves, ThermodynamicEnergy; thermalise_steps = 20, measure_steps = 40, every = 5, replicas = 2, executor = ex, seed = 1)
+        @test_call target_modules = (PathIntegralMonteCarlo,) converge(build_M, [4, 8, 16], canonical_moves, ThermodynamicEnergy; thermalise_steps = 20, measure_steps = 40, every = 5, replicas = 2, executor = ex, seed = 1)
+    end
+    build_cb(M, seed) = System(NoPotential(), NoInteraction(); N = 2, M, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
+    ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) converge(build_cb, [4, 8], canonical_moves, ThermodynamicEnergy; thermalise_steps = 20, measure_steps = 40, replicas = 2, executor = ex_cb, seed = 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) converge(build_cb, [4, 8], canonical_moves, ThermodynamicEnergy; thermalise_steps = 20, measure_steps = 40, replicas = 2, executor = ex_cb, seed = 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) converge(build_M, [4, 8], canonical_moves, s -> (ThermodynamicEnergy(s), VirialEnergy(s)); thermalise_steps = 20, measure_steps = 40, every = 5, seed = 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) converge(build_M, [4, 8], canonical_moves, s -> (ThermodynamicEnergy(s), VirialEnergy(s)); thermalise_steps = 20, measure_steps = 40, every = 5, seed = 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) converge(build_M, [4, 8], canonical_moves, s -> (E = ThermodynamicEnergy(s), Ev = VirialEnergy(s)); thermalise_steps = 20, measure_steps = 40, every = 5, seed = 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) converge(build_M, [4, 8], canonical_moves, s -> (E = ThermodynamicEnergy(s), Ev = VirialEnergy(s)); thermalise_steps = 20, measure_steps = 40, every = 5, seed = 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) converge(build_τ, [0.4, 0.2], canonical_moves, ThermodynamicEnergy; thermalise_steps = 20, measure_steps = 40, every = 5, seed = 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) converge(build_τ, [0.4, 0.2], canonical_moves, ThermodynamicEnergy; thermalise_steps = 20, measure_steps = 40, every = 5, seed = 1)
+end
+
 SHARD == 1 && @testset "inference: ScaledInteraction tempering" begin
     base = HarmonicInteraction(1.5)
     for action in (Primitive(), TakahashiImada())
