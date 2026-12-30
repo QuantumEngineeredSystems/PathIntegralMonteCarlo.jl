@@ -4305,7 +4305,7 @@ end
     m > k_perp + 1 && (m - 1) * w_cell - D_perp >= horizon
 
 # The cell of the centre bead of `p` and the sizes of its slab walk: `cx0, cy0, cz0, w_cell, D_perp`.
-@inline function slab_origin(s::System, p::Int, jc::Int, reach::Float64)
+Base.@propagate_inbounds @inline function slab_origin(s::System, p::Int, jc::Int, reach::Float64)
     cl = s.cells
     L = box_side(s.cell)
     nc, inv_c, halfL = cl.ncells, cl.inv_cell, 0.5 * L
@@ -4380,7 +4380,10 @@ function ec_find_partner(
         end
         if d_ev < s_best
             s_best = d_ev
-            winner = slabs ? @inbounds(near[k_ev]) : k_ev # bounds: k_ev ∈ 1:n_cand ≤ N ≤ capacity
+            # Read `near[k_ev]` on the leading lane only so non-leading lanes do not race with
+            # lane 1 overwriting `w.near` in the next slab or post-loop pair-cache update;
+            # non-leading lanes retain `k_ev > 0` so `winner > 0` stays uniform across lanes.
+            winner = slabs ? once(() -> @inbounds(near[k_ev]), ctx, k_ev) : k_ev # bounds: k_ev ∈ 1:n_cand ≤ N ≤ capacity
         end
     end
     return s_best, winner

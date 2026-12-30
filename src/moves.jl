@@ -2557,7 +2557,7 @@ function sort_by_coord!(order::AbstractVector{Int}, r::AbstractArray{Float64, 3}
 end
 
 function propose!(::Wind, s::System, ctx::Lanes)
-    return once(ctx, refused(ctx, s, WindData(0, 0))) do
+    return once(ctx, Plan(false, 0.0, WindData(0, 0), 0)) do
         propose_wind!(s, ctx)
     end
 end
