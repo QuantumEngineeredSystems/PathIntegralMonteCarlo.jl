@@ -16,13 +16,13 @@ using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, 
     pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius
 using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
 using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accumulator
-using PathIntegralMonteCarlo: AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume
+using PathIntegralMonteCarlo: AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume, parameter_hash, sum_pair_squared_distances!
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
-# CI splits the gate over jobs (TrimTrace.yml): the shard `PIMC_SHARD` walks every n-th workload
-# and every n-th system of the cover, and every shard makes the other calls, so that the shards
-# together record every signature of the whole file.
+# CI splits the gate over jobs (TrimTrace.yml): the shard `PIMC_SHARD` splits `WORKLOADS`,
+# `REPLICA_WORKLOADS`, the pairwise cover, and each standalone section below across shards, so
+# that the shards together record every signature of the whole file with minimal overlap.
 include(joinpath(@__DIR__, "..", "helpers", "shard.jl"))
 
 # The read-out `f(o)`, or nothing when it refuses with an `ArgumentError` the samples taken so
@@ -177,237 +177,381 @@ const REPLICA_WORKLOADS = (
     :pair_N2_M10, :worm_N4_M16, :grand_canonical_N2_M10,
     :takahashi_worm_pair_N3_M8, :chin_grand_canonical_pair_N2_M8, :ewald_coulomb_N4_M8,
 )
-for (i, (name, build)) in enumerate(pairs(WORKLOADS))
+for (i, name) in enumerate(REPLICA_WORKLOADS)
     in_shard(i) || continue
-    rep = name in REPLICA_WORKLOADS
-    exercise(build(; seed = 1)...; until = rep)
-    rep && exercise_replicas(build(; seed = 1)...)
+    build = getproperty(WORKLOADS, name)
+    exercise(build(; seed = 1)...; until = true)
+    exercise_replicas(build(; seed = 1)...)
 end
-let (s, moves, observables) = pair_N2_M10(; seed = 1)
-    blank() = pair_N2_M10(; seed = 2)[3]
-    # a pool of replicas, which `measure!` of a system refuses, in observables of its own
-    pooled = blank()
-    measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((pooled[1], pooled[4])); steps = 100)
-    exercise_state_io(s, moves, observables, blank)
-    exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
+let idx = 0
+    for (name, build) in pairs(WORKLOADS)
+        name in REPLICA_WORKLOADS && continue
+        idx += 1
+        in_shard(idx) || continue
+        exercise(build(; seed = 1)...; until = false)
+    end
 end
-let (s, moves, observables) = grand_canonical_N2_M10(; seed = 1)
-    thermalise!(s, moves; steps = 200)
-    measure!(s, moves, observables; steps = 100, every = 5)
-    exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
+if in_shard(1)
+    let (s, moves, observables) = pair_N2_M10(; seed = 1)
+        blank() = pair_N2_M10(; seed = 2)[3]
+        # a pool of replicas, which `measure!` of a system refuses, in observables of its own
+        pooled = blank()
+        measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((pooled[1], pooled[4])); steps = 100)
+        exercise_state_io(s, moves, observables, blank)
+        exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
+    end
+end
+if in_shard(2)
+    let (s, moves, observables) = grand_canonical_N2_M10(; seed = 1)
+        thermalise!(s, moves; steps = 200)
+        measure!(s, moves, observables; steps = 100, every = 5)
+        exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
+    end
 end
 
 # The replicas run as a batch of chains by KernelEx on the CPU threads, in both layouts, with
 # shared choices and with choices of its own, and the counter-based streams of its chains.
-for layout in (ChainLast(), ChainFirst()), shared_choices in (true, false)
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 6, initial_extent = 2.0)
-    ex = KernelEx(HostLoop(); layout, shared_choices)
-    r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor = ex)
-    o = (ThermodynamicEnergy(s),)
-    thermalise!(r; steps = 500, executor = ex)
-    measure!(r, o; steps = 500, every = 5, executor = ex)
-    estimate(o[1]), replica_error(o[1])
+for (k, layout) in enumerate((ChainLast(), ChainFirst()))
+    in_shard(k) || continue
+    for shared_choices in (true, false)
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 6, initial_extent = 2.0)
+        ex = KernelEx(HostLoop(); layout, shared_choices)
+        r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor = ex)
+        o = (ThermodynamicEnergy(s),)
+        thermalise!(r; steps = 500, executor = ex)
+        measure!(r, o; steps = 500, every = 5, executor = ex)
+        estimate(o[1]), replica_error(o[1])
+    end
 end
-let
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 7, initial_extent = 2.0)
-    ex = KernelEx(HostLoop(); layout = ChainFirst())
-    tb = TemperingBatch(s, (Displace(1.0), Reshape(4), Permute(4)), [0.8, 1.2]; ladders = 2)
-    thermalise!(tb; steps = 200, swap_every = 10, executor = ex)
-    obs = [(ThermodynamicEnergy(s),) for _ in 1:2]
-    measure!(tb, obs; steps = 200, every = 10, swap_every = 10, executor = ex)
-    swap_rates(tb), round_trips(tb)
-    estimate(obs[1][1]), replica_error(obs[1][1])
-end
-# Parallel tempering on SerialEx and ThreadedEx, population annealing, and checkerboard execution.
-for executor in (SerialEx(), ThreadedEx())
-    systems = [
-        System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed = 10 + i, initial_extent = 2.0)
-            for (i, β) in enumerate((0.8, 1.2))
-    ]
-    t = Tempering(systems, (Displace(1.0), Reshape(4), Permute(4)))
-    length(t), eachindex(t), t[1]
-    thermalise!(t; steps = 200, swap_every = 10, executor)
-    obs = [(ThermodynamicEnergy(si),) for si in systems]
-    measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
-    swap_rates(t), round_trips(t)
-    estimate(obs[1][1])
-end
-# A ladder with adapted interior points, host and device, and the diagnostics a user reads.
 rung(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
-for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
-    t = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
-    thermalise!(t; steps = 400, swap_every = 10, executor, adapt = 2)
-    obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
-    measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
-    ladder_points(t), rejection_rates(t), communication_barrier(t), round_trip_rate(t), PathIntegralMonteCarlo.predicted_round_trip_rate(t), replica_round_trips(t)
-    PathIntegralMonteCarlo.swap_uniform(t, 1)
-    exercise_ladder_state(t, obs; swap_every = 10, every = 10, executor)
-end
-# Unified Tempering on CheckerboardEx (adaptive, per-τ ContactInteraction, and checkpointing).
-let
-    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-    U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    rung_cb(β, seed) = System(NoPotential(), U_c; N = 3, M = 6, β, cell = Box(Periodic(10.0); dim = 2), seed)
-    t_cb = Tempering(rung_cb, (Displace(0.5), Reshape(3), Permute(3)), [0.6, 0.9, 1.3]; seed = 26)
-    thermalise!(t_cb; steps = 20, swap_every = 5, executor = ex, adapt = 1)
-    obs_cb = [(ThermodynamicEnergy(t_cb[i]),) for i in eachindex(t_cb)]
-    measure!(t_cb, obs_cb; steps = 20, every = 5, swap_every = 5, executor = ex)
-    exercise_ladder_state(t_cb, obs_cb; swap_every = 5, every = 5, executor = ex)
-end
-let
-    tb = TemperingBatch(rung(1.0, Int128(22)), (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; ladders = 2)
-    thermalise!(tb; steps = 400, swap_every = 10, adapt = 2)
-    obs = [(ThermodynamicEnergy(rung(1.0, Int128(22))),) for _ in 1:3]
-    measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
-    ladder_points(tb), rejection_rates(tb), communication_barrier(tb), round_trip_rate(tb), PathIntegralMonteCarlo.predicted_round_trip_rate(tb), replica_round_trips(tb)
-    exercise_ladder_state(tb, obs; swap_every = 10, every = 10, executor = KernelEx(HostLoop()))
-end
-# General-coordinate TemperingBatch: per-τ contact tables, interaction strength, potential depth, and grand-canonical μ.
-let
-    ex = KernelEx(HostLoop())
-    build_c(β, seed) = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 16); N = 2, M = 6, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
-    tb_c = TemperingBatch(build_c, (Displace(1.0), Reshape(3), Permute(3)), [0.6, 1.0, 1.5]; ladders = 2, seed = 23)
-    thermalise!(tb_c; steps = 80, swap_every = 10, executor = ex, adapt = 1)
-    obs_c = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_c, k)),) for k in 1:3]
-    measure!(tb_c, obs_c; steps = 40, every = 10, swap_every = 10, executor = ex)
-    exercise_ladder_state(tb_c, obs_c; swap_every = 10, every = 10, executor = ex)
-
-    angles = lattice_angles(1)
-    build_l(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), ScaledInteraction(HarmonicInteraction(1.0), 0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
-    tb_l = TemperingBatch(build_l, (Displace(0.5), Reshape(3), Permute(3)), [0.0, 2.0, 4.0]; ladders = 2, seed = 24)
-    thermalise!(tb_l; steps = 80, swap_every = 10, executor = ex, adapt = 1)
-    obs_l = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_l, k)),) for k in 1:3]
-    measure!(tb_l, obs_l; steps = 40, every = 10, swap_every = 10, executor = ex)
-
-    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 8), seed)
-    wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
-    tb_mu = TemperingBatch(build_mu, wm, [0.3, 1.0]; ladders = 2, seed = 25)
-    thermalise!(tb_mu; steps = 40, swap_every = 10, executor = ex)
-    obs_mu = [
-        (
-            ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
-            ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
-            OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
-        ) for k in 1:2
-    ]
-    measure!(tb_mu, obs_mu; steps = 40, every = 10, swap_every = 10, executor = ex)
-end
-for executor in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()))
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, cell = Box(Periodic(16.0); dim = 2), seed = 12, initial_extent = 2.0)
-    r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor)
-    anneal!(r, [0.5, 0.8, 1.0]; steps_per_stage = 50, thermalise_initial = 50, executor)
-end
-# Population annealing in GrandCanonical, with per-τ ContactInteraction, and on CheckerboardEx.
-let
-    sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.5, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.7; capacity = 6), seed = 27)
-    for executor in (SerialEx(), KernelEx(HostLoop()))
-        rgc = Replicas(sgc, worm_moves(sgc); count = 4, executor)
-        anneal!(rgc, [0.5, 0.8, 1.0]; steps_per_stage = 20, thermalise_initial = 40, executor)
+# Parallel tempering on KernelEx (TemperingBatch and adapted Tempering ladder).
+if in_shard(3)
+    let
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 7, initial_extent = 2.0)
+        ex = KernelEx(HostLoop(); layout = ChainFirst())
+        tb = TemperingBatch(s, (Displace(1.0), Reshape(4), Permute(4)), [0.8, 1.2]; ladders = 2)
+        thermalise!(tb; steps = 200, swap_every = 10, executor = ex)
+        obs = [(ThermodynamicEnergy(s),) for _ in 1:2]
+        measure!(tb, obs; steps = 200, every = 10, swap_every = 10, executor = ex)
+        swap_rates(tb), round_trips(tb)
+        estimate(obs[1][1]), replica_error(obs[1][1])
     end
-    U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-    sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 28)
-    ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-    for executor in (KernelEx(HostLoop()), ex_cb)
-        rc = Replicas(sc, (Displace(0.5), Reshape(3), Permute(3)); count = 3, executor)
-        anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 10, thermalise_initial = 20, executor, interaction = U_c)
+    let executor = KernelEx(HostLoop())
+        t = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
+        thermalise!(t; steps = 400, swap_every = 10, executor, adapt = 2)
+        obs = [(ThermodynamicEnergy(t[i]),) for i in eachindex(t)]
+        measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
+        ladder_points(t), rejection_rates(t), communication_barrier(t), round_trip_rate(t), PathIntegralMonteCarlo.predicted_round_trip_rate(t), replica_round_trips(t)
+        PathIntegralMonteCarlo.swap_uniform(t, 1)
+        exercise_ladder_state(t, obs; swap_every = 10, every = 10, executor)
+    end
+    let
+        tb = TemperingBatch(rung(1.0, Int128(22)), (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; ladders = 2)
+        thermalise!(tb; steps = 400, swap_every = 10, adapt = 2)
+        obs = [(ThermodynamicEnergy(rung(1.0, Int128(22))),) for _ in 1:3]
+        measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
+        ladder_points(tb), rejection_rates(tb), communication_barrier(tb), round_trip_rate(tb), PathIntegralMonteCarlo.predicted_round_trip_rate(tb), replica_round_trips(tb)
+        exercise_ladder_state(tb, obs; swap_every = 10, every = 10, executor = KernelEx(HostLoop()))
     end
 end
-let
-    s = System(NoPotential(), NoInteraction(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 13)
-    ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-    r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 2, executor = ex)
-    o = (ThermodynamicEnergy(s), WindingNumber(s))
-    thermalise!(r; steps = 40, executor = ex)
-    measure!(r, o; steps = 40, every = 4, executor = ex)
-    estimate(o[1]), replica_error(o[1])
+# Parallel tempering on SerialEx and unified Tempering on CheckerboardEx.
+if in_shard(4)
+    let executor = SerialEx()
+        systems = [
+            System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed = 10 + i, initial_extent = 2.0)
+                for (i, β) in enumerate((0.8, 1.2))
+        ]
+        t = Tempering(systems, (Displace(1.0), Reshape(4), Permute(4)))
+        length(t), eachindex(t), t[1]
+        thermalise!(t; steps = 200, swap_every = 10, executor)
+        obs = [(ThermodynamicEnergy(si),) for si in systems]
+        measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
+        swap_rates(t), round_trips(t)
+        estimate(obs[1][1])
 
-    # CheckerboardEx with coupled fourth-order actions (TakahashiImada and Chin) and GrandCanonical worm moves
-    r_tab = collect(range(0.1, 1.5; length = 20))
-    U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
-    for act in (TakahashiImada(), Chin())
-        s4 = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, cell = Box(Periodic(10.5); dim = 2), action = act, seed = 13)
+        t_ad = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
+        thermalise!(t_ad; steps = 400, swap_every = 10, executor, adapt = 2)
+        obs_ad = [(ThermodynamicEnergy(t_ad[i]),) for i in eachindex(t_ad)]
+        measure!(t_ad, obs_ad; steps = 200, every = 10, swap_every = 10, executor)
+        ladder_points(t_ad), rejection_rates(t_ad), communication_barrier(t_ad), round_trip_rate(t_ad), PathIntegralMonteCarlo.predicted_round_trip_rate(t_ad), replica_round_trips(t_ad)
+        PathIntegralMonteCarlo.swap_uniform(t_ad, 1)
+        exercise_ladder_state(t_ad, obs_ad; swap_every = 10, every = 10, executor)
+    end
+    # Unified Tempering on CheckerboardEx (adaptive, per-τ ContactInteraction, and checkpointing).
+    let
+        ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+        U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+        rung_cb(β, seed) = System(NoPotential(), U_c; N = 3, M = 6, β, cell = Box(Periodic(10.0); dim = 2), seed)
+        t_cb = Tempering(rung_cb, (Displace(0.5), Reshape(3), Permute(3)), [0.6, 0.9, 1.3]; seed = 26)
+        thermalise!(t_cb; steps = 20, swap_every = 5, executor = ex, adapt = 1)
+        obs_cb = [(ThermodynamicEnergy(t_cb[i]),) for i in eachindex(t_cb)]
+        measure!(t_cb, obs_cb; steps = 20, every = 5, swap_every = 5, executor = ex)
+        exercise_ladder_state(t_cb, obs_cb; swap_every = 5, every = 5, executor = ex)
+    end
+end
+# Parallel tempering on ThreadedEx and potential-depth TemperingBatch.
+if in_shard(5)
+    let executor = ThreadedEx()
+        systems = [
+            System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed = 10 + i, initial_extent = 2.0)
+                for (i, β) in enumerate((0.8, 1.2))
+        ]
+        t = Tempering(systems, (Displace(1.0), Reshape(4), Permute(4)))
+        length(t), eachindex(t), t[1]
+        thermalise!(t; steps = 200, swap_every = 10, executor)
+        obs = [(ThermodynamicEnergy(si),) for si in systems]
+        measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
+        swap_rates(t), round_trips(t)
+        estimate(obs[1][1])
+
+        t_ad = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
+        thermalise!(t_ad; steps = 400, swap_every = 10, executor, adapt = 2)
+        obs_ad = [(ThermodynamicEnergy(t_ad[i]),) for i in eachindex(t_ad)]
+        measure!(t_ad, obs_ad; steps = 200, every = 10, swap_every = 10, executor)
+        ladder_points(t_ad), rejection_rates(t_ad), communication_barrier(t_ad), round_trip_rate(t_ad), PathIntegralMonteCarlo.predicted_round_trip_rate(t_ad), replica_round_trips(t_ad)
+        PathIntegralMonteCarlo.swap_uniform(t_ad, 1)
+        exercise_ladder_state(t_ad, obs_ad; swap_every = 10, every = 10, executor)
+    end
+    let
+        ex = KernelEx(HostLoop())
+        angles = lattice_angles(1)
+        build_l(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), ScaledInteraction(HarmonicInteraction(1.0), 0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
+        tb_l = TemperingBatch(build_l, (Displace(0.5), Reshape(3), Permute(3)), [0.0, 2.0, 4.0]; ladders = 2, seed = 24)
+        thermalise!(tb_l; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+        obs_l = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_l, k)),) for k in 1:3]
+        measure!(tb_l, obs_l; steps = 40, every = 10, swap_every = 10, executor = ex)
+    end
+end
+# General-coordinate TemperingBatch: per-τ contact tables and grand-canonical μ.
+if in_shard(6)
+    let
+        ex = KernelEx(HostLoop())
+        build_c(β, seed) = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 16); N = 2, M = 6, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
+        tb_c = TemperingBatch(build_c, (Displace(1.0), Reshape(3), Permute(3)), [0.6, 1.0, 1.5]; ladders = 2, seed = 23)
+        thermalise!(tb_c; steps = 80, swap_every = 10, executor = ex, adapt = 1)
+        obs_c = [(ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_c, k)),) for k in 1:3]
+        measure!(tb_c, obs_c; steps = 40, every = 10, swap_every = 10, executor = ex)
+        exercise_ladder_state(tb_c, obs_c; swap_every = 10, every = 10, executor = ex)
+
+        build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 8), seed)
+        wm = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
+        tb_mu = TemperingBatch(build_mu, wm, [0.3, 1.0]; ladders = 2, seed = 25)
+        thermalise!(tb_mu; steps = 40, swap_every = 10, executor = ex)
+        obs_mu = [
+            (
+                ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+                ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
+                OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
+            ) for k in 1:2
+        ]
+        measure!(tb_mu, obs_mu; steps = 40, every = 10, swap_every = 10, executor = ex)
+    end
+end
+# Population annealing on SerialEx (canonical and GrandCanonical) and CheckerboardEx (ContactInteraction).
+if in_shard(7)
+    let
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, cell = Box(Periodic(16.0); dim = 2), seed = 12, initial_extent = 2.0)
+        r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor = SerialEx())
+        anneal!(r, [0.5, 0.8, 1.0]; steps_per_stage = 50, thermalise_initial = 50, executor = SerialEx())
+
+        sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.5, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.7; capacity = 6), seed = 27)
+        rgc = Replicas(sgc, worm_moves(sgc); count = 4, executor = SerialEx())
+        anneal!(rgc, [0.5, 0.8, 1.0]; steps_per_stage = 20, thermalise_initial = 40, executor = SerialEx())
+
+        U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+        sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 28)
+        ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+        rc = Replicas(sc, (Displace(0.5), Reshape(3), Permute(3)); count = 3, executor = ex_cb)
+        anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 10, thermalise_initial = 20, executor = ex_cb, interaction = U_c)
+    end
+end
+# Population annealing on ThreadedEx and KernelEx (canonical, GrandCanonical, and per-τ ContactInteraction).
+if in_shard(8)
+    let
+        for executor in (ThreadedEx(), KernelEx(HostLoop()))
+            s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, cell = Box(Periodic(16.0); dim = 2), seed = 12, initial_extent = 2.0)
+            r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor)
+            anneal!(r, [0.5, 0.8, 1.0]; steps_per_stage = 50, thermalise_initial = 50, executor)
+        end
+        sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.5, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.7; capacity = 6), seed = 27)
+        rgc = Replicas(sgc, worm_moves(sgc); count = 4, executor = KernelEx(HostLoop()))
+        anneal!(rgc, [0.5, 0.8, 1.0]; steps_per_stage = 20, thermalise_initial = 40, executor = KernelEx(HostLoop()))
+
+        U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+        sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 28)
+        rc = Replicas(sc, (Displace(0.5), Reshape(3), Permute(3)); count = 3, executor = KernelEx(HostLoop()))
+        anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 10, thermalise_initial = 20, executor = KernelEx(HostLoop()), interaction = U_c)
+    end
+end
+# CheckerboardEx: free bosons, GrandCanonical worm moves, and TakahashiImada fourth-order paths.
+if in_shard(9)
+    let
+        s = System(NoPotential(), NoInteraction(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 13)
+        ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+        r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 2, executor = ex)
+        o = (ThermodynamicEnergy(s), WindingNumber(s))
+        thermalise!(r; steps = 40, executor = ex)
+        measure!(r, o; steps = 40, every = 4, executor = ex)
+        estimate(o[1]), replica_error(o[1])
+
+        r_tab = collect(range(0.1, 1.5; length = 20))
+        U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+        s4 = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, cell = Box(Periodic(10.5); dim = 2), action = TakahashiImada(), seed = 13)
         r4 = Replicas(s4, (Displace(0.5), Reshape(2), Permute(2)); count = 2, executor = ex)
         o4 = (ThermodynamicEnergy(s4), CentroidVirialEnergy(s4))
         thermalise!(r4; steps = 10, executor = ex)
         measure!(r4, o4; steps = 10, every = 2, executor = ex)
-    end
-    s_gc = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(-0.5; capacity = 8), seed = 13)
-    ex_gc = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
-    wm = worm_moves(s_gc)
-    r_gc = Replicas(s_gc, wm; count = 2, executor = ex_gc)
-    o_gc = (ThermodynamicEnergy(s_gc), ParticleNumber(s_gc), Compressibility(s_gc), CondensateFraction(s_gc, wm), GreensFunction(s_gc, wm; nmax = 1))
-    thermalise!(r_gc; steps = 20, executor = ex_gc)
-    measure!(r_gc, o_gc; steps = 20, every = 2, executor = ex_gc)
 
-    # CheckerboardEx with MultiTryDisplace and EventChainDisplace
-    s_mt = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, cell = Box(Periodic(14.0); dim = 2), seed = 13, initial_extent = 1.0)
-    r_mt = Replicas(s_mt, (MultiTryDisplace(0.5; trials = 3), Reshape(2)); count = 2, executor = ex_gc)
-    o_mt = (ThermodynamicEnergy(s_mt),)
-    thermalise!(r_mt; steps = 10, executor = ex_gc)
-    measure!(r_mt, o_mt; steps = 10, every = 2, executor = ex_gc)
+        ex_gc = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+        s_gc = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(-0.5; capacity = 8), seed = 13)
+        wm = worm_moves(s_gc)
+        r_gc = Replicas(s_gc, wm; count = 2, executor = ex_gc)
+        o_gc = (ThermodynamicEnergy(s_gc), ParticleNumber(s_gc), Compressibility(s_gc), CondensateFraction(s_gc, wm), GreensFunction(s_gc, wm; nmax = 1))
+        thermalise!(r_gc; steps = 20, executor = ex_gc)
+        measure!(r_gc, o_gc; steps = 20, every = 2, executor = ex_gc)
 
-    s_ec = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, cell = Box(Periodic(14.0); dim = 2), seed = 13, initial_extent = 1.0)
-    r_ec = Replicas(s_ec, (EventChainDisplace(0.8), Reshape(2)); count = 2, executor = ex_gc)
-    o_ec = (ThermodynamicEnergy(s_ec),)
-    thermalise!(r_ec; steps = 10, executor = ex_gc)
-    measure!(r_ec, o_ec; steps = 10, every = 2, executor = ex_gc)
-
-    # CheckerboardEx worldline fallback paths: wide worldlines under Primitive, and fourth-order
-    # MultiTryDisplace and EventChainDisplace (wl_mode == 0).
-    s_wide = System(NoPotential(), U_soft; N = 3, M = 8, β = 4.0, cell = Box(Periodic(5.5); dim = 2), seed = 13)
-    for wl in (Displace(0.5), MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
-        r_wide = Replicas(s_wide, (wl, Reshape(2)); count = 2, executor = ex_gc)
-        thermalise!(r_wide; steps = 6, executor = ex_gc)
-        measure!(r_wide, (ThermodynamicEnergy(s_wide),); steps = 6, every = 2, executor = ex_gc)
-    end
-    for act in (TakahashiImada(), Chin())
-        s4_wl = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, cell = Box(Periodic(10.5); dim = 2), action = act, seed = 13)
         for wl in (MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
-            r4_wl = Replicas(s4_wl, (wl, Reshape(2)); count = 2, executor = ex_gc)
+            r4_wl = Replicas(s4, (wl, Reshape(2)); count = 2, executor = ex_gc)
             thermalise!(r4_wl; steps = 6, executor = ex_gc)
-            measure!(r4_wl, (ThermodynamicEnergy(s4_wl),); steps = 6, every = 2, executor = ex_gc)
+            measure!(r4_wl, (ThermodynamicEnergy(s4),); steps = 6, every = 2, executor = ex_gc)
+        end
+    end
+end
+# CheckerboardEx: Chin fourth-order, MultiTryDisplace, EventChainDisplace, and wide worldline fallbacks.
+if in_shard(10)
+    let
+        ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+        ex_gc = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+        r_tab = collect(range(0.1, 1.5; length = 20))
+        U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+
+        s4 = System(NoPotential(), U_soft; N = 3, M = 6, β = 1.0, cell = Box(Periodic(10.5); dim = 2), action = Chin(), seed = 13)
+        r4 = Replicas(s4, (Displace(0.5), Reshape(2), Permute(2)); count = 2, executor = ex)
+        o4 = (ThermodynamicEnergy(s4), CentroidVirialEnergy(s4))
+        thermalise!(r4; steps = 10, executor = ex)
+        measure!(r4, o4; steps = 10, every = 2, executor = ex)
+
+        s_mt = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, cell = Box(Periodic(14.0); dim = 2), seed = 13, initial_extent = 1.0)
+        r_mt = Replicas(s_mt, (MultiTryDisplace(0.5; trials = 3), Reshape(2)); count = 2, executor = ex_gc)
+        o_mt = (ThermodynamicEnergy(s_mt),)
+        thermalise!(r_mt; steps = 10, executor = ex_gc)
+        measure!(r_mt, o_mt; steps = 10, every = 2, executor = ex_gc)
+
+        s_ec = System(HarmonicTrap(1.0), U_soft; N = 3, M = 6, β = 0.5, cell = Box(Periodic(14.0); dim = 2), seed = 13, initial_extent = 1.0)
+        r_ec = Replicas(s_ec, (EventChainDisplace(0.8), Reshape(2)); count = 2, executor = ex_gc)
+        o_ec = (ThermodynamicEnergy(s_ec),)
+        thermalise!(r_ec; steps = 10, executor = ex_gc)
+        measure!(r_ec, o_ec; steps = 10, every = 2, executor = ex_gc)
+
+        s_wide = System(NoPotential(), U_soft; N = 3, M = 8, β = 4.0, cell = Box(Periodic(5.5); dim = 2), seed = 13)
+        for wl in (Displace(0.5), MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
+            r_wide = Replicas(s_wide, (wl, Reshape(2)); count = 2, executor = ex_gc)
+            thermalise!(r_wide; steps = 6, executor = ex_gc)
+            measure!(r_wide, (ThermodynamicEnergy(s_wide),); steps = 6, every = 2, executor = ex_gc)
+        end
+        for wl in (MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
+            r4_wl = Replicas(s4, (wl, Reshape(2)); count = 2, executor = ex_gc)
+            thermalise!(r4_wl; steps = 6, executor = ex_gc)
+            measure!(r4_wl, (ThermodynamicEnergy(s4),); steps = 6, every = 2, executor = ex_gc)
         end
     end
 end
 # Observables of the user's own on the batch executors: one measured on the host from a copy per chain, one declaring
 # `kernel_observable`, next to one of the package measured on the host.
-for ex in (KernelEx(HostLoop()), CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2))
-    s = System(NoPotential(), NoInteraction(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 16)
-    r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 2, executor = ex)
-    o = (SquaredCoordinates(), ParticleCount(), SpecificHeat(s))
-    thermalise!(r; steps = 40, executor = ex)
-    measure!(r, o; steps = 40, every = 4, executor = ex)
-    estimate(o[1]), estimate(o[2]), estimate(o[3])
+if in_shard(11)
+    let ex = KernelEx(HostLoop())
+        s = System(NoPotential(), NoInteraction(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 16)
+        r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 2, executor = ex)
+        o = (SquaredCoordinates(), ParticleCount(), SpecificHeat(s))
+        thermalise!(r; steps = 40, executor = ex)
+        measure!(r, o; steps = 40, every = 4, executor = ex)
+        estimate(o[1]), estimate(o[2]), estimate(o[3])
+    end
+    let
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 17, initial_extent = 2.0)
+        tb = TemperingBatch(s, (Displace(1.0), Reshape(4), Permute(4)), [0.8, 1.2]; ladders = 2)
+        thermalise!(tb; steps = 100, swap_every = 10)
+        obs = [(SquaredCoordinates(), ParticleCount(), SpecificHeat(PathIntegralMonteCarlo.chain(tb, k))) for k in 1:2]
+        measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
+        estimate(obs[1][1]), estimate(obs[2][2])
+    end
 end
-let
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 17, initial_extent = 2.0)
-    tb = TemperingBatch(s, (Displace(1.0), Reshape(4), Permute(4)), [0.8, 1.2]; ladders = 2)
-    thermalise!(tb; steps = 100, swap_every = 10)
-    obs = [(SquaredCoordinates(), ParticleCount(), SpecificHeat(PathIntegralMonteCarlo.chain(tb, k))) for k in 1:2]
-    measure!(tb, obs; steps = 100, every = 10, swap_every = 10)
-    estimate(obs[1][1]), estimate(obs[2][2])
+if in_shard(12)
+    let ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+        s = System(NoPotential(), NoInteraction(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 16)
+        r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 2, executor = ex)
+        o = (SquaredCoordinates(), ParticleCount(), SpecificHeat(s))
+        thermalise!(r; steps = 40, executor = ex)
+        measure!(r, o; steps = 40, every = 4, executor = ex)
+        estimate(o[1]), estimate(o[2]), estimate(o[3])
+    end
 end
-let
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 14, initial_extent = 2.0)
-    moves = (MultiTryDisplace(1.0; trials = 4), Reshape(4), Permute(4))
-    exercise(s, moves, (ThermodynamicEnergy(s),); steps = 200)
+if in_shard(13)
+    let
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 14, initial_extent = 2.0)
+        moves = (MultiTryDisplace(1.0; trials = 4), Reshape(4), Permute(4))
+        exercise(s, moves, (ThermodynamicEnergy(s),); steps = 200)
+    end
+    let stream = PhiloxStream(1, 2, Ref(UInt64(0)))
+        uniform(stream), normal(stream), rand(stream, UInt64), rand(stream, Bool), rand(stream, 1:5)
+        philox4x32((0x00000001, 0x00000002, 0x00000003, 0x00000004), (0x00000005, 0x00000006))
+    end
+    # A combination validated from its axes without a system: its facts, the checks of the run and observables on them.
+    let f = system_facts(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2))
+        check_thermalise(f, (Displace(1.0), Reshape(4), Permute(4)))
+        ThermodynamicEnergy(f), VirialEnergy(f), PairDistance(f, per_particle_accumulator(Canonical()))
+    end
 end
-let
-    s = System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 15)
-    moves = (EventChainDisplace(1.0), Reshape(4), Permute(4))
-    exercise(s, moves, (ThermodynamicEnergy(s), StructureFactor(s; nmax = 2)); steps = 200)
+if in_shard(14)
+    let
+        s = System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 15)
+        moves = (EventChainDisplace(1.0), Reshape(4), Permute(4))
+        exercise(s, moves, (ThermodynamicEnergy(s), StructureFactor(s; nmax = 2)); steps = 200)
+    end
+    # Simulation cells (`Box`, `Periodic`, `Open`) and their public queries, hashing, geometry, and display.
+    let io = IOBuffer()
+        for b in (
+                Box(Periodic(4.0)),
+                Box(Periodic(4.0); dim = 2),
+                Box(Periodic(4.0); dim = 3),
+                Box(Open(); dim = 2),
+                Box(Periodic(4.0), Periodic(6.0)),
+                Box(Periodic(4.0), Open()),
+                Box(Periodic(4.0), Periodic(6.0), Open()),
+            )
+            ndims(b)
+            is_all_periodic(b), is_cubic(b), volume(b), parameter_hash(b, UInt64(0))
+            for d in 1:ndims(b)
+                box_length(b, d), is_periodic(b, d)
+            end
+            show(io, b)
+            truncate(io, 0)
+        end
+        buf = zeros(3)
+        x2 = [0.0 1.0 2.0; -1.0 0.5 1.5]
+        bridge2 = zeros(2, 5)
+        bridge2[:, 1] .= (0.2, -0.3)
+        bridge2[:, 5] .= (-0.4, 0.7)
+        for b in (Box(Open(); dim = 2), Box(Periodic(6.0), Open()))
+            sum_pair_squared_distances!(buf, x2, 3, b)
+            torus_log_propagator(view(bridge2, :, 1), view(bridge2, :, 5), b, 0.5, 0.4)
+            levy_bridge!(Xoshiro(1), bridge2, b, 0.1, 0.5)
+        end
+    end
 end
 let
     r_tab = collect(range(0.4, 3.0; length = 20))
     U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.0 .* exp.(-3.0 .* r_tab)); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
-    for (V, U_spec, dim, L, seed, ext) in (
-            (HarmonicTrap(1.0), LiebLinigerInteraction(2.0), 1, 16.0, 16, 1.5),
-            (OpticalLattice(2.0, lattice_angles(1)), InverseSquareInteraction(1.0), 2, 8.0, 17, 0.0),
-            (StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(), 2, 6.0, 18, 0.0),
-            (HarmonicTrap(1.0), U_tab, 3, 16.0, 19, 1.5),
-            (NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 6.0, 20, 0.0),
-            (NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), 3, 6.0, 21, 0.0),
-        )
+    ec_cases = (
+        (HarmonicTrap(1.0), LiebLinigerInteraction(2.0), 1, 16.0, 16, 1.5),
+        (OpticalLattice(2.0, lattice_angles(1)), InverseSquareInteraction(1.0), 2, 8.0, 17, 0.0),
+        (StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), NoInteraction(), 2, 6.0, 18, 0.0),
+        (HarmonicTrap(1.0), U_tab, 3, 16.0, 19, 1.5),
+        (NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 6.0, 20, 0.0),
+        (NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), 3, 6.0, 21, 0.0),
+    )
+    for (k, (V, U_spec, dim, L, seed, ext)) in enumerate(ec_cases)
+        in_shard(k) || continue
         U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, L)
         sc = ext > 0 ?
             System(V, U_prep; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L); dim), seed, initial_extent = ext) :
@@ -419,12 +563,14 @@ let
         PathIntegralMonteCarlo.force_thinning_step(sc, 1, 2, 1, 1.0, 0.0, 0.5)
         PathIntegralMonteCarlo.force_thinning_rate(sc, 1, 2, 1, 1.0, 0.0)
     end
-    for (V, U_spec, dim, L, action, seed, ext) in (
-            (HarmonicTrap(1.0), HarmonicInteraction(0.5), 2, 16.0, TakahashiImada(), 22, 1.5),
-            (HarmonicTrap(1.0), U_tab, 3, 16.0, Chin(; α = 0.4), 23, 1.5),
-            (OpticalLattice(2.0, lattice_angles(1)), ContactInteraction(1.0; rmax = 1.5, ngrid = 12), 2, 8.0, Chin(; α = 0.0), 24, 0.0),
-            (NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 6.0, TakahashiImada(), 25, 0.0),
-        )
+    ec_fourth_cases = (
+        (HarmonicTrap(1.0), HarmonicInteraction(0.5), 2, 16.0, TakahashiImada(), 22, 1.5),
+        (HarmonicTrap(1.0), U_tab, 3, 16.0, Chin(; α = 0.4), 23, 1.5),
+        (OpticalLattice(2.0, lattice_angles(1)), ContactInteraction(1.0; rmax = 1.5, ngrid = 12), 2, 8.0, Chin(; α = 0.0), 24, 0.0),
+        (NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 6.0, TakahashiImada(), 25, 0.0),
+    )
+    for (k, (V, U_spec, dim, L, action, seed, ext)) in enumerate(ec_fourth_cases)
+        in_shard(k) || continue
         U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, L)
         sc = ext > 0 ?
             System(V, U_prep; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L); dim), action, seed, initial_extent = ext) :
@@ -436,34 +582,6 @@ let
         PathIntegralMonteCarlo.force_thinning_step(sc, 1, 2, 1, 1.0, 0.0, 0.5)
         PathIntegralMonteCarlo.force_thinning_rate(sc, 1, 2, 1, 1.0, 0.0)
     end
-end
-stream = PhiloxStream(1, 2, Ref(UInt64(0)))
-uniform(stream), normal(stream), rand(stream, UInt64), rand(stream, Bool), rand(stream, 1:5)
-philox4x32((0x00000001, 0x00000002, 0x00000003, 0x00000004), (0x00000005, 0x00000006))
-# Simulation cells (`Box`, `Periodic`, `Open`) and their public queries and display.
-let io = IOBuffer()
-    for b in (
-            Box(Periodic(4.0)),
-            Box(Periodic(4.0); dim = 2),
-            Box(Periodic(4.0); dim = 3),
-            Box(Open(); dim = 2),
-            Box(Periodic(4.0), Periodic(6.0)),
-            Box(Periodic(4.0), Open()),
-            Box(Periodic(4.0), Periodic(6.0), Open()),
-        )
-        ndims(b)
-        is_all_periodic(b), is_cubic(b), volume(b)
-        for d in 1:ndims(b)
-            box_length(b, d), is_periodic(b, d)
-        end
-        show(io, b)
-        truncate(io, 0)
-    end
-end
-# A combination validated from its axes without a system: its facts, the checks of the run and observables on them.
-let f = system_facts(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2))
-    check_thermalise(f, (Displace(1.0), Reshape(4), Permute(4)))
-    ThermodynamicEnergy(f), VirialEnergy(f), PairDistance(f, per_particle_accumulator(Canonical()))
 end
 
 # The observables of `builders` that the system accepts with the moves.
@@ -550,7 +668,8 @@ end
 
 # The keyword and argument shapes of the observables, on a canonical and a grand-canonical system.
 # Exercised in two groups so no observable tuple exceeds Julia's 32-element `Base.tail` splat limit.
-for ensemble in (Canonical(), GrandCanonical(0.5; capacity = 4))
+for (k, ensemble) in enumerate((Canonical(), GrandCanonical(0.5; capacity = 4)))
+    in_shard(k) || continue
     s = cover_system(HarmonicTrap(1.0), HarmonicInteraction(0.5), 2, Primitive(), ensemble)
     moves = worm_moves(s)
     for builders in (plain_builders(moves), keyword_builders(moves))
@@ -560,42 +679,46 @@ end
 
 # The remaining shapes of the constructors: the time step in place of the bead count, the
 # keywords of a system, of the moves and of the interactions.
-System(HarmonicTrap(1.0); N = 2, β = 1.0, τ = 0.125, cell = Box(Periodic(16.0); dim = 3), λ = 0.5, seed = 4, initial_extent = 1.0)
-System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1))
-System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = Canonical())
-System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1; capacity = 3))
-Displace(1.0; weight = 2), Displace(1.0; weight = 2.0), MultiTryDisplace(1.0; trials = 4, weight = 2), EventChainDisplace(1.0; weight = 2), Reshape(4; weight = 2), Reshape(4; target = (0.3, 0.5), scale = 1.25), Permute(4; weight = 2), Permute(4; weight = 2.0), Wind(), Wind(; weight = 2), Wind(; weight = 2.0)
-OpenClose(4), OpenClose(4; sector_weight = 0.3, weight = 2), AdvanceRecede(3; weight = 2), Swap(4; weight = 2)
-ContactInteraction(1.0; rmax = 1.0), ContactInteraction(1.0; rmax = 1.0, rtol = 1.0e-6)
-OpticalLattice(4.0, [2π, 0.0, -2π], [0.0, 2π, 0.0])
+if in_shard(15)
+    System(HarmonicTrap(1.0); N = 2, β = 1.0, τ = 0.125, cell = Box(Periodic(16.0); dim = 3), λ = 0.5, seed = 4, initial_extent = 1.0)
+    System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1))
+    System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = Canonical())
+    System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1; capacity = 3))
+    Displace(1.0; weight = 2), Displace(1.0; weight = 2.0), MultiTryDisplace(1.0; trials = 4, weight = 2), EventChainDisplace(1.0; weight = 2), Reshape(4; weight = 2), Reshape(4; target = (0.3, 0.5), scale = 1.25), Permute(4; weight = 2), Permute(4; weight = 2.0), Wind(), Wind(; weight = 2), Wind(; weight = 2.0)
+    OpenClose(4), OpenClose(4; sector_weight = 0.3, weight = 2), AdvanceRecede(3; weight = 2), Swap(4; weight = 2)
+    ContactInteraction(1.0; rmax = 1.0), ContactInteraction(1.0; rmax = 1.0, rtol = 1.0e-6)
+    OpticalLattice(4.0, [2π, 0.0, -2π], [0.0, 2π, 0.0])
 
-# The extension interface: what a user potential or interaction implements, on the shipped ones.
-x, g, H = [0.3, -0.2], zeros(2), zeros(2, 2)
-for V in (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(25)), OpticalLattice(4.0, [2π * k / 3 for k in 0:2]), StandingWaves(4.0, (0:3) .* (π / 4)))
-    potential(V, x), virial(V, x), is_confining(V), is_rotation_invariant(V), cloud_size(V, 0.5, 1.0), check_dimension(V, 2), periods(V)
-    has_gradient(V) && potential_and_gradient!(g, V, x)
-    has_hessian(V) && hessian!(H, V, x)
-    if PathIntegralMonteCarlo.has_parameter_derivative(V)
-        PathIntegralMonteCarlo.potential_parameter_derivative(V, x)
-        PathIntegralMonteCarlo.potential_and_gradient_parameter_derivative!(g, V, x)
+    # The extension interface: what a user potential or interaction implements, on the shipped ones.
+    let x = [0.3, -0.2], g = zeros(2), H = zeros(2, 2)
+        for V in (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(25)), OpticalLattice(4.0, [2π * k / 3 for k in 0:2]), StandingWaves(4.0, (0:3) .* (π / 4)))
+            potential(V, x), virial(V, x), is_confining(V), is_rotation_invariant(V), cloud_size(V, 0.5, 1.0), check_dimension(V, 2), periods(V)
+            has_gradient(V) && potential_and_gradient!(g, V, x)
+            has_hessian(V) && hessian!(H, V, x)
+            if PathIntegralMonteCarlo.has_parameter_derivative(V)
+                PathIntegralMonteCarlo.potential_parameter_derivative(V, x)
+                PathIntegralMonteCarlo.potential_and_gradient_parameter_derivative!(g, V, x)
+            end
+            V isa OpticalLattice && is_inversion_symmetric(V)
+        end
     end
-    V isa OpticalLattice && is_inversion_symmetric(V)
-end
-PathIntegralMonteCarlo.scaled_besseli(1.3, 2.0), PathIntegralMonteCarlo.scaled_besseli_slope(1.3, 2.0)
-pair_potential(AzizPotential(), 3.0), core_radius(AzizPotential())
-pair_potential(HardCorePotential(0.3), 0.5), core_radius(HardCorePotential(0.3))
-let
-    r_u = collect(range(0.0, 4.0; length = 17))
-    r_nu = [0.0, 0.2, 0.5, 1.0, 2.0, 4.0]
-    for rv in (r_u, r_nu)
-        Vtab = TabulatedPairPotential(rv, [pair_potential(AzizPotential(), r) for r in rv])
-        pair_potential(Vtab, 2.5), pair_potential_derivative(Vtab, 2.5), pair_potential_second_derivative(Vtab, 2.5), core_radius(Vtab)
+    PathIntegralMonteCarlo.scaled_besseli(1.3, 2.0), PathIntegralMonteCarlo.scaled_besseli_slope(1.3, 2.0)
+    pair_potential(AzizPotential(), 3.0), core_radius(AzizPotential())
+    pair_potential(HardCorePotential(0.3), 0.5), core_radius(HardCorePotential(0.3))
+    let
+        r_u = collect(range(0.0, 4.0; length = 17))
+        r_nu = [0.0, 0.2, 0.5, 1.0, 2.0, 4.0]
+        for rv in (r_u, r_nu)
+            Vtab = TabulatedPairPotential(rv, [pair_potential(AzizPotential(), r) for r in rv])
+            pair_potential(Vtab, 2.5), pair_potential_derivative(Vtab, 2.5), pair_potential_second_derivative(Vtab, 2.5), core_radius(Vtab)
+        end
+        io = IOBuffer("AZIZ\nN 4 R 1.0 4.0\n\n1 1.0 10.0 -5.0\n2 2.0 2.0 -2.0\n3 3.0 0.5 -0.5\n4 4.0 0.0 0.0\n")
+        Vlam = read_lammps_table(io; section = "AZIZ")
+        pair_potential(Vlam, 2.5)
     end
-    io = IOBuffer("AZIZ\nN 4 R 1.0 4.0\n\n1 1.0 10.0 -5.0\n2 2.0 2.0 -2.0\n3 3.0 0.5 -0.5\n4 4.0 0.0 0.0\n")
-    Vlam = read_lammps_table(io; section = "AZIZ")
-    pair_potential(Vlam, 2.5)
 end
-for (specified, dim, U) in specified_cases
+for (k, (specified, dim, U)) in enumerate(specified_cases)
+    in_shard(k) || continue
     interaction_range(specified), is_exact_propagator(specified), has_virial(specified)
     prepare_interaction(U, dim, COVER_STEP, COVER_λ, 8.0)
     if PathIntegralMonteCarlo.is_anisotropic(U)
@@ -634,56 +757,61 @@ end
 
 # The same functions on the arguments a user observable passes: a bead of `positions(s)`,
 # and a column of a matrix or of a three-dimensional array of its own.
-held = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 5)
-beads, column = zeros(2, 8, 2), zeros(2, 9)
-for V in (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(1)), StandingWaves(4.0, [0.0, π / 2]))
-    potential(V, view(positions(held), :, 1, 1))
-    for bead in (view(beads, :, 1, 1), view(column, :, 1))
-        potential(V, bead), virial(V, bead)
-        has_gradient(V) && potential_and_gradient!(g, V, bead)
-        has_hessian(V) && hessian!(H, V, bead)
-    end
-end
-bridge = zeros(2, 9)
-levy_bridge!(Xoshiro(1), bridge, 8.0, 0.1, 0.5)
-torus_log_propagator(view(bridge, :, 1), view(bridge, :, 9), 8.0, 0.5, 0.8)
-
-acc = BinningAccumulator()
-foreach(k -> push!(acc, sin(k)), 1:100)
-estimate(acc), length(acc)
-ratio = RatioAccumulator()
-foreach(k -> push!(ratio, sin(k), 2.0 + cos(k)), 1:100)
-estimate(ratio), length(ratio)
-for denominators in (1, 4)
-    histogram = HistogramAccumulator(4; denominators)
-    for k in 1:100
-        add_numerator!(histogram, mod1(k, 4), sin(k))
-        add_denominator!(histogram, mod1(k, denominators), 2.0)
-        end_sample!(histogram)
-    end
-    estimate(histogram), length(histogram)
-end
-
-# Pooling and the error between replicas of the bare accumulators.
-for build in (BinningAccumulator, RatioAccumulator)
-    parts = map(1:3) do p
-        acc = build(; stream = p)
-        for k in 1:100
-            build === BinningAccumulator ? push!(acc, sin(k * p)) : push!(acc, sin(k * p), 2.0 + cos(k))
+if in_shard(16)
+    let held = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 5),
+            beads = zeros(2, 8, 2), column = zeros(2, 9), g = zeros(2), H = zeros(2, 2)
+        for V in (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(1)), StandingWaves(4.0, [0.0, π / 2]))
+            potential(V, view(positions(held), :, 1, 1))
+            for bead in (view(beads, :, 1, 1), view(column, :, 1))
+                potential(V, bead), virial(V, bead)
+                has_gradient(V) && potential_and_gradient!(g, V, bead)
+                has_hessian(V) && hessian!(H, V, bead)
+            end
         end
-        acc
+        bridge = zeros(2, 9)
+        levy_bridge!(Xoshiro(1), bridge, 8.0, 0.1, 0.5)
+        torus_log_propagator(view(bridge, :, 1), view(bridge, :, 9), 8.0, 0.5, 0.8)
     end
-    pooled = foldl(pool!, parts; init = build())
-    estimate(pooled), length(pooled), replica_error(pooled)
-end
-pooled = HistogramAccumulator(4)
-for p in 1:2
-    histogram = HistogramAccumulator(4; stream = p)
-    for k in 1:(100 * p)
-        add_numerator!(histogram, mod1(k, 4), sin(k))
-        add_denominator!(histogram, 1, 2.0)
-        end_sample!(histogram)
+
+    let
+        acc = BinningAccumulator()
+        foreach(k -> push!(acc, sin(k)), 1:100)
+        estimate(acc), length(acc)
+        ratio = RatioAccumulator()
+        foreach(k -> push!(ratio, sin(k), 2.0 + cos(k)), 1:100)
+        estimate(ratio), length(ratio)
+        for denominators in (1, 4)
+            histogram = HistogramAccumulator(4; denominators)
+            for k in 1:100
+                add_numerator!(histogram, mod1(k, 4), sin(k))
+                add_denominator!(histogram, mod1(k, denominators), 2.0)
+                end_sample!(histogram)
+            end
+            estimate(histogram), length(histogram)
+        end
+
+        # Pooling and the error between replicas of the bare accumulators.
+        for build in (BinningAccumulator, RatioAccumulator)
+            parts = map(1:3) do p
+                acc = build(; stream = p)
+                for k in 1:100
+                    build === BinningAccumulator ? push!(acc, sin(k * p)) : push!(acc, sin(k * p), 2.0 + cos(k))
+                end
+                acc
+            end
+            pooled = foldl(pool!, parts; init = build())
+            estimate(pooled), length(pooled), replica_error(pooled)
+        end
+        pooled = HistogramAccumulator(4)
+        for p in 1:2
+            histogram = HistogramAccumulator(4; stream = p)
+            for k in 1:(100 * p)
+                add_numerator!(histogram, mod1(k, 4), sin(k))
+                add_denominator!(histogram, 1, 2.0)
+                end_sample!(histogram)
+            end
+            pool!(pooled, histogram)
+        end
+        estimate(pooled), length(pooled)
     end
-    pool!(pooled, histogram)
 end
-estimate(pooled), length(pooled)

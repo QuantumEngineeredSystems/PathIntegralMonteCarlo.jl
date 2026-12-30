@@ -46,7 +46,7 @@ The second form runs a ladder along any coordinate `x` of the Hamiltonian or ens
 inverse temperature with per-τ pair tables, an interaction strength or [`ScaledInteraction`](@ref),
 an external potential depth, or a [`GrandCanonical`](@ref) chemical potential μ).
 `build(x::Float64, seed::Int128)` returns the [`System`](@ref) at coordinate `x` with the
-generator of `seed`, always of one concrete type, sharing `dim`, `M`, `L`, `λ`, particle
+generator of `seed`, always of one concrete type, sharing `dim`, `M`, `cell`, `λ`, particle
 capacity, pair-cache mode and table array shapes across rungs. `points` is the strictly monotone
 vector of the `K` coordinates, and `seed` seeds the rungs through [`replica_seed`](@ref) and the
 swap streams (optional, drawn from the operating system by default). `build` is called once per

@@ -137,7 +137,7 @@ end
 
 Non-reversible parallel tempering (Syed et al., J. R. Stat. Soc. B 84, 321 (2022)) across a
 ladder of `K >= 2` replicas with the deterministic even-odd (DEO) swap schedule. Every
-replica must share the spatial dimension, bead count `M`, box side `L`, kinetic scale `λ`, and
+replica must share the spatial dimension, bead count `M`, cell, kinetic scale `λ`, and
 stored particle capacity (fixed `N` in [`Canonical`](@ref), `capacity` in
 [`GrandCanonical`](@ref)), and no two may alias the same [`System`](@ref).
 

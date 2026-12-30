@@ -2736,7 +2736,7 @@ end
 
 Copy the configuration of `src` (positions, permutation, particle number and worm) into `dst`
 and rebuild every cache of `dst` under its own Hamiltonian. The two systems may differ in
-potential, interaction, action or parameters but not in dimension, bead count, capacity, box side or
+potential, interaction, action or parameters but not in dimension, bead count, capacity, cell or
 ensemble kind, and a canonical pair needs the same particle number; otherwise an `ArgumentError`.
 This is how the same configuration is evaluated at another parameter θ. The sampling interval
 is tuned per system and stays with `dst`.
@@ -2901,11 +2901,12 @@ function refresh_particle_pairs!(s::System, p::Int, partners)
 end
 
 function shift_cycle_positions!(s::System, ncycle::Int, α::Int, delta::Float64)
+    1 <= α <= s.dim || throw(BoundsError(s.r, (α, 1, 1)))
     w = s.work
-    len = @inbounds s.cell.length[α] # bounds: α ∈ 1:s.dim <= 3
-    fold = @inbounds s.cell.fold[α]
+    len = s.cell.length[α]
+    fold = s.cell.fold[α]
     has_ext = !(s.potential isa NoPotential)
-    @inbounds for c in 1:ncycle # bounds: w.cycle[1:ncycle] ⊆ 1:N, j ∈ 1:M, α ∈ 1:dim
+    @inbounds for c in 1:ncycle # bounds: w.cycle[1:ncycle] ⊆ 1:N, j ∈ 1:M, α ∈ 1:dim checked above
         p = w.cycle[c]
         for j in 1:s.M
             s.r[α, j, p] = wrap_axis(s.r[α, j, p] + delta, len, fold)

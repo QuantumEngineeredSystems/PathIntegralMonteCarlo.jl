@@ -1,7 +1,8 @@
 # Simulation cell (`Box`), per-axis boundary conditions (`Periodic`, `Open`), public cell
 # queries, boundary validation, and `System` / `system_facts` parity (ADR 0164).
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume, system_facts
+using PathIntegralMonteCarlo: AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume, system_facts, parameter_hash, sum_pair_squared_distances!, torus_log_propagator, levy_bridge!
+using Random: Xoshiro
 
 @testset "Boundary types and validation" begin
     @test Periodic(4) isa AbstractBoundary
@@ -9,9 +10,12 @@ using PathIntegralMonteCarlo: AbstractBoundary, box_length, is_periodic, is_all_
     @test Open() isa AbstractBoundary
     @test Periodic(4) === Periodic(4.0)
 
-    for bad in (0, 0.0, -1, -2.5, Inf, -Inf, NaN)
+    for bad in (0, 0.0, -1, -2.5, Inf, -Inf, NaN, 1.0e-310, nextfloat(0.0), prevfloat(inv(floatmax(Float64))))
         @test_throws ArgumentError Periodic(bad)
     end
+    small = nextfloat(inv(floatmax(Float64)))
+    b_small = Box(Periodic(small))
+    @test isfinite(torus_log_propagator([0.0], [0.0], b_small, 0.5, 1.0))
 end
 
 @testset "Box constructors, queries, and display" begin
@@ -121,9 +125,51 @@ end
     b_open = Box(Open(); dim = 2)
     x = [1.0e8 + 0.0 1.0e8 + 1.0 1.0e8 + 3.0; -1.0e8 + 0.0 -1.0e8 + 2.0 -1.0e8 + 2.0]
     buf = zeros(3)
-    s2 = PathIntegralMonteCarlo.sum_pair_squared_distances!(buf, x, 3, b_open)
+    s2 = sum_pair_squared_distances!(buf, x, 3, b_open)
     # Pairwise squared distances: (1^2+2^2) + (3^2+2^2) + (2^2+0^2) = 5 + 13 + 4 = 22
     @test isapprox(s2, 22.0; rtol = 1.0e-12, atol = 1.0e-12)
+end
+
+@testset "parameter_hash for Box" begin
+    h0 = UInt64(0)
+    b_c2 = Box(Periodic(4.0); dim = 2)
+    @test parameter_hash(b_c2, h0) === parameter_hash(Box(Periodic(4.0), Periodic(4.0)), h0)
+    @test parameter_hash(b_c2, h0) != parameter_hash(b_c2, UInt64(1))
+    distinct = (
+        Box(Periodic(4.0); dim = 1),
+        Box(Periodic(4.0); dim = 2),
+        Box(Periodic(4.0); dim = 3),
+        Box(Periodic(6.0); dim = 2),
+        Box(Periodic(4.0), Periodic(6.0)),
+        Box(Periodic(6.0), Periodic(4.0)),
+        Box(Periodic(4.0), Open()),
+        Box(Open(), Periodic(4.0)),
+        Box(Open(); dim = 2),
+        Box(Open(); dim = 3),
+    )
+    hashes = [parameter_hash(b, h0) for b in distinct]
+    @test length(unique(hashes)) == length(distinct)
+end
+
+@testset "Open, mixed, and arbitrary-dimension geometry primitives" begin
+    # Open-axis levy_bridge! keeps the fixed endpoint bit-identical even across large scale gaps
+    b_mix = Box(Periodic(8.0), Open())
+    bridge = zeros(2, 5)
+    bridge[:, 1] .= (1.0, 1.0e16)
+    bridge[:, 5] .= (-1.0, 1.0)
+    levy_bridge!(Xoshiro(7), bridge, b_mix, 0.1, 0.5)
+    @test bridge[2, 5] === 1.0
+    @test -4.0 <= bridge[1, 5] < 4.0
+
+    # Open-axis torus_log_propagator reduces to the single-image Gaussian weight
+    b_open = Box(Open(); dim = 2)
+    @test torus_log_propagator([1.5, -2.0], [0.5, 1.0], b_open, 0.5, 0.5) ≈ -(1.0^2 + 3.0^2) / (4 * 0.5 * 0.5)
+
+    # Scalar-L overloads handle arbitrary dimensions and report DimensionMismatch on axis mismatch
+    x4 = [0.0 1.0 2.0; 0.0 0.5 -0.5; 1.0 1.0 1.0; -1.0 0.0 1.0]
+    @test isfinite(sum_pair_squared_distances!(zeros(3), x4, 3, 10.0, 4))
+    @test isfinite(torus_log_propagator([0.1, 0.2, 0.3, 0.4], [0.0, 0.0, 0.0, 0.0], 10.0, 0.5, 0.5))
+    @test_throws DimensionMismatch torus_log_propagator(zeros(4), zeros(5), 10.0, 0.5, 0.5)
 end
 
 @testset "System cell accessor and cubic periodic gate" begin

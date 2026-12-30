@@ -198,8 +198,15 @@ end
 
 # The point in the box [-L/2, L/2): the cell of a point is read from its coordinates, and the box is
 # periodic, so a query at any point answers for its image in the box.
-wrapped_point(s::System, x::AbstractVector{<:Real}) =
-    Float64[wrap_axis(finite_coordinate(x[d]), s.cell.length[d], s.cell.fold[d]) for d in 1:(s.dim)]
+function wrapped_point(s::System, x::AbstractVector{<:Real})
+    out = Vector{Float64}(undef, s.dim)
+    d = 0
+    for c in x
+        d += 1
+        out[d] = wrap_axis(finite_coordinate(c), s.cell.length[d], s.cell.fold[d])
+    end
+    return out
+end
 
 function finite_coordinate(c::Real)
     isfinite(c) || throw(ArgumentError("a point must have finite coordinates, got $c"))

@@ -75,7 +75,7 @@ draws them from a stream of its own.
 """
 struct Chains{L <: ChainLayout, S <: NamedTuple, T <: NamedTuple, W <: Tuple, F <: Tuple, CL <: CellList, K <: NamedTuple, MV <: Tuple, OB <: Tuple}
     layout::L
-    setup::S          # the scalar setup shared by every chain: dim, M, β, τ, L, λ, models and seed
+    setup::S          # the scalar setup shared by every chain: dim, M, β, τ, cell, λ, models and seed
     arrays::T         # r, pot, radius, pairs, next, state of the System, with a chain index
     work::W           # the fields of the Workspace in their order, with a chain index
     forces::F         # the fields of the ForceCache in their order, with a chain index

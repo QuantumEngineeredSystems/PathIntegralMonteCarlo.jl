@@ -13,13 +13,14 @@ abstract type AbstractBoundary end
     Periodic(L)
 
 Periodic boundary condition of length `L` along one coordinate axis, wrapping coordinates into
-`[-L/2, L/2)`. Throws an `ArgumentError` unless `0 < L < Inf`.
+`[-L/2, L/2)`. Throws an `ArgumentError` unless `0 < L < Inf` with `isfinite(inv(L))`.
 """
 struct Periodic <: AbstractBoundary
     length::Float64
     function Periodic(L::Real)
         Lf = Float64(L)
-        0.0 < Lf < Inf || throw(ArgumentError("Periodic length must be positive and finite, got $L"))
+        0.0 < Lf < Inf && isfinite(inv(Lf)) ||
+            throw(ArgumentError("Periodic length must be positive and finite with a finite reciprocal, got $L"))
         return new(Lf)
     end
 end
@@ -107,7 +108,8 @@ end
 @inline function scaled_axis_terms(L::Float64, s::Float64)
     isfinite(L) || return (Inf, 0.0, 0.0)
     Ls = s * L
-    0.0 < Ls < Inf || throw(ArgumentError("scaled Periodic length must be positive and finite, got $Ls"))
+    0.0 < Ls < Inf && isfinite(inv(Ls)) ||
+        throw(ArgumentError("scaled Periodic length must be positive and finite with a finite reciprocal, got $Ls"))
     return (Ls, Ls, inv(Ls))
 end
 
@@ -459,9 +461,47 @@ Sum of the squared minimum-image distances over the pairs p < q of the columns 1
 `dim × n` matrix `x` in `cell` (or a periodic cubic box of side `L`), in O(dim n log n) and
 exact up to rounding (ADR 0123). The squared minimum-image distance is a sum over axes, and
 on a periodic axis f(d) = (d - L round(d/L))² is L-periodic, so the sum is unchanged by a
-common shift of the coordinates; on an open axis the sum reduces directly to running sums of
-`x` and `x²`. `buf` holds at least n entries and is overwritten.
+common shift of the coordinates; on an open axis the sum reduces to `n * Σ_p (x_p - μ)²` about
+the sample mean `μ`. `buf` holds at least n entries and is overwritten.
 """
+function sum_pair_squared_distances_periodic!(
+        total::Float64, y::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, d::Int, L::Float64, invL::Float64,
+    )
+    checkbounds(y, 1:n)
+    checkbounds(x, d, 1:n)
+    halfL = L / 2
+    sc = ss = 0.0
+    @inbounds for p in 1:n # bounds: checked above
+        sn, cs = sincos((2π * invL) * x[d, p])
+        ss += sn
+        sc += cs
+    end
+    ref = atan(ss, sc) * (L / 2π)
+    @inbounds for p in 1:n # bounds: checked above
+        y[p] = min_image_axis(x[d, p] - ref, L, invL)
+    end
+    heapsort!(y, n)
+    # the partners p < q at distance at most L/2 are lo:(q - 1), the others 1:(lo - 1)
+    lo = 1
+    s1w = s2w = s1f = s2f = 0.0
+    @inbounds for q in 1:n # bounds: q ∈ 1:n, lo ∈ 1:q, and y has n entries
+        yq = y[q]
+        while lo < q && yq - y[lo] > halfL
+            yl = y[lo]
+            s1w -= yl
+            s2w -= yl * yl
+            s1f += yl
+            s2f += yl * yl
+            lo += 1
+        end
+        u = yq - L
+        total += (q - lo) * yq * yq - 2 * yq * s1w + s2w + (lo - 1) * u * u - 2 * u * s1f + s2f
+        s1w += yq
+        s2w += yq * yq
+    end
+    return total
+end
+
 function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, cell::Box)
     dim = cell.dim
     checkbounds(buf, 1:n)
@@ -485,42 +525,23 @@ function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMa
             total += n * c2
             continue
         end
-        invL, halfL = @inbounds(cell.inverse[d]), L / 2 # bounds: 1 <= d <= dim <= 3
-        sc = ss = 0.0
-        @inbounds for p in 1:n # bounds: checked above
-            sn, cs = sincos((2π * invL) * x[d, p])
-            ss += sn
-            sc += cs
-        end
-        ref = atan(ss, sc) * (L / 2π)
-        @inbounds for p in 1:n # bounds: checked above
-            y[p] = min_image_axis(x[d, p] - ref, L, invL)
-        end
-        heapsort!(y, n)
-        # the partners p < q at distance at most L/2 are lo:(q - 1), the others 1:(lo - 1)
-        lo = 1
-        s1w = s2w = s1f = s2f = 0.0
-        @inbounds for q in 1:n # bounds: q ∈ 1:n, lo ∈ 1:q, and y has n entries
-            yq = y[q]
-            while lo < q && yq - y[lo] > halfL
-                yl = y[lo]
-                s1w -= yl
-                s2w -= yl * yl
-                s1f += yl
-                s2f += yl * yl
-                lo += 1
-            end
-            u = yq - L
-            total += (q - lo) * yq * yq - 2 * yq * s1w + s2w + (lo - 1) * u * u - 2 * u * s1f + s2f
-            s1w += yq
-            s2w += yq * yq
-        end
+        invL = @inbounds cell.inverse[d] # bounds: 1 <= d <= dim <= 3
+        total = sum_pair_squared_distances_periodic!(total, y, x, n, d, L, invL)
     end
     return total
 end
 
-sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, L::Float64, dim::Int) =
-    sum_pair_squared_distances!(buf, x, n, Box(Periodic(L); dim))
+function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, L::Float64, dim::Int)
+    checkbounds(buf, 1:n)
+    checkbounds(x, 1:dim, 1:n)
+    y = view(buf, 1:n)
+    invL = inv(L)
+    total = 0.0
+    for d in 1:dim
+        total = sum_pair_squared_distances_periodic!(total, y, x, n, d, L, invL)
+    end
+    return total
+end
 
 """
 Squared minimum-image distances `out[j] = |a[:, j, ca] - b[:, j, cb]|²` for `j in 1:M`.
@@ -627,7 +648,7 @@ function slice_pair_link_geometry!(
     j′ = j + 1
     if dim == 3
         ax, ay, az = @inbounds a[1], a[2], a[3] # bounds: checked above
-        a′x, a′y, a′z = @inbounds a′[1], a′[2], a′[3]
+        a′x, a′y, a′z = @inbounds a′[1], a′[2], a′[3] # bounds: checked above
         @inbounds for q in 1:n # bounds: checked above
             rx = min_image_axis(ax - r[1, j, q], fx, invx)
             ry = min_image_axis(ay - r[2, j, q], fy, invy)
@@ -647,7 +668,7 @@ function slice_pair_link_geometry!(
         end
     elseif dim == 2
         ax, ay = @inbounds a[1], a[2] # bounds: checked above
-        a′x, a′y = @inbounds a′[1], a′[2]
+        a′x, a′y = @inbounds a′[1], a′[2] # bounds: checked above
         @inbounds for q in 1:n # bounds: checked above
             rx = min_image_axis(ax - r[1, j, q], fx, invx)
             ry = min_image_axis(ay - r[2, j, q], fy, invy)
@@ -663,7 +684,7 @@ function slice_pair_link_geometry!(
         end
     else
         ax = @inbounds a[1] # bounds: checked above
-        a′x = @inbounds a′[1]
+        a′x = @inbounds a′[1] # bounds: checked above
         @inbounds for q in 1:n # bounds: checked above
             rx = min_image_axis(ax - r[1, j, q], fx, invx)
             r′x = min_image_axis(a′x - r[1, j′, q], fx, invx)
@@ -892,8 +913,17 @@ paths spans more than β, so its image sums are complete.
     return images == 1 ? -c * rr : -c * rr + log(images)
 end
 
-@inline torus_log_propagator(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64, λ::Float64, t::Float64) =
-    torus_log_propagator(x, y, Box(Periodic(L); dim = length(x)), λ, t)
+@inline function torus_log_propagator(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64, λ::Float64, t::Float64)
+    axes(x) == axes(y) || throw(DimensionMismatch("the two vectors must share their axes"))
+    c = 1 / (4 * λ * t)
+    rr, images = 0.0, 1.0
+    @inbounds for d in eachindex(x) # bounds: axes(x) == axes(y) checked above
+        Δ = min_image(x[d] - y[d], L)
+        rr += Δ^2
+        images *= 1 + image_weight(Δ, L, c)
+    end
+    return images == 1 ? -c * rr : -c * rr + log(images)
+end
 
 """
 The images of the links of a box of side `L` under the Gaussian exp(-c x²) of a link, with what the centroid virial
@@ -983,10 +1013,14 @@ function link_image_moments(x::AbstractVector{Float64}, y::AbstractVector{Float6
     @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above
         len = cell.length[d]
         Δ = min_image_axis(x[d] - y[d], cell.fold[d], cell.inverse[d])
-        _, second, image_excess, fourth = isfinite(len) ? image_moments(Δ, len, c) : (Δ, Δ^2, 0.0, Δ^4)
-        square += second
-        excess += image_excess
-        spread += fourth - second^2
+        if isfinite(len)
+            _, second, image_excess, fourth = image_moments(Δ, len, c)
+            square += second
+            excess += image_excess
+            spread += fourth - second^2
+        else
+            square += Δ^2
+        end
     end
     return square, excess, spread
 end
@@ -1152,10 +1186,12 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, cell::B
     c = 1 / (4 * λ * τ * (npoints - 1))
     @inbounds for d in 1:dim
         len = cell.length[d]
-        fold = cell.fold[d]
-        Δ = min_image_axis(bridge[d, npoints] - bridge[d, 1], fold, cell.inverse[d])
-        n_img = isfinite(len) ? first(draw_image(rng, Δ, len, c)) : 0
-        bridge[d, npoints] = bridge[d, 1] + Δ + fold * n_img
+        if isfinite(len)
+            fold = cell.fold[d]
+            Δ = min_image_axis(bridge[d, npoints] - bridge[d, 1], fold, cell.inverse[d])
+            n_img = first(draw_image(rng, Δ, len, c))
+            bridge[d, npoints] = bridge[d, 1] + Δ + fold * n_img
+        end
     end
     @inbounds for i in 2:(npoints - 1) # bounds: see above
         # K links remain from point i-1 to the end: mean ((K-1) xᵢ₋₁ + x_end)/K, variance 2λτ (K-1)/K
