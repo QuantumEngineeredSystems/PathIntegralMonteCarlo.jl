@@ -38,7 +38,7 @@ function read_out(f, o)
 end
 
 # Every public call on a system with its moves and observables.
-function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
+function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tune_mu::Bool = true)
     thermalise!(s, moves; steps)
     # a sector weight that has not settled is tuned on until measure! accepts it
     for _ in 1:400
@@ -106,11 +106,13 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
         worm_head(s), worm_tail(s), worm_gap(s)
         to_sector!(s, moves, Sector.Z; max_steps = 100_000_000)
         # canonical systems have no chemical potential, and one round rarely converges
-        try
-            chemical_potential(s)
-            tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
-        catch e
-            e isa Union{ArgumentError, ErrorException} || rethrow()
+        if tune_mu
+            try
+                chemical_potential(s)
+                tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
+            catch e
+                e isa Union{ArgumentError, ErrorException} || rethrow()
+            end
         end
     end
     return nothing
@@ -188,7 +190,7 @@ for (i, name) in enumerate(REPLICA_WORKLOADS)
     in_shard(i) || continue
     build = getproperty(WORKLOADS, name)
     s, moves, observables = build(; seed = 1)
-    exercise(s, moves, observables; until = true)
+    exercise(s, moves, observables; until = true, tune_mu = name !== :grand_canonical_N2_M10)
     exercise_replicas(build(; seed = 1)...)
     if name === :pair_N2_M10
         blank() = pair_N2_M10(; seed = 2)[3]
@@ -199,6 +201,12 @@ for (i, name) in enumerate(REPLICA_WORKLOADS)
         exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
     elseif name === :grand_canonical_N2_M10
         exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
+        try
+            chemical_potential(s)
+            tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
+        catch e
+            e isa Union{ArgumentError, ErrorException} || rethrow()
+        end
     end
 end
 let idx = 0

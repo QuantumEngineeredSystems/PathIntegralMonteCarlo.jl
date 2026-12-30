@@ -212,18 +212,18 @@ end
 
     # SerialEx vs ThreadedEx bit-identical agreement, plus KernelEx(HostLoop()) execution
     s_base = make_sys(4520)
-    r_ser = Replicas(s_base, moves; count = 2, executor = SerialEx())
-    r_thr = Replicas(s_base, moves; count = 2, executor = ThreadedEx())
-    thermalise!(r_ser; steps = 1_000, executor = SerialEx())
-    thermalise!(r_thr; steps = 1_000, executor = ThreadedEx())
-    obs_ser = (CanonicalFreeEnergy(s_base), CanonicalProjection(s_base, ThermodynamicEnergy(s_base)), CanonicalProjection(s_base, CentroidVirialEnergy(s_base)))
-    obs_thr = (CanonicalFreeEnergy(s_base), CanonicalProjection(s_base, ThermodynamicEnergy(s_base)), CanonicalProjection(s_base, CentroidVirialEnergy(s_base)))
-    measure!(r_ser, obs_ser; steps = 2_000, every = 5, executor = SerialEx())
-    measure!(r_thr, obs_thr; steps = 2_000, every = 5, executor = ThreadedEx())
-    @test sample_count(obs_ser[1]) == sample_count(obs_thr[1])
-    @test distribution(obs_ser[1]).mean == distribution(obs_thr[1]).mean
-    @test distribution(obs_ser[2]).mean == distribution(obs_thr[2]).mean
-    @test distribution(obs_ser[3]).mean == distribution(obs_thr[3]).mean
+    r_serial = Replicas(s_base, moves; count = 2, executor = SerialEx())
+    r_threaded = Replicas(s_base, moves; count = 2, executor = ThreadedEx())
+    thermalise!(r_serial; steps = 1_000, executor = SerialEx())
+    thermalise!(r_threaded; steps = 1_000, executor = ThreadedEx())
+    obs_serial = (CanonicalFreeEnergy(s_base), CanonicalProjection(s_base, ThermodynamicEnergy(s_base)), CanonicalProjection(s_base, CentroidVirialEnergy(s_base)))
+    obs_threaded = (CanonicalFreeEnergy(s_base), CanonicalProjection(s_base, ThermodynamicEnergy(s_base)), CanonicalProjection(s_base, CentroidVirialEnergy(s_base)))
+    measure!(r_serial, obs_serial; steps = 2_000, every = 5, executor = SerialEx())
+    measure!(r_threaded, obs_threaded; steps = 2_000, every = 5, executor = ThreadedEx())
+    @test sample_count(obs_serial[1]) == sample_count(obs_threaded[1])
+    @test distribution(obs_serial[1]).mean == distribution(obs_threaded[1]).mean
+    @test distribution(obs_serial[2]).mean == distribution(obs_threaded[2]).mean
+    @test distribution(obs_serial[3]).mean == distribution(obs_threaded[3]).mean
 
     r_ker = Replicas(s_base, moves; count = 2, executor = KernelEx(HostLoop()))
     thermalise!(r_ker; steps = 1_000, executor = KernelEx(HostLoop()))
@@ -421,17 +421,17 @@ end
         initial_extent = 1.5, ensemble = GrandCanonical(0.35; capacity = 4),
     )
     moves = (OpenClose(3; sector_weight = 0.3, weight = 3), AdvanceRecede(2), Swap(3), Reshape(3), Displace(1.0))
-    r_ser = Replicas(s, moves; count = 4, executor = SerialEx())
-    r_thr = Replicas(s, moves; count = 4, executor = ThreadedEx())
-    thermalise!(r_ser; steps = 500, executor = SerialEx())
-    thermalise!(r_thr; steps = 500, executor = ThreadedEx())
+    r_serial = Replicas(s, moves; count = 4, executor = SerialEx())
+    r_threaded = Replicas(s, moves; count = 4, executor = ThreadedEx())
+    thermalise!(r_serial; steps = 500, executor = SerialEx())
+    thermalise!(r_threaded; steps = 500, executor = ThreadedEx())
     user_obs = StatefulScratchRadius()
-    p_ser = CanonicalProjection(s, user_obs)
-    p_thr = CanonicalProjection(s, user_obs)
-    measure!(r_ser, (p_ser,); steps = 2_000, every = 5, executor = SerialEx())
-    measure!(r_thr, (p_thr,); steps = 2_000, every = 5, executor = ThreadedEx())
+    p_serial = CanonicalProjection(s, user_obs)
+    p_threaded = CanonicalProjection(s, user_obs)
+    measure!(r_serial, (p_serial,); steps = 2_000, every = 5, executor = SerialEx())
+    measure!(r_threaded, (p_threaded,); steps = 2_000, every = 5, executor = ThreadedEx())
     @test user_obs.scratch[1] == 0.0
-    @test distribution(p_ser).mean == distribution(p_thr).mean
+    @test distribution(p_serial).mean == distribution(p_threaded).mean
 end
 
 @testset "Single-chain floating-point denominator support refusal across R >= 4 pooled chains" begin
