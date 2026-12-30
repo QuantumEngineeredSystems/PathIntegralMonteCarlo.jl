@@ -12,8 +12,7 @@ function launch_moves!(backend, b_state, cumulative, k::Int, tune::Bool, n::Int,
 end
 
 function launch_moves!(backend, b_state, cumulative, k::Int, tune::Bool, n::Int, ::Val{W}) where {W}
-    ec = has_event_chain_move(b_state.moves)
-    move_workgroup_kernel!(backend, W)(b_state, cumulative, k, tune, Val(W), ec; ndrange = n * W)
+    move_workgroup_kernel!(backend, W)(b_state, cumulative, k, tune, Val(W); ndrange = n * W)
     return nothing
 end
 

@@ -4317,11 +4317,11 @@ end
 
 # Scan partner particles for active cycle member `p`: when `query_window` decides for the cells (at
 # the moment of the query, since the moves of a chain can spill a worldline from its cell), traverse
-# `CellList` slabs along (α, dir) with early termination; otherwise scan 1:N directly. A single `pair_event_distance` call site
-# keeps GPU/SPIR-V/PoCL kernel IR compact.
+# `CellList` slabs along (α, dir) with early termination; otherwise scan 1:N directly. A single
+# `pair_event_distance` call site keeps GPU/SPIR-V/PoCL kernel IR compact.
 function ec_find_partner(
         s::System, p::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
-        key::EventKey, ctx::Tuple,
+        key::EventKey, ectx::Tuple, ctx::Lanes,
     )
     cl = s.cells
     w = s.work
@@ -4330,46 +4330,57 @@ function ec_find_partner(
     is_pruned = pruned(s)
     jc = centre_slice(s)
     invL = inv(box_side(s.cell))
+    reach = @inbounds(s.radius[p]) + interaction_range(U) * (1 + 1.0e-9) # bounds: p ∈ 1:N ≤ capacity
 
-    # the decision of this search, at the moment of the query (the moves of a chain can spill a
-    # worldline from its cell): the slab window along the move, or the scan
-    k_perp = query_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9), QueryKind.Slab)
-    slabs = k_perp > 0
-    ms = 0:0
-    w_cell = 0.0
-    D_perp = 0.0
-    step_sign = dir > 0.0 ? 1 : -1
-    cx0, cy0, cz0 = 0, 0, 0
-
-    if slabs
-        cx0, cy0, cz0, w_cell, D_perp = slab_origin(s, p, jc, s.radius[p] + interaction_range(U) * (1 + 1.0e-9))
-        ms = slab_range(k_perp, cl.ncells)
+    # Decide cells vs scan on the leading lane (which also records `query_paths`) and share when
+    # cells are ready; when cells are inactive or CellPath.Scan is set, record the scan without a
+    # broadcast barrier.
+    k_perp = if cells_ready(s) && cl.path != CellPath.Scan
+        k_perp_0 = once(ctx, 0) do
+            @inbounds query_window(s, view(s.r, :, jc, p), reach, QueryKind.Slab) # bounds: jc ∈ 1:M, p ∈ 1:N
+        end
+        first(first(share(ctx, ((k_perp_0,), ()))))
+    else
+        once(ctx) do
+            count_queries!(cl, QueryKind.Slab, 0, 1)
+        end
+        0
     end
+    slabs = k_perp > 0
+    step_sign = dir > 0.0 ? 1 : -1
+    cx0, cy0, cz0, w_cell, D_perp = slabs ?
+        @inbounds(slab_origin(s, p, jc, reach)) : (0, 0, 0, 0.0, 0.0) # bounds: jc ∈ 1:M, p ∈ 1:N
+    ms = slabs ? slab_range(k_perp, cl.ncells) : (0:0)
 
-    # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at the
-    # first slab whose nearest point is beyond it; the scan visits 1:N. The first event is the minimum over
-    # the candidates of their first events, and the event of a candidate is a function of the key of the
-    # segment and the pair alone, found whatever the horizon when it lies before it (`pair_event_distance`),
-    # so both paths, in either order, find the same event and the same partner: the chain does not depend on
-    # the path that the cost decision took.
+    # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at
+    # the first slab whose nearest point is beyond it; the scan visits 1:N. The first event is the
+    # minimum over the candidates of their first events, and the event of a candidate is a function
+    # of the key of the segment and the pair alone, found whatever the horizon when it lies before
+    # it (`pair_event_distance`), so both paths and every lane count find the same event and the
+    # same partner.
     N = nparticles(s)
     for m in ms
         n_cand = N
         if slabs
             slab_beyond(m, k_perp, w_cell, D_perp, s_best) && break
-            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, invL)
+            n_slab_0 = once(ctx, 0) do
+                ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, k_perp, invL)
+            end
+            (n_cand,), _ = share(ctx, ((n_slab_0,), ()))
+            n_cand == 0 && continue
         end
-        @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
-            q = slabs ? near[k] : k
+        d_ev, k_ev = lane_argmin(ctx, n_cand, (s_best, 0)) do k, s_hor
+            q = slabs ? @inbounds(near[k]) : k # bounds: k ∈ 1:n_cand ≤ N ≤ capacity
             if !slabs
-                w.incycle[q] && continue
-                is_pruned && transverse_apart(s, p, q, α, jc, invL) && continue
+                @inbounds w.incycle[q] && return (Inf, 0) # bounds: q ∈ 1:N ≤ capacity
+                is_pruned && transverse_apart(s, p, q, α, jc, invL) && return (Inf, 0)
             end
-            s_ev = pair_event_distance(U, s, p, q, α, dir, s_best, key, 1.0, ctx)
-            if s_ev < s_best
-                s_best = s_ev
-                winner = q
-            end
+            s_ev = pair_event_distance(U, s, p, q, α, dir, s_hor, key, 1.0, ectx)
+            return s_ev < s_hor ? (s_ev, k) : (Inf, 0)
+        end
+        if d_ev < s_best
+            s_best = d_ev
+            winner = slabs ? @inbounds(near[k_ev]) : k_ev # bounds: k_ev ∈ 1:n_cand ≤ N ≤ capacity
         end
     end
     return s_best, winner
@@ -4466,50 +4477,169 @@ end
     return nothing
 end
 
-# ---------------------------------------------------------------------------------------------
-# Main attempt! entry point
+# Lane-parallel cycle advance: cached updates run on the leading lane (`once`), while uncached
+# updates split bead shifts (and race-free potential evaluations) across slices `1:M` via
+# `lane_for`. Uncoupled fourth-order `bead_potential` writes `s.work.gradient`, so its `s.pot`
+# refresh runs on the leading lane after `lane_for` synchronizes.
+@noinline function ec_advance_cycle!(s::System, ncycle::Int, α::Int, delta::Float64, ctx::Lanes)
+    delta == 0.0 && return nothing
+    if pair_cached(s)
+        once(ctx) do
+            ec_advance_cycle!(s, ncycle, α, delta)
+        end
+        return nothing
+    end
+    w = s.work
+    has_ext = !(s.potential isa NoPotential)
+    pot_serial = has_ext && !(s.action isa Primitive) && !coupled_forces(s)
+    len = @inbounds s.cell.length[α] # bounds: α ∈ 1:s.dim <= 3
+    fold = @inbounds s.cell.fold[α]
+    lane_for(ctx, s.M) do j
+        # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, α ∈ 1:dim
+        @inbounds for c in 1:ncycle
+            p = w.cycle[c]
+            s.r[α, j, p] = wrap_axis(s.r[α, j, p] + delta, len, fold)
+            has_ext && !pot_serial && (s.pot[j, p] = bead_potential(s, view(s.r, :, j, p), j))
+        end
+    end
+    once(ctx) do
+        if pot_serial
+            # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M
+            @inbounds for c in 1:ncycle
+                p = w.cycle[c]
+                for j in 1:s.M
+                    s.pot[j, p] = bead_potential(s, view(s.r, :, j, p), j)
+                end
+            end
+        end
+        @inbounds for c in 1:ncycle # bounds: c ∈ 1:ncycle ≤ N
+            refresh_bounds!(s, w.cycle[c])
+        end
+        invalidate_forces!(s)
+    end
+    return nothing
+end
 
-@noinline function attempt!(move::EventChainDisplace, s::System, ::Solo)
+# ---------------------------------------------------------------------------------------------
+# Main attempt! entry point (unified host and workgroup body on `Lanes` primitives)
+
+# Choose axis α ∈ 1:dim, direction ∈ {-1, +1}, enumerate all N_c permutation cycles, and pick the
+# starting cycle uniformly (1 / N_c; derivations §27) on the leading lane, then broadcast.
+@inline function ec_setup(s::System, N::Int, ctx::Lanes)
+    w = s.work
+    staged = once(ctx, ((0, 0, 0, 0), ())) do
+        rng = s.rng
+        α0 = ec_rand_int(rng, s.dim)
+        dir0 = uniform(rng) < 0.5 ? 1 : -1
+        nc0 = 0
+        @inbounds for p in 1:N # bounds: p ∈ 1:N ⊆ 1:capacity
+            w.incycle[p] && continue
+            nc0 += 1
+            w.cycle[nc0] = p
+            q = p
+            while !w.incycle[q]
+                w.incycle[q] = true
+                q = s.next[q]
+            end
+        end
+        @inbounds for p in 1:N # bounds: p ∈ 1:N ⊆ 1:capacity
+            w.incycle[p] = false
+        end
+        rep0 = @inbounds w.cycle[ec_rand_int(rng, nc0)] # bounds: 1 ≤ idx ≤ nc0 ≤ N
+        return ((α0, dir0, nc0, rep0), ())
+    end
+    (α, dir_sign, ncycles, active_rep), _ = share(ctx, staged)
+    return α, Float64(dir_sign), ncycles, active_rep
+end
+
+# Collect the active cycle, refresh coupled fourth-order force slices, draw the segment `EventKey`
+# on the leading lane, and broadcast `(ncycle, key)` to every lane.
+@inline function ec_stage_segment(
+        s::System, active_rep::Int, has_force::Bool, is_coupled::Bool, ctx::Lanes,
+    )
+    w = s.work
+    seg = once(ctx, ((0, 0), ())) do
+        nc = collect_cycle!(w, s, active_rep, true)
+        if has_force && is_coupled
+            for j in 1:s.M
+                _, dj = action_slice_weights(s.action, j)
+                dj > 0.0 && force_sum(s, j)
+            end
+        end
+        return ((nc, reinterpret(Int, rand(s.rng, UInt64))), ())
+    end
+    (ncycle, key_int), _ = share(ctx, seg)
+    return ncycle, EventKey(reinterpret(UInt64, key_int))
+end
+
+@inline function ec_external_event(
+        s::System, ncycle::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
+        key::EventKey, ext_ctx, ctx::Lanes,
+    )
+    w = s.work
+    d_ext, _ = lane_argmin(ctx, ncycle, (s_best, 0)) do c, s_hor
+        p = @inbounds w.cycle[c] # bounds: 1 ≤ c ≤ ncycle ≤ N
+        s_ev = external_event_distance(s.potential, s, p, α, dir, s_hor, key, ext_ctx)
+        return s_ev < s_hor ? (s_ev, -1) : (Inf, 0)
+    end
+    return d_ext < s_best ? (d_ext, -1) : (s_best, winner)
+end
+
+@inline function ec_force_event(
+        s::System, ncycle::Int, α::Int, dir::Float64, s_best::Float64, winner::Int,
+        key::EventKey, force_ctx, is_coupled::Bool, ctx::Lanes,
+    )
+    if is_coupled
+        d_force, _ = lane_argmin(ctx, s.M, (s_best, 0)) do j, s_hor
+            s_ev = coupled_force_slice_event(s, ncycle, j, α, dir, s_hor, key, force_ctx)
+            return s_ev < s_hor ? (s_ev, -1) : (Inf, 0)
+        end
+    else
+        w = s.work
+        d_force, _ = lane_argmin(ctx, ncycle, (s_best, 0)) do c, s_hor
+            p = @inbounds w.cycle[c] # bounds: 1 ≤ c ≤ ncycle ≤ N
+            s_ev = uncoupled_force_event(s.potential, s, p, α, dir, s_hor, key, force_ctx)
+            return s_ev < s_hor ? (s_ev, -1) : (Inf, 0)
+        end
+    end
+    return d_force < s_best ? (d_force, -1) : (s_best, winner)
+end
+
+@inline function ec_clear_cycle!(s::System, ncycle::Int, ctx::Lanes)
+    w = s.work
+    once(ctx) do
+        clear_cycle!(w, ncycle)
+    end
+    return nothing
+end
+
+@inline function ec_rigid_translate!(s::System, active_rep::Int, α::Int, delta::Float64, ctx::Lanes)
+    w = s.work
+    once(ctx) do
+        ncycle = collect_cycle!(w, s, active_rep, false)
+        ec_advance_cycle!(s, ncycle, α, delta)
+    end
+    return nothing
+end
+
+@noinline function attempt!(move::EventChainDisplace, s::System, ctx::Lanes)
     sector(s) == Sector.Z || return false
     N = nparticles(s)
     N >= 1 || return false
-    rng = s.rng
     w = s.work
 
-    # Choose axis α ∈ 1:dim and direction dir ∈ {-1, +1} uniformly.
-    α = ec_rand_int(rng, s.dim)
-    dir = uniform(rng) < 0.5 ? 1.0 : -1.0
-
-    # Enumerate all N_c permutation cycles and choose the starting cycle uniformly (1 / N_c).
-    # Global balance requires uniform lifting weight over cycles, not particles (derivations §27).
-    ncycles = 0
-    @inbounds for p in 1:N # bounds: p ∈ 1:N ⊆ 1:capacity
-        w.incycle[p] && continue
-        ncycles += 1
-        w.cycle[ncycles] = p
-        q = p
-        while !w.incycle[q]
-            w.incycle[q] = true
-            q = s.next[q]
-        end
-    end
-    @inbounds for p in 1:N # bounds: p ∈ 1:N ⊆ 1:capacity
-        w.incycle[p] = false
-    end
+    α, dir, ncycles, active_rep = ec_setup(s, N, ctx)
 
     # Single cycle (N == 1 or all N particles in one permutation cycle) or non-interacting,
     # with no external potential: pure rigid translation.
     has_ext = !(s.potential isa NoPotential)
     has_pairs = ncycles > 1 && interacting(s.interaction)
     if !has_ext && !has_pairs
-        start_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
-        ncycle = collect_cycle!(w, s, start_rep, false)
-        ec_advance_cycle!(s, ncycle, α, dir * move.chain_length)
+        ec_rigid_translate!(s, active_rep, α, dir * move.chain_length, ctx)
         return true
     end
 
-    active_rep = @inbounds w.cycle[ec_rand_int(rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
-    ctx = ec_context(s.interaction)
+    ectx = ec_context(s.interaction)
     ext_ctx = external_ec_context(s.potential)
     force_ctx = force_ec_context(s.potential, s.interaction, s.action)
     is_coupled = coupled_forces(s)
@@ -4519,55 +4649,29 @@ end
     halfL = 0.5 * box_side(s.cell)
 
     while ℓ_rem > ℓ_tol
-        # Collect the active permutation cycle into w.cycle[1:ncycle] and mark w.incycle.
-        ncycle = collect_cycle!(w, s, active_rep, true)
+        # Collect the active permutation cycle into w.cycle[1:ncycle], refresh coupled force slices,
+        # and draw a fresh segment `EventKey` (ADR 0153).
+        ncycle, key = ec_stage_segment(s, active_rep, has_force, is_coupled, ctx)
 
         # Cap each ray segment at L/2 so every bead wraps across ±L/2 at most once; by
-        # memorylessness of the inhomogeneous Poisson event process this is exact. The budgets of the
-        # segment are keyed by one draw (`EventKey`), fresh for every segment.
+        # memorylessness of the inhomogeneous Poisson event process this is exact.
         s_best = min(ℓ_rem, halfL)
         winner = 0
-        key = EventKey(rand(rng, UInt64))
-        @inbounds for c in 1:ncycle # bounds: 1 ≤ c ≤ ncycle ≤ N
-            p = w.cycle[c]
-            if has_pairs
-                s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, key, ctx)
+        if has_pairs
+            for c in 1:ncycle
+                p = @inbounds w.cycle[c] # bounds: 1 ≤ c ≤ ncycle ≤ N
+                s_best, winner = ec_find_partner(s, p, α, dir, s_best, winner, key, ectx, ctx)
             end
-            if has_ext
-                s_ev = external_event_distance(s.potential, s, p, α, dir, s_best, key, ext_ctx)
-                if s_ev < s_best
-                    s_best = s_ev
-                    winner = -1
-                end
-            end
+        end
+        if has_ext
+            s_best, winner = ec_external_event(s, ncycle, α, dir, s_best, winner, key, ext_ctx, ctx)
         end
         if has_force
-            if is_coupled
-                for j in 1:s.M
-                    _, dj = action_slice_weights(s.action, j)
-                    dj == 0.0 && continue
-                    force_sum(s, j)
-                    s_ev = coupled_force_slice_event(s, ncycle, j, α, dir, s_best, key, force_ctx)
-                    if s_ev < s_best
-                        s_best = s_ev
-                        winner = -1
-                    end
-                end
-            else
-                # bounds: 1 ≤ c ≤ ncycle ≤ N
-                @inbounds for c in 1:ncycle
-                    s_ev = uncoupled_force_event(s.potential, s, w.cycle[c], α, dir, s_best, key, force_ctx)
-                    if s_ev < s_best
-                        s_best = s_ev
-                        winner = -1
-                    end
-                end
-            end
+            s_best, winner = ec_force_event(s, ncycle, α, dir, s_best, winner, key, force_ctx, is_coupled, ctx)
         end
 
-        ec_advance_cycle!(s, ncycle, α, dir * s_best)
-
-        clear_cycle!(w, ncycle)
+        ec_advance_cycle!(s, ncycle, α, dir * s_best, ctx)
+        ec_clear_cycle!(s, ncycle, ctx)
 
         ℓ_rem -= s_best
         if winner > 0

@@ -8,8 +8,9 @@
 
 The execution context of a move: how its single-lane sections run. [`Solo`](@ref) is the host,
 the workgroup of the KernelAbstractions extension has a leading lane. The primitives are
-[`once`](@ref), [`share`](@ref), [`lane_sum`](@ref), [`lane_logsumexp`](@ref) and
-[`lane_logsumexp!`](@ref), and [`in_workgroup`](@ref) runs a function in a workgroup.
+[`once`](@ref), [`share`](@ref), [`lane_sum`](@ref), [`lane_logsumexp`](@ref),
+[`lane_logsumexp!`](@ref), [`lane_argmin`](@ref) and [`lane_for`](@ref), and
+[`in_workgroup`](@ref) runs a function in a workgroup.
 """
 abstract type Lanes end
 
@@ -165,6 +166,73 @@ for `n < 1`, or when all entries are `-Inf`). Every lane must call it with the s
     return maxw == -Inf ? -Inf : maxw + log(total)
 end
 
+# Strict total order on `(dist::Float64, key::Int)`: smaller `dist` wins (with `isless` ordering
+# `-0.0` before `+0.0` and `NaN` last), and ties break by smaller `key`. Associative and
+# commutative, so every lane count and reduction topology returns the exact same bits.
+@inline argmin_less(d1::Float64, k1::Int, d2::Float64, k2::Int) =
+    isless(d1, d2) || (isequal(d1, d2) && k1 < k2)
+
+"""
+    lane_argmin(f, ctx::Lanes, n::Int) -> Tuple{Float64, Int}
+    lane_argmin(f, ctx::Lanes, n::Int, init::Tuple{Float64, Int}) -> Tuple{Float64, Int}
+
+Global minimum `(best_dist, best_key)` over `i` in `1:n` across the lanes of `ctx`, with
+deterministic tie-breaking under `isless(d1, d2) || (isequal(d1, d2) && k1 < k2)` (smaller
+`dist` wins, `-0.0` precedes `+0.0`, `NaN` sorts last, and equal distances break by smaller
+`key`). Because the ordering is associative and commutative, every execution context and lane
+count returns the exact same bits on every lane.
+
+The 3-argument form evaluates `(d, k) = f(i)` and returns `(Inf, 0)` for `n < 1`. The 4-argument
+form starts each lane from `init = (best_d, best_k)`, evaluates `(d, k) = f(i, best_d)` so `f`
+can prune work against the lane's shrinking horizon `best_d`, and returns `init` for `n < 1`.
+Every lane must call `lane_argmin` with the same `n` (and `init`); on a workgroup it executes
+uniform entry and exit barriers (including when `n < 1`) and returns the global minimum to all
+lanes.
+"""
+@inline function lane_argmin(f::F, ::Solo, n::Int) where {F}
+    n < 1 && return (Inf, 0)
+    best_d, best_k = (@inline f(1))::Tuple{Float64, Int}
+    for i in 2:n
+        d, k = (@inline f(i))::Tuple{Float64, Int}
+        if argmin_less(d, k, best_d, best_k)
+            best_d = d
+            best_k = k
+        end
+    end
+    return best_d, best_k
+end
+
+@inline function lane_argmin(f::F, ::Solo, n::Int, init::Tuple{Float64, Int}) where {F}
+    best_d, best_k = init
+    n < 1 && return best_d, best_k
+    for i in 1:n
+        d, k = (@inline f(i, best_d))::Tuple{Float64, Int}
+        if argmin_less(d, k, best_d, best_k)
+            best_d = d
+            best_k = k
+        end
+    end
+    return best_d, best_k
+end
+
+"""
+    lane_for(f, ctx::Lanes, n::Int)
+
+Evaluate `f(i)` for every `i` in `1:n` across the lanes of `ctx` and return `nothing`. Distinct
+indices `i` run concurrently on distinct lanes of a workgroup, so `f(i)` may only write to
+storage owned by index `i` (never a shared scratch buffer). Every lane must call `lane_for`
+with the same `n`; on a workgroup it executes uniform entry and exit barriers (including when
+`n < 1`) so writes before `lane_for` are visible inside `f` and writes from `f` are visible
+afterwards.
+"""
+@inline function lane_for(f::F, ::Solo, n::Int) where {F}
+    n < 1 && return nothing
+    for i in 1:n
+        @inline f(i)
+    end
+    return nothing
+end
+
 """
     share(ctx, value)
 
@@ -201,10 +269,10 @@ end
     in_workgroup(f, executor::KernelEx; lanes = executor.lanes_per_chain) -> Float64
 
 Run `f(ctx)` on every lane of one workgroup of `lanes` lanes of the backend of `executor`, a power
-of two in 2:64, and return the `Float64` that `f` returns on the leading lane. The `ctx` is the
-[`Lanes`](@ref) of the lanes of a workgroup, for [`once`](@ref), [`share`](@ref) and
-[`lane_sum`](@ref), which every lane of the workgroup reaches together. `f` and what it captures
-must be isbits on the backend, as the arguments of a kernel. The host executor `HostLoop` has no
-workgroups and throws a `MethodError`.
+of two in 2:64, and return the `Float64` that `f` returns on the leading lane. The `ctx` is the [`Lanes`](@ref) of the lanes of a workgroup, for [`once`](@ref),
+[`share`](@ref), [`lane_sum`](@ref), [`lane_logsumexp`](@ref), [`lane_logsumexp!`](@ref),
+[`lane_argmin`](@ref) and [`lane_for`](@ref), which every lane of the workgroup reaches
+together. `f` and what it captures must be isbits on the backend, as the arguments of a kernel.
+The host executor `HostLoop` has no workgroups and throws a `MethodError`.
 """
 function in_workgroup end
