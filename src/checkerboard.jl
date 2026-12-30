@@ -2851,7 +2851,8 @@ function cb_observe_host_one!(
             @inbounds pot += cb.cv_pot[cell_linear, j, c]
         end
     end
-    push!(o.acc, N == 0 ? 0.0 : kin + N * interaction_self_energy(s.interaction) + pot / M)
+    tail = 0.5 * Float64(N) * Float64(N - 1) * interaction_tail_energy(s.interaction)
+    push!(o.acc, N == 0 ? 0.0 : kin + N * interaction_self_energy(s.interaction) + tail + pot / M)
     return nothing
 end
 

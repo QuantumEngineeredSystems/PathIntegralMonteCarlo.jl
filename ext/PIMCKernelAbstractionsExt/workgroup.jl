@@ -726,8 +726,10 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                     mbar = mbar_w
                     g_worm = g_w
                     tail = view(s.r, :, j, p)
+                    tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, m_links, PathIntegralMonteCarlo.nparticles(s) - 1)
                     lr = -PathIntegralMonteCarlo.log_insert_weight(s, move, mbar, PathIntegralMonteCarlo.chemical_potential(s.ensemble), PathIntegralMonteCarlo.nparticles(s), PathIntegralMonteCarlo.tail_density(s.potential, s), tail) +
                         s.τ * PathIntegralMonteCarlo.cached_potential(s, p, j, 1:(m_links + 1)) +
+                        tail_delta +
                         PathIntegralMonteCarlo.force_change_removed(s, p, j, 1:s.M)
                 end
             else
@@ -738,8 +740,10 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                 ends = PathIntegralMonteCarlo.gather_chain!(w.old_a, s, p, j, m_links)
                 new = PathIntegralMonteCarlo.propose_bridge!(s, w.bridge_a, view(ends, :, 1), view(ends, :, m_links + 1), m_links)
                 logρ = PathIntegralMonteCarlo.free_log_propagator(s, view(new, :, 1), view(new, :, m_links + 1), m_links * s.τ)
+                tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, -m_links, PathIntegralMonteCarlo.nparticles(s) - 1)
                 lr = PathIntegralMonteCarlo.log_close_weight(s, move, mbar, m_links, logρ) +
                     PathIntegralMonteCarlo.new_potential!(w.pot_a, s, new, j, 2:m_links) +
+                    tail_delta +
                     PathIntegralMonteCarlo.force_change_placed(s, new, p, j, 2:m_links)
             end
         else
@@ -755,8 +759,10 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                     q = PathIntegralMonteCarlo.tail_density(s.potential, s)
                     tail = PathIntegralMonteCarlo.draw_tail!(rng, view(walk, :, 1), q, PathIntegralMonteCarlo.box_side(s.cell))
                     PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
+                    tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, -m_links, PathIntegralMonteCarlo.nparticles(s))
                     lr = PathIntegralMonteCarlo.log_insert_weight(s, move, mbar, PathIntegralMonteCarlo.chemical_potential(s.ensemble), PathIntegralMonteCarlo.nparticles(s) + 1, q, tail) +
                         PathIntegralMonteCarlo.new_potential!(w.pot_a, s, w.bridge_a, j, 1:(m_links + 1)) +
+                        tail_delta +
                         PathIntegralMonteCarlo.force_change_inserted(s, w.bridge_a, j, 1:(m_links + 1))
                 end
             else
@@ -770,8 +776,10 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                     g_worm = m_links
                     old = PathIntegralMonteCarlo.gather_chain!(w.old_a, s, p, j, m_links)
                     logρ = PathIntegralMonteCarlo.free_log_propagator(s, view(old, :, 1), view(old, :, m_links + 1), m_links * s.τ)
+                    tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, m_links, PathIntegralMonteCarlo.nparticles(s) - 1)
                     lr = -PathIntegralMonteCarlo.log_close_weight(s, move, mbar, m_links, logρ) +
                         s.τ * PathIntegralMonteCarlo.cached_potential(s, p, j, 2:m_links) +
+                        tail_delta +
                         PathIntegralMonteCarlo.force_change_removed(s, p, j, 2:m_links)
                 end
             end
@@ -832,13 +840,17 @@ function wg_propose_partial_worm!(
                 @inbounds walk[d, 1] = s.r[d, j_w, p_w] # bounds: d ∈ 1:s.dim
             end
             PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
+            tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, -k, PathIntegralMonteCarlo.nparticles(s) - 1)
             lr = PathIntegralMonteCarlo.new_potential!(w.pot_a, s, w.bridge_a, j_w, 2:(k + 1)) +
+                tail_delta +
                 PathIntegralMonteCarlo.force_change_placed(s, w.bridge_a, p_w, j_w, 2:(k + 1))
             return 1, p_w, j_w, lr
         else
             g_w + k <= limit_w || return 0, 0, 0, 0.0
             p0, j0 = j_w > k ? (p_w, j_w - k) : (PathIntegralMonteCarlo.predecessor(s, p_w), j_w - k + s.M)
+            tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, k, PathIntegralMonteCarlo.nparticles(s) - 1)
             lr = s.τ * PathIntegralMonteCarlo.cached_potential(s, p0, j0, 2:(k + 1)) +
+                tail_delta +
                 PathIntegralMonteCarlo.force_change_removed(s, p0, j0, 2:(k + 1))
             return 2, p0, j0, lr
         end
@@ -855,13 +867,17 @@ function wg_propose_partial_worm!(
                 w.bridge_a[d, i] = walk[d, k + 2 - i]
             end
             p0, j0 = PathIntegralMonteCarlo.chain_bead(s, p_w, j_w + g_w - k)
+            tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, -k, PathIntegralMonteCarlo.nparticles(s) - 1)
             lr = PathIntegralMonteCarlo.new_potential!(w.pot_a, s, w.bridge_a, j0, 1:k) +
+                tail_delta +
                 PathIntegralMonteCarlo.force_change_placed(s, w.bridge_a, p0, j0, 1:k)
             return 3, p0, j0, lr
         else
             g_w + k <= limit_w || return 0, 0, 0, 0.0
             p0, j0 = PathIntegralMonteCarlo.chain_bead(s, p_w, j_w + g_w)
+            tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, k, PathIntegralMonteCarlo.nparticles(s) - 1)
             lr = s.τ * PathIntegralMonteCarlo.cached_potential(s, p0, j0, 1:k) +
+                tail_delta +
                 PathIntegralMonteCarlo.force_change_removed(s, p0, j0, 1:k)
             return 4, p0, j0, lr
         end
@@ -913,8 +929,10 @@ function attempt_wg!(move::AdvanceRecede, s, ::Bool, wg::WorkgroupScratch{W}) wh
                         aux1 = a
                         aux2 = σ
                         aux3 = at_head ? 1 : 0
+                        tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, -(M * n - g_w))
                         lr = s.β * PathIntegralMonteCarlo.chemical_potential(s.ensemble) + log(n / (n + 1)) +
                             PathIntegralMonteCarlo.new_potential!(w.pot_a, s, w.bridge_a, j_raw, new_range) +
+                            tail_delta +
                             PathIntegralMonteCarlo.force_change_inserted(s, w.bridge_a, j_raw, new_range)
                     end
                 else
@@ -927,8 +945,10 @@ function attempt_wg!(move::AdvanceRecede, s, ::Bool, wg::WorkgroupScratch{W}) wh
                         aux1 = a
                         aux2 = σ
                         aux3 = at_head ? 1 : 0
+                        tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, s.M * (n - 1) - g_w)
                         lr = -s.β * PathIntegralMonteCarlo.chemical_potential(s.ensemble) + log(n / (n - 1)) +
                             s.τ * PathIntegralMonteCarlo.cached_potential(s, a, σ, 1:s.M) +
+                            tail_delta +
                             PathIntegralMonteCarlo.force_change_removed(s, a, σ, 1:s.M)
                     end
                 end
@@ -1792,7 +1812,8 @@ end
         if N == 0
             push!(o.acc, 0.0)
         else
-            pot = N * M * PathIntegralMonteCarlo.interaction_self_energy(s.interaction) + ext_pot + pair_pot + PathIntegralMonteCarlo.centroid_force_virial(s, delta)
+            tail = 0.5 * Float64(N) * Float64(N - 1) * Float64(M) * PathIntegralMonteCarlo.interaction_tail_energy(s.interaction)
+            pot = N * M * PathIntegralMonteCarlo.interaction_self_energy(s.interaction) + tail + ext_pot + pair_pot + PathIntegralMonteCarlo.centroid_force_virial(s, delta)
             push!(o.acc, kinetic + pot / M)
         end
     end

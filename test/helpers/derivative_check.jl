@@ -19,7 +19,8 @@
 # error ε |ln W| / h stays below 10⁻⁸ in absolute value.
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: log_weight, Centre, copy_configuration!, observable_sample_and_derivative,
-    action_parameter_derivative, prepare_interaction, torus_log_propagator, observe!, interaction_terms
+    action_parameter_derivative, prepare_interaction, torus_log_propagator, observe!, interaction_terms,
+    interaction_tail_energy, interaction_tail_virial
 
 const DERIVATIVE_STEP = 5.0e-3
 const SCALE_STEP = 2.0e-5
@@ -68,14 +69,22 @@ struct Derivatives{S <: System, P, I}
     key::Any                                   # names U in the cache of prepared interactions
     prepared::Dict{Any, Any}                   # (key, τ, L) => the interaction prepared there
     memo::Dict{Flow, Float64}
+    tail_at::Any                               # optional (scale, L) -> u_tail(scale * rmax, L) for CutoffMode.TailCorrected
 end
-Derivatives(s::System, set::Setting, V, U, key, prepared) = Derivatives(s, set, V, U, key, prepared, Dict{Flow, Float64}())
+Derivatives(s::System, set::Setting, V, U, key, prepared; tail_at = nothing) =
+    Derivatives(s, set, V, U, key, prepared, Dict{Flow, Float64}(), tail_at)
 
 # the interaction prepared at τ and L once, so that the tables of one τ are shared by every cell
 function weight(D::Derivatives; τ = timestep(D.s), scale = 1.0, scale_cell = false, about = Centre.Origin, μ = D.set.grand ? chemical_potential(D.s) : 0.0, sector_weight = NaN, largest_gap = nothing)
-    L = scale_cell ? scale * D.set.L : D.set.L
-    Lkey = needs_box(D.U) ? Float64(L) : 0.0
-    U = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L), D.prepared, (D.key, Float64(τ), Lkey))
+    L0 = Float64(D.set.L)
+    U0 = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L0), D.prepared, (D.key, Float64(τ), L0))
+    L = scale_cell ? scale * L0 : L0
+    has_tail = interaction_tail_energy(U0) != 0.0 || interaction_tail_virial(U0) != 0.0
+    U = if scale_cell && (needs_box(D.U) || has_tail)
+        get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L), D.prepared, (D.key, Float64(τ), Float64(L)))
+    else
+        U0
+    end
     return log_weight(D.s; τ, scale, scale_cell, about, V = D.V, U, μ = D.set.grand ? μ : 0.0, sector_weight, (largest_gap === nothing ? (;) : (; largest_gap))...)
 end
 
@@ -84,8 +93,8 @@ end
 # checks ∂²_τ ln W = -M ∂_τ E with O(ε/h) rounding instead of the O(ε/h²) amplification of a
 # second difference of log_weight (which hits partial-wave cancellation in Aziz tables).
 function energy_at(D::Derivatives, τ::Float64)
-    Lkey = needs_box(D.U) ? Float64(D.set.L) : 0.0
-    U = get!(() -> prepare_interaction(D.U, D.set.dim, τ, D.set.λ, D.set.L), D.prepared, (D.key, τ, Lkey))
+    L0 = Float64(D.set.L)
+    U = get!(() -> prepare_interaction(D.U, D.set.dim, τ, D.set.λ, L0), D.prepared, (D.key, τ, L0))
     M = nslices(D.s)
     s_t = System(D.V, U; N = nparticles(D.s), M, β = M * τ, cell = Box(Periodic(D.set.L); dim = D.set.dim), λ = D.set.λ, action = D.set.action, seed = 1)
     copy_configuration!(s_t, D.s)
@@ -245,7 +254,13 @@ const ESTIMATORS = (
             n, M, τ, d, L = nparticles(s), nslices(s), timestep(s), D.set.dim, D.set.L
             β = M * τ
             denom = d * β * L^d
-            ds = D(CellScaling)
+            # For CutoffMode.TailCorrected, Pressure differentiates ln W under simultaneous
+            # box and cutoff scaling (x, L, rmax) -> (s x, s L, s rmax) (docs/derivations.md §55.4).
+            # D(CellScaling) holds rmax fixed, so add the independent cutoff-scaling derivative of
+            # the tail energy -β (N(N-1)/2) ∂_s u_tail(s rmax, L)|_{s=1}.
+            tail_ds = D.tail_at === nothing ? 0.0 :
+                -β * (0.5 * n * (n - 1)) * richardson(x -> D.tail_at(x, L), 1.0, SCALE_STEP)
+            ds = D(CellScaling) + tail_ds
             return ((d * n * M + ds) / denom, (d * n * M + abs(ds)) / denom)
         end,
     ),

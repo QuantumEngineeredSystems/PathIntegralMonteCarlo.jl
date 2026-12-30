@@ -144,6 +144,13 @@ function has_unbounded_attraction(S::InteractionSum)
 end
 attraction_order(S::InteractionSum) = has_unbounded_attraction(S) ? term_max(effective_attraction_order, S.terms) : 0.0
 interaction_self_energy(S::InteractionSum) = term_sum(interaction_self_energy, S.terms)
+interaction_tail_energy(S::InteractionSum) = term_sum(interaction_tail_energy, S.terms)
+interaction_tail_virial(S::InteractionSum) = term_sum(interaction_tail_virial, S.terms)
+has_tail_correction(S::InteractionSum) = term_any(has_tail_correction, S.terms)
+@generated function has_tau_table(::Type{InteractionSum{T}}) where {T <: Tuple}
+    return any(has_tau_table, T.parameters)
+end
+has_tail_gradient(S::InteractionSum) = term_any(has_tail_gradient, S.terms)
 interaction_range(S::InteractionSum) = term_max(interaction_range, S.terms)
 potential_range(S::InteractionSum) = term_max(potential_range, S.terms)
 pair_cutoff(S::InteractionSum) = term_max(pair_cutoff, S.terms)
@@ -183,8 +190,8 @@ end
 
 # ---- forces: the gradient of the sum is the sum of the gradients of the pair potentials ------------------
 
-has_gradient(S::InteractionSum) = !is_anisotropic(S) && has_potential_terms(S) && potential_all(has_gradient, S.terms)
-has_hessian(S::InteractionSum) = !is_anisotropic(S) && has_potential_terms(S) && potential_all(has_hessian, S.terms)
+has_gradient(S::InteractionSum) = !has_primitive_anisotropic(S) && has_potential_terms(S) && potential_all(has_gradient, S.terms)
+has_hessian(S::InteractionSum) = !has_primitive_anisotropic(S) && has_potential_terms(S) && potential_all(has_hessian, S.terms)
 has_vector_gradient(S::InteractionSum) = is_anisotropic(S) && potential_all(has_force_gradient, S.terms)
 has_force_gradient(S::InteractionSum) = potential_all(has_force_gradient, S.terms)
 pair_gradient(S::InteractionSum, rr) = potential_sum(t -> pair_gradient(t, rr), S.terms)
@@ -274,10 +281,11 @@ has_centroid_virial_parameter_derivative(S::InteractionSum) = has_centroid_viria
 # (an anisotropic sum has no link action: its weight is the bead table, as for a single anisotropic term)
 pair_action_parameter_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = is_anisotropic(S) ? 0.0 : pair_action(S, rr, rr′, dd, τ, λ)
 pair_action_mixed_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = is_anisotropic(S) ? 0.0 : pair_action_derivative(S, rr, rr′, dd, τ, λ)
-pair_gradient_parameter_derivative(S::InteractionSum, rr) = is_anisotropic(S) ? 0.0 : pair_gradient(S, rr)
-pair_hessian_parameter_derivative(S::InteractionSum, rr) = is_anisotropic(S) ? 0.0 : pair_hessian(S, rr)
+pair_gradient_parameter_derivative(S::InteractionSum, rr) = has_primitive_anisotropic(S) ? 0.0 : pair_gradient(S, rr)
+pair_hessian_parameter_derivative(S::InteractionSum, rr) = has_primitive_anisotropic(S) ? 0.0 : pair_hessian(S, rr)
 interaction_self_energy_parameter_derivative(S::InteractionSum) = interaction_self_energy(S)
-pair_virial_parameter_derivative(S::InteractionSum, rr) = is_anisotropic(S) ? 0.0 : pair_virial(S, rr)
+interaction_tail_energy_parameter_derivative(S::InteractionSum) = interaction_tail_energy(S)
+pair_virial_parameter_derivative(S::InteractionSum, rr) = has_primitive_anisotropic(S) ? 0.0 : pair_virial(S, rr)
 pair_action_virial_parameter_derivative(S::InteractionSum, rr, rr′, dd, τ, λ) = pair_action_virial(S, rr, rr′, dd, τ, λ)
 pair_value_and_gradient_parameter_derivative(S::InteractionSum, rr, τ, λ) = pair_value_and_gradient(S, rr, τ, λ)
 pair_value_and_gradient_vec_parameter_derivative(S::InteractionSum, dx::Float64, dy::Float64, dz::Float64) = pair_value_and_gradient_vec(S, dx, dy, dz)

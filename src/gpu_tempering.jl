@@ -244,7 +244,7 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     if !has_worm(b.moves) && s1.ensemble isa Canonical &&
             !(b.setup.potential isa RungSlot) && !(b.setup.interaction isa RungSlot) && !(b.setup.action isa RungSlot) &&
-            !(b.setup.time isa RungSlot)
+            !(b.setup.time isa RungSlot) && !has_tau_table(s1.interaction)
         Δ1 = cached_log_weight_ratio(s1, s2.τ, false)
         Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, false)
         accepted = metropolis(rng, Δ)
@@ -265,6 +265,10 @@ end
 # ---------------------------------------------------------------------------------------------
 # Batching, host loop, and public drivers
 
+@inline beta_rung_interaction(::Val{false}, s::System, ::Vector, ::Int) = s.interaction
+@inline beta_rung_interaction(::Val{true}, ::System, systems::Vector, K::Int) =
+    pack_rung_slot([systems[k].interaction for k in 1:K])
+
 function tempering_setup(tb::TemperingBatch{<:System, <:Tuple, BetaRungs})
     s = first(tb.systems)
     K, L = length(tb.rungs.points), tb.ladders
@@ -277,7 +281,8 @@ function tempering_setup(tb::TemperingBatch{<:System, <:Tuple, BetaRungs})
         betas_all[c] = tb.rungs.points[k]
         taus_all[c] = tb.rungs.points[k] / M_links
     end
-    return betas_all, taus_all, s.potential, s.interaction, s.action, s.ensemble, s.time
+    inter = beta_rung_interaction(Val(has_tau_table(typeof(s.interaction))), s, tb.systems, K)
+    return betas_all, taus_all, s.potential, inter, s.action, s.ensemble, s.time
 end
 
 function tempering_setup(tb::TemperingBatch{<:System, <:Tuple, <:BuiltRungs})

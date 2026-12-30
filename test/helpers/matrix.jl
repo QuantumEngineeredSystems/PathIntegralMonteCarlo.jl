@@ -49,6 +49,13 @@ const AZIZ_RMAX = 3.0
 const TABULATED_R = collect(range(0.4, 3.0; length = 40))
 const TABULATED = () -> TabulatedPairPotential(TABULATED_R, 2.0 .* exp.(-3.0 .* TABULATED_R))
 
+struct MatrixAnisotropic2D <: PathIntegralMonteCarlo.AbstractAnisotropicPairPotential end
+PathIntegralMonteCarlo.anisotropic_pair_potential(::MatrixAnisotropic2D, x, y, z) = 0.5 * exp(-(x * x + 2.0 * y * y))
+
+struct MatrixAnisotropic3D <: PathIntegralMonteCarlo.AbstractAnisotropicPairPotential end
+PathIntegralMonteCarlo.anisotropic_pair_potential(::MatrixAnisotropic3D, x, y, z) =
+    0.5 * (1.0 + 0.3 * z * z / (x * x + y * y + z * z + 0.5)) * exp(-(x * x + y * y + z * z))
+
 # The interactions: one representative of every type, the variants that change a code path (the
 # pair potential of the two pair interactions, the rcore of the dipolar one) and the dimensions of the
 # exact propagators. `V` is the external potential of the small system of the member and `dim`, `L`,
@@ -83,9 +90,24 @@ const INTERACTIONS = (
         dim = 3, V = "NoPotential", L = 9.0, β = 0.5, λ = 6.0596, cutoff = CutoffMode.ShiftedForce,
     ),
     (
+        name = "PairPotentialInteraction (Aziz, tail)",
+        make = () -> PairPotentialInteraction(AzizPotential(); rmax = AZIZ_RMAX, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected),
+        dim = 3, V = "NoPotential", L = 9.0, β = 0.5, λ = 6.0596, cutoff = CutoffMode.TailCorrected,
+    ),
+    (
         name = "PairPotentialInteraction (HardCore)",
         make = () -> PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, cutoff = CutoffMode.Hard),
         dim = 3, V = "HarmonicTrap", L = 10.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.Hard,
+    ),
+    (
+        name = "AnisotropicPairInteraction (2D)",
+        make = () -> AnisotropicPairInteraction(MatrixAnisotropic2D(); rmax = 2.5, ngrid = 9, cutoff = CutoffMode.ShiftedForce),
+        dim = 2, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.ShiftedForce,
+    ),
+    (
+        name = "AnisotropicPairInteraction (3D)",
+        make = () -> AnisotropicPairInteraction(MatrixAnisotropic3D(); rmax = 2.5, ngrid = 8, nangle = 4, cutoff = CutoffMode.ShiftedForce),
+        dim = 3, V = "NoPotential", L = 10.0, β = 1.0, λ = 0.5, cutoff = CutoffMode.ShiftedForce,
     ),
     (name = "EwaldCoulombInteraction", make = () -> EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
     (name = "EwaldDipolarInteraction", make = () -> EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5),
@@ -261,7 +283,7 @@ const DECLARED_MOVES = (
 # The cells of an observable: (observable, interaction, potential, action, ensemble).
 const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
 const CENTROIDS = ("CentroidVirialEnergy", "ControlVariateEnergy", "ParameterDerivative (centroid virial)", "CanonicalProjection (centroid virial)")
-const EXACT_PROPAGATORS = ("ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)")
+const EXACT_PROPAGATORS = ("AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)", "ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
 const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
 const NOT_TRAP = !=("HarmonicTrap")
@@ -278,13 +300,14 @@ const DECLARED_OBSERVABLES = (
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
     (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
-    (cell = ("RegionDensityMatrix (oscillator)", ("ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
+    (cell = ("RegionDensityMatrix (oscillator)", ("AnisotropicPairInteraction (2D)", "ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
     (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
     # the interaction decides next
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "Canonical"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ((VIRIALS..., CENTROIDS..., "Pressure"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
+    (cell = ((VIRIALS..., CENTROIDS...), "PairPotentialInteraction (Aziz, tail)", "*", "*", "*"), message = "has a discontinuity", why = physical("the unshifted Aziz table at rmax = 3.0 jumps at its cutoff, which adds a virial surface term that virial estimators refuse while Pressure includes the analytical tail")),
     (cell = ("CanonicalProjection (centroid virial)", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("canonical projection conditions a grand-canonical sample on N")),
     (cell = ("PotentialEnergy", (EXACT_PROPAGATORS..., SUMS...), "*", "*", "*"), message = "requires a pointwise pair potential", why = physical("exact pair propagators integrate out the bare pair potential over τ and do not expose a pointwise V_pair(r)")),
     (cell = ("PotentialEnergy", "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "without a hard core", why = physical("a hard-core interaction has infinite bare potential inside the core radius")),
@@ -335,7 +358,7 @@ const DECLARED_OUTSIDE = (
         name = "UserAnisotropic (two dimensions)",
         make = () -> UserAnisotropic(),
         dim = 2, V = "NoPotential", L = 12.0, β = 1.0, λ = 0.5, action = "Primitive", call = nothing,
-        message = "an anisotropic interaction needs dim = 3", why = physical("an anisotropic interaction reads the three components of the separation"),
+        message = "primitive anisotropic interaction needs dim = 3", why = physical("a primitive anisotropic interaction reads the three components of the separation"),
     ),
     (
         name = "InteractionSum (Ewald dipolar with core + Aziz)",
@@ -587,8 +610,8 @@ const SYSTEM_SET = Set(SYSTEMS)
 # interactions and that each group has its file.
 const MATRIX_GROUPS = (
     a = ("NoInteraction", "HarmonicInteraction", "ContactInteraction", "LiebLinigerInteraction", "HardRodInteraction"),
-    b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)"),
-    c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"),
+    b = ("InverseSquareInteraction", "ScaledInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "InteractionSum (contact + tabulated)", "PairPotentialInteraction (Aziz, tail)"),
+    c = ("PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)", "EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"),
 )
 
 group_of_file(path) = getfield(MATRIX_GROUPS, Symbol(match(r"_([abc])\.jl$", basename(path))[1]))
@@ -761,7 +784,8 @@ const INTERACTION_CLASSES = (
     smooth = ("HarmonicInteraction", "ScaledInteraction"),
     table = (
         "ContactInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)",
-        "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)", "InteractionSum (contact + tabulated)",
+        "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)",
+        "AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)", "InteractionSum (contact + tabulated)",
     ),
     propagator = ("LiebLinigerInteraction", "HardRodInteraction", "InverseSquareInteraction"),
     ewald = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"),

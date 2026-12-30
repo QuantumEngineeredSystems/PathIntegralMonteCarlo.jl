@@ -559,10 +559,15 @@ end
 # declares them is a primitive pair potential of infinite range (see `has_bead_terms`).
 function check_bead_terms(U::AbstractInteraction, dim::Int)
     if is_anisotropic(U)
-        # every anisotropic term reads its bead terms from the separation vector, a sum included (`vector_link`)
-        term_all(t -> !is_anisotropic(t) || has_bead_terms(t), interaction_terms(U)) ||
-            throw(ArgumentError("an anisotropic interaction must declare has_bead_terms(U) = true"))
-        dim == 3 || throw(ArgumentError("an anisotropic interaction needs dim = 3, got $dim"))
+        # Primitive anisotropic terms read bead terms from the 3D separation vector; exact
+        # anisotropic pair propagators evaluate vector links in 2D or 3D without bead terms.
+        term_all(t -> !is_anisotropic(t) || is_exact_propagator(t) || has_bead_terms(t), interaction_terms(U)) ||
+            throw(ArgumentError("a primitive anisotropic interaction must declare has_bead_terms(U) = true"))
+        if has_primitive_anisotropic(U)
+            dim == 3 || throw(ArgumentError("a primitive anisotropic interaction needs dim = 3, got $dim"))
+        else
+            (dim == 2 || dim == 3) || throw(ArgumentError("an anisotropic pair propagator needs dim = 2 or 3, got $dim"))
+        end
     end
     has_bead_terms(U) || return nothing
     is_exact_propagator(U) && throw(ArgumentError("an exact pair propagator has no bead terms: its link action does not separate"))
@@ -744,16 +749,17 @@ end
 # The system `s` copied at inverse temperature `β` with a fresh `Xoshiro(seed)` and rebuilt caches.
 function reseeded(s::System, β::Float64, seed::Int128)
     τ = β / link_count(s)
+    U = τ == s.τ ? s.interaction : prepare_interaction(s.interaction, s.dim, τ, s.λ, box_side(s.cell))
     rng = Xoshiro(seed)
     state = duplicate(s.state)
     set_observer_base!(state, UInt64(0))
     set_observer_next!(state, UInt64(0))
     set_observer_stop!(state, UInt64(0))
     copy_s = System(
-        s.dim, s.M, β, τ, s.cell, s.λ, s.potential, s.interaction, s.action, own(s.ensemble), s.time,
+        s.dim, s.M, β, τ, s.cell, s.λ, s.potential, U, s.action, own(s.ensemble), s.time,
         duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), state,
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
-        CellList(s.dim, box_side(s.cell), capacity(s), pruned(s), interaction_range(s.interaction), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
+        CellList(s.dim, box_side(s.cell), capacity(s), pruned(s), interaction_range(U), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
     )
     refresh_caches!(copy_s)
     return copy_s
@@ -860,6 +866,7 @@ struct SystemFacts
     pressure_potential_gradient::Bool  # every isotropic pair-potential term has pair_gradient
     pressure_force_hessian::Bool    # every isotropic pair-potential term has pair_hessian (for coupled-force Pressure)
     pair_action_second_derivative::Bool # every term supports SpecificHeat (∂²_τ u for exact, linear in τ for primitive)
+    pressure_virial_boundary_jump::Float64 # largest cutoff jump among terms without CutoffMode.TailCorrected
     # The derivative facts of the parameters of the interaction, one bit each (`term_facts`): bit 0 for
     # Parameter.Interaction, bit k for Parameter.InteractionTerm(k), read with `selected`.
     interaction_terms::Int          # the number of terms, 1 for an interaction that is not a sum
@@ -904,13 +911,14 @@ function SystemFacts(
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
         box_moving_core_ratio(U) <= MOVING_CORE_LIMIT,
-        term_all(t -> !is_anisotropic(t) || has_cell_scaling(t), interaction_terms(U)),
+        term_all(t -> !is_anisotropic(t) || is_exact_propagator(t) || has_cell_scaling(t), interaction_terms(U)),
         term_all(t -> !is_exact_propagator(t) || !interacting(t) || has_pair_action_gradients(t) || has_pair_action_virial(t), interaction_terms(U)),
-        term_all(t -> is_exact_propagator(t) || is_anisotropic(t) || has_gradient(t), interaction_terms(U)),
+        term_all(t -> is_exact_propagator(t) || is_anisotropic(t) || has_gradient(t) || has_tail_gradient(t), interaction_terms(U)),
         term_all(t -> is_exact_propagator(t) || is_anisotropic(t) || has_hessian(t), interaction_terms(U)),
         term_all(t -> !is_exact_propagator(t) || !interacting(t) || has_pair_action_second_derivative(t), interaction_terms(U)),
+        term_max(t -> has_tail_correction(t) ? 0.0 : virial_boundary_jump(t), interaction_terms(U)),
         length(interaction_terms(U)), term_facts(has_parameter_derivative, U),
-        term_facts(t -> !is_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),
+        term_facts(t -> !has_primitive_anisotropic(t) || has_vector_gradient_parameter_derivative(t), U),
         term_facts(has_pair_action_mixed_derivative, U), term_facts(has_pair_virial_parameter_derivative, U),
         term_facts(has_centroid_virial_parameter_derivative, U), term_facts(scaled_away_core, U),
         term_facts(t -> moving_core_ratio(t) <= MOVING_CORE_LIMIT, U),
@@ -1175,14 +1183,26 @@ end
 @inline term_link_action(s::System, t::AbstractInteraction, link::Tuple, τ::Float64, j::Int) =
     slice_term_pair_action(s, t, term_link(t, link)..., τ, j)
 @inline function term_link_action(s::System, t::AbstractInteraction, link::NTuple{11, Float64}, τ::Float64, j::Int)
-    is_anisotropic(t) || return slice_term_pair_action(s, t, term_link(t, link)..., τ, j)
-    g, g′ = bead_term_vec(t, link[6], link[7], link[8]), bead_term_vec(t, link[9], link[10], link[11])
-    if s.action isa Chin && coupled_forces(s.action, t)
-        c1, _ = slice_weights(s.action, j)
-        c2, _ = slice_weights(s.action, j + 1)
-        return 0.5 * (c1 * bead_pair_action(t, g, g, τ) + c2 * bead_pair_action(t, g′, g′, τ))
+    if is_anisotropic(t)
+        if is_exact_propagator(t)
+            return pair_action_vec(t, link[6], link[7], link[8], link[9], link[10], link[11], τ, s.λ)
+        end
+        if has_exact_anisotropic(s.interaction)
+            L = box_side(s.cell)
+            g = bead_term_vec(t, min_image(link[6], L), min_image(link[7], L), min_image(link[8], L))
+            g′ = bead_term_vec(t, min_image(link[9], L), min_image(link[10], L), min_image(link[11], L))
+        else
+            g = bead_term_vec(t, link[6], link[7], link[8])
+            g′ = bead_term_vec(t, link[9], link[10], link[11])
+        end
+        if s.action isa Chin && coupled_forces(s.action, t)
+            c1, _ = slice_weights(s.action, j)
+            c2, _ = slice_weights(s.action, j + 1)
+            return 0.5 * (c1 * bead_pair_action(t, g, g, τ) + c2 * bead_pair_action(t, g′, g′, τ))
+        end
+        return bead_pair_action(t, g, g′, τ)
     end
-    return bead_pair_action(t, g, g′, τ)
+    return slice_term_pair_action(s, t, term_link(t, link)..., τ, j)
 end
 @inline slice_pair_action_at(s::System, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, j::Int) =
     slice_pair_action_at(s, (rr, rr′, dd), τ, j)
@@ -1209,14 +1229,26 @@ end
 @inline term_link_action_derivative(s::System, t::AbstractInteraction, link::Tuple, j::Int) =
     slice_term_pair_action_derivative(s, t, term_link(t, link)..., j)
 @inline function term_link_action_derivative(s::System, t::AbstractInteraction, link::NTuple{11, Float64}, j::Int)
-    is_anisotropic(t) || return slice_term_pair_action_derivative(s, t, term_link(t, link)..., j)
-    g, g′ = bead_term_vec(t, link[6], link[7], link[8]), bead_term_vec(t, link[9], link[10], link[11])
-    if s.action isa Chin && coupled_forces(s.action, t)
-        c1, _ = slice_weights(s.action, j)
-        c2, _ = slice_weights(s.action, j + 1)
-        return 0.5 * (c1 * bead_pair_action_derivative(t, g, g, s.τ) + c2 * bead_pair_action_derivative(t, g′, g′, s.τ))
+    if is_anisotropic(t)
+        if is_exact_propagator(t)
+            return pair_action_derivative_vec(t, link[6], link[7], link[8], link[9], link[10], link[11], s.τ, s.λ)
+        end
+        if has_exact_anisotropic(s.interaction)
+            L = box_side(s.cell)
+            g = bead_term_vec(t, min_image(link[6], L), min_image(link[7], L), min_image(link[8], L))
+            g′ = bead_term_vec(t, min_image(link[9], L), min_image(link[10], L), min_image(link[11], L))
+        else
+            g = bead_term_vec(t, link[6], link[7], link[8])
+            g′ = bead_term_vec(t, link[9], link[10], link[11])
+        end
+        if s.action isa Chin && coupled_forces(s.action, t)
+            c1, _ = slice_weights(s.action, j)
+            c2, _ = slice_weights(s.action, j + 1)
+            return 0.5 * (c1 * bead_pair_action_derivative(t, g, g, s.τ) + c2 * bead_pair_action_derivative(t, g′, g′, s.τ))
+        end
+        return bead_pair_action_derivative(t, g, g′, s.τ)
     end
-    return bead_pair_action_derivative(t, g, g′, s.τ)
+    return slice_term_pair_action_derivative(s, t, term_link(t, link)..., j)
 end
 @inline slice_pair_action_derivative(s::System, rr::Float64, rr′::Float64, dd::Float64, j::Int) =
     slice_pair_action_derivative(s, (rr, rr′, dd), j)
@@ -1678,8 +1710,15 @@ function contact_pair_action(s::System)
         g = bead_term_vec(U, 0.0, 0.0, 0.0)
         return bead_pair_action(U, g, g, s.τ)
     end
-    # a `vector_link` sum takes the bead terms of its anisotropic terms at contact, its other terms at a link at contact
-    vector_link(U) && return sum_terms(t -> is_anisotropic(t) ? contact_bead_action(t, s.τ) : pair_action(t, 0.0, 0.0, 0.0, s.τ, s.λ), U)
+    # a `vector_link` interaction or sum evaluates exact anisotropic terms at contact vectors,
+    # primitive anisotropic terms via bead terms, and isotropic terms via scalar pair_action.
+    vector_link(U) && return sum_terms(U) do t
+        if is_anisotropic(t)
+            is_exact_propagator(t) ? pair_action_vec(t, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, s.τ, s.λ) : contact_bead_action(t, s.τ)
+        else
+            pair_action(t, 0.0, 0.0, 0.0, s.τ, s.λ)
+        end
+    end
     return pair_action(U, 0.0, 0.0, 0.0, s.τ, s.λ)
 end
 @inline contact_bead_action(U::AbstractInteraction, τ::Float64) = (g = bead_term_vec(U, 0.0, 0.0, 0.0); bead_pair_action(U, g, g, τ))
@@ -3046,7 +3085,12 @@ end
     a.source != UInt64(0) && a.source == b.source && a.virial_jump == b.virial_jump && same_model(a.grid, b.grid)
 @inline same_model(a::T, b::T) where {T <: PairPotentialPropagator} =
     a.source != UInt64(0) && a.dim == b.dim && a.rmax == b.rmax && a.source == b.source &&
-    a.virial_jump == b.virial_jump && same_model(a.grid, b.grid)
+    a.virial_jump == b.virial_jump && a.tail_energy == b.tail_energy && a.tail_virial == b.tail_virial &&
+    a.tail_L == b.tail_L && same_model(a.grid, b.grid)
+@inline same_model(a::T, b::T) where {T <: AnisotropicPairPropagator} =
+    a.source != UInt64(0) && a.dim == b.dim && a.λ == b.λ && a.core == b.core && a.rmax == b.rmax && a.source == b.source &&
+    a.default_level == b.default_level && a.τ == b.τ && a.tail_energy == b.tail_energy && a.tail_virial == b.tail_virial &&
+    a.tail_L == b.tail_L && a.virial_jump == b.virial_jump && a.taper == b.taper && a.n1 == b.n1 && a.n2 == b.n2
 @inline same_model(a::T, b::T) where {T <: TabulatedPairPotential} =
     a.source != UInt64(0) && a.source == b.source && a.rmin == b.rmin && a.rmax == b.rmax && a.core == b.core
 @inline same_model(a::T, b::T) where {T <: OpticalLattice} =
@@ -3236,9 +3280,19 @@ function force_gradient_scale(u_s::InteractionSum, u_o::InteractionSum)
     return common_force_scale(u_s.terms, u_o.terms, false, 0.0)
 end
 
+# Total count of present pairs of links Σ_{j=1}^M n_j (n_j - 1) / 2 across all slices
+# (M * N * (N - 1) / 2 in Sector.Z, with M - 1 links under OpenTime, and (M - g) * N(N-1)/2 + g * (N-1)(N-2)/2 with open worm gap g).
+@inline function present_link_pairs(s::System)
+    n = nparticles(s)
+    n < 2 && return 0
+    g = worm_gap(s)
+    return (link_count(s) - g) * (n * (n - 1) ÷ 2) + g * ((n - 1) * (n - 2) ÷ 2)
+end
+
 same_potential(s_a::System, s_b::System) =
     s_a.τ == s_b.τ && same_model(s_a.potential, s_b.potential) && same_model(s_a.action, s_b.action) &&
     interaction_self_energy(s_a.interaction) == interaction_self_energy(s_b.interaction) &&
+    interaction_tail_energy(s_a.interaction) == interaction_tail_energy(s_b.interaction) &&
     is_open_time(s_a) == is_open_time(s_b)
 same_interaction(s_a::System, s_b::System) =
     s_a.τ == s_b.τ && same_model(s_a.interaction, s_b.interaction) && (s_a.action isa Chin) == (s_b.action isa Chin) &&
@@ -3653,15 +3707,15 @@ the table of a [`PairPotentialInteraction`](@ref)) holds one τ, so the ratio at
 function log_weight_ratio(s::System, τ_new::Real)
     τ = Float64(τ_new)
     0 < τ < Inf || throw(ArgumentError("τ_new must be positive and finite, got $τ_new"))
-    τ == s.τ || prepare_interaction(s.interaction, s.dim, τ, s.λ, box_side(s.cell))
-    return cached_log_weight_ratio(s, τ, true)
+    U_new = τ == s.τ ? s.interaction : prepare_interaction(s.interaction, s.dim, τ, s.λ, box_side(s.cell))
+    return cached_log_weight_ratio(s, τ, true, U_new)
 end
 
 # The ratio of `log_weight_ratio` from the caches, without the checks of its boundary, so that it runs inside device
 # kernels; `anneal!` and `Tempering` make those checks for every τ of their schedule before they call it. With
 # `include_norm = false` it leaves out the normalisation of the links. Linear-in-τ interactions reuse the cached
 # pair sum, and finite-range interactions restrict the sum through the cell list.
-function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
+function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool, U_new::AbstractInteraction = s.interaction)
     τ_old = s.τ
     τ_new == τ_old && return 0.0
     n = nparticles(s)
@@ -3685,34 +3739,37 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool)
         end
     end
     if interacting(s.interaction)
+        u_tail_old = interaction_tail_energy(s.interaction)
+        u_tail_new = interaction_tail_energy(U_new)
+        (u_tail_old != 0.0 || u_tail_new != 0.0) && (logw -= (τ_new * u_tail_new - τ_old * u_tail_old) * present_link_pairs(s))
         U = s.interaction
-        if pair_action_linear_in_tau(U)
+        if pair_action_linear_in_tau(U) && U_new === U
             logw += (τ_new / τ_old - 1.0) * cached_pair_action_sum(s)
         else
             cached = pair_cached(s)
-            Δ_pair = fold_pairs_within(s, interaction_range(U), 0.0) do acc, p, q
+            Δ_pair = fold_pairs_within(s, max(interaction_range(U), interaction_range(U_new)), 0.0) do acc, p, q
                 s_pq = 0.0
                 for j in 1:M_links
                     (link_present(s, p, j) && link_present(s, q, j)) || continue
                     p′, j′ = successor(s, p, j)
                     q′, _ = successor(s, q, j)
                     u_new, u_old = if is_anisotropic(U) && has_bead_terms(U)
-                        g = bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
-                        g′ = bead_term_at(U, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
+                        g = bead_term_at(U_new, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
+                        g′ = bead_term_at(U_new, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
                         (
                             slice_bead_pair_action_at(s, g, g′, τ_new, j),
                             cached ? s.pairs[q, p, j] : slice_bead_pair_action_at(s, g, g′, τ_old, j),
                         )
                     else
                         link = link_geometry(
-                            U,
+                            U_new,
                             view(s.r, :, j, p), view(s.r, :, j′, p′),
                             view(s.r, :, j, q), view(s.r, :, j′, q′),
                             NoShift(), box_side(s.cell),
                         )
                         (
-                            slice_pair_action_at(s, link, τ_new, j),
-                            cached ? s.pairs[q, p, j] : slice_pair_action_at(s, link, τ_old, j),
+                            slice_pair_action_at(s, U_new, link, τ_new, j),
+                            cached ? s.pairs[q, p, j] : slice_pair_action_at(s, U, link, τ_old, j),
                         )
                     end
                     u_new == -Inf && return -Inf

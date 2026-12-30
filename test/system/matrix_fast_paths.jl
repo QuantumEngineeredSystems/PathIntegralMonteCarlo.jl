@@ -7,7 +7,10 @@ include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
 using PathIntegralMonteCarlo: CellPath, query_paths, reset_query_paths!, cells_ready
 
 # Interactions whose cell list is expected, with the box that holds at least four cells of their range.
-const CELL_BOX = Dict("ContactInteraction" => 10.0, "PairPotentialInteraction (Aziz)" => 14.0, "PairPotentialInteraction (HardCore)" => 12.0)
+const CELL_BOX = Dict(
+    "ContactInteraction" => 10.0, "PairPotentialInteraction (Aziz)" => 14.0, "PairPotentialInteraction (Aziz, tail)" => 14.0,
+    "PairPotentialInteraction (HardCore)" => 12.0, "AnisotropicPairInteraction (2D)" => 12.0, "AnisotropicPairInteraction (3D)" => 12.0,
+)
 
 # The interactions that answer by the scan, with the reason.
 const SCAN_ONLY = Dict(
@@ -27,7 +30,7 @@ const SCAN_ONLY = Dict(
 )
 
 function paths_of(I, A; L, N)
-    s = system(I, A, ENSEMBLES[1], "NoPotential"; N, cell = Box(Periodic(L); dim = I.dim), cell_path = CellPath.Cells, seed = 3)
+    s = system(merge(I, (; L)), A, ENSEMBLES[1], "NoPotential"; N, cell_path = CellPath.Cells, seed = 3)
     moves = (Displace(0.5), Permute(3))
     thermalise!(s, moves; steps = 40)
     reset_query_paths!(s)

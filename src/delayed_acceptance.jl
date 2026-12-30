@@ -92,6 +92,7 @@ is_unprepared_interaction(::AbstractInteraction) = false
 is_unprepared_interaction(::ContactInteraction) = true
 is_unprepared_interaction(::PairPotentialInteraction) = true
 is_unprepared_interaction(::InverseSquareInteraction) = true
+is_unprepared_interaction(::AnisotropicPairInteraction) = true
 is_unprepared_interaction(::EwaldCoulombInteraction) = true
 is_unprepared_interaction(::EwaldDipolarInteraction) = true
 is_unprepared_interaction(S::ScaledInteraction) = is_unprepared_interaction(S.interaction)

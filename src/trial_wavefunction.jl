@@ -423,7 +423,7 @@ function slice_potential_energy(
     )
     n = size(R, 2)
     checkbounds(R, 1:cell.dim, 1:n)
-    v_total = n * interaction_self_energy(U)
+    v_total = n * interaction_self_energy(U) + 0.5 * n * (n - 1) * interaction_tail_energy(U)
     @inbounds for p in 1:n # bounds: checked above
         v_total += potential(V, view(R, :, p))
     end

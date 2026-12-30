@@ -9,7 +9,7 @@ using KernelAbstractions: Backend, @index, @kernel, @localmem, @synchronize, syn
 using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccumulator, CanonicalFreeEnergy, CanonicalProjection, CentroidVirialEnergy, ChainLayout, Chains, CheckerboardEx,
     Compressibility, CondensateFraction, ContactPropagator, CoarseInteractionScreen, DelayedAcceptance, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
     HistogramAccumulator, KernelEx, LocalWinding, MixedEnergy, MultiTryDisplace, OneBodyDensityMatrix, OpenClose, OpenTime,
-    OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute, PotentialEnergy,
+    OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, AnisotropicPairPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute, PotentialEnergy,
     PrimitivePairInteraction, RatioAccumulator, RegionDensityMatrix, Reshape, RotationalSuperfluidFraction,
     ScaledInteraction, SingleDevice, StandingWaves, StructureFactor, Swap, TabulatedPairPotential, ThermodynamicEnergy, VirialEnergy, Wind, WindingNumber,
     WindingSuperfluidFraction
@@ -30,6 +30,7 @@ Adapt.@adapt_structure OpticalLattice
 Adapt.@adapt_structure StandingWaves
 Adapt.@adapt_structure ContactPropagator
 Adapt.@adapt_structure PairPotentialPropagator
+Adapt.@adapt_structure AnisotropicPairPropagator
 Adapt.@adapt_structure ScaledInteraction
 # the checked constructor of the sum, on the adapted terms
 Adapt.adapt_structure(to, S::PathIntegralMonteCarlo.InteractionSum) = PathIntegralMonteCarlo.InteractionSum(map(t -> Adapt.adapt(to, t), S.terms)...)

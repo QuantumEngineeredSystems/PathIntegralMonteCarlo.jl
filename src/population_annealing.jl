@@ -98,6 +98,10 @@ function pa_log_weight_ratio(s::System, τ_new::Float64, U_new)
             logw -= τ_new * c_j * dv_self
         end
     end
+    du_tail = τ_new * interaction_tail_energy(U_new) - τ_old * interaction_tail_energy(s.interaction)
+    if du_tail != 0.0
+        logw -= Float64(present_link_pairs(s)) * du_tail
+    end
     if interacting(s.interaction)
         cached = pair_cached(s)
         U_old = s.interaction

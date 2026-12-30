@@ -117,7 +117,14 @@ const MATRIX_INTERACTIONS = (
     (name = "PrimitivePairInteraction (Tabulated)", U = PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(PrimitivePairInteraction(CompositionMatrix.TABULATED(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf),
     (name = "InteractionSum (contact + tabulated)", U = contact_tabulated_sum(), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(contact_tabulated_sum(), θ), θ0 = 1.0, offset = 0.6, reach = 2.5, contact = Inf),
     (name = "PairPotentialInteraction (Aziz)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 12.0, β = 0.5, λ = 6.0596, make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0),
+    (
+        name = "PairPotentialInteraction (Aziz, tail)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 12, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected), dim = 3, L = 12.0, β = 0.5, λ = 6.0596,
+        make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 12, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0,
+        tail_at = (x, L) -> PathIntegralMonteCarlo.interaction_tail_energy(prepare_interaction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0 * x, cutoff = CutoffMode.TailCorrected), 3, 0.5 / 6, 6.0596, L)),
+    ),
     (name = "PairPotentialInteraction (HardCore)", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.Hard), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.Hard), θ), θ0 = 1.0, offset = 0.65, reach = 2.6, contact = 0.68, core = 0.5),
+    (name = "AnisotropicPairInteraction (2D)", U = AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic2D(); rmax = 2.5, ngrid = 9, cutoff = CutoffMode.ShiftedForce), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic2D(); rmax = 2.5, ngrid = 9, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 0.8, reach = 2.5, contact = Inf),
+    (name = "AnisotropicPairInteraction (3D)", U = AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic3D(); rmax = 2.5, ngrid = 8, nangle = 4, cutoff = CutoffMode.ShiftedForce), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic3D(); rmax = 2.5, ngrid = 8, nangle = 4, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 0.8, reach = 2.5, contact = Inf),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldCoulombInteraction(θ; tol = 1.0e-4), θ0 = 1.0, offset = 1.0, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; rcore = 0.3, tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), dim = 3, L = 6.0, β = 1.0, λ = 0.5, make = θ -> EwaldDipolarInteraction(θ; tol = 1.0e-4), θ0 = 0.5, offset = 0.8, reach = Inf, contact = Inf),
@@ -160,6 +167,8 @@ const REFUSALS = (
     ("OpticalLattice is two-dimensional", "physical: the lattice is defined in two dimensions"),
     ("ContactPropagator was tabulated for", "physical: log_weight_ratio at another τ needs the pair propagator at that τ, which the table of the system does not hold (log_weight prepares it)"),
     ("PairPotentialPropagator was tabulated for", "physical: log_weight_ratio at another τ needs the pair propagator at that τ, which the table of the system does not hold (log_weight prepares it)"),
+    ("AnisotropicPairPropagator was tabulated for", "physical: log_weight_ratio at another τ needs the pair propagator at that τ, which the table of the system does not hold (log_weight prepares it)"),
+    ("PairPotentialPropagator has a discontinuity of", "PairPotentialInteraction (Aziz, tail)", "physical: CutoffMode.TailCorrected leaves a cutoff jump at rmax whose surface term enters Pressure via ΔP_tail, not VirialEnergy or CentroidVirialEnergy"),
     ("ParameterDerivative of VirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
     ("ParameterDerivative of CentroidVirialEnergy with Parameter.Interaction is not supported for PathIntegralMonteCarlo.ContactPropagator", "debt: the weight of the contact table jumps on the hard core, which moves with ln a, so the virial derivative carries a surface term (docs/derivations.md §18.1, §33; #416)"),
     ("the pressure estimator needs the canonical ensemble", "physical: N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined"),
@@ -179,9 +188,9 @@ const REFUSALS = (
 const DERIVATIVE_GROUPS = (
     a = ("NoInteraction", "ContactInteraction"),
     b = ("HardRodInteraction", "InverseSquareInteraction", "InverseSquareInteraction (3D)", "ScaledInteraction", "InteractionSum (contact + tabulated)"),
-    c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)"),
+    c = ("PrimitivePairInteraction (Aziz)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)"),
     d = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "LiebLinigerInteraction", "LiebLinigerInteraction (user type)", "InteractionSum (Ewald Coulomb + harmonic)"),
-    e = ("HarmonicInteraction", "PrimitivePairInteraction (Tabulated)"),
+    e = ("HarmonicInteraction", "PrimitivePairInteraction (Tabulated)", "AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)"),
 )
 in_group(name) = name in getfield(DERIVATIVE_GROUPS, DERIVATIVE_GROUP)
 
@@ -417,7 +426,7 @@ const OBSERVABLES = (
 )
 
 function check_estimators!(cell, s, set, spec, pot; centroid_only = false)
-    D = Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED)
+    D = Derivatives(s, set, pot.V, spec.U, (spec.name, nothing), PREPARED; tail_at = get(spec, :tail_at, nothing))
     for e in ESTIMATORS
         centroid_only && e.name != "CentroidVirialEnergy" && continue
         try
@@ -698,7 +707,7 @@ live_cell(spec, pot, action, ensemble) =
 # pairwise cover of class × potential × action × ensemble, whose cells take the members of the class in turn, and every
 # interaction that the cover leaves out has a cell of its own.
 const CLASSES = collect(values(CompositionMatrix.INTERACTION_CLASSES))
-class_of(spec) = findfirst(c -> replace(spec.name, " (3D)" => "", " (user type)" => "") in c, CLASSES)
+class_of(spec) = findfirst(c -> spec.name in c || replace(spec.name, " (3D)" => "", " (user type)" => "") in c, CLASSES)
 
 const DESIGN_CELLS = Ref{Vector{Any}}()
 function design_cells()

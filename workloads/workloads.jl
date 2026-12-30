@@ -610,12 +610,62 @@ function delayed_ewald_coulomb_N4_M8(; seed::Integer = 1234)
     return s, moves, (ThermodynamicEnergy(s), PermutationCycles(s), WindingNumber(s))
 end
 
+# Smooth inversion-symmetric anisotropic Gaussian pair potential for shared workloads.
+struct AnisotropicGaussianPotential <: PathIntegralMonteCarlo.AbstractAnisotropicPairPotential
+    v0::Float64
+    ax::Float64
+    ay::Float64
+    az::Float64
+end
+PathIntegralMonteCarlo.anisotropic_pair_potential(V::AnisotropicGaussianPotential, rx::Float64, ry::Float64, rz::Float64) =
+    V.v0 * exp(-(V.ax * rx * rx + V.ay * ry * ry + V.az * rz * rz))
+
+# Two-dimensional anisotropic pair propagator table (Cartesian bicubic B-spline, multi-τ)
+# in a harmonic trap with canonical, event-chain, virial and derivative estimators.
+function anisotropic_2d_N3_M8(; seed::Integer = 1234)
+    U = AnisotropicPairInteraction(
+        AnisotropicGaussianPotential(1.5, 0.8, 1.6, 0.0);
+        rmax = 2.5, ngrid = 12, cutoff = CutoffMode.ShiftedForce, tau_factors = (1.0, 2.0),
+    )
+    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.6, cell = Box(Periodic(12.0); dim = 2), λ = 0.5, seed, initial_extent = 1.5)
+    return s, (Displace(0.8), EventChainDisplace(1.0), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
+            FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
+        )
+end
+
+# Three-dimensional uniaxial anisotropic pair propagator table (cylindrical `(r, cos²θ)`)
+# in a periodic box with pressure and specific heat estimators.
+function anisotropic_3d_N3_M6(; seed::Integer = 1234)
+    U = AnisotropicPairInteraction(
+        AnisotropicGaussianPotential(1.5, 1.0, 1.0, 2.0);
+        rmax = 2.5, ngrid = 10, nangle = 6, cutoff = CutoffMode.ShiftedForce,
+    )
+    s = System(NoPotential(), U; N = 3, M = 6, β = 1.2, cell = Box(Periodic(7.0); dim = 3), λ = 0.5, seed)
+    return s, (Displace(0.8), Reshape(3), Permute(3)), (
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s),
+        )
+end
+
+# Bulk helium in a periodic box with analytical long-range tail correction:
+# exercises tail energy and pressure across both Z and G sectors and worm moves.
+function helium_tail_N4_M8(; seed::Integer = 1234)
+    U = PrimitivePairInteraction(AzizPotential(); rmax = 3.2, cutoff = CutoffMode.TailCorrected)
+    s = System(NoPotential(), U; N = 4, M = 8, β = 0.5, cell = Box(Periodic(7.2); dim = 3), λ = 6.0596, seed)
+    moves = (Displace(0.5), Reshape(4), OpenClose(5; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
+    return s, moves, (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
+end
+
 const INTERACTIONS = let
     helium = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 12, nangle = 8, nsquare = 4)
     helium_sf = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 12, nangle = 8, nsquare = 4, cutoff = CutoffMode.ShiftedForce)
+    helium_tail = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 12, nangle = 8, nsquare = 4, cutoff = CutoffMode.TailCorrected, tau_factors = (1.0, 2.0))
     core = PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 12, nangle = 8, nsquare = 4)
     primitive = PrimitivePairInteraction(AzizPotential(); rmax = 3.5)
     primitive_sf = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
+    primitive_tail = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.TailCorrected)
+    aniso_2d = AnisotropicPairInteraction(AnisotropicGaussianPotential(1.5, 0.8, 1.6, 0.0); rmax = 2.5, ngrid = 12, cutoff = CutoffMode.ShiftedForce, tau_factors = (1.0, 2.0))
+    aniso_3d = AnisotropicPairInteraction(AnisotropicGaussianPotential(1.5, 1.0, 1.0, 2.0); rmax = 2.5, ngrid = 10, nangle = 6, cutoff = CutoffMode.ShiftedForce)
     r_tab = collect(range(0.0, 4.0; length = 65))
     tab = TabulatedPairPotential(r_tab, [PathIntegralMonteCarlo.pair_potential(AzizPotential(), r) for r in r_tab])
     tab_prim_sf = PrimitivePairInteraction(tab; rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
@@ -623,8 +673,9 @@ const INTERACTIONS = let
         (NoInteraction(), 2), (HarmonicInteraction(0.5), 2), (ContactInteraction(1.0; rmax = 1.5, ngrid = 16), 2),
         (LiebLinigerInteraction(2.0), 1), (HardRodInteraction(0), 1), (HardRodInteraction(0.3), 1),
         (InverseSquareInteraction(1.0), 1), (InverseSquareInteraction(1.0), 2), (InverseSquareInteraction(1.0), 3),
-        (helium, 2), (helium, 3), (helium_sf, 3), (core, 1), (core, 2), (core, 3),
-        (primitive, 2), (primitive, 3), (primitive_sf, 3), (tab_prim_sf, 3),
+        (helium, 2), (helium, 3), (helium_sf, 3), (helium_tail, 3), (core, 1), (core, 2), (core, 3),
+        (primitive, 2), (primitive, 3), (primitive_sf, 3), (primitive_tail, 3), (tab_prim_sf, 3),
+        (aniso_2d, 2), (aniso_3d, 3),
         (EwaldCoulombInteraction(1.0; tol = 1.0e-8), 3),
         (EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 3),
         (EwaldDipolarInteraction(0.5; tol = 1.0e-8), 3),
@@ -641,6 +692,7 @@ const WORKLOADS = (;
     chin_trap_N2_M8, chin_contact_N4_M8, chin_worm_pair_N3_M8, chin_grand_canonical_pair_N2_M8, takahashi_pair_N3_M8, takahashi_worm_pair_N3_M8, takahashi_grand_canonical_pair_N2_M8, oscillator_N1_M8,
     scaled_pair_N2_M10, event_chain_N3_M8, chin_event_chain_N3_M8, delayed_ewald_coulomb_N4_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
     sum_contact_tabulated_N4_M10, sum_takahashi_worm_N3_M8, takahashi_sum_ewald_harmonic_trap_N3_M8, pigs_trap_N2_M9,
+    anisotropic_2d_N3_M8, anisotropic_3d_N3_M6, helium_tail_N4_M8,
 )
 
 """A workload after `steps` thermalisation steps."""

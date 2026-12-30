@@ -6261,6 +6261,158 @@ where $n_1 = n_M = 1$ and $n_j = 2$ for $2 \le j \le M - 1$. With $\Sigma = A^{-
 $$\langle x_j^2 \rangle = \Sigma_{jj}, \qquad \langle E_{\mathrm{mixed}} \rangle_{M,\tau} = N d \left[2\lambda\alpha + \left(\frac{k}{2} - 4\lambda\alpha^2\right) \Sigma_{1,1}\right], \qquad \langle E_{\mathrm{therm}} \rangle_{M,\tau} = \frac{N d}{2} \left[\frac{1}{\tau} + \frac{\mathrm{Tr}(\Sigma \, \partial_\tau A)}{M - 1}\right].$$
 For two bosons in `HarmonicTrap(k)` with `HarmonicInteraction(κ)`, orthogonal normal coordinates $u = (r_1 + r_2)/\sqrt{2}$ (stiffness $k$) and $v = (r_1 - r_2)/\sqrt{2}$ (stiffness $k + 2\kappa$) decouple into two independent copies of $A$.
 
+## 55. Anisotropic pair propagator table, analytical tail correction, and multi-τ tables
+
+Reference: ADR 0180.
+
+### 55.1 Two-body anisotropic pair action expansion
+
+Consider two identical bosons of mass $m$ ($\lambda = \hbar^2 / (2m)$) interacting through
+an inversion-symmetric anisotropic pair potential $V(-\mathbf{r}) = V(\mathbf{r})$ in
+$d \in \{2, 3\}$ dimensions. Separating centre-of-mass and relative coordinates
+$\mathbf{r} = \mathbf{r}_1 - \mathbf{r}_2$ gives the reduced-mass relative Hamiltonian
+$$H_{\mathrm{rel}} = -2\lambda \nabla_{\mathbf{r}}^2 + V(\mathbf{r}).$$
+The exact two-body pair action $u(\mathbf{r}, \mathbf{r}'; \tau)$ is defined by the ratio
+of the interacting and free relative density matrices,
+$$u(\mathbf{r}, \mathbf{r}'; \tau) = \ln \frac{\rho_{\mathrm{rel}}(\mathbf{r}, \mathbf{r}'; \tau)}{\rho_0(\mathbf{r}, \mathbf{r}'; \tau)}, \qquad \rho_0(\mathbf{r}, \mathbf{r}'; \tau) = (8\pi\lambda\tau)^{-d/2} \exp\!\left(-\frac{|\mathbf{r}' - \mathbf{r}|^2}{8\lambda\tau}\right).$$
+Write the midpoint $\bar{\mathbf{r}} = \frac{1}{2}(\mathbf{r} + \mathbf{r}')$ and the
+relative displacement $\mathbf{s} = \mathbf{r}' - \mathbf{r}$. Decompose $|\mathbf{s}|^2$
+into two orthogonal quadratic components $(s_a^2, s_b^2)$: in 2D, the Cartesian components
+$(s_a^2, s_b^2) = (s_x^2, s_y^2)$; in 3D, the components parallel and perpendicular to the
+fixed uniaxial symmetry axis $\hat{\mathbf{n}}$, $s_a^2 = s_{\parallel}^2 = (\mathbf{s}\cdot\hat{\mathbf{n}})^2$
+and $s_b^2 = s_{\perp}^2 = |\mathbf{s}|^2 - s_{\parallel}^2$:
+$$u(\mathbf{r}, \mathbf{r}'; \tau) = \frac{1}{2}\big[u_0(\mathbf{r}; \tau) + u_0(\mathbf{r}'; \tau)\big] + s_a^2\,u_{2a}(\bar{\mathbf{r}}; \tau) + s_b^2\,u_{2b}(\bar{\mathbf{r}}; \tau).$$
+Here $u_0(\mathbf{r}; \tau) = u(\mathbf{r}, \mathbf{r}; \tau)$ is the exact diagonal pair
+action, and $u_{2a}$, $u_{2b}$ are the second-order off-diagonal coefficients (with
+units of inverse squared length). In 2D Cartesian coordinates, $u_{2x}$ and $u_{2y}$ are
+extracted from finite displacements $\pm \delta \hat{\mathbf{e}}_x$ and $\pm \delta \hat{\mathbf{e}}_y$:
+$$u_{2\alpha}(\bar{\mathbf{r}}; \tau) = \frac{1}{(2\delta)^2}\Big[u(\bar{\mathbf{r}} - \delta\hat{\mathbf{e}}_\alpha, \bar{\mathbf{r}} + \delta\hat{\mathbf{e}}_\alpha; \tau) - \frac{1}{2}\big(u_0(\bar{\mathbf{r}} - \delta\hat{\mathbf{e}}_\alpha; \tau) + u_0(\bar{\mathbf{r}} + \delta\hat{\mathbf{e}}_\alpha; \tau)\big)\Big].$$
+In 3D cylindrical coordinates $(r, w = \cos^2\theta)$, $u_{2\perp} = u_{2\phi}$ is extracted
+from the azimuthal displacement (or the polar displacement at the pole $w = 1$) and
+$u_{2\parallel} = u_{2r} + u_{2\theta} - u_{2\perp}$ (with $u_{2\parallel} = u_{2r}$ at $w = 1$).
+This construction is smooth across $w \in [0, 1]$, is exact for uniaxial harmonic potentials,
+and satisfies the exact Laplacian trace identity
+$u_{2\parallel} + 2 u_{2\perp} = u_{2r} + u_{2\theta} + u_{2\phi}$ everywhere. Because
+off-diagonal shear cross terms ($s_x s_y u_{2xy}$ in 2D; $s_\rho s_\parallel$ and
+$s_\rho^2 - s_\phi^2$ in 3D) are omitted, the pointwise link error for a general
+non-separable potential is $O(\tau s^2) = O(\tau^2)$ while the isotropically averaged
+off-diagonal error vanishes at $O(\tau^2)$.
+The $\tau$-derivatives $\partial_\tau u$ and $\partial_\tau^2 u$ are evaluated analytically
+from the spectral representation of $\rho_{\mathrm{rel}}$:
+$$\rho_{\mathrm{rel}}(\mathbf{r}, \mathbf{r}'; \tau) = \sum_n e^{-\tau E_n}\,\psi_n(\mathbf{r})\,\psi_n(\mathbf{r}'),$$
+$$\partial_\tau \ln \rho_{\mathrm{rel}} = -\frac{\sum_n E_n e^{-\tau E_n}\psi_n(\mathbf{r})\psi_n(\mathbf{r}')}{\rho_{\mathrm{rel}}}, \qquad \partial_\tau^2 \ln \rho_{\mathrm{rel}} = \frac{\sum_n E_n^2 e^{-\tau E_n}\psi_n(\mathbf{r})\psi_n(\mathbf{r}')}{\rho_{\mathrm{rel}}} - (\partial_\tau \ln \rho_{\mathrm{rel}})^2,$$
+subtracting the exact free-propagator derivatives
+$$\partial_\tau \ln \rho_0 = -\frac{d}{2\tau} + \frac{|\mathbf{s}|^2}{8\lambda\tau^2}, \qquad \partial_\tau^2 \ln \rho_0 = \frac{d}{2\tau^2} - \frac{|\mathbf{s}|^2}{4\lambda\tau^3}.$$
+
+### 55.2 Spectral construction in 2D Cartesian and 3D cylindrical coordinates
+
+- **2D general anisotropic potential $V(x, y)$.**
+  We discretise $H_{\mathrm{rel}}$ on an $N_b \times N_b$ uniform Sine-DVR box
+  $[-R_{\mathrm{box}}, R_{\mathrm{box}}]^2$ with $R_{\mathrm{box}} > r_{\max}$ and
+  exact 1D Sine-DVR kinetic matrix elements. Because $V(-x, -y) = V(x, y)$, the Hamiltonian
+  commutes with inversion $\mathcal{P}: (x, y) \mapsto (-x, -y)$ and splits into independent
+  even and odd parity blocks of size $\approx N_b^2 / 2$, reducing diagonalisation cost by
+  a factor of $4$.
+- **3D uniaxial potential $V(r, w)$ with $w = (\hat{\mathbf{r}}\cdot\hat{\mathbf{n}})^2 = \cos^2\theta$.**
+  Rotating to the symmetry axis $\hat{\mathbf{n}}$ conserves the azimuthal angular momentum
+  $m \in \{0, 1, \dots, \ell_{\max}\}$ and spatial parity $(-1)^\ell \in \{+1, -1\}$. In each
+  $(m, \text{parity})$ sector, the reduced radial-angular wavefunctions $R_\ell(r) Y_\ell^m(\theta, \phi)$
+  are expanded on an $N_r$-point radial Sine-DVR grid on $[a, R_{\mathrm{box}}]$ coupled
+  across $\ell \in \{m, m+2, \dots\}$ (or $\{m+1, m+3, \dots\}$) via Gauss-Legendre
+  quadrature of the angular potential matrix elements
+  $$V_{\ell \ell'}^{(m)}(r_p) = \int_{-1}^{1} \tilde{P}_\ell^m(\mu)\,\tilde{P}_{\ell'}^m(\mu)\,V(r_p, \mu^2)\,\mathrm{d}\mu,$$
+  where $\tilde{P}_\ell^m$ are orthonormalised associated Legendre functions. The 3D
+  propagator at $(\mathbf{r}, \mathbf{r}')$ sums over $m \ge 0$ with degeneracy weight
+  $\epsilon_m = 2 - \delta_{m0}$ and $\cos(m \Delta\phi)$.
+
+### 55.3 Bicubic B-spline interpolation, exact gradients, virial, and taper
+
+Each tabulated field $f \in \{u_0, \partial_\tau u_0, \partial_\tau^2 u_0, u_{2a}, \partial_\tau u_{2a}, \partial_\tau^2 u_{2a}, u_{2b}, \partial_\tau u_{2b}, \partial_\tau^2 u_{2b}\}$
+is represented as a globally $C^2$ tensor-product cubic B-spline on $(u_1, u_2)$:
+$$S(u_1, u_2) = \sum_{a=0}^3 \sum_{b=0}^3 B_a(t_1)\,B_b(t_2)\,c_{i+a, j+b},$$
+fitted by separable 1D tridiagonal natural ($S'' = 0$) solves. Analytical spatial gradients follow
+immediately from the chain rule:
+- **2D:** $(u_1, u_2) = ((x - x_{\min})/\Delta x, (y - y_{\min})/\Delta y)$, so
+  $\nabla_{\mathbf{r}} S = (\Delta x^{-1} \partial_{u_1} S, \Delta y^{-1} \partial_{u_2} S, 0)$.
+- **3D:** $(u_1, u_2) = ((r - a)/\Delta r, w / \Delta w)$ with $w = (\mathbf{r}\cdot\hat{\mathbf{n}})^2 / r^2$.
+  Differentiating gives
+  $$\nabla_{\mathbf{r}} r = \frac{\mathbf{r}}{r}, \qquad \nabla_{\mathbf{r}} w = \frac{2(\mathbf{r}\cdot\hat{\mathbf{n}})}{r^2}\hat{\mathbf{n}} - \frac{2 w}{r^2}\mathbf{r},$$
+  note $\mathbf{r} \cdot \nabla_{\mathbf{r}} w = 0$ identically, so the Euler scaling
+  derivative simplifies to $\mathbf{r}\cdot\nabla_{\mathbf{r}} S = r\,\partial_r S$.
+
+For 3D hard cores $a > 0$, the exact image-wall factor
+$\ln W_{\mathrm{wall}}(r, r'; \tau) = \ln\!\big(1 - \exp(-(r - a)(r' - a) / (2\lambda\tau))\big)$
+is subtracted when constructing the smooth spline tables and added back during evaluation
+before applying any cutoff taper. In 2D with a hard core $a > 0$, the Cartesian DVR grid has
+no circular Dirichlet wall factor, so $e^u$ drops discontinuously to zero across $|\mathbf{r}| = a$
+and virial, centroid-virial, and pressure estimators are refused (as their integration by parts
+would omit the hard-disk surface term). Under `CutoffMode.ShiftedForce`, the complete pair action
+(including $\ln W_{\mathrm{wall}}$ when $a > 0$ in 3D) is multiplied by the $C^2$ radial
+quintic taper $T(r, r') = W(r) W(r')$ where $W(r) = 1$ for $r \le r_0 = a + 0.85(r_{\max} - a)$,
+$W(r) = 1 - 10 t^3 + 15 t^4 - 6 t^5$ on $[r_0, r_{\max}]$ with $t = (r - r_0)/(r_{\max} - r_0)$,
+and $W(r) = 0$ for $r \ge r_{\max}$. Both $\nabla_{\mathbf{r}} u$ and $\nabla_{\mathbf{r}'} u$
+include the exact product-rule derivatives of $W(r) W(r')$, $\ln W_{\mathrm{wall}}$, and
+the off-diagonal factors $s_a^2$ and $s_b^2$. The link virial is then exact:
+$$\mathcal{W}_{\mathrm{link}}(\mathbf{r}, \mathbf{r}') = -\partial_\tau u - \frac{1}{2\tau}\big(\mathbf{r}\cdot\nabla_{\mathbf{r}} u + \mathbf{r}'\cdot\nabla_{\mathbf{r}'} u\big),$$
+and the pressure scaling derivative is $\partial_{\ln s} u(s\mathbf{r}, s\mathbf{r}')|_{s=1} = \mathbf{r}\cdot\nabla_{\mathbf{r}} u + \mathbf{r}'\cdot\nabla_{\mathbf{r}'} u$.
+
+For `EventChainDisplace`, each cubic B-spline derivative $B'_a(t)$ has exact analytical
+extrema on $[0, 1]$, yielding rigorous convex-hull upper bounds on $|\partial_{x_\alpha} u|$
+along any coordinate ray for Lewis-Shedler thinning without horizon dependence.
+
+### 55.4 Analytical long-range tail correction
+
+For a homogeneous fluid in a finite periodic box of volume $V = L^d$ with interaction
+truncated at $r_{\max} < L / 2$, assuming $g(\mathbf{r}) \approx 1$ for $|\mathbf{r}| > r_{\max}$
+gives the per-pair long-range tail energy and virial integrals:
+$$I_U = \int_{|\mathbf{r}| > r_{\max}} V(\mathbf{r})\,\mathrm{d}^d\mathbf{r}, \qquad I_W = \int_{|\mathbf{r}| > r_{\max}} \big(\mathbf{r}\cdot\nabla V(\mathbf{r})\big)\,\mathrm{d}^d\mathbf{r}.$$
+Applying the divergence theorem on $\mathbb{R}^d \setminus B(0, r_{\max})$ for any
+potential decaying faster than $r^{-d}$ yields the exact identity
+$$I_W = \int_{r > r_{\max}} \nabla\cdot(\mathbf{r} V) - d\,V\,\mathrm{d}^d\mathbf{r} = -d\,I_U - r_{\max}^d \oint_{S^{d-1}} V(r_{\max}\hat{\mathbf{r}})\,\mathrm{d}\Omega.$$
+For an inverse-power tail $V(r) = -C_p / r^p$ with $p > d$, this gives
+$I_U = -\frac{\Omega_d C_p}{(p - d) r_{\max}^{p - d}}$ and $I_W = \frac{p\,\Omega_d C_p}{(p - d) r_{\max}^{p - d}} = -p\,I_U$.
+
+Define the per-link-pair tail energy $u_{\mathrm{tail}} = I_U / V$ and tail virial
+$w_{\mathrm{tail}} = I_W / V$. In the finite-$M$ path integral, each pair of present links
+on slice $j$ contributes $-\tau u_{\mathrm{tail}}$ to the log weight:
+$$\ln W_{\mathrm{tail}} = -\tau\,N_{\mathrm{pairs}}^{\mathrm{links}}\,u_{\mathrm{tail}},$$
+where in `Sector.Z`, $N_{\mathrm{pairs}}^{\mathrm{links}} = M \frac{N(N-1)}{2}$ so
+$\ln W_{\mathrm{tail}} = -\beta \frac{N(N-1)}{2 V} I_U$; in `Sector.G` with an open worm
+of gap $g$, the $g$ gap slices have $N - 1$ present links and the remaining $M - g$ slices
+have $N$ present links, so
+$$N_{\mathrm{pairs}}^{\mathrm{links}} = (M - g)\frac{N(N-1)}{2} + g\frac{(N-1)(N-2)}{2}.$$
+Because every worm move (`OpenClose`, `AdvanceRecede`) changes the count of present links
+on individual slices by $\pm 1$, the exact log-weight change on a slice whose link count
+moves from $k$ to $k + 1$ is $-\tau k u_{\mathrm{tail}}$, preserving exact finite-$M$
+detailed balance in both canonical and grand-canonical ensembles.
+
+Differentiating $\ln W_{\mathrm{tail}}$ at fixed $M$ gives:
+- **Energy estimators (`ThermodynamicEnergy`, `VirialEnergy`, `CentroidVirialEnergy`):**
+  $$\Delta E_{\mathrm{tail}} = -\frac{\partial \ln W_{\mathrm{tail}}}{\partial \beta} = \frac{N(N - 1)}{2 V}\,I_U.$$
+- **Specific heat (`SpecificHeat`):** $\partial_\tau^2 \ln W_{\mathrm{tail}} = 0$, while
+  $\Delta E_{\mathrm{tail}}$ enters the energy fluctuation variance (nonzero in
+  `GrandCanonical` where $N$ fluctuates).
+- **Pressure (`Pressure`):** under simultaneous box and cutoff scaling
+  $(\mathbf{r}, L, r_{\max}) \mapsto (s\mathbf{r}, s L, s r_{\max})$ ($V = s^d V_0$),
+  changing variables $\mathbf{r} = s \mathbf{u}$ in $I_U(s r_{\max})$ yields
+  $$\frac{I_U(s r_{\max})}{s^d V_0} = \frac{1}{V_0}\int_{|\mathbf{u}| > r_{\max}} V(s\mathbf{u})\,\mathrm{d}^d\mathbf{u} \implies \left.\frac{\partial}{\partial s}\left(\frac{I_U(s r_{\max})}{s^d V_0}\right)\right|_{s=1} = \frac{I_W}{V_0}.$$
+  Since $\partial_V = \frac{1}{d V} \partial_s|_{s=1}$, the exact thermodynamic pressure
+  correction is
+  $$\Delta P_{\mathrm{tail}} = \frac{1}{\beta}\left.\frac{\partial \ln W_{\mathrm{tail}}}{\partial V}\right|_{r_{\max}/L} = -\frac{N(N - 1)}{2 d V^2}\,I_W.$$
+
+### 55.5 Multi-τ propagator tables and dyadic squaring reuse
+
+Given a sorted set of $K$ time-step levels $\tau_1 < \dots < \tau_K$, an isotropic
+`PairPotentialPropagator` partitions $\{\tau_k\}$ into dyadic chains
+$\{\tau_0, 2\tau_0, 4\tau_0, \dots, 2^m \tau_0\}$ where $\tau_0$ is not twice any other
+requested level. Squaring the density matrix from $\tau_{\mathrm{hi}} = \tau_0 / 2^{n_{\mathrm{sq}}}$
+to $2^m \tau_0$ requires $n_{\mathrm{sq}} + m$ squaring steps in total and extracts every
+level in the chain during one pass, avoiding redundant squaring for multilevel sampling
+($\tau, 2\tau, 4\tau$) and sharing one concrete struct across fractional `Chin` substeps
+($t_1 \tau, t_2 \tau$). For `AnisotropicPairPropagator`, all $K$ levels reuse the single
+eigendecomposition $\{E_n, \psi_n\}$ and evaluate the spectral sums at each $\tau_k$ into
+the third axis of the B-spline coefficient arrays.
+
 ## 57. Two-stage delayed acceptance and multilevel screening (`DelayedAcceptance`)
 
 Two-stage delayed acceptance (Christen and Fox, *J. Comput. Graph. Stat.* 14, 795 (2005)) separates a Metropolis--Hastings update of an expensive target weight $\pi(x) \propto e^{\ln \pi(x)}$ into a cheap screening stage against a surrogate density $\tilde\pi(x) \propto e^{\ln \tilde\pi(x)}$ and an exact correction stage evaluated only when stage 1 accepts.

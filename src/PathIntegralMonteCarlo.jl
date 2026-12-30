@@ -32,6 +32,7 @@ export worm_head, worm_tail, worm_gap
 export NoPotential, HarmonicTrap, OpticalLattice, lattice_angles, StandingWaves
 export NoInteraction, HarmonicInteraction, ContactInteraction, LiebLinigerInteraction, HardRodInteraction, InverseSquareInteraction, ScaledInteraction, InteractionSum
 export AzizPotential, HardCorePotential, TabulatedPairPotential, read_lammps_table, PairPotentialInteraction, PrimitivePairInteraction, CutoffMode
+export AnisotropicPairInteraction, AnisotropicPairPropagator
 export EwaldCoulombInteraction, EwaldDipolarInteraction
 export Primitive, TakahashiImada, Chin
 export PeriodicTime, OpenTime
@@ -63,8 +64,11 @@ public HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jack
 public sum_pair_squared_distances!
 public AbstractExecutor, replica_seed, replica_moves, pool!
 public potential, virial, potential_and_gradient!, hessian!, has_gradient, has_hessian, is_confining, is_rotation_invariant, cloud_size, check_dimension, periods, is_inversion_symmetric
-public pair_action, pair_action_derivative, has_pair_action_second_derivative, pair_action_second_derivative, has_bead_terms, bead_term, bead_pair_action, bead_pair_action_derivative, is_anisotropic, bead_term_vec, has_vector_gradient, pair_value_and_gradient_vec, has_vector_hessian, pair_hessian_vec, interaction_self_energy, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, is_exact_propagator, prepare_interaction, ContactPropagator, InverseSquarePropagator, EwaldCoulomb, EwaldDipolar, scaled_besseli, scaled_besseli_slope
+public pair_action, pair_action_derivative, has_pair_action_second_derivative, pair_action_second_derivative, has_bead_terms, bead_term, bead_pair_action, bead_pair_action_derivative, is_anisotropic, bead_term_vec, has_vector_gradient, pair_value_and_gradient_vec, has_vector_hessian, pair_hessian_vec, interaction_self_energy, interaction_tail_energy, interaction_tail_virial, interaction_tail_energy_parameter_derivative, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, is_exact_propagator, prepare_interaction, ContactPropagator, InverseSquarePropagator, EwaldCoulomb, EwaldDipolar, scaled_besseli, scaled_besseli_slope
+public pair_action_vec, pair_action_derivative_vec, pair_action_second_derivative_vec, pair_action_virial_vec, pair_action_gradients_vec, pair_action_derivative_and_gradients_vec, pair_action_scaling_vec
+public propagator_taus, tau_level, pair_action_at_tau, pair_action_derivative_at_tau
 public AbstractPairPotential, pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius, PairPotentialPropagator
+public AbstractAnisotropicPairPotential, anisotropic_pair_potential
 public measure_sweeps!, thermalise_sweeps!, check_thermalise, default_slots
 public interaction_terms, pair_gradient_vec, has_force_gradient, has_vector_gradient_parameter_derivative, pair_value_and_gradient_vec_parameter_derivative, has_unbounded_attraction, repulsion_order, attraction_order
 public pair_event_distance, external_event_distance, force_event_distance, thinning_step, thinning_rate, force_thinning_step, force_thinning_rate
@@ -88,6 +92,7 @@ include("potentials.jl")
 include("interactions.jl")
 include("inverse_square.jl")
 include("pair_potentials.jl")
+include("anisotropic_pair_propagator.jl")
 include("ewald.jl")
 include("interaction_sum.jl")
 include("trial_wavefunction.jl")

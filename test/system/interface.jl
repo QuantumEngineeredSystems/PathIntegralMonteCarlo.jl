@@ -137,7 +137,7 @@ end
             @test pair_virial(U, r^2) ≈ Upot(r^2) + r * (Upot((r + h)^2) - Upot((r - h)^2)) / 4h atol = 1.0e-8 rtol = 1.0e-6
         end
     end
-    if has_pair_action_virial(U)
+    if has_pair_action_virial(U) && !is_anisotropic(U)
         h = 1.0e-6
         for (rr, rr′, dd) in ((0.25, 0.36, 0.01), (0.64, 0.81, 0.04))
             scaled(scale) = pair_action(U, scale^2 * rr, scale^2 * rr′, scale^2 * dd, τ, λ)
@@ -146,7 +146,16 @@ end
             @test pair_action_virial(U, rr, rr′, dd, τ, λ) ≈ reconstructed atol = 1.0e-7 rtol = 1.0e-6
         end
     end
-    if has_pair_action_gradients(U)
+    if has_pair_action_virial(U) && is_anisotropic(U)
+        h = 1.0e-6
+        for (r, r′) in (((0.35, -0.45, dim == 3 ? 0.5 : 0.0), (0.55, -0.25, dim == 3 ? 0.6 : 0.0)), ((0.6, 0.4, dim == 3 ? -0.35 : 0.0), (0.5, 0.5, dim == 3 ? -0.4 : 0.0)))
+            scaled(s) = PathIntegralMonteCarlo.pair_action_vec(U, s * r[1], s * r[2], s * r[3], s * r′[1], s * r′[2], s * r′[3], τ, λ)
+            dscale = (scaled(exp(h)) - scaled(exp(-h))) / 2h
+            reconstructed = -PathIntegralMonteCarlo.pair_action_derivative_vec(U, r[1], r[2], r[3], r′[1], r′[2], r′[3], τ, λ) - dscale / (2τ)
+            @test PathIntegralMonteCarlo.pair_action_virial_vec(U, r[1], r[2], r[3], r′[1], r′[2], r′[3], τ, λ) ≈ reconstructed atol = 1.0e-6 rtol = 1.0e-5
+        end
+    end
+    if has_pair_action_gradients(U) && !is_anisotropic(U)
         h = 1.0e-6
         r_base = isfinite(R) ? 0.55 * R : 0.7
         r_vec = dim == 1 ? [r_base] : dim == 2 ? [0.8 * r_base, -0.5 * r_base] : [0.7 * r_base, -0.5 * r_base, 0.35 * r_base]
@@ -178,6 +187,21 @@ end
         fd_alpha = (u_alpha(1.0 + h) - u_alpha(1.0 - h)) / (2h)
         analytic_alpha = -(sum(grad_r .* dr_vec) + sum(grad_rp .* drp_vec))
         @test analytic_alpha ≈ fd_alpha atol = 1.0e-6 rtol = 1.0e-6
+    end
+    if has_pair_action_gradients(U) && is_anisotropic(U)
+        h = 1.0e-6
+        rx, ry, rz = 0.45, -0.35, dim == 3 ? 0.4 : 0.0
+        rx′, ry′, rz′ = 0.55, -0.2, dim == 3 ? 0.5 : 0.0
+        grx, gry, grz, gpx, gpy, gpz = PathIntegralMonteCarlo.pair_action_gradients_vec(U, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+        u_vec(a, b, c, ap, bp, cp) = PathIntegralMonteCarlo.pair_action_vec(U, a, b, c, ap, bp, cp, τ, λ)
+        @test grx ≈ (u_vec(rx + h, ry, rz, rx′, ry′, rz′) - u_vec(rx - h, ry, rz, rx′, ry′, rz′)) / 2h atol = 1.0e-6 rtol = 1.0e-5
+        @test gry ≈ (u_vec(rx, ry + h, rz, rx′, ry′, rz′) - u_vec(rx, ry - h, rz, rx′, ry′, rz′)) / 2h atol = 1.0e-6 rtol = 1.0e-5
+        @test gpx ≈ (u_vec(rx, ry, rz, rx′ + h, ry′, rz′) - u_vec(rx, ry, rz, rx′ - h, ry′, rz′)) / 2h atol = 1.0e-6 rtol = 1.0e-5
+        @test gpy ≈ (u_vec(rx, ry, rz, rx′, ry′ + h, rz′) - u_vec(rx, ry, rz, rx′, ry′ - h, rz′)) / 2h atol = 1.0e-6 rtol = 1.0e-5
+        if dim == 3
+            @test grz ≈ (u_vec(rx, ry, rz + h, rx′, ry′, rz′) - u_vec(rx, ry, rz - h, rx′, ry′, rz′)) / 2h atol = 1.0e-6 rtol = 1.0e-5
+            @test gpz ≈ (u_vec(rx, ry, rz, rx′, ry′, rz′ + h) - u_vec(rx, ry, rz, rx′, ry′, rz′ - h)) / 2h atol = 1.0e-6 rtol = 1.0e-5
+        end
     end
     if PathIntegralMonteCarlo.has_gradient(U)
         # the gradient of the same pair potential is pair_gradient · r
