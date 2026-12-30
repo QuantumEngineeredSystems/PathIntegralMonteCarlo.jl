@@ -1256,16 +1256,16 @@ function next_nonempty_line(io::IO)
     return false, ""
 end
 
-function parse_itcf_float(tok::AbstractString, label::String)
+function parse_itcf_float(tok::AbstractString)
     val = tryparse(Float64, tok)
-    val === nothing && throw(ArgumentError("invalid $label \"$tok\" in ITCF stream"))
-    isfinite(val) || throw(ArgumentError("non-finite $label \"$tok\" in ITCF stream"))
+    val === nothing && throw(ArgumentError("invalid floating-point value in ITCF stream"))
+    isfinite(val) || throw(ArgumentError("non-finite floating-point value in ITCF stream"))
     return val
 end
 
-function parse_itcf_int(tok::AbstractString, label::String)
+function parse_itcf_int(tok::AbstractString)
     val = tryparse(Int, tok)
-    val === nothing && throw(ArgumentError("invalid $label \"$tok\" in ITCF stream"))
+    val === nothing && throw(ArgumentError("invalid integer value in ITCF stream"))
     return val
 end
 
@@ -1281,7 +1281,7 @@ truncated.
 function read_itcf(io::IO)
     ok, header = next_nonempty_line(io)
     ok && header == ITCF_FORMAT_HEADER ||
-        throw(ArgumentError("not a PIMC ITCF v1 stream: expected \"$ITCF_FORMAT_HEADER\""))
+        throw(ArgumentError("not a PIMC ITCF v1 stream: expected \"# PIMC ITCF v1\""))
 
     has_beta = false
     has_q = false
@@ -1298,20 +1298,20 @@ function read_itcf(io::IO)
         end
         toks = split(line)
         length(toks) == 3 && toks[1] == "#" ||
-            throw(ArgumentError("unexpected header line \"$line\" in ITCF stream"))
+            throw(ArgumentError("unexpected header line in ITCF stream"))
         if toks[2] == "beta"
-            β = parse_itcf_float(toks[3], "beta")
+            β = parse_itcf_float(toks[3])
             β > 0.0 || throw(ArgumentError("beta must be positive in ITCF stream, got $β"))
             has_beta = true
         elseif toks[2] == "q"
-            q = parse_itcf_float(toks[3], "q")
+            q = parse_itcf_float(toks[3])
             has_q = true
         elseif toks[2] == "n_tau"
-            nt = parse_itcf_int(toks[3], "n_tau")
+            nt = parse_itcf_int(toks[3])
             nt >= 1 || throw(ArgumentError("n_tau must be positive in ITCF stream, got $nt"))
             has_ntau = true
         else
-            throw(ArgumentError("unknown metadata key \"$(toks[2])\" in ITCF stream"))
+            throw(ArgumentError("unknown metadata key in ITCF stream"))
         end
     end
     has_beta && has_q && has_ntau ||
@@ -1326,9 +1326,9 @@ function read_itcf(io::IO)
         toks = split(line)
         length(toks) == 3 ||
             throw(ArgumentError("expected 3 columns (tau F sigma) on row $i, got $(length(toks))"))
-        τ[i] = parse_itcf_float(toks[1], "tau")
-        F[i] = parse_itcf_float(toks[2], "F")
-        σ = parse_itcf_float(toks[3], "sigma")
+        τ[i] = parse_itcf_float(toks[1])
+        F[i] = parse_itcf_float(toks[2])
+        σ = parse_itcf_float(toks[3])
         σ >= 0.0 || throw(ArgumentError("sigma must be non-negative in ITCF stream, got $σ on row $i"))
         err[i] = σ
     end
@@ -1337,9 +1337,9 @@ function read_itcf(io::IO)
     ok || throw(ArgumentError("missing covariance header in ITCF stream"))
     ctoks = split(cov_hdr)
     length(ctoks) == 4 && ctoks[1] == "#" && ctoks[2] == "covariance" ||
-        throw(ArgumentError("expected \"# covariance <n> <n>\", got \"$cov_hdr\""))
-    nr = parse_itcf_int(ctoks[3], "covariance rows")
-    nc = parse_itcf_int(ctoks[4], "covariance columns")
+        throw(ArgumentError("expected \"# covariance <n> <n>\" in ITCF stream"))
+    nr = parse_itcf_int(ctoks[3])
+    nc = parse_itcf_int(ctoks[4])
     nr == nt && nc == nt ||
         throw(ArgumentError("covariance header dimensions ($nr, $nc) do not match n_tau = $nt"))
 
@@ -1351,7 +1351,7 @@ function read_itcf(io::IO)
         length(toks) == nt ||
             throw(ArgumentError("expected $nt entries in covariance row $i, got $(length(toks))"))
         for j in 1:nt
-            C[i, j] = parse_itcf_float(toks[j], "covariance entry")
+            C[i, j] = parse_itcf_float(toks[j])
         end
     end
 
