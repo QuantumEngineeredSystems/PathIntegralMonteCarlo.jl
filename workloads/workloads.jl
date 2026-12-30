@@ -49,7 +49,7 @@ function pair_N2_M10(; seed::Integer = 1234)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     return s, moves, (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), SpecificHeat(s),
-            OperatorITCF(s, DipoleSlice()), OperatorITCF(s, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential)),
+            OperatorITCF(s, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential)),
             FidelitySusceptibility(s; parameter = Parameter.Interaction), FidelitySusceptibility(s; parameter = Parameter.Potential),
         )
 end
@@ -86,7 +86,7 @@ function free_N4_M16(; seed::Integer = 1234)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 16), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
             DensityITCF(s; nmax = 2), DensityITCF(s, MomentumGrid(); nmax = 2), StructureFactor(s), Pressure(s), SpecificHeat(s),
-            SquaredCoordinates(), ParticleCount(),
+            SquaredCoordinates(), ParticleCount(), OperatorITCF(s, DipoleSlice()),
         )
 end
 
