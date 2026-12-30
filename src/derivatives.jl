@@ -180,22 +180,6 @@ function sum_pair_link_derivatives(s::System, D::AbstractInteraction, mixed::Boo
     end
 end
 
-# Coupled-force term Σ_j d_j (2 Σ_p F_{p,j} ⋅ ∂_θ F_{p,j}) on slice j for Parameter.Potential.
-function coupled_potential_force_dot(s::System, j::Int)
-    load_forces!(s, j)
-    F = s.work.forces
-    dg = s.work.gradient
-    n, dim = nparticles(s), s.dim
-    total = 0.0
-    @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity and j ∈ 1:M under the System shape invariant
-        potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
-        for d in 1:dim
-            total += F[d, p] * dg[d]
-        end
-    end
-    return 2.0 * total
-end
-
 # Coupled-force term Σ_j d_j (2 Σ_p F_{p,j} ⋅ ∂_θ F_{p,j}) on slice j for the parameter of the differentiated
 # interaction `D`: Σ_p F_p ⋅ Σ_{q≠p} ∂_θ ∇U(r_{pq}) = Σ_{p<q} (F_p - F_q) ⋅ ∂_θ ∇U(r_{pq}), with the vector
 # gradient `pair_gradient_vec_parameter_derivative` of D and F the total force of the interaction of `s`.
@@ -246,45 +230,59 @@ function fill_interaction_force_derivative!(dF::AbstractMatrix{Float64}, s::Syst
     end
 end
 
+# Per-slice (pot_part, force_part) for Parameter.Potential on slice j:
+#   ∂_θ s_j = τ * pot_part + τ³ λ * force_part
+Base.@propagate_inbounds @inline function potential_slice_derivative_parts(s::System, j::Int)
+    @boundscheck (1 <= j <= s.M || throw(BoundsError(s.r, (:, j, :))))
+    n, dim = nparticles(s), s.dim
+    c, d = action_slice_weights(s.action, j)
+    if s.action isa Primitive || d == 0.0
+        pot = 0.0
+        # bounds: j checked above; p ∈ 1:n ≤ capacity under the System shape invariant
+        @inbounds for p in 1:n
+            pot += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
+        end
+        return c * pot, 0.0
+    end
+    if coupled_forces(s)
+        load_forces!(s, j)
+        F = s.work.forces
+        dg = s.work.gradient
+        pot, dot = 0.0, 0.0
+        # bounds: j checked above; p ∈ 1:n ≤ capacity and a ∈ 1:dim under the System shape invariant
+        @inbounds for p in 1:n
+            pot += potential_and_gradient_parameter_derivative!(dg, s.potential, view(s.r, :, j, p))
+            for a in 1:dim
+                dot += F[a, p] * dg[a]
+            end
+        end
+        return c * pot, d * (2.0 * dot)
+    end
+    g = s.work.gradient
+    dg = view(s.work.hessian, :, 1)
+    pot, dot = 0.0, 0.0
+    # bounds: j checked above; p ∈ 1:n ≤ capacity and a ∈ 1:dim under the System shape invariant
+    @inbounds for p in 1:n
+        x = view(s.r, :, j, p)
+        pot += potential_and_gradient_parameter_derivative!(dg, s.potential, x)
+        potential_and_gradient!(g, s.potential, x)
+        for a in 1:dim
+            dot += g[a] * dg[a]
+        end
+    end
+    return c * pot, d * (2.0 * dot)
+end
+
 # Sum (pot_part, force_part) for Parameter.Potential across all beads and slices:
 #   ∂_θ S   = τ * pot_part + τ³ λ * force_part
 #   ∂_θ E_th = (pot_part + 3 τ² λ * force_part) / M
 function potential_action_derivative_parts(s::System)
-    n, M, dim = nparticles(s), s.M, s.dim
     pot_part, force_part = 0.0, 0.0
-    if s.action isa Primitive
-        @inbounds for j in 1:M, p in 1:n # bounds: p ∈ 1:n ≤ capacity, j ∈ 1:M
-            pot_part += potential_parameter_derivative(s.potential, view(s.r, :, j, p))
-        end
-        return pot_part, 0.0
-    end
-    if coupled_forces(s)
-        @inbounds for j in 1:M # bounds: j ∈ 1:M
-            c, d = action_slice_weights(s.action, j)
-            for p in 1:n
-                pot_part += c * potential_parameter_derivative(s.potential, view(s.r, :, j, p))
-            end
-            d != 0.0 && (force_part += d * coupled_potential_force_dot(s, j))
-        end
-        return pot_part, force_part
-    end
-    g = s.work.gradient
-    dg = view(s.work.hessian, :, 1)
-    @inbounds for j in 1:M # bounds: j ∈ 1:M, p ∈ 1:n ≤ capacity, d ∈ 1:dim on g and hessian[:, 1]
-        c, d = action_slice_weights(s.action, j)
-        for p in 1:n
-            x = view(s.r, :, j, p)
-            dv = potential_and_gradient_parameter_derivative!(dg, s.potential, x)
-            pot_part += c * dv
-            if d != 0.0
-                potential_and_gradient!(g, s.potential, x)
-                dot = 0.0
-                for a in 1:dim
-                    dot += g[a] * dg[a]
-                end
-                force_part += d * 2.0 * dot
-            end
-        end
+    # bounds: j ∈ 1:s.M
+    @inbounds for j in 1:s.M
+        pot_j, force_j = potential_slice_derivative_parts(s, j)
+        pot_part += pot_j
+        force_part += force_j
     end
     return pot_part, force_part
 end

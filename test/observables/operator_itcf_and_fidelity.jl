@@ -2,9 +2,9 @@
 # (`frequency_moments`), `ParameterOperator`, and exact finite-M quantum fidelity
 # susceptibility (`FidelitySusceptibility`): ADR 0169, docs/derivations.md §46.
 using PathIntegralMonteCarlo, Test
-using LinearAlgebra: det, inv, logdet, tr
+using LinearAlgebra: inv, logdet, tr
 using PathIntegralMonteCarlo:
-    action_parameter_derivative, observe!, pool!, prepare_interaction, slice_weights,
+    action_parameter_derivative, observe!, pool!, slice_weights,
     HostLoop, pair_action, link_geometry
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "pair_reference.jl"))
@@ -43,25 +43,8 @@ end
 
 # Exact finite-M precision matrix P(k) of a 1D ring polymer (λ = 0.5, mass = 1) in HarmonicTrap(k)
 # for Primitive, TakahashiImada, or Chin(; α), with optional antiperiodic boundary sign.
-function ho_precision_matrix(M::Int, τ::Float64, k::Float64, action; antiperiodic::Bool = false)
-    P = zeros(M, M)
-    for j in 1:M
-        c, d = if action isa Primitive
-            (1.0, 0.0)
-        elseif action isa TakahashiImada
-            (1.0, 1.0 / 12.0)
-        else
-            slice_weights(action, j)
-        end
-        kj = c * k + d * τ^2 * k^2
-        P[j, j] = 2.0 / τ + τ * kj
-        jp = j == M ? 1 : j + 1
-        sgn = (antiperiodic && j == M) ? -1.0 : 1.0
-        P[j, jp] -= sgn / τ
-        P[jp, j] -= sgn / τ
-    end
-    return P
-end
+ho_precision_matrix(M::Int, τ::Float64, k::Float64, action; antiperiodic::Bool = false) =
+    ho_mixed_precision_matrix(M, τ, k, k, action; antiperiodic)
 
 # Half-ring slice weights (a_1..a_M) matching FidelitySusceptibility's exact discrete-M split.
 function half_ring_slice_weights(M::Int, action)
@@ -91,13 +74,7 @@ function ho_mixed_precision_matrix(M::Int, τ::Float64, k::Float64, k′::Float6
     a = half_ring_slice_weights(M, action)
     P = zeros(M, M)
     for j in 1:M
-        c, d = if action isa Primitive
-            (1.0, 0.0)
-        elseif action isa TakahashiImada
-            (1.0, 1.0 / 12.0)
-        else
-            slice_weights(action, j)
-        end
+        c, d = slice_coefficients(action, j)
         kj = c * k + d * τ^2 * k^2
         kj′ = c * k′ + d * τ^2 * k′^2
         P[j, j] = 2.0 / τ + τ * (a[j] * kj + (1.0 - a[j]) * kj′)
@@ -117,13 +94,7 @@ function exact_ho_potential_correlators(M::Int, β::Float64, d::Int, k::Float64,
     G = inv(P)
     dk = zeros(M)
     for j in 1:M
-        c, dw = if action isa Primitive
-            (1.0, 0.0)
-        elseif action isa TakahashiImada
-            (1.0, 1.0 / 12.0)
-        else
-            slice_weights(action, j)
-        end
+        c, dw = slice_coefficients(action, j)
         dk[j] = c + 2.0 * dw * τ^2 * k
     end
     # Connected covariance Cov(O_i, O_j) = (d/2) * dk[i] * dk[j] * G[i, j]^2
@@ -507,31 +478,33 @@ end
         ("Chin α=0.3 M=6 (4L+2)", Chin(; α = 0.3), 6, 1.5, 1, 1.0, 605),
     )
     for (label, act, M, β, dim, k, seed) in cases
-        ex = exact_ho_potential_correlators(M, β, dim, k, act)
-        # First verify Wick formula equals independent exact Gaussian-determinant fidelity susceptibility
-        @test ex.χ_F ≈ ex.χ_F_det rtol = 1.0e-7
+        @testset "$label" begin
+            ex = exact_ho_potential_correlators(M, β, dim, k, act)
+            # First verify Wick formula equals independent exact Gaussian-determinant fidelity susceptibility
+            @test ex.χ_F ≈ ex.χ_F_det rtol = 1.0e-7
 
-        s0 = System(HarmonicTrap(k); N = 1, M, β, cell = Box(Periodic(16.0); dim), λ = 0.5, action = act, seed, initial_extent = 1.0)
-        moves = (Displace(0.8), Reshape(max(2, M ÷ 2)))
-        r = Replicas(s0, moves; count = 8)
-        thermalise!(r; steps = 5_000)
-        fid = FidelitySusceptibility(s0; parameter = Parameter.Potential)
-        itcf = OperatorITCF(s0, ParameterOperator(Parameter.Potential))
-        measure!(r, (fid, itcf); steps = 40_000, every = 10)
+            s0 = System(HarmonicTrap(k); N = 1, M, β, cell = Box(Periodic(16.0); dim), λ = 0.5, action = act, seed, initial_extent = 1.0)
+            moves = (Displace(0.8), Reshape(max(2, M ÷ 2)))
+            r = Replicas(s0, moves; count = 8)
+            thermalise!(r; steps = 5_000)
+            fid = FidelitySusceptibility(s0; parameter = Parameter.Potential)
+            itcf = OperatorITCF(s0, ParameterOperator(Parameter.Potential))
+            measure!(r, (fid, itcf); steps = 40_000, every = 10)
 
-        f_est = estimate(fid)
-        c_est = estimate(itcf)
-        c_dist = distribution(itcf)
+            f_est = estimate(fid)
+            c_est = estimate(itcf)
+            c_dist = distribution(itcf)
 
-        @test abs(f_est.mean - ex.χ_F) < 3.5 * f_est.error
-        @test abs(c_est.mean - ex.susceptibility) < 3.5 * c_est.error
-        @test maximum(abs(c_dist.connected[i] - ex.conn[i]) / c_dist.connected_error[i] for i in eachindex(ex.conn)) < 3.5
-        if act isa Chin
-            @test_throws ArgumentError frequency_moments(itcf)
-        else
-            # For Primitive and TakahashiImada, OperatorITCF(ParameterOperator).fidelity_integral equals FidelitySusceptibility identically
-            fm = frequency_moments(itcf)
-            @test fm.fidelity_integral ≈ f_est.mean rtol = 1.0e-12
+            @test abs(f_est.mean - ex.χ_F) < 3.5 * f_est.error
+            @test abs(c_est.mean - ex.susceptibility) < 3.5 * c_est.error
+            @test maximum(abs(c_dist.connected[i] - ex.conn[i]) / c_dist.connected_error[i] for i in eachindex(ex.conn)) < 3.5
+            if act isa Chin
+                @test_throws ArgumentError frequency_moments(itcf)
+            else
+                # For Primitive and TakahashiImada, OperatorITCF(ParameterOperator).fidelity_integral equals FidelitySusceptibility identically
+                fm = frequency_moments(itcf)
+                @test fm.fidelity_integral ≈ f_est.mean rtol = 1.0e-12
+            end
         end
     end
 end
