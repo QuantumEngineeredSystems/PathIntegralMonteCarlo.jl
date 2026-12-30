@@ -454,17 +454,6 @@ end
     return nothing
 end
 
-"""
-    sum_pair_squared_distances!(buf, x, n, cell::Box)
-    sum_pair_squared_distances!(buf, x, n, L, dim)
-
-Sum of the squared minimum-image distances over the pairs p < q of the columns 1..n of the
-`dim × n` matrix `x` in `cell` (or a periodic cubic box of side `L`), in O(dim n log n) and
-exact up to rounding (ADR 0123). The squared minimum-image distance is a sum over axes, and
-on a periodic axis f(d) = (d - L round(d/L))² is L-periodic, so the sum is unchanged by a
-common shift of the coordinates; on an open axis the sum reduces to `n * Σ_p (x_p - μ)²` about
-the sample mean `μ`. `buf` holds at least n entries and is overwritten.
-"""
 function sum_pair_squared_distances_periodic!(
         total::Float64, y::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, d::Int, L::Float64, invL::Float64,
     )
@@ -503,6 +492,17 @@ function sum_pair_squared_distances_periodic!(
     return total
 end
 
+"""
+    sum_pair_squared_distances!(buf, x, n, cell::Box)
+    sum_pair_squared_distances!(buf, x, n, L, dim)
+
+Sum of the squared minimum-image distances over the pairs p < q of the columns 1..n of the
+`dim × n` matrix `x` in `cell` (or a periodic cubic box of side `L`), in O(dim n log n) and
+exact up to rounding (ADR 0123). The squared minimum-image distance is a sum over axes, and
+on a periodic axis f(d) = (d - L round(d/L))² is L-periodic, so the sum is unchanged by a
+common shift of the coordinates; on an open axis the sum reduces to `n * Σ_p (x_p - μ)²` about
+the sample mean `μ`. `buf` holds at least n entries and is overwritten.
+"""
 function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, cell::Box)
     dim = cell.dim
     checkbounds(buf, 1:n)
@@ -1165,19 +1165,6 @@ without consuming a random number.
     return 0, rng   # u beyond the rounded total
 end
 
-"""
-    levy_bridge!(rng, bridge, cell::Box, τ, λ)
-    levy_bridge!(rng, bridge, L, τ, λ)
-
-Sample the interior columns of `bridge` (`dim × (m+1)`) as a free-particle Brownian bridge
-between its first and last columns, exactly from the product of free propagators
-ρ₀(x, x′; τ) ∝ exp(-|x - x′|²/4λτ) in `cell` (or on a periodic cubic torus of side `L`). On
-each periodic axis the last column is first moved to an image of itself, drawn per coordinate
-with the weight exp(-(Δ + nL)²/4λmτ) of the m-link free propagator to that image, so that
-bridges winding around the box are proposed with their exact probability; no random number is
-drawn for an open axis or for a periodic coordinate whose other images have zero weight. The
-bridge is built in unwrapped coordinates, and all columns are then wrapped back into `cell`.
-"""
 function sample_bridge_interior!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, τ::Float64, λ::Float64)
     Base.require_one_based_indexing(bridge)
     dim, npoints = size(bridge)
@@ -1193,6 +1180,19 @@ function sample_bridge_interior!(rng::AbstractRNG, bridge::AbstractMatrix{Float6
     return bridge
 end
 
+"""
+    levy_bridge!(rng, bridge, cell::Box, τ, λ)
+    levy_bridge!(rng, bridge, L, τ, λ)
+
+Sample the interior columns of `bridge` (`dim × (m+1)`) as a free-particle Brownian bridge
+between its first and last columns, exactly from the product of free propagators
+ρ₀(x, x′; τ) ∝ exp(-|x - x′|²/4λτ) in `cell` (or on a periodic cubic torus of side `L`). On
+each periodic axis the last column is first moved to an image of itself, drawn per coordinate
+with the weight exp(-(Δ + nL)²/4λmτ) of the m-link free propagator to that image, so that
+bridges winding around the box are proposed with their exact probability; no random number is
+drawn for an open axis or for a periodic coordinate whose other images have zero weight. The
+bridge is built in unwrapped coordinates, and all columns are then wrapped back into `cell`.
+"""
 function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, cell::Box, τ::Float64, λ::Float64)
     Base.require_one_based_indexing(bridge)
     dim, npoints = size(bridge)
