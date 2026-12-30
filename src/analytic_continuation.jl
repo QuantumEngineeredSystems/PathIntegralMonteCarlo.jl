@@ -256,12 +256,21 @@ function estimate_total_weight(τ::AbstractVector{<:Real}, F::AbstractVector{<:R
     return (isfinite(fmax) && fmax > 0.0) ? fmax : 1.0
 end
 
-function default_flat_model(kernel::SpectralKernel.T, ω_in::AbstractVector{<:Real}, β::Float64, total_weight::Float64)
-    ω = Float64[Float64(x) for x in ω_in]
-    dω = trapezoidal_weights(ω)
+# Zero-byte internal sentinel selecting the automatic flat default model without Union types.
+struct AutoDefaultModel end
+
+function prepare_default_model(
+        kernel::SpectralKernel.T,
+        ::AutoDefaultModel,
+        ω::Vector{Float64},
+        dω::Vector{Float64},
+        β::Float64,
+        total_weight::Float64,
+    )
     n = length(ω)
     w = max(total_weight, 1.0e-12)
     D = Vector{Float64}(undef, n)
+    m = Vector{Float64}(undef, n)
     if kernel == SpectralKernel.Symmetric
         norm_factor = 0.0
         for j in 1:n
@@ -270,6 +279,7 @@ function default_flat_model(kernel::SpectralKernel.T, ω_in::AbstractVector{<:Re
         c = w / norm_factor
         for j in 1:n
             D[j] = c
+            m[j] = c * dω[j]
         end
     else
         norm_factor = 0.0
@@ -277,12 +287,45 @@ function default_flat_model(kernel::SpectralKernel.T, ω_in::AbstractVector{<:Re
             b = ω[j] >= 0.0 ? 1.0 : exp(β * ω[j])
             norm_factor += b * dω[j]
         end
+        norm_factor > 0.0 ||
+            throw(ArgumentError("cannot normalise automatic default model: all β * ω underflow exp(β * ω)"))
         c = w / norm_factor
         for j in 1:n
             D[j] = ω[j] >= 0.0 ? c : c * exp(β * ω[j])
+            m[j] = c * dω[j]
         end
     end
-    return D
+    return D, m
+end
+
+function prepare_default_model(
+        kernel::SpectralKernel.T,
+        default_model::AbstractVector{<:Real},
+        ω::Vector{Float64},
+        dω::Vector{Float64},
+        β::Float64,
+        ::Float64,
+    )
+    nw = length(ω)
+    length(default_model) == nw ||
+        throw(ArgumentError("default_model length $(length(default_model)) must match ω length $nw"))
+    D = Vector{Float64}(undef, nw)
+    m = Vector{Float64}(undef, nw)
+    for j in 1:nw
+        dj = Float64(default_model[j])
+        isfinite(dj) && dj > 0.0 ||
+            throw(ArgumentError("default_model must be strictly positive and finite at every frequency, got $dj at index $j"))
+        D[j] = dj
+        if kernel == SpectralKernel.Symmetric || ω[j] >= 0.0
+            m[j] = dj * dω[j]
+        else
+            val = exp(log(dj) - β * ω[j]) * dω[j]
+            isfinite(val) && val > 0.0 ||
+                throw(ArgumentError("default_model at negative frequency ω[$j] = $(ω[j]) overflows detailed-balance scaling exp(-β ω)"))
+            m[j] = val
+        end
+    end
+    return D, m
 end
 
 # Effective kernel K_eff (N_τ × N_ω) acting on quadrature-weighted reduced amplitudes
@@ -316,28 +359,6 @@ function build_effective_kernel(kernel::SpectralKernel.T, τ::Vector{Float64}, �
     return K
 end
 
-# Convert physical default model D(ω) to reduced quadrature weights m_j = (D_j / b_j) dω_j.
-function reduced_default_weights(kernel::SpectralKernel.T, D::Vector{Float64}, ω::Vector{Float64}, dω::Vector{Float64}, β::Float64)
-    nw = length(ω)
-    length(D) == nw || throw(ArgumentError("default_model length $(length(D)) must match ω length $nw"))
-    m = Vector{Float64}(undef, nw)
-    for j in 1:nw
-        dj = D[j]
-        isfinite(dj) && dj > 0.0 ||
-            throw(ArgumentError("default_model must be strictly positive and finite at every frequency, got $dj at index $j"))
-        if kernel == SpectralKernel.Symmetric || ω[j] >= 0.0
-            m[j] = dj * dω[j]
-        else
-            scale = exp(-β * ω[j])
-            val = dj * scale * dω[j]
-            isfinite(val) && val > 0.0 ||
-                throw(ArgumentError("default_model at negative frequency ω[$j] = $(ω[j]) overflows detailed-balance scaling exp(-β ω)"))
-            m[j] = val
-        end
-    end
-    return m
-end
-
 function physical_spectrum_from_weights!(
         S::Vector{Float64}, kernel::SpectralKernel.T, A::Vector{Float64}, ω::Vector{Float64}, dω::Vector{Float64}, β::Float64,
     )
@@ -348,8 +369,12 @@ function physical_spectrum_from_weights!(
         end
     else
         for j in 1:nw
-            b = ω[j] >= 0.0 ? 1.0 : exp(β * ω[j])
-            S[j] = b * A[j] / dω[j]
+            if ω[j] >= 0.0
+                S[j] = A[j] / dω[j]
+            else
+                aj = A[j]
+                S[j] = aj > 0.0 ? exp(β * ω[j] + log(aj) - log(dω[j])) : 0.0
+            end
         end
     end
     return S
@@ -366,7 +391,7 @@ function spectral_moments(kernel::SpectralKernel.T, S::Vector{Float64}, ω::Vect
             e = exp(-β * wj)
             sdw = S[j] * dω[j]
             plus = (1.0 + e) * sdw
-            minus = (1.0 - e) * sdw
+            minus = -expm1(-β * wj) * sdw
             m0 += plus
             m1 += wj * minus
             m2 += wj * wj * plus
@@ -400,21 +425,23 @@ function whiten_covariance(
         isfinite(cij) || throw(ArgumentError("covariance matrix must be finite"))
         max_abs = max(max_abs, abs(cij))
     end
+    max_abs > 0.0 ||
+        throw(ArgumentError("covariance matrix must have at least one positive eigenvalue, got all zeros"))
     for j in 1:nt, i in 1:nt
         cij = Float64(C_in[i, j])
         cji = Float64(C_in[j, i])
         max_asym = max(max_asym, abs(cij - cji))
         Csym[i, j] = 0.5 * (cij + cji)
     end
-    max_asym <= 1.0e-8 * max(1.0, max_abs) ||
-        throw(ArgumentError("covariance matrix is not symmetric (max asymmetry $max_asym)"))
+    max_asym <= 1.0e-8 * max_abs ||
+        throw(ArgumentError("covariance matrix is not symmetric (max asymmetry $max_asym vs scale $max_abs)"))
 
     eig = eigen(Symmetric(Csym))
     vals = eig.values
     vecs = eig.vectors
     λ_max = vals[nt]
     λ_max > 0.0 || throw(ArgumentError("covariance matrix must have at least one positive eigenvalue, got λ_max = $λ_max"))
-    neg_tol = max(1.0e-10 * λ_max, 1.0e-14)
+    neg_tol = 1.0e-10 * λ_max
     vals[1] >= -neg_tol ||
         throw(ArgumentError("covariance matrix is not positive semidefinite (minimum eigenvalue $(vals[1]) < -$neg_tol)"))
 
@@ -613,7 +640,6 @@ function solve_bryan_alpha!(ws::BryanWorkspace, α::Float64, tol::Float64, max_i
         _, s_ent, chi2, Q = eval_bryan_state!(ws, ws.u, ws.ln_ratio, ws.A, α)
     end
     μ = 0.0
-    step_cap = 2.0 * ws.m_sum
     for _ in 1:max_iter
         update_bryan_derivatives!(ws, α)
         f_n2 = t_norm2(ws, ws.f)
@@ -625,6 +651,8 @@ function solve_bryan_alpha!(ws::BryanWorkspace, α::Float64, tol::Float64, max_i
             break
         end
 
+        weight_scale = max(ws.m_sum, sum(ws.A))
+        step_cap = 2.0 * weight_scale
         accepted = false
         μ_try = μ
         for _ in 1:48
@@ -646,8 +674,8 @@ function solve_bryan_alpha!(ws::BryanWorkspace, α::Float64, tol::Float64, max_i
                         s_ent, chi2, Q = s_t, c_t, Q_t
                         μ = μ_try > 1.0e-12 * α ? 0.25 * μ_try : 0.0
                         accepted = true
-                        if step_n2 <= (tol * tol) * ws.m_sum
-                            # Converged within step tolerance
+                        if μ_try == 0.0 && step_n2 <= (tol * tol) * weight_scale
+                            # Converged within undamped Newton step tolerance
                             μ_try = -1.0
                         end
                         break
@@ -686,12 +714,21 @@ function solve_bryan_alpha!(ws::BryanWorkspace, α::Float64, tol::Float64, max_i
         end
     end
     sv = svdvals(B)
+    inv_sqrt_α = 1.0 / sqrt(α)
     occam = 0.0
     ng = 0.0
     for k in eachindex(sv)
-        γ = sv[k] * sv[k]
-        occam += 0.5 * log(α / (α + γ))
-        ng += γ / (α + γ)
+        r = sv[k] * inv_sqrt_α
+        if r <= 1.0
+            r2 = r * r
+            occam += -0.5 * log1p(r2)
+            ng += r2 / (1.0 + r2)
+        else
+            ir = 1.0 / r
+            ir2 = ir * ir
+            occam += -(log(r) + 0.5 * log1p(ir2))
+            ng += 1.0 / (1.0 + ir2)
+        end
     end
     log_ev = Q + occam
     return s_ent, chi2, Q, log_ev, ng
@@ -848,13 +885,19 @@ end
         F::AbstractVector{<:Real},
         C::AbstractMatrix{<:Real};
         β::Real,
-        ω = default_frequency_grid(method.kernel, Float64(β), τ),
-        default_model = default_flat_model(method.kernel, ω, Float64(β), ...),
+        ω = ...,
+        default_model = ...,
     ) -> SpectralResult
 
 Reconstruct the bosonic spectral density `S(ω)` from imaginary-time correlation data
 `F(τ)` with full covariance matrix `C` at inverse temperature `β`, using Bryan's Maximum
 Entropy Method in SVD singular space (docs/derivations.md §53, ADR 0178).
+
+When `ω` is omitted, a uniform frequency grid covering `[0, ω_max]` (for
+`SpectralKernel.Symmetric`) or `[-ω_max, ω_max]` (for `SpectralKernel.Asymmetric`) is
+constructed from `β` and the spacing of `τ`. When `default_model` is omitted, a flat
+detailed-balance default model normalised to `F(0)` is built directly in reduced weights
+without overflowing at large `β |ω|`.
 
 Whitens the data and kernel by eigendecomposing `C` (`χ² = (K S - F)ᵀ C⁺ (K S - F)`),
 solves the strictly concave MaxEnt objective `Q(A; α) = α S_ent(A, m) - χ²(A) / 2` in
@@ -873,9 +916,7 @@ function analytic_continue(
         C_in::AbstractMatrix{<:Real};
         β::Real,
         ω::AbstractVector{<:Real} = default_frequency_grid(method.kernel, Float64(β), τ_in),
-        default_model::AbstractVector{<:Real} = default_flat_model(
-            method.kernel, ω, Float64(β), estimate_total_weight(τ_in, F_in, Float64(β)),
-        ),
+        default_model = AutoDefaultModel(),
     )
     βf = Float64(β)
     isfinite(βf) && βf > 0.0 || throw(ArgumentError("β must be positive and finite, got $βf"))
@@ -906,8 +947,8 @@ function analytic_continue(
             throw(ArgumentError("SpectralKernel.Symmetric requires non-negative frequencies ω ≥ 0, got ω[1] = $(ω_vec[1])"))
     end
 
-    D_vec = Float64[Float64(x) for x in default_model]
-    m = reduced_default_weights(method.kernel, D_vec, ω_vec, dω, βf)
+    total_weight = estimate_total_weight(τ, F, βf)
+    D_vec, m = prepare_default_model(method.kernel, default_model, ω_vec, dω, βf, total_weight)
 
     W, retained_modes = whiten_covariance(C_in, method.covariance_mode, method.covariance_cutoff)
     K_eff = build_effective_kernel(method.kernel, τ, ω_vec, βf)
@@ -1059,10 +1100,7 @@ function analytic_continue(
         samples::AbstractMatrix{<:Real};
         β::Real,
         ω::AbstractVector{<:Real} = default_frequency_grid(method.kernel, Float64(β), τ),
-        default_model::AbstractVector{<:Real} = begin
-            mean_F, _ = sample_mean_and_covariance(samples)
-            default_flat_model(method.kernel, ω, Float64(β), estimate_total_weight(τ, mean_F, Float64(β)))
-        end,
+        default_model = AutoDefaultModel(),
     )
     size(samples, 1) == length(τ) ||
         throw(ArgumentError("sample matrix row count $(size(samples, 1)) must match τ length $(length(τ))"))
@@ -1116,10 +1154,7 @@ function analytic_continue(
         ω::AbstractVector{<:Real} = default_frequency_grid(
             method.kernel, itcf.M * itcf.τ, range(0.0; step = itcf.τ, length = itcf.M ÷ 2 + 1),
         ),
-        default_model::AbstractVector{<:Real} = begin
-            sl = extract_itcf_slice(itcf, momentum)
-            default_flat_model(method.kernel, ω, sl.β, estimate_total_weight(sl.τ, sl.F, sl.β))
-        end,
+        default_model = AutoDefaultModel(),
     )
     sl = extract_itcf_slice(itcf, momentum)
     return analytic_continue(method, sl.τ, sl.F, sl.C; β = sl.β, ω, default_model)
@@ -1278,7 +1313,9 @@ function read_itcf(io::IO)
             throw(ArgumentError("expected 3 columns (tau F sigma) on row $i, got $(length(toks))"))
         τ[i] = parse_itcf_float(toks[1], "tau")
         F[i] = parse_itcf_float(toks[2], "F")
-        err[i] = parse_itcf_float(toks[3], "sigma")
+        σ = parse_itcf_float(toks[3], "sigma")
+        σ >= 0.0 || throw(ArgumentError("sigma must be non-negative in ITCF stream, got $σ on row $i"))
+        err[i] = σ
     end
 
     ok, cov_hdr = next_nonempty_line(io)

@@ -83,6 +83,18 @@ end
     @test_throws ArgumentError read_itcf(IOBuffer("not an itcf stream\n"))
     @test_throws ArgumentError read_itcf(IOBuffer("# PIMC ITCF v1\n# beta -1.0\n# q 0.0\n# n_tau 1\n# columns: tau F sigma\n"))
     @test_throws ArgumentError read_itcf(IOBuffer("# PIMC ITCF v1\n# beta 1.0\n# q 0.0\n# n_tau 2\n# columns: tau F sigma\n0.0 1.0 0.1\n"))
+    @test_throws ArgumentError read_itcf(IOBuffer("# PIMC ITCF v1\n# beta 1.0\n# q 0.0\n# n_tau 1\n# columns: tau F sigma\n0.0 1.0 -0.1\n# covariance 1 1\n0.01\n"))
+
+    # Small-scale covariance (σ ~ 1e-6, C ~ 1e-12): scale-invariant symmetry and PSD checks
+    C_small = Matrix(Diagonal(fill(1.0e-12, 5)))
+    res_small = analytic_continue(m, τ, F, C_small; β = 2.0)
+    @test all(isfinite, res_small.spectrum)
+    C_small_asym = copy(C_small)
+    C_small_asym[1, 2] = 1.0e-11
+    @test_throws ArgumentError analytic_continue(m, τ, F, C_small_asym; β = 2.0)
+    C_small_indef = copy(C_small)
+    C_small_indef[1, 1] = -1.0e-13
+    @test_throws ArgumentError analytic_continue(m, τ, F, C_small_indef; β = 2.0)
 end
 
 @testset "Synthetic single-peak bosonic spectrum with correlated covariance" begin
@@ -264,11 +276,6 @@ end
     # 2. Genuinely asymmetric two-sided spectrum violating S(-ω) = exp(-β ω) S(ω)
     ω_plus, a_plus = 2.5, 0.7
     ω_minus, a_minus = -1.5, 0.3
-    F_asym = Float64[
-        a_plus * exp(-t * ω_plus + 0.5 * (0.2 * t)^2) + a_minus * exp(-t * ω_minus + 0.5 * (0.2 * t)^2)
-            for t in τ
-    ]
-    # Exact continuous Gaussians at ω_plus and ω_minus via dense integration
     ω_dense = collect(range(-10.0, 10.0; length = 4001))
     dw_d = ω_dense[2] - ω_dense[1]
     S_d = Float64[gaussian_peak(w, ω_plus, 0.25, a_plus) + gaussian_peak(w, ω_minus, 0.25, a_minus) for w in ω_dense]
@@ -283,6 +290,26 @@ end
     @test abs(peak_neg - ω_minus) < 0.25
     @test isapprox(res_two.moments[1], a_plus + a_minus; rtol = 0.02)
     @test isapprox(res_two.moments[2], a_plus * ω_plus + a_minus * ω_minus; rtol = 0.05)
+
+    # 3. Large β * |ω_min| > 750 regression: M = 256 with default ω and default_model
+    β_large = 4.0
+    M_large = 256
+    τ_large = collect(range(0.0, β_large; length = M_large + 1))
+    ω0_large = 2.5
+    F_large = Float64[exp(-t * ω0_large) + exp(-(β_large - t) * ω0_large) for t in τ_large]
+    C_large = Matrix(Diagonal(fill(1.0e-6, length(τ_large))))
+    res_large = analytic_continue(MaxEnt(; kernel = SpectralKernel.Asymmetric, n_alpha = 32), τ_large, F_large, C_large; β = β_large)
+    @test β_large * abs(first(res_large.ω)) > 750.0
+    @test all(isfinite, res_large.spectrum)
+    @test all(>=(0.0), res_large.spectrum)
+    @test isapprox(res_large.moments[1], 1.0 + exp(-β_large * ω0_large); rtol = 0.05)
+
+    # User-supplied subnormal default_model at -745 < β * ω < -709 does not spuriously overflow
+    ω_sub = collect(range(-720.0 / β, 10.0; length = 101))
+    D_sub = Float64[w >= 0.0 ? 0.1 : max(0.1 * exp(β * w), nextfloat(0.0)) for w in ω_sub]
+    res_sub = analytic_continue(MaxEnt(; kernel = SpectralKernel.Asymmetric, n_alpha = 16), τ, F_sym, C_sym; β, ω = ω_sub, default_model = D_sub)
+    @test all(isfinite, res_sub.spectrum)
+    @test isapprox(res_sub.moments[1], moms_sym[1]; rtol = 0.05)
 end
 
 @testset "End-to-end PIMC finite-M 1D harmonic oscillator and DensityITCF" begin
