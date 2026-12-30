@@ -1,5 +1,5 @@
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: Solo, lane_sum, lane_logsumexp, lane_logsumexp!, once, share, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
+using PathIntegralMonteCarlo: Solo, lane_sum, lane_logsumexp, lane_logsumexp!, lane_argmin, lane_for, once, share, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
 
 # The order of `lane_sum` written out from its definition (docs/architecture/decisions/0136-lane-primitives.md):
 # term t of T goes to partial sum mod1(t, V), V the power of two that holds T terms, at most 64,
@@ -87,6 +87,49 @@ end
     @test isnan(lane_logsumexp(ctx, with_nan, 3))
     nan_max, nan_tot = lane_logsumexp!(ctx, with_nan, 3)
     @test isnan(nan_max) && isnan(nan_tot)
+
+    # lane_argmin (3-arg and 4-arg with shrinking horizon) and deterministic tie-breaking
+    @test lane_argmin(i -> (Float64(i), i), ctx, 0) === (Inf, 0)
+    @test lane_argmin((i, _) -> (Float64(i), i), ctx, 0, (1.5, -1)) === (1.5, -1)
+    for n in (1, 2, 3, 4, 5, 8, 9, 17, 64, 65, 100)
+        dists = [sinpi(0.31 * i) + 2.0 for i in 1:n]
+        keys_vec = [mod(i * 17, 29) - 10 for i in 1:n]
+        best_i = 1
+        for i in 2:n
+            if isless(dists[i], dists[best_i]) || (isequal(dists[i], dists[best_i]) && keys_vec[i] < keys_vec[best_i])
+                best_i = i
+            end
+        end
+        @test lane_argmin(i -> (dists[i], keys_vec[i]), ctx, n) === (dists[best_i], keys_vec[best_i])
+        # 4-arg with shrinking horizon
+        @test lane_argmin(ctx, n, (Inf, 0)) do i, h
+            dists[i] < h ? (dists[i], keys_vec[i]) : (Inf, 0)
+        end === (dists[best_i], keys_vec[best_i])
+        # Tight horizon below minimum preserves init
+        tight = dists[best_i] - 0.5
+        @test lane_argmin(ctx, n, (tight, -7)) do i, h
+            dists[i] < h ? (dists[i], keys_vec[i]) : (Inf, 0)
+        end === (tight, -7)
+    end
+    # Exact tie-breaking: smaller key wins (negative, zero, positive), -0.0 precedes +0.0, NaN last
+    tie_vals = [(0.5, 4), (0.5, -2), (0.5, 0), (0.5, 3)]
+    @test lane_argmin(i -> tie_vals[i], ctx, 4) === (0.5, -2)
+    z_vals = [(0.0, 1), (-0.0, 9), (0.0, -5)]
+    @test lane_argmin(i -> z_vals[i], ctx, 3) === (-0.0, 9)
+    special_vals = [(NaN, -100), (Inf, 5), (Inf, 2)]
+    @test lane_argmin(i -> special_vals[i], ctx, 3) === (Inf, 2)
+    all_nan = [(NaN, 3), (NaN, -1), (NaN, 0)]
+    nd, nk = lane_argmin(i -> all_nan[i], ctx, 3)
+    @test isnan(nd) && nk == -1
+    neg_inf_vals = [(1.0, 1), (-Inf, 4), (-Inf, -3)]
+    @test lane_argmin(i -> neg_inf_vals[i], ctx, 3) === (-Inf, -3)
+
+    # lane_for writes disjoint indices and returns nothing
+    for n in (0, 1, 5, 17)
+        out = zeros(Int, max(n, 1))
+        @test lane_for(i -> (out[i] = 3 * i + 1), ctx, n) === nothing
+        @test out[1:n] == [3 * i + 1 for i in 1:n]
+    end
 end
 
 # The log acceptance of a window of `Reshape` is the change of the interaction between the

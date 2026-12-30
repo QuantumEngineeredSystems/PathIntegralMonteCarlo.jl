@@ -2,26 +2,24 @@
 # Lane 1 draws from the chain's PhiloxStreams and writes state updates; all `W` lanes split the
 # O(N) / O(nnear * M) particle and pair-action loops and reduce via `@localmem` + `@synchronize()`.
 
-# Workgroup scratch bundle for `move_workgroup_kernel!`: holds the lane index and the 6 `@localmem`
+# Workgroup scratch bundle for `move_workgroup_kernel!`: holds the lane index and the 5 `@localmem`
 # buffers allocated for a workgroup of `W` lanes. On GPU backends where `@localmem` yields `isbits`
 # device views, `WorkgroupScratch` is `isbits`; on `KernelAbstractions.CPU()`, it is fully concrete
 # and scalar-replaced with zero boxing.
-struct WorkgroupScratch{W, SM, IM, IS, FS, U6, PA} <: PathIntegralMonteCarlo.Lanes
+struct WorkgroupScratch{W, SM, IM, IS, FS, PA} <: PathIntegralMonteCarlo.Lanes
     lane::Int
     smem::SM
     imem::IM
     iscratch::IS
     fscratch::FS
-    u64scratch::U6
     partials::PA
 end
 
 @inline function WorkgroupScratch(
-        ::Val{W}, lane::Int, smem::SM, imem::IM, iscratch::IS, fscratch::FS,
-        u64scratch::U6, partials::PA,
-    ) where {W, SM, IM, IS, FS, U6, PA}
-    return WorkgroupScratch{W, SM, IM, IS, FS, U6, PA}(
-        lane, smem, imem, iscratch, fscratch, u64scratch, partials,
+        ::Val{W}, lane::Int, smem::SM, imem::IM, iscratch::IS, fscratch::FS, partials::PA,
+    ) where {W, SM, IM, IS, FS, PA}
+    return WorkgroupScratch{W, SM, IM, IS, FS, PA}(
+        lane, smem, imem, iscratch, fscratch, partials,
     )
 end
 
@@ -65,49 +63,14 @@ end
     return res
 end
 
-@inline function wg_argmin(smem, imem, val::Float64, idx::Int, lane::Int, ::Val{W}) where {W}
-    # bounds: smem and imem have W entries and lane ∈ 1:W from workgroupsize = W
-    @inbounds begin
-        smem[lane] = val
-        imem[lane] = idx
-    end
-    @synchronize()
-    stride = W >> 1
-    while stride >= 1
-        if lane <= stride
-            # bounds: lane + stride <= 2 * stride <= W on W-element smem and imem
-            @inbounds begin
-                a = smem[lane]
-                b = smem[lane + stride]
-                ia = imem[lane]
-                ib = imem[lane + stride]
-                if (b < a) || (b == a && ib != 0 && (ia == 0 || ib < ia))
-                    smem[lane] = b
-                    imem[lane] = ib
-                end
-            end
-        end
-        @synchronize()
-        stride >>= 1
-    end
-    # bounds: W >= 1 on smem and imem
-    @inbounds res_val = smem[1]
-    @inbounds res_idx = imem[1]
-    @synchronize()
-    return res_val, res_idx
-end
-
-@inline wg_argmin(wg::WorkgroupScratch{W}, val::Float64, idx::Int) where {W} = wg_argmin(wg.smem, wg.imem, val, idx, wg.lane, Val(W))
-
-# Single-barrier lane-1 → all-lanes broadcasts over `wg.iscratch` (8 Int slots) and `wg.fscratch`
+# Single-barrier lane-1 → all-lanes broadcasts over `wg.iscratch` (7 Int slots) and `wg.fscratch`
 # (4 Float64 slots). Each call uses one `@synchronize()`: consecutive broadcasts without an
 # intervening barrier must use disjoint slots. Slot layout:
 # - `fscratch[1]`: reserved for `move_workgroup_kernel!`'s move-selection draw `u`.
 # - `fscratch[2:4]`: move float broadcasts (`share`).
-# - `iscratch[1:7]`: move integer broadcasts; `EventChainDisplace` puts its inner `ncycle` in
-#   `iscratch[5]` (disjoint from its outer 4-tuple in `iscratch[1:4]`).
+# - `iscratch[1:7]`: move integer broadcasts (`share`).
 @inline function wg_store_tuple!(buf, vals::NTuple{N, T}, offset::Int = 0) where {N, T}
-    # bounds: iscratch has 8 slots (offset + N ≤ 7); fscratch has 4 slots (offset + N ≤ 4)
+    # bounds: iscratch has 7 slots (offset + N ≤ 7); fscratch has 4 slots (offset + N ≤ 4)
     @inbounds for i in 1:N
         buf[offset + i] = vals[i]
     end
@@ -122,22 +85,13 @@ end
     @inbounds return wg.fscratch[slot] # bounds: fscratch has 4 entries, slot ∈ 1:4
 end
 
-@inline function lane_broadcast(wg::WorkgroupScratch, ivals::NTuple{NI, Int}) where {NI}
-    if wg.lane == 1
-        wg_store_tuple!(wg.iscratch, ivals)
-    end
-    @synchronize()
-    # bounds: iscratch has 8 entries and NI ≤ 7 at all call sites
-    return ntuple(i -> @inbounds(wg.iscratch[i]), Val(NI))
-end
-
 @inline function lane_broadcast(wg::WorkgroupScratch, ivals::NTuple{NI, Int}, fvals::NTuple{NF, Float64}) where {NI, NF}
     if wg.lane == 1
         wg_store_tuple!(wg.iscratch, ivals)
         wg_store_tuple!(wg.fscratch, fvals, 1)
     end
     @synchronize()
-    # bounds: iscratch has 8 entries (NI ≤ 7) and fscratch has 4 entries (1 + NF ≤ 4)
+    # bounds: iscratch has 7 entries (NI ≤ 7) and fscratch has 4 entries (1 + NF ≤ 4)
     ires = ntuple(i -> @inbounds(wg.iscratch[i]), Val(NI))
     fres = ntuple(i -> @inbounds(wg.fscratch[1 + i]), Val(NF))
     return ires, fres
@@ -255,274 +209,125 @@ function PathIntegralMonteCarlo.lane_logsumexp_impl!(
     return maxw, PathIntegralMonteCarlo.halve_partials!(q, m)
 end
 
-# Workgroup-per-chain rejection-free EventChainDisplace: all `W` lanes evaluate candidate
-# inter-cycle partner collision distances in parallel and reduce via `wg_argmin`. The budgets of a
-# pair are keyed by the draw of lane 1 for the segment, as on the host (`EventKey`), so the lanes find
-# the event and the partner of the host loop.
-function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
-    lane = wg.lane
-    N = PathIntegralMonteCarlo.nparticles(s)
-    if PathIntegralMonteCarlo.sector(s) != PathIntegralMonteCarlo.Sector.Z || N < 1
-        if lane == 1
-            PathIntegralMonteCarlo.record!(move.stats, false)
-        end
-        return nothing
+# Reduce per-lane `(best_d, best_k)` candidates across `1:active` lanes (`active = clamp(n, 0, W)`)
+# through `wg.smem` and `wg.imem`, broadcasting the global minimum to every lane. Kept out of line
+# (no closure) with a single uniform barrier schedule across all `n` (including `n < 1`) so
+# SPIR-V/PoCL never sees split barrier paths.
+@noinline function lane_argmin_reduce!(
+        wg::WorkgroupScratch{W}, best_d::Float64, best_k::Int, active::Int,
+        fallback_d::Float64, fallback_k::Int,
+    ) where {W}
+    smem = wg.smem
+    imem = wg.imem
+    # bounds: wg.lane ∈ 1:W on W-element smem and imem
+    @inbounds begin
+        smem[wg.lane] = best_d
+        imem[wg.lane] = best_k
     end
-    w = s.work
-    α = 0
-    dir_sign = 0
-    ncycles = 0
-    active_rep = 0
-    if lane == 1
-        α = PathIntegralMonteCarlo.ec_rand_int(s.rng, s.dim)
-        dir_sign = PathIntegralMonteCarlo.uniform(s.rng) < 0.5 ? 1 : -1
-        # bounds: p ∈ 1:N ⊆ 1:capacity
-        @inbounds for p in 1:N
-            w.incycle[p] && continue
-            ncycles += 1
-            w.cycle[ncycles] = p
-            q = p
-            while !w.incycle[q]
-                w.incycle[q] = true
-                q = s.next[q]
-            end
-        end
-        @inbounds for p in 1:N # bounds: p ∈ 1:N ⊆ 1:capacity
-            w.incycle[p] = false
-        end
-        active_rep = @inbounds w.cycle[PathIntegralMonteCarlo.ec_rand_int(s.rng, ncycles)] # bounds: 1 ≤ idx ≤ ncycles ≤ N
-    end
-    α, dir_sign, ncycles, active_rep = lane_broadcast(wg, (α, dir_sign, ncycles, active_rep))
-    dir = Float64(dir_sign)
-
-    has_ext = !(s.potential isa PathIntegralMonteCarlo.NoPotential)
-    has_pairs = ncycles > 1 && PathIntegralMonteCarlo.interacting(s.interaction)
-    if !has_ext && !has_pairs
-        if lane == 1
-            ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, active_rep, false)
-            PathIntegralMonteCarlo.ec_advance_cycle!(s, ncycle, α, dir * move.chain_length)
-            PathIntegralMonteCarlo.record!(move.stats, true)
-        end
-        return nothing
-    end
-
-    U = s.interaction
-    ctx = PathIntegralMonteCarlo.ec_context(U)
-    ext_ctx = PathIntegralMonteCarlo.external_ec_context(s.potential)
-    force_ctx = PathIntegralMonteCarlo.force_ec_context(s.potential, U, s.action)
-    is_coupled = PathIntegralMonteCarlo.coupled_forces(s)
-    has_force = !(s.action isa PathIntegralMonteCarlo.Primitive) && (has_ext || (is_coupled && ncycles > 1))
-    is_pruned = PathIntegralMonteCarlo.pruned(s)
-    cached = PathIntegralMonteCarlo.pair_cached(s)
-    jc = PathIntegralMonteCarlo.centre_slice(s)
-    L = PathIntegralMonteCarlo.box_side(s.cell)
-    halfL = 0.5 * L
-    invL = inv(L)
-    M = s.M
-    ℓ_rem = move.chain_length
-    ℓ_tol = 1.0e-14 * move.chain_length
-
-    while ℓ_rem > ℓ_tol
-        if lane == 1
-            ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, active_rep, true)
-            if has_force && is_coupled
-                for j in 1:M
-                    _, dj = PathIntegralMonteCarlo.action_slice_weights(s.action, j)
-                    dj > 0.0 && PathIntegralMonteCarlo.force_sum(s, j)
-                end
-            end
-            # bounds: iscratch has 8 entries (slot 5 disjoint from outer 1:4); u64scratch has 1 entry
-            @inbounds begin
-                wg.iscratch[5] = ncycle
-                wg.u64scratch[1] = rand(s.rng, UInt64)
-            end
-        end
-        @synchronize()
-        # bounds: iscratch has 8 entries; u64scratch has 1 entry
-        @inbounds begin
-            ncycle = wg.iscratch[5]
-            key = PathIntegralMonteCarlo.EventKey(wg.u64scratch[1])
-        end
-
-        local_s_best = min(ℓ_rem, halfL)
-        local_winner = 0
-        if has_pairs
-            # bounds: c ∈ 1:ncycle ≤ N, q ∈ 1:N ⊆ 1:capacity
-            @inbounds for c in 1:ncycle
-                p = w.cycle[c]
-                for q in lane:W:N
-                    w.incycle[q] && continue
-                    is_pruned && PathIntegralMonteCarlo.transverse_apart(s, p, q, α, jc, invL) && continue
-                    s_ev = PathIntegralMonteCarlo.pair_event_distance(U, s, p, q, α, dir, local_s_best, key, 1.0, ctx)
-                    if s_ev < local_s_best
-                        local_s_best = s_ev
-                        local_winner = q
-                    end
-                end
-            end
-        end
-        if has_ext
-            # bounds: c ∈ 1:ncycle ≤ N
-            @inbounds for c in lane:W:ncycle
-                p = w.cycle[c]
-                s_ev = PathIntegralMonteCarlo.external_event_distance(s.potential, s, p, α, dir, local_s_best, key, ext_ctx)
-                if s_ev < local_s_best
-                    local_s_best = s_ev
-                    local_winner = -1
-                end
-            end
-        end
-        if has_force
-            if is_coupled
-                for j in lane:W:M
-                    s_ev = PathIntegralMonteCarlo.coupled_force_slice_event(s, ncycle, j, α, dir, local_s_best, key, force_ctx)
-                    if s_ev < local_s_best
-                        local_s_best = s_ev
-                        local_winner = -1
-                    end
-                end
-            else
-                # bounds: c ∈ 1:ncycle ≤ N
-                @inbounds for c in lane:W:ncycle
-                    p = w.cycle[c]
-                    s_ev = PathIntegralMonteCarlo.uncoupled_force_event(s.potential, s, p, α, dir, local_s_best, key, force_ctx)
-                    if s_ev < local_s_best
-                        local_s_best = s_ev
-                        local_winner = -1
-                    end
-                end
-            end
-        end
-
-        s_best, winner = wg_argmin(wg, local_s_best, local_winner)
-        delta = dir * s_best
-        if delta != 0.0
-            if cached
-                if lane == 1
-                    PathIntegralMonteCarlo.ec_advance_cycle!(s, ncycle, α, delta)
-                end
-            else
-                # Parallelize uncached worldline coordinate updates across lanes for GPU throughput.
-                # Uncoupled fourth-order `bead_potential` writes `s.work.gradient`, so update `s.pot`
-                # on lane 1 after synchronizing in that case to avoid a multi-lane data race.
-                pot_serial = has_ext && !(s.action isa PathIntegralMonteCarlo.Primitive) && !is_coupled
-                # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, α ∈ 1:dim
-                @inbounds for c in 1:ncycle
-                    p = w.cycle[c]
-                    for j in lane:W:M
-                        s.r[α, j, p] = PathIntegralMonteCarlo.wrap(s.r[α, j, p] + delta, L)
-                        has_ext && !pot_serial && (s.pot[j, p] = PathIntegralMonteCarlo.bead_potential(s, view(s.r, :, j, p), j))
-                    end
-                end
-                @synchronize()
-                if lane == 1
-                    if pot_serial
-                        # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M
-                        @inbounds for c in 1:ncycle
-                            p = w.cycle[c]
-                            for j in 1:M
-                                s.pot[j, p] = PathIntegralMonteCarlo.bead_potential(s, view(s.r, :, j, p), j)
-                            end
-                        end
-                    end
-                    @inbounds for c in 1:ncycle # bounds: c ∈ 1:ncycle ≤ N
-                        PathIntegralMonteCarlo.refresh_bounds!(s, w.cycle[c])
-                    end
-                    PathIntegralMonteCarlo.invalidate_forces!(s)
-                end
-            end
-        end
-        if lane == 1
-            PathIntegralMonteCarlo.clear_cycle!(w, ncycle)
-        end
-
-        ℓ_rem -= s_best
-        if winner > 0
-            active_rep = winner
-        elseif winner < 0
-            dir = -dir
-        end
-        ℓ_rem > ℓ_tol && @synchronize()
-    end
-
-    if lane == 1
-        PathIntegralMonteCarlo.record!(move.stats, true)
-    end
-    return nothing
-end
-
-function attempt_wg!(move::Wind, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
+    @synchronize()
     if wg.lane == 1
-        accepted = PathIntegralMonteCarlo.attempt!(move, s, PathIntegralMonteCarlo.Solo(s))
-        PathIntegralMonteCarlo.record!(move.stats, accepted)
+        if active >= 1
+            bd = @inbounds smem[1] # bounds: W ≥ 1 on smem
+            bk = @inbounds imem[1] # bounds: W ≥ 1 on imem
+            # bounds: l ∈ 2:active ⊆ 1:W on W-element smem and imem
+            @inbounds for l in 2:active
+                d = smem[l]
+                k = imem[l]
+                if PathIntegralMonteCarlo.argmin_less(d, k, bd, bk)
+                    bd = d
+                    bk = k
+                end
+            end
+        else
+            bd = fallback_d
+            bk = fallback_k
+        end
+        # bounds: W ≥ 1 on smem and imem
+        @inbounds smem[1] = bd
+        @inbounds imem[1] = bk
     end
-    return nothing
+    @synchronize()
+    # bounds: W ≥ 1 on smem and imem
+    @inbounds return smem[1], imem[1]
 end
 
-@inline function step_wg!(move, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
-    if PathIntegralMonteCarlo.is_applicable(move, PathIntegralMonteCarlo.sector(s))
-        attempt_wg!(move, s, tune, wg)
+@inline function PathIntegralMonteCarlo.lane_argmin(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
+    @synchronize()
+    best_d = Inf
+    best_k = 0
+    if wg.lane <= n
+        best_d, best_k = (@inline f(wg.lane))::Tuple{Float64, Int}
+        i = wg.lane + W
+        while i <= n
+            d, k = (@inline f(i))::Tuple{Float64, Int}
+            if PathIntegralMonteCarlo.argmin_less(d, k, best_d, best_k)
+                best_d = d
+                best_k = k
+            end
+            i += W
+        end
+    end
+    active = n < 1 ? 0 : min(n, W)
+    return lane_argmin_reduce!(wg, best_d, best_k, active, Inf, 0)
+end
+
+@inline function PathIntegralMonteCarlo.lane_argmin(
+        f::F, wg::WorkgroupScratch{W}, n::Int, init::Tuple{Float64, Int},
+    ) where {F, W}
+    @synchronize()
+    best_d, best_k = init
+    i = wg.lane
+    while i <= n
+        d, k = (@inline f(i, best_d))::Tuple{Float64, Int}
+        if PathIntegralMonteCarlo.argmin_less(d, k, best_d, best_k)
+            best_d = d
+            best_k = k
+        end
+        i += W
+    end
+    active = n < 1 ? 0 : min(n, W)
+    return lane_argmin_reduce!(wg, best_d, best_k, active, init[1], init[2])
+end
+
+@inline function PathIntegralMonteCarlo.lane_for(f::F, wg::WorkgroupScratch{W}, n::Int) where {F, W}
+    @synchronize()
+    i = wg.lane
+    while i <= n
+        @inline f(i)
+        i += W
     end
     @synchronize()
     return nothing
 end
 
-# A move written against the lane primitives runs as it is, with the workgroup as its context.
-@inline function step_lanes!(move, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
-    PathIntegralMonteCarlo.step!(move, s, tune, wg)
-    W > 1 && @synchronize()
-    return nothing
-end
-@inline step_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-@inline step_wg!(move::MultiTryDisplace, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-@inline step_wg!(move::Reshape, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-@inline step_wg!(move::Permute, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-@inline step_wg!(move::Swap, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-@inline step_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-@inline step_wg!(move::AdvanceRecede, s, tune::Bool, wg::WorkgroupScratch) = step_lanes!(move, s, tune, wg)
-
-@inline select_and_step_wg!(::Tuple{}, ::Tuple{}, ::Float64, s, ::Bool, ::WorkgroupScratch) = nothing
-@inline function select_and_step_wg!(moves::Tuple, cumulative::Tuple, u::Float64, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
-    if u <= first(cumulative) || length(moves) == 1
-        step_wg!(first(moves), s, tune, wg)
-    else
-        select_and_step_wg!(Base.tail(moves), Base.tail(cumulative), u, s, tune, wg)
-    end
-    return nothing
-end
-
-@inline has_event_chain_move(::Tuple{}) = Val(false)
-@inline has_event_chain_move(moves::Tuple) =
-    first(moves) isa EventChainDisplace ? Val(true) : has_event_chain_move(Base.tail(moves))
-
 # The `@localmem` buffers of a workgroup of `W` lanes and the `WorkgroupScratch` over them: `@localmem`
 # must stand in the body of the kernel, so every kernel that runs moves or lane primitives takes
-# its workgroup from here. `EC` sizes the `imem` buffer of `EventChainDisplace`.
-macro workgroup_scratch(W, EC)
+# its workgroup from here.
+macro workgroup_scratch(W)
     return esc(
         quote
             lane = @index(Local, Linear)
             smem = @localmem Float64 ($W,)
-            imem = @localmem Int ($EC ? $W : 1,)
-            iscratch = @localmem Int (8,)
+            imem = @localmem Int ($W,)
+            iscratch = @localmem Int (7,)
             fscratch = @localmem Float64 (4,)
-            u64scratch = @localmem UInt64 (1,)
             partials = @localmem Float64 (PathIntegralMonteCarlo.MAX_PARTIALS,)
-            WorkgroupScratch(Val($W), lane, smem, imem, iscratch, fscratch, u64scratch, partials)
+            WorkgroupScratch(Val($W), lane, smem, imem, iscratch, fscratch, partials)
         end
     )
 end
 
-@kernel function move_workgroup_kernel!(b, cumulative, steps::Int, tune::Bool, ::Val{W}, ::Val{EC}) where {W, EC}
+@kernel function move_workgroup_kernel!(b, cumulative, steps::Int, tune::Bool, ::Val{W}) where {W}
     c = @index(Group, Linear)
-    wg = @workgroup_scratch(W, EC)
+    wg = @workgroup_scratch(W)
     lane = wg.lane
     s = PathIntegralMonteCarlo.chain(b, c)
     moves = PathIntegralMonteCarlo.chain_moves(b, c)
     for _ in 1:steps
         u = lane == 1 ? PathIntegralMonteCarlo.uniform(s.choices) : 0.0
         u = lane_broadcast(wg, u, 1)
-        select_and_step_wg!(moves, cumulative, u, s, tune, wg)
+        PathIntegralMonteCarlo.select_and_step!(moves, cumulative, u, s, tune, wg)
+        @synchronize()
         # the step ends in a barrier, and the broadcast of the next step publishes what lane 1 stores
         lane == 1 && PathIntegralMonteCarlo.refit_cells!(s)
     end
@@ -889,7 +694,7 @@ launch_wg_observable!(backend, b_state, obs, n::Int, ::Val{W}, p::Int) where {W}
 # One workgroup runs `f` on every lane and the leading lane stores the value: the entry point of
 # `in_workgroup`.
 @kernel function in_workgroup_kernel!(out, f::F, ::Val{W}) where {F, W}
-    wg = @workgroup_scratch(W, false)
+    wg = @workgroup_scratch(W)
     value = f(wg)
     if wg.lane == 1
         @inbounds out[1] = value # bounds: out has one entry

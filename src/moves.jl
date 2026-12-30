@@ -240,12 +240,10 @@ end
 """
     propose!(move::AbstractMove, s::System, ctx::Lanes) -> Plan
 
-Propose `move` on `s` in the execution context `ctx` without deciding it. [`Displace`](@ref),
-[`MultiTryDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`Swap`](@ref),
-[`OpenClose`](@ref) and [`AdvanceRecede`](@ref) take any [`Lanes`](@ref), the host [`Solo`](@ref)
-or the lanes of a workgroup, where the plan of the leading lane is the proposal and the plans of
-the other lanes are placeholders; the other moves take `Solo` only, and a workgroup runs them by
-its own kernels. The move draws from the generator
+Propose `move` on `s` in the execution context `ctx` without deciding it. Every Metropolis move
+takes any [`Lanes`](@ref), the host [`Solo`](@ref) or the lanes of a workgroup, where the plan
+of the leading lane is the proposal and the plans of the other lanes are placeholders. The move
+draws from the generator
 of `s`, stages the proposal in its scratch and returns the [`Plan`](@ref) with the log
 acceptance ratio that [`metropolis`](@ref) takes. The configuration and its caches stay as they
 were, so the proposal is finished by exactly one of [`accept!`](@ref) and [`reject!`](@ref),
@@ -2558,7 +2556,13 @@ function sort_by_coord!(order::AbstractVector{Int}, r::AbstractArray{Float64, 3}
     return nothing
 end
 
-function propose!(::Wind, s::System, ctx::Solo)
+function propose!(::Wind, s::System, ctx::Lanes)
+    return once(ctx, Plan(false, 0.0, WindData(0, 0), 0)) do
+        propose_wind!(s, ctx)
+    end
+end
+
+function propose_wind!(s::System, ctx::Lanes)
     n = nparticles(s)
     n >= 1 || return refused(ctx, s, WindData(0, 0))
     w = s.work
