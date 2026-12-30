@@ -302,6 +302,9 @@ function PathIntegralMonteCarlo.run_tempering_measure!(
     ) where {O <: Tuple}
     comm, rungs, rank, nprocs = check_mpi_tempering(t, executor)
     cumulatives = [PathIntegralMonteCarlo.check_measure(t.systems[i], t.moves[i], obs[i]) for i in eachindex(t)]
+    for i in eachindex(t)
+        PathIntegralMonteCarlo.check_mpi_observable(obs[i])
+    end
     abort_on_error(comm) do
         for i in rungs
             PathIntegralMonteCarlo.select_stream!(obs[i], PathIntegralMonteCarlo.chain_label(t.systems[i]))

@@ -515,13 +515,13 @@ function check_tempering_observables(tb::TemperingBatch, observables_per_rung::A
         throw(ArgumentError("expected $K observable tuples (one per rung), got $(length(observables_per_rung))"))
     isconcretetype(eltype(observables_per_rung)) ||
         throw(ArgumentError("the observable tuples of the rungs must be of one type, position by position"))
+    check_batched_observables(observables_per_rung)
     for k in 1:K
         check_measure(tb.systems[k], tb.moves[k], values(fresh(observables_per_rung[k], tb.moves[k])))
     end
     for c in (K + 1):nchains(tb)
         check_tuned_all(tb.moves[c])
     end
-    check_batched_observables(observables_per_rung)
     return nothing
 end
 
@@ -569,6 +569,7 @@ function run_checkpointed!(
     )
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_swap_chunks(chunk_steps, swap_every)
+    foreach(check_checkpointable, observables_per_rung)
     return checkpointed_loop(
         n -> measure!(tb, observables_per_rung; steps = n, every, swap_every, executor), () -> save_state(path, tb, observables_per_rung), identity,
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),

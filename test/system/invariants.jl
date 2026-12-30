@@ -36,6 +36,17 @@ const USED_TYPES = Set{Any}()
     end
 end
 
+# A time series owns one stream, so it is not in a workload that is replicated or saved: it has the tempering workload.
+@testset "A time series counts samples and keeps the invariants" begin
+    t, mid = reweighting_tempering(; seed = 7)
+    series = TimeSeries(IOBuffer(), (ThermodynamicEnergy(t[1]),); targets = [t[1], t[2], mid])
+    push!(USED_TYPES, typeof(series))
+    @test sample_count(series) == 0
+    observe!(series, t[1])
+    @test sample_count(series) == 1
+    @test PathIntegralMonteCarlo.check_invariants(t[1])
+end
+
 @testset "check_invariants detects corruption without repairing it" begin
     @testset "stale potential cache" begin
         s, _, _ = trap_N1_M10(; seed = 3)

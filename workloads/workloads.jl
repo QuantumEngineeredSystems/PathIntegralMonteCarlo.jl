@@ -625,3 +625,14 @@ end
 
 """The sector in which `move` can run alone: Z, unless it acts on an open worm only."""
 lone_sector(move) = PathIntegralMonteCarlo.is_applicable(move, Sector.Z) ? Sector.Z : Sector.G
+
+"""A two-rung tempering ladder with an intermediate target state for TimeSeries, reweight, and MBAR checks."""
+function reweighting_tempering(; seed::Integer = 1234)
+    systems = [
+        System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β, cell = Box(Periodic(16.0); dim = 2), seed = seed + i, initial_extent = 2.0)
+            for (i, β) in enumerate((0.8, 1.2))
+    ]
+    mid = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = seed + 10, initial_extent = 2.0)
+    t = Tempering(systems, (Displace(1.0), Reshape(3), Permute(3)); seed)
+    return t, mid
+end

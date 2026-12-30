@@ -169,6 +169,7 @@ const OBSERVABLES = (
     (name = "FidelitySusceptibility (interaction term)", make = (s, m, c) -> FidelitySusceptibility(s; parameter = Parameter.InteractionTerm(1)), interactions = startswith("InteractionSum")),
     (name = "FidelitySusceptibility (potential)", make = (s, m, c) -> FidelitySusceptibility(s; parameter = Parameter.Potential)),
     (name = "FidelitySusceptibility (chemical potential)", make = (s, m, c) -> FidelitySusceptibility(s; parameter = Parameter.ChemicalPotential)),
+    (name = "TimeSeries", make = (s, m, c) -> TimeSeries(IOBuffer(), (ThermodynamicEnergy(s),))),
 )
 
 # The moves of a cell: the move under test, with OpenClose where the ensemble needs it to reach the sector
@@ -1019,6 +1020,7 @@ const GRAND_CANONICAL_ESTIMATORS = (
 # The cells (executor, observable) that are refused or not compared, as in `DECLARED_MOVES`; a row with `skip` is not run.
 const DECLARED_OBSERVABLE_EXECUTORS = (
     (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis requires a three-dimensional worm system, whereas the worm system of OBSERVABLE_EXECUTOR_SYSTEMS is two-dimensional and the three-dimensional system has no OpenClose move; its executor path is the host-copy path shared with RegionDensityMatrix (shells)")),
+    (cell = ("*", "TimeSeries"), message = "cannot be shared across Replicas", why = physical("a TimeSeries streams samples sequentially to one caller-supplied IO handle; measure each system or Tempering rung into its own TimeSeries")),
 )
 
 # An observable of the user's own, a method of the public `observe!` that pushes the sum of the squared coordinates of

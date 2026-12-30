@@ -403,6 +403,10 @@ function check_batched_observable_column(column::AbstractVector{O}) where {O}
     return nothing
 end
 
+function check_batched_observable_column(::AbstractVector{<:TimeSeries})
+    throw(ArgumentError("TimeSeries is not supported on KernelEx, CheckerboardEx, or TemperingBatch; on Tempering use SerialEx or ThreadedEx with one TimeSeries per rung"))
+end
+
 check_batched_observables(observables::AbstractVector{T}) where {T <: Tuple} =
     check_batched_columns(observables, Val(fieldcount(T)))
 check_batched_columns(::AbstractVector{<:Tuple}, ::Val{0}) = nothing

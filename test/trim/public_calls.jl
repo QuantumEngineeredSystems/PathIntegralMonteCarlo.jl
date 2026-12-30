@@ -885,3 +885,76 @@ if in_shard(17)
         write_itcf(io, F_grid; momentum = 1)
     end
 end
+
+# TimeSeries streaming to caller IO, single-state reweighting, and multi-state MBAR.
+if in_shard(18)
+    let
+        t, mid = reweighting_tempering(; seed = 31)
+        thermalise!(t; steps = 100, swap_every = 10, executor = SerialEx())
+        all_targets = [t[1], t[2], mid]
+        bufs = [IOBuffer() for _ in eachindex(t)]
+        obs = [
+            (
+                TimeSeries(
+                    bufs[i],
+                    (
+                        ThermodynamicEnergy(t[i]),
+                        VirialEnergy(t[i]),
+                        CentroidVirialEnergy(t[i]),
+                        ParticleNumber(t[i]),
+                        PairDistance(t[i]; rmax = 4.0),
+                        PermutationCycles(t[i]),
+                        FreeEnergyDerivative(t[i]; parameter = Parameter.Interaction),
+                        ThermodynamicEnergy(mid) => mid,
+                        s -> sum(abs2, positions(s)) / nslices(s),
+                    );
+                    targets = all_targets,
+                ),
+            ) for i in eachindex(t)
+        ]
+        measure!(t, obs; steps = 200, swap_every = 10, every = 5, executor = SerialEx())
+        sample_count(obs[1][1])
+        PathIntegralMonteCarlo.series_value(ThermodynamicEnergy(t[1]), t[1])
+        series = [read_series(seekstart(b)) for b in bufs]
+        reweight(view(series[1].observables, 2, :), view(series[1].log_weights, 3, :))
+        reweight(view(series[1].observables, 2, :), view(series[1].observables, 4, :), view(series[1].log_weights, 3, :))
+        reweight([view(s.observables, 2, :) for s in series], [view(s.log_weights, 3, :) for s in series])
+        res = mbar([view(s.log_weights, 1:2, :) for s in series]; nblocks = 8)
+        mbar_weights(res, 1)
+        u_mid = vcat((-vec(view(s.log_weights, 3, :)) for s in series)...)
+        o_vir = vcat((vec(view(s.observables, 2, :)) for s in series)...)
+        o_n = vcat((vec(view(s.observables, 4, :)) for s in series)...)
+        mbar_weights(res, u_mid)
+        mbar_expectation(res, o_vir, 1)
+        mbar_expectation(res, o_vir, u_mid)
+        mbar_expectation(res, o_vir, o_n, 1)
+        mbar_expectation(res, o_vir, o_n, u_mid)
+        # Also exercise targets = t::Tempering, WindingSuperfluidFraction, heterogeneous 4-element
+        # target tuple, plain TimeSeries without targets, and GrandCanonical.
+        buf_t = IOBuffer()
+        ts_t = TimeSeries(buf_t, (ThermodynamicEnergy(t[1]),); targets = t)
+        observe!(ts_t, t[1])
+        read_series(seekstart(buf_t))
+
+        s_plain = System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 32)
+        s_alt = System(NoPotential(), HarmonicInteraction(0.2); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 33)
+        s_trap = System(HarmonicTrap(1.0), NoInteraction(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 34)
+        s_ti = System(HarmonicTrap(1.0), HarmonicInteraction(0.2); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), action = TakahashiImada(), seed = 35)
+        buf_plain, buf_tup = IOBuffer(), IOBuffer()
+        ts_plain = TimeSeries(
+            buf_plain,
+            (; E = ThermodynamicEnergy(s_plain), P = Pressure(s_plain), W = WindingNumber(s_plain), ρs = WindingSuperfluidFraction(s_plain)),
+        )
+        ts_tup = TimeSeries(buf_tup, (ThermodynamicEnergy(s_plain),); targets = (s_plain, s_alt, s_trap, s_ti))
+        measure!(s_plain, canonical_moves(s_plain), (ts_plain, ts_tup); steps = 40, every = 5)
+        read_series(seekstart(buf_plain))
+        read_series(seekstart(buf_tup))
+
+        s_gc = System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), ensemble = GrandCanonical(0.2; capacity = 6), seed = 36)
+        s_gc_alt = System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), ensemble = GrandCanonical(0.3; capacity = 6), seed = 37)
+        buf_gc = IOBuffer()
+        ts_gc = TimeSeries(buf_gc, (ThermodynamicEnergy(s_gc), ParticleNumber(s_gc)); targets = [s_gc_alt])
+        measure!(s_gc, worm_moves(s_gc), (ts_gc,); steps = 40, every = 5)
+        read_series(seekstart(buf_gc))
+    end
+end
