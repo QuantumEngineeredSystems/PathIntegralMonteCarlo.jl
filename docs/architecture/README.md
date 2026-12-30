@@ -29,6 +29,7 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 | `observables.jl` | estimators (energies, densities, pair correlations, structure factor, density ITCF, Green's function, density matrices, superfluidity, Luttinger parameter), distribution covariance, and observable checks |
 | `run.jl` | the driver: move selection, tuned sampling interval ([0079](decisions/0079-tuned-sampling-interval.md)), `Until` stopping rule, chemical-potential tuning, argument validation |
 | `replicas.jl` | independent `Replicas` of one setup, their derived streams, executors (`SerialEx`, `ThreadedEx`, `DistributedEx`, `MPIEx`) and observable pooling ([0086](decisions/0086-replicas-and-executors.md)) |
+| `control_variates.jl` | minimum-variance control-variate energy estimator (`ControlVariateEnergy`), thermalisation-only `calibrate!`, and `optimal_control_variate_weights` ([0167](decisions/0167-control-variate-energy.md)) |
 | `ladder_adaptation.jl` | the swap statistics, diagnostics, schedule map and adaptation shared by `Tempering` and `TemperingBatch` ([0143](decisions/0143-adaptive-tempering.md)) |
 | `tempering.jl` | non-reversible (DEO) parallel `Tempering` in β, μ, potential or interaction strength ([0089](decisions/0089-non-reversible-tempering.md), [0101](decisions/0101-interaction-strength-replica-exchange.md)) |
 | `state_io.jl` | versioned binary state files (`save_state`, `load_state!`, `pool_state!`, `run_checkpointed!`) with atomic rename ([0091](decisions/0091-state-files.md)) |

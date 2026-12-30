@@ -34,7 +34,8 @@ export Canonical, GrandCanonical
 export Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede, Swap
 export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
-export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction
+export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction
+export calibrate!, control_variate_weights, component_estimates, variance_reduction
 export ParticleNumber, Compressibility, CanonicalFreeEnergy, CanonicalProjection, free_energy, Pressure, SpecificHeat, luttinger_parameter
 export Parameter, FreeEnergyDerivative, ParameterDerivative, ParameterOperator, OperatorITCF, FidelitySusceptibility, frequency_moments
 export StructureFactor, GreensFunction, DensityITCF, MomentumShells, MomentumGrid, OneBodyDensityMatrix, CondensateFraction, RegionDensityMatrix, Cells, Shell, OscillatorBasis, natural_orbital, occupations, coherence
@@ -61,6 +62,7 @@ public pair_event_distance, external_event_distance, force_event_distance, thinn
 public cell_window, query_paths, reset_query_paths!, CellPath, QueryKind, near_worldlines, partner_candidates, slab_candidates, cells_ready, spilled_worldlines, slice_weights, observe!, levy_bridge!, torus_log_propagator, check_invariants, is_applicable
 public Plan, Solo, attempt!, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, worm_state
 public has_parameter_derivative, has_strength_parameter, potential_parameter_derivative, potential_and_gradient_parameter_derivative!, hessian_parameter_derivative!, pair_action_parameter_derivative, has_pair_action_mixed_derivative, pair_action_mixed_derivative, has_pair_virial_parameter_derivative, pair_action_virial_parameter_derivative, has_pair_action_gradients_parameter_derivative, pair_action_derivative_and_gradients_parameter_derivative, pair_gradient_parameter_derivative, interaction_self_energy_parameter_derivative, action_parameter_derivative, has_observable_derivative, observable_sample_and_derivative, has_observable_sample, observable_sample
+public is_energy_estimator, energy_sample, optimal_control_variate_weights
 public uniform, normal, metropolis, PhiloxStream, philox4x32, generator
 public SystemFacts, system_facts, per_particle_accumulator
 public tuned_step, CellStream, draw_block, draw_uniform, draw_normal, draw_image, draw_metropolis, keyed_exponential
@@ -91,6 +93,7 @@ include("correlators.jl")
 include("log_weight.jl")
 include("run.jl")
 include("replicas.jl")
+include("control_variates.jl")
 include("ladder_adaptation.jl")
 include("tempering.jl")
 include("parameter_hash.jl")
