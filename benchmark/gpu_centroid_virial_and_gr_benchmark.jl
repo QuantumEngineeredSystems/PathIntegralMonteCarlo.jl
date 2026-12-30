@@ -24,7 +24,7 @@ function make_bulk_he4(N::Int, M::Int; β::Float64 = 0.5, seed::Int = 42, cache_
     L = (N / n)^(1 / 3)
     rmax = min(4.5, L / 2)
     U = PrimitivePairInteraction(AzizPotential(); rmax, cutoff = CutoffMode.ShiftedForce)
-    return System(NoPotential(), U; N, M, β, L, dim = 3, λ = 6.0596, seed, cache_pairs)
+    return System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = 3), λ = 6.0596, seed, cache_pairs)
 end
 
 function make_he4_moves(s::System)
@@ -37,7 +37,7 @@ function make_gc_bkt(N::Int, M::Int; seed::Int = 42, cache_pairs::Bool = false)
     cap = max(N + 16, round(Int, 1.5 * N))
     return System(
         NoPotential(), ContactInteraction(0.5; rmax = 1.5);
-        N, M, β = 1.0, λ = 0.5, L, dim = 2,
+        N, M, β = 1.0, λ = 0.5, cell = Box(Periodic(L); dim = 2),
         ensemble = GrandCanonical(0.2; capacity = cap),
         seed, cache_pairs,
     )
@@ -79,7 +79,7 @@ function run_verification(backend, W::Int)
     # A. Periodic 2D OpticalLattice (CentroidVirialEnergy)
     let
         V_lat = OpticalLattice(2.0, lattice_angles(1))
-        mk() = System(V_lat; N = 8, M = 16, β = 1.0, L = 8.0, dim = 2, seed = 801, cache_pairs = false)
+        mk() = System(V_lat; N = 8, M = 16, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 801, cache_pairs = false)
         mv() = (Displace(0.8), Reshape(4), Permute(4))
         s_h, s_1, s_w = mk(), mk(), mk()
         r_h = Replicas(s_h, mv(); count = 16, executor = host_ex)
@@ -102,7 +102,7 @@ function run_verification(backend, W::Int)
 
     # B. 2D HarmonicTrap + HarmonicInteraction (CentroidVirialEnergy)
     let
-        mk() = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 8, M = 16, β = 1.0, L = 14.0, dim = 2, seed = 802, initial_extent = 1.5, cache_pairs = false)
+        mk() = System(HarmonicTrap(1.0), HarmonicInteraction(0.8); N = 8, M = 16, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 802, initial_extent = 1.5, cache_pairs = false)
         mv() = (Displace(0.8), Reshape(4), Permute(4))
         s_h, s_1, s_w = mk(), mk(), mk()
         r_h = Replicas(s_h, mv(); count = 16, executor = host_ex)
@@ -197,7 +197,7 @@ function run_he4_benchmark(backend)
         for (label, W, R) in (("GPU 1t", 1, R1), ("GPU 32w", 32, R32))
             ex = KernelEx(backend; layout = ChainLast(), lanes_per_chain = W)
             s = make_bulk_he4(N, M; seed = 900 + N + M)
-            rmax_gr = min(6.0, s.L / 2)
+            rmax_gr = min(6.0, PathIntegralMonteCarlo.box_length(cell(s), 1) / 2)
             # Warmup compile
             r_w = Replicas(make_bulk_he4(N, M; seed = 999), make_he4_moves(s); count = 4, executor = ex)
             o_w = (ThermodynamicEnergy(s), CentroidVirialEnergy(s), PairCorrelation(s; nbins = 100, rmax = rmax_gr))

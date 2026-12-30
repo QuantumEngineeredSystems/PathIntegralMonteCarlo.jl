@@ -115,9 +115,9 @@ end
         @test !isapprox(potential(V, x .+ e ./ 2), potential(V, x); atol = 1.0e-6)
     end
     # the box must fit the periods
-    @test_throws ArgumentError System(eightfold; N = 1, M = 4, β = 1.0, L = 17.0)
-    @test_throws ArgumentError System(approximant(12, 17); N = 1, M = 4, β = 1.0, L = 16.0)
-    @test nparticles(System(approximant(12, 17); N = 1, M = 4, β = 1.0, L = 17.0)) == 1
+    @test_throws ArgumentError System(eightfold; N = 1, M = 4, β = 1.0, cell = Box(Periodic(17.0); dim = 2))
+    @test_throws ArgumentError System(approximant(12, 17); N = 1, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2))
+    @test nparticles(System(approximant(12, 17); N = 1, M = 4, β = 1.0, cell = Box(Periodic(17.0); dim = 2))) == 1
     # one, two and three dimensions; gradient and Hessian against central differences
     h = 1.0e-6
     for (V, x) in (

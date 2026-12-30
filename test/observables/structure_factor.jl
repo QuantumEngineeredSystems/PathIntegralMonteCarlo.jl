@@ -44,7 +44,7 @@ end
 
 @testset "One particle in a periodic well: S = 1, S_c = 1 - |⟨ρ_q⟩|²" begin
     β, M, L, λ, depth, period, nmax = 1.0, 8, 4.0, 0.5, 15.0, 1.0, 6
-    s = System(CosineLattice(depth, period); N = 1, M, β, L, λ, dim = 1, seed = 901)
+    s = System(CosineLattice(depth, period); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 901)
     moves = (Displace(0.3), Reshape(4))
     S = StructureFactor(s; nmax)
     thermalise!(s, moves; steps = 20_000)
@@ -76,7 +76,7 @@ end
 
 @testset "Ideal bosons on a ring, canonical, N = $N" for (N, seed) in ((2, 902), (3, 903))
     β, M, L, λ, nmax = 1.0, 4, 2.5, 0.5, 4
-    s = System(NoPotential(); N, M, β, L, λ, dim = 1, seed)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     moves = (Displace(1.0), Reshape(2), Permute(2))
     S = StructureFactor(s; nmax)
     thermalise!(s, moves; steps = 20_000)
@@ -93,7 +93,7 @@ end
 
 @testset "Ideal bosons on a ring, grand-canonical, μ = $μ" for (μ, seed) in ((0.0, 904), (-1.0, 905))
     β, M, L, λ, capacity, nmax = 1.0, 4, 2.5, 0.5, 4, 3
-    s = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+    s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
     moves = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     S = StructureFactor(s; nmax)
     thermalise!(s, moves; steps = 20_000)
@@ -133,7 +133,7 @@ end
     end
     bosons, distinguishable = reference((n, j) -> iseven(n + j + 1)), reference((n, j) -> true)
     @test sum(weight(j, (n, j) -> iseven(n + j + 1)) for j in 1:60) ≈ hard_rod_pair(0.0, β, L; λ).Z
-    s = System(NoPotential(), HardRodInteraction(0); N = 2, M, β, L, λ, dim = 1, seed = 906, initial_extent = 0.5)
+    s = System(NoPotential(), HardRodInteraction(0); N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 906, initial_extent = 0.5)
     moves = canonical_moves(s)
     S = StructureFactor(s; nmax)
     thermalise!(s, moves; steps = 20_000)

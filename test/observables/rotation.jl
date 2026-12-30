@@ -15,13 +15,13 @@ PathIntegralMonteCarlo.virial(::OffCenterTrap, x::AbstractVector{Float64}) = x[1
 PathIntegralMonteCarlo.is_confining(::OffCenterTrap) = true
 PathIntegralMonteCarlo.cloud_size(::OffCenterTrap, λ::Float64, β::Float64) = PathIntegralMonteCarlo.cloud_size(HarmonicTrap(1.0), λ, β)
 
-trap(; N = 3, dim = 2, seed = 6) = System(HarmonicTrap(1.0); N, M = 12, β = 2.0, L = 40.0, dim, seed)
+trap(; N = 3, dim = 2, seed = 6) = System(HarmonicTrap(1.0); N, M = 12, β = 2.0, cell = Box(Periodic(40.0); dim), seed)
 
 @testset "RotationalSuperfluidFraction needs a confined system in two or more dimensions" begin
-    @test_throws ArgumentError RotationalSuperfluidFraction(System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, seed = 1))
+    @test_throws ArgumentError RotationalSuperfluidFraction(System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1))
     @test_throws ArgumentError RotationalSuperfluidFraction(trap(dim = 1))
     for V in (AnisotropicTrap(), OffCenterTrap())
-        s = System(V; N = 1, M = 8, β = 1.0, L = 40.0, seed = 1)
+        s = System(V; N = 1, M = 8, β = 1.0, cell = Box(Periodic(40.0); dim = 2), seed = 1)
         @test_throws ArgumentError RotationalSuperfluidFraction(s)
     end
     @test_throws ArgumentError RotationalSuperfluidFraction(trap(); nbins = 0)
@@ -29,7 +29,7 @@ trap(; N = 3, dim = 2, seed = 6) = System(HarmonicTrap(1.0); N, M = 12, β = 2.0
     f = RotationalSuperfluidFraction(trap())
     @test_throws ArgumentError estimate(f)
     @test_throws ArgumentError distribution(f)
-    free = System(NoPotential(); N = 3, M = 12, β = 2.0, L = 40.0, seed = 6)
+    free = System(NoPotential(); N = 3, M = 12, β = 2.0, cell = Box(Periodic(40.0); dim = 2), seed = 6)
     @test_throws ArgumentError measure!(free, (Reshape(6),), (f,); steps = 10)
 end
 
@@ -59,7 +59,7 @@ end
     include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     exact = first(trapped_bosons_rotation(1.0, 10, 2, 1))
     function fraction(L)
-        s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L, seed = 51, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, cell = Box(Periodic(L); dim = 2), seed = 51, initial_extent = 2.0)
         f = RotationalSuperfluidFraction(s)
         thermalise!(s, (Displace(1.0), Reshape(5)); steps = 20_000)
         measure!(s, (Displace(1.0), Reshape(5)), (f,); steps = 500_000)
@@ -69,7 +69,7 @@ end
     @test fraction(13.0) == large
     @test agrees(large, exact)
     # a box the cloud reaches is refused: six cloud sizes of 1.04 need L ≥ 12.48
-    small = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L = 12.4, seed = 51)
+    small = System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, cell = Box(Periodic(12.4); dim = 2), seed = 51)
     @test_throws ArgumentError RotationalSuperfluidFraction(small)
-    @test RotationalSuperfluidFraction(System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, L = 12.5, seed = 51)) isa RotationalSuperfluidFraction
+    @test RotationalSuperfluidFraction(System(HarmonicTrap(1.0); N = 1, M = 10, β = 1.0, cell = Box(Periodic(12.5); dim = 2), seed = 51)) isa RotationalSuperfluidFraction
 end

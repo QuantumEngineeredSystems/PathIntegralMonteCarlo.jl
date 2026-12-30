@@ -47,7 +47,7 @@ const TROTTER = [(4, 10.0, 2.0, M, 8_000_000) for M in (8, 12, 16, 24, 32, 48, 6
 function run_case(N, γ, β, M, steps, seed, worm::Bool, sectors::Bool)
     L = N / DENSITY
     g = γ * 2KINETIC * DENSITY
-    s = System(NoPotential(), LiebLinigerInteraction(g); N, M, β, L, λ = KINETIC, dim = 1, seed)
+    s = System(NoPotential(), LiebLinigerInteraction(g); N, M, β, cell = Box(Periodic(L); dim = 1), λ = KINETIC, seed)
     moves = worm ? worm_moves(s) : canonical_moves(s)
     E, W = CentroidVirialEnergy(s), WindingNumber(s)
     thermalise!(s, moves; steps = steps ÷ 10)

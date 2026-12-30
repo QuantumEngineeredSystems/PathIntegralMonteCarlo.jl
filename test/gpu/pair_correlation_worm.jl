@@ -12,9 +12,9 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     # closed samples has no error to compare
     ens, nbins, therm_steps, meas_steps = GrandCanonical(0.5; capacity = 24), 40, 200, 600
     make_moves(s) = worm_moves(s)
-    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 205, cache_pairs = false)
-    s_1 = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 205, cache_pairs = false)
-    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, L = 14.0, dim = 2, ensemble = ens, seed = 205, cache_pairs = false)
+    s_h = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), ensemble = ens, seed = 205, cache_pairs = false)
+    s_1 = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), ensemble = ens, seed = 205, cache_pairs = false)
+    s_w = System(NoPotential(), ContactInteraction(0.5; rmax = 1.2, ngrid = 16); N = 12, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), ensemble = ens, seed = 205, cache_pairs = false)
     r_h = Replicas(s_h, make_moves(s_h); count = 4, executor = host_ex)
     r_1 = Replicas(s_1, make_moves(s_1); count = 4, executor = ka1_ex)
     r_w = Replicas(s_w, make_moves(s_w); count = 4, executor = ka4_ex)

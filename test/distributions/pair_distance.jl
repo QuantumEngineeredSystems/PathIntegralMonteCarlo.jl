@@ -38,7 +38,7 @@ end
     s2 = mode_x2(periodic(M), β / M, relative_ω(κ), M, 0.5)
     exact = conditional_bins(r -> 1 - exp(-r^2 / (2 * s2)), rmax, nbins)
     x = replicas(
-        r -> System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 200.0, dim = 2, λ = 0.5, seed = 2000 + r, initial_extent = 2.0),
+        r -> System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed = 2000 + r, initial_extent = 2.0),
         s -> (Displace(1.0), Reshape(5)), s -> PairDistance(s; nbins, rmax),
     )
     p, F = hotelling(x, exact)
@@ -53,7 +53,7 @@ end
     rmax = L / sqrt(2)
     exact = conditional_bins(r -> disc_in_box(r, L) / L^2, rmax, nbins)
     x = replicas(
-        r -> System(NoPotential(); N = 3, M, β, L, dim = 2, λ = 0.5, seed = 3000 + r),
+        r -> System(NoPotential(); N = 3, M, β, cell = Box(Periodic(L); dim = 2), λ = 0.5, seed = 3000 + r),
         s -> (Displace(1.0), Reshape(4)), s -> PairDistance(s; nbins, rmax),
     )
     p, F = hotelling(x, exact)
@@ -81,7 +81,7 @@ end
     uniform = conditional_bins(r -> disc_in_box(r, L) / L^2, rmax, nbins)
     # the exchange term enhances short distances by more than the test resolves
     @test exact[1] > 1.3 * uniform[1]
-    x = replicas(r -> System(NoPotential(); N, M, β, L, dim = 2, λ, seed = 4000 + r), default_moves, s -> PairDistance(s; nbins, rmax))
+    x = replicas(r -> System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed = 4000 + r), default_moves, s -> PairDistance(s; nbins, rmax))
     p, F = hotelling(x, exact)
     @info "free bosons, $name moves" F p hotelling(x, uniform)
     @test p > P_MIN
@@ -104,7 +104,7 @@ end
     per_sample = conditional_bins(a -> below(a, P[3], P[4]), rmax, nbins)
     x = reduce(
         hcat, map(1:30) do r
-            s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, L, dim = 1, seed = 5000 + r, ensemble = GrandCanonical(μ; capacity))
+            s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 1, M, β, cell = Box(Periodic(L); dim = 1), seed = 5000 + r, ensemble = GrandCanonical(μ; capacity))
             moves = (OpenClose(M ÷ 2; weight = 4), AdvanceRecede(3), Swap(4), Reshape(4), Displace(1.0))
             g = PairDistance(s; nbins, rmax)
             thermalise!(s, moves; steps = 20_000)

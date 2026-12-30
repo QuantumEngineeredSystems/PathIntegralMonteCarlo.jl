@@ -66,7 +66,7 @@ end
 # of the thermodynamic estimator apart, so every estimate also excludes the other two values of α.
 @testset "Harmonic trap, one particle, α = $α" for (α, seed) in ((0.0, 61), (0.5, 62), (1.0, 63))
     β, M = 4.0, 4
-    s = System(HarmonicTrap(1.0); N = 1, M, β, L = 200.0, dim = 2, action = Chin(; α), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(200.0); dim = 2), action = Chin(; α), seed, initial_extent = 2.0)
     E, Ev = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), VirialEnergy(s)); steps = 1_000_000)
     exact = chin_energy_1(β, M, 2, α)
     @info "Chin, α = $α" exact thermodynamic = estimate(E) virial = estimate(Ev) primitive = exact_energy_1(β, M, 2)
@@ -87,7 +87,7 @@ end
         ("Permute", 2, () -> (Permute(5; weight = 4), Reshape(5)), 66),
     )
     α = 0.3
-    s = System(HarmonicTrap(1.0); N, M, β, L = 200.0, dim = 2, action = Chin(; α), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(200.0); dim = 2), action = Chin(; α), seed, initial_extent = 2.0)
     E, Ev, C = dominated_run(s, moves(), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s)))
     exact = N == 1 ? chin_energy_1(β, M, 2, α) : chin_energy_2bosons(β, M, 2, α)
     @test agrees(estimate(E), exact)
@@ -96,15 +96,15 @@ end
 end
 
 @testset "What the Chin action refuses" begin
-    trap(; action, M = 8, kwargs...) = System(HarmonicTrap(1.0); N = 2, M, β = 2.0, L = 12.0, seed = 1, action, kwargs...)
+    trap(; action, M = 8, kwargs...) = System(HarmonicTrap(1.0); N = 2, M, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, action, kwargs...)
     @test trap(action = Chin()) isa System{HarmonicTrap, NoInteraction, Chin}
-    @test System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, L = 12.0, action = Chin()) isa System{HarmonicTrap, HarmonicInteraction, Chin}
+    @test System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), action = Chin()) isa System{HarmonicTrap, HarmonicInteraction, Chin}
     @test trap(action = Chin(), ensemble = GrandCanonical(1.0; capacity = 4)) isa System{HarmonicTrap, NoInteraction, Chin, <:GrandCanonical}
     @test_throws "α must lie" Chin(α = 1.5)
     @test_throws "α must lie" Chin(α = -0.1)
     @test_throws "even bead count" trap(action = Chin(), M = 6 + 1)
     # the global and local winding fractions both work under Chin
-    w = System(NoPotential(); N = 2, M = 8, β = 2.0, L = 4.0, seed = 1, action = Chin())
+    w = System(NoPotential(); N = 2, M = 8, β = 2.0, cell = Box(Periodic(4.0); dim = 2), seed = 1, action = Chin())
     f = WindingSuperfluidFraction(w)
     fl = WindingSuperfluidFraction(w, Cells(4))
     measure!(w, canonical_moves(w), (f, fl); steps = 200)

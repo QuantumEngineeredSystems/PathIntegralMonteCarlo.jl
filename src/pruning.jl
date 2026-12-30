@@ -10,11 +10,11 @@ the period L k it subtracts (|L k| ≤ L + step, and the difference is then exac
 the period it may add back. The separation of two shifted beads changes by at most 3√dim of
 them. The bound holds for every step `Displace` accepts, also before `tune!` clamps it to L/2.
 """
-shift_rounding(s::System, step::Float64) = 4 * sqrt(s.dim) * eps(s.L + step)
+shift_rounding(s::System, step::Float64) = 4 * sqrt(s.dim) * eps(box_side(s.cell) + step)
 
 """Largest torus distance from `centre` to the first `m + 1` columns of `window`."""
 window_radius(s::System, centre::AbstractVector{Float64}, m::Int, window::AbstractMatrix{Float64}) =
-    max_distance(view(window, :, 1:(m + 1)), centre, s.L)
+    max_distance(view(window, :, 1:(m + 1)), centre, s.cell)
 
 # The windows a move marks: one (a regrown gap, or the links a worm removes), an old and a
 # new one (Reshape, Swap), or two of each (Permute). A system that does not prune keeps the
@@ -118,7 +118,7 @@ nonzero terms of a scan over all particles, and are bit-identical to it.
         jc = centre_slice(s)
         rr_buf = s.work.pair_rr
         # bounds: rr_buf has length capacity(s) >= N, centre has s.dim entries, s.r is dim × M × capacity(s)
-        @inbounds slice_squared_distances!(rr_buf, centre, s.r, jc, s.L, N, s.dim)
+        @inbounds slice_squared_distances!(rr_buf, centre, s.r, jc, s.cell, N)
         n = 0
         # bounds: q ∈ 1:N, rr_buf filled over 1:N, and n ≤ q, System shape invariant
         @inbounds for q in 1:N
@@ -198,7 +198,13 @@ end
 
 # The point in the box [-L/2, L/2): the cell of a point is read from its coordinates, and the box is
 # periodic, so a query at any point answers for its image in the box.
-wrapped_point(s::System, x::AbstractVector{<:Real}) = Float64[wrap(finite_coordinate(c), s.L) for c in x]
+function wrapped_point(s::System, x::AbstractVector{<:Real})
+    out = Vector{Float64}(undef, s.dim)
+    for (d, c) in enumerate(x)
+        out[d] = wrap(finite_coordinate(c), s.cell, d)
+    end
+    return out
+end
 
 function finite_coordinate(c::Real)
     isfinite(c) || throw(ArgumentError("a point must have finite coordinates, got $c"))
@@ -385,8 +391,9 @@ Base.@propagate_inbounds @inline function fold_neighbor_cells(
         f::F, s::System, centre::AbstractVector{Float64}, k::Int, init,
     ) where {F}
     cl = s.cells
-    nc, inv_c, halfL = cl.ncells, cl.inv_cell, s.L / 2
-    w = s.L / nc
+    L = box_side(s.cell)
+    nc, inv_c, halfL = cl.ncells, cl.inv_cell, L / 2
+    w = L / nc
     acc = init
     @boundscheck checkbounds(centre, 1:s.dim)
     # bounds: centre has s.dim entries by checkbounds above, s.dim ∈ 1:3 when cells_active(s),
@@ -452,7 +459,7 @@ end
 
 function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, k::Int)
     checkbounds(centre, 1:s.dim)
-    slots, L, threshold, arrays = cell_slots(s.cells), s.L, range_threshold(s), cell_arrays(s)
+    slots, L, threshold, arrays = cell_slots(s.cells), box_side(s.cell), range_threshold(s), cell_arrays(s)
     invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
     # bounds: centre checked above; s.work.near has capacity(s) + 1 >= n + 1 entries by System shape invariant
     n = @inbounds fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
@@ -509,7 +516,7 @@ Collect into `s.work.near[1:n]` every particle `q > p` whose worldline can have 
 torus distance `rmax` of a bead of particle `p` on any slice, returning `n`.
 """
 function collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, k::Int)
-    slots, L, arrays = cell_slots(s.cells), s.L, cell_arrays(s)
+    slots, L, arrays = cell_slots(s.cells), box_side(s.cell), cell_arrays(s)
     invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
     centre = view(s.r, :, centre_slice(s), p)
     R_pad = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p]) # bounds: p ∈ 1:N
@@ -603,7 +610,7 @@ function decide_partners!(
         k = wrap_slice ? s.prev[q] : q
         (k == skip1 || k == skip2) && continue
         xα = view(s.r, :, slice_α, q)
-        squared_distance(origin, xα, s.L) <= R_sq || continue
+        squared_distance(origin, xα, s.cell) <= R_sq || continue
         n += 1
         partner[n] = k
         logw[n] = free_log_propagator(s, origin, xα, t)
@@ -640,7 +647,7 @@ function collect_partner_candidates!(
         # `near` holds the candidates of the first stage: a move marks its near list after its
         # partners, so nothing reads it in between
         cl = s.cells
-        slots, L = cell_slots(cl), s.L
+        slots, L = cell_slots(cl), box_side(s.cell)
         invL, slack, pad = inv(L), R_sq * (1 + 1.0e-9), 1.0e-9 * L / cl.ncells
         arrays = (s.work.near, cl.occupancy, cl.label, s.r, cl.centre, cl.radius, cl.cell_radius)
         ncand = fold_neighbor_cells(s, origin, k, 0) do acc, idx, dmin2, valD
@@ -653,7 +660,7 @@ function collect_partner_candidates!(
     end
     n = n0
     partner, logw, rr = s.work.cycle, s.work.logweights, s.work.pair_rr
-    slice_squared_distances!(rr, origin, s.r, slice_α, s.L, N, s.dim)
+    slice_squared_distances!(rr, origin, s.r, slice_α, s.cell, N)
     R_slack = R_sq * (1 + 1.0e-9)
     # bounds: q ∈ 1:N ⊆ 1:capacity with rr filled over 1:N, slice_α checked above, and n ≤ nmax ≤ length(cycle) checked above
     @inbounds for q in 1:N
@@ -661,7 +668,7 @@ function collect_partner_candidates!(
         cand = wrap_slice ? s.prev[q] : q
         (cand == skip1 || cand == skip2) && continue
         xα = view(s.r, :, slice_α, q)
-        squared_distance(origin, xα, s.L) <= R_sq || continue
+        squared_distance(origin, xα, s.cell) <= R_sq || continue
         n += 1
         partner[n] = cand
         logw[n] = free_log_propagator(s, origin, xα, t)

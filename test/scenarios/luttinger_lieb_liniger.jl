@@ -52,7 +52,7 @@ end
     g = 2λ * ρ * γ_target
     μ = λ * ρ^2 * bethe.μ
     rows = replicas(1:12) do seed
-        s = System(NoPotential(), LiebLinigerInteraction(g); N = 6, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+        s = System(NoPotential(), LiebLinigerInteraction(g); N = 6, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
         n, w = ParticleNumber(s), WindingNumber(s; wmax)
         sample!(s, worm_moves(s), (n, w); thermalisation = 80_000, steps = 150_000)
         K = luttinger_parameter(n, w)

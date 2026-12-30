@@ -46,7 +46,7 @@ end
     setprecision(BigFloat, 256)
     for (β, seed) in ((1.0, 41), (8.0, 42))
         M, L, λ, wmax = 4, 2.0, 0.5, 20
-        s = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed, initial_extent = 0.4)
+        s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, initial_extent = 0.4)
         exact = exact_winding_distribution(s, L, λ, β)
         exact_square = sum(BigFloat(winding^2) * probability for (winding, probability) in exact)
 
@@ -90,7 +90,7 @@ end
 end
 
 @testset "A path that never crosses the box has winding number zero" begin
-    s = System(HarmonicTrap(1.0); N = 3, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
     w = WindingNumber(s)
     measure!(s, (Displace(1.0), Reshape(4), Permute(4)), (w,); steps = 20_000)
     @test estimate(w) == (; mean = 0.0, error = 0.0, effective_samples = 0.0, slow_excess = 0.0, chains = 0, plateau = false)
@@ -100,8 +100,8 @@ end
 end
 
 @testset "A sample is an integer in a large box and an image average in a small one" begin
-    large = System(NoPotential(); N = 2, M = 64, β = 1.0, L = 2.0, dim = 3, seed = 2)
-    small = System(NoPotential(); N = 2, M = 4, β = 1.0, L = 2.0, dim = 3, seed = 2)
+    large = System(NoPotential(); N = 2, M = 64, β = 1.0, cell = Box(Periodic(2.0); dim = 3), seed = 2)
+    small = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 3), seed = 2)
     thermalise!(large, (Reshape(32), Permute(32)); steps = 2_000)
     thermalise!(small, (Reshape(3), Permute(2)); steps = 2_000)
     @test isinteger(mean_square_winding(large))
@@ -117,7 +117,7 @@ end
 
 @testset "Displace translates a cycle and keeps its winding" begin
     for M in (64, 4)                            # nearest image only, and links with images
-        s = System(NoPotential(); N = 2, M, β = 1.0, L = 2.0, dim = 3, seed = 2)
+        s = System(NoPotential(); N = 2, M, β = 1.0, cell = Box(Periodic(2.0); dim = 3), seed = 2)
         window = max(2, M ÷ 2)
         reached = Set{Float64}()
         for _ in 1:200
@@ -132,10 +132,10 @@ end
 end
 
 @testset "WindingNumber is validated and counts only windings up to wmax" begin
-    s = System(NoPotential(); N = 1, M = 64, β = 2.0, L = 1.5, dim = 1, seed = 4)
+    s = System(NoPotential(); N = 1, M = 64, β = 2.0, cell = Box(Periodic(1.5); dim = 1), seed = 4)
     @test_throws ArgumentError WindingNumber(s; wmax = -1)
     @test_throws ArgumentError distribution(WindingNumber(s))
-    @test_throws ArgumentError measure!(System(NoPotential(); N = 1, M = 8, β = 1.0, L = 4.0, seed = 4), (Reshape(4),), (WindingNumber(s),); steps = 10)
+    @test_throws ArgumentError measure!(System(NoPotential(); N = 1, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 4), (Reshape(4),), (WindingNumber(s),); steps = 10)
     all_windings, none = WindingNumber(s; wmax = 20), WindingNumber(s; wmax = 0)
     measure!(s, (Reshape(32),), (all_windings, none); steps = 50_000)
     # ⟨W²⟩ is near 2λβ/L² = 0.89 for a thermal wavelength above the box, so many samples wind
@@ -153,7 +153,7 @@ end
 # wmax: no weight is lost on the way. (A window of wmax + 8 lost about 1 % of P(-2) here.)
 # β = 200 is close to the largest β this box admits, 204.8, where ⟨W²⟩ = 2λβ/L² = 50.
 @testset "The winding distribution does not depend on the window it is reported on" begin
-    s = System(NoPotential(); N = 1, M = 200, β = 200.0, L = 2.0, dim = 1, seed = 11)
+    s = System(NoPotential(); N = 1, M = 200, β = 200.0, cell = Box(Periodic(2.0); dim = 1), seed = 11)
     moves = (Displace(0.5), Reshape(100))
     thermalise!(s, moves; steps = 2_000)
     narrow, wide = WindingNumber(s; wmax = 2), WindingNumber(s; wmax = 40)
@@ -164,12 +164,12 @@ end
     @test sum(P[abs.(windings) .> 10]) > 0.1    # beyond wmax + 8 for wmax = 2
     inner = P[abs.(windings) .<= 2]
     @test distribution(narrow).mean ≈ inner ./ sum(inner) rtol = 1.0e-12
-    @test_throws ArgumentError measure!(System(NoPotential(); N = 2, M = 200, β = 200.0, L = 2.0, dim = 1, seed = 11), moves, (narrow,); steps = 10)
+    @test_throws ArgumentError measure!(System(NoPotential(); N = 2, M = 200, β = 200.0, cell = Box(Periodic(2.0); dim = 1), seed = 11), moves, (narrow,); steps = 10)
 end
 
 @testset "WindingSuperfluidFraction is the scaled mean square winding and needs an unconfined system" begin
     for M in (64, 4)                            # nearest image only, and links with images
-        s = System(NoPotential(); N = 3, M, β = 1.0, L = 3.0, dim = 3, λ = 0.7, seed = 5)
+        s = System(NoPotential(); N = 3, M, β = 1.0, cell = Box(Periodic(3.0); dim = 3), λ = 0.7, seed = 5)
         window = max(2, M ÷ 2)
         w, f = WindingNumber(s), WindingSuperfluidFraction(s)
         measure!(s, (Displace(1.0), Reshape(window), Permute(window)), (w, f); steps = 50_000)
@@ -178,14 +178,14 @@ end
         @test estimate(f).mean ≈ scale * estimate(w).mean
         @test estimate(f).error ≈ scale * estimate(w).error
     end
-    f = WindingSuperfluidFraction(System(NoPotential(); N = 3, M = 16, β = 1.0, L = 3.0, dim = 3, seed = 5))
-    trap = System(HarmonicTrap(1.0); N = 3, M = 16, β = 1.0, L = 16.0, dim = 3, seed = 5, initial_extent = 2.0)
+    f = WindingSuperfluidFraction(System(NoPotential(); N = 3, M = 16, β = 1.0, cell = Box(Periodic(3.0); dim = 3), seed = 5))
+    trap = System(HarmonicTrap(1.0); N = 3, M = 16, β = 1.0, cell = Box(Periodic(16.0); dim = 3), seed = 5, initial_extent = 2.0)
     @test_throws ArgumentError WindingSuperfluidFraction(trap)
     @test_throws ArgumentError measure!(trap, (Reshape(12),), (f,); steps = 10)
-    flat = System(NoPotential(); N = 3, M = 16, β = 1.0, L = 3.0, seed = 5)
+    flat = System(NoPotential(); N = 3, M = 16, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 5)
     @test_throws ArgumentError measure!(flat, (Reshape(12),), (f,); steps = 10)
     @test_throws ArgumentError estimate(WindingSuperfluidFraction(flat))
-    lattice = System(OpticalLattice(2.0, lattice_angles(1); scale = 0.5); N = 2, M = 16, β = 1.0, L = 4.0, seed = 5)
+    lattice = System(OpticalLattice(2.0, lattice_angles(1); scale = 0.5); N = 2, M = 16, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 5)
     @test measure!(lattice, (Reshape(12),), (WindingSuperfluidFraction(lattice),); steps = 100) === nothing
 end
 
@@ -197,17 +197,17 @@ end
 # histograms read the shifted beads.
 @testset "The local winding superfluid fraction sums to the global one in each configuration" begin
     cases = (
-        (NoPotential(), (; N = 3, M = 64, β = 1.0, L = 2.0, dim = 2), 4),
-        (NoPotential(), (; N = 3, M = 4, β = 1.0, L = 2.0, dim = 2), 4),
-        (NoPotential(), (; N = 2, M = 4, β = 1.0, L = 2.0, dim = 1), 8),
-        (NoPotential(), (; N = 2, M = 8, β = 1.0, L = 2.0, dim = 3, λ = 0.7), 3),
-        (OpticalLattice(2.0, lattice_angles(1); scale = 0.5), (; N = 3, M = 8, β = 1.0, L = 4.0, action = TakahashiImada()), 4),
+        (NoPotential(), (; N = 3, M = 64, β = 1.0, cell = Box(Periodic(2.0); dim = 2)), 4),
+        (NoPotential(), (; N = 3, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 2)), 4),
+        (NoPotential(), (; N = 2, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 1)), 8),
+        (NoPotential(), (; N = 2, M = 8, β = 1.0, cell = Box(Periodic(2.0); dim = 3), λ = 0.7), 3),
+        (OpticalLattice(2.0, lattice_angles(1); scale = 0.5), (; N = 3, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), action = TakahashiImada()), 4),
     )
     for (V, parameters, nbins) in cases
         s = System(V; parameters..., seed = 7)
         window = max(2, nslices(s) ÷ 2)
         moves = (Displace(0.5), Reshape(window), Permute(window))
-        Δ, dim = parameters.L / nbins, get(parameters, :dim, 2)
+        Δ, dim = PathIntegralMonteCarlo.box_length(cell(s), 1) / nbins, ndims(cell(s))
         wound = 0
         for _ in 1:30
             thermalise!(s, moves; steps = 200)
@@ -224,7 +224,7 @@ end
 end
 
 @testset "WindingSuperfluidFraction: one bin is the global fraction; the grid is that of Density" begin
-    s = System(NoPotential(); N = 3, M = 4, β = 1.0, L = 2.0, dim = 2, seed = 8)
+    s = System(NoPotential(); N = 3, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 2), seed = 8)
     one, grid, density = WindingSuperfluidFraction(s, Cells(1)), WindingSuperfluidFraction(s, Cells(5)), Density(s; nbins = 5)
     @test_throws ArgumentError distribution(one)
     measure!(s, (Displace(0.5), Reshape(3), Permute(2)), (one, grid, density); steps = 20_000)
@@ -235,15 +235,15 @@ end
     @test distribution(grid).axis == distribution(density).axis
     @test length(distribution(grid).mean) == 25
     @test_throws ArgumentError WindingSuperfluidFraction(s, Cells(0))
-    @test_throws ArgumentError measure!(System(NoPotential(); N = 3, M = 4, β = 1.0, L = 3.0, dim = 2, seed = 8), (Reshape(3),), (grid,); steps = 10)
-    @test_throws ArgumentError measure!(System(NoPotential(); N = 3, M = 4, β = 1.0, L = 2.0, dim = 3, seed = 8), (Reshape(3),), (grid,); steps = 10)
+    @test_throws ArgumentError measure!(System(NoPotential(); N = 3, M = 4, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 8), (Reshape(3),), (grid,); steps = 10)
+    @test_throws ArgumentError measure!(System(NoPotential(); N = 3, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 3), seed = 8), (Reshape(3),), (grid,); steps = 10)
 end
 
 # The global form accumulates no profile and has no `distribution`; the two forms take the
 # same global samples, bit for bit, from the same configurations.
 @testset "WindingSuperfluidFraction without Cells is the global fraction alone" begin
     for M in (64, 4)                            # nearest image only, and links with images
-        s = System(NoPotential(); N = 3, M, β = 1.0, L = 2.0, dim = 2, seed = 9)
+        s = System(NoPotential(); N = 3, M, β = 1.0, cell = Box(Periodic(2.0); dim = 2), seed = 9)
         plain, profiled = WindingSuperfluidFraction(s), WindingSuperfluidFraction(s, Cells(4))
         @test !hasmethod(distribution, Tuple{typeof(plain)})
         @test_throws MethodError distribution(plain)

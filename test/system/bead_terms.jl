@@ -28,7 +28,7 @@ pair_action_derivative(U::Union{BeadQuartic, RangedBeadQuartic}, rr, rr′, dd, 
 interaction_range(::RangedBeadQuartic) = 2.0
 
 function run_chain(U, ensemble, moves)
-    s = System(HarmonicTrap(1.0), U; N = 4, M = 12, β = 2.0, L = 16.0, ensemble, seed = 7, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 12, β = 2.0, cell = Box(Periodic(16.0); dim = 2), ensemble, seed = 7, initial_extent = 2.0)
     mv = moves(s)
     thermalise!(s, mv; steps = 3_000)
     energy = ThermodynamicEnergy(s)
@@ -44,7 +44,7 @@ end
 end
 
 @testset "bead terms need an infinite range" begin
-    @test_throws ArgumentError System(HarmonicTrap(1.0), RangedBeadQuartic(0.05); N = 2, M = 8, β = 2.0, L = 16.0, dim = 2)
+    @test_throws ArgumentError System(HarmonicTrap(1.0), RangedBeadQuartic(0.05); N = 2, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2))
 end
 
 # U(r) = κ r²/2 as a pair potential: the primitive interaction of it is the harmonic one.
@@ -84,7 +84,7 @@ pair_action_derivative(U::PlainAziz, rr, rr′, dd, τ, λ) = -(plain_aziz(U, rr
             ("worm moves", GrandCanonical(0.0; capacity = 8), s -> worm_moves(s)),
         )
         function chain(U)
-            s = System(NoPotential(), U; N = 4, M = 12, β = 0.5, L = 7.2, dim = 3, λ = 6.0596, ensemble, seed = 7)
+            s = System(NoPotential(), U; N = 4, M = 12, β = 0.5, cell = Box(Periodic(7.2); dim = 3), λ = 6.0596, ensemble, seed = 7)
             mv = moves(s)
             thermalise!(s, mv; steps = 3_000)
             energy = ThermodynamicEnergy(s)

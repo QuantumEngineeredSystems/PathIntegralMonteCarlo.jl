@@ -13,7 +13,7 @@ import PathIntegralMonteCarlo: prepare_interaction, pair_event_distance,
 
 function check_ewald_horizon(U, L; N = 2, M = 4, β = 1.0, λ = 0.5, smax = 0.45 * L, nkeys = 24, seed = 1)
     Up = prepare_interaction(U, 3, β / M, λ, L)
-    s = System(NoPotential(), Up; N, M, β, L, λ, dim = 3, seed, cache_pairs = false, initial_extent = 1.0)
+    s = System(NoPotential(), Up; N, M, β, cell = Box(Periodic(L); dim = 3), λ, seed, cache_pairs = false, initial_extent = 1.0)
     rng = Xoshiro(seed + 7)
     found = same = 0
     for p in 1:N, q in 1:N, α in 1:3, dir in (-1.0, 1.0)
@@ -107,7 +107,7 @@ end
         )
         L_ew = 6.0
         U_rec = prepare_interaction(U_spec, 3, 0.25, 0.5, L_ew)
-        s = System(NoPotential(), U_rec; dim = 3, N = 2, M = 4, β = 1.0, L = L_ew, seed = 41, cache_pairs = false)
+        s = System(NoPotential(), U_rec; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L_ew); dim = 3), seed = 41, cache_pairs = false)
         smax_ew = 0.42 * L_ew
         svals = smax_ew .* [0.15, 0.35, 0.55, 0.75, 1.0]
         energy = vec_energy(U_rec, 0.25)
@@ -148,7 +148,7 @@ end
     # EwaldDipolar real-space hard-core collision + sharp-bound real-space survival
     let L_ew = 8.0, rcore = 0.4, τ = 0.25
         U_dip = prepare_interaction(EwaldDipolarInteraction(1.5; axis = (1.0, 0.0, 0.0), rcore, α = 0.45, tol = 1.0e-2), 3, τ, 0.5, L_ew)
-        s = System(NoPotential(), U_dip; dim = 3, N = 2, M = 4, β = 1.0, L = L_ew, seed = 61, cache_pairs = false)
+        s = System(NoPotential(), U_dip; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L_ew); dim = 3), seed = 61, cache_pairs = false)
         rng = Xoshiro(62)
 
         # (a) Head-to-tail attractive approach: smooth real-space rate is 0, so every draw stops at sc = prevfloat(0.85 - rcore).
@@ -163,7 +163,7 @@ end
         end
         # Oblique approach with tiny D: every draw hits the exact hard-core distance prevfloat(0.6 - sqrt(rcore^2 - 0.2^2)).
         U_tiny = prepare_interaction(EwaldDipolarInteraction(1.0e-6; axis = (1.0, 0.0, 0.0), rcore, α = 0.45, tol = 1.0e-2), 3, τ, 0.5, L_ew)
-        s_tiny = System(NoPotential(), U_tiny; dim = 3, N = 2, M = 4, β = 1.0, L = L_ew, seed = 63, cache_pairs = false)
+        s_tiny = System(NoPotential(), U_tiny; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L_ew); dim = 3), seed = 63, cache_pairs = false)
         X_obl = zeros(3, 4, 2)
         X_obl[1, :, 1] .= -0.6
         X_obl[2, :, 1] .= 0.2
@@ -193,7 +193,7 @@ end
 
         # (c) Tilted-axis real-space receding ray (axis = (1, 1, 1), rperp ≈ 0.5)
         U_tilt = prepare_interaction(EwaldDipolarInteraction(2.0; axis = (1.0, 1.0, 1.0), rcore = 0.25, α = 0.45, tol = 1.0e-2), 3, τ, 0.5, L_ew)
-        s_tilt = System(NoPotential(), U_tilt; dim = 3, N = 2, M = 4, β = 1.0, L = L_ew, seed = 65, cache_pairs = false)
+        s_tilt = System(NoPotential(), U_tilt; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L_ew); dim = 3), seed = 65, cache_pairs = false)
         X_tilt = zeros(3, 4, 2)
         X_tilt[1, :, 1] .= 0.55
         X_tilt[2, :, 1] .= 0.35
@@ -243,19 +243,19 @@ end
     # 1. EwaldCoulombInteraction (bulk & trapped) vs Displace
     U_coulomb = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.25, 0.5, 6.0)
     compare_with_displace(
-        seed -> System(NoPotential(), U_coulomb; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = seed + 830),
+        seed -> System(NoPotential(), U_coulomb; N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = seed + 830),
         2.5
     )
     U_coulomb_trap = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.25, 0.5, 10.0)
     compare_with_displace(
-        seed -> System(HarmonicTrap(1.0), U_coulomb_trap; dim = 3, N = 2, M = 4, β = 1.0, L = 10.0, seed = seed + 840, initial_extent = 1.5),
+        seed -> System(HarmonicTrap(1.0), U_coulomb_trap; N = 2, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 3), seed = seed + 840, initial_extent = 1.5),
         2.5
     )
 
     # 2. EwaldDipolarInteraction (rcore > 0, tilted axis) vs Displace
     U_dip = prepare_interaction(EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), rcore = 0.35, tol = 1.0e-3), 3, 0.25, 0.5, 6.0)
     compare_with_displace(
-        seed -> System(NoPotential(), U_dip; dim = 3, N = 2, M = 4, β = 1.0, L = 6.0, seed = seed + 850),
+        seed -> System(NoPotential(), U_dip; N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = seed + 850),
         2.0; steps = 5_000, therm = 1_000,
     )
 
@@ -265,7 +265,7 @@ end
         3, 0.25, 0.5, 8.0,
     )
     compare_with_displace(
-        seed -> System(HarmonicTrap(1.0), U_sum; dim = 3, N = 2, M = 4, β = 1.0, L = 8.0, seed = seed + 870, initial_extent = 1.2),
+        seed -> System(HarmonicTrap(1.0), U_sum; N = 2, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 3), seed = seed + 870, initial_extent = 1.2),
         2.0
     )
 end

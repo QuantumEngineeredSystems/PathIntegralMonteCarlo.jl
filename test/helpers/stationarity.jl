@@ -16,11 +16,11 @@ end
 const β, M = 1.0, 10
 
 trap(N; interaction = NoInteraction(), seed) =
-    System(HarmonicTrap(1.0), interaction; N, M, β, L = 200.0, dim = 2, λ = 0.5, seed, initial_extent = 2.0)
+    System(HarmonicTrap(1.0), interaction; N, M, β, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed, initial_extent = 2.0)
 
 # The G-sector fraction needs a system on which Close is bounded (docs/derivations.md §12.5):
 # the unit trap on a torus of side 3 at β = 3, M = 6, not the unbounded trap of the energies.
-ring_trap(seed) = System(HarmonicTrap(1.0); N = 1, M = 6, β = 3.0, L = 3.0, dim = 2, λ = 0.5, seed)
+ring_trap(seed) = System(HarmonicTrap(1.0); N = 1, M = 6, β = 3.0, cell = Box(Periodic(3.0); dim = 2), λ = 0.5, seed)
 
 # One particle with worm moves built by `moves(mbar)` with the sector weight 0.3: the exact
 # Z-sector energy in the unbounded trap with the largest gap `mbar`, and the exact probability
@@ -54,7 +54,7 @@ function shifted_case(k, shift, seed; L)
     closed, open, _ = coordinate_chains(x -> 0.5 * k * x^2 - shift, τ, L, 0.5, M)
     exact = sector_probability(c -> closed[c * M], ℓ -> open[ℓ], 1; sector_weight = 1.0, mbar = M - 1, λ = 0.5, τ, d = 1, M)
     moves() = (OpenClose(M - 1), AdvanceRecede(M; weight = 4), Reshape(2))
-    build(r) = System(ShiftedTrap(k, shift); N = 1, M, β, L, dim = 1, λ = 0.5, seed = 100 * seed + r, initial_extent = 0.5)
+    build(r) = System(ShiftedTrap(k, shift); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed = 100 * seed + r, initial_extent = 0.5)
     return @test agrees(g_fraction(build, moves; replicas = 16, samples = 200_000), exact)
 end
 
@@ -85,7 +85,7 @@ cases = Dict{Type, Function}(
         # member to the next. Few beads make that link a third of the pair term: dropping it
         # for cycles of two shifts ⟨r²⟩ by about 8 standard errors
         κ3, β3, M3 = 1.0, 2.0, 3
-        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ3); N = 3, M = M3, β = β3, L = 200.0, dim = 2, λ = 0.5, seed = 37, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(κ3); N = 3, M = M3, β = β3, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed = 37, initial_extent = 2.0)
         E, G, C = dominated_run(s, (Displace(1.0; weight = 9), Permute(2), Reshape(2)), (ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s)))
         E3, r2, exchanged = pair_bosons(β3, M3, 2, 3; κ = κ3)
         @test agrees(estimate(E), E3)
@@ -142,7 +142,7 @@ cases = Dict{Type, Function}(
         @test agrees(estimate(Ev), exact_energy_2(β, M, 2; κ, bosons = false))
         @test agrees(estimate(G), exact_pair_r2(β, M, 2; κ, bosons = false))
         κ3, β3, M3 = 1.0, 2.0, 3
-        s3 = System(HarmonicTrap(1.0), HarmonicInteraction(κ3); N = 3, M = M3, β = β3, L = 200.0, dim = 2, λ = 0.5, seed = 52, initial_extent = 2.0)
+        s3 = System(HarmonicTrap(1.0), HarmonicInteraction(κ3); N = 3, M = M3, β = β3, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed = 52, initial_extent = 2.0)
         E3o, G3o, C3o = dominated_run(s3, (MultiTryDisplace(1.0; trials = 4, weight = 9), Permute(2), Reshape(2)), (ThermodynamicEnergy(s3), PairDistance(s3), PermutationCycles(s3)))
         E3, r2, exchanged = pair_bosons(β3, M3, 2, 3; κ = κ3)
         @test agrees(estimate(E3o), E3)
@@ -160,7 +160,7 @@ cases = Dict{Type, Function}(
         p_ex = 1 / (1 + exp(a - b))
         E_exact = d / (2β) + (1 - p_ex) * d * mode_energy(periodic(M), τ, ω, M) + p_ex * d * mode_energy(antiperiodic(M), τ, ω, M)
         r2_exact = (1 - p_ex) * d * mode_x2(periodic(M), τ, ω, M, 0.5) + p_ex * d * mode_x2(antiperiodic(M), τ, ω, M, 0.5)
-        s = System(NoPotential(), HarmonicInteraction(κ); N = 2, M, β, L = 200.0, dim = d, λ = 0.5, seed = 53, initial_extent = 2.0)
+        s = System(NoPotential(), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(200.0); dim = d), λ = 0.5, seed = 53, initial_extent = 2.0)
         E, G, C = dominated_run(s, (EventChainDisplace(2.0; weight = 9), Permute(5), Reshape(5)), (ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s)))
         @test agrees(estimate(E), E_exact)
         @test agrees(estimate(G), r2_exact)
@@ -169,7 +169,7 @@ cases = Dict{Type, Function}(
     Wind => function ()
         # Three ideal bosons on a 1D periodic ring with Wind dominating the chain: both energy
         # and ⟨W²⟩ match exact finite-M boson ring values (docs/derivations.md §39.1).
-        s = System(NoPotential(); N = 3, M = 8, β = 2.0, L = 3.0, dim = 1, λ = 0.5, seed = 56)
+        s = System(NoPotential(); N = 3, M = 8, β = 2.0, cell = Box(Periodic(3.0); dim = 1), λ = 0.5, seed = 56)
         moves = (Displace(0.6; weight = 1.0), Reshape(3; weight = 2.0), Permute(3; weight = 1.0), Wind(; weight = 12.0))
         E, W = dominated_run(s, moves, (ThermodynamicEnergy(s), WindingNumber(s; wmax = 4)); steps = 120_000)
         E_exact, _ = free_bosons(2.0, 3.0, 0.5, 1, 3)

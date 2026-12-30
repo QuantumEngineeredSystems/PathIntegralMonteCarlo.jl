@@ -19,15 +19,15 @@ link(x, x′) = (x^2, x′^2, (x - x′)^2)
     # the hard core is HardRodInteraction(0) (test/system/hard_rods.jl)
     @test_throws ArgumentError LiebLinigerInteraction(Inf)
     @test_throws ArgumentError prepare_interaction(LiebLinigerInteraction(1.0), 2, τ, λ)
-    @test_throws ArgumentError System(NoPotential(), LiebLinigerInteraction(1.0); N = 2, M = 10, β = 1.0, L = 4.0)
+    @test_throws ArgumentError System(NoPotential(), LiebLinigerInteraction(1.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(4.0); dim = 2))
     U = LiebLinigerInteraction(2.0)
     @test prepare_interaction(U, 1, τ, λ) === U
     @test interaction_range(U) == Inf
     @test is_exact_propagator(U)
     # a box below 8√σ is refused: at σ = 2λτ = 0.25, L = 4 is the smallest accepted
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 2.0, λ, dim = 1)
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 3.99, λ, dim = 1)
-    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 4.0, λ, dim = 1, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 1), λ)
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(3.99); dim = 1), λ)
+    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 1), λ, seed = 1) isa System
 end
 
 # Links at |x|, |x′| ≤ 1.5√σ, where the free propagator is not small, on both sides of contact.

@@ -39,6 +39,9 @@ const PREPARED_TYPES = ("ContactPropagator", "InverseSquarePropagator", "PairPot
 
 # The exported types that are no axis, with the reason.
 const NOT_AXIS = (
+    ("Box", "the simulation cell of a System"),
+    ("Periodic", "periodic per-axis boundary condition of a Box"),
+    ("Open", "open per-axis boundary condition of a Box"),
     ("System", "the object that every cell builds"),
     ("SystemFacts", "the validated description of a System, which the boundary product reads"),
     ("Plan", "the move protocol of the moves"),
@@ -137,7 +140,7 @@ const ENUM_USES = (
     @test observed == built
 
     # an exported type is a member of an axis, a product, an observable, the run level, an abstract root, or in NOT_AXIS
-    roots = Set(["AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractExecutor", "AbstractPairPotential", "AbstractMomenta"])
+    roots = Set(["AbstractBoundary", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractExecutor", "AbstractPairPotential", "AbstractMomenta"])
     run_level = Set(["Replicas", "Tempering", "TemperingBatch"])
     covered = reduce(
         union,
@@ -180,14 +183,20 @@ function constructor_outcome(f)
     end
 end
 const INVALID_KEYWORDS = (
-    N = (-1, 0), β = (0.0, -1.0, Inf, NaN), L = (0.0, -2.0, Inf, 1.0e-3), M = (-3, 1, 2), τ = (0.25, 0.3),
-    dim = (0, -1), λ = (0.0, -0.5, Inf), initial_extent = (0.0, -1.0, 100.0), cell_slots = (-1,),
+    N = (-1, 0), β = (0.0, -1.0, Inf, NaN),
+    cell = (
+        Box(Periodic(1.0e-3); dim = 2), Box(Periodic(12.0), Periodic(8.0)),
+        Box(Open(); dim = 2), Box(Periodic(12.0), Open()),
+        Box(Periodic(12.0); dim = 1), Box(Periodic(12.0); dim = 3),
+    ),
+    M = (-3, 1, 2), τ = (0.25, 0.3),
+    λ = (0.0, -0.5, Inf), initial_extent = (0.0, -1.0, 100.0), cell_slots = (-1,),
     seed = (Int128(2)^126, big(2)^130),
 )
 @testset "the facts and the constructor refuse the same keywords" begin
     bases = (
-        (HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.4, ngrid = 24), (N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, λ = 0.5)),
-        (NoPotential(), HardRodInteraction(0.3), (N = 2, M = 8, β = 1.0, L = 6.0, dim = 1, λ = 0.5, ensemble = GrandCanonical(1.0; capacity = 6))),
+        (HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.4, ngrid = 24), (N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), λ = 0.5)),
+        (NoPotential(), HardRodInteraction(0.3), (N = 2, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 1), λ = 0.5, ensemble = GrandCanonical(1.0; capacity = 6))),
     )
     differ = []
     cells = 0

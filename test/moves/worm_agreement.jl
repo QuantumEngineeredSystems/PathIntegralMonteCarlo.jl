@@ -13,7 +13,7 @@ include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
             ("worm", (Displace(1.0), Reshape(4), OpenClose(7; sector_weight = 0.2), AdvanceRecede(3), Swap(4; weight = 4)), 52),
         )
     β, M, κ = 1.5, 8, 2.0
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β, L = 40.0, seed = seed + 10(N - 3))
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M, β, cell = Box(Periodic(40.0); dim = 2), seed = seed + 10(N - 3))
     E, G, C = sample!(
         s, moves, (ThermodynamicEnergy(s), PairDistance(s), PermutationCycles(s));
         thermalisation = 50_000, steps = 1_500_000,

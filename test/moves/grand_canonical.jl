@@ -5,7 +5,7 @@
 using PathIntegralMonteCarlo, Test
 
 gc_system(N, capacity; μ = 0.0, kwargs...) =
-    System(HarmonicTrap(1.0); N, M = 8, β = 1.0, L = 10.0, dim = 1, seed = 1, ensemble = GrandCanonical(μ; capacity), kwargs...)
+    System(HarmonicTrap(1.0); N, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 1), seed = 1, ensemble = GrandCanonical(μ; capacity), kwargs...)
 
 @testset "Grand-canonical construction" begin
     @test_throws ArgumentError GrandCanonical(Inf; capacity = 4)
@@ -13,8 +13,8 @@ gc_system(N, capacity; μ = 0.0, kwargs...) =
     @test_throws ArgumentError GrandCanonical(0.0; capacity = 0)
     @test_throws ArgumentError gc_system(5, 4)
     @test_throws ArgumentError gc_system(-1, 4)
-    @test_throws ArgumentError System(HarmonicTrap(1.0); N = 0, M = 8, β = 1.0, L = 10.0)
-    @test_throws ArgumentError System(HarmonicTrap(1.0); N = 0, M = 8, β = 1.0, L = 10.0, ensemble = Canonical())
+    @test_throws ArgumentError System(HarmonicTrap(1.0); N = 0, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 2))
+    @test_throws ArgumentError System(HarmonicTrap(1.0); N = 0, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 2), ensemble = Canonical())
     s = gc_system(0, 4)
     @test nparticles(s) == 0
     @test size(positions(s)) == (1, 8, 0)
@@ -37,7 +37,7 @@ end
 
 @testset "Observables and the particle number" begin
     s = gc_system(2, 4)
-    canonical = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 10.0, dim = 1, seed = 1)
+    canonical = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 1), seed = 1)
     @test_throws ArgumentError Compressibility(canonical)
     @test_throws ArgumentError measure!(s, worm_moves(s), (ParticleNumber(canonical),); steps = 10)
     # in the canonical ensemble N is fixed: no error, and all the weight on N
@@ -62,7 +62,7 @@ contact = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
     visited = falses(capacity + 1)
     for μ in (6.0, -3.0, 1.0)
         s = System(
-            HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, L = 10.0, dim = 2, action = A, seed = 3,
+            HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 2), action = A, seed = 3,
             ensemble = GrandCanonical(μ; capacity),
         )
         moves = worm_moves(s)
@@ -92,7 +92,7 @@ end
         (NoInteraction(), TakahashiImada()), (contact, TakahashiImada()), (HarmonicInteraction(1.0), TakahashiImada()),
     )
 
-    s = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, L = 10.0, dim = 2, action = A, seed = 4, ensemble = GrandCanonical(2.0; capacity = 6))
+    s = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 2), action = A, seed = 4, ensemble = GrandCanonical(2.0; capacity = 6))
     moves = (OpenClose(4; weight = 2), AdvanceRecede(2; weight = 6), Swap(3), Reshape(3), Displace(1.0))
     thermalise!(s, moves; steps = 2_000)
     seen = Set{Int}()

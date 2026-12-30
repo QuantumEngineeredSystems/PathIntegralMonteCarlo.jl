@@ -11,9 +11,9 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 
     # Dense Harmonic (cache_pairs = false/true, trials = 4 and 8, W = 4 and 8)
     for (cache_pairs, trials, kaW_ex) in ((false, 4, ka4_ex), (false, 8, ka4_ex), (false, 8, ka8_ex), (true, 4, ka4_ex))
-        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 6, M = 8, β = 1.0, L = 16.0, seed = 108, initial_extent = 2.0, cache_pairs)
-        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 6, M = 8, β = 1.0, L = 16.0, seed = 108, initial_extent = 2.0, cache_pairs)
-        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 6, M = 8, β = 1.0, L = 16.0, seed = 108, initial_extent = 2.0, cache_pairs)
+        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 6, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 108, initial_extent = 2.0, cache_pairs)
+        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 6, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 108, initial_extent = 2.0, cache_pairs)
+        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 6, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 108, initial_extent = 2.0, cache_pairs)
         m_dense() = (MultiTryDisplace(1.0; trials), Reshape(4), Permute(4))
         r_h = Replicas(s_h, m_dense(); count = 4, executor = host_ex)
         r_1 = Replicas(s_1, m_dense(); count = 4, executor = ka1_ex)

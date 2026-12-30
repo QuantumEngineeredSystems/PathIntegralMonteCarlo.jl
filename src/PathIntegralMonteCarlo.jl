@@ -22,6 +22,7 @@ using QuadGK: quadgk
 using Random: Random, AbstractRNG, RandomDevice, Xoshiro
 using SpecialFunctions: besselj0, besselj1, bessely0, bessely1
 
+export Box, Periodic, Open, cell
 export System, nparticles, nslices, positions, permutation, timestep, rng_seed, Sector, sector
 export worm_head, worm_tail, worm_gap
 export NoPotential, HarmonicTrap, OpticalLattice, lattice_angles, StandingWaves
@@ -45,6 +46,7 @@ export next_allocation
 export anneal!, AnnealingResult
 
 # Extension interface for user potentials, interactions and observables, and building blocks.
+public AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume
 public AbstractPotential, AbstractInteraction, AbstractAction, AbstractEnsemble, AbstractMove, AbstractMomenta, BinningAccumulator, RatioAccumulator
 public HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jackknife
 public sum_pair_squared_distances!

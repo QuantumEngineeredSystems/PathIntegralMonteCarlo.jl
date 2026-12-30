@@ -180,7 +180,7 @@ end
 @testset "A dense degenerate hard-sphere gas starts, N = $N, na³ = 0.1, β = $β" for (N, β, M) in ((64, 1.0, 10), (128, 4.0, 40))
     a = 0.5
     U = PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(HardCorePotential(a); rmax = 1.5, ngrid = 24, nangle = 12, nsquare = 6), 3, τ, λ)
-    s = System(NoPotential(), U; N, M, β, L = (N * a^3 / 0.1)^(1 / 3), λ, dim = 3, seed = 1)
+    s = System(NoPotential(), U; N, M, β, cell = Box(Periodic((N * a^3 / 0.1)^(1 / 3)); dim = 3), λ, seed = 1)
     @test PathIntegralMonteCarlo.check_invariants(s)
     thermalise!(s, canonical_moves(s); steps = 200)
     @test PathIntegralMonteCarlo.check_invariants(s)
@@ -189,7 +189,7 @@ end
 @testset "A start of zero weight throws" begin
     # eight spheres of diameter 2 do not fit in an extent of half a diameter
     big = PairPotentialInteraction(HardCorePotential(2.0); rmax = 3.0, ngrid = 12, nangle = 8, nsquare = 4)
-    @test_throws ArgumentError System(NoPotential(), big; N = 8, M = 8, β = 1.0, L = 16.0, λ, dim = 3, seed = 1, initial_extent = 0.5)
+    @test_throws ArgumentError System(NoPotential(), big; N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 3), λ, seed = 1, initial_extent = 0.5)
 end
 
 # A physical check that does not compare with the package's own action: two hard spheres
@@ -239,22 +239,22 @@ end
     @test_throws ArgumentError PathIntegralMonteCarlo.prepare_interaction(spec, 2, -τ, λ)
     @test_throws ArgumentError PathIntegralMonteCarlo.prepare_interaction(PairPotentialInteraction(GaussianPairPotential(NaN, 0.5); rmax = 2.0, ngrid = 20), 1, τ, λ)
     # the range must lie below half the box, and the box must hold a pair propagator
-    @test_throws ArgumentError System(NoPotential(), spec; N = 2, M = 10, β = 1.0, L = 3.9, dim = 1, λ)
-    @test_throws ArgumentError System(NoPotential(), PairPotentialInteraction(V; rmax = 0.5, ngrid = 20); N = 2, M = 3, β = 3.0, L = 7.9, dim = 1, λ)
+    @test_throws ArgumentError System(NoPotential(), spec; N = 2, M = 10, β = 1.0, cell = Box(Periodic(3.9); dim = 1), λ)
+    @test_throws ArgumentError System(NoPotential(), PairPotentialInteraction(V; rmax = 0.5, ngrid = 20); N = 2, M = 3, β = 3.0, cell = Box(Periodic(7.9); dim = 1), λ)
     # On the line a core forbids crossing, so its pairs are not pruned, but the potential
     # still ends at rmax below L/2, and the core takes 2a from the free length of a pair, which
     # must reach 8√σ = 2.53 at τ = 0.1: the first box fails only the range (L - 2a = 3.3), the
     # second only the free length (L - 2a = 2.0, rmax < L/2), the third neither.
     core(a, rmax) = PairPotentialInteraction(HardCorePotential(a); rmax, ngrid = 20)
-    @test_throws ArgumentError System(NoPotential(), core(0.3, 2.0); N = 2, M = 10, β = 1.0, L = 3.9, dim = 1, λ, seed = 1)
-    @test_throws ArgumentError System(NoPotential(), core(0.5, 1.0); N = 2, M = 10, β = 1.0, L = 3.0, dim = 1, λ, seed = 1)
-    @test System(NoPotential(), core(0.5, 1.0); N = 2, M = 10, β = 1.0, L = 3.6, dim = 1, λ, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), core(0.3, 2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(3.9); dim = 1), λ, seed = 1)
+    @test_throws ArgumentError System(NoPotential(), core(0.5, 1.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(3.0); dim = 1), λ, seed = 1)
+    @test System(NoPotential(), core(0.5, 1.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(3.6); dim = 1), λ, seed = 1) isa System
     # eight cores of radius 0.5 do not fit in order at the spacing 0.45 of the default extent,
     # and the error names the length the core takes, as for rods
-    crowded = @test_throws ArgumentError System(NoPotential(), core(0.5, 1.0); N = 8, M = 10, β = 1.0, L = 3.6, dim = 1, λ, seed = 1)
+    crowded = @test_throws ArgumentError System(NoPotential(), core(0.5, 1.0); N = 8, M = 10, β = 1.0, cell = Box(Periodic(3.6); dim = 1), λ, seed = 1)
     @test occursin("rods of length 0.5", sprint(showerror, crowded.value))
     # in three dimensions the bound is on L alone: L - 2a = 1.6 is below 8√σ, and L just
     # above it is accepted
-    @test_throws ArgumentError System(NoPotential(), core(0.5, 1.2); N = 2, M = 10, β = 1.0, L = 2.5, dim = 3, λ, seed = 1)
-    @test System(NoPotential(), core(0.5, 1.2); N = 2, M = 10, β = 1.0, L = 2.6, dim = 3, λ, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), core(0.5, 1.2); N = 2, M = 10, β = 1.0, cell = Box(Periodic(2.5); dim = 3), λ, seed = 1)
+    @test System(NoPotential(), core(0.5, 1.2); N = 2, M = 10, β = 1.0, cell = Box(Periodic(2.6); dim = 3), λ, seed = 1) isa System
 end

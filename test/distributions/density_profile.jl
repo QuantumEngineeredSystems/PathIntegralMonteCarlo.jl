@@ -35,7 +35,7 @@ end
     edges = -2.5:0.5:2.5        # ten bins; the tails stay out, so no bin is fixed by the others
     exact = trapped_boson_bin_probabilities(edges, β, M, 2, N)
     samples = map(1:40) do r
-        s = System(HarmonicTrap(1.0); N, M, β, L = 16.0, dim = 2, λ = 0.5, seed = 1000 + r, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed = 1000 + r, initial_extent = 2.0)
         moves = default_moves(s)
         d = Density(s; nbins = 64)
         thermalise!(s, moves; steps = 20_000)

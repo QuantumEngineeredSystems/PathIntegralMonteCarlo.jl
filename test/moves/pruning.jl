@@ -18,10 +18,10 @@ worm_moves() = (Displace(1.0), Reshape(6), OpenClose(8), AdvanceRecede(4), Swap(
 # A short contact range in a trap (most pairs in range), and in a homogeneous box of 24
 # bosons, where a move lists a few of them as near. The grand-canonical chain inserts and
 # removes worldlines next to listed and unlisted particles.
-trap(U; seed) = System(HarmonicTrap(1.0), U; N = 8, M = 16, β = 2.0, L = 12.0, λ = 0.5, seed, initial_extent = 3.0)
-box(U; seed) = System(NoPotential(), U; N = 24, M = 16, β = 2.0, L = 10.0, λ = 0.5, seed)
+trap(U; seed) = System(HarmonicTrap(1.0), U; N = 8, M = 16, β = 2.0, cell = Box(Periodic(12.0); dim = 2), λ = 0.5, seed, initial_extent = 3.0)
+box(U; seed) = System(NoPotential(), U; N = 24, M = 16, β = 2.0, cell = Box(Periodic(10.0); dim = 2), λ = 0.5, seed)
 grand_canonical(U; seed) = System(
-    NoPotential(), U; N = 12, M = 16, β = 2.0, L = 8.0, λ = 0.5, seed, ensemble = GrandCanonical(0.5; capacity = 40),
+    NoPotential(), U; N = 12, M = 16, β = 2.0, cell = Box(Periodic(8.0); dim = 2), λ = 0.5, seed, ensemble = GrandCanonical(0.5; capacity = 40),
 )
 
 # The chain after `steps` steps, with a check of the cached pair actions, the zeros of
@@ -116,7 +116,7 @@ end
     exact_N = sum(n * exact[n + 1] for n in 0:2)
 
     s = System(
-        HarmonicTrap(k), U; N = 1, M, β, L, λ, seed = 63,
+        HarmonicTrap(k), U; N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, seed = 63,
         ensemble = GrandCanonical(μ; capacity = 2),
     )
     moves = (
@@ -138,7 +138,7 @@ end
 # next to particles out of range of both worldlines.
 @testset "Skipping out-of-range pairs within a shifted cycle leaves the chain bit-identical" begin
     seed = 11
-    dense(U; seed) = System(NoPotential(), U; N = 24, M = 16, β = 2.0, L = 7.0, λ = 0.5, seed)
+    dense(U; seed) = System(NoPotential(), U; N = 24, M = 16, β = 2.0, cell = Box(Periodic(7.0); dim = 2), λ = 0.5, seed)
     function cycles_chain(U)
         s = dense(U; seed)
         moves = (Displace(1.0; weight = 4), Reshape(6), Permute(6))

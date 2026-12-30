@@ -13,7 +13,7 @@ include(joinpath(@__DIR__, "..", "helpers", "cosine_lattice.jl"))
 
 @testset "One-body density matrix of $N free bosons on a ring" for (N, base, steps) in ((1, 28_000, 200_000), (3, 29_000, 400_000))
     β, M, L, λ, nbins = 1.0, 4, 2.5, 0.5, 10
-    build(seed) = System(NoPotential(); N, M, β, L, λ, dim = 1, seed)
+    build(seed) = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nbins, steps)
     exact = free_ring_density_matrix(β, M, L, λ, N; nbins, rmax = L / 2)
@@ -24,7 +24,7 @@ end
 # of the minimum-image cell beyond L/2 are left out of every bin.
 @testset "One-body density matrix of $N free bosons on a torus in two dimensions" for (N, base, steps) in ((1, 32_000, 200_000), (3, 33_000, 400_000))
     β, M, L, λ, nbins = 1.0, 4, 2.5, 0.5, 10
-    build(seed) = System(NoPotential(); N, M, β, L, λ, dim = 2, seed)
+    build(seed) = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nbins, steps)
     exact = free_torus_density_matrix(β, M, L, λ, N; nbins, rmax = L / 2)
@@ -35,7 +35,7 @@ end
 # the transfer matrix of the open chain, whose ends feel the well.
 @testset "One-body density matrix of $N bosons in a periodic well" for (N, base, steps) in ((1, 36_000, 200_000), (3, 37_000, 400_000))
     β, M, L, λ, depth, nbins = 1.0, 4, 2.5, 0.5, 2.0, 10
-    build(seed) = System(CosineLattice(depth, L); N, M, β, L, λ, dim = 1, seed)
+    build(seed) = System(CosineLattice(depth, L); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nbins, steps)
     exact = chain_density_matrix(y -> -depth * cospi(y / L)^2, β, M, L, λ, N; nbins)
@@ -50,7 +50,7 @@ end
 # deviation over the bins is 12 errors at the 2·10⁵ steps used here.
 @testset "One-body density matrix of two bosons on a ring with a harmonic attraction" begin
     β, M, L, λ, κ, nbins = 1.0, 4, 2.5, 0.5, 10.0, 10
-    build(seed) = System(NoPotential(), HarmonicInteraction(κ); N = 2, M, β, L, λ, dim = 1, seed)
+    build(seed) = System(NoPotential(), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(46_000); nbins, steps = 200_000)
     coarse, fine = (pair_density_matrix(y -> 0.0, r -> κ * r^2 / 2, β, M, L, λ; nbins, n) for n in (20, 40))

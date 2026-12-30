@@ -9,8 +9,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
     ka4_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
 
     # TakahashiImada path for PairCorrelation on workgroup kernel
-    s_ti_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, L = 14.0, dim = 2, action = TakahashiImada(), seed = 207, initial_extent = 1.5, cache_pairs = false)
-    s_ti_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, L = 14.0, dim = 2, action = TakahashiImada(), seed = 207, initial_extent = 1.5, cache_pairs = false)
+    s_ti_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, cell = Box(Periodic(14.0); dim = 2), action = TakahashiImada(), seed = 207, initial_extent = 1.5, cache_pairs = false)
+    s_ti_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, cell = Box(Periodic(14.0); dim = 2), action = TakahashiImada(), seed = 207, initial_extent = 1.5, cache_pairs = false)
     r_ti_h = Replicas(s_ti_h, (Displace(0.8), Reshape(3)); count = 4, executor = host_ex)
     r_ti_w = Replicas(s_ti_w, (Displace(0.8), Reshape(3)); count = 4, executor = ka4_ex)
     thermalise!(r_ti_h; steps = 60, executor = host_ex)
@@ -24,9 +24,9 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 
     # Chin path for PairCorrelation (per-slice slice_position_weight), CentroidVirialEnergy and ThermodynamicEnergy
     # (Chin slice weights of the pair-action derivative) on the workgroup kernel
-    s_ch_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, L = 14.0, dim = 2, action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
-    s_ch_1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, L = 14.0, dim = 2, action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
-    s_ch_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, L = 14.0, dim = 2, action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
+    s_ch_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, cell = Box(Periodic(14.0); dim = 2), action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
+    s_ch_1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, cell = Box(Periodic(14.0); dim = 2), action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
+    s_ch_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 6, M = 6, β = 1.0, cell = Box(Periodic(14.0); dim = 2), action = Chin(), seed = 208, initial_extent = 1.5, cache_pairs = false)
     r_ch_h = Replicas(s_ch_h, (Displace(0.8), Reshape(3)); count = 4, executor = host_ex)
     r_ch_1 = Replicas(s_ch_1, (Displace(0.8), Reshape(3)); count = 4, executor = ka1_ex)
     r_ch_w = Replicas(s_ch_w, (Displace(0.8), Reshape(3)); count = 4, executor = ka4_ex)

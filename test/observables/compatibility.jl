@@ -1,7 +1,7 @@
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: observe!
 
-system(; N = 2, M = 8, L = 12.0) = System(HarmonicTrap(1.0); N, M, β = 1.0, L, seed = 1, initial_extent = 2.0)
+system(; N = 2, M = 8, L = 12.0) = System(HarmonicTrap(1.0); N, M, β = 1.0, cell = Box(Periodic(L); dim = 2), seed = 1, initial_extent = 2.0)
 
 @testset "Measurements reject a system of another shape" begin
     s, moves = system(), (Displace(1.0), Reshape(4))
@@ -22,34 +22,34 @@ end
 @testset "VirialEnergy is checked against the system it measures" begin
     s = system()
     U = ContactInteraction(1.0; rmax = 1.0, ngrid = 16)
-    c = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, L = 12.0, seed = 1, initial_extent = 2.0)
+    c = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError measure!(c, (Displace(1.0),), (VirialEnergy(s),); steps = 10)
 end
 
 @testset "VirialEnergy requires a pair virial at construction" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test VirialEnergy(s) isa VirialEnergy
-    c = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
+    c = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError VirialEnergy(c)
 end
 
 @testset "A direct observe! on a mismatched system cannot write out of bounds" begin
     d = Density(system(); nbins = 4)
-    s3 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 12.0, dim = 3, seed = 1, initial_extent = 2.0)
+    s3 = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 3), seed = 1, initial_extent = 2.0)
     @test_throws BoundsError observe!(d, s3)
     @test_throws BoundsError observe!(PermutationCycles(system()), system(N = 3))
 end
 
 @testset "VirialEnergy needs a confining potential" begin
-    free = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 12.0, seed = 1)
+    free = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 1)
     @test_throws ArgumentError VirialEnergy(free)
 end
 
 # The virial estimator has no boundary term, so the cloud must stay away from the faces of
 # the box: six cloud sizes, 0.707 each for k = 1 at β = 8, need L ≥ 8.5.
 @testset "VirialEnergy needs a box far larger than the cloud" begin
-    @test_throws ArgumentError VirialEnergy(System(HarmonicTrap(1.0); N = 1, M = 8, β = 8.0, L = 8.0, seed = 1))
-    @test VirialEnergy(System(HarmonicTrap(1.0); N = 1, M = 8, β = 8.0, L = 9.0, seed = 1)) isa VirialEnergy
+    @test_throws ArgumentError VirialEnergy(System(HarmonicTrap(1.0); N = 1, M = 8, β = 8.0, cell = Box(Periodic(8.0); dim = 2), seed = 1))
+    @test VirialEnergy(System(HarmonicTrap(1.0); N = 1, M = 8, β = 8.0, cell = Box(Periodic(9.0); dim = 2), seed = 1)) isa VirialEnergy
 end
 
 @testset "Observables are read by name" begin

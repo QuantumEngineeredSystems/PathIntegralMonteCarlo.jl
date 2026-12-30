@@ -30,10 +30,10 @@ const λ = 0.5
     # γ = g/(2λ) must be finite: its orders would make the partial waves NaN
     @test_throws ArgumentError prepare_interaction(InverseSquareInteraction(1.0e308), 3, 0.1, 0.25)
     @test_throws ArgumentError prepare_interaction(prepare_interaction(InverseSquareInteraction(1.0e308), 3, 0.1, 0.5), 3, 0.1, 0.25)
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 4.0, dim = 4)
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 4))
     # a box below 8√σ is refused: at σ = 2λτ = 0.25, L = 4 is the smallest accepted
-    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 3.99, λ, dim = 2)
-    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, L = 4.0, λ, dim = 2, seed = 1) isa System
+    @test_throws ArgumentError System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(3.99); dim = 2), λ)
+    @test System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2), λ, seed = 1) isa System
 end
 
 # Arithmetic of the references, 512 bits.
@@ -216,7 +216,7 @@ end
         @test exp(pair_action(weak, link(x, y)..., τ, λ)) ≈ -expm1(-x * y / σ) atol = 1.0e-8
     end
     # two particles in a dense line start ordered and in reach of each other, at finite action
-    s = System(NoPotential(), InverseSquareInteraction(2.0); N = 6, M = 8, β = 1.0, L = 4.0, λ, dim = 1, seed = 3)
+    s = System(NoPotential(), InverseSquareInteraction(2.0); N = 6, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), λ, seed = 3)
     @test issorted(positions(s)[1, 1, :])
 end
 
@@ -283,7 +283,7 @@ end
     @test u ≈ Float64(log(reference_ratio(d, reference_waves(d, g, z), z, 1.0))) atol = 1.0e-4
     @test pair_action(U, 1.0e-6, 1.0e-6, 0.0, τ, λ) == -Inf
     @test pair_action_derivative(U, 1.0e-6, 1.0e-6, 0.0, τ, λ) == 0
-    s = System(HarmonicTrap(1.0), InverseSquareInteraction(2.0e4); N = 32, M = 8, β = 1.0, L = 12.0, λ, dim = d, seed = 1)
+    s = System(HarmonicTrap(1.0), InverseSquareInteraction(2.0e4); N = 32, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = d), λ, seed = 1)
     @test nparticles(s) == 32
 end
 

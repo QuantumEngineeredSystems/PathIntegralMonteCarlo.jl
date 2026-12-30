@@ -15,71 +15,71 @@ heat_capacity(energy, β, M; h = 1.0e-4) = -β^2 * (energy(β + h) - energy(β -
 pressure_from(lnz, β, L, d; h = 0.01) = (lnz(L + h) - lnz(L - h)) / 2h / (β * d * L^(d - 1))
 
 @testset "SpecificHeat and Pressure: refusals" begin
-    trap = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, L = 12.0, dim = 1, seed = 1)
-    box = System(NoPotential(); N = 2, M = 4, β = 1.0, L = 4.0, dim = 1, seed = 1)
+    trap = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(12.0); dim = 1), seed = 1)
+    box = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 1)
     @test SpecificHeat(trap) isa SpecificHeat
     @test Pressure(box) isa Pressure
     # the pressure needs a box without an external potential
     @test_throws ArgumentError Pressure(trap)
-    lattice = System(OpticalLattice(4.0, lattice_angles(1); scale = 0.5); N = 2, M = 4, β = 1.0, L = 4.0, seed = 1)
+    lattice = System(OpticalLattice(4.0, lattice_angles(1); scale = 0.5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test_throws ArgumentError Pressure(lattice)
     # exact pair propagators: supported (except tables with outer jump or moving core for Pressure)
-    rods = System(NoPotential(), HardRodInteraction(0.2); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, seed = 1)
+    rods = System(NoPotential(), HardRodInteraction(0.2); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 1)
     @test Pressure(rods) isa Pressure
     @test SpecificHeat(rods) isa SpecificHeat
-    ll = System(NoPotential(), LiebLinigerInteraction(2.0); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, seed = 1)
+    ll = System(NoPotential(), LiebLinigerInteraction(2.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 1)
     @test Pressure(ll) isa Pressure
     @test SpecificHeat(ll) isa SpecificHeat
-    isq = System(NoPotential(), InverseSquareInteraction(1.0); N = 2, M = 8, β = 1.0, L = 4.0, dim = 2, seed = 1)
+    isq = System(NoPotential(), InverseSquareInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test Pressure(isq) isa Pressure
     @test SpecificHeat(isq) isa SpecificHeat
-    contact_cut = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 1)
+    contact_cut = System(NoPotential(), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 1)
     @test_throws "has a discontinuity" Pressure(contact_cut)
     @test SpecificHeat(contact_cut) isa SpecificHeat
-    contact_smooth = System(NoPotential(), ContactInteraction(1.0; rmax = 2.5, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, dim = 2, seed = 1)
+    contact_smooth = System(NoPotential(), ContactInteraction(1.0; rmax = 2.5, ngrid = 16); N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 1)
     @test Pressure(contact_smooth) isa Pressure
     @test SpecificHeat(contact_smooth) isa SpecificHeat
-    contact_core = System(NoPotential(), ContactInteraction(2.0; rmax = 2.4, ngrid = 8); N = 2, M = 6, β = 1.0, L = 10.0, dim = 2, seed = 1)
+    contact_core = System(NoPotential(), ContactInteraction(2.0; rmax = 2.4, ngrid = 8); N = 2, M = 6, β = 1.0, cell = Box(Periodic(10.0); dim = 2), seed = 1)
     @test_throws "moves its hard core" Pressure(contact_core)
     @test SpecificHeat(contact_core) isa SpecificHeat
     # Ewald interactions: Coulomb and coreless dipoles support both; hard-core dipoles refuse Pressure (core jump)
-    ewald = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    ewald = System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1)
     @test Pressure(ewald) isa Pressure
     @test SpecificHeat(ewald) isa SpecificHeat
-    dip_core = System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, seed = 1)
+    dip_core = System(NoPotential(), EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed = 1)
     @test_throws "not supported for anisotropic interaction" Pressure(dip_core)
     @test SpecificHeat(dip_core) isa SpecificHeat
-    dip_ti = System(NoPotential(), EwaldDipolarInteraction(0.5; tol = 1.0e-4); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, action = TakahashiImada(), seed = 1)
+    dip_ti = System(NoPotential(), EwaldDipolarInteraction(0.5; tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = TakahashiImada(), seed = 1)
     @test Pressure(dip_ti) isa Pressure
     @test SpecificHeat(dip_ti) isa SpecificHeat
     # InteractionSum inherits Pressure and SpecificHeat by composition
-    sum_ewald = System(NoPotential(), InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3)); N = 2, M = 4, β = 1.0, L = 6.0, dim = 3, action = Chin(; α = 0.25), seed = 1)
+    sum_ewald = System(NoPotential(), InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-4), HarmonicInteraction(0.3)); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.25), seed = 1)
     @test Pressure(sum_ewald) isa Pressure
     @test SpecificHeat(sum_ewald) isa SpecificHeat
-    sum_exact = System(NoPotential(), InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0.3)); N = 2, M = 6, β = 1.0, L = 6.0, dim = 1, seed = 1)
+    sum_exact = System(NoPotential(), InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0.3)); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed = 1)
     @test Pressure(sum_exact) isa Pressure
     @test SpecificHeat(sum_exact) isa SpecificHeat
     # a primitive pair potential cut off with a jump has no pair gradient: its volume derivative has a boundary term
-    cut = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, L = 8.0, dim = 3, λ = 6.0596, seed = 1)
+    cut = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, seed = 1)
     @test_throws ArgumentError Pressure(cut)
     @test SpecificHeat(cut) isa SpecificHeat
-    shifted = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce); N = 2, M = 20, β = 0.5, L = 8.0, dim = 3, λ = 6.0596, seed = 1)
+    shifted = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce); N = 2, M = 20, β = 0.5, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, seed = 1)
     @test Pressure(shifted) isa Pressure
     # a primitive pair potential with its gradient is covered
-    harmonic = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 4, β = 1.0, L = 4.0, dim = 1, seed = 1)
+    harmonic = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 1)
     @test Pressure(harmonic) isa Pressure
     # the grand-canonical ensemble is refused
-    gc = System(NoPotential(); N = 2, M = 4, β = 1.0, L = 4.0, dim = 1, seed = 1, ensemble = GrandCanonical(0.5; capacity = 4))
+    gc = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 1, ensemble = GrandCanonical(0.5; capacity = 4))
     @test_throws ArgumentError Pressure(gc)
     @test_throws ArgumentError SpecificHeat(gc)
     # an observable built for another temperature is refused
-    other = SpecificHeat(System(HarmonicTrap(1.0); N = 2, M = 4, β = 2.0, L = 12.0, dim = 1, seed = 1))
+    other = SpecificHeat(System(HarmonicTrap(1.0); N = 2, M = 4, β = 2.0, cell = Box(Periodic(12.0); dim = 1), seed = 1))
     @test_throws ArgumentError measure!(trap, (Displace(0.5),), (other,); steps = 10)
 end
 
 @testset "SpecificHeat: ideal bosons in a trap, Primitive" begin
     N, M, β, d = 3, 6, 1.0, 2
-    s = System(HarmonicTrap(1.0); N, M, β, dim = d, L = 16.0, seed = 11, initial_extent = 1.0)
+    s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(16.0); dim = d), seed = 11, initial_extent = 1.0)
     c, e = sample!(s, (Displace(0.5), Reshape(4), Permute(3)), (SpecificHeat(s), ThermodynamicEnergy(s)); steps = 200_000)
     exact = heat_capacity(b -> first(trapped_bosons(b, M, d, N)), β, M)
     est = estimate(c)
@@ -98,7 +98,7 @@ end
     )
     M, d = 4, 1
     interaction = κ == 0 ? NoInteraction() : HarmonicInteraction(κ)
-    s = System(HarmonicTrap(1.0), interaction; N = 2, M, β, L = 40.0, dim = d, action, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), interaction; N = 2, M, β, cell = Box(Periodic(40.0); dim = d), action, seed, initial_extent = 2.0)
     c, = sample!(s, (Displace(0.5), Reshape(4), Permute(2)), (SpecificHeat(s),); steps = 200_000)
     exact = heat_capacity(b -> energy(b, M, d, κ), β, M)
     est = estimate(c)
@@ -110,7 +110,7 @@ end
     # one link reaches half way round the box with probability about 0.1, so the images of a link
     # carry weight and enter the second derivative; the free energy does not depend on M
     N, M, β, L, λ, d = 2, 3, 1.0, 2.0, 0.5, 2
-    s = System(NoPotential(); N, M, β, L, λ, dim = d, seed = 14)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 14)
     c, = sample!(s, (Displace(0.7), Reshape(2), Permute(2)), (SpecificHeat(s),); steps = 300_000)
     exact = heat_capacity(b -> first(free_bosons(b, L, λ, d, N)), β, M)
     est = estimate(c)
@@ -120,7 +120,7 @@ end
 
 @testset "Pressure: free bosons on a torus, M = $M" for (M, L, seed) in ((8, 3.0, 21), (3, 2.5, 22))
     N, β, λ, d = 3, 1.0, 0.5, 2
-    s = System(NoPotential(); N, M, β, L, λ, dim = d, seed)
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed)
     p, = sample!(s, (Displace(0.7), Reshape(2), Permute(3)), (Pressure(s),); steps = 300_000)
     lnz(l) = log(canonical_partition_functions(k -> free_cycle(k, β, l, λ).z^d, N)[end])
     exact = pressure_from(lnz, β, L, d)
@@ -145,7 +145,7 @@ end
     bead(j, r) = τ * c(j) * κ * r^2 / 2 + τ^3 * λ * f(j) * 2κ^2 * r^2
     lnz(l) = pair_ring_lnz(bead, l, λ, τ, M; n = 32, bosons)
     exact = pressure_from(lnz, β, L, 1)
-    s = System(NoPotential(), HarmonicInteraction(κ); N = 2, M, β, L, λ, dim = 1, action, seed)
+    s = System(NoPotential(), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, action, seed)
     moves = bosons ? (Displace(0.5), Reshape(3), Permute(2)) : (Displace(0.5), Reshape(3))
     p, = sample!(s, moves, (Pressure(s),); steps = 600_000)
     est = estimate(p)
@@ -168,7 +168,7 @@ end
 
 @testset "Pressure and SpecificHeat: two hard rods on a ring (exact propagator)" begin
     a, M, β, L, λ = 0.4, 6, 1.0, 5.2, 0.5
-    s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, L, λ, dim = 1, seed = 41)
+    s = System(NoPotential(), HardRodInteraction(a); N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 41)
     moves = worm_moves(s)
     p, c = sample!(s, moves, (Pressure(s), SpecificHeat(s)); steps = 250_000)
     exact_p = pressure_from(l -> log(hard_rod_pair(a, β, l; λ).Z), β, L, 1)
@@ -181,7 +181,7 @@ end
 
 @testset "SpecificHeat: two Lieb-Liniger bosons in a trap (exact propagator)" begin
     g, M, β = 2.0, 4, 1.0
-    s = System(HarmonicTrap(1.0), LiebLinigerInteraction(g); N = 2, M, β, L = 24.0, dim = 1, seed = 42, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), LiebLinigerInteraction(g); N = 2, M, β, cell = Box(Periodic(24.0); dim = 1), seed = 42, initial_extent = 1.5)
     c, = sample!(s, (Displace(0.5), Reshape(3), Permute(2)), (SpecificHeat(s),); steps = 200_000)
     exact = heat_capacity(b -> trapped_pair(g, b, M; n = 81, X = 7.0, bosons = true).energy, β, M)
     ec = estimate(c)
@@ -209,17 +209,17 @@ PathIntegralMonteCarlo.repulsion_order(V::RepulsivePowerPotential) = V.p
     # r⁻¹² strictly dominates -2D/r³: bounded on a slice without a force term
     sum_r12 = InteractionSum(dip, r12)
     @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_r12, 3, 0.2, 0.5, 6.0))
-    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1) isa System
-    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Chin(; α = 0.0), seed = 1) isa System
-    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Chin(; α = 1.0), seed = 1) isa System
+    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Primitive(), seed = 1) isa System
+    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.0), seed = 1) isa System
+    @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 1.0), seed = 1) isa System
     # A hard core excludes r → 0 completely and bounds coreless dipoles
     sum_hc = InteractionSum(dip, hc)
     @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_hc, 3, 0.2, 0.5, 6.0))
-    @test System(NoPotential(), sum_hc; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1) isa System
+    @test System(NoPotential(), sum_hc; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Primitive(), seed = 1) isa System
     # r⁻³ (equal power), Coulomb r⁻¹ (weaker power), and ScaledInteraction(r12, 0) do not bound -2D/r³
     for bad in (InteractionSum(dip, r3), InteractionSum(dip, coulomb), InteractionSum(dip, ScaledInteraction(r12, 0.0)))
         @test PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(bad, 3, 0.2, 0.5, 6.0))
-        @test_throws "has_unbounded_attraction" System(NoPotential(), bad; N = 2, M = 4, β = 0.8, L = 6.0, dim = 3, action = Primitive(), seed = 1)
+        @test_throws "has_unbounded_attraction" System(NoPotential(), bad; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Primitive(), seed = 1)
     end
 end
 
@@ -237,7 +237,7 @@ end
     # PairPotentialPropagator(HardCorePotential) at nsquare = 4 hits b ∈ (696.68, 700] on stage 0 of matrix squaring.
     U_hc = PairPotentialInteraction(HardCorePotential(0.3); rmax = 2.5, ngrid = 16, nangle = 8, nsquare = 4)
     M, β, L = 4, 0.4, 6.0
-    s = System(NoPotential(), U_hc; N = 2, M, β, L, dim = 3, λ, seed = 7)
+    s = System(NoPotential(), U_hc; N = 2, M, β, cell = Box(Periodic(L); dim = 3), λ, seed = 7)
     x = copy(positions(s))
     x .= 0.0
     for j in 1:M
@@ -252,7 +252,7 @@ end
     @test isfinite(est)
     h = 1.0e-4 * τ
     function energy_at_τ(t)
-        st = System(NoPotential(), U_hc; N = 2, M, β = M * t, L, dim = 3, λ, seed = 7)
+        st = System(NoPotential(), U_hc; N = 2, M, β = M * t, cell = Box(Periodic(L); dim = 3), λ, seed = 7)
         PathIntegralMonteCarlo.copy_configuration!(st, s)
         return first(PathIntegralMonteCarlo.observable_sample_and_derivative(ThermodynamicEnergy(st), st, Parameter.ChemicalPotential))
     end

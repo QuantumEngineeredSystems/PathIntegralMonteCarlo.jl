@@ -109,7 +109,7 @@ end
 # whose variance does not grow with M, and with the thermodynamic energy.
 function reference_chain(N, g, β, M, build, seed; steps)
     L = Float64(N)
-    s = System(NoPotential(), LiebLinigerInteraction(g); N, M, β, L, λ = 0.5, dim = 1, seed)
+    s = System(NoPotential(), LiebLinigerInteraction(g); N, M, β, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed)
     E, T = CentroidVirialEnergy(s), ThermodynamicEnergy(s)
     sample!(s, build(s), (E, T); steps)
     return estimate(E), estimate(T)
@@ -135,7 +135,7 @@ end
 @testset "Winding sectors: three hard-core bosons, $name moves" for (name, build, seed) in (("canonical", canonical_moves, 74), ("worm", worm_moves, 75))
     β, M, L = 1.0, 16, 3.0
     exact = ring_gas_sectors(3, β, L, Inf)
-    s = System(NoPotential(), HardRodInteraction(0); N = 3, M, β, L, λ = 0.5, dim = 1, seed)
+    s = System(NoPotential(), HardRodInteraction(0); N = 3, M, β, cell = Box(Periodic(L); dim = 1), λ = 0.5, seed)
     E, W = ThermodynamicEnergy(s), WindingNumber(s)
     sample!(s, build(s), (E, W); steps = 1_000_000)
     @info "three hard-core bosons, $name moves" exact.full exact.confined exact.w2 estimate(E) estimate(W)

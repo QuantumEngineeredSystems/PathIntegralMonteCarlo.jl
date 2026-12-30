@@ -8,7 +8,7 @@ using PathIntegralMonteCarlo: ChainFirst, HostLoop
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
 
     # Periodic lattice + ContactPropagator + winding observables on KA backend
-    sl = System(OpticalLattice(2.0, lattice_angles(1)), ContactInteraction(0.5; rmax = 1.0, ngrid = 16); N = 2, M = 6, β = 1.0, L = 4.0, seed = 12)
+    sl = System(OpticalLattice(2.0, lattice_angles(1)), ContactInteraction(0.5; rmax = 1.0, ngrid = 16); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 12)
     ml = canonical_moves(sl)
     rl_host = Replicas(sl, ml; count = 4, executor = host_ex)
     rl_ka = Replicas(sl, ml; count = 4, executor = ka_ex)

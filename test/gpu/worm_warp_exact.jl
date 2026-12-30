@@ -9,7 +9,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
     # GrandCanonical 1D harmonic trap: exact finite-M energy and particle number
     β, M, L, d, μ, cap = 1.0, 8, 12.0, 1, 0.8, 5
-    s = System(HarmonicTrap(1.0); N = 2, M, β, L, dim = d, ensemble = GrandCanonical(μ; capacity = cap), seed = 104, cache_pairs = false)
+    s = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(L); dim = d), ensemble = GrandCanonical(μ; capacity = cap), seed = 104, cache_pairs = false)
     moves = worm_moves(s)
     r = Replicas(s, moves; count = 16, executor = ex)
     thermalise!(r; steps = 10_000, executor = ex)
@@ -28,7 +28,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
     # Canonical 2 ideal bosons on a torus: exact energy and CondensateFraction
     β2, M2, L2, λ2, d2, N2 = 2.0, 8, 4.0, 0.5, 2, 2
-    s2 = System(NoPotential(); N = N2, M = M2, β = β2, L = L2, λ = λ2, dim = d2, seed = 105, cache_pairs = false)
+    s2 = System(NoPotential(); N = N2, M = M2, β = β2, cell = Box(Periodic(L2); dim = d2), λ = λ2, seed = 105, cache_pairs = false)
     moves2 = worm_moves(s2)
     r2 = Replicas(s2, moves2; count = 16, executor = ex)
     thermalise!(r2; steps = 10_000, executor = ex)

@@ -18,7 +18,7 @@ function exact_μ(target)
     return (lo + hi) / 2
 end
 
-build(μ, seed) = System(NoPotential(); N = 1, M, β, L, dim = d, λ, seed, ensemble = GrandCanonical(μ; capacity))
+build(μ, seed) = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = d), λ, seed, ensemble = GrandCanonical(μ; capacity))
 moves(s) = (OpenClose(nslices(s) ÷ 2; weight = 4), AdvanceRecede(3), Swap(4), Reshape(4), Displace(1.0))
 
 @testset "Target particle number from a wrong chemical potential" begin
@@ -54,13 +54,13 @@ end
     @test_throws ArgumentError tune_chemical_potential!(s, mv; target = 2.0, steps = 1000, tolerance = 0.0)
     @test_throws ArgumentError tune_chemical_potential!(s, mv; target = 2.0, steps = 1000, max_rounds = 0)
     @test_throws ErrorException tune_chemical_potential!(s, mv; target = 2.0, steps = 1000, max_rounds = 1, tolerance = 1.0e-9)
-    c = System(NoPotential(); N = 2, M, β, L, dim = d, λ, seed = 1)
+    c = System(NoPotential(); N = 2, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 1)
     @test_throws ArgumentError tune_chemical_potential!(c, canonical_moves(c); target = 2.0, steps = 1000)
     @test_throws ArgumentError chemical_potential(c)
     # a system owns its μ: one ensemble value shared by two systems stays independent
     e = GrandCanonical(-1.0; capacity)
-    a = System(NoPotential(); N = 1, M, β, L, dim = d, λ, seed = 1, ensemble = e)
-    b = System(NoPotential(); N = 1, M, β, L, dim = d, λ, seed = 1, ensemble = e)
+    a = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 1, ensemble = e)
+    b = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 1, ensemble = e)
     tune_chemical_potential!(a, moves(a); target = 2.0, steps = 200_000)
     @test chemical_potential(b) == -1.0
     # reproducible from the seed

@@ -26,7 +26,7 @@ const β, dim = 4.0, 2
 const cases = (
     (
         name = "primitive", order = 2, Ms = (4, 6, 8, 12),
-        build = (M, seed) -> System(HarmonicTrap(1.0); N = 1, M, β, L = 200.0, dim, λ = 0.5, seed, initial_extent = 2.0),
+        build = (M, seed) -> System(HarmonicTrap(1.0); N = 1, M, β, cell = Box(Periodic(200.0); dim), λ = 0.5, seed, initial_extent = 2.0),
         exact = M -> exact_energy_1(β, M, dim),
         continuum = dim / (2 * tanh(β / 2)),
     ),

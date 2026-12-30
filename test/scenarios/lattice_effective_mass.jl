@@ -15,7 +15,7 @@ include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
     mass = band_effective_mass_ratio(V, L, λ, τ; n)
     mass_fine = band_effective_mass_ratio(V, L, λ, τ; n = 96)
     free_mass = band_effective_mass_ratio(_ -> 0.0, L, λ, τ; n)
-    s = System(V; N = 1, M, β, L, λ, dim = 1, seed = 61)
+    s = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 61)
     f = sample!(s, (Displace(0.5), Reshape(32)), (WindingSuperfluidFraction(s),); thermalisation = 50_000, steps = 300_000)[1]
     @info "lattice winding fraction and effective mass" profile = profile.fraction inverse_mass = mass sampled = estimate(f)
     @test free_mass ≈ 1 rtol = 1.0e-10

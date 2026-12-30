@@ -54,31 +54,31 @@ PathIntegralMonteCarlo.bead_pair_action(::AnisotropicWithoutVectorDerivative, g,
 PathIntegralMonteCarlo.bead_pair_action_derivative(::AnisotropicWithoutVectorDerivative, g, g′, τ) = -(g + g′) / 2
 
 @testset "Error validation" begin
-    s_free = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, dim = 2, seed = 1)
+    s_free = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test_throws ArgumentError FreeEnergyDerivative(s_free; parameter = Parameter.Interaction)
     @test_throws ArgumentError FreeEnergyDerivative(s_free; parameter = Parameter.Potential)
     @test_throws ArgumentError FreeEnergyDerivative(s_free; parameter = Parameter.ChemicalPotential)
 
-    s_rod0 = System(NoPotential(), ScaledInteraction(HardRodInteraction(0.2), 0.0); N = 2, M = 8, β = 1.0, L = 6.0, dim = 1, seed = 1)
+    s_rod0 = System(NoPotential(), ScaledInteraction(HardRodInteraction(0.2), 0.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 1), seed = 1)
     @test_throws ArgumentError FreeEnergyDerivative(s_rod0; parameter = Parameter.Interaction)
 
-    s_contact = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 40); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 1, initial_extent = 2.0)
+    s_contact = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 2.0, ngrid = 40); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError ParameterDerivative(s_contact, VirialEnergy(s_contact); parameter = Parameter.Interaction)
     @test_throws ArgumentError ParameterDerivative(s_contact, CentroidVirialEnergy(s_contact); parameter = Parameter.Interaction)
     # Parameter.Potential still works on ContactInteraction with VirialEnergy and CentroidVirialEnergy
     @test ParameterDerivative(s_contact, VirialEnergy(s_contact); parameter = Parameter.Potential) isa ParameterDerivative
     @test ParameterDerivative(s_contact, CentroidVirialEnergy(s_contact); parameter = Parameter.Potential) isa ParameterDerivative
 
-    s_ll = System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 1, seed = 1, initial_extent = 2.0)
+    s_ll = System(HarmonicTrap(1.0), LiebLinigerInteraction(2.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 1), seed = 1, initial_extent = 2.0)
     @test ParameterDerivative(s_ll, VirialEnergy(s_ll); parameter = Parameter.Interaction) isa ParameterDerivative
 
-    s_pair = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 1, initial_extent = 2.0)
+    s_pair = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError ParameterDerivative(s_pair, Density(s_pair); parameter = Parameter.Interaction)
 
-    s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, action = Chin(; α = 0.2), seed = 1, initial_extent = 2.0)
+    s_chin = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.2), seed = 1, initial_extent = 2.0)
     @test ParameterDerivative(s_chin, RotationalSuperfluidFraction(s_chin; rmax = 4.0); parameter = Parameter.Interaction) isa ParameterDerivative
 
-    s_aniso = System(HarmonicTrap(1.0), AnisotropicWithoutVectorDerivative(1.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 3, action = TakahashiImada(), seed = 1, initial_extent = 2.0)
+    s_aniso = System(HarmonicTrap(1.0), AnisotropicWithoutVectorDerivative(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 3), action = TakahashiImada(), seed = 1, initial_extent = 2.0)
     @test_throws "needs the derivative of the vector pair gradient" FreeEnergyDerivative(s_aniso; parameter = Parameter.Interaction)
 end
 
@@ -94,7 +94,7 @@ end
     # 1. Primitive 2D interacting harmonic pair (N=2, M=8, β=1.0, κ=1.5):
     #    ∂F/∂κ, ∂F/∂k, ∂E/∂κ, ∂⟨r²⟩/∂κ, ∂f_exch/∂κ
     let β = 1.0, M = 8, d = 2, κ = 1.5, k = 1.0, ϵ = 1.0e-5
-        s = System(HarmonicTrap(k), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim = d, seed = 401, initial_extent = 2.0)
+        s = System(HarmonicTrap(k), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = d), seed = 401, initial_extent = 2.0)
         moves = canonical_moves(s)
         dF_κ = FreeEnergyDerivative(s; parameter = Parameter.Interaction)
         dF_k = FreeEnergyDerivative(s; parameter = Parameter.Potential)
@@ -122,7 +122,7 @@ end
     #    tests force derivatives ∂_θ |F|² and shifted-bead PairDistance derivatives!
     for (act, seed) in ((TakahashiImada(), 402), (Chin(; α = 0.25), 403))
         β, M, d, κ, k, ϵ = 1.0, 8, 2, 1.5, 1.0, 1.0e-5
-        s = System(HarmonicTrap(k), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim = d, action = act, seed, initial_extent = 2.0)
+        s = System(HarmonicTrap(k), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = d), action = act, seed, initial_extent = 2.0)
         moves = canonical_moves(s)
         dF_κ = FreeEnergyDerivative(s; parameter = Parameter.Interaction)
         dF_k = FreeEnergyDerivative(s; parameter = Parameter.Potential)
@@ -148,7 +148,7 @@ end
 
     # 3. 1D Lieb-Liniger ring (N=2, M=8, β=2.0, L=4.0, g=2.0): exact 1D Tan contact ∂F/∂g and ∂E/∂g
     let β = 2.0, M = 8, L = 4.0, g = 2.0, ϵ = 1.0e-5
-        s = System(NoPotential(), LiebLinigerInteraction(g); N = 2, M, β, L, dim = 1, seed = 404)
+        s = System(NoPotential(), LiebLinigerInteraction(g); N = 2, M, β, cell = Box(Periodic(L); dim = 1), seed = 404)
         moves = canonical_moves(s)
         dF_g = FreeEnergyDerivative(s; parameter = Parameter.Interaction)
         dE_g = ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction)
@@ -167,7 +167,7 @@ end
     let β = 1.0, M = 12, g0 = 1.2, rmax = 2.5, ngrid = 160, ϵ = 2.0e-4
         τ = β / M
         U = ContactInteraction(g0; rmax, ngrid)
-        s = System(HarmonicTrap(1.0), U; N = 2, M, β, L = 16.0, λ = 0.5, seed = 405, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed = 405, initial_extent = 2.0)
         moves = canonical_moves(s)
         dF_lna = FreeEnergyDerivative(s; parameter = Parameter.Interaction)
         thermalise!(s, moves; steps = 20_000)
@@ -190,7 +190,7 @@ end
     # 4b. VirialEnergy and CentroidVirialEnergy (full-cycle and windowed) ParameterDerivative
     let β = 1.0, M = 8, d = 2, κ = 1.5, ϵ = 1.0e-5
         for (act, name, seed) in ((Primitive(), "Prim", 412), (TakahashiImada(), "TI", 413), (Chin(; α = 0.0), "Chin", 414))
-            s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim = d, action = act, seed, initial_extent = 2.0)
+            s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim = d), action = act, seed, initial_extent = 2.0)
             moves = canonical_moves(s)
             dEvir_κ = ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Interaction)
             dEvir_k = ParameterDerivative(s, VirialEnergy(s); parameter = Parameter.Potential)
@@ -219,7 +219,7 @@ end
     # 5. GrandCanonical harmonic pair (Parameter.ChemicalPotential): ∂Ω/∂μ = -⟨N⟩, ∂⟨N⟩/∂μ, ∂⟨E⟩/∂μ
     let β = 1.0, M = 8, d = 2, κ = 0.5, μ = 1.0, cap = 6, ϵ = 1.0e-5
         s = System(
-            HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 14.0, dim = d, seed = 406,
+            HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(14.0); dim = d), seed = 406,
             initial_extent = 2.0, ensemble = GrandCanonical(μ; capacity = cap),
         )
         moves = worm_moves(s)
@@ -242,7 +242,7 @@ end
 
     # 6. ScaledInteraction thermodynamic-integration derivative ∂F/∂scale
     let β = 1.0, M = 8, d = 2, κ0 = 2.0, α = 0.75, ϵ = 1.0e-5
-        s = System(HarmonicTrap(1.0), ScaledInteraction(HarmonicInteraction(κ0), α); N = 2, M, β, L = 16.0, dim = d, seed = 407, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), ScaledInteraction(HarmonicInteraction(κ0), α); N = 2, M, β, cell = Box(Periodic(16.0); dim = d), seed = 407, initial_extent = 2.0)
         moves = canonical_moves(s)
         dF_α = FreeEnergyDerivative(s; parameter = Parameter.Interaction)
         thermalise!(s, moves; steps = 20_000)
@@ -258,7 +258,7 @@ end
 end
 
 @testset "Replicas, pooling, and state_io round-trip" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 410, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 410, initial_extent = 2.0)
     moves = canonical_moves(s)
     r_serial = Replicas(s, moves; count = 2, executor = SerialEx())
     r_threaded = Replicas(s, moves; count = 2, executor = ThreadedEx())
@@ -284,7 +284,7 @@ end
 end
 
 @testset "Chains and KernelEx(HostLoop())" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 420, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 420, initial_extent = 2.0)
     moves = canonical_moves(s)
     ex_first = KernelEx(HostLoop(); layout = ChainFirst())
     ex_last = KernelEx(HostLoop(); layout = ChainLast())
@@ -323,7 +323,7 @@ end
 
 @testset "Accumulator-free ParameterDerivative targets, aliasing, validation, IO and custom observables" begin
     # 1. Simultaneous measurement of an observable and ParameterDerivative(s, obs) without aliasing
-    s_a = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 430, initial_extent = 2.0)
+    s_a = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 430, initial_extent = 2.0)
     moves_a = canonical_moves(s_a)
     E_cv = CentroidVirialEnergy(s_a; window = 3)
     dE_cv = ParameterDerivative(s_a, E_cv; parameter = Parameter.Potential)
@@ -335,7 +335,7 @@ end
     measure!(s_a, moves_a, (E_cv, dE_cv, pd_obs, dpd, cyc_obs, dcyc); steps = 2_000, every = 10)
 
     # Compare against separate runs (identical seed & moves) to verify zero aliasing.
-    s_b = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 430, initial_extent = 2.0)
+    s_b = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 430, initial_extent = 2.0)
     moves_b = canonical_moves(s_b)
     E_cv_ref = CentroidVirialEnergy(s_b; window = 3)
     pd_ref = PairDistance(s_b; nbins = 200, rmax = 6.0)
@@ -356,7 +356,7 @@ end
     @test length(take!(buf_th)) == length(take!(buf_pd)) == length(take!(buf_cv))
 
     # 3. WindingSuperfluidFraction, PairDistance, CentroidVirialEnergy through save_state / load_state! / pool_state! / KernelEx(HostLoop())
-    s_per = System(NoPotential(), LiebLinigerInteraction(1.5); N = 2, M = 6, β = 1.5, L = 4.0, dim = 1, seed = 431)
+    s_per = System(NoPotential(), LiebLinigerInteraction(1.5); N = 2, M = 6, β = 1.5, cell = Box(Periodic(4.0); dim = 1), seed = 431)
     moves_per = canonical_moves(s_per)
     wsf_obs = WindingSuperfluidFraction(s_per, Cells(8))
     dwsf = ParameterDerivative(s_per, wsf_obs; parameter = Parameter.Interaction)
@@ -396,10 +396,10 @@ end
     @test isfinite(estimate(obs_per[1]).mean) && isfinite(estimate(obs_per[2]).mean)
 
     # 4. check_observable catches mismatched systems at measure! time and pool! rejects mismatched targets
-    s_trap_1d = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 1, seed = 432, initial_extent = 2.0)
-    s_trap_n1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 1, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 433, initial_extent = 2.0)
-    s_trap_m6 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, seed = 434, initial_extent = 2.0)
-    s_free_2d = System(NoPotential(), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, seed = 436)
+    s_trap_1d = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 1), seed = 432, initial_extent = 2.0)
+    s_trap_n1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 1, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 433, initial_extent = 2.0)
+    s_trap_m6 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 434, initial_extent = 2.0)
+    s_free_2d = System(NoPotential(), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 436)
     @test_throws ArgumentError measure!(s_free_2d, canonical_moves(s_free_2d), (ParameterDerivative(s_a, VirialEnergy(s_a); parameter = Parameter.Interaction),); steps = 10)
     @test_throws ArgumentError measure!(s_a, moves_a, (ParameterDerivative(s_free_2d, WindingSuperfluidFraction(s_free_2d); parameter = Parameter.Interaction),); steps = 10)
     @test_throws ArgumentError measure!(s_trap_m6, canonical_moves(s_trap_m6), (dE_cv,); steps = 10)
@@ -420,7 +420,7 @@ end
     )
 
     # 5. Custom user observable via public has_observable_derivative / observable_sample_and_derivative
-    s_u = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 437, initial_extent = 2.0)
+    s_u = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 437, initial_extent = 2.0)
     moves_u = canonical_moves(s_u)
     custom = CustomScalarRadius()
     dcustom = ParameterDerivative(s_u, custom; parameter = Parameter.Interaction)

@@ -14,7 +14,7 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 | File | Owns |
 |---|---|
 | `random.jl` | the counter-based generator `PhiloxStream`, and the two draws (`uniform`, `normal`) every move takes ([0087](decisions/0087-chains-side-by-side.md)) |
-| `geometry.jl` | periodic box arithmetic, minimum-image distances, periodic images of links, free-particle bridges |
+| `geometry.jl` | simulation cell (`Box`, `Periodic`, `Open`), periodic and open coordinate arithmetic, minimum-image distances, periodic images of links, free-particle bridges ([0164](decisions/0164-box-cells-and-boundaries.md)) |
 | `accumulator.jl` | online blocking analysis of scalars, ratios and histograms |
 | `potentials.jl` | external one-body potentials (`HarmonicTrap`, `OpticalLattice`, `StandingWaves`; extension point) |
 | `interactions.jl` | pair propagators (`HarmonicInteraction`, `ContactInteraction`, `LiebLinigerInteraction`, `HardRodInteraction`, `ScaledInteraction`; extension point) |

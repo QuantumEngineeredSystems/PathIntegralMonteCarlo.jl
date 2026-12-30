@@ -29,7 +29,7 @@ end
         (("canonical", canonical_moves, 61), ("worm", worm_moves, 62))
     exact = ring_pair(g, β, L).energy
     U = isinf(g) ? HardRodInteraction(0) : LiebLinigerInteraction(g)
-    s = System(NoPotential(), U; N = 2, M, β, L, λ, dim = 1, seed)
+    s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     E, = sample!(s, build(s), (ThermodynamicEnergy(s),); steps = 1_200_000)
     @info "two bosons on a ring, g = $g, $name moves" exact energy = estimate(E)
     @test agrees(estimate(E), exact)
@@ -51,7 +51,7 @@ end
     (("canonical", canonical_moves, 64, 6_000_000), ("worm", worm_moves, 65, 12_000_000))
     βh, Mh, Lh = 1.0, 4, 4.0
     exact = hard_rod_pair(0.0, βh, Lh).energy
-    s = System(NoPotential(), HardRodInteraction(0); N = 2, M = Mh, β = βh, L = Lh, λ, dim = 1, seed)
+    s = System(NoPotential(), HardRodInteraction(0); N = 2, M = Mh, β = βh, cell = Box(Periodic(Lh); dim = 1), λ, seed)
     E, = sample!(s, build(s), (ThermodynamicEnergy(s),); steps)
     @info "two hard-core bosons on a small hot ring, $name moves" exact energy = estimate(E)
     @test agrees(estimate(E), exact)

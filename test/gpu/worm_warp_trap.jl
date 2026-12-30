@@ -11,9 +11,9 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 
     # GrandCanonical harmonic trap + HarmonicInteraction (both cache_pairs = false and true)
     for (cache_pairs, kaW_ex) in ((false, ka4_ex), (false, ka8_ex), (true, ka4_ex))
-        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(1.5; capacity = 8), seed = 101, initial_extent = 1.5, cache_pairs)
-        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(1.5; capacity = 8), seed = 101, initial_extent = 1.5, cache_pairs)
-        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, L = 12.0, dim = 2, ensemble = GrandCanonical(1.5; capacity = 8), seed = 101, initial_extent = 1.5, cache_pairs)
+        s_h = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), ensemble = GrandCanonical(1.5; capacity = 8), seed = 101, initial_extent = 1.5, cache_pairs)
+        s_1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), ensemble = GrandCanonical(1.5; capacity = 8), seed = 101, initial_extent = 1.5, cache_pairs)
+        s_w = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), ensemble = GrandCanonical(1.5; capacity = 8), seed = 101, initial_extent = 1.5, cache_pairs)
         r_h = Replicas(s_h, worm_moves(s_h); count = 4, executor = host_ex)
         r_1 = Replicas(s_1, worm_moves(s_1); count = 4, executor = ka1_ex)
         r_w = Replicas(s_w, worm_moves(s_w); count = 4, executor = kaW_ex)

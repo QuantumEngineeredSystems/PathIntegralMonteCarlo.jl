@@ -8,7 +8,7 @@ using PathIntegralMonteCarlo: ChainFirst, HostLoop
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
 
     # PairPotentialPropagator (HardCorePotential) on KA backend
-    sp = System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 12); N = 2, M = 6, β = 1.0, L = 4.0, dim = 2, seed = 13)
+    sp = System(NoPotential(), PairPotentialInteraction(HardCorePotential(0.2); rmax = 0.8, ngrid = 12); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 13)
     mp = canonical_moves(sp)
     rp_host = Replicas(sp, mp; count = 4, executor = host_ex)
     rp_ka = Replicas(sp, mp; count = 4, executor = ka_ex)

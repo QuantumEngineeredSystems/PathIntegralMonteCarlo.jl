@@ -45,7 +45,7 @@ end
     # A free contact gas: the cached potential stays exact, so only the bound can be stale.
     β, M, λ = 1.0, 8, 0.5
     U = ContactInteraction(1.0; rmax = 1.0, ngrid = 16)
-    contact_gas() = System(NoPotential(), U; N = 4, M, β, L = 10.0, λ, seed = 5)
+    contact_gas() = System(NoPotential(), U; N = 4, M, β, cell = Box(Periodic(10.0); dim = 2), λ, seed = 5)
     @testset "stale worldline bound" begin
         s = contact_gas()
         x = positions(s)[1, 4, 1]
@@ -55,7 +55,7 @@ end
     end
     @testset "stale pair cache" begin
         # no external potential and an unbounded pair potential: only the pair cache can be stale
-        s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M, β, L = 10.0, λ, seed = 5)
+        s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M, β, cell = Box(Periodic(10.0); dim = 2), λ, seed = 5)
         @test PathIntegralMonteCarlo.check_invariants(s)
         parent(positions(s))[1, 3, 1] += 0.25
         @test_throws "cached pair action" PathIntegralMonteCarlo.check_invariants(s)
@@ -63,7 +63,7 @@ end
     @testset "stale force cache" begin
         # no external potential, so the potential cache stays exact; observing the energy loads
         # every slice into the force cache, and a slice that is stale is not compared
-        s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M, β, L = 10.0, λ, seed = 5, action = TakahashiImada())
+        s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M, β, cell = Box(Periodic(10.0); dim = 2), λ, seed = 5, action = TakahashiImada())
         PathIntegralMonteCarlo.observe!(ThermodynamicEnergy(s), s)
         @test PathIntegralMonteCarlo.check_invariants(s)
         parent(positions(s))[1, 3, 1] += 0.25
@@ -72,7 +72,7 @@ end
     @testset "bead outside the box" begin
         s = contact_gas()
         parent(positions(s))[2, 3, 2] = 7.0
-        @test_throws "outside the box" PathIntegralMonteCarlo.check_invariants(s)
+        @test_throws "outside the cell" PathIntegralMonteCarlo.check_invariants(s)
     end
 end
 
@@ -80,7 +80,7 @@ end
 # when none of them remains: at seed 33 the particle number of this chain falls to one at step 23, where the slices hold
 # the rounding of the pair forces of the particles that left and no pair force is left to compare it with.
 @testset "force cache after the particle number falls to one" begin
-    s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 10.0, λ = 0.5, action = TakahashiImada(), ensemble = GrandCanonical(0.0; capacity = 4), seed = 33)
+    s = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(10.0); dim = 2), λ = 0.5, action = TakahashiImada(), ensemble = GrandCanonical(0.0; capacity = 4), seed = 33)
     thermalise!(s, (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3)); steps = 23)
     @test nparticles(s) == 1
     @test PathIntegralMonteCarlo.check_invariants(s)
@@ -109,7 +109,7 @@ end
     # An estimator per particle or per pair takes a different accumulator in each ensemble, so
     # a parametric observable used with one of them must be used with every one: each
     # accumulator path then has its own inference, allocation, trim and golden coverage.
-    probe(ensemble) = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, L = 10.0, ensemble)
+    probe(ensemble) = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(10.0); dim = 2), ensemble)
     accumulators = Set(
         last(typeof(PairDistance(probe(e); rmax = 1.0)).parameters) for e in (Canonical(), GrandCanonical(0.0; capacity = 2))
     )

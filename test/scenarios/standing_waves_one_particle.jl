@@ -28,7 +28,7 @@ const CASES = (
     other = action isa Primitive ? TakahashiImada() : Primitive()
     exact = transfer_matrix(c.V, c.L, λ, β / M, M; n = c.grid, c.dim, action).energy
     wrong = transfer_matrix(c.V, c.L, λ, β / M, M; n = c.grid, c.dim, action = other).energy
-    s = System(c.V; N = 1, M, β, c.L, λ, c.dim, action, seed)
+    s = System(c.V; N = 1, M, β, cell = Box(Periodic(c.L); dim = c.dim), λ, action, seed)
     (E,) = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 1_000_000)
     @info "$(c.name), one particle" action exact other = wrong energy = estimate(E)
     @test agrees(estimate(E), exact)

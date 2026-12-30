@@ -31,7 +31,7 @@ for (N, name, build, exact, seed) in (
         (2, "with Swap", open_advance_swap, bosons, 73),
         (2, "default worm moves", worm_moves, bosons, 74),
     )
-    s = System(HarmonicTrap(1.0); N, M, β, L = 200.0, dim = d, λ = 0.5, seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(200.0); dim = d), λ = 0.5, seed, initial_extent = 2.0)
     moves = build(s)
     E, V = ThermodynamicEnergy(s), VirialEnergy(s)
     thermalise!(s, moves; steps = 50_000)

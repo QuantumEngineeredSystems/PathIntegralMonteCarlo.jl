@@ -184,7 +184,7 @@ function system_arguments(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true,
     L = pot.L > 0 ? pot.L : is_confining(V0) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
     βf = Float64(β)
     U = get!(() -> prepare_interaction(I.make(), dim, βf / M_CELL, I.λ, L), PREPARED, (I.name, dim, L, I.λ, βf))
-    return V0, U, (; N, M = M_CELL, β = βf, L, dim, λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
+    return V0, U, (; N, M = M_CELL, β = βf, cell = Box(Periodic(L); dim), λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
 end
 
 function system(I, A, E, V; kwargs...)
@@ -991,7 +991,7 @@ const OBSERVABLE_EXECUTOR_SYSTEMS = (
 )
 # the box of a system of the observable axis: that of its member, wider for the pair potential alone, so that the
 # checkerboard holds four cells of its cutoff
-observable_executor_system(key) = key[1] == "PrimitivePairInteraction (Tabulated)" ? executor_system(key; L = 12.0) : executor_system(key)
+observable_executor_system(key) = key[1] == "PrimitivePairInteraction (Tabulated)" ? executor_system(key; cell = Box(Periodic(12.0); dim = 3)) : executor_system(key)
 const OBSERVABLE_EXECUTOR_RTOL = 1.0e-10
 const SAMPLES_PER_CELL = 8
 const CHAINS_PER_CELL = 2

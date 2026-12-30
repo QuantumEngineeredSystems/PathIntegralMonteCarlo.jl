@@ -8,7 +8,7 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
 @testset "TakahashiImada, Coulomb: anisotropic interaction, host against kernels" begin
     spec = EwaldCoulombInteraction(1.0; tol = 1.0e-6)
     moves = (Displace(0.5), Reshape(4), Permute(4; weight = 4))
-    build() = System(HarmonicTrap(1.0), spec; N = 3, M = 8, β = 2.0, L = 8.0, dim = 3, action = TakahashiImada(), seed = 91, initial_extent = 1.5, cache_pairs = false)
+    build() = System(HarmonicTrap(1.0), spec; N = 3, M = 8, β = 2.0, cell = Box(Periodic(8.0); dim = 3), action = TakahashiImada(), seed = 91, initial_extent = 1.5, cache_pairs = false)
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     ka1_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
     kaW_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)

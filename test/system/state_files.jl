@@ -179,8 +179,8 @@ end
 end
 
 @testset "Grand-canonical N = 0 round-trip" begin
-    s_a = System(NoPotential(); N = 0, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
-    s_b = System(NoPotential(); N = 2, M = 8, β = 1.0, L = 4.0, dim = 1, ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
+    s_a = System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
+    s_b = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1.0; capacity = 4), seed = 13)
     buf = IOBuffer()
     write_state(buf, s_a)
     seekstart(buf)
@@ -372,17 +372,17 @@ end
     end
 
     # Wrong system dimension / M / capacity / ensemble / β / L
-    s_dim = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, dim = 3, seed = 1)
+    s_dim = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 3), seed = 1)
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_dim)
-    s_M = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 12, β = 1.0, L = 16.0, seed = 1)
+    s_M = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 12, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_M)
-    s_N = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 3, M = 10, β = 1.0, L = 16.0, seed = 1)
+    s_N = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 3, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_N)
-    s_gc = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, ensemble = GrandCanonical(0.0; capacity = 2), seed = 1)
+    s_gc = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 2), seed = 1)
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_gc)
-    s_β = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 2.0, L = 16.0, seed = 1)
+    s_β = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 2.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_β)
-    s_L = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 20.0, seed = 1)
+    s_L = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(20.0); dim = 2), seed = 1)
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_L)
 
     # Missing sections

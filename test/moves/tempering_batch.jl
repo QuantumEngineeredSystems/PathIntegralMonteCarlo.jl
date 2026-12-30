@@ -11,7 +11,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
     κ = 2.0
     betas = [0.6, 0.9, 1.3, 1.8]
     L = 16
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = 1.0, L = 16.0, seed = 41, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 41, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     tb = TemperingBatch(s, moves, betas; ladders = L)
@@ -45,7 +45,7 @@ end
     betas = [0.8, 1.2, 1.6]
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     for U in (NoInteraction(), HarmonicInteraction(0.5))
-        s = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, L = 16.0, action = TakahashiImada(), seed = 43, initial_extent = 2.0)
+        s = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 43, initial_extent = 2.0)
         moves = canonical_moves(s)
         tb = TemperingBatch(s, moves, betas; ladders = 2)
         thermalise!(tb; steps = 200, swap_every = 10, executor = ex)
@@ -69,7 +69,7 @@ PathIntegralMonteCarlo.sample_count(o::BetaOffset) = length(o.acc)
 struct NoObservation end
 
 @testset "an observable of the user's own at each temperature" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 44, initial_extent = 2.0)
     ex = KernelEx(HostLoop())
     tb = TemperingBatch(s, canonical_moves(s), [1.0, 2.0]; ladders = 2)
     thermalise!(tb; steps = 100, executor = ex)
@@ -86,7 +86,7 @@ end
     # the kernel observable of a batch takes its setup from the first temperature; its samples do not read the time
     # step, which the observable of each temperature applies when it is read. The configurations stay fixed (a
     # displacement too small to change a coordinate, no swap), so SerialEx observes the same ones on each rung.
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 44, initial_extent = 2.0)
     frozen = (Displace(1.0e-300),)
     tb = TemperingBatch(s, frozen, [1.0, 2.0])
     obs = [(DensityITCF(chain(tb, k); nmax = 1),) for k in 1:2]
@@ -105,7 +105,7 @@ struct NonBatchableMove <: AbstractMove
 end
 
 @testset "boundary ArgumentError checks" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, seed = 44, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 44, initial_extent = 2.0)
     moves = canonical_moves(s)
     ex = KernelEx(HostLoop())
 
@@ -120,16 +120,16 @@ end
     @test_throws ArgumentError TemperingBatch(s, moves, [0.5, 1.0]; ladders = 0)
     @test_throws ArgumentError TemperingBatch(s, moves, [0.5, 1.0]; ladders = -2)
     # grand-canonical system without OpenClose in moves
-    g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, L = 16.0, ensemble = GrandCanonical(0.0; capacity = 3), seed = 45)
+    g = System(HarmonicTrap(1.0); N = 1, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 3), seed = 45)
     @test_throws ArgumentError TemperingBatch(g, (Displace(1.0),), [0.5, 1.0])
     # non-batchable move
     @test_throws ArgumentError TemperingBatch(s, (NonBatchableMove(1.0),), [0.5, 1.0])
     # tabulated propagator tied to a single τ in template form (use rung constructor instead)
-    sc = System(NoPotential(), ContactInteraction(0.5; rmax = 1.0, ngrid = 16); N = 2, M = 6, β = 1.0, L = 4.0, seed = 46)
+    sc = System(NoPotential(), ContactInteraction(0.5; rmax = 1.0, ngrid = 16); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 46)
     @test_throws ArgumentError TemperingBatch(sc, canonical_moves(sc), [0.8, 1.2])
 
     # rung-constructor boundary checks
-    good_build(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β, L = 16.0, seed, initial_extent = 2.0)
+    good_build(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     @test_throws ArgumentError TemperingBatch(good_build, moves, [1.0]; seed = 1)
     @test_throws ArgumentError TemperingBatch(good_build, moves, [1.0, 2.0, 1.5]; seed = 1)
     @test_throws ArgumentError TemperingBatch(good_build, moves, [1.0, NaN]; seed = 1)
@@ -137,18 +137,18 @@ end
     @test_throws ArgumentError TemperingBatch(good_build, (NonBatchableMove(1.0),), [0.8, 1.2]; seed = 1)
     @test_throws ArgumentError TemperingBatch((x, seed) -> 1.0, moves, [0.8, 1.2]; seed = 1)
     # mismatched types across rungs
-    mixed_build(x, seed) = x < 1.0 ? good_build(x, seed) : System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β = x, L = 16.0, seed)
+    mixed_build(x, seed) = x < 1.0 ? good_build(x, seed) : System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β = x, cell = Box(Periodic(16.0); dim = 2), seed)
     @test_throws ArgumentError TemperingBatch(mixed_build, moves, [0.8, 1.2]; seed = 1)
     # mismatched dim, M, L, λ, capacity, cache_pairs
-    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = x < 1.0 ? 1 : 2, seed), moves, [0.5, 1.5]; seed = 1)
-    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = x < 1.0 ? 6 : 8, β = 1.0, L = 16.0, seed), moves, [0.5, 1.5]; seed = 1)
-    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = x < 1.0 ? 12.0 : 16.0, seed), moves, [0.5, 1.5]; seed = 1)
-    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, λ = x < 1.0 ? 0.5 : 1.0, seed), moves, [0.5, 1.5]; seed = 1)
-    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = x < 1.0 ? 2 : 3, M = 8, β = 1.0, L = 16.0, seed), moves, [0.5, 1.5]; seed = 1)
-    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, L = 16.0, cache_pairs = x < 1.0, seed), moves, [0.5, 1.5]; seed = 1)
+    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = x < 1.0 ? 1 : 2), seed), moves, [0.5, 1.5]; seed = 1)
+    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = x < 1.0 ? 6 : 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed), moves, [0.5, 1.5]; seed = 1)
+    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(x < 1.0 ? 12.0 : 16.0); dim = 2), seed), moves, [0.5, 1.5]; seed = 1)
+    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), λ = x < 1.0 ? 0.5 : 1.0, seed), moves, [0.5, 1.5]; seed = 1)
+    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0); N = x < 1.0 ? 2 : 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed), moves, [0.5, 1.5]; seed = 1)
+    @test_throws ArgumentError TemperingBatch((x, seed) -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), cache_pairs = x < 1.0, seed), moves, [0.5, 1.5]; seed = 1)
     # mismatched table array sizes across rungs
     @test_throws ArgumentError TemperingBatch(
-        (x, seed) -> System(NoPotential(), ContactInteraction(0.5; rmax = 1.0, ngrid = x < 1.0 ? 8 : 12); N = 2, M = 6, β = 1.0, L = 6.0, seed),
+        (x, seed) -> System(NoPotential(), ContactInteraction(0.5; rmax = 1.0, ngrid = x < 1.0 ? 8 : 12); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed),
         canonical_moves(sc), [0.5, 1.5]; seed = 1,
     )
 
@@ -167,7 +167,7 @@ end
 end
 
 @testset "CellList invariants preserved after swaps" begin
-    s = System(NoPotential(), HardRodInteraction(0.1); N = 8, M = 4, β = 0.5, L = 16.0, dim = 1, seed = 48)
+    s = System(NoPotential(), HardRodInteraction(0.1); N = 8, M = 4, β = 0.5, cell = Box(Periodic(16.0); dim = 1), seed = 48)
     moves = (Displace(0.5), Reshape(2))
     ex = KernelEx(HostLoop())
     tb = TemperingBatch(s, moves, [0.4, 0.6, 0.9]; ladders = 2)
@@ -185,7 +185,7 @@ end
     M, κ, α = 6, 2.0, 0.3
     betas = [0.6, 0.9, 1.3, 1.8]
     L = 16
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = 1.0, L = 16.0, action = Chin(; α), seed = 49, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α), seed = 49, initial_extent = 2.0)
     ex = KernelEx(HostLoop())
     tb = TemperingBatch(s, canonical_moves(s), betas; ladders = L)
     thermalise!(tb; steps = 5_000, swap_every = 10, executor = ex)
@@ -212,7 +212,7 @@ end
     betas = [0.6, 1.0, 1.5]
     build_contact(β, seed) = System(
         NoPotential(), ContactInteraction(1.0; rmax = 3.0, ngrid = 16);
-        N = 2, M, β, L = 8.0, dim, seed,
+        N = 2, M, β, cell = Box(Periodic(8.0); dim), seed,
     )
     moves = canonical_moves(build_contact(1.0, Int128(1)))
     ex = KernelEx(HostLoop())
@@ -248,7 +248,7 @@ end
 @testset "Interaction-strength ladder: HarmonicInteraction" begin
     β, M, dim = 1.0, 8, 2
     κs = [0.0, 1.0, 2.5]
-    build_k(κ, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
+    build_k(κ, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N = 2, M, β, cell = Box(Periodic(16.0); dim), seed, initial_extent = 2.0)
     moves = canonical_moves(build_k(1.0, Int128(1)))
     ex = KernelEx(HostLoop())
 
@@ -278,7 +278,7 @@ end
     ex = KernelEx(HostLoop())
     angles = lattice_angles(1)
     depths = [0.0, 2.0, 4.0]
-    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M, β, L = 8.0, dim, seed)
+    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M, β, cell = Box(Periodic(8.0); dim), seed)
     moves_lat = canonical_moves(build_lat(2.0, Int128(1)))
 
     tb_l = TemperingBatch(build_lat, moves_lat, depths; ladders = 4, seed = 72)
@@ -303,7 +303,7 @@ end
 @testset "Grand-canonical μ ladder matches exact finite-M and host Tempering (Z and G sectors)" begin
     β, M, L, dim, cap = 2.0, 6, 4.0, 2, 6
     μs = [-1.5, -0.7, -0.15]
-    build_mu(μ, seed) = System(NoPotential(); N = 2, M, β, L, dim, ensemble = GrandCanonical(μ; capacity = cap), seed)
+    build_mu(μ, seed) = System(NoPotential(); N = 2, M, β, cell = Box(Periodic(L); dim), ensemble = GrandCanonical(μ; capacity = cap), seed)
     moves = worm_moves(build_mu(-0.7, Int128(1)))
     ex = KernelEx(HostLoop())
 
@@ -351,7 +351,7 @@ end
     ex = KernelEx(HostLoop())
     β, M, dim = 1.0, 8, 2
     pts = [0.2, 0.3, 3.0, 7.0]
-    build_k(k, seed) = System(HarmonicTrap(k), HarmonicInteraction(0.0); N = 2, M, β, L = 16.0, dim, seed, initial_extent = 2.0)
+    build_k(k, seed) = System(HarmonicTrap(k), HarmonicInteraction(0.0); N = 2, M, β, cell = Box(Periodic(16.0); dim), seed, initial_extent = 2.0)
     moves = canonical_moves(build_k(1.0, Int128(1)))
     tb = TemperingBatch(build_k, moves, pts; ladders = 4, seed = 91)
     thermalise!(tb; steps = 2_800, swap_every = 10, executor = ex, adapt = 2)
@@ -377,7 +377,7 @@ end
 
     # adapt_ladder! rolls back cleanly when build returns a wrong type on an interior rung
     calls, fail_at = Ref(0), Ref(0)
-    flaky(k, seed) = (calls[] += 1; calls[] == fail_at[] ? System(NoPotential(); N = 2, M, β, L = 16.0, dim, seed) : build_k(k, seed))
+    flaky(k, seed) = (calls[] += 1; calls[] == fail_at[] ? System(NoPotential(); N = 2, M, β, cell = Box(Periodic(16.0); dim), seed) : build_k(k, seed))
     tb2 = TemperingBatch(flaky, moves, pts; ladders = 2, seed = 92)
     thermalise!(tb2; steps = 200, swap_every = 10, executor = ex)
     before = [chain(tb2, c) for c in 1:nchains(tb2)]

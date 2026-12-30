@@ -14,21 +14,21 @@ PathIntegralMonteCarlo.pair_potential(::NoGradPairPotential, r::Float64) = exp(-
 
 @testset "CentroidVirialEnergy compatibility and boundary checks" begin
     # Periodic box without confinement works (unlike VirialEnergy).
-    free = System(NoPotential(); N = 2, M = 16, β = 1.0, L = 4.0, seed = 1)
+    free = System(NoPotential(); N = 2, M = 16, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test CentroidVirialEnergy(free) isa CentroidVirialEnergy
 
     # Periodic optical lattice works (unlike VirialEnergy).
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
-    lat = System(V; N = 2, M = 16, β = 1.0, L = 4.0, seed = 1)
+    lat = System(V; N = 2, M = 16, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test CentroidVirialEnergy(lat) isa CentroidVirialEnergy
 
     # A box of a few link widths is admitted: the estimator takes the mean over the images of the links.
-    coarse = System(NoPotential(); N = 2, M = 4, β = 0.5, L = 2.0, dim = 2, seed = 1)
+    coarse = System(NoPotential(); N = 2, M = 4, β = 0.5, cell = Box(Periodic(2.0); dim = 2), seed = 1)
     @test CentroidVirialEnergy(coarse) isa CentroidVirialEnergy
 
     # Coupled pair forces need the pair potential to vanish before L/2, or a box of eight link widths: the squared force
     # jumps where a pair separation crosses half the box (docs/derivations.md §9.1).
-    harmonic(L; action) = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 3, β = 2.0, L, dim = 2, action, seed = 1)
+    harmonic(L; action) = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 3, β = 2.0, cell = Box(Periodic(L); dim = 2), action, seed = 1)
     @test CentroidVirialEnergy(harmonic(4.0; action = Primitive())) isa CentroidVirialEnergy
     @test CentroidVirialEnergy(harmonic(8 * sqrt(2 * 0.5 * 2.0 / 3) * (1 + 1.0e-9); action = TakahashiImada())) isa CentroidVirialEnergy
     err = try
@@ -42,26 +42,26 @@ PathIntegralMonteCarlo.pair_potential(::NoGradPairPotential, r::Float64) = exp(-
     @test occursin("needs L ≥ 8√(2λτ)", err.msg)
     short = PrimitivePairInteraction(AzizPotential(); rmax = 2.9, cutoff = CutoffMode.ShiftedForce)
     λ_he, τ_he = 6.0596, 0.5 / 6
-    @test CentroidVirialEnergy(System(NoPotential(), short; N = 2, M = 6, β = 0.5, L = 6 * sqrt(2 * λ_he * τ_he), dim = 3, λ = λ_he, action = TakahashiImada(), seed = 1)) isa CentroidVirialEnergy
-    @test_throws ArgumentError CentroidVirialEnergy(System(NoPotential(), short; N = 2, M = 6, β = 0.5, L = 5.0, dim = 3, λ = λ_he, action = TakahashiImada(), seed = 1))
+    @test CentroidVirialEnergy(System(NoPotential(), short; N = 2, M = 6, β = 0.5, cell = Box(Periodic(6 * sqrt(2 * λ_he * τ_he)); dim = 3), λ = λ_he, action = TakahashiImada(), seed = 1)) isa CentroidVirialEnergy
+    @test_throws ArgumentError CentroidVirialEnergy(System(NoPotential(), short; N = 2, M = 6, β = 0.5, cell = Box(Periodic(5.0); dim = 3), λ = λ_he, action = TakahashiImada(), seed = 1))
 
     # Interactions without pair_gradient/pair_action_gradients or with a boundary discontinuity at rmax throw.
-    contact_cut = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, L = 12.0, seed = 1, initial_extent = 2.0)
+    contact_cut = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.0, ngrid = 16); N = 2, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test_throws ArgumentError CentroidVirialEnergy(contact_cut)
-    contact_smooth = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 3.0, ngrid = 32); N = 2, M = 8, β = 1.0, L = 14.0, seed = 1, initial_extent = 2.0)
+    contact_smooth = System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 3.0, ngrid = 32); N = 2, M = 8, β = 1.0, cell = Box(Periodic(14.0); dim = 2), seed = 1, initial_extent = 2.0)
     @test CentroidVirialEnergy(contact_smooth) isa CentroidVirialEnergy
     @test VirialEnergy(contact_smooth) isa VirialEnergy
-    aziz_hard = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, L = 8.0, dim = 3, λ = 6.0596, seed = 1)
+    aziz_hard = System(NoPotential(), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, seed = 1)
     @test_throws ArgumentError CentroidVirialEnergy(aziz_hard)
-    @test_throws ArgumentError VirialEnergy(System(HarmonicTrap(1.0), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, L = 24.0, dim = 3, λ = 6.0596, seed = 1, initial_extent = 1.0))
+    @test_throws ArgumentError VirialEnergy(System(HarmonicTrap(1.0), PrimitivePairInteraction(AzizPotential(); rmax = 3.5); N = 2, M = 20, β = 0.5, cell = Box(Periodic(24.0); dim = 3), λ = 6.0596, seed = 1, initial_extent = 1.0))
 
     # Shifted-force PrimitivePairInteraction enables CentroidVirialEnergy, VirialEnergy and TakahashiImada.
     aziz_sf_u = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
-    aziz_sf = System(NoPotential(), aziz_sf_u; N = 2, M = 20, β = 0.5, L = 8.0, dim = 3, λ = 6.0596, seed = 1)
+    aziz_sf = System(NoPotential(), aziz_sf_u; N = 2, M = 20, β = 0.5, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, seed = 1)
     @test CentroidVirialEnergy(aziz_sf) isa CentroidVirialEnergy
-    aziz_sf_ti = System(NoPotential(), aziz_sf_u; N = 2, M = 20, β = 0.5, L = 8.0, dim = 3, λ = 6.0596, action = TakahashiImada(), seed = 1)
+    aziz_sf_ti = System(NoPotential(), aziz_sf_u; N = 2, M = 20, β = 0.5, cell = Box(Periodic(8.0); dim = 3), λ = 6.0596, action = TakahashiImada(), seed = 1)
     @test CentroidVirialEnergy(aziz_sf_ti) isa CentroidVirialEnergy
-    aziz_sf_trap = System(HarmonicTrap(1.0), aziz_sf_u; N = 2, M = 20, β = 0.5, L = 24.0, dim = 3, λ = 6.0596, seed = 1, initial_extent = 1.0)
+    aziz_sf_trap = System(HarmonicTrap(1.0), aziz_sf_u; N = 2, M = 20, β = 0.5, cell = Box(Periodic(24.0); dim = 3), λ = 6.0596, seed = 1, initial_extent = 1.0)
     @test VirialEnergy(aziz_sf_trap) isa VirialEnergy
 
     # Shifted-force cutoff rejects pair potentials without pair_potential_derivative.
@@ -69,9 +69,9 @@ PathIntegralMonteCarlo.pair_potential(::NoGradPairPotential, r::Float64) = exp(-
 
     # Mismatched system passed to measure! or observe! is rejected safely.
     ec = CentroidVirialEnergy(free)
-    other_M = System(NoPotential(); N = 2, M = 20, β = 1.0, L = 4.0, seed = 1)
+    other_M = System(NoPotential(); N = 2, M = 20, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test_throws ArgumentError measure!(other_M, (Displace(0.5),), (ec,); steps = 10)
-    other_N = System(NoPotential(); N = 4, M = 16, β = 1.0, L = 4.0, seed = 1)
+    other_N = System(NoPotential(); N = 4, M = 16, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1)
     @test_throws BoundsError observe!(ec, other_N)
     @test_throws ArgumentError estimate(CentroidVirialEnergy(free))
 end
@@ -80,7 +80,7 @@ end
     N, M, β, L, λ = 4, 16, 1.0, 4.0, 0.5
     exact, _ = free_bosons(β, L, λ, 2, N)
     for (name, build, seed) in (("canonical", canonical_moves, 41), ("worm", worm_moves, 42))
-        s = System(NoPotential(); N, M, β, L, λ, seed)
+        s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
         Et, Ec = sample!(
             s, build(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
             thermalisation = 15_000, steps = 150_000,
@@ -95,7 +95,7 @@ end
 
 @testset "CentroidVirialEnergy: single free particle on a winding ring" begin
     M, β, L, λ = 16, 1.0, 2.0, 0.5
-    s = System(NoPotential(); N = 1, M, β, L, λ, dim = 1, seed = 43)
+    s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 43)
     Et, Ec = sample!(
         s, (Displace(0.5), Reshape(12)), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
         thermalisation = 10_000, steps = 150_000,
@@ -109,7 +109,7 @@ end
 @testset "CentroidVirialEnergy: periodic optical lattice (Primitive and TakahashiImada) and variance reduction" begin
     V = OpticalLattice(4.0, lattice_angles(1); scale = 0.5)
     # Primitive at M = 64: VirialEnergy is unavailable, CentroidVirialEnergy cuts error dramatically.
-    s = System(V; N = 4, M = 64, β = 2.0, L = 4.0, seed = 46)
+    s = System(V; N = 4, M = 64, β = 2.0, cell = Box(Periodic(4.0); dim = 2), seed = 46)
     @test_throws ArgumentError VirialEnergy(s)
     Et, Ec = sample!(
         s, canonical_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
@@ -120,7 +120,7 @@ end
     @test ec.error < et.error / 3
 
     # TakahashiImada in a periodic optical lattice.
-    s_ti = System(V; N = 4, M = 16, β = 2.0, L = 4.0, action = TakahashiImada(), seed = 47)
+    s_ti = System(V; N = 4, M = 16, β = 2.0, cell = Box(Periodic(4.0); dim = 2), action = TakahashiImada(), seed = 47)
     Et_ti, Ec_ti = sample!(
         s_ti, canonical_moves(s_ti), (ThermodynamicEnergy(s_ti), CentroidVirialEnergy(s_ti));
         thermalisation = 10_000, steps = 100_000,
@@ -137,7 +137,7 @@ end
     L = (N / n_dens)^(1 / 3)
     U = PrimitivePairInteraction(AzizPotential(); rmax = L / 2, cutoff = CutoffMode.ShiftedForce)
     for (idx, M) in enumerate((20, 60))
-        s = System(NoPotential(), U; N, M, β, L, dim = 3, λ, seed = 100 + idx)
+        s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = 3), λ, seed = 100 + idx)
         Et, Ec = sample!(
             s, canonical_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
             thermalisation = 10_000, steps = 80_000,
@@ -155,7 +155,7 @@ end
     N, n_dens, β, λ = 4, 0.02198, 0.5, 6.0596
     L = (N / n_dens)^(1 / 3)
     U = PrimitivePairInteraction(AzizPotential(); rmax = L / 2, cutoff = CutoffMode.ShiftedForce)
-    s = System(NoPotential(), U; N, M = 20, β, L, dim = 3, λ, action = TakahashiImada(), seed = 110)
+    s = System(NoPotential(), U; N, M = 20, β, cell = Box(Periodic(L); dim = 3), λ, action = TakahashiImada(), seed = 110)
     Et, Ec = sample!(
         s, canonical_moves(s), (ThermodynamicEnergy(s), CentroidVirialEnergy(s));
         thermalisation = 10_000, steps = 40_000,
@@ -168,8 +168,8 @@ end
     N, n_dens, β, λ = 8, 0.02198, 0.5, 6.0596
     L = (N / n_dens)^(1 / 3)
     U = PrimitivePairInteraction(AzizPotential(); rmax = L / 2, cutoff = CutoffMode.ShiftedForce)
-    s_cached = System(NoPotential(), U; N, M = 20, β, L, dim = 3, λ, seed = 120, cache_pairs = true)
-    s_sparse = System(NoPotential(), U; N, M = 20, β, L, dim = 3, λ, seed = 120, cache_pairs = false)
+    s_cached = System(NoPotential(), U; N, M = 20, β, cell = Box(Periodic(L); dim = 3), λ, seed = 120, cache_pairs = true)
+    s_sparse = System(NoPotential(), U; N, M = 20, β, cell = Box(Periodic(L); dim = 3), λ, seed = 120, cache_pairs = false)
     m_cached, m_sparse = canonical_moves(s_cached), canonical_moves(s_sparse)
     thermalise!(s_cached, m_cached; steps = 5_000)
     thermalise!(s_sparse, m_sparse; steps = 5_000)
@@ -190,7 +190,7 @@ end
     N, n_dens, β, λ, M = 8, 0.02198, 0.5, 6.0596, 10
     L = (N / n_dens)^(1 / 3)
     U = PrimitivePairInteraction(AzizPotential(); rmax = 2.5, cutoff = CutoffMode.ShiftedForce)
-    s = System(NoPotential(), U; N, M, β, L, dim = 3, λ, seed = 130)
+    s = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = 3), λ, seed = 130)
     moves = canonical_moves(s)
     thermalise!(s, moves; steps = 10_000)
     cycles, et, ec = PermutationCycles(s), ThermodynamicEnergy(s), CentroidVirialEnergy(s)
@@ -337,7 +337,7 @@ end
     )
     for (name, x, next, V, κ, action, window) in cases
         d, _, N = size(x)
-        s = System(V, κ == 0 ? NoInteraction() : HarmonicInteraction(κ); N, M, β, L, λ, dim = d, action, seed = 1)
+        s = System(V, κ == 0 ? NoInteraction() : HarmonicInteraction(κ); N, M, β, cell = Box(Periodic(L); dim = d), λ, action, seed = 1)
         copy_configuration!(s, x, next)
         sample = first(observable_sample_and_derivative(CentroidVirialEnergy(s; window), s, Parameter.ChemicalPotential))
         reference, weighing = enumerated_energy(x, next; V, κ, action, L, λ, β, window)
@@ -390,7 +390,7 @@ end
     )
     for (case, x, next, V, κ) in cases, window in (0, 1, 3, M)
         d, _, N = size(x)
-        s = System(V, κ == 0 ? NoInteraction() : HarmonicInteraction(κ); N, M, β, L, λ, dim = d, action = Primitive(), seed = 1)
+        s = System(V, κ == 0 ? NoInteraction() : HarmonicInteraction(κ); N, M, β, cell = Box(Periodic(L); dim = d), λ, action = Primitive(), seed = 1)
         copy_configuration!(s, x, next)
         sample = first(observable_sample_and_derivative(CentroidVirialEnergy(s; window), s, Parameter.ChemicalPotential))
         reference, _ = enumerated_energy(x, next; V, κ, action = Primitive(), L, λ, β, window)
@@ -409,7 +409,7 @@ function covering_space_difference(n, width; M = 10, β = 0.5, λ = 6.0596, d = 
     σ2 = 2 * λ * τ
     L = width * sqrt(σ2)
     rng = Random.Xoshiro(7)
-    s = System(NoPotential(); N = 1, M, β, L, λ, dim = d, seed = 1)
+    s = System(NoPotential(); N = 1, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 1)
     e = CentroidVirialEnergy(s)
     windings = -12:12
     cw = cumsum([exp(-(W * L)^2 / (4λ * β)) for W in windings])

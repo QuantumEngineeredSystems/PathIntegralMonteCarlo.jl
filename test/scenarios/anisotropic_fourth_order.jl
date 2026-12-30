@@ -27,7 +27,7 @@ const REFERENCES = Dict{Tuple{Any, Bool, Bool}, Any}()
 reference(weights; bosons, pair_force = true) =
     get!(() -> quadratic_pair_reference(weights, β, M, curvatures; bosons, pair_force), REFERENCES, (weights, bosons, pair_force))
 
-build(U, action, seed; kwargs...) = System(HarmonicTrap(1.0), U; N = 2, M, β, L = 40.0, dim = 3, action, seed, initial_extent = 2.0, kwargs...)
+build(U, action, seed; kwargs...) = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(40.0); dim = 3), action, seed, initial_extent = 2.0, kwargs...)
 
 @testset "The exact references reduce to the isotropic ones" begin
     # no pair potential: two independent trapped particles and the exact modes of the package
@@ -79,7 +79,7 @@ end
 @testset "$aname, grand canonical, capacity two" for (a, (aname, (action, weights))) in enumerate(ACTIONS)
     μ = 3.5
     s = System(
-        HarmonicTrap(1.0), AnisotropicPair(κ); N = 1, M, β, L = 40.0, dim = 3, action, seed = 300 + a, initial_extent = 2.0,
+        HarmonicTrap(1.0), AnisotropicPair(κ); N = 1, M, β, cell = Box(Periodic(40.0); dim = 3), action, seed = 300 + a, initial_extent = 2.0,
         ensemble = GrandCanonical(μ; capacity = 2),
     )
     moves = (Displace(1.0), Reshape(3), OpenClose(2; weight = 6), AdvanceRecede(2), Swap(3))

@@ -36,7 +36,7 @@ end
     b = discrete_gaussian_fit(exact.W, exact.pW; shifted = false).a
     reference = π / (2 * sqrt(a * b))
     rows = replicas(1:16) do seed
-        s = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, L, λ, dim = 1, seed, ensemble = GrandCanonical(μ; capacity))
+        s = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, cell = Box(Periodic(L); dim = 1), λ, seed, ensemble = GrandCanonical(μ; capacity))
         n, w = ParticleNumber(s), WindingNumber(s; wmax)
         sample!(s, worm_moves(s), (n, w); thermalisation = 60_000, steps = 600_000)
         P = distribution(n).mean
@@ -63,16 +63,16 @@ end
 
 @testset "Input the function refuses" begin
     steps = 4_000
-    canonical = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, L, λ, dim = 1, seed = 1)
+    canonical = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 1)
     n, w = ParticleNumber(canonical), WindingNumber(canonical)
     sample!(canonical, canonical_moves(canonical), (n, w); thermalisation = 1_000, steps, every = 1)
     @test_throws ArgumentError luttinger_parameter(n, w)   # N is a constant
 
-    planar = System(NoPotential(); N = 3, M = 8, β = 1.0, L, λ, dim = 2, seed = 1, ensemble = GrandCanonical(μ; capacity))
+    planar = System(NoPotential(); N = 3, M = 8, β = 1.0, cell = Box(Periodic(L); dim = 2), λ, seed = 1, ensemble = GrandCanonical(μ; capacity))
     n, w = ParticleNumber(planar), WindingNumber(planar)
     @test_throws ArgumentError luttinger_parameter(n, w)
 
-    s = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, L, λ, dim = 1, seed = 2, ensemble = GrandCanonical(μ; capacity))
+    s = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 2, ensemble = GrandCanonical(μ; capacity))
     moves = worm_moves(s)
     n, w = ParticleNumber(s), WindingNumber(s; wmax)
     sample!(s, moves, (n, w); thermalisation = 30_000, steps = 50_000, every = 1)
@@ -86,7 +86,7 @@ end
 # bosons on a short ring at βμ = -1 have P(N) = 0.63, 0.24, 0.08, ... for N = 0, 1, 2, ...
 # and the fit is refused, not returned as a ≈ 10⁻¹³ and K ≈ 10⁶.
 @testset "A histogram that no discrete Gaussian reproduces is refused" begin
-    s = System(NoPotential(); N = 1, M = 4, β = 1.0, L = 0.5, λ, dim = 1, seed = 3, ensemble = GrandCanonical(-1.0; capacity = 6))
+    s = System(NoPotential(); N = 1, M = 4, β = 1.0, cell = Box(Periodic(0.5); dim = 1), λ, seed = 3, ensemble = GrandCanonical(-1.0; capacity = 6))
     n, w = ParticleNumber(s), WindingNumber(s; wmax = 1)
     sample!(s, worm_moves(s), (n, w); thermalisation = 10_000, steps = 80_000, every = 1)
     @test distribution(n).mean[1] > 0.5
@@ -98,7 +98,7 @@ end
 # (seed 1, 2·10⁴ samples) P(N = 1) = 7·10⁻⁴ lies in a single block, which was checked to throw
 # without the floor; the call must return, with an error that is not small.
 @testset "A rare particle number in one block does not stop the call" begin
-    s = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, L, λ, dim = 1, seed = 1, ensemble = GrandCanonical(μ; capacity))
+    s = System(NoPotential(), HardRodInteraction(0.0); N = 3, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 1, ensemble = GrandCanonical(μ; capacity))
     n, w = ParticleNumber(s), WindingNumber(s; wmax)
     sample!(s, worm_moves(s), (n, w); thermalisation = 100_000, steps = 20_000, every = 1)
     K = luttinger_parameter(n, w)

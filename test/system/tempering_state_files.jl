@@ -62,7 +62,7 @@ function test_ladder_resume(make, observe, thermalise_ladder!, run!; first_steps
     return b
 end
 
-const BUILD = (x, seed) -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β = x, L = 16.0, dim = 2, seed, initial_extent = 2.0)
+const BUILD = (x, seed) -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 6, β = x, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
 const MOVES = canonical_moves(BUILD(1.0, Int128(1)))
 
 # An observable of the user's own that draws one uniform more than the configuration has positive coordinates, so
@@ -104,7 +104,7 @@ end
 
 @testset "Grand-canonical worm ladder of given systems resumes bit-identically" begin
     function make()
-        ss = [System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed = 100 + i) for (i, μ) in enumerate([0.4, 1.0, 1.6])]
+        ss = [System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 10), seed = 100 + i) for (i, μ) in enumerate([0.4, 1.0, 1.6])]
         return Tempering(ss, [worm_moves(s) for s in ss])
     end
     observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in 1:length(t)]
@@ -114,7 +114,7 @@ end
 end
 
 @testset "A refused read leaves the ladder as it was" begin
-    gc(μs) = (ss = [System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed = 100 + i) for (i, μ) in enumerate(μs)]; Tempering(ss, [worm_moves(s) for s in ss]))
+    gc(μs) = (ss = [System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 10), seed = 100 + i) for (i, μ) in enumerate(μs)]; Tempering(ss, [worm_moves(s) for s in ss]))
     observe(t) = [(; E = ThermodynamicEnergy(t[i]), N = ParticleNumber(t[i])) for i in 1:length(t)]
     a = gc([0.4, 1.0, 1.6])
     thermalise!(a; steps = 310, swap_every = 10, executor = SerialEx())
@@ -139,7 +139,7 @@ end
         @test all(check_invariants, rungs_of(b))
     end
     # a single system of another chemical potential or interaction
-    sys(μ, g) = System(HarmonicTrap(1.0), HarmonicInteraction(g); N = 2, M = 8, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed = 3)
+    sys(μ, g) = System(HarmonicTrap(1.0), HarmonicInteraction(g); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 10), seed = 3)
     s = sys(2.0, 1.0)
     m = worm_moves(s)
     thermalise!(s, m; steps = 100)
@@ -209,7 +209,7 @@ end
 @testset "Adapted general-coordinate TemperingBatch resumes bit-identically" begin
     ex = KernelEx(HostLoop())
     angles = lattice_angles(1)
-    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, L = 8.0, dim = 2, seed)
+    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed)
     moves_lat = canonical_moves(build_lat(2.0, Int128(1)))
     make_lat() = TemperingBatch(build_lat, moves_lat, [0.0, 1.0, 3.0, 6.0]; ladders = 2, seed = 17)
     observe_lat(tb) = [(; E = ThermodynamicEnergy(chain(tb, k)), D = Draws()) for k in 1:length(ladder_points(tb))]
@@ -220,7 +220,7 @@ end
     @test_throws ArgumentError thermalise!(b; steps = 1_400, swap_every = 10, adapt = 1, executor = ex)
 
     # Grand-canonical μ TemperingBatch with worms resumes bit-identically
-    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, L = 16.0, dim = 2, ensemble = GrandCanonical(μ; capacity = 10), seed)
+    build_mu(μ, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(μ; capacity = 10), seed)
     moves_mu = (Displace(1.0), Reshape(3), OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(3))
     make_mu() = TemperingBatch(build_mu, moves_mu, [0.3, 1.0, 1.7]; ladders = 2, seed = 19)
     observe_mu(tb) = [(; E = ThermodynamicEnergy(chain(tb, k)), N = ParticleNumber(chain(tb, k))) for k in 1:length(ladder_points(tb))]
@@ -305,7 +305,7 @@ end
     @test swap_uniform(bk, 1) != swap_uniform(make_k(), 1)
 
     ex_cb = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2)
-    build_cb(x, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = x, L = 20.0, dim = 2, seed, initial_extent = 2.0)
+    build_cb(x, seed) = System(HarmonicTrap(1.0); N = 2, M = 6, β = x, cell = Box(Periodic(20.0); dim = 2), seed, initial_extent = 2.0)
     moves_cb = (Displace(1.0), Reshape(3), Permute(3))
     make_cb() = Tempering(build_cb, moves_cb, [0.4, 0.7, 1.1, 1.6]; seed = 29)
     observe_cb(t) = [(; E = ThermodynamicEnergy(t[i]), D = Draws()) for i in 1:length(t)]

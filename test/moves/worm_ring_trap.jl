@@ -30,7 +30,7 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "worm_references.jl"))
 
 const β, M, L, d = 3.0, 6, 3.0, 2
-ring_trap(N, seed) = System(HarmonicTrap(1.0); N, M, β, L, dim = d, λ = 0.5, seed)
+ring_trap(N, seed) = System(HarmonicTrap(1.0); N, M, β, cell = Box(Periodic(L); dim = d), λ = 0.5, seed)
 
 
 @testset "Close is bounded on the systems of these tests" begin
@@ -76,7 +76,7 @@ end
     ((1, 0.3, 8000, 20_000), (3, 0.1, 9000, 40_000), (3, 0.5, 10000, 20_000))
     β, M, L, λ = 1.0, 4, 2.5, 0.5
     moves() = (OpenClose(M - 1; sector_weight = w), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
-    g = g_fraction(r -> System(NoPotential(); N, M, β, L, λ, seed = seed + r), moves; samples)
+    g = g_fraction(r -> System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed = seed + r), moves; samples)
     exact = free_sector_probability(β, M, L, λ, d, N; sector_weight = w, mbar = M - 1)
     @info "G-sector fraction, free torus" N w exact sampled = g pull = (g[1] - exact) / g[2]
     @test agrees(g, exact)
@@ -163,7 +163,7 @@ end
 @testset "Head-to-tail distribution of $N free bosons on a torus, $name" for (N, name, seed) in
     ((3, "worm moves", 17_000), (3, "worm_moves", 18_000))
     β, M, L, λ = 1.0, 4, 2.5, 0.5
-    build(r) = System(NoPotential(); N, M, β, L, λ, seed = seed + r)
+    build(r) = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed = seed + r)
     if name == "worm_moves"
         mbar = move_size(worm_moves(build(0))[3])
         sampled = head_tail_sample(build, worm_moves; mbar, L, thermalisation = 20_000)

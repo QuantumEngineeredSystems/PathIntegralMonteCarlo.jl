@@ -13,7 +13,7 @@ const β, M, λ = 1.0, 4, 0.5
 
 # L/2 = 6.5 holds six thermal cloud sizes of the trap, which VirialEnergy needs
 function trapped_run(g, dim, build, seed; N = 2, M = M, steps = 300_000)
-    s = System(HarmonicTrap(1.0), InverseSquareInteraction(g); N, M, β, L = 13.0, λ, dim, seed, initial_extent = 1.0)
+    s = System(HarmonicTrap(1.0), InverseSquareInteraction(g); N, M, β, cell = Box(Periodic(13.0); dim), λ, seed, initial_extent = 1.0)
     E, V, C, W = sample!(s, build(s), (ThermodynamicEnergy(s), VirialEnergy(s), PermutationCycles(s), CentroidVirialEnergy(s)); steps)
     return estimate(E), estimate(V), estimate(C), estimate(W)
 end
@@ -62,7 +62,7 @@ end
 @testset "three Calogero particles in one dimension against the continuum" begin
     N, α = 3, 2.0
     exact = N / 2 + α * N * (N - 1) / 2 + sum(j / expm1(β * j) for j in 1:N)
-    s = System(HarmonicTrap(1.0), InverseSquareInteraction(2λ * α * (α - 1)); N, M = 32, β, L = 20.0, λ, dim = 1, seed = 66, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), InverseSquareInteraction(2λ * α * (α - 1)); N, M = 32, β, cell = Box(Periodic(20.0); dim = 1), λ, seed = 66, initial_extent = 2.0)
     E, = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 1_000_000)
     E = estimate(E)
     @info "three Calogero particles" exact E

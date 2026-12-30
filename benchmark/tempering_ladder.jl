@@ -30,15 +30,15 @@ function ladder_workloads()
     contact = prepare_interaction(ContactInteraction(1.0; rmax = 3.0, ngrid = 64), 2, 1.0 / 16, 0.5)
     return (
         harmonic_beta_N4_M16 = (
-            build = (x, seed) -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 16, β = x, L = 16.0, dim = 2, seed, initial_extent = 2.0),
+            build = (x, seed) -> System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 4, M = 16, β = x, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0),
             points = collect(range(0.4, 1.6; length = 7)), percent = 1.0,
         ),
         contact_scale_N12_M16 = (
-            build = (x, seed) -> System(HarmonicTrap(1.0), ScaledInteraction(contact, x); N = 12, M = 16, β = 1.0, L = 16.0, dim = 2, seed, initial_extent = 2.0),
+            build = (x, seed) -> System(HarmonicTrap(1.0), ScaledInteraction(contact, x); N = 12, M = 16, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0),
             points = collect(range(0.0, 1.0; length = 7)), percent = 1.0,
         ),
         hardrod_beta_N6_M16 = (
-            build = (x, seed) -> System(HarmonicTrap(1.0), HardRodInteraction(0.1); N = 6, M = 16, β = x, L = 16.0, dim = 1, seed, initial_extent = 1.0),
+            build = (x, seed) -> System(HarmonicTrap(1.0), HardRodInteraction(0.1); N = 6, M = 16, β = x, cell = Box(Periodic(16.0); dim = 1), seed, initial_extent = 1.0),
             points = collect(range(0.4, 1.6; length = 7)), percent = 1.0,
         ),
     )
@@ -93,8 +93,8 @@ const COLD_SWAP_EVERY = 20
 
 function cold_rung_cases()
     waves(x) = StandingWaves([x => [π], 2.0 => [π / 4]])
-    depth(x, seed) = System(waves(x); N = 1, M = 32, β = 1.0, L = 4.0, dim = 1, seed, initial_extent = 0.5)
-    beta(x, seed) = System(waves(40.0); N = 1, M = 32, β = x, L = 4.0, dim = 1, seed, initial_extent = 0.5)
+    depth(x, seed) = System(waves(x); N = 1, M = 32, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed, initial_extent = 0.5)
+    beta(x, seed) = System(waves(40.0); N = 1, M = 32, β = x, cell = Box(Periodic(4.0); dim = 1), seed, initial_extent = 0.5)
     return (
         depth_0_40_K8 = (build = depth, hand = collect(range(0.0, 40.0; length = 8)), note = "equal spacing"),
         beta_0p1_1_K6 = (build = beta, hand = collect(range(0.1, 1.0; length = 6)), note = "equal spacing"),

@@ -13,8 +13,8 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants, pair_potent
 
     host_ex = KernelEx(HostLoop(); layout = ChainLast())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 1)
-    s_h = System(NoPotential(), U_tab; dim = 3, N = 4, M = 6, β = 0.2, L = 9.0, λ = 6.0596, seed = 801)
-    s_k = System(NoPotential(), U_tab; dim = 3, N = 4, M = 6, β = 0.2, L = 9.0, λ = 6.0596, seed = 801)
+    s_h = System(NoPotential(), U_tab; N = 4, M = 6, β = 0.2, cell = Box(Periodic(9.0); dim = 3), λ = 6.0596, seed = 801)
+    s_k = System(NoPotential(), U_tab; N = 4, M = 6, β = 0.2, cell = Box(Periodic(9.0); dim = 3), λ = 6.0596, seed = 801)
     moves = (Displace(0.8), Reshape(3), Permute(3))
     r_h = Replicas(s_h, moves; count = 2, executor = host_ex)
     r_k = Replicas(s_k, moves; count = 2, executor = ka_ex)
@@ -28,7 +28,7 @@ using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants, pair_potent
     @test first(estimate(o_h[2])) ≈ first(estimate(o_k[2])) rtol = 1.0e-12
 
     cb_ex = CheckerboardEx(KernelAbstractions.CPU())
-    s_cb = System(NoPotential(), U_tab; dim = 3, N = 6, M = 6, β = 0.2, L = 17.0, λ = 6.0596, seed = 802)
+    s_cb = System(NoPotential(), U_tab; N = 6, M = 6, β = 0.2, cell = Box(Periodic(17.0); dim = 3), λ = 6.0596, seed = 802)
     r_cb = Replicas(s_cb, (Displace(0.8), Reshape(3)); count = 1, executor = cb_ex)
     thermalise!(r_cb; steps = 20, executor = cb_ex)
     o_cb = (ThermodynamicEnergy(s_cb), CentroidVirialEnergy(s_cb))
@@ -43,12 +43,12 @@ end
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
     R = 8
 
-    s_h0 = System(NoPotential(), U; N, M, β, L, λ, dim = d, seed = 4001)
+    s_h0 = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 4001)
     r_h0 = Replicas(s_h0, (Displace(0.6), Reshape(3), Permute(3)); count = R)
     F_h0 = DensityITCF(s_h0; nmax = 1)
     measure!(r_h0, (F_h0,); steps = 500, every = 10, executor = KernelEx(HostLoop()))
 
-    s_k0 = System(NoPotential(), U; N, M, β, L, λ, dim = d, seed = 4001)
+    s_k0 = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 4001)
     r_k0 = Replicas(s_k0, (Displace(0.6), Reshape(3), Permute(3)); count = R)
     F_k0 = DensityITCF(s_k0; nmax = 1)
     measure!(r_k0, (F_k0,); steps = 500, every = 10, executor = KernelEx(KernelAbstractions.CPU()))
@@ -57,13 +57,13 @@ end
     @test distribution(F_h0).mean ≈ distribution(F_k0).mean rtol = 1.0e-12
     @test distribution(F_h0).error ≈ distribution(F_k0).error rtol = 1.0e-12
 
-    s_host = System(NoPotential(), U; N, M, β, L, λ, dim = d, seed = 4002)
+    s_host = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 4002)
     r_host = Replicas(s_host, (Displace(0.6), Reshape(3), Permute(3)); count = R)
     thermalise!(r_host; steps = 2_000, executor = KernelEx(HostLoop()))
     F_host = DensityITCF(s_host; nmax = 1)
     measure!(r_host, (F_host,); steps = 10_000, every = 10, executor = KernelEx(HostLoop()))
 
-    s_kern = System(NoPotential(), U; N, M, β, L, λ, dim = d, seed = 4002)
+    s_kern = System(NoPotential(), U; N, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 4002)
     r_kern = Replicas(s_kern, (Displace(0.6), Reshape(3), Permute(3)); count = R)
     thermalise!(r_kern; steps = 2_000, executor = KernelEx(KernelAbstractions.CPU()))
     F_kern = DensityITCF(s_kern; nmax = 1)
@@ -86,7 +86,7 @@ end
     schedule = collect(range(β0, βf; length = 6))
     s = System(
         HarmonicTrap(1.0), HarmonicInteraction(κ);
-        N = 2, M, β = β0, L = 20.0, dim = d, seed = 401, initial_extent = 2.0,
+        N = 2, M, β = β0, cell = Box(Periodic(20.0); dim = d), seed = 401, initial_extent = 2.0,
     )
     moves = (Displace(1.0), Reshape(4), Permute(4))
     host_ex = KernelEx(HostLoop())
@@ -107,13 +107,13 @@ end
 end
 
 @testset "Windowed CentroidVirialEnergy: KernelEx(CPU()) matches HostLoop" begin
-    s1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, L = 16.0, dim = 2, λ = 0.5, seed = 31)
+    s1 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed = 31)
     r1 = Replicas(s1, canonical_moves(s1); count = 4)
     o1 = (CentroidVirialEnergy(s1; window = 3),)
     thermalise!(r1; steps = 2_000, executor = KernelEx(HostLoop()))
     measure!(r1, o1; steps = 10_000, every = 10, executor = KernelEx(HostLoop()))
 
-    s2 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, L = 16.0, dim = 2, λ = 0.5, seed = 31)
+    s2 = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), λ = 0.5, seed = 31)
     r2 = Replicas(s2, canonical_moves(s2); count = 4)
     o2 = (CentroidVirialEnergy(s2; window = 3),)
     thermalise!(r2; steps = 2_000, executor = KernelEx(KernelAbstractions.CPU()))
@@ -124,7 +124,7 @@ end
 end
 
 @testset "ParameterDerivative and FreeEnergyDerivative: KernelEx(CPU()) matches HostLoop" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, L = 16.0, seed = 420, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 420, initial_extent = 2.0)
     moves = canonical_moves(s)
     r_host = Replicas(s, moves; count = 4, executor = KernelEx(HostLoop()))
     r_cpu = Replicas(s, moves; count = 4, executor = KernelEx(KernelAbstractions.CPU()))

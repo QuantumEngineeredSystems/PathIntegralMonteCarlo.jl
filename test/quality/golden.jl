@@ -71,10 +71,10 @@ function checkerboard_record(; dim, worldline_sweeps, permute_sweeps)
     ex = CheckerboardEx(HostLoop(); worldline_sweeps, permute_sweeps)
     if dim == 2
         U = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
-        s = System(NoPotential(), U; N = 64, M = 8, β = 0.5, L = 30.0, dim, seed = 101, cache_pairs = false)
+        s = System(NoPotential(), U; N = 64, M = 8, β = 0.5, cell = Box(Periodic(30.0); dim), seed = 101, cache_pairs = false)
     else
         U = PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.0, ngrid = 16)
-        s = System(NoPotential(), U; N = 64, M = 8, β = 0.3, L = 16.0, dim, seed = 103, cache_pairs = false)
+        s = System(NoPotential(), U; N = 64, M = 8, β = 0.3, cell = Box(Periodic(16.0); dim), seed = 103, cache_pairs = false)
     end
     moves = permute_sweeps > 0 ? (Displace(0.4), Reshape(2), Permute(2)) : (Displace(0.4), Reshape(2))
     r = Replicas(s, moves; count = 2, executor = ex)
@@ -92,7 +92,7 @@ end
 end
 
 @testset "golden tempering batch" begin
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, L = 16.0, seed = 41, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 41, initial_extent = 2.0)
     tb = TemperingBatch(s, (Displace(1.0), Reshape(5), Permute(5)), [0.6, 0.9, 1.3, 1.8]; ladders = 4)
     thermalise!(tb; steps = 400, swap_every = 20, executor = KernelEx(HostLoop()))
     record = vcat((vec(positions(chain(tb, c))) for c in 1:nchains(tb))..., swap_rates(tb), Float64(round_trips(tb)))

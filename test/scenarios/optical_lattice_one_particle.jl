@@ -22,7 +22,7 @@ const EXACT = map(reference, CASES)
 # Density histograms of independent chains, one per seed.
 function replica_densities(c, build; replicas = 16, steps = 60_000)
     return map(1:replicas) do seed
-        s = System(c.V; N = 1, c.M, c.β, c.L, λ, seed)
+        s = System(c.V; N = 1, c.M, c.β, cell = Box(Periodic(c.L); dim = 2), λ, seed)
         (d,) = sample!(s, build(s), (Density(s; c.nbins),); thermalisation = 10_000, steps)
         reshape(distribution(d).mean, c.nbins, c.nbins)
     end
@@ -30,7 +30,7 @@ end
 
 @testset "$(c.name): energy, $name moves" for (c, transfer) in zip(CASES, EXACT),
         (name, build) in (("canonical", canonical_moves), ("worm", worm_moves))
-    s = System(c.V; N = 1, c.M, c.β, c.L, λ, seed = 41)
+    s = System(c.V; N = 1, c.M, c.β, cell = Box(Periodic(c.L); dim = 2), λ, seed = 41)
     (E,) = sample!(s, build(s), (ThermodynamicEnergy(s),); steps = 300_000)
     exact = transfer.energy
     @info "$(c.name), $name moves" exact energy = estimate(E)
@@ -92,7 +92,7 @@ const DEEP_MOVES = (
 @testset "Deep ring lattice, low temperature: energy, $name moves" for (name, steps, moves) in DEEP_MOVES
     (; V, L, β, M), exact = DEEP, DEEP_EXACT
     chains = map(1:6) do seed
-        s = System(V; N = 1, M, β, L, λ, seed)
+        s = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
         (E,) = sample!(s, moves(), (ThermodynamicEnergy(s),); thermalisation = 20_000, steps, every = 20)
         estimate(E)
     end
@@ -115,13 +115,13 @@ end
     density = bin_average(w ./ (sum(w) * step(x)^2), nbins)
 
     moves(s) = (Displace(0.5), Reshape(2))
-    s = System(V; N = 1, M, β, L, λ = 1.0e-5, seed = 42)
+    s = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ = 1.0e-5, seed = 42)
     (E,) = sample!(s, moves(s), (ThermodynamicEnergy(s),); steps = 300_000)
     @info "heavy particle" classical = energy energy = estimate(E)
     @test agrees(estimate(E), energy)
 
     samples = map(1:16) do seed
-        s = System(V; N = 1, M, β, L, λ = 1.0e-5, seed)
+        s = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ = 1.0e-5, seed)
         (d,) = sample!(s, moves(s), (Density(s; nbins),); thermalisation = 10_000, steps = 50_000)
         reshape(distribution(d).mean, nbins, nbins)
     end

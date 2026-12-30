@@ -29,7 +29,7 @@ end
     s = PathIntegralMonteCarlo.chain(b, c)
     p <= PathIntegralMonteCarlo.nparticles(s) || return
     PathIntegralMonteCarlo.cb_worm_open(s, b) && !PathIntegralMonteCarlo.bead_present(s, p, j) && return
-    L = s.L
+    L = PathIntegralMonteCarlo.box_side(s.cell)
     halfL = 0.5 * L
     nc = cb.ncells
     inv_cell = nc / L
@@ -106,7 +106,7 @@ end
     p <= PathIntegralMonteCarlo.nparticles(s) || return
     jc = PathIntegralMonteCarlo.centre_slice(s)
     # bounds: p ∈ 1:N ≤ cap on s.radius and s.r
-    @inbounds s.radius[p] = PathIntegralMonteCarlo.max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.L)
+    @inbounds s.radius[p] = PathIntegralMonteCarlo.max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.cell)
 end
 
 @kernel function cb_max_radius_kernel!(b, cb)
@@ -142,7 +142,7 @@ end
     end
     s = PathIntegralMonteCarlo.chain(b, c)
     p <= PathIntegralMonteCarlo.nparticles(s) || return
-    L = s.L
+    L = PathIntegralMonteCarlo.box_side(s.cell)
     nc_wl = PathIntegralMonteCarlo.cb_wl_ncells(L, cb.r_cut, max_rad, cb.ncells)
     if nc_wl >= 4
         halfL = 0.5 * L
@@ -198,7 +198,7 @@ end
         max_rad = cb.max_radius[c]
     end
     s = PathIntegralMonteCarlo.chain(b, c)
-    nc_wl = PathIntegralMonteCarlo.cb_wl_ncells(s.L, cb.r_cut, max_rad, cb.ncells)
+    nc_wl = PathIntegralMonteCarlo.cb_wl_ncells(PathIntegralMonteCarlo.box_side(s.cell), cb.r_cut, max_rad, cb.ncells)
     if nc_wl >= 4
         ncells_wl_col = (nc_wl^D) ÷ cb.ncolors
         if cell_in_col <= ncells_wl_col
@@ -455,7 +455,7 @@ end
     nbins = PathIntegralMonteCarlo.npoints(o.profile)
     Δ = o.rmax / nbins
     rmax2 = nextfloat(o.rmax * o.rmax)
-    L = s.L
+    L = PathIntegralMonteCarlo.box_side(s.cell)
     nc = cb.ncells
     dx_lo, dx_hi = full_box ? (0, nc - 1) : (-k_span, k_span)
     dy_lo, dy_hi = D >= 2 ? (dx_lo, dx_hi) : (0, 0)
@@ -531,7 +531,7 @@ end
     M = s.M
     nbins = PathIntegralMonteCarlo.npoints(o.profile)
     Δ = o.rmax / nbins
-    twoV = 2.0 * s.L^D
+    twoV = 2.0 * PathIntegralMonteCarlo.volume(s.cell)
     if active && N >= 2
         # bounds: i ∈ 1:nbins, g ∈ 1:n_groups, c ∈ 1:R; lanes own disjoint bins i
         @inbounds for i in lane:W:nbins
@@ -566,7 +566,7 @@ end
     o = PathIntegralMonteCarlo.chain_observable(observable, b.layout, c)
     active = PathIntegralMonteCarlo.observes(o, PathIntegralMonteCarlo.sector(s))
     N = active ? PathIntegralMonteCarlo.nparticles(s) : 0
-    invL = 1.0 / o.L
+    invL = 1.0 / PathIntegralMonteCarlo.box_side(o.cell)
     # bounds: vectors is D × V, r is D × M × cap, N ≤ cap, rho is V × M
     @inbounds begin
         n1 = o.vectors[1, v]
@@ -705,7 +705,7 @@ function cb_launch_observable!(backend, b_state, cb, obs::PairCorrelation, ::Val
     M = b_state.setup.M
     ntotal = size(cb.head, 1)
     gr_tiles = cb.gr_tiles
-    k_span, full_box = PathIntegralMonteCarlo.cb_gr_span(obs.rmax, b_state.setup.L, cb.ncells)
+    k_span, full_box = PathIntegralMonteCarlo.cb_gr_span(obs.rmax, PathIntegralMonteCarlo.box_side(b_state.setup.cell), cb.ncells)
     cb_gr_tile_kernel!(backend, 64)(
         b_state, cb, obs, ntotal, M, gr_tiles, k_span, full_box, Val(D), Val(64), Val(64);
         ndrange = R * M * gr_tiles * 64,
@@ -781,7 +781,7 @@ function cb_sweep_step_backend!(
     backend = executor.backend
     R = PathIntegralMonteCarlo.nchains(b)
     M = b.setup.M
-    L = b.setup.L
+    L = PathIntegralMonteCarlo.box_side(b.setup.cell)
     cap = size(cb.next, 1)
     nc = cb.ncells
     ntotal = size(cb.head, 1)

@@ -87,7 +87,7 @@ function energy_at(D::Derivatives, τ::Float64)
     Lkey = needs_box(D.U) ? Float64(D.set.L) : 0.0
     U = get!(() -> prepare_interaction(D.U, D.set.dim, τ, D.set.λ, D.set.L), D.prepared, (D.key, τ, Lkey))
     M = nslices(D.s)
-    s_t = System(D.V, U; N = nparticles(D.s), M, β = M * τ, L = D.set.L, dim = D.set.dim, λ = D.set.λ, action = D.set.action, seed = 1)
+    s_t = System(D.V, U; N = nparticles(D.s), M, β = M * τ, cell = Box(Periodic(D.set.L); dim = D.set.dim), λ = D.set.λ, action = D.set.action, seed = 1)
     copy_configuration!(s_t, D.s)
     return sample(ThermodynamicEnergy(s_t), s_t)
 end

@@ -46,7 +46,7 @@ The second form runs a ladder along any coordinate `x` of the Hamiltonian or ens
 inverse temperature with per-τ pair tables, an interaction strength or [`ScaledInteraction`](@ref),
 an external potential depth, or a [`GrandCanonical`](@ref) chemical potential μ).
 `build(x::Float64, seed::Int128)` returns the [`System`](@ref) at coordinate `x` with the
-generator of `seed`, always of one concrete type, sharing `dim`, `M`, `L`, `λ`, particle
+generator of `seed`, always of one concrete type, sharing `dim`, `M`, `cell`, `λ`, particle
 capacity, pair-cache mode and table array shapes across rungs. `points` is the strictly monotone
 vector of the `K` coordinates, and `seed` seeds the rungs through [`replica_seed`](@ref) and the
 swap streams (optional, drawn from the operating system by default). `build` is called once per
@@ -94,13 +94,14 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
     L >= 1 || throw(ArgumentError("ladders must be positive, got $L"))
     check_tempering_moves(moves)
     check_thermalise(s, moves)
+    L_box = box_side(s.cell)
     for β in beta_vec
         0 < β < Inf || throw(ArgumentError("all inverse temperatures must be positive and finite, got $β"))
-        (MAX_IMAGES * s.L)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
-            throw(ArgumentError("the box side L = $(s.L) is too small for β = $β"))
+        (MAX_IMAGES * L_box)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
+            throw(ArgumentError("the box side L = $L_box is too small for β = $β"))
         τ = β / s.M
-        prepare_interaction(s.interaction, s.dim, τ, s.λ, s.L)
-        check_pair_box(s.interaction, s.dim, s.L, τ, s.λ)
+        prepare_interaction(s.interaction, s.dim, τ, s.λ, L_box)
+        check_pair_box(s.interaction, s.dim, L_box, τ, s.λ)
     end
     return nothing
 end
@@ -113,7 +114,7 @@ function check_batch_rungs(rungs::AbstractVector{S}) where {S <: System}
         sk = rungs[k]
         sk.dim == s1.dim || throw(ArgumentError("rung $k has dim = $(sk.dim), expected $(s1.dim)"))
         sk.M == s1.M || throw(ArgumentError("rung $k has M = $(sk.M), expected $(s1.M)"))
-        sk.L == s1.L || throw(ArgumentError("rung $k has L = $(sk.L), expected $(s1.L)"))
+        sk.cell == s1.cell || throw(ArgumentError("rung $k has cell = $(sk.cell), expected $(s1.cell)"))
         sk.λ == s1.λ || throw(ArgumentError("rung $k has λ = $(sk.λ), expected $(s1.λ)"))
         capacity(sk) == capacity(s1) ||
             throw(ArgumentError("rung $k has capacity $(capacity(sk)), expected $(capacity(s1))"))
