@@ -173,17 +173,25 @@ to_host(ex::MultiDeviceKernelEx, ::Any) =
 to_device(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 to_host(ex::KernelEx, ::Any) = throw(missing_extension(ex))
 
+function check_kernel_time(s::System, executor::KernelEx)
+    if is_open_time(s) && executor.lanes_per_chain > 1
+        throw(ArgumentError("KernelEx with lanes_per_chain > 1 is not yet supported on OpenTime systems (see #322); use lanes_per_chain = 1"))
+    end
+    return nothing
+end
+
 # `observables[c]` is the tuple of observables of chain c, of one type for every chain: a batch measured in a kernel
 # takes its setup from the first, a copy measured on the host is made from the one of its own chain.
 function build_chains(
         systems::Vector{<:System}, moves::Vector{<:Tuple}, observables::AbstractVector{<:Tuple}, executor::KernelEx,
-        β, τ, potential, interaction, action, ensemble;
+        β, τ, potential, interaction, action, ensemble, time;
         keep_pair_cache::Bool = true,
     )
-    foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     s = first(systems)
+    check_kernel_time(s, executor)
+    foreach(fit_cells!, systems)  # a batch cannot grow its cells, so it starts with room for the fullest replica
     R, layout, n = length(systems), executor.layout, capacity(s)
-    setup = (; s.dim, s.M, β, τ, s.cell, s.λ, potential, interaction, action, ensemble)
+    setup = (; s.dim, s.M, β, τ, s.cell, s.λ, potential, interaction, action, ensemble, time)
     cached_pairs = keep_pair_cache && pair_cached(s)
     arrays = map(
         a -> batched(layout, a, R),
@@ -219,7 +227,7 @@ function Chains(r::Replicas, observables::Tuple, executor::KernelEx)
     s = first(r.systems)
     return build_chains(
         r.systems, r.moves, fill(observables, length(r)), executor,
-        s.β, s.τ, s.potential, s.interaction, s.action, s.ensemble,
+        s.β, s.τ, s.potential, s.interaction, s.action, s.ensemble, s.time,
     )
 end
 
@@ -246,6 +254,11 @@ function copy_move!(dst::Reshape, src::Reshape)
     copyto!(dst.stats.counts, src.stats.counts)
     return dst
 end
+function copy_move!(dst::EndReshape, src::EndReshape)
+    dst.slices[] = src.slices[]
+    copyto!(dst.stats.counts, src.stats.counts)
+    return dst
+end
 copy_move!(dst::Permute, src::Permute) = (copyto!(dst.stats.counts, src.stats.counts); dst)
 copy_move!(dst::Wind, src::Wind) = (copyto!(dst.stats.counts, src.stats.counts); dst)
 function copy_move!(dst::OpenClose, src::OpenClose)
@@ -261,8 +274,8 @@ copy_move!(dst::AdvanceRecede, src::AdvanceRecede) = (copyto!(dst.stats.counts, 
 copy_move!(dst::Swap, src::Swap) = (copyto!(dst.stats.counts, src.stats.counts); dst)
 
 is_batchable_move(m) =
-    m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa Permute ||
-    m isa Wind || m isa OpenClose || m isa AdvanceRecede || m isa Swap
+    m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa EndReshape ||
+    m isa Permute || m isa Wind || m isa OpenClose || m isa AdvanceRecede || m isa Swap
 
 """
     kernel_observable(o) -> Bool
@@ -303,6 +316,8 @@ kernel_observable(::Any) = false
 kernel_observable(::ThermodynamicEnergy) = true
 kernel_observable(::VirialEnergy) = true
 kernel_observable(::CentroidVirialEnergy) = true
+kernel_observable(::MixedEnergy) = true
+kernel_observable(::PotentialEnergy) = true
 kernel_observable(::Density) = true
 kernel_observable(::PairDistance) = true
 kernel_observable(::PairCorrelation) = true
@@ -345,6 +360,8 @@ same_winding_profile(::Any, ::Any) = false
 
 same_batched_observable(::ThermodynamicEnergy, ::ThermodynamicEnergy) = true
 same_batched_observable(::VirialEnergy, ::VirialEnergy) = true
+same_batched_observable(::MixedEnergy, ::MixedEnergy) = true
+same_batched_observable(::PotentialEnergy, ::PotentialEnergy) = true
 same_batched_observable(a::CentroidVirialEnergy, b::CentroidVirialEnergy) =
     a.window == b.window && size(a.delta) == size(b.delta)
 same_batched_observable(a::Density, b::Density) =
@@ -478,7 +495,7 @@ has_chain_copies(observables::Tuple) = any(o -> o isa ChainCopies, observables)
 # (`kernel_observable`).
 function check_batchable(r::Replicas)
     all(is_batchable_move, first(r.moves)) ||
-        throw(ArgumentError("a batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -642,7 +659,7 @@ move and observable applies to it, and what it changes is changed in `b`.
     return System(
         setup.dim, setup.M, chain_entry(setup.β, c), chain_entry(setup.τ, c), setup.cell, setup.λ,
         chain_entry(setup.potential, c), chain_entry(setup.interaction, c),
-        chain_entry(setup.action, c), chain_entry(setup.ensemble, c),
+        chain_entry(setup.action, c), chain_entry(setup.ensemble, c), chain_entry(setup.time, c),
         v(arrays.r), v(arrays.pot), v(arrays.radius), v(arrays.pairs), v(arrays.next), v(arrays.prev), v(arrays.state),
         (UInt64(0), UInt64(0)), rng, choices, NoProbe(), work, force_cache, cells,
     )
@@ -700,6 +717,11 @@ batched(m::Reshape, layout::ChainLayout, R::Int) =
     Reshape(fill(m.slices[], R), m.weight, m.target_low, m.target_high, m.scale, batched(m.stats, layout, R))
 @inline chain_move(m::Reshape, layout::ChainLayout, c::Int) =
     Reshape(chain_view(layout, m.slices, c), m.weight, m.target_low, m.target_high, m.scale, chain_view(m.stats, layout, c))
+
+batched(m::EndReshape, layout::ChainLayout, R::Int) =
+    EndReshape(fill(m.slices[], R), m.weight, m.target_low, m.target_high, m.scale, batched(m.stats, layout, R))
+@inline chain_move(m::EndReshape, layout::ChainLayout, c::Int) =
+    EndReshape(chain_view(layout, m.slices, c), m.weight, m.target_low, m.target_high, m.scale, chain_view(m.stats, layout, c))
 
 batched(m::Permute, layout::ChainLayout, R::Int) = Permute(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
 @inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
@@ -823,6 +845,12 @@ the same type with views of its accumulators and buffers into the storage of the
 
 batched(o::VirialEnergy, layout::ChainLayout, R::Int) = VirialEnergy(batched(o.acc, layout, R))
 @inline chain_observable(o::VirialEnergy, layout::ChainLayout, c::Int) = VirialEnergy(chain_view(o.acc, layout, c))
+
+batched(o::MixedEnergy, layout::ChainLayout, R::Int) = MixedEnergy(batched(o.acc, layout, R))
+@inline chain_observable(o::MixedEnergy, layout::ChainLayout, c::Int) = MixedEnergy(chain_view(o.acc, layout, c))
+
+batched(o::PotentialEnergy, layout::ChainLayout, R::Int) = PotentialEnergy(batched(o.acc, layout, R))
+@inline chain_observable(o::PotentialEnergy, layout::ChainLayout, c::Int) = PotentialEnergy(chain_view(o.acc, layout, c))
 
 function batched(o::CentroidVirialEnergy, layout::ChainLayout, R::Int)
     return CentroidVirialEnergy(
@@ -1052,6 +1080,7 @@ sweep_chains!(ex::KernelEx, ::Chains, ::Tuple, ::Int, ::Int, ::Bool, ::Bool) = t
 # written back; returns the batch on the host.
 function run_batch!(r::Replicas, observables::Tuple, executor::SingleDeviceKernelEx, steps::Int, every::Int, tune::Bool)
     check_batchable(r)
+    check_kernel_time(first(r.systems), executor)
     if tune
         foreach(resume_all!, r.moves)
     else
@@ -1103,6 +1132,7 @@ end
 
 function thermalise_replicas!(r::Replicas, steps::Int, executor::MultiDeviceKernelEx)
     check_batchable(r)
+    check_kernel_time(first(r.systems), executor)
     (; activate, devices) = executor.topology
     nshards = min(length(devices), length(r))
     single = KernelEx(executor.backend; layout = executor.layout, shared_choices = executor.shared_choices, lanes_per_chain = executor.lanes_per_chain)
@@ -1121,6 +1151,7 @@ end
 
 function measure_replicas!(r::Replicas, observables::Tuple, steps::Int, every::Int, executor::MultiDeviceKernelEx)
     check_batchable(r)
+    check_kernel_time(first(r.systems), executor)
     (; activate, devices) = executor.topology
     nshards = min(length(devices), length(r))
     single = KernelEx(executor.backend; layout = executor.layout, shared_choices = executor.shared_choices, lanes_per_chain = executor.lanes_per_chain)

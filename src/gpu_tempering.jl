@@ -83,7 +83,7 @@ end
 function check_tempering_moves(moves::Tuple)
     cumulative_weights(moves)
     all(is_batchable_move, moves) ||
-        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -95,11 +95,12 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
     check_tempering_moves(moves)
     check_thermalise(s, moves)
     L_box = box_side(s.cell)
+    M_links = link_count(s)
     for β in beta_vec
         0 < β < Inf || throw(ArgumentError("all inverse temperatures must be positive and finite, got $β"))
         (MAX_IMAGES * L_box)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
             throw(ArgumentError("the box side L = $L_box is too small for β = $β"))
-        τ = β / s.M
+        τ = β / M_links
         prepare_interaction(s.interaction, s.dim, τ, s.λ, L_box)
         check_pair_box(s.interaction, s.dim, L_box, τ, s.λ)
     end
@@ -133,6 +134,7 @@ function pack_setup(rungs::Vector{S}) where {S <: System}
         pack_rung_slot([s.interaction for s in rungs]),
         pack_rung_slot([s.action for s in rungs]),
         pack_rung_slot([s.ensemble for s in rungs]),
+        pack_rung_slot([s.time for s in rungs]),
     )
 end
 
@@ -235,7 +237,8 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     stream_id = UInt64((l - 1) * (ts.K - 1) + k)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     if !has_worm(b.moves) && s1.ensemble isa Canonical &&
-            !(b.setup.potential isa RungSlot) && !(b.setup.interaction isa RungSlot) && !(b.setup.action isa RungSlot)
+            !(b.setup.potential isa RungSlot) && !(b.setup.interaction isa RungSlot) && !(b.setup.action isa RungSlot) &&
+            !(b.setup.time isa RungSlot)
         Δ1 = cached_log_weight_ratio(s1, s2.τ, false)
         Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, false)
         accepted = metropolis(rng, Δ)
@@ -262,12 +265,13 @@ function tempering_setup(tb::TemperingBatch{<:System, <:Tuple, BetaRungs})
     R = L * K
     betas_all = Vector{Float64}(undef, R)
     taus_all = Vector{Float64}(undef, R)
+    M_links = link_count(s)
     for l in 1:L, k in 1:K
         c = (l - 1) * K + k
         betas_all[c] = tb.rungs.points[k]
-        taus_all[c] = tb.rungs.points[k] / s.M
+        taus_all[c] = tb.rungs.points[k] / M_links
     end
-    return betas_all, taus_all, s.potential, s.interaction, s.action, s.ensemble
+    return betas_all, taus_all, s.potential, s.interaction, s.action, s.ensemble, s.time
 end
 
 function tempering_setup(tb::TemperingBatch{<:System, <:Tuple, <:BuiltRungs})
@@ -278,10 +282,10 @@ end
 # The chain of ladder l at rung k measures copies of the observables `per_rung[k]` of its rung.
 function tempering_chains(tb::TemperingBatch, per_rung::AbstractVector{<:Tuple}, executor::KernelEx)
     K, R = length(tb.rungs.points), length(tb.systems)
-    β, τ, potential, interaction, action, ensemble = tempering_setup(tb)
+    β, τ, potential, interaction, action, ensemble, time = tempering_setup(tb)
     return build_chains(
         tb.systems, tb.moves, [per_rung[mod1(c, K)] for c in 1:R], executor,
-        β, τ, potential, interaction, action, ensemble,
+        β, τ, potential, interaction, action, ensemble, time,
     )
 end
 
@@ -358,6 +362,7 @@ function run_tempering!(
         tb::TemperingBatch, per_rung::AbstractVector{<:Tuple}, executor::SingleDeviceKernelEx,
         steps::Int, every::Int, swap_every::Int, tune::Bool,
     )
+    check_kernel_time(first(tb.systems), executor)
     tune && foreach(resume_all!, tb.moves)
     host = tempering_chains(tb, per_rung, executor)
     K = length(tb.rungs.points)
@@ -595,6 +600,8 @@ same_static_move(a::MultiTryDisplace, b::MultiTryDisplace) = a.trials == b.trial
 same_static_move(a::EventChainDisplace, b::EventChainDisplace) = a.chain_length == b.chain_length && a.weight == b.weight
 same_static_move(a::Reshape, b::Reshape) =
     a.weight == b.weight && a.target_low == b.target_low && a.target_high == b.target_high && a.scale == b.scale
+same_static_move(a::EndReshape, b::EndReshape) =
+    a.weight == b.weight && a.target_low == b.target_low && a.target_high == b.target_high && a.scale == b.scale
 same_static_move(a::Permute, b::Permute) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff
 same_static_move(a::Wind, b::Wind) = a.weight == b.weight
 same_static_move(a::OpenClose, b::OpenClose) = a.slices == b.slices && a.weight == b.weight
@@ -628,6 +635,7 @@ function run_tempering_kernel!(
     K = length(t)
     check_batch_rungs(t.systems)
     check_tempering_kernel_moves(t.moves)
+    check_kernel_time(first(t.systems), executor)
     if tune
         for i in 1:K
             check_thermalise(t.systems[i], t.moves[i])
@@ -641,8 +649,8 @@ function run_tempering_kernel!(
         end
         check_batched_observables(per_rung)
     end
-    β, τ, potential, interaction, action, ensemble = pack_setup(t.systems)
-    host = build_chains(t.systems, t.moves, per_rung, executor, β, τ, potential, interaction, action, ensemble)
+    β, τ, potential, interaction, action, ensemble, time = pack_setup(t.systems)
+    host = build_chains(t.systems, t.moves, per_rung, executor, β, τ, potential, interaction, action, ensemble, time)
     observe = !tune && !isempty(first(per_rung))
     if observe
         for i in 1:K
@@ -756,13 +764,13 @@ function run_tempering_checkerboard!(
             resume_all!(t.moves[i])
         end
     end
-    β, τ, potential, interaction, action, ensemble = pack_setup(t.systems)
+    β, τ, potential, interaction, action, ensemble, time = pack_setup(t.systems)
     # Checkerboard passes do not update `s.pairs` or `s.cells`/`s.radius`; leaving `s.pairs`
     # empty and refreshing bounds/cells before each DEO swap round ensures `deo_swap_pair!`
     # evaluates exact pair actions directly from `s.r` without reading stale caches.
     host = build_chains(
         t.systems, t.moves, per_rung, KernelEx(HostLoop(); layout = executor.layout, shared_choices = false),
-        β, τ, potential, interaction, action, ensemble;
+        β, τ, potential, interaction, action, ensemble, time;
         keep_pair_cache = false,
     )
     observe = !tune && !isempty(first(per_rung))

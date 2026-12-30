@@ -396,6 +396,7 @@ OperatorITCF(f::SystemFacts, op) = OperatorITCF(f, op, SameOperator())
 end
 
 function check_observable(o::OperatorITCF, f::SystemFacts)
+    refuse_open_time_observable("OperatorITCF", f)
     auto = is_auto_correlator(o.op_b)
     lags = f.M ÷ 2 + 1
     expected = operator_itcf_channels(lags, auto, f.action_type === Chin)
@@ -839,6 +840,7 @@ FidelitySusceptibility(s::System; kwargs...) = FidelitySusceptibility(SystemFact
 end
 
 function check_observable(o::FidelitySusceptibility, f::SystemFacts)
+    refuse_open_time_observable("FidelitySusceptibility", f)
     check_correlator_parameter_support(f, o.parameter)
     chin = f.action_type === Chin
     split_boundary = chin || (iseven(f.M) && parameter_is_mixed_slice_link(f, o.parameter))

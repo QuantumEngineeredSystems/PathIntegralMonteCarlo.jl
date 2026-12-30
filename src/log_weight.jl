@@ -59,6 +59,7 @@ end
 
 function scaled_positions(s::System, scale::Float64, about::Centre.T)
     about == Centre.Origin && return scale .* s.r[:, :, 1:nparticles(s)]
+    is_open_time(s) && throw(ArgumentError("Centre.Centroids is defined for periodic closed worldlines only, not OpenTime"))
     worm_open(s) && throw(ArgumentError("Centre.Centroids is defined for closed configurations: the cycle of an open worm has no centroid"))
     return centroid_scaled_positions(s, scale)
 end
@@ -133,6 +134,12 @@ end
 function present_beads_and_links(s::System)
     n, M = nparticles(s), s.M
     link, bead = fill(true, M, n), fill(true, M, n)
+    if is_open_time(s)
+        for p in 1:n
+            link[M, p] = false
+        end
+        return link, bead
+    end
     (; head, slice, gap) = worm_state(s)
     p, j = head, slice
     for k in 0:(gap - 1)
@@ -163,7 +170,9 @@ function configuration_log_weight(
     v_self = interaction_self_energy(U)
     for p in 1:n, j in 1:M
         bead[j, p] || continue
-        c, d = action_slice_weights(s.action, j)
+        η = endpoint_factor(s.time, j, M)
+        c0, d0 = action_slice_weights(s.action, j)
+        c, d = η * c0, η * d0
         xb = view(x, :, j, p)
         if d == 0.0 || coupled
             logw -= τ * c * (potential(V, xb) + v_self)
@@ -176,7 +185,8 @@ function configuration_log_weight(
     if coupled
         F = zeros(dim, n)
         for j in 1:M
-            _, d = action_slice_weights(s.action, j)
+            _, d0 = action_slice_weights(s.action, j)
+            d = endpoint_factor(s.time, j, M) * d0
             d == 0.0 && continue
             fill!(F, 0.0)
             for p in 1:n
@@ -229,7 +239,12 @@ function configuration_log_weight(
             end
         end
     end
-    logw += M * τ * μ * n
+    if is_open_time(s)
+        lt = endpoints_log_trial(s.time, x, n, cell)
+        lt == -Inf && return -Inf
+        logw += lt
+    end
+    logw += link_count(s) * τ * μ * n
     gap = worm_gap(s)
     if gap > 0
         logw += log(sector_weight) - 0.5 * dim * log(4π * λ * mbar * τ) - log(n * M * mbar)

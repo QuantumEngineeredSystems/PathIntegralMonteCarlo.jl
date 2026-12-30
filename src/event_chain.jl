@@ -157,6 +157,9 @@ event_chain_supported(U::ScaledInteraction) = event_chain_supported(U.interactio
 event_chain_supported(S::InteractionSum) = term_all(event_chain_supported, S.terms)
 
 function check_move(::EventChainDisplace, f::SystemFacts)
+    f.open_time && throw(
+        ArgumentError("EventChainDisplace is not supported on OpenTime systems"),
+    )
     f.event_chain_potential || throw(
         ArgumentError("EventChainDisplace does not support potential $(f.potential_type)"),
     )

@@ -46,7 +46,7 @@ end
 # time step `τ`, and prepared interaction `interaction` (of the same concrete type).
 function with_stage(b::Chains, β::Float64, τ::Float64, interaction)
     s = b.setup
-    setup = (; s.dim, s.M, β, τ, s.cell, s.λ, s.potential, interaction, s.action, s.ensemble)
+    setup = (; s.dim, s.M, β, τ, s.cell, s.λ, s.potential, interaction, s.action, s.ensemble, s.time)
     return Chains(b.layout, setup, b.arrays, b.work, b.forces, b.cells, b.counters, b.key, b.shared, b.moves, b.observables)
 end
 
@@ -418,6 +418,7 @@ function check_anneal(
     steps_per_stage >= 0 || throw(ArgumentError("steps_per_stage must be non-negative, got $steps_per_stage"))
     thermalise_initial >= 0 || throw(ArgumentError("thermalise_initial must be non-negative, got $thermalise_initial"))
     s = first(r.systems)
+    is_open_time(s) && throw(ArgumentError("population annealing is not supported on OpenTime systems"))
     isapprox(sched[1], s.β; rtol = 1.0e-12) ||
         throw(ArgumentError("schedule[1] = $(sched[1]) must match the replicas' current inverse temperature β = $(s.β)"))
     all(sys -> isapprox(sys.β, s.β; rtol = 1.0e-12), r.systems) ||
@@ -437,7 +438,7 @@ function check_anneal(
         reach = potential_range(Uk)
         isfinite(reach) && 2 * reach >= L &&
             throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(L / 2)"))
-        check_action(s.action, s.potential, Uk, s.M, s.ensemble)
+        check_action(s.action, s.potential, Uk, s.M, s.ensemble, s.time)
         if executor isa CheckerboardEx
             !is_anisotropic(Uk) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(Uk))"))
             r_cut = pair_cutoff(Uk)

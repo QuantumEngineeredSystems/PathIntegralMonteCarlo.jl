@@ -339,6 +339,7 @@ function thermodynamic_energy_parameter_derivative(s::System, parameter::Paramet
 end
 
 function check_parameter_support(f::SystemFacts, parameter::Parameter.T)
+    f.open_time && throw(ArgumentError("parameter derivatives are not supported on OpenTime systems"))
     if parameter.kind == Parameter.Kind.ChemicalPotential
         f.canonical && throw(ArgumentError("Parameter.ChemicalPotential requires the GrandCanonical ensemble"))
     elseif parameter.kind == Parameter.Kind.Potential

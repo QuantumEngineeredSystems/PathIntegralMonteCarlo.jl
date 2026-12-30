@@ -124,14 +124,18 @@ energies and the parameter derivatives) read these and nothing else of the actio
 Throw an `ArgumentError` when `action` is not defined for the potential `V`, the
 interaction `U`, the bead count `M` and the ensemble. Called by the [`System`](@ref) constructor.
 """
-function check_action(::Primitive, ::AbstractPotential, U::AbstractInteraction, ::Int, _)
+function check_action(::Primitive, ::AbstractPotential, U::AbstractInteraction, ::Int, _, ::AbstractTimeBoundary)
     # no slice carries a force term, so nothing bounds an attractive channel of the pair potential
     has_unbounded_attraction(U) &&
         throw(ArgumentError("Primitive has no force term, which does not bound the attractive channel of $(typeof(U).name.name) (PathIntegralMonteCarlo.has_unbounded_attraction): the weight of a pair that collapses is not normalisable; choose TakahashiImada, or Chin with 0 < α < 1"))
     return nothing
 end
-function check_action(a::Chin, V::AbstractPotential, U::AbstractInteraction, M::Int, _)
-    iseven(M) || throw(ArgumentError("Chin alternates its slices and needs an even bead count M, got $M"))
+function check_action(a::Chin, V::AbstractPotential, U::AbstractInteraction, M::Int, _, time::AbstractTimeBoundary)
+    if time isa OpenTime
+        isodd(M) || throw(ArgumentError("Chin on OpenTime pairs its links symmetrically between odd end beads and needs an odd bead count M, got $M"))
+    else
+        iseven(M) || throw(ArgumentError("Chin alternates its slices and needs an even bead count M, got $M"))
+    end
     has_gradient(V) || throw(ArgumentError("Chin needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"))
     foreach(t -> check_force_term("Chin", t), interaction_terms(U))
     # a slice without a force term (d_j = 0) does not bound an attractive channel of the pair potential
@@ -139,7 +143,7 @@ function check_action(a::Chin, V::AbstractPotential, U::AbstractInteraction, M::
         throw(ArgumentError("Chin with α = $(a.α) has slices without the force term, which does not bound the attractive channel of $(typeof(U).name.name) (PathIntegralMonteCarlo.has_unbounded_attraction): the weight of a pair that collapses is not normalisable; choose 0 < α < 1"))
     return nothing
 end
-function check_action(::TakahashiImada, V::AbstractPotential, U::AbstractInteraction, ::Int, _)
+function check_action(::TakahashiImada, V::AbstractPotential, U::AbstractInteraction, ::Int, _, ::AbstractTimeBoundary)
     has_gradient(V) || throw(ArgumentError("TakahashiImada needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"))
     foreach(t -> check_force_term("TakahashiImada", t), interaction_terms(U))
     return nothing

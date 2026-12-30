@@ -177,4 +177,36 @@ cases = Dict{Type, Function}(
         @test agrees(estimate(E), E_exact)
         return @test agrees(estimate(W), w2_exact)
     end,
+    EndReshape => function ()
+        # Single particle in a 2D harmonic trap with OpenTime(GaussianTrial(α)) and EndReshape
+        # carrying most of the selection weight (docs/derivations.md §54.2): exact finite-M
+        # Gaussian path integral for MixedEnergy and middle-slice PotentialEnergy.
+        Mp, βp, k, λ, α, dim = 5, 1.6, 1.0, 0.5, 0.15, 2
+        τ = βp / (Mp - 1)
+        A = zeros(Mp, Mp)
+        for j in 1:(Mp - 1)
+            c = 1.0 / (2.0 * λ * τ)
+            A[j, j] += c
+            A[j + 1, j + 1] += c
+            A[j, j + 1] -= c
+            A[j + 1, j] -= c
+        end
+        for j in 1:Mp
+            ef = (j == 1 || j == Mp) ? 0.5 : 1.0
+            A[j, j] += ef * τ * k
+        end
+        A[1, 1] += 2.0 * α
+        A[Mp, Mp] += 2.0 * α
+        Σ = inv(A)
+        E_mix_exact = dim * (2.0 * λ * α + (0.5 * k - 4.0 * λ * α^2) * Σ[1, 1])
+        V_mid_exact = 0.5 * k * dim * Σ[cld(Mp, 2), cld(Mp, 2)]
+        s = System(
+            HarmonicTrap(k); N = 1, M = Mp, β = βp, cell = Box(Periodic(200.0); dim), λ,
+            time = OpenTime(GaussianTrial(α)), seed = 57, initial_extent = 1.5,
+        )
+        moves = (EndReshape(Mp - 1; weight = 9), Reshape(Mp - 1; weight = 1), Displace(1.0; weight = 1))
+        Em, Vm = dominated_run(s, moves, (MixedEnergy(s), PotentialEnergy(s)); steps = 200_000)
+        @test agrees(estimate(Em), E_mix_exact)
+        return @test agrees(estimate(Vm), V_mid_exact)
+    end,
 )

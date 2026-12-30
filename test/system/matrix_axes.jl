@@ -42,6 +42,11 @@ const NOT_AXIS = (
     ("Box", "the simulation cell of a System"),
     ("Periodic", "periodic per-axis boundary condition of a Box"),
     ("Open", "open per-axis boundary condition of a Box"),
+    ("PeriodicTime", "periodic imaginary-time boundary condition of a System (finite-T PIMC)"),
+    ("OpenTime", "open imaginary-time boundary condition of a System (zero-T PIGS)"),
+    ("ConstantTrial", "constant trial wavefunction for OpenTime PIGS"),
+    ("GaussianTrial", "Gaussian trial wavefunction for OpenTime PIGS"),
+    ("JastrowTrial", "McMillan pair-Jastrow trial wavefunction for OpenTime PIGS"),
     ("System", "the object that every cell builds"),
     ("SystemFacts", "the validated description of a System, which the boundary product reads"),
     ("Plan", "the move protocol of the moves"),
@@ -131,6 +136,13 @@ const ENUM_USES = (
                 ("NoInteraction", "Canonical", "NoPotential"), ("PairPotentialInteraction (HardCore)", "GrandCanonical", "HarmonicTrap"),
             )
     ]
+    push!(
+        probes,
+        (
+            system_facts(HarmonicTrap(1.0); N = N_CELL, M = 5, β = 1.0, cell = Box(Periodic(14.0); dim = 2), λ = 0.5, time = OpenTime(GaussianTrial(0.5))),
+            (; ensemble = Canonical(), dim = 2),
+        ),
+    )
     function built_type(O)
         for (s, c) in probes
             o = try
@@ -146,7 +158,7 @@ const ENUM_USES = (
     @test observed == built
 
     # an exported type is a member of an axis, a product, an observable, the run level, an abstract root, or in NOT_AXIS
-    roots = Set(["AbstractBoundary", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractExecutor", "AbstractPairPotential", "AbstractMomenta"])
+    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractExecutor", "AbstractPairPotential", "AbstractMomenta"])
     run_level = Set(["Replicas", "Tempering", "TemperingBatch"])
     covered = reduce(
         union,

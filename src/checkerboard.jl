@@ -235,6 +235,7 @@ function check_checkerboard(systems::AbstractVector{<:System}, moves_list::Abstr
     τ_max = 0.0
     cap_max = 0
     for (s, moves) in zip(systems, moves_list)
+        !is_open_time(s) || throw(ArgumentError("CheckerboardEx does not support OpenTime systems"))
         check_checkerboard_moves(moves, executor)
         (!worm_open(s) || has_worm_moves(moves)) || throw(
             ArgumentError("CheckerboardEx requires worm moves when a system starts in Sector.G"),

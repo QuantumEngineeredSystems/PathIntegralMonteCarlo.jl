@@ -62,6 +62,13 @@ function log_proposal_ratio(::Reshape, s::System, plan::Plan{WindowData})
     return stored_log_kinetic(s, p0, j0, m) - staged_log_kinetic(s, s.work.bridge_a, m)
 end
 
+# An open-end segment regrown as a free random walk from its interior anchor: the walk density
+# is the exact product of free-particle link propagators, cancelling the kinetic action.
+function log_proposal_ratio(::EndReshape, s::System, plan::Plan{EndWindowData})
+    (; p, j0, m) = plan.data
+    return stored_log_kinetic(s, p, j0, m) - staged_log_kinetic(s, s.work.bridge_a, m)
+end
+
 function log_proposal_ratio(::Permute, s::System, plan::Plan{ExchangeData})
     (; n1, n2, j0, m, log_partners) = plan.data
     w = s.work
