@@ -1,7 +1,12 @@
 # inlined, compiled once per (potential, interaction, action, moves) regardless of observables.
 @kernel function move_kernel!(b, cumulative, steps::Int, tune::Bool)
     c = @index(Global, Linear)
-    PathIntegralMonteCarlo.sweep!(PathIntegralMonteCarlo.chain(b, c), PathIntegralMonteCarlo.chain_moves(b, c), cumulative, steps, (), typemax(Int), tune, PathIntegralMonteCarlo.Inlined())
+    # bounds: launch_moves! sets ndrange = nchains(b) so c ∈ 1:nchains(b)
+    @inbounds begin
+        s = PathIntegralMonteCarlo.chain(b, c)
+        moves = PathIntegralMonteCarlo.chain_moves(b, c)
+    end
+    PathIntegralMonteCarlo.sweep!(s, moves, cumulative, steps, (), typemax(Int), tune, PathIntegralMonteCarlo.Inlined())
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -20,8 +25,11 @@ end
 # register usage low and avoiding monolithic compilation of moves + all observables together.
 @kernel function observe_kernel!(b, observable, p::Int)
     c = @index(Global, Linear)
-    s = PathIntegralMonteCarlo.observing(PathIntegralMonteCarlo.chain(b, c))
-    o = PathIntegralMonteCarlo.chain_observable(observable, b.layout, c)
+    # bounds: launch_kernel_observables! sets ndrange = nchains(b) so c ∈ 1:nchains(b)
+    @inbounds begin
+        s = PathIntegralMonteCarlo.observing(PathIntegralMonteCarlo.chain(b, c))
+        o = PathIntegralMonteCarlo.chain_observable(observable, b.layout, c)
+    end
     PathIntegralMonteCarlo.observes(o, PathIntegralMonteCarlo.sector(s)) && PathIntegralMonteCarlo.sample!(o, s, p)
 end
 

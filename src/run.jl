@@ -104,14 +104,23 @@ end
 # with the observer stream of position p in place of the generator of `s` (`OBSERVER_BASE` in system.jl), so what an
 # observable draws leaves the chain as it is, and is the same on every executor and for every order and number of the
 # observables.
-@inline function sample!(o, v::System, p::Int)
-    w = v.state
-    set_observer_position!(w, p)
-    set_observer_next!(w, observer_base(w))
-    observe!(o, v)
-    set_observer_stop!(w, max(observer_stop(w), observer_next(w)))
+@inline function sample!(o, v::System, p::Int, ctx::Lanes)
+    once(ctx) do
+        w = v.state
+        set_observer_position!(w, p)
+        set_observer_next!(w, observer_base(w))
+    end
+    # Fence lane 1's observer-stream writes into `v.state` before all lanes read `v.state`
+    # (such as `nparticles(v)`) inside `observe!`.
+    lane_barrier(ctx)
+    observe!(o, v, ctx)
+    once(ctx) do
+        w = v.state
+        set_observer_stop!(w, max(observer_stop(w), observer_next(w)))
+    end
     return nothing
 end
+@inline sample!(o, v::System, p::Int) = sample!(o, v, p, Solo(v))
 
 # The end of a sample time of `s`: the next sample draws after every block this one drew.
 @inline end_observation!(w) = set_observer_base!(w, observer_stop(w))

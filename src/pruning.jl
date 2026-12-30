@@ -208,26 +208,34 @@ end
 
 # The decision of one query of the solvers, counted: `point` is a bead of the system or an image of
 # one in the box, `reach` is Float64 (the public `cell_window` checks and wraps).
-@inline function query_window(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
-    k = window_choice(s, point, reach, kind)
-    count_queries!(s.cells, kind, Int(k > 0), Int(k == 0))
+Base.@propagate_inbounds @inline function query_window(
+        cl::CellList, L::Float64, dim::Int, N::Int, ready::Bool,
+        point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T,
+    )
+    k = window_choice(cl, L, dim, N, ready, point, reach, kind)
+    count_queries!(cl, kind, Int(k > 0), Int(k == 0))
     return k
 end
 
-@inline function window_choice(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
-    cl = s.cells
-    cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return 0
-    nc, N = cl.ncells, nparticles(s)
+Base.@propagate_inbounds @inline query_window(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T) =
+    query_window(s.cells, box_side(s.cell), s.dim, nparticles(s), cells_ready(s), point, reach, kind)
+
+Base.@propagate_inbounds @inline function window_choice(
+        cl::CellList, L::Float64, dim::Int, N::Int, ready::Bool,
+        point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T,
+    )
+    ready && reach >= 0 && cl.path != CellPath.Scan || return 0
+    nc = cl.ncells
     # a window of three cells per axis (the smallest, nc ≥ 4) costs CELL_COST each, 3^dim of them: with no more
     # worldlines than that the scan is at least as cheap
-    cl.path != CellPath.Cells && N <= CELL_COST * pow_dim(3, s.dim) && return 0
+    cl.path != CellPath.Cells && N <= CELL_COST * pow_dim(3, dim) && return 0
     D = reach + cl.max_radius[]
     k = clamped_floor(D * cl.inv_cell * (1 + 1.0e-9), 0, nc) + 1
     cl.path == CellPath.Cells && return k
     # a slab walk stops at the first slab beyond its shrinking horizon, which a count at the start cannot know
     kind == QueryKind.Slab && return k
     slot_cost = kind == QueryKind.Partner ? PARTNER_SLOT_COST : SLOT_COST
-    box(kk) = pow_dim(min(2kk + 1, nc), s.dim)
+    box(kk) = pow_dim(min(2kk + 1, nc), dim)
     mean_occ = N / length(cl.occupancy)
     k0 = clamped_floor(reach * cl.inv_cell * (1 + 1.0e-9), 0, nc) + 1
     cost_cells = CELL_COST * box(k)
@@ -237,11 +245,14 @@ end
     mean_cost < N || return 0
     cost_cells + 4 * (mean_cost - cost_cells) < N && return k
     occ = cl.occupancy
-    slots = fold_neighbor_cells(s, point, k0, 0) do acc, idx, dmin2, valD
+    slots = fold_neighbor_cells(cl, L, dim, point, k0, 0) do acc, idx, dmin2, valD
         acc + @inbounds(occ[idx]) # bounds: idx ∈ 1:ncells^dim from fold_neighbor_cells
     end
     return cost_cells + slot_cost * slots < N ? k : 0
 end
+
+Base.@propagate_inbounds @inline window_choice(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T) =
+    window_choice(s.cells, box_side(s.cell), s.dim, nparticles(s), cells_ready(s), point, reach, kind)
 
 # Add `cells` and `scan` answered queries of `kind` to the counts.
 @inline function count_queries!(cl::CellList, kind::QueryKind.T, cells::Int, scan::Int)
@@ -331,7 +342,8 @@ end
                 dx = min_image_inv(cx - cen[3g - 2], L, invL)
                 dy = min_image_inv(cy - cen[3g - 1], L, invL)
                 dz = min_image_inv(cz - cen[3g], L, invL)
-                gap = sqrt((dx * dx + dy * dy) + dz * dz) - R - rad[g]
+                rr = (dx * dx + dy * dy) + dz * dz
+                gap = sqrt(ifelse(rr > 0.0, rr, 0.0)) - R - rad[g]
                 near[n + 1] = lab[g]
                 n += !(gap > threshold)
             end
@@ -340,7 +352,8 @@ end
             for g in (base + 1):(base + occ[idx])
                 dx = min_image_inv(cx - cen[2g - 1], L, invL)
                 dy = min_image_inv(cy - cen[2g], L, invL)
-                gap = sqrt(dx * dx + dy * dy) - R - rad[g]
+                rr = dx * dx + dy * dy
+                gap = sqrt(ifelse(rr > 0.0, rr, 0.0)) - R - rad[g]
                 near[n + 1] = lab[g]
                 n += !(gap > threshold)
             end
@@ -383,18 +396,16 @@ end
 # a run are consecutive in memory. `dmin2` is the squared lower bound of the distance from `centre`
 # to a point of the cell.
 Base.@propagate_inbounds @inline function fold_neighbor_cells(
-        f::F, s::System, centre::AbstractVector{Float64}, k::Int, init,
+        f::F, cl::CellList, L::Float64, dim::Int, centre::AbstractVector{Float64}, k::Int, init,
     ) where {F}
-    cl = s.cells
-    L = box_side(s.cell)
     nc, inv_c, halfL = cl.ncells, cl.inv_cell, L / 2
     w = L / nc
     acc = init
-    @boundscheck checkbounds(centre, 1:s.dim)
-    # bounds: centre has s.dim entries by checkbounds above, s.dim ∈ 1:3 when cells_active(s),
+    @boundscheck checkbounds(centre, 1:dim)
+    # bounds: centre has dim entries by checkbounds above, dim ∈ 1:3 when cells_active(s),
     # and the cell coordinates stay in 0:(nc - 1): the runs of x_runs and the spans of axis_span
     # are inside 0:(nc - 1) or wrapped into it once (|offset| < nc)
-    @inbounds if s.dim == 1
+    @inbounds if dim == 1
         cx0 = cell_coord(centre[1], halfL, inv_c, nc)
         a, b, c, d = x_runs(cx0, k, nc)
         for wx in a:b
@@ -405,7 +416,7 @@ Base.@propagate_inbounds @inline function fold_neighbor_cells(
             gx = axis_gap(wx, cx0, nc, w)
             acc = f(acc, wx + 1, gx * gx, Val(1))
         end
-    elseif s.dim == 2
+    elseif dim == 2
         cx0 = cell_coord(centre[1], halfL, inv_c, nc)
         cy0 = cell_coord(centre[2], halfL, inv_c, nc)
         a, b, c, d = x_runs(cx0, k, nc)
@@ -452,6 +463,10 @@ Base.@propagate_inbounds @inline function fold_neighbor_cells(
     return acc
 end
 
+Base.@propagate_inbounds @inline fold_neighbor_cells(
+    f::F, s::System, centre::AbstractVector{Float64}, k::Int, init,
+) where {F} = fold_neighbor_cells(f, s.cells, box_side(s.cell), s.dim, centre, k, init)
+
 function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, k::Int)
     checkbounds(centre, 1:s.dim)
     slots, L, threshold, arrays = cell_slots(s.cells), box_side(s.cell), range_threshold(s), cell_arrays(s)
@@ -481,8 +496,9 @@ end
                 dx = min_image_inv(cx - cen[3g - 2], L, invL)
                 dy = min_image_inv(cy - cen[3g - 1], L, invL)
                 dz = min_image_inv(cz - cen[3g], L, invL)
+                rr = (dx * dx + dy * dy) + dz * dz
                 near[n + 1] = q
-                n += (q > p) & (sqrt((dx * dx + dy * dy) + dz * dz) <= R_pad + rad[g])
+                n += (q > p) & (sqrt(ifelse(rr > 0.0, rr, 0.0)) <= R_pad + rad[g])
             end
         elseif D == 2
             cx, cy = centre[1], centre[2]
@@ -490,8 +506,9 @@ end
                 q = lab[g]
                 dx = min_image_inv(cx - cen[2g - 1], L, invL)
                 dy = min_image_inv(cy - cen[2g], L, invL)
+                rr = dx * dx + dy * dy
                 near[n + 1] = q
-                n += (q > p) & (sqrt(dx * dx + dy * dy) <= R_pad + rad[g])
+                n += (q > p) & (sqrt(ifelse(rr > 0.0, rr, 0.0)) <= R_pad + rad[g])
             end
         else
             cx = centre[1]
@@ -507,18 +524,28 @@ end
 end
 
 """
-Collect into `s.work.near[1:n]` every particle `q > p` whose worldline can have a bead within
-torus distance `rmax` of a bead of particle `p` on any slice, returning `n`.
+Collect into `near[1:n]` every particle `q > p` whose worldline can have a bead within
+torus distance `rmax` of a bead of particle `p` on any slice, returning `n`. Taking the
+lightweight cell-list and coordinate arrays directly avoids materialising `System` in local
+memory on device kernels.
 """
-function collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, k::Int)
-    slots, L, arrays = cell_slots(s.cells), box_side(s.cell), cell_arrays(s)
-    invL, pad = inv(L), 1.0e-9 * L / s.cells.ncells
-    centre = view(s.r, :, centre_slice(s), p)
-    R_pad = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p]) # bounds: p ∈ 1:N
-    return fold_neighbor_cells(s, centre, k, 0) do acc, idx, dmin2, valD
+Base.@propagate_inbounds @inline function collect_pairs_within_cells!(
+        cl::CellList, near::AbstractVector{Int}, r::AbstractArray{Float64, 3},
+        radius::AbstractVector{Float64}, L::Float64, dim::Int, jc::Int,
+        p::Int, rmax::Float64, k::Int,
+    )
+    slots = cell_slots(cl)
+    arrays = (near, cl.occupancy, cl.label, cl.centre, cl.radius, cl.cell_radius)
+    invL, pad = inv(L), 1.0e-9 * L / cl.ncells
+    centre = view(r, :, jc, p)
+    R_pad = rmax * (1 + 1.0e-9) + radius[p]
+    return fold_neighbor_cells(cl, L, dim, centre, k, 0) do acc, idx, dmin2, valD
         visit_pair_cell!(arrays, idx, dmin2, p, centre, R_pad, pad, slots, L, invL, acc, valD)
     end
 end
+
+Base.@propagate_inbounds @inline collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, k::Int) =
+    collect_pairs_within_cells!(s.cells, s.work.near, s.r, s.radius, box_side(s.cell), s.dim, centre_slice(s), p, rmax, k)
 
 # ---------------------------------------------------------------------------------------------
 # Partner selection of Swap and Permute within a cutoff (ADR 0100, ADR 0122).

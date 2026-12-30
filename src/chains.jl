@@ -41,14 +41,19 @@ batched(::ChainFirst, a::AbstractArray{T, N}, R::Int) where {T, N} = repeat(resh
 batched(::ChainLayout, a::Ref, R::Int) = fill(a[], R)
 batched(layout::ChainLayout, t::Tuple, R::Int) = map(a -> batched(layout, a, R), t)
 
+@inline checkbounds_chain(::ChainLast, A::AbstractArray{T, N}, c::Int) where {T, N} =
+    checkbounds(A, ntuple(_ -> Colon(), Val(N - 1))..., c)
+@inline checkbounds_chain(::ChainFirst, A::AbstractArray{T, N}, c::Int) where {T, N} =
+    checkbounds(A, c, ntuple(_ -> Colon(), Val(N - 1))...)
+
 """
     chain_view(layout::ChainLayout, A::AbstractArray, c::Int)
 
 The part of an array `A` batched by `batched(layout, a, R)` that belongs to chain `c`: a view of one copy.
 """
-@inline chain_view(::ChainLast, A::AbstractArray{T, N}, c::Int) where {T, N} = view(A, ntuple(_ -> Colon(), Val(N - 1))..., c)
-@inline chain_view(::ChainFirst, A::AbstractArray{T, N}, c::Int) where {T, N} = view(A, c, ntuple(_ -> Colon(), Val(N - 1))...)
-@inline chain_view(layout::ChainLayout, t::Tuple, c::Int) = map(a -> chain_view(layout, a, c), t)
+Base.@propagate_inbounds @inline chain_view(::ChainLast, A::AbstractArray{T, N}, c::Int) where {T, N} = view(A, ntuple(_ -> Colon(), Val(N - 1))..., c)
+Base.@propagate_inbounds @inline chain_view(::ChainFirst, A::AbstractArray{T, N}, c::Int) where {T, N} = view(A, c, ntuple(_ -> Colon(), Val(N - 1))...)
+Base.@propagate_inbounds @inline chain_view(layout::ChainLayout, t::Tuple, c::Int) = map(a -> chain_view(layout, a, c), t)
 
 # The stream label of the choices of chain c when it does not share them: above every chain.
 const OWN_CHOICES = UInt64(1) << 63
@@ -620,28 +625,41 @@ pack_rungs(xs::Vector{T}) where {T} = pack_rung_value(xs)
 Chain `c` of `b` as a [`System`](@ref) whose arrays are views into the storage of `b`: every
 move and observable applies to it, and what it changes is changed in `b`.
 """
-@inline function chain(b::Chains, c::Int)
+Base.@propagate_inbounds @inline function chain(b::Chains, c::Int)
+    @boundscheck (1 <= c <= nchains(b) || throw(BoundsError(b, c)))
     (; layout, setup, arrays) = b
-    v = a -> chain_view(layout, a, c)
-    work = Workspace(map(v, b.work)...)
-    force_cache = ForceCache(map(v, b.forces)...)
-    cells = chain_view(b.cells, layout, c)
-    rng = PhiloxStream(b.key, UInt64(c), v(b.counters.rng))
-    choices = PhiloxStream(b.key, b.shared ? UInt64(0) : OWN_CHOICES | UInt64(c), v(b.counters.choices))
-    return System(
-        setup.dim, setup.M, chain_entry(setup.β, c), chain_entry(setup.τ, c), setup.cell, setup.λ,
-        chain_entry(setup.potential, c), chain_entry(setup.interaction, c),
-        chain_entry(setup.action, c), chain_entry(setup.ensemble, c),
-        v(arrays.r), v(arrays.pot), v(arrays.radius), v(arrays.pairs), v(arrays.next), v(arrays.prev), v(arrays.state),
-        (UInt64(0), UInt64(0)), rng, choices, NoProbe(), work, force_cache, cells,
-    )
+    # bounds: c ∈ 1:nchains(b) checked above, and every batched array in `b` has `nchains(b)` chains
+    @inbounds begin
+        v(a) = @inbounds chain_view(layout, a, c)
+        work = Workspace(map(v, b.work)...)
+        force_cache = ForceCache(map(v, b.forces)...)
+        cells = chain_view(b.cells, layout, c)
+        uc = c % UInt64
+        rng = PhiloxStream(b.key, uc, v(b.counters.rng))
+        choices = PhiloxStream(b.key, b.shared ? UInt64(0) : OWN_CHOICES | uc, v(b.counters.choices))
+        return System(
+            setup.dim, setup.M, chain_entry(setup.β, c), chain_entry(setup.τ, c), setup.cell, setup.λ,
+            chain_entry(setup.potential, c), chain_entry(setup.interaction, c),
+            chain_entry(setup.action, c), chain_entry(setup.ensemble, c),
+            v(arrays.r), v(arrays.pot), v(arrays.radius), v(arrays.pairs), v(arrays.next), v(arrays.prev), v(arrays.state),
+            (UInt64(0), UInt64(0)), rng, choices, NoProbe(), work, force_cache, cells,
+        )
+    end
 end
 
 """The moves of chain `c` of `b`, as a tuple that `sweep!` applies to `chain(b, c)`."""
-@inline chain_moves(b::Chains, c::Int) = map(m -> chain_move(m, b.layout, c), b.moves)
+Base.@propagate_inbounds @inline function chain_moves(b::Chains, c::Int)
+    @boundscheck (1 <= c <= nchains(b) || throw(BoundsError(b, c)))
+    # bounds: c ∈ 1:nchains(b) checked above, and every move in `b.moves` was batched for `nchains(b)` chains
+    return map(m -> @inbounds(chain_move(m, b.layout, c)), b.moves)
+end
 
 """The observables of chain `c` of `b`, as a tuple that `sweep!` fills from `chain(b, c)`."""
-@inline chain_observables(b::Chains, c::Int) = map(o -> chain_observable(o, b.layout, c), b.observables)
+Base.@propagate_inbounds @inline function chain_observables(b::Chains, c::Int)
+    @boundscheck (1 <= c <= nchains(b) || throw(BoundsError(b, c)))
+    # bounds: c ∈ 1:nchains(b) checked above, and every observable in `b.observables` was batched for `nchains(b)` chains
+    return map(o -> @inbounds(chain_observable(o, b.layout, c)), b.observables)
+end
 
 # A move, cell list or observable with one copy of its mutable state per chain (`batched`),
 # and the copy of chain c (`chain_view`, `chain_move`, `chain_observable`).
@@ -660,41 +678,47 @@ function batched(cl::CellList, layout::ChainLayout, R::Int)
         batched(layout, cl.spilled, R), batched(layout, cl.freed, R), cl.pinned, batched(layout, zero(cl.paths), R), cl.path,
     )
 end
-@inline function chain_view(cl::CellList, layout::ChainLayout, c::Int)
-    v = a -> chain_view(layout, a, c)
-    return CellList(
-        cl.ncells, cl.inv_cell, v(cl.occupancy), v(cl.label), v(cl.centre), v(cl.radius), v(cl.cell_radius), v(cl.cell), v(cl.slot),
-        v(cl.max_radius), v(cl.spilled), v(cl.freed), cl.pinned, v(cl.paths), cl.path,
+Base.@propagate_inbounds @inline function chain_view(cl::CellList, layout::ChainLayout, c::Int)
+    @boundscheck checkbounds_chain(layout, cl.paths, c)
+    # bounds: batched builds every array of CellList with the same chain count as cl.paths
+    @inbounds return CellList(
+        cl.ncells, cl.inv_cell,
+        chain_view(layout, cl.occupancy, c), chain_view(layout, cl.label, c),
+        chain_view(layout, cl.centre, c), chain_view(layout, cl.radius, c),
+        chain_view(layout, cl.cell_radius, c), chain_view(layout, cl.cell, c),
+        chain_view(layout, cl.slot, c), chain_view(layout, cl.max_radius, c),
+        chain_view(layout, cl.spilled, c), chain_view(layout, cl.freed, c),
+        cl.pinned, chain_view(layout, cl.paths, c), cl.path,
     )
 end
 
 batched(c::MoveStats, layout::ChainLayout, R::Int) = MoveStats(batched(layout, zero(c.counts), R))
-@inline chain_view(c::MoveStats, layout::ChainLayout, i::Int) = MoveStats(chain_view(layout, c.counts, i))
+Base.@propagate_inbounds @inline chain_view(c::MoveStats, layout::ChainLayout, i::Int) = MoveStats(chain_view(layout, c.counts, i))
 
 batched(m::Displace, layout::ChainLayout, R::Int) = Displace(fill(m.step[], R), m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::Displace, layout::ChainLayout, c::Int) =
+Base.@propagate_inbounds @inline chain_move(m::Displace, layout::ChainLayout, c::Int) =
     Displace(chain_view(layout, m.step, c), m.weight, chain_view(m.stats, layout, c))
 
 batched(m::MultiTryDisplace, layout::ChainLayout, R::Int) =
     MultiTryDisplace(fill(m.step[], R), m.trials, m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::MultiTryDisplace, layout::ChainLayout, c::Int) =
+Base.@propagate_inbounds @inline chain_move(m::MultiTryDisplace, layout::ChainLayout, c::Int) =
     MultiTryDisplace(chain_view(layout, m.step, c), m.trials, m.weight, chain_view(m.stats, layout, c))
 
 batched(m::EventChainDisplace, layout::ChainLayout, R::Int) =
     EventChainDisplace(m.chain_length, m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::EventChainDisplace, layout::ChainLayout, c::Int) =
+Base.@propagate_inbounds @inline chain_move(m::EventChainDisplace, layout::ChainLayout, c::Int) =
     EventChainDisplace(m.chain_length, m.weight, chain_view(m.stats, layout, c))
 
 batched(m::Reshape, layout::ChainLayout, R::Int) =
     Reshape(fill(m.slices[], R), m.weight, m.target_low, m.target_high, m.scale, batched(m.stats, layout, R))
-@inline chain_move(m::Reshape, layout::ChainLayout, c::Int) =
+Base.@propagate_inbounds @inline chain_move(m::Reshape, layout::ChainLayout, c::Int) =
     Reshape(chain_view(layout, m.slices, c), m.weight, m.target_low, m.target_high, m.scale, chain_view(m.stats, layout, c))
 
 batched(m::Permute, layout::ChainLayout, R::Int) = Permute(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
-@inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
+Base.@propagate_inbounds @inline chain_move(m::Permute, layout::ChainLayout, c::Int) = Permute(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
 
 batched(m::Wind, layout::ChainLayout, R::Int) = Wind(m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::Wind, layout::ChainLayout, c::Int) = Wind(m.weight, chain_view(m.stats, layout, c))
+Base.@propagate_inbounds @inline chain_move(m::Wind, layout::ChainLayout, c::Int) = Wind(m.weight, chain_view(m.stats, layout, c))
 
 function batched(l::SectorLedger, layout::ChainLayout, R::Int)
     return SectorLedger(
@@ -703,9 +727,10 @@ function batched(l::SectorLedger, layout::ChainLayout, R::Int)
         batched(layout, copy(l.state), R),
     )
 end
-@inline function chain_view(l::SectorLedger, layout::ChainLayout, c::Int)
-    v = a -> chain_view(layout, a, c)
-    return SectorLedger(v(l.tallies), v(l.cycle), v(l.state))
+Base.@propagate_inbounds @inline function chain_view(l::SectorLedger, layout::ChainLayout, c::Int)
+    @boundscheck checkbounds_chain(layout, l.state, c)
+    # bounds: batched builds every array of SectorLedger with the same chain count as l.state
+    @inbounds return SectorLedger(chain_view(layout, l.tallies, c), chain_view(layout, l.cycle, c), chain_view(layout, l.state, c))
 end
 
 function batched(m::OpenClose, layout::ChainLayout, R::Int)
@@ -714,16 +739,20 @@ function batched(m::OpenClose, layout::ChainLayout, R::Int)
         fill(m.tuned[], R), m.weight, batched(m.stats, layout, R),
     )
 end
-@inline function chain_move(m::OpenClose, layout::ChainLayout, c::Int)
-    v = a -> chain_view(layout, a, c)
-    return OpenClose(m.slices, v(m.weights), chain_view(m.ledger, layout, c), v(m.tuned), m.weight, chain_view(m.stats, layout, c))
+Base.@propagate_inbounds @inline function chain_move(m::OpenClose, layout::ChainLayout, c::Int)
+    @boundscheck checkbounds_chain(layout, m.tuned, c)
+    # bounds: batched builds every array of OpenClose with the same chain count as m.tuned
+    @inbounds return OpenClose(
+        m.slices, chain_view(layout, m.weights, c), chain_view(m.ledger, layout, c),
+        chain_view(layout, m.tuned, c), m.weight, chain_view(m.stats, layout, c),
+    )
 end
 
 batched(m::AdvanceRecede, layout::ChainLayout, R::Int) = AdvanceRecede(m.slices, m.weight, batched(m.stats, layout, R))
-@inline chain_move(m::AdvanceRecede, layout::ChainLayout, c::Int) = AdvanceRecede(m.slices, m.weight, chain_view(m.stats, layout, c))
+Base.@propagate_inbounds @inline chain_move(m::AdvanceRecede, layout::ChainLayout, c::Int) = AdvanceRecede(m.slices, m.weight, chain_view(m.stats, layout, c))
 
 batched(m::Swap, layout::ChainLayout, R::Int) = Swap(m.slices, m.weight, m.cutoff, batched(m.stats, layout, R))
-@inline chain_move(m::Swap, layout::ChainLayout, c::Int) = Swap(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
+Base.@propagate_inbounds @inline chain_move(m::Swap, layout::ChainLayout, c::Int) = Swap(m.slices, m.weight, m.cutoff, chain_view(m.stats, layout, c))
 
 """
     batched(acc, layout::ChainLayout, R::Int)
@@ -744,15 +773,21 @@ function batched(acc::BinningAccumulator, layout::ChainLayout, R::Int)
         batched(layout, fill!(similar(acc.streams, STREAM_WORDS), 0), R),
     )
 end
-@inline function chain_view(acc::BinningAccumulator, layout::ChainLayout, c::Int)
-    v = a -> chain_view(layout, a, c)
-    return BinningAccumulator(v(acc.deviations), v(acc.squares), v(acc.counts), v(acc.pending), v(acc.sums), v(acc.first_blocks), v(acc.chains), v(acc.streams))
+Base.@propagate_inbounds @inline function chain_view(acc::BinningAccumulator, layout::ChainLayout, c::Int)
+    @boundscheck checkbounds_chain(layout, acc.sums, c)
+    # bounds: batched builds every array of BinningAccumulator with the same chain count as acc.sums
+    @inbounds return BinningAccumulator(
+        chain_view(layout, acc.deviations, c), chain_view(layout, acc.squares, c),
+        chain_view(layout, acc.counts, c), chain_view(layout, acc.pending, c),
+        chain_view(layout, acc.sums, c), chain_view(layout, acc.first_blocks, c),
+        chain_view(layout, acc.chains, c), chain_view(layout, acc.streams, c),
+    )
 end
 
 function batched(acc::RatioAccumulator, layout::ChainLayout, R::Int)
     return RatioAccumulator(batched(acc.numerator, layout, R), batched(acc.denominator, layout, R), batched(acc.sum, layout, R))
 end
-@inline function chain_view(acc::RatioAccumulator, layout::ChainLayout, c::Int)
+Base.@propagate_inbounds @inline function chain_view(acc::RatioAccumulator, layout::ChainLayout, c::Int)
     return RatioAccumulator(chain_view(acc.numerator, layout, c), chain_view(acc.denominator, layout, c), chain_view(acc.sum, layout, c))
 end
 
@@ -766,11 +801,14 @@ function batched(acc::HistogramAccumulator, layout::ChainLayout, R::Int)
         ntuple(q -> batched(acc.projections[q], layout, R), Val(NPROJECTIONS)),
     )
 end
-@inline function chain_view(acc::HistogramAccumulator, layout::ChainLayout, c::Int)
-    v = a -> chain_view(layout, a, c)
-    return HistogramAccumulator(
-        v(acc.numerators), v(acc.denominators), v(acc.state), v(acc.chains), v(acc.streams),
-        ntuple(q -> chain_view(acc.projections[q], layout, c), Val(NPROJECTIONS)),
+Base.@propagate_inbounds @inline function chain_view(acc::HistogramAccumulator, layout::ChainLayout, c::Int)
+    @boundscheck checkbounds_chain(layout, acc.state, c)
+    # bounds: batched builds every array and projection of HistogramAccumulator with the same chain count as acc.state
+    @inbounds return HistogramAccumulator(
+        chain_view(layout, acc.numerators, c), chain_view(layout, acc.denominators, c),
+        chain_view(layout, acc.state, c), chain_view(layout, acc.chains, c),
+        chain_view(layout, acc.streams, c),
+        ntuple(q -> @inbounds(chain_view(acc.projections[q], layout, c)), Val(NPROJECTIONS)),
     )
 end
 
@@ -808,10 +846,10 @@ The part of chain `c` of the batched observable `o` ([`batched`](@ref PathIntegr
 the same type with views of its accumulators and buffers into the storage of the batch, which
 [`observe!`](@ref PathIntegralMonteCarlo.observe!) fills from [`chain`](@ref PathIntegralMonteCarlo.chain)`(b, c)`.
 """
-@inline chain_observable(o::ThermodynamicEnergy, layout::ChainLayout, c::Int) = ThermodynamicEnergy(chain_view(o.acc, layout, c))
+Base.@propagate_inbounds @inline chain_observable(o::ThermodynamicEnergy, layout::ChainLayout, c::Int) = ThermodynamicEnergy(chain_view(o.acc, layout, c))
 
 batched(o::VirialEnergy, layout::ChainLayout, R::Int) = VirialEnergy(batched(o.acc, layout, R))
-@inline chain_observable(o::VirialEnergy, layout::ChainLayout, c::Int) = VirialEnergy(chain_view(o.acc, layout, c))
+Base.@propagate_inbounds @inline chain_observable(o::VirialEnergy, layout::ChainLayout, c::Int) = VirialEnergy(chain_view(o.acc, layout, c))
 
 function batched(o::CentroidVirialEnergy, layout::ChainLayout, R::Int)
     return CentroidVirialEnergy(
@@ -821,19 +859,24 @@ function batched(o::CentroidVirialEnergy, layout::ChainLayout, R::Int)
         o.window,
     )
 end
-@inline function chain_observable(o::CentroidVirialEnergy, layout::ChainLayout, c::Int)
-    v = a -> chain_view(layout, a, c)
-    return CentroidVirialEnergy(chain_view(o.acc, layout, c), v(o.visited), v(o.delta), v(o.pos), v(o.mean_u), v(o.links), o.window)
+Base.@propagate_inbounds @inline function chain_observable(o::CentroidVirialEnergy, layout::ChainLayout, c::Int)
+    @boundscheck checkbounds_chain(layout, o.visited, c)
+    # bounds: batched builds every array and accumulator of CentroidVirialEnergy with the same chain count as o.visited
+    @inbounds return CentroidVirialEnergy(
+        chain_view(o.acc, layout, c), chain_view(layout, o.visited, c),
+        chain_view(layout, o.delta, c), chain_view(layout, o.pos, c),
+        chain_view(layout, o.mean_u, c), chain_view(layout, o.links, c), o.window,
+    )
 end
 
 batched(o::Density, layout::ChainLayout, R::Int) = Density(o.nbins, o.dim, o.cell, o.M, batched(o.acc, layout, R))
-@inline chain_observable(o::Density, layout::ChainLayout, c::Int) = Density(o.nbins, o.dim, o.cell, o.M, chain_view(o.acc, layout, c))
+Base.@propagate_inbounds @inline chain_observable(o::Density, layout::ChainLayout, c::Int) = Density(o.nbins, o.dim, o.cell, o.M, chain_view(o.acc, layout, c))
 
 batched(o::PairDistance, layout::ChainLayout, R::Int) = PairDistance(o.rmax, batched(o.profile, layout, R), batched(o.acc, layout, R))
-@inline chain_observable(o::PairDistance, layout::ChainLayout, c::Int) = PairDistance(o.rmax, chain_view(o.profile, layout, c), chain_view(o.acc, layout, c))
+Base.@propagate_inbounds @inline chain_observable(o::PairDistance, layout::ChainLayout, c::Int) = PairDistance(o.rmax, chain_view(o.profile, layout, c), chain_view(o.acc, layout, c))
 
 batched(o::PairCorrelation, layout::ChainLayout, R::Int) = PairCorrelation(o.rmax, o.dim, o.cell, batched(o.profile, layout, R))
-@inline chain_observable(o::PairCorrelation, layout::ChainLayout, c::Int) = PairCorrelation(o.rmax, o.dim, o.cell, chain_view(o.profile, layout, c))
+Base.@propagate_inbounds @inline chain_observable(o::PairCorrelation, layout::ChainLayout, c::Int) = PairCorrelation(o.rmax, o.dim, o.cell, chain_view(o.profile, layout, c))
 
 batched(o::PermutationCycles, layout::ChainLayout, R::Int) =
     PermutationCycles(batched(o.profile, layout, R), batched(o.acc, layout, R), batched(layout, zero(o.visited), R))
@@ -1001,15 +1044,18 @@ function store_chains!(dst::SectorCounter, src::SectorCounter)
     return nothing
 end
 batched(o::SectorCounter, layout::ChainLayout, R::Int) = SectorCounter(batched(layout, zero(o.counts), R))
-@inline chain_observable(o::SectorCounter, layout::ChainLayout, c::Int) = SectorCounter(chain_view(layout, o.counts, c))
-function sample!(o::SectorCounter, s::System, ::Int)
-    # bounds: counts has length 2 fixed by SectorCounter()
-    @inbounds begin
-        o.counts[1] += Int(sector(s) == Sector.Z)
-        o.counts[2] += 1
+Base.@propagate_inbounds @inline chain_observable(o::SectorCounter, layout::ChainLayout, c::Int) = SectorCounter(chain_view(layout, o.counts, c))
+function sample!(o::SectorCounter, s::System, ::Int, ctx::Lanes)
+    once(ctx) do
+        # bounds: counts has length 2 fixed by SectorCounter()
+        @inbounds begin
+            o.counts[1] += Int(sector(s) == Sector.Z)
+            o.counts[2] += 1
+        end
     end
     return nothing
 end
+@inline sample!(o::SectorCounter, s::System, p::Int) = sample!(o, s, p, Solo(s))
 
 # The loop over chains. On `HostLoop` every chain runs its sweep on a thread; a KernelAbstractions
 # backend adds a method for `KernelEx{<:Backend, <:ChainLayout, SingleDevice}` (in PIMCKernelAbstractionsExt).

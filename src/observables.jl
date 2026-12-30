@@ -1,16 +1,49 @@
 """
     observe!(o, s::System)
+    observe!(o, s::System, ctx::Lanes)
 
 Accumulate one sample of observable `o` from the current configuration of `s`.
 [`measure!`](@ref) calls it for every observable it is given. A user-defined observable is a
-type with a method of this function for every `System` (`s::System`); `measure!` refuses an
+type with a method of `observe!(o, s::System)` for every `System`; `measure!` refuses an
 observable without one with an `ArgumentError` on every executor.
+
+The 3-argument form runs under the lane context `ctx` ([`Solo`](@ref) on the host and in a
+1-lane kernel, or a workgroup context on multi-lane kernels). It defaults to running
+`observe!(o, s)` on the leading lane via [`once`](@ref); observables that parallelise across
+lanes override `observe!(o, s, ctx::Lanes)` using [`lane_sum`](@ref), [`lane_for`](@ref),
+[`lane_hist!`](@ref), [`once`](@ref) and [`share`](@ref).
 
 An observable that draws random numbers draws them from [`generator`](@ref)`(s)`, the generator it is handed:
 on every executor that is the observer stream of its chain and of its position in the tuple of
 observables, which leaves the chain as it is. It never draws from a generator it keeps itself.
 """
 function observe! end
+
+@inline observe!(o, s::System, ctx::Lanes) = once(() -> observe!(o, s), ctx)
+
+# Throw-free 1-based `(q, r)` decomposition of `idx ∈ 1:(K * stride)` with `stride >= 1`:
+# `q = (idx - 1) ÷ stride + 1`, `r = (idx - 1) % stride + 1`. Guarding `stride == 0` on
+# unsigned operands lets LLVM elide `DivideError` control flow in device kernels.
+@inline function divrem_1(idx::Int, stride::Int)
+    u = (idx - 1) % UInt
+    s = stride % UInt
+    s == UInt(0) && return 1, 1
+    q = (u ÷ s) % Int
+    r = (u - (q % UInt) * s) % Int
+    return q + 1, r + 1
+end
+
+# Exact bijection between `idx ∈ 1:(N * (N - 1) ÷ 2)` and unordered pairs `1 <= p < q <= N`,
+# with `cols = isodd(N) ? N : N - 1`, using one throw-free division and no `sqrt`.
+@inline function unordered_pair(idx::Int, N::Int, cols::Int)
+    r, c = divrem_1(idx, cols)
+    rem_p1 = N - r
+    if c <= rem_p1
+        return r, r + c
+    end
+    p2 = 2 * N - cols - r
+    return p2, p2 + (c - rem_p1)
+end
 
 """
 Throw an `ArgumentError` unless observable `o`, built for one system, fits the system with
@@ -193,7 +226,14 @@ estimate(e::ThermodynamicEnergy) = estimate(e.acc)
 estimate(e::VirialEnergy) = estimate(e.acc)
 estimate(e::CentroidVirialEnergy) = estimate(e.acc)
 
-observe!(e::ThermodynamicEnergy, s::System) = (push!(e.acc, thermodynamic_energy(s)); nothing)
+observe!(e::ThermodynamicEnergy, s::System) = observe!(e, s, Solo(s))
+function observe!(e::ThermodynamicEnergy, s::System, ctx::Lanes)
+    val = thermodynamic_energy(s, ctx)
+    once(ctx) do
+        push!(e.acc, val)
+    end
+    return nothing
+end
 
 # Half box side, in single-particle cloud sizes, that an estimator derived for a cloud away
 # from the box faces requires. A Gaussian cloud has the relative density exp(-18) there.
@@ -283,13 +323,20 @@ function check_force_continuity(f::SystemFacts)
 end
 
 observe!(e::VirialEnergy, s::System) = (push!(e.acc, virial_energy(s)); nothing)
-observe!(e::CentroidVirialEnergy, s::System) = (push!(e.acc, centroid_virial_energy(e, s)); nothing)
+observe!(e::CentroidVirialEnergy, s::System) = observe!(e, s, Solo(s))
+function observe!(e::CentroidVirialEnergy, s::System, ctx::Lanes)
+    val = centroid_virial_energy(e, s, ctx)
+    once(ctx) do
+        push!(e.acc, val)
+    end
+    return nothing
+end
 
 # ∂(τ·bead_potential)/∂τ at bead j of particle p: V for the primitive action, from the cache,
 # and V + (τ²λ/4)|∇V|² for Takahashi-Imada, from one evaluation of V and ∇V. With coupled
 # forces the bead holds V alone and `force_energy` adds the squared forces of the slices.
 Base.@propagate_inbounds energy_potential(::Primitive, s::System, j::Int, p::Int, _) = s.pot[j, p]
-function energy_potential(::TakahashiImada, s::System, j::Int, p::Int, grad)
+Base.@propagate_inbounds function energy_potential(::TakahashiImada, s::System, j::Int, p::Int, grad)
     coupled_forces(s) && return s.pot[j, p]
     v = potential_and_gradient!(grad, s.potential, view(s.r, :, j, p))
     return v + interaction_self_energy(s.interaction) + s.τ^2 * s.λ / 4 * sum_abs2(grad)
@@ -297,7 +344,7 @@ end
 
 # ∂(τ U_j)/∂τ for Chin (docs/derivations.md §23): c V + 3 d τ²λ|∇V|² with the weights of slice j.
 # With coupled forces the bead holds c V alone and `force_energy` adds the squared forces.
-function energy_potential(a::Chin, s::System, j::Int, p::Int, grad)
+Base.@propagate_inbounds function energy_potential(a::Chin, s::System, j::Int, p::Int, grad)
     coupled_forces(s) && return s.pot[j, p]
     c, d = slice_weights(a, j)
     v = potential_and_gradient!(grad, s.potential, view(s.r, :, j, p))
@@ -464,86 +511,19 @@ function slice_force_scaling(s::System)
     return Q
 end
 
-"""
-`total` plus the τ-derivative of the pair action of every link of particle p against the link of
-particle q on its slice. With bead terms the term of the bead pair that two consecutive links
-share is evaluated once; the pair of beads that the link from slice M ends on belongs to the
-next particles of the permutation and is evaluated with it.
-"""
-@inline function add_worldline_derivatives_dim(
-        s::System, sx::AbstractVector{Float64}, sy::AbstractVector{Float64}, sz::AbstractVector{Float64},
-        rr_buf::AbstractVector{Float64}, p::Int, q::Int, total::Float64, ::Val{D},
-    ) where {D}
-    U, r, L, M = s.interaction, s.r, box_side(s.cell), s.M
-    checkbounds(rr_buf, 1:M)
-    checkbounds(sx, 1:M)
-    D >= 2 && checkbounds(sy, 1:M)
-    D >= 3 && checkbounds(sz, 1:M)
-    checkbounds(r, 1:D, 1:M, p)
-    checkbounds(r, 1:D, 1:M, q)
-    # bounds: buffers and r indices checked above for j, j + 1 ∈ 1:M and p, q
-    @inbounds for j in 1:(M - 1)
-        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
-        total += slice_pair_action_derivative(s, link, j)
-    end
-    return total
-end
-
-function add_worldline_derivatives(
-        s::System, sx::AbstractVector{Float64}, sy::AbstractVector{Float64}, sz::AbstractVector{Float64},
-        rr_buf::AbstractVector{Float64}, p::Int, q::Int, total::Float64,
-    )
-    s.dim == 3 && return add_worldline_derivatives_dim(s, sx, sy, sz, rr_buf, p, q, total, Val(3))
-    s.dim == 2 && return add_worldline_derivatives_dim(s, sx, sy, sz, rr_buf, p, q, total, Val(2))
-    return add_worldline_derivatives_dim(s, sx, sy, sz, rr_buf, p, q, total, Val(1))
-end
-
-function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
-    U, M, dim = s.interaction, s.M, s.dim
-    rr_buf = s.work.pair_rr
-    # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
-    if has_bead_terms(U)
-        if is_anisotropic(U)
-            g = @inbounds bead_term_at(U, view(s.r, :, 1, p), view(s.r, :, 1, q), s.cell)
-            @inbounds for j in 1:(M - 1)
-                g′ = bead_term_at(U, view(s.r, :, j + 1, p), view(s.r, :, j + 1, q), s.cell)
-                total += slice_bead_pair_action_derivative(s, g, g′, j)
-                g = g′
-            end
-            p′, q′ = @inbounds s.next[p], s.next[q]
-            g′ = @inbounds bead_term_at(U, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell)
-            return total + slice_bead_pair_action_derivative(s, g, g′, M)
-        end
-        worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.cell, M)
-        g = @inbounds bead_term(U, rr_buf[1])
-        @inbounds for j in 1:(M - 1)
-            g′ = bead_term(U, rr_buf[j + 1])
-            total += slice_bead_pair_action_derivative(s, g, g′, j)
-            g = g′
-        end
-        p′, q′ = @inbounds s.next[p], s.next[q]
-        g′ = @inbounds bead_term(U, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell))
-        return total + slice_bead_pair_action_derivative(s, g, g′, M)
-    end
-    if dim <= 3
-        sx, sy, sz = s.work.pair_sep
-        worldline_separations!(sx, sy, sz, rr_buf, s.r, p, s.r, q, s.cell, M)
-        total = add_worldline_derivatives(s, sx, sy, sz, rr_buf, p, q, total)
-        p′, q′ = @inbounds s.next[p], s.next[q]
-        link = @inbounds link_geometry(
-            U, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), NoShift(), box_side(s.cell),
-        )
-        return total + slice_pair_action_derivative(s, link, M)
-    end
-    @inbounds for j in 1:M
+# Mean squared length of link `(p, j) -> successor(s, p, j)` under the torus propagator: exact
+# minimum-image `rr` when no periodic image weighs (`far < g.radius`), and `first(link_image_moments)`
+# otherwise. Evaluating per link keeps the kinetic sum single-pass and lane-parallel without a
+# separate reach reduction or second pass.
+@inline function link_kinetic_square(s::System, p::Int, j::Int, g::LinkImages)
+    # bounds: p ∈ 1:nparticles(s), j ∈ 1:s.M under the System shape invariant
+    @inbounds begin
         p′, j′ = successor(s, p, j)
-        q′, _ = successor(s, q, j)
-        link = link_geometry(
-            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
-        )
-        total += slice_pair_action_derivative(s, link, j)
+        x = view(s.r, :, j′, p′)
+        y = view(s.r, :, j, p)
+        rr, far = squared_distance_and_reach(x, y, s.cell)
+        return far < g.radius ? rr : first(link_image_moments(x, y, s.cell, s.λ, s.τ))
     end
-    return total
 end
 
 """
@@ -569,15 +549,88 @@ end
 
 no_bead(::Int, ::Int) = 0.0
 
-function thermodynamic_energy(s::System)
-    # bounds: here and below, p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
-    # bounds: link_sums passes p ∈ 1:N and j ∈ 1:M
-    kinetic, reach, pot = link_sums((j, p) -> @inbounds(energy_potential(s.action, s, j, p)), s)
-    pot += force_energy(s)
-    pair = fold_interacting_pairs(s, 0.0) do acc, p, q
-        add_pair_derivatives(s, p, q, acc)
+function thermodynamic_energy(s::System, ctx::Lanes = Solo(s))
+    N, M, dim = nparticles(s), s.M, s.dim
+    g = LinkImages(box_side(s.cell), 1 / (4 * s.λ * s.τ))
+    known_grad_action = s.action isa TakahashiImada || s.action isa Chin
+    parallel_pot = s.action isa Primitive || coupled_forces(s) || (known_grad_action && can_parallel_gradient(ctx, dim))
+    kin_scale = -inv(4 * s.λ * s.τ^2 * M)
+    invM = inv(Float64(M))
+    bead_energy = lane_sum(ctx, N * M) do idx
+        p, j = divrem_1(idx, M)
+        kin = link_kinetic_square(s, p, j, g)
+        # bounds: p ∈ 1:N, j ∈ 1:M under the System shape invariant; lane_gradient fits 1:dim when parallel_pot
+        pot_j = parallel_pot ? @inbounds(energy_potential(s.action, s, j, p, lane_gradient(ctx, s))) : 0.0
+        kin_scale * kin + invM * pot_j
     end
-    return assemble_thermodynamic_energy(s, kinetic, pot, pair, reach)
+    pot_serial = if parallel_pot
+        0.0
+    else
+        once(ctx, 0.0) do
+            acc = 0.0
+            # bounds: p ∈ 1:N, j ∈ 1:M under the System shape invariant
+            @inbounds for p in 1:N, j in 1:M
+                acc += energy_potential(s.action, s, j, p)
+            end
+            acc
+        end
+    end
+    force_pot = coupled_forces(s) ? once(() -> force_energy(s), ctx, 0.0) : 0.0
+    pair = 0.0
+    if N >= 2 && interacting(s.interaction)
+        if cells_active(s)
+            jc = centre_slice(s)
+            near = s.work.near
+            ph = worm_head_predecessor(s)
+            for p in 1:(N - 1)
+                if p == ph
+                    pair += lane_sum(ctx, (N - p) * M) do idx
+                        k, j = divrem_1(idx, M)
+                        q = p + k
+                        # bounds: p, q ∈ 1:N, j ∈ 1:M under the System shape invariant
+                        @inbounds link_action_derivative(s, p, q, j)
+                    end
+                else
+                    n_cand_staged = once(ctx, ((0,), ())) do
+                        # bounds: p ∈ 1:N, jc ∈ 1:M under the System shape invariant
+                        @inbounds mark_within!(s, view(s.r, :, jc, p), s.radius[p])
+                        ((s.work.nnear[],), ())
+                    end
+                    (n_cand,), _ = share(ctx, n_cand_staged)
+                    pair += lane_sum(ctx, n_cand * M) do idx
+                        k, j = divrem_1(idx, M)
+                        # bounds: k ∈ 1:n_cand, near[k] ∈ 1:N, j ∈ 1:M under the System shape invariant
+                        @inbounds begin
+                            q = near[k]
+                            q > p ? link_action_derivative(s, p, q, j) : 0.0
+                        end
+                    end
+                end
+            end
+        else
+            halfN = N >> 1
+            pair = lane_sum(ctx, halfN * M) do idx
+                p1, j = divrem_1(idx, M)
+                acc = 0.0
+                # bounds: p1, p2, q ∈ 1:N, j ∈ 1:M under the System shape invariant
+                @inbounds begin
+                    for q in (p1 + 1):N
+                        apart(s, p1, q, 0.0) && continue
+                        acc += link_action_derivative(s, p1, q, j)
+                    end
+                    p2 = N - p1
+                    if p2 > p1
+                        for q in (p2 + 1):N
+                            apart(s, p2, q, 0.0) && continue
+                            acc += link_action_derivative(s, p2, q, j)
+                        end
+                    end
+                end
+                acc
+            end
+        end
+    end
+    return dim * N / (2 * s.τ) + bead_energy + (pot_serial + force_pot - pair) * invM
 end
 
 # The energy from the sums over the configuration: squared minimum-image links, potential and
@@ -896,9 +949,7 @@ Base.@propagate_inbounds @inline centroid_pair_virial(
     L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
 ) = sum_terms(t -> centroid_pair_virial_term(t, r, next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
 
-# `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default)
-add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64) =
-    add_centroid_pair_virials(s, s.interaction, delta, p, q, total)
+# `total` plus the centroid virial of the pair (p, q) under the interaction `U`
 function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
     M, dim, L, τ, λ = s.M, s.dim, box_side(s.cell), s.τ, s.λ
     invL = inv(L)
@@ -1119,23 +1170,100 @@ function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, g::LinkImages)
     return kinetic, reach
 end
 
-function centroid_virial_energy(e::CentroidVirialEnergy, s::System)
-    n = nparticles(s)
-    n == 0 && return 0.0
-    M = s.M
+function centroid_virial_energy(e::CentroidVirialEnergy, s::System, ctx::Lanes = Solo(s))
+    N = nparticles(s)
+    N == 0 && return 0.0
+    M, dim = s.M, s.dim
     delta = e.delta
-    kinetic = centroid_cycle_kinetic!(e, s)
-    pot = n * M * interaction_self_energy(s.interaction)
+    kinetic = once(ctx, 0.0) do
+        centroid_cycle_kinetic!(e, s)
+    end
+    ext_pot = 0.0
     if !(s.potential isa NoPotential)
-        # bounds: p ∈ 1:n, j ∈ 1:M; delta checked in centroid_cycle_kinetic! and s arrays by System shape invariant
-        @inbounds for p in 1:n, j in 1:M
-            pot += centroid_virial_potential(s.action, s, delta, j, p)
+        if s.action isa Primitive && can_parallel_gradient(ctx, dim)
+            ext_pot = lane_sum(ctx, N * M) do idx
+                p, j = divrem_1(idx, M)
+                # bounds: p ∈ 1:N, j ∈ 1:M, d ∈ 1:dim on s.r, delta (checked in centroid_cycle_kinetic!), and lane_gradient
+                @inbounds begin
+                    g_lane = lane_gradient(ctx, s)
+                    v = potential_and_gradient!(g_lane, s.potential, view(s.r, :, j, p))
+                    dg = 0.0
+                    for d in 1:dim
+                        dg += delta[d, j, p] * g_lane[d]
+                    end
+                    v + 0.5 * dg
+                end
+            end
+        else
+            ext_pot = once(ctx, 0.0) do
+                acc = 0.0
+                # bounds: p ∈ 1:N, j ∈ 1:M under the System shape invariant
+                @inbounds for p in 1:N, j in 1:M
+                    acc += centroid_virial_potential(s.action, s, delta, j, p)
+                end
+                acc
+            end
         end
     end
-    pot = fold_interacting_pairs(s, pot) do acc, p, q
-        add_centroid_pair_virials(s, delta, p, q, acc)
+    pair_pot = 0.0
+    if N >= 2 && interacting(s.interaction)
+        L = box_side(s.cell)
+        invL = inv(L)
+        if cells_active(s)
+            jc = centre_slice(s)
+            near = s.work.near
+            ph = worm_head_predecessor(s)
+            for p in 1:(N - 1)
+                if p == ph
+                    pair_pot += lane_sum(ctx, (N - p) * M) do idx
+                        k, j = divrem_1(idx, M)
+                        q = p + k
+                        # bounds: p, q ∈ 1:N, j ∈ 1:M under the System shape invariant
+                        @inbounds centroid_pair_virial(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ, slice_position_weight(s, j))
+                    end
+                else
+                    n_cand_staged = once(ctx, ((0,), ())) do
+                        # bounds: p ∈ 1:N, jc ∈ 1:M under the System shape invariant
+                        @inbounds mark_within!(s, view(s.r, :, jc, p), s.radius[p])
+                        ((s.work.nnear[],), ())
+                    end
+                    (n_cand,), _ = share(ctx, n_cand_staged)
+                    pair_pot += lane_sum(ctx, n_cand * M) do idx
+                        k, j = divrem_1(idx, M)
+                        # bounds: k ∈ 1:n_cand, near[k] ∈ 1:N, j ∈ 1:M under the System shape invariant
+                        @inbounds begin
+                            q = near[k]
+                            q > p ? centroid_pair_virial(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ, slice_position_weight(s, j)) : 0.0
+                        end
+                    end
+                end
+            end
+        else
+            halfN = N >> 1
+            pair_pot = lane_sum(ctx, halfN * M) do idx
+                p1, j = divrem_1(idx, M)
+                wj = slice_position_weight(s, j)
+                acc = 0.0
+                # bounds: p1, p2, q ∈ 1:N, j ∈ 1:M under the System shape invariant
+                @inbounds begin
+                    for q in (p1 + 1):N
+                        apart(s, p1, q, 0.0) && continue
+                        acc += centroid_pair_virial(s.interaction, s.r, s.next, delta, p1, q, j, M, dim, L, invL, s.τ, s.λ, wj)
+                    end
+                    p2 = N - p1
+                    if p2 > p1
+                        for q in (p2 + 1):N
+                            apart(s, p2, q, 0.0) && continue
+                            acc += centroid_pair_virial(s.interaction, s.r, s.next, delta, p2, q, j, M, dim, L, invL, s.τ, s.λ, wj)
+                        end
+                    end
+                end
+                acc
+            end
+        end
     end
-    pot += centroid_force_virial(s, delta)
+    force_pot = coupled_forces(s) ? once(() -> centroid_force_virial(s, delta), ctx, 0.0) : 0.0
+    pot = N * M * interaction_self_energy(s.interaction) + ext_pot + pair_pot + force_pot
     return kinetic + pot / M
 end
 
@@ -1404,7 +1532,7 @@ end
     else
         r_hi = i * Δ
         r_lo = (i - 1) * Δ
-        return unit_ball_volume(dim) * (r_hi^dim - r_lo^dim)
+        return unit_ball_volume(dim) * (pow_float(r_hi, dim) - pow_float(r_lo, dim))
     end
 end
 
@@ -1428,6 +1556,8 @@ struct PairCorrelation{H <: HistogramAccumulator}
     profile::H   # nbins points over one shared denominator: M * N * (N - 1)
 end
 
+uses_lane_hist(::PairCorrelation) = true
+
 PairCorrelation(s::System; kwargs...) = PairCorrelation(SystemFacts(s); kwargs...)
 @noinline function PairCorrelation(f::SystemFacts; nbins::Integer = 100, rmax::Real = min_periodic_half(f.cell))
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
@@ -1450,27 +1580,32 @@ end
 # orders (by worldline, or by slice), so the decision of the sweep is the majority of the decisions of
 # its queries, read on at most 64 worldlines spread evenly over the labels (the decision changes the
 # speed, not the histogram); inside the worldline sweep a worldline whose decision is the scan lists all
-# later ones.
-function pair_histogram_uses_cells(rmax::Float64, s::System)
-    n = nparticles(s)
-    if !(n >= 2 && cells_ready(s) && s.action isa Primitive)
-        count_queries!(s.cells, QueryKind.Pairs, 0, max(n - 1, 0))
+# later ones. Taking the lightweight fields directly avoids materialising `System` in device local memory.
+function pair_histogram_uses_cells(
+        cl::CellList, r::AbstractArray{Float64, 3}, radius::AbstractVector{Float64},
+        L::Float64, dim::Int, jc::Int, n::Int, ready::Bool, is_prim::Bool, rmax::Float64,
+    )
+    if !(n >= 2 && ready && is_prim)
+        count_queries!(cl, QueryKind.Pairs, 0, max(n - 1, 0))
         return false
     end
-    jc = centre_slice(s)
-    stride = cld(n - 1, 64)
+    # cld(n - 1, 64) for n >= 2 without DivideError control flow
+    stride = ((n - 2) >> 6) + 1
     ncells = nsampled = 0
-    for p in 1:stride:(n - 1)
-        # bounds: p ∈ 1:n ⊆ 1:capacity
-        reach = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p])
-        ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs) > 0
+    # bounds: p ∈ 1:(n - 1) ⊆ 1:capacity, jc ∈ 1:M under the System shape invariant
+    @inbounds for p in 1:stride:(n - 1)
+        reach = rmax * (1 + 1.0e-9) + radius[p]
+        ncells += window_choice(cl, L, dim, n, true, view(r, :, jc, p), reach, QueryKind.Pairs) > 0
         nsampled += 1
     end
     uses = 2 * ncells >= nsampled
     # the sweep by slice answers all n - 1 queries by the scan; the sweep by worldline counts its own
-    uses || count_queries!(s.cells, QueryKind.Pairs, 0, n - 1)
+    uses || count_queries!(cl, QueryKind.Pairs, 0, n - 1)
     return uses
 end
+
+@inline pair_histogram_uses_cells(rmax::Float64, s::System) =
+    pair_histogram_uses_cells(s.cells, s.r, s.radius, box_side(s.cell), s.dim, centre_slice(s), nparticles(s), cells_ready(s), s.action isa Primitive, rmax)
 
 # Fold `f(acc, rr, w)` over the pairs p < q of the beads `x` of one slice, in the order of p
 # then q, whose squared minimum-image distance rr is at most `rr_max`; `w` is the slice weight.
@@ -1579,29 +1714,152 @@ end
     end
 end
 
-function observe!(g::PairCorrelation, s::System)
-    nbins = npoints(g.profile)
-    Δ = g.rmax / nbins
-    rr_max = nextfloat(g.rmax * g.rmax)
-    n, dim = nparticles(s), s.dim
-    twoV = 2.0 * volume(s.cell)
-    # the histogram of one pair at squared distance rr and slice weight w; the accumulator of
-    # the fold is not needed. The folds are inlined so that the closure, which holds the histogram, is not copied to
-    # memory for the call (174 pointers of its projections, 300 ns a sample).
-    bin! = function (acc, rr, w)
-        i = floor(Int, sqrt(rr) / Δ) + 1
-        i <= nbins && add_numerator!(g.profile, i, w * twoV / radial_shell_volume(dim, Δ, i))
-        return acc
+# Radial bin index in `1:nbins` for squared separation `rr`, or `0` when outside `[0, rmax2]`
+# or beyond `nbins`. Guarding `rr > 0.0` before `sqrt` and using `clamped_floor` keeps the hot
+# path free of `DomainError` and `InexactError` control flow on device kernels.
+@inline function radial_bin(rr::Float64, rmax2::Float64, Δ::Float64, nbins::Int)
+    rr <= rmax2 || return 0
+    i = clamped_floor(sqrt(ifelse(rr > 0.0, rr, 0.0)) / Δ, 0, nbins) + 1
+    return i <= nbins ? i : 0
+end
+
+# Populate `near[1:n_cand]` with every particle `q > p` that can lie within `rmax` of particle `p`,
+# using the cell list when `window_choice` selects it and falling back to `(p + 1):N` otherwise.
+# Counts the query only on the first histogram tile (`count_query`) so multi-tile passes keep
+# `query_paths(s).pairs` identical to single-pass host runs. Takes lightweight arrays directly so
+# `System` is never materialised in device local memory.
+function collect_pair_histogram_candidates!(
+        cl::CellList, near::AbstractVector{Int}, r::AbstractArray{Float64, 3},
+        radius::AbstractVector{Float64}, L::Float64, dim::Int, jc::Int, N::Int,
+        p::Int, rmax::Float64, count_query::Bool,
+    )
+    rmax_pad = rmax * (1 + 1.0e-9)
+    # bounds: p ∈ 1:(N - 1) ⊆ 1:capacity, jc ∈ 1:M, near has capacity + 1 >= N entries
+    @inbounds begin
+        kp = window_choice(cl, L, dim, N, true, view(r, :, jc, p), rmax_pad + radius[p], QueryKind.Pairs)
+        count_query && count_queries!(cl, QueryKind.Pairs, Int(kp > 0), Int(kp == 0))
+        if kp > 0
+            return collect_pairs_within_cells!(cl, near, r, radius, L, dim, jc, p, rmax, kp)
+        end
+        for q in (p + 1):N
+            near[q - p] = q
+        end
+        return N - p
     end
-    if pair_histogram_uses_cells(g.rmax, s)
-        @inline fold_cell_pairs(bin!, s, g.rmax, rr_max, 0.0)
-    else
-        for j in 1:s.M
-            @inline fold_slice_pairs(bin!, observed_slice(s, j), n, s.cell, dim, s.work.pair_rr, rr_max, slice_position_weight(s, j), 0.0)
+end
+
+@inline function flush_pair_bin!(
+        profile::HistogramAccumulator, b::Int, cnt::Int, dim::Int, Δ::Float64, weight::Float64, twoV::Float64,
+    )
+    # bounds: `lane_hist!` only flushes bins `b ∈ 1:nbins == 1:npoints(profile)`
+    @inbounds add_numerator!(profile, b, Float64(cnt) * weight * (twoV / radial_shell_volume(dim, Δ, b)))
+    return nothing
+end
+
+@inline function bin_observed_slices!(
+        record!::R, s::System, N::Int, slices, ctx::Lanes,
+        rmax2::Float64, Δ::Float64, nbins::Int, L::Float64, invL::Float64, dim::Int,
+    ) where {R}
+    cols = isodd(N) ? N : N - 1
+    npairs = (N >> 1) * cols
+    x = s.work.slice
+    for j in slices
+        once(ctx) do
+            # bounds: j ∈ 1:s.M under the System shape invariant
+            @inbounds observed_slice(s, j)
+        end
+        lane_for(ctx, npairs) do idx
+            p, q = unordered_pair(idx, N, cols)
+            rr = matrix_pair_squared_distance(x, p, q, L, invL, dim)
+            record!(radial_bin(rr, rmax2, Δ, nbins))
         end
     end
-    add_denominator!(g.profile, 1, Float64(s.M * n * (n - 1)))
-    end_sample!(g.profile)
+    return nothing
+end
+
+observe!(g::PairCorrelation, s::System) = observe!(g, s, Solo(s))
+
+@inline function observe!(g::PairCorrelation, s::System, ctx::Lanes)
+    profile = g.profile
+    nbins = npoints(profile)
+    rmax = g.rmax
+    Δ = rmax / nbins
+    rmax2 = nextfloat(rmax * rmax)
+    N = nparticles(s)
+    M = s.M
+    dim = s.dim
+    L = box_side(s.cell)
+    invL = inv(L)
+    twoV = 2.0 * volume(s.cell)
+    if s.action isa Primitive
+        # Extract lightweight views once so `s::System` is dead before the first barrier on device kernels.
+        r = s.r
+        radius = s.radius
+        cl = s.cells
+        near = s.work.near
+        jc = centre_slice(s)
+        ready = cells_ready(s)
+        staged = once(ctx, ((0,), ())) do
+            ((Int(pair_histogram_uses_cells(cl, r, radius, L, dim, jc, N, ready, true, rmax)),), ())
+        end
+        (flag,), _ = share(ctx, staged)
+        if N >= 2
+            flush!(b, cnt) = flush_pair_bin!(profile, b, cnt, dim, Δ, 1.0, twoV)
+            if flag != 0
+                lane_hist!(flush!, ctx, nbins) do record!
+                    count_q = first_tile(record!)
+                    for p in 1:(N - 1)
+                        n_cand_staged = once(ctx, ((0,), ())) do
+                            ((collect_pair_histogram_candidates!(cl, near, r, radius, L, dim, jc, N, p, rmax, count_q),), ())
+                        end
+                        (n_cand,), _ = share(ctx, n_cand_staged)
+                        lane_for(ctx, n_cand * M) do idx
+                            k, j = divrem_1(idx, M)
+                            # bounds: k ∈ 1:n_cand, near[k] ∈ 1:N, j ∈ 1:M under the System shape invariant
+                            q = @inbounds near[k]
+                            rr = bead_squared_distance(r, p, q, j, L, invL, dim)
+                            record!(radial_bin(rr, rmax2, Δ, nbins))
+                        end
+                    end
+                end
+            else
+                cols = isodd(N) ? N : N - 1
+                npairs = (N >> 1) * cols
+                lane_hist!(flush!, ctx, npairs * M, nbins) do idx
+                    pair_idx, j = divrem_1(idx, M)
+                    p, q = unordered_pair(pair_idx, N, cols)
+                    rr = bead_squared_distance(r, p, q, j, L, invL, dim)
+                    radial_bin(rr, rmax2, Δ, nbins)
+                end
+            end
+        end
+    elseif s.action isa Chin
+        once(ctx) do
+            count_queries!(s.cells, QueryKind.Pairs, 0, max(N - 1, 0))
+        end
+        if N >= 2
+            for parity in 1:2
+                wp = slice_position_weight(s, parity)
+                lane_hist!((b, cnt) -> flush_pair_bin!(profile, b, cnt, dim, Δ, wp, twoV), ctx, nbins) do record!
+                    bin_observed_slices!(record!, s, N, parity:2:M, ctx, rmax2, Δ, nbins, L, invL, dim)
+                end
+            end
+        end
+    else
+        once(ctx) do
+            count_queries!(s.cells, QueryKind.Pairs, 0, max(N - 1, 0))
+        end
+        if N >= 2
+            lane_hist!((b, cnt) -> flush_pair_bin!(profile, b, cnt, dim, Δ, 1.0, twoV), ctx, nbins) do record!
+                bin_observed_slices!(record!, s, N, 1:M, ctx, rmax2, Δ, nbins, L, invL, dim)
+            end
+        end
+    end
+    once(ctx) do
+        # bounds: denominator 1 always exists in HistogramAccumulator
+        @inbounds add_denominator!(profile, 1, Float64(M * N * (N - 1)))
+        end_sample!(profile)
+    end
     return nothing
 end
 

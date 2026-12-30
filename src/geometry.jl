@@ -232,6 +232,16 @@ end
     return p
 end
 
+# Non-negative integer power `x^dim` for floating-point radii in radial shell volumes, without the
+# integer-exponent throw path.
+@inline function pow_float(x::Float64, dim::Int)
+    p = 1.0
+    for _ in 1:dim
+        p *= x
+    end
+    return p
+end
+
 """
 Branch-free per-axis coordinate wrap into `[-len/2, len/2)` on a periodic axis
 (`len = fold = L`) and identity on an open axis (`len = Inf, fold = 0.0`). Bit-identical to
@@ -976,8 +986,8 @@ time t, with the images n of every coordinate weighted by exp(-(Δₐ + nL)²/4�
 `square` and `excess` are the squared minimum-image distance and zero when no other image
 contributes.
 """
-function link_image_moments(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, λ::Float64, t::Float64)
-    axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension"))
+Base.@propagate_inbounds function link_image_moments(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, λ::Float64, t::Float64)
+    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
     c = 1 / (4 * λ * t)
     square, excess, spread = 0.0, 0.0, 0.0
     @inbounds for d in 1:(cell.dim) # bounds: axes match 1:cell.dim <= 3 checked above

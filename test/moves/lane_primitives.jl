@@ -1,5 +1,5 @@
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: Solo, lane_sum, lane_logsumexp, lane_logsumexp!, lane_argmin, lane_for, once, share, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
+using PathIntegralMonteCarlo: Solo, lane_sum, lane_logsumexp, lane_logsumexp!, lane_argmin, lane_for, lane_hist!, once, share, propose!, accept!, reject!, log_acceptance, is_possible, pair_potential
 
 # The order of `lane_sum` written out from its definition (docs/architecture/decisions/0136-lane-primitives.md):
 # term t of T goes to partial sum mod1(t, V), V the power of two that holds T terms, at most 64,
@@ -129,6 +129,27 @@ end
         out = zeros(Int, max(n, 1))
         @test lane_for(i -> (out[i] = 3 * i + 1), ctx, n) === nothing
         @test out[1:n] == [3 * i + 1 for i in 1:n]
+    end
+
+    # lane_hist! (5-arg flat-item form and 4-arg tiled form): counts in-range bins and skips out-of-range bins
+    for (n, nbins) in ((0, 10), (10, 0), (1, 5), (25, 7), (120, 13))
+        bin_of(i) = mod(i * 5 + 1, nbins + 4) - 1   # produces -1, 0, 1..nbins, nbins+1, nbins+2
+        expected = zeros(Int, max(nbins, 1))
+        for i in 1:n
+            b = bin_of(i)
+            1 <= b <= nbins && (expected[b] += 1)
+        end
+        counts5 = zeros(Int, max(nbins, 1))
+        @test lane_hist!(bin_of, (b, c) -> (counts5[b] += c), ctx, n, nbins) === nothing
+        @test counts5 == expected
+
+        counts4 = zeros(Int, max(nbins, 1))
+        @test lane_hist!((b, c) -> (counts4[b] += c), ctx, nbins) do record!
+            for i in 1:n
+                record!(bin_of(i))
+            end
+        end === nothing
+        @test counts4 == expected
     end
 end
 
