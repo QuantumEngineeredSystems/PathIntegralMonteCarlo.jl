@@ -6260,3 +6260,51 @@ $$A_{j, j+1} = A_{j+1, j} = -\frac{1}{2\lambda\tau}, \qquad A_{jj} = \frac{n_j}{
 where $n_1 = n_M = 1$ and $n_j = 2$ for $2 \le j \le M - 1$. With $\Sigma = A^{-1}$, the exact finite-$M$ expectations are
 $$\langle x_j^2 \rangle = \Sigma_{jj}, \qquad \langle E_{\mathrm{mixed}} \rangle_{M,\tau} = N d \left[2\lambda\alpha + \left(\frac{k}{2} - 4\lambda\alpha^2\right) \Sigma_{1,1}\right], \qquad \langle E_{\mathrm{therm}} \rangle_{M,\tau} = \frac{N d}{2} \left[\frac{1}{\tau} + \frac{\mathrm{Tr}(\Sigma \, \partial_\tau A)}{M - 1}\right].$$
 For two bosons in `HarmonicTrap(k)` with `HarmonicInteraction(κ)`, orthogonal normal coordinates $u = (r_1 + r_2)/\sqrt{2}$ (stiffness $k$) and $v = (r_1 - r_2)/\sqrt{2}$ (stiffness $k + 2\kappa$) decouple into two independent copies of $A$.
+
+## 57. Two-stage delayed acceptance and multilevel screening (`DelayedAcceptance`)
+
+Two-stage delayed acceptance (Christen and Fox, *J. Comput. Graph. Stat.* 14, 795 (2005)) separates a Metropolis--Hastings update of an expensive target weight $\pi(x) \propto e^{\ln \pi(x)}$ into a cheap screening stage against a surrogate density $\tilde\pi(x) \propto e^{\ln \tilde\pi(x)}$ and an exact correction stage evaluated only when stage 1 accepts.
+
+### 57.1 Exact detailed balance for general (possibly asymmetric) proposals
+
+Let a base move (`Displace`, `Reshape`, `Permute`, or `Swap`) propose $x' \sim q(x \to x')$ with exact single-stage log acceptance ratio
+$$\Delta_{\mathrm{full}}(x \to x') = \ln\frac{\pi(x')\, q(x' \to x)}{\pi(x)\, q(x \to x')} = -\Delta_{\mathrm{full}}(x' \to x).$$
+Let $\tilde\pi(x)$ be a surrogate density defined solely by the configuration $x$ (never by the move direction or random draws) satisfying the **support condition**
+$$\pi(x) > 0 \implies \tilde\pi(x) > 0.$$
+Define the stage-1 log acceptance ratio using the **same** proposal kernel $q(x \to x')$:
+$$\Delta_1(x \to x') = \ln\frac{\tilde\pi(x')\, q(x' \to x)}{\tilde\pi(x)\, q(x \to x')}.$$
+For `Displace`, $q(x' \to x) / q(x \to x') = 1$; for `Reshape`, the free-bridge ratio cancels the kinetic weight of both $\pi$ and $\tilde\pi$; for `Permute` and `Swap`, the partner-selection ratio $\Sigma / \Sigma'$ is included in $\Delta_1$ as well as in $\Delta_{\mathrm{full}}$. Because $\tilde\pi$ depends only on the state, $\Delta_1$ is strictly antisymmetric:
+$$\Delta_1(x' \to x) = -\Delta_1(x \to x').$$
+
+**Stage 1 (screening).** Propose $x' \sim q(x \to x')$ and accept stage 1 with probability
+$$\alpha_1(x \to x') = \min\!\big(1,\, e^{\Delta_1(x \to x')}\big).$$
+If stage 1 rejects (including whenever $\Delta_1 = -\infty$), reject $x'$ immediately without evaluating the expensive terms of $\pi(x')$. The effective proposal density entering stage 2 for $x' \neq x$ is
+$$q^*(x \to x') = q(x \to x')\, \alpha_1(x \to x').$$
+
+**Stage 2 (exact correction).** When stage 1 accepts ($\Delta_1 > -\infty$), evaluate the exact full log ratio $\Delta_{\mathrm{full}}(x \to x')$ and accept $x'$ with the Metropolis--Hastings probability for proposal $q^*$:
+$$\alpha_2(x \to x') = \min\!\left(1,\, \frac{\pi(x')\, q^*(x' \to x)}{\pi(x)\, q^*(x \to x')}\right) = \min\!\left(1,\, e^{\Delta_{\mathrm{full}}(x \to x')}\, \frac{\alpha_1(x' \to x)}{\alpha_1(x \to x')}\right).$$
+For any finite $a = \Delta_1(x \to x') \in (-\infty, +\infty)$, the exact piecewise identity
+$$\frac{\min(1, e^{-a})}{\min(1, e^{a})} = \begin{cases} e^{-a} / 1 = e^{-a}, & a \ge 0, \\ 1 / e^{a} = e^{-a}, & a < 0 \end{cases} \equiv e^{-a}$$
+reduces the stage-2 acceptance probability to
+$$\alpha_2(x \to x') = \min\!\big(1,\, e^{\Delta_2(x \to x')}\big), \qquad \Delta_2(x \to x') = \Delta_{\mathrm{full}}(x \to x') - \Delta_1(x \to x') = \ln\frac{\pi(x')}{\tilde\pi(x')} - \ln\frac{\pi(x)}{\tilde\pi(x)}.$$
+Notice that the base proposal ratio $\ln[q(x' \to x) / q(x \to x')]$ cancels identically from $\Delta_2$ precisely because it was included in $\Delta_1$.
+
+**Detailed balance proof.** For any $x \neq x'$ with $\pi(x) > 0$ and $\pi(x') > 0$, the support condition guarantees $\tilde\pi(x) > 0$ and $\tilde\pi(x') > 0$, so $\Delta_1$ and $\Delta_2$ are both finite and antisymmetric. The total transition kernel $T(x \to x') = q(x \to x') \alpha_1(x \to x') \alpha_2(x \to x')$ satisfies
+$$\frac{\pi(x)\, T(x \to x')}{\pi(x')\, T(x' \to x)} = e^{-\Delta_{\mathrm{full}}} \cdot \frac{\min(1, e^{\Delta_1})}{\min(1, e^{-\Delta_1})} \cdot \frac{\min(1, e^{\Delta_2})}{\min(1, e^{-\Delta_2})} = e^{-\Delta_{\mathrm{full}}} \cdot e^{\Delta_1} \cdot e^{\Delta_2} = 1.$$
+If $\pi(x') = 0$ ($\Delta_{\mathrm{full}} = -\infty$), either stage 1 rejects with $\Delta_1 = -\infty$ (giving $T(x \to x') = 0$) or stage 1 accepts and stage 2 rejects with $\Delta_2 = -\infty$ (giving $T(x \to x') = 0$), matching $\pi(x') T(x' \to x) = 0$.
+
+In the move protocol (`log_ratios`), a stage-1-accepted proposal has effective stage-2 log proposal ratio $\ln[q^*(x' \to x) / q^*(x \to x')] = \ln[q(x' \to x) / q(x \to x')] - \Delta_1(x \to x')$, whose sum with the exact target log-weight difference $\ln[\pi(x') / \pi(x)]$ equals $\Delta_2(x \to x')$.
+
+### 57.2 Screening policies and support guarantees
+
+Every screening policy in `DelayedAcceptance` includes the cheap external potential $-\tau \sum c_j V_{\mathrm{eff}}(r_{p,j})$ (and the partner ratio $\ln \Sigma - \ln \Sigma'$ for `Permute` and `Swap`) in stage 1 while deferring coupled fourth-order forces (`TakahashiImada`, `Chin`) to stage 2 (the squared force sum $\sum |F|^2$ is always finite on $\pi > 0$, so omitting it preserves the support condition). The three pair-interaction screening policies are:
+
+1. **`ShortRangeScreen(rcut)`:** evaluates only the minimum-image ($n = 0$) real-space screened potential for `EwaldCoulomb` ($g\,\mathrm{erfc}(\alpha r)/r$) and `EwaldDipolar` ($D [B(\alpha, r) - (\hat{n} \cdot r)^2 C(\alpha, r)]$, retaining the exact $r < r_{\mathrm{core}}$ exclusion), cutting off each link endpoint independently at $r \le \min(r_{\mathrm{cut}}^{\mathrm{Ewald}}, r_{\mathrm{cut}})$ and skipping all reciprocal-space $k$-vectors and periodic lattice images in stage 1. For `InteractionSum`, finite-range terms contribute their exact link actions while non-Ewald infinite-range terms are deferred to stage 2 unless a finite `rcut` is supplied; for non-Ewald terms with finite `rcut`, a pair link is evaluated whenever $\min(r, r') \le r_{\mathrm{cut}}$. For a single non-Ewald interaction (not inside `InteractionSum`) with default `rcut = Inf`, stage 1 skips pair terms and screens on external potential and proposal ratio alone. Every $-\infty$ in stage 1 coincides with a hard-core overlap of $\pi$, so $\pi(x) > 0 \implies \tilde\pi(x) > 0$ holds identically.
+2. **`CoarseSliceScreen(stride)`:** defines the fixed coarse slice subset $S_{\mathrm{coarse}} = \{j \in \{1, \dots, M\} : (j - 1) \bmod \mathrm{stride} = 0\}$ with block weights $w_j = \min(M, j + \mathrm{stride} - 1) - j + 1$ ($\sum_{j \in S_{\mathrm{coarse}}} w_j = M$), and sets $\tilde U(x) = \sum_{j \in S_{\mathrm{coarse}}} w_j \sum_{p < q} u_{pq, j}(x)$ using the exact fine-slice link actions $u_{pq, j}$. Because every coarse link is an actual fine link of $x$, $\pi(x) > 0 \implies \tilde\pi(x) > 0$ holds unconditionally, and stage 2 evaluates only the remaining fine slices $j \notin S_{\mathrm{coarse}}$ while reusing the coarse-slice values already computed in stage 1.
+3. **`CoarseInteractionScreen(U_coarse; stride)`:** evaluates a cheaper prepared surrogate interaction $U_{\mathrm{coarse}}$ on fine links ($\mathrm{stride} = 1$) or on the fixed global coarse-link grid $j_c \in 1 : \mathrm{stride} : M$ at time step $\tau_{\mathrm{coarse}} = \mathrm{stride} \cdot \tau$ ($\mathrm{stride} \ge 2$, $M \bmod \mathrm{stride} = 0$). As noted in ADR 0033, a coarse chord of length $\mathrm{stride} \cdot \tau$ can cross a hard core that the fine path avoids, which would make an unclamped coarse link equal $-\infty$ on a state with $\pi(x) > 0$. Clamping each coarse pair-link action at $-U_{\max}$ ($U_{\max} = 30$) enforces $\tilde\pi(x) > 0$ everywhere on configuration space, guaranteeing exact detailed balance while still rejecting coarse hard-core overlaps in stage 1 with probability at least $1 - e^{-30} > 1 - 10^{-13}$.
+
+### 57.3 Peskun ordering and efficiency condition
+
+Because $\alpha_1(a)\alpha_2(b - a) = \min(1, e^a)\min(1, e^{b - a}) \le \min(1, e^b)$ for all real $a, b$ (with equality if and only if $a$ and $b - a$ have the same sign or either vanishes), delayed acceptance never increases the acceptance probability of a single attempt. Let $c_1$ and $c_2$ be the costs of stage 1 and stage 2 relative to the single-stage cost $c_0$, let $\bar\alpha_1$ be the stage-1 pass rate, and let $\tau_{\mathrm{int}}^{\mathrm{DA}} / \tau_{\mathrm{int}}^0 \ge 1$ be the autocorrelation penalty from reduced acceptance. Delayed acceptance increases sampling efficiency $1 / (t_{\mathrm{step}} \tau_{\mathrm{int}})$ if and only if
+$$\frac{c_1 + \bar\alpha_1 c_2}{c_0} \cdot \frac{\tau_{\mathrm{int}}^{\mathrm{DA}}}{\tau_{\mathrm{int}}^0} < 1.$$
+This favours workloads with high per-link evaluation cost and strong stage-1/stage-2 correlation (such as 3D Ewald sums and fourth-order coupled forces), and disfavours cheap interactions or coarse approximations with large mismatch (as in ADR 0033).

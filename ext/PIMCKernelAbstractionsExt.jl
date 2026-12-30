@@ -7,7 +7,7 @@ module PIMCKernelAbstractionsExt
 using Adapt: Adapt, adapt
 using KernelAbstractions: Backend, @index, @kernel, @localmem, @synchronize, synchronize
 using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccumulator, CanonicalFreeEnergy, CanonicalProjection, CentroidVirialEnergy, ChainLayout, Chains, CheckerboardEx,
-    Compressibility, CondensateFraction, ContactPropagator, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
+    Compressibility, CondensateFraction, ContactPropagator, CoarseInteractionScreen, DelayedAcceptance, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
     HistogramAccumulator, KernelEx, LocalWinding, MixedEnergy, MultiTryDisplace, OneBodyDensityMatrix, OpenClose, OpenTime,
     OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute, PotentialEnergy,
     PrimitivePairInteraction, RatioAccumulator, RegionDensityMatrix, Reshape, RotationalSuperfluidFraction,
@@ -46,6 +46,9 @@ Adapt.@adapt_structure Reshape
 Adapt.@adapt_structure EndReshape
 Adapt.@adapt_structure Permute
 Adapt.@adapt_structure Wind
+Adapt.adapt_structure(to, sc::CoarseInteractionScreen) =
+    CoarseInteractionScreen(Adapt.adapt(to, sc.interaction); stride = sc.stride)
+Adapt.@adapt_structure DelayedAcceptance
 Adapt.@adapt_structure OpenClose
 Adapt.@adapt_structure AdvanceRecede
 Adapt.@adapt_structure Swap
