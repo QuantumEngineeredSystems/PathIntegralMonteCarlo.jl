@@ -2520,18 +2520,11 @@ function observable_sample end
     RotationalSuperfluidFraction
 end
 
-struct StatelessSample{K} end
+abstract type StatelessSampleToken end
 
-is_stateless_wrapped(::Any) = false
-is_stateless_wrapped(::ThermodynamicEnergy) = true
-is_stateless_wrapped(::VirialEnergy) = true
-is_stateless_wrapped(::ParticleNumber) = true
-is_stateless_wrapped(::PairDistance) = true
-is_stateless_wrapped(::PermutationCycles) = true
-is_stateless_wrapped(::WindingNumber) = true
-is_stateless_wrapped(::WindingSuperfluidFraction) = true
-is_stateless_wrapped(::RotationalSuperfluidFraction) = true
+struct StatelessSample{K} <: StatelessSampleToken end
 
+stateless_sample_token(o) = o
 stateless_sample_token(::ThermodynamicEnergy) = StatelessSample{StatelessSampleKind.ThermodynamicEnergy}()
 stateless_sample_token(::VirialEnergy) = StatelessSample{StatelessSampleKind.VirialEnergy}()
 stateless_sample_token(::ParticleNumber) = StatelessSample{StatelessSampleKind.ParticleNumber}()
@@ -2595,20 +2588,12 @@ observable_sample(o::WindingNumber, s::System) = observable_sample(stateless_sam
 observable_sample(o::WindingSuperfluidFraction, s::System) = observable_sample(stateless_sample_token(o), s)
 observable_sample(o::RotationalSuperfluidFraction, s::System) = observable_sample(stateless_sample_token(o), s)
 
-# Known stateless built-in observables are shared without copying; CentroidVirialEnergy and
-# arbitrary user-defined observables receive isolated copies so scratch buffers never alias.
-own_wrapped_observable(obs, f::SystemFacts) = own_wrapped_observable_impl(Val(is_stateless_wrapped(obs)), obs, f)
-own_wrapped_observable_impl(::Val{true}, obs, ::SystemFacts) = obs
-own_wrapped_observable_impl(::Val{false}, obs, ::SystemFacts) = fresh(obs, ())
-own_wrapped_observable_impl(::Val{false}, e::CentroidVirialEnergy, f::SystemFacts) = CentroidVirialEnergy(f; window = e.window)
-
-same_observable_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
-same_observable_kind(::StatelessSample{K1}, ::StatelessSample{K2}) where {K1, K2} = K1 === K2
-same_observable_kind(a, b::StatelessSample) = same_stateless_token(Val(is_stateless_wrapped(a)), a, b)
-same_observable_kind(a::StatelessSample, b) = same_stateless_token(Val(is_stateless_wrapped(b)), b, a)
-same_stateless_token(::Val{true}, obs, token::StatelessSample) = stateless_sample_token(obs) === token
-same_stateless_token(::Val{false}, obs, ::StatelessSample) = false
-same_observable_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
+same_observable_kind(a, b) = same_wrapped_kind(stateless_sample_token(a), stateless_sample_token(b))
+same_wrapped_kind(a::StatelessSampleToken, b::StatelessSampleToken) = a === b
+same_wrapped_kind(::StatelessSampleToken, ::Any) = false
+same_wrapped_kind(::Any, ::StatelessSampleToken) = false
+same_wrapped_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
+same_wrapped_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
 
 """
     CanonicalFreeEnergy(s)
@@ -2672,103 +2657,10 @@ function distribution(o::CanonicalFreeEnergy)
     return (; axis = 0:(npoints(o.profile) - 1), mean, error, slow_excess, chains, plateau)
 end
 
-# Entry `entry` of chain `c` in `acc` without allocating `chain_sums`: stored directly for c ≥ 2,
-# and the residual of `total` over all chains for c == 1.
-function chain_entry_sum(acc::HistogramAccumulator, c::Int, total::Float64, entry::Int)
-    c >= 2 && return stored_chain(acc, c, entry)
-    val = total
-    for j in 2:nchains(acc)
-        val -= stored_chain(acc, j, entry)
-    end
-    return val
-end
-
-# Whether point `i` of a count histogram `acc` (non-negative counts in `acc.numerators`) has
-# strictly positive total in all `k` complete blocks, after leaving out any single complete
-# block, and (for R ≥ MIN_REPLICAS) after leaving out any single active chain.
-function jackknife_count_supported(acc::HistogramAccumulator, i::Int)
-    k = acc.state[HIST_COMPLETE]
-    k >= 2 || return false
-    nonzero_blocks = 0
-    for l in 1:k
-        acc.numerators[i, l] > 0.0 && (nonzero_blocks += 1)
-    end
-    nonzero_blocks >= 2 || return false
-    R = held_chains(acc)
-    R < MIN_REPLICAS && return true
-    total = 0.0
-    for l in 1:columns_in_use(acc)
-        total += acc.numerators[i, l]
-    end
-    nonzero_chains = 0
-    for c in 1:nchains(acc)
-        chain_samples(acc, c) > 0 || continue
-        v = chain_entry_sum(acc, c, total, i)
-        v > 0.0 && (nonzero_chains += 1)
-    end
-    return nonzero_chains >= 2
-end
-
-# Whether point `i` of a per-point-denominator histogram `acc` has a nonzero denominator in all
-# `k` complete blocks, after leaving out any single complete block, and (for R ≥ MIN_REPLICAS)
-# after leaving out any single active chain. A scale-aware tolerance based on the sum of
-# magnitudes prevents O(ULP) cancellation residuals between block sums and per-chain totals
-# from masquerading as a second populated chain.
-function jackknife_denom_supported(acc::HistogramAccumulator, i::Int)
-    k = acc.state[HIST_COMPLETE]
-    k >= 2 || return false
-    B = acc.denominators
-    sum_complete = 0.0
-    abs_complete = 0.0
-    for l in 1:k
-        v = B[i, l]
-        sum_complete += v
-        abs_complete += abs(v)
-    end
-    abs_complete > 0.0 || return false
-    scale_factor = max(64.0, sqrt(Float64(max(length(acc), 1)))) * eps(Float64)
-    tol_complete = scale_factor * abs_complete
-    abs(sum_complete) > tol_complete || return false
-    nonzero_blocks = 0
-    for l in 1:k
-        v = B[i, l]
-        abs(v) > tol_complete && (nonzero_blocks += 1)
-        abs(sum_complete - v) > tol_complete || return false
-    end
-    nonzero_blocks >= 2 || return false
-    R = held_chains(acc)
-    R < MIN_REPLICAS && return true
-    total = 0.0
-    abs_total = 0.0
-    for l in 1:columns_in_use(acc)
-        v = B[i, l]
-        total += v
-        abs_total += abs(v)
-    end
-    entry = size(acc.numerators, 1) + i
-    chain_abs = 0.0
-    for c in 2:nchains(acc)
-        chain_samples(acc, c) > 0 || continue
-        chain_abs += abs(stored_chain(acc, c, entry))
-    end
-    abs_total = max(abs_total, chain_abs)
-    abs_total > 0.0 || return false
-    tol = scale_factor * abs_total
-    abs(total) > tol || return false
-    nonzero_chains = 0
-    for c in 1:nchains(acc)
-        chain_samples(acc, c) > 0 || continue
-        v = chain_entry_sum(acc, c, total, entry)
-        abs(v) > tol && (nonzero_chains += 1)
-        abs(total - v) > tol || return false
-    end
-    return nonzero_chains >= 2
-end
-
 function check_free_energy_index(o::CanonicalFreeEnergy, n::Int)
     cap = npoints(o.profile) - 1
     0 <= n <= cap || throw(ArgumentError("particle number N = $n lies outside 0:$cap"))
-    k = o.profile.state[HIST_COMPLETE]
+    k = complete_blocks(o.profile)
     k >= 2 || throw(ArgumentError("the jackknife needs two complete blocks, have $k"))
     jackknife_count_supported(o.profile, n + 1) || throw(
         ArgumentError(
@@ -2844,10 +2736,16 @@ function chemical_potential(o::CanonicalFreeEnergy, N::Integer)
 end
 
 function chemical_potential(o::CanonicalFreeEnergy)
-    k = o.profile.state[HIST_COMPLETE]
+    k = complete_blocks(o.profile)
     k >= 2 || throw(ArgumentError("the jackknife needs two complete blocks, have $k"))
     cap = npoints(o.profile) - 1
-    axis = [n for n in 1:cap if jackknife_count_supported(o.profile, n + 1) && jackknife_count_supported(o.profile, n)]
+    axis = Int[]
+    prev = jackknife_count_supported(o.profile, 1)
+    for n in 1:cap
+        cur = jackknife_count_supported(o.profile, n + 1)
+        prev && cur && push!(axis, n)
+        prev = cur
+    end
     isempty(axis) && throw(
         ArgumentError(
             "no adjacent particle-number pair (N - 1, N) has sufficient samples for jackknife",
@@ -2915,7 +2813,7 @@ CanonicalProjection(s::System, observable) = CanonicalProjection(SystemFacts(s),
     check_projection_target(observable, f)
     return CanonicalProjection(
         HistogramAccumulator(f.capacity + 1; denominators = f.capacity + 1),
-        own_wrapped_observable(observable, f),
+        fresh_wrapped_observable(observable, ()),
     )
 end
 
@@ -2957,7 +2855,7 @@ function estimate(o::CanonicalProjection, N::Integer)
     n = Int(N)
     cap = npoints(o.profile) - 1
     0 <= n <= cap || throw(ArgumentError("particle number N = $n lies outside 0:$cap"))
-    k = o.profile.state[HIST_COMPLETE]
+    k = complete_blocks(o.profile)
     k >= 2 || throw(ArgumentError("the jackknife needs two complete blocks, have $k"))
     idx = n + 1
     jackknife_denom_supported(o.profile, idx) || throw(

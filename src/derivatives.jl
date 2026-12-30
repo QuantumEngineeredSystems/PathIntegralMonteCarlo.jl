@@ -421,19 +421,14 @@ estimate(d::FreeEnergyDerivative) = estimate(d.acc)
 sample_count(d::FreeEnergyDerivative) = length(d.acc)
 replica_error(d::FreeEnergyDerivative) = replica_error(d.acc)
 
-struct FreeEnergyDerivativeSample
+struct FreeEnergyDerivativeSample <: StatelessSampleToken
     parameter::Parameter.T
 end
 
 has_observable_sample(::FreeEnergyDerivative) = true
-is_stateless_wrapped(::FreeEnergyDerivative) = true
 stateless_sample_token(d::FreeEnergyDerivative) = FreeEnergyDerivativeSample(d.parameter)
 observable_sample(d::FreeEnergyDerivativeSample, s::System) = (action_parameter_derivative(s, d.parameter) / s.β, 1.0)
 observable_sample(d::FreeEnergyDerivative, s::System) = observable_sample(stateless_sample_token(d), s)
-same_observable_kind(a::FreeEnergyDerivative, b::FreeEnergyDerivative) = a.parameter == b.parameter
-same_observable_kind(a::FreeEnergyDerivative, b::FreeEnergyDerivativeSample) = a.parameter == b.parameter
-same_observable_kind(a::FreeEnergyDerivativeSample, b::FreeEnergyDerivative) = a.parameter == b.parameter
-same_observable_kind(a::FreeEnergyDerivativeSample, b::FreeEnergyDerivativeSample) = a.parameter == b.parameter
 
 # ---------------------------------------------------------------------------------------------
 # ParameterDerivative
@@ -908,25 +903,15 @@ end
 
 # PairDistance numerator Σ_j c_j Σ_{p<q} |x̃_{p,j} - x̃_{q,j}|² and its exact explicit derivative
 # ∂_θ (non-zero under TakahashiImada/Chin where the shifted beads x̃ depend on θ through F).
-function observable_sample_and_derivative(::StatelessSample{StatelessSampleKind.PairDistance}, s::System, parameter::Parameter.T)
+function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind.PairDistance}, s::System, parameter::Parameter.T)
+    if s.action isa Primitive || parameter.kind == Parameter.Kind.ChemicalPotential
+        a, b = observable_sample(o, s)
+        return (a, b, 0.0, 0.0)
+    end
     n, dim, L, M = nparticles(s), s.dim, box_side(s.cell), s.M
     denom = Float64(M * n * (n - 1) ÷ 2)
     n >= 2 || return (0.0, denom, 0.0, 0.0)
     total, dtotal = 0.0, 0.0
-    if s.action isa Primitive || parameter.kind == Parameter.Kind.ChemicalPotential
-        rr_buf = s.work.pair_rr
-        @inbounds for j in 1:M # bounds: j ∈ 1:M, p, q ∈ 1:n ≤ capacity
-            x = observed_slice(s, j)
-            w = slice_position_weight(s, j)
-            for p in 1:(n - 1)
-                matrix_squared_distances!(rr_buf, x, p, s.cell, n)
-                for q in (p + 1):n
-                    total += w * rr_buf[q]
-                end
-            end
-        end
-        return (total, denom, 0.0, 0.0)
-    end
     # TakahashiImada or Chin with Parameter.Potential or Parameter.Interaction:
     # x̃_{p,j} = wrap(x_{p,j} + s_j F_{p,j}, L), s_j = (2 d_j / c_j) τ² λ,
     # ∂_θ |Δ̃_{pq}|² = 2 s_j Δ̃_{pq} ⋅ (∂_θ F_{p,j} - ∂_θ F_{q,j}).
@@ -1097,7 +1082,7 @@ end
 ParameterDerivative(s::System, observable; kwargs...) = ParameterDerivative(SystemFacts(s), observable; kwargs...)
 @noinline function ParameterDerivative(f::SystemFacts, observable; parameter::Parameter.T = Parameter.Interaction)
     check_observable(observable, f)
-    d = ParameterDerivative(parameter, own_wrapped_observable(observable, f), HistogramAccumulator(4))
+    d = ParameterDerivative(parameter, fresh_wrapped_observable(observable, ()), HistogramAccumulator(4))
     check_observable(d, f)
     return d
 end

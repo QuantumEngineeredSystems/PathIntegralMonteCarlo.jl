@@ -61,10 +61,10 @@ removal, and ensemble/parameter validation requires dedicated grand-canonical ob
    `CentroidVirialEnergy`, `ParticleNumber`, `PairDistance`, `PermutationCycles`,
    `WindingNumber`, `WindingSuperfluidFraction`, `RotationalSuperfluidFraction`, and
    `FreeEnergyDerivative`). Unify the wrapped-observable scratch isolation helpers
-   (`own_wrapped_observable`, `fresh_wrapped_observable`, `batched_wrapped_observable`,
-   `chain_wrapped_observable`, `same_observable_kind`) across `ParameterDerivative` and
-   `CanonicalProjection` so `CentroidVirialEnergy` receives an independent scratch copy and
-   never aliases when measured alongside its wrapper.
+   (`fresh_wrapped_observable`, `batched_wrapped_observable`, `chain_wrapped_observable`,
+   `same_observable_kind`) across `ParameterDerivative` and `CanonicalProjection` so
+   `CentroidVirialEnergy` receives an independent scratch copy and never aliases when measured
+   alongside its wrapper.
 
 3. **Explicit jackknife support validation before logarithmic or per-bin ratio evaluation.**
    Because `ln(P_μ(N) / P_μ(N_0))` diverges when any leave-one-block-out or (for `R ≥ 4`

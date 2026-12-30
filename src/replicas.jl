@@ -47,9 +47,11 @@ fresh(h::HistogramAccumulator, ::Tuple) = empty_like(h)
 fresh(::OpenClose, moves::Tuple) = worm_move(moves)
 fresh(x::OscillatorBasis, ::Tuple) = x
 fresh(x::Shell, ::Tuple) = x
-fresh_wrapped_observable(o, moves::Tuple) = fresh_wrapped_observable_impl(Val(is_stateless_wrapped(o)), o, moves)
-fresh_wrapped_observable_impl(::Val{true}, o, ::Tuple) = o
-fresh_wrapped_observable_impl(::Val{false}, o, moves::Tuple) = fresh(o, moves)
+# Known stateless built-in observables are shared without copying; CentroidVirialEnergy and
+# arbitrary user-defined observables receive isolated copies so scratch buffers never alias.
+fresh_wrapped_observable(o, moves::Tuple) = fresh_wrapped_observable_token(stateless_sample_token(o), o, moves)
+fresh_wrapped_observable_token(::StatelessSampleToken, o, ::Tuple) = o
+fresh_wrapped_observable_token(::Any, o, moves::Tuple) = fresh(o, moves)
 fresh(d::ParameterDerivative, moves::Tuple) =
     ParameterDerivative(d.parameter, fresh_wrapped_observable(d.observable, moves), fresh(d.moments, moves))
 fresh(o::CanonicalProjection, moves::Tuple) =
