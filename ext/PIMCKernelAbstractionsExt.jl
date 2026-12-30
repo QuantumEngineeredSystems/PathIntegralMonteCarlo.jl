@@ -7,9 +7,9 @@ module PIMCKernelAbstractionsExt
 using Adapt: Adapt, adapt
 using KernelAbstractions: Backend, @index, @kernel, @localmem, @synchronize, synchronize
 using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccumulator, CanonicalFreeEnergy, CanonicalProjection, CentroidVirialEnergy, ChainLayout, Chains, CheckerboardEx,
-    Compressibility, CondensateFraction, ContactPropagator, Density, DensityITCF, Displace, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
-    HistogramAccumulator, KernelEx, LocalWinding, MultiTryDisplace, OneBodyDensityMatrix, OpenClose,
-    OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute,
+    Compressibility, CondensateFraction, ContactPropagator, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
+    HistogramAccumulator, KernelEx, LocalWinding, MixedEnergy, MultiTryDisplace, OneBodyDensityMatrix, OpenClose, OpenTime,
+    OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute, PotentialEnergy,
     PrimitivePairInteraction, RatioAccumulator, RegionDensityMatrix, Reshape, RotationalSuperfluidFraction,
     ScaledInteraction, SingleDevice, StandingWaves, StructureFactor, Swap, TabulatedPairPotential, ThermodynamicEnergy, VirialEnergy, Wind, WindingNumber,
     WindingSuperfluidFraction
@@ -21,6 +21,7 @@ Adapt.@adapt_structure PathIntegralMonteCarlo.RungArray
 Adapt.@adapt_structure PathIntegralMonteCarlo.RungTuple
 Adapt.@adapt_structure PathIntegralMonteCarlo.RungStruct
 Adapt.@adapt_structure GrandCanonical
+Adapt.@adapt_structure OpenTime
 Adapt.@adapt_structure PathIntegralMonteCarlo.CheckerboardState
 Adapt.@adapt_structure PathIntegralMonteCarlo.SwapStatistics
 Adapt.@adapt_structure PathIntegralMonteCarlo.TemperingState
@@ -42,6 +43,7 @@ Adapt.@adapt_structure Displace
 Adapt.@adapt_structure MultiTryDisplace
 Adapt.@adapt_structure EventChainDisplace
 Adapt.@adapt_structure Reshape
+Adapt.@adapt_structure EndReshape
 Adapt.@adapt_structure Permute
 Adapt.@adapt_structure Wind
 Adapt.@adapt_structure OpenClose
@@ -55,6 +57,8 @@ Adapt.@adapt_structure PathIntegralMonteCarlo.SectorCounter
 Adapt.@adapt_structure ThermodynamicEnergy
 Adapt.@adapt_structure VirialEnergy
 Adapt.@adapt_structure CentroidVirialEnergy
+Adapt.@adapt_structure MixedEnergy
+Adapt.@adapt_structure PotentialEnergy
 Adapt.@adapt_structure Density
 Adapt.@adapt_structure PairCorrelation
 Adapt.@adapt_structure PairDistance

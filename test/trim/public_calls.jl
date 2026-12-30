@@ -18,6 +18,7 @@ using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, phi
 using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accumulator
 using PathIntegralMonteCarlo: box_length, is_periodic, is_all_periodic, is_cubic, volume, parameter_hash, sum_pair_squared_distances!
 using PathIntegralMonteCarlo: is_energy_estimator, energy_sample, optimal_control_variate_weights
+using PathIntegralMonteCarlo: AbstractTimeBoundary, AbstractTrialWavefunction, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
@@ -620,6 +621,57 @@ if in_shard(17)
     end
 end
 
+# PIGS (OpenTime) public API: trial wavefunctions, EndReshape, MixedEnergy, PotentialEnergy, projection_convergence.
+let
+    cell2 = Box(Periodic(16.0); dim = 2)
+    if in_shard(1)
+        R2 = [0.2 -0.3; 0.1 0.4]
+        g2 = zeros(2, 2)
+        for ψ in (ConstantTrial(), GaussianTrial(0.5), JastrowTrial(0.3; power = 4.0, rcut = 6.0))
+            log_trial(ψ, R2, cell2)
+            trial_gradient(ψ, R2, cell2)
+            trial_gradient!(g2, ψ, R2, cell2)
+            trial_laplacian(ψ, R2, cell2)
+            local_energy(ψ, HarmonicTrap(1.0), HarmonicInteraction(0.5), R2, cell2, 0.5)
+        end
+        JastrowTrial(0.3; power = 5.0)
+        PeriodicTime()
+        EndReshape(3; weight = 2, target = (0.3, 0.5), scale = 1.25)
+        e1, e2 = let
+            s1 = System(HarmonicTrap(1.0); N = 2, M = 5, β = 1.0, cell = cell2, time = OpenTime(GaussianTrial(0.5)), seed = 31, initial_extent = 1.5)
+            s2 = System(HarmonicTrap(1.0); N = 2, M = 9, β = 2.0, cell = cell2, time = OpenTime(GaussianTrial(0.5)), seed = 32, initial_extent = 1.5)
+            m1, m2 = canonical_moves(s1), canonical_moves(s2)
+            o1, o2 = MixedEnergy(s1), MixedEnergy(s2)
+            p1, p2 = PotentialEnergy(s1), PotentialEnergy(s2)
+            thermalise!(s1, m1; steps = 50)
+            measure!(s1, m1, (o1, p1); steps = 50, every = 5)
+            thermalise!(s2, m2; steps = 50)
+            measure!(s2, m2, (o2, p2); steps = 50, every = 5)
+            local_energy(s1, 1)
+            # State IO round-trip on OpenTime
+            buf = IOBuffer()
+            write_state(buf, s1, m1, (o1, p1))
+            s1_io = System(HarmonicTrap(1.0); N = 2, M = 5, β = 1.0, cell = cell2, time = OpenTime(GaussianTrial(0.5)), seed = 31, initial_extent = 1.5)
+            seekstart(buf)
+            read_state!(buf, s1_io, canonical_moves(s1_io), (MixedEnergy(s1_io), PotentialEnergy(s1_io)))
+            # Tempering on OpenTime (SerialEx and KernelEx(HostLoop()))
+            s_t2 = System(HarmonicTrap(1.0); N = 2, M = 5, β = 1.5, cell = cell2, time = OpenTime(GaussianTrial(0.4)), seed = 34, initial_extent = 1.5)
+            t_open = Tempering([s1_io, s_t2], canonical_moves(s1_io))
+            for ex in (SerialEx(), KernelEx(HostLoop()))
+                thermalise!(t_open; steps = 20, swap_every = 5, executor = ex)
+                measure!(t_open, [(MixedEnergy(t_open[1]),), (MixedEnergy(t_open[2]),)]; steps = 20, every = 5, swap_every = 5, executor = ex)
+            end
+            (o1, o2)
+        end
+        projection_convergence([1.0, 2.0], [e1, e2])
+    end
+    for (idx, (act, ψ)) in enumerate(((Primitive(), ConstantTrial()), (TakahashiImada(), JastrowTrial(0.2; power = 4.0, rcut = 6.0)), (Chin(; α = 0.3), GaussianTrial(0.5))))
+        in_shard(idx + 1) || continue
+        sp = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell2, action = act, time = OpenTime(ψ), seed = 33, initial_extent = 1.5)
+        exercise(sp, canonical_moves(sp), (MixedEnergy(sp), PotentialEnergy(sp), ThermodynamicEnergy(sp)); steps = 100)
+    end
+end
+
 # The observables of `builders` that the system accepts with the moves.
 function accepted(builders, s)
     built = Any[]
@@ -643,7 +695,7 @@ cover_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PairCorrelation, s -> GreensFunction(s, moves),
 )
 plain_builders(moves) = (
-    ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
+    ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, PotentialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
     Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, CanonicalFreeEnergy,
     s -> CanonicalProjection(s, ThermodynamicEnergy(s)), s -> CanonicalProjection(s, PermutationCycles(s)), s -> CanonicalProjection(s, CentroidVirialEnergy(s)),
     Pressure, SpecificHeat, FidelitySusceptibility, s -> OperatorITCF(s, ParameterOperator(Parameter.Potential)),

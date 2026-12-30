@@ -113,6 +113,8 @@ function check_target_compatible(o::System, f::SystemFacts)
     capacity(o) == f.capacity || throw(ArgumentError("target system has capacity = $(capacity(o)), expected $(f.capacity)"))
     fixed_particle_number(o) == f.canonical ||
         throw(ArgumentError("target system ensemble kind does not match the sampled system"))
+    is_open_time(o) == f.open_time ||
+        throw(ArgumentError("target system time boundary (PeriodicTime or OpenTime) does not match the sampled system"))
     return nothing
 end
 
@@ -133,7 +135,10 @@ function check_channel(tc::TargetChannel, f::SystemFacts)
     check_channel(tc.observable, SystemFacts(tc.target))
     return nothing
 end
+# The time-series sample of the pair distance averages over every slice, which on an open path mixes the projected
+# ground state of the middle slice with the ends.
 function check_channel(g::PairDistance, f::SystemFacts)
+    refuse_open_time_observable("a PairDistance channel of TimeSeries", f)
     f.canonical || refuse_ratio_channel("PairDistance", "denominator fluctuates in GrandCanonical")
     return check_observable(g, f)
 end
@@ -170,7 +175,8 @@ Observable that streams one fixed-width little-endian binary record per closed-s
   (whose denominators are fixed in [`Canonical`](@ref) but fluctuate in [`GrandCanonical`](@ref);
   ratio estimators with fluctuating denominators, including [`RotationalSuperfluidFraction`](@ref),
   are refused at the boundary so users stream numerator and denominator channels separately for
-  [`reweight`](@ref)`(num, den, lw)` or [`mbar_expectation`](@ref)`(res, num, den, ...)`);
+  [`reweight`](@ref)`(num, den, lw)` or [`mbar_expectation`](@ref)`(res, num, den, ...)`;
+  [`PairDistance`](@ref) is refused on [`OpenTime`](@ref) systems);
 - a pair `obs => target::System`, which evaluates `obs` on the sampled configuration under
   `target`'s Hamiltonian (required when reweighting parameter-dependent estimators across `β`
   or model parameters, including [`ThermodynamicEnergy`](@ref), [`VirialEnergy`](@ref) under

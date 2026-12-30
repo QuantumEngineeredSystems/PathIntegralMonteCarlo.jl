@@ -102,6 +102,12 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
         Δ += cached_weighted_force_sum(s)
     end
 
+    if is_open_time(s) && !same_time(s.time, o.time)
+        lt_o = endpoints_log_trial(o.time, s.r, n, s.cell)
+        lt_o == -Inf && return -Inf
+        Δ += lt_o - endpoints_log_trial(s.time, s.r, n, s.cell)
+    end
+
     return Δ
 end
 
@@ -190,6 +196,8 @@ function check_ladder(systems::AbstractVector{<:System}, moves::AbstractVector{<
         si.M == s1.M || throw(ArgumentError("replica $i has M = $(si.M), expected $(s1.M)"))
         si.cell == s1.cell || throw(ArgumentError("replica $i has cell = $(si.cell), expected $(s1.cell)"))
         si.λ == s1.λ || throw(ArgumentError("replica $i has λ = $(si.λ), expected $(s1.λ)"))
+        is_open_time(si) == is_open_time(s1) ||
+            throw(ArgumentError("replica $i has a different imaginary-time boundary condition than replica 1"))
         capacity(si) == capacity(s1) ||
             throw(ArgumentError("replica $i has capacity $(capacity(si)), expected $(capacity(s1))"))
     end

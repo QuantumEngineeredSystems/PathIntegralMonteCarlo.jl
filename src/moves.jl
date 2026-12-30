@@ -8,7 +8,7 @@ towards a target acceptance window, and `OpenClose` its sector weight towards ha
 time in the G sector, during thermalisation; during measurement they are frozen.
 
 The set of moves is closed: `Displace`, `MultiTryDisplace`, `EventChainDisplace`, `Reshape`,
-`Permute`, `Wind` and the worm moves `OpenClose`, `AdvanceRecede` and `Swap` share the system's
+`EndReshape`, `Permute`, `Wind` and the worm moves `OpenClose`, `AdvanceRecede` and `Swap` share the system's
 scratch buffers and their detailed balance is tested against exact results, so `AbstractMove` is
 not an extension point: the functions that tune a move are internal, and [`propose!`](@ref),
 [`accept!`](@ref) and [`reject!`](@ref) are public to check a move, not to implement one. It is
@@ -22,7 +22,7 @@ abstract type AbstractMove end
     move_size(m::AbstractMove)
 
 Current size of move `m`: the maximal displacement of [`Displace`](@ref), the maximal
-window of [`Reshape`](@ref), the window of [`Permute`](@ref) and [`Swap`](@ref), the
+window of [`Reshape`](@ref) and [`EndReshape`](@ref), the window of [`Permute`](@ref) and [`Swap`](@ref), the
 winding quantum `1` of [`Wind`](@ref), the largest gap of [`OpenClose`](@ref) and the
 largest step of [`AdvanceRecede`](@ref), in links.
 A window is used clamped to at most M - 1 links of the system it is applied to, and a step of
@@ -43,11 +43,12 @@ check_tuned(::AbstractMove) = nothing
     is_applicable(move::AbstractMove, sector::Sector.T) -> Bool
 
 Whether `move` acts on configurations of `sector`. A move that does not is skipped by the
-driver there, which is the identity kernel: [`Permute`](@ref) and [`Wind`](@ref) act on closed
-configurations only, [`AdvanceRecede`](@ref) and [`Swap`](@ref) on an open worm only, and
-[`Displace`](@ref), [`Reshape`](@ref) and [`OpenClose`](@ref) in both sectors. It is a query
-on the closed set of moves ([`AbstractMove`](@ref PathIntegralMonteCarlo.AbstractMove)), not an extension
-point.
+driver there, which is the identity kernel: [`Permute`](@ref), [`Wind`](@ref),
+[`EndReshape`](@ref) and [`EventChainDisplace`](@ref) act on closed configurations
+(`Sector.Z`) only, [`AdvanceRecede`](@ref) and [`Swap`](@ref) on an open worm (`Sector.G`)
+only, and [`Displace`](@ref), [`MultiTryDisplace`](@ref), [`Reshape`](@ref) and
+[`OpenClose`](@ref) in both sectors. It is a query on the closed set of moves
+([`AbstractMove`](@ref PathIntegralMonteCarlo.AbstractMove)), not an extension point.
 """
 function is_applicable end
 
@@ -724,11 +725,15 @@ Change of the potential action -τ Σ V over the interior beads 2..m of the chai
 particle `p0`, slice `j0`, when they move to the columns of `new`. The new values are stored
 in `pot` for `write_chain!`; the old ones come from the system's cache.
 """
-function interior_potential_change!(pot::AbstractVector{Float64}, s::System, new::AbstractMatrix{Float64}, p0::Int, j0::Int, m::Int)
+function interior_potential_change!(
+        pot::AbstractVector{Float64}, s::System, new::AbstractMatrix{Float64}, p0::Int, j0::Int, m::Int,
+        cols::UnitRange{Int} = 2:m,
+    )
     ΔV = 0.0
     check_window(s, new, p0, j0, m)
-    checkbounds(pot, m)
-    @inbounds for i in 2:m # bounds: check_window, and pot holds m entries
+    checkbounds(pot, cols)
+    isempty(cols) || 1 <= first(cols) <= last(cols) <= m + 1 || throw(ArgumentError("the columns lie outside the window"))
+    @inbounds for i in cols # bounds: check_window, cols ⊆ 1:(m + 1), and checkbounds(pot, cols)
         p, j = chain_bead(s, p0, j0 + i - 1)
         v = bead_potential(s, view(new, :, i), j)
         pot[i] = v
@@ -763,8 +768,9 @@ function cached_potential(s::System, p0::Int, j0::Int, cols::UnitRange{Int})
     return V
 end
 
-@inline weighted_force_delta(s::System, j::Int, Δj::Float64) = s.action isa Chin ? force_weight(s, j) * Δj : Δj
-@inline finish_force_delta(s::System, Δ::Float64) = s.action isa Chin ? -Δ : -force_weight(s) * Δ
+@inline slice_force_weighted(s::System) = s.action isa Chin || is_open_time(s)
+@inline weighted_force_delta(s::System, j::Int, Δj::Float64) = slice_force_weighted(s) ? force_weight(s, j) * Δj : Δj
+@inline finish_force_delta(s::System, Δ::Float64) = slice_force_weighted(s) ? -Δ : -force_weight(s) * Δ
 
 """
 Change of the force term of the action, -Σ_j `force_weight(s, j)` ΔΣ|F|² over the slices of chain
@@ -996,12 +1002,14 @@ function displace_pair_cached!(
                 e > 0 && (w.pair_trial[p, j, e] = present ? u : 0.0)
                 present && (logratio += u - s.pairs[q, p, j])
             end
-            g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell)
-            u = slice_bead_pair_action(s, g, g′, M)
-            present = !open || (link_present(s, p, M) && link_present(s, q, M))
-            w.pair_trial[q, M, c] = present ? u : 0.0
-            e > 0 && (w.pair_trial[p, M, e] = present ? u : 0.0)
-            present && (logratio += u - s.pairs[q, p, M])
+            if !is_open_time(s)
+                g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell)
+                u = slice_bead_pair_action(s, g, g′, M)
+                present = !open || (link_present(s, p, M) && link_present(s, q, M))
+                w.pair_trial[q, M, c] = present ? u : 0.0
+                e > 0 && (w.pair_trial[p, M, e] = present ? u : 0.0)
+                present && (logratio += u - s.pairs[q, p, M])
+            end
         else
             worldline_squared_distances!(rr_buf, w.moved_cycle, c, b, cb, s.cell, M)
             g = bead_term(s.interaction, rr_buf[1])
@@ -1014,25 +1022,30 @@ function displace_pair_cached!(
                 e > 0 && (w.pair_trial[p, j, e] = present ? u : 0.0)
                 present && (logratio += u - s.pairs[q, p, j])
             end
-            g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell))
-            u = slice_bead_pair_action(s, g, g′, M)
+            if !is_open_time(s)
+                g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell))
+                u = slice_bead_pair_action(s, g, g′, M)
+                present = !open || (link_present(s, p, M) && link_present(s, q, M))
+                w.pair_trial[q, M, c] = present ? u : 0.0
+                e > 0 && (w.pair_trial[p, M, e] = present ? u : 0.0)
+                present && (logratio += u - s.pairs[q, p, M])
+            end
+        end
+    elseif dim <= 3
+        logratio = displace_worldline_links!(s, b, c, cb, p, q, e, open, logratio)
+        if !is_open_time(s)
+            u = pair_link(
+                s, view(w.moved_cycle, :, M, c), view(w.moved_cycle, :, 1, c′),
+                view(b, :, M, cb), view(b, :, 1, cb′), M,
+            )
             present = !open || (link_present(s, p, M) && link_present(s, q, M))
             w.pair_trial[q, M, c] = present ? u : 0.0
             e > 0 && (w.pair_trial[p, M, e] = present ? u : 0.0)
             present && (logratio += u - s.pairs[q, p, M])
         end
-    elseif dim <= 3
-        logratio = displace_worldline_links!(s, b, c, cb, p, q, e, open, logratio)
-        u = pair_link(
-            s, view(w.moved_cycle, :, M, c), view(w.moved_cycle, :, 1, c′),
-            view(b, :, M, cb), view(b, :, 1, cb′), M,
-        )
-        present = !open || (link_present(s, p, M) && link_present(s, q, M))
-        w.pair_trial[q, M, c] = present ? u : 0.0
-        e > 0 && (w.pair_trial[p, M, e] = present ? u : 0.0)
-        present && (logratio += u - s.pairs[q, p, M])
     else
-        for j in 1:M
+        M_links = link_count(s)
+        for j in 1:M_links
             j′, cj′, cbj′ = j < M ? (j + 1, c, cb) : (1, c′, cb′)
             u = pair_link(
                 s, view(w.moved_cycle, :, j, c), view(w.moved_cycle, :, j′, cj′),
@@ -1042,6 +1055,12 @@ function displace_pair_cached!(
             w.pair_trial[q, j, c] = present ? u : 0.0
             e > 0 && (w.pair_trial[p, j, e] = present ? u : 0.0)
             present && (logratio += u - s.pairs[q, p, j])
+        end
+    end
+    if is_open_time(s)
+        @inbounds begin # bounds: same System shape invariant as above (c, e ∈ 1:ncycle ≤ N, p, q ∈ 1:N)
+            w.pair_trial[q, M, c] = 0.0
+            e > 0 && (w.pair_trial[p, M, e] = 0.0)
         end
     end
     return logratio
@@ -1071,13 +1090,15 @@ function displace_pair_uncached!(
                 present = !open || (link_present(s, p, j) && link_present(s, q, j))
                 present && (logratio += u - u_old)
             end
-            p′, q′ = s.next[p], s.next[q]
-            g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell)
-            u = slice_bead_pair_action(s, g, g′, M)
-            g_old′ = bead_term_at(s.interaction, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell)
-            u_old = slice_bead_pair_action(s, g_old, g_old′, M)
-            present = !open || (link_present(s, p, M) && link_present(s, q, M))
-            present && (logratio += u - u_old)
+            if !is_open_time(s)
+                p′, q′ = s.next[p], s.next[q]
+                g′ = bead_term_at(s.interaction, view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell)
+                u = slice_bead_pair_action(s, g, g′, M)
+                g_old′ = bead_term_at(s.interaction, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell)
+                u_old = slice_bead_pair_action(s, g_old, g_old′, M)
+                present = !open || (link_present(s, p, M) && link_present(s, q, M))
+                present && (logratio += u - u_old)
+            end
         else
             rr_old = w.pair_sep[1]
             worldline_squared_distances!(rr_buf, w.moved_cycle, c, b, cb, s.cell, M)
@@ -1094,31 +1115,36 @@ function displace_pair_uncached!(
                 present = !open || (link_present(s, p, j) && link_present(s, q, j))
                 present && (logratio += u - u_old)
             end
-            p′, q′ = s.next[p], s.next[q]
-            g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell))
-            u = slice_bead_pair_action(s, g, g′, M)
-            g_old′ = bead_term(s.interaction, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell))
-            u_old = slice_bead_pair_action(s, g_old, g_old′, M)
-            present = !open || (link_present(s, p, M) && link_present(s, q, M))
-            present && (logratio += u - u_old)
+            if !is_open_time(s)
+                p′, q′ = s.next[p], s.next[q]
+                g′ = bead_term(s.interaction, squared_distance(view(w.moved_cycle, :, 1, c′), view(b, :, 1, cb′), s.cell))
+                u = slice_bead_pair_action(s, g, g′, M)
+                g_old′ = bead_term(s.interaction, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell))
+                u_old = slice_bead_pair_action(s, g_old, g_old′, M)
+                present = !open || (link_present(s, p, M) && link_present(s, q, M))
+                present && (logratio += u - u_old)
+            end
         end
     elseif dim <= 3
         logratio = displace_worldline_links_uncached!(s, b, c, cb, p, q, open, logratio)
-        present = !open || (link_present(s, p, M) && link_present(s, q, M))
-        if present
-            p′, q′ = s.next[p], s.next[q]
-            u = pair_link(
-                s, view(w.moved_cycle, :, M, c), view(w.moved_cycle, :, 1, c′),
-                view(b, :, M, cb), view(b, :, 1, cb′), M,
-            )
-            u_old = pair_link(
-                s, view(s.r, :, M, p), view(s.r, :, 1, p′),
-                view(s.r, :, M, q), view(s.r, :, 1, q′), M,
-            )
-            logratio += u - u_old
+        if !is_open_time(s)
+            present = !open || (link_present(s, p, M) && link_present(s, q, M))
+            if present
+                p′, q′ = s.next[p], s.next[q]
+                u = pair_link(
+                    s, view(w.moved_cycle, :, M, c), view(w.moved_cycle, :, 1, c′),
+                    view(b, :, M, cb), view(b, :, 1, cb′), M,
+                )
+                u_old = pair_link(
+                    s, view(s.r, :, M, p), view(s.r, :, 1, p′),
+                    view(s.r, :, M, q), view(s.r, :, 1, q′), M,
+                )
+                logratio += u - u_old
+            end
         end
     else
-        for j in 1:M
+        M_links = link_count(s)
+        for j in 1:M_links
             present = !open || (link_present(s, p, j) && link_present(s, q, j))
             present || continue
             j′, cj′, cbj′ = j < M ? (j + 1, c, cb) : (1, c′, cb′)
@@ -1143,6 +1169,17 @@ struct CycleData
     ncycle::Int
 end
 
+# Two-endpoint trial wavefunction log-ratio for a single-particle OpenTime displacement whose
+# proposed beads sit in layer 1 of `s.work.moved_cycle`.
+@inline function displace_log_trial_diff(s::System, p::Int)
+    w = s.work
+    Δ1 = log_trial_diff(s, 1, p, view(w.moved_cycle, :, 1, 1))
+    Δ1 == -Inf && return -Inf
+    ΔM = log_trial_diff(s, s.M, p, view(w.moved_cycle, :, s.M, 1))
+    ΔM == -Inf && return -Inf
+    return Δ1 + ΔM
+end
+
 @inline function propose!(move::Displace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(s, CycleData(0))   # an empty grand-canonical system has nothing to move
     rng, w = s.rng, s.work
@@ -1156,16 +1193,24 @@ end
     # bounds: here and below, the checked loop above wrote ncycle ≤ N particles of 1:N to
     # w.cycle; j ∈ 1:M, q ∈ 1:N and the System shape invariant cover the rest
     @inbounds for c in 1:ncycle, j in 1:s.M
-        p = w.cycle[c]
+        pc = w.cycle[c]
         for d in 1:s.dim
-            x = wrap(s.r[d, j, p] + w.shift[d], s.cell, d)
+            x = wrap(s.r[d, j, pc] + w.shift[d], s.cell, d)
             w.point[d] = x
             w.moved_cycle[d, j, c] = x
         end
         v = bead_potential(s, w.point, j)
         w.pot_cycle[j, c] = v
         # an absent bead keeps its stale potential up to date but has no weight
-        bead_present(s, p, j) && (logratio -= s.τ * (v - s.pot[j, p]))
+        bead_present(s, pc, j) && (logratio -= s.τ * (v - s.pot[j, pc]))
+    end
+    if is_open_time(s)
+        Δt = displace_log_trial_diff(s, p)
+        if Δt == -Inf
+            logratio = -Inf
+            @goto evaluated
+        end
+        logratio += Δt
     end
     logratio += force_change_shifted(s, ncycle)
     if interacting(s.interaction)
@@ -1321,7 +1366,7 @@ function eval_multitry_displace_trial(
     M, cell, τ, dim = s.M, s.cell, s.τ, s.dim
     coupled = coupled_forces(s)
     has_int = interacting(s.interaction)
-    store_moved = coupled || has_int
+    store_moved = coupled || has_int || is_open_time(s)
     logratio = 0.0
     # bounds: ncycle ≤ N, j ∈ 1:M, d ∈ 1:dim on System arrays
     @inbounds for c in 1:ncycle, j in 1:M
@@ -1335,6 +1380,11 @@ function eval_multitry_displace_trial(
         v = bead_potential(s, w.point, j)
         bead_present(s, p, j) && (logratio -= τ * (v - s.pot[j, p]))
     end
+    if is_open_time(s)
+        Δt = displace_log_trial_diff(s, w.cycle[1])
+        Δt == -Inf && return -Inf
+        logratio += Δt
+    end
     if coupled
         logratio += force_change_shifted(s, ncycle)
         finish_force_proposal!(s, false)
@@ -1347,6 +1397,7 @@ function eval_multitry_displace_trial(
         ph = worm_head_predecessor(s)
         δ_shift = sqrt(sum_abs2(shift))
         δ_bound = from_chosen ? δ_chosen + δ_shift : δ_shift
+        M_links = link_count(s)
         # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, q ∈ 1:N on System arrays
         @inbounds for c in 1:ncycle
             p = w.cycle[c]
@@ -1361,7 +1412,7 @@ function eval_multitry_displace_trial(
             for k in 1:n_cand
                 q = use_cells ? w.near[k] : k
                 (w.incycle[q] || apart(s, p, q, δ_bound)) && continue
-                for j in 1:M
+                for j in 1:M_links
                     present = !open || (link_present(s, p, j) && link_present(s, q, j))
                     present || continue
                     j′, cj′ = j < M ? (j + 1, c) : (1, c′)
@@ -1383,7 +1434,7 @@ function eval_multitry_displace_trial(
                 p, q = w.cycle[c], w.cycle[e]
                 apart(s, p, q, ε) && continue
                 c′, e′ = c + 1, e == ncycle ? 1 : e + 1
-                for j in 1:M
+                for j in 1:M_links
                     present = !open || (link_present(s, p, j) && link_present(s, q, j))
                     present || continue
                     j′, cj′, ej′ = j < M ? (j + 1, c, e) : (1, c′, e′)
@@ -1441,7 +1492,7 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
         cells_on = cells_active(s)
         jc = centre_slice(s)
         δ = sqrt(sum_abs2(chosen))
-        open = worm_open(s)
+        open = worm_open(s) || is_open_time(s)
         ph = worm_head_predecessor(s)
         # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, q ∈ 1:N on System arrays
         @inbounds for c in 1:ncycle
@@ -1588,6 +1639,28 @@ struct Reshape{C, S <: MoveStats} <: AbstractMove
     stats::S
 end
 
+function window_tuning_params(target::Tuple{Real, Real}, scale::Real)
+    lo, hi = Float64(target[1]), Float64(target[2])
+    0.0 < lo <= hi < 1.0 ||
+        throw(ArgumentError("target acceptance window must satisfy 0 < low <= high < 1, got $target"))
+    sc = Float64(scale)
+    1.0 <= sc < Inf || throw(ArgumentError("scale must be at least 1 and finite, got $scale"))
+    return lo, hi, sc
+end
+
+function tune_window!(move, s::System, min_slices::Int)
+    window_full(move.stats) || return nothing
+    rate = window_rate!(move.stats)
+    slices = move.slices[]
+    if rate < move.target_low
+        slices = move.scale > 1.0 ? min(slices - 1, floor(Int, slices / move.scale)) : slices - 1
+    elseif rate > move.target_high
+        slices = move.scale > 1.0 ? max(slices + 1, ceil(Int, slices * move.scale)) : slices + 1
+    end
+    move.slices[] = clamp(slices, min_slices, s.M - 1)
+    return nothing
+end
+
 function Reshape(
         slices::Integer;
         weight::Real = 1.0,
@@ -1595,11 +1668,7 @@ function Reshape(
         scale::Real = 1.0,
     )
     slices >= 2 || throw(ArgumentError("a reshape window needs at least two links, got $slices"))
-    lo, hi = Float64(target[1]), Float64(target[2])
-    0.0 < lo <= hi < 1.0 ||
-        throw(ArgumentError("target acceptance window must satisfy 0 < low <= high < 1, got $target"))
-    sc = Float64(scale)
-    1.0 <= sc < Inf || throw(ArgumentError("scale must be at least 1 and finite, got $scale"))
+    lo, hi, sc = window_tuning_params(target, scale)
     return Reshape(Ref(Int(slices)), selection_weight(weight), lo, hi, sc, MoveStats())
 end
 
@@ -1633,7 +1702,7 @@ function propose!(move::Reshape, s::System, ::Solo)
     choice_rng = choice_stream(s)
     m = rand_range(choice_rng, 2, clamp(move.slices[], 2, s.M - 1))
     p0 = rand_range(choice_rng, 1, nparticles(s))
-    j0 = rand_range(choice_rng, 1, s.M)
+    j0 = is_open_time(s) ? rand_range(choice_rng, 1, s.M - m) : rand_range(choice_rng, 1, s.M)
     window_present(s, p0, j0, m) || return refused(s, WindowData(p0, j0, m))
     old, new = w.old_a, w.bridge_a
     gather_chain!(old, s, p0, j0, m)
@@ -1662,18 +1731,120 @@ function commit!(::Reshape, s::System, plan::Plan{WindowData})
     return nothing
 end
 
-function tune!(move::Reshape, s::System)
-    window_full(move.stats) || return nothing
-    rate = window_rate!(move.stats)
-    slices = move.slices[]
-    if rate < move.target_low
-        slices = move.scale > 1.0 ? min(slices - 1, floor(Int, slices / move.scale)) : slices - 1
-    elseif rate > move.target_high
-        slices = move.scale > 1.0 ? max(slices + 1, ceil(Int, slices * move.scale)) : slices + 1
+tune!(move::Reshape, s::System) = tune_window!(move, s, 2)
+
+"""
+    EndReshape(slices; weight = 1, target = (0.6, 0.8), scale = 1.0)
+
+Open-end segment regrowth move for [`OpenTime`](@ref) (PIGS) systems (docs/derivations.md §54).
+Picks a length `m` uniformly in `1..clamp(slices, 1, M - 1)`, a particle `p` uniformly in
+`1..N`, and either the left end (`j = 1..m`, anchored at `j = m + 1`) or the right end
+(`j = (M - m + 1)..M`, anchored at `j = M - m`) with probability `1/2`. The `m` links from
+the anchor to the open end are regrown as an exact free-particle random walk on the torus
+(`free_walk!`), cancelling the kinetic action against the proposal. The acceptance ratio is
+
+    A = min(1, exp(Δ ln ψ_T(R_end) - τ ΔΣV + ΔS_force + ΔΣ ln ρ_pair)),
+
+over the moved beads (including the half-weighted end bead `j = 1` or `j = M`) and the `m`
+regrown links. During [`thermalise!`](@ref) only, `slices` is tuned towards `target` using
+the same additive or geometric rule as [`Reshape`](@ref), clamped to `1..(M - 1)`. Refused on
+[`PeriodicTime`](@ref) systems.
+"""
+struct EndReshape{C, S <: MoveStats} <: AbstractMove
+    slices::C
+    weight::Float64
+    target_low::Float64
+    target_high::Float64
+    scale::Float64
+    stats::S
+end
+
+function EndReshape(
+        slices::Integer;
+        weight::Real = 1.0,
+        target::Tuple{Real, Real} = (0.6, 0.8),
+        scale::Real = 1.0,
+    )
+    slices >= 1 || throw(ArgumentError("an end-reshape window needs at least one link, got $slices"))
+    lo, hi, sc = window_tuning_params(target, scale)
+    return EndReshape(Ref(Int(slices)), selection_weight(weight), lo, hi, sc, MoveStats())
+end
+
+move_size(m::EndReshape) = m.slices[]
+is_applicable(::EndReshape, sector::Sector.T) = sector == Sector.Z
+
+struct EndWindowData
+    p::Int
+    j0::Int
+    m::Int
+    at_right::Bool
+end
+
+function propose!(move::EndReshape, s::System, ::Solo)
+    nparticles(s) >= 1 || return refused(s, EndWindowData(0, 0, 0, false))
+    w = s.work
+    choice_rng = choice_stream(s)
+    m = rand_range(choice_rng, 1, clamp(move.slices[], 1, s.M - 1))
+    p = rand_range(choice_rng, 1, nparticles(s))
+    at_right = rand(choice_rng, Bool)
+    new = w.bridge_a
+    if at_right
+        j0 = s.M - m
+        cols = 2:(m + 1)
+        end_slice, end_col = s.M, m + 1
+        # bounds: d ∈ 1:s.dim, j0 ∈ 1:(s.M - 1), p ∈ 1:N under System shape invariant
+        @inbounds for d in 1:s.dim
+            new[d, 1] = s.r[d, j0, p]
+        end
+        free_walk!(s.rng, view(new, :, 1:(m + 1)), s.cell, s.τ, s.λ)
+    else
+        j0 = 1
+        cols = 1:m
+        end_slice, end_col = 1, 1
+        walk = view(w.old_a, :, 1:(m + 1))
+        # bounds: d ∈ 1:s.dim, m + 1 ∈ 2:s.M, p ∈ 1:N under System shape invariant
+        @inbounds for d in 1:s.dim
+            walk[d, 1] = s.r[d, m + 1, p]
+        end
+        free_walk!(s.rng, walk, s.cell, s.τ, s.λ)
+        @inbounds for i in 1:(m + 1), d in 1:s.dim # bounds: i ∈ 1:(m + 1) ≤ s.M, d ∈ 1:s.dim
+            new[d, i] = walk[d, m + 2 - i]
+        end
     end
-    move.slices[] = clamp(slices, 2, s.M - 1)
+
+    Δ_trial = log_trial_diff(s, end_slice, p, view(new, :, end_col))
+    Δ_trial == -Inf && return Plan(s, EndWindowData(p, j0, m, at_right), -Inf)
+
+    logratio = Δ_trial + interior_potential_change!(w.pot_a, s, new, p, j0, m, cols) + force_change_placed(s, new, p, j0, cols)
+    if interacting(s.interaction)
+        if pruned(s)
+            old = w.old_a
+            gather_chain!(old, s, p, j0, m)
+            mark_near!(s, view(old, :, 1), m, new, old)
+        else
+            mark_all!(s)
+        end
+        bead_terms!(s, new, j0, m, 1)
+        for i in 1:m
+            j = j0 + i - 1
+            logratio += pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1) -
+                cached_pair_sum(s, p, j, 0)
+            logratio == -Inf && break
+        end
+    end
+
+    return Plan(s, EndWindowData(p, j0, m, at_right), logratio)
+end
+
+function commit!(::EndReshape, s::System, plan::Plan{EndWindowData})
+    (; p, j0, m, at_right) = plan.data
+    cols = at_right ? (2:(m + 1)) : (1:m)
+    write_chain!(s, s.work.bridge_a, s.work.pot_a, p, j0, m, cols)
+    commit_pairs!(s, p, j0, m, 1, 0, 0, 1)
     return nothing
 end
+
+tune!(move::EndReshape, s::System) = tune_window!(move, s, 1)
 
 """
     Permute(slices; weight = 1, cutoff = 6)
@@ -2987,7 +3158,9 @@ steps). See docs/architecture/decisions/0053-canonical-moves-deep-lattice.md.
 """
 function canonical_moves(s::System)
     m, weight = default_window(s), local_weight(s)
-    return (Displace(default_step(s)), Reshape(m; weight), Permute(m; weight))
+    return is_open_time(s) ?
+        (Displace(default_step(s)), Reshape(m; weight), EndReshape(m; weight)) :
+        (Displace(default_step(s)), Reshape(m; weight), Permute(m; weight))
 end
 
 """
@@ -2999,6 +3172,7 @@ A fresh set for the worm algorithm with sizes and weights taken from `s` as in
 [`is_confining`](@ref PathIntegralMonteCarlo.is_confining) potential and M - 1 links otherwise.
 """
 function worm_moves(s::System)
+    is_open_time(s) && throw(ArgumentError("worm_moves is not supported for OpenTime systems; use canonical_moves(s) instead"))
     m, weight = default_window(s), local_weight(s)
     return (
         Displace(default_step(s)), Reshape(m; weight), OpenClose(default_gap(s); weight),

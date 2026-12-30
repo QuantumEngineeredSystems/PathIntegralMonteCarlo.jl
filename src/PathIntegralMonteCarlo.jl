@@ -1,17 +1,21 @@
 """
-Continuous-space path integral Monte Carlo for bosons at finite temperature.
+Continuous-space path integral Monte Carlo for bosons at finite and zero temperature.
 
-A [`System`](@ref) holds `N` imaginary-time worldlines of `M` beads in a periodic box in
-either the [`Canonical`](@ref) or [`GrandCanonical`](@ref) ensemble, with an external
-[`AbstractPotential`](@ref), a pair [`AbstractInteraction`](@ref) and an action
-([`Primitive`](@ref), [`TakahashiImada`](@ref) or [`Chin`](@ref)). Moves ([`Displace`](@ref),
-[`MultiTryDisplace`](@ref), [`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref),
-[`Wind`](@ref), and the worm moves [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)) are applied
-by [`thermalise!`](@ref) and [`measure!`](@ref), for a number of steps or until a stopping
-rule [`Until`](@ref) holds. Independent [`Replicas`](@ref) run on [`SerialEx`](@ref),
+A [`System`](@ref) holds `N` imaginary-time worldlines of `M` beads in a simulation box with
+an external [`AbstractPotential`](@ref), a pair [`AbstractInteraction`](@ref), an action
+([`Primitive`](@ref), [`TakahashiImada`](@ref) or [`Chin`](@ref)), an ensemble
+([`Canonical`](@ref) or [`GrandCanonical`](@ref)), and an imaginary-time boundary
+([`PeriodicTime`](@ref) for finite-temperature PIMC, or [`OpenTime`](@ref) with a trial
+wavefunction such as [`ConstantTrial`](@ref), [`GaussianTrial`](@ref) or [`JastrowTrial`](@ref)
+for zero-temperature PIGS). Moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
+[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`EndReshape`](@ref), [`Permute`](@ref),
+[`Wind`](@ref), and the worm moves [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref))
+are applied by [`thermalise!`](@ref) and [`measure!`](@ref), for a number of steps or until a
+stopping rule [`Until`](@ref) holds. Independent [`Replicas`](@ref) run on [`SerialEx`](@ref),
 [`ThreadedEx`](@ref), [`KernelEx`](@ref) or [`CheckerboardEx`](@ref); replica-exchange and
 annealing workflows are provided by [`Tempering`](@ref), [`TemperingBatch`](@ref) and
-[`anneal!`](@ref). Observables accumulate samples, and [`estimate`](@ref) and
+[`anneal!`](@ref). Observables (including [`MixedEnergy`](@ref), [`PotentialEnergy`](@ref) and
+[`projection_convergence`](@ref) for PIGS) accumulate samples, and [`estimate`](@ref) and
 [`distribution`](@ref) read them with autocorrelation-corrected errors.
 """
 module PathIntegralMonteCarlo
@@ -30,11 +34,13 @@ export NoInteraction, HarmonicInteraction, ContactInteraction, LiebLinigerIntera
 export AzizPotential, HardCorePotential, TabulatedPairPotential, read_lammps_table, PairPotentialInteraction, PrimitivePairInteraction, CutoffMode
 export EwaldCoulombInteraction, EwaldDipolarInteraction
 export Primitive, TakahashiImada, Chin
+export PeriodicTime, OpenTime
+export ConstantTrial, GaussianTrial, JastrowTrial
 export Canonical, GrandCanonical
-export Displace, MultiTryDisplace, EventChainDisplace, Reshape, Permute, Wind, OpenClose, AdvanceRecede, Swap
+export Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, OpenClose, AdvanceRecede, Swap
 export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
-export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction
+export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, MixedEnergy, PotentialEnergy, projection_convergence, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction
 export calibrate!, control_variate_weights, component_estimates, variance_reduction
 export ParticleNumber, Compressibility, CanonicalFreeEnergy, CanonicalProjection, free_energy, Pressure, SpecificHeat, luttinger_parameter
 export Parameter, FreeEnergyDerivative, ParameterDerivative, ParameterOperator, OperatorITCF, FidelitySusceptibility, frequency_moments
@@ -51,6 +57,7 @@ export extrapolate_tau, TauExtrapolation, converge, ConvergenceResult
 
 # Extension interface for user potentials, interactions and observables, and building blocks.
 public AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume
+public AbstractTimeBoundary, AbstractTrialWavefunction, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy
 public AbstractPotential, AbstractInteraction, AbstractAction, AbstractEnsemble, AbstractMove, AbstractMomenta, BinningAccumulator, RatioAccumulator
 public HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jackknife
 public sum_pair_squared_distances!
@@ -83,6 +90,7 @@ include("inverse_square.jl")
 include("pair_potentials.jl")
 include("ewald.jl")
 include("interaction_sum.jl")
+include("trial_wavefunction.jl")
 include("actions.jl")
 include("system.jl")
 include("pruning.jl")

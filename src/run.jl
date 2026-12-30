@@ -150,6 +150,19 @@ end
 end
 
 check_move(::AbstractMove, ::SystemFacts) = nothing
+function check_move(::EndReshape, f::SystemFacts)
+    f.open_time || throw(ArgumentError("EndReshape requires an OpenTime system"))
+    return nothing
+end
+function refuse_open_time_move(name::String, f::SystemFacts)
+    f.open_time && throw(ArgumentError("$name is not supported on OpenTime systems: open imaginary-time paths have no permutations, winding or worms"))
+    return nothing
+end
+check_move(::Permute, f::SystemFacts) = refuse_open_time_move("Permute", f)
+check_move(::Wind, f::SystemFacts) = refuse_open_time_move("Wind", f)
+check_move(::OpenClose, f::SystemFacts) = refuse_open_time_move("OpenClose", f)
+check_move(::AdvanceRecede, f::SystemFacts) = refuse_open_time_move("AdvanceRecede", f)
+check_move(::Swap, f::SystemFacts) = refuse_open_time_move("Swap", f)
 
 check_moves_all(::Tuple{}, ::SystemFacts) = nothing
 function check_moves_all(moves::Tuple, f::SystemFacts)
@@ -496,6 +509,8 @@ acts there alone is applied. Throws an `ArgumentError` when `s` is in the other 
 """
 function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Integer = 10_000_000)
     max_steps >= 0 || throw(ArgumentError("max_steps must be non-negative"))
+    is_open_time(s) && target != Sector.Z &&
+        throw(ArgumentError("OpenTime systems stay in Sector.Z and cannot enter $target"))
     sector(s) == target && return nothing
     cumulative = cumulative_weights(moves)
     any(m -> m isa OpenClose, moves) || throw(ArgumentError("only OpenClose changes the sector, and the moves hold none"))

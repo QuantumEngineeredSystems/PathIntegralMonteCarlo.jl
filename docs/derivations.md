@@ -6183,3 +6183,80 @@ With Jeffreys' scale-invariant prior $P(\alpha) \propto 1/\alpha$, the posterior
 4. **Historic (`AlphaSelection.Historic`):** grid point where $\chi^2(\alpha)$ is closest to $N_{\mathrm{eff}} = r$.
 
 **Validated by** `test/observables/analytic_continuation.jl`: single-peak and double-peak synthetic bosonic spectra with correlated covariance matrices, full-covariance versus diagonal-only comparison under correlated common-mode noise, rank-deficient sample covariance truncation and flooring, symmetric detailed-balance and genuinely asymmetric two-sided spectra, end-to-end finite-$M$ PIMC 1D harmonic oscillator position correlator and free-boson `DensityITCF` reconstruction, and `write_itcf`/`read_itcf` round-trip tests.
+
+## 54. Path Integral Ground State (PIGS): open paths in imaginary time
+
+Path Integral Ground State (PIGS; Sarsa, Schmidt and Magro, J. Chem. Phys. 113, 1366 (2000)) computes exact zero-temperature ground-state properties of a bosonic Hamiltonian $H = T + V$ with $T = -\lambda \sum_{p=1}^N \nabla_p^2$ by projecting a real, positive, symmetric trial wavefunction $\psi_T(R)$ over finite imaginary time $\beta$:
+$$Z_{\mathrm{PIGS}}(\beta) = \langle \psi_T | e^{-\beta H} | \psi_T \rangle.$$
+Because the bosonic ground state $|\psi_0\rangle$ is nodeless and identical to the distinguishable-particle ground state, a symmetric trial state with $\langle \psi_0 | \psi_T \rangle \neq 0$ projects onto $|\psi_0\rangle$ without bosonic exchange permutations or worm sampling:
+$$e^{-\frac{\beta}{2} H} |\psi_T\rangle = e^{-\frac{\beta}{2} E_0} \langle \psi_0 | \psi_T \rangle |\psi_0\rangle + \sum_{n \ge 1} e^{-\frac{\beta}{2} E_n} \langle \psi_n | \psi_T \rangle |\psi_n\rangle.$$
+
+### 54.1 Open-path discretisation and endpoint weights
+
+Discretise $\beta$ into $M - 1$ imaginary-time links of step $\tau = \beta / (M - 1)$, yielding $M \ge 3$ bead slices $R_1, \dots, R_M$ with $R_j = (r_{1,j}, \dots, r_{N,j}) \in [-L/2, L/2)^{dN}$ and no closing link from slice $M$ back to slice $1$ (`next[p] = p` fixed).
+
+1. **Primitive action (`Primitive()`).** Writing each link as the symmetric Trotter factor $\hat G_\tau^{\mathrm{Prim}} = e^{-\frac{\tau}{2} V} e^{-\tau T} e^{-\frac{\tau}{2} V}$ and multiplying $M - 1$ factors gives
+   $$(\hat G_\tau^{\mathrm{Prim}})^{M-1} = e^{-\frac{\tau}{2} V} e^{-\tau T} e^{-\tau V} \cdots e^{-\tau V} e^{-\tau T} e^{-\frac{\tau}{2} V}.$$
+   The external potential weight at slice $j$ is $\tau c_j^{\mathrm{open}} V(R_j)$ with $c_1^{\mathrm{open}} = c_M^{\mathrm{open}} = \frac{1}{2}$ and $c_j^{\mathrm{open}} = 1$ for $2 \le j \le M - 1$, summing to $\sum_{j=1}^M c_j^{\mathrm{open}} = M - 1$. For any primitive pair potential with link action $u_{pq,j} = -\frac{\tau}{2}(U(r_{pq,j}) + U(r_{pq,j+1}))$, summing over links $j = 1, \dots, M - 1$ automatically yields $-\frac{\tau}{2} U(r_{pq,1}) - \sum_{j=2}^{M-1} \tau U(r_{pq,j}) - \frac{\tau}{2} U(r_{pq,M})$.
+
+2. **Takahashi-Imada action (`TakahashiImada()`).** Replacing $V$ by $W = V + \frac{\tau^2 \lambda}{12} \sum_{p=1}^N |F_p|^2$ in each symmetric factor $\hat G_\tau^{\mathrm{TI}} = e^{-\frac{\tau}{2} W} e^{-\tau T} e^{-\frac{\tau}{2} W}$ yields open-path weights $(c_j^{\mathrm{open}}, d_j^{\mathrm{open}}) = \eta_j (1, \frac{1}{12})$ with $\eta_1 = \eta_M = \frac{1}{2}$ and $\eta_j = 1$ for $2 \le j \le M - 1$. Because $\hat G_\tau^{\mathrm{TI}}$ is related to $e^{-\tau H} + O(\tau^5)$ by the similarity transform $e^{-\frac{\tau^2}{12}[H, V]}$, its eigenvalues are $O(\tau^4)$ while its eigenvectors carry an $O(\tau^2)$ shift.
+
+3. **Chin fourth-order action (`Chin(; α)`).** With odd $M = 2P + 1 \ge 3$, $P$ symmetric two-step Chin blocks
+   $$\hat G_{2\tau}^{\mathrm{Chin}} = e^{-\frac{1}{3}\tau V_1} e^{-\tau T} e^{-\frac{4}{3}\tau V_2} e^{-\tau T} e^{-\frac{1}{3}\tau V_1} = e^{-2\tau H} + O(\tau^5)$$
+   multiply to give $(c_j^{\mathrm{open}}, d_j^{\mathrm{open}}) = \eta_j (c_j^{\mathrm{Chin}}, d_j^{\mathrm{Chin}})$: end odd beads $j \in \{1, M\}$ carry $(1/3, \alpha/9)$, interior odd beads carry $(2/3, 2\alpha/9)$, and even beads carry $(4/3, 2(1 - \alpha)/9)$. Summing the periodic `Chin` pair-link formula $-\frac{\tau}{2}(c_j^{\mathrm{Chin}} U_j + c_{j+1}^{\mathrm{Chin}} U_{j+1})$ over $j = 1, \dots, M - 1$ again produces exact $\frac{1}{3}$ endpoint weights automatically.
+
+In all three cases, the unnormalised open-path configuration weight is
+$$\ln W(R_1, \dots, R_M) = \ln \psi_T(R_1) + \ln \psi_T(R_M) + \sum_{p=1}^N \sum_{j=1}^{M-1} \ln \rho_0(r_{p,j}, r_{p,j+1}; \tau) - \tau \sum_{p=1}^N \sum_{j=1}^M \tilde v_{p,j} - \sum_{j=1}^M w_j^{\mathrm{force}} \sum_{p=1}^N |F_{p,j}|^2 + \sum_{j=1}^{M-1} \sum_{p<q} u_{pq,j},$$
+where $\rho_0(x, y; \tau) = (4\pi\lambda\tau)^{-d/2} \sum_{n \in \mathbb{Z}^d} \exp(-|x - y + nL|^2 / (4\lambda\tau))$ is the torus free-particle propagator and $\tilde v_{p,j}, w_j^{\mathrm{force}}$ carry the endpoint factor $\eta_j$.
+
+### 54.2 Open-path moves and detailed balance
+
+1. **Rigid displacement (`Displace`, `MultiTryDisplace`).** Particle $p$ is drawn uniformly from $1 \dots N$ and all $M$ beads are shifted by $\delta \sim \mathrm{Unif}([-\Delta, \Delta]^d)$ wrapped into the cell. All $M - 1$ kinetic links are invariant. The proposal is symmetric, so the acceptance log-ratio is
+   $$\ln A = \Delta \ln \psi_T(R_1) + \Delta \ln \psi_T(R_M) - \tau \sum_{j=1}^M \Delta \tilde v_{p,j} + \Delta S_{\mathrm{force}} + \sum_{j=1}^{M-1} \sum_{q \neq p} \Delta u_{pq,j}.$$
+   If $\psi_T(R_1') = 0$ or $\psi_T(R_M') = 0$ ($\Delta \ln \psi_T = -\infty$), the proposal is rejected.
+
+2. **Interior bridge regrowth (`Reshape`).** Draw $m \in \{2, \dots, \min(\mathrm{slices}, M - 1)\}$, $p \in \{1, \dots, N\}$, and $j_0 \in \{1, \dots, M - m\}$ uniformly. Because $1 \le j_0 < j_0 + m \le M$, the regrown interior beads $j_0 + 1, \dots, j_0 + m - 1$ never touch the endpoints $j = 1$ or $j = M$ ($\Delta \ln \psi_T = 0$) and the links $j_0, \dots, j_0 + m - 1$ never wrap across $M \to 1$. The free-particle Brownian bridge proposal cancels the kinetic weight identically, leaving the potential, force, and pair-action change over the window.
+
+3. **Open-end segment regrowth (`EndReshape`).** Draw length $m \in \{1, \dots, \min(\mathrm{slices}, M - 1)\}$, particle $p \in \{1, \dots, N\}$, and side $s \in \{\mathrm{left}, \mathrm{right}\}$ each uniformly.
+   - On the right end ($s = \mathrm{right}$), anchor at bead $j_0 = M - m$ and generate $r'_{p, j_0 + 1}, \dots, r'_{p, M}$ by an $m$-step free-particle random walk on the torus (`free_walk!`) starting from $r_{p, j_0}$.
+   - On the left end ($s = \mathrm{left}$), anchor at bead $m + 1$ and generate $r'_{p, m}, \dots, r'_{p, 1}$ by an $m$-step free-particle random walk starting from $r_{p, m + 1}$ (then reversed into slice order $1 \dots m$).
+
+   Each step $x \mapsto \mathrm{wrap}(x + \xi, L)$ with $\xi \sim \mathcal{N}(0, 2\lambda\tau I_d)$ has exact torus transition density $\rho_0(x, y; \tau)$. Because $(m, p, s)$ is chosen with equal probability in forward and reverse moves and $\rho_0(x, y; \tau) = \rho_0(y, x; \tau)$, the proposal ratio is
+   $$\ln \frac{q(X' \to X)}{q(X \to X')} = \sum_{j \in \mathcal{L}} \ln \rho_0(r_{p,j}, r_{p,j+1}; \tau) - \sum_{j \in \mathcal{L}} \ln \rho_0(r'_{p,j}, r'_{p,j+1}; \tau),$$
+   which cancels the kinetic log-weight ratio $\Delta \ln W_{\mathrm{kin}}$ identically. Detailed balance therefore holds with acceptance probability
+   $$A(X \to X') = \min\!\left(1,\; \exp\!\left[\Delta \ln \psi_T(R_{\mathrm{end}}) - \tau \sum_{j \in \mathcal{B}} \Delta \tilde v_{p,j} + \Delta S_{\mathrm{force}} + \sum_{j \in \mathcal{L}} \sum_{q \neq p} \Delta u_{pq,j}\right]\right),$$
+   where $\mathrm{end} = 1$, $\mathcal{B} = \{1, \dots, m\}$, $\mathcal{L} = \{1, \dots, m\}$ on the left end and $\mathrm{end} = M$, $\mathcal{B} = \{M - m + 1, \dots, M\}$, $\mathcal{L} = \{M - m, \dots, M - 1\}$ on the right end.
+
+### 54.3 Trial wavefunction derivatives and estimators
+
+Writing $\psi_T(R) = \exp(U_T(R))$ with $U_T(R) = \ln \psi_T(R)$, the local kinetic energy is
+$$-\lambda \frac{\nabla^2 \psi_T(R)}{\psi_T(R)} = -\lambda \sum_{p=1}^N \left(\nabla_p^2 U_T(R) + |\nabla_p U_T(R)|^2\right),$$
+and the local energy is $E_L(R) = -\lambda \frac{\nabla^2 \psi_T(R)}{\psi_T(R)} + \sum_{p=1}^N V(r_p) + \sum_{p<q} U(r_p - r_q) + N v_{\mathrm{self}}$.
+
+- **`ConstantTrial()`:** $U_T = 0$, $\nabla_p U_T = 0$, $\sum_p \nabla_p^2 U_T = 0$.
+- **`GaussianTrial(α)`:** $U_T(R) = -\alpha \sum_{p=1}^N |r_p|^2$, $\nabla_p U_T = -2\alpha r_p$, $\sum_p \nabla_p^2 U_T = -2\alpha d N$. In `HarmonicTrap(k)` ($\omega = \sqrt{2\lambda k}$), setting $\alpha = \omega / (4\lambda)$ gives $E_L(R) = \frac{1}{2} N d \omega$ identically for all $R$ (zero variance).
+- **`JastrowTrial(b; power = m, rcut = r_c)`:** $U_T(R) = \sum_{p<q} u(r_{pq})$ with minimum-image separation $\Delta_{pq} = \mathrm{min\_image}(r_p - r_q, L)$, $r_{pq} = |\Delta_{pq}|$, bare pair factor $u_0(r) = -(b / r)^m$, and $C^1$-smooth shifted-force truncation $u(r) = u_0(r) - u_0(r_c) - (r - r_c) u_0'(r_c)$ for $r < r_c$ and $0$ for $r \ge r_c$ (with $u_0(r_c) = u_0'(r_c) = 0$ when $r_c = \infty$):
+  $$\nabla_p U_T = \sum_{q \neq p,\, r_{pq} < r_c} \frac{u_0'(r_{pq}) - u_0'(r_c)}{r_{pq}} \Delta_{pq}, \qquad \sum_{p=1}^N \nabla_p^2 U_T = 2 \sum_{p < q,\, r_{pq} < r_c} \left[ m (d - m - 2) \frac{(b / r_{pq})^m}{r_{pq}^2} - \frac{d - 1}{r_{pq}} u_0'(r_c) \right],$$
+  where $u_0'(r) = m (b / r)^m / r$. Because $u(r_c) = u'(r_c) = 0$ and $u''(r)$ has at most a bounded jump at $r = r_c$, choosing $r_c \le \min_a L_a / 2$ ensures $\psi_T \in H^2(\mathbb{T}^{dN})$ with zero derivative jump on any periodic face $|\Delta_{pq,a}| = L_a / 2$.
+
+**Periodic boundary regularity ($\psi_T \in H^2(\mathbb{T}^{dN})$).** Unbiased `MixedEnergy` relies on Green's identity $\langle \psi_T | (-\lambda \nabla^2) \phi \rangle = \langle (-\lambda \nabla^2 \psi_T) | \phi \rangle$ on the periodic torus $\mathbb{T}^{dN}$ with zero boundary flux. A derivative discontinuity across a periodic face $|x_{p,a}| = L_a / 2$ or $|\Delta_{pq,a}| = L_a / 2$ produces a negative Dirac-delta sheet in $\nabla^2 U_T$ whose omission drops a positive kinetic boundary term and biases `MixedEnergy` strictly below $E_0$. `MixedEnergy` therefore requires $r_c \le \min_a L_a / 2$ for `JastrowTrial` on periodic axes, and for `GaussianTrial(α)` requires either $\alpha (L_a / 2)^2 \ge 18$ ($\psi_T(\pm L_a / 2) \le e^{-18}$, matching `CLOUD_MARGIN = 6`) or a confining external potential with $L_a / 2 \ge 6\,\sigma_{\mathrm{cloud}}$.
+
+**Mixed energy (`MixedEnergy`) and time-step order.** Averaging the local energy over both path ends gives
+$$\left\langle \frac{E_L(R_1) + E_L(R_M)}{2} \right\rangle_W = \frac{\langle \psi_T | H \hat G_\tau^{M-1} | \psi_T \rangle}{\langle \psi_T | \hat G_\tau^{M-1} | \psi_T \rangle}.$$
+In the $\tau \to 0$ limit this equals $\langle \psi_T | H e^{-\beta H} | \psi_T \rangle / \langle \psi_T | e^{-\beta H} | \psi_T \rangle$, approaching $E_0$ exponentially in $\beta$ (and equal to $E_0$ at any finite $M$ and $\beta$ with zero variance when $\psi_T = \psi_0$). Under `TakahashiImada()`, $\hat G_\tau^{\mathrm{TI}} = e^{-\frac{\tau^2}{12}[H, V]} e^{-\tau H} e^{\frac{\tau^2}{12}[H, V]} + O(\tau^5)$ has $O(\tau^4)$ eigenvalues (`ThermodynamicEnergy` is $O(\tau^4)$) but its eigenstates carry an $O(\tau^2)$ similarity shift, so unshifted `MixedEnergy` at the path ends is $O(\tau^2)$ unless $\psi_T$ is an exact eigenstate of $H$. Under `Chin(; α)`, $\hat G_{2\tau}^{\mathrm{Chin}} = e^{-2\tau H} + O(\tau^5)$ is a true fourth-order operator without a similarity transform, so `MixedEnergy` is $O(\tau^4)$.
+
+**Thermodynamic energy (`ThermodynamicEnergy`).** Differentiating $\ln Z_{\mathrm{PIGS}}$ with respect to $\beta = (M - 1)\tau$ at fixed $M$ yields
+$$-\frac{\partial \ln Z_{\mathrm{PIGS}}}{\partial \beta} = \frac{d N}{2\tau} - \frac{1}{4\lambda\tau^2 (M - 1)} \sum_{p=1}^N \sum_{j=1}^{M-1} \langle |\Delta r_{p,j}|^2 \rangle + \frac{1}{M - 1} \left\langle \sum_{p,j} \partial_\tau (\tau \tilde v_{p,j}) + E_{\mathrm{force}} - \sum_{j=1}^{M-1} \sum_{p<q} \partial_\tau u_{pq,j} \right\rangle,$$
+independent of $\psi_T$ derivatives and valid for exact pair propagators as well as smooth pair potentials.
+
+**Middle-slice diagonal estimators (`Density`, `PairDistance`, `PairCorrelation`, `PotentialEnergy`).** For any diagonal observable $\hat O(R)$, evaluating $O(R_{j_{\mathrm{mid}}})$ at $j_{\mathrm{mid}} = \lceil M / 2 \rceil$ (for odd $M = 2P + 1$, exactly $P$ steps $= \beta / 2$ from both ends) yields
+$$\langle O(R_{j_{\mathrm{mid}}}) \rangle_W = \frac{\langle \psi_T | \hat G_\tau^P \hat O \hat G_\tau^P | \psi_T \rangle}{\langle \psi_T | \hat G_\tau^{2P} | \psi_T \rangle} \xrightarrow{\beta \to \infty} \langle \psi_0(\tau) | \hat O | \psi_0(\tau) \rangle.$$
+Under `Chin(; α)`, the periodic-trace shift $(2 d_j / c_j)\tau^2\lambda\mathbf F$ relies on odd/even cancellation across a full trace and leaves an $O(\tau^2 \alpha)$ error on any single slice. Middle-slice diagonal observables therefore use the single-slice fourth-order operator similarity shift of §31 (ADR 0155): unshifted $\mathbf r_{p, j_{\mathrm{mid}}}$ when $j_{\mathrm{mid}}$ is odd ($M = 5, 9, \dots$, sitting between full fourth-order Chin steps) and $\mathbf r_{p, j_{\mathrm{mid}}} + \frac{\tau^2\lambda}{3}\mathbf F_{p, j_{\mathrm{mid}}}$ when $j_{\mathrm{mid}}$ is even ($M = 3, 7, \dots$, sitting at a step midpoint), giving $O(\tau^4)$ accuracy for every $\alpha \in [0, 1]$. Under `TakahashiImada`, beads are read at $\mathbf r_{p, j_{\mathrm{mid}}} + \frac{\tau^2\lambda}{6}\mathbf F_{p, j_{\mathrm{mid}}}$.
+
+### 54.4 Exact finite-$M$ harmonic oscillator reference
+
+For $N$ non-interacting bosons in `HarmonicTrap(k)` in $d$ dimensions with `GaussianTrial(α)` ($\alpha = 0$ for `ConstantTrial()`), each coordinate chain $x = (x_1, \dots, x_M)^T$ is a zero-mean Gaussian with tridiagonal precision matrix $A \in \mathbb{R}^{M \times M}$:
+$$A_{j, j+1} = A_{j+1, j} = -\frac{1}{2\lambda\tau}, \qquad A_{jj} = \frac{n_j}{2\lambda\tau} + \tau \left(c_j^{\mathrm{open}} k + 2 d_j^{\mathrm{open}} \tau^2 \lambda k^2\right) + 2\alpha (\delta_{j,1} + \delta_{j,M}),$$
+where $n_1 = n_M = 1$ and $n_j = 2$ for $2 \le j \le M - 1$. With $\Sigma = A^{-1}$, the exact finite-$M$ expectations are
+$$\langle x_j^2 \rangle = \Sigma_{jj}, \qquad \langle E_{\mathrm{mixed}} \rangle_{M,\tau} = N d \left[2\lambda\alpha + \left(\frac{k}{2} - 4\lambda\alpha^2\right) \Sigma_{1,1}\right], \qquad \langle E_{\mathrm{therm}} \rangle_{M,\tau} = \frac{N d}{2} \left[\frac{1}{\tau} + \frac{\mathrm{Tr}(\Sigma \, \partial_\tau A)}{M - 1}\right].$$
+For two bosons in `HarmonicTrap(k)` with `HarmonicInteraction(κ)`, orthogonal normal coordinates $u = (r_1 + r_2)/\sqrt{2}$ (stiffness $k$) and $v = (r_1 - r_2)/\sqrt{2}$ (stiffness $k + 2\kappa$) decouple into two independent copies of $A$.

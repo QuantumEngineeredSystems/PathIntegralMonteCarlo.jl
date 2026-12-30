@@ -82,6 +82,9 @@ parameter_hash(U::PairPotentialInteraction, h::UInt64) =
 # The derived `fold` and `inverse` fields of a `Box` are left out.
 parameter_hash(b::Box, h::UInt64) = parameter_hash((b.dim, b.length), name_hash("Box", h))
 
+# The derived cutoff shift and slope of `JastrowTrial` are left out.
+parameter_hash(ψ::JastrowTrial, h::UInt64) = parameter_hash((ψ.b, ψ.power, ψ.rcut), name_hash("JastrowTrial", h))
+
 """The hash of the Hamiltonian of `s`: every parameter that enters the weight of a configuration."""
 hamiltonian_hash(s::System) =
-    parameter_hash((s.dim, s.M, s.β, s.τ, s.cell, s.λ, s.action, s.potential, s.interaction, s.ensemble), UInt64(0))
+    parameter_hash((s.dim, s.M, s.β, s.τ, s.cell, s.λ, s.action, s.potential, s.interaction, s.ensemble, s.time), UInt64(0))

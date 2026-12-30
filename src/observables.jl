@@ -54,8 +54,10 @@ averaged over its periodic images with the weight of the free propagator on the 
 is the squared minimum-image distance unless one time step can carry a particle half way
 across the box. Under the [`TakahashiImada`](@ref) action V is replaced by
 ∂(τW)/∂τ = V + (τ²λ/4)|∇V|², and with a pair potential the squared total force on every
-particle replaces |∇V|² (summed over the particles of a slice). `estimate(e)` returns the mean and its
-autocorrelation-corrected error.
+particle replaces |∇V|² (summed over the particles of a slice). On [`OpenTime`](@ref)
+(PIGS) systems, paths have `M - 1` links (`β = (M - 1) τ`) and half potential/force weights
+at the two ends `j = 1, M`, giving the exact finite-M derivative `-∂ ln Z_PIGS / ∂β`.
+`estimate(e)` returns the mean and its autocorrelation-corrected error.
 """
 struct ThermodynamicEnergy{A <: BinningAccumulator}
     acc::A
@@ -195,10 +197,6 @@ estimate(e::CentroidVirialEnergy) = estimate(e.acc)
 
 observe!(e::ThermodynamicEnergy, s::System) = (push!(e.acc, thermodynamic_energy(s)); nothing)
 
-# Half box side, in single-particle cloud sizes, that an estimator derived for a cloud away
-# from the box faces requires. A Gaussian cloud has the relative density exp(-18) there.
-const CLOUD_MARGIN = 6.0
-
 """
 Throw an `ArgumentError` unless the potential of the system with facts `f` confines and the
 thermal cloud of one particle stays `CLOUD_MARGIN` sizes away from the faces of the box, which
@@ -246,7 +244,13 @@ function check_virial_boundary(f::SystemFacts)
     return nothing
 end
 
+function refuse_open_time_observable(name::String, f::SystemFacts)
+    f.open_time && throw(ArgumentError("$name is not supported on OpenTime systems"))
+    return nothing
+end
+
 function check_observable(::VirialEnergy, f::SystemFacts)
+    refuse_open_time_observable("VirialEnergy", f)
     check_cloud_in_box(f, "virial estimator")
     check_virial(f)
     f.virial || throw(ArgumentError("the interaction has no pair virial (has_virial is false)"))
@@ -255,6 +259,7 @@ function check_observable(::VirialEnergy, f::SystemFacts)
 end
 
 function check_observable(e::CentroidVirialEnergy, f::SystemFacts)
+    refuse_open_time_observable("CentroidVirialEnergy", f)
     (e.window == 0 || 1 <= e.window <= f.M) ||
         throw(ArgumentError("CentroidVirialEnergy window must be 0 (full cycle) or in 1:$(f.M), got $(e.window)"))
     size(e.delta, 1) == f.dim && size(e.delta, 2) == f.M && size(e.delta, 3) >= f.capacity &&
@@ -292,7 +297,8 @@ Base.@propagate_inbounds energy_potential(::Primitive, s::System, j::Int, p::Int
 function energy_potential(::TakahashiImada, s::System, j::Int, p::Int, grad)
     coupled_forces(s) && return s.pot[j, p]
     v = potential_and_gradient!(grad, s.potential, view(s.r, :, j, p))
-    return v + interaction_self_energy(s.interaction) + s.τ^2 * s.λ / 4 * sum_abs2(grad)
+    val = v + interaction_self_energy(s.interaction) + s.τ^2 * s.λ / 4 * sum_abs2(grad)
+    return scale_endpoint(s.time, j, s.M, val)
 end
 
 # ∂(τ U_j)/∂τ for Chin (docs/derivations.md §23): c V + 3 d τ²λ|∇V|² with the weights of slice j.
@@ -301,7 +307,8 @@ function energy_potential(a::Chin, s::System, j::Int, p::Int, grad)
     coupled_forces(s) && return s.pot[j, p]
     c, d = slice_weights(a, j)
     v = potential_and_gradient!(grad, s.potential, view(s.r, :, j, p))
-    return c * (v + interaction_self_energy(s.interaction)) + 3d * s.τ^2 * s.λ * sum_abs2(grad)
+    val = c * (v + interaction_self_energy(s.interaction)) + 3d * s.τ^2 * s.λ * sum_abs2(grad)
+    return scale_endpoint(s.time, j, s.M, val)
 end
 
 Base.@propagate_inbounds energy_potential(a::AbstractAction, s::System, j::Int, p::Int) =
@@ -355,12 +362,12 @@ function force_energy(s::System)
     total = 0.0
     if s.action isa Chin
         for j in 1:s.M
-            total += 3 * last(slice_weights(s.action, j)) * force_sum(s, j)
+            total += 3 * endpoint_factor(s.time, j, s.M) * last(slice_weights(s.action, j)) * force_sum(s, j)
         end
         return s.τ^2 * s.λ * total
     end
     for j in 1:s.M
-        total += force_sum(s, j)
+        total += endpoint_factor(s.time, j, s.M) * force_sum(s, j)
     end
     return s.τ^2 * s.λ / 4 * total
 end
@@ -407,6 +414,17 @@ end
 @inline function observed_slice(a::Chin, s::System, j::Int)
     c, d = slice_weights(a, j)
     return shifted_slice(s, j, (2d / c) * s.τ^2 * s.λ)
+end
+
+# Single-slice fourth-order coordinate shift for diagonal observables on OpenTime
+# (docs/derivations.md §31, §54; ADR 0155, ADR 0179): under Chin, odd slices sit between
+# full fourth-order steps (unshifted) and even slices sit at step midpoints (shifted by
+# (τ²λ/3) F), independent of α. Primitive and TakahashiImada reuse observed_slice.
+@inline middle_observed_slice(s::System) = middle_observed_slice(s.action, s, middle_slice(s.M))
+@inline middle_observed_slice(::Primitive, s::System, j::Int) = observed_slice(s, j)
+@inline middle_observed_slice(::TakahashiImada, s::System, j::Int) = observed_slice(s, j)
+@inline function middle_observed_slice(::Chin, s::System, j::Int)
+    return isodd(j) ? view(s.r, :, j, :) : shifted_slice(s, j, s.τ^2 * s.λ / 3)
 end
 
 # The force term of the virial estimator with a pair potential (docs/derivations.md §17, §23):
@@ -510,6 +528,7 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
                 total += slice_bead_pair_action_derivative(s, g, g′, j)
                 g = g′
             end
+            is_open_time(s) && return total
             p′, q′ = @inbounds s.next[p], s.next[q]
             g′ = @inbounds bead_term_at(U, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell)
             return total + slice_bead_pair_action_derivative(s, g, g′, M)
@@ -521,6 +540,7 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
             total += slice_bead_pair_action_derivative(s, g, g′, j)
             g = g′
         end
+        is_open_time(s) && return total
         p′, q′ = @inbounds s.next[p], s.next[q]
         g′ = @inbounds bead_term(U, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell))
         return total + slice_bead_pair_action_derivative(s, g, g′, M)
@@ -529,13 +549,15 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
         sx, sy, sz = s.work.pair_sep
         worldline_separations!(sx, sy, sz, rr_buf, s.r, p, s.r, q, s.cell, M)
         total = add_worldline_derivatives(s, sx, sy, sz, rr_buf, p, q, total)
+        is_open_time(s) && return total
         p′, q′ = @inbounds s.next[p], s.next[q]
         link = @inbounds link_geometry(
             U, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), NoShift(), box_side(s.cell),
         )
         return total + slice_pair_action_derivative(s, link, M)
     end
-    @inbounds for j in 1:M
+    M_links = link_count(s)
+    @inbounds for j in 1:M_links
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         link = link_geometry(
@@ -556,13 +578,17 @@ in the same loop (`no_bead` for none).
 """
 @inline function link_sums(bead::F, s::System) where {F}
     kinetic, reach, extra = 0.0, 0.0, 0.0
-    # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
-    @inbounds for p in 1:nparticles(s), j in 1:s.M
-        p′, j′ = successor(s, p, j)
-        rr, far = squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), s.cell)
-        kinetic += rr
-        reach = ifelse(far > reach, far, reach) # as in squared_distance_and_reach
-        extra += bead(j, p)
+    M_links = link_count(s)
+    # bounds: p ∈ 1:N and j ∈ 1:M_links ≤ M under the System shape invariant
+    @inbounds for p in 1:nparticles(s)
+        for j in 1:M_links
+            p′, j′ = successor(s, p, j)
+            rr, far = squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), s.cell)
+            kinetic += rr
+            reach = ifelse(far > reach, far, reach) # as in squared_distance_and_reach
+            extra += bead(j, p)
+        end
+        is_open_time(s) && (extra += bead(s.M, p))
     end
     return kinetic, reach, extra
 end
@@ -585,7 +611,8 @@ end
 @inline function assemble_thermodynamic_energy(s::System, kinetic::Float64, pot::Float64, pair::Float64, reach::Float64)
     # the links are longer than their minimum image when another image has weight
     images_vanish(reach, box_side(s.cell), 1 / (4 * s.λ * s.τ)) || (kinetic = link_image_sums(s)[1])
-    return s.dim * nparticles(s) / (2s.τ) - kinetic / (4 * s.λ * s.τ^2 * s.M) + pot / s.M - pair / s.M
+    M_links = link_count(s)
+    return s.dim * nparticles(s) / (2s.τ) - kinetic / (4 * s.λ * s.τ^2 * M_links) + pot / M_links - pair / M_links
 end
 
 """
@@ -596,7 +623,8 @@ in a box that one link can cross.
 """
 function link_image_sums(s::System)
     square, excess, spread = 0.0, 0.0, 0.0
-    @inbounds for p in 1:nparticles(s), j in 1:s.M # bounds: p ∈ 1:N and j ∈ 1:M under the System shape invariant
+    M_links = link_count(s)
+    @inbounds for p in 1:nparticles(s), j in 1:M_links # bounds: p ∈ 1:N and j ∈ 1:M_links ≤ M under the System shape invariant
         p′, j′ = successor(s, p, j)
         rr, ex, sp = link_image_moments(view(s.r, :, j′, p′), view(s.r, :, j, p), s.cell, s.λ, s.τ)
         square += rr
@@ -1143,7 +1171,9 @@ end
     Density(s; nbins)
 
 Histogram of bead positions on a regular grid of `nbins` per dimension over the box. Under
-the [`TakahashiImada`](@ref) action every bead is binned at x + (τ²λ/6)∇V(x).
+the [`TakahashiImada`](@ref) action every bead is binned at x + (τ²λ/6)∇V(x). On
+[`OpenTime`](@ref) (PIGS) systems only the middle slice `cld(M, 2)` is sampled (using the
+single-slice fourth-order shift under [`Chin`](@ref), docs/derivations.md §31, §54).
 `distribution(d)` returns the bin-centre axes and the number density, which integrates to N,
 with its error.
 
@@ -1184,6 +1214,16 @@ function observe!(h::Density, s::System)
     # histogram unless it is a local
     N = nparticles(s)
     L = box_side(h.cell)
+    if is_open_time(s)
+        x = middle_observed_slice(s)
+        weight = 1 / (L / h.nbins)^h.cell.dim
+        for p in 1:N
+            add_numerator!(h.acc, box_bin(x, p, L, h.nbins), weight)
+        end
+        add_denominator!(h.acc, 1, 1.0)
+        end_sample!(h.acc)
+        return nothing
+    end
     base = 1 / (h.M * (L / h.nbins)^h.cell.dim)
     for j in 1:s.M
         x = observed_slice(s, j)
@@ -1314,7 +1354,9 @@ end
 
 Histogram of minimum-image pair distances over all slices and pairs, and the mean square
 pair distance ⟨|rₚ - r_q|²⟩ per pair. Under the [`TakahashiImada`](@ref) action every bead is
-read at x + (τ²λ/6)∇V(x). `estimate(g)` returns the mean square distance with its error;
+read at x + (τ²λ/6)∇V(x). On [`OpenTime`](@ref) (PIGS) systems only the middle slice
+`cld(M, 2)` is sampled (using the single-slice fourth-order shift under [`Chin`](@ref),
+docs/derivations.md §31, §54). `estimate(g)` returns the mean square distance with its error;
 `distribution(g)` returns bin centres and the normalised distance distribution with its
 error. In the [`GrandCanonical`](@ref) ensemble both are averages per pair over the ensemble,
 ⟨Σ_pairs |rₚ - r_q|²⟩/⟨N(N - 1)/2⟩ for the estimate, so a configuration counts with its
@@ -1351,7 +1393,6 @@ function observe!(g::PairDistance, s::System)
     rr_max = g.rmax * g.rmax * (1 + 1.0e-9)
     total, counted = 0.0, 0.0
     n = nparticles(s)
-    use_cells = pair_histogram_uses_cells(g.rmax, s)
     # the histogram of one pair at squared distance rr and slice weight w; the folds are inlined so that the closure,
     # which holds the histogram, is not copied to memory for the call
     bin! = function (counted, rr, w)
@@ -1362,6 +1403,16 @@ function observe!(g::PairDistance, s::System)
         end
         return counted
     end
+    if is_open_time(s)
+        x = middle_observed_slice(s)
+        total = sum_pair_squared_distances!(s.work.pair_rr, x, n, s.cell)
+        counted = @inline fold_slice_pairs(bin!, x, n, s.cell, s.work.pair_rr, rr_max, 1.0, 0.0)
+        add_denominator!(g.profile, 1, counted)
+        end_sample!(g.profile)
+        push_ratio!(g.acc, total, Float64(n * (n - 1) ÷ 2))
+        return nothing
+    end
+    use_cells = pair_histogram_uses_cells(g.rmax, s)
     for j in 1:s.M
         x = observed_slice(s, j)
         w = slice_position_weight(s, j)
@@ -1414,7 +1465,9 @@ Radial distribution function g(r) over minimum-image pair distances r < `rmax` (
 `rmax ≤ L / 2`), normalised so that an uncorrelated uniform gas has g(r) = 1:
 g(rᵢ) = (2 L^d / V_shell(i)) ⟨nᵢ⟩ / ⟨N(N - 1)⟩, where nᵢ is the number of unordered pairs
 per slice in radial shell i of width Δ = rmax / nbins and volume V_shell(i). Under the
-[`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)∇V(x). When the system's
+[`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)∇V(x). On [`OpenTime`](@ref)
+(PIGS) systems only the middle slice `cld(M, 2)` is sampled (using the single-slice
+fourth-order shift under [`Chin`](@ref), docs/derivations.md §31, §54). When the system's
 cell list is ready under the [`Primitive`](@ref) action and the search neighborhood
 for `rmax` is cheaper to read than the scan (the cost decision of the cell list), pairs are collected through the cell list, in
 O(N) per slice, with bit-identical histogram counts to the O(N²) scan. `distribution(g)` returns bin centres and
@@ -1591,6 +1644,12 @@ function observe!(g::PairCorrelation, s::System)
         i <= nbins && add_numerator!(g.profile, i, w * twoV / radial_shell_volume(dim, Δ, i))
         return acc
     end
+    if is_open_time(s)
+        @inline fold_slice_pairs(bin!, middle_observed_slice(s), n, s.cell, s.work.pair_rr, rr_max, 1.0, 0.0)
+        add_denominator!(g.profile, 1, Float64(n * (n - 1)))
+        end_sample!(g.profile)
+        return nothing
+    end
     if pair_histogram_uses_cells(g.rmax, s)
         @inline fold_cell_pairs(bin!, s, g.rmax, rr_max, 0.0)
     else
@@ -1639,6 +1698,7 @@ PermutationCycles(s::System) = PermutationCycles(SystemFacts(s), per_particle_ac
 end
 
 function check_observable(c::PermutationCycles, f::SystemFacts)
+    refuse_open_time_observable("PermutationCycles", f)
     length(c.visited) == npoints(c.profile) == f.capacity && fits_ensemble(c.acc, f) ||
         throw(ArgumentError("PermutationCycles was built for a different particle number or ensemble"))
     return nothing
@@ -1807,10 +1867,13 @@ WindingNumber(s::System; kwargs...) = WindingNumber(SystemFacts(s); kwargs...)
 @noinline function WindingNumber(f::SystemFacts; wmax::Integer = 8)
     wmax >= 0 || throw(ArgumentError("wmax must be non-negative"))
     span = winding_span(f)
-    return WindingNumber(Int(wmax), HistogramAccumulator(2 * Int(wmax) + 1), zeros(f.dim), zeros(span), zeros(span), BinningAccumulator())
+    w = WindingNumber(Int(wmax), HistogramAccumulator(2 * Int(wmax) + 1), zeros(f.dim), zeros(span), zeros(span), BinningAccumulator())
+    check_observable(w, f)
+    return w
 end
 
 function check_observable(w::WindingNumber, f::SystemFacts)
+    refuse_open_time_observable("WindingNumber", f)
     length(w.total) == f.dim && length(w.work) >= winding_span(f) ||
         throw(ArgumentError("WindingNumber was built for a different dimension, particle number, bead count or box"))
     return nothing
@@ -1987,6 +2050,7 @@ WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc) = winding_superflui
 end
 
 function check_observable(f::WindingSuperfluidFraction, facts::SystemFacts)
+    refuse_open_time_observable("WindingSuperfluidFraction", facts)
     facts.confining && throw(ArgumentError("the winding estimator needs paths free to go round the box (confining is true)"))
     length(f.total) == facts.dim && fits(f.profile, facts) && fits_ensemble(f.acc, facts) ||
         throw(ArgumentError("WindingSuperfluidFraction was built for a different dimension, particle number, bead count, box or ensemble"))
@@ -2148,6 +2212,7 @@ RotationalSuperfluidFraction(s::System; kwargs...) = RotationalSuperfluidFractio
 end
 
 function check_observable(::RotationalSuperfluidFraction, f::SystemFacts)
+    refuse_open_time_observable("RotationalSuperfluidFraction", f)
     check_cloud_in_box(f, "area estimator")
     f.dim >= 2 || throw(ArgumentError("a rotation needs at least two dimensions"))
     f.rotation_invariant || throw(ArgumentError("the area estimator needs a potential invariant under rotation about the origin"))
@@ -2266,6 +2331,7 @@ ParticleNumber(s::System) = ParticleNumber(SystemFacts(s))
 end
 
 function check_observable(n::ParticleNumber, f::SystemFacts)
+    refuse_open_time_observable("ParticleNumber", f)
     npoints(n.profile) == f.capacity + 1 || throw(ArgumentError("ParticleNumber was built for a different capacity"))
     return nothing
 end
@@ -2448,6 +2514,7 @@ Compressibility(s::System) = Compressibility(SystemFacts(s))
 end
 
 function check_observable(k::Compressibility, f::SystemFacts)
+    refuse_open_time_observable("Compressibility", f)
     f.canonical && throw(ArgumentError("the compressibility needs the grand-canonical ensemble, where N fluctuates"))
     k.βV == f.β * volume(f.cell) || throw(ArgumentError("Compressibility was built for a different box or temperature"))
     return nothing
@@ -3101,11 +3168,13 @@ GreensFunction(s::System, moves::Tuple, momenta::AbstractMomenta = MomentumShell
     )
     # the uniform mode does not depend on the ends, so it alone needs no candidates
     candidates = n == 0 ? 1 : Int(regrowths) + 1
-    return GreensFunction(
+    o = GreensFunction(
         momenta, worm, f.τ, f.cell, volume(f.cell), vectors, row, multiplicity, k, EndCandidates(f.dim, candidates - 1),
         zeros(ComplexF64, 2n + 1, f.dim, candidates), zeros(ComplexF64, 2n + 1, f.dim, candidates), zeros(rows),
         HistogramAccumulator((rows, mbar)),
     )
+    check_observable(o, f)
+    return o
 end
 
 """
@@ -3137,6 +3206,7 @@ end
 cube_component(index::Int, a::Int, nmax::Int) = mod(div(index, (2nmax + 1)^(a - 1)), 2nmax + 1) - nmax
 
 function check_observable(o::GreensFunction, f::SystemFacts)
+    refuse_open_time_observable("GreensFunction", f)
     o.τ == f.τ && o.cell == f.cell && size(o.vectors, 1) == f.dim &&
         npoints(o.profile) == length(o.multiplicity) * largest_gap(o.worm, f) ||
         throw(ArgumentError("GreensFunction was built for a different time step, box, dimension or largest gap"))
@@ -3307,6 +3377,7 @@ DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) =
 end
 
 function check_observable(o::DensityITCF, f::SystemFacts)
+    refuse_open_time_observable("DensityITCF", f)
     o.M == f.M && o.τ == f.τ && o.cell == f.cell && size(o.vectors, 1) == f.dim &&
         npoints(o.profile) == length(o.multiplicity) * (f.M ÷ 2 + 1) ||
         throw(ArgumentError("DensityITCF was built for a different bead count, time step, box or dimension"))
@@ -3515,10 +3586,13 @@ OneBodyDensityMatrix(s::System, moves::Tuple; kwargs...) = OneBodyDensityMatrix(
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
     0 < rmax <= min_periodic_half(f.cell) || throw(ArgumentError("rmax must lie in (0, L/2], the radius the minimum-image cell holds, got $rmax"))
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
-    return OneBodyDensityMatrix(worm_move(moves), f.cell, Float64(rmax), EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(Int(nbins)))
+    o = OneBodyDensityMatrix(worm_move(moves), f.cell, Float64(rmax), EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(Int(nbins)))
+    check_observable(o, f)
+    return o
 end
 
 function check_observable(o::OneBodyDensityMatrix, f::SystemFacts)
+    refuse_open_time_observable("OneBodyDensityMatrix", f)
     o.cell == f.cell || throw(ArgumentError("OneBodyDensityMatrix was built for a different box or dimension"))
     return nothing
 end
@@ -3758,7 +3832,9 @@ RegionDensityMatrix(f::SystemFacts, moves::Tuple, basis::OscillatorBasis; regrow
     K * (K + 1) ÷ 2 <= MAX_POINTS ||
         throw(ArgumentError("$K regions make a matrix of $(K * (K + 1) ÷ 2) points, beyond the $MAX_POINTS a histogram holds"))
     scale = region_scale(regions, K, f)
-    return RegionDensityMatrix(worm_move(moves), f.cell, regions, scale, EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(K * (K + 1) ÷ 2))
+    o = RegionDensityMatrix(worm_move(moves), f.cell, regions, scale, EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(K * (K + 1) ÷ 2))
+    check_observable(o, f)
+    return o
 end
 
 # The oscillator basis prepared for one RegionDensityMatrix: the Gram matrix of its functions
@@ -3863,6 +3939,7 @@ function region_of(shells::AbstractVector{<:Shell}, x::AbstractMatrix{Float64}, 
 end
 
 function check_observable(o::RegionDensityMatrix, f::SystemFacts)
+    refuse_open_time_observable("RegionDensityMatrix", f)
     o.cell == f.cell || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
     return nothing
 end
@@ -4071,6 +4148,7 @@ CondensateFraction(s::System, moves::Tuple) = CondensateFraction(SystemFacts(s),
 end
 
 function check_observable(::CondensateFraction, f::SystemFacts)
+    refuse_open_time_observable("CondensateFraction", f)
     f.confining && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a periodic box (confining is true)"))
     return nothing
 end
@@ -4140,13 +4218,16 @@ StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs..
             "StructureFactor at nmax = $n has $points points, more than the $MAX_POINTS of its histogram; lower nmax"
         ),
     )
-    return StructureFactor(
+    o = StructureFactor(
         momenta, f.cell, f.M, vectors, row, multiplicity, q, partner, zeros(ComplexF64, size(vectors, 2)), zeros(ComplexF64, 2n + 1, f.dim, f.capacity),
         HistogramAccumulator(points; denominators = points),
     )
+    check_observable(o, f)
+    return o
 end
 
 function check_observable(o::StructureFactor, f::SystemFacts)
+    refuse_open_time_observable("StructureFactor", f)
     o.cell == f.cell && o.M == f.M && size(o.vectors, 1) == f.dim && size(o.waves, 3) == f.capacity ||
         throw(ArgumentError("StructureFactor was built for a different box, bead count, dimension or capacity"))
     return nothing
@@ -4369,6 +4450,7 @@ sample_count(p::Pressure) = length(p.acc)
 replica_error(p::Pressure) = replica_error(p.acc)
 
 function check_observable(::Pressure, f::SystemFacts)
+    refuse_open_time_observable("Pressure", f)
     f.canonical || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
     f.no_potential ||
         throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
@@ -4565,6 +4647,7 @@ SpecificHeat(s::System) = SpecificHeat(SystemFacts(s))
 end
 
 function check_observable(c::SpecificHeat, f::SystemFacts)
+    refuse_open_time_observable("SpecificHeat", f)
     f.canonical || throw(ArgumentError("the specific heat needs the canonical ensemble"))
     c.β == f.β || throw(ArgumentError("SpecificHeat was built for a different temperature"))
     f.interacting || return nothing
@@ -4649,4 +4732,168 @@ function energy_curvature(s::System)
     pair = pair_curvature(s)
     τ, λ, M = s.τ, s.λ, s.M
     return (-s.dim * nparticles(s) / (2τ^2) + kinetic / (2λ * τ^3 * M) - spread / (16λ^2 * τ^4 * M) + (pot - pair) / M) / M
+end
+
+# ---------------------------------------------------------------------------------------------
+# Path Integral Ground State (PIGS) observables: MixedEnergy, PotentialEnergy, and
+# projection_convergence (docs/derivations.md §54, ADR 0179).
+
+"""
+    MixedEnergy(s)
+
+Mixed ground-state energy estimator for [`OpenTime`](@ref) (PIGS) systems
+(docs/derivations.md §54): averages the local energy `E_L(R) = -λ (∇² ψ_T / ψ_T) + V(R)`
+over the two path ends `j = 1` and `j = M`,
+
+    E_mixed = (E_L(R_1) + E_L(R_M)) / 2.
+
+Its expectation value equals `⟨ψ_T | H G_τ^(M - 1) | ψ_T⟩ / ⟨ψ_T | G_τ^(M - 1) | ψ_T⟩`
+at any finite bead count `M` and projection time `β = (M - 1) τ`. When `ψ_T` is an exact
+eigenstate of `H`, `E_L(R)` is constant and `MixedEnergy` has zero variance. Requires an
+[`OpenTime`](@ref) system with a smooth pointwise pair potential (no exact pair propagator
+or hard core). `estimate(e)` returns the mean and its autocorrelation-corrected error.
+"""
+struct MixedEnergy{A <: BinningAccumulator}
+    acc::A
+end
+
+MixedEnergy(s::System) = MixedEnergy(SystemFacts(s))
+@noinline function MixedEnergy(f::SystemFacts)
+    e = MixedEnergy(BinningAccumulator())
+    check_observable(e, f)
+    return e
+end
+
+function check_pointwise_pair_potential(f::SystemFacts, caller::String)
+    f.interacting && f.exact_propagator &&
+        throw(ArgumentError("$caller requires a pointwise pair potential, not exact pair propagator $(f.interaction_type)"))
+    f.has_hard_core &&
+        throw(ArgumentError("$caller requires a smooth pair potential without a hard core"))
+    return nothing
+end
+
+function check_observable(::MixedEnergy, f::SystemFacts)
+    f.open_time || throw(ArgumentError("MixedEnergy requires an OpenTime system"))
+    check_pointwise_pair_potential(f, "MixedEnergy")
+    if f.trial_boundary == TrialBoundary.JastrowCutoffTooLarge
+        throw(
+            ArgumentError(
+                "MixedEnergy with JastrowTrial on a periodic box requires rcut <= L/2 (L/2 = $(min_periodic_half(f.cell))) " *
+                    "so that the pair factor is C^1-smooth across periodic boundaries",
+            ),
+        )
+    elseif f.trial_boundary == TrialBoundary.GaussianReachesBoundary
+        throw(
+            ArgumentError(
+                "MixedEnergy with GaussianTrial on a periodic box requires α (L/2)^2 >= $(0.5 * CLOUD_MARGIN^2) " *
+                    "or a confining potential with L/2 >= $CLOUD_MARGIN cloud sizes (L/2 = $(min_periodic_half(f.cell))) " *
+                    "so that the trial wavefunction vanishes at the periodic faces",
+            ),
+        )
+    end
+    return nothing
+end
+
+observe!(e::MixedEnergy, s::System) = (push!(e.acc, 0.5 * (local_energy_slice(s, 1) + local_energy_slice(s, s.M))); nothing)
+estimate(e::MixedEnergy) = estimate(e.acc)
+sample_count(e::MixedEnergy) = length(e.acc)
+replica_error(e::MixedEnergy) = replica_error(e.acc)
+
+"""
+    PotentialEnergy(s)
+
+Diagonal potential energy estimator `V(R) = Σ_p V_ext(r_p) + Σ_{p<q} U(r_p - r_q) + N v_self`.
+On [`OpenTime`](@ref) (PIGS) systems it samples the middle time slice `cld(M, 2)` (at
+projection time `β / 2` from both ends for odd `M`, using the shifted slice for
+[`TakahashiImada`](@ref) and [`Chin`](@ref)). On [`PeriodicTime`](@ref) systems it averages
+over all `M` slices with the action's slice position weights. Requires a smooth pointwise
+pair potential (no exact pair propagator or hard core).
+"""
+struct PotentialEnergy{A <: BinningAccumulator}
+    acc::A
+end
+
+PotentialEnergy(s::System) = PotentialEnergy(SystemFacts(s))
+@noinline function PotentialEnergy(f::SystemFacts)
+    e = PotentialEnergy(BinningAccumulator())
+    check_observable(e, f)
+    return e
+end
+
+function check_observable(::PotentialEnergy, f::SystemFacts)
+    return check_pointwise_pair_potential(f, "PotentialEnergy")
+end
+
+function observe!(e::PotentialEnergy, s::System)
+    n = nparticles(s)
+    if is_open_time(s)
+        x = view(middle_observed_slice(s), :, 1:n)
+        push!(e.acc, slice_potential_energy(s.potential, s.interaction, x, s.cell, s.τ, s.λ))
+        return nothing
+    end
+    total = 0.0
+    for j in 1:s.M
+        x = view(observed_slice(s, j), :, 1:n)
+        total += slice_position_weight(s, j) * slice_potential_energy(s.potential, s.interaction, x, s.cell, s.τ, s.λ)
+    end
+    push!(e.acc, total / s.M)
+    return nothing
+end
+
+estimate(e::PotentialEnergy) = estimate(e.acc)
+sample_count(e::PotentialEnergy) = length(e.acc)
+replica_error(e::PotentialEnergy) = replica_error(e.acc)
+
+"""
+    projection_convergence(betas, observables; sigma = 2.0) -> (; converged, betas, means, errors, difference, error, pull, plateau)
+
+Check convergence in the PIGS projection time `β` across two or more runs at strictly
+increasing `betas` (typically at fixed time step `τ`). Evaluates [`estimate`](@ref) on each
+entry of `observables` and tests whether the two largest projection times both have finite
+means, positive finite errors, a binning `plateau`, and agree within `sigma` combined standard
+errors:
+
+    |μ(β_n) - μ(β_{n - 1})| <= sigma * sqrt(σ(β_n)^2 + σ(β_{n - 1})^2).
+
+Returns a named tuple with the boolean `converged`, the validated `betas`, `means` and
+`errors` vectors, the last-step `difference`, its combined standard `error`, its `pull`
+(`difference / error`), and whether every observable reached its binning `plateau`.
+Throws an `ArgumentError` unless `betas` is strictly increasing, positive, finite, and of
+the same length `>= 2` as `observables`, and `sigma` is positive and finite.
+"""
+function projection_convergence(betas::AbstractVector{<:Real}, observables; sigma::Real = 2.0)
+    n = length(betas)
+    n >= 2 || throw(ArgumentError("projection_convergence needs at least two projection times, got $n"))
+    length(observables) == n ||
+        throw(ArgumentError("betas (length $n) and observables (length $(length(observables))) must have the same length"))
+    z = Float64(sigma)
+    0.0 < z < Inf || throw(ArgumentError("sigma must be positive and finite, got $sigma"))
+    bs = Vector{Float64}(undef, n)
+    for i in 1:n
+        b = Float64(betas[i])
+        0.0 < b < Inf || throw(ArgumentError("projection times must be positive and finite, got $b"))
+        i > 1 && !(b > bs[i - 1]) && throw(ArgumentError("projection times must be strictly increasing, got $b after $(bs[i - 1])"))
+        bs[i] = b
+    end
+    means = Vector{Float64}(undef, n)
+    errors = Vector{Float64}(undef, n)
+    plateau = true
+    last_plateau = true
+    for i in 1:n
+        est = estimate(observables[i])
+        means[i] = Float64(est.mean)
+        errors[i] = Float64(est.error)
+        p = Bool(est.plateau)
+        plateau &= p
+        if i >= n - 1
+            last_plateau &= p
+        end
+    end
+    difference = means[n] - means[n - 1]
+    err = hypot(errors[n], errors[n - 1])
+    errors_valid = isfinite(means[n]) && isfinite(means[n - 1]) &&
+        0.0 < errors[n] < Inf && 0.0 < errors[n - 1] < Inf && isfinite(err) && err > 0.0
+    pull = errors_valid ? difference / err : (difference == 0.0 ? 0.0 : copysign(Inf, difference))
+    converged = last_plateau && errors_valid && abs(difference) <= z * err
+    return (; converged, betas = bs, means, errors, difference, error = err, pull, plateau)
 end

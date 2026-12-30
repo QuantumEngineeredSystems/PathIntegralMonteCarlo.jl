@@ -106,6 +106,7 @@ const MOVES = (
     (name = "MultiTryDisplace", make = () -> MultiTryDisplace(0.5; trials = 3)),
     (name = "EventChainDisplace", make = () -> EventChainDisplace(0.5)),
     (name = "Reshape", make = () -> Reshape(3)),
+    (name = "EndReshape", make = () -> EndReshape(3)),
     (name = "Permute", make = () -> Permute(3)),
     (name = "Wind", make = () -> Wind()),
     (name = "OpenClose", make = () -> OpenClose(3; sector_weight = 0.8)),
@@ -126,6 +127,8 @@ const OBSERVABLES = (
     (name = "VirialEnergy", make = (s, m, c) -> VirialEnergy(s)),
     (name = "CentroidVirialEnergy", make = (s, m, c) -> CentroidVirialEnergy(s)),
     (name = "ControlVariateEnergy", make = (s, m, c) -> ControlVariateEnergy(s)),
+    (name = "MixedEnergy", make = (s, m, c) -> MixedEnergy(s)),
+    (name = "PotentialEnergy", make = (s, m, c) -> PotentialEnergy(s)),
     (name = "Pressure", make = (s, m, c) -> Pressure(s)),
     (name = "SpecificHeat", make = (s, m, c) -> SpecificHeat(s)),
     (name = "Density", make = (s, m, c) -> Density(s; nbins = 8)),
@@ -248,6 +251,10 @@ const DECLARED_MOVES = (
         cell = ("*", "*", "*", "Canonical", ("AdvanceRecede", "Swap")), message = "no move acts in the current sector",
         why = physical("the worm moves act in the open sector, which a canonical chain never reaches"),
     ),
+    (
+        cell = ("*", "*", "*", "*", "EndReshape"), message = "requires an OpenTime system",
+        why = physical("EndReshape regrows open path ends, which only exist on OpenTime systems"),
+    ),
 )
 
 # The cells of an observable: (observable, interaction, potential, action, ensemble).
@@ -259,6 +266,7 @@ const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "Ewal
 const NOT_TRAP = !=("HarmonicTrap")
 const DECLARED_OBSERVABLES = (
     # the ensemble and the external potential decide first
+    (cell = ("MixedEnergy", "*", "*", "*", "*"), message = "requires an OpenTime system", why = physical("MixedEnergy evaluates the local energy of the trial wavefunction at open path ends")),
     (cell = (("Pressure", "SpecificHeat"), "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
     (cell = (("Compressibility", "CanonicalFreeEnergy", "CanonicalProjection (energy)", "CanonicalProjection (cycles)"), "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility, N-resolved free energies and canonical projection require particle-number fluctuations")),
     (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)", "FidelitySusceptibility (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
@@ -277,6 +285,8 @@ const DECLARED_OBSERVABLES = (
     (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "Canonical"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ((VIRIALS..., CENTROIDS..., "Pressure"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
     (cell = ("CanonicalProjection (centroid virial)", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("canonical projection conditions a grand-canonical sample on N")),
+    (cell = ("PotentialEnergy", (EXACT_PROPAGATORS..., SUMS...), "*", "*", "*"), message = "requires a pointwise pair potential", why = physical("exact pair propagators integrate out the bare pair potential over τ and do not expose a pointwise V_pair(r)")),
+    (cell = ("PotentialEnergy", "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "without a hard core", why = physical("a hard-core interaction has infinite bare potential inside the core radius")),
 )
 
 # An anisotropic interaction of the user's own, which declares its bead terms: the check of the bead terms
@@ -1021,6 +1031,7 @@ const GRAND_CANONICAL_ESTIMATORS = (
 const DECLARED_OBSERVABLE_EXECUTORS = (
     (cell = ("*", "RegionDensityMatrix (oscillator)"), skip = true, message = "", why = physical("the oscillator basis requires a three-dimensional worm system, whereas the worm system of OBSERVABLE_EXECUTOR_SYSTEMS is two-dimensional and the three-dimensional system has no OpenClose move; its executor path is the host-copy path shared with RegionDensityMatrix (shells)")),
     (cell = ("*", "TimeSeries"), message = "cannot be shared across Replicas", why = physical("a TimeSeries streams samples sequentially to one caller-supplied IO handle; measure each system or Tempering rung into its own TimeSeries")),
+    (cell = ("*", "MixedEnergy"), skip = true, message = "", why = physical("MixedEnergy requires an OpenTime system, whereas OBSERVABLE_EXECUTOR_SYSTEMS are PeriodicTime; its executor paths are covered by test/system/pigs.jl and test/quality/inference.jl")),
 )
 
 # An observable of the user's own, a method of the public `observe!` that pushes the sum of the squared coordinates of

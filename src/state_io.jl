@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(9)
+const STATE_VERSION = UInt32(10)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -23,6 +23,7 @@ const MOVE_SWAP = UInt8(6)
 const MOVE_MULTITRY_DISPLACE = UInt8(7)
 const MOVE_EVENT_CHAIN_DISPLACE = UInt8(8)
 const MOVE_WIND = UInt8(9)
+const MOVE_END_RESHAPE = UInt8(10)
 
 const ACC_BINNING = UInt8(1)
 const ACC_RATIO = UInt8(2)
@@ -206,6 +207,8 @@ function read_system!(io::IO, s::System)
     gap = Int(read_scalar(io, Int64))
     limit = Int(read_scalar(io, Int64))
     0 <= gap <= limit < M || throw(ArgumentError("invalid worm gap $gap and limit $limit for M = $M"))
+    is_open_time(s) && gap > 0 &&
+        throw(ArgumentError("OpenTime state cannot have an open worm (gap = $gap)"))
     if gap == 0
         head == 0 && slice == 0 && limit == 0 ||
             throw(ArgumentError("closed state records non-zero worm fields ($head, $slice, $limit)"))
@@ -220,6 +223,8 @@ function read_system!(io::IO, s::System)
     for p in 1:N
         q = Int(read_scalar(io, Int64))
         1 <= q <= N && !seen[q] || throw(ArgumentError("state permutation is not a bijection on 1:$N"))
+        is_open_time(s) && q != p &&
+            throw(ArgumentError("OpenTime state permutation must be the identity, got next[$p] = $q"))
         seen[q] = true
         next_buf[p] = q
     end
@@ -230,6 +235,10 @@ function read_system!(io::IO, s::System)
         x = r_buf[d, j, p]
         in_cell(x, s.cell, d) ||
             throw(ArgumentError("state bead coordinate $x lies outside the cell on axis $d"))
+    end
+    if is_open_time(s)
+        isfinite(endpoints_log_trial(s.time, r_buf, N, s.cell)) ||
+            throw(ArgumentError("OpenTime state has non-finite log_trial at path endpoints"))
     end
 
     hamiltonian_hash(s) == read_scalar(io, UInt64) ||
@@ -335,6 +344,23 @@ function read_move!(io::IO, m::Reshape)
     read_stats!(io, m.stats)
     slices = Int(read_scalar(io, Int64))
     slices >= 2 || throw(ArgumentError("invalid Reshape slices $slices"))
+    m.slices[] = slices
+    return nothing
+end
+
+function write_move(io::IO, m::EndReshape)
+    write_scalar(io, MOVE_END_RESHAPE)
+    write_stats(io, m.stats)
+    write_scalar(io, Int64(m.slices[]))
+    return nothing
+end
+
+function read_move!(io::IO, m::EndReshape)
+    tag = read_scalar(io, UInt8)
+    tag == MOVE_END_RESHAPE || throw(ArgumentError("expected EndReshape move (tag $MOVE_END_RESHAPE), got tag $tag"))
+    read_stats!(io, m.stats)
+    slices = Int(read_scalar(io, Int64))
+    slices >= 1 || throw(ArgumentError("invalid EndReshape slices $slices"))
     m.slices[] = slices
     return nothing
 end
