@@ -36,7 +36,7 @@
 # cores make the grid sums converge as h², and the results are extrapolated from n and 2n
 # radii (`richardson`).
 using PathIntegralMonteCarlo: Primitive, TakahashiImada, Chin, slice_weights, link_geometry, pair_action,
-    core_radius, is_exact_propagator, pair_gradient, interaction_terms
+    core_radius, is_exact_propagator, pair_gradient, interaction_terms, interaction_tail_energy, interaction_range
 using LinearAlgebra: Symmetric, eigvals, tr
 
 # (c, d) of the potential term of slice j: s_j = c V + d τ²λ|∇V|².
@@ -132,22 +132,51 @@ function angled_geometry(U, r, r′, θ, dim, buffers = LinkBuffers(dim))
     return link_geometry(U, a, a′, origin, origin, origin, REFERENCE_BOX)[1:3]
 end
 
-# Partial-wave kernels k_m(r, r′) of the relative chain on `n` radii a + ih, i = 1..n, of
-# (a, R], m = 0..lmax, without the slice terms. Three dimensions:
-# k_l = 2π r r′ h ∫ dx ρ₀ e^{u} P_l(x) with x = cos θ = 1 - s²/z, z = r r′/(2σ), and the free weight
+# Radial quadrature nodes and weights on (a, R]. When the interaction has a finite cutoff
+# `a < r_cut < R` with a non-negligible step discontinuity at `r_cut`, split (a, R] at `r_cut`
+# into two midpoint subgrids so no node sits on the jump and `refine = 1, 2` halves both step
+# sizes cleanly for O(h^2) Richardson extrapolation. Smooth propagators keep the uniform grid
+# `a + i*h`, which preserves O(h^4) trapezoidal accuracy at Dirichlet boundaries (e.g. hard cores).
+function radial_grid(U, action, τ, λ, dim, a, R, n, buffers; refine = 1)
+    r_cut = interaction_range(U)
+    split_cutoff = false
+    if a < r_cut < R && link_based(U, action)
+        r_in = r_cut - 1.0e-6 * (r_cut - a)
+        u_edge = link_action(U, action, angled_geometry(U, r_in, r_in, 0.0, dim, buffers)..., τ, λ)
+        split_cutoff = abs(u_edge) > 1.0e-3
+    end
+    if split_cutoff
+        n1_base = max(2, round(Int, n * (r_cut - a) / (R - a)))
+        n2_base = max(2, n - n1_base)
+        n1, n2 = n1_base * refine, n2_base * refine
+        h1, h2 = (r_cut - a) / n1, (R - r_cut) / n2
+        r = vcat([a + (i - 0.5) * h1 for i in 1:n1], [r_cut + (i - 0.5) * h2 for i in 1:n2])
+        w = vcat(fill(h1, n1), fill(h2, n2))
+        return r, w
+    end
+    m = n * refine
+    h = (R - a) / m
+    return [a + i * h for i in 1:m], fill(h, m)
+end
+
+# Partial-wave kernels k_m(r, r′) of the relative chain on (a, R], m = 0..lmax, without the
+# slice terms. Three dimensions:
+# k_l = 2π r r′ √(w_i w_j) ∫ dx ρ₀ e^{u} P_l(x) with x = cos θ = 1 - s²/z, z = r r′/(2σ), and the free weight
 # e^{-s²}, by Simpson's rule in s on `ny` intervals up to s = min(√(2z), √40). Two dimensions:
-# k_m = h √(r r′) ∫_{-π}^{π} dθ ρ₀ e^{u} cos(mθ) by Simpson's rule in θ on `ny` intervals
+# k_m = √(w_i w_j) √(r r′) ∫_{-π}^{π} dθ ρ₀ e^{u} cos(mθ) by Simpson's rule in θ on `ny` intervals
 # up to π or to where (r r′/σ) sin²(θ/2) = 40, doubled by the symmetry θ → -θ.
-function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
-    σ, h = 2λ * τ, (R - a) / n
-    r = [a + i * h for i in 1:n]
-    k = [zeros(n, n) for _ in 0:lmax]
-    P, acc = zeros(lmax + 1), zeros(lmax + 1)
+function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax; refine = 1)
+    σ = 2λ * τ
     linked = link_based(U, action)
     buffers = LinkBuffers(dim)
-    for j in 1:n, i in 1:j
+    r, wr = radial_grid(U, action, τ, λ, dim, a, R, n, buffers; refine)
+    nr = length(r)
+    k = [zeros(nr, nr) for _ in 0:lmax]
+    P, acc = zeros(lmax + 1), zeros(lmax + 1)
+    for j in 1:nr, i in 1:j
         fill!(acc, 0.0)
         z = r[i] * r[j] / (2σ)
+        wij = sqrt(wr[i] * wr[j])
         if dim == 3
             ds = sqrt(min(2z, 40.0)) / ny
             for q in 0:ny
@@ -162,7 +191,7 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
                 end
                 acc .+= (w * 2s * exp(u - s^2)) .* P
             end
-            c = h * 4π * σ * (4π * σ)^(-1.5) * exp(-(r[i] - r[j])^2 / (4σ)) * ds / 3
+            c = wij * 4π * σ * (4π * σ)^(-1.5) * exp(-(r[i] - r[j])^2 / (4σ)) * ds / 3
         else
             θmax = 2z > 40 ? 2asin(sqrt(20 / z)) : π
             dθ = θmax / ny
@@ -175,7 +204,7 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
                 end
                 acc .+= (w * exp(u - 2z * sin(θ / 2)^2)) .* P
             end
-            c = h * sqrt(r[i] * r[j]) * 2 * exp(-(r[i] - r[j])^2 / (4σ)) * dθ / 3 / (4π * σ)
+            c = wij * sqrt(r[i] * r[j]) * 2 * exp(-(r[i] - r[j])^2 / (4σ)) * dθ / 3 / (4π * σ)
         end
         for l in 0:lmax
             k[l + 1][i, j] = k[l + 1][j, i] = c * acc[l + 1]
@@ -185,8 +214,8 @@ function partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
 end
 
 # Σ_m deg_m Tr(Π_j D_j k_m) and its exchange, the same with (-1)^m.
-function relative_chain_waves(U, action, k, λ, τ, M, dim, a, R, n, ny, lmax)
-    r, kernels = partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax)
+function relative_chain_waves(U, action, k, λ, τ, M, dim, a, R, n, ny, lmax; refine = 1)
+    r, kernels = partial_wave_kernels(U, action, λ, τ, dim, a, R, n, ny, lmax; refine)
     closed, exchanged = 0.0, 0.0
     for (l, kl) in enumerate(kernels)
         m = l - 1
@@ -215,23 +244,24 @@ function pair_reference(prepare, action, β, M; dim, k = 1.0, λ = 0.5, n, X = 1
     τ, ϵ = β / M, 1.0e-4 * β / M
     prepared = Dict(t => prepare(t) for t in (τ - ϵ, τ + ϵ))
     a = dim == 1 ? 0.0 : core_radius(prepared[τ + ϵ])
-    function relative(t, m)
-        return dim == 1 ? relative_chain_1d(prepared[t], action, k, λ, t, M, m, X) :
-            relative_chain_waves(prepared[t], action, k, λ, t, M, dim, a, R, m, ny, lmax)
+    function relative(t, refine)
+        return dim == 1 ? relative_chain_1d(prepared[t], action, k, λ, t, M, refine == 1 ? n : 2n - 1, X) :
+            relative_chain_waves(prepared[t], action, k, λ, t, M, dim, a, R, n, ny, lmax; refine)
     end
-    function lnz(t, m)
+    function lnz(t, refine)
         c = trap_lnz(action, k, λ, t, M, dim)
-        chain = relative(t, m)
-        return (; one = c.one, closed = c.centre + log(chain.closed), both = c.centre + log(chain.closed + chain.exchanged), exchange = chain.exchanged / (chain.closed + chain.exchanged))
+        chain = relative(t, refine)
+        tail = M * t * interaction_tail_energy(prepared[t])
+        return (; one = c.one, closed = c.centre + log(chain.closed) - tail, both = c.centre + log(chain.closed + chain.exchanged) - tail, exchange = chain.exchanged / (chain.closed + chain.exchanged))
     end
     # ln Z and the exchange probability at τ are the means of their values at τ ± ϵ, to O(ϵ²)
-    function at(m)
-        lo, hi = lnz(τ - ϵ, m), lnz(τ + ϵ, m)
+    function at(refine)
+        lo, hi = lnz(τ - ϵ, refine), lnz(τ + ϵ, refine)
         e(f) = -(f(hi) - f(lo)) / (2ϵ * M)
         mean(f) = (f(hi) + f(lo)) / 2
         return (; lnz_closed = mean(x -> x.closed), lnz_both = mean(x -> x.both), energy_closed = e(x -> x.closed), energy_both = e(x -> x.both), exchange = mean(x -> x.exchange))
     end
-    coarse, fine = dim == 1 ? (at(n), at(2n - 1)) : (at(n), at(2n))
+    coarse, fine = at(1), at(2)
     rel = map(richardson, fine, coarse)
     Zd = exp(rel.lnz_closed)
     Z2 = exp(rel.lnz_both) / 2
@@ -251,8 +281,8 @@ trap of `HarmonicTrap(k)`, e^{-τ V/2} k_m e^{-τ V/2} with V = k r²/4, for the
 action and the pair action of the prepared interaction `U`, on `n` radii of (a, R] with `ny`
 angular nodes (`partial_wave_kernels`).
 """
-function relative_transfer(U, τ; dim, a, R, n, ny, m = 0, k = 1.0, λ = 0.5)
-    r, kernels = partial_wave_kernels(U, Primitive(), λ, τ, dim, a, R, n, ny, m)
+function relative_transfer(U, τ; dim, a, R, n, ny, m = 0, k = 1.0, λ = 0.5, refine = 1)
+    r, kernels = partial_wave_kernels(U, Primitive(), λ, τ, dim, a, R, n, ny, m; refine)
     d = exp.(-τ / 2 .* relative_slice_term.(Ref(U), Ref(Primitive()), k, λ, τ, 1, r .^ 2))
     return d .* kernels[m + 1] .* d'
 end
@@ -265,8 +295,8 @@ The four lowest s-wave levels -ln(eigenvalue)/τ of the relative transfer matrix
 dimensions, extrapolated in h² from `n` and `2n` radii.
 """
 function swave_transfer_levels(U, τ; dim, a, R, n, ny)
-    levels(m) = -log.(sort(eigvals(Symmetric(relative_transfer(U, τ; dim, a, R, n = m, ny))); rev = true)[1:4]) ./ τ
-    return richardson(levels(2n), levels(n))
+    levels(ref) = -log.(sort(eigvals(Symmetric(relative_transfer(U, τ; dim, a, R, n, ny, refine = ref))); rev = true)[1:4]) ./ τ
+    return richardson(levels(2), levels(1))
 end
 
 # Two particles on a ring of length `L` without an external potential: the pair separates into
@@ -343,7 +373,8 @@ function ring_chain(U, action, λ, τ, M, L, n)
     C_odd = 2 * sum(exp(-2π^2 * β * λ * (2m - 1)^2 / L^2) for m in 1:nmax_cm)
     nmax_1 = max(10, ceil(Int, sqrt(40 * L^2 / (4π^2 * β * λ))))
     Z1 = 1.0 + 2 * sum(exp(-4π^2 * β * λ * m^2 / L^2) for m in 1:nmax_1)
-    return (; closed = C_even * tr_e + C_odd * tr_o, exchanged = C_even * ex_e + C_odd * ex_o, one = log(Z1))
+    tail_factor = exp(-β * interaction_tail_energy(U))
+    return (; closed = tail_factor * (C_even * tr_e + C_odd * tr_o), exchanged = tail_factor * (C_even * ex_e + C_odd * ex_o), one = log(Z1))
 end
 
 """

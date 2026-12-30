@@ -430,7 +430,8 @@ end
         if PathIntegralMonteCarlo.observes(o, PathIntegralMonteCarlo.sector(s))
             N = PathIntegralMonteCarlo.nparticles(s)
             @inbounds kin = cb.cv_kin[c] # bounds: c ∈ 1:R
-            push!(o.acc, N == 0 ? 0.0 : kin + N * PathIntegralMonteCarlo.interaction_self_energy(s.interaction) + pot / M)
+            tail = 0.5 * Float64(N) * Float64(N - 1) * PathIntegralMonteCarlo.interaction_tail_energy(s.interaction)
+            push!(o.acc, N == 0 ? 0.0 : kin + N * PathIntegralMonteCarlo.interaction_self_energy(s.interaction) + tail + pot / M)
         end
     end
 end

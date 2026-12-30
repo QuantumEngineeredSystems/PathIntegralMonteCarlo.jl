@@ -549,16 +549,23 @@ struct RungStruct{F, P <: Tuple}
     parts::P
 end
 
-@inline rung_parts(::Tuple{}, ::Int) = ()
-@inline rung_parts(t::Tuple, k::Int) = (rung_at(first(t), k), rung_parts(Base.tail(t), k)...)
+# `build` of the entries of rung `k`. The call is written out for the length of `parts`, since a
+# splatted call of more than 32 arguments is not resolved at compile time.
+@generated function rung_build(build::F, parts::Tuple, k::Int) where {F}
+    entries = [:(rung_at(parts[$i], k)) for i in 1:fieldcount(parts)]
+    return quote
+        $(Expr(:meta, :inline))
+        build($(entries...))
+    end
+end
 
 @inline rung_at(x, ::Int) = x
 @inline function rung_at(rv::RungValues, k::Int)
     @inbounds return rv.values[k] # bounds: k = mod1(c, K) ∈ 1:K == length(rv.values)
 end
 @inline rung_at(ra::RungArray, k::Int) = chain_view(ChainLast(), ra.data, ra.shared ? 1 : k)
-@inline rung_at(rt::RungTuple, k::Int) = rung_parts(rt.parts, k)
-@inline rung_at(rs::RungStruct, k::Int) = rs.build(rung_parts(rs.parts, k)...)
+@inline rung_at(rt::RungTuple, k::Int) = rung_build(tuple, rt.parts, k)
+@inline rung_at(rs::RungStruct, k::Int) = rung_build(rs.build, rs.parts, k)
 
 @inline chain_entry(x, ::Int) = x
 @inline function chain_entry(x::AbstractVector{Float64}, c::Int)
@@ -621,12 +628,34 @@ reconstruct_optical_lattice(depth, kx, ky, nbeams, paired, source) = OpticalLatt
 reconstruct_standing_waves(amplitudes, wavevectors, source) = StandingWaves(amplitudes, wavevectors, source)
 reconstruct_contact_propagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source) =
     ContactPropagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source)
-reconstruct_pair_potential_propagator(dim, grid, rmax, action, derivative, second_derivative, virial_jump, source) =
-    PairPotentialPropagator(dim, grid, rmax, action, derivative, second_derivative, virial_jump, source)
+reconstruct_pair_potential_propagator(
+    dim, grid, rmax, action, derivative, second_derivative,
+    taus, level_action, level_derivative, level_second_derivative,
+    tail_energy, tail_virial, tail_L, virial_jump, source,
+) = PairPotentialPropagator(
+    dim, grid, rmax, action, derivative, second_derivative,
+    taus, level_action, level_derivative, level_second_derivative,
+    tail_energy, tail_virial, tail_L, virial_jump, source,
+)
+reconstruct_anisotropic_pair_propagator(
+    dim, λ, core, rmax, rmax2, core2, taper,
+    x1_min, inv_dx1, n1, x2_min, inv_dx2, n2,
+    nx, ny, nz, taus, default_level, τ, σ,
+    u0, du0, d2u0, u2a, du2a, d2u2a, u2b, du2b, d2u2b, has_offdiag,
+    tail_energy, tail_virial, tail_L, virial_jump,
+    bound_u0, bound_u2a, bound_u2b, source,
+) = AnisotropicPairPropagator(
+    dim, λ, core, rmax, rmax2, core2, taper,
+    x1_min, inv_dx1, n1, x2_min, inv_dx2, n2,
+    nx, ny, nz, taus, default_level, τ, σ,
+    u0, du0, d2u0, u2a, du2a, d2u2a, u2b, du2b, d2u2b, has_offdiag,
+    tail_energy, tail_virial, tail_L, virial_jump,
+    bound_u0, bound_u2a, bound_u2b, source,
+)
 reconstruct_tabulated_pair_potential(r, a, b, c, d, rmin, rmax, inv_dr, core, source) =
     TabulatedPairPotential(r, a, b, c, d, rmin, rmax, inv_dr, core, source)
-reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax) =
-    PrimitivePairInteraction(V, rmax, cutoff, v_rmax, dv_rmax)
+reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_L, tail_dim) =
+    PrimitivePairInteraction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_L, tail_dim)
 reconstruct_ewald_coulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source) =
     EwaldCoulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source)
 reconstruct_ewald_dipolar(D, nx, ny, nz, rcore, rcore2, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, source) =
@@ -641,6 +670,7 @@ pack_rungs(xs::Vector{T}) where {T <: OpticalLattice} = pack_fields_or_values(re
 pack_rungs(xs::Vector{T}) where {T <: StandingWaves} = pack_fields_or_values(reconstruct_standing_waves, xs)
 pack_rungs(xs::Vector{T}) where {T <: ContactPropagator} = pack_fields_or_values(reconstruct_contact_propagator, xs)
 pack_rungs(xs::Vector{T}) where {T <: PairPotentialPropagator} = pack_fields_or_values(reconstruct_pair_potential_propagator, xs)
+pack_rungs(xs::Vector{T}) where {T <: AnisotropicPairPropagator} = pack_fields_or_values(reconstruct_anisotropic_pair_propagator, xs)
 pack_rungs(xs::Vector{T}) where {T <: TabulatedPairPotential} = pack_fields_or_values(reconstruct_tabulated_pair_potential, xs)
 pack_rungs(xs::Vector{T}) where {T <: PrimitivePairInteraction} = pack_fields_or_values(reconstruct_primitive_pair_interaction, xs)
 pack_rungs(xs::Vector{T}) where {T <: EwaldCoulomb} = pack_fields_or_values(reconstruct_ewald_coulomb, xs)

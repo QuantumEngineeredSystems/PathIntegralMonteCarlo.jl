@@ -86,9 +86,15 @@ const INTERACTIONS = (
         trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 36, ny = 24, lmax = 10, R = 12.0)), ring = (; L = 15.0, λ = 6.0596, n = 200),
     ),
     (
+        name = "PairPotentialInteraction (Aziz, tail)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 16, nangle = 8, nsquare = 2, cutoff = CutoffMode.TailCorrected),
+        trap = (; dim = 3, k = 0.5, λ = 6.0596, ref = (; n = 36, ny = 24, lmax = 10, R = 12.0)), ring = (; L = 15.0, λ = 6.0596, n = 200),
+    ),
+    (
         name = "PairPotentialInteraction (HardCore)", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 60, nangle = 24),
         trap = (; dim = 3, k = 1.0, λ = 0.5, ref = (; n = 60, ny = 40, lmax = 10)), ring = (; L = 6.0, λ = 0.5, n = 192),
     ),
+    (name = "AnisotropicPairInteraction (2D)", U = AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic2D(); rmax = 2.5, ngrid = 9, cutoff = CutoffMode.ShiftedForce), trap = (; dim = 2, k = 1.0, λ = 0.5), ring = nothing),
+    (name = "AnisotropicPairInteraction (3D)", U = AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic3D(); rmax = 2.5, ngrid = 8, nangle = 4, cutoff = CutoffMode.ShiftedForce), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldCoulombInteraction", U = EwaldCoulombInteraction(1.0; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldDipolarInteraction", U = EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
     (name = "EwaldDipolarInteraction (rcore 0)", U = EwaldDipolarInteraction(0.5; tol = 1.0e-4), trap = (; dim = 3, k = 1.0, λ = 0.5), ring = nothing),
@@ -187,6 +193,11 @@ const EXCLUSIONS = (
         interaction = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
         reason = "the periodic Ewald sum depends on the displacement vector in the cubic box, so the relative coordinate has no partial-wave reduction and two particles are a point of a six-dimensional torus, beyond a dense transfer matrix; no exact finite-M value is available",
         holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, 3, β / M, 0.5, 6.0)) && !PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, 3, β / M, 0.5, 6.0)),
+    ),
+    (
+        interaction = ("AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)"), action = ("Primitive", "TakahashiImada", "Chin"), move = "*",
+        reason = "an anisotropic pair propagator depends on the relative displacement vector, so two particles in a trap have no isotropic partial-wave reduction for a dense transfer matrix; exact finite-M stationarity is checked against the Mehler kernel in test/system/anisotropic_pair_propagator.jl",
+        holds = (spec, aname, action, ensemble, move) -> is_anisotropic(prepared(spec, spec.trap.dim, β / M, spec.trap.λ, BOX)) && PathIntegralMonteCarlo.is_exact_propagator(prepared(spec, spec.trap.dim, β / M, spec.trap.λ, BOX)),
     ),
 )
 

@@ -544,8 +544,8 @@ end
 """
     CutoffMode
 
-Truncation mode at `rmax` for [`PrimitivePairInteraction`](@ref) and
-[`PairPotentialInteraction`](@ref):
+Truncation mode at `rmax` for [`PrimitivePairInteraction`](@ref),
+[`PairPotentialInteraction`](@ref), and [`AnisotropicPairInteraction`](@ref):
 
 - `CutoffMode.Hard`: hard truncation, V(r) for r ≤ rmax and 0 beyond. Because a nonzero step
   at `rmax` carries a Dirac-delta force impulse, virial estimators and [`TakahashiImada`](@ref)
@@ -556,14 +556,97 @@ Truncation mode at `rmax` for [`PrimitivePairInteraction`](@ref) and
   V_sf(r) = V(r) - V(rmax) - (r - rmax) V′(rmax) for r < rmax and 0 beyond. Both V_sf and
   its radial derivative V′_sf(r) = V′(r) - V′(rmax) vanish continuously at `rmax`, enabling
   unbiased [`VirialEnergy`](@ref), [`CentroidVirialEnergy`](@ref) and
-  [`TakahashiImada`](@ref). For [`PairPotentialInteraction`](@ref), the tabulated pair action
-  and its τ-derivative are also smoothly tapered to zero at `rmax` so that the exact pair
-  propagator vanishes continuously across `rmax` with zero boundary impulse.
+  [`TakahashiImada`](@ref). For [`PairPotentialInteraction`](@ref) and
+  [`AnisotropicPairInteraction`](@ref), the tabulated pair action and its τ-derivatives are
+  smoothly tapered to zero at `rmax` so that the exact pair propagator vanishes continuously
+  across `rmax` with zero boundary impulse.
+- `CutoffMode.TailCorrected`: unshifted potential V(r) for r ≤ rmax together with the exact
+  homogeneous long-range tail correction beyond `rmax` in a periodic box of volume V:
+  energy tail `ΔU_tail = (N (N - 1) / (2 V)) ∫_{r > rmax} V(r) d^d r` (entering the action
+  as `-τ ΔU_tail` per slice) and pressure tail
+  `ΔP_tail = -(N (N - 1) / (2 d V²)) ∫_{r > rmax} (r · ∇V(r)) d^d r`. Requires a periodic
+  box of finite volume (`Open` axes are refused with `ArgumentError`) and a potential whose
+  tail integral converges (`r^d V(r) → 0` as `r → ∞`).
 """
-@enumx CutoffMode Hard ShiftedForce
+@enumx CutoffMode Hard ShiftedForce TailCorrected
+
+# Validate, include 1.0, deduplicate (within 1e-12 relative) and sort multi-τ multipliers.
+function normalize_tau_factors(factors)
+    vals = Float64[1.0]
+    for f in factors
+        ff = Float64(f)
+        0.0 < ff < Inf || throw(ArgumentError("tau_factors entries must be positive and finite, got $f"))
+        if !any(v -> isapprox(v, ff; rtol = 1.0e-12), vals)
+            push!(vals, ff)
+        end
+    end
+    sort!(vals)
+    return vals
+end
+
+# Unit-sphere surface area S_{d-1} in d = 1, 2, 3 dimensions.
+@inline sphere_area(dim::Int) = dim == 1 ? 2.0 : dim == 2 ? 2π : 4π
+
+# Homogeneous tail integrals beyond `rmax` for an isotropic pair potential `V` in `dim` ∈ 1:3:
+#   I_U = S_{d-1} ∫_{rmax}^∞ V(r) r^{d-1} dr,
+#   I_W = S_{d-1} ∫_{rmax}^∞ r V′(r) r^{d-1} dr.
+# Uses the smooth substitution t = rmax / r ∈ (0, 1] with adaptive Gauss-Kronrod quadrature.
+# Throws `ArgumentError` if the tail does not converge (r^d V(r) does not vanish as r → ∞).
+function isotropic_tail_integrals(V::AbstractPairPotential, rmax::Float64, dim::Int)
+    1 <= dim <= 3 || throw(ArgumentError("tail correction needs dim = 1, 2 or 3, got $dim"))
+    0.0 < rmax < Inf || throw(ArgumentError("rmax must be positive and finite, got $rmax"))
+    # Guard against non-integrable tails (such as 1/r^p with p <= dim): r^d V(r) must decay.
+    v_edge = pair_potential(V, rmax)
+    isfinite(v_edge) || throw(ArgumentError("pair potential must be finite at rmax = $rmax for tail correction, got $v_edge"))
+    r_far = 1.0e4 * rmax
+    v_far = pair_potential(V, r_far)
+    isfinite(v_far) || throw(ArgumentError("pair potential must be finite at large r for tail correction, got V($r_far) = $v_far"))
+    r_far2 = 10.0 * r_far
+    v_far2 = pair_potential(V, r_far2)
+    isfinite(v_far2) || throw(ArgumentError("pair potential must be finite at large r for tail correction, got V($r_far2) = $v_far2"))
+    f_far = abs(v_far) * r_far^dim
+    f_far2 = abs(v_far2) * r_far2^dim
+    scale_check = max(abs(v_edge) * rmax^dim, 1.0)
+    (f_far <= 1.0e-3 * scale_check && (f_far <= 1.0e-30 || f_far2 <= 0.5 * f_far)) ||
+        throw(ArgumentError("tail integral ∫_{r > $rmax} V(r) d^$(dim)r does not converge: r^$dim |V(r)| does not vanish at large r"))
+    S = sphere_area(dim)
+    rmax_d = rmax^dim
+    I_U_raw, _ = quadgk(t -> t == 0.0 ? 0.0 : pair_potential(V, rmax / t) / t^(dim + 1), 0.0, 1.0; rtol = 1.0e-12, atol = 1.0e-14)
+    isfinite(I_U_raw) || throw(ArgumentError("energy tail integral did not converge to a finite value"))
+    I_U = S * rmax_d * I_U_raw
+    if has_gradient(V)
+        I_W_raw, _ = quadgk(t -> t == 0.0 ? 0.0 : (rmax / t) * pair_potential_derivative(V, rmax / t) / t^(dim + 1), 0.0, 1.0; rtol = 1.0e-12, atol = 1.0e-14)
+        isfinite(I_W_raw) || throw(ArgumentError("virial tail integral did not converge to a finite value"))
+        I_W = S * rmax_d * I_W_raw
+    else
+        # Exact integration by parts: ∫_{r > rmax} r V′(r) d^d r = -d I_U - S_{d-1} rmax^d V(rmax).
+        I_W = -dim * I_U - S * rmax_d * v_edge
+    end
+    return I_U, I_W
+end
+
+function isotropic_tail_integrals(V::TabulatedPairPotential, rmax::Float64, dim::Int)
+    1 <= dim <= 3 || throw(ArgumentError("tail correction needs dim = 1, 2 or 3, got $dim"))
+    0.0 < rmax < Inf || throw(ArgumentError("rmax must be positive and finite, got $rmax"))
+    rmax >= V.rmax && return 0.0, 0.0
+    S = sphere_area(dim)
+    I_U_raw, _ = quadgk(r -> pair_potential(V, r) * r^(dim - 1), rmax, V.rmax; rtol = 1.0e-12, atol = 1.0e-14)
+    I_W_raw, _ = quadgk(r -> r * pair_potential_derivative(V, r) * r^(dim - 1), rmax, V.rmax; rtol = 1.0e-12, atol = 1.0e-14)
+    # Include the distributional step at the table's outer cutoff r = V.rmax so I_W matches
+    # the exact divergence-theorem identity -d I_U - S rmax^d V(rmax) even when V(V.rmax) != 0.
+    v_outer = pair_potential(V, V.rmax)
+    return S * I_U_raw, S * (I_W_raw - V.rmax^dim * v_outer)
+end
+
+# Whether `U` carries an active CutoffMode.TailCorrected tail correction (used by Pressure to
+# accept unshifted cutoffs whose boundary impulse is carried by ΔP_tail).
+has_tail_correction(::AbstractInteraction) = false
+has_tail_correction(S::ScaledInteraction) = has_tail_correction(S.interaction)
+has_tail_gradient(::AbstractInteraction) = false
+has_tail_gradient(S::ScaledInteraction) = has_tail_gradient(S.interaction)
 
 """
-    PairPotentialInteraction(V; rmax, ngrid = 100, nangle = 32, nsquare = 10, cutoff = CutoffMode.Hard)
+    PairPotentialInteraction(V; rmax, ngrid = 100, nangle = 32, nsquare = 10, cutoff = CutoffMode.Hard, tau_factors = Float64[])
 
 Pair interaction by the isotropic pair potential `V` ([`AbstractPairPotential`](@ref)), in
 the pair-product approximation with the pair propagator of V computed by matrix squaring
@@ -583,14 +666,13 @@ the two ends of the link, and interpolates them by cubic Lagrange polynomials. T
 step (rmax - a)/(ngrid - 1) also sets the quadrature of the last squarings, so it must
 resolve the scale on which V varies.
 
-The table is the pair action of V cut off at `rmax` (V = 0 beyond it), and `rmax`, which
-[`System`](@ref) requires below L/2, is the range of the interaction: a link with an end
-beyond it is free, except that in one dimension a link across a hard core has zero weight
-at any length, so pairs are not pruned there. That differs from the pair action of the cut V by the paths of such a
-link that reach inside `rmax`, by at most about τ|V(rmax)|, so `rmax` must lie where V is
-negligible; tail corrections are not applied. Links with an end inside a hard core have
-zero weight. A link whose weight ρ/ρ₀ is below e⁻²⁵ (a deep overlap of a soft core) reads
-u = -25 and ∂u/∂τ = 0.
+With `cutoff = CutoffMode.TailCorrected`, the homogeneous analytical tail correction beyond
+`rmax` is computed at preparation for the simulation cell volume V (`ΔU_tail` and `ΔP_tail`;
+requires a periodic cell of finite volume). With non-empty `tau_factors` (for instance
+`[1.0, 2.0, 4.0]` for multilevel coarse steps or `[2/3, 1.0, 4/3]` for Chin substeps), the
+prepared [`PairPotentialPropagator`](@ref PathIntegralMonteCarlo.PairPotentialPropagator) stores all
+requested `f * τ` levels in one concrete struct, reusing dyadic squaring chains without
+re-squaring; query any level with [`pair_action_at_tau`](@ref PathIntegralMonteCarlo.pair_action_at_tau).
 
 It prepares into an exact propagator ([`is_exact_propagator`](@ref PathIntegralMonteCarlo.is_exact_propagator)),
 so a [`System`](@ref) requires a box of side L ≥ 8√σ with σ = 2λτ, and in one dimension with a
@@ -605,11 +687,12 @@ struct PairPotentialInteraction{P <: AbstractPairPotential} <: AbstractInteracti
     cutoff::CutoffMode.T
     v_rmax::Float64
     dv_rmax::Float64
+    tau_factors::Vector{Float64}
 end
 
 function PairPotentialInteraction(
         V::AbstractPairPotential; rmax::Real, ngrid::Integer = 100, nangle::Integer = 32, nsquare::Integer = 10,
-        cutoff::CutoffMode.T = CutoffMode.Hard,
+        cutoff::CutoffMode.T = CutoffMode.Hard, tau_factors = Float64[],
     )
     a = core_radius(V)
     0 <= a < Inf || throw(ArgumentError("the core radius must be non-negative and finite, got $a"))
@@ -617,6 +700,7 @@ function PairPotentialInteraction(
     ngrid >= 6 || throw(ArgumentError("ngrid must be at least 6, got $ngrid"))
     nangle >= 4 || throw(ArgumentError("nangle must be at least 4, got $nangle"))
     0 <= nsquare <= MAX_NSQUARE || throw(ArgumentError("nsquare must lie in 0:$MAX_NSQUARE, got $nsquare"))
+    factors = normalize_tau_factors(tau_factors)
     rmax_f = Float64(rmax)
     v_rmax, dv_rmax = 0.0, 0.0
     if cutoff == CutoffMode.ShiftedForce
@@ -630,7 +714,7 @@ function PairPotentialInteraction(
             ArgumentError("the pair potential and its derivative must be finite at rmax = $rmax_f, got V = $v_rmax, V′ = $dv_rmax"),
         )
     end
-    return PairPotentialInteraction(V, rmax_f, Int(ngrid), Int(nangle), Int(nsquare), cutoff, v_rmax, dv_rmax)
+    return PairPotentialInteraction(V, rmax_f, Int(ngrid), Int(nangle), Int(nsquare), cutoff, v_rmax, dv_rmax, factors)
 end
 
 """
@@ -651,7 +735,10 @@ and 0 beyond, which is C¹ across `rmax` and enables [`VirialEnergy`](@ref),
 [`CentroidVirialEnergy`](@ref) and [`TakahashiImada`](@ref) when `V` implements
 [`pair_potential_derivative`](@ref PathIntegralMonteCarlo.pair_potential_derivative) (and
 [`pair_potential_second_derivative`](@ref PathIntegralMonteCarlo.pair_potential_second_derivative) for
-`TakahashiImada` virials). V(rmax) and V′(rmax) are precomputed at construction.
+`TakahashiImada` virials). V(rmax) and V′(rmax) are precomputed at construction. With
+`cutoff = CutoffMode.TailCorrected`, U(r) = V(r) for r ≤ rmax and 0 beyond, plus the exact
+homogeneous tail correction beyond `rmax` (`ΔU_tail` and `ΔP_tail`), computed during
+[`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction) for a finite periodic box.
 
 It declares bead terms ([`has_bead_terms`](@ref PathIntegralMonteCarlo.has_bead_terms)), so the moves evaluate
 U once per pair of beads rather than once for each of the two links that share it.
@@ -662,8 +749,15 @@ struct PrimitivePairInteraction{P <: AbstractPairPotential} <: AbstractInteracti
     cutoff::CutoffMode.T
     v_rmax::Float64
     dv_rmax::Float64
-    function PrimitivePairInteraction(V::P, rmax::Float64, cutoff::CutoffMode.T, v_rmax::Float64, dv_rmax::Float64) where {P <: AbstractPairPotential}
-        return new{P}(V, rmax, cutoff, v_rmax, dv_rmax)
+    tail_energy::Float64
+    tail_virial::Float64
+    tail_L::Float64
+    tail_dim::Int
+    function PrimitivePairInteraction(
+            V::P, rmax::Float64, cutoff::CutoffMode.T, v_rmax::Float64, dv_rmax::Float64,
+            tail_energy::Float64 = 0.0, tail_virial::Float64 = 0.0, tail_L::Float64 = 0.0, tail_dim::Int = 0,
+        ) where {P <: AbstractPairPotential}
+        return new{P}(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_L, tail_dim)
     end
     function PrimitivePairInteraction(V::P, rmax::Float64, cutoff::CutoffMode.T) where {P <: AbstractPairPotential}
         core_radius(V) == 0 ||
@@ -679,18 +773,48 @@ struct PrimitivePairInteraction{P <: AbstractPairPotential} <: AbstractInteracti
             isfinite(v_rmax) && isfinite(dv_rmax) || throw(
                 ArgumentError("the pair potential and its derivative must be finite at rmax = $rmax, got V = $v_rmax, V′ = $dv_rmax"),
             )
-            return new{P}(V, rmax, cutoff, v_rmax, dv_rmax)
+            return new{P}(V, rmax, cutoff, v_rmax, dv_rmax, 0.0, 0.0, 0.0, 0)
         end
-        return new{P}(V, rmax, cutoff, 0.0, 0.0)
+        return new{P}(V, rmax, cutoff, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
     end
 end
 
 PrimitivePairInteraction(V::P; rmax::Real, cutoff::CutoffMode.T = CutoffMode.Hard) where {P <: AbstractPairPotential} =
     PrimitivePairInteraction(V, Float64(rmax), cutoff)
 
+function prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64)
+    if U.cutoff == CutoffMode.TailCorrected
+        U.tail_L > 0.0 && U.tail_dim == dim && return U
+        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, L)"))
+    end
+    return U
+end
+
+# Validate periodic box side `L` for `CutoffMode.TailCorrected` interactions.
+function check_tail_box(rmax::Float64, L::Float64)
+    0.0 < L < Inf || throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell with finite box side L, got L = $L"))
+    2.0 * rmax < L || throw(ArgumentError("CutoffMode.TailCorrected requires rmax < L / 2, got rmax = $rmax and L = $L"))
+    return nothing
+end
+
+function prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
+    U.cutoff == CutoffMode.TailCorrected || return U
+    check_tail_box(U.rmax, L)
+    if U.tail_L > 0.0 && U.tail_dim == dim && isapprox(L, U.tail_L; rtol = 1.0e-12)
+        return U
+    end
+    I_U, I_W = isotropic_tail_integrals(U.potential, U.rmax, dim)
+    vol = L^dim
+    return PrimitivePairInteraction(U.potential, U.rmax, U.cutoff, U.v_rmax, U.dv_rmax, I_U / vol, I_W / vol, L, dim)
+end
+
 has_bead_terms(::PrimitivePairInteraction) = true
 has_strength_parameter(::PrimitivePairInteraction) = true
 pair_cutoff(U::PrimitivePairInteraction) = U.rmax
+has_tail_correction(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.TailCorrected
+has_tail_gradient(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.TailCorrected && has_gradient(U.potential)
+interaction_tail_energy(U::PrimitivePairInteraction) = U.tail_energy
+interaction_tail_virial(U::PrimitivePairInteraction) = U.tail_virial
 has_virial(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.ShiftedForce && has_gradient(U.potential)
 has_gradient(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.ShiftedForce && has_gradient(U.potential)
 has_hessian(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.ShiftedForce && has_hessian(U.potential)
@@ -698,7 +822,7 @@ repulsion_order(U::PrimitivePairInteraction) = repulsion_order(U.potential)
 attraction_order(U::PrimitivePairInteraction) = attraction_order(U.potential)
 
 @inline function bead_term(U::PrimitivePairInteraction, rr)
-    if U.cutoff == CutoffMode.Hard
+    if U.cutoff != CutoffMode.ShiftedForce
         return rr > U.rmax^2 ? 0.0 : pair_potential(U.potential, sqrt(rr))
     end
     rr >= U.rmax^2 && return 0.0
@@ -750,40 +874,67 @@ end
 """
     PairPotentialPropagator
 
-The pair action of a [`PairPotentialInteraction`](@ref) tabulated for one dimension, time
-step τ and kinetic scale λ, built by [`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction).
-Prepare it once to share the table between systems with the same dimension, τ and λ;
-preparing it again checks that they match.
+The pair action of a [`PairPotentialInteraction`](@ref) tabulated for one dimension, kinetic
+scale λ, and one or more time steps τ, built by
+[`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction). Prepare it once to
+share the table between systems with the same dimension, λ, and any tabulated τ; querying
+another tabulated τ via [`pair_action_at_tau`](@ref PathIntegralMonteCarlo.pair_action_at_tau)
+or preparing for another tabulated τ reuses the stored multi-τ table without re-squaring.
 """
-struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}} <: AbstractInteraction
+struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}, A4 <: AbstractArray{Float64, 4}, V <: AbstractVector{Float64}} <: AbstractInteraction
     dim::Int
     grid::PairTableGrid
     rmax::Float64    # last radius of the table
-    # v = u - ln W at (sin(θ/2), r, r′) on the grid, W the image factor of a hard core (1 without)
+    # v = u - ln W at (sin(θ/2), r, r′) on the grid for the primary τ, W the hard-core wall factor
     action::A
     # ∂v/∂τ on the same grid
     derivative::A
     # ∂²v/∂τ² on the same grid (for SpecificHeat)
     second_derivative::A
-    virial_jump::Float64 # `virial_boundary_jump` of the table, computed once with it
-    source::UInt64       # `parameter_hash` of the interaction, dim, τ and λ the table was computed from
+    # Multi-τ levels (sorted, includes grid.τ); when length(taus) == 1 the 4D arrays are empty (0,0,0,0).
+    taus::V
+    level_action::A4
+    level_derivative::A4
+    level_second_derivative::A4
+    tail_energy::Float64  # I_U / V (0.0 without CutoffMode.TailCorrected)
+    tail_virial::Float64  # I_W / V (0.0 without CutoffMode.TailCorrected)
+    tail_L::Float64       # box side L the tail was computed for (0.0 without tail correction)
+    virial_jump::Float64  # `virial_boundary_jump` of the table, computed once with it
+    source::UInt64        # `parameter_hash` of the interaction, dim, τ and λ the table was computed from
     function PairPotentialPropagator(
             dim::Int, grid::PairTableGrid, rmax::Float64, action::A, derivative::A, second_derivative::A,
+            taus::V, level_action::A4, level_derivative::A4, level_second_derivative::A4,
+            tail_energy::Float64, tail_virial::Float64, tail_L::Float64,
             virial_jump::Float64, source::UInt64,
-        ) where {A <: AbstractArray{Float64, 3}}
-        return new{A}(dim, grid, rmax, action, derivative, second_derivative, virial_jump, source)
+        ) where {A <: AbstractArray{Float64, 3}, A4 <: AbstractArray{Float64, 4}, V <: AbstractVector{Float64}}
+        return new{A, A4, V}(
+            dim, grid, rmax, action, derivative, second_derivative,
+            taus, level_action, level_derivative, level_second_derivative,
+            tail_energy, tail_virial, tail_L, virial_jump, source,
+        )
     end
     function PairPotentialPropagator(
             source::UInt64, dim::Int, τ::Float64, λ::Float64, a::Float64, Δr::Float64, rmax::Float64,
             action::Array{Float64, 3}, derivative::Array{Float64, 3},
-            second_derivative::Array{Float64, 3} = zeros(size(action)),
+            second_derivative::Array{Float64, 3} = zeros(size(action));
+            taus::Vector{Float64} = Float64[τ],
+            level_action::Array{Float64, 4} = Array{Float64, 4}(undef, 0, 0, 0, 0),
+            level_derivative::Array{Float64, 4} = Array{Float64, 4}(undef, 0, 0, 0, 0),
+            level_second_derivative::Array{Float64, 4} = Array{Float64, 4}(undef, 0, 0, 0, 0),
+            tail_energy::Float64 = 0.0,
+            tail_virial::Float64 = 0.0,
+            tail_L::Float64 = 0.0,
         )
         n = size(action, 2)
         n >= 4 && size(action, 3) == n && size(derivative) == size(action) &&
             size(second_derivative) == size(action) && size(action, 1) >= (dim == 1 ? 2 : 4) ||
             throw(ArgumentError("the tables must be equal in size, square in the radii, with at least 4 radii and enough angles"))
         grid = PairTableGrid(τ, λ, a, Δr, rmax)
-        return new{Array{Float64, 3}}(dim, grid, rmax, action, derivative, second_derivative, pair_table_jump(grid, rmax, action), source)
+        return new{Array{Float64, 3}, Array{Float64, 4}, Vector{Float64}}(
+            dim, grid, rmax, action, derivative, second_derivative,
+            taus, level_action, level_derivative, level_second_derivative,
+            tail_energy, tail_virial, tail_L, pair_table_jump(grid, rmax, action), source,
+        )
     end
 end
 
@@ -793,6 +944,10 @@ has_strength_parameter(::PairPotentialPropagator) = true
 has_virial(::PairPotentialPropagator) = true
 has_pair_action_virial(::PairPotentialPropagator) = true
 has_pair_action_gradients(::PairPotentialPropagator) = true
+has_tail_correction(U::PairPotentialPropagator) = U.tail_L > 0.0
+@inline has_tau_table(::Type{<:PairPotentialPropagator}) = true
+interaction_tail_energy(U::PairPotentialPropagator) = U.tail_energy
+interaction_tail_virial(U::PairPotentialPropagator) = U.tail_virial
 # A one-dimensional hard core forbids crossing at any length, so pairs are not pruned there
 # (as for `HardRodInteraction`); the potential still ends at rmax, which `System` requires
 # below L/2.
@@ -801,6 +956,33 @@ potential_range(U::PairPotentialPropagator) = U.rmax
 core_radius(U::PairPotentialPropagator) = U.grid.a
 
 virial_boundary_jump(U::PairPotentialPropagator) = U.virial_jump
+
+propagator_taus(U::PairPotentialPropagator) = U.taus
+
+function tau_level(U::PairPotentialPropagator, τ::Real)
+    τf = Float64(τ)
+    0.0 < τf < Inf || throw(ArgumentError("τ must be positive and finite, got $τ"))
+    l = find_tau_level(U.taus, τf)
+    l > 0 && return l
+    throw(ArgumentError("PairPotentialPropagator has no tabulated level at τ = $τf (it holds $(length(U.taus)) from $(first(U.taus)) to $(last(U.taus)))"))
+end
+
+function switch_tau_level(U::PairPotentialPropagator, l::Int)
+    τl = U.taus[l]
+    if isapprox(τl, U.grid.τ; rtol = 1.0e-12)
+        return U
+    end
+    act = U.level_action[:, :, :, l]
+    der = U.level_derivative[:, :, :, l]
+    der2 = U.level_second_derivative[:, :, :, l]
+    g = U.grid
+    new_grid = PairTableGrid(τl, g.λ, g.a, g.Δr, U.rmax)
+    return PairPotentialPropagator(
+        U.dim, new_grid, U.rmax, act, der, der2,
+        U.taus, U.level_action, U.level_derivative, U.level_second_derivative,
+        U.tail_energy, U.tail_virial, U.tail_L, pair_table_jump(new_grid, U.rmax, act), U.source,
+    )
+end
 
 # The largest weighted jump of the pair table `action` on `g` at its last radius `rmax` (`virial_boundary_jump`).
 function pair_table_jump(g::PairTableGrid, rmax::Float64, action::AbstractArray{Float64, 3})
@@ -820,8 +1002,25 @@ end
 
 function prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, λ::Float64)
     dim == U.dim || throw(ArgumentError("PairPotentialPropagator was tabulated for dim = $(U.dim); the system has dim = $dim"))
+    isapprox(λ, U.grid.λ; rtol = 1.0e-12) || check_table_step("PairPotentialPropagator", U.grid, τ, λ)
+    if isapprox(τ, U.grid.τ; rtol = 1.0e-12)
+        return U
+    end
+    if length(U.taus) > 1
+        l = find_tau_level(U.taus, τ)
+        l > 0 && return switch_tau_level(U, l)
+    end
     check_table_step("PairPotentialPropagator", U.grid, τ, λ)
     return U
+end
+
+function prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, λ::Float64, L::Float64)
+    Up = prepare_interaction(U, dim, τ, λ)
+    if Up.tail_L > 0.0
+        isapprox(L, Up.tail_L; rtol = 1.0e-12) ||
+            throw(ArgumentError("PairPotentialPropagator tail correction was prepared for L = $(Up.tail_L); the system has L = $L"))
+    end
+    return Up
 end
 
 # Smooth C² quintic taper over the outer 15% of [a, rmax] so that u and ∂u/∂τ vanish
@@ -829,7 +1028,7 @@ end
 # Because the window w(r) w(r′) is independent of τ, ∂τ[w(r) w(r′) v] = w(r) w(r′) ∂τ v exactly.
 const PAIR_TAPER_FRAC = 0.85
 
-function taper_pair_action!(action::Array{Float64, 3}, derivative::Array{Float64, 3}, second_derivative::Array{Float64, 3}, a::Float64, Δr::Float64, rmax::Float64)
+function taper_pair_action!(action::AbstractArray{Float64, 3}, derivative::AbstractArray{Float64, 3}, second_derivative::AbstractArray{Float64, 3}, a::Float64, Δr::Float64, rmax::Float64)
     n = size(action, 2)
     nangle = size(action, 1)
     r0 = a + PAIR_TAPER_FRAC * (rmax - a)
@@ -857,15 +1056,58 @@ function taper_pair_action!(action::Array{Float64, 3}, derivative::Array{Float64
 end
 
 function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64)
+    if U.cutoff == CutoffMode.TailCorrected
+        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, L)"))
+    end
+    return prepare_pair_propagator(U, dim, τ, λ, 0.0)
+end
+
+function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
+    U.cutoff == CutoffMode.TailCorrected && check_tail_box(U.rmax, L)
+    return prepare_pair_propagator(U, dim, τ, λ, U.cutoff == CutoffMode.TailCorrected ? L : 0.0)
+end
+
+function prepare_pair_propagator(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, tail_L::Float64)
     1 <= dim <= 3 || throw(ArgumentError("PairPotentialInteraction needs dim = 1, 2 or 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
-    action, derivative, second_derivative = squared_pair_action(U, dim, 2λ * τ, λ)
     a = core_radius(U.potential)
     Δr = (U.rmax - a) / (U.ngrid - 1)
-    if U.cutoff == CutoffMode.ShiftedForce
-        taper_pair_action!(action, derivative, second_derivative, a, Δr, U.rmax)
+    tail_energy, tail_virial = 0.0, 0.0
+    if U.cutoff == CutoffMode.TailCorrected
+        I_U, I_W = isotropic_tail_integrals(U.potential, U.rmax, dim)
+        vol = tail_L^dim
+        tail_energy = I_U / vol
+        tail_virial = I_W / vol
     end
-    return PairPotentialPropagator(parameter_hash((U, dim, τ, λ), UInt64(0)), dim, τ, λ, a, Δr, U.rmax, action, derivative, second_derivative)
+    src = tail_L > 0.0 ? parameter_hash((U, dim, τ, λ, tail_L), UInt64(0)) : parameter_hash((U, dim, τ, λ), UInt64(0))
+    if length(U.tau_factors) == 1
+        action, derivative, second_derivative = squared_pair_action(U, dim, 2λ * τ, λ)
+        if U.cutoff == CutoffMode.ShiftedForce
+            taper_pair_action!(action, derivative, second_derivative, a, Δr, U.rmax)
+        end
+        return PairPotentialPropagator(
+            src, dim, τ, λ, a, Δr, U.rmax, action, derivative, second_derivative;
+            taus = Float64[τ], tail_energy, tail_virial, tail_L,
+        )
+    end
+    taus = [f * τ for f in U.tau_factors]
+    lv_action, lv_deriv, lv_deriv2 = squared_pair_action_levels(U, dim, taus, λ)
+    if U.cutoff == CutoffMode.ShiftedForce
+        for l in eachindex(taus)
+            taper_pair_action!(
+                view(lv_action, :, :, :, l), view(lv_deriv, :, :, :, l), view(lv_deriv2, :, :, :, l),
+                a, Δr, U.rmax,
+            )
+        end
+    end
+    primary = find_tau_level(taus, τ)
+    primary > 0 || throw(ArgumentError("primary τ missing from tau_factors"))
+    return PairPotentialPropagator(
+        src, dim, τ, λ, a, Δr, U.rmax,
+        lv_action[:, :, :, primary], lv_deriv[:, :, :, primary], lv_deriv2[:, :, :, primary];
+        taus, level_action = lv_action, level_derivative = lv_deriv, level_second_derivative = lv_deriv2,
+        tail_energy, tail_virial, tail_L,
+    )
 end
 
 # ---------------------------------------------------------------------------------------
@@ -1142,18 +1384,8 @@ function square_channel(
         stages::Vector{SquaringStage}, B::Vector{Float64}, dB::Vector{Float64}, d2B::Vector{Float64},
         weights::Vector{Vector{Float64}}, dim::Int, n::Int, a::Float64,
     )
-    first_stage = stages[1]
-    R = zeros(2first_stage.W + 1, first_stage.n)
-    D = similar(R)
-    D2 = similar(R)
-    start_channel!(R, D, D2, first_stage, B, dB, d2B, dim, n, a)
-    for k in 1:(length(stages) - 1)
-        new = stages[k + 1]
-        Rn, Dn, D2n = zeros(2new.W + 1, new.n), zeros(2new.W + 1, new.n), zeros(2new.W + 1, new.n)
-        squaring_step!(Rn, Dn, D2n, new, R, D, D2, stages[k], weights[k])
-        R, D, D2 = Rn, Dn, D2n
-    end
-    return R, D, D2
+    Rs, Ds, D2s = square_channel_snapshots(stages, B, dB, d2B, weights, dim, n, a, Int[length(stages)])
+    return Rs[1], Ds[1], D2s[1]
 end
 
 # The ratio entry v = ln(F/W), ∂v/∂τ and ∂²v/∂τ² from F = ρ/ρ₀, L F = σ ∂F/∂σ, L² F = (σ ∂/∂σ)² F
@@ -1184,17 +1416,7 @@ function squared_pair_action(U::PairPotentialInteraction, dim::Int, σ::Float64,
         v, dv, d2v = partial_wave_action(stages, B, dB, d2B, weights, rs, U.nangle, dim, a, σ, λ, U.rmax)
     end
     line && return v, dv, d2v
-    for j in [2:ngrid; 1], k in axes(v, 1)
-        if ACTION_FLOOR in view(v, k, 2:5, j)
-            v[k, 1, j] = v[k, j, 1] = ACTION_FLOOR
-            dv[k, 1, j] = dv[k, j, 1] = 0.0
-            d2v[k, 1, j] = d2v[k, j, 1] = 0.0
-        else
-            for T in (v, dv, d2v)
-                T[k, 1, j] = T[k, j, 1] = 4T[k, 2, j] - 6T[k, 3, j] + 4T[k, 4, j] - T[k, 5, j]
-            end
-        end
-    end
+    extrapolate_origin!(v, dv, d2v, ngrid)
     return v, dv, d2v
 end
 
@@ -1205,80 +1427,28 @@ function line_action(
         stages::Vector{SquaringStage}, B::Vector{Float64}, dB::Vector{Float64}, d2B::Vector{Float64},
         weights::Vector{Vector{Float64}}, rs::Vector{Float64}, a::Float64, σ::Float64, λ::Float64,
     )
-    ngrid = length(rs)
     R, D, D2 = square_channel(stages, B, dB, d2B, weights, 1, 0, a)
-    final = stages[end]
-    W = final.W
-    v = zeros(2, ngrid, ngrid)
-    dv = zeros(2, ngrid, ngrid)
-    d2v = zeros(2, ngrid, ngrid)
-    c = sqrt(4π * σ)
-    # the first radius is extrapolated with a core and read at contact without one
-    for j in 2:ngrid, i in (a > 0 ? 2 : 1):j
-        Wl, dlnW, d2lnW = a > 0 ? wall_factor(a, rs[i], rs[j], σ) : (1.0, 0.0, 0.0)
-        p = final.centre + i - 1   # the grid point at rs[i]
-        if j - i <= W
-            Rp, Dp, D2p = R[W + 1 + j - i, p], D[W + 1 + j - i, p], D2[W + 1 + j - i, p]
-            v[1, i, j], dv[1, i, j], d2v[1, i, j] = ratio_entry(c * Rp, c * (Dp + Rp / 2), c * (D2p + Dp + Rp / 4), Wl, dlnW, d2lnW, σ, λ)
-        end
-        q = final.centre - (j - 1)   # the partner on the other side, at -rs[j]
-        if a == 0 && i > 1 && p - q <= W
-            Rp, Dp, D2p = R[W + 1 + q - p, p], D[W + 1 + q - p, p], D2[W + 1 + q - p, p]
-            v[2, i, j], dv[2, i, j], d2v[2, i, j] = ratio_entry(c * Rp, c * (Dp + Rp / 2), c * (D2p + Dp + Rp / 4), 1.0, 0.0, 0.0, σ, λ)
-        else
-            v[2, i, j], dv[2, i, j], d2v[2, i, j] = v[1, i, j], dv[1, i, j], d2v[1, i, j]
-        end
-    end
-    if a == 0   # the link of zero length at contact
-        Rp, Dp, D2p = R[W + 1, final.centre], D[W + 1, final.centre], D2[W + 1, final.centre]
-        v[1, 1, 1], dv[1, 1, 1], d2v[1, 1, 1] = ratio_entry(c * Rp, c * (Dp + Rp / 2), c * (D2p + Dp + Rp / 4), 1.0, 0.0, 0.0, σ, λ)
-        v[2, 1, 1], dv[2, 1, 1], d2v[2, 1, 1] = v[1, 1, 1], dv[1, 1, 1], d2v[1, 1, 1]
-    end
-    for j in 2:ngrid, i in 1:(j - 1), k in 1:2
-        v[k, j, i], dv[k, j, i], d2v[k, j, i] = v[k, i, j], dv[k, i, j], d2v[k, i, j]
-    end
-    return v, dv, d2v
+    return line_action_from_snapshot(R, D, D2, stages[end], rs, a, λ)
 end
 
-# Two and three dimensions: the partial-wave sum of the squared radial propagators at nangle
-# values of η = sin(θ/2), as F = 1 + eᵗ (4πσ)^(d/2) (r r′)^(-(d-1)/2) Σₙ wₙ(θ) (Rₙ - Rₙ⁰) with
-# t = r r′ η²/σ.
-function partial_wave_action(
-        stages::Vector{SquaringStage}, B::Vector{Float64}, dB::Vector{Float64}, d2B::Vector{Float64},
-        weights::Vector{Vector{Float64}}, rs::Vector{Float64}, nangle::Int, dim::Int, a::Float64, σ::Float64, λ::Float64, rmax::Float64,
+# Assemble `(v, dv, d2v)` on `(sin(θ/2), r, r′)` from accumulated partial-wave sums `S, DS, D2S`
+# at squaring stage `st`, with smooth angular continuation past `ANGLE_BLEND_START`.
+function assemble_partial_wave_table(
+        S::Array{Float64, 3}, DS::Array{Float64, 3}, D2S::Array{Float64, 3},
+        st::SquaringStage, rs::Vector{Float64}, ηs::Vector{Float64}, dim::Int, a::Float64, λ::Float64,
     )
     ngrid = length(rs)
-    final = stages[end]
-    ηs = collect(range(0.0, 1.0; length = nangle))
-    S = zeros(nangle, ngrid, ngrid)
-    DS = zeros(nangle, ngrid, ngrid)
-    D2S = zeros(nangle, ngrid, ngrid)
-    wn = zeros(nangle)
-    for n in 0:channel_count(dim, rmax^2 / (2σ))
-        R, D, D2 = square_channel(stages, B, dB, d2B, weights, dim, n, a)
-        for k in 1:nangle
-            wn[k] = angular_weight(dim, n, 1 - 2ηs[k]^2)
-        end
-        for j in 1:ngrid, i in 1:j
-            j - i <= final.W || continue
-            R0, D0, D20 = free_radial_derivatives(dim, n, rs[i], rs[j], σ)
-            δ = R[final.W + 1 + j - i, i] - R0
-            dδ = D[final.W + 1 + j - i, i] - D0
-            d2δ = D2[final.W + 1 + j - i, i] - D20
-            for k in 1:nangle
-                S[k, i, j] += wn[k] * δ
-                DS[k, i, j] += wn[k] * dδ
-                D2S[k, i, j] += wn[k] * d2δ
-            end
-        end
-    end
+    nangle = length(ηs)
+    σ = st.σ
+    ref = st.refine
+    Ws = st.W
     v = zeros(nangle, ngrid, ngrid)
     dv = zeros(nangle, ngrid, ngrid)
     d2v = zeros(nangle, ngrid, ngrid)
     invτ = 2λ / σ
     span = ANGLE_CUTOFF - ANGLE_BLEND_START
     for j in 2:ngrid, i in 2:j
-        j - i <= final.W || continue
+        (j - i) * ref <= Ws || continue
         r, r′ = rs[i], rs[j]
         pref = (4π * σ)^(dim / 2) / (r * r′)^((dim - 1) / 2)
         Wl, dlnW, d2lnW = a > 0 ? wall_factor(a, r, r′, σ) : (1.0, 0.0, 0.0)
@@ -1319,6 +1489,67 @@ function partial_wave_action(
     return v, dv, d2v
 end
 
+# Two and three dimensions: the partial-wave sum of the squared radial propagators at nangle
+# values of η = sin(θ/2), as F = 1 + eᵗ (4πσ)^(d/2) (r r′)^(-(d-1)/2) Σₙ wₙ(θ) (Rₙ - Rₙ⁰) with
+# t = r r′ η²/σ, snapshotted at each stage index in `snap_stages`.
+function partial_wave_action_snapshots(
+        stages::Vector{SquaringStage}, B::Vector{Float64}, dB::Vector{Float64}, d2B::Vector{Float64},
+        weights::Vector{Vector{Float64}}, rs::Vector{Float64}, nangle::Int, dim::Int, a::Float64, λ::Float64, rmax::Float64,
+        snap_stages::Vector{Int},
+    )
+    ngrid = length(rs)
+    m = length(snap_stages)
+    ηs = collect(range(0.0, 1.0; length = nangle))
+    S_all = [zeros(nangle, ngrid, ngrid) for _ in 1:m]
+    DS_all = [zeros(nangle, ngrid, ngrid) for _ in 1:m]
+    D2S_all = [zeros(nangle, ngrid, ngrid) for _ in 1:m]
+    wn = zeros(nangle)
+    σ_min = stages[snap_stages[1]].σ
+    for n in 0:channel_count(dim, rmax^2 / (2σ_min))
+        Rs, Ds, D2s = square_channel_snapshots(stages, B, dB, d2B, weights, dim, n, a, snap_stages)
+        for k in 1:nangle
+            wn[k] = angular_weight(dim, n, 1 - 2ηs[k]^2)
+        end
+        for s in 1:m
+            st = stages[snap_stages[s]]
+            σs = st.σ
+            ref = st.refine
+            Ws = st.W
+            Rs_s, Ds_s, D2s_s = Rs[s], Ds[s], D2s[s]
+            Ss, DSs, D2Ss = S_all[s], DS_all[s], D2S_all[s]
+            for j in 1:ngrid, i in 1:j
+                off = (j - i) * ref
+                off <= Ws || continue
+                p = (i - 1) * ref + 1
+                R0, D0, D20 = free_radial_derivatives(dim, n, rs[i], rs[j], σs)
+                δ = Rs_s[Ws + 1 + off, p] - R0
+                dδ = Ds_s[Ws + 1 + off, p] - D0
+                d2δ = D2s_s[Ws + 1 + off, p] - D20
+                for k in 1:nangle
+                    Ss[k, i, j] += wn[k] * δ
+                    DSs[k, i, j] += wn[k] * dδ
+                    D2Ss[k, i, j] += wn[k] * d2δ
+                end
+            end
+        end
+    end
+    vs = Vector{Array{Float64, 3}}(undef, m)
+    dvs = Vector{Array{Float64, 3}}(undef, m)
+    d2vs = Vector{Array{Float64, 3}}(undef, m)
+    for s in 1:m
+        vs[s], dvs[s], d2vs[s] = assemble_partial_wave_table(S_all[s], DS_all[s], D2S_all[s], stages[snap_stages[s]], rs, ηs, dim, a, λ)
+    end
+    return vs, dvs, d2vs
+end
+
+function partial_wave_action(
+        stages::Vector{SquaringStage}, B::Vector{Float64}, dB::Vector{Float64}, d2B::Vector{Float64},
+        weights::Vector{Vector{Float64}}, rs::Vector{Float64}, nangle::Int, dim::Int, a::Float64, σ::Float64, λ::Float64, rmax::Float64,
+    )
+    vs, dvs, d2vs = partial_wave_action_snapshots(stages, B, dB, d2B, weights, rs, nangle, dim, a, λ, rmax, Int[length(stages)])
+    return vs[1], dvs[1], d2vs[1]
+end
+
 # The entry at angle k, continued linearly in t = c η² from the two preceding angles (b and
 # b - 1), with a slope of at most 1, and its first and second τ-derivatives; `dlnt` = -∂ ln t/∂τ = 2λ/σ.
 function continued_action(
@@ -1352,12 +1583,11 @@ end
 
 # The angular node(s) of a link: in one dimension the same side (1) or the crossing (2) node
 # exactly; above, the cubic stencil in η = sin(θ/2).
-@inline function angle_stencil(U::PairPotentialPropagator, r::Float64, r′::Float64, rr, rr′, dd)
+@inline function angle_stencil(U::PairPotentialPropagator, nη::Int, r::Float64, r′::Float64, rr, rr′, dd)
     if U.dim == 1
         return (rr + rr′ >= dd ? 1 : 2), (1.0, 0.0, 0.0, 0.0), 1
     end
     η2 = r * r′ > 0 ? clamp((dd - (r - r′)^2) / (4r * r′), 0.0, 1.0) : 0.0
-    nη = size(U.action, 1)
     k, w = cubic_stencil(sqrt(η2) * (nη - 1), nη)
     return k, w, 4
 end
@@ -1367,7 +1597,7 @@ Base.@propagate_inbounds @inline function interpolate_link(table::AbstractArray{
     n = size(table, 2)
     i, wi = cubic_stencil((r - U.grid.a) / U.grid.Δr, n)
     j, wj = cubic_stencil((r′ - U.grid.a) / U.grid.Δr, n)
-    k, wk, nk = angle_stencil(U, r, r′, rr, rr′, dd)
+    k, wk, nk = angle_stencil(U, size(table, 1), r, r′, rr, rr′, dd)
     @boundscheck checkbounds(table, k, i, j)
     @boundscheck checkbounds(table, k + nk - 1, i + 3, j + 3)
     total = 0.0
@@ -1381,21 +1611,24 @@ Base.@propagate_inbounds @inline function interpolate_link(table::AbstractArray{
     return total
 end
 
-# The value enters every move's acceptance as the pair factor exp(Σ_links Δu) of the ratio of
-# new to old weights (docs/derivations.md §20): the tabulated u is a fixed function of the
-# link, so each move keeps the detailed balance it has for any pair action, and -Inf rejects.
-function pair_action(U::PairPotentialPropagator, rr, rr′, dd, τ, λ)
+# Shared evaluation of `u` on `table` at `σ`, reused by single-τ `pair_action` and multi-τ `pair_action_at_level`.
+@inline function eval_pair_action(U::PairPotentialPropagator, table::AbstractArray{Float64, 3}, σ::Float64, rr, rr′, dd)
     g = U.grid
     inside_core(g, rr, rr′) && return -Inf
     # In one dimension a link that crosses a hard core has zero weight, however long.
     U.dim == 1 && g.a > 0 && rr + rr′ < dd && return -Inf
     beyond_table(g, rr, rr′) && return 0.0
     r, r′ = sqrt(rr), sqrt(rr′)
-    # bounds: cubic_stencil and angle_stencil clamp indices inside U.action
-    v = @inbounds interpolate_link(U.action, U, r, r′, rr, rr′, dd)
+    # bounds: cubic_stencil and angle_stencil clamp indices inside table (dimensions ≥ (2 or 4, 4, 4))
+    v = @inbounds interpolate_link(table, U, r, r′, rr, rr′, dd)
     g.a > 0 || return v
-    return v + wall_log_weight((r - g.a) * (r′ - g.a) / g.σ)
+    return v + wall_log_weight((r - g.a) * (r′ - g.a) / σ)
 end
+
+# The value enters every move's acceptance as the pair factor exp(Σ_links Δu) of the ratio of
+# new to old weights (docs/derivations.md §20): the tabulated u is a fixed function of the
+# link, so each move keeps the detailed balance it has for any pair action, and -Inf rejects.
+pair_action(U::PairPotentialPropagator, rr, rr′, dd, τ, λ) = eval_pair_action(U, U.action, U.grid.σ, rr, rr′, dd)
 
 # The four-point stencil of cubic Lagrange interpolation and its derivative with respect to x.
 @inline function cubic_stencil_and_derivative(x::Float64, n::Int)
@@ -1511,17 +1744,21 @@ function pair_action_scaling(U::PairPotentialPropagator, rr, rr′, dd, τ, λ)
     return r * dudr + r′ * dudr′
 end
 
-function pair_action_derivative(U::PairPotentialPropagator, rr, rr′, dd, τ, λ)
+@inline function eval_pair_action_derivative(U::PairPotentialPropagator, table::AbstractArray{Float64, 3}, σ::Float64, rr, rr′, dd)
     g = U.grid
     inside_core(g, rr, rr′) && return 0.0
     U.dim == 1 && g.a > 0 && rr + rr′ < dd && return 0.0
     beyond_table(g, rr, rr′) && return 0.0
     r, r′ = sqrt(rr), sqrt(rr′)
-    dv = interpolate_link(U.derivative, U, r, r′, rr, rr′, dd)
+    # bounds: cubic_stencil and angle_stencil clamp indices inside table (dimensions ≥ (2 or 4, 4, 4))
+    dv = @inbounds interpolate_link(table, U, r, r′, rr, rr′, dd)
     g.a > 0 || return dv
-    x = (r - g.a) * (r′ - g.a) / g.σ
-    return dv + 2g.λ / g.σ * wall_log_derivative(x)   # ∂τ ln W, with ∂σ/∂τ = 2λ
+    x = (r - g.a) * (r′ - g.a) / σ
+    return dv + 2 * g.λ / σ * wall_log_derivative(x)   # ∂τ ln W, with ∂σ/∂τ = 2λ
 end
+
+pair_action_derivative(U::PairPotentialPropagator, rr, rr′, dd, τ, λ) =
+    eval_pair_action_derivative(U, U.derivative, U.grid.σ, rr, rr′, dd)
 
 function pair_action_second_derivative(U::PairPotentialPropagator, rr, rr′, dd, τ, λ)
     g = U.grid
@@ -1534,4 +1771,210 @@ function pair_action_second_derivative(U::PairPotentialPropagator, rr, rr′, dd
     x = (r - g.a) * (r′ - g.a) / g.σ
     invτ = 2g.λ / g.σ
     return d2v + (invτ * invτ) * (wall_log_second_operator(x) - wall_log_derivative(x))
+end
+
+# ---------------------------------------------------------------------------------------
+# Multi-τ table construction (reusing dyadic 2^k chains without re-squaring) and queries
+
+# Group sorted `taus` into dyadic chains τ_base, 2 τ_base, ..., 2^p τ_base so every power-of-2
+# chain is produced by one squaring sequence without re-squaring.
+function dyadic_tau_chains(taus::Vector{Float64})
+    n = length(taus)
+    assigned = falses(n)
+    chains = Vector{Vector{Int}}()
+    for i in 1:n
+        assigned[i] && continue
+        chain = Int[i]
+        assigned[i] = true
+        cur = taus[i]
+        while true
+            nxt = 0
+            target = 2.0 * cur
+            for j in (i + 1):n
+                if !assigned[j] && isapprox(taus[j], target; rtol = 1.0e-12)
+                    nxt = j
+                    break
+                end
+            end
+            nxt == 0 && break
+            push!(chain, nxt)
+            assigned[nxt] = true
+            cur = taus[nxt]
+        end
+        push!(chains, chain)
+    end
+    return chains
+end
+
+# Run one channel through `stages` and snapshot `(R, D, D2)` at every requested stage index
+# in `snap_stages` (1-indexed into `stages`), sharing all squaring work across a dyadic chain.
+function square_channel_snapshots(
+        stages::Vector{SquaringStage}, B::Vector{Float64}, dB::Vector{Float64}, d2B::Vector{Float64},
+        weights::Vector{Vector{Float64}}, dim::Int, n::Int, a::Float64, snap_stages::Vector{Int},
+    )
+    nsnap = length(snap_stages)
+    Rs = Vector{Matrix{Float64}}(undef, nsnap)
+    Ds = Vector{Matrix{Float64}}(undef, nsnap)
+    D2s = Vector{Matrix{Float64}}(undef, nsnap)
+    first_stage = stages[1]
+    R = zeros(2first_stage.W + 1, first_stage.n)
+    D = similar(R)
+    D2 = similar(R)
+    start_channel!(R, D, D2, first_stage, B, dB, d2B, dim, n, a)
+    sidx = 1
+    if sidx <= nsnap && snap_stages[sidx] == 1
+        Rs[sidx], Ds[sidx], D2s[sidx] = copy(R), copy(D), copy(D2)
+        sidx += 1
+    end
+    for k in 1:(length(stages) - 1)
+        new = stages[k + 1]
+        Rn, Dn, D2n = zeros(2new.W + 1, new.n), zeros(2new.W + 1, new.n), zeros(2new.W + 1, new.n)
+        squaring_step!(Rn, Dn, D2n, new, R, D, D2, stages[k], weights[k])
+        R, D, D2 = Rn, Dn, D2n
+        if sidx <= nsnap && snap_stages[sidx] == k + 1
+            Rs[sidx], Ds[sidx], D2s[sidx] = R, D, D2
+            sidx += 1
+        end
+    end
+    return Rs, Ds, D2s
+end
+
+function extrapolate_origin!(v::Array{Float64, 3}, dv::Array{Float64, 3}, d2v::Array{Float64, 3}, ngrid::Int)
+    for j in [2:ngrid; 1], k in axes(v, 1)
+        if ACTION_FLOOR in view(v, k, 2:5, j)
+            v[k, 1, j] = v[k, j, 1] = ACTION_FLOOR
+            dv[k, 1, j] = dv[k, j, 1] = 0.0
+            d2v[k, 1, j] = d2v[k, j, 1] = 0.0
+        else
+            for T in (v, dv, d2v)
+                T[k, 1, j] = T[k, j, 1] = 4T[k, 2, j] - 6T[k, 3, j] + 4T[k, 4, j] - T[k, 5, j]
+            end
+        end
+    end
+    return nothing
+end
+
+# Extract the 1D table from a single squaring stage snapshot (which may have `st.refine >= 1`).
+function line_action_from_snapshot(
+        R::Matrix{Float64}, D::Matrix{Float64}, D2::Matrix{Float64},
+        st::SquaringStage, rs::Vector{Float64}, a::Float64, λ::Float64,
+    )
+    ngrid = length(rs)
+    σ = st.σ
+    W = st.W
+    ref = st.refine
+    v = zeros(2, ngrid, ngrid)
+    dv = zeros(2, ngrid, ngrid)
+    d2v = zeros(2, ngrid, ngrid)
+    c = sqrt(4π * σ)
+    for j in 2:ngrid, i in (a > 0 ? 2 : 1):j
+        Wl, dlnW, d2lnW = a > 0 ? wall_factor(a, rs[i], rs[j], σ) : (1.0, 0.0, 0.0)
+        p = st.centre + (i - 1) * ref
+        off = (j - i) * ref
+        if off <= W
+            Rp, Dp, D2p = R[W + 1 + off, p], D[W + 1 + off, p], D2[W + 1 + off, p]
+            v[1, i, j], dv[1, i, j], d2v[1, i, j] = ratio_entry(c * Rp, c * (Dp + Rp / 2), c * (D2p + Dp + Rp / 4), Wl, dlnW, d2lnW, σ, λ)
+        end
+        q = st.centre - (j - 1) * ref
+        if a == 0 && i > 1 && p - q <= W
+            Rp, Dp, D2p = R[W + 1 + q - p, p], D[W + 1 + q - p, p], D2[W + 1 + q - p, p]
+            v[2, i, j], dv[2, i, j], d2v[2, i, j] = ratio_entry(c * Rp, c * (Dp + Rp / 2), c * (D2p + Dp + Rp / 4), 1.0, 0.0, 0.0, σ, λ)
+        else
+            v[2, i, j], dv[2, i, j], d2v[2, i, j] = v[1, i, j], dv[1, i, j], d2v[1, i, j]
+        end
+    end
+    if a == 0
+        Rp, Dp, D2p = R[W + 1, st.centre], D[W + 1, st.centre], D2[W + 1, st.centre]
+        v[1, 1, 1], dv[1, 1, 1], d2v[1, 1, 1] = ratio_entry(c * Rp, c * (Dp + Rp / 2), c * (D2p + Dp + Rp / 4), 1.0, 0.0, 0.0, σ, λ)
+        v[2, 1, 1], dv[2, 1, 1], d2v[2, 1, 1] = v[1, 1, 1], dv[1, 1, 1], d2v[1, 1, 1]
+    end
+    for j in 2:ngrid, i in 1:(j - 1), k in 1:2
+        v[k, j, i], dv[k, j, i], d2v[k, j, i] = v[k, i, j], dv[k, i, j], d2v[k, i, j]
+    end
+    return v, dv, d2v
+end
+
+function squared_pair_action_levels(U::PairPotentialInteraction, dim::Int, taus::Vector{Float64}, λ::Float64)
+    a = core_radius(U.potential)
+    ngrid = U.ngrid
+    nang = dim == 1 ? 2 : U.nangle
+    nlevels = length(taus)
+    lv_action = zeros(nang, ngrid, ngrid, nlevels)
+    lv_deriv = zeros(nang, ngrid, ngrid, nlevels)
+    lv_deriv2 = zeros(nang, ngrid, ngrid, nlevels)
+    hT = (U.rmax - a) / (ngrid - 1)
+    line = dim == 1 && a == 0
+    rs = [a + (i - 1) * hT for i in 1:ngrid]
+    chains = dyadic_tau_chains(taus)
+    for chain in chains
+        m = length(chain)
+        if m == 1
+            idx = chain[1]
+            v, dv, d2v = squared_pair_action(U, dim, 2λ * taus[idx], λ)
+            lv_action[:, :, :, idx] = v
+            lv_deriv[:, :, :, idx] = dv
+            lv_deriv2[:, :, :, idx] = d2v
+            continue
+        end
+        # Dyadic chain: τ_base, 2 τ_base, ..., 2^(m-1) τ_base from one squaring sequence.
+        σ_max = 2λ * taus[chain[end]]
+        K = U.nsquare + (m - 1)
+        nT = ngrid + ceil(Int, MARGIN * sqrt(σ_max) / hT)
+        stages = squaring_stages(hT, nT, σ_max, K, line)
+        B, dB, d2B = start_factors(U, stages[1], line, λ)
+        weights = [radial_weights(st, dim, a) for st in stages]
+        snap_stages = [U.nsquare + q for q in 1:m]
+        if dim == 1
+            Rs, Ds, D2s = square_channel_snapshots(stages, B, dB, d2B, weights, 1, 0, a, snap_stages)
+            for s in 1:m
+                idx = chain[s]
+                v, dv, d2v = line_action_from_snapshot(Rs[s], Ds[s], D2s[s], stages[snap_stages[s]], rs, a, λ)
+                line || extrapolate_origin!(v, dv, d2v, ngrid)
+                lv_action[:, :, :, idx] = v
+                lv_deriv[:, :, :, idx] = dv
+                lv_deriv2[:, :, :, idx] = d2v
+            end
+        else
+            vs, dvs, d2vs = partial_wave_action_snapshots(stages, B, dB, d2B, weights, rs, U.nangle, dim, a, λ, U.rmax, snap_stages)
+            for s in 1:m
+                idx = chain[s]
+                v, dv, d2v = vs[s], dvs[s], d2vs[s]
+                extrapolate_origin!(v, dv, d2v, ngrid)
+                lv_action[:, :, :, idx] = v
+                lv_deriv[:, :, :, idx] = dv
+                lv_deriv2[:, :, :, idx] = d2v
+            end
+        end
+    end
+    return lv_action, lv_deriv, lv_deriv2
+end
+
+@inline function pair_action_at_level(U::PairPotentialPropagator, l::Int, rr, rr′, dd)
+    isempty(U.level_action) && return eval_pair_action(U, U.action, U.grid.σ, rr, rr′, dd)
+    checkbounds(U.taus, l)
+    checkbounds(axes(U.level_action, 4), l)
+    # bounds: l checked above
+    @inbounds return eval_pair_action(U, view(U.level_action, :, :, :, l), 2 * U.grid.λ * U.taus[l], rr, rr′, dd)
+end
+
+@inline function pair_action_derivative_at_level(U::PairPotentialPropagator, l::Int, rr, rr′, dd)
+    isempty(U.level_derivative) && return eval_pair_action_derivative(U, U.derivative, U.grid.σ, rr, rr′, dd)
+    checkbounds(U.taus, l)
+    checkbounds(axes(U.level_derivative, 4), l)
+    # bounds: l checked above
+    @inbounds return eval_pair_action_derivative(U, view(U.level_derivative, :, :, :, l), 2 * U.grid.λ * U.taus[l], rr, rr′, dd)
+end
+
+function pair_action_at_tau(U::PairPotentialPropagator, rr, rr′, dd, τ::Real, λ::Real)
+    isapprox(Float64(λ), U.grid.λ; rtol = 1.0e-12) ||
+        throw(ArgumentError("PairPotentialPropagator was tabulated for λ = $(U.grid.λ), got λ = $λ"))
+    l = tau_level(U, τ)
+    return pair_action_at_level(U, l, rr, rr′, dd)
+end
+
+function pair_action_derivative_at_tau(U::PairPotentialPropagator, rr, rr′, dd, τ::Real, λ::Real)
+    isapprox(Float64(λ), U.grid.λ; rtol = 1.0e-12) ||
+        throw(ArgumentError("PairPotentialPropagator was tabulated for λ = $(U.grid.λ), got λ = $λ"))
+    l = tau_level(U, τ)
+    return pair_action_derivative_at_level(U, l, rr, rr′, dd)
 end

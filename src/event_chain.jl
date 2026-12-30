@@ -63,12 +63,12 @@ tune!(::EventChainDisplace, ::System) = nothing
 @inline ec_context(::AbstractInteraction) = (0.0, 0.0)
 @inline function ec_context(U::PrimitivePairInteraction{AzizPotential})
     rmin = aziz_rmin(U)
-    v_cut = U.cutoff == CutoffMode.Hard ? pair_potential(U.potential, U.rmax) : 0.0
+    v_cut = U.cutoff == CutoffMode.ShiftedForce ? 0.0 : pair_potential(U.potential, U.rmax)
     return (rmin, v_cut)
 end
 @inline function ec_context(U::PrimitivePairInteraction{<:TabulatedPairPotential})
     R_eff = min(U.rmax, U.potential.rmax)
-    v_cut = U.cutoff == CutoffMode.Hard ? pair_potential(U.potential, R_eff) : 0.0
+    v_cut = U.cutoff == CutoffMode.ShiftedForce ? 0.0 : pair_potential(U.potential, R_eff)
     return (R_eff, v_cut)
 end
 @inline function ewald_kmax(U)
@@ -150,6 +150,7 @@ event_chain_supported(::InverseSquarePropagator) = true
 event_chain_supported(::PrimitivePairInteraction{AzizPotential}) = true
 event_chain_supported(::PrimitivePairInteraction{<:TabulatedPairPotential}) = true
 event_chain_supported(::PairPotentialPropagator) = true
+event_chain_supported(::AnisotropicPairPropagator) = true
 event_chain_supported(::ContactPropagator) = true
 event_chain_supported(::EwaldCoulomb) = true
 event_chain_supported(::EwaldDipolar) = true
@@ -483,8 +484,8 @@ function aziz_rmin(U::PrimitivePairInteraction{AzizPotential})
     rmax = U.rmax
     # Hard: the primitive action is V itself on r < rmax, so its minimum is the root of V′ = 0 (V′ < 0 below it).
     # ShiftedForce: V_sf′(r) = V′(r) - V′(rmax), root of V′ = V′(rmax), and rmin = rmax when V′(rmax) ≤ 0.
-    dv_cut = U.cutoff == CutoffMode.Hard ? 0.0 : U.dv_rmax
-    (U.cutoff == CutoffMode.Hard ? pair_potential_derivative(U.potential, rmax) : dv_cut) <= 0.0 && return rmax
+    dv_cut = U.cutoff == CutoffMode.ShiftedForce ? U.dv_rmax : 0.0
+    (U.cutoff == CutoffMode.ShiftedForce ? dv_cut : pair_potential_derivative(U.potential, rmax)) <= 0.0 && return rmax
     lo = 2.0
     hi = min(rmax, 3.5)
     # Ensure bracket: V'(lo) < dv_cut and V'(hi) >= dv_cut
@@ -900,6 +901,42 @@ end
 # dr/ds = x/r at the ray coordinate x of an end at squared transverse distance rperp2; it increases with x.
 @inline ray_slope(rperp2::Float64, x::Float64) = (r = sqrt(rperp2 + x * x); r > 0.0 ? x / r : 0.0)
 
+# Grazing-ray step cap toward closest approach x = 0 for hard core radius `core`, keeping
+# `M_wall * Δs` O(1) as clearance `rperp - core -> 0`.
+@inline function core_grazing_step(x::Float64, rperp::Float64, core::Float64)
+    (x < -1.0e-14 && rperp >= core) || return Inf
+    return x * x > 2.0 * rperp * (rperp - core) ? 0.5 * (-x) : (-x)
+end
+
+# Overflow-safe hard-core wall derivative thinning bound `M_wall` and `xw_min` over `[s, s + Δs]`:
+# -d/ds ln(1 - exp(-xw)) = (xw / expm1(xw)) * (-(dr0/ds)/(r0 - core) - (dr1/ds)/(r1 - core)).
+@inline function wall_thinning_bound(
+        x0::Float64, x1::Float64, r_lo0::Float64, r_lo1::Float64, core::Float64, σ::Float64,
+    )
+    gap_lo0 = r_lo0 - core
+    gap_lo1 = r_lo1 - core
+    xw_min = gap_lo0 * gap_lo1 / σ
+    f_xw = if xw_min <= 1.0e-12
+        1.0
+    elseif xw_min > 700.0
+        em = exp(-xw_min)
+        em == 0.0 ? 0.0 : xw_min * em
+    else
+        xw_min / expm1(xw_min)
+    end
+    c0 = x0 < 0.0 ? min(1.0, -x0 / r_lo0) / gap_lo0 : 0.0
+    c1 = x1 < 0.0 ? min(1.0, -x1 / r_lo1) / gap_lo1 : 0.0
+    return f_xw * (c0 + c1), xw_min
+end
+
+# Periodic hard-core ray collision distance for one bead against a sphere/disk of squared radius `a2`.
+@inline function hard_core_ray_collision(x_min::Float64, rperp2::Float64, a2::Float64, L::Float64, s_best::Float64)
+    rperp2 < a2 || return s_best
+    sc = -sqrt(a2 - rperp2) - x_min
+    sc < 0.0 && (sc += L)
+    return sc < s_best ? sc : s_best
+end
+
 """
     thinning_step(U, rperp0_2, rperp1_2, x, x′, dd, ds_rem, scale) -> (Δs, bound)
 
@@ -946,18 +983,8 @@ derivative), returns `(0.0, Inf)` to signal an immediate event at the current po
             # For grazing rays (rperp^2 >= a^2) approaching closest approach x = 0 with small
             # clearance δ = rperp - a, halve the distance to x = 0 while x^2 > 2 rperp δ, then
             # step to x = 0 so M_wall * Δs stays O(1) instead of blowing up as 1/δ.
-            sg0 = if x < -1.0e-14 && rperp0_2 >= a2
-                rperp0 = sqrt(rperp0_2)
-                x * x > 2.0 * rperp0 * (rperp0 - g.a) ? 0.5 * (-x) : (-x)
-            else
-                Inf
-            end
-            sg1 = if x′ < -1.0e-14 && rperp1_2 >= a2
-                rperp1 = sqrt(rperp1_2)
-                x′ * x′ > 2.0 * rperp1 * (rperp1 - g.a) ? 0.5 * (-x′) : (-x′)
-            else
-                Inf
-            end
+            sg0 = (x < -1.0e-14 && rperp0_2 >= a2) ? core_grazing_step(x, sqrt(rperp0_2), g.a) : Inf
+            sg1 = (x′ < -1.0e-14 && rperp1_2 >= a2) ? core_grazing_step(x′, sqrt(rperp1_2), g.a) : Inf
             Δs = min(ds_rem, 0.5 * s_core_rem, sg0, sg1, g.Δr)
             x_end_sub = x + Δs
             x′_end_sub = x′ + Δs
@@ -977,27 +1004,10 @@ derivative), returns `(0.0, Inf)` to signal an immediate event at the current po
             end
             r_hi = min(U.rmax, r + Δs)
             r′_hi = min(U.rmax, r′ + Δs)
-            gap_lo0 = r_lo - g.a
-            gap_lo1 = r′_lo - g.a
-            if (x < 0.0 && gap_lo0 <= 1.0e-14) || (x′ < 0.0 && gap_lo1 <= 1.0e-14)
+            if (x < 0.0 && r_lo - g.a <= 1.0e-14) || (x′ < 0.0 && r′_lo - g.a <= 1.0e-14)
                 return 0.0, Inf
             end
-            xw_min = gap_lo0 * gap_lo1 / g.σ
-            # Exact cancellation of receding-bead factor: for xw > 0, 1/expm1(xw) = (xw/expm1(xw))/xw,
-            # where f(z) = z/expm1(z) ∈ (0, 1] is strictly decreasing with lim_{z→0+} f(z) = 1.
-            # For xw > 700, 1 - exp(-xw) == 1 in Float64 so z/expm1(z) = z exp(-z) without overflow.
-            # For approaching beads (x < 0), |x(s')/r(s')| ≤ min(1, (-x)/r_lo) on [s, s + Δs].
-            f_xw = if xw_min <= 1.0e-12
-                1.0
-            elseif xw_min > 700.0
-                em = exp(-xw_min)
-                em == 0.0 ? 0.0 : xw_min * em
-            else
-                xw_min / expm1(xw_min)
-            end
-            c0 = x < 0.0 ? min(1.0, -x / r_lo) / gap_lo0 : 0.0
-            c1 = x′ < 0.0 ? min(1.0, -x′ / r′_lo) / gap_lo1 : 0.0
-            M_wall = f_xw * (c0 + c1)
+            M_wall, _ = wall_thinning_bound(x, x′, r_lo, r′_lo, g.a, g.σ)
         end
     else
         # For soft core (a = 0), stop at head-on origin crossings (rperp == 0, x < 0) so the ray
@@ -1172,24 +1182,18 @@ end
     seed, seeded = UInt64(0), false
     for j in 1:s.M
         # bounds: p, q ∈ 1:N ⊆ 1:capacity, j ∈ 1:M
-        p′, j′ = @inbounds successor(s, p, j)
-        q′, _ = @inbounds successor(s, q, j)
+        @inbounds begin
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
+        end
         x0_min, rperp0_2 = ray_coords(s.r, j, p, q, α, dir, L, invL, s.dim)
         x1_min, rperp1_2 = ray_coords(s.r, j′, p′, q′, α, dir, L, invL, s.dim)
         # Hard-core exclusion applies to each bead independently, even when the other end of the
         # link lies beyond `rmax` (`pair_action` still returns `-Inf` via `inside_core`).
         if a > 0.0
             a2 = a * a
-            if rperp0_2 < a2
-                sc0 = -sqrt(a2 - rperp0_2) - x0_min
-                sc0 < 0.0 && (sc0 += L)
-                sc0 < s_best && (s_best = sc0)
-            end
-            if rperp1_2 < a2
-                sc1 = -sqrt(a2 - rperp1_2) - x1_min
-                sc1 < 0.0 && (sc1 += L)
-                sc1 < s_best && (s_best = sc1)
-            end
+            s_best = hard_core_ray_collision(x0_min, rperp0_2, a2, L, s_best)
+            s_best = hard_core_ray_collision(x1_min, rperp1_2, a2, L, s_best)
         end
         (rperp0_2 >= R2 || rperp1_2 >= R2) && continue
 
@@ -1250,6 +1254,337 @@ pair_event_distance(
     U::PairPotentialPropagator, s::System, p::Int, q::Int,
     α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
 ) = tabulated_propagator_event_distance(U, s, p, q, α, dir, s_max, k, scale)
+
+# 4b. AnisotropicPairPropagator (2D Cartesian & 3D cylindrical B-spline tables):
+#     Exact hard-core collision + exact boundary jumps + exact Lewis-Shedler thinning with
+#     rigorous convex-hull B-spline derivative bounds.
+
+@inline function anisotropic_ray_point(r0::NTuple{3, Float64}, α::Int, dir::Float64, s::Float64)
+    δ = dir * s
+    return (α == 1 ? r0[1] + δ : r0[1], α == 2 ? r0[2] + δ : r0[2], α == 3 ? r0[3] + δ : r0[3])
+end
+
+@inline function anisotropic_ray_deriv(
+        U::AnisotropicPairPropagator, r0::NTuple{3, Float64}, r1::NTuple{3, Float64},
+        α::Int, dir::Float64, s::Float64, scale::Float64,
+    )
+    a = anisotropic_ray_point(r0, α, dir, s)
+    b = anisotropic_ray_point(r1, α, dir, s)
+    u, gx, gy, gz, gx′, gy′, gz′ = anisotropic_action_and_gradients_level(
+        U, U.default_level, a[1], a[2], a[3], b[1], b[2], b[3],
+    )
+    u == -Inf && return Inf
+    du_dα = α == 1 ? (gx + gx′) : α == 2 ? (gy + gy′) : (gz + gz′)
+    return -scale * dir * du_dα
+end
+
+# Edge energy at table entry/exit: only pull an endpoint radially inward if it lies near rmax,
+# so a non-moving endpoint near the hard core is never shrunk below `U.core`.
+@inline function anisotropic_ray_edge_energy(
+        U::AnisotropicPairPropagator, r0::NTuple{3, Float64}, r1::NTuple{3, Float64},
+        α::Int, dir::Float64, s::Float64, scale::Float64,
+    )
+    a = anisotropic_ray_point(r0, α, dir, s)
+    b = anisotropic_ray_point(r1, α, dir, s)
+    ra2 = (a[1] * a[1] + a[2] * a[2]) + a[3] * a[3]
+    rb2 = (b[1] * b[1] + b[2] * b[2]) + b[3] * b[3]
+    eps_in = 1.0 - 1.0e-12
+    gate2 = U.rmax2 * (1.0 - 1.0e-9)^2
+    sa = ra2 >= gate2 ? eps_in : 1.0
+    sb = rb2 >= gate2 ? eps_in : 1.0
+    u = anisotropic_pair_action_level(
+        U, U.default_level, a[1] * sa, a[2] * sa, a[3] * sa,
+        b[1] * sb, b[2] * sb, b[3] * sb,
+    )
+    u == -Inf && return Inf
+    return -scale * u
+end
+
+# Rigorous upper bound on |∂_s S(x(s))| for a B-spline field with convex-hull bounds `bnd`
+# over a subinterval where the minimum radius is `r_lo` (`r_lo == 0` marks a ray through the
+# origin with `rperp == 0`, along which `w = cos²θ` is constant so `dw/ds == 0`).
+@inline function bspline_ray_grad_bound(
+        U::AnisotropicPairPropagator, bnd::NTuple{3, Float64}, α::Int, r_lo::Float64,
+    )
+    if U.dim == 2
+        return α == 1 ? bnd[2] * U.inv_dx1 : bnd[3] * U.inv_dx2
+    end
+    # In 3D: |∂_s S| <= |∂S/∂r| + |∂S/∂w| * |dw/ds|. For rperp == 0, w is constant along the ray
+    # so dw/ds == 0; for rperp > 0, r(t) >= r_lo >= rperp and |dw/ds| <= 1/r(t) <= 1/r_lo.
+    g_r = bnd[2] * U.inv_dx1
+    g_w = r_lo > 0.0 ? (bnd[3] * U.inv_dx2 / r_lo) : 0.0
+    return g_r + g_w
+end
+
+@inline function ray_subinterval_radii(x_s::Float64, rperp::Float64, ds::Float64)
+    x_e = x_s + ds
+    xmin2 = (x_s <= 0.0 && x_e >= 0.0) ? 0.0 : min(x_s * x_s, x_e * x_e)
+    xmax2 = max(x_s * x_s, x_e * x_e)
+    rp2 = rperp * rperp
+    return sqrt(rp2 + xmin2), sqrt(rp2 + xmax2)
+end
+
+# Adaptive step cap toward/away from closest approach x = 0 so Δs / r_lo <= 2 along 3D rays
+# grazing the origin (rperp > 0 small), preventing O(rmax / rperp) thinning rejections.
+@inline function origin_grazing_step(x::Float64, rperp::Float64)
+    rperp > 0.0 || return Inf
+    if x < -rperp
+        return 0.5 * (-x)
+    elseif x < rperp
+        return max(2.0 * rperp, 1.0e-14)
+    else
+        return x
+    end
+end
+
+# Rigorous local upper bound on |dE/ds| over [s, s + ds] for AnisotropicPairPropagator
+# (3D path; 2D uses the loop-invariant bound directly in `anisotropic_interval_event`).
+@inline function anisotropic_ray_lip_bound_3d(
+        U::AnisotropicPairPropagator,
+        x0_s::Float64, x1_s::Float64,
+        r_lo0::Float64, r_hi0::Float64, r_lo1::Float64, r_hi1::Float64, r_loq::Float64,
+        rperp0::Float64, rperp1::Float64, rperpq::Float64,
+        sa2::Float64, sb2::Float64, a_max::Float64, α::Int, scale::Float64,
+    )
+    g0 = 0.5 * (
+        bspline_ray_grad_bound(U, U.bound_u0, α, rperp0 > 0.0 ? r_lo0 : 0.0) +
+            bspline_ray_grad_bound(U, U.bound_u0, α, rperp1 > 0.0 ? r_lo1 : 0.0)
+    )
+    if U.has_offdiag
+        r_q_arg = rperpq > 0.0 ? r_loq : 0.0
+        g0 += bspline_ray_grad_bound(U, U.bound_u2a, α, r_q_arg) * sa2 +
+            bspline_ray_grad_bound(U, U.bound_u2b, α, r_q_arg) * sb2
+    end
+    bound = g0
+    wall_max = 0.0
+    if U.core > 0.0
+        m_wall, xw_min = wall_thinning_bound(x0_s, x1_s, r_lo0, r_lo1, U.core, U.σ)
+        bound += m_wall
+        wall_max = abs(wall_log_weight(xw_min))
+    end
+    if U.taper
+        r0_tap = U.core + PAIR_TAPER_FRAC * (U.rmax - U.core)
+        if r_hi0 > r0_tap || r_hi1 > r0_tap
+            dw_max = 1.875 / (U.rmax - r0_tap)   # max |W′(r)| = 15/8 / (rmax - r0)
+            bound += 2.0 * dw_max * (a_max + wall_max)
+        end
+    end
+    return scale * (1.0 + 1.0e-9) * bound
+end
+
+@noinline function anisotropic_interval_event(
+        U::AnisotropicPairPropagator, r0::NTuple{3, Float64}, r1::NTuple{3, Float64},
+        rperp0_2::Float64, rperp1_2::Float64, α::Int, dir::Float64,
+        s_a::Float64, s_b::Float64, s_hor::Float64, scale::Float64,
+        st::SplitMixStream, entered::Bool, exits::Bool,
+    )
+    if entered && !U.taper
+        E_in = anisotropic_ray_edge_energy(U, r0, r1, α, dir, s_a, scale)
+        if E_in > 0.0
+            b, st = exp_budget(st)
+            b <= E_in && return s_a
+        end
+    end
+
+    # Link displacement s_link and loop-invariant B-spline value/2D-gradient bounds along the ray.
+    sa2, sb2 = link_offdiag_s2(U, r1[1] - r0[1], r1[2] - r0[2], U.dim == 2 ? 0.0 : (r1[3] - r0[3]))
+    a_max = U.bound_u0[1]
+    if U.has_offdiag
+        a_max += U.bound_u2a[1] * sa2 + U.bound_u2b[1] * sb2
+    end
+    rperp0 = U.dim == 3 ? sqrt(rperp0_2) : 0.0
+    rperp1 = U.dim == 3 ? sqrt(rperp1_2) : 0.0
+    if U.dim == 3 && U.has_offdiag
+        q0x = 0.5 * (r0[1] + r1[1])
+        q0y = 0.5 * (r0[2] + r1[2])
+        q0z = 0.5 * (r0[3] + r1[3])
+        q_α = α == 1 ? q0x : α == 2 ? q0y : q0z
+        q2 = (q0x * q0x + q0y * q0y) + q0z * q0z
+        rperpq = sqrt(max(0.0, q2 - q_α * q_α))
+    else
+        rperpq = 0.0
+    end
+    g0_2d = if U.dim == 2
+        g0 = bspline_ray_grad_bound(U, U.bound_u0, α, 0.0)
+        if U.has_offdiag
+            g0 += bspline_ray_grad_bound(U, U.bound_u2a, α, 0.0) * sa2 +
+                bspline_ray_grad_bound(U, U.bound_u2b, α, 0.0) * sb2
+        end
+        g0
+    else
+        0.0
+    end
+    r0_tap = U.core + PAIR_TAPER_FRAC * (U.rmax - U.core)
+    r0_tap2 = r0_tap * r0_tap
+    tap_extra_2d = U.taper ? (2.0 * (1.875 / (U.rmax - r0_tap)) * a_max) : 0.0
+
+    x0_0 = (α == 1 ? r0[1] : α == 2 ? r0[2] : r0[3]) * dir
+    x1_0 = (α == 1 ? r1[1] : α == 2 ? r1[2] : r1[3]) * dir
+    s = s_a
+    s_end = min(s_b, s_hor)
+    step_cap = 0.25 * (U.rmax - U.core)
+    while s < s_end
+        x0_s = x0_0 + s
+        x1_s = x1_0 + s
+        Δs = min(s_b - s, step_cap)
+        if U.dim == 2
+            bound_2d = g0_2d
+            if U.taper
+                x0_e = x0_s + Δs
+                x1_e = x1_s + Δs
+                if rperp0_2 + max(x0_s * x0_s, x0_e * x0_e) > r0_tap2 ||
+                        rperp1_2 + max(x1_s * x1_s, x1_e * x1_e) > r0_tap2
+                    bound_2d += tap_extra_2d
+                end
+            end
+            M_local = scale * (1.0 + 1.0e-9) * bound_2d
+        else
+            if U.core > 0.0
+                sc0 = (x0_s < 0.0 && rperp0 < U.core) ? (-sqrt(max(0.0, U.core2 - rperp0_2)) - x0_s) : Inf
+                sc1 = (x1_s < 0.0 && rperp1 < U.core) ? (-sqrt(max(0.0, U.core2 - rperp1_2)) - x1_s) : Inf
+                s_core_rem = min(sc0, sc1)
+                s_core_rem <= 1.0e-13 && return s
+                sg0 = core_grazing_step(x0_s, rperp0, U.core)
+                sg1 = core_grazing_step(x1_s, rperp1, U.core)
+                Δs = min(Δs, 0.5 * s_core_rem, sg0, sg1)
+            else
+                Δs = min(Δs, origin_grazing_step(x0_s, rperp0), origin_grazing_step(x1_s, rperp1))
+            end
+            if U.has_offdiag
+                xq_s = 0.5 * (x0_s + x1_s)
+                Δs = min(Δs, origin_grazing_step(xq_s, rperpq))
+                r_loq, _ = ray_subinterval_radii(xq_s, rperpq, Δs)
+            else
+                r_loq = 0.0
+            end
+            r_lo0, r_hi0 = ray_subinterval_radii(x0_s, rperp0, Δs)
+            r_lo1, r_hi1 = ray_subinterval_radii(x1_s, rperp1, Δs)
+            if U.core > 0.0
+                gap_lo0 = r_lo0 - U.core
+                gap_lo1 = r_lo1 - U.core
+                if (x0_s < 0.0 && gap_lo0 <= 1.0e-14) || (x1_s < 0.0 && gap_lo1 <= 1.0e-14) ||
+                        (U.taper && (gap_lo0 <= 0.0 || gap_lo1 <= 0.0))
+                    return s
+                end
+            end
+            M_local = anisotropic_ray_lip_bound_3d(
+                U, x0_s, x1_s, r_lo0, r_hi0, r_lo1, r_hi1, r_loq,
+                rperp0, rperp1, rperpq, sa2, sb2, a_max, α, scale,
+            )
+        end
+        if M_local <= 0.0
+            s += Δs
+            continue
+        end
+        b, st = exp_budget(st)
+        δs = b / M_local
+        if δs >= Δs
+            s += Δs
+            continue
+        end
+        s += δs
+        s >= s_hor && return Inf
+        dE = anisotropic_ray_deriv(U, r0, r1, α, dir, s, scale)
+        u, st = draw_uniform(st)
+        if dE > 0.0 && u * M_local < dE
+            return s
+        end
+    end
+
+    if exits && !U.taper
+        E_out = anisotropic_ray_edge_energy(U, r0, r1, α, dir, s_b, scale)
+        if E_out < 0.0
+            b, st = exp_budget(st)
+            b <= -E_out && return s_b
+        end
+    end
+    return Inf
+end
+
+@noinline function pair_event_distance(
+        U::AnisotropicPairPropagator, s::System, p::Int, q::Int,
+        α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ::Tuple{Float64, Float64},
+    )
+    R = U.rmax
+    R2 = U.rmax2
+    a = U.core
+    L = box_side(s.cell)
+    invL = inv(L)
+    D_gate = 0.999 * (L - 2R)
+    s_best = s_max
+    seed, seeded = UInt64(0), false
+    dim = s.dim
+    for j in 1:s.M
+        # bounds: p, q ∈ 1:N ⊆ 1:capacity, j ∈ 1:M
+        @inbounds begin
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
+        end
+        # bounds: dim ∈ {2, 3}, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N
+        @inbounds begin
+            rx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
+            ry0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], L, invL)
+            rz0 = dim >= 3 ? min_image_inv(s.r[3, j, p] - s.r[3, j, q], L, invL) : 0.0
+            rx1 = min_image_inv(s.r[1, j′, p′] - s.r[1, j′, q′], L, invL)
+            ry1 = min_image_inv(s.r[2, j′, p′] - s.r[2, j′, q′], L, invL)
+            rz1 = dim >= 3 ? min_image_inv(s.r[3, j′, p′] - s.r[3, j′, q′], L, invL) : 0.0
+        end
+        x0_min = dir * (α == 1 ? rx0 : α == 2 ? ry0 : rz0)
+        x1_min = dir * (α == 1 ? rx1 : α == 2 ? ry1 : rz1)
+        r0_2 = (rx0 * rx0 + ry0 * ry0) + rz0 * rz0
+        r1_2 = (rx1 * rx1 + ry1 * ry1) + rz1 * rz1
+        rperp0_2 = max(0.0, r0_2 - x0_min * x0_min)
+        rperp1_2 = max(0.0, r1_2 - x1_min * x1_min)
+
+        if a > 0.0
+            a2 = a * a
+            s_best = hard_core_ray_collision(x0_min, rperp0_2, a2, L, s_best)
+            s_best = hard_core_ray_collision(x1_min, rperp1_2, a2, L, s_best)
+        end
+        (rperp0_2 >= R2 || rperp1_2 >= R2) && continue
+
+        # Antipode check on axes != α (matching `tabulated_propagator_event_distance`)
+        D_α = 0.0
+        antipodal = false
+        # bounds: d ∈ 1:dim, j, j′ ∈ 1:M, p, p′, q, q′ ∈ 1:N ⊆ 1:capacity
+        @inbounds for d in 1:dim
+            da = min_image_inv(s.r[d, j′, p′] - s.r[d, j, p], L, invL)
+            db = min_image_inv(s.r[d, j′, q′] - s.r[d, j, q], L, invL)
+            Dd = da - db
+            if d == α
+                D_α = dir * Dd
+            elseif abs(Dd) >= D_gate
+                rd = d == 1 ? rx0 : d == 2 ? ry0 : rz0
+                rd′ = d == 1 ? rx1 : d == 2 ? ry1 : rz1
+                antipodal |= abs(Dd - (rd′ - rd)) > 0.5 * L
+            end
+        end
+        antipodal && continue
+
+        for shift_idx in 0:1
+            shift = shift_idx == 0 ? 0.0 : -L
+            x0 = x0_min + shift
+            x1 = x0 + D_α
+            s_enter, s_table, s_core = active_link_interval(x0, x1, rperp0_2, rperp1_2, a, R, Inf)
+            s_exit = min(s_table, s_core)
+            if s_enter < min(s_exit, s_best)
+                seeded || (seed = pair_seed(k, p, q); seeded = true)
+                entered = s_enter > 0.0
+                exits = s_table < s_core && s_table < s_best
+                # Build exact initial link end vectors for this periodic image (shifted by dir * shift along α)
+                v0 = (α == 1 ? dir * x0 : rx0, α == 2 ? dir * x0 : ry0, α == 3 ? dir * x0 : rz0)
+                v1 = (α == 1 ? dir * x1 : rx1, α == 2 ? dir * x1 : ry1, α == 3 ? dir * x1 : rz1)
+                s_ev = anisotropic_interval_event(
+                    U, v0, v1, rperp0_2, rperp1_2, α, dir,
+                    s_enter, s_exit, s_best, scale, link_stream(seed, j, shift_idx), entered, exits,
+                )
+                s_ev < s_best && (s_best = s_ev)
+            end
+            s_core < s_best && (s_best = s_core)
+        end
+    end
+    return s_best
+end
 
 # ---------------------------------------------------------------------------------------------
 # 5. ContactPropagator (2D s-wave contact):
@@ -1897,8 +2232,10 @@ end
     seed = pair_seed(k, p, q)
     for j in 1:s.M
         # bounds: p, q ∈ 1:N ⊆ 1:capacity, j ∈ 1:M
-        p′, j′ = @inbounds successor(s, p, j)
-        q′, _ = @inbounds successor(s, q, j)
+        @inbounds begin
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
+        end
         rperp0_2, rperp1_2 = 0.0, 0.0
         far0_perp2, far1_perp2 = 0.0, 0.0
         x0, x1, D_α, dd = 0.0, 0.0, 0.0, 0.0

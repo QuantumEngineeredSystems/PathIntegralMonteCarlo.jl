@@ -2659,6 +2659,18 @@ function commit!(::OpenClose, s::System, plan::Plan{OpenCloseData})
     return nothing
 end
 
+# Change in homogeneous tail log-weight when a worm proposal removes (`> 0`) or adds (`< 0`)
+# link-pairs; untyped in `s` so CPU `System` and GPU workgroup views share the exact formula.
+@inline function tail_action_delta(s, signed_pairs::Int)
+    u_tail = interaction_tail_energy(s.interaction)
+    return u_tail == 0.0 ? 0.0 : signed_pairs * s.τ * u_tail
+end
+
+@inline function tail_action_delta(s, signed_links::Int, n_other::Int)
+    u_tail = interaction_tail_energy(s.interaction)
+    return u_tail == 0.0 ? 0.0 : signed_links * s.τ * n_other * u_tail
+end
+
 @inline function propose_open!(move::OpenClose, s::System)
     nparticles(s) >= 1 || return refused(s, OpenCloseData(OpenCloseUpdate.Open, 0, 0, 0, 0))   # an empty grand-canonical system has no bead to open at
     mbar = largest_gap(move, s)
@@ -2669,8 +2681,9 @@ end
     old = gather_chain!(w.old_a, s, p, j, g)
     logρ = free_log_propagator(s, view(old, :, 1), view(old, :, g + 1), g * s.τ)
     # inverse of the close ratio: removed beads and links leave the weight
+    tail_delta = tail_action_delta(s, g, nparticles(s) - 1)
     logratio = -log_close_weight(s, move, mbar, g, logρ) + s.τ * cached_potential(s, p, j, 2:g) -
-        cached_window_action(s, p, j, g) + force_change_removed(s, p, j, 2:g)
+        cached_window_action(s, p, j, g) + tail_delta + force_change_removed(s, p, j, 2:g)
     return Plan(s, OpenCloseData(OpenCloseUpdate.Open, p, j, g, mbar), logratio)
 end
 
@@ -2681,8 +2694,9 @@ end
     ends = gather_chain!(w.old_a, s, p, j, g)   # columns 1 and g+1: head and tail
     new = propose_bridge!(s, w.bridge_a, view(ends, :, 1), view(ends, :, g + 1), g)
     logρ = free_log_propagator(s, view(new, :, 1), view(new, :, g + 1), g * s.τ)
+    tail_delta = tail_action_delta(s, -g, nparticles(s) - 1)
     logratio = log_close_weight(s, move, mbar, g, logρ) + new_potential!(w.pot_a, s, new, j, 2:g) +
-        window_pair_action(s, new, p, j, g) + force_change_placed(s, new, p, j, 2:g)
+        window_pair_action(s, new, p, j, g) + tail_delta + force_change_placed(s, new, p, j, 2:g)
     return Plan(s, OpenCloseData(OpenCloseUpdate.Close, p, j, g, mbar), logratio)
 end
 
@@ -2783,8 +2797,9 @@ end
     q = tail_density(s.potential, s)
     tail = draw_tail!(rng, view(walk, :, 1), q, box_side(s.cell))
     free_walk!(rng, walk, s.cell, s.τ, s.λ)
+    tail_delta = tail_action_delta(s, -links, nparticles(s))
     logratio = log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s) + 1, q, tail) + new_potential!(w.pot_a, s, w.bridge_a, jt, 1:(links + 1)) +
-        new_worldline_pair_action(s, w.bridge_a, jt, links) + force_change_inserted(s, w.bridge_a, jt, 1:(links + 1))
+        new_worldline_pair_action(s, w.bridge_a, jt, links) + tail_delta + force_change_inserted(s, w.bridge_a, jt, 1:(links + 1))
     return Plan(s, OpenCloseData(OpenCloseUpdate.Insert, 0, jt, g, mbar), logratio)
 end
 
@@ -2807,9 +2822,10 @@ end
     links = s.M - g
     jt = mod1(j + g, s.M)
     tail = view(s.r, :, jt, p)
+    tail_delta = tail_action_delta(s, links, nparticles(s) - 1)
     logratio = -log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s), tail_density(s.potential, s), tail) +
         s.τ * cached_potential(s, p, jt, 1:(links + 1)) -
-        cached_window_action(s, p, jt, links) + force_change_removed(s, p, jt, 1:s.M)
+        cached_window_action(s, p, jt, links) + tail_delta + force_change_removed(s, p, jt, 1:s.M)
     return Plan(s, OpenCloseData(OpenCloseUpdate.Remove, p, j, g, mbar), logratio)
 end
 
@@ -2963,8 +2979,9 @@ end
         w.bridge_a[d, i] = walk[d, at_head ? i : M + 2 - i]
     end
     new, j0 = at_head ? (2:(M + 1), σ - 1) : (1:M, σ)
+    tail_delta = tail_action_delta(s, -(M * n - worm_gap(s)))
     logratio = s.β * chemical_potential(ensemble) + log(n / (n + 1)) + new_potential!(w.pot_a, s, w.bridge_a, j0, new) +
-        new_worldline_pair_action(s, w.bridge_a, mod1(j0, M), M) + force_change_inserted(s, w.bridge_a, j0, new)
+        new_worldline_pair_action(s, w.bridge_a, mod1(j0, M), M) + tail_delta + force_change_inserted(s, w.bridge_a, j0, new)
     update = at_head ? WormStep.AdvanceHeadWorldline : WormStep.AdvanceTailWorldline
     return Plan(s, WormStepData(update, a, σ, 0, 0, 0, 0), logratio)
 end
@@ -2999,8 +3016,9 @@ end
         a, σ = worldline_start(s, false)
     end
     p0, j0 = chain_bead(s, a, at_head ? σ - 1 : σ)   # first removed link
+    tail_delta = tail_action_delta(s, s.M * (n - 1) - worm_gap(s))
     logratio = -s.β * chemical_potential(ensemble) + log(n / (n - 1)) + s.τ * cached_potential(s, a, σ, 1:s.M) -
-        cached_window_action(s, p0, j0, s.M) + force_change_removed(s, a, σ, 1:s.M)
+        cached_window_action(s, p0, j0, s.M) + tail_delta + force_change_removed(s, a, σ, 1:s.M)
     return Plan(s, WormStepData(update, a, σ, 0, 0, 0, 0), logratio)
 end
 
@@ -3019,8 +3037,9 @@ end
         walk[d, 1] = s.r[d, j, p]
     end
     free_walk!(s.rng, walk, s.cell, s.τ, s.λ)
+    tail_delta = tail_action_delta(s, -k, nparticles(s) - 1)
     logratio = new_potential!(w.pot_a, s, w.bridge_a, j, 2:(k + 1)) + window_pair_action(s, w.bridge_a, p, j, k) +
-        force_change_placed(s, w.bridge_a, p, j, 2:(k + 1))
+        tail_delta + force_change_placed(s, w.bridge_a, p, j, 2:(k + 1))
     return Plan(s, WormStepData(WormStep.AdvanceHead, p, j, 0, 0, k, g), logratio)
 end
 
@@ -3038,8 +3057,9 @@ end
     g + k <= worm_state(s).limit || return refused(s, WormStepData(WormStep.RecedeHead))
     # new head: k beads back along the chain, on the predecessor of p past slice 1
     p′, j′ = j > k ? (p, j - k) : (predecessor(s, p), j - k + s.M)
+    tail_delta = tail_action_delta(s, k, nparticles(s) - 1)
     logratio = s.τ * cached_potential(s, p′, j′, 2:(k + 1)) - cached_window_action(s, p′, j′, k) +
-        force_change_removed(s, p′, j′, 2:(k + 1))
+        tail_delta + force_change_removed(s, p′, j′, 2:(k + 1))
     return Plan(s, WormStepData(WormStep.RecedeHead, p′, j′, 0, 0, k, g), logratio)
 end
 
@@ -3060,8 +3080,9 @@ end
         w.bridge_a[d, i] = walk[d, k + 2 - i]
     end
     p0, j0 = chain_bead(s, p, j + g - k)
+    tail_delta = tail_action_delta(s, -k, nparticles(s) - 1)
     logratio = new_potential!(w.pot_a, s, w.bridge_a, j0, 1:k) + window_pair_action(s, w.bridge_a, p0, j0, k) +
-        force_change_placed(s, w.bridge_a, p0, j0, 1:k)
+        tail_delta + force_change_placed(s, w.bridge_a, p0, j0, 1:k)
     return Plan(s, WormStepData(WormStep.AdvanceTail, p, j, p0, j0, k, g), logratio)
 end
 
@@ -3077,8 +3098,9 @@ end
     p, j, g = worm_state(s)
     g + k <= worm_state(s).limit || return refused(s, WormStepData(WormStep.RecedeTail))
     pt, jt = chain_bead(s, p, j + g)   # the tail and the k - 1 beads after it leave
+    tail_delta = tail_action_delta(s, k, nparticles(s) - 1)
     logratio = s.τ * cached_potential(s, pt, jt, 1:k) - cached_window_action(s, pt, jt, k) +
-        force_change_removed(s, pt, jt, 1:k)
+        tail_delta + force_change_removed(s, pt, jt, 1:k)
     return Plan(s, WormStepData(WormStep.RecedeTail, p, j, pt, jt, k, g), logratio)
 end
 

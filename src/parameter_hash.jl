@@ -69,15 +69,19 @@ parameter_hash(x::OpticalLattice, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::StandingWaves, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::TabulatedPairPotential, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::ContactPropagator, h::UInt64) = mix_hash(h, x.source)
-parameter_hash(x::PairPotentialPropagator, h::UInt64) = mix_hash(h, x.source)
+parameter_hash(x::PairPotentialPropagator, h::UInt64) = parameter_hash(x.grid.τ, mix_hash(h, x.source))
+parameter_hash(x::AnisotropicPairPropagator, h::UInt64) = parameter_hash(x.τ, mix_hash(h, x.source))
 parameter_hash(x::EwaldCoulomb, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::EwaldDipolar, h::UInt64) = mix_hash(h, x.source)
 
-# The derived V(rmax) and V′(rmax) of a cutoff are left out.
+# The derived V(rmax), V′(rmax) and tail integrals of a cutoff are left out (tail_L and tail_dim
+# identify the prepared cell when CutoffMode.TailCorrected is active).
 parameter_hash(U::PrimitivePairInteraction, h::UInt64) =
-    parameter_hash((U.potential, U.rmax, U.cutoff), name_hash("PrimitivePairInteraction", h))
+    parameter_hash((U.potential, U.rmax, U.cutoff, U.tail_L, U.tail_dim), name_hash("PrimitivePairInteraction", h))
 parameter_hash(U::PairPotentialInteraction, h::UInt64) =
-    parameter_hash((U.potential, U.rmax, U.ngrid, U.nangle, U.nsquare, U.cutoff), name_hash("PairPotentialInteraction", h))
+    parameter_hash((U.potential, U.rmax, U.ngrid, U.nangle, U.nsquare, U.cutoff, U.tau_factors), name_hash("PairPotentialInteraction", h))
+parameter_hash(U::AnisotropicPairInteraction, h::UInt64) =
+    parameter_hash((U.potential, U.rmax, U.axis, U.ngrid, U.nangle, U.cutoff, U.tau_factors), name_hash("AnisotropicPairInteraction", h))
 
 # The derived `fold` and `inverse` fields of a `Box` are left out.
 parameter_hash(b::Box, h::UInt64) = parameter_hash((b.dim, b.length), name_hash("Box", h))

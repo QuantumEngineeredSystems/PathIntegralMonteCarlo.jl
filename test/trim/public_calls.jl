@@ -846,23 +846,54 @@ for (k, (specified, dim, U)) in enumerate(specified_cases)
         PathIntegralMonteCarlo.bead_term_vec(U, 0.5, -0.4, 0.6)
         PathIntegralMonteCarlo.has_vector_gradient(U) && PathIntegralMonteCarlo.pair_value_and_gradient_vec(U, 0.5, -0.4, 0.6)
         PathIntegralMonteCarlo.interaction_self_energy(U)
+        if is_exact_propagator(U)
+            PathIntegralMonteCarlo.pair_action_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, COVER_STEP, COVER_λ)
+            PathIntegralMonteCarlo.pair_action_derivative_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, COVER_STEP, COVER_λ)
+            PathIntegralMonteCarlo.pair_action_second_derivative_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, COVER_STEP, COVER_λ)
+            PathIntegralMonteCarlo.pair_action_scaling_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, COVER_STEP, COVER_λ)
+            PathIntegralMonteCarlo.pair_action_derivative_and_gradients_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, COVER_STEP, COVER_λ)
+        end
     else
         pair_action(U, 0.5, 0.6, 0.02, 0.1, 0.5), pair_action_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
         PathIntegralMonteCarlo.has_pair_action_second_derivative(U) && PathIntegralMonteCarlo.pair_action_second_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
     end
+    PathIntegralMonteCarlo.interaction_tail_energy(U), PathIntegralMonteCarlo.interaction_tail_virial(U), PathIntegralMonteCarlo.interaction_tail_energy_parameter_derivative(U)
+    if U isa PathIntegralMonteCarlo.PairPotentialPropagator || U isa AnisotropicPairPropagator
+        ts = PathIntegralMonteCarlo.propagator_taus(U)
+        PathIntegralMonteCarlo.tau_level(U, first(ts))
+        if U isa PathIntegralMonteCarlo.PairPotentialPropagator
+            PathIntegralMonteCarlo.pair_action_at_tau(U, 0.5, 0.6, 0.02, first(ts), COVER_λ)
+            PathIntegralMonteCarlo.pair_action_derivative_at_tau(U, 0.5, 0.6, 0.02, first(ts), COVER_λ)
+        else
+            PathIntegralMonteCarlo.pair_action_at_tau(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, first(ts), COVER_λ)
+            PathIntegralMonteCarlo.pair_action_derivative_at_tau(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, first(ts), COVER_λ)
+        end
+    end
     PathIntegralMonteCarlo.repulsion_order(U), PathIntegralMonteCarlo.attraction_order(U)
     if has_virial(U)
-        has_pair_action_virial(U) ? pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5) : PathIntegralMonteCarlo.is_anisotropic(U) || pair_virial(U, 0.5)
+        if has_pair_action_virial(U)
+            PathIntegralMonteCarlo.is_anisotropic(U) ?
+                PathIntegralMonteCarlo.pair_action_virial_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, COVER_STEP, COVER_λ) :
+                pair_action_virial(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+        else
+            PathIntegralMonteCarlo.is_anisotropic(U) || pair_virial(U, 0.5)
+        end
     end
-    has_pair_action_gradients(U) && pair_action_gradients(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+    if has_pair_action_gradients(U)
+        PathIntegralMonteCarlo.is_anisotropic(U) ?
+            PathIntegralMonteCarlo.pair_action_gradients_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, COVER_STEP, COVER_λ) :
+            pair_action_gradients(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+    end
     has_gradient(U) && pair_gradient(U, 0.5)
     PathIntegralMonteCarlo.has_force_gradient(U) && PathIntegralMonteCarlo.pair_gradient_vec(U, [0.5, -0.4, 0.6][1:min(end, dim)], 0.5)
     has_hessian(U) && pair_hessian(U, 0.5)
     if PathIntegralMonteCarlo.has_parameter_derivative(U)
-        PathIntegralMonteCarlo.pair_action_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
-        PathIntegralMonteCarlo.has_pair_action_mixed_derivative(U) && PathIntegralMonteCarlo.pair_action_mixed_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
-        PathIntegralMonteCarlo.has_pair_virial_parameter_derivative(U) && has_pair_action_virial(U) &&
-            PathIntegralMonteCarlo.pair_action_virial_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+        if !PathIntegralMonteCarlo.is_anisotropic(U)
+            PathIntegralMonteCarlo.pair_action_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+            PathIntegralMonteCarlo.has_pair_action_mixed_derivative(U) && PathIntegralMonteCarlo.pair_action_mixed_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+            PathIntegralMonteCarlo.has_pair_virial_parameter_derivative(U) && has_pair_action_virial(U) &&
+                PathIntegralMonteCarlo.pair_action_virial_parameter_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5)
+        end
         # the scale derivative of a scaled interaction is the inner gradient, which must exist
         (U isa ScaledInteraction && !has_gradient(U)) || PathIntegralMonteCarlo.pair_gradient_parameter_derivative(U, 0.5)
         PathIntegralMonteCarlo.interaction_self_energy_parameter_derivative(U)
@@ -874,6 +905,49 @@ for (k, (specified, dim, U)) in enumerate(specified_cases)
     end
     link_geometry(U, [0.3, 0.1], [0.5, -0.2], [-0.2, 0.0], [0.1, 0.1], zeros(2), 4.0)
     link_geometry(U, [0.1, 0.0], [0.4, 0.0], [0.0, 0.0], [-0.3, 0.0], zeros(2), 1.0)   # moving apart past the antipode
+end
+
+# Direct user-supplied AnisotropicPairPropagator constructors (single- and multi-τ),
+# multi-τ PairPotentialInteraction, switch_tau_level, tail-corrected/hard-core anisotropic
+# preparation, NTuple{3, Real} overloads, and TemperingBatch with AnisotropicPairPropagator.
+struct TrimAnisoHardCore <: PathIntegralMonteCarlo.AbstractAnisotropicPairPotential end
+PathIntegralMonteCarlo.core_radius(::TrimAnisoHardCore) = 0.3
+PathIntegralMonteCarlo.anisotropic_pair_potential(::TrimAnisoHardCore, x::Float64, y::Float64, z::Float64) =
+    0.5 * exp(-(x * x + 1.5 * y * y + 0.8 * z * z))
+
+if in_shard(16)
+    let
+        u_2d = zeros(6, 6)
+        du_2d = zeros(6, 6)
+        AnisotropicPairPropagator(u_2d, du_2d; dim = 2, rmax = 2.0, τ = 0.25, λ = 0.5)
+        U_mt_a = AnisotropicPairPropagator(zeros(6, 6, 2), zeros(6, 6, 2); dim = 2, rmax = 2.0, taus = [0.25, 0.5], λ = 0.5)
+        AnisotropicPairPropagator(zeros(6, 4), zeros(6, 4); dim = 3, rmax = 2.0, τ = 0.25, λ = 0.5)
+        prepare_interaction(U_mt_a, 2, 0.5, 0.5, 8.0)
+        pair_action(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.25, 0.5)
+        pair_action_derivative(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.25, 0.5)
+        pair_action_virial(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.25, 0.5)
+        pair_action_gradients(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.25, 0.5)
+        PathIntegralMonteCarlo.pair_action_at_tau(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.5, 0.5)
+        PathIntegralMonteCarlo.pair_action_derivative_at_tau(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.5, 0.5)
+
+        # Multi-τ PairPotentialInteraction (dyadic squaring chain, TailCorrected, switch_tau_level)
+        U_mt_iso = prepare_interaction(
+            PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected, tau_factors = (1.0, 2.0)),
+            3, 0.25, 0.5, 8.0,
+        )
+        prepare_interaction(U_mt_iso, 3, 0.5, 0.5, 8.0)
+        PathIntegralMonteCarlo.pair_action_at_tau(U_mt_iso, 1.5^2, 1.6^2, 0.02, 0.5, 0.5)
+        PathIntegralMonteCarlo.pair_action_derivative_at_tau(U_mt_iso, 1.5^2, 1.6^2, 0.02, 0.5, 0.5)
+
+        # Hard-core & tail-corrected AnisotropicPairInteraction (2D harmonic infill + 3D continuum path)
+        prepare_interaction(AnisotropicPairInteraction(TrimAnisoHardCore(); rmax = 1.8, ngrid = 8, cutoff = CutoffMode.TailCorrected), 2, 0.25, 0.5, 8.0)
+        prepare_interaction(AnisotropicPairInteraction(TrimAnisoHardCore(); rmax = 1.8, ngrid = 8, nangle = 4, cutoff = CutoffMode.TailCorrected), 3, 0.25, 0.5, 8.0)
+
+        # TemperingBatch with multi-τ AnisotropicPairPropagator (reconstruct_anisotropic_pair_propagator)
+        s_tb = System(NoPotential(), U_mt_a; N = 2, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 9)
+        tb_a = TemperingBatch(s_tb, canonical_moves(s_tb), [1.0, 2.0]; ladders = 1)
+        thermalise!(tb_a; steps = 10, swap_every = 5, executor = KernelEx(HostLoop()))
+    end
 end
 
 # The same functions on the arguments a user observable passes: a bead of `positions(s)`,

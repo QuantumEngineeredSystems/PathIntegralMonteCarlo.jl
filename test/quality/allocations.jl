@@ -34,6 +34,12 @@ SHARD == 1 && @testset "action terms" begin
         if PathIntegralMonteCarlo.is_anisotropic(U)
             @test (@test_noalloc PathIntegralMonteCarlo.bead_term_vec(U, 0.5, -0.4, 0.6); true)
             PathIntegralMonteCarlo.has_vector_gradient(U) && @test (@test_noalloc PathIntegralMonteCarlo.pair_value_and_gradient_vec(U, 0.5, -0.4, 0.6); true)
+            if PathIntegralMonteCarlo.is_exact_propagator(U)
+                @test (@test_noalloc PathIntegralMonteCarlo.pair_action_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, 0.1, 0.5); true)
+                @test (@test_noalloc PathIntegralMonteCarlo.pair_action_derivative_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, 0.1, 0.5); true)
+                @test (@test_noalloc PathIntegralMonteCarlo.pair_action_virial_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, 0.1, 0.5); true)
+                @test (@test_noalloc PathIntegralMonteCarlo.pair_action_gradients_vec(U, 0.5, -0.4, 0.6, 0.4, -0.3, 0.5, 0.1, 0.5); true)
+            end
         else
             @test (@test_noalloc pair_action(U, 0.5, 0.6, 0.02, 0.1, 0.5); true)
             @test (@test_noalloc pair_action_derivative(U, 0.5, 0.6, 0.02, 0.1, 0.5); true)

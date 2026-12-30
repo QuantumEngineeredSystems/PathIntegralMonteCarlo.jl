@@ -88,6 +88,12 @@ function log_weight_ratio(s::System, m_s::Tuple, o::System, m_o::Tuple)
         Δ += potential_action_ratio(s, o)
     end
 
+    u_tail_s = interaction_tail_energy(s.interaction)
+    u_tail_o = interaction_tail_energy(o.interaction)
+    if u_tail_s != 0.0 || u_tail_o != 0.0
+        Δ -= (o.τ * u_tail_o - s.τ * u_tail_s) * present_link_pairs(s)
+    end
+
     if (interacting(s.interaction) || interacting(o.interaction)) && !same_interaction(s, o)
         Δ_pair = !interacting(s.interaction) ? cross_pair_action_sum(o, s) : pair_action_ratio(s, o)
         Δ_pair == -Inf && return -Inf

@@ -81,8 +81,8 @@ with_term(::F, ::Tuple{}, ::Int) where {F} = throw_missing_term()
 # `s`, which D takes in its own convention (`term_link`), with the Chin slice weights c_j, c_{j+1} where D is a pair
 # potential whose force term couples the slice.
 @inline function slice_pair_action_parameter_derivative(s::System, D::AbstractInteraction, link::Tuple, j::Int)
-    # the weight of a sum is linear in its strength: the derivative is the pair action of the base interaction
-    if summed(D)
+    # the weight of a sum or linear-parameter anisotropic interaction is linear in its strength: the derivative is the pair action of the base interaction
+    if summed(D) || (is_anisotropic(D) && has_linear_parameter_derivative(D))
         U0, factor = derivative_interaction(D)
         return factor * slice_pair_action_at(s, U0, link, s.τ, j)
     end
@@ -99,7 +99,7 @@ end
 
 # Pair-link ∂_τ ∂_θ u of `D`, as above.
 @inline function slice_pair_action_mixed_derivative(s::System, D::AbstractInteraction, link::Tuple, j::Int)
-    if summed(D)
+    if summed(D) || (is_anisotropic(D) && has_linear_parameter_derivative(D))
         U0, factor = derivative_interaction(D)
         return factor * slice_pair_action_derivative(s, U0, link, j)
     end
@@ -314,7 +314,8 @@ function action_parameter_derivative(s::System, parameter::Parameter.T)
     else # Parameter.Interaction, of the whole or of one term
         return with_differentiated(s.interaction, parameter.term) do D
             pair_du = sum_pair_link_derivatives(s, D, false)
-            self_d = s.β * Float64(nparticles(s)) * interaction_self_energy_parameter_derivative(D)
+            n = nparticles(s)
+            self_d = s.β * (Float64(n) * interaction_self_energy_parameter_derivative(D) + 0.5 * n * (n - 1) * interaction_tail_energy_parameter_derivative(D))
             force_d = interaction_force_derivative_part(s, D)
             -pair_du + self_d + s.τ^3 * s.λ * force_d
         end
@@ -331,7 +332,8 @@ function thermodynamic_energy_parameter_derivative(s::System, parameter::Paramet
     else # Parameter.Interaction, of the whole or of one term
         return with_differentiated(s.interaction, parameter.term) do D
             pair_d2u = sum_pair_link_derivatives(s, D, true)
-            self_d = Float64(nparticles(s)) * interaction_self_energy_parameter_derivative(D)
+            n = nparticles(s)
+            self_d = Float64(n) * interaction_self_energy_parameter_derivative(D) + 0.5 * n * (n - 1) * interaction_tail_energy_parameter_derivative(D)
             force_d = interaction_force_derivative_part(s, D)
             -pair_d2u / s.M + self_d + 3.0 * s.τ^2 * s.λ * force_d / s.M
         end
@@ -515,8 +517,8 @@ end
 # `total` plus ∂_θ of the virial of the pair (p, q) for the parameter of the differentiated interaction `D`
 function add_pair_virial_derivatives(s::System, D::AbstractInteraction, p::Int, q::Int, total::Float64)
     U = D
-    # linear in the strength of a sum: the derivative of the virial of a pair is the virial of the base interaction
-    if summed(U)
+    # linear in the strength of a sum or anisotropic exact propagator: the derivative of the virial of a pair is the virial of the base interaction
+    if summed(U) || (is_anisotropic(U) && has_pair_action_virial(U))
         U0, factor = derivative_interaction(U)
         return total + factor * add_pair_virials(s, U0, p, q, 0.0)
     end
@@ -582,10 +584,10 @@ function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::
         end
     end
     dQ = fold_interacting_pairs(s, dQ) do acc, p, q
-        # bounds: p, q ∈ 1:n ≤ capacity, a ∈ 1:dim on x, F, dF under the System shape invariant, and dim = 3 for an
-        # anisotropic interaction (`check_bead_terms`)
+        # bounds: p, q ∈ 1:n ≤ capacity, a ∈ 1:dim on x, F, dF under the System shape invariant, and dim = 3 for a
+        # primitive anisotropic interaction (`check_bead_terms`)
         @inbounds begin
-            if is_anisotropic(s.interaction)
+            if has_primitive_anisotropic(s.interaction)
                 # r·H·(dF_p - dF_q) + r·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
                 rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
                 acc += hessian_form(pair_hessian_vec(s.interaction, rx, ry, rz), rx, ry, rz, dF[1, p] - dF[1, q], dF[2, p] - dF[2, q], dF[3, p] - dF[3, q])
@@ -687,7 +689,8 @@ end
 
 function interaction_virial_energy_derivative(s::System, D::AbstractInteraction)
     n, M = nparticles(s), s.M
-    total = fold_interacting_pairs(s, Float64(n * M) * interaction_self_energy_parameter_derivative(D)) do acc, p, q
+    init = Float64(M) * (Float64(n) * interaction_self_energy_parameter_derivative(D) + 0.5 * n * (n - 1) * interaction_tail_energy_parameter_derivative(D))
+    total = fold_interacting_pairs(s, init) do acc, p, q
         add_pair_virial_derivatives(s, D, p, q, acc)
     end
     if coupled_forces(s.action, D)
@@ -735,7 +738,7 @@ Base.@propagate_inbounds @inline function centroid_coupled_pair_derivative_term(
         s::System, D::AbstractInteraction, x::AbstractMatrix{Float64}, F::AbstractMatrix{Float64}, dF::AbstractMatrix{Float64},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, dim::Int, L::Float64, is_potential::Bool,
     )
-    if is_anisotropic(s.interaction)
+    if has_primitive_anisotropic(s.interaction)
         # δR_pq·H·(dF_p - dF_q) + δR_pq·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
         rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
         ux, uy, uz = delta[1, j, p] - delta[1, j, q], delta[2, j, p] - delta[2, j, q], delta[3, j, p] - delta[3, j, q]
@@ -810,7 +813,9 @@ function add_centroid_pair_virial_derivatives(s::System, D::AbstractInteraction,
         U_base, factor = derivative_interaction(U)
         acc = 0.0
         @inbounds for j in 1:M # bounds: delta checked above; s.r, s.next by System shape invariant
-            acc += centroid_pair_virial_link(U_base, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ)
+            acc += is_anisotropic(U_base) ?
+                centroid_pair_virial_vec_link(U_base, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ) :
+                centroid_pair_virial_link(U_base, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ)
         end
         total += factor * acc
     elseif has_pair_action_gradients_parameter_derivative(U)
@@ -880,7 +885,8 @@ end
 
 function interaction_centroid_virial_energy_derivative(delta::AbstractArray{Float64, 3}, s::System, D::AbstractInteraction)
     n, M = nparticles(s), s.M
-    total = fold_interacting_pairs(s, Float64(n * M) * interaction_self_energy_parameter_derivative(D)) do acc, p, q
+    init = Float64(M) * (Float64(n) * interaction_self_energy_parameter_derivative(D) + 0.5 * n * (n - 1) * interaction_tail_energy_parameter_derivative(D))
+    total = fold_interacting_pairs(s, init) do acc, p, q
         add_centroid_pair_virial_derivatives(s, D, delta, p, q, acc)
     end
     if coupled_forces(s.action, D)

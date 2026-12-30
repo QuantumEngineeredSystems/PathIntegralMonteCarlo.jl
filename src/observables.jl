@@ -233,10 +233,10 @@ end
 
 # A tabulated pair propagator must vanish continuously at its outer cutoff rmax, or the
 # integration by parts of the virial estimators leaves out a boundary delta (`virial_boundary_jump`).
-function check_virial_boundary(f::SystemFacts)
-    f.virial_boundary_jump <= VIRIAL_BOUNDARY_TOL || throw(
+function check_virial_boundary(f::SystemFacts, jump::Float64 = f.virial_boundary_jump)
+    jump <= VIRIAL_BOUNDARY_TOL || throw(
         ArgumentError(
-            "$(nameof(f.interaction_type)) has a discontinuity of $(f.virial_boundary_jump) at its outer cutoff rmax " *
+            "$(nameof(f.interaction_type)) has a discontinuity of $jump at its outer cutoff rmax " *
                 "(limit $VIRIAL_BOUNDARY_TOL), which would bias virial estimators; increase rmax, or use cutoff = CutoffMode.ShiftedForce " *
                 "where the interaction takes one, so that the pair action vanishes at the table boundary",
         ),
@@ -460,11 +460,11 @@ function slice_force_scaling(s::System)
         end
     end
     Q = fold_interacting_pairs(s, Q) do acc, p, q
-        # bounds: p, q ∈ 1:n ≤ capacity, d ∈ 1:dim on x, present, F by the System shape invariant, and dim = 3 for an
-        # anisotropic interaction (`check_bead_terms`)
+        # bounds: p, q ∈ 1:n ≤ capacity, d ∈ 1:dim on x, present, F by the System shape invariant, and dim = 3 for a
+        # primitive anisotropic interaction (`check_bead_terms`)
         @inbounds begin
             (present[p] && present[q]) || return acc
-            if is_anisotropic(s.interaction)
+            if has_primitive_anisotropic(s.interaction)
                 # r·∇∇U(r)·(F_p - F_q) with the Hessian tensor
                 rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
                 H_pq = pair_hessian_vec(s.interaction, rx, ry, rz)
@@ -612,7 +612,9 @@ end
     # the links are longer than their minimum image when another image has weight
     images_vanish(reach, box_side(s.cell), 1 / (4 * s.λ * s.τ)) || (kinetic = link_image_sums(s)[1])
     M_links = link_count(s)
-    return s.dim * nparticles(s) / (2s.τ) - kinetic / (4 * s.λ * s.τ^2 * M_links) + pot / M_links - pair / M_links
+    n = nparticles(s)
+    tail = 0.5 * n * (n - 1) * interaction_tail_energy(s.interaction)
+    return s.dim * n / (2s.τ) - kinetic / (4 * s.λ * s.τ^2 * M_links) + pot / M_links - pair / M_links + tail
 end
 
 """
@@ -639,16 +641,23 @@ add_pair_virials(s::System, p::Int, q::Int, total::Float64) = add_pair_virials(s
 add_pair_virials(s::System, U::AbstractInteraction, p::Int, q::Int, total::Float64) =
     fold_terms((acc, t) -> add_term_virials(s, t, p, q, acc), total, U)
 
+@inline term_link_virial(U::AbstractInteraction, lnk::Tuple, τ::Float64, λ::Float64) =
+    pair_action_virial(U, term_link(U, lnk)..., τ, λ)
+@inline term_link_virial(U::AbstractInteraction, lnk::NTuple{11, Float64}, τ::Float64, λ::Float64) =
+    is_anisotropic(U) ?
+    pair_action_virial_vec(U, lnk[6], lnk[7], lnk[8], lnk[9], lnk[10], lnk[11], τ, λ) :
+    pair_action_virial(U, term_link(U, lnk)..., τ, λ)
+
 function add_term_virials(s::System, U::AbstractInteraction, p::Int, q::Int, total::Float64)
-    # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
     if has_pair_action_virial(U)
+        # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
         @inbounds for j in 1:s.M
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
-            rr, rr′, dd = link_geometry(
+            lnk = link_geometry(
                 U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
             )
-            total += pair_action_virial(U, rr, rr′, dd, s.τ, s.λ)
+            total += term_link_virial(U, lnk, s.τ, s.λ)
         end
     elseif is_anisotropic(U)
         # V + r·∇V/2 of the periodic sum at the minimum-image separation (docs/derivations.md §30.4)
@@ -683,7 +692,9 @@ function virial_energy(s::System)
     total += force_virial(s)
     # the virial of a link that another image can take falls short of its squared length
     excess = images_vanish(reach, box_side(s.cell), 1 / (4 * s.λ * s.τ)) ? 0.0 : link_image_sums(s)[2]
-    return total / s.M - excess / (4 * s.λ * s.τ^2 * s.M)
+    n = nparticles(s)
+    tail = 0.5 * n * (n - 1) * interaction_tail_energy(s.interaction)
+    return total / s.M - excess / (4 * s.λ * s.τ^2 * s.M) + tail
 end
 
 # The bead term of the centroid virial estimator (docs/derivations.md §9.1 and §23.1) for the slice
@@ -742,10 +753,10 @@ function centroid_slice_force_scaling(s::System, delta::AbstractArray{Float64, 3
     end
     Q = fold_interacting_pairs(s, Q) do acc, p, q
         # bounds: delta checked above; s buffers follow the System shape invariant with p, q ∈ 1:n ≤ capacity, d ∈ 1:dim,
-        # and dim = 3 for an anisotropic interaction (`check_bead_terms`)
+        # and dim = 3 for a primitive anisotropic interaction (`check_bead_terms`)
         @inbounds begin
             (present[p] && present[q]) || return acc
-            if is_anisotropic(s.interaction)
+            if has_primitive_anisotropic(s.interaction)
                 # δR_pq·∇∇U(r)·(F_p - F_q) with the Hessian tensor
                 H_pq = pair_hessian_vec(s.interaction, min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L))
                 return acc + hessian_form(
@@ -899,6 +910,59 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
     return -du_dτ - grad_dot / (2 * τ)
 end
 
+# Centroid virial of an anisotropic exact pair propagator on link j → j + 1:
+# -∂_τ u - (∇_r u ⋅ δr + ∇_{r′} u ⋅ δr′) / (2τ).
+Base.@propagate_inbounds @inline function centroid_pair_virial_vec_link(
+        U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
+        delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
+        L::Float64, invL::Float64, τ::Float64, λ::Float64,
+    )
+    if j < M
+        j′, p′, q′ = j + 1, p, q
+    else
+        j′, p′, q′ = 1, next[p], next[q]
+    end
+    rx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
+    ry = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
+    rz = dim >= 3 ? min_image_inv(r[3, j, p] - r[3, j, q], L, invL) : 0.0
+    rx′ = min_image_inv(r[1, j′, p′] - r[1, j′, q′], L, invL)
+    ry′ = min_image_inv(r[2, j′, p′] - r[2, j′, q′], L, invL)
+    rz′ = dim >= 3 ? min_image_inv(r[3, j′, p′] - r[3, j′, q′], L, invL) : 0.0
+    rr = (rx * rx + ry * ry) + rz * rz
+    rr′ = (rx′ * rx′ + ry′ * ry′) + rz′ * rz′
+    R = interaction_range(U)
+    isfinite(R) && (rr > R * R || rr′ > R * R) && return 0.0
+    # Handle antipode-crossing relative links identically to `joint_link`.
+    possible = !isfinite(R)
+    if !possible
+        thresh = L - 2 * R
+        for d in 1:dim
+            possible |= abs(r[d, j′, p′] - r[d, j, p]) + abs(r[d, j′, q′] - r[d, j, q]) >= thresh
+        end
+    end
+    if possible
+        halfL = 0.5 * L
+        Dx = relative_displacement(r[1, j′, p′] - r[1, j, p], r[1, j′, q′] - r[1, j, q], L)
+        Dy = relative_displacement(r[2, j′, p′] - r[2, j, p], r[2, j′, q′] - r[2, j, q], L)
+        Dz = dim >= 3 ? relative_displacement(r[3, j′, p′] - r[3, j, p], r[3, j′, q′] - r[3, j, q], L) : 0.0
+        joint = abs(Dx - (rx′ - rx)) > halfL || abs(Dy - (ry′ - ry)) > halfL || (dim >= 3 && abs(Dz - (rz′ - rz)) > halfL)
+        if joint
+            if rr <= rr′
+                rx′, ry′, rz′ = rx + Dx, ry + Dy, rz + Dz
+            else
+                rx, ry, rz = rx′ - Dx, ry′ - Dy, rz′ - Dz
+            end
+        end
+    end
+    du_dτ, gx, gy, gz, gx′, gy′, gz′ = pair_action_derivative_and_gradients_vec(U, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    grad_dot = gx * (delta[1, j, p] - delta[1, j, q]) + gy * (delta[2, j, p] - delta[2, j, q]) +
+        gx′ * (delta[1, j′, p′] - delta[1, j′, q′]) + gy′ * (delta[2, j′, p′] - delta[2, j′, q′])
+    if dim >= 3
+        grad_dot += gz * (delta[3, j, p] - delta[3, j, q]) + gz′ * (delta[3, j′, p′] - delta[3, j′, q′])
+    end
+    return -du_dτ - grad_dot / (2.0 * τ)
+end
+
 # `wj` is the weight c_j of slice j in a bead term of the action (`slice_position_weight`); the link of an
 # exact pair propagator carries none.
 Base.@propagate_inbounds @inline function centroid_pair_virial_term(
@@ -907,6 +971,9 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_term(
         L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
     )
     if has_pair_action_gradients(U)
+        if is_anisotropic(U)
+            return centroid_pair_virial_vec_link(U, r, next, delta, p, q, j, M, dim, L, invL, τ, λ)
+        end
         return centroid_pair_virial_link(U, r, next, delta, p, q, j, M, dim, L, invL, τ, λ)
     end
     return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
@@ -1164,7 +1231,8 @@ function centroid_virial_energy(e::CentroidVirialEnergy, s::System)
         add_centroid_pair_virials(s, delta, p, q, acc)
     end
     pot += centroid_force_virial(s, delta)
-    return kinetic + pot / M
+    tail = 0.5 * n * (n - 1) * interaction_tail_energy(s.interaction)
+    return kinetic + pot / M + tail
 end
 
 """
@@ -4455,7 +4523,7 @@ function check_observable(::Pressure, f::SystemFacts)
     f.no_potential ||
         throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
     f.interacting || return nothing
-    check_virial_boundary(f)
+    check_virial_boundary(f, f.pressure_virial_boundary_jump)
     f.box_moving_core_bounded || throw(
         ArgumentError(
             "the pressure estimator of $(f.interaction_type) moves its hard core under box scaling, on which the weight jumps, " *
@@ -4490,6 +4558,13 @@ end
 @inline add_pair_scaling(s::System, p::Int, q::Int, total::Float64) =
     fold_terms((acc, t) -> add_term_scaling(s, t, p, q, acc), total, s.interaction)
 
+@inline term_link_scaling(t::AbstractInteraction, lnk::Tuple, τ::Float64, λ::Float64) =
+    pair_action_scaling(t, term_link(t, lnk)..., τ, λ)
+@inline term_link_scaling(t::AbstractInteraction, lnk::NTuple{11, Float64}, τ::Float64, λ::Float64) =
+    is_anisotropic(t) ?
+    pair_action_scaling_vec(t, lnk[6], lnk[7], lnk[8], lnk[9], lnk[10], lnk[11], τ, λ) :
+    pair_action_scaling(t, term_link(t, lnk)..., τ, λ)
+
 function add_term_scaling(s::System, t::AbstractInteraction, p::Int, q::Int, total::Float64)
     interacting(t) || return total
     if is_exact_propagator(t)
@@ -4497,10 +4572,10 @@ function add_term_scaling(s::System, t::AbstractInteraction, p::Int, q::Int, tot
         @inbounds for j in 1:s.M
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
-            rr, rr′, dd = link_geometry(
+            lnk = link_geometry(
                 t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
             )
-            total -= pair_action_scaling(t, rr, rr′, dd, s.τ, s.λ)
+            total -= term_link_scaling(t, lnk, s.τ, s.λ)
         end
         return total
     elseif is_anisotropic(t)
@@ -4595,7 +4670,8 @@ function pressure(s::System)
     end
     n = nparticles(s)
     self_scale = s.β * n * sum_terms(self_energy_scaling, s.interaction)
-    scaling = pairs + self_scale + force_scaling(s)
+    tail_scale = s.β * (0.5 * n * (n - 1)) * interaction_tail_virial(s.interaction)
+    scaling = pairs + self_scale + tail_scale + force_scaling(s)
     return (s.dim * n * s.M - first(image_averaged_links(s)) / (2 * s.λ * s.τ) - scaling) / (s.dim * s.β * volume(s.cell))
 end
 
@@ -4697,6 +4773,13 @@ function force_curvature(s::System)
     return s.τ * s.λ / 2 * total
 end
 
+@inline term_link_second_derivative(t::AbstractInteraction, lnk::Tuple, τ::Float64, λ::Float64) =
+    pair_action_second_derivative(t, term_link(t, lnk)..., τ, λ)
+@inline term_link_second_derivative(t::AbstractInteraction, lnk::NTuple{11, Float64}, τ::Float64, λ::Float64) =
+    is_anisotropic(t) ?
+    pair_action_second_derivative_vec(t, lnk[6], lnk[7], lnk[8], lnk[9], lnk[10], lnk[11], τ, λ) :
+    pair_action_second_derivative(t, term_link(t, lnk)..., τ, λ)
+
 # Σ_links ∂²_τ u_pair over exact pair-propagator terms of `s.interaction` (primitive pair
 # potentials are linear in τ and contribute 0, skipped at compile time).
 function add_term_second_derivatives(s::System, t::AbstractInteraction, p::Int, q::Int, total::Float64)
@@ -4705,10 +4788,10 @@ function add_term_second_derivatives(s::System, t::AbstractInteraction, p::Int, 
     @inbounds for j in 1:s.M
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
-        rr, rr′, dd = link_geometry(
+        lnk = link_geometry(
             t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
         )
-        total += pair_action_second_derivative(t, rr, rr′, dd, s.τ, s.λ)
+        total += term_link_second_derivative(t, lnk, s.τ, s.λ)
     end
     return total
 end

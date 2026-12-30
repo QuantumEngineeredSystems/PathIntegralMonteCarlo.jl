@@ -35,7 +35,7 @@ end
 names_of(types) = Set(String(t.name) for t in types)
 
 # The interactions that `prepare_interaction` returns, covered through the interaction that prepares them.
-const PREPARED_TYPES = ("ContactPropagator", "InverseSquarePropagator", "PairPotentialPropagator", "EwaldCoulomb", "EwaldDipolar")
+const PREPARED_TYPES = ("ContactPropagator", "InverseSquarePropagator", "PairPotentialPropagator", "AnisotropicPairPropagator", "EwaldCoulomb", "EwaldDipolar")
 
 # The exported types that are no axis, with the reason.
 const NOT_AXIS = (
@@ -82,7 +82,7 @@ const NOT_AXIS = (
 
 # The enumerations: the instances that the axes use. A new instance fails the test until an axis uses it.
 const ENUM_USES = (
-    CutoffMode = Set(["Hard", "ShiftedForce"]),
+    CutoffMode = Set(["Hard", "ShiftedForce", "TailCorrected"]),
     CellPath = Set(["Auto", "Cells", "Scan"]),
     Sector = Set(["Z", "G"]),
     QueryKind = Set(["Near", "Partner", "Slab", "Pairs"]),
@@ -161,7 +161,7 @@ const ENUM_USES = (
     @test observed == built
 
     # an exported type is a member of an axis, a product, an observable, the run level, an abstract root, or in NOT_AXIS
-    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractScreen", "AbstractExecutor", "AbstractPairPotential", "AbstractMomenta"])
+    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractScreen", "AbstractExecutor", "AbstractPairPotential", "AbstractAnisotropicPairPotential", "AbstractMomenta"])
     run_level = Set(["Replicas", "Tempering", "TemperingBatch"])
     covered = reduce(
         union,

@@ -5,7 +5,7 @@
 # Per-slice and per-link action parameter derivatives (exact at finite M)
 #
 # Decomposes `action_parameter_derivative(s, parameter)` into slice-local terms `d_slice[j]`
-# (external potential, primitive pair potentials, self-energy, coupled force terms, chemical
+# (external potential, primitive pair potentials, self-energy, tail correction, coupled force terms, chemical
 # potential) and link-local terms `d_link[j]` (exact pair propagators on link j -> j + 1),
 # satisfying `sum(d_slice) + sum(d_link) == action_parameter_derivative(s, parameter)` to
 # machine precision for every action (`Primitive`, `TakahashiImada`, `Chin`), potential,
@@ -20,6 +20,17 @@
 @inline single_term_link_du(
     t::AbstractInteraction, rr::Float64, rr′::Float64, dd::Float64, τ::Float64, λ::Float64, ::Float64, ::Val{false},
 ) = pair_action_parameter_derivative(t, rr, rr′, dd, τ, λ)
+
+# `single_term_link_du` at a link: an anisotropic exact propagator reads its separation vectors
+@inline single_term_link_du_at(t::AbstractInteraction, link::Tuple, τ::Float64, λ::Float64, factor::Float64, scale::Val) =
+    single_term_link_du(t, term_link(t, link)..., τ, λ, factor, scale)
+@inline function single_term_link_du_at(
+        t::AbstractInteraction, link::NTuple{11, Float64}, τ::Float64, λ::Float64, factor::Float64, scale::Val,
+    )
+    is_anisotropic(t) || return single_term_link_du(t, term_link(t, link)..., τ, λ, factor, scale)
+    U0, f0 = single_term_bead_target(t, factor, scale)
+    return f0 * pair_action_vec(U0, link[6], link[7], link[8], link[9], link[10], link[11], τ, λ)
+end
 
 @inline function single_term_isotropic_slice_du(
         t::AbstractInteraction, rr::Float64, τ::Float64, λ::Float64, factor::Float64, scale::Val{scale_action},
@@ -42,10 +53,10 @@ Base.@propagate_inbounds @inline function single_term_pair_at_slice(
     if is_exact_propagator(t)
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
-        rr, rr′, dd = link_geometry(
+        link = link_geometry(
             t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), L,
         )
-        return -single_term_link_du(t, rr, rr′, dd, τ, λ, factor, scale)
+        return -single_term_link_du_at(t, link, τ, λ, factor, scale)
     end
     c, _ = action_slice_weights(s.action, j)
     if is_anisotropic(t)
@@ -122,6 +133,11 @@ Base.@propagate_inbounds @inline function potential_slice_action_derivative(s::S
     return s.τ * pot + s.τ^3 * s.λ * force
 end
 
+# ∂_θ of the part of the interaction energy of `n` particles that no configuration changes: the
+# self-energy of each particle and the tail correction of each pair.
+@inline homogeneous_energy_derivative(D::AbstractInteraction, n::Int) =
+    Float64(n) * interaction_self_energy_parameter_derivative(D) + 0.5 * n * (n - 1) * interaction_tail_energy_parameter_derivative(D)
+
 # Evaluate slice-local and link-local action parameter derivatives for all slices 1:M.
 # Passing `d_link === d_slice` is valid and sums both parts into `d_slice` without extra storage.
 function fill_action_derivative_slices!(
@@ -163,7 +179,7 @@ function fill_action_derivative_slices!(
         foreach_interacting_pair(s) do p, q
             add_interaction_pair_slices!(d_slice, d_link, s, D, p, q)
         end
-        self_slice = τ * Float64(n) * interaction_self_energy_parameter_derivative(D)
+        self_slice = τ * homogeneous_energy_derivative(D, n)
         if self_slice != 0.0
             # bounds: d_slice checked above
             @inbounds for j in 1:M
@@ -203,7 +219,7 @@ function slice_action_parameter_derivative(s::System, parameter::Parameter.T, j:
             end
         end
         c_int, d_int = action_slice_weights(s.action, j)
-        total += c_int * τ * Float64(n) * interaction_self_energy_parameter_derivative(D)
+        total += c_int * τ * homogeneous_energy_derivative(D, n)
         if coupled_forces(s.action, D)
             d_int != 0.0 && (total += τ^3 * λ * d_int * coupled_interaction_force_dot(s, D, j))
         end

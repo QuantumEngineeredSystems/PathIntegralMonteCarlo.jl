@@ -149,6 +149,20 @@ PathIntegralMonteCarlo.EwaldCoulomb) and [`EwaldDipolar`](@ref PathIntegralMonte
 """
 is_anisotropic(::AbstractInteraction) = false
 
+# Whether `U` contains a primitive (non-exact-propagator) anisotropic term; `check_bead_terms`
+# requires `dim == 3` whenever this is true, whereas exact anisotropic pair propagators also
+# support 2D (and may be summed with 2D isotropic primitive potentials).
+@inline has_primitive_anisotropic(U::AbstractInteraction) =
+    term_any(t -> is_anisotropic(t) && !is_exact_propagator(t), interaction_terms(U))
+
+@inline has_exact_anisotropic(U::AbstractInteraction) =
+    term_any(t -> is_anisotropic(t) && is_exact_propagator(t), interaction_terms(U))
+
+# Whether `U` holds a τ-tabulated pair propagator whose active level depends on τ (used by
+# `TemperingBatch` to avoid sharing one table level across rungs at different β).
+@inline has_tau_table(::Type) = false
+@inline has_tau_table(U::AbstractInteraction) = has_tau_table(typeof(U))
+
 """
     bead_term_vec(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) -> Float64
 
@@ -166,10 +180,11 @@ enabling [`CentroidVirialEnergy`](@ref). Default `false`.
 """
 has_vector_gradient(::AbstractInteraction) = false
 
-# The pair gradient the centroid virial estimator reads: `pair_value_and_gradient_vec` for an
-# anisotropic interaction, and `pair_gradient` or `pair_action_gradients` of the distance otherwise.
+# The pair gradient the centroid virial estimator reads: `pair_value_and_gradient_vec` for a
+# primitive anisotropic interaction, `pair_action_gradients` for an exact pair propagator
+# (isotropic or anisotropic), and `pair_gradient` for an isotropic primitive pair potential.
 has_centroid_virial_gradient(U::AbstractInteraction) =
-    is_anisotropic(U) ? has_vector_gradient(U) : has_gradient(U) || has_pair_action_gradients(U)
+    is_anisotropic(U) ? (has_vector_gradient(U) || has_pair_action_gradients(U)) : (has_gradient(U) || has_pair_action_gradients(U))
 
 """
     pair_value_and_gradient_vec(U::AbstractInteraction, dx::Float64, dy::Float64, dz::Float64) -> NTuple{4, Float64}
@@ -215,6 +230,135 @@ that total energy and grand-canonical insertion/removal weights include `N * int
 Default `0.0`.
 """
 interaction_self_energy(::AbstractInteraction) = 0.0
+
+"""
+    interaction_tail_energy(U::AbstractInteraction) -> Float64
+
+Per-pair long-range tail energy `(1 / V) ∫_{r > r_cut} V(r) d^d r` of a truncated pair
+interaction prepared with `CutoffMode.TailCorrected` in a periodic box of volume `V`.
+Enters the action as `-τ u_tail` per present pair of links, giving total energy correction
+`(N (N - 1) / (2 V)) ∫_{r > r_cut} V(r) d^d r` in the closed sector. Default `0.0`.
+"""
+interaction_tail_energy(::AbstractInteraction) = 0.0
+
+"""
+    interaction_tail_virial(U::AbstractInteraction) -> Float64
+
+Per-pair long-range tail virial `(1 / V) ∫_{r > r_cut} (r · ∇V(r)) d^d r` of a truncated pair
+interaction prepared with `CutoffMode.TailCorrected` in a periodic box of volume `V`.
+Enters [`Pressure`](@ref) as `ΔP_tail = -(N (N - 1) / (2 d V²)) ∫_{r > r_cut} (r · ∇V(r)) d^d r`.
+Default `0.0`.
+"""
+interaction_tail_virial(::AbstractInteraction) = 0.0
+
+"""
+    interaction_tail_energy_parameter_derivative(U::AbstractInteraction) -> Float64
+
+Derivative ∂_θ of [`interaction_tail_energy`](@ref PathIntegralMonteCarlo.interaction_tail_energy)`(U)`.
+Default `0.0` (or `interaction_tail_energy(U)` when `has_strength_parameter(U)` is true).
+"""
+interaction_tail_energy_parameter_derivative(U::AbstractInteraction) =
+    has_strength_parameter(U) ? interaction_tail_energy_parameter_derivative(strength_family(U)) : 0.0
+
+"""
+    pair_action_vec(U::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ) -> Float64
+
+Vector pair action `ln[ρ(r, r′; τ) / ρ₀(r, r′; τ)]` for an anisotropic exact pair propagator
+on a relative link from `r = (rx, ry, rz)` to `r′ = (rx′, ry′, rz′)` (with `rz = rz′ = 0` in 2D).
+"""
+function pair_action_vec end
+
+"""
+    pair_action_derivative_vec(U::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ) -> Float64
+
+Time-step derivative `∂_τ u(r, r′; τ)` for an anisotropic exact pair propagator.
+"""
+function pair_action_derivative_vec end
+
+"""
+    pair_action_second_derivative_vec(U::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ) -> Float64
+
+Second time-step derivative `∂²_τ u(r, r′; τ)` for an anisotropic exact pair propagator.
+"""
+pair_action_second_derivative_vec(::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ) = 0.0
+
+"""
+    pair_action_virial_vec(U::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ) -> Float64
+
+Link virial contribution `-∂_τ u - (r · ∇_r u + r′ · ∇_{r′} u) / (2τ)` for an anisotropic
+exact pair propagator.
+"""
+function pair_action_virial_vec end
+
+"""
+    pair_action_gradients_vec(U::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ) -> NTuple{6, Float64}
+
+Spatial gradients `(∂u/∂rx, ∂u/∂ry, ∂u/∂rz, ∂u/∂rx′, ∂u/∂ry′, ∂u/∂rz′)` of `u(r, r′; τ)`
+for an anisotropic exact pair propagator.
+"""
+function pair_action_gradients_vec end
+
+"""
+    pair_action_derivative_and_gradients_vec(U, rx, ry, rz, rx′, ry′, rz′, τ, λ) -> NTuple{7, Float64}
+
+Fused `∂_τ u` and spatial gradients `(∂_τ u, ∂_{rx} u, ∂_{ry} u, ∂_{rz} u, ∂_{rx′} u, ∂_{ry′} u, ∂_{rz′} u)`
+of an anisotropic exact pair propagator at relative endpoints `r = (rx, ry, rz)` and `r′ = (rx′, ry′, rz′)`.
+"""
+@inline function pair_action_derivative_and_gradients_vec(U::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    du = pair_action_derivative_vec(U, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    g1, g2, g3, g1′, g2′, g3′ = pair_action_gradients_vec(U, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    return du, g1, g2, g3, g1′, g2′, g3′
+end
+
+"""
+    pair_action_scaling_vec(U, rx, ry, rz, rx′, ry′, rz′, τ, λ) -> Float64
+
+Euler scaling derivative `∂_{ln s} u(s r, s r′; τ)|_{s=1} = r·∇_r u + r′·∇_{r′} u` of an
+anisotropic exact pair propagator, used by [`Pressure`](@ref) and [`VirialEnergy`](@ref).
+"""
+@inline function pair_action_scaling_vec(U::AbstractInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    gx, gy, gz, gx′, gy′, gz′ = pair_action_gradients_vec(U, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    return (rx * gx + ry * gy + rz * gz) + (rx′ * gx′ + ry′ * gy′ + rz′ * gz′)
+end
+
+"""
+    propagator_taus(U::AbstractInteraction) -> AbstractVector{Float64}
+
+The sorted time steps `τ` tabulated in a prepared pair propagator `U`.
+"""
+function propagator_taus end
+
+"""
+    tau_level(U::AbstractInteraction, τ::Real) -> Int
+
+Index of time step `τ` in `propagator_taus(U)` (within relative tolerance `1e-12`).
+Throws `ArgumentError` if `τ` is not one of the tabulated levels.
+"""
+function tau_level end
+
+# Index of `τ` in `taus` (within relative tolerance `1e-12`), or `0` when absent (no `Union`).
+@inline function find_tau_level(taus::AbstractVector{Float64}, τ::Float64)
+    # bounds: `eachindex(taus)` stays in bounds of `taus`
+    @inbounds for l in eachindex(taus)
+        isapprox(taus[l], τ; rtol = 1.0e-12) && return l
+    end
+    return 0
+end
+
+"""
+    pair_action_at_tau(U::AbstractInteraction, ...) -> Float64
+
+Evaluate the pair action of a multi-`τ` prepared propagator `U` at any tabulated time step `τ`
+without re-squaring.
+"""
+function pair_action_at_tau end
+
+"""
+    pair_action_derivative_at_tau(U::AbstractInteraction, ...) -> Float64
+
+Evaluate the `τ`-derivative of a multi-`τ` prepared propagator `U` at any tabulated time step `τ`.
+"""
+function pair_action_derivative_at_tau end
 
 """
     has_strength_parameter(U::AbstractInteraction) -> Bool
@@ -283,9 +427,15 @@ pair_gradient_parameter_derivative(U::AbstractInteraction, rr) =
 @inline pair_gradient_vec_parameter_derivative(U::AbstractInteraction, ::AbstractVector{Float64}, rr::Float64, ::Val{false}) =
     ScalarGradient(pair_gradient_parameter_derivative(U, rr))
 @inline function pair_gradient_vec_parameter_derivative(U::AbstractInteraction, Δ::AbstractVector{Float64}, ::Float64, ::Val{true})
-    checkbounds(Δ, 1:3)
+    if length(Δ) >= 3
+        checkbounds(Δ, 1:3)
+        # bounds: the check above
+        _, gx, gy, gz = @inbounds pair_value_and_gradient_vec_parameter_derivative(U, Δ[1], Δ[2], Δ[3])
+        return VectorGradient(gx, gy, gz)
+    end
+    checkbounds(Δ, 1:2)
     # bounds: the check above
-    _, gx, gy, gz = @inbounds pair_value_and_gradient_vec_parameter_derivative(U, Δ[1], Δ[2], Δ[3])
+    _, gx, gy, gz = @inbounds pair_value_and_gradient_vec_parameter_derivative(U, Δ[1], Δ[2], 0.0)
     return VectorGradient(gx, gy, gz)
 end
 
@@ -537,9 +687,15 @@ separation of the other from it: the potential is therefore assumed even, U(-Δ)
 @inline pair_gradient_vec(U::AbstractInteraction, ::AbstractVector{Float64}, rr::Float64, ::Val{false}) =
     ScalarGradient(pair_gradient(U, rr))
 @inline function pair_gradient_vec(U::AbstractInteraction, Δ::AbstractVector{Float64}, ::Float64, ::Val{true})
-    checkbounds(Δ, 1:3)
+    if length(Δ) >= 3
+        checkbounds(Δ, 1:3)
+        # bounds: the check above
+        _, gx, gy, gz = @inbounds pair_value_and_gradient_vec(U, Δ[1], Δ[2], Δ[3])
+        return VectorGradient(gx, gy, gz)
+    end
+    checkbounds(Δ, 1:2)
     # bounds: the check above
-    _, gx, gy, gz = @inbounds pair_value_and_gradient_vec(U, Δ[1], Δ[2], Δ[3])
+    _, gx, gy, gz = @inbounds pair_value_and_gradient_vec(U, Δ[1], Δ[2], 0.0)
     return VectorGradient(gx, gy, gz)
 end
 
@@ -796,44 +952,112 @@ that each term is read with the convention it has on its own (`link_reading`).
         b::AbstractVector{Float64}, b′::AbstractVector{Float64}, δ, L::Float64,
     )
     path = is_exact_propagator(U)
-    rr, rr′, dd = 0.0, 0.0, 0.0
-    δ isa NoShift || checkbounds(δ, eachindex(a))
-    # bounds: shared_axis checks that the four points share their axes, and δ covers them
-    @inbounds for d in shared_axis(a, a′, b, b′)
-        r = min_image(a[d] + δ[d] - b[d], L)
-        r′ = min_image(a′[d] + δ[d] - b′[d], L)
-        Δ = r′ - r
-        # |r|, |r′| ≤ L/2, so |Δ| ≤ L and one box length brings it back within L/2
-        !path && abs(Δ) > L / 2 && (Δ -= copysign(L, Δ))
-        rr += r^2
-        rr′ += r′^2
-        dd += Δ^2
+    if vector_link(U)
+        shared_axis(a, a′, b, b′)
+        v, v′ = end_vectors(U, a, a′, b, b′, δ, L)
+        rx, ry, rz = v
+        rx′, ry′, rz′ = v′
+        rr = (rx * rx + ry * ry) + rz * rz
+        rr′ = (rx′ * rx′ + ry′ * ry′) + rz′ * rz′
+        Δx, Δy, Δz = rx′ - rx, ry′ - ry, rz′ - rz
+        if !path
+            halfL = L / 2
+            abs(Δx) > halfL && (Δx -= copysign(L, Δx))
+            abs(Δy) > halfL && (Δy -= copysign(L, Δy))
+            abs(Δz) > halfL && (Δz -= copysign(L, Δz))
+        end
+        dd = (Δx * Δx + Δy * Δy) + Δz * Δz
+    else
+        rr, rr′, dd = 0.0, 0.0, 0.0
+        δ isa NoShift || checkbounds(δ, eachindex(a))
+        # bounds: shared_axis checks that the four points share their axes, and δ covers them
+        @inbounds for d in shared_axis(a, a′, b, b′)
+            r = min_image(a[d] + δ[d] - b[d], L)
+            r′ = min_image(a′[d] + δ[d] - b′[d], L)
+            Δ = r′ - r
+            # |r|, |r′| ≤ L/2, so |Δ| ≤ L and one box length brings it back within L/2
+            !path && abs(Δ) > L / 2 && (Δ -= copysign(L, Δ))
+            rr += r^2
+            rr′ += r′^2
+            dd += Δ^2
+        end
+        v, v′ = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
     end
-    v, v′ = end_vectors(U, a, a′, b, b′, δ, L)
     path || return link_reading(U, (rr, rr′, dd), rr, rr′, v, v′)
     # With an end beyond a finite range R the action is zero, or -Inf from a core at the other
     # end, in this reading and in the joint one alike: the joint reading keeps the nearer end
     # and moves the other only farther.
     R = interaction_range(U)
     (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, dd), rr, rr′, v, v′)
-    return link_reading(U, joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd), rr, rr′, v, v′)
+    jl = joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd)
+    if has_exact_anisotropic(U) && (jl[1] != rr || jl[2] != rr′)
+        v, v′ = joint_end_vectors(a, a′, b, b′, L, rr, rr′, v, v′)
+    end
+    return link_reading(U, jl, rr, rr′, v, v′)
 end
 
 # The minimum-image separation vectors of the two ends of a link, which the reading of a `vector_link` interaction
-# carries (zeros, unread, for any other).
+# carries (zeros, unread, for any other). Supports both dim == 2 (z = 0) and dim == 3.
 @inline function end_vectors(U::AbstractInteraction, a, a′, b, b′, δ, L::Float64)
     vector_link(U) || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-    checkbounds(a, 1:3)
-    checkbounds(a′, 1:3)
-    checkbounds(b, 1:3)
-    checkbounds(b′, 1:3)
-    # bounds: the checks above; δ covers the axes of a (`link_geometry`)
+    d = max(length(a), 2)
+    checkbounds(a, 1:d)
+    checkbounds(a′, 1:d)
+    checkbounds(b, 1:d)
+    checkbounds(b′, 1:d)
+    δ isa NoShift || checkbounds(δ, 1:d)
+    # bounds: d >= 2 and a, a′, b, b′, and δ (when present) cover 1:d (checked above)
     @inbounds begin
-        sx, sy, sz = δ isa NoShift ? (0.0, 0.0, 0.0) : (δ[1], δ[2], δ[3])
-        v = (min_image(a[1] + sx - b[1], L), min_image(a[2] + sy - b[2], L), min_image(a[3] + sz - b[3], L))
-        v′ = (min_image(a′[1] + sx - b′[1], L), min_image(a′[2] + sy - b′[2], L), min_image(a′[3] + sz - b′[3], L))
+        sx = δ isa NoShift ? 0.0 : δ[1]
+        sy = δ isa NoShift ? 0.0 : δ[2]
+        vx = min_image(a[1] + sx - b[1], L)
+        vy = min_image(a[2] + sy - b[2], L)
+        vx′ = min_image(a′[1] + sx - b′[1], L)
+        vy′ = min_image(a′[2] + sy - b′[2], L)
+        if d >= 3
+            sz = δ isa NoShift ? 0.0 : δ[3]
+            vz = min_image(a[3] + sz - b[3], L)
+            vz′ = min_image(a′[3] + sz - b′[3], L)
+        else
+            vz, vz′ = 0.0, 0.0
+        end
     end
-    return v, v′
+    return (vx, vy, vz), (vx′, vy′, vz′)
+end
+
+# Joint relative end vectors when an exact anisotropic propagator's link crosses the antipode,
+# given the already-computed minimum-image end vectors `(v, v′)`.
+@inline function joint_end_vectors(
+        a, a′, b, b′, L::Float64, rr::Float64, rr′::Float64,
+        v::NTuple{3, Float64}, v′::NTuple{3, Float64},
+    )
+    d = max(length(a), 2)
+    checkbounds(a, 1:d)
+    checkbounds(a′, 1:d)
+    checkbounds(b, 1:d)
+    checkbounds(b′, 1:d)
+    rx, ry, rz = v
+    rx′, ry′, rz′ = v′
+    use_r = rr <= rr′
+    # bounds: d >= 2 and a, a′, b, b′ cover 1:d (checked above)
+    @inbounds begin
+        Dx = relative_displacement(a′[1] - a[1], b′[1] - b[1], L)
+        Dy = relative_displacement(a′[2] - a[2], b′[2] - b[2], L)
+        if use_r
+            rx′, ry′ = rx + Dx, ry + Dy
+        else
+            rx, ry = rx′ - Dx, ry′ - Dy
+        end
+        if d >= 3
+            Dz = relative_displacement(a′[3] - a[3], b′[3] - b[3], L)
+            if use_r
+                rz′ = rz + Dz
+            else
+                rz = rz′ - Dz
+            end
+        end
+    end
+    return (rx, ry, rz), (rx′, ry′, rz′)
 end
 
 # The reading of a link that the evaluation of `U` takes, from the reading `link` of `link_geometry` and the squared
@@ -868,7 +1092,7 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         R = interaction_range(U)
         # Beyond a finite range, pair_action and pair_action_derivative depend only on rr and rr′
         # (core check + beyond_table -> 0.0), so dd is unused and joint_link is skipped.
-        (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
+        (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j, Val(D))...)
     end
     if D == 3
         Δx = sx[j′] - sx[j]
@@ -898,19 +1122,24 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         end
         dd = Δx * Δx
     end
-    path || return link_reading(U, (rr, rr′, dd), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
-    link = joint_link(
-        view(a, :, j, ca), view(a, :, j′, ca),
-        view(b, :, j, cb), view(b, :, j′, cb),
-        NoShift(), L, interaction_range(U), rr, rr′, dd,
-    )
-    return link_reading(U, link, rr, rr′, worldline_end_vectors(U, sx, sy, sz, j)...)
+    path || return link_reading(U, (rr, rr′, dd), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j, Val(D))...)
+    va, va′ = view(a, :, j, ca), view(a, :, j′, ca)
+    vb, vb′ = view(b, :, j, cb), view(b, :, j′, cb)
+    link = joint_link(va, va′, vb, vb′, NoShift(), L, interaction_range(U), rr, rr′, dd)
+    v, v′ = worldline_end_vectors(U, sx, sy, sz, j, Val(D))
+    if has_exact_anisotropic(U) && (link[1] != rr || link[2] != rr′)
+        v, v′ = joint_end_vectors(va, va′, vb, vb′, L, rr, rr′, v, v′)
+    end
+    return link_reading(U, link, rr, rr′, v, v′)
 end
 
 # the separation vectors of slices j and j + 1 from those of `worldline_separations!`, as `end_vectors`
-Base.@propagate_inbounds @inline function worldline_end_vectors(U::AbstractInteraction, sx, sy, sz, j::Int)
+Base.@propagate_inbounds @inline function worldline_end_vectors(U::AbstractInteraction, sx, sy, sz, j::Int, ::Val{D}) where {D}
     vector_link(U) || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-    return (sx[j], sy[j], sz[j]), (sx[j + 1], sy[j + 1], sz[j + 1])
+    if D >= 3
+        return (sx[j], sy[j], sz[j]), (sx[j + 1], sy[j + 1], sz[j + 1])
+    end
+    return (sx[j], sy[j], 0.0), (sx[j + 1], sy[j + 1], 0.0)
 end
 
 # The relative link of displacement D = Δa - Δb, from the end nearer to contact at its
@@ -2049,6 +2278,7 @@ Base.:(==)(a::ScaledInteraction, b::ScaledInteraction) = a.scale == b.scale && a
 interacting(S::ScaledInteraction) = interacting(S.interaction)
 has_bead_terms(S::ScaledInteraction) = has_bead_terms(S.interaction)
 is_anisotropic(S::ScaledInteraction) = is_anisotropic(S.interaction)
+@inline has_tau_table(::Type{<:ScaledInteraction{U}}) where {U} = has_tau_table(U)
 has_vector_gradient(S::ScaledInteraction) = has_vector_gradient(S.interaction)
 # the derivative with respect to the scale is the gradient of the wrapped interaction itself
 has_vector_gradient_parameter_derivative(S::ScaledInteraction) = has_vector_gradient(S.interaction)
@@ -2056,6 +2286,8 @@ has_unbounded_attraction(S::ScaledInteraction) = S.scale > 0.0 && has_unbounded_
 repulsion_order(S::ScaledInteraction) = S.scale > 0.0 ? repulsion_order(S.interaction) : 0.0
 attraction_order(S::ScaledInteraction) = S.scale > 0.0 ? attraction_order(S.interaction) : 0.0
 interaction_self_energy(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * interaction_self_energy(S.interaction)
+interaction_tail_energy(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * interaction_tail_energy(S.interaction)
+interaction_tail_virial(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * interaction_tail_virial(S.interaction)
 is_exact_propagator(S::ScaledInteraction) = is_exact_propagator(S.interaction)
 has_pair_action_second_derivative(S::ScaledInteraction) = has_pair_action_second_derivative(S.interaction)
 has_cell_scaling(S::ScaledInteraction) = has_cell_scaling(S.interaction)
@@ -2078,6 +2310,7 @@ has_pair_action_mixed_derivative(S::ScaledInteraction) = interacting(S.interacti
 has_pair_virial_parameter_derivative(S::ScaledInteraction) = has_virial(S.interaction)
 has_centroid_virial_parameter_derivative(S::ScaledInteraction) = has_centroid_virial_gradient(S.interaction)
 interaction_self_energy_parameter_derivative(S::ScaledInteraction) = interaction_self_energy(S.interaction)
+interaction_tail_energy_parameter_derivative(S::ScaledInteraction) = interaction_tail_energy(S.interaction)
 interaction_range(S::ScaledInteraction) = interaction_range(S.interaction)
 potential_range(S::ScaledInteraction) = potential_range(S.interaction)
 pair_cutoff(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : pair_cutoff(S.interaction)
@@ -2117,9 +2350,19 @@ end
     return S.scale * pair_action(S.interaction, rr, rr′, dd, τ, λ)
 end
 
+@inline function pair_action_vec(S::ScaledInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    S.scale == 0.0 && return 0.0
+    return S.scale * pair_action_vec(S.interaction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+end
+
 @inline function pair_action_derivative(S::ScaledInteraction, rr, rr′, dd, τ, λ)
     S.scale == 0.0 && return 0.0
     return S.scale * pair_action_derivative(S.interaction, rr, rr′, dd, τ, λ)
+end
+
+@inline function pair_action_derivative_vec(S::ScaledInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    S.scale == 0.0 && return 0.0
+    return S.scale * pair_action_derivative_vec(S.interaction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
 end
 
 @inline function pair_action_second_derivative(S::ScaledInteraction, rr, rr′, dd, τ, λ)
@@ -2127,9 +2370,19 @@ end
     return S.scale * pair_action_second_derivative(S.interaction, rr, rr′, dd, τ, λ)
 end
 
+@inline function pair_action_second_derivative_vec(S::ScaledInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    S.scale == 0.0 && return 0.0
+    return S.scale * pair_action_second_derivative_vec(S.interaction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+end
+
 @inline function pair_action_scaling(S::ScaledInteraction, rr, rr′, dd, τ, λ)
     S.scale == 0.0 && return 0.0
     return S.scale * pair_action_scaling(S.interaction, rr, rr′, dd, τ, λ)
+end
+
+@inline function pair_action_scaling_vec(S::ScaledInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    S.scale == 0.0 && return 0.0
+    return S.scale * pair_action_scaling_vec(S.interaction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
 end
 
 @inline function pair_virial(S::ScaledInteraction, rr)
@@ -2142,16 +2395,33 @@ end
     return S.scale * pair_action_virial(S.interaction, rr, rr′, dd, τ, λ)
 end
 
+@inline function pair_action_virial_vec(S::ScaledInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    S.scale == 0.0 && return 0.0
+    return S.scale * pair_action_virial_vec(S.interaction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+end
+
 @inline function pair_action_gradients(S::ScaledInteraction, rr, rr′, dd, τ, λ)
     S.scale == 0.0 && return 0.0, 0.0, 0.0
     A, B, C = pair_action_gradients(S.interaction, rr, rr′, dd, τ, λ)
     return S.scale * A, S.scale * B, S.scale * C
 end
 
+@inline function pair_action_gradients_vec(S::ScaledInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    S.scale == 0.0 && return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    g1, g2, g3, g1′, g2′, g3′ = pair_action_gradients_vec(S.interaction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    return S.scale * g1, S.scale * g2, S.scale * g3, S.scale * g1′, S.scale * g2′, S.scale * g3′
+end
+
 @inline function pair_action_derivative_and_gradients(S::ScaledInteraction, rr, rr′, dd, τ, λ)
     S.scale == 0.0 && return 0.0, 0.0, 0.0, 0.0
     du, A, B, C = pair_action_derivative_and_gradients(S.interaction, rr, rr′, dd, τ, λ)
     return S.scale * du, S.scale * A, S.scale * B, S.scale * C
+end
+
+@inline function pair_action_derivative_and_gradients_vec(S::ScaledInteraction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    S.scale == 0.0 && return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    du, g1, g2, g3, g1′, g2′, g3′ = pair_action_derivative_and_gradients_vec(S.interaction, rx, ry, rz, rx′, ry′, rz′, τ, λ)
+    return S.scale * du, S.scale * g1, S.scale * g2, S.scale * g3, S.scale * g1′, S.scale * g2′, S.scale * g3′
 end
 
 @inline function pair_gradient(S::ScaledInteraction, rr)

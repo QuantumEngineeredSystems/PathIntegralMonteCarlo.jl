@@ -208,6 +208,15 @@ function configuration_log_weight(
     end
     # the pair action of every pair of links of one slice
     if interacting(U)
+        u_tail = interaction_tail_energy(U)
+        if u_tail != 0.0
+            n_link_pairs = 0
+            for j in 1:M
+                c_links = count(p -> link[j, p], 1:n)
+                n_link_pairs += c_links * (c_links - 1) ÷ 2
+            end
+            logw -= τ * n_link_pairs * u_tail
+        end
         for j in 1:M, p in 1:(n - 1)
             link[j, p] || continue
             p′, j′ = succ(p, j)
@@ -222,11 +231,18 @@ function configuration_log_weight(
                 u = sum(interaction_terms(U)) do t
                     chin = coupled_forces(s.action, t) && s.action isa Chin
                     if is_anisotropic(t)
-                        a, b = view(x, :, j, p), view(x, :, j, q)
-                        a′, b′ = view(x, :, j′, p′), view(x, :, j′, q′)
-                        g1 = bead_term_vec(t, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
-                        g2 = bead_term_vec(t, min_image(a′[1] - b′[1], L), min_image(a′[2] - b′[2], L), min_image(a′[3] - b′[3], L))
-                        chin ? 0.5 * (c1 * bead_pair_action(t, g1, g1, τ) + c2 * bead_pair_action(t, g2, g2, τ)) : bead_pair_action(t, g1, g2, τ)
+                        if is_exact_propagator(t)
+                            lnk = link_geometry(
+                                t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
+                            )
+                            pair_action_vec(t, lnk[6], lnk[7], lnk[8], lnk[9], lnk[10], lnk[11], τ, λ)
+                        else
+                            a, b = view(x, :, j, p), view(x, :, j, q)
+                            a′, b′ = view(x, :, j′, p′), view(x, :, j′, q′)
+                            g1 = bead_term_vec(t, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
+                            g2 = bead_term_vec(t, min_image(a′[1] - b′[1], L), min_image(a′[2] - b′[2], L), min_image(a′[3] - b′[3], L))
+                            chin ? 0.5 * (c1 * bead_pair_action(t, g1, g1, τ) + c2 * bead_pair_action(t, g2, g2, τ)) : bead_pair_action(t, g1, g2, τ)
+                        end
                     else
                         rr, rr′, dd = link_geometry(
                             t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
