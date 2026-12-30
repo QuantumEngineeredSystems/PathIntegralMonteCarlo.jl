@@ -1282,6 +1282,7 @@ function run_checkpointed!(
     )
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_measure(s, moves, observables)
+    check_checkpointable(observables)
     return checkpointed_loop(
         n -> measure!(s, moves, observables; steps = n, every = Int(every)), () -> save_state(path, s, moves, observables), identity,
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
@@ -1314,6 +1315,7 @@ function run_checkpointed!(
     )
     check_checkpointed(total_steps, chunk_steps, every, wall_seconds, completed_steps)
     check_swap_chunks(chunk_steps, swap_every)
+    foreach(check_checkpointable, observables)
     return checkpointed_loop(
         n -> measure!(t, observables; steps = n, swap_every, every, executor), () -> (writes_checkpoint(executor) && save_state(path, t, observables); nothing), out -> agree_to_stop(executor, out),
         Int(total_steps), Int(chunk_steps), Float64(wall_seconds), Int(completed_steps),
@@ -1327,6 +1329,11 @@ writes_checkpoint(::AbstractExecutor) = true
 # Whether the run stops after a chunk, from this process's own clock: under `MPIEx` every rank stops
 # when any rank is out of time, so that no rank enters a call that the others do not.
 agree_to_stop(::AbstractExecutor, out_of_time::Bool) = out_of_time
+
+check_checkpointable(::Any) = nothing
+check_checkpointable(::Tuple{}) = nothing
+check_checkpointable(obs::Tuple) = (check_checkpointable(first(obs)); check_checkpointable(Base.tail(obs)))
+check_checkpointable(obs::NamedTuple) = check_checkpointable(values(obs))
 
 function check_checkpointed(total_steps::Integer, chunk_steps::Integer, every::Integer, wall_seconds::Real, completed_steps::Integer)
     total_steps >= 0 || throw(ArgumentError("total_steps must be non-negative, got $total_steps"))

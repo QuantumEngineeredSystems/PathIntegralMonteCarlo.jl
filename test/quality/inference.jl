@@ -481,3 +481,68 @@ SHARD == 1 && @testset "inference: ControlVariateEnergy" begin
     @test_opt target_modules = (PathIntegralMonteCarlo,) calibrate!(cv_r, r; steps = 40, every = 5)
     @test_call target_modules = (PathIntegralMonteCarlo,) calibrate!(cv_r, r; steps = 40, every = 5)
 end
+
+SHARD == 1 && @testset "inference: TimeSeries, reweight, and MBAR" begin
+    t, mid = reweighting_tempering(; seed = 41)
+    thermalise!(t; steps = 40, swap_every = 10, executor = SerialEx())
+    all_targets = [t[1], t[2], mid]
+    bufs = [IOBuffer() for _ in eachindex(t)]
+    obs = [
+        (TimeSeries(bufs[i], (ThermodynamicEnergy(t[i]), VirialEnergy(t[i]), ThermodynamicEnergy(mid) => mid); targets = all_targets),)
+            for i in eachindex(t)
+    ]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(t[1]),); targets = all_targets)
+    @test_call target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(t[1]),); targets = all_targets)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(t[1]),); targets = (mid,))
+    @test_call target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(t[1]),); targets = (mid,))
+    @test_opt target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(mid) => mid, s -> sum(abs2, positions(s))); targets = t)
+    @test_call target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(mid) => mid, s -> sum(abs2, positions(s))); targets = t)
+    # Heterogeneous 4-element target tuple (exceeds Julia's union-splitting limit if not statically unrolled).
+    s_het1 = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 42)
+    s_het2 = System(HarmonicTrap(1.0), NoInteraction(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 43)
+    s_het3 = System(NoPotential(), HarmonicInteraction(0.2); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 44)
+    s_het4 = System(HarmonicTrap(1.0), HarmonicInteraction(0.2); N = 2, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 45)
+    het_targets = (s_het1, s_het2, s_het3, s_het4)
+    ts_het = TimeSeries(IOBuffer(), (ThermodynamicEnergy(s_het1),); targets = het_targets)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(s_het1),); targets = het_targets)
+    @test_call target_modules = (PathIntegralMonteCarlo,) TimeSeries(IOBuffer(), (ThermodynamicEnergy(s_het1),); targets = het_targets)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(s_het1, canonical_moves(s_het1), (ts_het,); steps = 10, every = 5)
+    @test_call target_modules = (PathIntegralMonteCarlo,) measure!(s_het1, canonical_moves(s_het1), (ts_het,); steps = 10, every = 5)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) observe!(obs[1][1], t[1])
+    @test_call target_modules = (PathIntegralMonteCarlo,) observe!(obs[1][1], t[1])
+    for executor in (SerialEx(), ThreadedEx())
+        @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(t, obs; steps = 40, swap_every = 10, every = 5, executor)
+        @test_call target_modules = (PathIntegralMonteCarlo,) measure!(t, obs; steps = 40, swap_every = 10, every = 5, executor)
+    end
+    measure!(t, obs; steps = 40, swap_every = 10, every = 5, executor = SerialEx())
+    series = [read_series(seekstart(b)) for b in bufs]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) read_series(seekstart(bufs[1]))
+    @test_call target_modules = (PathIntegralMonteCarlo,) read_series(seekstart(bufs[1]))
+    o1 = view(series[1].observables, 2, :)
+    o2 = view(series[1].observables, 1, :)
+    lw1 = view(series[1].log_weights, 3, :)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) reweight(o1, lw1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) reweight(o1, lw1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) reweight(o1, o2, lw1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) reweight(o1, o2, lw1)
+    o_chains = [view(s.observables, 2, :) for s in series]
+    lw_chains = [view(s.log_weights, 3, :) for s in series]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) reweight(o_chains, lw_chains)
+    @test_call target_modules = (PathIntegralMonteCarlo,) reweight(o_chains, lw_chains)
+    lw_mats = [view(s.log_weights, 1:2, :) for s in series]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) mbar(lw_mats; nblocks = 4)
+    @test_call target_modules = (PathIntegralMonteCarlo,) mbar(lw_mats; nblocks = 4)
+    res = mbar(lw_mats; nblocks = 4)
+    u_mid = vcat((-vec(view(s.log_weights, 3, :)) for s in series)...)
+    o_all = vcat((vec(view(s.observables, 2, :)) for s in series)...)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) mbar_weights(res, 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) mbar_weights(res, 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) mbar_weights(res, u_mid)
+    @test_call target_modules = (PathIntegralMonteCarlo,) mbar_weights(res, u_mid)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, u_mid)
+    @test_call target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, u_mid)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, o_all, u_mid)
+    @test_call target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, o_all, u_mid)
+end

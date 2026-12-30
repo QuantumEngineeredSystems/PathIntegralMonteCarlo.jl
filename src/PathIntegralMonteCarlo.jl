@@ -43,6 +43,7 @@ export estimate, distribution, sample_count, covariance
 export Replicas, SerialEx, ThreadedEx, DistributedEx, MPIEx, KernelEx, CheckerboardEx, replica_error, carlo_mc
 export Tempering, TemperingBatch, swap_rates, round_trips, rejection_rates, communication_barrier, replica_round_trips, round_trip_rate, ladder_points
 export write_state, read_state!, save_state, load_state!, read_observables!, pool_state!, run_checkpointed!
+export TimeSeries, read_series, reweight, MBARResult, mbar, mbar_weights, mbar_expectation
 export next_allocation
 export anneal!, AnnealingResult
 export MaxEnt, SpectralResult, SpectralKernel, CovarianceMode, AlphaSelection, analytic_continue, write_itcf, read_itcf
@@ -68,6 +69,7 @@ public SystemFacts, system_facts, per_particle_accumulator
 public tuned_step, CellStream, draw_block, draw_uniform, draw_normal, draw_image, draw_metropolis, keyed_exponential
 public LinkImages, image_link
 public log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!
+public series_value
 public adapted_ladder, adapt_ladder!, predicted_round_trip_rate, swap_rounds, swap_attempts, swap_uniform, parameter_hash
 public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains, kernel_observable, batched, chain_observable, chain_view
 
@@ -98,6 +100,7 @@ include("ladder_adaptation.jl")
 include("tempering.jl")
 include("parameter_hash.jl")
 include("state_io.jl")
+include("reweighting.jl")
 include("adaptive.jl")
 include("chains.jl")
 include("checkerboard.jl")
