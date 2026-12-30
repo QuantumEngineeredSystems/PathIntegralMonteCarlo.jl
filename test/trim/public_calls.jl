@@ -9,7 +9,7 @@
 # where the test suite takes minutes. A new public feature enters through a workload
 # (workloads/workloads.jl), `INTERACTIONS` or a call below.
 using PathIntegralMonteCarlo
-using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, Solo, lane_sum, lane_logsumexp, lane_logsumexp!, lane_argmin, lane_for, once, share
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, Solo, lane_sum, lane_logsumexp, lane_logsumexp!, lane_argmin, lane_for, lane_hist!, once, share
 using PathIntegralMonteCarlo: potential, virial, potential_and_gradient!, hessian!, has_gradient, has_hessian, is_confining, is_rotation_invariant, cloud_size,
     check_dimension, periods, is_inversion_symmetric
 using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, has_hessian, is_exact_propagator,
@@ -659,6 +659,15 @@ let ctx = Solo(held)
     lane_argmin((i, h) -> (Float64(5 - i) < h ? (Float64(5 - i), i) : (Inf, 0)), ctx, 4, (3.5, 0))
     scratch_for = zeros(4)
     lane_for(i -> (scratch_for[i] = Float64(i)), ctx, 4)
+    hist_bins = zeros(Int, 4)
+    lane_hist!(i -> mod1(i, 4), (b, c) -> (hist_bins[b] += c), ctx, 9, 4)
+    lane_hist!((b, c) -> (hist_bins[b] += c), ctx, 4) do record!
+        for i in 1:5
+            record!(mod1(i, 4))
+        end
+    end
+    e_lane = ThermodynamicEnergy(held)
+    observe!(e_lane, held, ctx)
 end
 
 acc = BinningAccumulator()

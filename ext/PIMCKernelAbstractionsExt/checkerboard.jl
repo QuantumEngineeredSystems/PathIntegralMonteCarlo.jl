@@ -1,6 +1,46 @@
 # ---------------------------------------------------------------------------------------------
 # Checkerboard spatial domain decomposition kernels (CheckerboardEx).
 
+@inline function wg_sum(smem, val::T, lane::Int, ::Val{W}) where {T <: Real, W}
+    # bounds: smem has W entries and lane ∈ 1:W from workgroupsize = W
+    @inbounds smem[lane] = val
+    @synchronize()
+    stride = W >> 1
+    while stride >= 1
+        if lane <= stride
+            # bounds: lane + stride <= 2 * stride <= W on W-element smem
+            @inbounds smem[lane] += smem[lane + stride]
+        end
+        @synchronize()
+        stride >>= 1
+    end
+    @inbounds res = smem[1] # bounds: W >= 1 on smem
+    @synchronize()
+    return res
+end
+
+@inline function wg_max(smem, val::Float64, lane::Int, ::Val{W}) where {W}
+    # bounds: smem has W entries and lane ∈ 1:W from workgroupsize = W
+    @inbounds smem[lane] = val
+    @synchronize()
+    stride = W >> 1
+    while stride >= 1
+        if lane <= stride
+            # bounds: lane + stride <= 2 * stride <= W on W-element smem
+            @inbounds begin
+                a = smem[lane]
+                b = smem[lane + stride]
+                smem[lane] = ifelse(a >= b, a, b)
+            end
+        end
+        @synchronize()
+        stride >>= 1
+    end
+    @inbounds res = smem[1] # bounds: W >= 1 on smem
+    @synchronize()
+    return res
+end
+
 PathIntegralMonteCarlo.to_device(executor::CheckerboardEx{<:Backend}, b::Chains) = adapt(executor.backend, b)
 PathIntegralMonteCarlo.to_host(::CheckerboardEx{<:Backend}, b::Chains) = adapt(Array, b)
 PathIntegralMonteCarlo.to_device(executor::CheckerboardEx{<:Backend}, cb::PathIntegralMonteCarlo.CheckerboardState) = adapt(executor.backend, cb)

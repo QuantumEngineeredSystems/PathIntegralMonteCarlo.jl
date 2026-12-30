@@ -74,25 +74,27 @@ const OwnBinningAccumulator = BinningAccumulator{Vector{Float64}, Vector{Int}}
 # Inlined into the observable that pushes: the loop runs about two levels per sample, and a call costs a third of the
 # work (6.3 ns per sample inlined against 9.2 ns as a call on a cluster node, ADR 0147).
 @inline function Base.push!(acc::BinningAccumulator, x::Float64)
-    acc.counts[1] == 0 && (acc.sums[SHIFT] = x)
-    acc.sums[TOTAL] += x
-    shift = acc.sums[SHIFT]
-    level = 1
-    # bounds: every vector holds the levels of `counts`: the constructor gives the five of
-    # them NLEVELS entries, a batch of chains its own equal number, and level <= that number
-    @inbounds while level <= length(acc.counts)
-        y = x - shift
-        acc.deviations[level] += y
-        acc.squares[level] += y * y
-        acc.counts[level] += 1
-        if iseven(acc.counts[level])
-            x = (acc.pending[level] + x) / 2   # completes a block of the next level
-            level += 1
-        else
-            acc.pending[level] = x
-            # the first block of a level stays
-            acc.counts[level] == 1 && (acc.first_blocks[level] = y)
-            break
+    # bounds: sums has length 2 (TOTAL, SHIFT) and counts/deviations/squares/pending/first_blocks
+    # all hold NLEVELS >= 1 entries by the BinningAccumulator constructor and `batched`
+    @inbounds begin
+        acc.counts[1] == 0 && (acc.sums[SHIFT] = x)
+        acc.sums[TOTAL] += x
+        shift = acc.sums[SHIFT]
+        level = 1
+        while level <= length(acc.counts)
+            y = x - shift
+            acc.deviations[level] += y
+            acc.squares[level] += y * y
+            acc.counts[level] += 1
+            if iseven(acc.counts[level])
+                x = (acc.pending[level] + x) / 2   # completes a block of the next level
+                level += 1
+            else
+                acc.pending[level] = x
+                # the first block of a level stays
+                acc.counts[level] == 1 && (acc.first_blocks[level] = y)
+                break
+            end
         end
     end
     return acc
@@ -920,7 +922,7 @@ const PROJECTION_STRIDE = 64
 const PROJECTION_POINTS = 64
 projection_stride(P::Int) = PROJECTION_STRIDE * cld(P, PROJECTION_POINTS)
 @inline function projection_sign(k::Int)
-    z = UInt64(k) * 0x9e3779b97f4a7c15
+    z = (k % UInt64) * 0x9e3779b97f4a7c15
     z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
     z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
     return (z ⊻ (z >> 31)) >> 63 == 0 ? 1.0 : -1.0
@@ -1141,8 +1143,10 @@ end
 Add `a` to the numerator of point `i` in the current sample. Throws a `BoundsError` for a
 point outside the histogram.
 """
-function add_numerator!(acc::HistogramAccumulator, i::Int, a::Float64)
-    acc.numerators[i, acc.state[HIST_BEFORE] + 1] += a
+Base.@propagate_inbounds function add_numerator!(acc::HistogramAccumulator, i::Int, a::Float64)
+    @boundscheck checkbounds(acc.numerators, i, 1)
+    # bounds: i checked above; state has HIST_STATE_LEN entries and state[HIST_BEFORE] ∈ 0:NBLOCKS so col ∈ 1:SPARE_COLUMN by HistogramAccumulator invariant
+    @inbounds acc.numerators[i, acc.state[HIST_BEFORE] + 1] += a
     return acc
 end
 
@@ -1153,8 +1157,10 @@ Add `b` to denominator `j` in the current sample: `j = 1` when the points share 
 denominator, the point otherwise. Throws a `BoundsError` for a denominator the histogram
 does not have.
 """
-function add_denominator!(acc::HistogramAccumulator, j::Int, b::Float64)
-    acc.denominators[j, acc.state[HIST_BEFORE] + 1] += b
+Base.@propagate_inbounds function add_denominator!(acc::HistogramAccumulator, j::Int, b::Float64)
+    @boundscheck checkbounds(acc.denominators, j, 1)
+    # bounds: j checked above; state has HIST_STATE_LEN entries and state[HIST_BEFORE] ∈ 0:NBLOCKS so col ∈ 1:SPARE_COLUMN by HistogramAccumulator invariant
+    @inbounds acc.denominators[j, acc.state[HIST_BEFORE] + 1] += b
     return acc
 end
 
@@ -1170,13 +1176,16 @@ function end_sample!(acc::HistogramAccumulator)
     # next read sample closes: a sample that is not read stores nothing more than the count and the filling of its
     # block, and the column it adds to changes only when a block completes or a read sample is next.
     st = acc.state
-    n = st[HIST_SAMPLES] + 1
-    n == st[HIST_NEXT_READ] && return read_sample!(acc)
-    st[HIST_SAMPLES] = n
-    filling = st[HIST_FILLING] + 1
-    st[HIST_FILLING] = filling
-    filling == st[HIST_BLOCK_LENGTH] && complete_block!(acc)
-    n + 1 == st[HIST_NEXT_READ] && (st[HIST_BEFORE] = NBLOCKS)
+    # bounds: state holds HIST_STATE_LEN entries by the HistogramAccumulator constructor and `batched`
+    @inbounds begin
+        n = st[HIST_SAMPLES] + 1
+        n == st[HIST_NEXT_READ] && return read_sample!(acc)
+        st[HIST_SAMPLES] = n
+        filling = st[HIST_FILLING] + 1
+        st[HIST_FILLING] = filling
+        filling == st[HIST_BLOCK_LENGTH] && complete_block!(acc)
+        n + 1 == st[HIST_NEXT_READ] && (st[HIST_BEFORE] = NBLOCKS)
+    end
     return nothing
 end
 
@@ -1185,11 +1194,14 @@ end
 @noinline function read_sample!(acc::HistogramAccumulator)
     st = acc.state
     project_sample!(acc)
-    st[HIST_SAMPLES] += 1
-    st[HIST_FILLING] += 1
-    st[HIST_FILLING] == st[HIST_BLOCK_LENGTH] && complete_block!(acc)
-    st[HIST_NEXT_READ] += st[HIST_STRIDE]
-    st[HIST_BEFORE] = st[HIST_COMPLETE]
+    # bounds: state holds HIST_STATE_LEN entries by the HistogramAccumulator constructor and `batched`
+    @inbounds begin
+        st[HIST_SAMPLES] += 1
+        st[HIST_FILLING] += 1
+        st[HIST_FILLING] == st[HIST_BLOCK_LENGTH] && complete_block!(acc)
+        st[HIST_NEXT_READ] += st[HIST_STRIDE]
+        st[HIST_BEFORE] = st[HIST_COMPLETE]
+    end
     return nothing
 end
 
@@ -1198,69 +1210,81 @@ end
 # so that `end_sample!` inlines into the observable.
 @noinline function project_sample!(acc::HistogramAccumulator)
     A, B, st = acc.numerators, acc.denominators, acc.state
-    l, n1, n2 = st[HIST_COMPLETE] + 1, st[HIST_N1], st[HIST_N2]
-    n3 = size(A, 1) ÷ (n1 * n2)
-    total, signed, alternating, m1, q1, m2, q2, m3, q3 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    m12, m13, m23 = 0.0, 0.0, 0.0
-    (c1, r1, s1), (c2, r2, s2), (c3, r3, s3) = axis_weights(n1), axis_weights(n2), axis_weights(n3)
-    # A sample whose column is zero, one to which no numerator was added, has zero numerator projections: the sums over
-    # its points, which would add zeros to the block, are not taken. A scan for a nonzero point stops at the first, and
-    # costs a fraction of the sums; a flag set by `add_numerator!` cost PermutationCycles 12 % in its stores.
-    if !all(iszero, view(A, :, SPARE_COLUMN))
-        k = 0
-        for i3 in 1:n3
-            plane, pm1, pm2 = 0.0, 0.0, 0.0
-            for i2 in 1:n2
-                row, rm, rq = 0.0, 0.0, 0.0
-                for i1 in 1:n1
-                    k += 1
-                    a = A[k, SPARE_COLUMN]
-                    A[k, l] += a
-                    A[k, SPARE_COLUMN] = 0.0
-                    u = (i1 - c1) * r1
-                    row += a
-                    rm += u * a
-                    rq += (u * u - s1) * a
-                    signed += projection_sign(k) * a
-                    alternating += isodd(i1 + i2 + i3) ? -a : a
-                end
-                m1 += rm
-                q1 += rq
-                pm1 += rm
-                u = (i2 - c2) * r2
-                m2 += u * row
-                q2 += (u * u - s2) * row
-                m12 += u * rm
-                pm2 += u * row
-                plane += row
+    # bounds: state holds HIST_STATE_LEN entries, A and B have SPARE_COLUMN = NBLOCKS + 1 columns,
+    # n1 * n2 * n3 == size(A, 1), and projections holds NPROJECTIONS = 13 entries by HistogramAccumulator invariant
+    @inbounds begin
+        l, n1, n2 = st[HIST_COMPLETE] + 1, st[HIST_N1], st[HIST_N2]
+        n12 = n1 * n2
+        n3 = n12 > 0 ? unsafe_trunc(Int, Float64(size(A, 1)) / Float64(n12)) : 0
+        total, signed, alternating, m1, q1, m2, q2, m3, q3 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        m12, m13, m23 = 0.0, 0.0, 0.0
+        (c1, r1, s1), (c2, r2, s2), (c3, r3, s3) = axis_weights(n1), axis_weights(n2), axis_weights(n3)
+        # A sample whose column is zero, one to which no numerator was added, has zero numerator projections: the sums over
+        # its points, which would add zeros to the block, are not taken. A scan for a nonzero point stops at the first, and
+        # costs a fraction of the sums; a flag set by `add_numerator!` cost PermutationCycles 12 % in its stores.
+        has_nonzero = false
+        for k in axes(A, 1)
+            if A[k, SPARE_COLUMN] != 0.0
+                has_nonzero = true
+                break
             end
-            u = (i3 - c3) * r3
-            m3 += u * plane
-            q3 += (u * u - s3) * plane
-            m13 += u * pm1
-            m23 += u * pm2
-            total += plane
         end
+        if has_nonzero
+            k = 0
+            for i3 in 1:n3
+                plane, pm1, pm2 = 0.0, 0.0, 0.0
+                for i2 in 1:n2
+                    row, rm, rq = 0.0, 0.0, 0.0
+                    for i1 in 1:n1
+                        k += 1
+                        a = A[k, SPARE_COLUMN]
+                        A[k, l] += a
+                        A[k, SPARE_COLUMN] = 0.0
+                        u = (i1 - c1) * r1
+                        row += a
+                        rm += u * a
+                        rq += (u * u - s1) * a
+                        signed += projection_sign(k) * a
+                        alternating += isodd(i1 + i2 + i3) ? -a : a
+                    end
+                    m1 += rm
+                    q1 += rq
+                    pm1 += rm
+                    u = (i2 - c2) * r2
+                    m2 += u * row
+                    q2 += (u * u - s2) * row
+                    m12 += u * rm
+                    pm2 += u * row
+                    plane += row
+                end
+                u = (i3 - c3) * r3
+                m3 += u * plane
+                q3 += (u * u - s3) * plane
+                m13 += u * pm1
+                m23 += u * pm2
+                total += plane
+            end
+        end
+        weight = 0.0
+        for j in axes(B, 1)
+            b = B[j, SPARE_COLUMN]
+            B[j, l] += b
+            B[j, SPARE_COLUMN] = 0.0
+            weight += b
+        end
+        # an axis of one point has no moments: its projections, and the mixed ones of the pairs it is in, stay without samples
+        p = acc.projections
+        push!(p[1], total)
+        push!(p[2], weight)
+        push!(p[3], signed)
+        size(A, 1) > 1 && push!(p[10], alternating)
+        n1 > 1 && (push!(p[4], m1); push!(p[5], q1))
+        n2 > 1 && (push!(p[6], m2); push!(p[7], q2))
+        n3 > 1 && (push!(p[8], m3); push!(p[9], q3))
+        n1 > 1 && n2 > 1 && push!(p[11], m12)
+        n1 > 1 && n3 > 1 && push!(p[12], m13)
+        n2 > 1 && n3 > 1 && push!(p[13], m23)
     end
-    weight = 0.0
-    for j in axes(B, 1)
-        b = B[j, SPARE_COLUMN]
-        B[j, l] += b
-        B[j, SPARE_COLUMN] = 0.0
-        weight += b
-    end
-    # an axis of one point has no moments: its projections, and the mixed ones of the pairs it is in, stay without samples
-    p = acc.projections
-    push!(p[1], total)
-    push!(p[2], weight)
-    push!(p[3], signed)
-    size(A, 1) > 1 && push!(p[10], alternating)
-    n1 > 1 && (push!(p[4], m1); push!(p[5], q1))
-    n2 > 1 && (push!(p[6], m2); push!(p[7], q2))
-    n3 > 1 && (push!(p[8], m3); push!(p[9], q3))
-    n1 > 1 && n2 > 1 && push!(p[11], m12)
-    n1 > 1 && n3 > 1 && push!(p[12], m13)
-    n2 > 1 && n3 > 1 && push!(p[13], m23)
     return nothing
 end
 
@@ -1272,10 +1296,13 @@ axis_weights(n::Int) = ((n + 1) / 2, 1 / n, (n^2 - 1) / (12 * n^2))
 # Returns nothing: the accumulator is a wide struct, which a call that is not inlined would return through memory.
 @noinline function complete_block!(acc::HistogramAccumulator)
     st = acc.state
-    st[HIST_FILLING] = 0
-    st[HIST_COMPLETE] += 1
-    st[HIST_COMPLETE] == NBLOCKS && merge_blocks!(acc)
-    st[HIST_BEFORE] = st[HIST_COMPLETE]
+    # bounds: state holds HIST_STATE_LEN entries by the HistogramAccumulator constructor and `batched`
+    @inbounds begin
+        st[HIST_FILLING] = 0
+        st[HIST_COMPLETE] += 1
+        st[HIST_COMPLETE] == NBLOCKS && merge_blocks!(acc)
+        st[HIST_BEFORE] = st[HIST_COMPLETE]
+    end
     return nothing
 end
 
@@ -1309,11 +1336,14 @@ function continue_chain!(acc::HistogramAccumulator, n::Int)
 end
 
 function merge_histogram_array!(sums::AbstractMatrix{Float64})
-    for k in 1:(NBLOCKS ÷ 2), i in axes(sums, 1)
-        sums[i, k] = sums[i, 2k - 1] + sums[i, 2k]
-    end
-    for k in (NBLOCKS ÷ 2 + 1):NBLOCKS, i in axes(sums, 1)
-        sums[i, k] = 0.0
+    # bounds: sums has NBLOCKS + 1 columns by the HistogramAccumulator constructor and `batched`
+    @inbounds begin
+        for k in 1:(NBLOCKS ÷ 2), i in axes(sums, 1)
+            sums[i, k] = sums[i, 2k - 1] + sums[i, 2k]
+        end
+        for k in (NBLOCKS ÷ 2 + 1):NBLOCKS, i in axes(sums, 1)
+            sums[i, k] = 0.0
+        end
     end
     return sums
 end
@@ -1325,8 +1355,11 @@ length, and clear the others.
 function merge_blocks!(acc::HistogramAccumulator)
     merge_histogram_array!(acc.numerators)
     merge_histogram_array!(acc.denominators)
-    acc.state[HIST_COMPLETE] = NBLOCKS ÷ 2
-    acc.state[HIST_BLOCK_LENGTH] *= 2
+    # bounds: state holds HIST_STATE_LEN entries by the HistogramAccumulator constructor and `batched`
+    @inbounds begin
+        acc.state[HIST_COMPLETE] = NBLOCKS ÷ 2
+        acc.state[HIST_BLOCK_LENGTH] *= 2
+    end
     return nothing
 end
 

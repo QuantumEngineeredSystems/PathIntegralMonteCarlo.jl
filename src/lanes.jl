@@ -6,11 +6,11 @@
 """
     Lanes
 
-The execution context of a move: how its single-lane sections run. [`Solo`](@ref) is the host,
-the workgroup of the KernelAbstractions extension has a leading lane. The primitives are
-[`once`](@ref), [`share`](@ref), [`lane_sum`](@ref), [`lane_logsumexp`](@ref),
-[`lane_logsumexp!`](@ref), [`lane_argmin`](@ref) and [`lane_for`](@ref), and
-[`in_workgroup`](@ref) runs a function in a workgroup.
+The execution context of a move or observable: how its single-lane sections and lane reductions
+run. [`Solo`](@ref) is the host, the workgroup of the KernelAbstractions extension has a leading
+lane. The primitives are [`once`](@ref), [`share`](@ref), [`lane_sum`](@ref),
+[`lane_logsumexp`](@ref), [`lane_logsumexp!`](@ref), [`lane_argmin`](@ref), [`lane_for`](@ref)
+and [`lane_hist!`](@ref), and [`in_workgroup`](@ref) runs a function in a workgroup.
 """
 abstract type Lanes end
 
@@ -31,6 +31,23 @@ Solo(s::System) = Solo(s.work.lane_partials)
 # kernels dead-code-eliminate the batched-geometry loops at compile time.
 @inline can_batch_geometry(::Solo) = Val(true)
 @inline can_batch_geometry(::Lanes) = Val(false)
+
+# Whether a per-lane gradient scratch vector is available for parallel bead potential-and-gradient
+# evaluations in observables (`Solo` uses `s.work.gradient` for any dimension; a workgroup holds
+# 3 floats per lane in `@localmem`).
+@inline can_parallel_gradient(::Solo, ::Int) = true
+@inline can_parallel_gradient(::Lanes, dim::Int) = dim <= 3
+@inline lane_gradient(::Solo, s::System) = s.work.gradient
+
+# Whether an observable uses `lane_hist!` and benefits from a full histogram shared-memory tile
+# on workgroup kernels. Observables that leave this `false` still work if they call `lane_hist!`
+# (tiling one bin at a time), while keeping workgroup shared memory tiny for non-histogram kernels.
+uses_lane_hist(::Any) = false
+
+# Workgroup memory/control barrier (`@synchronize()` on a workgroup, no-op on `Solo`). Used by
+# `sample!` to fence lane-1 `v.state` observer-stream writes before all lanes read `v.state`
+# (e.g. `nparticles(v)`), and at the exit of `observe_workgroup_kernel!`.
+@inline lane_barrier(::Solo) = nothing
 
 # The length of `Workspace.lane_partials`: the most partial sums of `lane_sum`. It caps the
 # number of partial sums and has no relation to the number of lanes of a workgroup.
@@ -233,6 +250,56 @@ afterwards.
     return nothing
 end
 
+# Host tile handle passed to the body of `lane_hist!(fill!, flush!, ::Solo, nbins)`: calling
+# `record!(b)` immediately flushes bin `b` with count `1` when `1 <= b <= nbins` and ignores
+# out-of-range bins (`b < 1` or `b > nbins`), avoiding any extra pass or buffer allocation.
+struct SoloHist{F}
+    flush!::F
+    nbins::Int
+end
+
+@inline function (h::SoloHist)(b::Int)
+    1 <= b <= h.nbins && @inline h.flush!(b, 1)
+    return nothing
+end
+
+@inline first_tile(::SoloHist) = true
+
+"""
+    lane_hist!(fill!, flush!, ctx::Lanes, nbins::Int)
+    lane_hist!(bin_of, flush!, ctx::Lanes, n::Int, nbins::Int)
+
+Accumulate an exact integer histogram over `1:nbins` across the lanes of `ctx` and flush the
+nonzero bin counts through `flush!(bin, count)`.
+
+In the 4-argument tiled form, `fill!(record!)` runs once per histogram tile on a workgroup (or
+once on [`Solo`](@ref)), where `record!(b::Int)` increments bin `b` on the calling lane when
+`b` lies in the active tile and ignores out-of-range bins (`b < 1` or `b > nbins`, such as `0`).
+After each tile finishes, the workgroup sums each bin's exact `Int32` count across all lanes
+without atomics and invokes `flush!(b, count)` on disjoint bins with `count > 0`. On [`Solo`](@ref),
+`record!(b)` calls `flush!(b, 1)` immediately in a single pass with zero allocation.
+
+The 5-argument form is the flat-item shorthand that evaluates `b = bin_of(i)::Int` for every
+`i` in `1:n` across lanes via [`lane_for`](@ref) and records each hit into the histogram.
+
+Every lane must call `lane_hist!` with the same `nbins` (and `n` in the 5-argument form). On a
+workgroup it executes uniform entry and exit barriers (including when `nbins < 1`), so writes
+made by `flush!` on disjoint bins are visible to all lanes on return.
+"""
+@inline function lane_hist!(fill!::B, flush!::F, ::Solo, nbins::Int) where {B, F}
+    nbins < 1 && return nothing
+    @inline fill!(SoloHist(flush!, nbins))
+    return nothing
+end
+
+@inline function lane_hist!(bin_of::B, flush!::F, ctx::Lanes, n::Int, nbins::Int) where {B, F}
+    return lane_hist!(flush!, ctx, nbins) do record!
+        lane_for(ctx, n) do i
+            record!(@inline bin_of(i))
+        end
+    end
+end
+
 """
     share(ctx, value)
 
@@ -271,7 +338,7 @@ end
 Run `f(ctx)` on every lane of one workgroup of `lanes` lanes of the backend of `executor`, a power
 of two in 2:64, and return the `Float64` that `f` returns on the leading lane. The `ctx` is the [`Lanes`](@ref) of the lanes of a workgroup, for [`once`](@ref),
 [`share`](@ref), [`lane_sum`](@ref), [`lane_logsumexp`](@ref), [`lane_logsumexp!`](@ref),
-[`lane_argmin`](@ref) and [`lane_for`](@ref), which every lane of the workgroup reaches
+[`lane_argmin`](@ref), [`lane_for`](@ref) and [`lane_hist!`](@ref), which every lane of the workgroup reaches
 together. `f` and what it captures must be isbits on the backend, as the arguments of a kernel.
 The host executor `HostLoop` has no workgroups and throws a `MethodError`.
 """
