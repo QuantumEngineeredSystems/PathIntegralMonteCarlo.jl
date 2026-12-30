@@ -103,6 +103,9 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tun
     for m in moves
         move_size(m), acceptance_rate(m), attempts(m)
         m isa OpenClose && sector_weight(m)
+        if m isa DelayedAcceptance
+            stage1_acceptance_rate(m), stage2_acceptance_rate(m), stage2_attempts(m)
+        end
     end
     nparticles(s), nslices(s), timestep(s), rng_seed(s), sector(s), positions(s), permutation(s), worm_gap(s), sampling_interval(s), cell(s)
     check_invariants(s)
@@ -782,6 +785,27 @@ if in_shard(15)
     System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = Canonical())
     System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1; capacity = 3))
     Displace(1.0; weight = 2), Displace(1.0; weight = 2.0), MultiTryDisplace(1.0; trials = 4, weight = 2), EventChainDisplace(1.0; weight = 2), Reshape(4; weight = 2), Reshape(4; target = (0.3, 0.5), scale = 1.25), Permute(4; weight = 2), Permute(4; weight = 2.0), Wind(), Wind(; weight = 2), Wind(; weight = 2.0)
+    ShortRangeScreen(), ShortRangeScreen(2.0), CoarseSliceScreen(2), CoarseInteractionScreen(HarmonicInteraction(0.5); stride = 2)
+    DelayedAcceptance(Displace(1.0), ShortRangeScreen()), DelayedAcceptance(Reshape(4), CoarseSliceScreen(2); weight = 2), DelayedAcceptance(Permute(4), CoarseInteractionScreen(HarmonicInteraction(0.5); stride = 2))
+    let
+        s_da = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 31, initial_extent = 2.0)
+        sc_da1 = CoarseInteractionScreen(s_da, HarmonicInteraction(0.5); stride = 1)
+        sc_da2 = CoarseInteractionScreen(s_da, HarmonicInteraction(0.5); stride = 2)
+        # Canonical moves covering ShortRangeScreen, CoarseSliceScreen, and CoarseInteractionScreen (stride = 1 and 2)
+        # across Displace, Reshape, and Permute.
+        m_da_z = (
+            DelayedAcceptance(Displace(1.0), ShortRangeScreen(3.0)),
+            DelayedAcceptance(Reshape(4), CoarseSliceScreen(2)),
+            DelayedAcceptance(Reshape(4), ShortRangeScreen(3.0)),
+            DelayedAcceptance(Reshape(4), sc_da1),
+            DelayedAcceptance(Reshape(4), sc_da2),
+            DelayedAcceptance(Permute(4), ShortRangeScreen(3.0)),
+            DelayedAcceptance(Permute(4), CoarseSliceScreen(2)),
+            DelayedAcceptance(Permute(4), sc_da1),
+            DelayedAcceptance(Permute(4), sc_da2),
+        )
+        exercise(s_da, m_da_z, (ThermodynamicEnergy(s_da),); steps = 200)
+    end
     OpenClose(4), OpenClose(4; sector_weight = 0.3, weight = 2), AdvanceRecede(3; weight = 2), Swap(4; weight = 2)
     ContactInteraction(1.0; rmax = 1.0), ContactInteraction(1.0; rmax = 1.0, rtol = 1.0e-6)
     OpticalLattice(4.0, [2π, 0.0, -2π], [0.0, 2π, 0.0])
@@ -855,6 +879,46 @@ end
 # The same functions on the arguments a user observable passes: a bead of `positions(s)`,
 # and a column of a matrix or of a three-dimensional array of its own.
 if in_shard(16)
+    let
+        # Worm DelayedAcceptance moves, state I/O, and KernelEx Replicas / TemperingBatch / Tempering.
+        s_da_g = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 32, initial_extent = 2.0)
+        sc_da1 = CoarseInteractionScreen(s_da_g, HarmonicInteraction(0.5); stride = 1)
+        sc_da2 = CoarseInteractionScreen(s_da_g, HarmonicInteraction(0.5); stride = 2)
+        m_da_g = (
+            DelayedAcceptance(Displace(1.0), sc_da2),
+            DelayedAcceptance(Reshape(4), CoarseSliceScreen(2)),
+            OpenClose(4; sector_weight = 0.3),
+            AdvanceRecede(3),
+            DelayedAcceptance(Swap(4), ShortRangeScreen(3.0)),
+            DelayedAcceptance(Swap(4), CoarseSliceScreen(2)),
+            DelayedAcceptance(Swap(4), sc_da1),
+            DelayedAcceptance(Swap(4), sc_da2),
+        )
+        exercise(s_da_g, m_da_g, (ThermodynamicEnergy(s_da_g),); steps = 200)
+
+        ex_da = KernelEx(HostLoop())
+        s_da_t = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 31, initial_extent = 2.0)
+        m_da_t = (
+            DelayedAcceptance(Displace(1.0), ShortRangeScreen(3.0)),
+            DelayedAcceptance(Reshape(4), CoarseSliceScreen(2)),
+            DelayedAcceptance(Permute(4), sc_da2),
+        )
+        obs_da_t = (ThermodynamicEnergy(s_da_t),)
+        exercise_state_io(s_da_t, m_da_t, obs_da_t, () -> (ThermodynamicEnergy(s_da_t),))
+
+        r_da = Replicas(s_da_t, m_da_t; count = 2, executor = ex_da)
+        thermalise!(r_da; steps = 20, executor = ex_da)
+        measure!(r_da, (ThermodynamicEnergy(s_da_t),); steps = 20, every = 10, executor = ex_da)
+
+        tb_da = TemperingBatch(s_da_t, m_da_t, [0.8, 1.2]; ladders = 2)
+        thermalise!(tb_da; steps = 20, swap_every = 10, executor = ex_da)
+        measure!(tb_da, [(ThermodynamicEnergy(s_da_t),) for _ in 1:2]; steps = 20, every = 10, swap_every = 10, executor = ex_da)
+
+        rung_da(β, seed) = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
+        t_da = Tempering(rung_da, m_da_t, [0.8, 1.2]; seed = 33)
+        thermalise!(t_da; steps = 20, swap_every = 10, executor = ex_da)
+        measure!(t_da, [(ThermodynamicEnergy(t_da[i]),) for i in eachindex(t_da)]; steps = 20, every = 10, swap_every = 10, executor = ex_da)
+    end
     let held = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 5),
             beads = zeros(2, 8, 2), column = zeros(2, 9), g = zeros(2), H = zeros(2, 2)
         for obs in (ThermodynamicEnergy(held), VirialEnergy(held), CentroidVirialEnergy(held), ParticleNumber(held), PairDistance(held), PermutationCycles(held), WindingNumber(held), RotationalSuperfluidFraction(held), FreeEnergyDerivative(held; parameter = Parameter.Potential))

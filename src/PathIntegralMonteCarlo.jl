@@ -9,7 +9,7 @@ an external [`AbstractPotential`](@ref), a pair [`AbstractInteraction`](@ref), a
 wavefunction such as [`ConstantTrial`](@ref), [`GaussianTrial`](@ref) or [`JastrowTrial`](@ref)
 for zero-temperature PIGS). Moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
 [`EventChainDisplace`](@ref), [`Reshape`](@ref), [`EndReshape`](@ref), [`Permute`](@ref),
-[`Wind`](@ref), and the worm moves [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref))
+[`Wind`](@ref), [`DelayedAcceptance`](@ref), and the worm moves [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref))
 are applied by [`thermalise!`](@ref) and [`measure!`](@ref), for a number of steps or until a
 stopping rule [`Until`](@ref) holds. Independent [`Replicas`](@ref) run on [`SerialEx`](@ref),
 [`ThreadedEx`](@ref), [`KernelEx`](@ref) or [`CheckerboardEx`](@ref); replica-exchange and
@@ -37,8 +37,8 @@ export Primitive, TakahashiImada, Chin
 export PeriodicTime, OpenTime
 export ConstantTrial, GaussianTrial, JastrowTrial
 export Canonical, GrandCanonical
-export Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, OpenClose, AdvanceRecede, Swap
-export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts
+export Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, ShortRangeScreen, CoarseSliceScreen, CoarseInteractionScreen, OpenClose, AdvanceRecede, Swap
+export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts, stage1_acceptance_rate, stage2_acceptance_rate, stage2_attempts
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
 export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, MixedEnergy, PotentialEnergy, projection_convergence, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction
 export calibrate!, control_variate_weights, component_estimates, variance_reduction
@@ -58,7 +58,7 @@ export extrapolate_tau, TauExtrapolation, converge, ConvergenceResult
 # Extension interface for user potentials, interactions and observables, and building blocks.
 public AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume
 public AbstractTimeBoundary, AbstractTrialWavefunction, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy
-public AbstractPotential, AbstractInteraction, AbstractAction, AbstractEnsemble, AbstractMove, AbstractMomenta, BinningAccumulator, RatioAccumulator
+public AbstractPotential, AbstractInteraction, AbstractAction, AbstractEnsemble, AbstractMove, AbstractScreen, AbstractMomenta, BinningAccumulator, RatioAccumulator
 public HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jackknife
 public sum_pair_squared_distances!
 public AbstractExecutor, replica_seed, replica_moves, pool!
@@ -96,6 +96,7 @@ include("system.jl")
 include("pruning.jl")
 include("moves.jl")
 include("proposal_ratio.jl")
+include("delayed_acceptance.jl")
 include("event_chain.jl")
 include("observables.jl")
 include("analytic_continuation.jl")

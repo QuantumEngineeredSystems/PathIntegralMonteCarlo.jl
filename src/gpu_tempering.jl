@@ -55,8 +55,8 @@ mutable buffers.
 
 `moves` is a single tuple of batchable moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
 [`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`Wind`](@ref),
-[`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)), duplicated once per chain so each chain tunes its own
-move sizes and sector weight independently.
+[`DelayedAcceptance`](@ref), [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)),
+duplicated once per chain so each chain tunes its own move sizes and sector weight independently.
 
 [`thermalise!`](@ref) and [`measure!`](@ref) move the batch to the device of a
 [`KernelEx`](@ref) executor once, alternate Monte Carlo sweeps and deterministic even-odd
@@ -83,7 +83,7 @@ end
 function check_tempering_moves(moves::Tuple)
     cumulative_weights(moves)
     all(is_batchable_move, moves) ||
-        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -101,8 +101,14 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
         (MAX_IMAGES * L_box)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
             throw(ArgumentError("the box side L = $L_box is too small for β = $β"))
         τ = β / M_links
-        prepare_interaction(s.interaction, s.dim, τ, s.λ, L_box)
-        check_pair_box(s.interaction, s.dim, L_box, τ, s.λ)
+        U_rung = prepare_interaction(s.interaction, s.dim, τ, s.λ, L_box)
+        check_pair_box(U_rung, s.dim, L_box, τ, s.λ)
+        rung_facts = SystemFacts(
+            s.potential, U_rung, s.action, s.time, s.dim, s.M, β, τ, s.cell, s.λ,
+            capacity(s), fixed_particle_number(s),
+            fixed_particle_number(s) ? 0.0 : chemical_potential(s), sector(s), state_limit(s.state),
+        )
+        check_moves_all(moves, rung_facts)
     end
     return nothing
 end
@@ -604,6 +610,13 @@ same_static_move(a::EndReshape, b::EndReshape) =
     a.weight == b.weight && a.target_low == b.target_low && a.target_high == b.target_high && a.scale == b.scale
 same_static_move(a::Permute, b::Permute) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff
 same_static_move(a::Wind, b::Wind) = a.weight == b.weight
+same_static_move(a::DelayedAcceptance, b::DelayedAcceptance) =
+    a.weight == b.weight && same_screen(a.screen, b.screen) && same_static_move(a.move, b.move)
+same_screen(a::ShortRangeScreen, b::ShortRangeScreen) = a.rcut == b.rcut
+same_screen(a::CoarseSliceScreen, b::CoarseSliceScreen) = a.stride == b.stride
+same_screen(a::CoarseInteractionScreen, b::CoarseInteractionScreen) =
+    a.stride == b.stride && same_model(a.interaction, b.interaction)
+same_screen(::AbstractScreen, ::AbstractScreen) = false
 same_static_move(a::OpenClose, b::OpenClose) = a.slices == b.slices && a.weight == b.weight
 same_static_move(a::AdvanceRecede, b::AdvanceRecede) = a.slices == b.slices && a.weight == b.weight
 same_static_move(a::Swap, b::Swap) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff

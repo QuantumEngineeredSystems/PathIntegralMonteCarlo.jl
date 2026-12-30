@@ -209,4 +209,18 @@ cases = Dict{Type, Function}(
         @test agrees(estimate(Em), E_mix_exact)
         return @test agrees(estimate(Vm), V_mid_exact)
     end,
+    DelayedAcceptance => function ()
+        # Two harmonically interacting particles in a 2D trap with DelayedAcceptance dominating
+        # the chain: exact finite-M energy and ⟨r₁₂²⟩ under coarse-slice screening (docs/derivations.md §57).
+        κ = 2.0
+        s = trap(2; interaction = HarmonicInteraction(κ), seed = 57)
+        moves = (
+            DelayedAcceptance(Displace(1.0; weight = 9), CoarseSliceScreen(2)),
+            DelayedAcceptance(Reshape(5; weight = 3), CoarseInteractionScreen(s, HarmonicInteraction(κ); stride = 2)),
+        )
+        E, Ev, G = dominated_run(s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s)))
+        @test agrees(estimate(E), exact_energy_2(β, M, 2; κ, bosons = false))
+        @test agrees(estimate(Ev), exact_energy_2(β, M, 2; κ, bosons = false))
+        return @test agrees(estimate(G), exact_pair_r2(β, M, 2; κ, bosons = false))
+    end,
 )

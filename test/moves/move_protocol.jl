@@ -35,6 +35,7 @@ end
 
 protocol_moves() = (
     Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4), Wind(),
+    DelayedAcceptance(Displace(1.0), CoarseSliceScreen(2)),
     OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4),
 )
 
@@ -182,7 +183,7 @@ end
 @testset "accept! and reject! of a plan that is stale or spent throw" begin
     s = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), initial_extent = 2.0, seed = 7)
     thermalise!(s, (Displace(1.0), Reshape(4)); steps = 50)
-    for move in (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4), Wind())
+    for move in (Displace(1.0), MultiTryDisplace(1.0; trials = 3), Reshape(4), Permute(4), Wind(), DelayedAcceptance(Displace(1.0), CoarseSliceScreen(2)))
         # a plan that another proposal has followed
         t = deepcopy(s)
         plan = possible_plan!(move, t)

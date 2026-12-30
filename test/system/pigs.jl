@@ -658,7 +658,7 @@ end
     # Incompatible moves and to_sector! on OpenTime
     @test_throws ArgumentError worm_moves(s_open)
     @test_throws ArgumentError to_sector!(s_open, (Displace(0.5), OpenClose(2)), Sector.G)
-    for bad_move in (Permute(2), Wind(), OpenClose(2), AdvanceRecede(2), Swap(2), EventChainDisplace(1.0))
+    for bad_move in (Permute(2), Wind(), OpenClose(2), AdvanceRecede(2), Swap(2), EventChainDisplace(1.0), DelayedAcceptance(Displace(1.0), CoarseSliceScreen(2)))
         @test_throws ArgumentError thermalise!(s_open, (Displace(0.5), bad_move); steps = 1)
     end
     # EndReshape refused on PeriodicTime

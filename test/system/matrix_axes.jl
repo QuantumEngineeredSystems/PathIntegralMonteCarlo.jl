@@ -75,6 +75,9 @@ const NOT_AXIS = (
     ("ChainFirst", "a storage order of the batch of a `KernelEx` with no effect on the chain"),
     ("ChainLast", "a storage order of the batch of a `KernelEx` with no effect on the chain"),
     ("ChainLayout", "the root of the two storage orders"),
+    ("ShortRangeScreen", "stage-1 short-range screening policy for `DelayedAcceptance`"),
+    ("CoarseSliceScreen", "stage-1 coarse-slice screening policy for `DelayedAcceptance`"),
+    ("CoarseInteractionScreen", "stage-1 coarse-interaction screening policy for `DelayedAcceptance`"),
 )
 
 # The enumerations: the instances that the axes use. A new instance fails the test until an axis uses it.
@@ -158,7 +161,7 @@ const ENUM_USES = (
     @test observed == built
 
     # an exported type is a member of an axis, a product, an observable, the run level, an abstract root, or in NOT_AXIS
-    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractExecutor", "AbstractPairPotential", "AbstractMomenta"])
+    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractScreen", "AbstractExecutor", "AbstractPairPotential", "AbstractMomenta"])
     run_level = Set(["Replicas", "Tempering", "TemperingBatch"])
     covered = reduce(
         union,

@@ -1561,6 +1561,15 @@ function attempt_wg!(move::Wind, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
     return nothing
 end
 
+function attempt_wg!(move::DelayedAcceptance, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
+    if wg.lane == 1
+        accepted = PathIntegralMonteCarlo.attempt!(move, s, PathIntegralMonteCarlo.Solo())
+        PathIntegralMonteCarlo.record!(move.stats, accepted)
+        tune && PathIntegralMonteCarlo.tune!(move, s)
+    end
+    return nothing
+end
+
 @inline function step_wg!(move, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
     if PathIntegralMonteCarlo.is_applicable(move, PathIntegralMonteCarlo.sector(s))
         attempt_wg!(move, s, tune, wg)

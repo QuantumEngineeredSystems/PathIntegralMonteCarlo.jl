@@ -24,6 +24,11 @@ const MOVE_MULTITRY_DISPLACE = UInt8(7)
 const MOVE_EVENT_CHAIN_DISPLACE = UInt8(8)
 const MOVE_WIND = UInt8(9)
 const MOVE_END_RESHAPE = UInt8(10)
+const MOVE_DELAYED_ACCEPTANCE = UInt8(11)
+
+const SCREEN_SHORT_RANGE = UInt8(1)
+const SCREEN_COARSE_SLICE = UInt8(2)
+const SCREEN_COARSE_INTERACTION = UInt8(3)
 
 const ACC_BINNING = UInt8(1)
 const ACC_RATIO = UInt8(2)
@@ -263,7 +268,7 @@ function write_stats(io::IO, c::MoveStats)
     return nothing
 end
 
-function read_stats!(io::IO, c::MoveStats)
+function read_stats_counts(io::IO)
     attempted = Int(read_scalar(io, Int64))
     accepted = Int(read_scalar(io, Int64))
     window_attempted = Int(read_scalar(io, Int64))
@@ -271,10 +276,19 @@ function read_stats!(io::IO, c::MoveStats)
     attempted >= 0 && accepted >= 0 && accepted <= attempted &&
         window_attempted >= 0 && window_accepted >= 0 && window_accepted <= window_attempted ||
         throw(ArgumentError("invalid move statistics counts"))
-    c.counts[ATTEMPTED] = attempted
-    c.counts[ACCEPTED] = accepted
-    c.counts[WINDOW_ATTEMPTED] = window_attempted
-    c.counts[WINDOW_ACCEPTED] = window_accepted
+    return (attempted, accepted, window_attempted, window_accepted)
+end
+
+function set_stats_counts!(c::MoveStats, counts::NTuple{4, Int})
+    c.counts[ATTEMPTED] = counts[1]
+    c.counts[ACCEPTED] = counts[2]
+    c.counts[WINDOW_ATTEMPTED] = counts[3]
+    c.counts[WINDOW_ACCEPTED] = counts[4]
+    return nothing
+end
+
+function read_stats!(io::IO, c::MoveStats)
+    set_stats_counts!(c, read_stats_counts(io))
     return nothing
 end
 
@@ -391,6 +405,78 @@ function read_move!(io::IO, m::Wind)
     tag = read_scalar(io, UInt8)
     tag == MOVE_WIND || throw(ArgumentError("expected Wind move (tag $MOVE_WIND), got tag $tag"))
     read_stats!(io, m.stats)
+    return nothing
+end
+
+function write_screen(io::IO, sc::ShortRangeScreen)
+    write_scalar(io, SCREEN_SHORT_RANGE)
+    write_scalar(io, sc.rcut)
+    return nothing
+end
+
+function read_screen!(io::IO, sc::ShortRangeScreen)
+    tag = read_scalar(io, UInt8)
+    tag == SCREEN_SHORT_RANGE || throw(ArgumentError("expected ShortRangeScreen (tag $SCREEN_SHORT_RANGE), got tag $tag"))
+    rcut = read_scalar(io, Float64)
+    rcut == sc.rcut || throw(ArgumentError("state ShortRangeScreen rcut = $rcut does not match move rcut = $(sc.rcut)"))
+    return nothing
+end
+
+function write_screen(io::IO, sc::CoarseSliceScreen)
+    write_scalar(io, SCREEN_COARSE_SLICE)
+    write_scalar(io, Int64(sc.stride))
+    return nothing
+end
+
+function read_screen!(io::IO, sc::CoarseSliceScreen)
+    tag = read_scalar(io, UInt8)
+    tag == SCREEN_COARSE_SLICE || throw(ArgumentError("expected CoarseSliceScreen (tag $SCREEN_COARSE_SLICE), got tag $tag"))
+    stride = Int(read_scalar(io, Int64))
+    stride == sc.stride || throw(ArgumentError("state CoarseSliceScreen stride = $stride does not match move stride = $(sc.stride)"))
+    return nothing
+end
+
+function write_screen(io::IO, sc::CoarseInteractionScreen)
+    write_scalar(io, SCREEN_COARSE_INTERACTION)
+    write_scalar(io, Int64(sc.stride))
+    write_scalar(io, parameter_hash(sc.interaction, UInt64(0)))
+    return nothing
+end
+
+function read_screen!(io::IO, sc::CoarseInteractionScreen)
+    tag = read_scalar(io, UInt8)
+    tag == SCREEN_COARSE_INTERACTION || throw(ArgumentError("expected CoarseInteractionScreen (tag $SCREEN_COARSE_INTERACTION), got tag $tag"))
+    stride = Int(read_scalar(io, Int64))
+    stride == sc.stride || throw(ArgumentError("state CoarseInteractionScreen stride = $stride does not match move stride = $(sc.stride)"))
+    h = read_scalar(io, UInt64)
+    expected = parameter_hash(sc.interaction, UInt64(0))
+    h == expected || throw(ArgumentError("state CoarseInteractionScreen interaction does not match move interaction"))
+    return nothing
+end
+
+function write_move(io::IO, m::DelayedAcceptance)
+    write_scalar(io, MOVE_DELAYED_ACCEPTANCE)
+    write_stats(io, m.stats)
+    write_stats(io, m.stage1_stats)
+    write_stats(io, m.stage2_stats)
+    write_screen(io, m.screen)
+    write_move(io, m.move)
+    return nothing
+end
+
+function read_move!(io::IO, m::DelayedAcceptance)
+    tag = read_scalar(io, UInt8)
+    tag == MOVE_DELAYED_ACCEPTANCE || throw(ArgumentError("expected DelayedAcceptance move (tag $MOVE_DELAYED_ACCEPTANCE), got tag $tag"))
+    s_tot = read_stats_counts(io)
+    s_1 = read_stats_counts(io)
+    s_2 = read_stats_counts(io)
+    s_1[1] == s_tot[1] && s_2[1] == s_1[2] && s_2[2] == s_tot[2] ||
+        throw(ArgumentError("inconsistent DelayedAcceptance stage statistics counts"))
+    read_screen!(io, m.screen)
+    read_move!(io, m.move)
+    set_stats_counts!(m.stats, s_tot)
+    set_stats_counts!(m.stage1_stats, s_1)
+    set_stats_counts!(m.stage2_stats, s_2)
     return nothing
 end
 
