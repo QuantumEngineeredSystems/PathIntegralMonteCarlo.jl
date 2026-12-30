@@ -682,6 +682,14 @@ write_obs_field(io::IO, acc::HistogramAccumulator) = (write_histogram(io, acc); 
 write_obs_field(io::IO, d::ParameterDerivative) = (write_histogram(io, d.moments); nothing)
 write_obs_field(io::IO, o::CanonicalProjection) = (write_histogram(io, o.profile); nothing)
 write_obs_field(io::IO, o::OperatorITCF) = (write_histogram(io, o.profile); nothing)
+write_obs_field(io::IO, c::ControlVariateCalibration) = (write_histogram(io, c.samples); nothing)
+function write_obs_field(io::IO, e::ControlVariateEnergy)
+    write_scalar(io, Int64(length(e.weights)))
+    write_array(io, e.weights)
+    write_binning(io, e.acc)
+    write_obs_tuple(io, e.components)
+    return nothing
+end
 write_obs_field(::IO, ::AbstractArray) = nothing
 write_obs_field(::IO, ::OpenClose) = nothing
 @generated function write_obs_field(io::IO, x::T) where {T}
@@ -698,6 +706,27 @@ read_obs_field!(io::IO, acc::HistogramAccumulator) = (read_histogram!(io, acc); 
 read_obs_field!(io::IO, d::ParameterDerivative) = (read_histogram!(io, d.moments); nothing)
 read_obs_field!(io::IO, o::CanonicalProjection) = (read_histogram!(io, o.profile); nothing)
 read_obs_field!(io::IO, o::OperatorITCF) = (read_histogram!(io, o.profile); nothing)
+read_obs_field!(io::IO, c::ControlVariateCalibration) = (read_histogram!(io, c.samples); nothing)
+function read_control_variate_state_weights(io::IO, e::ControlVariateEnergy)
+    K = Int(read_scalar(io, Int64))
+    K == length(e.weights) ||
+        throw(ArgumentError("state ControlVariateEnergy has $K components, expected $(length(e.weights))"))
+    w = Vector{Float64}(undef, K)
+    read_array!(io, w)
+    return w
+end
+function read_obs_field!(io::IO, e::ControlVariateEnergy)
+    w = read_control_variate_state_weights(io, e)
+    check_control_variate_weights(w)
+    tmp_acc = BinningAccumulator()
+    read_binning!(io, tmp_acc)
+    tmp_components = map(_ -> BinningAccumulator(), e.components)
+    read_obs_tuple!(io, tmp_components)
+    copyto!(e.weights, w)
+    copy_binning!(e.acc, tmp_acc)
+    foreach(copy_binning!, e.components, tmp_components)
+    return nothing
+end
 read_obs_field!(::IO, ::AbstractArray) = nothing
 read_obs_field!(::IO, ::OpenClose) = nothing
 @generated function read_obs_field!(io::IO, x::T) where {T}
@@ -726,9 +755,22 @@ function pool_obs_field!(io::IO, acc::HistogramAccumulator)
     pool!(acc, tmp)
     return nothing
 end
+function check_control_variate_state_weights(io::IO, e::ControlVariateEnergy)
+    w = read_control_variate_state_weights(io, e)
+    w == e.weights ||
+        throw(ArgumentError("cannot pool ControlVariateEnergy observables with different weights"))
+    return nothing
+end
+
 pool_obs_field!(io::IO, d::ParameterDerivative) = pool_obs_field!(io, d.moments)
 pool_obs_field!(io::IO, o::CanonicalProjection) = pool_obs_field!(io, o.profile)
 pool_obs_field!(io::IO, o::OperatorITCF) = pool_obs_field!(io, o.profile)
+function pool_obs_field!(io::IO, e::ControlVariateEnergy)
+    check_control_variate_state_weights(io, e)
+    pool_obs_field!(io, e.acc)
+    pool_obs_tuple!(io, e.components)
+    return nothing
+end
 pool_obs_field!(::IO, ::AbstractArray) = nothing
 pool_obs_field!(::IO, ::OpenClose) = nothing
 @generated function pool_obs_field!(io::IO, x::T) where {T}
@@ -770,6 +812,12 @@ end
 check_obs_field(io::IO, d::ParameterDerivative) = check_obs_field(io, d.moments)
 check_obs_field(io::IO, o::CanonicalProjection) = check_obs_field(io, o.profile)
 check_obs_field(io::IO, o::OperatorITCF) = check_obs_field(io, o.profile)
+function check_obs_field(io::IO, e::ControlVariateEnergy)
+    check_control_variate_state_weights(io, e)
+    check_obs_field(io, e.acc)
+    check_obs_tuple(io, e.components)
+    return nothing
+end
 check_obs_field(::IO, ::AbstractArray) = nothing
 check_obs_field(::IO, ::OpenClose) = nothing
 @generated function check_obs_field(io::IO, x::T) where {T}

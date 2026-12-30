@@ -17,6 +17,7 @@ using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, 
 using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
 using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accumulator
 using PathIntegralMonteCarlo: box_length, is_periodic, is_all_periodic, is_cubic, volume, parameter_hash, sum_pair_squared_distances!
+using PathIntegralMonteCarlo: is_energy_estimator, energy_sample, optimal_control_variate_weights
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
@@ -88,6 +89,11 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tun
             read_out(x -> chemical_potential(x, 1), o)
         end
         o isa CanonicalProjection && read_out(x -> estimate(x, 1), o)
+        if o isa ControlVariateEnergy
+            control_variate_weights(o)
+            read_out(component_estimates, o)
+            read_out(variance_reduction, o)
+        end
     end
     # a function of two observables: it refuses a fixed particle number or a dimension above one
     for n in filter(o -> o isa ParticleNumber, observables), w in filter(o -> o isa WindingNumber, observables)
@@ -484,7 +490,7 @@ if in_shard(13)
     # A combination validated from its axes without a system: its facts, the checks of the run and observables on them.
     let f = system_facts(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2))
         check_thermalise(f, (Displace(1.0), Reshape(4), Permute(4)))
-        ThermodynamicEnergy(f), VirialEnergy(f), PairDistance(f, per_particle_accumulator(Canonical()))
+        ThermodynamicEnergy(f), VirialEnergy(f), PairDistance(f, per_particle_accumulator(Canonical())), ControlVariateEnergy(f)
     end
 end
 if in_shard(14)
@@ -568,6 +574,25 @@ let
         PathIntegralMonteCarlo.force_thinning_rate(sc, 1, 2, 1, 1.0, 0.0)
     end
 end
+# Control-variate energy calibration, fixed weights and helpers.
+if in_shard(17)
+    let (s, moves, _) = pair_N2_M10(; seed = 29)
+        thermalise!(s, moves; steps = 200)
+        et, ev, ec = ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s)
+        is_energy_estimator(et), is_energy_estimator(ev), is_energy_estimator(ec), is_energy_estimator(Density(s; nbins = 4))
+        energy_sample(et, s), energy_sample(ev, s), energy_sample(ec, s)
+        optimal_control_variate_weights([4.0 1.0; 1.0 2.0])
+        cv = ControlVariateEnergy(s, (et, ev, ec))
+        calibrate!(cv, s, moves; steps = 200, every = 5)
+        ControlVariateEnergy(s, (et, ec); weights = (0.2, 0.8))
+        ControlVariateEnergy(s; weights = [0.3, 0.7])
+        r = Replicas(s, moves; count = 2, executor = SerialEx())
+        cv_r = ControlVariateEnergy(s)
+        calibrate!(cv_r, r; steps = 100, every = 5, executor = SerialEx())
+        cv_r_threaded = ControlVariateEnergy(s)
+        calibrate!(cv_r_threaded, r; steps = 100, every = 5)
+    end
+end
 
 # The observables of `builders` that the system accepts with the moves.
 function accepted(builders, s)
@@ -592,7 +617,7 @@ cover_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PairCorrelation, s -> GreensFunction(s, moves),
 )
 plain_builders(moves) = (
-    ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
+    ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
     Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, CanonicalFreeEnergy,
     s -> CanonicalProjection(s, ThermodynamicEnergy(s)), s -> CanonicalProjection(s, PermutationCycles(s)), s -> CanonicalProjection(s, CentroidVirialEnergy(s)),
     Pressure, SpecificHeat, FidelitySusceptibility, s -> OperatorITCF(s, ParameterOperator(Parameter.Potential)),
@@ -601,6 +626,7 @@ plain_builders(moves) = (
 )
 keyword_builders(moves) = (
     s -> CentroidVirialEnergy(s; window = 2),
+    s -> ControlVariateEnergy(s; weights = (0.25, 0.75)),
     s -> WindingNumber(s; wmax = 3), s -> Density(s; nbins = 16), s -> PairDistance(s; nbins = 20),
     s -> PairDistance(s; rmax = 2.0), s -> PairDistance(s; nbins = 20, rmax = 2.0),
     s -> PairCorrelation(s; nbins = 20), s -> PairCorrelation(s; rmax = 2.0), s -> PairCorrelation(s; nbins = 20, rmax = 2.0),

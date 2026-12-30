@@ -125,6 +125,7 @@ const OBSERVABLES = (
     (name = "ThermodynamicEnergy", make = (s, m, c) -> ThermodynamicEnergy(s)),
     (name = "VirialEnergy", make = (s, m, c) -> VirialEnergy(s)),
     (name = "CentroidVirialEnergy", make = (s, m, c) -> CentroidVirialEnergy(s)),
+    (name = "ControlVariateEnergy", make = (s, m, c) -> ControlVariateEnergy(s)),
     (name = "Pressure", make = (s, m, c) -> Pressure(s)),
     (name = "SpecificHeat", make = (s, m, c) -> SpecificHeat(s)),
     (name = "Density", make = (s, m, c) -> Density(s; nbins = 8)),
@@ -250,7 +251,7 @@ const DECLARED_MOVES = (
 
 # The cells of an observable: (observable, interaction, potential, action, ensemble).
 const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
-const CENTROIDS = ("CentroidVirialEnergy", "ParameterDerivative (centroid virial)", "CanonicalProjection (centroid virial)")
+const CENTROIDS = ("CentroidVirialEnergy", "ControlVariateEnergy", "ParameterDerivative (centroid virial)", "CanonicalProjection (centroid virial)")
 const EXACT_PROPAGATORS = ("ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
 const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")

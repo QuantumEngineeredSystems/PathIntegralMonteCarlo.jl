@@ -48,7 +48,7 @@ function pair_N2_M10(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     return s, moves, (
-            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), SpecificHeat(s),
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), SpecificHeat(s), ControlVariateEnergy(s),
             OperatorITCF(s, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential)),
             FidelitySusceptibility(s; parameter = Parameter.Interaction), FidelitySusceptibility(s; parameter = Parameter.Potential),
         )
@@ -187,7 +187,7 @@ end
 function takahashi_trap_N2_M8(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), Permute(4))
-    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 32), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s))
+    return s, moves, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 32), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s), ControlVariateEnergy(s, (ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s))))
 end
 
 # The Chin action in a trap with the estimators it supports: the potential and gradient weights

@@ -5849,6 +5849,52 @@ Summing the streaming drift $-\sigma \partial_{x_p} \tilde\pi$ with the three in
 
 When `wl_mode == 0` (wide worldlines with $L / (r_{\mathrm{cut}} + 2 R_{\max}) < 4$, coupled fourth-order forces, fourth-order `TakahashiImada` or `Chin` actions under `EventChainDisplace` (§40), open worm for `MultiTryDisplace`, or no 1-cycles), each chain synchronises its caches (`cb_sync_system_caches!`) and runs `worldline_sweeps * N` canonical whole-cycle attempts `attempt!(wl_move, s, Solo())` (parallel across chains $1:R$). For `EventChainDisplace` in `Sector.G`, `wl_mode == -1` skips the worldline pass (identity kernel, matching `is_applicable`). Because every rigid worldline move preserves $N$, $\mathrm{next}$, $R_{\max}$, `sector`, `action`, and `coupled_forces`, `wl_mode` is strictly invariant across the pass and the mode-switched kernel preserves exact stationarity (§38.3).
 
+## 44. Minimum-variance control-variate energy estimator (`ControlVariateEnergy`)
+
+### 44.1 Exact finite-$M$ unbiasedness
+
+Let $E_1(X), \dots, E_K(X)$ ($K \ge 2$) be scalar energy estimators that share the exact same finite-$M$ expectation value under the discrete path-integral distribution $\pi_M(X)$:
+$$\langle E_1 \rangle_{\pi_M} = \langle E_2 \rangle_{\pi_M} = \dots = \langle E_K \rangle_{\pi_M} = E_M.$$
+In `PathIntegralMonteCarlo`, this holds identically for `ThermodynamicEnergy`, `VirialEnergy` (where valid), and `CentroidVirialEnergy` for every valid window $W \in \{0, 1, \dots, M\}$, under `Primitive`, `TakahashiImada`, and `Chin` actions in both `Canonical` and `GrandCanonical` ensembles.
+
+Define the $K - 1$ pairwise differences $C_i(X) = E_{i+1}(X) - E_1(X)$ for $i = 1, \dots, K - 1$. Each $C_i$ is an exact zero-mean control variate at finite $M$:
+$$\langle C_i \rangle_{\pi_M} = \langle E_{i+1} \rangle_{\pi_M} - \langle E_1 \rangle_{\pi_M} = 0.$$
+For any fixed control-variate coefficients $c = (c_1, \dots, c_{K-1}) \in \mathbb{R}^{K-1}$, the controlled estimator is
+$$E_{\mathrm{cv}}(X; w) = E_1(X) + \sum_{i=1}^{K-1} c_i \big(E_{i+1}(X) - E_1(X)\big) = \sum_{k=1}^K w_k E_k(X),$$
+where $w_1 = 1 - \sum_{i=1}^{K-1} c_i$ and $w_{i+1} = c_i$ satisfy the affine constraint $\mathbf{1}^T w = \sum_{k=1}^K w_k = 1$ (with no sign restriction on individual weights $w_k$). By linearity of expectation, for **every** fixed $w \in \mathbb{R}^K$ with $\mathbf{1}^T w = 1$,
+$$\langle E_{\mathrm{cv}}(\cdot; w) \rangle_{\pi_M} = \sum_{k=1}^K w_k \langle E_k \rangle_{\pi_M} = \left(\sum_{k=1}^K w_k\right) E_M = E_M.$$
+Crucially, exact finite-$M$ unbiasedness at every sample size holds when $w$ is fixed or calibrated on an independent run. When `calibrate!` and `measure!` run back-to-back on the same chain without decorrelating the boundary state $X_T$, $w(\mathcal{F}_T)$ is correlated with $X_T$ and produces a second-order boundary-coupling bias $\frac{1}{n}\sum_{m=1}^n \sum_i \mathrm{Cov}(c_i(\mathcal{F}_T), (P^{m \cdot \mathrm{every}} C_i)(X_T)) = O(1 / (n_{\mathrm{eff,cal}}\, n_{\mathrm{eff}}))$, which is negligible against both the $O(1/\sqrt{n_{\mathrm{eff}}})$ statistical error and the $O(1/n_{\mathrm{eff}})$ in-sample bias that arises if $w$ is fitted on the measurement series itself.
+
+### 44.2 Minimum-variance weights and singular covariances
+
+Let $\mathbf{E}(X) = (E_1(X), \dots, E_K(X))^T$ and let $\Sigma \in \mathbb{R}^{K \times K}$ be the symmetric positive semidefinite asymptotic (long-run) covariance matrix of $\sqrt{n}\,\bar{\mathbf{E}}_n$:
+$$\Sigma = \mathrm{Cov}_{\pi_M}(\mathbf{E}_0, \mathbf{E}_0) + \sum_{t=1}^{\infty} \Big(\mathrm{Cov}_{\pi_M}(\mathbf{E}_0, \mathbf{E}_t) + \mathrm{Cov}_{\pi_M}(\mathbf{E}_t, \mathbf{E}_0)\Big).$$
+The asymptotic variance of $\sqrt{n}\,\bar E_{\mathrm{cv},n}(w)$ is the quadratic form $w^T \Sigma w$. Minimising $w^T \Sigma w$ subject to $\mathbf{1}^T w = 1$ via a Lagrange multiplier $\Lambda$ gives the KKT condition
+$$\Sigma w = \Lambda \mathbf{1}, \qquad \mathbf{1}^T w = 1.$$
+When $\Sigma$ is strictly positive definite ($\Sigma \succ 0$), the unique global minimiser is the generalised least-squares (GLS) weight vector
+$$w^* = \frac{\Sigma^{-1} \mathbf{1}}{\mathbf{1}^T \Sigma^{-1} \mathbf{1}}, \qquad \mathrm{Var}_{\infty}(E_{\mathrm{cv}}^*) = \frac{1}{\mathbf{1}^T \Sigma^{-1} \mathbf{1}} \le \min_{1 \le k \le K} \Sigma_{kk}.$$
+For $K = 2$ with variances $\sigma_1^2, \sigma_2^2$ and correlation $\rho = \Sigma_{12}/(\sigma_1 \sigma_2)$, this simplifies to
+$$w_1^* = \frac{\sigma_2^2 - \Sigma_{12}}{\sigma_1^2 + \sigma_2^2 - 2\Sigma_{12}}, \qquad w_2^* = 1 - w_1^*, \qquad \frac{\mathrm{Var}_{\infty}(E_{\mathrm{cv}}^*)}{\sigma_2^2} = 1 - \frac{(\sigma_2 - \rho \sigma_1)^2}{\sigma_1^2 + \sigma_2^2 - 2\rho\sigma_1\sigma_2} \le 1,$$
+with strict variance reduction over both estimators whenever $\sigma_2 \ne \rho \sigma_1$ and $\sigma_1 \ne \rho \sigma_2$ (equivalently $\Sigma_{12} \notin \{\sigma_1^2, \sigma_2^2\}$). Note that when $\Sigma_{12} > \sigma_2^2$ (strong positive correlation with unequal variances), $w_1^* < 0$ and $w_2^* > 1$ is optimal.
+
+When $\Sigma$ is positive semidefinite with symmetric eigendecomposition $\Sigma = \sum_{i=1}^K \lambda_i q_i q_i^T$ ($\lambda_i \ge 0$), let $\mathcal{N} = \{i : \lambda_i \le \varepsilon \lambda_{\max}\}$ denote the numerical nullspace ($\varepsilon = 10^{-12}$) and $P_0 = \sum_{i \in \mathcal{N}} q_i q_i^T$ its orthogonal projector:
+1. If $\lambda_{\max} = 0$, every affine combination has zero variance and $w^* = \mathbf{1}/K$.
+2. If $P_0 \mathbf{1} \ne 0$, then $w^* = P_0 \mathbf{1} / (\mathbf{1}^T P_0 \mathbf{1})$ satisfies $\mathbf{1}^T w^* = 1$ and $(w^*)^T \Sigma w^* = 0$ (the minimum-norm zero-variance solution, e.g. selecting an exact constant component with weight 1).
+3. If $P_0 \mathbf{1} = 0$ (redundant or collinear estimators, such as `ThermodynamicEnergy` paired with `CentroidVirialEnergy(; window = 1)`), the minimum-norm minimiser uses the Moore-Penrose pseudoinverse $\Sigma^+ = \sum_{i \notin \mathcal{N}} \lambda_i^{-1} q_i q_i^T$:
+   $$w^* = \frac{\Sigma^+ \mathbf{1}}{\mathbf{1}^T \Sigma^+ \mathbf{1}}.$$
+
+### 44.3 Batch-means covariance estimation during thermalisation
+
+During the calibration pass (`calibrate!`), the $K$ estimators are evaluated jointly on the thermalised chain and accumulated into a temporary $K$-channel `HistogramAccumulator`, which merges consecutive samples into $k \in [32, 63]$ equal-length blocks of length $b$ (or $k = n$ single-sample blocks when $n < 64$). Its batch-means covariance matrix $\hat\Sigma_{\mathrm{BM}}$ (`covariance`) estimates $\Sigma / n$, capturing both instantaneous cross-covariances and autocorrelation differences between estimators. Because any positive scalar factor cancels in $w^* = \hat\Sigma_{\mathrm{BM}}^+ \mathbf{1} / (\mathbf{1}^T \hat\Sigma_{\mathrm{BM}}^+ \mathbf{1})$, `calibrate!` directly targets the autocorrelation-corrected error bar $\mathrm{SE}(E_{\mathrm{cv}})$. All calibration samples are discarded, and $w^*$ is frozen before `measure!`.
+
+### 44.4 Centroid-mode cancellation in harmonic traps
+
+For a particle in a $d$-dimensional harmonic trap $V(r) = \frac{1}{2} r^2$ under the primitive action, the bead positions decompose into the centroid $\bar x = \frac{1}{M}\sum_{j=1}^M x_j$ and internal fluctuations $\delta x_j = x_j - \bar x$ ($\sum_j \delta x_j = 0$). Pointwise, $V(x_j) + \frac{1}{2} x_j \cdot \nabla V(x_j) = |x_j|^2$ and $V(x_j) + \frac{1}{2} \delta x_j \cdot \nabla V(x_j) = |x_j|^2 - \frac{1}{2} \bar x \cdot x_j$; averaging over beads $j = 1, \dots, M$ eliminates the cross term via $\sum_j \delta x_j = 0$, so the virial and centroid-virial estimators read
+$$E_{\mathrm{vir}} = |\bar x|^2 + \frac{1}{M}\sum_{j=1}^M |\delta x_j|^2, \qquad E_{\mathrm{cvir}} = \frac{d}{2\beta} + \frac{1}{2}|\bar x|^2 + \frac{1}{M}\sum_{j=1}^M |\delta x_j|^2.$$
+Their difference $E_{\mathrm{cvir}} - E_{\mathrm{vir}} = \frac{d}{2\beta} - \frac{1}{2}|\bar x|^2$ is an exact zero-mean control variate measuring the centroid virial excess. The affine combination with $w_{\mathrm{vir}} = -1$ and $w_{\mathrm{cvir}} = 2$ gives
+$$2 E_{\mathrm{cvir}} - E_{\mathrm{vir}} = \frac{d}{\beta} + \frac{1}{M}\sum_{j=1}^M |\delta x_j|^2,$$
+in which the slow, large-variance thermal centroid mode $|\bar x|^2$ cancels identically. In the classical/moderate-temperature regime where $\mathrm{Var}(|\bar x|^2) \gg \mathrm{Var}(\frac{1}{M}\sum_j |\delta x_j|^2)$, `calibrate!` automatically recovers weights near $(w_{\mathrm{th}}, w_{\mathrm{vir}}, w_{\mathrm{cvir}}) \approx (0, -1, 2)$ and reduces the variance by an order of magnitude or more relative to every individual estimator.
+
 ## 45. $N$-resolved canonical free energies and canonical projections (`CanonicalFreeEnergy`, `CanonicalProjection`)
 
 In the grand-canonical ensemble at inverse temperature $\beta$ and chemical potential $\mu$, restricted to $0 \le N \le N_{\max}$ (`capacity`), the closed-sector ($Z$) partition function at finite Trotter number $M$ is

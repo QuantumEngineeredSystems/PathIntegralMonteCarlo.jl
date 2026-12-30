@@ -102,8 +102,10 @@ end
     @test exported(PathIntegralMonteCarlo.AbstractAction) == Set((Primitive, TakahashiImada, Chin))
     @test all(covered, exported(PathIntegralMonteCarlo.AbstractAction))
     @test all(covered, exported(PathIntegralMonteCarlo.AbstractMove))
-    # the package's own observables; a test file may add its own method to the public `observe!`
-    measurement_types = Set(m.sig.parameters[2] for m in methods(PathIntegralMonteCarlo.observe!) if m.module === PathIntegralMonteCarlo)
+    # the package's own exported observables; a test file may add its own method to the public `observe!`, and an
+    # observable that is not exported (the samples `calibrate!` collects) is built by the package alone
+    package_measurement_types = Set(m.sig.parameters[2] for m in methods(PathIntegralMonteCarlo.observe!) if m.module === PathIntegralMonteCarlo)
+    measurement_types = filter(T -> Base.isexported(PathIntegralMonteCarlo, nameof(T)), package_measurement_types)
     @test length(measurement_types) >= 5
     @test all(covered, measurement_types)
     # An estimator per particle or per pair takes a different accumulator in each ensemble, so
