@@ -17,7 +17,7 @@ annealing workflows are provided by [`Tempering`](@ref), [`TemperingBatch`](@ref
 module PathIntegralMonteCarlo
 
 using EnumX: @enumx
-using LinearAlgebra: I, Symmetric, dot, eigen, eigvals, issuccess, ldiv!, lu, mul!, svd, svdvals
+using LinearAlgebra: I, Symmetric, dot, eigen, eigvals, issuccess, ldiv!, lu!, mul!, svd, svdvals!
 using QuadGK: quadgk
 using Random: Random, AbstractRNG, RandomDevice, Xoshiro
 using SpecialFunctions: besselj0, besselj1, bessely0, bessely1

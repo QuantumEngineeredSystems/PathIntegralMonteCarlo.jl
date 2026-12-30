@@ -95,6 +95,25 @@ end
     C_small_indef = copy(C_small)
     C_small_indef[1, 1] = -1.0e-13
     @test_throws ArgumentError analytic_continue(m, τ, F, C_small_indef; β = 2.0)
+
+    # Overflowing Asymmetric AutoDefaultModel on a negative-only subnormal grid throws ArgumentError
+    m_asym = MaxEnt(; kernel = SpectralKernel.Asymmetric, n_alpha = 16)
+    τ_full = [0.0, 0.5, 1.0, 1.5, 2.0]
+    F_full = [exp(-2.0 * t) + exp(-2.0 * (2.0 - t)) for t in τ_full]
+    @test_throws ArgumentError analytic_continue(
+        m_asym, τ_full, F_full, C; β = 2.0, ω = collect(range(-365.0, -356.0; length = 10)),
+    )
+    # Flat user default_model overflowing χ² at u = 0 throws ArgumentError instead of returning NaN
+    ω_extreme = collect(range(-100.0, 100.0; length = 201))
+    @test_throws ArgumentError analytic_continue(
+        m_asym, τ_full .* 2.0, F_full, C; β = 4.0, ω = ω_extreme, default_model = fill(0.1, 201),
+    )
+
+    # High-SNR chi2_perp cancellation check: chi2_curve matches direct res.chi2 cleanly
+    C_tiny = Matrix(Diagonal(fill(1.0e-16, 5)))
+    res_tiny = analytic_continue(MaxEnt(; alpha_selection = AlphaSelection.Classic, n_alpha = 16), τ, F, C_tiny; β = 2.0)
+    idx_c = findfirst(==(res_tiny.alpha_classic), res_tiny.alphas)
+    @test isapprox(res_tiny.chi2_curve[idx_c], res_tiny.chi2; rtol = 1.0e-6, atol = 1.0e-6)
 end
 
 @testset "Synthetic single-peak bosonic spectrum with correlated covariance" begin
@@ -245,6 +264,10 @@ end
     @test res_floor.retained_modes == nt
     @test abs(res_floor.reconstructed[1] - F_exact[1]) < 1.0e-3
     @test abs(res_floor.ω[argmax(res_floor.spectrum)] - ω0) < 0.2
+    # Default covariance_cutoff = 1e-12 on a zero-variance point must not inject cancellation error in chi2_perp
+    res_floor_def = analytic_continue(MaxEnt(; covariance_mode = CovarianceMode.Floor, alpha_selection = AlphaSelection.Classic, n_alpha = 32), τ, F_exact, C_zero; β, ω)
+    idx_fd = findfirst(==(res_floor_def.alpha_classic), res_floor_def.alphas)
+    @test isapprox(res_floor_def.chi2_curve[idx_fd], res_floor_def.chi2; rtol = 1.0e-6, atol = 1.0e-6)
 end
 
 @testset "Asymmetric two-sided bosonic kernel and detailed balance" begin
@@ -315,14 +338,15 @@ end
 @testset "End-to-end PIMC finite-M 1D harmonic oscillator and DensityITCF" begin
     # 1. Finite-M 1D harmonic oscillator position correlator F_xx(kτ) = ⟨x(kτ) x(0)⟩ from PIMC.
     # Exact finite-M spectrum is a single peak at ω̃₀ = (2/τ) asinh(τ ω₀ / 2) with exact
-    # moments M₀ = coth(β ω̃₀ / 2) / (2 ω̃₀ cosh(τ ω̃₀ / 2)) and M₁ = 1 / (2 cosh(τ ω̃₀ / 2)).
+    # moments M₀ = coth(β ω̃₀ / 2) / (2 ω₀ cosh(τ ω̃₀ / 2)) and
+    # M₁ = ω̃₀ / (2 ω₀ cosh(τ ω̃₀ / 2)).
     ω0 = 1.5
     M = 32
     β = 4.0
     τ_step = β / M
     ω_tilde = (2.0 / τ_step) * asinh(0.5 * τ_step * ω0)
-    exact_m0 = coth(0.5 * β * ω_tilde) / (2.0 * ω_tilde * cosh(0.5 * τ_step * ω_tilde))
-    exact_m1 = 1.0 / (2.0 * cosh(0.5 * τ_step * ω_tilde))
+    exact_m0 = coth(0.5 * β * ω_tilde) / (2.0 * ω0 * cosh(0.5 * τ_step * ω_tilde))
+    exact_m1 = ω_tilde / (2.0 * ω0 * cosh(0.5 * τ_step * ω_tilde))
 
     s = System(HarmonicTrap(ω0^2); N = 1, M, β, cell = Box(Periodic(16.0); dim = 1), λ = 0.5, seed = 5005, initial_extent = 1.0)
     moves = (Displace(0.8), Reshape(8))
@@ -375,6 +399,7 @@ end
     dist_f = distribution(F_itcf)
     ω_f = collect(range(0.0, 8.0; length = 161))
     res_itcf = analytic_continue(MaxEnt(; n_alpha = 64), F_itcf; momentum = 2, ω = ω_f)
+    @test_throws ArgumentError analytic_continue(MaxEnt(; kernel = SpectralKernel.Asymmetric, n_alpha = 16), F_itcf; momentum = 2)
     peak_f = res_itcf.ω[argmax(res_itcf.spectrum)]
     @test abs(peak_f - ω_recoil) < 0.35
     @test isapprox(res_itcf.moments[1], dist_f.mean[2, 1]; rtol = 0.03)
