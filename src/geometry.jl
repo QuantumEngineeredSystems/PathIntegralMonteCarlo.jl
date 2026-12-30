@@ -107,10 +107,8 @@ end
 
 @inline function scaled_axis_terms(L::Float64, s::Float64)
     isfinite(L) || return (Inf, 0.0, 0.0)
-    Ls = s * L
-    0.0 < Ls < Inf && isfinite(inv(Ls)) ||
-        throw(ArgumentError("scaled Periodic length must be positive and finite with a finite reciprocal, got $Ls"))
-    return (Ls, Ls, inv(Ls))
+    p = Periodic(s * L)
+    return (boundary_length(p), boundary_fold(p), boundary_inverse(p))
 end
 
 Base.ndims(b::Box) = b.dim
@@ -149,9 +147,7 @@ Whether axis `d` (`1 <= d <= ndims(b)`) of [`Box`](@ref) `b` has [`Periodic`](@r
 conditions. Throws an `ArgumentError` if `d` is out of range.
 """
 function is_periodic(b::Box, d::Integer)
-    1 <= d <= b.dim || throw(ArgumentError("axis $d out of range 1:$(b.dim)"))
-    di = Int(d)
-    return isfinite(@inbounds b.length[di]) # bounds: 1 <= di <= b.dim <= 3 checked above
+    return isfinite(box_length(b, d))
 end
 
 """
@@ -258,6 +254,12 @@ Base.@propagate_inbounds @inline function wrap(x::Float64, cell::Box, d::Int)
     return @inbounds wrap_axis(x, cell.length[d], cell.fold[d]) # bounds: checked above (or caller invariant)
 end
 
+# Whether coordinate `x` is valid on axis `d` of `cell`: finite, and inside `[-L/2, L/2)` when periodic.
+@inline function in_cell(x::Float64, cell::Box, d::Int)
+    Ld = box_length(cell, d)
+    return isfinite(x) && (!isfinite(Ld) || -Ld / 2 <= x < Ld / 2)
+end
+
 """
 Branch-free per-axis minimum-image difference: `dx - fold * round(dx * invL)`, which equals
 `min_image(dx, L)` bit for bit on a periodic axis (`fold = L, invL = inv(L)`) and returns
@@ -284,23 +286,28 @@ The minimum-image separation `a - b` in `cell`, as a vector: the argument of
 buffer for it. All components (`1 <= dim <= 3`) are evaluated once, when it is built, and live
 in registers.
 """
-struct Separation{A <: AbstractVector{Float64}, B <: AbstractVector{Float64}} <: AbstractVector{Float64}
-    a::A
-    b::B
+struct Separation <: AbstractVector{Float64}
     x::Float64
     y::Float64
     z::Float64
+    dim::Int
 end
 Base.@propagate_inbounds function Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box)
     @boundscheck (axes(a) == axes(b) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
     n = cell.dim
-    x = min_image_axis(a[1] - b[1], cell.fold[1], cell.inverse[1])
-    y = n >= 2 ? min_image_axis(a[2] - b[2], cell.fold[2], cell.inverse[2]) : 0.0
-    z = n == 3 ? min_image_axis(a[3] - b[3], cell.fold[3], cell.inverse[3]) : 0.0
-    return Separation(a, b, x, y, z)
+    @inbounds begin # bounds: axes match 1:n <= 3 checked above (or caller invariant)
+        x = min_image_axis(a[1] - b[1], cell.fold[1], cell.inverse[1])
+        y = n >= 2 ? min_image_axis(a[2] - b[2], cell.fold[2], cell.inverse[2]) : 0.0
+        z = n == 3 ? min_image_axis(a[3] - b[3], cell.fold[3], cell.inverse[3]) : 0.0
+    end
+    return Separation(x, y, z, n)
 end
-Base.size(Δ::Separation) = size(Δ.a)
-Base.@propagate_inbounds Base.getindex(Δ::Separation, d::Int) = d == 1 ? Δ.x : d == 2 ? Δ.y : Δ.z
+Base.size(Δ::Separation) = (Δ.dim,)
+Base.IndexStyle(::Type{Separation}) = IndexLinear()
+Base.@propagate_inbounds function Base.getindex(Δ::Separation, d::Int)
+    @boundscheck (1 <= d <= Δ.dim || throw(BoundsError(Δ, d)))
+    return d == 1 ? Δ.x : d == 2 ? Δ.y : Δ.z
+end
 
 """The squared length Σ_d Δ[d]² of a separation."""
 @inline function squared_norm(Δ::AbstractVector{Float64})
@@ -312,13 +319,7 @@ Base.@propagate_inbounds Base.getindex(Δ::Separation, d::Int) = d == 1 ? Δ.x :
     return rr
 end
 
-@inline function squared_norm(Δ::Separation)
-    n = length(Δ.a)
-    rr = n >= 1 ? Δ.x^2 : 0.0
-    n >= 2 && (rr += Δ.y^2)
-    n >= 3 && (rr += Δ.z^2)
-    return rr
-end
+@inline squared_norm(Δ::Separation) = (Δ.x * Δ.x + Δ.y * Δ.y) + Δ.z * Δ.z
 
 """Squared minimum-image distance |x - y|² between two points in `cell`."""
 Base.@propagate_inbounds @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box)
@@ -1112,11 +1113,11 @@ Base.getindex(::NoShift, _) = 0.0
 """Largest minimum-image distance from `centre` to a column of `points`."""
 Base.@propagate_inbounds function max_distance(points::AbstractMatrix{Float64}, centre::AbstractVector{Float64}, cell::Box)
     @boundscheck (axes(points, 1) == axes(centre, 1) == Base.OneTo(cell.dim) || throw(DimensionMismatch("points and centre must share a 1-based first axis matching the box dimension")))
-    R = 0.0
+    R2 = 0.0
     @inbounds for i in axes(points, 2) # bounds: i runs over the columns of points; first axes match 1:cell.dim by check above
-        R = max(R, sqrt(squared_distance(view(points, :, i), centre, cell)))
+        R2 = max(R2, squared_distance(view(points, :, i), centre, cell))
     end
-    return R
+    return sqrt(R2)
 end
 
 """
@@ -1177,12 +1178,27 @@ bridges winding around the box are proposed with their exact probability; no ran
 drawn for an open axis or for a periodic coordinate whose other images have zero weight. The
 bridge is built in unwrapped coordinates, and all columns are then wrapped back into `cell`.
 """
+function sample_bridge_interior!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, τ::Float64, λ::Float64)
+    Base.require_one_based_indexing(bridge)
+    dim, npoints = size(bridge)
+    @inbounds for i in 2:(npoints - 1) # bounds: one-based dim × npoints matrix; 1 <= i - 1 < i < npoints and 1 <= d <= dim
+        # K links remain from point i-1 to the end: mean ((K-1) xᵢ₋₁ + x_end)/K, variance 2λτ (K-1)/K
+        K = npoints - i + 1
+        α = (K - 1) / K
+        σ = sqrt(2λ * τ * α)
+        for d in 1:dim
+            bridge[d, i] = α * bridge[d, i - 1] + (1 - α) * bridge[d, npoints] + σ * normal(rng)
+        end
+    end
+    return bridge
+end
+
 function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, cell::Box, τ::Float64, λ::Float64)
     Base.require_one_based_indexing(bridge)
     dim, npoints = size(bridge)
     dim == cell.dim || throw(DimensionMismatch("bridge rows do not match box dimension"))
     npoints >= 2 || throw(ArgumentError("a bridge needs its two end points"))
-    # bounds: in all three loops d ∈ 1:dim <= 3 and i ∈ 1:npoints on a one-based dim × npoints matrix
+    # bounds: d ∈ 1:dim <= 3 and i ∈ 1:npoints on a one-based dim × npoints matrix
     c = 1 / (4 * λ * τ * (npoints - 1))
     @inbounds for d in 1:dim
         len = cell.length[d]
@@ -1193,15 +1209,7 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, cell::B
             bridge[d, npoints] = bridge[d, 1] + Δ + fold * n_img
         end
     end
-    @inbounds for i in 2:(npoints - 1) # bounds: see above
-        # K links remain from point i-1 to the end: mean ((K-1) xᵢ₋₁ + x_end)/K, variance 2λτ (K-1)/K
-        K = npoints - i + 1
-        α = (K - 1) / K
-        σ = sqrt(2λ * τ * α)
-        for d in 1:dim
-            bridge[d, i] = α * bridge[d, i - 1] + (1 - α) * bridge[d, npoints] + σ * normal(rng)
-        end
-    end
+    sample_bridge_interior!(rng, bridge, τ, λ)
     @inbounds for i in 1:npoints, d in 1:dim # bounds: see above
         bridge[d, i] = wrap_axis(bridge[d, i], cell.length[d], cell.fold[d])
     end
@@ -1218,14 +1226,7 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, L::Floa
         n_img = first(draw_image(rng, Δ, L, c))
         bridge[d, npoints] = bridge[d, 1] + Δ + L * n_img
     end
-    @inbounds for i in 2:(npoints - 1) # bounds: see above
-        K = npoints - i + 1
-        α = (K - 1) / K
-        σ = sqrt(2λ * τ * α)
-        for d in 1:dim
-            bridge[d, i] = α * bridge[d, i - 1] + (1 - α) * bridge[d, npoints] + σ * normal(rng)
-        end
-    end
+    sample_bridge_interior!(rng, bridge, τ, λ)
     @inbounds for i in 1:npoints, d in 1:dim # bounds: see above
         bridge[d, i] = wrap(bridge[d, i], L)
     end

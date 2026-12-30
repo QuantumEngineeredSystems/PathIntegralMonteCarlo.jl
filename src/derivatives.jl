@@ -134,7 +134,7 @@ function add_pair_link_derivative(s::System, D::AbstractInteraction, p::Int, q::
 end
 
 function add_beaded_pair_link_derivative(s::System, U0::AbstractInteraction, factor::Float64, p::Int, q::Int, total::Float64, mixed::Bool)
-    M, dim = s.M, s.dim
+    M = s.M
     rr_buf = s.work.pair_rr
     acc = 0.0
     if is_anisotropic(U0)

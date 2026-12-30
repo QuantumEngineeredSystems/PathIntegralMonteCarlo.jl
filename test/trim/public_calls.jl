@@ -16,7 +16,7 @@ using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, 
     pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius
 using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
 using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accumulator
-using PathIntegralMonteCarlo: AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume, parameter_hash, sum_pair_squared_distances!
+using PathIntegralMonteCarlo: box_length, is_periodic, is_all_periodic, is_cubic, volume, parameter_hash, sum_pair_squared_distances!
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
@@ -174,14 +174,25 @@ end
 # ensemble, action and observable accumulator family without multiplying every workload's
 # `measure!` signature across executors.
 const REPLICA_WORKLOADS = (
-    :pair_N2_M10, :worm_N4_M16, :grand_canonical_N2_M10,
+    :pair_N2_M10, :grand_canonical_N2_M10, :worm_N4_M16,
     :takahashi_worm_pair_N3_M8, :chin_grand_canonical_pair_N2_M8, :ewald_coulomb_N4_M8,
 )
 for (i, name) in enumerate(REPLICA_WORKLOADS)
     in_shard(i) || continue
     build = getproperty(WORKLOADS, name)
-    exercise(build(; seed = 1)...; until = true)
+    s, moves, observables = build(; seed = 1)
+    exercise(s, moves, observables; until = true)
     exercise_replicas(build(; seed = 1)...)
+    if name === :pair_N2_M10
+        blank() = pair_N2_M10(; seed = 2)[3]
+        # a pool of replicas, which `measure!` of a system refuses, in observables of its own
+        pooled = blank()
+        measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((pooled[1], pooled[4])); steps = 100)
+        exercise_state_io(s, moves, observables, blank)
+        exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
+    elseif name === :grand_canonical_N2_M10
+        exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
+    end
 end
 let idx = 0
     for (name, build) in pairs(WORKLOADS)
@@ -189,23 +200,6 @@ let idx = 0
         idx += 1
         in_shard(idx) || continue
         exercise(build(; seed = 1)...; until = false)
-    end
-end
-if in_shard(1)
-    let (s, moves, observables) = pair_N2_M10(; seed = 1)
-        blank() = pair_N2_M10(; seed = 2)[3]
-        # a pool of replicas, which `measure!` of a system refuses, in observables of its own
-        pooled = blank()
-        measure!(Replicas(s, moves; count = 2), NamedTuple{(:E, :C)}((pooled[1], pooled[4])); steps = 100)
-        exercise_state_io(s, moves, observables, blank)
-        exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
-    end
-end
-if in_shard(2)
-    let (s, moves, observables) = grand_canonical_N2_M10(; seed = 1)
-        thermalise!(s, moves; steps = 200)
-        measure!(s, moves, observables; steps = 100, every = 5)
-        exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
     end
 end
 
@@ -254,30 +248,31 @@ if in_shard(3)
         exercise_ladder_state(tb, obs; swap_every = 10, every = 10, executor = KernelEx(HostLoop()))
     end
 end
-# Parallel tempering on SerialEx and unified Tempering on CheckerboardEx.
-if in_shard(4)
-    let executor = SerialEx()
-        systems = [
-            System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed = 10 + i, initial_extent = 2.0)
-                for (i, β) in enumerate((0.8, 1.2))
-        ]
-        t = Tempering(systems, (Displace(1.0), Reshape(4), Permute(4)))
-        length(t), eachindex(t), t[1]
-        thermalise!(t; steps = 200, swap_every = 10, executor)
-        obs = [(ThermodynamicEnergy(si),) for si in systems]
-        measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
-        swap_rates(t), round_trips(t)
-        estimate(obs[1][1])
+# Parallel tempering on SerialEx and ThreadedEx.
+for (shard, executor) in ((4, SerialEx()), (5, ThreadedEx()))
+    in_shard(shard) || continue
+    systems = [
+        System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed = 10 + i, initial_extent = 2.0)
+            for (i, β) in enumerate((0.8, 1.2))
+    ]
+    t = Tempering(systems, (Displace(1.0), Reshape(4), Permute(4)))
+    length(t), eachindex(t), t[1]
+    thermalise!(t; steps = 200, swap_every = 10, executor)
+    obs = [(ThermodynamicEnergy(si),) for si in systems]
+    measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
+    swap_rates(t), round_trips(t)
+    estimate(obs[1][1])
 
-        t_ad = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
-        thermalise!(t_ad; steps = 400, swap_every = 10, executor, adapt = 2)
-        obs_ad = [(ThermodynamicEnergy(t_ad[i]),) for i in eachindex(t_ad)]
-        measure!(t_ad, obs_ad; steps = 200, every = 10, swap_every = 10, executor)
-        ladder_points(t_ad), rejection_rates(t_ad), communication_barrier(t_ad), round_trip_rate(t_ad), PathIntegralMonteCarlo.predicted_round_trip_rate(t_ad), replica_round_trips(t_ad)
-        PathIntegralMonteCarlo.swap_uniform(t_ad, 1)
-        exercise_ladder_state(t_ad, obs_ad; swap_every = 10, every = 10, executor)
-    end
-    # Unified Tempering on CheckerboardEx (adaptive, per-τ ContactInteraction, and checkpointing).
+    t_ad = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
+    thermalise!(t_ad; steps = 400, swap_every = 10, executor, adapt = 2)
+    obs_ad = [(ThermodynamicEnergy(t_ad[i]),) for i in eachindex(t_ad)]
+    measure!(t_ad, obs_ad; steps = 200, every = 10, swap_every = 10, executor)
+    ladder_points(t_ad), rejection_rates(t_ad), communication_barrier(t_ad), round_trip_rate(t_ad), PathIntegralMonteCarlo.predicted_round_trip_rate(t_ad), replica_round_trips(t_ad)
+    PathIntegralMonteCarlo.swap_uniform(t_ad, 1)
+    exercise_ladder_state(t_ad, obs_ad; swap_every = 10, every = 10, executor)
+end
+# Unified Tempering on CheckerboardEx (adaptive, per-τ ContactInteraction, and checkpointing).
+if in_shard(4)
     let
         ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
         U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
@@ -289,29 +284,8 @@ if in_shard(4)
         exercise_ladder_state(t_cb, obs_cb; swap_every = 5, every = 5, executor = ex)
     end
 end
-# Parallel tempering on ThreadedEx and potential-depth TemperingBatch.
+# Potential-depth TemperingBatch.
 if in_shard(5)
-    let executor = ThreadedEx()
-        systems = [
-            System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β, cell = Box(Periodic(16.0); dim = 2), seed = 10 + i, initial_extent = 2.0)
-                for (i, β) in enumerate((0.8, 1.2))
-        ]
-        t = Tempering(systems, (Displace(1.0), Reshape(4), Permute(4)))
-        length(t), eachindex(t), t[1]
-        thermalise!(t; steps = 200, swap_every = 10, executor)
-        obs = [(ThermodynamicEnergy(si),) for si in systems]
-        measure!(t, obs; steps = 200, every = 10, swap_every = 10, executor)
-        swap_rates(t), round_trips(t)
-        estimate(obs[1][1])
-
-        t_ad = Tempering(rung, (Displace(1.0), Reshape(4), Permute(4)), [0.6, 0.9, 1.5]; seed = 21)
-        thermalise!(t_ad; steps = 400, swap_every = 10, executor, adapt = 2)
-        obs_ad = [(ThermodynamicEnergy(t_ad[i]),) for i in eachindex(t_ad)]
-        measure!(t_ad, obs_ad; steps = 200, every = 10, swap_every = 10, executor)
-        ladder_points(t_ad), rejection_rates(t_ad), communication_barrier(t_ad), round_trip_rate(t_ad), PathIntegralMonteCarlo.predicted_round_trip_rate(t_ad), replica_round_trips(t_ad)
-        PathIntegralMonteCarlo.swap_uniform(t_ad, 1)
-        exercise_ladder_state(t_ad, obs_ad; swap_every = 10, every = 10, executor)
-    end
     let
         ex = KernelEx(HostLoop())
         angles = lattice_angles(1)
@@ -347,41 +321,28 @@ if in_shard(6)
         measure!(tb_mu, obs_mu; steps = 40, every = 10, swap_every = 10, executor = ex)
     end
 end
-# Population annealing on SerialEx (canonical and GrandCanonical) and CheckerboardEx (ContactInteraction).
-if in_shard(7)
-    let
-        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, cell = Box(Periodic(16.0); dim = 2), seed = 12, initial_extent = 2.0)
-        r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor = SerialEx())
-        anneal!(r, [0.5, 0.8, 1.0]; steps_per_stage = 50, thermalise_initial = 50, executor = SerialEx())
-
-        sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.5, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.7; capacity = 6), seed = 27)
-        rgc = Replicas(sgc, worm_moves(sgc); count = 4, executor = SerialEx())
-        anneal!(rgc, [0.5, 0.8, 1.0]; steps_per_stage = 20, thermalise_initial = 40, executor = SerialEx())
-
-        U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-        sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 28)
-        ex_cb = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-        rc = Replicas(sc, (Displace(0.5), Reshape(3), Permute(3)); count = 3, executor = ex_cb)
-        anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 10, thermalise_initial = 20, executor = ex_cb, interaction = U_c)
-    end
+# Population annealing across executors (canonical, GrandCanonical, and per-τ ContactInteraction).
+for (shard, executor) in ((7, SerialEx()), (8, ThreadedEx()), (8, KernelEx(HostLoop())))
+    in_shard(shard) || continue
+    s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, cell = Box(Periodic(16.0); dim = 2), seed = 12, initial_extent = 2.0)
+    r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor)
+    anneal!(r, [0.5, 0.8, 1.0]; steps_per_stage = 50, thermalise_initial = 50, executor)
 end
-# Population annealing on ThreadedEx and KernelEx (canonical, GrandCanonical, and per-τ ContactInteraction).
-if in_shard(8)
-    let
-        for executor in (ThreadedEx(), KernelEx(HostLoop()))
-            s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 0.5, cell = Box(Periodic(16.0); dim = 2), seed = 12, initial_extent = 2.0)
-            r = Replicas(s, (Displace(1.0), Reshape(4), Permute(4)); count = 3, executor)
-            anneal!(r, [0.5, 0.8, 1.0]; steps_per_stage = 50, thermalise_initial = 50, executor)
-        end
-        sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.5, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.7; capacity = 6), seed = 27)
-        rgc = Replicas(sgc, worm_moves(sgc); count = 4, executor = KernelEx(HostLoop()))
-        anneal!(rgc, [0.5, 0.8, 1.0]; steps_per_stage = 20, thermalise_initial = 40, executor = KernelEx(HostLoop()))
-
-        U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
-        sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 28)
-        rc = Replicas(sc, (Displace(0.5), Reshape(3), Permute(3)); count = 3, executor = KernelEx(HostLoop()))
-        anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 10, thermalise_initial = 20, executor = KernelEx(HostLoop()), interaction = U_c)
-    end
+for (shard, executor) in ((7, SerialEx()), (8, KernelEx(HostLoop())))
+    in_shard(shard) || continue
+    sgc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 0.5, cell = Box(Periodic(16.0); dim = 2), ensemble = GrandCanonical(0.7; capacity = 6), seed = 27)
+    rgc = Replicas(sgc, worm_moves(sgc); count = 4, executor)
+    anneal!(rgc, [0.5, 0.8, 1.0]; steps_per_stage = 20, thermalise_initial = 40, executor)
+end
+for (shard, executor) in (
+        (7, CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)),
+        (8, KernelEx(HostLoop())),
+    )
+    in_shard(shard) || continue
+    U_c = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
+    sc = System(NoPotential(), U_c; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 28)
+    rc = Replicas(sc, (Displace(0.5), Reshape(3), Permute(3)); count = 3, executor)
+    anneal!(rc, [0.6, 0.9, 1.2]; steps_per_stage = 10, thermalise_initial = 20, executor, interaction = U_c)
 end
 # CheckerboardEx: free bosons, GrandCanonical worm moves, and TakahashiImada fourth-order paths.
 if in_shard(9)
@@ -647,22 +608,24 @@ end
 potentials = (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(1); scale = 0.5), StandingWaves(4.0, [0.0, π / 2]; spacing = 2.0))
 actions = (Primitive(), TakahashiImada(), Chin())
 modes = ((Canonical(), canonical_moves), (Canonical(), worm_moves), (GrandCanonical(0.5; capacity = 4), worm_moves))
-cover_system(V, U, dim, action, ensemble) = System(V, U; N = 3, M = 8, β = 2.0, cell = Box(Periodic(8.0); dim), action, ensemble, seed = 3)
+cover_kwargs(dim, action, ensemble) = (; N = 3, M = 8, β = 2.0, cell = Box(Periodic(8.0); dim), action, ensemble, seed = 3)
+cover_system(V, U, dim, action, ensemble) = System(V, U; cover_kwargs(dim, action, ensemble)...)
 
-built = Any[]
-pairwise_cover((length(potentials), length(prepared_cases), length(actions), length(modes))) do (v, u, a, m)
-    ensemble, default = modes[m]
-    s = try
-        cover_system(potentials[v], prepared_cases[u][3], prepared_cases[u][2], actions[a], ensemble)
+chosen = pairwise_cover((length(potentials), length(prepared_cases), length(actions), length(modes))) do (v, u, a, m)
+    ensemble, _ = modes[m]
+    try
+        system_facts(potentials[v], prepared_cases[u][3]; cover_kwargs(prepared_cases[u][2], actions[a], ensemble)...)
+        return true
     catch e
         e isa ArgumentError || rethrow()
         return false
     end
-    push!(built, (s, default(s)))
-    return true
 end
-for (i, (s, moves)) in enumerate(built)
+for (i, (v, u, a, m)) in enumerate(chosen)
     in_shard(i) || continue
+    ensemble, default = modes[m]
+    s = cover_system(potentials[v], prepared_cases[u][3], prepared_cases[u][2], actions[a], ensemble)
+    moves = default(s)
     exercise(s, moves, accepted(cover_builders(moves), s); steps = 200)
 end
 

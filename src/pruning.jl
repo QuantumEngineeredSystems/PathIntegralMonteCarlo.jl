@@ -200,10 +200,8 @@ end
 # periodic, so a query at any point answers for its image in the box.
 function wrapped_point(s::System, x::AbstractVector{<:Real})
     out = Vector{Float64}(undef, s.dim)
-    d = 0
-    for c in x
-        d += 1
-        out[d] = wrap_axis(finite_coordinate(c), s.cell.length[d], s.cell.fold[d])
+    for (d, c) in enumerate(x)
+        out[d] = wrap(finite_coordinate(c), s.cell, d)
     end
     return out
 end

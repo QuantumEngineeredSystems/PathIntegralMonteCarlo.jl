@@ -228,8 +228,7 @@ function read_system!(io::IO, s::System)
     read_array!(io, r_buf)
     for p in 1:N, j in 1:M, d in 1:dim
         x = r_buf[d, j, p]
-        Ld = s.cell.length[d]
-        isfinite(x) && (!isfinite(Ld) || -Ld / 2 <= x < Ld / 2) ||
+        in_cell(x, s.cell, d) ||
             throw(ArgumentError("state bead coordinate $x lies outside the cell on axis $d"))
     end
 

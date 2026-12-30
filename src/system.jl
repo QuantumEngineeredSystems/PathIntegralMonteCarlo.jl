@@ -650,10 +650,10 @@ end
 # step they give. Not inlined, as `system_buffers`: the constructor is compiled for every
 # potential, interaction, action and ensemble, and these parts of it once.
 @noinline function check_box_and_beads(cell::Box, β::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, seed::Integer)
-    is_all_periodic(cell) && is_cubic(cell) ||
+    is_cubic(cell) ||
         throw(ArgumentError("only periodic cubic cells are supported for now, got $cell"))
     L = box_side(cell)
-    0 < β < Inf && 0 < L < Inf && 0 < λ < Inf || throw(ArgumentError("β, cell length and λ must be positive and finite"))
+    0 < β < Inf && 0 < λ < Inf || throw(ArgumentError("β and λ must be positive and finite"))
     beads = bead_count(β, M, τ)
     beads >= 3 || throw(ArgumentError("need at least three beads per worldline, got M = $beads"))
     0 < initial_extent <= L / 2 || throw(ArgumentError("initial_extent must lie in (0, L/2]"))
@@ -1812,9 +1812,9 @@ end
         # bounds: anisotropic interactions require dim == 3 (checked by check_bead_terms)
         @inbounds return bead_term_vec(
             U,
-            min_image_axis(a[1] - b[1], cell.fold[1], cell.inverse[1]),
-            min_image_axis(a[2] - b[2], cell.fold[2], cell.inverse[2]),
-            min_image_axis(a[3] - b[3], cell.fold[3], cell.inverse[3]),
+            min_image(a[1] - b[1], cell, 1),
+            min_image(a[2] - b[2], cell, 2),
+            min_image(a[3] - b[3], cell, 3),
         )
     end
     return bead_term(U, squared_distance(a, b, cell))
@@ -2742,7 +2742,7 @@ This is how the same configuration is evaluated at another parameter θ. The sam
 is tuned per system and stays with `dst`.
 """
 function copy_configuration!(dst::System, src::System)
-    dst.dim == src.dim && dst.M == src.M && size(dst.r, 3) == size(src.r, 3) && dst.cell == src.cell ||
+    dst.M == src.M && size(dst.r, 3) == size(src.r, 3) && dst.cell == src.cell ||
         throw(ArgumentError("the systems differ in dimension, bead count, capacity or cell"))
     fixed_particle_number(dst) == fixed_particle_number(src) ||
         throw(ArgumentError("a canonical and a grand canonical system do not exchange configurations"))
@@ -3664,10 +3664,7 @@ checked in the worm's gap too, where they are stale but consistent. Throws an `E
 """
 function check_invariants(s::System)
     for p in 1:capacity(s), j in 1:s.M, d in 1:s.dim
-        Ld = s.cell.length[d]
-        x = s.r[d, j, p]
-        isfinite(x) && (!isfinite(Ld) || -Ld / 2 <= x < Ld / 2) ||
-            error("a bead lies outside the cell")
+        in_cell(s.r[d, j, p], s.cell, d) || error("a bead lies outside the cell")
     end
     check_state(s.state)
     0 <= nparticles(s) <= capacity(s) || error("the particle number $(nparticles(s)) is not in 0:capacity")

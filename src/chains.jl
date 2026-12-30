@@ -345,11 +345,11 @@ same_batched_observable(::VirialEnergy, ::VirialEnergy) = true
 same_batched_observable(a::CentroidVirialEnergy, b::CentroidVirialEnergy) =
     a.window == b.window && size(a.delta) == size(b.delta)
 same_batched_observable(a::Density, b::Density) =
-    a.nbins == b.nbins && a.dim == b.dim && a.cell == b.cell && a.M == b.M
+    a.nbins == b.nbins && a.cell == b.cell && a.M == b.M
 same_batched_observable(a::PairDistance, b::PairDistance) =
     a.rmax == b.rmax && npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::PairCorrelation, b::PairCorrelation) =
-    a.rmax == b.rmax && a.dim == b.dim && a.cell == b.cell && npoints(a.profile) == npoints(b.profile)
+    a.rmax == b.rmax && a.cell == b.cell && npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::PermutationCycles, b::PermutationCycles) =
     npoints(a.profile) == npoints(b.profile) && length(a.visited) == length(b.visited)
 same_batched_observable(a::WindingNumber, b::WindingNumber) =
@@ -363,7 +363,7 @@ same_batched_observable(a::ParticleNumber, b::ParticleNumber) =
 same_batched_observable(::Compressibility, ::Compressibility) = true
 same_batched_observable(::CondensateFraction, ::CondensateFraction) = true
 same_batched_observable(a::OneBodyDensityMatrix, b::OneBodyDensityMatrix) =
-    a.dim == b.dim && a.cell == b.cell && a.rmax == b.rmax &&
+    a.cell == b.cell && a.rmax == b.rmax &&
     npoints(a.profile) == npoints(b.profile) && size(a.ends.heads) == size(b.ends.heads)
 same_batched_observable(a::GreensFunction, b::GreensFunction) =
     a.cell == b.cell && a.volume == b.volume && a.vectors == b.vectors &&
@@ -377,7 +377,7 @@ same_batched_observable(a::StructureFactor, b::StructureFactor) =
     a.row == b.row && a.multiplicity == b.multiplicity && a.partner == b.partner &&
     npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::RegionDensityMatrix{<:Cells}, b::RegionDensityMatrix{<:Cells}) =
-    a.dim == b.dim && a.cell == b.cell && a.regions == b.regions && a.scale == b.scale &&
+    a.cell == b.cell && a.regions == b.regions && a.scale == b.scale &&
     npoints(a.matrix) == npoints(b.matrix) && size(a.ends.heads) == size(b.ends.heads)
 same_batched_observable(a::FreeEnergyDerivative, b::FreeEnergyDerivative) =
     a.parameter == b.parameter
@@ -826,14 +826,14 @@ end
     return CentroidVirialEnergy(chain_view(o.acc, layout, c), v(o.visited), v(o.delta), v(o.pos), v(o.mean_u), v(o.links), o.window)
 end
 
-batched(o::Density, layout::ChainLayout, R::Int) = Density(o.nbins, o.dim, o.cell, o.M, batched(o.acc, layout, R))
-@inline chain_observable(o::Density, layout::ChainLayout, c::Int) = Density(o.nbins, o.dim, o.cell, o.M, chain_view(o.acc, layout, c))
+batched(o::Density, layout::ChainLayout, R::Int) = Density(o.nbins, o.cell, o.M, batched(o.acc, layout, R))
+@inline chain_observable(o::Density, layout::ChainLayout, c::Int) = Density(o.nbins, o.cell, o.M, chain_view(o.acc, layout, c))
 
 batched(o::PairDistance, layout::ChainLayout, R::Int) = PairDistance(o.rmax, batched(o.profile, layout, R), batched(o.acc, layout, R))
 @inline chain_observable(o::PairDistance, layout::ChainLayout, c::Int) = PairDistance(o.rmax, chain_view(o.profile, layout, c), chain_view(o.acc, layout, c))
 
-batched(o::PairCorrelation, layout::ChainLayout, R::Int) = PairCorrelation(o.rmax, o.dim, o.cell, batched(o.profile, layout, R))
-@inline chain_observable(o::PairCorrelation, layout::ChainLayout, c::Int) = PairCorrelation(o.rmax, o.dim, o.cell, chain_view(o.profile, layout, c))
+batched(o::PairCorrelation, layout::ChainLayout, R::Int) = PairCorrelation(o.rmax, o.cell, batched(o.profile, layout, R))
+@inline chain_observable(o::PairCorrelation, layout::ChainLayout, c::Int) = PairCorrelation(o.rmax, o.cell, chain_view(o.profile, layout, c))
 
 batched(o::PermutationCycles, layout::ChainLayout, R::Int) =
     PermutationCycles(batched(o.profile, layout, R), batched(o.acc, layout, R), batched(layout, zero(o.visited), R))
@@ -900,9 +900,9 @@ batched(o::CondensateFraction, layout::ChainLayout, R::Int, moves::Tuple) =
     CondensateFraction(chain_move(o.worm, layout, c), chain_view(o.acc, layout, c))
 
 batched(o::OneBodyDensityMatrix, layout::ChainLayout, R::Int, moves::Tuple) =
-    OneBodyDensityMatrix(worm_move(moves), o.dim, o.cell, o.rmax, batched(o.ends, layout, R), batched(o.profile, layout, R))
+    OneBodyDensityMatrix(worm_move(moves), o.cell, o.rmax, batched(o.ends, layout, R), batched(o.profile, layout, R))
 @inline chain_observable(o::OneBodyDensityMatrix, layout::ChainLayout, c::Int) =
-    OneBodyDensityMatrix(chain_move(o.worm, layout, c), o.dim, o.cell, o.rmax, chain_view(o.ends, layout, c), chain_view(o.profile, layout, c))
+    OneBodyDensityMatrix(chain_move(o.worm, layout, c), o.cell, o.rmax, chain_view(o.ends, layout, c), chain_view(o.profile, layout, c))
 
 function batched(o::GreensFunction, layout::ChainLayout, R::Int, moves::Tuple)
     return GreensFunction(
@@ -969,13 +969,13 @@ batched(r::Cells, ::ChainLayout, ::Int) = r
 
 function batched(o::RegionDensityMatrix, layout::ChainLayout, R::Int, moves::Tuple)
     return RegionDensityMatrix(
-        worm_move(moves), o.dim, o.cell, batched(o.regions, layout, R), o.scale,
+        worm_move(moves), o.cell, batched(o.regions, layout, R), o.scale,
         batched(o.ends, layout, R), batched(o.matrix, layout, R),
     )
 end
 @inline function chain_observable(o::RegionDensityMatrix, layout::ChainLayout, c::Int)
     return RegionDensityMatrix(
-        chain_move(o.worm, layout, c), o.dim, o.cell, chain_view(o.regions, layout, c), o.scale,
+        chain_move(o.worm, layout, c), o.cell, chain_view(o.regions, layout, c), o.scale,
         chain_view(o.ends, layout, c), chain_view(o.matrix, layout, c),
     )
 end

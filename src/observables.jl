@@ -1156,7 +1156,6 @@ points, 512 MB: `nbins = 64` in three dimensions takes 134 MB, and a larger grid
 """
 struct Density{H <: HistogramAccumulator}
     nbins::Int
-    dim::Int
     cell::Box
     M::Int
     acc::H   # nbins^dim points over one shared denominator, the samples
@@ -1167,13 +1166,13 @@ default_density_bins(dim::Int) = min(100, floor(Int, 1.0e4^(1 / dim)))
 
 Density(s::System; kwargs...) = Density(SystemFacts(s); kwargs...)
 @noinline function Density(f::SystemFacts; nbins::Integer = default_density_bins(f.dim))
-    h = Density(Int(nbins), f.dim, f.cell, f.M, HistogramAccumulator(grid_shape(nbins, f.dim)))
+    h = Density(Int(nbins), f.cell, f.M, HistogramAccumulator(grid_shape(nbins, f.dim)))
     check_observable(h, f)
     return h
 end
 
 function check_observable(h::Density, f::SystemFacts)
-    h.dim == f.dim && h.M == f.M && h.cell == f.cell ||
+    h.M == f.M && h.cell == f.cell ||
         throw(ArgumentError("Density was built for a different box, dimension or bead count"))
     return nothing
 end
@@ -1185,7 +1184,7 @@ function observe!(h::Density, s::System)
     # histogram unless it is a local
     N = nparticles(s)
     L = box_side(h.cell)
-    base = 1 / (h.M * (L / h.nbins)^h.dim)
+    base = 1 / (h.M * (L / h.nbins)^h.cell.dim)
     for j in 1:s.M
         x = observed_slice(s, j)
         weight = s.action isa Chin ? slice_position_weight(s, j) * base : base
@@ -1351,7 +1350,7 @@ function observe!(g::PairDistance, s::System)
     Δ = g.rmax / nbins
     rr_max = g.rmax * g.rmax * (1 + 1.0e-9)
     total, counted = 0.0, 0.0
-    n, dim = nparticles(s), s.dim
+    n = nparticles(s)
     use_cells = pair_histogram_uses_cells(g.rmax, s)
     # the histogram of one pair at squared distance rr and slice weight w; the folds are inlined so that the closure,
     # which holds the histogram, is not copied to memory for the call
@@ -1367,7 +1366,7 @@ function observe!(g::PairDistance, s::System)
         x = observed_slice(s, j)
         w = slice_position_weight(s, j)
         total += w * sum_pair_squared_distances!(s.work.pair_rr, x, n, s.cell)
-        use_cells || (counted = @inline fold_slice_pairs(bin!, x, n, s.cell, dim, s.work.pair_rr, rr_max, w, counted))
+        use_cells || (counted = @inline fold_slice_pairs(bin!, x, n, s.cell, s.work.pair_rr, rr_max, w, counted))
     end
     use_cells && (counted = @inline fold_cell_pairs(bin!, s, g.rmax, rr_max, counted))
     add_denominator!(g.profile, 1, counted)
@@ -1423,7 +1422,6 @@ g(r) with its error. The system must be able to hold two particles.
 """
 struct PairCorrelation{H <: HistogramAccumulator}
     rmax::Float64
-    dim::Int
     cell::Box
     profile::H   # nbins points over one shared denominator: M * N * (N - 1)
 end
@@ -1432,14 +1430,14 @@ PairCorrelation(s::System; kwargs...) = PairCorrelation(SystemFacts(s); kwargs..
 @noinline function PairCorrelation(f::SystemFacts; nbins::Integer = 100, rmax::Real = min_periodic_half(f.cell))
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
     0 < rmax <= min_periodic_half(f.cell) || throw(ArgumentError("rmax must satisfy 0 < rmax <= L / 2, got $rmax"))
-    g = PairCorrelation(Float64(rmax), f.dim, f.cell, HistogramAccumulator(Int(nbins)))
+    g = PairCorrelation(Float64(rmax), f.cell, HistogramAccumulator(Int(nbins)))
     check_observable(g, f)
     return g
 end
 
 function check_observable(g::PairCorrelation, f::SystemFacts)
     f.capacity >= 2 || throw(ArgumentError("pair correlations need at least two particles"))
-    g.dim == f.dim && g.cell == f.cell ||
+    g.cell == f.cell ||
         throw(ArgumentError("PairCorrelation was built for a different box or dimension"))
     return nothing
 end
@@ -1475,7 +1473,7 @@ end
 # Fold `f(acc, rr, w)` over the pairs p < q of the beads `x` of one slice, in the order of p
 # then q, whose squared minimum-image distance rr is at most `rr_max`; `w` is the slice weight.
 function fold_slice_pairs(
-        f::F, x::AbstractMatrix{Float64}, n::Int, cell::Box, dim::Int,
+        f::F, x::AbstractMatrix{Float64}, n::Int, cell::Box,
         rr_buf::AbstractVector{Float64}, rr_max::Float64, w::Float64, init,
     ) where {F}
     acc = init
@@ -1499,7 +1497,7 @@ end
 function fold_cell_pairs(f::F, s::System, rmax::Float64, rr_max::Float64, init) where {F}
     near = s.work.near
     rr_buf = s.work.pair_rr
-    n, dim, M = nparticles(s), s.dim, s.M
+    n, M = nparticles(s), s.M
     jc = centre_slice(s)
     rmax_pad = rmax * (1 + 1.0e-9)
     acc = init
@@ -1597,7 +1595,7 @@ function observe!(g::PairCorrelation, s::System)
         @inline fold_cell_pairs(bin!, s, g.rmax, rr_max, 0.0)
     else
         for j in 1:s.M
-            @inline fold_slice_pairs(bin!, observed_slice(s, j), n, s.cell, dim, s.work.pair_rr, rr_max, slice_position_weight(s, j), 0.0)
+            @inline fold_slice_pairs(bin!, observed_slice(s, j), n, s.cell, s.work.pair_rr, rr_max, slice_position_weight(s, j), 0.0)
         end
     end
     add_denominator!(g.profile, 1, Float64(s.M * n * (n - 1)))
@@ -3109,7 +3107,6 @@ and n(r) with its error.
 """
 struct OneBodyDensityMatrix{W <: OpenClose, E <: EndCandidates, H <: HistogramAccumulator} <: GSectorEstimator
     worm::W
-    dim::Int
     cell::Box
     rmax::Float64
     ends::E             # candidates of the head and the tail and their weights
@@ -3121,11 +3118,11 @@ OneBodyDensityMatrix(s::System, moves::Tuple; kwargs...) = OneBodyDensityMatrix(
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
     0 < rmax <= min_periodic_half(f.cell) || throw(ArgumentError("rmax must lie in (0, L/2], the radius the minimum-image cell holds, got $rmax"))
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
-    return OneBodyDensityMatrix(worm_move(moves), f.dim, f.cell, Float64(rmax), EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(Int(nbins)))
+    return OneBodyDensityMatrix(worm_move(moves), f.cell, Float64(rmax), EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(Int(nbins)))
 end
 
 function check_observable(o::OneBodyDensityMatrix, f::SystemFacts)
-    o.dim == f.dim && o.cell == f.cell || throw(ArgumentError("OneBodyDensityMatrix was built for a different box or dimension"))
+    o.cell == f.cell || throw(ArgumentError("OneBodyDensityMatrix was built for a different box or dimension"))
     return nothing
 end
 
@@ -3329,7 +3326,6 @@ measured with. `distribution(ρ)` returns the matrix with its errors.
 """
 struct RegionDensityMatrix{R, W <: OpenClose, FS <: AbstractArray{Float64}, E <: EndCandidates, H <: HistogramAccumulator} <: GSectorEstimator
     worm::W
-    dim::Int
     cell::Box
     regions::R                     # Cells, Vector{Shell}, or PreparedOscillator
     scale::FS                      # K: 1/√|A_k|, the normalisation of the indicator functions
@@ -3365,7 +3361,7 @@ RegionDensityMatrix(f::SystemFacts, moves::Tuple, basis::OscillatorBasis; regrow
     K * (K + 1) ÷ 2 <= MAX_POINTS ||
         throw(ArgumentError("$K regions make a matrix of $(K * (K + 1) ÷ 2) points, beyond the $MAX_POINTS a histogram holds"))
     scale = region_scale(regions, K, f)
-    return RegionDensityMatrix(worm_move(moves), f.dim, f.cell, regions, scale, EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(K * (K + 1) ÷ 2))
+    return RegionDensityMatrix(worm_move(moves), f.cell, regions, scale, EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(K * (K + 1) ÷ 2))
 end
 
 # The oscillator basis prepared for one RegionDensityMatrix: the Gram matrix of its functions
@@ -3470,7 +3466,7 @@ function region_of(shells::AbstractVector{<:Shell}, x::AbstractMatrix{Float64}, 
 end
 
 function check_observable(o::RegionDensityMatrix, f::SystemFacts)
-    o.dim == f.dim && o.cell == f.cell || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
+    o.cell == f.cell || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
     return nothing
 end
 
