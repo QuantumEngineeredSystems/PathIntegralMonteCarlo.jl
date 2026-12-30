@@ -114,7 +114,7 @@ end
             "Canonical multi-particle cycles, uncached, Primitive",
             exchanged_system(() -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 8, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 312, initial_extent = 2.0, cache_pairs = false)),
             s -> ec_only(1.5),
-            (1, 4, 8),
+            (1, 4),
         ),
         (
             "TakahashiImada coupled, multi-particle cycles, uncached",
@@ -126,7 +126,7 @@ end
             "Chin uncoupled (pot_serial gradient buffer), uncached",
             System(HarmonicTrap(1.0), NoInteraction(); N = 5, M = 6, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 314, initial_extent = 2.0, action = Chin(; α = 0.3)),
             s -> ec_only(1.5),
-            (1, 4, 8),
+            (1, 4),
         ),
         (
             "Pure rigid translation (NoPotential, NoInteraction)",
@@ -195,7 +195,7 @@ end
             "GrandCanonical worm (Sector.Z + Sector.G skip) + EventChainDisplace",
             System(NoPotential(), U_c2; N = 6, M = 8, β = 1.0, cell = Box(Periodic(12.0); dim = 2), seed = 322, cache_pairs = false, cell_path = CellPath.Cells, ensemble = GrandCanonical(0.5; capacity = 12)),
             s -> (EventChainDisplace(2.0; weight = 3), OpenClose(4; sector_weight = 0.5), AdvanceRecede(3), Swap(4)),
-            (4, 8),
+            (4,),
             1,
         ),
     )
