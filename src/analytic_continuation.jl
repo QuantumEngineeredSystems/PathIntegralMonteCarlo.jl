@@ -219,13 +219,16 @@ function trapezoidal_weights(ω::Vector{Float64})
     return dω
 end
 
-function default_frequency_grid(kernel::SpectralKernel.T, β::Float64, τ::AbstractVector{<:Real})
-    isfinite(β) && β > 0.0 || throw(ArgumentError("β must be positive and finite, got $β"))
+# Zero-byte internal sentinel selecting the automatic frequency grid without Union types.
+struct AutoFrequencyGrid end
+
+function prepare_frequency_grid(
+        kernel::SpectralKernel.T, ::AutoFrequencyGrid, β::Float64, τ::Vector{Float64},
+    )
     nt = length(τ)
-    nt >= 1 || throw(ArgumentError("imaginary-time grid τ must be non-empty"))
     min_dt = Inf
     for i in 1:(nt - 1)
-        dt = abs(Float64(τ[i + 1]) - Float64(τ[i]))
+        dt = abs(τ[i + 1] - τ[i])
         if dt > 0.0 && dt < min_dt
             min_dt = dt
         end
@@ -241,27 +244,22 @@ function default_frequency_grid(kernel::SpectralKernel.T, β::Float64, τ::Abstr
     end
 end
 
-function estimate_total_weight(
-        kernel::SpectralKernel.T, τ::AbstractVector{<:Real}, F::AbstractVector{<:Real}, β::Float64,
+function prepare_frequency_grid(
+        ::SpectralKernel.T, ω::AbstractVector{<:Real}, ::Float64, ::Vector{Float64},
     )
-    nt = length(τ)
-    nt == length(F) && nt >= 1 || throw(ArgumentError("τ and F must be non-empty with equal length"))
-    t1 = Float64(τ[1])
-    best_idx = 1
-    best_dist = kernel == SpectralKernel.Symmetric ? min(abs(t1), abs(β - t1)) : abs(t1)
-    for i in 2:nt
-        ti = Float64(τ[i])
-        d = kernel == SpectralKernel.Symmetric ? min(abs(ti), abs(β - ti)) : abs(ti)
-        if d < best_dist
-            best_dist = d
-            best_idx = i
-        end
-    end
-    f0 = Float64(F[best_idx])
+    return Float64[Float64(x) for x in ω]
+end
+
+function estimate_total_weight(
+        kernel::SpectralKernel.T, τ::Vector{Float64}, F::Vector{Float64}, β::Float64,
+    )
+    is_sym = kernel == SpectralKernel.Symmetric
+    best_idx = argmin(i -> is_sym ? min(abs(τ[i]), abs(β - τ[i])) : abs(τ[i]), eachindex(τ))
+    f0 = F[best_idx]
     if isfinite(f0) && f0 > 0.0
         return f0
     end
-    fmax = maximum(Float64, F)
+    fmax = maximum(F)
     return (isfinite(fmax) && fmax > 0.0) ? fmax : 1.0
 end
 
@@ -280,51 +278,29 @@ function prepare_default_model(
     w = max(total_weight, 1.0e-12)
     D = Vector{Float64}(undef, n)
     m = Vector{Float64}(undef, n)
-    if kernel == SpectralKernel.Symmetric
-        norm_factor = 0.0
-        for j in 1:n
-            norm_factor += (1.0 + exp(-β * ω[j])) * dω[j]
-        end
-        isfinite(norm_factor) && norm_factor > 0.0 ||
-            throw(ArgumentError("cannot normalise automatic default model: invalid frequency grid integral $norm_factor"))
-        c = w / norm_factor
-        isfinite(c) && c > 0.0 ||
-            throw(ArgumentError("cannot normalise automatic default model: scale factor $c is not positive and finite"))
-        m_sum = 0.0
-        for j in 1:n
-            mj = c * dω[j]
-            isfinite(mj) && mj > 0.0 ||
-                throw(ArgumentError("automatic default model weight overflows or underflows at index $j"))
-            D[j] = c
-            m[j] = mj
-            m_sum += mj
-        end
-        isfinite(m_sum) && m_sum > 0.0 ||
-            throw(ArgumentError("automatic default model total weight overflows"))
-    else
-        norm_factor = 0.0
-        for j in 1:n
-            b = ω[j] >= 0.0 ? 1.0 : exp(β * ω[j])
-            norm_factor += b * dω[j]
-        end
-        isfinite(norm_factor) && norm_factor > 0.0 ||
-            throw(ArgumentError("cannot normalise automatic default model: all β * ω underflow exp(β * ω)"))
-        c = w / norm_factor
-        isfinite(c) && c > 0.0 ||
-            throw(ArgumentError("cannot normalise automatic default model: scale factor overflows for negative β * ω"))
-        m_sum = 0.0
-        for j in 1:n
-            dj = ω[j] >= 0.0 ? c : c * exp(β * ω[j])
-            mj = c * dω[j]
-            isfinite(dj) && isfinite(mj) && mj > 0.0 ||
-                throw(ArgumentError("automatic default model overflows or underflows at index $j"))
-            D[j] = dj
-            m[j] = mj
-            m_sum += mj
-        end
-        isfinite(m_sum) && m_sum > 0.0 ||
-            throw(ArgumentError("automatic default model total weight overflows"))
+    is_sym = kernel == SpectralKernel.Symmetric
+    norm_factor = 0.0
+    for j in 1:n
+        factor = is_sym ? (1.0 + exp(-β * ω[j])) : (ω[j] >= 0.0 ? 1.0 : exp(β * ω[j]))
+        norm_factor += factor * dω[j]
     end
+    isfinite(norm_factor) && norm_factor > 0.0 ||
+        throw(ArgumentError("cannot normalise automatic default model: invalid frequency grid integral $norm_factor"))
+    c = w / norm_factor
+    isfinite(c) && c > 0.0 ||
+        throw(ArgumentError("cannot normalise automatic default model: scale factor $c is not positive and finite"))
+    m_sum = 0.0
+    for j in 1:n
+        dj = (is_sym || ω[j] >= 0.0) ? c : c * exp(β * ω[j])
+        mj = c * dω[j]
+        isfinite(dj) && isfinite(mj) && mj > 0.0 ||
+            throw(ArgumentError("automatic default model overflows or underflows at index $j"))
+        D[j] = dj
+        m[j] = mj
+        m_sum += mj
+    end
+    isfinite(m_sum) && m_sum > 0.0 ||
+        throw(ArgumentError("automatic default model total weight overflows"))
     return D, m
 end
 
@@ -393,10 +369,11 @@ function build_effective_kernel(kernel::SpectralKernel.T, τ::Vector{Float64}, �
     return K
 end
 
-function physical_spectrum_from_weights!(
-        S::Vector{Float64}, kernel::SpectralKernel.T, A::Vector{Float64}, ω::Vector{Float64}, dω::Vector{Float64}, β::Float64,
+function physical_spectrum_from_weights(
+        kernel::SpectralKernel.T, A::Vector{Float64}, ω::Vector{Float64}, dω::Vector{Float64}, β::Float64,
     )
     nw = length(ω)
+    S = Vector{Float64}(undef, nw)
     if kernel == SpectralKernel.Symmetric
         for j in 1:nw
             S[j] = A[j] / dω[j]
@@ -465,9 +442,7 @@ function whiten_covariance(
             (isfinite(cij) && isfinite(cji)) || throw(ArgumentError("covariance matrix must be finite"))
             max_abs = max(max_abs, abs(cij), abs(cji))
             max_asym = max(max_asym, abs(cij - cji))
-            v = 0.5 * (cij + cji)
-            Csym[i, j] = v
-            Csym[j, i] = v
+            Csym[i, j] = 0.5 * (cij + cji)
         end
     end
     max_abs > 0.0 ||
@@ -475,7 +450,7 @@ function whiten_covariance(
     max_asym <= 1.0e-8 * max_abs ||
         throw(ArgumentError("covariance matrix is not symmetric (max asymmetry $max_asym vs scale $max_abs)"))
 
-    eig = eigen(Symmetric(Csym))
+    eig = eigen!(Symmetric(Csym))
     vals = eig.values
     vecs = eig.vectors
     λ_max = vals[nt]
@@ -485,37 +460,17 @@ function whiten_covariance(
         throw(ArgumentError("covariance matrix is not positive semidefinite (minimum eigenvalue $(vals[1]) < -$neg_tol)"))
 
     λ_cut = max(cutoff * λ_max, eps(Float64) * λ_max)
-    if mode == CovarianceMode.Truncate
-        first_kept = nt + 1
-        for k in nt:-1:1
-            if vals[k] > λ_cut
-                first_kept = k
-            else
-                break
-            end
+    r = mode == CovarianceMode.Truncate ? count(>(λ_cut), vals) : nt
+    r >= 1 || throw(ArgumentError("no covariance eigenmodes survived cutoff $cutoff"))
+    W = Matrix{Float64}(undef, r, nt)
+    for row in 1:r
+        k = nt - row + 1
+        inv_s = 1.0 / sqrt(max(vals[k], λ_cut))
+        for j in 1:nt
+            W[row, j] = inv_s * vecs[j, k]
         end
-        r = nt - first_kept + 1
-        r >= 1 || throw(ArgumentError("no covariance eigenmodes survived cutoff $cutoff"))
-        W = Matrix{Float64}(undef, r, nt)
-        for row in 1:r
-            k = nt - row + 1
-            inv_s = 1.0 / sqrt(vals[k])
-            for j in 1:nt
-                W[row, j] = inv_s * vecs[j, k]
-            end
-        end
-        return W, r
-    else
-        W = Matrix{Float64}(undef, nt, nt)
-        for row in 1:nt
-            k = nt - row + 1
-            inv_s = 1.0 / sqrt(max(vals[k], λ_cut))
-            for j in 1:nt
-                W[row, j] = inv_s * vecs[j, k]
-            end
-        end
-        return W, nt
     end
+    return W, r
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -542,34 +497,26 @@ struct BryanWorkspace
     T::Matrix{Float64}       # s × s: V' * Diag(A) * V
     A_lm::Matrix{Float64}    # s × s: row-equilibrated LM matrix
     rhs::Vector{Float64}     # s
-    B::Matrix{Float64}       # s × N_ω: σ_k * V[j, k] * sqrt(A[j]) for exact evidence svdvals
-    work_s::Vector{Float64}  # s scratch
+    B::Matrix{Float64}       # N_ω × s scratch for Diag(A) * V and evidence svdvals
 end
 
-function build_bryan_workspace(
+function build_bryan_workspace!(
         K_tilde::Matrix{Float64}, F_tilde::Vector{Float64}, m::Vector{Float64}, svd_cutoff::Float64,
     )
-    F_svd = svd(K_tilde)
+    r, nw = size(K_tilde)
+    F_svd = svd!(K_tilde)
     S_all = F_svd.S
     isempty(S_all) && throw(ArgumentError("whitened kernel has empty SVD"))
     σ_max = S_all[1]
     σ_max > 0.0 || throw(ArgumentError("whitened kernel is identically zero"))
     σ_cut = max(svd_cutoff * σ_max, eps(Float64) * σ_max)
-    s = 1
-    for k in 2:length(S_all)
-        if S_all[k] > σ_cut
-            s = k
-        else
-            break
-        end
-    end
-    nw = size(K_tilde, 2)
-    U_s = Matrix{Float64}(F_svd.U[:, 1:s])
-    V_s = Matrix{Float64}(F_svd.V[:, 1:s])
-    σ = Vector{Float64}(S_all[1:s])
+    s = max(1, count(>(σ_cut), S_all))
+    U_s = view(F_svd.U, :, 1:s)
+    V_s = Matrix{Float64}(view(F_svd.V, :, 1:s))
+    σ = S_all[1:s]
     σ2 = Float64[x * x for x in σ]
     d_hat = U_s' * F_tilde
-    chi2_perp = if s == size(K_tilde, 1)
+    chi2_perp = if s == r
         0.0
     else
         r_perp = F_tilde - U_s * d_hat
@@ -583,16 +530,15 @@ function build_bryan_workspace(
         copy(m), copy(m),
         zeros(Float64, s), zeros(Float64, s), zeros(Float64, s),
         zeros(Float64, s, s), zeros(Float64, s, s), zeros(Float64, s),
-        zeros(Float64, s, nw), zeros(Float64, s),
+        zeros(Float64, nw, s),
     )
 end
 
-# Evaluate A = m .* exp.(V * u), entropy, chi2, and Q = α * S_ent - 0.5 * chi2.
+# Evaluate A = m .* exp.(ln_buf), ws.VtA = V' * A, entropy, chi2, and Q = α * S_ent - 0.5 * chi2.
 # Returns (ok::Bool, S_ent::Float64, chi2::Float64, Q::Float64).
-function eval_bryan_state!(
-        ws::BryanWorkspace, u::Vector{Float64}, ln_buf::Vector{Float64}, A_buf::Vector{Float64}, α::Float64,
+function eval_bryan_from_ln!(
+        ws::BryanWorkspace, ln_buf::Vector{Float64}, A_buf::Vector{Float64}, α::Float64,
     )
-    mul!(ln_buf, ws.V, u)
     s_ent = 0.0
     m = ws.m
     for j in eachindex(A_buf)
@@ -614,34 +560,44 @@ function eval_bryan_state!(
     return (isfinite(s_ent) && isfinite(chi2) && isfinite(Q)), s_ent, chi2, Q
 end
 
+function eval_bryan_state!(
+        ws::BryanWorkspace, u::Vector{Float64}, ln_buf::Vector{Float64}, A_buf::Vector{Float64}, α::Float64,
+    )
+    mul!(ln_buf, ws.V, u)
+    return eval_bryan_from_ln!(ws, ln_buf, A_buf, α)
+end
+
 # Update gradient g, residual f = α u + g, and symmetric metric T = V' Diag(A) V.
+# Assumes ws.VtA already holds transpose(ws.V) * ws.A from the preceding eval_bryan_*! call.
 function update_bryan_derivatives!(ws::BryanWorkspace, α::Float64)
-    mul!(ws.VtA, transpose(ws.V), ws.A)
     s = length(ws.σ)
     for k in 1:s
         gk = ws.σ[k] * (ws.σ[k] * ws.VtA[k] - ws.d_hat[k])
         ws.g[k] = gk
         ws.f[k] = α * ws.u[k] + gk
     end
+    B = ws.B
     V = ws.V
     A = ws.A
     T = ws.T
     nw = length(A)
-    for b in 1:s, a in 1:b
-        acc = 0.0
+    for b in 1:s
         for j in 1:nw
-            acc += V[j, a] * A[j] * V[j, b]
+            B[j, b] = V[j, b] * A[j]
         end
-        T[a, b] = acc
-        T[b, a] = acc
+    end
+    mul!(T, transpose(V), B)
+    for b in 1:s, a in 1:(b - 1)
+        v = 0.5 * (T[a, b] + T[b, a])
+        T[a, b] = v
+        T[b, a] = v
     end
     return nothing
 end
 
 # Compute quadratic form x' * T * x (clamped >= 0 against roundoff).
 function t_norm2(ws::BryanWorkspace, x::Vector{Float64})
-    mul!(ws.work_s, ws.T, x)
-    return max(0.0, dot(x, ws.work_s))
+    return max(0.0, dot(x, ws.T, x))
 end
 
 # Solve row-equilibrated [(α + μ) I + Σ² T] δu = -f. Returns true on success.
@@ -678,7 +634,7 @@ function solve_lm_step!(ws::BryanWorkspace, α::Float64, μ::Float64)
 end
 
 # Solve for the unique maximiser u*(α) warm-started from ws.u.
-# Returns (S_ent, chi2, Q, log_evidence, ng).
+# Returns (S_ent, chi2, log_evidence, ng).
 function solve_bryan_alpha!(ws::BryanWorkspace, α::Float64, tol::Float64, max_iter::Int)
     ok, s_ent, chi2, Q = eval_bryan_state!(ws, ws.u, ws.ln_ratio, ws.A, α)
     if !ok
@@ -701,63 +657,75 @@ function solve_bryan_alpha!(ws::BryanWorkspace, α::Float64, tol::Float64, max_i
         weight_scale = max(ws.m_sum, sum(ws.A))
         step_cap = 2.0 * weight_scale
         accepted = false
+        converged = false
         μ_try = μ
-        for _ in 1:48
-            if solve_lm_step!(ws, α, μ_try)
-                step_n2 = t_norm2(ws, ws.δu)
-                if step_n2 <= step_cap
-                    for k in eachindex(ws.u)
-                        ws.u_trial[k] = ws.u[k] + ws.δu[k]
+        for attempt in 1:48
+            if attempt > 1
+                if μ_try == 0.0
+                    # Estimate scale from diagonal of Σ² T
+                    scale = α
+                    for k in eachindex(ws.σ2)
+                        scale = max(scale, ws.σ2[k] * ws.T[k, k])
                     end
-                    ok_t, s_t, c_t, Q_t = eval_bryan_state!(ws, ws.u_trial, ws.ln_trial, ws.A_trial, α)
-                    max_dln = 0.0
-                    for j in eachindex(ws.ln_trial)
-                        max_dln = max(max_dln, abs(ws.ln_trial[j] - ws.ln_ratio[j]))
-                    end
-                    if ok_t && max_dln <= 15.0 && Q_t >= Q - 1.0e-12 * (1.0 + abs(Q))
-                        copyto!(ws.u, ws.u_trial)
-                        copyto!(ws.ln_ratio, ws.ln_trial)
-                        copyto!(ws.A, ws.A_trial)
-                        s_ent, chi2, Q = s_t, c_t, Q_t
-                        μ = μ_try > 1.0e-12 * α ? 0.25 * μ_try : 0.0
-                        accepted = true
-                        if μ_try == 0.0 && step_n2 <= (tol * tol) * weight_scale && max_dln <= tol
-                            # Converged within undamped Newton step tolerance
-                            μ_try = -1.0
-                        end
-                        break
-                    end
+                    μ_try = max(1.0e-6 * α, 1.0e-6 * scale)
+                else
+                    μ_try *= 10.0
                 end
+                isfinite(μ_try) || break
             end
-            if μ_try == 0.0
-                # Estimate scale from diagonal of Σ² T
-                scale = α
-                for k in eachindex(ws.σ2)
-                    scale = max(scale, ws.σ2[k] * ws.T[k, k])
+            solve_lm_step!(ws, α, μ_try) || continue
+            step_n2 = t_norm2(ws, ws.δu)
+            step_n2 <= step_cap || continue
+            for k in eachindex(ws.u)
+                ws.u_trial[k] = ws.u[k] + ws.δu[k]
+            end
+            mul!(ws.ln_trial, ws.V, ws.u_trial)
+            max_dln = 0.0
+            ln_ok = true
+            for j in eachindex(ws.ln_trial)
+                lr = ws.ln_trial[j]
+                dln = abs(lr - ws.ln_ratio[j])
+                if !(isfinite(lr) && dln <= 15.0)
+                    ln_ok = false
+                    break
                 end
-                μ_try = max(1.0e-6 * α, 1.0e-6 * scale)
-            else
-                μ_try *= 10.0
+                max_dln = max(max_dln, dln)
             end
-            if !isfinite(μ_try)
-                break
+            ln_ok || continue
+            ok_t, s_t, c_t, Q_t = eval_bryan_from_ln!(ws, ws.ln_trial, ws.A_trial, α)
+            (ok_t && Q_t >= Q - 1.0e-12 * (1.0 + abs(Q))) || continue
+
+            copyto!(ws.u, ws.u_trial)
+            copyto!(ws.ln_ratio, ws.ln_trial)
+            copyto!(ws.A, ws.A_trial)
+            s_ent, chi2, Q = s_t, c_t, Q_t
+            μ = μ_try > 1.0e-12 * α ? 0.25 * μ_try : 0.0
+            accepted = true
+            if μ_try == 0.0 && step_n2 <= (tol * tol) * weight_scale && max_dln <= tol
+                # Converged within undamped Newton step tolerance
+                converged = true
             end
+            break
         end
-        (!accepted || μ_try < 0.0) && break
+        (!accepted || converged) && break
     end
 
-    # Compute exact eigenvalues γ_k = sv_k² of H_sym = B B' via svdvals!(B) without squaring
-    # the condition number, where B[k, j] = σ[k] * V[j, k] * sqrt(A[j]).
+    # Compute exact eigenvalues γ_k = sv_k² of H_sym = B' B via svdvals!(B) without squaring
+    # the condition number, where B[j, k] = σ[k] * V[j, k] * sqrt(A[j]).
     B = ws.B
     V = ws.V
     σ = ws.σ
     A = ws.A
+    sqrtA = ws.A_trial
     s = length(σ)
     nw = length(A)
     for j in 1:nw
-        sa = sqrt(max(A[j], 0.0))
-        for k in 1:s
-            B[k, j] = σ[k] * V[j, k] * sa
+        sqrtA[j] = sqrt(max(A[j], 0.0))
+    end
+    for k in 1:s
+        σk = σ[k]
+        for j in 1:nw
+            B[j, k] = σk * V[j, k] * sqrtA[j]
         end
     end
     sv = svdvals!(B)
@@ -778,7 +746,7 @@ function solve_bryan_alpha!(ws::BryanWorkspace, α::Float64, tol::Float64, max_i
         end
     end
     log_ev = Q + occam
-    return s_ent, chi2, Q, log_ev, ng
+    return s_ent, chi2, log_ev, ng
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -809,7 +777,7 @@ function find_chi2_kink_index(alphas::Vector{Float64}, chi2_curve::Vector{Float6
             k_max = i
         end
     end
-    k_end = min(n, max(k_max + 1, min(n, 4)))
+    k_end = min(n, max(k_max + 1, 4))
     best_rss = Inf
     best_k = 2
     found_convex = false
@@ -865,19 +833,6 @@ function find_chi2_kink_index(alphas::Vector{Float64}, chi2_curve::Vector{Float6
         end
     end
     return n + 1 - best_k
-end
-
-function find_historic_index(chi2_curve::Vector{Float64}, target::Float64)
-    best_idx = 1
-    best_diff = abs(chi2_curve[1] - target)
-    for i in 2:length(chi2_curve)
-        d = abs(chi2_curve[i] - target)
-        if d < best_diff
-            best_diff = d
-            best_idx = i
-        end
-    end
-    return best_idx
 end
 
 function compute_bryan_weights(alphas::Vector{Float64}, log_ev::Vector{Float64})
@@ -966,7 +921,7 @@ function analytic_continue(
         F_in::AbstractVector{<:Real},
         C_in::AbstractMatrix{<:Real};
         β::Real,
-        ω::AbstractVector{<:Real} = default_frequency_grid(method.kernel, Float64(β), τ_in),
+        ω = AutoFrequencyGrid(),
         default_model = AutoDefaultModel(),
     )
     βf = Float64(β)
@@ -990,7 +945,7 @@ function analytic_continue(
         F[i] = fi
     end
 
-    ω_vec = Float64[Float64(x) for x in ω]
+    ω_vec = prepare_frequency_grid(method.kernel, ω, βf, τ)
     dω = trapezoidal_weights(ω_vec)
     nw = length(ω_vec)
     if method.kernel == SpectralKernel.Symmetric
@@ -1008,9 +963,7 @@ function analytic_continue(
     all(isfinite, K_tilde) && all(isfinite, F_tilde) ||
         throw(ArgumentError("whitened kernel or data overflowed Float64 (check covariance scale)"))
 
-    ws = build_bryan_workspace(K_tilde, F_tilde, m, method.svd_cutoff)
-    isfinite(ws.m_sum) && ws.m_sum > 0.0 && isfinite(ws.chi2_perp) ||
-        throw(ArgumentError("MaxEnt workspace overflowed Float64 (check covariance and default_model scale)"))
+    ws = build_bryan_workspace!(K_tilde, F_tilde, m, method.svd_cutoff)
     ok0, _, _, _ = eval_bryan_state!(ws, ws.u, ws.ln_ratio, ws.A, method.alpha_max)
     ok0 || throw(
         ArgumentError(
@@ -1037,7 +990,7 @@ function analytic_continue(
     ng_curve = Vector{Float64}(undef, n_alpha)
 
     for k in 1:n_alpha
-        s_ent, c2, _, lev, ng = solve_bryan_alpha!(ws, alphas[k], method.tol, method.max_iter)
+        s_ent, c2, lev, ng = solve_bryan_alpha!(ws, alphas[k], method.tol, method.max_iter)
         entropy_curve[k] = s_ent
         chi2_curve[k] = c2
         log_ev[k] = lev
@@ -1051,7 +1004,8 @@ function analytic_continue(
 
     idx_classic = argmax(log_ev)
     idx_kink = find_chi2_kink_index(alphas, chi2_curve)
-    idx_hist = find_historic_index(chi2_curve, Float64(retained_modes))
+    target_chi2 = Float64(retained_modes)
+    idx_hist = argmin(i -> abs(chi2_curve[i] - target_chi2), eachindex(chi2_curve))
 
     A_classic = Vector{Float64}(view(A_grid, :, idx_classic))
     A_bryan = zeros(Float64, nw)
@@ -1067,10 +1021,8 @@ function analytic_continue(
     end
     alpha_bryan = exp(log_alpha_bryan)
 
-    classic_spectrum = Vector{Float64}(undef, nw)
-    bryan_spectrum = Vector{Float64}(undef, nw)
-    physical_spectrum_from_weights!(classic_spectrum, method.kernel, A_classic, ω_vec, dω, βf)
-    physical_spectrum_from_weights!(bryan_spectrum, method.kernel, A_bryan, ω_vec, dω, βf)
+    classic_spectrum = physical_spectrum_from_weights(method.kernel, A_classic, ω_vec, dω, βf)
+    bryan_spectrum = physical_spectrum_from_weights(method.kernel, A_bryan, ω_vec, dω, βf)
 
     if method.alpha_selection == AlphaSelection.Bryan
         A_sel = A_bryan
@@ -1082,22 +1034,16 @@ function analytic_continue(
         spectrum = copy(classic_spectrum)
         sel_alpha = alphas[idx_classic]
         sel_ng = ng_curve[idx_classic]
-    elseif method.alpha_selection == AlphaSelection.Chi2Kink
-        A_sel = Vector{Float64}(view(A_grid, :, idx_kink))
-        spectrum = Vector{Float64}(undef, nw)
-        physical_spectrum_from_weights!(spectrum, method.kernel, A_sel, ω_vec, dω, βf)
-        sel_alpha = alphas[idx_kink]
-        sel_ng = ng_curve[idx_kink]
     else
-        A_sel = Vector{Float64}(view(A_grid, :, idx_hist))
-        spectrum = Vector{Float64}(undef, nw)
-        physical_spectrum_from_weights!(spectrum, method.kernel, A_sel, ω_vec, dω, βf)
-        sel_alpha = alphas[idx_hist]
-        sel_ng = ng_curve[idx_hist]
+        idx_sel = method.alpha_selection == AlphaSelection.Chi2Kink ? idx_kink : idx_hist
+        A_sel = Vector{Float64}(view(A_grid, :, idx_sel))
+        spectrum = physical_spectrum_from_weights(method.kernel, A_sel, ω_vec, dω, βf)
+        sel_alpha = alphas[idx_sel]
+        sel_ng = ng_curve[idx_sel]
     end
 
     reconstructed = K_eff * A_sel
-    diff_white = K_tilde * A_sel - F_tilde
+    diff_white = W * (reconstructed - F)
     chi2_sel = dot(diff_white, diff_white)
     ent_sel = entropy_from_weights(A_sel, m)
     moms = spectral_moments(method.kernel, spectrum, ω_vec, dω, βf)
@@ -1163,7 +1109,7 @@ function analytic_continue(
         τ::AbstractVector{<:Real},
         samples::AbstractMatrix{<:Real};
         β::Real,
-        ω::AbstractVector{<:Real} = default_frequency_grid(method.kernel, Float64(β), τ),
+        ω = AutoFrequencyGrid(),
         default_model = AutoDefaultModel(),
     )
     size(samples, 1) == length(τ) ||
@@ -1217,9 +1163,7 @@ function analytic_continue(
         method::MaxEnt,
         itcf::DensityITCF;
         momentum::Integer,
-        ω::AbstractVector{<:Real} = default_frequency_grid(
-            method.kernel, itcf.M * itcf.τ, range(0.0; step = itcf.τ, length = itcf.M ÷ 2 + 1),
-        ),
+        ω = AutoFrequencyGrid(),
         default_model = AutoDefaultModel(),
     )
     method.kernel == SpectralKernel.Symmetric || throw(

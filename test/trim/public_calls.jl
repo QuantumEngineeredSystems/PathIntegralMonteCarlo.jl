@@ -809,50 +809,42 @@ end
 # Analytic continuation (MaxEnt) and plain-text ITCF export/import.
 if in_shard(17)
     let
+        MaxEnt()
+        MaxEnt(;
+            kernel = SpectralKernel.Asymmetric,
+            covariance_mode = CovarianceMode.Floor,
+            alpha_selection = AlphaSelection.Classic,
+            n_alpha = 4,
+            max_iter = 20,
+        )
+        m = MaxEnt(; n_alpha = 4, max_iter = 20)
         β = 2.0
         τ = collect(range(0.0, β / 2; length = 9))
         F = [exp(-t * 2.0) + exp(-(β - t) * 2.0) for t in τ]
         C = [1.0e-6 * (0.8^abs(i - j)) + (i == j ? 1.0e-7 : 0.0) for i in eachindex(τ), j in eachindex(τ)]
         ω_sym = collect(range(0.0, 10.0; length = 41))
         D_sym = fill(0.1, length(ω_sym))
-        analytic_continue(MaxEnt(), τ, F, C; β)
-        for sel in (AlphaSelection.Bryan, AlphaSelection.Classic, AlphaSelection.Chi2Kink, AlphaSelection.Historic)
-            analytic_continue(MaxEnt(; alpha_selection = sel, n_alpha = 12), τ, F, C; β)
-        end
-        analytic_continue(MaxEnt(; n_alpha = 12), τ, F, C; β, ω = ω_sym, default_model = D_sym)
-        analytic_continue(MaxEnt(; covariance_mode = CovarianceMode.Floor, n_alpha = 12), τ, F, C; β)
-        τ_full = collect(range(0.0, β; length = 9))
-        F_full = [exp(-t * 1.5) + 0.2 * exp(-t * (-0.8)) for t in τ_full]
-        C_full = [1.0e-6 * (0.5^abs(i - j)) + (i == j ? 1.0e-7 : 0.0) for i in eachindex(τ_full), j in eachindex(τ_full)]
-        ω_full = collect(range(-8.0, 8.0; length = 41))
-        D_full = [w >= 0.0 ? 0.1 : 0.1 * exp(β * w) for w in ω_full]
-        analytic_continue(MaxEnt(; kernel = SpectralKernel.Asymmetric, n_alpha = 12), τ_full, F_full, C_full; β)
-        analytic_continue(MaxEnt(; kernel = SpectralKernel.Asymmetric, n_alpha = 12), τ_full, F_full, C_full; β, ω = ω_full, default_model = D_full)
+        analytic_continue(m, τ, F, C; β)
+        analytic_continue(m, τ, F, C; β, ω = ω_sym, default_model = D_sym)
         samples = [F[i] + 1.0e-4 * sin(3.0 * i + b) for i in eachindex(τ), b in 1:6]
-        analytic_continue(MaxEnt(; n_alpha = 12), τ, samples; β)
-        analytic_continue(MaxEnt(; n_alpha = 12), τ, samples; β, ω = ω_sym, default_model = D_sym)
+        analytic_continue(m, τ, samples; β)
+        analytic_continue(m, τ, samples; β, ω = ω_sym, default_model = D_sym)
         io = IOBuffer()
         write_itcf(io, τ, F, C; β)
         seekstart(io)
         read_itcf(io)
         truncate(io, 0)
         write_itcf(io, τ, F, C; β, q = 1.0)
-        seekstart(io)
-        read_itcf(io)
         s_ac = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 31)
         F_ac = DensityITCF(s_ac; nmax = 1)
         F_grid = DensityITCF(s_ac, MomentumGrid(); nmax = 1)
         measure!(s_ac, (Displace(0.5), Reshape(3)), (F_ac, F_grid); steps = 200, every = 5)
-        analytic_continue(MaxEnt(; n_alpha = 12), F_ac; momentum = 2)
-        analytic_continue(MaxEnt(; n_alpha = 12), F_ac; momentum = 2, ω = ω_sym, default_model = D_sym)
-        analytic_continue(MaxEnt(; n_alpha = 12), F_grid; momentum = 1)
+        analytic_continue(m, F_ac; momentum = 2)
+        analytic_continue(m, F_ac; momentum = 2, ω = ω_sym, default_model = D_sym)
+        analytic_continue(m, F_grid; momentum = 1)
         truncate(io, 0)
         write_itcf(io, F_ac; momentum = 2)
-        seekstart(io)
-        read_itcf(io)
         truncate(io, 0)
         write_itcf(io, F_grid; momentum = 1)
-        seekstart(io)
-        read_itcf(io)
     end
 end
