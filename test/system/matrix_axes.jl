@@ -48,6 +48,8 @@ const NOT_AXIS = (
     ("Solo", "the context of a move on one system (move protocol)"),
     ("Until", "the stopping rule of `measure!`, an argument of the run"),
     ("AnnealingResult", "the result of `anneal!`"),
+    ("MaxEnt", "the covariance-aware Maximum Entropy analytic continuation configuration"),
+    ("SpectralResult", "the reconstructed spectrum and diagnostics of `analytic_continue`"),
     ("BinningAccumulator", "the accumulator inside the observables"),
     ("HistogramAccumulator", "the accumulator inside the observables"),
     ("RatioAccumulator", "the accumulator inside the observables"),

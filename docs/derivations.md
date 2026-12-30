@@ -5911,3 +5911,57 @@ Expanding $g(\hat{R}) = g(R) + \nabla g \cdot \delta R + \tfrac{1}{2} \delta R^{
 To prevent singular logarithms or silent zero-denominator substitutions, jackknife evaluation requires every referenced bin $N$ to have positive count (for `CanonicalFreeEnergy`) or nonzero denominator (for `CanonicalProjection`, remaining nonzero under every leave-one-out deletion) in at least two complete blocks and, for $R \ge 4$ chains, in at least two active chains.
 
 Validated against exact finite-$M$ ideal and interacting harmonic-trap canonical ladders in `test/observables/n_resolved.jl`.
+
+## 53. Covariance-aware analytic continuation (`MaxEnt`, `analytic_continue`)
+
+### 53.1 Bosonic kernels and detailed balance
+
+For a Hermitian operator $\hat A$ (such as the Fourier density $\hat\rho_{\mathbf q}$ of `DensityITCF`, §31), the imaginary-time correlation function $F(\tau) = \langle \hat A(\tau) \hat A^\dagger(0) \rangle$ is the two-sided Laplace transform of the non-negative spectral density $S(\omega) \ge 0$:
+$$F(\tau) = \int_{-\infty}^{\infty} e^{-\tau \omega} S(\omega)\, d\omega, \qquad \tau \in [0, \beta].$$
+By cyclicity of the trace in the Lehmann representation, $S(\omega)$ obeys bosonic detailed balance
+$$S(-\omega) = e^{-\beta \omega} S(\omega),$$
+which implies $F(\beta - \tau) = F(\tau)$ and folds the integral onto non-negative frequencies $\omega \ge 0$:
+$$F(\tau) = \int_{0}^{\infty} K_{\mathrm{sym}}(\tau, \omega) S(\omega)\, d\omega, \qquad K_{\mathrm{sym}}(\tau, \omega) = e^{-\tau \omega} + e^{-(\beta - \tau)\omega}.$$
+This is `SpectralKernel.Symmetric`. The physical moments of the full two-sided spectrum $S(\omega)$ over $(-\infty, \infty)$ expressed in terms of $S(\omega)$ on $[0, \infty)$ are
+$$M_0 = \int_{-\infty}^{\infty} S(\omega)\, d\omega = \int_{0}^{\infty} (1 + e^{-\beta \omega}) S(\omega)\, d\omega = F(0),$$
+$$M_1 = \int_{-\infty}^{\infty} \omega S(\omega)\, d\omega = \int_{0}^{\infty} \omega (1 - e^{-\beta \omega}) S(\omega)\, d\omega = -\left.\frac{\partial F}{\partial \tau}\right|_{\tau = 0^+},$$
+$$M_2 = \int_{-\infty}^{\infty} \omega^2 S(\omega)\, d\omega = \int_{0}^{\infty} \omega^2 (1 + e^{-\beta \omega}) S(\omega)\, d\omega = \left.\frac{\partial^2 F}{\partial \tau^2}\right|_{\tau = 0^+}.$$
+For `DensityITCF`, $M_0 = S(\mathbf q)$ is the static structure factor and $M_1 = \lambda q^2$ is the $f$-sum rule (§31). Under trapezoidal quadrature on a strictly increasing grid $\omega_1 < \dots < \omega_{N_\omega}$ with weights $\Delta\omega_1 = \frac{1}{2}(\omega_2 - \omega_1)$, $\Delta\omega_{N_\omega} = \frac{1}{2}(\omega_{N_\omega} - \omega_{N_\omega - 1})$, and $\Delta\omega_j = \frac{1}{2}(\omega_{j+1} - \omega_{j-1})$, the endpoint $\omega_1 = 0$ carries $K_{\mathrm{sym}}(\tau, 0)\,\Delta\omega_1 = 2 \cdot \frac{1}{2}\Delta\omega = \Delta\omega$, matching the full-line trapezoidal rule at $\omega = 0$ identically.
+
+For general (possibly asymmetric) bosonic correlators where $F(\beta - \tau) \ne F(\tau)$, `SpectralKernel.Asymmetric` uses the two-sided grid $\omega \in [\omega_{\min}, \omega_{\max}]$ with $K(\tau, \omega) = e^{-\tau \omega}$. To prevent exponential overflow for $\omega < 0$ at large $\beta|\omega|$, we factor out the detailed-balance envelope $b(\omega) = e^{-\beta \max(0, -\omega)} \in (0, 1]$ and write $S(\omega) = b(\omega)\tilde S(\omega)$, $D(\omega) = b(\omega)\tilde D(\omega)$. The effective kernel acting on $\tilde S(\omega)$ is
+$$K_{\mathrm{eff}}(\tau, \omega) = e^{-\tau \omega} b(\omega) = \begin{cases} e^{-\tau \omega}, & \omega \ge 0, \\ e^{(\beta - \tau)\omega}, & \omega < 0, \end{cases}$$
+so every entry satisfies $0 < K_{\mathrm{eff}}(\tau, \omega) \le 1$ for all $\tau \in [0, \beta]$ and $\omega \in \mathbb{R}$. When the $\tau$-grid is symmetric under $\tau \leftrightarrow \beta - \tau$, the data and covariance satisfy $F(\beta - \tau) = F(\tau)$ and $C(\beta - \tau_i, \beta - \tau_j) = C(\tau_i, \tau_j)$, the $\omega$-grid is symmetric under $\omega \leftrightarrow -\omega$, and the reduced default model is even ($\tilde D(-\omega) = \tilde D(\omega)$), both $\chi^2[\tilde S]$ and $S_{\mathrm{ent}}[\tilde S, \tilde D]$ are invariant under $\omega \mapsto -\omega$, so the unique maximiser satisfies $\tilde S(-\omega) = \tilde S(\omega)$ and hence $S(-\omega) = e^{-\beta \omega} S(\omega)$ identically.
+
+### 53.2 Full-covariance whitening
+
+Let $F \in \mathbb{R}^{N_\tau}$ be the estimated correlator at imaginary times $\tau_1, \dots, \tau_{N_\tau}$ and $C \in \mathbb{R}^{N_\tau \times N_\tau}$ its symmetric positive-semidefinite covariance matrix (for example from `covariance(itcf; points)` or from $B \ge 2$ blocked samples). Eigendecomposing $C = Q \Lambda Q^T$ with eigenvalues $\lambda_1 \ge \dots \ge \lambda_{N_\tau}$ and cutoff $\lambda_{\mathrm{cut}} = \max(\epsilon_{\mathrm{cov}} \lambda_1, \epsilon_{\mathrm{mach}} \lambda_1)$:
+- Under `CovarianceMode.Truncate`, keep the $r$ eigenmodes with $\lambda_k > \lambda_{\mathrm{cut}}$ and set $W = \Lambda_r^{-1/2} Q_r^T \in \mathbb{R}^{r \times N_\tau}$.
+- Under `CovarianceMode.Floor`, keep all $r = N_\tau$ modes with clamped eigenvalues $\tilde\lambda_k = \max(\lambda_k, \lambda_{\mathrm{cut}})$ and set $W = \tilde\Lambda^{-1/2} Q^T$.
+
+Defining discrete spectral weights $A_j = \tilde S_j \Delta\omega_j$, default weights $m_j = \tilde D_j \Delta\omega_j$, whitened kernel $\tilde K = W K_{\mathrm{eff}} \in \mathbb{R}^{r \times N_\omega}$, and whitened data $\tilde F = W F \in \mathbb{R}^r$, the exact full-covariance misfit is
+$$\chi^2(A) = \|\tilde K A - \tilde F\|_2^2 = (K_{\mathrm{eff}} A - F)^T C^+_{\mathrm{cut}} (K_{\mathrm{eff}} A - F),$$
+with $N_{\mathrm{eff}} = r$ effective independent data degrees of freedom.
+
+### 53.3 Bryan's singular-space MaxEnt and Bayesian evidence
+
+The Shannon-Jaynes entropy in quadrature-weighted amplitudes is invariant under non-uniform frequency grids:
+$$S_{\mathrm{ent}}(A, m) = \sum_{j=1}^{N_\omega} \left(A_j - m_j - A_j \ln\frac{A_j}{m_j}\right).$$
+For each regularisation weight $\alpha > 0$, we maximise the strictly concave objective
+$$Q(A; \alpha) = \alpha S_{\mathrm{ent}}(A, m) - \frac{1}{2} \chi^2(A).$$
+Let $\tilde K = U_s \Sigma_s V_s^T$ be the truncated SVD retaining the $s$ singular values $\sigma_k > \max(\epsilon_{\mathrm{svd}} \sigma_1, \epsilon_{\mathrm{mach}} \sigma_1)$, and let $\hat d = U_s^T \tilde F$ and $\chi^2_\perp = \|\tilde F - U_s \hat d\|_2^2$ (identically zero when $s = r$). Stationarity $\nabla_A Q = 0$ gives $-\alpha \ln(A/m) = V_s \Sigma_s (\Sigma_s V_s^T A - \hat d)$, so every solution lies in the $s$-dimensional singular space
+$$A(u) = m \odot \exp(V_s u), \qquad u \in \mathbb{R}^s.$$
+In this parameterisation, the entropy evaluates directly as $S_{\mathrm{ent}}(u) = \sum_j [A_j(1 - (V_s u)_j) - m_j]$ without calling $\ln(A_j/m_j)$, avoiding $0 \ln 0$ underflow hazards. Stationarity reduces to the $s$-dimensional nonlinear system
+$$f(u) = \alpha u + g(u) = 0, \qquad g(u) = \Sigma_s(\Sigma_s V_s^T A(u) - \hat d),$$
+with exact Jacobian $J(u) = \alpha I_s + \Sigma_s^2 T(u)$, where $T(u) = V_s^T \operatorname{Diag}(A(u)) V_s$ is symmetric positive definite and $\nabla_u Q = -T(u) f(u)$. Each Levenberg-Marquardt step solves the row-equilibrated $s \times s$ linear system
+$$\left[(\alpha + \mu) I_s + \Sigma_s^2 T(u)\right] \delta u = -f(u)$$
+without inverting small singular values $\sigma_k$, enforcing Bryan's trust-region bound $\delta u^T T \delta u \le 2 \max\!\left(\sum_j m_j,\, \sum_j A_j\right)$, $\max_j |(V_s \delta u)_j| \le 15$, and monotone ascent of $Q$. Scanning $\alpha$ descending from $\alpha_{\max}$ to $\alpha_{\min}$ warm-starts each $u^*(\alpha)$ along the smooth continuation path from $u = 0$. Convergence uses Bryan's dimensionless metric residual $2 f^T T f / (\alpha \sqrt{u^T T u} + \sqrt{g^T T g})^2 \le \mathrm{tol}^2$.
+
+At the maximiser $A^*(\alpha)$, the curvature matrix entering Gull's Bayesian evidence is $\Lambda = \operatorname{Diag}(\sqrt{A^*}) \tilde K^T \tilde K \operatorname{Diag}(\sqrt{A^*}) = B^T B$, where $B \in \mathbb{R}^{s \times N_\omega}$ has entries $B_{kj} = \sigma_k (V_s)_{jk} \sqrt{A^*_j}$. The nonzero eigenvalues $\gamma_k = \mathrm{sv}_k(B)^2 \ge 0$ are obtained from the singular values of $B$ without squaring the condition number, yielding the exact log evidence and effective number of good measurements:
+$$\ell(\alpha) = Q(A^*(\alpha); \alpha) + \frac{1}{2} \sum_{k=1}^{s} \ln\!\left(\frac{\alpha}{\alpha + \gamma_k}\right), \qquad N_g(\alpha) = \sum_{k=1}^{s} \frac{\gamma_k}{\alpha + \gamma_k}.$$
+With Jeffreys' scale-invariant prior $P(\alpha) \propto 1/\alpha$, the posterior measure is $P(\alpha \mid F, m)\, d\alpha \propto \exp(\ell(\alpha))\, d(\ln \alpha)$, giving:
+1. **Bryan (`AlphaSelection.Bryan`):** $A_{\mathrm{Bryan}} = \sum_n w_n A^*(\alpha_n)$ with trapezoidal weights $w_n \propto \exp(\ell(\alpha_n) - \ell_{\max}) \Delta(\ln \alpha_n)$.
+2. **Classic (`AlphaSelection.Classic`):** $A^*(\alpha_{\mathrm{classic}})$ at $\alpha_{\mathrm{classic}} = \arg\max_\alpha \ell(\alpha)$.
+3. **$\chi^2$-kink (`AlphaSelection.Chi2Kink`):** knot of the least-squares continuous two-piece hinge fit to $(\log_{10} \alpha, \log_{10} \chi^2)$ up to the steepest-slope inflection point, separating the noise-fitting plateau from the default-model rise.
+4. **Historic (`AlphaSelection.Historic`):** grid point where $\chi^2(\alpha)$ is closest to $N_{\mathrm{eff}} = r$.
+
+**Validated by** `test/observables/analytic_continuation.jl`: single-peak and double-peak synthetic bosonic spectra with correlated covariance matrices, full-covariance versus diagonal-only comparison under correlated common-mode noise, rank-deficient sample covariance truncation and flooring, symmetric detailed-balance and genuinely asymmetric two-sided spectra, end-to-end finite-$M$ PIMC 1D harmonic oscillator position correlator and free-boson `DensityITCF` reconstruction, and `write_itcf`/`read_itcf` round-trip tests.
