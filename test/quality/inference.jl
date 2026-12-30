@@ -373,3 +373,35 @@ SHARD == 1 && @testset "inference: CheckerboardEx fourth-order and GrandCanonica
         @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r_wl, obs_wl; steps = 4, every = 2, executor = ex_gc)
     end
 end
+
+SHARD == 1 && @testset "inference: CanonicalFreeEnergy and CanonicalProjection" begin
+    s = System(HarmonicTrap(1.0); N = 1, M = 6, β = 1.0, cell = Box(Periodic(12.0); dim = 1), ensemble = GrandCanonical(0.5; capacity = 4), seed = 7)
+    fe = CanonicalFreeEnergy(s)
+    pe = CanonicalProjection(s, ThermodynamicEnergy(s))
+    pc = CanonicalProjection(s, PermutationCycles(s))
+    pv = CanonicalProjection(s, CentroidVirialEnergy(s))
+    @test_opt target_modules = (PathIntegralMonteCarlo,) CanonicalFreeEnergy(s)
+    @test_call target_modules = (PathIntegralMonteCarlo,) CanonicalFreeEnergy(s)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) CanonicalProjection(s, ThermodynamicEnergy(s))
+    @test_call target_modules = (PathIntegralMonteCarlo,) CanonicalProjection(s, ThermodynamicEnergy(s))
+    for o in (fe, pe, pc, pv)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) observe!(o, s)
+        @test_call target_modules = (PathIntegralMonteCarlo,) observe!(o, s)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) distribution(o)
+        @test_call target_modules = (PathIntegralMonteCarlo,) distribution(o)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) covariance(o; points = 1:2)
+        @test_call target_modules = (PathIntegralMonteCarlo,) covariance(o; points = 1:2)
+    end
+    @test_opt target_modules = (PathIntegralMonteCarlo,) free_energy(fe)
+    @test_call target_modules = (PathIntegralMonteCarlo,) free_energy(fe)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) free_energy(fe, 1; reference = 0)
+    @test_call target_modules = (PathIntegralMonteCarlo,) free_energy(fe, 1; reference = 0)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) chemical_potential(fe)
+    @test_call target_modules = (PathIntegralMonteCarlo,) chemical_potential(fe)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) chemical_potential(fe, 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) chemical_potential(fe, 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) estimate(pe, 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) estimate(pe, 1)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) estimate(pc, 1)
+    @test_call target_modules = (PathIntegralMonteCarlo,) estimate(pc, 1)
+end

@@ -642,7 +642,8 @@ function system_facts(
     )
     dim, beads, β, step, _, λ, U = check_system(potential, interaction, action, ensemble, N, seed, cell, β, M, τ, λ, initial_extent, cell_slots)
     return SystemFacts(
-        potential, U, action, dim, beads, β, step, cell, λ, stored_particles(ensemble, Int(N)), ensemble isa Canonical, Sector.Z, 0,
+        potential, U, action, dim, beads, β, step, cell, λ, stored_particles(ensemble, Int(N)), ensemble isa Canonical,
+        ensemble isa Canonical ? 0.0 : chemical_potential(ensemble), Sector.Z, 0,
     )
 end
 
@@ -806,6 +807,7 @@ struct SystemFacts
     λ::Float64
     capacity::Int
     canonical::Bool
+    μ::Float64
     sector::Sector.T
     worm_limit::Int                 # the largest gap of the open worm, 0 in Sector.Z
     potential_type::DataType
@@ -860,16 +862,16 @@ end
 # compiled once for each type of system.
 @noinline SystemFacts(s::System) = SystemFacts(
     s.potential, s.interaction, s.action, s.dim, s.M, s.β, s.τ, s.cell, s.λ, capacity(s), fixed_particle_number(s),
-    sector(s), state_limit(s.state),
+    fixed_particle_number(s) ? 0.0 : chemical_potential(s), sector(s), state_limit(s.state),
 )
 
 # The facts from the components and the plain values: the traits are evaluated here only.
 function SystemFacts(
         V::AbstractPotential, U::AbstractInteraction, A::AbstractAction, dim::Int, M::Int, β::Float64, τ::Float64, cell::Box,
-        λ::Float64, capacity::Int, canonical::Bool, sector::Sector.T, worm_limit::Int,
+        λ::Float64, capacity::Int, canonical::Bool, μ::Float64, sector::Sector.T, worm_limit::Int,
     )
     return SystemFacts(
-        dim, M, β, τ, cell, λ, capacity, canonical, sector, worm_limit,
+        dim, M, β, τ, cell, λ, capacity, canonical, μ, sector, worm_limit,
         typeof(V), V isa NoPotential, is_confining(V), cloud_size(V, λ, β), has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),

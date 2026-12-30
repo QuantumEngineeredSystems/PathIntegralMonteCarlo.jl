@@ -1848,3 +1848,117 @@ function block_ratios!(R::Vector{Float64}, a::Vector{Float64}, b::Vector{Float64
     end
     return R
 end
+
+complete_blocks(acc::HistogramAccumulator) = acc.state[HIST_COMPLETE]
+
+# Whether point `i` of a count histogram `acc` (non-negative counts in `acc.numerators`) has
+# strictly positive total in all `k` complete blocks, after leaving out any single complete
+# block, and (for R ≥ MIN_REPLICAS) after leaving out any single active chain.
+function jackknife_count_supported(acc::HistogramAccumulator, i::Int)
+    k = acc.state[HIST_COMPLETE]
+    k >= 2 || return false
+    nonzero_blocks = 0
+    total = 0.0
+    for l in 1:k
+        v = acc.numerators[i, l]
+        total += v
+        v > 0.0 && (nonzero_blocks += 1)
+    end
+    nonzero_blocks >= 2 || return false
+    C = nchains(acc)
+    C < MIN_REPLICAS && return true
+    acc.state[HIST_FILLING] > 0 && (total += acc.numerators[i, k + 1])
+    stride = chain_stride(acc)
+    n1 = acc.state[HIST_SAMPLES]
+    v1 = total
+    R = 0
+    nonzero_chains = 0
+    for c in 2:C
+        nc = Int(stored_chain(acc, c, stride))
+        vc = stored_chain(acc, c, i)
+        n1 -= nc
+        v1 -= vc
+        if nc > 0
+            R += 1
+            vc > 0.0 && (nonzero_chains += 1)
+        end
+    end
+    if n1 > 0
+        R += 1
+        v1 > 0.0 && (nonzero_chains += 1)
+    end
+    R < MIN_REPLICAS && return true
+    return nonzero_chains >= 2
+end
+
+# Whether point `i` of a per-point-denominator histogram `acc` has a nonzero denominator in all
+# `k` complete blocks, after leaving out any single complete block, and (for R ≥ MIN_REPLICAS)
+# after leaving out any single active chain. A scale-aware tolerance based on the sum of
+# magnitudes prevents O(ULP) cancellation residuals between block sums and per-chain totals
+# from masquerading as a second populated chain.
+function jackknife_denom_supported(acc::HistogramAccumulator, i::Int)
+    k = acc.state[HIST_COMPLETE]
+    k >= 2 || return false
+    B = acc.denominators
+    sum_complete = 0.0
+    abs_complete = 0.0
+    for l in 1:k
+        v = B[i, l]
+        sum_complete += v
+        abs_complete += abs(v)
+    end
+    abs_complete > 0.0 || return false
+    scale_factor = max(64.0, sqrt(Float64(max(length(acc), 1)))) * eps(Float64)
+    tol_complete = scale_factor * abs_complete
+    abs(sum_complete) > tol_complete || return false
+    nonzero_blocks = 0
+    for l in 1:k
+        v = B[i, l]
+        abs(v) > tol_complete && (nonzero_blocks += 1)
+        abs(sum_complete - v) > tol_complete || return false
+    end
+    nonzero_blocks >= 2 || return false
+    C = nchains(acc)
+    C < MIN_REPLICAS && return true
+    total = sum_complete
+    abs_total = abs_complete
+    if acc.state[HIST_FILLING] > 0
+        v = B[i, k + 1]
+        total += v
+        abs_total += abs(v)
+    end
+    stride = chain_stride(acc)
+    entry = size(acc.numerators, 1) + i
+    n1 = acc.state[HIST_SAMPLES]
+    v1 = total
+    R = 0
+    chain_abs = 0.0
+    for c in 2:C
+        nc = Int(stored_chain(acc, c, stride))
+        vc = stored_chain(acc, c, entry)
+        n1 -= nc
+        v1 -= vc
+        if nc > 0
+            R += 1
+            chain_abs += abs(vc)
+        end
+    end
+    n1 > 0 && (R += 1)
+    R < MIN_REPLICAS && return true
+    abs_total = max(abs_total, chain_abs)
+    abs_total > 0.0 || return false
+    tol = scale_factor * abs_total
+    abs(total) > tol || return false
+    nonzero_chains = 0
+    if n1 > 0
+        abs(v1) > tol && (nonzero_chains += 1)
+        abs(total - v1) > tol || return false
+    end
+    for c in 2:C
+        Int(stored_chain(acc, c, stride)) > 0 || continue
+        v = stored_chain(acc, c, entry)
+        abs(v) > tol && (nonzero_chains += 1)
+        abs(total - v) > tol || return false
+    end
+    return nonzero_chains >= 2
+end

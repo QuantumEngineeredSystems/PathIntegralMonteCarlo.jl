@@ -38,7 +38,7 @@ function read_out(f, o)
 end
 
 # Every public call on a system with its moves and observables.
-function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
+function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tune_mu::Bool = true)
     thermalise!(s, moves; steps)
     # a sector weight that has not settled is tuned on until measure! accepts it
     for _ in 1:400
@@ -80,6 +80,13 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
         hasmethod(natural_orbital, Tuple{typeof(o)}) && read_out(natural_orbital, o)
         hasmethod(occupations, Tuple{typeof(o)}) && read_out(occupations, o)
         hasmethod(coherence, Tuple{typeof(o), Int, Int}) && read_out(o -> coherence(o, 1, 2), o)
+        if o isa CanonicalFreeEnergy
+            read_out(free_energy, o)
+            read_out(x -> free_energy(x, 1; reference = 0), o)
+            read_out(chemical_potential, o)
+            read_out(x -> chemical_potential(x, 1), o)
+        end
+        o isa CanonicalProjection && read_out(x -> estimate(x, 1), o)
     end
     # a function of two observables: it refuses a fixed particle number or a dimension above one
     for n in filter(o -> o isa ParticleNumber, observables), w in filter(o -> o isa WindingNumber, observables)
@@ -99,11 +106,13 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false)
         worm_head(s), worm_tail(s), worm_gap(s)
         to_sector!(s, moves, Sector.Z; max_steps = 100_000_000)
         # canonical systems have no chemical potential, and one round rarely converges
-        try
-            chemical_potential(s)
-            tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
-        catch e
-            e isa Union{ArgumentError, ErrorException} || rethrow()
+        if tune_mu
+            try
+                chemical_potential(s)
+                tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
+            catch e
+                e isa Union{ArgumentError, ErrorException} || rethrow()
+            end
         end
     end
     return nothing
@@ -181,7 +190,7 @@ for (i, name) in enumerate(REPLICA_WORKLOADS)
     in_shard(i) || continue
     build = getproperty(WORKLOADS, name)
     s, moves, observables = build(; seed = 1)
-    exercise(s, moves, observables; until = true)
+    exercise(s, moves, observables; until = true, tune_mu = name !== :grand_canonical_N2_M10)
     exercise_replicas(build(; seed = 1)...)
     if name === :pair_N2_M10
         blank() = pair_N2_M10(; seed = 2)[3]
@@ -192,6 +201,12 @@ for (i, name) in enumerate(REPLICA_WORKLOADS)
         exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
     elseif name === :grand_canonical_N2_M10
         exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
+        try
+            chemical_potential(s)
+            tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
+        catch e
+            e isa Union{ArgumentError, ErrorException} || rethrow()
+        end
     end
 end
 let idx = 0
@@ -315,6 +330,8 @@ if in_shard(6)
             (
                 ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
                 ParticleNumber(PathIntegralMonteCarlo.chain(tb_mu, k)),
+                CanonicalFreeEnergy(PathIntegralMonteCarlo.chain(tb_mu, k)),
+                CanonicalProjection(PathIntegralMonteCarlo.chain(tb_mu, k), ThermodynamicEnergy(PathIntegralMonteCarlo.chain(tb_mu, k))),
                 OneBodyDensityMatrix(PathIntegralMonteCarlo.chain(tb_mu, k), wm; nbins = 6, rmax = 3.0, regrowths = 1),
             ) for k in 1:2
         ]
@@ -569,7 +586,9 @@ cover_builders(moves) = (
 )
 plain_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
-    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, Pressure, SpecificHeat, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
+    Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, CanonicalFreeEnergy,
+    s -> CanonicalProjection(s, ThermodynamicEnergy(s)), s -> CanonicalProjection(s, PermutationCycles(s)), s -> CanonicalProjection(s, CentroidVirialEnergy(s)),
+    Pressure, SpecificHeat, s -> GreensFunction(s, moves), s -> CondensateFraction(s, moves),
     s -> OneBodyDensityMatrix(s, moves), s -> RegionDensityMatrix(s, moves),
 )
 keyword_builders(moves) = (
@@ -723,6 +742,14 @@ end
 if in_shard(16)
     let held = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 5),
             beads = zeros(2, 8, 2), column = zeros(2, 9), g = zeros(2), H = zeros(2, 2)
+        for obs in (ThermodynamicEnergy(held), VirialEnergy(held), CentroidVirialEnergy(held), ParticleNumber(held), PairDistance(held), PermutationCycles(held), WindingNumber(held), RotationalSuperfluidFraction(held), FreeEnergyDerivative(held; parameter = Parameter.Potential))
+            PathIntegralMonteCarlo.has_observable_sample(obs) && PathIntegralMonteCarlo.observable_sample(obs, held)
+        end
+        let free_held = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 2), seed = 5)
+            for obs in (WindingSuperfluidFraction(free_held), WindingSuperfluidFraction(free_held, Cells(4)))
+                PathIntegralMonteCarlo.has_observable_sample(obs) && PathIntegralMonteCarlo.observable_sample(obs, free_held)
+            end
+        end
         for V in (NoPotential(), HarmonicTrap(1.0), OpticalLattice(4.0, lattice_angles(1)), StandingWaves(4.0, [0.0, π / 2]))
             potential(V, view(positions(held), :, 1, 1))
             for bead in (view(beads, :, 1, 1), view(column, :, 1))
