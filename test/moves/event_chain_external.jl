@@ -73,7 +73,8 @@ end
 
 survives(z; minimum_count = 12) = length(z) >= minimum_count && sqrt(sum(abs2, z) / length(z)) < 1.35 && maximum(abs, z) < 5.5
 
-function external_survival_scores(V; dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2.0, nsnap = 4, ndraw = 800, seed = 21)
+# `factors` are the potentials with an event rate of their own, whose survivals multiply: the terms of a sum.
+function external_survival_scores(V; factors = (V,), dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2.0, nsnap = 4, ndraw = 800, seed = 21)
     τ = β / M
     s = System(V, NoInteraction(); N = 1, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = min(1.5, 0.4 * L))
     moves = (Displace(0.8; weight = 8), Reshape(2))
@@ -87,13 +88,14 @@ function external_survival_scores(V; dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2
         X = copy(positions(s))
         for α in 1:dim, dir in (-1.0, 1.0)
             pt = zeros(dim)
-            E_fn = (j, t) -> begin
+            E_fn = (U, j, t) -> begin
                 for d in 1:dim
                     pt[d] = d == α ? wrap_x(X[d, j, 1] + dir * t) : X[d, j, 1]
                 end
-                return τ * potential(V, pt)
+                return τ * potential(U, pt)
             end
-            surv, unres = exact_ray_survival(E_fn, M, svals)
+            each = [exact_ray_survival((j, t) -> E_fn(U, j, t), M, svals) for U in factors]
+            surv, unres = reduce((a, b) -> a .* b, first.(each)), reduce((a, b) -> a .| b, last.(each))
             alive = zeros(Int, length(svals))
             for _ in 1:ndraw
                 d = external_event_distance(V, s, 1, α, dir, smax, rand(rng, UInt64))
@@ -111,7 +113,8 @@ end
 
 @testset "EventChainDisplace: external-potential first-event survival" begin
     @test survives(external_survival_scores(HarmonicTrap(1.2); dim = 2, L = 12.0, smax = 3.0))
-    @test survives(external_survival_scores(PotentialSum(HarmonicTrap(0.3, 1.2), OpticalLattice(2.0, lattice_angles(1); scale = 0.5)); dim = 2, L = 8.0, smax = 2.9))
+    terms = (HarmonicTrap(0.3, 1.2), OpticalLattice(2.0, lattice_angles(1); scale = 0.5))
+    @test survives(external_survival_scores(PotentialSum(terms...); factors = terms, dim = 2, L = 8.0, smax = 2.9))
     @test survives(external_survival_scores(HarmonicTrap(-0.2); dim = 1, L = 6.0, smax = 2.9))
     @test survives(external_survival_scores(OpticalLattice(2.5, lattice_angles(1)); dim = 2, L = 4.0, smax = 1.8))
     @test survives(external_survival_scores(OpticalLattice(2.5, [2π, -2π, 0.0], [0.0, 2π, -2π]); dim = 2, L = 4.0, smax = 1.8))
