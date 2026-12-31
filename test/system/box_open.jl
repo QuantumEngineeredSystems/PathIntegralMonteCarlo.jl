@@ -479,16 +479,12 @@ end
     ar = first(filter(m -> m isa AdvanceRecede, wm_mix))
     sw = first(filter(m -> m isa Swap, wm_mix))
     sw_val = sector_weight(oc)
-    to_sector!(s_mix_gc, wm_mix, Sector.Z)
-    # an exchange needs a partner
-    while nparticles(s_mix_gc) < 2
-        thermalise!(s_mix_gc, wm_mix; steps = 20)
-        to_sector!(s_mix_gc, wm_mix, Sector.Z)
-    end
-    @test nparticles(s_mix_gc) >= 2 && sector(s_mix_gc) == Sector.Z
     for mv in (Displace(0.4), MultiTryDisplace(0.4; trials = 4), Reshape(3), Permute(3), Wind())
         checked = 0
         for _ in 1:60
+            # through the G sector to another configuration: in a single one an exchange may have no partner in reach
+            to_sector!(s_mix_gc, wm_mix, Sector.G)
+            to_sector!(s_mix_gc, wm_mix, Sector.Z)
             plan = propose!(mv, s_mix_gc, Solo(s_mix_gc))
             if is_possible(plan)
                 r = log_ratios(mv, s_mix_gc, plan)
@@ -504,7 +500,6 @@ end
                 end
             end
         end
-        checked > 0 || @info "no possible proposal" move = nameof(typeof(mv)) N = nparticles(s_mix_gc)
         @test checked > 0
         @test check_invariants(s_mix_gc)
     end
