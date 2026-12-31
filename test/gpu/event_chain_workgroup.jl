@@ -1,4 +1,3 @@
-# pocl-kernels
 # GPU KernelEx tests for EventChainDisplace on workgroup-per-chain (lanes_per_chain = 4): deterministic
 # reproducibility, invariants and stationarity on 2D hard disks and 2D ContactInteraction + CellList
 # (He-4 and the worm are in event_chain_workgroup_bulk.jl). The budgets of a pair are keyed by the pair

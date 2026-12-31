@@ -1,3 +1,4 @@
+# pocl-kernels
 using KernelAbstractions: CPU
 using LinearAlgebra: Symmetric, inv, tr
 using PathIntegralMonteCarlo, Test

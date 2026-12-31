@@ -71,11 +71,11 @@ function benchmark_observables!(SUITE::BenchmarkGroup, starts)
         s, moves, observables = deepcopy(starts[workload])
         worm && gap_one_worm!(s, moves)
         o = observables[findfirst(pick, observables)]
-        SUITE["Observables"][scenario][string(workload)] = @benchmarkable observe!($o, $s) evals = 100 seconds = 1
+        SUITE["Observables"][scenario][string(workload)] = @benchmarkable observe!($o, $s) evals = 100
     end
     s = System(NoPotential(); N = 256, M = 4, β = 1.0, cell = Box(Periodic(2.0); dim = 2), seed = 1234)
     thermalise!(s, (Displace(0.5), Reshape(3), Permute(2)); steps = 2_000)
     W = WindingNumber(s)
-    SUITE["Observables"]["WindingNumber"]["free bosons, N=256"] = @benchmarkable observe!($W, $s) evals = 100 seconds = 1
+    SUITE["Observables"]["WindingNumber"]["free bosons, N=256"] = @benchmarkable observe!($W, $s) evals = 100
     return SUITE
 end

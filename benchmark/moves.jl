@@ -36,7 +36,7 @@ function benchmark_moves!(SUITE::BenchmarkGroup, starts)
         to_sector!(start, deepcopy(moves), lone_sector(move))
         alone = (move,)
         SUITE["Moves"][string(nameof(M))][string(name)] =
-            @benchmarkable measure!(x, mv, (); steps = 1_000) setup = (x = deepcopy($start); mv = deepcopy($alone)) evals = 1 seconds = 1
+            @benchmarkable measure!(x, mv, (); steps = 1_000) setup = (x = deepcopy($start); mv = deepcopy($alone)) evals = 1
     end
     return SUITE
 end

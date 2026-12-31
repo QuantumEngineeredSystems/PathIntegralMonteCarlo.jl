@@ -1,8 +1,5 @@
 # The workgroup kernel of the composition matrix (docs/architecture/decisions/0142-composition-matrix.md) on the
-# KernelAbstractions CPU backend: the centroid virial of a sum on fixed configurations. The kernels need the PoCL
-# build without forced bounds checks, which the line below asks the runner for, since the backend enters through the
-# helper.
-# pocl-kernels
+# KernelAbstractions CPU backend: the centroid virial of a sum on fixed configurations.
 include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
 
 # The centroid virial of a sum in the workgroup kernel reads every term in its own form, under the primitive action and

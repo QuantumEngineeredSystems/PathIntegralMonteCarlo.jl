@@ -15,6 +15,10 @@ using BenchmarkTools: BenchmarkTools, allocs, gctime, leaves, memory
 using Dates: format, now
 using JSON: JSON
 
+# The time each diagnostic benchmark samples for. Every sample repeats one trajectory or one
+# configuration and the minimum is recorded, so more samples do not change what is measured.
+const DIAGNOSTIC_SECONDS = 0.3
+
 const SUITE_DIRECTORY = dirname(Base.active_project())
 include(joinpath(SUITE_DIRECTORY, "benchmarks.jl"))
 include(joinpath(@__DIR__, "compare.jl"))
@@ -37,7 +41,7 @@ end
 # The suite of a revision older than this runner has no `efficiency_entries`; it runs its SUITE
 # only.
 efficiency = isdefined(@__MODULE__, :efficiency_entries) ? efficiency_entries() : Dict{String, Any}[]
-estimates = minimum(BenchmarkTools.run(SUITE; verbose = false))
+estimates = minimum(BenchmarkTools.run(SUITE; seconds = DIAGNOSTIC_SECONDS, verbose = false))
 entries = with_cpu(vcat(efficiency, diagnostic_entries(estimates)))
 
 const RESULTS = joinpath(@__DIR__, "results")

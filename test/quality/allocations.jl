@@ -1,9 +1,9 @@
 # The steady-state Monte Carlo path allocates nothing, proven over every code path by
 # AllocCheck through StrictModeTest. Covers the bridge sampler, the action terms of every
-# potential and interaction, each move alone, each observable, and a full sweep with
-# observables, for every workload. Throw branches (argument validation) are exempt.
+# potential and interaction, and a full sweep with every move and observable of each workload.
+# Throw branches (argument validation) are exempt.
 using PathIntegralMonteCarlo, StrictMode, StrictModeTest, Test
-using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, observe!, spilled_worldlines, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
+using PathIntegralMonteCarlo: measure_sweeps!, thermalise_sweeps!, spilled_worldlines, potential, virial, potential_and_gradient!, hessian!, pair_action, pair_action_derivative, levy_bridge!, torus_log_propagator, prepare_interaction
 using Random: Xoshiro
 
 # The most calls of an entry made to find three that start without a spilled worldline.
@@ -83,21 +83,13 @@ end
 selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if in_shard(i)]
 @testset "workload $name" for (name, build) in selected
     s, moves, measurements = thermalised(build; steps = 8_000)
-    for i in eachindex(moves)
-        # a lone move runs only in the sector where it acts; the proof is static, so the
-        # sector does not change what it covers
-        to_sector!(s, moves, lone_sector(moves[i]))
-        alone = (moves[i],)
-        # the entries check and give the cell list room (`fit_cells!` allocates when it grows), so the static
-        # proof covers the loop after them, and the entries are measured below
-        @test (@test_noalloc measure_sweeps!(s, alone, (), 100, 10); true)
-    end
     for m in measurements
         @test (@test_noalloc sample_count(m); true)
-        @test (@test_noalloc observe!(m, s); true)
     end
-    # sampled every ten steps, so that the stopping rule below has its samples whatever the
-    # sampling interval of a workload of this size
+    # The proof is static: it covers every move of the tuple in both sectors and `observe!` of every measurement,
+    # whatever the chain does. The entries check and give the cell list room (`fit_cells!` allocates when it grows),
+    # so it covers the loop after them, and the entries are measured below. Sampled every ten steps, so that the
+    # stopping rule below has its samples whatever the sampling interval of a workload of this size
     @test (@test_noalloc measure_sweeps!(s, moves, measurements, 100, 10); true)
     # the stopping rule with a closure over its condition, read between chunks; a worm that
     # stays open through a chunk leaves fewer than the two samples an estimate needs

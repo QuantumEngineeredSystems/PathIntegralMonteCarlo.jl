@@ -2,6 +2,7 @@
 # KernelEx on the host loop, independence of the storage layout, resumption, and the energy of a
 # batch against the exact finite-M value with shared and with own choices, and the Chin energy
 # of the workgroup kernel on the KernelAbstractions CPU backend against the host loop.
+# pocl-kernels
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
 using PathIntegralMonteCarlo: pool!, copy_configuration!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
 using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis, generator, replica_moves, BinningAccumulator
