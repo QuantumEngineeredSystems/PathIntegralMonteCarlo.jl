@@ -4547,6 +4547,16 @@ The supported external potentials compute `external_event_distance` without disc
   factors E(s) = a cos(ω s + φ) with |a| = τ |A_m| / 2 and ω = 2 σ k_{m,α}. Each half-period
   where E increases contributes a rise of 2|a|, so any budget ΔE ~ Exp(1) decomposes into an
   integer number of full periods plus a single `acos` inversion on the final rising half-period.
+- **`PotentialSum`:** For V = Σ_k V_k the weight e^{-τ c_j Σ_k V_k} of a bead is the product of the
+  factors of the terms, each with a budget of its own. The active cycle C reflects at the rate
+
+      λ(s) = Σ_{p ∈ C} Σ_j Σ_k τ c_j max(0, σ ∂_α V_k(r_{p,j}(s))),
+
+  with c_j the slice weight of the action (1 under `Primitive`), so its survival is the product of
+  the survivals of the terms and the first event of all terms is the event of the sum. Each factor
+  balances the reversed ray on its own, max(0, x) - max(0, -x) = x, and the sum over k restores
+  σ ∂_α V. The rate is at least that of the total, max(0, σ ∂_α V), since a rise of one term does not cancel
+  against the fall of another; every term keeps its exact inversion in return.
 - **`OpticalLattice`:** For paired (inversion-symmetric) beams V(r) = V_0 |Σ_b c_b e^{i k_b · r}|²
   has derivative ∂_α V = 2 V_0 Re(E* ∂_α E) bounded globally by
   |∂_α V| ≤ 2 |V_0| (Σ_b |c_b|) (Σ_b |c_b k_{b,α}|); for unpaired beams with real intensity
