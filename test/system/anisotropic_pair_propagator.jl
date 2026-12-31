@@ -142,7 +142,7 @@ PathIntegralMonteCarlo.pair_potential_derivative(::DivergentTailPotential, r::Fl
     λ, τ = 0.5, 0.15
     V = AnisoHarmonicPair(kx, ky, 0.0)
     spec = AnisotropicPairInteraction(V; rmax = 3.2, ngrid = 24, cutoff = CutoffMode.Hard)
-    U = prepare_interaction(spec, 2, τ, λ, 12.0)
+    U = prepare_interaction(spec, 2, τ, λ, Box(Periodic(12.0); dim = 2))
 
     @test U isa AnisotropicPairPropagator
     @test is_anisotropic(U)
@@ -189,7 +189,7 @@ end
     spec = AnisotropicPairInteraction(
         AnisoHarmonicPair(kperp, kperp, kpar); rmax = 3.2, ngrid = 22, nangle = 12, axis = (0.0, 0.0, 1.0), cutoff = CutoffMode.Hard,
     )
-    U = prepare_interaction(spec, 3, τ, λ, 12.0)
+    U = prepare_interaction(spec, 3, τ, λ, Box(Periodic(12.0); dim = 3))
     for (r, rp) in (
             ((0.4, -0.3, 0.5), (0.4, -0.3, 0.5)),
             ((0.6, 0.2, -0.7), (0.5, 0.3, -0.55)),
@@ -208,8 +208,8 @@ end
     n_tilt = (1.0, 2.0, 2.0) ./ 3.0
     V_z = RegularizedDipole3D(0.6, 0.0, 0.0, 1.0, 0.36)
     V_t = RegularizedDipole3D(0.6, n_tilt[1], n_tilt[2], n_tilt[3], 0.36)
-    Uz = prepare_interaction(AnisotropicPairInteraction(V_z; rmax = 2.5, ngrid = 14, nangle = 8, axis = (0.0, 0.0, 1.0)), 3, 0.2, 0.5, 10.0)
-    Ut = prepare_interaction(AnisotropicPairInteraction(V_t; rmax = 2.5, ngrid = 14, nangle = 8, axis = n_tilt), 3, 0.2, 0.5, 10.0)
+    Uz = prepare_interaction(AnisotropicPairInteraction(V_z; rmax = 2.5, ngrid = 14, nangle = 8, axis = (0.0, 0.0, 1.0)), 3, 0.2, 0.5, Box(Periodic(10.0); dim = 3))
+    Ut = prepare_interaction(AnisotropicPairInteraction(V_t; rmax = 2.5, ngrid = 14, nangle = 8, axis = n_tilt), 3, 0.2, 0.5, Box(Periodic(10.0); dim = 3))
     # Build orthonormal frame with e3 = n_tilt
     e3 = collect(n_tilt)
     e1 = [-2.0, 1.0, 0.0] ./ sqrt(5.0)
@@ -236,13 +236,13 @@ end
     V2 = RegularizedTiltedDipole2D(0.8, d_tilt[1], d_tilt[2], 0.25)
     U2 = prepare_interaction(
         AnisotropicPairInteraction(V2; rmax = 2.4, ngrid = 16, cutoff = CutoffMode.ShiftedForce),
-        2, 0.2, 0.5, 10.0,
+        2, 0.2, 0.5, Box(Periodic(10.0); dim = 2),
     )
     # 3D regularized dipole with ShiftedForce taper
     V3 = RegularizedDipole3D(0.7, 0.0, 0.0, 1.0, 0.36)
     U3 = prepare_interaction(
         AnisotropicPairInteraction(V3; rmax = 2.4, ngrid = 16, nangle = 10, cutoff = CutoffMode.ShiftedForce),
-        3, 0.2, 0.5, 10.0,
+        3, 0.2, 0.5, Box(Periodic(10.0); dim = 3),
     )
 
     h = 1.0e-6
@@ -322,7 +322,7 @@ end
     V2 = AnisoGaussianPair(2.0, 0.7, 1.5, 0.0)
     U2 = prepare_interaction(
         AnisotropicPairInteraction(V2; rmax = 2.5, ngrid = 14, cutoff = CutoffMode.ShiftedForce),
-        2, 0.25, 0.5, 14.0,
+        2, 0.25, 0.5, Box(Periodic(14.0); dim = 2),
     )
     # Exact estimator consistency: ThermodynamicEnergy == VirialEnergy == CentroidVirialEnergy
     # and Displace vs EventChainDisplace vs Worm moves all give the same finite-M expectation!
@@ -435,7 +435,7 @@ end
     C6, rcut3, L3 = 2.5, 2.0, 10.0
     V6_prim = InversePowerTailPotential(C6, 6, 0.0)
     V6 = InversePowerTailPotential(C6, 6, 0.2)
-    U6_prim = prepare_interaction(PrimitivePairInteraction(V6_prim; rmax = rcut3, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, L3)
+    U6_prim = prepare_interaction(PrimitivePairInteraction(V6_prim; rmax = rcut3, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, Box(Periodic(L3); dim = 3))
     IU3_exact = -4.0 * π * C6 / (3.0 * rcut3^3)
     IW3_exact = 8.0 * π * C6 / rcut3^3
     @test interaction_tail_energy(U6_prim) ≈ IU3_exact / L3^3 rtol = 1.0e-12
@@ -445,7 +445,7 @@ end
     #   I_U = -π C4 / r_cut^2,  I_W = +4π C4 / r_cut^2
     C4, rcut2, L2 = 1.8, 2.5, 12.0
     V4_prim = InversePowerTailPotential(C4, 4, 0.0)
-    U4_prim = prepare_interaction(PrimitivePairInteraction(V4_prim; rmax = rcut2, cutoff = CutoffMode.TailCorrected), 2, 0.1, 0.5, L2)
+    U4_prim = prepare_interaction(PrimitivePairInteraction(V4_prim; rmax = rcut2, cutoff = CutoffMode.TailCorrected), 2, 0.1, 0.5, Box(Periodic(L2); dim = 2))
     IU2_exact = -π * C4 / rcut2^2
     IW2_exact = 4.0 * π * C4 / rcut2^2
     @test interaction_tail_energy(U4_prim) ≈ IU2_exact / L2^2 rtol = 1.0e-12
@@ -454,7 +454,7 @@ end
     # PairPotentialInteraction with CutoffMode.TailCorrected matches PrimitivePairInteraction tail identically
     U6_prop = prepare_interaction(
         PairPotentialInteraction(V6; rmax = rcut3, ngrid = 12, nangle = 6, nsquare = 3, cutoff = CutoffMode.TailCorrected),
-        3, 0.1, 0.5, L3,
+        3, 0.1, 0.5, Box(Periodic(L3); dim = 3),
     )
     @test interaction_tail_energy(U6_prop) ≈ IU3_exact / L3^3 rtol = 1.0e-12
     @test interaction_tail_virial(U6_prop) ≈ IW3_exact / L3^3 rtol = 1.0e-12
@@ -462,29 +462,29 @@ end
     # Anisotropic 2D & 3D tail integrals: angular cos(2φ) integrates to 0; cos^2(θ) averages to 1/3
     Ua2 = prepare_interaction(
         AnisotropicPairInteraction(AnisoInversePower2D(1.5, 0.9); rmax = 2.0, ngrid = 10, cutoff = CutoffMode.TailCorrected),
-        2, 0.1, 0.5, 10.0,
+        2, 0.1, 0.5, Box(Periodic(10.0); dim = 2),
     )
     @test interaction_tail_energy(Ua2) ≈ (-π * 1.5 / 2.0^2) / 10.0^2 rtol = 1.0e-10
     @test interaction_tail_virial(Ua2) ≈ (4.0 * π * 1.5 / 2.0^2) / 10.0^2 rtol = 1.0e-10
 
     Ua3 = prepare_interaction(
         AnisotropicPairInteraction(AnisoInversePower3D(1.2, 0.9, 0.0, 0.0, 1.0); rmax = 2.0, ngrid = 10, nangle = 6, cutoff = CutoffMode.TailCorrected),
-        3, 0.1, 0.5, 10.0,
+        3, 0.1, 0.5, Box(Periodic(10.0); dim = 3),
     )
     c_avg3 = 1.2 + 0.9 / 3.0
     @test interaction_tail_energy(Ua3) ≈ (-4.0 * π * c_avg3 / (3.0 * 2.0^3)) / 10.0^3 rtol = 1.0e-10
     @test interaction_tail_virial(Ua3) ≈ (8.0 * π * c_avg3 / 2.0^3) / 10.0^3 rtol = 1.0e-10
 
-    # Refusal on Open / infinite-volume cells (L = Inf or L omitted)
+    # Refusal on Open / infinite-volume cells or without a cell
     @test_throws ArgumentError prepare_interaction(PrimitivePairInteraction(V6_prim; rmax = 2.0, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5)
-    @test_throws ArgumentError prepare_interaction(PrimitivePairInteraction(V6_prim; rmax = 2.0, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, Inf)
-    @test_throws ArgumentError prepare_interaction(PairPotentialInteraction(V6; rmax = 2.0, ngrid = 10, nangle = 6, nsquare = 2, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, Inf)
-    @test_throws ArgumentError prepare_interaction(AnisotropicPairInteraction(AnisoInversePower2D(1.0, 0.2); rmax = 2.0, ngrid = 10, cutoff = CutoffMode.TailCorrected), 2, 0.1, 0.5, Inf)
+    @test_throws ArgumentError prepare_interaction(PrimitivePairInteraction(V6_prim; rmax = 2.0, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, Box(Open(); dim = 3))
+    @test_throws ArgumentError prepare_interaction(PairPotentialInteraction(V6; rmax = 2.0, ngrid = 10, nangle = 6, nsquare = 2, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, Box(Open(); dim = 3))
+    @test_throws ArgumentError prepare_interaction(AnisotropicPairInteraction(AnisoInversePower2D(1.0, 0.2); rmax = 2.0, ngrid = 10, cutoff = CutoffMode.TailCorrected), 2, 0.1, 0.5, Box(Open(); dim = 2))
     @test_throws ArgumentError System(NoPotential(), PrimitivePairInteraction(V6_prim; rmax = 2.0, cutoff = CutoffMode.TailCorrected); N = 2, M = 4, β = 1.0, cell = Box(Open(); dim = 3), seed = 1)
 
     # Divergent tail integral refused with ArgumentError
-    @test_throws ArgumentError prepare_interaction(PrimitivePairInteraction(DivergentTailPotential(); rmax = 2.0, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, 10.0)
-    @test_throws ArgumentError prepare_interaction(PrimitivePairInteraction(DivergentTailPotential(); rmax = 2.0, cutoff = CutoffMode.TailCorrected), 2, 0.1, 0.5, 10.0)
+    @test_throws ArgumentError prepare_interaction(PrimitivePairInteraction(DivergentTailPotential(); rmax = 2.0, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, Box(Periodic(10.0); dim = 3))
+    @test_throws ArgumentError prepare_interaction(PrimitivePairInteraction(DivergentTailPotential(); rmax = 2.0, cutoff = CutoffMode.TailCorrected), 2, 0.1, 0.5, Box(Periodic(10.0); dim = 2))
 end
 
 @testset "Analytical tail correction: AzizPotential r_cut convergence and log_weight FDs (1e-11)" begin
@@ -554,7 +554,7 @@ end
         return log_weight(st)
     end
     P_hard_bare = (N * M * 3 + (logw_hard_at_scale(h_s) - logw_hard_at_scale(-h_s)) / (2.0 * h_s)) / (β * 3 * V_box)
-    U_prep = prepare_interaction(U_spec, 3, β / M, λ, L)
+    U_prep = prepare_interaction(U_spec, 3, β / M, λ, Box(Periodic(L); dim = 3))
     @test (E_sample - estimate(E_hard).mean) ≈ 0.5 * N * (N - 1) * interaction_tail_energy(U_prep) atol = 1.0e-13
     @test (P_sample - P_hard_bare) ≈ -(0.5 * N * (N - 1) / (3.0 * V_box)) * interaction_tail_virial(U_prep) atol = 1.0e-9
 
@@ -583,9 +583,9 @@ end
     end
     ref_full = integral_aziz(200.0)
     err_trunc_35 = abs(integral_aziz(3.5) - ref_full)
-    U_tc_35 = prepare_interaction(PrimitivePairInteraction(V_az; rmax = 3.5, cutoff = CutoffMode.TailCorrected), 3, 0.1, λ, 20.0)
+    U_tc_35 = prepare_interaction(PrimitivePairInteraction(V_az; rmax = 3.5, cutoff = CutoffMode.TailCorrected), 3, 0.1, λ, Box(Periodic(20.0); dim = 3))
     err_tail_35 = abs(integral_aziz(3.5) + interaction_tail_energy(U_tc_35) * 20.0^3 - ref_full)
-    U_tc_50 = prepare_interaction(PrimitivePairInteraction(V_az; rmax = 5.0, cutoff = CutoffMode.TailCorrected), 3, 0.1, λ, 20.0)
+    U_tc_50 = prepare_interaction(PrimitivePairInteraction(V_az; rmax = 5.0, cutoff = CutoffMode.TailCorrected), 3, 0.1, λ, Box(Periodic(20.0); dim = 3))
     err_trunc_50 = abs(integral_aziz(5.0) - ref_full)
     err_tail_50 = abs(integral_aziz(5.0) + interaction_tail_energy(U_tc_50) * 20.0^3 - ref_full)
     @test err_tail_35 < 0.05 * err_trunc_35
@@ -636,7 +636,7 @@ end
     U_spec_multi = PairPotentialInteraction(
         AzizPotential(); rmax = 3.5, ngrid = 16, nangle = 8, nsquare = 4, cutoff = CutoffMode.ShiftedForce, tau_factors = factors,
     )
-    U_multi = prepare_interaction(U_spec_multi, 3, τ_base, λ, L)
+    U_multi = prepare_interaction(U_spec_multi, 3, τ_base, λ, Box(Periodic(L); dim = 3))
     @test U_multi isa PairPotentialPropagator
     ts = propagator_taus(U_multi)
     @test length(ts) == 5
@@ -648,20 +648,20 @@ end
         # Compare against independently prepared single-τ propagator with the same starting τ_hi
         U_ref = prepare_interaction(
             PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 16, nangle = 8, nsquare = 4 + k, cutoff = CutoffMode.ShiftedForce),
-            3, τl, λ, L,
+            3, τl, λ, Box(Periodic(L); dim = 3),
         )
         for (rr, rrp, dd) in ((2.6^2, 2.8^2, 0.05), (3.0^2, 3.1^2, 0.02))
             @test pair_action_at_tau(U_multi, rr, rrp, dd, τl, λ) ≈ pair_action(U_ref, rr, rrp, dd, τl, λ) atol = 1.0e-10 rtol = 1.0e-10
             @test pair_action_derivative_at_tau(U_multi, rr, rrp, dd, τl, λ) ≈ pair_action_derivative(U_ref, rr, rrp, dd, τl, λ) atol = 1.0e-10 rtol = 1.0e-10
         end
         # Switching active level via prepare_interaction shares table arrays without re-squaring
-        U_sw = prepare_interaction(U_multi, 3, τl, λ, L)
+        U_sw = prepare_interaction(U_multi, 3, τl, λ, Box(Periodic(L); dim = 3))
         @test propagator_taus(U_sw) === propagator_taus(U_multi)
         @test pair_action(U_sw, 2.8^2, 2.9^2, 0.04, τl, λ) ≈ pair_action_at_tau(U_multi, 2.8^2, 2.9^2, 0.04, τl, λ) atol = 1.0e-13
         @test pair_action_derivative(U_sw, 2.8^2, 2.9^2, 0.04, τl, λ) ≈ pair_action_derivative_at_tau(U_multi, 2.8^2, 2.9^2, 0.04, τl, λ) atol = 1.0e-13
     end
     @test_throws ArgumentError tau_level(U_multi, 1.5 * τ_base)
-    @test_throws ArgumentError prepare_interaction(U_multi, 3, 1.5 * τ_base, λ, L)
+    @test_throws ArgumentError prepare_interaction(U_multi, 3, 1.5 * τ_base, λ, Box(Periodic(L); dim = 3))
 
     # B. AnisotropicPairPropagator (2D & 3D) with τ, 2τ, and Chin substeps (2/3, 1, 4/3, 2)
     aniso_factors = (2 / 3, 1.0, 4 / 3, 2.0)
@@ -671,11 +671,11 @@ end
             (2, AnisoGaussianPair(1.5, 0.8, 1.6, 0.0), (; rmax = 2.5, ngrid = 12)),
             (3, AnisoGaussianPair(1.5, 1.0, 1.0, 2.0), (; rmax = 2.5, ngrid = 10, nangle = 6)),
         )
-        U_am = prepare_interaction(AnisotropicPairInteraction(V; kw..., cutoff = CutoffMode.ShiftedForce, tau_factors = aniso_factors), dim, τ_a, λ_a, 10.0)
+        U_am = prepare_interaction(AnisotropicPairInteraction(V; kw..., cutoff = CutoffMode.ShiftedForce, tau_factors = aniso_factors), dim, τ_a, λ_a, Box(Periodic(10.0); dim))
         @test length(propagator_taus(U_am)) == 4
         for f in aniso_factors
             τl = f * τ_a
-            U_aref = prepare_interaction(AnisotropicPairInteraction(V; kw..., cutoff = CutoffMode.ShiftedForce), dim, τl, λ_a, 10.0)
+            U_aref = prepare_interaction(AnisotropicPairInteraction(V; kw..., cutoff = CutoffMode.ShiftedForce), dim, τl, λ_a, Box(Periodic(10.0); dim))
             rx, ry, rz = 0.4, -0.5, dim == 3 ? 0.6 : 0.0
             rxp, ryp, rzp = 0.55, -0.3, dim == 3 ? 0.45 : 0.0
             # Multi-τ sizes the outer DVR padding box for τ_max = 2 τ_a (strictly larger than single-τ
@@ -685,7 +685,7 @@ end
                 pair_action_vec(U_aref, rx, ry, rz, rxp, ryp, rzp, τl, λ_a) atol = tol rtol = tol
             @test pair_action_derivative_at_tau(U_am, rx, ry, rz, rxp, ryp, rzp, τl, λ_a) ≈
                 pair_action_derivative_vec(U_aref, rx, ry, rz, rxp, ryp, rzp, τl, λ_a) atol = tol rtol = tol
-            U_asw = prepare_interaction(U_am, dim, τl, λ_a, 10.0)
+            U_asw = prepare_interaction(U_am, dim, τl, λ_a, Box(Periodic(10.0); dim))
             @test propagator_taus(U_asw) === propagator_taus(U_am)
             @test pair_action_vec(U_asw, rx, ry, rz, rxp, ryp, rzp, τl, λ_a) ≈
                 pair_action_at_tau(U_am, rx, ry, rz, rxp, ryp, rzp, τl, λ_a) atol = 1.0e-13
@@ -720,11 +720,11 @@ end
     # 3D pure hard sphere (g = 0): exact agreement with isotropic HardCorePotential propagator!
     U_hs_aniso = prepare_interaction(
         AnisotropicPairInteraction(AnisoHardCorePotential(a, 0.0, 0.0); rmax, ngrid = 18, nangle = 6, cutoff = CutoffMode.Hard),
-        3, τ, λ, L,
+        3, τ, λ, Box(Periodic(L); dim = 3),
     )
     U_hs_iso = prepare_interaction(
         PairPotentialInteraction(HardCorePotential(a); rmax, ngrid = 24, nangle = 8, cutoff = CutoffMode.Hard),
-        3, τ, λ, L,
+        3, τ, λ, Box(Periodic(L); dim = 3),
     )
     for (r1, r2) in (
             ((0.7, 0.0, 0.0), (0.7, 0.0, 0.0)),
@@ -750,7 +750,7 @@ end
     for (dim, cutoff) in ((2, CutoffMode.Hard), (2, CutoffMode.ShiftedForce), (3, CutoffMode.Hard), (3, CutoffMode.ShiftedForce))
         U_hc = prepare_interaction(
             AnisotropicPairInteraction(V_hc; rmax, ngrid = 16, nangle = 6, cutoff),
-            dim, τ, λ, L,
+            dim, τ, λ, Box(Periodic(L); dim),
         )
         @test core_radius(U_hc) == a
         # Hard-core exclusion and outer cutoff
@@ -856,7 +856,7 @@ end
         AzizPotential(); rmax = 3.2, ngrid = 12, nangle = 6, nsquare = 2,
         cutoff = CutoffMode.TailCorrected, tau_factors = (1.0, 1.5, 2.0),
     )
-    U_iso_prep = prepare_interaction(U_iso_mt, 3, 0.3 / 6, 6.0596, 12.0)
+    U_iso_prep = prepare_interaction(U_iso_mt, 3, 0.3 / 6, 6.0596, Box(Periodic(12.0); dim = 3))
     s_iso = System(NoPotential(), U_iso_prep; N = 3, M = 6, β = 0.3, cell = Box(Periodic(12.0); dim = 3), λ = 6.0596, seed = 71)
     thermalise!(s_iso, canonical_moves(s_iso); steps = 200)
     lw0 = log_weight(s_iso)
@@ -893,7 +893,7 @@ end
         AnisoGaussianPair(1.5, 0.8, 1.6, 0.0); rmax = 2.5, ngrid = 11,
         cutoff = CutoffMode.ShiftedForce, tau_factors = (1.0, 1.5, 2.0),
     )
-    U_aniso_prep = prepare_interaction(U_aniso_mt, 2, 0.6 / 6, 0.5, 10.0)
+    U_aniso_prep = prepare_interaction(U_aniso_mt, 2, 0.6 / 6, 0.5, Box(Periodic(10.0); dim = 2))
     s_aniso = System(NoPotential(), U_aniso_prep; N = 3, M = 6, β = 0.6, cell = Box(Periodic(10.0); dim = 2), seed = 72)
     thermalise!(s_aniso, canonical_moves(s_aniso); steps = 200)
     lw0_a = log_weight(s_aniso)
@@ -956,7 +956,7 @@ end
         # Verify exact ∂_α VirialEnergy and ∂_α CentroidVirialEnergy (including ∂_α H pair-Hessian
         # term on the isotropic primitive term) against central finite differences in scale α.
         eps_α = 1.0e-6
-        U_prep = prepare_interaction(U_mix, 2, timestep(s), 0.5, 16.0)
+        U_prep = prepare_interaction(U_mix, 2, timestep(s), 0.5, Box(Periodic(16.0); dim = 2))
         x_cfg = copy(positions(s))
         perm_cfg = copy(permutation(s))
         for obs_ctor in (VirialEnergy, CentroidVirialEnergy)
@@ -988,7 +988,7 @@ PathIntegralMonteCarlo.pair_potential(::WeakDivergentTailPotential, r::Float64) 
     τ_g, λ_g = 0.05, 0.5
     U_3d_iso = prepare_interaction(
         AnisotropicPairInteraction(AnisoGaussianPair(1.0, 1.0, 1.0, 1.0); rmax = 3.0, ngrid = 18, nangle = 10, cutoff = CutoffMode.Hard),
-        3, τ_g, λ_g, 10.0,
+        3, τ_g, λ_g, Box(Periodic(10.0); dim = 3),
     )
     # Extract u2_par(r, w) via small z-displacement around midpoint (r sin θ, 0, r cos θ) across w = 0.5.
     r0 = 1.0
@@ -1041,29 +1041,29 @@ PathIntegralMonteCarlo.pair_potential(::WeakDivergentTailPotential, r::Float64) 
     # 4. PrimitivePairInteraction with CutoffMode.TailCorrected validates 2 * rmax < L
     @test_throws ArgumentError prepare_interaction(
         PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.TailCorrected),
-        3, 0.1, 6.0596, 6.0,
+        3, 0.1, 6.0596, Box(Periodic(6.0); dim = 3),
     )
     @test_throws ArgumentError prepare_interaction(
         PrimitivePairInteraction(AzizPotential(); rmax = 3.0, cutoff = CutoffMode.TailCorrected),
-        3, 0.1, 6.0596, 5.5,
+        3, 0.1, 6.0596, Box(Periodic(5.5); dim = 3),
     )
 
     # 5. switch_tau_level idempotency: τ1 -> τ2 -> τ1 preserves parameter_hash
     U_iso_1 = prepare_interaction(
         PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, tau_factors = (1.0, 2.0)),
-        3, 0.1, 6.0596, 12.0,
+        3, 0.1, 6.0596, Box(Periodic(12.0); dim = 3),
     )
-    U_iso_2 = prepare_interaction(U_iso_1, 3, 0.2, 6.0596, 12.0)
-    U_iso_rt = prepare_interaction(U_iso_2, 3, 0.1, 6.0596, 12.0)
+    U_iso_2 = prepare_interaction(U_iso_1, 3, 0.2, 6.0596, Box(Periodic(12.0); dim = 3))
+    U_iso_rt = prepare_interaction(U_iso_2, 3, 0.1, 6.0596, Box(Periodic(12.0); dim = 3))
     @test parameter_hash(U_iso_1, UInt64(0)) == parameter_hash(U_iso_rt, UInt64(0))
     @test parameter_hash(U_iso_1, UInt64(0)) != parameter_hash(U_iso_2, UInt64(0))
 
     U_an_1 = prepare_interaction(
         AnisotropicPairInteraction(AnisoGaussianPair(1.0, 0.8, 1.4, 0.0); rmax = 2.0, ngrid = 9, tau_factors = (1.0, 2.0)),
-        2, 0.1, 0.5, 10.0,
+        2, 0.1, 0.5, Box(Periodic(10.0); dim = 2),
     )
-    U_an_2 = prepare_interaction(U_an_1, 2, 0.2, 0.5, 10.0)
-    U_an_rt = prepare_interaction(U_an_2, 2, 0.1, 0.5, 10.0)
+    U_an_2 = prepare_interaction(U_an_1, 2, 0.2, 0.5, Box(Periodic(10.0); dim = 2))
+    U_an_rt = prepare_interaction(U_an_2, 2, 0.1, 0.5, Box(Periodic(10.0); dim = 2))
     @test parameter_hash(U_an_1, UInt64(0)) == parameter_hash(U_an_rt, UInt64(0))
     @test parameter_hash(U_an_1, UInt64(0)) != parameter_hash(U_an_2, UInt64(0))
 
@@ -1094,7 +1094,7 @@ PathIntegralMonteCarlo.pair_potential(::WeakDivergentTailPotential, r::Float64) 
     # 7. Weakly coupled divergent tail -1e-4 / r^3 refused by CutoffMode.TailCorrected
     @test_throws ArgumentError prepare_interaction(
         PrimitivePairInteraction(WeakDivergentTailPotential(); rmax = 2.0, cutoff = CutoffMode.TailCorrected),
-        3, 0.1, 0.5, 10.0,
+        3, 0.1, 0.5, Box(Periodic(10.0); dim = 3),
     )
 
     # 8. TabulatedPairPotential with nonzero outer endpoint satisfies exact divergence theorem
@@ -1104,7 +1104,7 @@ PathIntegralMonteCarlo.pair_potential(::WeakDivergentTailPotential, r::Float64) 
     rmax_t, L_t = 1.5, 10.0
     U_tab_tc = prepare_interaction(
         PrimitivePairInteraction(V_tab_nz; rmax = rmax_t, cutoff = CutoffMode.TailCorrected),
-        3, 0.1, 0.5, L_t,
+        3, 0.1, 0.5, Box(Periodic(L_t); dim = 3),
     )
     I_U_t = interaction_tail_energy(U_tab_tc) * L_t^3
     I_W_t = interaction_tail_virial(U_tab_tc) * L_t^3
@@ -1135,7 +1135,7 @@ end
     )
     hard, tailed = open_system(CutoffMode.Hard), open_system(CutoffMode.TailCorrected)
     @test positions(hard) == positions(tailed)
-    U = prepare_interaction(PrimitivePairInteraction(V; rmax = 2.5, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, 6.0)
+    U = prepare_interaction(PrimitivePairInteraction(V; rmax = 2.5, cutoff = CutoffMode.TailCorrected), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
     E_tail = 6 * interaction_tail_energy(U)   # six pairs
     @test local_energy(tailed, 1) - local_energy(hard, 1) ≈ E_tail rtol = 1.0e-9
     # six links span β = 0.6

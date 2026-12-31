@@ -78,8 +78,8 @@ function three_bosons_ring_M3_reference(U, L::Float64, λ::Float64, β::Float64;
     M = 3
     τ = β / M
     ϵ = 1.0e-4 * τ
-    U_lo = PathIntegralMonteCarlo.prepare_interaction(U, 1, τ - ϵ, λ, L)
-    U_hi = PathIntegralMonteCarlo.prepare_interaction(U, 1, τ + ϵ, λ, L)
+    U_lo = PathIntegralMonteCarlo.prepare_interaction(U, 1, τ - ϵ, λ, Box(Periodic(L); dim = 1))
+    U_hi = PathIntegralMonteCarlo.prepare_interaction(U, 1, τ + ϵ, λ, Box(Periodic(L); dim = 1))
     function at(m)
         lo = three_bosons_ring_M3_grid(U_lo, L, λ, τ - ϵ, m)
         hi = three_bosons_ring_M3_grid(U_hi, L, λ, τ + ϵ, m)

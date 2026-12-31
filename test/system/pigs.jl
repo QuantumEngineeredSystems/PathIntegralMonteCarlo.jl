@@ -711,9 +711,9 @@ end
     @test_throws ArgumentError MixedEnergy(s_contact)
     @test_throws ArgumentError PotentialEnergy(s_contact)
     @test_throws ArgumentError local_energy(s_contact, 1)
-    @test_throws ArgumentError local_energy(ConstantTrial(), HarmonicTrap(1.0), prepare_interaction(U_contact, 2, 0.25, 0.5, 16.0), zeros(2, 2), cell2, 0.5)
+    @test_throws ArgumentError local_energy(ConstantTrial(), HarmonicTrap(1.0), prepare_interaction(U_contact, 2, 0.25, 0.5, Box(Periodic(16.0); dim = 2)), zeros(2, 2), cell2, 0.5)
     @test_throws ArgumentError local_energy(ConstantTrial(), NoPotential(), HardRodInteraction(0.0), zeros(1, 2), Box(Periodic(6.0); dim = 1), 0.5)
-    U_dip_core = prepare_interaction(EwaldDipolarInteraction(0.5; rcore = 0.2, tol = 1.0e-4), 3, 0.1, 0.5, 6.0)
+    U_dip_core = prepare_interaction(EwaldDipolarInteraction(0.5; rcore = 0.2, tol = 1.0e-4), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
     @test_throws ArgumentError local_energy(ConstantTrial(), NoPotential(), U_dip_core, zeros(3, 2), Box(Periodic(6.0); dim = 3), 0.5)
     # ThermodynamicEnergy still works on exact pair propagator with OpenTime!
     @test ThermodynamicEnergy(s_contact) isa ThermodynamicEnergy
@@ -752,7 +752,7 @@ end
     end
 
     # Standalone local_energy refuses anisotropic interaction with dim != 3 and bad λ/shape
-    U_ewald = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 0.1, 0.5, 6.0)
+    U_ewald = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-4), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
     @test_throws ArgumentError local_energy(ConstantTrial(), NoPotential(), U_ewald, zeros(2, 2), Box(Periodic(6.0); dim = 2), 0.5)
     @test_throws ArgumentError local_energy(ConstantTrial(), NoPotential(), NoInteraction(), zeros(2, 2), cell2, 0.0)
     @test_throws ArgumentError local_energy(ConstantTrial(), NoPotential(), NoInteraction(), zeros(3, 2), cell2, 0.5)

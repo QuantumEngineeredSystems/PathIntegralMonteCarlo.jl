@@ -164,12 +164,7 @@ end
     # Open-axis torus_log_propagator reduces to the single-image Gaussian weight
     b_open = Box(Open(); dim = 2)
     @test torus_log_propagator([1.5, -2.0], [0.5, 1.0], b_open, 0.5, 0.5) ≈ -(1.0^2 + 3.0^2) / (4 * 0.5 * 0.5)
-
-    # Scalar-L overloads handle arbitrary dimensions and report DimensionMismatch on axis mismatch
-    x4 = [0.0 1.0 2.0; 0.0 0.5 -0.5; 1.0 1.0 1.0; -1.0 0.0 1.0]
-    @test isfinite(sum_pair_squared_distances!(zeros(3), x4, 3, 10.0, 4))
-    @test isfinite(torus_log_propagator([0.1, 0.2, 0.3, 0.4], [0.0, 0.0, 0.0, 0.0], 10.0, 0.5, 0.5))
-    @test_throws DimensionMismatch torus_log_propagator(zeros(4), zeros(5), 10.0, 0.5, 0.5)
+    @test_throws DimensionMismatch torus_log_propagator(zeros(2), zeros(3), b_open, 0.5, 0.5)
 end
 
 @testset "System cell accessor, open-axis confinement, and system_facts parity" begin

@@ -892,21 +892,18 @@ has_hessian(::AbstractInteraction) = false
 """
     prepare_interaction(U::AbstractInteraction, dim, τ, λ) -> AbstractInteraction
     prepare_interaction(U::AbstractInteraction, dim, τ, λ, cell::Box) -> AbstractInteraction
-    prepare_interaction(U::AbstractInteraction, dim, τ, λ, L) -> AbstractInteraction
 
 The prepared interaction a [`System`](@ref) of dimension `dim`, time step `τ`, kinetic scale
-`λ` and simulation cell `cell` (or cubic box side `L`) evaluates for `U`, or an `ArgumentError`
+`λ` and simulation cell `cell` evaluates for `U`, or an `ArgumentError`
 if `U` cannot describe that system. Called once by the `System` constructor, which stores the
 result and reads every other method of the interaction interface on it. The default returns `U`,
-and the five-argument forms fall back to the four-argument one for cell-independent interactions.
+and the form with a cell falls back to the one without for cell-independent interactions.
 A specification returns a value of another type, which implements the interface; a prepared value
 returns itself for the system it was prepared for, so preparing is idempotent. Preparing once and
 passing the result to several systems shares one immutable setup product between chains.
 """
 prepare_interaction(U::AbstractInteraction, ::Int, ::Float64, ::Float64) = U
 prepare_interaction(U::AbstractInteraction, dim::Int, τ::Float64, λ::Float64, ::Box) =
-    prepare_interaction(U, dim, τ, λ)
-prepare_interaction(U::AbstractInteraction, dim::Int, τ::Float64, λ::Float64, ::Float64) =
     prepare_interaction(U, dim, τ, λ)
 
 # The closest approach of the relative coordinate of a pair, inside which every link has zero
@@ -2338,11 +2335,6 @@ end
 
 function prepare_interaction(S::ScaledInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
     Up = prepare_interaction(S.interaction, dim, τ, λ, cell)
-    return Up === S.interaction ? S : ScaledInteraction(Up, S.scale)
-end
-
-function prepare_interaction(S::ScaledInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
-    Up = prepare_interaction(S.interaction, dim, τ, λ, L)
     return Up === S.interaction ? S : ScaledInteraction(Up, S.scale)
 end
 

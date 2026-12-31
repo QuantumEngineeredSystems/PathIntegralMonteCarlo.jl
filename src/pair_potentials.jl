@@ -785,7 +785,7 @@ PrimitivePairInteraction(V::P; rmax::Real, cutoff::CutoffMode.T = CutoffMode.Har
 function prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64)
     if U.cutoff == CutoffMode.TailCorrected
         U.tail_volume > 0.0 && U.tail_dim == dim && return U
-        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, L)"))
+        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, cell)"))
     end
     return U
 end
@@ -808,8 +808,6 @@ function prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64,
     I_U, I_W = isotropic_tail_integrals(U.potential, U.rmax, dim)
     return PrimitivePairInteraction(U.potential, U.rmax, U.cutoff, U.v_rmax, U.dv_rmax, I_U / vol, I_W / vol, vol, dim)
 end
-prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64) =
-    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 has_bead_terms(::PrimitivePairInteraction) = true
 has_strength_parameter(::PrimitivePairInteraction) = true
@@ -1025,8 +1023,6 @@ function prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, 
     end
     return Up
 end
-prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, λ::Float64, L::Float64) =
-    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 # Smooth C² quintic taper over the outer 15% of [a, rmax] so that u and ∂u/∂τ vanish
 # continuously at r = rmax and r′ = rmax with zero boundary impulse for virial estimators.
@@ -1062,7 +1058,7 @@ end
 
 function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64)
     if U.cutoff == CutoffMode.TailCorrected
-        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, L)"))
+        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, cell)"))
     end
     return prepare_pair_propagator(U, dim, τ, λ, 0.0)
 end
@@ -1072,8 +1068,6 @@ function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64,
     check_tail_box(U.rmax, cell)
     return prepare_pair_propagator(U, dim, τ, λ, volume(cell))
 end
-prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64) =
-    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 function prepare_pair_propagator(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, tail_volume::Float64)
     1 <= dim <= 3 || throw(ArgumentError("PairPotentialInteraction needs dim = 1, 2 or 3, got $dim"))

@@ -1,19 +1,20 @@
 using BenchmarkTools: BenchmarkGroup, @benchmarkable
-using PathIntegralMonteCarlo: potential_and_gradient!, levy_bridge!, torus_log_propagator, potential, pair_action, pair_action_derivative, prepare_interaction
+using PathIntegralMonteCarlo: Box, Periodic, potential_and_gradient!, levy_bridge!, torus_log_propagator, potential, pair_action, pair_action_derivative, prepare_interaction
 using Random: Xoshiro
 
 # Kernels / <kernel> / <case>: the primitives every move is built from, 1000 calls per sample.
 function benchmark_kernels!(SUITE::BenchmarkGroup)
     rng = Xoshiro(1)
     bridge = zeros(2, 32)
-    SUITE["Kernels"]["levy_bridge!"]["points=32"] = @benchmarkable levy_bridge!($rng, $bridge, 16.0, 0.1, 0.5) evals = 1000 seconds = 1
+    SUITE["Kernels"]["levy_bridge!"]["points=32"] = @benchmarkable levy_bridge!($rng, $bridge, $(Box(Periodic(16.0); dim = 2)), 0.1, 0.5) evals = 1000 seconds = 1
     # one segment weight in two dimensions, at the spread cL² = L²/4λt of its images: many
     # images at 0.1, one image except near the cell boundary at 80; a link crosses the box at 0.1
     xs, ys = 2.0 .* (rand(rng, 2, 100) .- 0.5), 2.0 .* (rand(rng, 2, 100) .- 0.5)
+    torus = Box(Periodic(2.0); dim = 2)
     for spread in (0.1, 80.0)
         t = 2.0^2 / (4 * 0.5 * spread)
         SUITE["Kernels"]["torus_log_propagator"]["cL²=$spread, 100 pairs"] =
-            @benchmarkable sum(i -> torus_log_propagator(view($xs, :, i), view($ys, :, i), 2.0, 0.5, $t), 1:100) evals = 1000 seconds = 1
+            @benchmarkable sum(i -> torus_log_propagator(view($xs, :, i), view($ys, :, i), $torus, 0.5, $t), 1:100) evals = 1000 seconds = 1
     end
     # the ring lattice of the thesis, whose beams come in inversion pairs, and three beams,
     # which do not and take the full sum

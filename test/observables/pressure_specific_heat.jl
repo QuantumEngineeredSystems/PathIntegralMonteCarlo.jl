@@ -208,17 +208,17 @@ PathIntegralMonteCarlo.repulsion_order(V::RepulsivePowerPotential) = V.p
     hc = PairPotentialInteraction(HardCorePotential(0.3); rmax = 2.0, ngrid = 8, nangle = 4, nsquare = 2)
     # r⁻¹² strictly dominates -2D/r³: bounded on a slice without a force term
     sum_r12 = InteractionSum(dip, r12)
-    @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_r12, 3, 0.2, 0.5, 6.0))
+    @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_r12, 3, 0.2, 0.5, Box(Periodic(6.0); dim = 3)))
     @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Primitive(), seed = 1) isa System
     @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.0), seed = 1) isa System
     @test System(NoPotential(), sum_r12; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 1.0), seed = 1) isa System
     # A hard core excludes r → 0 completely and bounds coreless dipoles
     sum_hc = InteractionSum(dip, hc)
-    @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_hc, 3, 0.2, 0.5, 6.0))
+    @test !PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(sum_hc, 3, 0.2, 0.5, Box(Periodic(6.0); dim = 3)))
     @test System(NoPotential(), sum_hc; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Primitive(), seed = 1) isa System
     # r⁻³ (equal power), Coulomb r⁻¹ (weaker power), and ScaledInteraction(r12, 0) do not bound -2D/r³
     for bad in (InteractionSum(dip, r3), InteractionSum(dip, coulomb), InteractionSum(dip, ScaledInteraction(r12, 0.0)))
-        @test PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(bad, 3, 0.2, 0.5, 6.0))
+        @test PathIntegralMonteCarlo.has_unbounded_attraction(PathIntegralMonteCarlo.prepare_interaction(bad, 3, 0.2, 0.5, Box(Periodic(6.0); dim = 3)))
         @test_throws "has_unbounded_attraction" System(NoPotential(), bad; N = 2, M = 4, β = 0.8, cell = Box(Periodic(6.0); dim = 3), action = Primitive(), seed = 1)
     end
 end

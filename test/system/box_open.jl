@@ -713,8 +713,7 @@ end
     @test_throws ArgumentError Pressure(s_strip)
     @test_throws ArgumentError RegionDensityMatrix(s_strip_gc, m_strip_gc, Cells(4))
 
-    # Ewald interactions and CheckerboardEx still refuse open/mixed cells
+    # 3D periodic Ewald interactions require three periodic axes and refuse open/mixed cells
     @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldCoulombInteraction(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 3), seed = 1)
     @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldDipolarInteraction(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Periodic(6.0), Open()), seed = 1)
-    @test_throws ArgumentError thermalise!(Replicas(s_open, canonical_moves(s_open); count = 2); steps = 10, executor = CheckerboardEx())
 end

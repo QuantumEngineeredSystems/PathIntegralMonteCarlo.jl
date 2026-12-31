@@ -8,9 +8,9 @@ PathIntegralMonteCarlo.to_host(::CheckerboardEx{<:Backend}, cb::PathIntegralMont
 PathIntegralMonteCarlo.to_device(executor::CheckerboardEx{<:Backend}, ts::PathIntegralMonteCarlo.TemperingState) = adapt(executor.backend, ts)
 PathIntegralMonteCarlo.to_host(::CheckerboardEx{<:Backend}, ts::PathIntegralMonteCarlo.TemperingState) = adapt(Array, ts)
 
-@kernel function cb_draw_shifts_kernel!(shifts, stream::PathIntegralMonteCarlo.SweepStream, pass_tag::UInt32, L::Float64)
+@kernel function cb_draw_shifts_kernel!(shifts, stream::PathIntegralMonteCarlo.SweepStream, pass_tag::UInt32, cell::Box)
     c = @index(Global, Linear)
-    s1, s2, s3 = PathIntegralMonteCarlo.cb_shift_vec(stream, pass_tag, c, L)
+    s1, s2, s3 = PathIntegralMonteCarlo.cb_shift_vec(stream, pass_tag, c, cell)
     # bounds: shifts has size (3, R) and c ∈ 1:R
     @inbounds begin
         shifts[1, c] = s1
@@ -29,15 +29,13 @@ end
     s = PathIntegralMonteCarlo.chain(b, c)
     p <= PathIntegralMonteCarlo.nparticles(s) || return
     PathIntegralMonteCarlo.cb_worm_open(s, b) && !PathIntegralMonteCarlo.bead_present(s, p, j) && return
-    L = PathIntegralMonteCarlo.box_side(s.cell)
-    halfL = 0.5 * L
-    nc = cb.ncells
-    inv_cell = nc / L
+    axes = cb.axes
+    nc = axes.ncells
     # bounds: p ∈ 1:N ≤ cap, j ∈ 1:M, c ∈ 1:R on CheckerboardState and System.r
     @inbounds begin
-        cx = PathIntegralMonteCarlo.cb_cell_coord(s.r[1, j, p], cb.shifts[1, c], halfL, L, inv_cell, nc)
-        cy = D >= 2 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[2, j, p], cb.shifts[2, c], halfL, L, inv_cell, nc) : 0
-        cz = D == 3 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[3, j, p], cb.shifts[3, c], halfL, L, inv_cell, nc) : 0
+        cx = PathIntegralMonteCarlo.cb_cell_coord(s.r[1, j, p], cb.shifts[1, c], axes, 1)
+        cy = D >= 2 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[2, j, p], cb.shifts[2, c], axes, 2) : 0
+        cz = D == 3 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[3, j, p], cb.shifts[3, c], axes, 3) : 0
         cb.cell_of[p, j, c] = PathIntegralMonteCarlo.cb_linear_cell(cx, cy, cz, nc, Val(D)) % Int32
     end
 end
@@ -109,22 +107,23 @@ end
     @inbounds s.radius[p] = PathIntegralMonteCarlo.max_distance(view(s.r, :, :, p), view(s.r, :, jc, p), s.cell)
 end
 
-@kernel function cb_max_radius_kernel!(b, cb)
+@kernel function cb_max_radius_kernel!(b, cb, ::Val{D}) where {D}
     c = @index(Global, Linear)
     s = PathIntegralMonteCarlo.chain(b, c)
     N = PathIntegralMonteCarlo.nparticles(s)
     m = 0.0
     has_one_cycle = false
-    # bounds: p ∈ 1:N ≤ cap on s.radius and s.next, c ∈ 1:R on cb.max_radius and cb.wl_mode
+    # bounds: p ∈ 1:N ≤ cap on s.radius and s.next, c ∈ 1:R on cb.wl_axes and cb.wl_mode
     @inbounds begin
         for p in 1:N
             rp = s.radius[p]
             m = ifelse(rp > m, rp, m)
             s.next[p] == p && (has_one_cycle = true)
         end
-        cb.max_radius[c] = m
+        wl_axes = PathIntegralMonteCarlo.cb_wl_axes(cb.axes, cb.r_cut, m, Val(D))
+        cb.wl_axes[c] = wl_axes
         cb.wl_mode[c] = PathIntegralMonteCarlo.cb_chain_wl_mode(
-            PathIntegralMonteCarlo.find_wl_move(b.moves), s, cb, m, has_one_cycle,
+            PathIntegralMonteCarlo.find_wl_move(b.moves), s, cb, wl_axes, has_one_cycle,
             Val(PathIntegralMonteCarlo.has_worm_moves(b.moves)),
         )
     end
@@ -135,41 +134,38 @@ end
     tmp = idx - 1
     p = tmp % cap + 1
     c = tmp ÷ cap + 1
-    # bounds: c ∈ 1:R on cb.wl_mode and cb.max_radius
+    # bounds: c ∈ 1:R on cb.wl_mode and cb.wl_axes
     @inbounds begin
         cb.wl_mode[c] == 1 || return
-        max_rad = cb.max_radius[c]
+        wl_axes = cb.wl_axes[c]
     end
     s = PathIntegralMonteCarlo.chain(b, c)
     p <= PathIntegralMonteCarlo.nparticles(s) || return
-    L = PathIntegralMonteCarlo.box_side(s.cell)
-    nc_wl = PathIntegralMonteCarlo.cb_wl_ncells(L, cb.r_cut, max_rad, cb.ncells)
-    if nc_wl >= 4
-        halfL = 0.5 * L
-        inv_cell = nc_wl / L
+    nc_wl = wl_axes.ncells
+    if nc_wl[1] >= 4
         jc = PathIntegralMonteCarlo.centre_slice(s)
         # bounds: p ∈ 1:N ≤ cap, c ∈ 1:R, jc ∈ 1:M
         @inbounds begin
-            cx = PathIntegralMonteCarlo.cb_cell_coord(s.r[1, jc, p], cb.shifts[1, c], halfL, L, inv_cell, nc_wl)
-            cy = D >= 2 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[2, jc, p], cb.shifts[2, c], halfL, L, inv_cell, nc_wl) : 0
-            cz = D == 3 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[3, jc, p], cb.shifts[3, c], halfL, L, inv_cell, nc_wl) : 0
+            cx = PathIntegralMonteCarlo.cb_cell_coord(s.r[1, jc, p], cb.shifts[1, c], wl_axes, 1)
+            cy = D >= 2 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[2, jc, p], cb.shifts[2, c], wl_axes, 2) : 0
+            cz = D == 3 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[3, jc, p], cb.shifts[3, c], wl_axes, 3) : 0
             cb.wl_cell_of[p, c] = PathIntegralMonteCarlo.cb_linear_cell(cx, cy, cz, nc_wl, Val(D)) % Int32
         end
     end
 end
 
-@kernel function cb_link_wl_cells_kernel!(b, cb, L::Float64, ::Val{D}) where {D}
+@kernel function cb_link_wl_cells_kernel!(b, cb, ::Val{D}) where {D}
     c = @index(Global, Linear)
-    # bounds: c ∈ 1:R on cb.wl_mode and cb.max_radius
+    # bounds: c ∈ 1:R on cb.wl_mode and cb.wl_axes
     @inbounds begin
         cb.wl_mode[c] == 1 || return
-        max_rad = cb.max_radius[c]
+        wl_axes = cb.wl_axes[c]
     end
-    nc_wl = PathIntegralMonteCarlo.cb_wl_ncells(L, cb.r_cut, max_rad, cb.ncells)
-    if nc_wl >= 4
-        ntotal = nc_wl^D
+    nc_wl = wl_axes.ncells
+    if nc_wl[1] >= 4
+        ntotal = nc_wl[1] * nc_wl[2] * nc_wl[3]
         N = PathIntegralMonteCarlo.nparticles(PathIntegralMonteCarlo.chain(b, c))
-        # bounds: ntotal <= cb.ncells^D == size(wl_head, 1), p ∈ 1:N ≤ cap, c ∈ 1:R
+        # bounds: ntotal <= prod(cb.axes.ncells) == size(wl_head, 1), p ∈ 1:N ≤ cap, c ∈ 1:R
         @inbounds begin
             for i in 1:ntotal
                 cb.wl_head[i, c] = Int32(0)
@@ -192,17 +188,17 @@ end
     ncells_color = cb.ncells_color
     cell_in_col = tmp % ncells_color + 1
     c = tmp ÷ ncells_color + 1
-    # bounds: c ∈ 1:R on cb.wl_mode and cb.max_radius
+    # bounds: c ∈ 1:R on cb.wl_mode and cb.wl_axes
     @inbounds begin
         cb.wl_mode[c] == 1 || return
-        max_rad = cb.max_radius[c]
+        wl_axes = cb.wl_axes[c]
     end
     s = PathIntegralMonteCarlo.chain(b, c)
-    nc_wl = PathIntegralMonteCarlo.cb_wl_ncells(PathIntegralMonteCarlo.box_side(s.cell), cb.r_cut, max_rad, cb.ncells)
-    if nc_wl >= 4
-        ncells_wl_col = (nc_wl^D) ÷ cb.ncolors
+    nc_wl = wl_axes.ncells
+    if nc_wl[1] >= 4
+        ncells_wl_col = (nc_wl[1] * nc_wl[2] * nc_wl[3]) ÷ cb.ncolors
         if cell_in_col <= ncells_wl_col
-            wl_grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(nc_wl, cb)
+            wl_grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(wl_axes, cb)
             cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, nc_wl, Val(D))
             # bounds: shifts has size (3, R), step has length R, c ∈ 1:R
             @inbounds begin
@@ -236,7 +232,7 @@ end
     )
 end
 
-@kernel function cb_tune_step_kernel!(cb, ncells_active::Int, L::Float64, nc::Int, ::Val{W}) where {W}
+@kernel function cb_tune_step_kernel!(cb, ncells_active::Int, min_width::Float64, fallback_step_max::Float64, ::Val{W}) where {W}
     c = @index(Group, Linear)
     lane = @index(Local, Linear)
     smem = @localmem Int (W,)
@@ -254,7 +250,7 @@ end
     if lane == 1
         # bounds: c ∈ 1:R on cb.wl_mode, cb.wl_attempted, cb.wl_accepted, cb.step
         @inbounds begin
-            step_min, step_max = PathIntegralMonteCarlo.cb_wl_step_bounds(cb.wl_mode[c], L, nc)
+            step_min, step_max = PathIntegralMonteCarlo.cb_wl_step_bounds(cb.wl_mode[c], min_width, fallback_step_max)
             PathIntegralMonteCarlo.cb_close_window!(cb, c, att, acc, step_min, step_max)
         end
     end
@@ -438,7 +434,7 @@ end
 
 @kernel function cb_gr_tile_kernel!(
         b, cb, observable, ntotal::Int, M::Int, gr_tiles::Int,
-        k_span::Int, full_box::Bool, ::Val{D}, ::Val{W}, ::Val{B},
+        reach::NTuple{3, Int}, ::Val{D}, ::Val{W}, ::Val{B},
     ) where {D, W, B}
     gid = @index(Group, Linear)
     lane = @index(Local, Linear)
@@ -456,11 +452,9 @@ end
     nbins = PathIntegralMonteCarlo.npoints(o.profile)
     Δ = o.rmax / nbins
     rmax2 = nextfloat(o.rmax * o.rmax)
-    L = PathIntegralMonteCarlo.box_side(s.cell)
-    nc = cb.ncells
-    dx_lo, dx_hi = full_box ? (0, nc - 1) : (-k_span, k_span)
-    dy_lo, dy_hi = D >= 2 ? (dx_lo, dx_hi) : (0, 0)
-    dz_lo, dz_hi = D == 3 ? (dx_lo, dx_hi) : (0, 0)
+    box = s.cell
+    nc = cb.axes.ncells
+    per = cb.axes.periodic
     stride = gr_tiles * W
     start_cell = (tile - 1) * W + lane
 
@@ -478,20 +472,23 @@ end
                 p = Int(cb.head[cell_linear, j, c])
                 p == 0 && continue
                 cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, nc, Val(D))
+                xlo, xhi = PathIntegralMonteCarlo.axis_span(cell.cx, reach[1], nc[1], per[1])
+                ylo, yhi = D >= 2 ? PathIntegralMonteCarlo.axis_span(cell.cy, reach[2], nc[2], per[2]) : (0, 0)
+                zlo, zhi = D == 3 ? PathIntegralMonteCarlo.axis_span(cell.cz, reach[3], nc[3], per[3]) : (0, 0)
                 while p != 0
                     pj = PathIntegralMonteCarlo.cb_load_vec(s.r, j, p, Val(D))
-                    for dz in dz_lo:dz_hi
-                        nz = D == 3 ? (full_box ? dz : mod(cell.cz + dz, nc)) : 0
-                        for dy in dy_lo:dy_hi
-                            ny = D >= 2 ? (full_box ? dy : mod(cell.cy + dy, nc)) : 0
-                            for dx in dx_lo:dx_hi
-                                nx = full_box ? dx : mod(cell.cx + dx, nc)
+                    for uz in zlo:zhi
+                        nz = PathIntegralMonteCarlo.wrap_cell(uz, nc[3])
+                        for uy in ylo:yhi
+                            ny = PathIntegralMonteCarlo.wrap_cell(uy, nc[2])
+                            for ux in xlo:xhi
+                                nx = PathIntegralMonteCarlo.wrap_cell(ux, nc[1])
                                 nidx = PathIntegralMonteCarlo.cb_linear_cell(nx, ny, nz, nc, Val(D))
                                 q = Int(cb.head[nidx, j, c])
                                 while q != 0
                                     if q > p
                                         qj = PathIntegralMonteCarlo.cb_load_vec(s.r, j, q, Val(D))
-                                        rr = PathIntegralMonteCarlo.cb_reg_sqdist(pj, qj, L, Val(D))
+                                        rr = PathIntegralMonteCarlo.cb_reg_sqdist(pj, qj, box, Val(D))
                                         if rr <= rmax2
                                             i = PathIntegralMonteCarlo.clamped_floor(sqrt(rr) / Δ, 0, nbins) + 1
                                             if bin_lo <= i <= bin_hi
@@ -567,16 +564,17 @@ end
     o = PathIntegralMonteCarlo.chain_observable(observable, b.layout, c)
     active = PathIntegralMonteCarlo.observes(o, PathIntegralMonteCarlo.sector(s))
     N = active ? PathIntegralMonteCarlo.nparticles(s) : 0
-    invL = 1.0 / PathIntegralMonteCarlo.box_side(o.cell)
+    invL = o.cell.inverse
     # bounds: vectors is D × V, r is D × M × cap, N ≤ cap, rho is V × M
     @inbounds begin
         n1 = o.vectors[1, v]
         n2 = D >= 2 ? o.vectors[2, v] : 0
         n3 = D == 3 ? o.vectors[3, v] : 0
+        k = (n1 * invL[1], n2 * invL[2], n3 * invL[3])
         re_acc = 0.0
         im_acc = 0.0
         for p in lane:W:N
-            z = cispi(-2.0 * PathIntegralMonteCarlo.cb_itcf_phase(s.r, j, p, n1, n2, n3, Val(D)) * invL)
+            z = cispi(-2.0 * PathIntegralMonteCarlo.cb_itcf_phase(s.r, j, p, k, Val(D)))
             re_acc += real(z)
             im_acc += imag(z)
         end
@@ -706,9 +704,9 @@ function cb_launch_observable!(backend, b_state, cb, obs::PairCorrelation, ::Val
     M = b_state.setup.M
     ntotal = size(cb.head, 1)
     gr_tiles = cb.gr_tiles
-    k_span, full_box = PathIntegralMonteCarlo.cb_gr_span(obs.rmax, PathIntegralMonteCarlo.box_side(b_state.setup.cell), cb.ncells)
+    reach = PathIntegralMonteCarlo.cb_gr_reach(obs.rmax, cb.axes)
     cb_gr_tile_kernel!(backend, 64)(
-        b_state, cb, obs, ntotal, M, gr_tiles, k_span, full_box, Val(D), Val(64), Val(64);
+        b_state, cb, obs, ntotal, M, gr_tiles, reach, Val(D), Val(64), Val(64);
         ndrange = R * M * gr_tiles * 64,
     )
     cb_gr_reduce_kernel!(backend, 64)(b_state, cb, obs, M * gr_tiles, Val(D), Val(64); ndrange = R * 64)
@@ -782,9 +780,10 @@ function cb_sweep_step_backend!(
     backend = executor.backend
     R = PathIntegralMonteCarlo.nchains(b)
     M = b.setup.M
-    L = PathIntegralMonteCarlo.box_side(b.setup.cell)
+    box = b.setup.cell
     cap = size(cb.next, 1)
-    nc = cb.ncells
+    min_width = PathIntegralMonteCarlo.cb_min_width(cb.axes, D)
+    fb_max = cb.fallback_step_max
     ntotal = size(cb.head, 1)
     ncolors = cb.ncolors
     ncells_color = cb.ncells_color
@@ -812,7 +811,7 @@ function cb_sweep_step_backend!(
     worm! = cb_worm_kernel!(backend)
 
     stream = PathIntegralMonteCarlo.SweepStream(key, sw)
-    draw_shifts!(cb.shifts, stream, PathIntegralMonteCarlo.CB_SHIFT_BEAD_TAG, L; ndrange = R)
+    draw_shifts!(cb.shifts, stream, PathIntegralMonteCarlo.CB_SHIFT_BEAD_TAG, box; ndrange = R)
     cap > 0 && assign_slice!(b_state, cb, cap, M, Val(D); ndrange = R * M * cap)
     fill!(cb.head, Int32(0))
     link_slice!(b_state, cb, M; ndrange = R * M)
@@ -828,13 +827,13 @@ function cb_sweep_step_backend!(
     if executor.worldline_sweeps > 0
         tune_wl = tune && PathIntegralMonteCarlo.cb_wl_tunable(PathIntegralMonteCarlo.find_wl_move(b.moves))
         cap > 0 && refresh_radii!(b_state, cap; ndrange = R * cap)
-        max_rad!(b_state, cb; ndrange = R)
+        max_rad!(b_state, cb, Val(D); ndrange = R)
         any_par, any_fb = cb_wl_mode_flags(backend, cb.wl_mode)
         if any_par
             for wpass in 1:executor.worldline_sweeps
-                draw_shifts!(cb.shifts, stream, (wpass % UInt32) | PathIntegralMonteCarlo.CB_SHIFT_WL_MASK, L; ndrange = R)
+                draw_shifts!(cb.shifts, stream, (wpass % UInt32) | PathIntegralMonteCarlo.CB_SHIFT_WL_MASK, box; ndrange = R)
                 cap > 0 && assign_wl!(b_state, cb, cap, Val(D); ndrange = R * cap)
-                link_wl!(b_state, cb, L, Val(D); ndrange = R)
+                link_wl!(b_state, cb, Val(D); ndrange = R)
                 for ci in 0:(ncolors - 1)
                     col = rev ? (ncolors - 1 - ci) : ci
                     wl_color!(
@@ -849,13 +848,13 @@ function cb_sweep_step_backend!(
             wl_fallback!(b_state, cb, executor.worldline_sweeps, tune_wl; ndrange = R)
         end
         if tune_wl
-            tune_step!(cb, ncells_color, L, nc, Val(64); ndrange = R * 64)
+            tune_step!(cb, ncells_color, min_width, fb_max, Val(64); ndrange = R * 64)
         end
     end
     if executor.permute_sweeps > 0
         pm = cb.permute_m
         for ppass in 1:executor.permute_sweeps
-            draw_shifts!(cb.shifts, stream, (ppass % UInt32) | PathIntegralMonteCarlo.CB_SHIFT_PERM_MASK, L; ndrange = R)
+            draw_shifts!(cb.shifts, stream, (ppass % UInt32) | PathIntegralMonteCarlo.CB_SHIFT_PERM_MASK, box; ndrange = R)
             cap > 0 && assign_slice!(b_state, cb, cap, M, Val(D); ndrange = R * M * cap)
             fill!(cb.head, Int32(0))
             link_slice!(b_state, cb, M; ndrange = R * M)

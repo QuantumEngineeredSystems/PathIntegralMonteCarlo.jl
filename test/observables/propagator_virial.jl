@@ -61,7 +61,7 @@ end
 
     # 1D LiebLinigerInteraction: links on one side of contact, links across it, and a strong and a weak delta
     for g in (0.3, 4.0, 60.0)
-        U_l = prepare_interaction(LiebLinigerInteraction(g), 1, 0.05, 0.5, 8.0)
+        U_l = prepare_interaction(LiebLinigerInteraction(g), 1, 0.05, 0.5, Box(Periodic(8.0); dim = 1))
         @test has_virial(U_l) && has_pair_action_virial(U_l) && has_pair_action_gradients(U_l)
         check_fd_gradients(U_l, [0.43], [0.31], 0.05, 0.5)
         check_fd_gradients(U_l, [-0.2], [-0.45], 0.05, 0.5)

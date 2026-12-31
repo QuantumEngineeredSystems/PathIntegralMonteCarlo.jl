@@ -82,7 +82,7 @@ end
     values = zeros(samples)
     for i in eachindex(values)
         bridge[1, 1], bridge[1, 3] = 0.0, Δ
-        PathIntegralMonteCarlo.levy_bridge!(rng, bridge, L, τ, λ)
+        PathIntegralMonteCarlo.levy_bridge!(rng, bridge, Box(Periodic(L); dim = 1), τ, λ)
         values[i] = cos(k * bridge[1, 2])
     end
     error = sqrt((exact_second - exact_mean^2) / samples)

@@ -123,7 +123,7 @@ pooled(e) = (sum(x -> x.mean, e) / length(e), sqrt(sum(x -> x.error^2, e)) / len
     Mr, βr, Lr = 8, 1.0, 6.0
     spec = PairPotentialInteraction(CompactBump(6.0, 0.5); rmax = 1.5, ngrid = 60)
     prepared = Dict{Float64, Any}()
-    prepare(τ) = get!(() -> prepare_interaction(spec, 1, τ, 0.5, Lr), prepared, τ)
+    prepare(τ) = get!(() -> prepare_interaction(spec, 1, τ, 0.5, Box(Periodic(Lr); dim = 1)), prepared, τ)
     ref = pair_ring_reference(prepare, Primitive(), βr, Mr; L = Lr, λ = 0.5, n = 16)
     moves = (EventChainDisplace(2.0; weight = 6), Permute(2; weight = 2), Reshape(2))
     energies, exchanges = [], []

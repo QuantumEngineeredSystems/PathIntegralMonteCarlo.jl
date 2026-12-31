@@ -2711,6 +2711,9 @@ end
     return 0.5 * (a + b)
 end
 
+# The real-space images on one axis: one more on the axis of motion, where the separation leaves the minimum image.
+@inline image_range(nmax::Int, longitudinal::Bool) = (-(nmax + longitudinal), nmax + longitudinal)
+
 @noinline function pair_event_distance(
         U::EwaldCoulomb, s::System, p::Int, q::Int,
         α::Int, dir::Float64, s_max::Float64, k::EventKey, scale::Float64, ctx::NTuple{5, Float64},
@@ -2719,17 +2722,20 @@ end
     τ_base == 0.0 && return Inf
     Kx, Ky, Kz, rcut, v_rcut = ctx
     Kmax = α == 1 ? Kx : (α == 2 ? Ky : Kz)
-    L, invL = U.L, inv(U.L)
-    rcut2, nmax = U.rcut2, U.nmax
-    stride = 2 * nmax + 3
+    Lx, Ly, Lz = U.L
+    invLx, invLy, invLz = s.cell.inverse
+    rcut2 = U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
+    stride_y = 2 * nmax_y + 3
+    stride_z = 2 * nmax_z + 3
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
         τ_scale = τ_base * slice_potential_weight(s.action, j)
         @inbounds begin # bounds: s.dim == 3, j ∈ 1:M, p, q ∈ 1:N
-            dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
-            dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], L, invL)
-            dz0 = min_image_inv(s.r[3, j, p] - s.r[3, j, q], L, invL)
+            dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], Lx, invLx)
+            dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], Ly, invLy)
+            dz0 = min_image_inv(s.r[3, j, p] - s.r[3, j, q], Lz, invLz)
         end
         bead_seed = splitmix_draw(seed, j)
 
@@ -2741,19 +2747,19 @@ end
         s_rec < s_best && (s_best = s_rec)
 
         # 2. Real-space images: transverse in -nmax:nmax, longitudinal in -(nmax + 1):(nmax + 1)
-        nx_lo, nx_hi = α == 1 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
-        ny_lo, ny_hi = α == 2 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
-        nz_lo, nz_hi = α == 3 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        nx_lo, nx_hi = image_range(nmax_x, α == 1)
+        ny_lo, ny_hi = image_range(nmax_y, α == 2)
+        nz_lo, nz_hi = image_range(nmax_z, α == 3)
         for nx in nx_lo:nx_hi
-            rx = dx0 + nx * L
+            rx = dx0 + nx * Lx
             rx2 = α == 1 ? 0.0 : rx * rx
             rx2 >= rcut2 && continue
             for ny in ny_lo:ny_hi
-                ry = dy0 + ny * L
+                ry = dy0 + ny * Ly
                 rxy2 = α == 2 ? rx2 : rx2 + ry * ry
                 rxy2 >= rcut2 && continue
                 for nz in nz_lo:nz_hi
-                    rz = dz0 + nz * L
+                    rz = dz0 + nz * Lz
                     rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
                     rperp2 >= rcut2 && continue
                     h_cut = sqrt(rcut2 - rperp2)
@@ -2761,7 +2767,7 @@ end
                     x_b = x_a + s_best
                     # Strictly increasing only on [-h_cut, 0], plus positive entry jump at -h_cut
                     (x_a >= 0.0 || x_b < -h_cut) && continue
-                    img_idx = ((nx + nmax + 1) * stride + (ny + nmax + 1)) * stride + (nz + nmax + 1) + 1
+                    img_idx = ((nx + nmax_x + 1) * stride_y + (ny + nmax_y + 1)) * stride_z + (nz + nmax_z + 1) + 1
                     ΔE = keyed_exponential(splitmix_draw(bead_seed, img_idx))
                     if x_a < -h_cut && -h_cut <= x_b
                         jump = τ_scale * v_rcut
@@ -2927,26 +2933,30 @@ end
     τ_base == 0.0 && return Inf
     Kx, Ky, Kz, _ = ctx
     Kmax = α == 1 ? Kx : (α == 2 ? Ky : Kz)
-    L, invL = U.L, inv(U.L)
-    rcut2, nmax = U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    invLx, invLy, invLz = s.cell.inverse
+    L_α = α == 1 ? Lx : (α == 2 ? Ly : Lz)
+    rcut2 = U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     rcore, rcore2 = U.rcore, U.rcore2
-    stride = 2 * nmax + 3
+    stride_y = 2 * nmax_y + 3
+    stride_z = 2 * nmax_z + 3
     s_best = s_max
     seed = pair_seed(k, p, q)
     for j in 1:s.M
         τ_scale = τ_base * slice_potential_weight(s.action, j)
         @inbounds begin # bounds: s.dim == 3, j ∈ 1:M, p, q ∈ 1:N
-            dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], L, invL)
-            dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], L, invL)
-            dz0 = min_image_inv(s.r[3, j, p] - s.r[3, j, q], L, invL)
+            dx0 = min_image_inv(s.r[1, j, p] - s.r[1, j, q], Lx, invLx)
+            dy0 = min_image_inv(s.r[2, j, p] - s.r[2, j, q], Ly, invLy)
+            dz0 = min_image_inv(s.r[3, j, p] - s.r[3, j, q], Lz, invLz)
         end
-        # Hard-core collision at |Δ_min| == rcore (only on approach x0_min < 0, or after wrapping L)
+        # Hard-core collision at |Δ_min| == rcore (only on approach x0_min < 0, or after wrapping L_α)
         if rcore > 0.0
             x0_min = dir * (α == 1 ? dx0 : (α == 2 ? dy0 : dz0))
             rp0_2 = α == 1 ? (dy0 * dy0 + dz0 * dz0) : (α == 2 ? (dx0 * dx0 + dz0 * dz0) : (dx0 * dx0 + dy0 * dy0))
             if rp0_2 < rcore2
                 h_core = sqrt(rcore2 - rp0_2)
-                sc = x0_min < 0.0 ? max(0.0, -h_core - x0_min) : (-h_core - x0_min + L)
+                sc = x0_min < 0.0 ? max(0.0, -h_core - x0_min) : (-h_core - x0_min + L_α)
                 sc > 0.0 && (sc = prevfloat(sc))
                 sc < s_best && (s_best = sc)
                 s_best == 0.0 && return 0.0
@@ -2962,19 +2972,19 @@ end
         s_rec < s_best && (s_best = s_rec)
 
         # 2. Real-space images
-        nx_lo, nx_hi = α == 1 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
-        ny_lo, ny_hi = α == 2 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
-        nz_lo, nz_hi = α == 3 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+        nx_lo, nx_hi = image_range(nmax_x, α == 1)
+        ny_lo, ny_hi = image_range(nmax_y, α == 2)
+        nz_lo, nz_hi = image_range(nmax_z, α == 3)
         for nx in nx_lo:nx_hi
-            rx = dx0 + nx * L
+            rx = dx0 + nx * Lx
             rx2 = α == 1 ? 0.0 : rx * rx
             rx2 >= rcut2 && continue
             for ny in ny_lo:ny_hi
-                ry = dy0 + ny * L
+                ry = dy0 + ny * Ly
                 rxy2 = α == 2 ? rx2 : rx2 + ry * ry
                 rxy2 >= rcut2 && continue
                 for nz in nz_lo:nz_hi
-                    rz = dz0 + nz * L
+                    rz = dz0 + nz * Lz
                     rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
                     rperp2 >= rcut2 && continue
                     h_cut = sqrt(rcut2 - rperp2)
@@ -2988,7 +2998,7 @@ end
                     end
                     s_exit = min(s_cut_out, s_core_n)
                     if s_enter < min(s_exit, s_best)
-                        img_idx = ((nx + nmax + 1) * stride + (ny + nmax + 1)) * stride + (nz + nmax + 1) + 1
+                        img_idx = ((nx + nmax_x + 1) * stride_y + (ny + nmax_y + 1)) * stride_z + (nz + nmax_z + 1) + 1
                         st = SplitMixStream(splitmix_draw(bead_seed, img_idx), UInt64(0))
                         entered = s_enter > 0.0
                         exits = s_cut_out < s_core_n && s_cut_out < s_best
@@ -3725,7 +3735,9 @@ function pair_hess_and_third_bound(
     scale == 0.0 && return (0.0, 0.0)
     K2 = α == 1 ? fctx[1] : (α == 2 ? fctx[2] : fctx[3])
     K3 = α == 1 ? fctx[4] : (α == 2 ? fctx[5] : fctx[6])
-    L, a, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    a, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     a2 = a * a
     two_a = 2.0 * a
     four_a3 = 4.0 * a * a2
@@ -3733,16 +3745,16 @@ function pair_hess_and_third_bound(
     r1_peak = inv(a * sqrt(2.0))
     real_H = 0.0
     real_T = 0.0
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = α == 1 ? 0.0 : rx * rx
         rx2 >= rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = α == 2 ? rx2 : rx2 + ry * ry
             rxy2 >= rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
                 rperp2 >= rcut2 && continue
                 xn = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
@@ -3778,7 +3790,9 @@ function pair_hess_and_third_bound(
     scale == 0.0 && return (0.0, 0.0)
     K2 = α == 1 ? fctx[1] : (α == 2 ? fctx[2] : fctx[3])
     K3 = α == 1 ? fctx[4] : (α == 2 ? fctx[5] : fctx[6])
-    L, a, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    a, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     a2 = a * a
     two_a = 2.0 * a
     four_a3 = 4.0 * a * a2
@@ -3790,16 +3804,16 @@ function pair_hess_and_third_bound(
     r3_peak = sqrt(1.5) / a
     real_H = 0.0
     real_T = 0.0
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = α == 1 ? 0.0 : rx * rx
         rx2 >= rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = α == 2 ? rx2 : rx2 + ry * ry
             rxy2 >= rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
                 rperp2 >= rcut2 && continue
                 xn = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
@@ -3881,20 +3895,22 @@ end
 end
 
 @inline function ewald_force_step_cap(
-        L::Float64, a::Float64, rcut2::Float64, nmax::Int,
+        L::NTuple{3, Float64}, a::Float64, rcut2::Float64, nmax::NTuple{3, Int},
         dx::Float64, dy::Float64, dz::Float64, α::Int, dir::Float64, ds_rem::Float64,
     )
+    Lx, Ly, Lz = L
+    nmax_x, nmax_y, nmax_z = nmax
     cap = min(ds_rem, 0.5 / a)
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = α == 1 ? 0.0 : rx * rx
         rx2 >= rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = α == 2 ? rx2 : rx2 + ry * ry
             rxy2 >= rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
                 rperp2 >= rcut2 && continue
                 xn = dir * (α == 1 ? rx : (α == 2 ? ry : rz))
@@ -3959,25 +3975,28 @@ end
 end
 
 @inline function ewald_next_breakpoint(
-        L::Float64, rcut2::Float64, nmax::Int,
+        L::NTuple{3, Float64}, rcut2::Float64, nmax::NTuple{3, Int},
         dx0::Float64, dy0::Float64, dz0::Float64, α::Int, dir::Float64, s_cur::Float64, s_bp::Float64,
     )
+    Lx, Ly, Lz = L
+    nmax_x, nmax_y, nmax_z = nmax
+    Lα = α == 1 ? Lx : (α == 2 ? Ly : Lz)
     x0 = dir * (α == 1 ? dx0 : (α == 2 ? dy0 : dz0))
-    sw = 0.5 * L - x0
+    sw = 0.5 * Lα - x0
     (s_cur < sw < s_bp) && (s_bp = sw)
-    nx_lo, nx_hi = α == 1 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
-    ny_lo, ny_hi = α == 2 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
-    nz_lo, nz_hi = α == 3 ? (-(nmax + 1), nmax + 1) : (-nmax, nmax)
+    nx_lo, nx_hi = image_range(nmax_x, α == 1)
+    ny_lo, ny_hi = image_range(nmax_y, α == 2)
+    nz_lo, nz_hi = image_range(nmax_z, α == 3)
     for nx in nx_lo:nx_hi
-        rx = dx0 + nx * L
+        rx = dx0 + nx * Lx
         rx2 = α == 1 ? 0.0 : rx * rx
         rx2 >= rcut2 && continue
         for ny in ny_lo:ny_hi
-            ry = dy0 + ny * L
+            ry = dy0 + ny * Ly
             rxy2 = α == 2 ? rx2 : rx2 + ry * ry
             rxy2 >= rcut2 && continue
             for nz in nz_lo:nz_hi
-                rz = dz0 + nz * L
+                rz = dz0 + nz * Lz
                 rperp2 = α == 3 ? rxy2 : rxy2 + rz * rz
                 rperp2 >= rcut2 && continue
                 h_cut = sqrt(rcut2 - rperp2)
@@ -3994,12 +4013,12 @@ end
 
 @inline pair_next_breakpoint(
     U::EwaldCoulomb, dx0::Float64, dy0::Float64, dz0::Float64,
-    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, ::Int,
-) = ewald_next_breakpoint(L, U.rcut2, U.nmax, dx0, dy0, dz0, α, dir, s_cur, s_bp)
+    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, ::Float64, ::Int,
+) = ewald_next_breakpoint(U.L, U.rcut2, U.nmax, dx0, dy0, dz0, α, dir, s_cur, s_bp)
 @inline pair_next_breakpoint(
     U::EwaldDipolar, dx0::Float64, dy0::Float64, dz0::Float64,
-    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, ::Int,
-) = ewald_next_breakpoint(L, U.rcut2, U.nmax, dx0, dy0, dz0, α, dir, s_cur, s_bp)
+    α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, ::Float64, ::Int,
+) = ewald_next_breakpoint(U.L, U.rcut2, U.nmax, dx0, dy0, dz0, α, dir, s_cur, s_bp)
 @inline pair_next_breakpoint(
     U::ScaledInteraction, dx0::Float64, dy0::Float64, dz0::Float64,
     α::Int, dir::Float64, s_cur::Float64, s_bp::Float64, L::Float64, dim::Int,

@@ -353,7 +353,7 @@ end
     U_tab = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 3.5 .* exp.(-2.0 .* r_tab .^ 2)); rmax = 1.4, cutoff = CutoffMode.ShiftedForce)
     M2, β2, α2 = 6, 1.5, 0.4
     τ2 = β2 / M2
-    Up = PathIntegralMonteCarlo.prepare_interaction(U_tab, 1, τ2, λ, L)
+    Up = PathIntegralMonteCarlo.prepare_interaction(U_tab, 1, τ2, λ, Box(Periodic(L); dim = 1))
     s2 = System(NoPotential(), U_tab; N = 2, M = M2, β = β2, cell = Box(Periodic(L); dim = 1), λ, action = Chin(; α = α2), seed = 5002)
     moves2 = (Displace(0.8), Reshape(3), Permute(3))
     thermalise!(s2, moves2; steps = 2_000)
