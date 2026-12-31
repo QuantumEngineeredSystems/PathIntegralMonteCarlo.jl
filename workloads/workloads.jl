@@ -85,7 +85,7 @@ function free_N4_M16(; seed::Integer = 1234)
     s = System(NoPotential(); N = 4, M = 16, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
             ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 16), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s), SuperfluidTensor(s),
-            DensityITCF(s; nmax = 2), DensityITCF(s, MomentumGrid(); nmax = 2), StructureFactor(s), Pressure(s), SpecificHeat(s),
+            DensityITCF(s; nmax = 2), DensityITCF(s, MomentumGrid(); nmax = 2), StructureFactor(s), BondOrientationalOrder(s; rmax = 1.5, nbins = 16), Pressure(s), SpecificHeat(s),
             LocalEnergyProfile(s, Cells(4)), LocalPressureProfile(s, Cells(4)),
             SquaredCoordinates(), ParticleCount(), OperatorITCF(s, DipoleSlice()),
         )
@@ -282,7 +282,7 @@ function grand_canonical_N2_M10(; seed::Integer = 1234)
             ThermodynamicEnergy(s), Density(s; nbins = 16), ParticleNumber(s), Compressibility(s), CanonicalFreeEnergy(s),
             CanonicalProjection(s, ThermodynamicEnergy(s)), CanonicalProjection(s, CentroidVirialEnergy(s)),
             RotationalSuperfluidFraction(s; rmax = 4.0),
-            PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves), DensityITCF(s; nmax = 1), OneBodyDensityMatrix(s, moves; nbins = 16),
+            PairDistance(s; rmax = 4.0), BondOrientationalOrder(s; rmax = 4.0, order = 4, nbins = 16), PermutationCycles(s), GreensFunction(s, moves), DensityITCF(s; nmax = 1), OneBodyDensityMatrix(s, moves; nbins = 16),
             RegionDensityMatrix(s, moves, Cells(8)),
             FreeEnergyDerivative(s; parameter = Parameter.ChemicalPotential),
             ParameterDerivative(s, ParticleNumber(s); parameter = Parameter.ChemicalPotential),
@@ -451,7 +451,7 @@ function ewald_coulomb_N4_M8(; seed::Integer = 1234)
     s = System(NoPotential(), U; N = 4, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed)
     moves = (Displace(0.8), Reshape(4), Permute(4))
     return s, moves, (
-            ThermodynamicEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), Pressure(s), SpecificHeat(s),
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), PermutationCycles(s), SteinhardtOrder(s; rmax = 2.5), SteinhardtOrder(s; rmax = 2.5, l = 4), Pressure(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction),
             ParameterDerivative(s, CentroidVirialEnergy(s); parameter = Parameter.Interaction),
             OperatorITCF(s, ParameterOperator(Parameter.Interaction)),
@@ -502,7 +502,7 @@ function chin_ewald_coulomb_worm_N2_M8(; seed::Integer = 1234)
         ensemble = GrandCanonical(1.0; capacity = 4),
     )
     moves = (Displace(0.5), Reshape(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
-    return s, moves, (ThermodynamicEnergy(s), ParticleNumber(s), PairDistance(s; rmax = 3.0), PermutationCycles(s))
+    return s, moves, (ThermodynamicEnergy(s), ParticleNumber(s), PairDistance(s; rmax = 3.0), SteinhardtOrder(s; rmax = 3.0), PermutationCycles(s))
 end
 
 # A homogeneous two-dimensional contact gas in a box of 32 cells per side: no pair cache, near

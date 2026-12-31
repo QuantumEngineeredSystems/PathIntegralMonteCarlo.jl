@@ -107,6 +107,22 @@ end
 check_pool(dest::WindingNumber, src::WindingNumber) = check_winding_pool("WindingNumber", dest, src)
 check_pool(dest::WindingSuperfluidFraction, src::WindingSuperfluidFraction) =
     check_winding_pool("WindingSuperfluidFraction", dest, src)
+function check_pool(dest::BondOrientationalOrder, src::BondOrientationalOrder)
+    dest.order == src.order && dest.rmax == src.rmax && dest.rmax_corr == src.rmax_corr && dest.cell == src.cell ||
+        throw(ArgumentError("cannot pool BondOrientationalOrder observables with a different order, rmax, rmax_corr or cell"))
+    check_pool(dest.acc, src.acc)
+    check_pool(dest.acc_squared, src.acc_squared)
+    check_pool(dest.acc_local, src.acc_local)
+    check_pool(dest.profile, src.profile)
+    return nothing
+end
+function check_pool(dest::SteinhardtOrder, src::SteinhardtOrder)
+    dest.l == src.l && dest.rmax == src.rmax && dest.cell == src.cell ||
+        throw(ArgumentError("cannot pool SteinhardtOrder observables with a different l, rmax or cell"))
+    check_pool(dest.acc, src.acc)
+    check_pool(dest.acc_local, src.acc_local)
+    return nothing
+end
 function check_winding_pool(name::String, dest, src)
     dest.axis == src.axis ||
         throw(ArgumentError("cannot pool $name for axis $(dest.axis) with axis $(src.axis)"))

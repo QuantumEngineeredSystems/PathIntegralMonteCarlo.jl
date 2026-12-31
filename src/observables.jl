@@ -5795,3 +5795,479 @@ function distribution(p::LocalPressureProfile)
     axes = [box_bin_centres(p.span[d], p.nbins) for d in 1:p.dim]
     return (; axes, mean, error, slow_excess, chains, plateau)
 end
+
+# ---------------------------------------------------------------------------------------
+# Structural order beyond pairs (docs/derivations.md §48, ADR 0173):
+# 2D m-fold bond-orientational order (`BondOrientationalOrder`) and 3D Steinhardt
+# bond-orientational order (`SteinhardtOrder`).
+# ---------------------------------------------------------------------------------------
+
+# Compute Re/Im of (c + i s)^m by binary exponentiation for a unit vector (c, s) and m >= 1.
+@inline function complex_unit_power(c::Float64, s::Float64, m::Int)
+    rr, ri = 1.0, 0.0
+    br, bi = c, s
+    k = m
+    while k > 0
+        if isodd(k)
+            nr = rr * br - ri * bi
+            ni = rr * bi + ri * br
+            rr, ri = nr, ni
+        end
+        k >>= 1
+        if k > 0
+            nr = br * br - bi * bi
+            ni = 2.0 * br * bi
+            br, bi = nr, ni
+        end
+    end
+    return rr, ri
+end
+
+"""
+    BondOrientationalOrder(s; rmax, order = 6, nbins = 50, rmax_corr = L / 2)
+
+Two-dimensional `order`-fold bond-orientational order parameter `ψ_m` (`m = order`, default 6
+for triangular or hexagonal solids, 4 for square solids) and its radial correlation function
+`g_m(r)` (docs/derivations.md §48).
+
+On each time slice `j = 1..M` (read at the shifted positions and with the slice weight of the
+action, so fourth-order actions remain fourth order; on [`OpenTime`](@ref) (PIGS) systems only
+on the middle slice `cld(M, 2)`), every particle `p` has local order
+
+    ψ_m(p, j) = (1 / n_p) Σ_{q ∈ N(p)} e^{i m θ_{pq}},
+
+summed over its neighbours `q != p` within minimum-image distance `0 < r_{pq} <= rmax` (and
+`0` when `n_p == 0`), where `e^{i m θ_{pq}} = ((Δx + i Δy) / r_{pq})^m` is evaluated by
+exact binary exponentiation without trigonometric functions. The global order magnitude on
+slice `j` is `|Ψ_m(j)| = |(1 / N) Σ_p ψ_m(p, j)|`, and the mean local order is
+`(1 / N) Σ_p |ψ_m(p, j)|`: a particle without neighbours counts with `ψ_m = 0`, here and in
+`g_m(r)`, and both are `0` for `N = 0`. In a disordered fluid `|Ψ_m|` does not vanish at
+finite `N` but has a floor of about `1 / √N`, so compare system sizes before reading a small
+value as order. The neighbour cutoff `rmax` has no default, since it defines the observable: put
+it at the first minimum of the pair correlation function.
+
+`estimate(o)` returns the autocorrelation-corrected estimate of `⟨|Ψ_m|⟩` (`mean`, `error`,
+`effective_samples`, `slow_excess`, `chains`, `plateau`) together with `squared`,
+`squared_error` for `⟨|Ψ_m|²⟩` and `local_mean`, `local_error` for the average local
+`⟨|ψ_m|⟩`. `distribution(o)` returns the radial bond-orientational correlation function
+
+    g_m(r) = ⟨Re[ψ_m*(p) ψ_m(q)] δ(r - r_{pq})⟩ / ⟨δ(r - r_{pq})⟩
+
+at the centres of `nbins` radial bins on `[0, rmax_corr]`, with per-bin blocked ratio errors.
+A bin no pair reached has no value: its mean, error and covariances are `NaN`. `covariance(o; points)` returns the covariance
+matrix of selected bins of `g_m(r)`.
+
+Observes closed (`Sector.Z`) configurations in both [`Canonical`](@ref) and
+[`GrandCanonical`](@ref) ensembles. Throws an `ArgumentError` unless `s` is two-dimensional
+with capacity at least 2, `order >= 1`, `nbins >= 1`, and both `rmax` and `rmax_corr` are
+positive, finite, and at most half the shortest periodic axis of the cell. Without a periodic
+axis `rmax_corr` defaults to six cloud sizes of the potential instead of `L / 2`.
+"""
+struct BondOrientationalOrder{A <: BinningAccumulator, H <: HistogramAccumulator, F1 <: AbstractArray{Float64}, Z1 <: AbstractArray{Int}}
+    order::Int
+    rmax::Float64
+    rmax_corr::Float64
+    cell::Box
+    acc::A              # global |Ψ_m|
+    acc_squared::A      # global |Ψ_m|²
+    acc_local::A        # mean local |ψ_m|
+    profile::H          # nbins points, per-bin denominator: Re[ψ_m*(p) ψ_m(q)] over pair count
+    re::F1              # capacity: Re(ψ_m(p)) of the current slice
+    im::F1              # capacity: Im(ψ_m(p)) of the current slice
+    deg::Z1             # capacity: coordination number n_p of the current slice
+end
+
+BondOrientationalOrder(s::System; kwargs...) = BondOrientationalOrder(SystemFacts(s); kwargs...)
+@noinline function BondOrientationalOrder(
+        f::SystemFacts;
+        rmax::Real,
+        order::Integer = 6,
+        nbins::Integer = 50,
+        rmax_corr::Real = default_rmax(f),
+    )
+    f.dim == 2 || throw(ArgumentError("BondOrientationalOrder requires a two-dimensional system, got dim = $(f.dim)"))
+    f.capacity >= 2 || throw(ArgumentError("BondOrientationalOrder needs at least two particles"))
+    order >= 1 || throw(ArgumentError("order must be a positive integer, got $order"))
+    nbins >= 1 || throw(ArgumentError("nbins must be positive, got $nbins"))
+    halfL = min_periodic_half(f.cell)
+    rmax_f = Float64(rmax)
+    isfinite(rmax_f) && 0.0 < rmax_f <= halfL ||
+        throw(ArgumentError("rmax must satisfy 0 < rmax <= $halfL, got $rmax"))
+    rmax_corr_f = Float64(rmax_corr)
+    isfinite(rmax_corr_f) && 0.0 < rmax_corr_f <= halfL ||
+        throw(ArgumentError("rmax_corr must satisfy 0 < rmax_corr <= $halfL, got $rmax_corr"))
+    nb = Int(nbins)
+    cap = f.capacity
+    o = BondOrientationalOrder(
+        Int(order), rmax_f, rmax_corr_f, f.cell,
+        BinningAccumulator(), BinningAccumulator(), BinningAccumulator(),
+        HistogramAccumulator(nb; denominators = nb),
+        zeros(cap), zeros(cap), zeros(Int, cap),
+    )
+    check_observable(o, f)
+    return o
+end
+
+function check_observable(o::BondOrientationalOrder, f::SystemFacts)
+    f.dim == 2 || throw(ArgumentError("BondOrientationalOrder requires a two-dimensional system, got dim = $(f.dim)"))
+    f.capacity >= 2 || throw(ArgumentError("BondOrientationalOrder needs at least two particles"))
+    o.cell == f.cell && length(o.re) >= f.capacity && length(o.im) >= f.capacity && length(o.deg) >= f.capacity ||
+        throw(ArgumentError("BondOrientationalOrder was built for a different box or capacity"))
+    return nothing
+end
+
+# |Ψ_m|, |Ψ_m|² and the mean local |ψ_m| of the `n` positions `x` of one slice, whose pairs enter g_m(r) with weight `w`.
+function bond_order_slice!(o::BondOrientationalOrder, x::AbstractMatrix{Float64}, n::Int, w::Float64)
+    re, im, deg = o.re, o.im, o.deg
+    checkbounds(re, 1:n)
+    checkbounds(im, 1:n)
+    checkbounds(deg, 1:n)
+    checkbounds(x, 1:2, 1:n)
+    m = o.order
+    even_m = iseven(m)
+    rr_max = o.rmax * o.rmax
+    nbins = npoints(o.profile)
+    Δ = o.rmax_corr / nbins
+    rr_corr_max = nextfloat(o.rmax_corr * o.rmax_corr)
+    fx, fy = o.cell.fold[1], o.cell.fold[2]
+    invx, invy = o.cell.inverse[1], o.cell.inverse[2]
+    magnitude, magnitude_sq, local_mean = 0.0, 0.0, 0.0
+    # bounds: re, im, deg checked for 1:n above; x checked for 1:2, 1:n above
+    @inbounds begin
+        for p in 1:n
+            re[p] = 0.0
+            im[p] = 0.0
+            deg[p] = 0
+        end
+        for p in 1:(n - 1)
+            px, py = x[1, p], x[2, p]
+            for q in (p + 1):n
+                dx = min_image_axis(x[1, q] - px, fx, invx)
+                dy = min_image_axis(x[2, q] - py, fy, invy)
+                rr = dx * dx + dy * dy
+                if 0.0 < rr <= rr_max
+                    invr = 1.0 / sqrt(rr)
+                    cm, sm = complex_unit_power(dx * invr, dy * invr, m)
+                    re[p] += cm
+                    im[p] += sm
+                    deg[p] += 1
+                    if even_m
+                        re[q] += cm
+                        im[q] += sm
+                    else
+                        re[q] -= cm
+                        im[q] -= sm
+                    end
+                    deg[q] += 1
+                end
+            end
+        end
+        sum_re, sum_im, sum_loc = 0.0, 0.0, 0.0
+        for p in 1:n
+            d = deg[p]
+            d > 0 || continue
+            invd = 1.0 / d
+            pr = re[p] * invd
+            pi = im[p] * invd
+            re[p] = pr
+            im[p] = pi
+            sum_re += pr
+            sum_im += pi
+            sum_loc += sqrt(pr * pr + pi * pi)
+        end
+        if n > 0
+            magnitude_sq = (sum_re * sum_re + sum_im * sum_im) / n^2
+            magnitude = sqrt(magnitude_sq)
+            local_mean = sum_loc / n
+        end
+    end
+    # Radial bond-orientational correlation g_m(r); histogram indices remain bounds-checked.
+    for p in 1:(n - 1)
+        px, py = @inbounds x[1, p], x[2, p] # bounds: x checked for 1:2, 1:n above
+        pr, pi = @inbounds re[p], im[p] # bounds: re, im checked for 1:n above
+        for q in (p + 1):n
+            dx = min_image_axis(@inbounds(x[1, q]) - px, fx, invx) # bounds: x checked above
+            dy = min_image_axis(@inbounds(x[2, q]) - py, fy, invy) # bounds: x checked above
+            rr = dx * dx + dy * dy
+            rr <= rr_corr_max || continue
+            i = floor(Int, sqrt(rr) / Δ) + 1
+            i <= nbins || continue
+            corr = pr * (@inbounds re[q]) + pi * (@inbounds im[q]) # bounds: re, im checked above
+            add_numerator!(o.profile, i, w * corr)
+            add_denominator!(o.profile, i, w)
+        end
+    end
+    return magnitude, magnitude_sq, local_mean
+end
+
+function observe!(o::BondOrientationalOrder, s::System)
+    n = nparticles(s)
+    magnitude, magnitude_sq, local_mean = 0.0, 0.0, 0.0
+    if is_open_time(s)
+        magnitude, magnitude_sq, local_mean = bond_order_slice!(o, middle_observed_slice(s), n, 1.0)
+    else
+        for j in 1:s.M
+            w = slice_position_weight(s, j)
+            slice_magnitude, slice_sq, slice_local = bond_order_slice!(o, observed_slice(s, j), n, w)
+            magnitude += w * slice_magnitude / s.M
+            magnitude_sq += w * slice_sq / s.M
+            local_mean += w * slice_local / s.M
+        end
+    end
+    push!(o.acc, magnitude)
+    push!(o.acc_squared, magnitude_sq)
+    push!(o.acc_local, local_mean)
+    end_sample!(o.profile)
+    return nothing
+end
+
+function estimate(o::BondOrientationalOrder)
+    g = estimate(o.acc)
+    sq = estimate(o.acc_squared)
+    loc = estimate(o.acc_local)
+    return (; g..., squared = sq.mean, squared_error = sq.error, local_mean = loc.mean, local_error = loc.error)
+end
+
+"""
+    distribution(o::BondOrientationalOrder) -> (; axes, mean, error, slow_excess, chains, plateau)
+
+The bin centres `r` on `[0, rmax_corr]` as the one entry of `axes`, and the radial
+bond-orientational correlation function
+`g_m(r) = ⟨Re[ψ_m*(p) ψ_m(q)] δ(r - r_{pq})⟩ / ⟨δ(r - r_{pq})⟩` with its blocked ratio error.
+Mean and error are `NaN` in a bin no pair reached, where `g_m` has no value.
+"""
+function distribution(o::BondOrientationalOrder)
+    (; mean, error, slow_excess, chains, plateau) = estimate(o.profile)
+    for i in eachindex(mean, error)
+        is_empty_bin(o, i) || continue
+        mean[i] = NaN
+        error[i] = NaN
+    end
+    return (; axes = [radial_bin_centres(o.rmax_corr, npoints(o.profile))], mean, error, slow_excess, chains, plateau)
+end
+
+sample_count(o::BondOrientationalOrder) = length(o.acc)
+replica_error(o::BondOrientationalOrder) = replica_error(o.acc)
+function covariance(o::BondOrientationalOrder; points)
+    C = covariance(o.profile; points)
+    for (k, i) in enumerate(points)
+        is_empty_bin(o, i) || continue
+        C[k, :] .= NaN
+        C[:, k] .= NaN
+    end
+    return C
+end
+
+# Whether no pair fell into bin `i` of g_m(r), whose ratio then has no value.
+is_empty_bin(o::BondOrientationalOrder, i::Int) = iszero(sum(view(o.profile.denominators, i, :)))
+
+# Racah-normalized spherical harmonic coefficients √((l - m)! / (l + m)!) * P_l^{(m)} factors
+# for l = 4 and l = 6 (docs/derivations.md §48): Ỹ_{lm} = √(4π / (2l + 1)) Y_{lm} satisfies
+# |Ỹ_{l0}|² + 2 Σ_{m=1}^l |Ỹ_{lm}|² = 1 identically on the unit sphere.
+const STEINHARDT_C41 = -sqrt(5.0) / 4.0
+const STEINHARDT_C42 = sqrt(10.0) / 8.0
+const STEINHARDT_C43 = -sqrt(35.0) / 4.0
+const STEINHARDT_C44 = sqrt(70.0) / 16.0
+
+const STEINHARDT_C61 = -sqrt(42.0) / 16.0
+const STEINHARDT_C62 = sqrt(105.0) / 32.0
+const STEINHARDT_C63 = -sqrt(105.0) / 16.0
+const STEINHARDT_C64 = 3.0 * sqrt(14.0) / 32.0
+const STEINHARDT_C65 = -3.0 * sqrt(77.0) / 16.0
+const STEINHARDT_C66 = sqrt(231.0) / 32.0
+
+"""
+    SteinhardtOrder(s; rmax, l = 6)
+
+Three-dimensional Steinhardt bond-orientational order parameters `Q_l` (global) and `q_l`
+(mean local) for angular momentum `l = 4` or `l = 6` (docs/derivations.md §48).
+
+On each time slice `j = 1..M` (read at the shifted positions and with the slice weight of the
+action, so fourth-order actions remain fourth order; on [`OpenTime`](@ref) (PIGS) systems only
+on the middle slice `cld(M, 2)`), every unordered neighbour pair `p < q`
+within minimum-image distance `0 < r_{pq} <= rmax` contributes the exact Cartesian polynomial
+spherical harmonics `Ỹ_{lm}(r̂_{pq}) = √(4π / (2l + 1)) Y_{lm}(r̂_{pq})` for `m = 0..l`
+without trigonometric functions or external dependencies. Because `l` is even,
+`Ỹ_{lm}(-r̂) = Ỹ_{lm}(r̂)`, so each bond enters both endpoints and the global bond average
+`Q̄_{lm}` equally:
+
+    Q_l = √( |Q̄_{l0}|² + 2 Σ_{m=1}^l |Q̄_{lm}|² ),
+    q_l(p) = √( |q_{l0}(p)|² + 2 Σ_{m=1}^l |q_{lm}(p)|² ),
+
+where `Q̄_{lm}` is the average over all bonds of the slice, as defined by Steinhardt, Nelson and
+Ronchetti, and `Q_l = 0` without bonds. The mean local order `q̄_l = (1 / N) Σ_p q_l(p)`
+averages over all `N` particles, one without neighbours counting with `q_l = 0`. In a
+disordered fluid `Q_l` does not vanish but has a floor of about one over the square root of the
+number of bonds. The neighbour cutoff `rmax` has no default, since it defines the observable: put
+it at the first minimum of the pair correlation function.
+
+`estimate(o)` returns the autocorrelation-corrected estimate of `⟨Q_l⟩` (`mean`, `error`,
+`effective_samples`, `slow_excess`, `chains`, `plateau`) together with `local_mean` and
+`local_error` for the average local `⟨q̄_l⟩`.
+
+Observes closed (`Sector.Z`) configurations in both [`Canonical`](@ref) and
+[`GrandCanonical`](@ref) ensembles. Throws an `ArgumentError` unless `s` is three-dimensional
+with capacity at least 2, `l` is 4 or 6, and `rmax` is positive, finite, and at most half
+the shortest periodic axis of the cell.
+"""
+struct SteinhardtOrder{A <: BinningAccumulator, F2 <: AbstractArray{Float64}, Z1 <: AbstractArray{Int}}
+    l::Int
+    rmax::Float64
+    cell::Box
+    acc::A              # global Q_l
+    acc_local::A        # mean local q_l
+    qlm_re::F2          # (l + 1) × capacity: Re(q_{lm}(p)) for m = 0..l
+    qlm_im::F2          # (l + 1) × capacity: Im(q_{lm}(p)) for m = 0..l
+    deg::Z1             # capacity: coordination number n_p of the current slice
+end
+
+SteinhardtOrder(s::System; kwargs...) = SteinhardtOrder(SystemFacts(s); kwargs...)
+@noinline function SteinhardtOrder(f::SystemFacts; rmax::Real, l::Integer = 6)
+    f.dim == 3 || throw(ArgumentError("SteinhardtOrder requires a three-dimensional system, got dim = $(f.dim)"))
+    f.capacity >= 2 || throw(ArgumentError("SteinhardtOrder needs at least two particles"))
+    l == 4 || l == 6 || throw(ArgumentError("SteinhardtOrder supports l = 4 or l = 6, got l = $l"))
+    halfL = min_periodic_half(f.cell)
+    rmax_f = Float64(rmax)
+    isfinite(rmax_f) && 0.0 < rmax_f <= halfL ||
+        throw(ArgumentError("rmax must satisfy 0 < rmax <= $halfL, got $rmax"))
+    li = Int(l)
+    cap = f.capacity
+    o = SteinhardtOrder(
+        li, rmax_f, f.cell,
+        BinningAccumulator(), BinningAccumulator(),
+        zeros(li + 1, cap), zeros(li + 1, cap), zeros(Int, cap),
+    )
+    check_observable(o, f)
+    return o
+end
+
+function check_observable(o::SteinhardtOrder, f::SystemFacts)
+    f.dim == 3 || throw(ArgumentError("SteinhardtOrder requires a three-dimensional system, got dim = $(f.dim)"))
+    f.capacity >= 2 || throw(ArgumentError("SteinhardtOrder needs at least two particles"))
+    o.cell == f.cell && size(o.qlm_re, 1) == o.l + 1 && size(o.qlm_im, 1) == o.l + 1 &&
+        size(o.qlm_re, 2) >= f.capacity && size(o.qlm_im, 2) >= f.capacity && length(o.deg) >= f.capacity ||
+        throw(ArgumentError("SteinhardtOrder was built for a different box or capacity"))
+    return nothing
+end
+
+# Ỹ_{lm} of the unit vector (ux, uy, uz) for l = 4 and l = 6: the real and the imaginary parts for m = 0..l.
+@inline function steinhardt_harmonics_4(ux::Float64, uy::Float64, uz::Float64)
+    z2 = uz * uz
+    p2r, p2i = ux * ux - uy * uy, 2.0 * ux * uy
+    p3r, p3i = p2r * ux - p2i * uy, p2r * uy + p2i * ux
+    p4r, p4i = p2r * p2r - p2i * p2i, 2.0 * p2r * p2i
+    a0 = 0.125 * ((35.0 * z2 - 30.0) * z2 + 3.0)
+    a1 = STEINHARDT_C41 * uz * (7.0 * z2 - 3.0)
+    a2 = STEINHARDT_C42 * (7.0 * z2 - 1.0)
+    a3 = STEINHARDT_C43 * uz
+    a4 = STEINHARDT_C44
+    return (a0, a1 * ux, a2 * p2r, a3 * p3r, a4 * p4r), (0.0, a1 * uy, a2 * p2i, a3 * p3i, a4 * p4i)
+end
+@inline function steinhardt_harmonics_6(ux::Float64, uy::Float64, uz::Float64)
+    z2 = uz * uz
+    p2r, p2i = ux * ux - uy * uy, 2.0 * ux * uy
+    p3r, p3i = p2r * ux - p2i * uy, p2r * uy + p2i * ux
+    p4r, p4i = p2r * p2r - p2i * p2i, 2.0 * p2r * p2i
+    p5r, p5i = p4r * ux - p4i * uy, p4r * uy + p4i * ux
+    p6r, p6i = p3r * p3r - p3i * p3i, 2.0 * p3r * p3i
+    a0 = 0.0625 * (((231.0 * z2 - 315.0) * z2 + 105.0) * z2 - 5.0)
+    a1 = STEINHARDT_C61 * uz * ((33.0 * z2 - 30.0) * z2 + 5.0)
+    a2 = STEINHARDT_C62 * ((33.0 * z2 - 18.0) * z2 + 1.0)
+    a3 = STEINHARDT_C63 * uz * (11.0 * z2 - 3.0)
+    a4 = STEINHARDT_C64 * (11.0 * z2 - 1.0)
+    a5 = STEINHARDT_C65 * uz
+    a6 = STEINHARDT_C66
+    return (a0, a1 * ux, a2 * p2r, a3 * p3r, a4 * p4r, a5 * p5r, a6 * p6r),
+        (0.0, a1 * uy, a2 * p2i, a3 * p3i, a4 * p4i, a5 * p5i, a6 * p6i)
+end
+
+# Q_l and the mean local q_l of the `n` positions `x` of one slice.
+function steinhardt_slice!(o::SteinhardtOrder, x::AbstractMatrix{Float64}, n::Int)
+    o.l == 4 && return steinhardt_slice!(steinhardt_harmonics_4, o, x, n)
+    return steinhardt_slice!(steinhardt_harmonics_6, o, x, n)
+end
+function steinhardt_slice!(harmonics::F, o::SteinhardtOrder, x::AbstractMatrix{Float64}, n::Int) where {F}
+    qlm_re, qlm_im, deg, cell = o.qlm_re, o.qlm_im, o.deg, o.cell
+    global_re, global_im = map(part -> zero.(part), harmonics(0.0, 0.0, 1.0))
+    components = eachindex(global_re)
+    checkbounds(qlm_re, components, 1:n)
+    checkbounds(qlm_im, components, 1:n)
+    checkbounds(deg, 1:n)
+    checkbounds(x, 1:3, 1:n)
+    rr_max = o.rmax * o.rmax
+    fx, fy, fz = cell.fold[1], cell.fold[2], cell.fold[3]
+    invx, invy, invz = cell.inverse[1], cell.inverse[2], cell.inverse[3]
+    npairs = 0
+    local_sum = 0.0
+    # bounds: qlm_re, qlm_im (components, 1:n), deg (1:n) and x (1:3, 1:n) checked above
+    @inbounds begin
+        for p in 1:n
+            deg[p] = 0
+            for m in components
+                qlm_re[m, p] = 0.0
+                qlm_im[m, p] = 0.0
+            end
+        end
+        for p in 1:(n - 1)
+            px, py, pz = x[1, p], x[2, p], x[3, p]
+            for q in (p + 1):n
+                dx = min_image_axis(x[1, q] - px, fx, invx)
+                dy = min_image_axis(x[2, q] - py, fy, invy)
+                dz = min_image_axis(x[3, q] - pz, fz, invz)
+                rr = (dx * dx + dy * dy) + dz * dz
+                0.0 < rr <= rr_max || continue
+                invr = 1.0 / sqrt(rr)
+                bond_re, bond_im = harmonics(dx * invr, dy * invr, dz * invr)
+                for m in components
+                    qlm_re[m, p] += bond_re[m]
+                    qlm_im[m, p] += bond_im[m]
+                    qlm_re[m, q] += bond_re[m]
+                    qlm_im[m, q] += bond_im[m]
+                end
+                global_re = global_re .+ bond_re
+                global_im = global_im .+ bond_im
+                deg[p] += 1
+                deg[q] += 1
+                npairs += 1
+            end
+        end
+        npairs == 0 && return 0.0, 0.0
+        for p in 1:n
+            deg[p] > 0 || continue
+            square = qlm_re[1, p]^2
+            for m in 2:length(components)
+                square += 2.0 * (qlm_re[m, p]^2 + qlm_im[m, p]^2)
+            end
+            local_sum += sqrt(square) / deg[p]
+        end
+    end
+    square = 2.0 * (sum(abs2, global_re) + sum(abs2, global_im)) - global_re[1]^2
+    return sqrt(square) / npairs, local_sum / n
+end
+
+function observe!(o::SteinhardtOrder, s::System)
+    n = nparticles(s)
+    global_order, local_order = 0.0, 0.0
+    if is_open_time(s)
+        global_order, local_order = steinhardt_slice!(o, middle_observed_slice(s), n)
+    else
+        for j in 1:s.M
+            w = slice_position_weight(s, j)
+            slice_global, slice_local = steinhardt_slice!(o, observed_slice(s, j), n)
+            global_order += w * slice_global / s.M
+            local_order += w * slice_local / s.M
+        end
+    end
+    push!(o.acc, global_order)
+    push!(o.acc_local, local_order)
+    return nothing
+end
+
+function estimate(o::SteinhardtOrder)
+    g = estimate(o.acc)
+    loc = estimate(o.acc_local)
+    return (; g..., local_mean = loc.mean, local_error = loc.error)
+end
+
+sample_count(o::SteinhardtOrder) = length(o.acc)
+replica_error(o::SteinhardtOrder) = replica_error(o.acc)

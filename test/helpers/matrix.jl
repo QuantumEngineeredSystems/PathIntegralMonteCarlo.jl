@@ -157,6 +157,8 @@ const OBSERVABLES = (
     (name = "Density", make = (s, m, c) -> Density(s; nbins = 8)),
     (name = "PairDistance", make = (s, m, c) -> per_particle(PairDistance, s, c; nbins = 8, rmax = 2.0)),
     (name = "PairCorrelation", make = (s, m, c) -> PairCorrelation(s; nbins = 8, rmax = 2.0)),
+    (name = "BondOrientationalOrder", make = (s, m, c) -> BondOrientationalOrder(s; rmax = 2.0, nbins = 8, rmax_corr = 2.0)),
+    (name = "SteinhardtOrder", make = (s, m, c) -> SteinhardtOrder(s; rmax = 2.0)),
     (name = "StructureFactor", make = (s, m, c) -> StructureFactor(s, MomentumShells(); nmax = 1)),
     (name = "DensityITCF (shells)", make = (s, m, c) -> DensityITCF(s, MomentumShells(); nmax = 1)),
     (name = "DensityITCF (grid)", make = (s, m, c) -> DensityITCF(s, MomentumGrid(); nmax = 1)),
@@ -304,7 +306,8 @@ const DECLARED_OBSERVABLES = (
     (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
     (cell = ("SuperfluidTensor", "*", "HarmonicTrap", "*", "*"), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
-    (cell = ("RegionDensityMatrix (oscillator)", ("AnisotropicPairInteraction (2D)", "ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
+    (cell = ("BondOrientationalOrder", ("HardRodInteraction", "LiebLinigerInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)", "AnisotropicPairInteraction (3D)", ANISOTROPIC...), "*", "*", "*"), message = "requires a two-dimensional system", why = physical("two-dimensional bond-orientational order is defined in two dimensions")),
+    (cell = (("RegionDensityMatrix (oscillator)", "SteinhardtOrder"), ("AnisotropicPairInteraction (2D)", "ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis and Steinhardt order are three-dimensional")),
     (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
     # the interaction decides next
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),

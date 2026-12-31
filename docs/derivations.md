@@ -6162,6 +6162,68 @@ A fit is flagged consistent (`good_fit == true`) when $\nu > 0$ and $p_{\mathrm{
 
 ---
 
+## 48. Bond-orientational and Steinhardt structural order (`BondOrientationalOrder`, `SteinhardtOrder`)
+
+For a closed configuration (`Sector.Z`) of $N$ worldlines with $M$ time slices, position-dependent structural order parameters are evaluated on each slice $j \in \{1, \dots, M\}$ at the effective bead coordinates $\tilde{\mathbf{r}}_{p, j}$ returned by `observed_slice(s, j)` with slice weight $w_j$ (`slice_position_weight(s, j)`, satisfying $\frac{1}{M}\sum_{j=1}^M w_j = 1$ for `Primitive`, `TakahashiImada`, and `Chin`), and averaged over slices as $\frac{1}{M}\sum_{j=1}^M w_j O_j$. On `OpenTime` systems only the middle slice samples $|\Psi_0|^2$ (§54), so the sum over slices is replaced by the middle slice with weight one. Pair displacements $\mathbf{r}_{pq} = \mathrm{min\_image}(\tilde{\mathbf{r}}_{q, j} - \tilde{\mathbf{r}}_{p, j})$ use per-axis minimum-image arithmetic in the simulation `Box`, requiring neighbor cutoffs $r_{\max}$ to satisfy $0 < r_{\max} \le \min_{\text{periodic } d} L_d / 2$ so every neighbor distance is unique.
+
+### 48.1 Two-dimensional $m$-fold bond-orientational order (`BondOrientationalOrder`)
+
+In two dimensions ($d = 2$), for a positive integer fold symmetry $m \ge 1$ (typically $m = 6$ for triangular/hexagonal crystals and $m = 4$ for square crystals) and neighbor set $\mathcal{N}(p) = \{q \ne p : 0 < r_{pq} \le r_{\max}\}$ of cardinality $n_p = |\mathcal{N}(p)|$, the local bond-orientational order of particle $p$ on slice $j$ is
+$$\psi_m(p, j) = \begin{cases} \dfrac{1}{n_p} \displaystyle\sum_{q \in \mathcal{N}(p)} e^{i m \theta_{pq}}, & n_p > 0, \\ 0, & n_p = 0, \end{cases}$$
+where $\theta_{pq} = \operatorname{atan2}(\Delta y_{pq}, \Delta x_{pq})$. Writing the unit bond vector as $(c, s) = (\Delta x_{pq} / r_{pq}, \Delta y_{pq} / r_{pq})$, we have $e^{i m \theta_{pq}} = (c + i s)^m$, which is evaluated exactly by binary exponentiation without trigonometric calls. Reversing the bond shifts $\theta_{qp} = \theta_{pq} + \pi$, so
+$$e^{i m \theta_{qp}} = (-1)^m e^{i m \theta_{pq}},$$
+allowing each unordered pair $p < q$ to be evaluated once.
+
+The slice global order parameter, squared global order, and mean local order are averages over all $N$ particles, one without neighbors counting with $\psi_m = 0$:
+$$\Psi_m(j) = \frac{1}{N} \sum_{p=1}^{N} \psi_m(p, j), \qquad |\Psi_m(j)|, \qquad |\Psi_m(j)|^2, \qquad \overline{|\psi_m|}(j) = \frac{1}{N} \sum_{p=1}^{N} |\psi_m(p, j)|,$$
+all $0$ for $N < 2$ in the grand-canonical ensemble. The same convention holds in $g_m(r)$ below, whose denominator counts every pair. In a disordered fluid $|\Psi_m|$ does not vanish at finite $N$. For $N_b$ bonds of independent directions and equal $n_p = 2 N_b / N$, even $m$ gives $\Psi_m = N_b^{-1} \sum_b e^{i m \theta_b}$ and $\langle |\Psi_m|^2 \rangle = 1 / N_b$, a floor of order $1 / \sqrt{N}$. The radial bond-orientational correlation function binned over radial shells of width $\Delta = r_{\max,\mathrm{corr}} / N_{\mathrm{bins}}$ is the ratio of ensemble averages
+$$g_m(r_i) = \frac{\left\langle \sum_{j=1}^M w_j \sum_{p < q} \mathbf{1}_{r_{pq} \in \mathrm{bin}\,i}\, \operatorname{Re}\!\left[\psi_m^*(p, j)\,\psi_m(q, j)\right] \right\rangle}{\left\langle \sum_{j=1}^M w_j \sum_{p < q} \mathbf{1}_{r_{pq} \in \mathrm{bin}\,i} \right\rangle},$$
+accumulated in a `HistogramAccumulator` with per-bin denominators, so that occupied bins carry autocorrelation-corrected ratio errors. A bin without pairs has no value and reads `NaN`.
+
+**Exact 2D benchmarks.**
+- *Perfect triangular lattice* (nearest-neighbor cutoff $a < r_{\max} < \sqrt{3} a$): every bond angle satisfies $\theta_{pq} \equiv \phi_0 \pmod{\pi/3}$, so $e^{6 i \theta_{pq}} = e^{6 i \phi_0}$ for every bond, giving $|\Psi_6| = |\Psi_6|^2 = \overline{|\psi_6|} = 1$ and $g_6(r) = 1$ at every occupied radial shell, independent of rotation angle $\phi_0$.
+- *Perfect square lattice* ($a < r_{\max} < \sqrt{2} a$): every bond angle satisfies $\theta_{pq} \equiv \phi_0 \pmod{\pi/2}$, giving $|\Psi_4| = |\Psi_4|^2 = \overline{|\psi_4|} = 1$ and $g_4(r) = 1$, while for $m = 6$ each particle's four bonds contribute $e^{6 i \phi_0}(1 - 1 + 1 - 1) = 0$, giving $|\Psi_6| = |\Psi_6|^2 = \overline{|\psi_6|} = 0$ identically.
+- *Two distinguishable non-interacting particles in a periodic box of side $L$* ($r_{\max} \le L/2$): the pair lies within $r_{\max}$ with exact probability $p = \pi r_{\max}^2 / L^2$ at every finite $M$. When bonded, $\psi_m(2) = (-1)^m \psi_m(1)$ with $|\psi_m| = 1$, so for even $m$ we obtain $\langle |\Psi_m| \rangle = \langle |\Psi_m|^2 \rangle = \langle \overline{|\psi_m|} \rangle = \pi r_{\max}^2 / L^2$ and $g_m(r) = +1$ for $r \le r_{\max}$, whereas for odd $m$ we obtain $|\Psi_m| = 0$, $\langle \overline{|\psi_m|} \rangle = \pi r_{\max}^2 / L^2$, and $g_m(r) = -1$ for $r \le r_{\max}$.
+
+### 48.2 Three-dimensional Steinhardt bond-orientational order (`SteinhardtOrder`)
+
+In three dimensions ($d = 3$), for even angular momentum $l \in \{4, 6\}$, introduce the Racah-normalized spherical harmonics
+$$\tilde{Y}_{lm}(\hat{\mathbf{r}}) = \sqrt{\frac{4\pi}{2l+1}}\,Y_{lm}(\hat{\mathbf{r}}) = (-1)^m \sqrt{\frac{(l-m)!}{(l+m)!}}\,\frac{d^m P_l(z)}{dz^m}\,(x + i y)^m, \qquad m = 0, 1, \dots, l,$$
+for unit vector $\hat{\mathbf{r}} = (x, y, z) = \mathbf{r}_{pq} / r_{pq}$ with $x^2 + y^2 + z^2 = 1$. By the spherical-harmonic addition theorem and conjugate symmetry $\tilde{Y}_{l,-m} = (-1)^m \tilde{Y}_{lm}^*$,
+$$|\tilde{Y}_{l0}(\hat{\mathbf{r}})|^2 + 2 \sum_{m=1}^l |\tilde{Y}_{lm}(\hat{\mathbf{r}})|^2 = P_l(1) = 1$$
+identically on the unit sphere, and every factor of $\pi$ cancels. Because $l$ is even, $\tilde{Y}_{lm}(-\hat{\mathbf{r}}) = \tilde{Y}_{lm}(\hat{\mathbf{r}})$, so each unordered neighbor pair $p < q$ with $0 < r_{pq} \le r_{\max}$ contributes identically to $p$, to $q$, and to the global bond average
+$$\bar{Q}_{lm} = \frac{1}{N_{\mathrm{pairs}}} \sum_{\substack{p < q \\ 0 < r_{pq} \le r_{\max}}} \tilde{Y}_{lm}(\hat{\mathbf{r}}_{pq}), \qquad q_{lm}(p) = \frac{1}{n_p} \sum_{q \in \mathcal{N}(p)} \tilde{Y}_{lm}(\hat{\mathbf{r}}_{pq}).$$
+The rotationally invariant global and local Steinhardt order parameters on slice $j$ are
+$$Q_l = \sqrt{|\bar{Q}_{l0}|^2 + 2 \sum_{m=1}^l |\bar{Q}_{lm}|^2}, \qquad q_l(p) = \sqrt{|q_{l0}(p)|^2 + 2 \sum_{m=1}^l |q_{lm}(p)|^2}, \qquad \bar{q}_l = \frac{1}{N} \sum_{p=1}^{N} q_l(p),$$
+with $Q_l = 0$ when no bonds lie within $r_{\max}$ and $q_l(p) = 0$ when $n_p = 0$. The global $Q_l$ is an average over the $N_{\mathrm{pairs}}$ bonds, as defined by Steinhardt, Nelson and Ronchetti, whereas $\bar{q}_l$ is an average over all $N$ particles. For bonds of independent directions the unit norm of $\tilde{Y}_l$ gives $\langle Q_l^2 \rangle = 1 / N_{\mathrm{pairs}}$, so in a disordered fluid $Q_l$ has a floor of about $1 / \sqrt{N_{\mathrm{pairs}}}$.
+
+**Exact closed Cartesian polynomials.** Writing $u = x + i y$ (whose powers $u^2, \dots, u^6$ are formed by complex multiplications), the explicit Racah harmonics for $l = 4$ are:
+$$\begin{aligned}
+\tilde{Y}_{4,0} &= \tfrac{1}{8}(35 z^4 - 30 z^2 + 3), &
+\tilde{Y}_{4,1} &= -\tfrac{\sqrt{5}}{4}\, z(7 z^2 - 3)\, u, \\
+\tilde{Y}_{4,2} &= \tfrac{\sqrt{10}}{8}\,(7 z^2 - 1)\, u^2, &
+\tilde{Y}_{4,3} &= -\tfrac{\sqrt{35}}{4}\, z\, u^3, \\
+\tilde{Y}_{4,4} &= \tfrac{\sqrt{70}}{16}\, u^4.
+\end{aligned}$$
+For $l = 6$:
+$$\begin{aligned}
+\tilde{Y}_{6,0} &= \tfrac{1}{16}(231 z^6 - 315 z^4 + 105 z^2 - 5), &
+\tilde{Y}_{6,1} &= -\tfrac{\sqrt{42}}{16}\, z(33 z^4 - 30 z^2 + 5)\, u, \\
+\tilde{Y}_{6,2} &= \tfrac{\sqrt{105}}{32}\,(33 z^4 - 18 z^2 + 1)\, u^2, &
+\tilde{Y}_{6,3} &= -\tfrac{\sqrt{105}}{16}\, z(11 z^2 - 3)\, u^3, \\
+\tilde{Y}_{6,4} &= \tfrac{3\sqrt{14}}{32}\,(11 z^2 - 1)\, u^4, &
+\tilde{Y}_{6,5} &= -\tfrac{3\sqrt{77}}{16}\, z\, u^5, \\
+\tilde{Y}_{6,6} &= \tfrac{\sqrt{231}}{32}\, u^6.
+\end{aligned}$$
+
+**Exact 3D benchmarks (first neighbor shell).**
+- *Simple cubic (SC, $z = 6$ bonds along $\pm\hat{\mathbf{x}}, \pm\hat{\mathbf{y}}, \pm\hat{\mathbf{z}}$):* $\bar{Q}_{4,0} = \tfrac{7}{12}, \bar{Q}_{4,4} = \tfrac{\sqrt{70}}{24}$ giving $Q_4 = q_4 = \sqrt{7/12} \approx 0.76376262$; $\bar{Q}_{6,0} = \tfrac{1}{8}, \bar{Q}_{6,4} = -\tfrac{\sqrt{14}}{16}$ giving $Q_6 = q_6 = \sqrt{1/8} \approx 0.35355339$.
+- *Body-centred cubic (BCC, $z = 8$ bonds along $\tfrac{1}{\sqrt{3}}(\pm 1, \pm 1, \pm 1)$):* $\bar{Q}_{4,0} = -\tfrac{7}{18}, \bar{Q}_{4,4} = -\tfrac{\sqrt{70}}{36}$ giving $Q_4 = q_4 = \tfrac{\sqrt{21}}{9} \approx 0.50917508$; $\bar{Q}_{6,0} = \tfrac{2}{9}, \bar{Q}_{6,4} = -\tfrac{\sqrt{14}}{9}$ giving $Q_6 = q_6 = \tfrac{4\sqrt{2}}{9} \approx 0.62853936$.
+- *Face-centred cubic (FCC, $z = 12$ bonds along $\tfrac{1}{\sqrt{2}}(\pm 1, \pm 1, 0)$ and permutations):* $\bar{Q}_{4,0} = -\tfrac{7}{48}, \bar{Q}_{4,4} = -\tfrac{\sqrt{70}}{96}$ giving $Q_4 = q_4 = \tfrac{\sqrt{21}}{24} \approx 0.19094065$; $\bar{Q}_{6,0} = -\tfrac{13}{64}, \bar{Q}_{6,4} = \tfrac{13\sqrt{14}}{128}$ giving $Q_6 = q_6 = \tfrac{13\sqrt{2}}{32} \approx 0.57452426$.
+- *Two distinguishable non-interacting particles in a periodic cubic box of side $L$* ($r_{\max} \le L/2$): because $|\tilde{Y}_{l0}|^2 + 2\sum_{m=1}^l |\tilde{Y}_{lm}|^2 = 1$ and $\tilde{Y}_{lm}(-\hat{\mathbf{r}}) = \tilde{Y}_{lm}(\hat{\mathbf{r}})$, $Q_l = q_l = 1$ whenever $r_{12} \le r_{\max}$ and $0$ otherwise, yielding $\langle Q_l \rangle = \langle q_l \rangle = \frac{4\pi r_{\max}^3}{3 L^3}$ identically at every finite $M$.
+
+**Validated by** `test/observables/structure_order.jl`.
+
 ## 50. Orthorhombic 3D Ewald sums and rectangular/open checkerboard decomposition
 
 ADR 0175 generalises the 3D Ewald sums of §30 to arbitrary orthorhombic
