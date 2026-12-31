@@ -130,7 +130,7 @@ function pa_log_weight_ratio(s::System, τ_new::Float64, U_new)
                         U_new,
                         view(s.r, :, j, p), view(s.r, :, j′, p′),
                         view(s.r, :, j, q), view(s.r, :, j′, q′),
-                        NoShift(), box_side(s.cell),
+                        NoShift(), s.cell,
                     )
                     u_n = slice_pair_action_at(s, U_new, link, τ_new, j)
                     u_o = cached ? s.pairs[q, p, j] : slice_pair_action_at(s, U_old, link, τ_old, j)
@@ -384,9 +384,9 @@ pa_check_tuned_chains!(ex::KernelEx, ::Chains) = throw(missing_extension(ex))
 
 function prepare_anneal_tables(s::System, sched::Vector{Float64}, interaction::AbstractInteraction)
     U_type = typeof(s.interaction)
-    L = box_side(s.cell)
+    cell = s.cell
     if !(interaction === s.interaction)
-        U0 = prepare_interaction(interaction, s.dim, sched[1] / s.M, s.λ, L)
+        U0 = prepare_interaction(interaction, s.dim, sched[1] / s.M, s.λ, cell)
         (U0 isa U_type && same_model(U0, s.interaction)) ||
             throw(ArgumentError("interaction prepared at schedule[1] = $(sched[1]) does not match the replicas' interaction"))
     end
@@ -397,7 +397,7 @@ function prepare_anneal_tables(s::System, sched::Vector{Float64}, interaction::A
         if isapprox(sched[k], sched[k - 1]; rtol = 1.0e-12)
             tables[k] = tables[k - 1]
         else
-            Uk = prepare_interaction(interaction, s.dim, τ, s.λ, L)
+            Uk = prepare_interaction(interaction, s.dim, τ, s.λ, cell)
             Uk isa U_type ||
                 throw(ArgumentError("interaction prepared at β = $(sched[k]) has type $(typeof(Uk)), expected $U_type"))
             tables[k] = Uk
@@ -431,23 +431,24 @@ function check_anneal(
         check_checkerboard(r, executor)
     end
     tables = prepare_anneal_tables(s, sched, interaction)
-    L = box_side(s.cell)
+    cell = s.cell
+    Lmin = min_periodic_length(cell)
     for k in eachindex(sched)
         β = sched[k]
         τ = β / s.M
         Uk = tables[k]
-        (MAX_IMAGES * L)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
-            throw(ArgumentError("the box side L = $L is too small for β = $β in schedule: L must be at least $(sqrt(4 * IMAGES_VANISH * s.λ * β) / MAX_IMAGES)"))
-        check_pair_box(Uk, s.dim, L, τ, s.λ)
+        (MAX_IMAGES * Lmin)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
+            throw(ArgumentError("the box side L = $Lmin is too small for β = $β in schedule: L must be at least $(sqrt(4 * IMAGES_VANISH * s.λ * β) / MAX_IMAGES)"))
+        check_pair_box(Uk, cell, τ, s.λ)
         reach = potential_range(Uk)
-        isfinite(reach) && 2 * reach >= L &&
-            throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(L / 2)"))
+        isfinite(reach) && 2 * reach >= Lmin &&
+            throw(ArgumentError("the interaction range $reach must be below half the shortest box side, L/2 = $(Lmin / 2)"))
         check_action(s.action, s.potential, Uk, s.M, s.ensemble, s.time)
         if executor isa CheckerboardEx
             !is_anisotropic(Uk) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(Uk))"))
             r_cut = pair_cutoff(Uk)
             isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(Uk))"))
-            checkerboard_ncells(L, s.dim, capacity(s), cb_effective_cutoff(s.action, Uk), executor.ncells)
+            checkerboard_ncells(Lmin, s.dim, capacity(s), cb_effective_cutoff(s.action, Uk), executor.ncells)
         end
     end
     check_thermalise(s, first(r.moves))

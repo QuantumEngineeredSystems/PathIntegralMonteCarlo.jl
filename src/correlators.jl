@@ -49,12 +49,12 @@ Base.@propagate_inbounds @inline function single_term_pair_at_slice(
         s::System, t::AbstractInteraction, p::Int, q::Int, j::Int, factor::Float64, scale::Val{scale_action},
     ) where {scale_action}
     interacting(t) || return 0.0
-    τ, λ, L = s.τ, s.λ, box_side(s.cell)
+    τ, λ = s.τ, s.λ
     if is_exact_propagator(t)
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         link = link_geometry(
-            t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), L,
+            t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
         )
         return -single_term_link_du_at(t, link, τ, λ, factor, scale)
     end

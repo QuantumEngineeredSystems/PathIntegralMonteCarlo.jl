@@ -891,18 +891,21 @@ has_hessian(::AbstractInteraction) = false
 
 """
     prepare_interaction(U::AbstractInteraction, dim, τ, λ) -> AbstractInteraction
+    prepare_interaction(U::AbstractInteraction, dim, τ, λ, cell::Box) -> AbstractInteraction
     prepare_interaction(U::AbstractInteraction, dim, τ, λ, L) -> AbstractInteraction
 
 The prepared interaction a [`System`](@ref) of dimension `dim`, time step `τ`, kinetic scale
-`λ` and box side `L` evaluates for `U`, or an `ArgumentError` if `U` cannot describe that
-system. Called once by the `System` constructor, which stores the result and reads every
-other method of the interaction interface on it. The default returns `U`, and the five-argument
-form falls back to the four-argument one for box-independent interactions. A specification
-returns a value of another type, which implements the interface; a prepared value returns
-itself for the system it was prepared for, so preparing is idempotent. Preparing once and
+`λ` and simulation cell `cell` (or cubic box side `L`) evaluates for `U`, or an `ArgumentError`
+if `U` cannot describe that system. Called once by the `System` constructor, which stores the
+result and reads every other method of the interaction interface on it. The default returns `U`,
+and the five-argument forms fall back to the four-argument one for cell-independent interactions.
+A specification returns a value of another type, which implements the interface; a prepared value
+returns itself for the system it was prepared for, so preparing is idempotent. Preparing once and
 passing the result to several systems shares one immutable setup product between chains.
 """
 prepare_interaction(U::AbstractInteraction, ::Int, ::Float64, ::Float64) = U
+prepare_interaction(U::AbstractInteraction, dim::Int, τ::Float64, λ::Float64, ::Box) =
+    prepare_interaction(U, dim, τ, λ)
 prepare_interaction(U::AbstractInteraction, dim::Int, τ::Float64, λ::Float64, ::Float64) =
     prepare_interaction(U, dim, τ, λ)
 
@@ -949,22 +952,21 @@ that each term is read with the convention it has on its own (`link_reading`).
 """
 @inline function link_geometry(
         U::AbstractInteraction, a::AbstractVector{Float64}, a′::AbstractVector{Float64},
-        b::AbstractVector{Float64}, b′::AbstractVector{Float64}, δ, L::Float64,
+        b::AbstractVector{Float64}, b′::AbstractVector{Float64}, δ, cell::Box,
     )
     path = is_exact_propagator(U)
     if vector_link(U)
         shared_axis(a, a′, b, b′)
-        v, v′ = end_vectors(U, a, a′, b, b′, δ, L)
+        v, v′ = end_vectors(U, a, a′, b, b′, δ, cell)
         rx, ry, rz = v
         rx′, ry′, rz′ = v′
         rr = (rx * rx + ry * ry) + rz * rz
         rr′ = (rx′ * rx′ + ry′ * ry′) + rz′ * rz′
         Δx, Δy, Δz = rx′ - rx, ry′ - ry, rz′ - rz
         if !path
-            halfL = L / 2
-            abs(Δx) > halfL && (Δx -= copysign(L, Δx))
-            abs(Δy) > halfL && (Δy -= copysign(L, Δy))
-            abs(Δz) > halfL && (Δz -= copysign(L, Δz))
+            abs(Δx) > cell.length[1] / 2 && (Δx -= copysign(cell.fold[1], Δx))
+            abs(Δy) > cell.length[2] / 2 && (Δy -= copysign(cell.fold[2], Δy))
+            abs(Δz) > cell.length[3] / 2 && (Δz -= copysign(cell.fold[3], Δz))
         end
         dd = (Δx * Δx + Δy * Δy) + Δz * Δz
     else
@@ -972,11 +974,12 @@ that each term is read with the convention it has on its own (`link_reading`).
         δ isa NoShift || checkbounds(δ, eachindex(a))
         # bounds: shared_axis checks that the four points share their axes, and δ covers them
         @inbounds for d in shared_axis(a, a′, b, b′)
-            r = min_image(a[d] + δ[d] - b[d], L)
-            r′ = min_image(a′[d] + δ[d] - b′[d], L)
+            fold, invL = cell.fold[d], cell.inverse[d]
+            r = min_image_axis(a[d] + δ[d] - b[d], fold, invL)
+            r′ = min_image_axis(a′[d] + δ[d] - b′[d], fold, invL)
             Δ = r′ - r
-            # |r|, |r′| ≤ L/2, so |Δ| ≤ L and one box length brings it back within L/2
-            !path && abs(Δ) > L / 2 && (Δ -= copysign(L, Δ))
+            # |r|, |r′| ≤ L_d/2 on periodic axes, so |Δ| ≤ L_d and one period brings it back within L_d/2
+            !path && abs(Δ) > cell.length[d] / 2 && (Δ -= copysign(fold, Δ))
             rr += r^2
             rr′ += r′^2
             dd += Δ^2
@@ -989,16 +992,21 @@ that each term is read with the convention it has on its own (`link_reading`).
     # and moves the other only farther.
     R = interaction_range(U)
     (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, dd), rr, rr′, v, v′)
-    jl = joint_link(a, a′, b, b′, δ, L, R, rr, rr′, dd)
+    jl = joint_link(a, a′, b, b′, δ, cell, R, rr, rr′, dd)
     if has_exact_anisotropic(U) && (jl[1] != rr || jl[2] != rr′)
-        v, v′ = joint_end_vectors(a, a′, b, b′, L, rr, rr′, v, v′)
+        v, v′ = joint_end_vectors(a, a′, b, b′, cell, rr, rr′, v, v′)
     end
     return link_reading(U, jl, rr, rr′, v, v′)
 end
 
+@inline link_geometry(
+    U::AbstractInteraction, a::AbstractVector{Float64}, a′::AbstractVector{Float64},
+    b::AbstractVector{Float64}, b′::AbstractVector{Float64}, δ, L::Float64,
+) = link_geometry(U, a, a′, b, b′, δ, Box(Periodic(L); dim = length(a)))
+
 # The minimum-image separation vectors of the two ends of a link, which the reading of a `vector_link` interaction
 # carries (zeros, unread, for any other). Supports both dim == 2 (z = 0) and dim == 3.
-@inline function end_vectors(U::AbstractInteraction, a, a′, b, b′, δ, L::Float64)
+@inline function end_vectors(U::AbstractInteraction, a, a′, b, b′, δ, cell::Box)
     vector_link(U) || return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
     d = max(length(a), 2)
     checkbounds(a, 1:d)
@@ -1010,14 +1018,14 @@ end
     @inbounds begin
         sx = δ isa NoShift ? 0.0 : δ[1]
         sy = δ isa NoShift ? 0.0 : δ[2]
-        vx = min_image(a[1] + sx - b[1], L)
-        vy = min_image(a[2] + sy - b[2], L)
-        vx′ = min_image(a′[1] + sx - b′[1], L)
-        vy′ = min_image(a′[2] + sy - b′[2], L)
+        vx = min_image(a[1] + sx - b[1], cell, 1)
+        vy = min_image(a[2] + sy - b[2], cell, 2)
+        vx′ = min_image(a′[1] + sx - b′[1], cell, 1)
+        vy′ = min_image(a′[2] + sy - b′[2], cell, 2)
         if d >= 3
             sz = δ isa NoShift ? 0.0 : δ[3]
-            vz = min_image(a[3] + sz - b[3], L)
-            vz′ = min_image(a′[3] + sz - b′[3], L)
+            vz = min_image(a[3] + sz - b[3], cell, 3)
+            vz′ = min_image(a′[3] + sz - b′[3], cell, 3)
         else
             vz, vz′ = 0.0, 0.0
         end
@@ -1028,7 +1036,7 @@ end
 # Joint relative end vectors when an exact anisotropic propagator's link crosses the antipode,
 # given the already-computed minimum-image end vectors `(v, v′)`.
 @inline function joint_end_vectors(
-        a, a′, b, b′, L::Float64, rr::Float64, rr′::Float64,
+        a, a′, b, b′, cell::Box, rr::Float64, rr′::Float64,
         v::NTuple{3, Float64}, v′::NTuple{3, Float64},
     )
     d = max(length(a), 2)
@@ -1041,15 +1049,15 @@ end
     use_r = rr <= rr′
     # bounds: d >= 2 and a, a′, b, b′ cover 1:d (checked above)
     @inbounds begin
-        Dx = relative_displacement(a′[1] - a[1], b′[1] - b[1], L)
-        Dy = relative_displacement(a′[2] - a[2], b′[2] - b[2], L)
+        Dx = relative_displacement(a′[1] - a[1], b′[1] - b[1], cell, 1)
+        Dy = relative_displacement(a′[2] - a[2], b′[2] - b[2], cell, 2)
         if use_r
             rx′, ry′ = rx + Dx, ry + Dy
         else
             rx, ry = rx′ - Dx, ry′ - Dy
         end
         if d >= 3
-            Dz = relative_displacement(a′[3] - a[3], b′[3] - b[3], L)
+            Dz = relative_displacement(a′[3] - a[3], b′[3] - b[3], cell, 3)
             if use_r
                 rz′ = rz + Dz
             else
@@ -1082,7 +1090,7 @@ end
 Base.@propagate_inbounds @inline function worldline_link_geometry(
         U::AbstractInteraction, sx::AbstractVector{Float64}, sy::AbstractVector{Float64}, sz::AbstractVector{Float64},
         rr_buf::AbstractVector{Float64}, a::AbstractArray{Float64, 3}, ca::Int, b::AbstractArray{Float64, 3}, cb::Int,
-        j::Int, L::Float64, ::Val{D},
+        j::Int, cell::Box, ::Val{D},
     ) where {D}
     path = is_exact_propagator(U)
     j′ = j + 1
@@ -1094,41 +1102,40 @@ Base.@propagate_inbounds @inline function worldline_link_geometry(
         # (core check + beyond_table -> 0.0), so dd is unused and joint_link is skipped.
         (rr > R^2 || rr′ > R^2) && return link_reading(U, (rr, rr′, 0.0), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j, Val(D))...)
     end
+    fx, fy, fz = cell.fold
+    hx, hy, hz = cell.length[1] / 2, cell.length[2] / 2, cell.length[3] / 2
     if D == 3
         Δx = sx[j′] - sx[j]
         Δy = sy[j′] - sy[j]
         Δz = sz[j′] - sz[j]
         if !path
-            halfL = L / 2
-            abs(Δx) > halfL && (Δx -= copysign(L, Δx))
-            abs(Δy) > halfL && (Δy -= copysign(L, Δy))
-            abs(Δz) > halfL && (Δz -= copysign(L, Δz))
+            abs(Δx) > hx && (Δx -= copysign(fx, Δx))
+            abs(Δy) > hy && (Δy -= copysign(fy, Δy))
+            abs(Δz) > hz && (Δz -= copysign(fz, Δz))
         end
         dd = (Δx * Δx + Δy * Δy) + Δz * Δz
     elseif D == 2
         Δx = sx[j′] - sx[j]
         Δy = sy[j′] - sy[j]
         if !path
-            halfL = L / 2
-            abs(Δx) > halfL && (Δx -= copysign(L, Δx))
-            abs(Δy) > halfL && (Δy -= copysign(L, Δy))
+            abs(Δx) > hx && (Δx -= copysign(fx, Δx))
+            abs(Δy) > hy && (Δy -= copysign(fy, Δy))
         end
         dd = Δx * Δx + Δy * Δy
     else
         Δx = sx[j′] - sx[j]
         if !path
-            halfL = L / 2
-            abs(Δx) > halfL && (Δx -= copysign(L, Δx))
+            abs(Δx) > hx && (Δx -= copysign(fx, Δx))
         end
         dd = Δx * Δx
     end
     path || return link_reading(U, (rr, rr′, dd), rr, rr′, worldline_end_vectors(U, sx, sy, sz, j, Val(D))...)
     va, va′ = view(a, :, j, ca), view(a, :, j′, ca)
     vb, vb′ = view(b, :, j, cb), view(b, :, j′, cb)
-    link = joint_link(va, va′, vb, vb′, NoShift(), L, interaction_range(U), rr, rr′, dd)
+    link = joint_link(va, va′, vb, vb′, NoShift(), cell, interaction_range(U), rr, rr′, dd)
     v, v′ = worldline_end_vectors(U, sx, sy, sz, j, Val(D))
     if has_exact_anisotropic(U) && (link[1] != rr || link[2] != rr′)
-        v, v′ = joint_end_vectors(va, va′, vb, vb′, L, rr, rr′, v, v′)
+        v, v′ = joint_end_vectors(va, va′, vb, vb′, cell, rr, rr′, v, v′)
     end
     return link_reading(U, link, rr, rr′, v, v′)
 end
@@ -1146,15 +1153,15 @@ end
 # minimum image, given the reading (rr, rr′, dd) from the minimum images r, r′ of the
 # separation on the two slices, which it is wherever D = r′ - r. Inlined, so that the views
 # of the caller are not passed through a call.
-@inline function joint_link(a, a′, b, b′, δ, L::Float64, R::Float64, rr::Float64, rr′::Float64, dd::Float64)
+@inline function joint_link(a, a′, b, b′, δ, cell::Box, R::Float64, rr::Float64, rr′::Float64, dd::Float64)
     δ isa NoShift || checkbounds(δ, eachindex(a))
-    # D differs from r′ - r by L, so |D| ≥ L - |r′ - r| ≥ L - 2R along that axis within the
+    # D differs from r′ - r by L_d, so |D| ≥ L_d - |r′ - r| ≥ L_d - 2R along that axis within the
     # range, and |D| is at most the sum of the two displacements: below, D = r′ - r.
     if isfinite(R)
         possible = false
         # bounds: shared_axis checks that the four points share their axes
         @inbounds for d in shared_axis(a, a′, b, b′)
-            possible |= abs(a′[d] - a[d]) + abs(b′[d] - b[d]) >= L - 2R
+            possible |= abs(a′[d] - a[d]) + abs(b′[d] - b[d]) >= cell.length[d] - 2R
         end
         possible || return rr, rr′, dd
     end
@@ -1163,11 +1170,12 @@ end
     joint = false
     # bounds: shared_axis checks that the four points share their axes, and δ covers them
     @inbounds for d in shared_axis(a, a′, b, b′)
-        r = min_image(a[d] + δ[d] - b[d], L)
-        r′ = min_image(a′[d] + δ[d] - b′[d], L)
-        D = relative_displacement(a′[d] - a[d], b′[d] - b[d], L)
-        # D ≡ r′ - r modulo L, so they are equal or a box length apart
-        joint |= abs(D - (r′ - r)) > L / 2
+        len, fold, invL = cell.length[d], cell.fold[d], cell.inverse[d]
+        r = min_image_axis(a[d] + δ[d] - b[d], fold, invL)
+        r′ = min_image_axis(a′[d] + δ[d] - b′[d], fold, invL)
+        D = relative_displacement(a′[d] - a[d], b′[d] - b[d], len, fold, invL)
+        # D ≡ r′ - r modulo L_d, so they are equal or a period apart
+        joint |= abs(D - (r′ - r)) > len / 2
         far′ += (r + D)^2
         far += (r′ - D)^2
         DD += D^2
@@ -1178,11 +1186,13 @@ end
 
 # D = Δa - Δb along one axis for the displacements Δa and Δb of the two particles, taken at
 # their minimum images. A displacement beyond L/2 is rare, so only it is rounded.
-@inline function relative_displacement(Δa::Float64, Δb::Float64, L::Float64)
-    abs(Δa) > L / 2 && (Δa = min_image(Δa, L))
-    abs(Δb) > L / 2 && (Δb = min_image(Δb, L))
+@inline function relative_displacement(Δa::Float64, Δb::Float64, L::Float64, fold::Float64 = L, invL::Float64 = inv(L))
+    abs(Δa) > L / 2 && (Δa = min_image_axis(Δa, fold, invL))
+    abs(Δb) > L / 2 && (Δb = min_image_axis(Δb, fold, invL))
     return Δa - Δb
 end
+Base.@propagate_inbounds @inline relative_displacement(Δa::Float64, Δb::Float64, cell::Box, d::Int) =
+    relative_displacement(Δa, Δb, cell.length[d], cell.fold[d], cell.inverse[d])
 
 """Non-interacting particles."""
 struct NoInteraction <: AbstractInteraction end
@@ -2318,6 +2328,11 @@ core_radius(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : core_radius(S.interac
 
 function prepare_interaction(S::ScaledInteraction, dim::Int, τ::Float64, λ::Float64)
     Up = prepare_interaction(S.interaction, dim, τ, λ)
+    return Up === S.interaction ? S : ScaledInteraction(Up, S.scale)
+end
+
+function prepare_interaction(S::ScaledInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
+    Up = prepare_interaction(S.interaction, dim, τ, λ, cell)
     return Up === S.interaction ? S : ScaledInteraction(Up, S.scale)
 end
 

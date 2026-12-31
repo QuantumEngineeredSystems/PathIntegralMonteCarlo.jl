@@ -99,6 +99,16 @@ function check_pool(dest::FidelitySusceptibility, src::FidelitySusceptibility)
     check_pool(dest.moments, src.moments)
     return nothing
 end
+check_pool(dest::WindingNumber, src::WindingNumber) = check_winding_pool("WindingNumber", dest, src)
+check_pool(dest::WindingSuperfluidFraction, src::WindingSuperfluidFraction) =
+    check_winding_pool("WindingSuperfluidFraction", dest, src)
+function check_winding_pool(name::String, dest, src)
+    dest.axis == src.axis ||
+        throw(ArgumentError("cannot pool $name for axis $(dest.axis) with axis $(src.axis)"))
+    check_pool(dest.profile, src.profile)
+    check_pool(dest.acc, src.acc)
+    return nothing
+end
 @generated function check_pool(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))")))

@@ -191,6 +191,22 @@ end
 # Side length of a cubic periodic cell (axis 1).
 @inline box_side(b::Box) = b.length[1]
 
+# Shortest periodic axis length of `b`, or `Inf` when all axes are open.
+@inline function min_periodic_length(b::Box)
+    L = b.length[1]
+    b.dim >= 2 && (L = min(L, b.length[2]))
+    b.dim == 3 && (L = min(L, b.length[3]))
+    return L
+end
+
+# Longest periodic axis length of `b`, or `0.0` when all axes are open.
+@inline function max_periodic_length(b::Box)
+    L = b.fold[1]
+    b.dim >= 2 && (L = max(L, b.fold[2]))
+    b.dim == 3 && (L = max(L, b.fold[3]))
+    return L
+end
+
 # Half the shortest periodic axis of `b`, or `Inf` when all axes are open.
 @inline function min_periodic_half(b::Box)
     h = b.length[1] / 2
@@ -839,7 +855,8 @@ Whether the images Δ ± nL of a minimum-image coordinate difference of size `re
 left out of a Gaussian exp(-c x²): their weight relative to Δ itself is below 2⁻⁵³ (see
 `IMAGES_VANISH`).
 """
-@inline images_vanish(reach::Float64, L::Float64, c::Float64) = c * L * (L - 2 * reach) > IMAGES_VANISH
+@inline images_vanish(reach::Float64, L::Float64, c::Float64) = !isfinite(L) || c * L * (L - 2 * reach) > IMAGES_VANISH
+@inline images_vanish(reach::Float64, cell::Box, c::Float64) = images_vanish(reach, min_periodic_length(cell), c)
 
 """
 Weights of the images Δ + nL (`up`) and Δ - nL (`down`) of a minimum-image coordinate

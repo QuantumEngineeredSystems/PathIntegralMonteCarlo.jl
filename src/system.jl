@@ -50,13 +50,13 @@ parameters so that a chain of a batch holds views into the batch's storage; a vi
 and a batch is built with the slots of its fullest replica.
 """
 struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
-    ncells::Int            # cells per axis (0 when inactive)
-    inv_cell::Float64      # ncells / L (0.0 when inactive)
-    occupancy::Z           # ncells^dim: worldlines stored in each cell
-    label::Z               # ncells^dim * slots: the worldline in each slot
-    centre::F              # dim * ncells^dim * slots: centre bead of the worldline in each slot
-    radius::F              # ncells^dim * slots: worldline bound of the worldline in each slot
-    cell_radius::F         # ncells^dim: largest bound among the worldlines stored in each cell, 0 when empty
+    ncells::NTuple{3, Int}       # cells per axis: (0, 0, 0) when inactive; 1 beyond dim
+    inv_cell::NTuple{3, Float64} # ncells[d] / cell.length[d] (0.0 when inactive or beyond dim)
+    occupancy::Z           # prod(ncells): worldlines stored in each cell
+    label::Z               # prod(ncells) * slots: the worldline in each slot
+    centre::F              # dim * prod(ncells) * slots: centre bead of the worldline in each slot
+    radius::F              # prod(ncells) * slots: worldline bound of the worldline in each slot
+    cell_radius::F         # prod(ncells): largest bound among the worldlines stored in each cell, 0 when empty
     cell::Z                # capacity: 1-based linear cell index of particle p, 0 if absent
     slot::Z                # capacity: slot position of p within its cell, 0 if absent or spilled
     max_radius::R          # 0-d cell (Ref(0.0) or view): exact maximum of s.radius[1:N]
@@ -97,19 +97,53 @@ end
 grown_slots(need::Int) = need + need ÷ 2 + 1
 
 function empty_cells()
-    return CellList(0, 0.0, Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
+    return CellList((0, 0, 0), (0.0, 0.0, 0.0), Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
 end
 
-function CellList(dim::Int, L::Float64, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int, path::CellPath.T)
-    (!is_pruned || !(1 <= dim <= 3) || n < 1) && return empty_cells()
+function CellList(cell::Box, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int, path::CellPath.T)
+    dim = cell.dim
+    (!is_pruned || !(1 <= dim <= 3) || n < 1 || !is_all_periodic(cell)) && return empty_cells()
     cell_width = max(rcut, sqrt(2 * λ * β))
-    max_by_count = floor(Int, min(MAX_CELLS, 4 * n)^(1 / dim))
-    ncells = min(floor(Int, L / cell_width), max_by_count)
-    ncells < 4 && return empty_cells()
-    cells = ncells^dim
+    budget = min(MAX_CELLS, 4 * n)
+    if is_cubic(cell)
+        L = cell.length[1]
+        max_by_count = floor(Int, budget^(1 / dim))
+        nc = min(floor(Int, L / cell_width), max_by_count)
+        nc < 4 && return empty_cells()
+        ncells = (nc, dim >= 2 ? nc : 1, dim == 3 ? nc : 1)
+    else
+        r1 = max(1, floor(Int, cell.length[1] / cell_width))
+        r2 = dim >= 2 ? max(1, floor(Int, cell.length[2] / cell_width)) : 1
+        r3 = dim == 3 ? max(1, floor(Int, cell.length[3] / cell_width)) : 1
+        if Float64(r1) * Float64(r2) * Float64(r3) > budget
+            scale = (budget / (Float64(r1) * Float64(r2) * Float64(r3)))^(1 / dim)
+            r1 = max(1, floor(Int, r1 * scale))
+            r2 = dim >= 2 ? max(1, floor(Int, r2 * scale)) : 1
+            r3 = dim == 3 ? max(1, floor(Int, r3 * scale)) : 1
+            while Float64(r1) * Float64(r2) * Float64(r3) > budget
+                if r1 >= r2 && r1 >= r3 && r1 > 1
+                    r1 -= 1
+                elseif r2 >= r3 && r2 > 1
+                    r2 -= 1
+                elseif r3 > 1
+                    r3 -= 1
+                else
+                    break
+                end
+            end
+        end
+        max(r1, r2, r3) < 4 && return empty_cells()
+        ncells = (r1, r2, r3)
+    end
+    cells = ncells[1] * ncells[2] * ncells[3]
+    inv_cell = (
+        ncells[1] / cell.length[1],
+        dim >= 2 ? ncells[2] / cell.length[2] : 0.0,
+        dim == 3 ? ncells[3] / cell.length[3] : 0.0,
+    )
     nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
-        ncells, ncells / L, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
+        ncells, inv_cell, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
         zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
     )
 end
@@ -408,8 +442,8 @@ struct NoProbe end
 `N` bosons, each a closed imaginary-time worldline of `M` beads at inverse temperature `β`
 (or an open worldline of `M` beads and `M - 1` links over projection time `β = (M - 1) τ`
 when `time = `[`OpenTime`](@ref)`(trial)` for zero-temperature PIGS), in the simulation cell
-`cell::`[`Box`](@ref) (currently periodic cubic `Box(Periodic(L); dim = d)` with `1 <= d <= 3`,
-coordinates in `[-L/2, L/2)^d`). `λ = ħ²/2m` sets the kinetic scale, and
+`cell::`[`Box`](@ref) (periodic cubic or rectangular cells in `1 <= dim <= 3`,
+coordinates in `[-L_d/2, L_d/2)` per axis `d`). `λ = ħ²/2m` sets the kinetic scale, and
 `action` the factorisation of one time step: [`Primitive`](@ref), with an error of order τ²,
 [`TakahashiImada`](@ref) or [`Chin`](@ref), of order τ⁴. `ensemble` is [`Canonical`](@ref), with N fixed, or
 [`GrandCanonical`](@ref), where N is the initial particle number, 0 allowed, and varies up to
@@ -517,17 +551,20 @@ function bead_count(β::Real, M::Integer, τ::Real, time::AbstractTimeBoundary):
     return time isa OpenTime ? links + 1 : links
 end
 
-# The box is periodic, so a potential that repeats along the axes must repeat across it: L a
-# whole multiple of each of its periods to a relative 10⁻⁸, or the boundary is a seam in V.
-function check_box(V::AbstractPotential, L::Float64, dim::Int)
+# The box is periodic, so a potential that repeats along the axes must repeat across each
+# periodic axis: L_d a whole multiple of each period to a relative 10⁻⁸, or the boundary is a seam in V.
+function check_box(V::AbstractPotential, cell::Box)
+    dim = cell.dim
     p = periods(V)
     isempty(p) || length(p) == dim || throw(ArgumentError("periods(V) must have one entry per axis or none, got $(length(p)) for dim = $dim"))
     for d in eachindex(p)
+        Ld = cell.length[d]
+        isfinite(Ld) || continue
         p[d] == 0 && continue
         isfinite(p[d]) || throw(ArgumentError("the potential has no period along axis $d, so every periodic box cuts it with a seam"))
-        k = round(L / p[d])
-        k >= 1 && abs(L - k * p[d]) <= 1.0e-8 * L && continue
-        throw(ArgumentError("the box side L = $L is not a whole multiple of the period $(p[d]) of the potential along axis $d, so the periodic box cuts it with a seam; $(max(k, 1) * p[d]) fits"))
+        k = round(Ld / p[d])
+        k >= 1 && abs(Ld - k * p[d]) <= 1.0e-8 * Ld && continue
+        throw(ArgumentError("the box length L = $Ld along axis $d is not a whole multiple of the period $(p[d]) of the potential, so the periodic box cuts it with a seam; $(max(k, 1) * p[d]) fits"))
     end
     return nothing
 end
@@ -541,16 +578,18 @@ end
 # 2·10⁻⁵ of the energy (docs/derivations.md §18, §20).
 const PAIR_PROPAGATOR_BOX = 8
 
-# An exact propagator needs a box of side at least PAIR_PROPAGATOR_BOX √σ. On the line a core
-# of radius a takes 2a from the ring on which the relative coordinate of a pair moves, and the
-# image of the far face of the core is one the reading of a pair link leaves out, so the free
-# length L - 2a needs the same bound. In two and three dimensions the measured bias at L = 8√σ
-# does not grow with the core, so the bound on L alone holds there (docs/derivations.md §20).
-function check_pair_box(U::AbstractInteraction, dim::Int, L::Float64, τ::Float64, λ::Float64)
+# An exact propagator needs every periodic axis length at least PAIR_PROPAGATOR_BOX √σ. On the
+# line a core of radius a takes 2a from the ring on which the relative coordinate of a pair moves,
+# and the image of the far face of the core is one the reading of a pair link leaves out, so the
+# free length L - 2a needs the same bound. In two and three dimensions the measured bias at
+# L = 8√σ does not grow with the core, so the bound on L alone holds there (docs/derivations.md §20).
+function check_pair_box(U::AbstractInteraction, cell::Box, τ::Float64, λ::Float64)
     interacting(U) && is_exact_propagator(U) || return nothing
+    L = min_periodic_length(cell)
+    isfinite(L) || return nothing
     Lmin = PAIR_PROPAGATOR_BOX * sqrt(2λ * τ)
-    L >= Lmin || throw(ArgumentError("the box side L = $L is too small for a pair propagator at τ = $τ: L must be at least $(PAIR_PROPAGATOR_BOX)√(2λτ) = $Lmin, where the images its pair links leave out weigh below e⁻⁸ per link"))
-    Lfree = dim == 1 ? L - 2core_radius(U) : L
+    L >= Lmin || throw(ArgumentError("the box length L = $L is too small for a pair propagator at τ = $τ: L must be at least $(PAIR_PROPAGATOR_BOX)√(2λτ) = $Lmin, where the images its pair links leave out weigh below e⁻⁸ per link"))
+    Lfree = cell.dim == 1 ? L - 2core_radius(U) : L
     Lfree >= Lmin || throw(ArgumentError("the free length $Lfree that the box leaves a pair beside its core is too small at τ = $τ: it must be at least $(PAIR_PROPAGATOR_BOX)√(2λτ) = $Lmin, where the image of the far face of the core weighs below e⁻¹⁶ per link"))
     return nothing
 end
@@ -595,11 +634,11 @@ function System(
         cache_pairs::Bool = default_cache_pairs(interaction, ensemble, N, β, M, τ, time),
         cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
-    dim, beads, β, step, L, λ, U = check_system(potential, interaction, action, ensemble, time, N, seed, cell, β, M, τ, λ, initial_extent, cell_slots)
+    dim, beads, β, step, λ, U = check_system(potential, interaction, action, ensemble, time, N, seed, cell, β, M, τ, λ, initial_extent, cell_slots)
     n = stored_particles(ensemble, Int(N))
     coupled = coupled_forces(action, U)
     b = system_buffers(
-        dim, beads, n, Int(N), β, L, λ, Int128(seed), interacting(U) && cache_pairs, has_bead_terms(U), coupled,
+        dim, beads, n, Int(N), β, cell, λ, Int128(seed), interacting(U) && cache_pairs, has_bead_terms(U), coupled,
         interacting(U) && isfinite(interaction_range(U)), interaction_range(U), Int(cell_slots), cell_path,
     )
     s = System(
@@ -625,18 +664,18 @@ function check_system(
     check_particle_number(ensemble, N)
     dim, β, λ = cell.dim, Float64(β), Float64(λ)
     beads, step = check_box_and_beads(cell, β, λ, Int(M), Float64(τ), Float64(initial_extent), seed, time)
-    L = box_side(cell)
     check_dimension(potential, dim)
-    check_box(potential, L, dim)
-    U = prepare_interaction(interaction, dim, step, λ, L)
-    check_pair_box(U, dim, L, step, λ)
-    # A finite range describes a pair through its minimum image, which is unique only below L/2.
+    check_box(potential, cell)
+    U = prepare_interaction(interaction, dim, step, λ, cell)
+    check_pair_box(U, cell, step, λ)
+    # A finite range describes a pair through its minimum image, which is unique only below L_d/2 on every periodic axis.
     reach = potential_range(U)
-    isfinite(reach) && 2reach >= L &&
-        throw(ArgumentError("the interaction range $reach must be below half the box side, L/2 = $(L / 2)"))
+    Lmin = min_periodic_length(cell)
+    isfinite(reach) && 2reach >= Lmin &&
+        throw(ArgumentError("the interaction range $reach must be below half the shortest periodic cell length, L/2 = $(Lmin / 2)"))
     check_action(action, potential, U, beads, ensemble, time)
     check_bead_terms(U, dim)
-    return dim, beads, β, step, L, λ, U
+    return dim, beads, β, step, λ, U
 end
 
 """
@@ -659,7 +698,7 @@ function system_facts(
         initial_extent::Real = min(min_periodic_half(cell), 3 * cloud_size(potential, Float64(λ), Float64(β))),
         cache_pairs::Bool = false, cell_slots::Integer = 0, cell_path::CellPath.T = CellPath.Auto,
     )
-    dim, beads, β, step, _, λ, U = check_system(potential, interaction, action, ensemble, time, N, seed, cell, β, M, τ, λ, initial_extent, cell_slots)
+    dim, beads, β, step, λ, U = check_system(potential, interaction, action, ensemble, time, N, seed, cell, β, M, τ, λ, initial_extent, cell_slots)
     return SystemFacts(
         potential, U, action, time, dim, beads, β, step, cell, λ, stored_particles(ensemble, Int(N)), ensemble isa Canonical,
         ensemble isa Canonical ? 0.0 : chemical_potential(ensemble), Sector.Z, 0,
@@ -673,34 +712,34 @@ end
         cell::Box, β::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, seed::Integer,
         time::AbstractTimeBoundary,
     )
-    is_cubic(cell) ||
-        throw(ArgumentError("only periodic cubic cells are supported for now, got $cell"))
-    L = box_side(cell)
-    0 < β < Inf && 0 < λ < Inf || throw(ArgumentError("β and λ must be positive and finite"))
+    is_all_periodic(cell) ||
+        throw(ArgumentError("only periodic cells are supported for now, got $cell"))
+    Lmin = min_periodic_length(cell)
+    0 < β < Inf && 0 < Lmin < Inf && 0 < λ < Inf || throw(ArgumentError("β, cell length and λ must be positive and finite"))
     beads = bead_count(β, M, τ, time)
     beads >= 3 || throw(ArgumentError("need at least three beads per worldline, got M = $beads"))
-    0 < initial_extent <= L / 2 || throw(ArgumentError("initial_extent must lie in (0, L/2]"))
+    0 < initial_extent <= min_periodic_half(cell) || throw(ArgumentError("initial_extent must lie in (0, L/2]"))
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     # The image sums stop at MAX_IMAGES box lengths, where the Gaussian exp(-x²/4λt) of a
     # segment must have vanished: its relative weight there is exp(-IMAGES_VANISH) at the
     # bound. The longest segment any image sum spans is the closed loop of M links, t = β,
     # that starts every worldline; the windows and gaps of the moves span at most M - 1.
-    (MAX_IMAGES * L)^2 >= 4 * IMAGES_VANISH * λ * β ||
-        throw(ArgumentError("the box side L = $L is too small for β = $β: L must be at least $(sqrt(4 * IMAGES_VANISH * λ * β) / MAX_IMAGES), so that a free path over β reaches no further than $MAX_IMAGES box lengths"))
+    (MAX_IMAGES * Lmin)^2 >= 4 * IMAGES_VANISH * λ * β ||
+        throw(ArgumentError("the box length L = $Lmin is too small for β = $β: L must be at least $(sqrt(4 * IMAGES_VANISH * λ * β) / MAX_IMAGES), so that a free path over β reaches no further than $MAX_IMAGES box lengths"))
     links = link_count(time, beads)
     return beads, β / links
 end
 
 # The arrays, generator and caches of a new `System` of `n` stored worldlines of which `N` are present.
 @noinline function system_buffers(
-        dim::Int, beads::Int, n::Int, N::Int, β::Float64, L::Float64, λ::Float64, seed::Int128, cached::Bool, beaded::Bool,
+        dim::Int, beads::Int, n::Int, N::Int, β::Float64, cell::Box, λ::Float64, seed::Int128, cached::Bool, beaded::Bool,
         coupled::Bool, is_pruned::Bool, range::Float64, cell_slots::Int, cell_path::CellPath.T,
     )
     return (
         r = zeros(dim, beads, n), pot = zeros(beads, n), radius = zeros(n), pairs = cached ? zeros(n, n, beads) : zeros(0, 0, 0),
         next = collect(1:n), prev = collect(1:n), state = IntegerState(N, sweep_steps(N, beads)), seed = seed_words(seed),
         rng = Xoshiro(seed), probe = BinningAccumulator(), work = Workspace(dim, beads, n, cached, beaded, coupled),
-        force_cache = ForceCache(dim, beads, n, coupled), cells = CellList(dim, L, n, is_pruned, range, λ, β, cell_slots, cell_path),
+        force_cache = ForceCache(dim, beads, n, coupled), cells = CellList(cell, n, is_pruned, range, λ, β, cell_slots, cell_path),
     )
 end
 
@@ -749,7 +788,7 @@ end
 # The system `s` copied at inverse temperature `β` with a fresh `Xoshiro(seed)` and rebuilt caches.
 function reseeded(s::System, β::Float64, seed::Int128)
     τ = β / link_count(s)
-    U = τ == s.τ ? s.interaction : prepare_interaction(s.interaction, s.dim, τ, s.λ, box_side(s.cell))
+    U = τ == s.τ ? s.interaction : prepare_interaction(s.interaction, s.dim, τ, s.λ, s.cell)
     rng = Xoshiro(seed)
     state = duplicate(s.state)
     set_observer_base!(state, UInt64(0))
@@ -759,7 +798,7 @@ function reseeded(s::System, β::Float64, seed::Int128)
         s.dim, s.M, β, τ, s.cell, s.λ, s.potential, U, s.action, own(s.ensemble), s.time,
         duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), state,
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
-        CellList(s.dim, box_side(s.cell), capacity(s), pruned(s), interaction_range(U), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
+        CellList(s.cell, capacity(s), pruned(s), interaction_range(U), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
     )
     refresh_caches!(copy_s)
     return copy_s
@@ -1188,9 +1227,8 @@ end
             return pair_action_vec(t, link[6], link[7], link[8], link[9], link[10], link[11], τ, s.λ)
         end
         if has_exact_anisotropic(s.interaction)
-            L = box_side(s.cell)
-            g = bead_term_vec(t, min_image(link[6], L), min_image(link[7], L), min_image(link[8], L))
-            g′ = bead_term_vec(t, min_image(link[9], L), min_image(link[10], L), min_image(link[11], L))
+            g = bead_term_vec(t, min_image(link[6], s.cell, 1), min_image(link[7], s.cell, 2), min_image(link[8], s.cell, 3))
+            g′ = bead_term_vec(t, min_image(link[9], s.cell, 1), min_image(link[10], s.cell, 2), min_image(link[11], s.cell, 3))
         else
             g = bead_term_vec(t, link[6], link[7], link[8])
             g′ = bead_term_vec(t, link[9], link[10], link[11])
@@ -1234,9 +1272,8 @@ end
             return pair_action_derivative_vec(t, link[6], link[7], link[8], link[9], link[10], link[11], s.τ, s.λ)
         end
         if has_exact_anisotropic(s.interaction)
-            L = box_side(s.cell)
-            g = bead_term_vec(t, min_image(link[6], L), min_image(link[7], L), min_image(link[8], L))
-            g′ = bead_term_vec(t, min_image(link[9], L), min_image(link[10], L), min_image(link[11], L))
+            g = bead_term_vec(t, min_image(link[6], s.cell, 1), min_image(link[7], s.cell, 2), min_image(link[8], s.cell, 3))
+            g′ = bead_term_vec(t, min_image(link[9], s.cell, 1), min_image(link[10], s.cell, 2), min_image(link[11], s.cell, 3))
         else
             g = bead_term_vec(t, link[6], link[7], link[8])
             g′ = bead_term_vec(t, link[9], link[10], link[11])
@@ -1783,7 +1820,7 @@ end
 pair_cached(s::System) = !isempty(s.pairs)
 
 """Whether the cell list over worldline centre beads is active."""
-cells_active(s::System) = s.cells.ncells > 0
+cells_active(s::System) = s.cells.ncells[1] > 0
 
 """
 Whether the queries may read the cell list: it is active and holds every worldline, which
@@ -1955,7 +1992,7 @@ function link_action(s::System, p::Int, q::Int, j::Int)
     end
     link = link_geometry(
         s.interaction,
-        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
     )
     return slice_pair_action(s, link, j)
 end
@@ -1970,7 +2007,7 @@ end
     end
     link = link_geometry(
         s.interaction,
-        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
     )
     return slice_pair_action_derivative(s, link, j)
 end
@@ -2393,16 +2430,17 @@ end
 
 Base.@propagate_inbounds @inline function cell_index(s::System, x::AbstractVector{Float64})
     cl = s.cells
-    nc, inv_c, halfL = cl.ncells, cl.inv_cell, box_side(s.cell) / 2
+    nx, ny, nz = cl.ncells
+    invx, invy, invz = cl.inv_cell
     @boundscheck checkbounds(x, 1:s.dim)
     # bounds: x has s.dim entries by the check above (or System shape invariant), and s.dim ∈ 1:3 whenever cells_active(s)
     @inbounds begin
-        cx = cell_coord(x[1], halfL, inv_c, nc)
+        cx = cell_coord(x[1], s.cell.length[1] / 2, invx, nx)
         s.dim == 1 && return cx + 1
-        cy = cell_coord(x[2], halfL, inv_c, nc)
-        s.dim == 2 && return cx + nc * cy + 1
-        cz = cell_coord(x[3], halfL, inv_c, nc)
-        return cx + nc * (cy + nc * cz) + 1
+        cy = cell_coord(x[2], s.cell.length[2] / 2, invy, ny)
+        s.dim == 2 && return cx + nx * cy + 1
+        cz = cell_coord(x[3], s.cell.length[3] / 2, invz, nz)
+        return cx + nx * (cy + ny * cz) + 1
     end
 end
 
@@ -3086,11 +3124,11 @@ end
 @inline same_model(a::T, b::T) where {T <: PairPotentialPropagator} =
     a.source != UInt64(0) && a.dim == b.dim && a.rmax == b.rmax && a.source == b.source &&
     a.virial_jump == b.virial_jump && a.tail_energy == b.tail_energy && a.tail_virial == b.tail_virial &&
-    a.tail_L == b.tail_L && same_model(a.grid, b.grid)
+    a.tail_volume == b.tail_volume && same_model(a.grid, b.grid)
 @inline same_model(a::T, b::T) where {T <: AnisotropicPairPropagator} =
     a.source != UInt64(0) && a.dim == b.dim && a.λ == b.λ && a.core == b.core && a.rmax == b.rmax && a.source == b.source &&
     a.default_level == b.default_level && a.τ == b.τ && a.tail_energy == b.tail_energy && a.tail_virial == b.tail_virial &&
-    a.tail_L == b.tail_L && a.virial_jump == b.virial_jump && a.taper == b.taper && a.n1 == b.n1 && a.n2 == b.n2
+    a.tail_volume == b.tail_volume && a.virial_jump == b.virial_jump && a.taper == b.taper && a.n1 == b.n1 && a.n2 == b.n2
 @inline same_model(a::T, b::T) where {T <: TabulatedPairPotential} =
     a.source != UInt64(0) && a.source == b.source && a.rmin == b.rmin && a.rmax == b.rmax && a.core == b.core
 @inline same_model(a::T, b::T) where {T <: OpticalLattice} =
@@ -3441,7 +3479,7 @@ end
                 U,
                 view(s_cfg.r, :, j, p), view(s_cfg.r, :, j′, p′),
                 view(s_cfg.r, :, j, q), view(s_cfg.r, :, j′, q′),
-                NoShift(), box_side(s_eval.cell),
+                NoShift(), s_eval.cell,
             )
             slice_pair_action_at(s_eval, U, link, s_eval.τ, j)
         end
@@ -3707,7 +3745,7 @@ the table of a [`PairPotentialInteraction`](@ref)) holds one τ, so the ratio at
 function log_weight_ratio(s::System, τ_new::Real)
     τ = Float64(τ_new)
     0 < τ < Inf || throw(ArgumentError("τ_new must be positive and finite, got $τ_new"))
-    U_new = τ == s.τ ? s.interaction : prepare_interaction(s.interaction, s.dim, τ, s.λ, box_side(s.cell))
+    U_new = τ == s.τ ? s.interaction : prepare_interaction(s.interaction, s.dim, τ, s.λ, s.cell)
     return cached_log_weight_ratio(s, τ, true, U_new)
 end
 
@@ -3765,7 +3803,7 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool,
                             U_new,
                             view(s.r, :, j, p), view(s.r, :, j′, p′),
                             view(s.r, :, j, q), view(s.r, :, j′, q′),
-                            NoShift(), box_side(s.cell),
+                            NoShift(), s.cell,
                         )
                         (
                             slice_pair_action_at(s, U_new, link, τ_new, j),

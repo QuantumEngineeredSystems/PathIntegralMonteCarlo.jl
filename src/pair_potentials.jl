@@ -751,13 +751,13 @@ struct PrimitivePairInteraction{P <: AbstractPairPotential} <: AbstractInteracti
     dv_rmax::Float64
     tail_energy::Float64
     tail_virial::Float64
-    tail_L::Float64
+    tail_volume::Float64
     tail_dim::Int
     function PrimitivePairInteraction(
             V::P, rmax::Float64, cutoff::CutoffMode.T, v_rmax::Float64, dv_rmax::Float64,
-            tail_energy::Float64 = 0.0, tail_virial::Float64 = 0.0, tail_L::Float64 = 0.0, tail_dim::Int = 0,
+            tail_energy::Float64 = 0.0, tail_virial::Float64 = 0.0, tail_volume::Float64 = 0.0, tail_dim::Int = 0,
         ) where {P <: AbstractPairPotential}
-        return new{P}(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_L, tail_dim)
+        return new{P}(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_volume, tail_dim)
     end
     function PrimitivePairInteraction(V::P, rmax::Float64, cutoff::CutoffMode.T) where {P <: AbstractPairPotential}
         core_radius(V) == 0 ||
@@ -784,29 +784,32 @@ PrimitivePairInteraction(V::P; rmax::Real, cutoff::CutoffMode.T = CutoffMode.Har
 
 function prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64)
     if U.cutoff == CutoffMode.TailCorrected
-        U.tail_L > 0.0 && U.tail_dim == dim && return U
+        U.tail_volume > 0.0 && U.tail_dim == dim && return U
         throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, L)"))
     end
     return U
 end
 
-# Validate periodic box side `L` for `CutoffMode.TailCorrected` interactions.
-function check_tail_box(rmax::Float64, L::Float64)
-    0.0 < L < Inf || throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell with finite box side L, got L = $L"))
+# Validate the periodic cell of `CutoffMode.TailCorrected` interactions.
+function check_tail_box(rmax::Float64, cell::Box)
+    is_all_periodic(cell) || throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume, got $cell"))
+    L = min_periodic_length(cell)
     2.0 * rmax < L || throw(ArgumentError("CutoffMode.TailCorrected requires rmax < L / 2, got rmax = $rmax and L = $L"))
     return nothing
 end
 
-function prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
+function prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
     U.cutoff == CutoffMode.TailCorrected || return U
-    check_tail_box(U.rmax, L)
-    if U.tail_L > 0.0 && U.tail_dim == dim && isapprox(L, U.tail_L; rtol = 1.0e-12)
+    check_tail_box(U.rmax, cell)
+    vol = volume(cell)
+    if U.tail_volume > 0.0 && U.tail_dim == dim && isapprox(vol, U.tail_volume; rtol = 1.0e-12)
         return U
     end
     I_U, I_W = isotropic_tail_integrals(U.potential, U.rmax, dim)
-    vol = L^dim
-    return PrimitivePairInteraction(U.potential, U.rmax, U.cutoff, U.v_rmax, U.dv_rmax, I_U / vol, I_W / vol, L, dim)
+    return PrimitivePairInteraction(U.potential, U.rmax, U.cutoff, U.v_rmax, U.dv_rmax, I_U / vol, I_W / vol, vol, dim)
 end
+prepare_interaction(U::PrimitivePairInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64) =
+    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 has_bead_terms(::PrimitivePairInteraction) = true
 has_strength_parameter(::PrimitivePairInteraction) = true
@@ -898,19 +901,19 @@ struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}, A4 <: AbstractArr
     level_second_derivative::A4
     tail_energy::Float64  # I_U / V (0.0 without CutoffMode.TailCorrected)
     tail_virial::Float64  # I_W / V (0.0 without CutoffMode.TailCorrected)
-    tail_L::Float64       # box side L the tail was computed for (0.0 without tail correction)
+    tail_volume::Float64       # cell volume the tail was computed for (0.0 without tail correction)
     virial_jump::Float64  # `virial_boundary_jump` of the table, computed once with it
     source::UInt64        # `parameter_hash` of the interaction, dim, τ and λ the table was computed from
     function PairPotentialPropagator(
             dim::Int, grid::PairTableGrid, rmax::Float64, action::A, derivative::A, second_derivative::A,
             taus::V, level_action::A4, level_derivative::A4, level_second_derivative::A4,
-            tail_energy::Float64, tail_virial::Float64, tail_L::Float64,
+            tail_energy::Float64, tail_virial::Float64, tail_volume::Float64,
             virial_jump::Float64, source::UInt64,
         ) where {A <: AbstractArray{Float64, 3}, A4 <: AbstractArray{Float64, 4}, V <: AbstractVector{Float64}}
         return new{A, A4, V}(
             dim, grid, rmax, action, derivative, second_derivative,
             taus, level_action, level_derivative, level_second_derivative,
-            tail_energy, tail_virial, tail_L, virial_jump, source,
+            tail_energy, tail_virial, tail_volume, virial_jump, source,
         )
     end
     function PairPotentialPropagator(
@@ -923,7 +926,7 @@ struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}, A4 <: AbstractArr
             level_second_derivative::Array{Float64, 4} = Array{Float64, 4}(undef, 0, 0, 0, 0),
             tail_energy::Float64 = 0.0,
             tail_virial::Float64 = 0.0,
-            tail_L::Float64 = 0.0,
+            tail_volume::Float64 = 0.0,
         )
         n = size(action, 2)
         n >= 4 && size(action, 3) == n && size(derivative) == size(action) &&
@@ -933,7 +936,7 @@ struct PairPotentialPropagator{A <: AbstractArray{Float64, 3}, A4 <: AbstractArr
         return new{Array{Float64, 3}, Array{Float64, 4}, Vector{Float64}}(
             dim, grid, rmax, action, derivative, second_derivative,
             taus, level_action, level_derivative, level_second_derivative,
-            tail_energy, tail_virial, tail_L, pair_table_jump(grid, rmax, action), source,
+            tail_energy, tail_virial, tail_volume, pair_table_jump(grid, rmax, action), source,
         )
     end
 end
@@ -944,7 +947,7 @@ has_strength_parameter(::PairPotentialPropagator) = true
 has_virial(::PairPotentialPropagator) = true
 has_pair_action_virial(::PairPotentialPropagator) = true
 has_pair_action_gradients(::PairPotentialPropagator) = true
-has_tail_correction(U::PairPotentialPropagator) = U.tail_L > 0.0
+has_tail_correction(U::PairPotentialPropagator) = U.tail_volume > 0.0
 @inline has_tau_table(::Type{<:PairPotentialPropagator}) = true
 interaction_tail_energy(U::PairPotentialPropagator) = U.tail_energy
 interaction_tail_virial(U::PairPotentialPropagator) = U.tail_virial
@@ -980,7 +983,7 @@ function switch_tau_level(U::PairPotentialPropagator, l::Int)
     return PairPotentialPropagator(
         U.dim, new_grid, U.rmax, act, der, der2,
         U.taus, U.level_action, U.level_derivative, U.level_second_derivative,
-        U.tail_energy, U.tail_virial, U.tail_L, pair_table_jump(new_grid, U.rmax, act), U.source,
+        U.tail_energy, U.tail_virial, U.tail_volume, pair_table_jump(new_grid, U.rmax, act), U.source,
     )
 end
 
@@ -1014,14 +1017,16 @@ function prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, 
     return U
 end
 
-function prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, λ::Float64, L::Float64)
+function prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, λ::Float64, cell::Box)
     Up = prepare_interaction(U, dim, τ, λ)
-    if Up.tail_L > 0.0
-        isapprox(L, Up.tail_L; rtol = 1.0e-12) ||
-            throw(ArgumentError("PairPotentialPropagator tail correction was prepared for L = $(Up.tail_L); the system has L = $L"))
+    if Up.tail_volume > 0.0
+        isapprox(volume(cell), Up.tail_volume; rtol = 1.0e-12) ||
+            throw(ArgumentError("PairPotentialPropagator tail correction was prepared for the cell volume $(Up.tail_volume); the system has $(volume(cell))"))
     end
     return Up
 end
+prepare_interaction(U::PairPotentialPropagator, dim::Int, τ::Float64, λ::Float64, L::Float64) =
+    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 # Smooth C² quintic taper over the outer 15% of [a, rmax] so that u and ∂u/∂τ vanish
 # continuously at r = rmax and r′ = rmax with zero boundary impulse for virial estimators.
@@ -1062,12 +1067,15 @@ function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64,
     return prepare_pair_propagator(U, dim, τ, λ, 0.0)
 end
 
-function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
-    U.cutoff == CutoffMode.TailCorrected && check_tail_box(U.rmax, L)
-    return prepare_pair_propagator(U, dim, τ, λ, U.cutoff == CutoffMode.TailCorrected ? L : 0.0)
+function prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
+    U.cutoff == CutoffMode.TailCorrected || return prepare_pair_propagator(U, dim, τ, λ, 0.0)
+    check_tail_box(U.rmax, cell)
+    return prepare_pair_propagator(U, dim, τ, λ, volume(cell))
 end
+prepare_interaction(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64) =
+    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
-function prepare_pair_propagator(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, tail_L::Float64)
+function prepare_pair_propagator(U::PairPotentialInteraction, dim::Int, τ::Float64, λ::Float64, tail_volume::Float64)
     1 <= dim <= 3 || throw(ArgumentError("PairPotentialInteraction needs dim = 1, 2 or 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
     a = core_radius(U.potential)
@@ -1075,11 +1083,10 @@ function prepare_pair_propagator(U::PairPotentialInteraction, dim::Int, τ::Floa
     tail_energy, tail_virial = 0.0, 0.0
     if U.cutoff == CutoffMode.TailCorrected
         I_U, I_W = isotropic_tail_integrals(U.potential, U.rmax, dim)
-        vol = tail_L^dim
-        tail_energy = I_U / vol
-        tail_virial = I_W / vol
+        tail_energy = I_U / tail_volume
+        tail_virial = I_W / tail_volume
     end
-    src = tail_L > 0.0 ? parameter_hash((U, dim, τ, λ, tail_L), UInt64(0)) : parameter_hash((U, dim, τ, λ), UInt64(0))
+    src = tail_volume > 0.0 ? parameter_hash((U, dim, τ, λ, tail_volume), UInt64(0)) : parameter_hash((U, dim, τ, λ), UInt64(0))
     if length(U.tau_factors) == 1
         action, derivative, second_derivative = squared_pair_action(U, dim, 2λ * τ, λ)
         if U.cutoff == CutoffMode.ShiftedForce
@@ -1087,7 +1094,7 @@ function prepare_pair_propagator(U::PairPotentialInteraction, dim::Int, τ::Floa
         end
         return PairPotentialPropagator(
             src, dim, τ, λ, a, Δr, U.rmax, action, derivative, second_derivative;
-            taus = Float64[τ], tail_energy, tail_virial, tail_L,
+            taus = Float64[τ], tail_energy, tail_virial, tail_volume,
         )
     end
     taus = [f * τ for f in U.tau_factors]
@@ -1106,7 +1113,7 @@ function prepare_pair_propagator(U::PairPotentialInteraction, dim::Int, τ::Floa
         src, dim, τ, λ, a, Δr, U.rmax,
         lv_action[:, :, :, primary], lv_deriv[:, :, :, primary], lv_deriv2[:, :, :, primary];
         taus, level_action = lv_action, level_derivative = lv_deriv, level_second_derivative = lv_deriv2,
-        tail_energy, tail_virial, tail_L,
+        tail_energy, tail_virial, tail_volume,
     )
 end
 

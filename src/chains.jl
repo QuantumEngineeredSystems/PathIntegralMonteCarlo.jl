@@ -380,9 +380,9 @@ same_batched_observable(a::PairCorrelation, b::PairCorrelation) =
 same_batched_observable(a::PermutationCycles, b::PermutationCycles) =
     npoints(a.profile) == npoints(b.profile) && length(a.visited) == length(b.visited)
 same_batched_observable(a::WindingNumber, b::WindingNumber) =
-    a.wmax == b.wmax && length(a.total) == length(b.total)
+    a.wmax == b.wmax && a.axis == b.axis && length(a.total) == length(b.total)
 same_batched_observable(a::WindingSuperfluidFraction, b::WindingSuperfluidFraction) =
-    same_winding_profile(a.profile, b.profile) && length(a.total) == length(b.total)
+    a.axis == b.axis && same_winding_profile(a.profile, b.profile) && length(a.total) == length(b.total)
 same_batched_observable(a::RotationalSuperfluidFraction, b::RotationalSuperfluidFraction) =
     a.rmax == b.rmax && npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::ParticleNumber, b::ParticleNumber) =
@@ -450,7 +450,7 @@ function batched_column(column::AbstractVector{<:WindingNumber}, layout::ChainLa
     o = first(column)
     span = maximum(w -> length(w.work), column)
     return WindingNumber(
-        o.wmax, batched(o.profile, layout, R),
+        o.wmax, o.axis, batched(o.profile, layout, R),
         batched(layout, zero(o.total), R),
         batched(layout, zeros(Float64, span), R),
         batched(layout, zeros(Float64, span), R),
@@ -631,31 +631,31 @@ reconstruct_contact_propagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, viri
 reconstruct_pair_potential_propagator(
     dim, grid, rmax, action, derivative, second_derivative,
     taus, level_action, level_derivative, level_second_derivative,
-    tail_energy, tail_virial, tail_L, virial_jump, source,
+    tail_energy, tail_virial, tail_volume, virial_jump, source,
 ) = PairPotentialPropagator(
     dim, grid, rmax, action, derivative, second_derivative,
     taus, level_action, level_derivative, level_second_derivative,
-    tail_energy, tail_virial, tail_L, virial_jump, source,
+    tail_energy, tail_virial, tail_volume, virial_jump, source,
 )
 reconstruct_anisotropic_pair_propagator(
     dim, λ, core, rmax, rmax2, core2, taper,
     x1_min, inv_dx1, n1, x2_min, inv_dx2, n2,
     nx, ny, nz, taus, default_level, τ, σ,
     u0, du0, d2u0, u2a, du2a, d2u2a, u2b, du2b, d2u2b, has_offdiag,
-    tail_energy, tail_virial, tail_L, virial_jump,
+    tail_energy, tail_virial, tail_volume, virial_jump,
     bound_u0, bound_u2a, bound_u2b, source,
 ) = AnisotropicPairPropagator(
     dim, λ, core, rmax, rmax2, core2, taper,
     x1_min, inv_dx1, n1, x2_min, inv_dx2, n2,
     nx, ny, nz, taus, default_level, τ, σ,
     u0, du0, d2u0, u2a, du2a, d2u2a, u2b, du2b, d2u2b, has_offdiag,
-    tail_energy, tail_virial, tail_L, virial_jump,
+    tail_energy, tail_virial, tail_volume, virial_jump,
     bound_u0, bound_u2a, bound_u2b, source,
 )
 reconstruct_tabulated_pair_potential(r, a, b, c, d, rmin, rmax, inv_dr, core, source) =
     TabulatedPairPotential(r, a, b, c, d, rmin, rmax, inv_dr, core, source)
-reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_L, tail_dim) =
-    PrimitivePairInteraction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_L, tail_dim)
+reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_volume, tail_dim) =
+    PrimitivePairInteraction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_volume, tail_dim)
 reconstruct_ewald_coulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source) =
     EwaldCoulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source)
 reconstruct_ewald_dipolar(D, nx, ny, nz, rcore, rcore2, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, source) =
@@ -927,20 +927,20 @@ batched(o::PermutationCycles, layout::ChainLayout, R::Int) =
 
 function batched(o::WindingNumber, layout::ChainLayout, R::Int)
     return WindingNumber(
-        o.wmax, batched(o.profile, layout, R),
+        o.wmax, o.axis, batched(o.profile, layout, R),
         batched(layout, zero(o.total), R), batched(layout, zero(o.work), R), batched(layout, zero(o.scratch), R),
         batched(o.acc, layout, R),
     )
 end
 @inline function chain_observable(o::WindingNumber, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return WindingNumber(o.wmax, chain_view(o.profile, layout, c), v(o.total), v(o.work), v(o.scratch), chain_view(o.acc, layout, c))
+    return WindingNumber(o.wmax, o.axis, chain_view(o.profile, layout, c), v(o.total), v(o.work), v(o.scratch), chain_view(o.acc, layout, c))
 end
 
 batched(o::WindingSuperfluidFraction, layout::ChainLayout, R::Int) =
-    WindingSuperfluidFraction(batched(layout, zero(o.total), R), batched(o.profile, layout, R), batched(o.acc, layout, R))
+    WindingSuperfluidFraction(o.axis, batched(layout, zero(o.total), R), batched(o.profile, layout, R), batched(o.acc, layout, R))
 @inline chain_observable(o::WindingSuperfluidFraction, layout::ChainLayout, c::Int) =
-    WindingSuperfluidFraction(chain_view(layout, o.total, c), chain_view(o.profile, layout, c), chain_view(o.acc, layout, c))
+    WindingSuperfluidFraction(o.axis, chain_view(layout, o.total, c), chain_view(o.profile, layout, c), chain_view(o.acc, layout, c))
 
 batched(o::RotationalSuperfluidFraction, layout::ChainLayout, R::Int) =
     RotationalSuperfluidFraction(o.rmax, batched(o.profile, layout, R), batched(o.acc, layout, R))

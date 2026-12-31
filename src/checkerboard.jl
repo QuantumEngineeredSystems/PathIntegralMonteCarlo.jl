@@ -237,6 +237,9 @@ function check_checkerboard(systems::AbstractVector{<:System}, moves_list::Abstr
     for (s, moves) in zip(systems, moves_list)
         !is_open_time(s) || throw(ArgumentError("CheckerboardEx does not support OpenTime systems"))
         check_checkerboard_moves(moves, executor)
+        is_cubic(s.cell) || throw(
+            ArgumentError("CheckerboardEx currently requires a cubic periodic cell, got $(s.cell)"),
+        )
         (!worm_open(s) || has_worm_moves(moves)) || throw(
             ArgumentError("CheckerboardEx requires worm moves when a system starts in Sector.G"),
         )
@@ -1117,7 +1120,7 @@ end
     if !cb_has_any_bead_terms(U)
         return pair_link(s, a, a′, b, b′, j)
     end
-    link = link_geometry(U, a, a′, b, b′, NoShift(), box_side(s.cell))
+    link = link_geometry(U, a, a′, b, b′, NoShift(), s.cell)
     return sum_terms(t -> has_bead_terms(t) ? 0.0 : term_link_action(s, t, link, s.τ, j), U)
 end
 
@@ -1128,7 +1131,7 @@ end
     if !cb_has_any_bead_terms(U)
         return pair_link(s, a, a′, b, b′, j, δ)
     end
-    link = link_geometry(U, a, a′, b, b′, δ, box_side(s.cell))
+    link = link_geometry(U, a, a′, b, b′, δ, s.cell)
     return sum_terms(t -> has_bead_terms(t) ? 0.0 : term_link_action(s, t, link, s.τ, j), U)
 end
 
@@ -1569,7 +1572,7 @@ end
                                 q = Int(wl_head[nidx, c])
                                 while q != 0
                                     if q != active_p
-                                        if !is_pruned || !transverse_apart(s, active_p, q, α, jc, invL)
+                                        if !is_pruned || !transverse_apart(s, active_p, q, α, jc)
                                             s_ev = pair_event_distance(U, s, active_p, q, α, dir, s_best, key, 1.0, ctx)
                                             if s_ev < s_best
                                                 s_best = s_ev
@@ -2405,7 +2408,7 @@ end
                                 if q > p
                                     qj = cb_load_vec(r, j, q, Val(D))
                                     if cb_reg_sqdist(pj, qj, L, Val(D)) <= r_cut2
-                                        total += centroid_pair_virial(U, r, s.next, delta, p, q, j, M, D, L, invL, τ, λ, 1.0)
+                                        total += centroid_pair_virial(U, r, s.next, delta, p, q, j, M, D, s.cell, τ, λ, 1.0)
                                     end
                                 end
                                 q = Int(next[q, j, c])
@@ -2597,7 +2600,7 @@ end
                                         else
                                             q_next = j == M ? s.next[q] : q
                                             qj_next = cb_load_vec(r, j_next, q_next, Val(D))
-                                            link = link_geometry(U, pj, pj_next, qj, qj_next, NoShift(), L)
+                                            link = link_geometry(U, pj, pj_next, qj, qj_next, NoShift(), s.cell)
                                             # An exact term reads the link, which lies inside its range only when the pair
                                             # is inside it at bead j. A pair-potential term reads its two ends alone,
                                             # -τ/2 (c_j U(r) + c_{j+1} U(r′)), and is counted at bead j, -c_j U(r_j), the end

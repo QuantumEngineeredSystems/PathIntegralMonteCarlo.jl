@@ -85,6 +85,16 @@ function prepare_interaction(::EwaldCoulombInteraction, ::Int, ::Float64, ::Floa
     throw(ArgumentError("EwaldCoulombInteraction requires the box side L: call prepare_interaction(U, dim, τ, λ, L)"))
 end
 
+# The side of the cubic periodic `cell` that the Ewald sum of `name` is written for.
+function cubic_side(name::String, cell::Box)
+    is_cubic(cell) || throw(ArgumentError("$name requires a cubic periodic cell, got $cell"))
+    return box_side(cell)
+end
+
+function prepare_interaction(U::EwaldCoulombInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
+    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldCoulombInteraction", cell))
+end
+
 function prepare_interaction(U::EwaldCoulombInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
     dim == 3 || throw(ArgumentError("EwaldCoulombInteraction needs dim = 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
@@ -148,6 +158,10 @@ function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64
     dim == 3 || throw(ArgumentError("EwaldCoulomb needs dim = 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
     return U
+end
+
+function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64, cell::Box)
+    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldCoulomb", cell))
 end
 
 function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64, L::Float64)
@@ -414,6 +428,10 @@ function prepare_interaction(::EwaldDipolarInteraction, ::Int, ::Float64, ::Floa
     throw(ArgumentError("EwaldDipolarInteraction requires the box side L: call prepare_interaction(U, dim, τ, λ, L)"))
 end
 
+function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
+    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldDipolarInteraction", cell))
+end
+
 function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
     dim == 3 || throw(ArgumentError("EwaldDipolarInteraction needs dim = 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
@@ -490,6 +508,10 @@ function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64
     dim == 3 || throw(ArgumentError("EwaldDipolar needs dim = 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
     return U
+end
+
+function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64, cell::Box)
+    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldDipolar", cell))
 end
 
 function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64, L::Float64)

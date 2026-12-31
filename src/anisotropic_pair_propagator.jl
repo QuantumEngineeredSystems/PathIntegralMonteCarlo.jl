@@ -342,7 +342,7 @@ struct AnisotropicPairPropagator{A <: AbstractArray{Float64, 3}, V <: AbstractVe
     # Analytical tail correction fields (0.0 without CutoffMode.TailCorrected)
     tail_energy::Float64
     tail_virial::Float64
-    tail_L::Float64
+    tail_volume::Float64
     virial_jump::Float64
     # Global convex-hull B-spline bounds for the active level (used by EventChainDisplace)
     bound_u0::NTuple{3, Float64}
@@ -358,7 +358,7 @@ function build_anisotropic_propagator(
         u0::A, du0::A, d2u0::A,
         u2a::A, du2a::A, d2u2a::A,
         u2b::A, du2b::A, d2u2b::A,
-        has_offdiag::Bool, tail_energy::Float64, tail_virial::Float64, tail_L::Float64,
+        has_offdiag::Bool, tail_energy::Float64, tail_virial::Float64, tail_volume::Float64,
         source::UInt64,
     ) where {A <: AbstractArray{Float64, 3}, V <: AbstractVector{Float64}}
     τ = taus[default_level]
@@ -373,7 +373,7 @@ function build_anisotropic_propagator(
         axis[1], axis[2], axis[3],
         taus, default_level, τ, σ,
         u0, du0, d2u0, u2a, du2a, d2u2a, u2b, du2b, d2u2b, has_offdiag,
-        tail_energy, tail_virial, tail_L, vjump,
+        tail_energy, tail_virial, tail_volume, vjump,
         b0, b2a, b2b, source,
     )
 end
@@ -523,7 +523,7 @@ has_virial(U::AnisotropicPairPropagator) = !(U.dim == 2 && U.core > 0.0)
 has_pair_action_virial(U::AnisotropicPairPropagator) = !(U.dim == 2 && U.core > 0.0)
 has_pair_action_gradients(U::AnisotropicPairPropagator) = !(U.dim == 2 && U.core > 0.0)
 box_moving_core_ratio(U::AnisotropicPairPropagator) = (U.dim == 2 && U.core > 0.0) ? Inf : 0.0
-has_tail_correction(U::AnisotropicPairPropagator) = U.tail_L > 0.0
+has_tail_correction(U::AnisotropicPairPropagator) = U.tail_volume > 0.0
 @inline has_tau_table(::Type{<:AnisotropicPairPropagator}) = true
 interaction_tail_energy(U::AnisotropicPairPropagator) = U.tail_energy
 interaction_tail_virial(U::AnisotropicPairPropagator) = U.tail_virial
@@ -548,7 +548,7 @@ function switch_tau_level(U::AnisotropicPairPropagator, l::Int)
         U.x1_min, U.inv_dx1, U.n1, U.x2_min, U.inv_dx2, U.n2,
         (U.nx, U.ny, U.nz), U.taus, l,
         U.u0, U.du0, U.d2u0, U.u2a, U.du2a, U.d2u2a, U.u2b, U.du2b, U.d2u2b,
-        U.has_offdiag, U.tail_energy, U.tail_virial, U.tail_L, U.source,
+        U.has_offdiag, U.tail_energy, U.tail_virial, U.tail_volume, U.source,
     )
 end
 
@@ -564,14 +564,16 @@ function prepare_interaction(U::AnisotropicPairPropagator, dim::Int, τ::Float64
     throw(ArgumentError("AnisotropicPairPropagator was tabulated for $(length(U.taus)) levels from τ = $(first(U.taus)) to $(last(U.taus)); the system has τ = $τ"))
 end
 
-function prepare_interaction(U::AnisotropicPairPropagator, dim::Int, τ::Float64, λ::Float64, L::Float64)
+function prepare_interaction(U::AnisotropicPairPropagator, dim::Int, τ::Float64, λ::Float64, cell::Box)
     Up = prepare_interaction(U, dim, τ, λ)
-    if Up.tail_L > 0.0
-        isapprox(L, Up.tail_L; rtol = 1.0e-12) ||
-            throw(ArgumentError("AnisotropicPairPropagator tail correction was prepared for L = $(Up.tail_L); the system has L = $L"))
+    if Up.tail_volume > 0.0
+        isapprox(volume(cell), Up.tail_volume; rtol = 1.0e-12) ||
+            throw(ArgumentError("AnisotropicPairPropagator tail correction was prepared for the cell volume $(Up.tail_volume); the system has $(volume(cell))"))
     end
     return Up
 end
+prepare_interaction(U::AnisotropicPairPropagator, dim::Int, τ::Float64, λ::Float64, L::Float64) =
+    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 # ---------------------------------------------------------------------------------------
 # Smooth radial C² quintic taper W(r) and its derivative W′(r)
@@ -2379,12 +2381,15 @@ function prepare_interaction(U::AnisotropicPairInteraction, dim::Int, τ::Float6
     return prepare_anisotropic_propagator(U, dim, τ, λ, 0.0)
 end
 
-function prepare_interaction(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
-    U.cutoff == CutoffMode.TailCorrected && check_tail_box(U.rmax, L)
-    return prepare_anisotropic_propagator(U, dim, τ, λ, U.cutoff == CutoffMode.TailCorrected ? L : 0.0)
+function prepare_interaction(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
+    U.cutoff == CutoffMode.TailCorrected || return prepare_anisotropic_propagator(U, dim, τ, λ, 0.0)
+    check_tail_box(U.rmax, cell)
+    return prepare_anisotropic_propagator(U, dim, τ, λ, volume(cell))
 end
+prepare_interaction(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64) =
+    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
-function prepare_anisotropic_propagator(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64, tail_L::Float64)
+function prepare_anisotropic_propagator(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64, tail_volume::Float64)
     (dim == 2 || dim == 3) || throw(ArgumentError("AnisotropicPairInteraction supports dim = 2 or 3, got $dim"))
     0.0 < τ < Inf && 0.0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
     taus = [f * τ for f in U.tau_factors]
@@ -2395,9 +2400,8 @@ function prepare_anisotropic_propagator(U::AnisotropicPairInteraction, dim::Int,
     tail_energy, tail_virial = 0.0, 0.0
     if U.cutoff == CutoffMode.TailCorrected
         I_U, I_W = anisotropic_tail_integrals(U.potential, U.rmax, dim, U.axis)
-        vol = tail_L^dim
-        tail_energy = I_U / vol
-        tail_virial = I_W / vol
+        tail_energy = I_U / tail_volume
+        tail_virial = I_W / tail_volume
     end
     if dim == 2
         u0, du0, d2u0, u2a, du2a, d2u2a, u2b, du2b, d2u2b = build_anisotropic_2d_tables(U, taus, λ)
@@ -2410,11 +2414,11 @@ function prepare_anisotropic_propagator(U::AnisotropicPairInteraction, dim::Int,
         x1_min, inv_dx1 = a, (n1 - 1) / (U.rmax - a)
         x2_min, inv_dx2 = 0.0, Float64(n2 - 1)
     end
-    src = tail_L > 0.0 ? parameter_hash((U, dim, τ, λ, tail_L), UInt64(0)) : parameter_hash((U, dim, τ, λ), UInt64(0))
+    src = tail_volume > 0.0 ? parameter_hash((U, dim, τ, λ, tail_volume), UInt64(0)) : parameter_hash((U, dim, τ, λ), UInt64(0))
     return build_anisotropic_propagator(
         dim, λ, a, U.rmax, taper, x1_min, inv_dx1, n1, x2_min, inv_dx2, n2,
         U.axis, taus, primary,
         u0, du0, d2u0, u2a, du2a, d2u2a, u2b, du2b, d2u2b,
-        true, tail_energy, tail_virial, tail_L, src,
+        true, tail_energy, tail_virial, tail_volume, src,
     )
 end

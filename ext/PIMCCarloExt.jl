@@ -182,8 +182,8 @@ function run_measure!(r::CarloRunner, ctx::MCContext)
     N > 0 && Carlo.measure!(ctx, :exchange, exchanged / N)
 
     reach = PathIntegralMonteCarlo.winding_sum!(r.winding, s)
-    w2 = PathIntegralMonteCarlo.mean_square_winding(PathIntegralMonteCarlo.GlobalWinding(), r.winding, s, reach)
-    Carlo.measure!(ctx, :winding_num, PathIntegralMonteCarlo.box_side(s.cell)^2 * w2)
+    weighted = PathIntegralMonteCarlo.mean_square_weighted_winding(PathIntegralMonteCarlo.GlobalWinding(), r.winding, s, reach, 0)
+    Carlo.measure!(ctx, :winding_num, weighted)
     Carlo.measure!(ctx, :winding_den, 2 * s.dim * s.λ * s.β * N)
     return nothing
 end

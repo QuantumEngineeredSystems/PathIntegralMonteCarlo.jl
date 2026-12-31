@@ -126,7 +126,7 @@ function add_pair_link_derivative(s::System, D::AbstractInteraction, p::Int, q::
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         link = link_geometry(
-            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
         )
         total += mixed ? slice_pair_action_mixed_derivative(s, D, link, j) :
             slice_pair_action_parameter_derivative(s, D, link, j)
@@ -527,7 +527,7 @@ function add_pair_virial_derivatives(s::System, D::AbstractInteraction, p::Int, 
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
             link = link_geometry(
-                s.interaction, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+                s.interaction, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
             )
             total += pair_action_virial_parameter_derivative(U, term_link(U, link)..., s.τ, s.λ)
         end
@@ -565,7 +565,7 @@ end
 
 function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
     x, F, H = s.work.trial, s.work.forces, s.work.hessian
-    n, dim, L = nparticles(s), s.dim, box_side(s.cell)
+    n, dim, cell = nparticles(s), s.dim, s.cell
     F_dot, dQ = 0.0, 0.0
     @inbounds for p in 1:n # bounds: p ∈ 1:n ≤ capacity, a, b ∈ 1:dim on x, F, dF, H
         for a in 1:dim
@@ -589,14 +589,14 @@ function virial_coupled_slice_derivative(s::System, D::AbstractInteraction, dF::
         @inbounds begin
             if has_primitive_anisotropic(s.interaction)
                 # r·H·(dF_p - dF_q) + r·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
-                rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+                rx, ry, rz = min_image(x[1, p] - x[1, q], cell, 1), min_image(x[2, p] - x[2, q], cell, 2), min_image(x[3, p] - x[3, q], cell, 3)
                 acc += hessian_form(pair_hessian_vec(s.interaction, rx, ry, rz), rx, ry, rz, dF[1, p] - dF[1, q], dF[2, p] - dF[2, q], dF[3, p] - dF[3, q])
                 is_potential || (acc += hessian_form(pair_hessian_vec_parameter_derivative(D, rx, ry, rz), rx, ry, rz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q]))
                 return acc
             end
             rr, rF, r_dF = 0.0, 0.0, 0.0
             for a in 1:dim
-                Δ = min_image(x[a, p] - x[a, q], L)
+                Δ = min_image(x[a, p] - x[a, q], cell, a)
                 rr += Δ * Δ
                 rF += Δ * (F[a, p] - F[a, q])
                 r_dF += Δ * (dF[a, p] - dF[a, q])
@@ -708,7 +708,7 @@ end
 
 function centroid_coupled_slice_derivative(s::System, D::AbstractInteraction, delta::AbstractArray{Float64, 3}, dF::AbstractMatrix{Float64}, j::Int, is_potential::Bool)
     x, F, H = s.work.trial, s.work.forces, s.work.hessian
-    n, dim, L = nparticles(s), s.dim, box_side(s.cell)
+    n, dim, cell = nparticles(s), s.dim, s.cell
     checkbounds(delta, 1:dim, j, 1:n)
     F_dot, dQ = 0.0, 0.0
     @inbounds for p in 1:n # bounds: delta checked above; x, F, dF, H follow System shape invariant
@@ -729,18 +729,18 @@ function centroid_coupled_slice_derivative(s::System, D::AbstractInteraction, de
     end
     dQ = fold_interacting_pairs(s, dQ) do acc, p, q
         # bounds: delta checked above; p, q ∈ 1:n ≤ capacity under the System shape invariant
-        @inbounds acc + centroid_coupled_pair_derivative_term(s, D, x, F, dF, delta, p, q, j, dim, L, is_potential)
+        @inbounds acc + centroid_coupled_pair_derivative_term(s, D, x, F, dF, delta, p, q, j, dim, cell, is_potential)
     end
     return 6.0 * F_dot + dQ
 end
 
 Base.@propagate_inbounds @inline function centroid_coupled_pair_derivative_term(
         s::System, D::AbstractInteraction, x::AbstractMatrix{Float64}, F::AbstractMatrix{Float64}, dF::AbstractMatrix{Float64},
-        delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, dim::Int, L::Float64, is_potential::Bool,
+        delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, dim::Int, cell::Box, is_potential::Bool,
     )
     if has_primitive_anisotropic(s.interaction)
         # δR_pq·H·(dF_p - dF_q) + δR_pq·∂_θH·(F_p - F_q), with ∂_θH that of the differentiated interaction D
-        rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+        rx, ry, rz = min_image(x[1, p] - x[1, q], cell, 1), min_image(x[2, p] - x[2, q], cell, 2), min_image(x[3, p] - x[3, q], cell, 3)
         ux, uy, uz = delta[1, j, p] - delta[1, j, q], delta[2, j, p] - delta[2, j, q], delta[3, j, p] - delta[3, j, q]
         term = hessian_form(pair_hessian_vec(s.interaction, rx, ry, rz), ux, uy, uz, dF[1, p] - dF[1, q], dF[2, p] - dF[2, q], dF[3, p] - dF[3, q])
         is_potential || (term += hessian_form(pair_hessian_vec_parameter_derivative(D, rx, ry, rz), ux, uy, uz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q]))
@@ -748,7 +748,7 @@ Base.@propagate_inbounds @inline function centroid_coupled_pair_derivative_term(
     end
     rr, dRdF, dRd_dF, dRr, dFr, d_dFr = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for a in 1:dim
-        r_a = min_image(x[a, p] - x[a, q], L)
+        r_a = min_image(x[a, p] - x[a, q], cell, a)
         dR_a = delta[a, j, p] - delta[a, j, q]
         dF_a = F[a, p] - F[a, q]
         ddF_a = dF[a, p] - dF[a, q]
@@ -778,12 +778,12 @@ end
 
 Base.@propagate_inbounds @inline function centroid_pair_virial_bead_derivative(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, delta::AbstractArray{Float64, 3},
-        p::Int, q::Int, j::Int, dim::Int, L::Float64, invL::Float64, τ::Float64, λ::Float64,
+        p::Int, q::Int, j::Int, dim::Int, cell::Box, τ::Float64, λ::Float64,
     )
     if is_anisotropic(U)
-        rx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
-        ry = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
-        rz = min_image_inv(r[3, j, p] - r[3, j, q], L, invL)
+        rx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
+        ry = min_image(r[2, j, p] - r[2, j, q], cell, 2)
+        rz = min_image(r[3, j, p] - r[3, j, q], cell, 3)
         u, gx, gy, gz = pair_value_and_gradient_vec_parameter_derivative(U, rx, ry, rz)
         return u + 0.5 * (
             gx * (delta[1, j, p] - delta[1, j, q]) +
@@ -793,7 +793,7 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead_derivative(
     end
     rr, dRr = 0.0, 0.0
     for a in 1:dim
-        r_a = min_image_inv(r[a, j, p] - r[a, j, q], L, invL)
+        r_a = min_image(r[a, j, p] - r[a, j, q], cell, a)
         rr += r_a * r_a
         dRr += (delta[a, j, p] - delta[a, j, q]) * r_a
     end
@@ -802,8 +802,7 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead_derivative(
 end
 
 function add_centroid_pair_virial_derivatives(s::System, D::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
-    U, M, dim, L, τ, λ = D, s.M, s.dim, box_side(s.cell), s.τ, s.λ
-    invL = inv(L)
+    U, M, dim, cell, τ, λ = D, s.M, s.dim, s.cell, s.τ, s.λ
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     if summed(U)
         U0, factor = derivative_interaction(U)
@@ -814,17 +813,17 @@ function add_centroid_pair_virial_derivatives(s::System, D::AbstractInteraction,
         acc = 0.0
         @inbounds for j in 1:M # bounds: delta checked above; s.r, s.next by System shape invariant
             acc += is_anisotropic(U_base) ?
-                centroid_pair_virial_vec_link(U_base, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ) :
-                centroid_pair_virial_link(U_base, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ)
+                centroid_pair_virial_vec_link(U_base, s.r, s.next, delta, p, q, j, M, dim, cell, τ, λ) :
+                centroid_pair_virial_link(U_base, s.r, s.next, delta, p, q, j, M, dim, cell, τ, λ)
         end
         total += factor * acc
     elseif has_pair_action_gradients_parameter_derivative(U)
         @inbounds for j in 1:M # bounds: delta checked above; s.r, s.next by System shape invariant
-            total += centroid_pair_virial_link(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, pair_action_derivative_and_gradients_parameter_derivative)
+            total += centroid_pair_virial_link(U, s.r, s.next, delta, p, q, j, M, dim, cell, τ, λ, pair_action_derivative_and_gradients_parameter_derivative)
         end
     else
         @inbounds for j in 1:M # bounds: delta checked above; s.r by System shape invariant
-            total += slice_position_weight(s, j) * centroid_pair_virial_bead_derivative(U, s.r, delta, p, q, j, dim, L, invL, τ, λ)
+            total += slice_position_weight(s, j) * centroid_pair_virial_bead_derivative(U, s.r, delta, p, q, j, dim, cell, τ, λ)
         end
     end
     return total
@@ -914,12 +913,12 @@ function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind
         a, b = observable_sample(o, s)
         return (a, b, 0.0, 0.0)
     end
-    n, dim, L, M = nparticles(s), s.dim, box_side(s.cell), s.M
+    n, dim, cell, M = nparticles(s), s.dim, s.cell, s.M
     denom = Float64(M * n * (n - 1) ÷ 2)
     n >= 2 || return (0.0, denom, 0.0, 0.0)
     total, dtotal = 0.0, 0.0
     # TakahashiImada or Chin with Parameter.Potential or Parameter.Interaction:
-    # x̃_{p,j} = wrap(x_{p,j} + s_j F_{p,j}, L), s_j = (2 d_j / c_j) τ² λ,
+    # x̃_{p,j} = wrap(x_{p,j} + s_j F_{p,j}, cell), s_j = (2 d_j / c_j) τ² λ,
     # ∂_θ |Δ̃_{pq}|² = 2 s_j Δ̃_{pq} ⋅ (∂_θ F_{p,j} - ∂_θ F_{q,j}).
     dF = s.work.trial
     dg = s.work.gradient
@@ -946,7 +945,7 @@ function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind
                         potential_and_gradient_parameter_derivative!(dg2, s.potential, view(s.r, :, j, q))
                         rr, r_df = 0.0, 0.0
                         for a in 1:dim
-                            Δ = min_image(x̃[a, p] - x̃[a, q], L)
+                            Δ = min_image(x̃[a, p] - x̃[a, q], cell, a)
                             rr += Δ * Δ
                             r_df += Δ * (dg[a] - dg2[a])
                         end
@@ -962,7 +961,7 @@ function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind
                 for p in 1:(n - 1), q in (p + 1):n
                     rr = 0.0
                     for a in 1:dim
-                        Δ = min_image(x̃[a, p] - x̃[a, q], L)
+                        Δ = min_image(x̃[a, p] - x̃[a, q], cell, a)
                         rr += Δ * Δ
                     end
                     total += c * rr
@@ -973,7 +972,7 @@ function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind
         for p in 1:(n - 1), q in (p + 1):n
             rr, r_df = 0.0, 0.0
             for a in 1:dim
-                Δ = min_image(x̃[a, p] - x̃[a, q], L)
+                Δ = min_image(x̃[a, p] - x̃[a, q], cell, a)
                 rr += Δ * Δ
                 r_df += Δ * (dF[a, p] - dF[a, q])
             end
@@ -989,12 +988,12 @@ function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind
     return (a, b, 0.0, 0.0)
 end
 
-function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind.WindingNumber}, s::System, ::Parameter.T)
+function observable_sample_and_derivative(o::WindingSample{StatelessSampleKind.WindingNumber}, s::System, ::Parameter.T)
     a, b = observable_sample(o, s)
     return (a, b, 0.0, 0.0)
 end
 
-function observable_sample_and_derivative(o::StatelessSample{StatelessSampleKind.WindingSuperfluidFraction}, s::System, ::Parameter.T)
+function observable_sample_and_derivative(o::WindingSample{StatelessSampleKind.WindingSuperfluidFraction}, s::System, ::Parameter.T)
     a, b = observable_sample(o, s)
     return (a, b, 0.0, 0.0)
 end
