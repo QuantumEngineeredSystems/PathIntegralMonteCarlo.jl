@@ -7,8 +7,8 @@ trap(; N = 2, action = Primitive(), kwargs...) =
     System(HarmonicTrap(1.0); N, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, initial_extent = 2.0, action, kwargs...)
 
 @testset "The action is chosen at construction" begin
-    @test trap() isa System{HarmonicTrap, NoInteraction, Primitive}
-    @test trap(action = TakahashiImada()) isa System{HarmonicTrap, NoInteraction, TakahashiImada}
+    @test trap() isa System{<:HarmonicTrap, NoInteraction, Primitive}
+    @test trap(action = TakahashiImada()) isa System{<:HarmonicTrap, NoInteraction, TakahashiImada}
     # an exact pair propagator is accepted, and a pair potential that gives its gradient
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
     c = System(HarmonicTrap(1.0), U; N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, initial_extent = 2.0, action = TakahashiImada())
@@ -17,7 +17,7 @@ trap(; N = 2, action = Primitive(), kwargs...) =
     @test !PathIntegralMonteCarlo.is_exact_propagator(HarmonicInteraction(1.0))
     @test PathIntegralMonteCarlo.has_gradient(HarmonicInteraction(1.0)) && !PathIntegralMonteCarlo.has_gradient(U)
     h = System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, action = TakahashiImada())
-    @test h isa System{HarmonicTrap, HarmonicInteraction, TakahashiImada}
+    @test h isa System{<:HarmonicTrap, HarmonicInteraction, TakahashiImada}
     @test ThermodynamicEnergy(h) isa ThermodynamicEnergy
     # the virial estimator needs the Hessian of the pair potential as well as that of the trap
     @test PathIntegralMonteCarlo.has_hessian(HarmonicInteraction(1.0)) && !PathIntegralMonteCarlo.has_hessian(U)

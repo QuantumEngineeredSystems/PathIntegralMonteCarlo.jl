@@ -97,9 +97,9 @@ end
 
 @testset "What the Chin action refuses" begin
     trap(; action, M = 8, kwargs...) = System(HarmonicTrap(1.0); N = 2, M, β = 2.0, cell = Box(Periodic(12.0); dim = 2), seed = 1, action, kwargs...)
-    @test trap(action = Chin()) isa System{HarmonicTrap, NoInteraction, Chin}
-    @test System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), action = Chin()) isa System{HarmonicTrap, HarmonicInteraction, Chin}
-    @test trap(action = Chin(), ensemble = GrandCanonical(1.0; capacity = 4)) isa System{HarmonicTrap, NoInteraction, Chin, <:GrandCanonical}
+    @test trap(action = Chin()) isa System{<:HarmonicTrap, NoInteraction, Chin}
+    @test System(HarmonicTrap(1.0), HarmonicInteraction(1.0); N = 2, M = 8, β = 2.0, cell = Box(Periodic(12.0); dim = 2), action = Chin()) isa System{<:HarmonicTrap, HarmonicInteraction, Chin}
+    @test trap(action = Chin(), ensemble = GrandCanonical(1.0; capacity = 4)) isa System{<:HarmonicTrap, NoInteraction, Chin, <:GrandCanonical}
     @test_throws "α must lie" Chin(α = 1.5)
     @test_throws "α must lie" Chin(α = -0.1)
     @test_throws "even bead count" trap(action = Chin(), M = 6 + 1)
