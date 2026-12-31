@@ -67,7 +67,7 @@ A Metropolis move is three functions and one datum, and one generic function dec
   produced it. A move with several updates (`OpenClose`, `AdvanceRecede`)
   has one data type with a scoped enum (`OpenCloseUpdate`, `WormStep`) that `commit!` dispatches
   on, so that `propose!` has one concrete return type. An attempt that has no proposal returns
-  `refused(s, data)`, which stages nothing and claims no scratch: a field, not a sentinel ratio, because a ratio of -Inf is a proposal that
+  `refused(ctx, s, data)`, which stages nothing and claims no scratch: a field, not a sentinel ratio, because a ratio of -Inf is a proposal that
   still draws its uniform.
 - `commit!(move, s, plan)` writes the staged proposal into the configuration and the caches
   that the move keeps. `release!(move, s, plan)` frees the scratch that `propose!` claimed (the
@@ -87,13 +87,13 @@ A Metropolis move is three functions and one datum, and one generic function dec
   second `propose!` before the first is finished: it leaves the claimed scratch of the first
   behind, so the docstring of `propose!` forbids anything but `log_ratios` and the accessors
   `is_possible` and `log_acceptance` between `propose!` and its finish.
-- `attempt!(move, s, ::Solo)` is the one body: `propose!`, `metropolis(s.rng, plan.logratio)` for
+- `attempt!(move, s, ::Lanes)` is the one body: `propose!`, `metropolis(s.rng, plan.logratio)` for
   a possible plan, `accept!` or `reject!`. `step!` keeps the applicability check, `record!` and the
-  tuning hook, and takes the context `Solo()`, which `select_and_step!`, `attempt!` and `propose!` thread
-  through, so that the lanes of a workgroup can take its place. `Solo` is a singleton: it costs
-  nothing. The workgroup kernels keep their own code. Only the serial fallback of
+  tuning hook, and takes the context `Solo(s)` (ADR 0136), which `select_and_step!`, `attempt!` and `propose!` thread
+  through, so that the lanes of a workgroup can take its place. The workgroup kernels keep their
+  own code for moves not yet ported. Only the serial fallback of
   `MultiTryDisplace` (coupled forces, a non-primitive action or more than three dimensions) calls
-  `attempt!(move, s, Solo())`; `commit_multitry_displace!`, which its kernel calls, finishes the
+  `attempt!(move, s, Solo(s))`; `commit_multitry_displace!`, which its kernel calls, finishes the
   force cache itself. `EventChainDisplace` is a lifted kernel that cannot be split into a
   proposal and a decision: it defines its own `attempt!(move, s, ::Solo)` and goes through the
   same `step!`, hence the same `record!` and tuning hook.
@@ -141,30 +141,15 @@ winding image exactly (`levy_bridge!`), so no image is approximated.
   into every move.
 - **A union return type or `nothing` for a refused attempt.** AGENTS.md rules both out, and a
   `Plan` with a field keeps the return type concrete.
-- **Porting the kernels in this change.** The kernels need the lane primitives (below), which
-  are step 3 and 4 of issue 322.
+- **Porting the kernels in this change.** The kernels need the lane primitives of
+  ADR 0136.
 
 ## Consequences
 
 - The acceptance draw, the finishing of the force cache, the release of the cycle and the
-  statistics are written once. The workgroup kernels and the checkerboard still restate the move
-  bodies; what each needs to be deleted is the input of step 5 of issue 322:
-  - `Displace` (250 lines with its pair helpers): `lane_for` over the particles of the cycle, one
-    `lane_sum` of the bead potential and of the pair action (`wg_window_pairs!`), `once` for the
-    commit.
-  - `Reshape` (54): `lane_sum` of the pair delta of the window, `once` for the commit.
-  - `Permute` (201): `lane_sum` of the partner weights, a `lane_logsumexp` for Σ and Σ′ (the
-    log-sum-exp reduction of `normalise_weights!`), `lane_sum` of the window action, `once` to
-    draw the partner and commit.
-  - `OpenClose` (168) and `AdvanceRecede` (111): the partial-worm proposal
-    (`wg_propose_partial_worm!`) is a `lane_for` over the walk and a `lane_sum` of the window
-    action; the branches are `once`.
-  - `Swap` (73): `lane_logsumexp` for Σ and Σ′, `lane_sum` of the window pair delta, `once`.
-  - `MultiTryDisplace` (306 with its batch helpers): `lane_for` over the K trials, `lane_sum`
-    within a trial, `lane_argmin` for the selection by the reservoir, `once`.
-  - `EventChainDisplace` (136): `lane_argmin` of the first event, `barrier` between segments;
-    it stays a lifted kernel.
-  The reductions need one fixed order to agree with the host (step 4).
+  statistics are written once. The workgroup kernels and the checkerboard restate the bodies of the
+  moves that are not written against the lane primitives; ADR 0136 lists the primitives and the
+  moves that use each.
 - `Plan` holds `logratio` as the moves computed it, so a new check of a ratio needs nothing from
   the moves but `log_ratios`.
 - The commit helpers that the kernels call stay until their kernel copies are deleted.

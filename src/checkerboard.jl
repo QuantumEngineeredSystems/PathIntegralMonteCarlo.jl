@@ -1739,10 +1739,11 @@ end
     @inbounds d_move.step[] = step[c]
     att = 0
     acc = 0
+    ctx = Solo(s)
     for _ in 1:worldline_sweeps
         for _ in 1:N
             att += 1
-            acc += Int(attempt!(d_move, s, Solo()))
+            acc += Int(attempt!(d_move, s, ctx))
         end
     end
     # bounds: cell index 1 ∈ 1:ncells_color, k = 2, c ∈ 1:R; exclusive with wl_mode == 1
@@ -1766,10 +1767,11 @@ end
     @inbounds mt_move.step[] = step[c]
     att = 0
     acc = 0
+    ctx = Solo(s)
     for _ in 1:worldline_sweeps
         for _ in 1:N
             att += 1
-            acc += Int(attempt!(mt_move, s, Solo()))
+            acc += Int(attempt!(mt_move, s, ctx))
         end
     end
     # bounds: cell index 1 ∈ 1:ncells_color, k = 2, c ∈ 1:R; exclusive with wl_mode == 1
@@ -1791,10 +1793,11 @@ end
     (N == 0 || sector(s) != Sector.Z) && return nothing
     att = 0
     acc = 0
+    ctx = Solo(s)
     for _ in 1:worldline_sweeps
         for _ in 1:N
             att += 1
-            acc += Int(attempt!(ec_move, s, Solo()))
+            acc += Int(attempt!(ec_move, s, ctx))
         end
     end
     # bounds: cell index 1 ∈ 1:ncells_color, k = 2, c ∈ 1:R; exclusive with wl_mode == 1
@@ -1806,8 +1809,9 @@ end
 # reuses `select_and_step!` from `src/run.jl` with zero duplicated worm physics. Callers
 # synchronise caches (`cb_sync_system_caches!`) before calling.
 @noinline function cb_worm_chain!(s::System, wmoves::Tuple, wcum::Tuple, nsteps::Int, tune::Bool)
+    ctx = Solo(s)
     for _ in 1:nsteps
-        select_and_step!(wmoves, wcum, uniform(s.choices), s, tune, Solo(), Inlined())
+        select_and_step!(wmoves, wcum, uniform(s.choices), s, tune, ctx, Inlined())
         refit_cells!(s)
     end
     return nothing

@@ -74,7 +74,7 @@ PathIntegralMonteCarlo.bead_term_vec(::DummyAnisotropicScreenInteraction, ::Floa
 
     # Grand-canonical N = 0 refuses cleanly without throwing
     s0 = System(NoPotential(); N = 0, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-2.0; capacity = 4), seed = 2)
-    plan0 = propose!(da_d, s0, Solo())
+    plan0 = propose!(da_d, s0, Solo(s0))
     @test !is_possible(plan0)
     @test check_invariants(s0)
 
@@ -177,7 +177,7 @@ PathIntegralMonteCarlo.bead_term_vec(::DummyAnisotropicScreenInteraction, ::Floa
         da_huge = DelayedAcceptance(Displace(0.6), ShortRangeScreen(1.0e200))
         seen_nonzero = 0
         for _ in 1:50
-            plan = propose!(da_huge, s_huge, Solo())
+            plan = propose!(da_huge, s_huge, Solo(s_huge))
             is_possible(plan) || continue
             ratios = log_ratios(da_huge, s_huge, plan)
             @test abs(log_acceptance(plan)) <= 1.0e-12
@@ -197,7 +197,7 @@ PathIntegralMonteCarlo.bead_term_vec(::DummyAnisotropicScreenInteraction, ::Floa
     checked_sr = 0
     nonzero_s1 = 0
     for _ in 1:100
-        plan = propose!(da_sr_tab, s_sum_tab, Solo())
+        plan = propose!(da_sr_tab, s_sum_tab, Solo(s_sum_tab))
         is_possible(plan) || continue
         ratios = log_ratios(da_sr_tab, s_sum_tab, plan)
         # Stage 1 evaluated the exact PrimitivePairInteraction term, so Δ_full - Δ_1 == 0
@@ -226,7 +226,7 @@ end
             checked >= ncheck && (!symmetric_proposal || rev_checked >= 2) && break
             sector(s) == target_sector || break
             s_rev = symmetric_proposal ? deepcopy(s) : s
-            plan = propose!(move, s, Solo())
+            plan = propose!(move, s, Solo(s))
             is_possible(plan) || continue
             ratios = log_ratios(move, s, plan)
             Δ2 = log_acceptance(plan)
@@ -250,7 +250,7 @@ end
                         end
                     end
                     copy_configuration!(s_rev, r_neg, copy(permutation(s)))
-                    plan_rev = propose!(move, s_rev, Solo())
+                    plan_rev = propose!(move, s_rev, Solo(s_rev))
                     if is_possible(plan_rev)
                         ratios_rev = log_ratios(move, s_rev, plan_rev)
                         Δ1_rev = -ratios_rev.proposal

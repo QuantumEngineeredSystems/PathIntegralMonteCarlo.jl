@@ -643,7 +643,7 @@ const CELL_SECTOR_WEIGHT = 0.8
 function to_sector_by!(s, oc, target)
     for _ in 1:400
         sector(s) == target && return true
-        plan = propose!(oc, s, Solo())
+        plan = propose!(oc, s, Solo(s))
         is_possible(plan) || continue
         isfinite(log_ratios(oc, s, plan).target) ? accept!(oc, s, plan) : reject!(oc, s, plan)
     end
@@ -689,7 +689,7 @@ function step_cell!(I, A, E, V, mv)
             checked = possible = 0
             for _ in 1:400
                 checked >= 3 && break
-                plan = propose!(move, s, Solo())
+                plan = propose!(move, s, Solo(s))
                 # a worm move that finds no partner at this worm takes another worm
                 is_possible(plan) || (target == Sector.G && to_sector_by!(s, oc, Sector.Z) && open_worm!(s, oc); continue)
                 possible += 1

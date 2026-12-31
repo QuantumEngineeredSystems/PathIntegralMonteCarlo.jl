@@ -532,7 +532,7 @@ end
     for mv in (Displace(0.4), MultiTryDisplace(0.4; trials = 4), Reshape(3), Permute(3), Wind())
         checked = 0
         for _ in 1:60
-            plan = propose!(mv, s_mix_gc, Solo())
+            plan = propose!(mv, s_mix_gc, Solo(s_mix_gc))
             if is_possible(plan)
                 r = log_ratios(mv, s_mix_gc, plan)
                 @test isapprox(r.target + r.proposal, log_acceptance(plan); atol = 1.0e-10, rtol = 1.0e-10)
@@ -556,7 +556,7 @@ end
         checked = 0
         for _ in 1:80
             sector(s_mix_gc) == target_sector || to_sector!(s_mix_gc, wm_mix, target_sector)
-            plan = propose!(mv, s_mix_gc, Solo())
+            plan = propose!(mv, s_mix_gc, Solo(s_mix_gc))
             if is_possible(plan)
                 r = log_ratios(mv, s_mix_gc, plan)
                 @test isapprox(r.target + r.proposal, log_acceptance(plan); atol = 1.0e-10, rtol = 1.0e-10)

@@ -917,8 +917,8 @@ end
 @inline displace_stage2!(s::System, ncycle::Int, δ::Float64, step::Float64, ::AbstractScreen) =
     displace_full_pairs!(s, ncycle, δ, step)
 
-function propose!(da::DelayedAcceptance{D, C}, s::System, ::Solo) where {D <: Displace, C <: AbstractScreen}
-    nparticles(s) >= 1 || return refused(s, DelayedData(CycleData(0), 0.0))
+function propose!(da::DelayedAcceptance{D, C}, s::System, ctx::Solo) where {D <: Displace, C <: AbstractScreen}
+    nparticles(s) >= 1 || return refused(ctx, s, DelayedData(CycleData(0), 0.0))
     step = da.move.step[]
     ncycle, Δ_ext = propose_displace_shift!(s, step)
     δ = sqrt(sum_abs2(s.work.shift))
@@ -926,12 +926,12 @@ function propose!(da::DelayedAcceptance{D, C}, s::System, ::Solo) where {D <: Di
     Δ1 = Δ_ext + Δ_pair1
     if !metropolis(s.rng, Δ1)
         clear_cycle!(s.work, ncycle)
-        return refused(s, DelayedData(CycleData(ncycle), Δ1))
+        return refused(ctx, s, DelayedData(CycleData(ncycle), Δ1))
     end
     Δ_force = force_change_shifted(s, ncycle)
     Δ_pair2 = displace_stage2!(s, ncycle, δ, step, da.screen)
     Δ_full = (Δ_pair_raw == -Inf || Δ_pair2 == -Inf) ? -Inf : (Δ_ext + Δ_force + Δ_pair_raw + Δ_pair2)
-    return Plan(s, DelayedData(CycleData(ncycle), Δ1), Δ_full - Δ1)
+    return Plan(ctx, s, DelayedData(CycleData(ncycle), Δ1), Δ_full - Δ1)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1130,32 +1130,29 @@ end
 end
 
 @inline single_window_stage2!(
-    s::System, p0::Int, j0::Int, m::Int,
-    ::AbstractMatrix{Float64}, new::AbstractMatrix{Float64}, screen::CoarseSliceScreen,
-) = single_window_coarse_slice_stage2!(s, p0, j0, m, new, screen.stride)
+    s::System, p0::Int, j0::Int, m::Int, screen::CoarseSliceScreen,
+) = single_window_coarse_slice_stage2!(s, p0, j0, m, s.work.bridge_a, screen.stride)
 
 @inline single_window_stage2!(
-    s::System, p0::Int, j0::Int, m::Int,
-    old::AbstractMatrix{Float64}, new::AbstractMatrix{Float64}, screen::ShortRangeScreen,
-) = single_window_full_pairs!(s, p0, j0, m, old, new, 0.0, !fine_screen_active(s, screen))
+    s::System, p0::Int, j0::Int, m::Int, screen::ShortRangeScreen,
+) = single_window_full_pairs!(s, p0, j0, m, !fine_screen_active(s, screen))
 
 @inline single_window_stage2!(
-    s::System, p0::Int, j0::Int, m::Int,
-    old::AbstractMatrix{Float64}, new::AbstractMatrix{Float64}, ::CoarseInteractionScreen,
-) = single_window_full_pairs!(s, p0, j0, m, old, new)
+    s::System, p0::Int, j0::Int, m::Int, ::CoarseInteractionScreen,
+) = single_window_full_pairs!(s, p0, j0, m)
 
-function propose!(da::DelayedAcceptance{R, C}, s::System, ::Solo) where {R <: Reshape, C <: AbstractScreen}
+function propose!(da::DelayedAcceptance{R, C}, s::System, ctx::Solo) where {R <: Reshape, C <: AbstractScreen}
     ok, data, Δ_ext = propose_reshape_setup!(da.move, s)
-    ok || return refused(s, DelayedData(data, 0.0))
+    ok || return refused(ctx, s, DelayedData(data, 0.0))
     (; p0, j0, m) = data
     w, screen = s.work, da.screen
     Δ_pair1, Δ_pair_raw = reshape_stage1!(s, p0, j0, m, w.old_a, w.bridge_a, screen)
     Δ1 = Δ_ext + Δ_pair1
-    metropolis(s.rng, Δ1) || return refused(s, DelayedData(data, Δ1))
+    metropolis(s.rng, Δ1) || return refused(ctx, s, DelayedData(data, Δ1))
     Δ_force = force_change_placed(s, w.bridge_a, p0, j0, 2:m)
-    Δ_pair2 = single_window_stage2!(s, p0, j0, m, w.old_a, w.bridge_a, screen)
+    Δ_pair2 = single_window_stage2!(s, p0, j0, m, screen)
     Δ_full = (Δ_pair_raw == -Inf || Δ_pair2 == -Inf) ? -Inf : (Δ_ext + Δ_force + Δ_pair_raw + Δ_pair2)
-    return Plan(s, DelayedData(data, Δ1), Δ_full - Δ1)
+    return Plan(ctx, s, DelayedData(data, Δ1), Δ_full - Δ1)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1398,18 +1395,18 @@ end
     oldB::AbstractMatrix{Float64}, newB::AbstractMatrix{Float64}, ::CoarseInteractionScreen,
 ) = permute_full_pairs!(s, n1, n2, j0, m, oldA, newA, oldB, newB)
 
-function propose!(da::DelayedAcceptance{P, C}, s::System, ::Solo) where {P <: Permute, C <: AbstractScreen}
+function propose!(da::DelayedAcceptance{P, C}, s::System, ctx::Solo) where {P <: Permute, C <: AbstractScreen}
     ok, data, Δ_base = propose_permute_setup!(da.move, s)
-    ok || return refused(s, DelayedData(data, 0.0))
+    ok || return refused(ctx, s, DelayedData(data, 0.0))
     (; n1, n2, j0, m) = data
     w, screen = s.work, da.screen
     Δ_pair1, Δ_pair_raw = permute_stage1!(s, n1, n2, j0, m, w.old_a, w.bridge_a, w.old_b, w.bridge_b, screen)
     Δ1 = Δ_base + Δ_pair1
-    metropolis(s.rng, Δ1) || return refused(s, DelayedData(data, Δ1))
+    metropolis(s.rng, Δ1) || return refused(ctx, s, DelayedData(data, Δ1))
     Δ_force = force_change_placed(s, w.bridge_a, n1, w.bridge_b, n2, j0, 2:m)
     Δ_pair2 = permute_stage2!(s, n1, n2, j0, m, w.old_a, w.bridge_a, w.old_b, w.bridge_b, screen)
     Δ_full = (Δ_pair_raw == -Inf || Δ_pair2 == -Inf) ? -Inf : (Δ_base + Δ_force + Δ_pair_raw + Δ_pair2)
-    return Plan(s, DelayedData(data, Δ1), Δ_full - Δ1)
+    return Plan(ctx, s, DelayedData(data, Δ1), Δ_full - Δ1)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -1563,18 +1560,18 @@ end
     return (single_window_fine_screen_stage1!(s, d, j, m, old, new, screen), 0.0)
 end
 
-function propose!(da::DelayedAcceptance{SW, C}, s::System, ::Solo) where {SW <: Swap, C <: AbstractScreen}
+function propose!(da::DelayedAcceptance{SW, C}, s::System, ctx::Solo) where {SW <: Swap, C <: AbstractScreen}
     ok, data, Δ_base = propose_swap_setup!(da.move, s)
-    ok || return refused(s, DelayedData(data, 0.0))
+    ok || return refused(ctx, s, DelayedData(data, 0.0))
     (; p, d, j, m) = data
     w, screen = s.work, da.screen
     Δ_pair1, Δ_pair_raw = swap_stage1!(s, p, d, j, m, w.old_a, w.bridge_a, screen)
     Δ1 = Δ_base + Δ_pair1
-    metropolis(s.rng, Δ1) || return refused(s, DelayedData(data, Δ1))
+    metropolis(s.rng, Δ1) || return refused(ctx, s, DelayedData(data, Δ1))
     Δ_force = force_change_placed(s, w.bridge_a, d, j, 2:m)
-    Δ_pair2 = single_window_stage2!(s, d, j, m, w.old_a, w.bridge_a, screen)
+    Δ_pair2 = single_window_stage2!(s, d, j, m, screen)
     Δ_full = (Δ_pair_raw == -Inf || Δ_pair2 == -Inf) ? -Inf : (Δ_base + Δ_force + Δ_pair_raw + Δ_pair2)
-    return Plan(s, DelayedData(data, Δ1), Δ_full - Δ1)
+    return Plan(ctx, s, DelayedData(data, Δ1), Δ_full - Δ1)
 end
 
 # ---------------------------------------------------------------------------------------------

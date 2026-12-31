@@ -1,0 +1,67 @@
+# A move written once against the lane primitives (docs/architecture/decisions/0136-lane-primitives.md)
+# adds its sums in one order for every number of lanes, one lane being the kernel of a chain on the
+# host context. Hence the chains of the host and of a workgroup agree to the bit, not only in their
+# energies: for the split into items below and above 64 terms, with and without the pair cache,
+# and for every kind of system whose links or beads the lanes evaluate differently.
+using PathIntegralMonteCarlo, Test, KernelAbstractions
+using PathIntegralMonteCarlo: CellPath, ChainLast, HostLoop, check_invariants, prepare_interaction, spilled_worldlines
+
+const CONTACT = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
+const SOFT = let r = collect(range(0.0, 1.4; length = 32))
+    PrimitivePairInteraction(TabulatedPairPotential(r, 1.5 .* exp.(-2.0 .* r .^ 2)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+end
+const HARD = prepare_interaction(PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8), 2, 0.25, 0.5)
+const TORUS = Box(Periodic(16.0); dim = 2)
+
+canonical(slices) = (Displace(0.8), Reshape(slices; weight = 4.0))
+trapped(U; cell = TORUS, β = 1.0, kw...) = System(HarmonicTrap(1.0), U; β, cell, seed = 81, initial_extent = 2.0, kw...)
+free(U; kw...) = System(NoPotential(), U; β = 1.0, seed = 82, kw...)
+
+# name, lanes, system, moves
+const CASES = (
+    ("cached, up to 64 items", (1, 2, 4), () -> trapped(HarmonicInteraction(1.5); N = 8, M = 8, cache_pairs = true), canonical(4)),
+    ("cached, more than 64 items", (8,), () -> trapped(HarmonicInteraction(0.5); N = 24, M = 12, cache_pairs = true), canonical(10)),
+    ("rectangular cell, no cache", (4,), () -> free(CONTACT; N = 12, M = 8, cell = Box(Periodic(6.0), Periodic(9.0)), cache_pairs = false), canonical(5)),
+    ("bead terms", (4,), () -> free(SOFT; N = 16, M = 8, cell = Box(Periodic(5.0), Periodic(6.0), Periodic(4.0)), cache_pairs = true), canonical(5)),
+    ("coupled forces", (4,), () -> trapped(HarmonicInteraction(1.0); N = 4, M = 8, action = TakahashiImada()), canonical(5)),
+    (
+        "worm in a mixed open and periodic cell", (4,), () -> trapped(CONTACT; N = 6, M = 8, cell = Box(Open(), Periodic(5.0)), cache_pairs = true),
+        (Displace(0.8), Reshape(4; weight = 4.0), OpenClose(6; sector_weight = 0.3), AdvanceRecede(3), Swap(4)),
+    ),
+)
+
+same_chain(a, b) = positions(a) == positions(b) && permutation(a) == permutation(b)
+
+@testset "Host and lanes take the same chain: $name" for (name, widths, build, moves) in CASES
+    host = KernelEx(HostLoop(); layout = ChainLast())
+    r_h = Replicas(build(), deepcopy(moves); count = 3, executor = host)
+    thermalise!(r_h; steps = 300, executor = host)
+    for lanes in widths
+        ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = lanes)
+        r_w = Replicas(build(), deepcopy(moves); count = 3, executor = ex)
+        thermalise!(r_w; steps = 300, executor = ex)
+        @test all(c -> same_chain(r_h[c], r_w[c]), 1:3)
+        @test check_invariants(r_w)
+    end
+end
+
+# Hard cores refuse windows with a weight of zero, and two pinned slots per cell (mean occupancy
+# 0.8) spill worldlines, so that the near lists come from the cells and from the scan.
+@testset "Host and lanes take the same chain: hard cores with spilled worldlines" begin
+    build() = free(HARD; N = 30, M = 4, cell = Box(Periodic(9.0); dim = 2), cache_pairs = false, cell_slots = 2, cell_path = CellPath.Cells)
+    host = KernelEx(HostLoop(); layout = ChainLast())
+    ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
+    moves = (Displace(0.8; weight = 2), Reshape(3; weight = 4))
+    r_h = Replicas(build(), deepcopy(moves); count = 3, executor = host)
+    r_w = Replicas(build(), deepcopy(moves); count = 3, executor = ex)
+    spilled = agree = 0
+    for _ in 1:20
+        thermalise!(r_h; steps = 50, executor = host)
+        thermalise!(r_w; steps = 50, executor = ex)
+        agree += all(c -> same_chain(r_h[c], r_w[c]), 1:3)
+        spilled += count(c -> spilled_worldlines(r_w[c]) > 0, 1:3)
+    end
+    @test agree == 20
+    @test spilled > 0
+    @test check_invariants(r_w)
+end

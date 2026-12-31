@@ -22,7 +22,7 @@ include(joinpath(@__DIR__, "..", "helpers", "lieb_liniger_bethe.jl"))
 
     # Grand-canonical N = 0 refuses cleanly without throwing.
     s0 = System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-2.0; capacity = 4), seed = 1)
-    plan0 = propose!(m, s0, Solo())
+    plan0 = propose!(m, s0, Solo(s0))
     @test !is_possible(plan0)
     @test check_invariants(s0)
 
@@ -78,7 +78,7 @@ end
             checked = 0
             for _ in 1:40
                 checked >= 5 && break
-                plan = propose!(w, s, Solo())
+                plan = propose!(w, s, Solo(s))
                 is_possible(plan) || continue
                 ratios = log_ratios(w, s, plan)
                 @test ratios.proposal == 0.0

@@ -5,7 +5,7 @@
 module PIMCKernelAbstractionsExt
 
 using Adapt: Adapt, adapt
-using KernelAbstractions: Backend, @index, @kernel, @localmem, @synchronize, synchronize
+using KernelAbstractions: Backend, @index, @kernel, @localmem, @synchronize, allocate, synchronize
 using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdaptiveTail, AdvanceRecede, BinningAccumulator, Box, CanonicalFreeEnergy, CanonicalProjection, CentroidVirialEnergy, ChainLayout, Chains, CheckerboardEx,
     Compressibility, CondensateFraction, ContactPropagator, CoarseInteractionScreen, DelayedAcceptance, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
     HistogramAccumulator, KernelEx, LocalEnergyProfile, LocalPressureProfile, LocalWinding, MixedEnergy, MultiTryDisplace, OneBodyDensityMatrix, OpenClose, OpenTime,

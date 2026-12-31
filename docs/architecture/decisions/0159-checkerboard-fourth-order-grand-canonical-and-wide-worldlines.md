@@ -21,7 +21,7 @@ Under `TakahashiImada` and `Chin`, `cb_effective_cutoff(s)` returns `2 * r_cut` 
 **3. Invariant mode-switched `Displace` fallback for wide worldlines (#408).**
 Before the worldline pass, each chain computes `wl_mode[c] = cb_chain_wl_mode(s, cb, max_rad, has_one_cycle)`:
 - `1`: cell-parallel 1-cycle rigid shifts (when `N > 0`, `!coupled_forces(s)`, `!worm_open(s)`, `has_one_cycle`, and `cb_wl_ncells >= 4`), preserving bit-identical trajectories and warm runtime on all existing canonical `Primitive` benchmarks and golden records.
-- `0`: per-chain whole-cycle `Displace` pass running `worldline_sweeps * N` calls to the canonical `attempt!(d_move, s, Solo())` (parallel across chains `1:R`), counting into `Displace` and tuning the step against `cb_wl_step_bounds(0, L, nc) = (5e-4 * L, 0.5 * L)`.
+- `0`: per-chain whole-cycle `Displace` pass running `worldline_sweeps * N` calls to the canonical `attempt!(d_move, s, Solo(s))` (parallel across chains `1:R`), counting into `Displace` and tuning the step against `cb_wl_step_bounds(0, L, nc) = (5e-4 * L, 0.5 * L)`.
 - `-1`: empty chain (`N == 0`).
 
 Because `Displace` leaves `N`, `next`, `max_radius`, `sector`, and `coupled_forces` strictly invariant, `wl_mode[c]` is unchanged by every proposal in the pass and exact detailed balance holds (`docs/derivations.md` §38.3).

@@ -172,7 +172,7 @@ function check_move_ratios(s, moves, configure!; trials = 12)
         for _ in 1:(10 * trials)
             checked == trials && break
             configure!(s)
-            plan = propose!(move, s, Solo())
+            plan = propose!(move, s, Solo(s))
             is_possible(plan) || continue
             ratios = log_ratios(move, s, plan)
             # a proposal into a hard core has weight zero and is rejected

@@ -232,7 +232,7 @@ end
                     checked = 0
                     for _ in 1:40
                         s_copy = deepcopy(s)
-                        plan = propose!(move, s_copy, Solo())
+                        plan = propose!(move, s_copy, Solo(s_copy))
                         is_possible(plan) || continue
                         ratios = log_ratios(move, s_copy, plan)
                         @test ratios.target + ratios.proposal ≈ log_acceptance(plan) atol = 1.0e-12
