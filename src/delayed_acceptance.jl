@@ -286,13 +286,7 @@ end
     (r2 == 0.0 || r2 < U.rcore2) && return Inf
     r2 <= min(U.rcut2, rcut2) || return 0.0
     dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
-    R = sqrt(r2)
-    invR = 1.0 / R
-    invR2 = invR * invR
-    e, q = ewald_exp_erfcx(U.α * R)
-    c = INV_SQRT_PI * e * invR2
-    B = c * (q * invR + 2.0 * U.α)
-    C = c * (3.0 * q * invR * invR2 + 6.0 * U.α * invR2 + 4.0 * U.α * U.α * U.α)
+    _, B, C = gaussian_radial_abc(r2, U.α, 2.0 * U.α, 4.0 * U.α * U.α * U.α)
     rn = dx * U.nx + dy * U.ny + dz * U.nz
     return U.D * (B - rn * rn * C)
 end
@@ -312,10 +306,7 @@ end
     (r2 == 0.0 || r2 < U.rcore2) && return Inf
     r2 < U.rcut2 && r2 <= rcut2 || return 0.0
     dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
-    inv_rc = inv(U.rcut)
-    inv_rc2 = inv_rc * inv_rc
-    inv_rc3 = inv_rc2 * inv_rc
-    B, C = optimised_dipolar_bc(U.poly, r2, inv_rc2, 2.0 * inv_rc3, 4.0 * inv_rc3 * inv_rc2)
+    _, B, C, _, _ = optimised_radial_factors(U.poly, r2, inv(U.rcut))
     rn = dx * U.nx + dy * U.ny + dz * U.nz
     return U.D * (B - rn * rn * C)
 end

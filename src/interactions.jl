@@ -547,6 +547,9 @@ which a slice has no force term (docs/derivations.md §17). For an [`Interaction
 coincidence so the sum is accepted without a force term. Default `attraction_order(U) > 0.0`.
 """
 has_unbounded_attraction(U::AbstractInteraction) = attraction_order(U) > 0.0
+# Whether the energy of `U` falls faster than linearly in the particle number, so that no chemical potential bounds the
+# grand-canonical sum over N.
+needs_fixed_particle_number(::AbstractInteraction) = false
 has_linear_parameter_derivative(U::AbstractInteraction) = has_strength_parameter(U) && has_linear_parameter_derivative(strength_family(U))
 # the base interaction and the factor with ∂_θ of the pair action of `U` equal to the factor times the pair action of the base
 derivative_interaction(U::AbstractInteraction) = (U, 1.0)
@@ -2295,6 +2298,7 @@ has_vector_gradient(S::ScaledInteraction) = has_vector_gradient(S.interaction)
 # the derivative with respect to the scale is the gradient of the wrapped interaction itself
 has_vector_gradient_parameter_derivative(S::ScaledInteraction) = has_vector_gradient(S.interaction)
 has_unbounded_attraction(S::ScaledInteraction) = S.scale > 0.0 && has_unbounded_attraction(S.interaction)
+needs_fixed_particle_number(S::ScaledInteraction) = S.scale > 0.0 && needs_fixed_particle_number(S.interaction)
 repulsion_order(S::ScaledInteraction) = S.scale > 0.0 ? repulsion_order(S.interaction) : 0.0
 attraction_order(S::ScaledInteraction) = S.scale > 0.0 ? attraction_order(S.interaction) : 0.0
 interaction_self_energy(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * interaction_self_energy(S.interaction)

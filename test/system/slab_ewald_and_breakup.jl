@@ -350,7 +350,7 @@ end
     end
 end
 
-@testset "Slab Ewald: exact finite-M GrandCanonical N ∈ {0, 1} self-energy stationarity" begin
+@testset "Slab EwaldDipolar: exact finite-M GrandCanonical N ∈ {0, 1} self-energy stationarity" begin
     # 1D harmonic oscillator on open z-axis + 2D periodic box (Lx, Ly):
     # Z_1 / Z_0 = Z_free(Lx) * Z_free(Ly) * Z_HO(k_z; M, τ) * exp(β (μ - v_self)) is exact at finite M!
     struct ZAxisTrap <: PathIntegralMonteCarlo.AbstractPotential
@@ -384,24 +384,20 @@ end
     z_ho = 1.0 / (2.0 * sinh(M * u_ho))
     z1_free = exact_free_1d(Lx, β, λ) * exact_free_1d(Ly, β, λ) * z_ho
 
-    for (spec, μ, seed) in (
-            (EwaldCoulombInteraction(1.5; tol = 1.0e-8), -2.5, 520),
-            (EwaldDipolarInteraction(0.8; axis = (0.0, 0.0, 1.0), rcore = 0.15, tol = 1.0e-8), -1.2, 521),
-        )
-        U = prepare_interaction(spec, 3, τ, λ, slab)
-        vs = interaction_self_energy(U)
-        ratio = z1_free * exp(β * (μ - vs))
-        n_exact = ratio / (1.0 + ratio)
+    μ = -1.2
+    U = prepare_interaction(EwaldDipolarInteraction(0.8; axis = (0.0, 0.0, 1.0), rcore = 0.15, tol = 1.0e-8), 3, τ, λ, slab)
+    vs = interaction_self_energy(U)
+    ratio = z1_free * exp(β * (μ - vs))
+    n_exact = ratio / (1.0 + ratio)
 
-        s = System(ZAxisTrap(kz), U; N = 1, M, β, λ, cell = slab, ensemble = GrandCanonical(μ; capacity = 1), seed)
-        m = worm_moves(s)
-        thermalise!(s, m; steps = 6_000)
-        N_obs = ParticleNumber(s)
-        measure!(s, m, (N_obs,); steps = 60_000, every = 4)
-        @test check_invariants(s)
-        ne = estimate(N_obs)
-        @test abs(ne.mean - n_exact) < 4.0 * ne.error
-    end
+    s = System(ZAxisTrap(kz), U; N = 1, M, β, λ, cell = slab, ensemble = GrandCanonical(μ; capacity = 1), seed = 521)
+    m = worm_moves(s)
+    thermalise!(s, m; steps = 6_000)
+    N_obs = ParticleNumber(s)
+    measure!(s, m, (N_obs,); steps = 60_000, every = 4)
+    @test check_invariants(s)
+    ne = estimate(N_obs)
+    @test abs(ne.mean - n_exact) < 4.0 * ne.error
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -477,7 +473,14 @@ end
     bk = optimised_breakup(EwaldCoulombInteraction(g; tol = 1.0e-10), cub; rcut, kcut, order = 6)
     @test bk.short isa BreakupShortRangePotential
     @test bk.long isa EwaldCoulomb
-    @test bk.rms_error > 0.0 && bk.rms_error < 1.0e-6
+    # The continuum estimate of the RMS error against the error measured at the points, in two cells and at three cutoffs
+    for (cell, strength) in ((cub, g), (Box(Periodic(2.0), Periodic(3.0), Periodic(4.0)), 2.5)), kcut_L in (30.0, 40.0, 60.0)
+        kc = kcut_L / cell.length[1]
+        reference = prepare_interaction(EwaldCoulombInteraction(strength; tol = 1.0e-13), 3, τ, λ, cell)
+        U = prepare_interaction(EwaldCoulombInteraction(strength; breakup = OptimisedBreakup(; kcut = kc)), 3, τ, λ, cell)
+        measured = sqrt(sum((bead_term_vec(U, (r .* cell.length)...) - bead_term_vec(reference, (r .* cell.length)...))^2 for r in pts) / length(pts))
+        @test 0.75 < optimised_breakup(EwaldCoulombInteraction(strength), cell; kcut = kc).rms_error / measured < 1.33
+    end
     # Exact zero for r >= rcut and C^2 continuity at r -> rcut^-
     @test pair_potential(bk.short, rcut) == 0.0
     @test pair_potential(bk.short, rcut + 0.1) == 0.0
@@ -548,7 +551,7 @@ end
     end
 end
 
-@testset "OptimisedBreakup: finite-M PIMC energy agreement (Gaussian vs Optimised vs PairAction split)" begin
+@testset "OptimisedBreakup: finite-M PIMC energy agreement (Gaussian vs Optimised vs primitive split)" begin
     cub = Box(Periodic(6.0); dim = 3)
     N, M, β, λ = 3, 6, 1.0, 0.5
     g = 1.5
@@ -583,21 +586,42 @@ end
     @test abs(eg.mean - eo.mean) < 4.0 * hypot(eg.error, eo.error)
     @test abs(eg.mean - es.mean) < 4.0 * hypot(eg.error, es.error)
     @test abs(pg.mean - po.mean) < 4.0 * hypot(pg.error, po.error)
+end
 
-    # 4. Exact matrix-squaring pair action on the finite-range short-range breakup potential + smooth long-range tail
-    U_pair_act = InteractionSum(
-        PairPotentialInteraction(bk.short; rmax = bk.rcut, ngrid = 32, nangle = 12, nsquare = 6),
-        bk.long,
-    )
-    s_pa = System(NoPotential(), U_pair_act; N, M, β, λ, cell = cub, seed = 704)
-    m_pa = (Displace(0.6), Reshape(3), Permute(3))
-    thermalise!(s_pa, m_pa; steps = 2_000)
-    E_pa = ThermodynamicEnergy(s_pa)
-    Ec_pa = CentroidVirialEnergy(s_pa)
-    measure!(s_pa, m_pa, (E_pa, Ec_pa); steps = 10_000, every = 4)
-    @test check_invariants(s_pa)
-    @test isfinite(estimate(E_pa).mean) && isfinite(estimate(Ec_pa).mean)
-    @test abs(estimate(E_pa).mean - estimate(Ec_pa).mean) < 4.0 * hypot(estimate(E_pa).error, estimate(Ec_pa).error)
+@testset "OptimisedBreakup: two charges with the matrix-squaring split against the Gaussian sum at large M" begin
+    # The pair action of the short-range part is exact, so few beads reach the energy that the primitive action of the
+    # unsplit sum reaches at many. The self energies add 2 v_self = -0.71, over 100 times the error of the difference.
+    cub = Box(Periodic(6.0); dim = 3)
+    U = EwaldCoulombInteraction(1.5; tol = 1.0e-10)
+    bk = optimised_breakup(U, cub)
+    split = InteractionSum(PairPotentialInteraction(bk.short; rmax = bk.rcut, ngrid = 32, nangle = 12, nsquare = 6), bk.long)
+    energies = map(((split, 6, 704), (U, 24, 705))) do (interaction, M, seed)
+        s = System(NoPotential(), interaction; N = 2, M, β = 1.0, λ = 0.5, cell = cub, seed)
+        moves = (Displace(1.5), Reshape(M ÷ 2), Permute(M ÷ 2))
+        thermalise!(s, moves; steps = 5_000)
+        E = CentroidVirialEnergy(s)
+        measure!(s, moves, (E,); steps = 60_000, every = 4)
+        @test check_invariants(s)
+        estimate(E)
+    end
+    @test abs(energies[1].mean - energies[2].mean) < 4.0 * hypot(energies[1].error, energies[2].error)
+    @test hypot(energies[1].error, energies[2].error) < 0.02
+end
+
+@testset "OptimisedBreakup: the default error does not grow with the order" begin
+    cub = Box(Periodic(1.0); dim = 3)
+    for tol in (1.0e-4, 1.0e-12)
+        estimates = [optimised_breakup(EwaldCoulombInteraction(1.0; tol), cub; order).rms_error for order in 1:12]
+        @test issorted(estimates; rev = true)
+    end
+    dipoles(; kwargs...) = prepare_interaction(EwaldDipolarInteraction(1.0; axis = (1.0, 2.0, 3.0), kwargs...), 3, 0.1, 0.5, cub)
+    reference = dipoles(; tol = 1.0e-14)
+    pts = [((i - 0.37) / 4 - 0.5, (j - 0.61) / 4 - 0.5, (k - 0.23) / 4 - 0.5) for i in 1:4 for j in 1:4 for k in 1:4]
+    errors = map((4, 6, 8, 10, 12)) do order
+        U = dipoles(; tol = 1.0e-12, breakup = OptimisedBreakup(; order))
+        sqrt(sum((bead_term_vec(U, r...) - bead_term_vec(reference, r...))^2 for r in pts) / length(pts))
+    end
+    @test issorted(errors; rev = true)
 end
 
 @testset "OptimisedBreakup: ShortRangeScreen evaluates the short-range part of the breakup" begin
@@ -651,6 +675,26 @@ end
     # optimised_breakup refuses slab cell and rcut >= Lmin/2
     @test_throws ArgumentError optimised_breakup(EwaldCoulombInteraction(1.0), slab)
     @test_throws ArgumentError optimised_breakup(EwaldCoulombInteraction(1.0), cub; rcut = 2.0)
+
+    # kcut below the shortest reciprocal vector 2π/L of the cell leaves no reciprocal sum
+    for kcut in (0.1, 0.99 * 2π / 4.0)
+        breakup = OptimisedBreakup(; kcut)
+        @test_throws "shortest reciprocal vector" prepare_interaction(EwaldCoulombInteraction(1.0; breakup), 3, 0.1, 0.5, cub)
+        @test_throws "shortest reciprocal vector" prepare_interaction(EwaldDipolarInteraction(1.0; breakup), 3, 0.1, 0.5, cub)
+        @test_throws "shortest reciprocal vector" optimised_breakup(EwaldCoulombInteraction(1.0), cub; kcut)
+    end
+
+    # The energy of slab charges falls as -N³ in a trap: no chemical potential bounds the grand-canonical sum
+    charges = EwaldCoulombInteraction(1.5; tol = 1.0e-6)
+    for U in (
+            charges, ScaledInteraction(charges, 0.5), InteractionSum(charges, HarmonicInteraction(0.25)),
+            ScaledInteraction(InteractionSum(HarmonicInteraction(0.25), charges), 0.5), prepare_interaction(charges, 3, 0.25, 0.5, slab),
+        )
+        for build in (System, system_facts)
+            @test_throws "needs the Canonical ensemble" build(HarmonicTrap(1.0), U; N = 1, M = 4, β = 1.0, cell = slab, ensemble = GrandCanonical(-2.5; capacity = 1), seed = 1)
+        end
+        @test system_facts(HarmonicTrap(1.0), U; N = 2, M = 4, β = 1.0, cell = slab, seed = 1) isa PathIntegralMonteCarlo.SystemFacts
+    end
 
     # Invalid OptimisedBreakup parameters
     @test_throws ArgumentError OptimisedBreakup(; rcut = -1.0)

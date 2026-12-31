@@ -90,7 +90,7 @@ This basis has four decisive properties:
    `∫_{q_c}^∞ q^{2 + 2γ} |φ̃_ℓ(q)|² dq` (`γ = 0` Coulomb, `γ = 2` Dipolar) via composite 8-point
    Gauss-Legendre quadrature and pure-Julia column-equilibrated, column-pivoted Householder QR
    makes the optimal coefficients depend solely on `(q_c, p, K, γ)`. With auto-defaults
-   `r_c = 0.45 * L_min` and `k_c = q_c(tol, K, γ) / r_c`, `q_c = k_c r_c` is strictly invariant
+   `r_c = 0.45 * L_min` and `k_c = q_c(tol, γ) / r_c`, `q_c = k_c r_c` is strictly invariant
    under isotropic scaling `L -> s L`, preserving exact Euler homogeneity for `Pressure` (whereas
    explicit fixed `rcut > 0` or `kcut > 0` breaks box-scaling invariance and is refused by
    `Pressure`).
@@ -108,6 +108,11 @@ This basis has four decisive properties:
 - **`OptimisedBreakup` on 2D+1D slab cells:** refused with `ArgumentError` (identical in `System`
   and `system_facts`), because a spherical cutoff `r <= r_c` does not separate into `(r_∥, z)`
   factors in the 2D slab Fourier transform. Use `GaussianBreakup()` on slabs.
+- **Slab `EwaldCoulomb` in the `GrandCanonical` ensemble:** refused by `System`, also as a term of an `InteractionSum`
+  or inside a `ScaledInteraction`. The energy of `N` charges without a sheet of the opposite charge falls faster than
+  linearly in `N`, so the sum over `N` diverges for every `μ` (`docs/derivations.md` §56.1) and `capacity` would set the
+  answer. The sheet that neutralises `N` charges depends on `N`, which an external potential does not receive. Dipoles
+  with a hard core have no such term and are accepted.
 - **`EventChainDisplace` on slab Ewald and `OptimisedBreakup`:** `event_chain_supported` returns
   `false` for `open_axis != 0` or `OptimisedBreakup` (throwing `ArgumentError`): its
   event bounds hold for the 3D all-periodic Gaussian splitting only.
@@ -133,8 +138,8 @@ This basis has four decisive properties:
 
 - `EwaldCoulombInteraction` and `EwaldDipolarInteraction` support all 3D orthorhombic cells and
   all three 2D+1D slab orientations across `Primitive`, `TakahashiImada`, `Chin`, `VirialEnergy`,
-  `CentroidVirialEnergy`, `SpecificHeat`, `FreeEnergyDerivative`, `ParameterDerivative`, and
-  `GrandCanonical`.
+  `CentroidVirialEnergy`, `SpecificHeat`, `FreeEnergyDerivative` and `ParameterDerivative`. In the
+  `GrandCanonical` ensemble the slab holds dipoles only.
 - `OptimisedBreakup` and `optimised_breakup` provide orders-of-magnitude lower truncation error
   at fixed `(r_c, k_c)` and enable exact pair-action matrix squaring of the finite-range Coulomb
   short-range interaction inside `InteractionSum`.
@@ -142,4 +147,5 @@ This basis has four decisive properties:
   `tol` selects `k_c` by a fixed rule and does not bound the error. A calculation that needs an error near `1e-12` uses
   `GaussianBreakup()`.
 - The slab Coulomb sum holds the interaction of the particles alone, without the field of a neutralising sheet: a sheet at
-  `z0` is the external potential `2π g N |z - z0| / A`.
+  `z0` is the external potential `2π g N |z - z0| / A`, which the user adds at fixed `N`. Without it the charges separate
+  into layers.

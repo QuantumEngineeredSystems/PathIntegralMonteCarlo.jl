@@ -146,6 +146,7 @@ attraction_order(S::InteractionSum) = has_unbounded_attraction(S) ? term_max(eff
 interaction_self_energy(S::InteractionSum) = term_sum(interaction_self_energy, S.terms)
 interaction_tail_energy(S::InteractionSum) = term_sum(interaction_tail_energy, S.terms)
 interaction_tail_virial(S::InteractionSum) = term_sum(interaction_tail_virial, S.terms)
+needs_fixed_particle_number(S::InteractionSum) = term_any(needs_fixed_particle_number, S.terms)
 has_tail_correction(S::InteractionSum) = term_any(has_tail_correction, S.terms)
 @generated function has_tau_table(::Type{InteractionSum{T}}) where {T <: Tuple}
     return any(has_tau_table, T.parameters)

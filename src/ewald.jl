@@ -178,14 +178,15 @@ tail error in L₂.
 
 - `rcut = 0.0` (default) sets `r_c = 0.45 * min(Lx, Ly, Lz)` (strictly below `L_min/2`, so only
   the minimum image enters the short-range sum); a positive `rcut` fixes `r_c` explicitly.
-- `kcut = 0.0` (default) selects `k_c` from `tol`, `order`, and the interaction family by a fixed
+- `kcut = 0.0` (default) selects `k_c` from `tol` and the interaction family by a fixed
   rule for the dimensionless product `k_c * r_c`, which is therefore scale-invariant; a positive
-  `kcut` fixes `k_c` explicitly. The error falls as a power of `k_c`, not exponentially as with
-  [`GaussianBreakup`](@ref), so `tol` does not bound it: at `tol = 1e-12` and `order = 6` the RMS
-  error of the potential in a cubic cell is about `1e-9 g / L` for Coulomb and `4e-7 D / L³` for
-  dipoles. [`optimised_breakup`](@ref) returns the estimate `rms_error` for Coulomb. Exact isotropic box-scaling homogeneity (`Pressure`) holds when both `rcut == 0.0`
-  and `kcut == 0.0`.
-- `order` (`1 <= order <= 12`, default `6`) is the number of free variational basis functions.
+  `kcut` fixes `k_c` explicitly and must reach the shortest reciprocal vector of the cell. The error
+  falls as a power of `k_c`, not exponentially as with [`GaussianBreakup`](@ref), so `tol` does not
+  bound it: at `tol = 1e-12` and `order = 6` the RMS error of the potential in a cubic cell is about `1e-9 g / L` for Coulomb and `4e-7 D / L³` for
+  dipoles. [`optimised_breakup`](@ref) returns the estimate `rms_error` for Coulomb.
+  Exact isotropic box-scaling homogeneity (`Pressure`) holds when both `rcut == 0.0` and `kcut == 0.0`.
+- `order` (`1 <= order <= 12`, default `6`) is the number of free variational basis functions; at the
+  same `k_c` a higher order lowers the error.
 - `smoothness` (`0 <= smoothness <= 6`, default `0`) is the boundary continuity order `p` at
   `r = r_c`; `0` selects `p = 2` for Coulomb (continuous value, gradient, and Hessian) and
   `p = 4` for Dipolar (continuous dipolar value, gradient, and Hessian).
@@ -517,13 +518,11 @@ function breakup_phi_short_zero(poly::Vector{Float64}, rcut::Float64, p::Int, K:
 end
 
 # Default dimensionless q_c = k_c * r_c when `OptimisedBreakup.kcut == 0.0`, depending only on
-# (tol, order, γ) so that isotropic box scaling preserves q_c identically.
-function default_breakup_qc(tol::Float64, order::Int, γ::Int)
-    log_inv_tol = -log(tol)
+# (tol, γ) so that isotropic box scaling preserves q_c identically. It does not depend on the order: at one q_c the
+# basis of a higher order contains that of a lower one, so the minimised tail does not grow with the order.
+function default_breakup_qc(tol::Float64, γ::Int)
     # A tighter `tol` raises q_c and so lowers the error, which decays as a power of q_c and is not bounded by `tol`.
-    base = 5.0 + 0.9 * log_inv_tol + 1.5 * Float64(γ)
-    scale = clamp(6.0 / Float64(max(order, 2)), 0.75, 1.8)
-    return max(8.0, base * scale)
+    return max(8.0, 5.0 - 0.9 * log(tol) + 1.5 * Float64(γ))
 end
 
 # Horner evaluation of P(u) = Σ_{m=0}^M c_m u^m and its derivatives P', P'', P''', P''''.
@@ -567,24 +566,6 @@ end
         p0 = p0 * u + c[i]
     end
     return p0, p1, 2.0 * p2
-end
-
-@inline function horner_val_d3(c::AbstractVector{Float64}, u::Float64)
-    ax = axes(c, 1)
-    isempty(ax) && return (0.0, 0.0, 0.0, 0.0)
-    lo, hi = first(ax), last(ax)
-    # bounds: lo = first(ax) <= hi = last(ax) for non-empty ax = axes(c, 1), so hi and every i in (hi - 1):-1:lo lie in eachindex(c)
-    p0 = @inbounds c[hi]
-    p1 = 0.0
-    p2 = 0.0
-    p3 = 0.0
-    @inbounds for i in (hi - 1):-1:lo
-        p3 = p3 * u + p2
-        p2 = p2 * u + p1
-        p1 = p1 * u + p0
-        p0 = p0 * u + c[i]
-    end
-    return p0, p1, 2.0 * p2, 6.0 * p3
 end
 
 @inline function horner_val_d4(c::AbstractVector{Float64}, u::Float64)
@@ -657,17 +638,21 @@ end
     return (hxx, hyy, hzz, hxy, hxz, hyz)
 end
 
-# Shared dipolar real-space radial factors, gradient and Hessian tensor assembly for a single
-# image R = (rx, ry, rz).
-@inline function gaussian_dipolar_bc(R2::Float64, α::Float64, two_α::Float64, four_α3::Float64)
+# The radial factors of the short-range part φ_s(R) of 1/r at one image: A = φ_s and, by D = -(1/R) d/dR applied in turn,
+# B = D A, C = D B, Dew = D C and E = D Dew. The Coulomb gradient is -B R and its Hessian C R Rᵀ - B; those of the
+# aligned dipolar potential B - (n·R)² C are assembled by the two functions below. Inlined, so a factor that a caller
+# drops is not computed.
+@inline function gaussian_radial_abc(R2::Float64, α::Float64, two_α::Float64, four_α3::Float64)
     R = sqrt(R2)
     invR = 1.0 / R
     invR2 = invR * invR
     e, q = ewald_exp_erfcx(α * R)
-    c = INV_SQRT_PI * e * invR2
+    c0 = INV_SQRT_PI * e
+    A = c0 * q * invR
+    c = c0 * invR2
     B = c * (q * invR + two_α)
     C = c * (3.0 * q * invR * invR2 + 6.0 * α * invR2 + four_α3)
-    return B, C
+    return A, B, C
 end
 
 @inline function gaussian_dipolar_bcd(
@@ -701,17 +686,23 @@ end
     return C, Dew, E
 end
 
-@inline function optimised_dipolar_bc(
-        poly::AbstractVector{Float64}, R2::Float64, inv_rc2::Float64, two_inv_rc3::Float64, four_inv_rc5::Float64,
-    )
+@inline function optimised_radial_factors(poly::AbstractVector{Float64}, R2::Float64, inv_rc::Float64)
     invR = inv(sqrt(R2))
     invR2 = invR * invR
     invR3 = invR * invR2
-    u = 1.0 - R2 * inv_rc2
-    _, p1, p2 = horner_val_d2(poly, u)
-    B = invR3 - two_inv_rc3 * p1
-    C = 3.0 * invR3 * invR2 - four_inv_rc5 * p2
-    return B, C
+    invR5 = invR3 * invR2
+    invR7 = invR5 * invR2
+    inv_rc2 = inv_rc * inv_rc
+    inv_rc3 = inv_rc2 * inv_rc
+    inv_rc5 = inv_rc3 * inv_rc2
+    inv_rc7 = inv_rc5 * inv_rc2
+    p0, p1, p2, p3, p4 = horner_val_d4(poly, 1.0 - R2 * inv_rc2)
+    A = invR - p0 * inv_rc
+    B = invR3 - 2.0 * inv_rc3 * p1
+    C = 3.0 * invR5 - 4.0 * inv_rc5 * p2
+    Dew = 15.0 * invR7 - 8.0 * inv_rc7 * p3
+    E = 105.0 * invR7 * invR2 - 16.0 * inv_rc7 * inv_rc2 * p4
+    return A, B, C, Dew, E
 end
 
 @inline function dipolar_real_val_grad_term(
@@ -873,6 +864,40 @@ function ewald_slab_gaussian_grid(cell::Box, open_axis::Int, α_in::Float64, tol
     )
 end
 
+# The reciprocal vectors k = (k0 .* m) with 0 < |k|² <= kcut2 and |m| <= mmax, one of each pair ±k, and their |k|².
+# A slab has mmax[3] = 0: its vectors lie in the plane of the two periodic axes.
+function halfspace_vectors(k0::NTuple{3, Float64}, mmax::NTuple{3, Int}, kcut2::Float64)
+    kx, ky, kz, k2 = Float64[], Float64[], Float64[], Float64[]
+    for mx in 0:mmax[1], my in (mx == 0 ? 0 : -mmax[2]):mmax[2], mz in (mx == 0 && my == 0 ? 1 : -mmax[3]):mmax[3]
+        kxv, kyv, kzv = k0[1] * mx, k0[2] * my, k0[3] * mz
+        kk = kxv * kxv + kyv * kyv + kzv * kzv
+        kk <= kcut2 || continue
+        push!(kx, kxv)
+        push!(ky, kyv)
+        push!(kz, kzv)
+        push!(k2, kk)
+    end
+    return kx, ky, kz, k2
+end
+
+# Removes the vectors with k · n = 0, which have no weight in a dipolar sum along n = (nx, ny, nz).
+function remove_orthogonal!(
+        kx::Vector{Float64}, ky::Vector{Float64}, kz::Vector{Float64}, k2::Vector{Float64}, nx::Float64, ny::Float64, nz::Float64,
+    )
+    orthogonal = [kx[i] * nx + ky[i] * ny + kz[i] * nz == 0.0 for i in eachindex(kx, ky, kz)]
+    deleteat!(kx, orthogonal)
+    deleteat!(ky, orthogonal)
+    deleteat!(kz, orthogonal)
+    deleteat!(k2, orthogonal)
+    return nothing
+end
+
+# The transform φ̃_ℓ(k) of the long-range part of an optimised breakup at every |k|² of `k2`.
+function breakup_long_range_transform(g, k2::Vector{Float64})
+    ψ, jbuf = zeros(g.K), zeros(g.p + g.K + 3)
+    return [breakup_phi_long_k(g.poly, ψ, jbuf, sqrt(kk) * g.rcut, g.rcut, g.p, g.K) for kk in k2]
+end
+
 function ewald_require_3d_periodic(cell::Box, name::AbstractString)
     open_axis = ewald_open_axis(cell, name)
     open_axis == 0 || throw(
@@ -893,7 +918,7 @@ function ewald_optimised_grid(
     )
     K = b.order
     rcut = b.rcut > 0.0 ? b.rcut : 0.45 * Lmin
-    kcut = b.kcut > 0.0 ? b.kcut : default_breakup_qc(tol, K, γ) / rcut
+    kcut = b.kcut > 0.0 ? b.kcut : default_breakup_qc(tol, γ) / rcut
     q_c = kcut * rcut
 
     poly, tail_l2 = solve_optimised_breakup(q_c, p, K, γ)
@@ -904,15 +929,16 @@ function ewald_optimised_grid(
 
     kcut2 = kcut * kcut
     k0x, k0y, k0z = 2π / Lx, 2π / Ly, 2π / Lz
+    kcut >= min(k0x, k0y, k0z) || throw(
+        ArgumentError("OptimisedBreakup needs kcut of at least the shortest reciprocal vector 2π/L = $(min(k0x, k0y, k0z)) of $cell, got $kcut: the reciprocal sum would be empty"),
+    )
     mmax_x = ceil(Int, kcut / k0x)
     mmax_y = ceil(Int, kcut / k0y)
     mmax_z = ceil(Int, kcut / k0z)
-    ψ = zeros(Float64, K)
-    jbuf = zeros(Float64, p + K + 3)
     return (;
         Lx, Ly, Lz, V, p, K, rcut, rcut2, kcut, kcut2, poly, tail_l2,
         nmax = (nmax_x, nmax_y, nmax_z), k0 = (k0x, k0y, k0z),
-        mmax = (mmax_x, mmax_y, mmax_z), ψ, jbuf,
+        mmax = (mmax_x, mmax_y, mmax_z),
     )
 end
 
@@ -930,7 +956,25 @@ Three-dimensional Coulomb pair interaction `v(r) = g / r` (`g > 0`), evaluated b
   (such as `Box(Periodic(Lx), Periodic(Ly), Open())`), using exact Parry/Mazars slab summation
   evaluated overflow-free through `erfcx` (`docs/derivations.md` §56.1). Here the sum holds the
   interaction of the particles alone, which falls as `-2π g |z| / A` at large separation `z` along the
-  open axis; a neutralising sheet at `z0` is the external potential `2π g N |z - z0| / A`.
+  open axis. Nothing neutralises the charges, so they push each other apart along that axis and, in a trap,
+  separate into layers on its two sides. The energy of `N` charges falls as `-N² |z|`, which no
+  chemical potential balances, so a [`System`](@ref) refuses this cell in the [`GrandCanonical`](@ref) ensemble.
+
+For a fixed number `N` of charges, a neutralising sheet at `z = 0` is the external potential `2π g N |z| / A`. It also
+confines the charges, so no trap is needed:
+
+```julia
+struct ChargedSheet <: PathIntegralMonteCarlo.AbstractPotential
+    field::Float64 # 2π g N / A
+end
+PathIntegralMonteCarlo.potential(V::ChargedSheet, x) = V.field * abs(x[3])
+PathIntegralMonteCarlo.is_confining(::ChargedSheet, d::Integer) = d == 3
+PathIntegralMonteCarlo.cloud_size(V::ChargedSheet, λ::Float64, β::Float64) = 1 / (β * V.field) + cbrt(λ / V.field)
+
+g, N, Lx, Ly = 1.0, 8, 6.0, 6.0
+s = System(ChargedSheet(2π * g * N / (Lx * Ly)), EwaldCoulombInteraction(g);
+    N, M = 16, β = 1.0, cell = Box(Periodic(Lx), Periodic(Ly), Open()))
+```
 
 The default `breakup = GaussianBreakup()` uses standard Gaussian Ewald splitting (`erfc(αr)/r`
 and `erf(αr)/r`), where `α = 0` chooses the balanced splitting `2.5 / V^(1/3)` (3D) or
@@ -942,8 +986,7 @@ polynomial breakup (`docs/derivations.md` §56.2), giving a strictly finite-rang
 
 The constant per-particle Madelung self-energy
 `v_self = (g / 2) lim_{r→0} [V(r) / g - 1 / r]` enters every bead potential so the total
-N-particle potential energy is `Σ_{p<q} V(r_p - r_q) + N v_self` in both [`Canonical`](@ref)
-and [`GrandCanonical`](@ref).
+N-particle potential energy is `Σ_{p<q} V(r_p - r_q) + N v_self`.
 """
 struct EwaldCoulombInteraction{B <: AbstractEwaldBreakup} <: AbstractInteraction
     g::Float64
@@ -1003,35 +1046,15 @@ function prepare_interaction(U::EwaldCoulombInteraction{GaussianBreakup}, dim::I
         g = ewald_3d_gaussian_grid(cell, U.α, U.tol)
         Lx, Ly, Lz, V, α, rcut, rcut2 = g.Lx, g.Ly, g.Lz, g.V, g.α, g.rcut, g.rcut2
         nmax_x, nmax_y, nmax_z = g.nmax
-        kcut, kcut2 = g.kcut, g.kcut2
-        k0x, k0y, k0z = g.k0
-        mmax_x, mmax_y, mmax_z = g.mmax
-        inv_4α2 = g.inv_4α2
+        kcut, inv_4α2 = g.kcut, g.inv_4α2
         pref = 2.0 * U.g * (4π / V)
 
-        kx = Float64[]
-        ky = Float64[]
-        kz = Float64[]
-        wk = Float64[]
+        kx, ky, kz, k2 = halfspace_vectors(g.k0, g.mmax, g.kcut2)
+        wk = similar(k2)
         recip_sum_0 = 0.0
-        for mx in 0:mmax_x
-            my_lo = mx == 0 ? 0 : -mmax_y
-            for my in my_lo:mmax_y
-                mz_lo = (mx == 0 && my == 0) ? 1 : -mmax_z
-                for mz in mz_lo:mmax_z
-                    kxv = k0x * mx
-                    kyv = k0y * my
-                    kzv = k0z * mz
-                    k2 = kxv * kxv + kyv * kyv + kzv * kzv
-                    k2 <= kcut2 || continue
-                    w = pref * exp(-k2 * inv_4α2) / k2
-                    push!(kx, kxv)
-                    push!(ky, kyv)
-                    push!(kz, kzv)
-                    push!(wk, w)
-                    recip_sum_0 += w
-                end
-            end
+        for i in eachindex(wk, k2)
+            wk[i] = pref * exp(-k2[i] * inv_4α2) / k2[i]
+            recip_sum_0 += wk[i]
         end
 
         real_sum_0 = 0.0
@@ -1059,30 +1082,17 @@ function prepare_interaction(U::EwaldCoulombInteraction{GaussianBreakup}, dim::I
     g = ewald_slab_gaussian_grid(cell, open_axis, U.α, U.tol)
     Lu, Lv, A, α, inv_2α = g.Lu, g.Lv, g.A, g.α, g.inv_2α
     rcut, rcut2, nmax_u, nmax_v, nmax = g.rcut, g.rcut2, g.nmax_u, g.nmax_v, g.nmax
-    kcut, kcut2, k0u, k0v, mmax_u, mmax_v = g.kcut, g.kcut2, g.k0u, g.k0v, g.mmax_u, g.mmax_v
+    kcut = g.kcut
     pref = 2.0 * π * U.g / A
 
-    ku = Float64[]
-    kv = Float64[]
-    kmag = Float64[]
-    wk = Float64[]
+    ku, kv, kmag, k2 = halfspace_vectors((g.k0u, g.k0v, 0.0), (g.mmax_u, g.mmax_v, 0), g.kcut2)
+    wk = similar(k2)
     recip_sum_0 = 0.0
-    for mu in 0:mmax_u
-        mv_lo = mu == 0 ? 1 : -mmax_v
-        for mv in mv_lo:mmax_v
-            kuv = k0u * mu
-            kvv = k0v * mv
-            k2 = kuv * kuv + kvv * kvv
-            k2 <= kcut2 || continue
-            k = sqrt(k2)
-            w0 = pref / k
-            push!(ku, kuv)
-            push!(kv, kvv)
-            push!(kmag, k)
-            push!(wk, w0)
-            e, q = ewald_exp_erfcx(k * inv_2α)
-            recip_sum_0 += w0 * (2.0 * INV_SQRT_PI * e * q)
-        end
+    for i in eachindex(kmag, wk, k2)
+        kmag[i] = sqrt(k2[i])
+        wk[i] = pref / kmag[i]
+        e, q = ewald_exp_erfcx(kmag[i] * inv_2α)
+        recip_sum_0 += wk[i] * (2.0 * INV_SQRT_PI * e * q)
     end
 
     real_sum_0 = 0.0
@@ -1114,45 +1124,15 @@ function prepare_coulomb_optimised(
     b = U.breakup
     g = ewald_optimised_grid(cell, b, U.tol, 2, 0, "EwaldCoulombInteraction")
     Lx, Ly, Lz, V, p, K = g.Lx, g.Ly, g.Lz, g.V, g.p, g.K
-    rcut, rcut2, kcut, kcut2, poly, tail_l2 = g.rcut, g.rcut2, g.kcut, g.kcut2, g.poly, g.tail_l2
+    rcut, rcut2, kcut, poly, tail_l2 = g.rcut, g.rcut2, g.kcut, g.poly, g.tail_l2
     nmax_x, nmax_y, nmax_z = g.nmax
-    k0x, k0y, k0z = g.k0
-    mmax_x, mmax_y, mmax_z = g.mmax
-    ψ, jbuf = g.ψ, g.jbuf
     pref = 2.0 * U.g / V
-    phi_slice = fill(NaN, mmax_y + 1, mmax_z + 1)
-
-    kx = Float64[]
-    ky = Float64[]
-    kz = Float64[]
-    wk = Float64[]
+    kx, ky, kz, k2 = halfspace_vectors(g.k0, g.mmax, g.kcut2)
+    wk = breakup_long_range_transform(g, k2)
     recip_sum_0 = 0.0
-    for mx in 0:mmax_x
-        fill!(phi_slice, NaN)
-        my_lo = mx == 0 ? 0 : -mmax_y
-        for my in my_lo:mmax_y
-            row = abs(my) + 1
-            mz_lo = (mx == 0 && my == 0) ? 1 : -mmax_z
-            for mz in mz_lo:mmax_z
-                kxv = k0x * mx
-                kyv = k0y * my
-                kzv = k0z * mz
-                k2 = kxv * kxv + kyv * kyv + kzv * kzv
-                k2 <= kcut2 || continue
-                col = abs(mz) + 1
-                phi_k = phi_slice[row, col]
-                if isnan(phi_k)
-                    phi_k = breakup_phi_long_k(poly, ψ, jbuf, sqrt(k2) * rcut, rcut, p, K)
-                    phi_slice[row, col] = phi_k
-                end
-                w = pref * phi_k
-                push!(kx, kxv)
-                push!(ky, kyv)
-                push!(kz, kzv)
-                push!(wk, w)
-                recip_sum_0 += w
-            end
-        end
+    for i in eachindex(wk)
+        wk[i] *= pref
+        recip_sum_0 += wk[i]
     end
 
     real_sum_0 = 0.0
@@ -1256,6 +1236,9 @@ has_vector_gradient_parameter_derivative(::EwaldCoulomb) = true
 has_vector_hessian(::EwaldCoulomb) = true
 has_cell_scaling(U::EwaldCoulomb) = U.open_axis == 0 && U.rcut2 > 0.0 && ewald_scaling_invariant(U.breakup)
 cell_scaling_degree(::EwaldCoulomb) = -1.0
+# without a sheet of the opposite charge the k = 0 term, -2π g |z| / A per pair, gives N particles an energy that falls as
+# -N² |z|: faster than any -μN
+needs_fixed_particle_number(U::EwaldCoulomb) = U.open_axis != 0
 repulsion_order(U::EwaldCoulomb) = U.rcut2 > 0.0 ? 1.0 : 0.0
 has_parameter_derivative(::EwaldCoulomb) = true
 has_linear_parameter_derivative(::EwaldCoulomb) = true
@@ -1322,6 +1305,7 @@ function slab_coulomb_value_and_gradient(U::EwaldCoulomb{V, GaussianBreakup}, dx
     α, rcut2 = U.α, U.rcut2
     z2 = z * z
     two_α = 2.0 * α
+    four_α3 = 4.0 * α * α * α
     real_sum = 0.0
     gu_r, gv_r, gz_r = 0.0, 0.0, 0.0
     if z2 <= rcut2
@@ -1333,13 +1317,8 @@ function slab_coulomb_value_and_gradient(U::EwaldCoulomb{V, GaussianBreakup}, dx
                 rv = v + nv * Lv
                 R2 = ru2 + rv * rv + z2
                 R2 <= rcut2 || continue
-                R = sqrt(R2)
-                invR = 1.0 / R
-                invR2 = invR * invR
-                e, q = ewald_exp_erfcx(α * R)
-                c = INV_SQRT_PI * e
-                real_sum += c * q * invR
-                B = c * invR2 * (q * invR + two_α)
+                A, B, _ = gaussian_radial_abc(R2, α, two_α, four_α3)
+                real_sum += A
                 gu_r -= B * ru
                 gv_r -= B * rv
                 gz_r -= B * z
@@ -1390,13 +1369,7 @@ function slab_coulomb_hessian(U::EwaldCoulomb{V, GaussianBreakup}, dx::Float64, 
                 rv = v + nv * Lv
                 R2 = ru2 + rv * rv + z2
                 R2 <= rcut2 || continue
-                R = sqrt(R2)
-                invR = 1.0 / R
-                invR2 = invR * invR
-                e, q = ewald_exp_erfcx(α * R)
-                c = INV_SQRT_PI * e * invR2
-                B = c * (q * invR + two_α)
-                C = 3.0 * B * invR2 + four_α3 * c
+                _, B, C = gaussian_radial_abc(R2, α, two_α, four_α3)
                 huu += C * ru * ru - B
                 hvv += C * rv * rv - B
                 hzz += C * z2 - B
@@ -1471,6 +1444,7 @@ function pair_value_and_gradient_vec(U::EwaldCoulomb{V, GaussianBreakup}, dx::Fl
     real_sum = 0.0
     gx_r, gy_r, gz_r = 0.0, 0.0, 0.0
     two_α = 2.0 * α
+    four_α3 = 4.0 * α * α * α
     for nx in (-nmax_x):nmax_x
         rx = dx + nx * Lx
         rx2 = rx * rx
@@ -1483,13 +1457,8 @@ function pair_value_and_gradient_vec(U::EwaldCoulomb{V, GaussianBreakup}, dx::Fl
                 rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
-                R = sqrt(R2)
-                invR = 1.0 / R
-                invR2 = invR * invR
-                e, q = ewald_exp_erfcx(α * R)
-                c = INV_SQRT_PI * e
-                real_sum += c * q * invR
-                B = c * invR2 * (q * invR + two_α)
+                A, B, _ = gaussian_radial_abc(R2, α, two_α, four_α3)
+                real_sum += A
                 gx_r -= B * rx
                 gy_r -= B * ry
                 gz_r -= B * rz
@@ -1525,13 +1494,7 @@ function pair_hessian_vec(U::EwaldCoulomb{V, GaussianBreakup}, dx::Float64, dy::
                 rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
-                R = sqrt(R2)
-                invR = 1.0 / R
-                invR2 = invR * invR
-                e, q = ewald_exp_erfcx(α * R)
-                c = INV_SQRT_PI * e * invR2
-                B = c * (q * invR + two_α)
-                C = 3.0 * B * invR2 + four_α3 * c
+                _, B, C = gaussian_radial_abc(R2, α, two_α, four_α3)
                 hxx += C * rx * rx - B
                 hyy += C * ry * ry - B
                 hzz += C * rz * rz - B
@@ -1595,8 +1558,6 @@ function pair_value_and_gradient_vec(U::EwaldCoulomb{V, OptimisedBreakup}, dx::F
         Lx, Ly, Lz = U.L
         nmax_x, nmax_y, nmax_z = U.nmax
         inv_rc = inv(U.rcut)
-        inv_rc2 = inv_rc * inv_rc
-        two_inv_rc3 = 2.0 * inv_rc2 * inv_rc
         poly = U.poly
         for nx in (-nmax_x):nmax_x
             rx = dx + nx * Lx
@@ -1610,12 +1571,8 @@ function pair_value_and_gradient_vec(U::EwaldCoulomb{V, OptimisedBreakup}, dx::F
                     rz = dz + nz * Lz
                     R2 = rxy2 + rz * rz
                     R2 < rcut2 || continue
-                    invR = inv(sqrt(R2))
-                    invR3 = invR * invR * invR
-                    u = 1.0 - R2 * inv_rc2
-                    p0, p1 = horner_val_d1(poly, u)
-                    real_sum += invR - p0 * inv_rc
-                    B = invR3 - two_inv_rc3 * p1
+                    A, B, _, _, _ = optimised_radial_factors(poly, R2, inv_rc)
+                    real_sum += A
                     gx_r -= B * rx
                     gy_r -= B * ry
                     gz_r -= B * rz
@@ -1641,9 +1598,6 @@ function pair_hessian_vec(U::EwaldCoulomb{V, OptimisedBreakup}, dx::Float64, dy:
         Lx, Ly, Lz = U.L
         nmax_x, nmax_y, nmax_z = U.nmax
         inv_rc = inv(U.rcut)
-        inv_rc2 = inv_rc * inv_rc
-        two_inv_rc3 = 2.0 * inv_rc2 * inv_rc
-        four_inv_rc5 = 4.0 * inv_rc2 * inv_rc2 * inv_rc
         poly = U.poly
         for nx in (-nmax_x):nmax_x
             rx = dx + nx * Lx
@@ -1657,13 +1611,7 @@ function pair_hessian_vec(U::EwaldCoulomb{V, OptimisedBreakup}, dx::Float64, dy:
                     rz = dz + nz * Lz
                     R2 = rxy2 + rz * rz
                     R2 < rcut2 || continue
-                    invR = inv(sqrt(R2))
-                    invR2 = invR * invR
-                    invR3 = invR * invR2
-                    u = 1.0 - R2 * inv_rc2
-                    _, p1, p2 = horner_val_d2(poly, u)
-                    B = invR3 - two_inv_rc3 * p1
-                    C = 3.0 * invR3 * invR2 - four_inv_rc5 * p2
+                    _, B, C, _, _ = optimised_radial_factors(poly, R2, inv_rc)
                     hxx += C * rx * rx - B
                     hyy += C * ry * ry - B
                     hzz += C * rz * rz - B
@@ -1795,37 +1743,17 @@ function prepare_interaction(U::EwaldDipolarInteraction{GaussianBreakup}, dim::I
         g = ewald_3d_gaussian_grid(cell, U.α, U.tol)
         Lx, Ly, Lz, V, α, rcut, rcut2 = g.Lx, g.Ly, g.Lz, g.V, g.α, g.rcut, g.rcut2
         nmax_x, nmax_y, nmax_z = g.nmax
-        kcut, kcut2 = g.kcut, g.kcut2
-        k0x, k0y, k0z = g.k0
-        mmax_x, mmax_y, mmax_z = g.mmax
-        inv_4α2 = g.inv_4α2
+        kcut, inv_4α2 = g.kcut, g.inv_4α2
         pref = 2.0 * U.D * (4π / V)
 
-        kx = Float64[]
-        ky = Float64[]
-        kz = Float64[]
-        wk = Float64[]
+        kx, ky, kz, k2 = halfspace_vectors(g.k0, g.mmax, g.kcut2)
+        remove_orthogonal!(kx, ky, kz, k2, dnx, dny, dnz)
+        wk = similar(k2)
         recip_sum_0 = 0.0
-        for mx in 0:mmax_x
-            my_lo = mx == 0 ? 0 : -mmax_y
-            for my in my_lo:mmax_y
-                mz_lo = (mx == 0 && my == 0) ? 1 : -mmax_z
-                for mz in mz_lo:mmax_z
-                    kxv = k0x * mx
-                    kyv = k0y * my
-                    kzv = k0z * mz
-                    k2 = kxv * kxv + kyv * kyv + kzv * kzv
-                    k2 <= kcut2 || continue
-                    kn = kxv * dnx + kyv * dny + kzv * dnz
-                    kn == 0.0 && continue
-                    w = pref * (kn * kn / k2) * exp(-k2 * inv_4α2)
-                    push!(kx, kxv)
-                    push!(ky, kyv)
-                    push!(kz, kzv)
-                    push!(wk, w)
-                    recip_sum_0 += w
-                end
-            end
+        for i in eachindex(kx, ky, kz, wk, k2)
+            kn = kx[i] * dnx + ky[i] * dny + kz[i] * dnz
+            wk[i] = pref * (kn * kn / k2[i]) * exp(-k2[i] * inv_4α2)
+            recip_sum_0 += wk[i]
         end
 
         real_sum_0 = 0.0
@@ -1838,7 +1766,7 @@ function prepare_interaction(U::EwaldDipolarInteraction{GaussianBreakup}, dim::I
             rz = nz * Lz
             R2 = rx * rx + ry * ry + rz * rz
             R2 <= rcut2 || continue
-            B, C = gaussian_dipolar_bc(R2, α, two_α, four_α3)
+            _, B, C = gaussian_radial_abc(R2, α, two_α, four_α3)
             rn = rx * dnx + ry * dny + rz * dnz
             real_sum_0 += B - rn * rn * C
         end
@@ -1857,36 +1785,24 @@ function prepare_interaction(U::EwaldDipolarInteraction{GaussianBreakup}, dim::I
     g = ewald_slab_gaussian_grid(cell, open_axis, U.α, U.tol)
     Lu, Lv, A, α, inv_2α = g.Lu, g.Lv, g.A, g.α, g.inv_2α
     rcut, rcut2, nmax_u, nmax_v, nmax = g.rcut, g.rcut2, g.nmax_u, g.nmax_v, g.nmax
-    kcut, kcut2, k0u, k0v, mmax_u, mmax_v = g.kcut, g.kcut2, g.k0u, g.k0v, g.mmax_u, g.mmax_v
+    kcut = g.kcut
     pref = 2.0 * π * U.D / A
     nw2 = nw_d * nw_d
     four_α_invsqpi = 4.0 * α * INV_SQRT_PI
 
-    ku = Float64[]
-    kv = Float64[]
-    kmag = Float64[]
-    wk = Float64[]
+    ku, kv, kmag, k2 = halfspace_vectors((g.k0u, g.k0v, 0.0), (g.mmax_u, g.mmax_v, 0), g.kcut2)
+    nw_d == 0.0 && remove_orthogonal!(ku, kv, kmag, k2, nu_d, nv_d, 0.0)
+    wk = similar(k2)
     recip_sum_0 = 0.0
-    for mu in 0:mmax_u
-        mv_lo = mu == 0 ? 1 : -mmax_v
-        for mv in mv_lo:mmax_v
-            kuv = k0u * mu
-            kvv = k0v * mv
-            k2 = kuv * kuv + kvv * kvv
-            k2 <= kcut2 || continue
-            kn = kuv * nu_d + kvv * nv_d
-            (kn == 0.0 && nw_d == 0.0) && continue
-            k = sqrt(k2)
-            w0 = pref / k
-            push!(ku, kuv)
-            push!(kv, kvv)
-            push!(kmag, k)
-            push!(wk, w0)
-            e, q = ewald_exp_erfcx(k * inv_2α)
-            f0 = 2.0 * INV_SQRT_PI * e * q
-            d2f0 = k2 * f0 - four_α_invsqpi * k * e
-            recip_sum_0 += w0 * (kn * kn * f0 - nw2 * d2f0)
-        end
+    for i in eachindex(ku, kv, kmag, wk, k2)
+        kn = ku[i] * nu_d + kv[i] * nv_d
+        k = sqrt(k2[i])
+        kmag[i] = k
+        wk[i] = pref / k
+        e, q = ewald_exp_erfcx(k * inv_2α)
+        f0 = 2.0 * INV_SQRT_PI * e * q
+        d2f0 = k2[i] * f0 - four_α_invsqpi * k * e
+        recip_sum_0 += wk[i] * (kn * kn * f0 - nw2 * d2f0)
     end
 
     real_sum_0 = 0.0
@@ -1898,7 +1814,7 @@ function prepare_interaction(U::EwaldDipolarInteraction{GaussianBreakup}, dim::I
         rv = nv * Lv
         R2 = ru * ru + rv * rv
         R2 <= rcut2 || continue
-        B, C = gaussian_dipolar_bc(R2, α, two_α, four_α3)
+        _, B, C = gaussian_radial_abc(R2, α, two_α, four_α3)
         rn = ru * nu_d + rv * nv_d
         real_sum_0 += B - rn * rn * C
     end
@@ -1923,55 +1839,24 @@ function prepare_interaction(U::EwaldDipolarInteraction{OptimisedBreakup}, dim::
     b = U.breakup
     g = ewald_optimised_grid(cell, b, U.tol, 4, 2, "EwaldDipolarInteraction")
     Lx, Ly, Lz, V, p, K = g.Lx, g.Ly, g.Lz, g.V, g.p, g.K
-    rcut, rcut2, kcut, kcut2, poly = g.rcut, g.rcut2, g.kcut, g.kcut2, g.poly
+    rcut, rcut2, kcut, poly = g.rcut, g.rcut2, g.kcut, g.poly
     nmax_x, nmax_y, nmax_z = g.nmax
-    k0x, k0y, k0z = g.k0
-    mmax_x, mmax_y, mmax_z = g.mmax
-    ψ, jbuf = g.ψ, g.jbuf
     pref = 2.0 * U.D / V
     dnx, dny, dnz = U.nx, U.ny, U.nz
-    phi_slice = fill(NaN, mmax_y + 1, mmax_z + 1)
-
-    kx = Float64[]
-    ky = Float64[]
-    kz = Float64[]
-    wk = Float64[]
+    kx, ky, kz, k2 = halfspace_vectors(g.k0, g.mmax, g.kcut2)
+    remove_orthogonal!(kx, ky, kz, k2, dnx, dny, dnz)
+    wk = breakup_long_range_transform(g, k2)
     recip_sum_0 = 0.0
-    for mx in 0:mmax_x
-        fill!(phi_slice, NaN)
-        my_lo = mx == 0 ? 0 : -mmax_y
-        for my in my_lo:mmax_y
-            row = abs(my) + 1
-            mz_lo = (mx == 0 && my == 0) ? 1 : -mmax_z
-            for mz in mz_lo:mmax_z
-                kxv = k0x * mx
-                kyv = k0y * my
-                kzv = k0z * mz
-                k2 = kxv * kxv + kyv * kyv + kzv * kzv
-                k2 <= kcut2 || continue
-                kn = kxv * dnx + kyv * dny + kzv * dnz
-                kn == 0.0 && continue
-                col = abs(mz) + 1
-                phi_k = phi_slice[row, col]
-                if isnan(phi_k)
-                    phi_k = breakup_phi_long_k(poly, ψ, jbuf, sqrt(k2) * rcut, rcut, p, K)
-                    phi_slice[row, col] = phi_k
-                end
-                w = pref * (kn * kn) * phi_k
-                push!(kx, kxv)
-                push!(ky, kyv)
-                push!(kz, kzv)
-                push!(wk, w)
-                recip_sum_0 += w
-            end
-        end
+    for i in eachindex(kx, ky, kz, wk)
+        kn = kx[i] * dnx + ky[i] * dny + kz[i] * dnz
+        wk[i] = pref * (kn * kn) * wk[i]
+        recip_sum_0 += wk[i]
     end
 
     real_sum_0 = 0.0
     inv_rc = inv(rcut)
     inv_rc2 = inv_rc * inv_rc
     two_inv_rc3 = 2.0 * inv_rc2 * inv_rc
-    four_inv_rc5 = 4.0 * inv_rc2 * inv_rc2 * inv_rc
     for nx in (-nmax_x):nmax_x, ny in (-nmax_y):nmax_y, nz in (-nmax_z):nmax_z
         (nx == 0 && ny == 0 && nz == 0) && continue
         rx = nx * Lx
@@ -1979,7 +1864,7 @@ function prepare_interaction(U::EwaldDipolarInteraction{OptimisedBreakup}, dim::
         rz = nz * Lz
         R2 = rx * rx + ry * ry + rz * rz
         R2 < rcut2 || continue
-        B, C = optimised_dipolar_bc(poly, R2, inv_rc2, two_inv_rc3, four_inv_rc5)
+        _, B, C, _, _ = optimised_radial_factors(poly, R2, inv_rc)
         rn = rx * dnx + ry * dny + rz * dnz
         real_sum_0 += B - rn * rn * C
     end
@@ -2060,7 +1945,7 @@ function slab_dipolar_bead_term(U::EwaldDipolar{V, GaussianBreakup}, dx::Float64
                 rv = v + nv * Lv
                 R2 = ru2 + rv * rv + z2
                 R2 <= rcut2 || continue
-                B, C = gaussian_dipolar_bc(R2, α, two_α, four_α3)
+                _, B, C = gaussian_radial_abc(R2, α, two_α, four_α3)
                 rn = ru * nu_d + rv * nv_d + z * nw_d
                 real_sum += B - rn * rn * C
             end
@@ -2246,7 +2131,7 @@ function bead_term_vec(U::EwaldDipolar{V, GaussianBreakup}, dx::Float64, dy::Flo
                 rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
-                B, C = gaussian_dipolar_bc(R2, α, two_α, four_α3)
+                _, B, C = gaussian_radial_abc(R2, α, two_α, four_α3)
                 rn = rx * dnx + ry * dny + rz * dnz
                 real_sum += B - rn * rn * C
             end
@@ -2354,9 +2239,6 @@ function bead_term_vec(U::EwaldDipolar{V, OptimisedBreakup}, dx::Float64, dy::Fl
     nmax_x, nmax_y, nmax_z = U.nmax
     dnx, dny, dnz = U.nx, U.ny, U.nz
     inv_rc = inv(U.rcut)
-    inv_rc2 = inv_rc * inv_rc
-    two_inv_rc3 = 2.0 * inv_rc2 * inv_rc
-    four_inv_rc5 = 4.0 * inv_rc2 * inv_rc2 * inv_rc
     poly = U.poly
     real_sum = 0.0
     for nx in (-nmax_x):nmax_x
@@ -2371,7 +2253,7 @@ function bead_term_vec(U::EwaldDipolar{V, OptimisedBreakup}, dx::Float64, dy::Fl
                 rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 < rcut2 || continue
-                B, C = optimised_dipolar_bc(poly, R2, inv_rc2, two_inv_rc3, four_inv_rc5)
+                _, B, C, _, _ = optimised_radial_factors(poly, R2, inv_rc)
                 rn = rx * dnx + ry * dny + rz * dnz
                 real_sum += B - rn * rn * C
             end
@@ -2390,11 +2272,6 @@ function pair_value_and_gradient_vec(U::EwaldDipolar{V, OptimisedBreakup}, dx::F
     nmax_x, nmax_y, nmax_z = U.nmax
     dnx, dny, dnz = U.nx, U.ny, U.nz
     inv_rc = inv(U.rcut)
-    inv_rc2 = inv_rc * inv_rc
-    inv_rc3 = inv_rc2 * inv_rc
-    two_inv_rc3 = 2.0 * inv_rc3
-    four_inv_rc5 = 4.0 * inv_rc3 * inv_rc2
-    eight_inv_rc7 = 8.0 * inv_rc3 * inv_rc2 * inv_rc2
     poly = U.poly
     real_sum = 0.0
     gx_r, gy_r, gz_r = 0.0, 0.0, 0.0
@@ -2410,15 +2287,7 @@ function pair_value_and_gradient_vec(U::EwaldDipolar{V, OptimisedBreakup}, dx::F
                 rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 < rcut2 || continue
-                invR = inv(sqrt(R2))
-                invR2 = invR * invR
-                invR3 = invR * invR2
-                invR5 = invR3 * invR2
-                u = 1.0 - R2 * inv_rc2
-                _, p1, p2, p3 = horner_val_d3(poly, u)
-                B = invR3 - two_inv_rc3 * p1
-                C = 3.0 * invR5 - four_inv_rc5 * p2
-                Dew = 15.0 * invR5 * invR2 - eight_inv_rc7 * p3
+                _, B, C, Dew, _ = optimised_radial_factors(poly, R2, inv_rc)
                 dv, dgx, dgy, dgz = dipolar_real_val_grad_term(rx, ry, rz, dnx, dny, dnz, B, C, Dew)
                 real_sum += dv
                 gx_r += dgx
@@ -2443,11 +2312,6 @@ function pair_hessian_vec(U::EwaldDipolar{V, OptimisedBreakup}, dx::Float64, dy:
     nmax_x, nmax_y, nmax_z = U.nmax
     nx_, ny_, nz_ = U.nx, U.ny, U.nz
     inv_rc = inv(U.rcut)
-    inv_rc2 = inv_rc * inv_rc
-    inv_rc3 = inv_rc2 * inv_rc
-    four_inv_rc5 = 4.0 * inv_rc3 * inv_rc2
-    eight_inv_rc7 = 8.0 * inv_rc3 * inv_rc2 * inv_rc2
-    sixteen_inv_rc9 = 16.0 * inv_rc3 * inv_rc2 * inv_rc2 * inv_rc2
     poly = U.poly
     hxx, hyy, hzz, hxy, hxz, hyz = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     for nx in (-nmax_x):nmax_x
@@ -2462,16 +2326,7 @@ function pair_hessian_vec(U::EwaldDipolar{V, OptimisedBreakup}, dx::Float64, dy:
                 rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 < rcut2 || continue
-                invR = inv(sqrt(R2))
-                invR2 = invR * invR
-                invR3 = invR * invR2
-                invR5 = invR3 * invR2
-                invR7 = invR5 * invR2
-                u = 1.0 - R2 * inv_rc2
-                _, _, p2, p3, p4 = horner_val_d4(poly, u)
-                C = 3.0 * invR5 - four_inv_rc5 * p2
-                Dew = 15.0 * invR7 - eight_inv_rc7 * p3
-                E = 105.0 * invR7 * invR2 - sixteen_inv_rc9 * p4
+                _, _, C, Dew, E = optimised_radial_factors(poly, R2, inv_rc)
                 dhxx, dhyy, dhzz, dhxy, dhxz, dhyz = dipolar_real_hessian_term(rx, ry, rz, nx_, ny_, nz_, C, Dew, E)
                 hxx += dhxx
                 hyy += dhyy

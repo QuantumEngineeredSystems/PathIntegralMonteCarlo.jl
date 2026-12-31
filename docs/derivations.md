@@ -6836,6 +6836,18 @@ This is the interaction of the particles alone: its $\mathbf{k} = \mathbf{0}$ te
 potential of a charged sheet, and falls without bound. The potential $+2\pi g N |z - z_0| / A$ of a neutralising sheet at $z_0$ is
 an external potential that the sum does not contain; it vanishes when all particles lie in the plane of the sheet.
 
+**Stability in the particle number.** Without the sheet, $N$ charges that split into two layers at $z = \pm d$ have
+$N^2 / 4$ pairs at distance $2d$, hence the energy $-\pi g N^2 d / A$ to leading order. In a trap $k z^2 / 2$ it is least at
+$d = \pi g N / (k A)$, where the total is $-\pi^2 g^2 N^3 / (2 k A^2)$. No $-\mu N$ balances it, so
+$\sum_N e^{\beta \mu N} Z_N$ diverges for every $\mu$ and slab charges are defined at fixed $N$ only.
+
+Aligned dipoles with a hard core of diameter $r_{\mathrm{core}}$ have no such term, whatever the angle to the open axis:
+the $\mathbf{k} = \mathbf{0}$ part of their sum decays as $e^{-\alpha^2 z^2}$, since a uniform layer of dipoles has no field
+outside itself. Outside the core a point dipole acts as a uniformly polarised ball of diameter $r_{\mathrm{core}}$. The energy of the
+balls and their images is the energy of their field, which is not negative, less the field energy
+$4 D / r_{\mathrm{core}}^3$ of each ball alone. Hence $E \ge -4 D N / r_{\mathrm{core}}^3$, and the sum over $N$ converges in a trap,
+where the cores force the cloud to grow along $z$.
+
 The reciprocal $z$-kernel is
 
 $$F_0(k, z; \alpha) = e^{k z} \operatorname{erfc}\!\left(\frac{k}{2\alpha} + \alpha z\right) + e^{-k z} \operatorname{erfc}\!\left(\frac{k}{2\alpha} - \alpha z\right).$$
@@ -6917,7 +6929,8 @@ $$\chi^2(t) \propto \int_{q_c}^{\infty} q^{2 + 2\gamma} \left| f_0(q) + \sum_{n=
 with $\gamma = 0$ for Coulomb ($p = 2$) and $\gamma = 2$ for aligned Dipolar ($p = 4$, matching
 the $(\mathbf{k}\cdot\hat{\mathbf{n}})^2$ dipolar Fourier weight). Minimizing $\chi^2(t)$ via
 composite Gauss-Legendre quadrature and column-pivoted Householder QR yields optimal polynomial
-coefficients $c_0, \dots, c_{p+K}$ depending solely on $(q_c, p, K, \gamma)$.
+coefficients $c_0, \dots, c_{p+K}$ depending solely on $(q_c, p, K, \gamma)$. At fixed $q_c$ the basis of order $K + 1$
+contains that of order $K$, so the minimum does not grow with $K$; the default $q_c$ therefore depends on `tol` and $\gamma$ alone.
 
 **Short-range derivatives and self-energies.** Writing $P(u) = \sum_{m=0}^{p+K} c_m u^m$ and its
 derivatives $P_k = P^{(k)}(u)$, the radial coefficients for $r < r_c$ are
@@ -6942,9 +6955,10 @@ also activates `CellList` pruning) and retains the compact $k$-space tail.
 constant $M_{\mathrm{sq}}$, 2D dipolar Epstein zeta sum, tracelessness, $\alpha$-invariance,
 axis permutations, direct 2D lattice sums, large-$|\Delta z|$ overflow checks, `log_weight`
 derivative oracles across `Primitive`/`TakahashiImada`/`Chin`, exact grand-canonical
-$N \in \{0, 1\}$ slab self-energy stationarity, `OptimisedBreakup` vs `GaussianBreakup` RMS error
-comparison at identical $(r_c, k_c)$, and finite-$M$ PIMC energy agreement across `GaussianBreakup`,
-`OptimisedBreakup`, and the matrix-squaring `InteractionSum` split).
+$N \in \{0, 1\}$ self-energy stationarity of slab dipoles, `OptimisedBreakup` vs `GaussianBreakup` RMS error
+comparison at identical $(r_c, k_c)$, the estimated against the measured RMS error, finite-$M$ PIMC energy agreement
+across `GaussianBreakup`, `OptimisedBreakup` and the primitive `InteractionSum` split, and the energy of two charges
+with the matrix-squaring split at small $M$ against that of the Gaussian sum at large $M$).
 
 ## 57. Two-stage delayed acceptance and multilevel screening (`DelayedAcceptance`)
 

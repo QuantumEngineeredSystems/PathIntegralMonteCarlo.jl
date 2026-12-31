@@ -722,6 +722,8 @@ function check_system(
     0 < ext < Inf && ext <= min_periodic_half(cell) || throw(ArgumentError("initial_extent must be finite and lie in (0, L/2]"))
     check_box(potential, cell)
     U = prepare_interaction(interaction, dim, step, λ, cell)
+    needs_fixed_particle_number(U) && !(ensemble isa Canonical) &&
+        throw(ArgumentError("a Coulomb interaction on a slab needs the Canonical ensemble: without a sheet of the opposite charge the energy falls faster than linearly in the particle number, so no chemical potential bounds the grand-canonical sum over N"))
     check_pair_box(U, cell, step, λ)
     check_harmonic_coupling(potential, U, cell, stored_particles(ensemble, Int(N)))
     # A finite range describes a pair through its minimum image, which is unique only below L_d/2 on every periodic axis.
