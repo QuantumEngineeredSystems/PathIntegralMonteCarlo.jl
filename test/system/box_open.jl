@@ -6,6 +6,7 @@
 # outliers, move balance and derivative oracles, v9 state-file round-trip, and refusals.
 using PathIntegralMonteCarlo, Test
 using Random: Xoshiro
+include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 using PathIntegralMonteCarlo:
     CellPath, Centre, HostLoop, LinkImages, QueryKind, Solo,
     accept!, box_length, cell_window, cells_ready, check_invariants, cloud_size,
@@ -48,6 +49,11 @@ function exact_harmonic_1d_finite_M(l::Int, k::Float64, M::Int, β::Float64, λ:
     τ = β / M
     ω = sqrt(2 * λ * k)
     P = l * M
+    if action isa Chin
+        φs = chin_cell_angles(P, true)
+        z = exp(chin_mode_lnz(φs, τ, ω, action))
+        return z, -z * chin_mode_energy(φs, τ, ω, M, action)
+    end
     a0 = 0.5 * τ * ω
     if action isa Primitive
         α = a0
@@ -57,7 +63,7 @@ function exact_harmonic_1d_finite_M(l::Int, k::Float64, M::Int, β::Float64, λ:
         α = a0 * fac
         dα_da0 = (1.0 + 2.0 * a0^2 / 3.0) / fac
     else
-        error("exact_harmonic_1d_finite_M supports Primitive and TakahashiImada")
+        error("exact_harmonic_1d_finite_M supports Primitive, TakahashiImada and Chin")
     end
     θ = P * asinh(α)
     z = 1.0 / (2.0 * sinh(θ))
@@ -263,26 +269,28 @@ end
     # 3D slab: Periodic(Lx), Periodic(Ly), Open() with harmonic confinement along z
     slab = Box(Periodic(3.0), Periodic(4.5), Open())
     V_slab = HarmonicTrap(0.0, 0.0, 1.0)
-    s_slab = System(V_slab; N = 2, M = 6, β = 1.5, cell = slab, seed = 302)
-    m_slab = (canonical_moves(s_slab)..., Wind())
-    thermalise!(s_slab, m_slab; steps = 50_000)
-    obs_slab = (
-        ThermodynamicEnergy(s_slab),
-        CentroidVirialEnergy(s_slab),
-        WindingSuperfluidFraction(s_slab),
-        WindingSuperfluidFraction(s_slab; axis = 1),
-        WindingSuperfluidFraction(s_slab; axis = 2),
-    )
-    measure!(s_slab, m_slab, obs_slab; steps = 250_000, every = 20)
-    ex_slab = exact_separable_canonical(2, slab, 1.0, 6, 1.5, 0.5, Primitive())
-    @test abs(estimate(obs_slab[1]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[1]).error
-    @test abs(estimate(obs_slab[2]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[2]).error
-    @test abs(estimate(obs_slab[3]).mean - ex_slab.ρs) <= 4.0 * estimate(obs_slab[3]).error
-    @test abs(estimate(obs_slab[4]).mean - ex_slab.ρs_axis[1]) <= 4.0 * estimate(obs_slab[4]).error
-    @test abs(estimate(obs_slab[5]).mean - ex_slab.ρs_axis[2]) <= 4.0 * estimate(obs_slab[5]).error
-    @test check_invariants(s_slab)
+    for (act, seed) in ((Primitive(), 302), (Chin(), 304))
+        s_slab = System(V_slab; N = 2, M = 6, β = 1.5, cell = slab, action = act, seed)
+        m_slab = (canonical_moves(s_slab)..., Wind(), EventChainDisplace(1.0))
+        thermalise!(s_slab, m_slab; steps = 50_000)
+        obs_slab = (
+            ThermodynamicEnergy(s_slab),
+            CentroidVirialEnergy(s_slab),
+            WindingSuperfluidFraction(s_slab),
+            WindingSuperfluidFraction(s_slab; axis = 1),
+            WindingSuperfluidFraction(s_slab; axis = 2),
+        )
+        measure!(s_slab, m_slab, obs_slab; steps = 250_000, every = 20)
+        ex_slab = exact_separable_canonical(2, slab, 1.0, 6, 1.5, 0.5, act)
+        @test abs(estimate(obs_slab[1]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[1]).error
+        @test abs(estimate(obs_slab[2]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[2]).error
+        @test abs(estimate(obs_slab[3]).mean - ex_slab.ρs) <= 4.0 * estimate(obs_slab[3]).error
+        @test abs(estimate(obs_slab[4]).mean - ex_slab.ρs_axis[1]) <= 4.0 * estimate(obs_slab[4]).error
+        @test abs(estimate(obs_slab[5]).mean - ex_slab.ρs_axis[2]) <= 4.0 * estimate(obs_slab[5]).error
+        @test check_invariants(s_slab)
+    end
 
-    # 3D tube in GrandCanonical (exercises CellTail on mixed periodic/open axes)
+    # 3D tube in GrandCanonical (the inserted tail is Gaussian on the open axes and uniform on the periodic one)
     tube = Box(Open(), Open(), Periodic(3.5))
     V_tube = HarmonicTrap(1.0, 1.0, 0.0)
     μ_tube = -0.3
@@ -458,7 +466,7 @@ end
 end
 
 @testset "Detailed balance (log_ratios), log_weight derivatives, and state I/O on open/mixed cells" begin
-    # 1. log_ratios exact check for all moves on open and mixed cells (including CellTail in GC)
+    # 1. log_ratios exact check for all moves on open and mixed cells (including the inserted tail in GC)
     s_mix_gc = System(
         HarmonicTrap(0.0, 1.0),
         PrimitivePairInteraction(OpenSoftPair(0.8, 0.7); rmax = 2.5, cutoff = CutoffMode.ShiftedForce);
@@ -493,7 +501,7 @@ end
         @test checked > 0
         @test check_invariants(s_mix_gc)
     end
-    # OpenClose (Z -> G and G -> Z, including CellTail Insert and Remove), AdvanceRecede, Swap
+    # OpenClose (Z -> G and G -> Z, including Insert and Remove), AdvanceRecede, Swap
     inserted = removed = 0
     for (target_sector, mv) in ((Sector.Z, oc), (Sector.G, oc), (Sector.G, ar), (Sector.G, sw))
         checked = 0

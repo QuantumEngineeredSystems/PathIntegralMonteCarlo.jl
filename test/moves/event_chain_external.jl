@@ -32,6 +32,7 @@ end
         ("HarmonicTrap", HarmonicTrap(1.5), 2, 16.0),
         ("OpticalLattice (paired)", OpticalLattice(3.0, lattice_angles(1)), 2, 6.0),
         ("OpticalLattice (unpaired)", OpticalLattice(3.0, [2π, -2π, 0.0], [0.0, 2π, -2π]), 2, 6.0),
+        ("PotentialSum", PotentialSum(HarmonicTrap(0.5, 1.5), StandingWaves(2.0, [0.0, π / 2]; spacing = 1.5)), 2, 6.0),
         ("StandingWaves", StandingWaves(2.0, [0.0, π / 2]; spacing = 1.5), 2, 6.0),
     )
     for (name, V, dim, L) in ext_cases
@@ -110,6 +111,7 @@ end
 
 @testset "EventChainDisplace: external-potential first-event survival" begin
     @test survives(external_survival_scores(HarmonicTrap(1.2); dim = 2, L = 12.0, smax = 3.0))
+    @test survives(external_survival_scores(PotentialSum(HarmonicTrap(0.3, 1.2), OpticalLattice(2.0, lattice_angles(1); scale = 0.5)); dim = 2, L = 8.0, smax = 2.9))
     @test survives(external_survival_scores(HarmonicTrap(-0.2); dim = 1, L = 6.0, smax = 2.9))
     @test survives(external_survival_scores(OpticalLattice(2.5, lattice_angles(1)); dim = 2, L = 4.0, smax = 1.8))
     @test survives(external_survival_scores(OpticalLattice(2.5, [2π, -2π, 0.0], [0.0, 2π, -2π]); dim = 2, L = 4.0, smax = 1.8))
@@ -182,8 +184,9 @@ end
         @test agrees(estimate(C), exchange_probability(β, M, 2, κ); nσ = 4.5)
     end
 
-    # 4. Single particle in 1D StandingWaves vs exact finite-M transfer matrix
-    let V = StandingWaves([2.5 => [π]]), β = 1.0, M = 4, L = 4.0, λ = 0.5
+    # 4. Single particle in 1D StandingWaves, alone and in a trap, vs exact finite-M transfer matrix
+    for V in (StandingWaves([2.5 => [π]]), PotentialSum(HarmonicTrap(1.5), StandingWaves([2.5 => [π]])))
+        β, M, L, λ = 1.0, 4, 4.0, 0.5
         ref = transfer_matrix(V, L, λ, β / M, M; n = 48, dim = 1)
         s = System(V, NoInteraction(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 703)
         moves = (EventChainDisplace(1.5; weight = 9), Reshape(2))

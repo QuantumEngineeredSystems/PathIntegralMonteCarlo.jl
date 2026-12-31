@@ -98,7 +98,7 @@ end
     exact = transfer_matrix(V, L, λ, β / M, M; n = 56, dim = 2, action = TakahashiImada()).energy
     wrong = transfer_matrix(V, L, λ, β / M, M; n = 56, dim = 2, action = Primitive()).energy
     s = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, action = TakahashiImada(), seed = 59)
-    E, Ev = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), VirialEnergy(s)); steps = 400_000)
+    E, Ev = sample!(s, (canonical_moves(s)..., EventChainDisplace(1.0)), (ThermodynamicEnergy(s), VirialEnergy(s)); steps = 400_000)
     @info "Trapped lattice, Takahashi-Imada" exact primitive = wrong energy = estimate(E) virial = estimate(Ev)
     @test agrees(estimate(E), exact)
     @test agrees(estimate(Ev), exact)

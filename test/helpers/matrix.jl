@@ -43,6 +43,7 @@ const POTENTIALS = (
     (name = "HarmonicTrap", make = () -> HarmonicTrap(1.0), dim = 0, L = 0.0),
     (name = "OpticalLattice", make = () -> OpticalLattice(2.0, lattice_angles(1)), dim = 2, L = 0.0),
     (name = "StandingWaves", make = () -> StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), dim = 2, L = 6.0),
+    (name = "PotentialSum", make = () -> PotentialSum(HarmonicTrap(1.0, 1.5), StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5)), dim = 2, L = 15.0),
 )
 
 const AZIZ_RMAX = 3.0
@@ -291,7 +292,8 @@ const CENTROIDS = ("CentroidVirialEnergy", "ControlVariateEnergy", "ParameterDer
 const EXACT_PROPAGATORS = ("AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)", "ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
 const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
-const NOT_TRAP = !=("HarmonicTrap")
+const TRAPS = ("HarmonicTrap", "PotentialSum")
+const NOT_TRAP = !in(TRAPS)
 const DECLARED_OBSERVABLES = (
     # the ensemble and the external potential decide first
     (cell = ("MixedEnergy", "*", "*", "*", "*"), message = "requires an OpenTime system", why = physical("MixedEnergy evaluates the local energy of the trial wavefunction at open path ends")),
@@ -303,8 +305,8 @@ const DECLARED_OBSERVABLES = (
     (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
     (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)", "OperatorITCF (potential)", "OperatorITCF (cross)", "FidelitySusceptibility (potential)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
-    (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
-    (cell = ("SuperfluidTensor", "*", "HarmonicTrap", "*", "*"), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
+    (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", TRAPS, "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
+    (cell = ("SuperfluidTensor", "*", TRAPS, "*", "*"), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
     (cell = ("BondOrientationalOrder", ("HardRodInteraction", "LiebLinigerInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)", "AnisotropicPairInteraction (3D)", ANISOTROPIC...), "*", "*", "*"), message = "requires a two-dimensional system", why = physical("two-dimensional bond-orientational order is defined in two dimensions")),
     (cell = (("RegionDensityMatrix (oscillator)", "SteinhardtOrder"), ("AnisotropicPairInteraction (2D)", "ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis and Steinhardt order are three-dimensional")),

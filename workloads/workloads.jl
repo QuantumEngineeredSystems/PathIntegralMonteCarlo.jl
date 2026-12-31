@@ -535,7 +535,9 @@ end
 # the scale of one term.
 function sum_takahashi_worm_N3_M8(; seed::Integer = 1234)
     U = InteractionSum(HarmonicInteraction(0.6), ScaledInteraction(HarmonicInteraction(0.5), 0.8))
-    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0, action = TakahashiImada())
+    # one trap per axis: the sum is the isotropic trap of strength 1 to the last bit
+    V = PotentialSum(HarmonicTrap(1.0, 0.0), HarmonicTrap(0.0, 1.0))
+    s = System(V, U; N = 3, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0, action = TakahashiImada())
     moves = (Displace(1.0), Reshape(4), Permute(4), OpenClose(4; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
             ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), GreensFunction(s, moves),
