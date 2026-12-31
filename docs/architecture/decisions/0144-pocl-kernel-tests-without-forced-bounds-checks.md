@@ -119,6 +119,13 @@ The shard of 1689 worker seconds set the Kernels wall. Over the measured seconds
 - **A cache of its own for the kernels.** It would add a cache per job in a repository over its quota, and the depot cache already holds the scratch spaces.
 - **Keying the kernel cache by the sources.** A key per hash of `src/` and `ext/` would miss for every change of the package, also for the kernels it leaves unchanged; PoCL's content keys are finer.
 
+## The budget of a pull request
+
+- **15 minutes of wall time and 200 job minutes for a pull request that runs every workflow, 300 worker seconds for a test file.** A file above 300 s ends its shard alone on one of four workers, and no assignment of files to shards can balance it. The budget is a review rule: a pull request that adds a job, a test file or a kernel type states what it adds, and one that passes a limit splits the file or removes a cost elsewhere. Only `timeout-minutes` is enforced, against runs that do not end.
+- **A kernel file is split by system type.** The compile of a kernel is keyed on the types of the potential, interaction, action, moves, ensemble and executor, and the box, the numbers of particles and slices, the temperature and the couplings are data. Hence the cases that share a type stay in one file, and a new box or coupling is a row on a type that the file compiles already: `checkerboard_cells` runs a rectangular box, an open cell and a strip on one type. `tempering_general_*` holds one ladder coordinate per file, `matrix_observables_ka_*` one part of the systems of the axis, `checkerboard`, `checkerboard_moves`, `checkerboard_cells` and `checkerboard_exact` one group of types each. Of the `system` group, the anisotropic propagators are four files (`anisotropic_pair_propagator`, `anisotropic_pair_sums`, `propagator_tau_tables`, `tail_correction`).
+- **One proof per property.** The allocation gate proves the sweep of each workload, whose static proof covers every move and every observable of its tuple; a lone move or a lone `observe!` is not proven again. Host statistics live in `moves/`, and `gpu/` compares the backend with the host loop.
+- **The trim gate in three shards.** Each compiles about 2500 of the signatures; every shard makes the calls that belong to no workload, so a fourth would mostly repeat them.
+
 ## Considered and not adopted (bounds checks)
 
 - **Keeping the forced checks and splitting the files.** The two kernel compiles of `moves/chains` are independent, so two files halve the longest file (708 s to 398 s on the cluster), but the Permute kernel alone is 170 s and the CPU time is unchanged.

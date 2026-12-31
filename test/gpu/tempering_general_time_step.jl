@@ -1,5 +1,5 @@
 # β ladders and population annealing with a ContactPropagator table per time step on KernelAbstractions.CPU() against
-# HostLoop.
+# HostLoop. The sets share one system and one tuple of moves, whose kernel is the cost of the file.
 using PathIntegralMonteCarlo, Test, KernelAbstractions
 using PathIntegralMonteCarlo: ChainFirst, HostLoop, check_invariants
 include(joinpath(@__DIR__, "..", "helpers", "tempering_parity.jl"))
@@ -11,7 +11,7 @@ include(joinpath(@__DIR__, "..", "helpers", "tempering_parity.jl"))
         N = 2, M = 6, β, cell = Box(Periodic(8.0); dim = 2), seed,
     )
     test_kernel_ladder(
-        build_contact, canonical_moves(build_contact(1.0, Int128(1))), [0.6, 1.0, 1.5],
+        build_contact, (Displace(0.5), Reshape(3)), [0.6, 1.0, 1.5],
         s -> (ThermodynamicEnergy(s), SpecificHeat(s), Pressure(s));
         seed = 101,
     )

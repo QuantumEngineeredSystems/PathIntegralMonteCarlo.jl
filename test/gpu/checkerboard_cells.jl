@@ -1,5 +1,5 @@
 # `CheckerboardEx` on `KernelAbstractions.CPU()` against `HostLoop`, to rounding and with invariants, on rectangular,
-# open and mixed cells.
+# open and mixed cells, and with the other worldline moves next to Permute and to worm moves.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: HostLoop, check_invariants
 include(joinpath(@__DIR__, "..", "helpers", "axis_trap.jl"))
@@ -9,7 +9,7 @@ means(o) = estimate(o).mean
 means(o::PairCorrelation) = distribution(o).mean
 means(o::DensityITCF) = distribution(o).mean
 
-@testset "CheckerboardEx HostLoop matches KernelAbstractions.CPU(): rectangular, open and mixed cells" begin
+@testset "CheckerboardEx HostLoop matches KernelAbstractions.CPU(): cells and combined moves" begin
     r_tab = collect(range(0.1, 1.5; length = 32))
     U_soft = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.5 .* r_tab)); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
 
@@ -63,5 +63,42 @@ means(o::DensityITCF) = distribution(o).mean
         for (host, ka) in zip(samples...)
             @test host ≈ ka atol = 1.0e-10 rtol = 1.0e-10
         end
+    end
+
+    # 3. MultiTryDisplace + Permute + TakahashiImada, and EventChainDisplace + GrandCanonical worm moves
+    let
+        r_tab = collect(range(0.1, 1.5; length = 32))
+        U_mt = PrimitivePairInteraction(TabulatedPairPotential(r_tab, 2.5 .* exp.(-2.0 .* r_tab)); rmax = 1.0, cutoff = CutoffMode.ShiftedForce)
+        h_mt = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+        k_mt = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+        s_mh = System(NoPotential(), U_mt; N = 6, M = 4, β = 0.6, cell = Box(Periodic(10.0); dim = 2), action = TakahashiImada(), seed = 161, cache_pairs = false)
+        s_mk = System(NoPotential(), U_mt; N = 6, M = 4, β = 0.6, cell = Box(Periodic(10.0); dim = 2), action = TakahashiImada(), seed = 161, cache_pairs = false)
+        r_mh = Replicas(s_mh, (MultiTryDisplace(0.5; trials = 4), Reshape(2), Permute(2)); count = 2, executor = h_mt)
+        r_mk = Replicas(s_mk, (MultiTryDisplace(0.5; trials = 4), Reshape(2), Permute(2)); count = 2, executor = k_mt)
+        thermalise!(r_mh; steps = 6, executor = h_mt)
+        thermalise!(r_mk; steps = 6, executor = k_mt)
+        o_mh = (ThermodynamicEnergy(s_mh),)
+        o_mk = (ThermodynamicEnergy(s_mk),)
+        measure!(r_mh, o_mh; steps = 10, every = 2, executor = h_mt)
+        measure!(r_mk, o_mk; steps = 10, every = 2, executor = k_mt)
+        @test isapprox(estimate(o_mh[1]).mean, estimate(o_mk[1]).mean; rtol = 1.0e-12)
+        @test check_invariants(r_mh) && check_invariants(r_mk)
+
+        h_ec = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1)
+        k_ec = CheckerboardEx(KernelAbstractions.CPU(); ncells = 4, worldline_sweeps = 1)
+        s_eh = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.2, cell = Box(Periodic(6.0); dim = 2), λ = 0.5, ensemble = GrandCanonical(-0.5; capacity = 12), seed = 162, cache_pairs = false)
+        s_ek = System(NoPotential(), NoInteraction(); N = 2, M = 6, β = 1.2, cell = Box(Periodic(6.0); dim = 2), λ = 0.5, ensemble = GrandCanonical(-0.5; capacity = 12), seed = 162, cache_pairs = false)
+        moves_ec(s) = (EventChainDisplace(0.8), Reshape(2), OpenClose(2; sector_weight = 0.5), AdvanceRecede(2), Swap(2))
+        r_eh = Replicas(s_eh, moves_ec(s_eh); count = 2, executor = h_ec)
+        r_ek = Replicas(s_ek, moves_ec(s_ek); count = 2, executor = k_ec)
+        thermalise!(r_eh; steps = 30, executor = h_ec)
+        thermalise!(r_ek; steps = 30, executor = k_ec)
+        o_eh = (ThermodynamicEnergy(s_eh), ParticleNumber(s_eh))
+        o_ek = (ThermodynamicEnergy(s_ek), ParticleNumber(s_ek))
+        measure!(r_eh, o_eh; steps = 40, every = 2, executor = h_ec)
+        measure!(r_ek, o_ek; steps = 40, every = 2, executor = k_ec)
+        @test isapprox(estimate(o_eh[1]).mean, estimate(o_ek[1]).mean; rtol = 1.0e-12)
+        @test isapprox(estimate(o_eh[2]).mean, estimate(o_ek[2]).mean; rtol = 1.0e-12)
+        @test check_invariants(r_eh) && check_invariants(r_ek)
     end
 end

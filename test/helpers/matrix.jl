@@ -1190,7 +1190,7 @@ observable_executor_rows(executors) =
 The observable axis on the executors `executors`: every observable is refused as `DECLARED_OBSERVABLE_EXECUTORS` says,
 or its estimate equals the host's on the same configurations. Returns the indices of the rows met.
 """
-function test_observable_executors(executors)
+function test_observable_executors(executors; systems = OBSERVABLE_EXECUTOR_SYSTEMS)
     used = Set{Int}()
     for exname in executors
         groups = Dict{NTuple{4, String}, Vector{String}}()
@@ -1209,6 +1209,7 @@ function test_observable_executors(executors)
             end
             @test key !== nothing
             key === nothing && (@info "no system of the observable axis accepts" O.name; continue)
+            key in systems || continue
             if k === nothing
                 push!(get!(groups, key, String[]), O.name)
             else
