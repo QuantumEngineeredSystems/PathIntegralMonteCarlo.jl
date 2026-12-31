@@ -3388,7 +3388,10 @@ alone are reweighted. For a free system (`NoPotential` and `NoInteraction`), the
 mode `nmax = 0` takes no draws and equals row 1 of `nmax > 0` to 10⁻¹² relative (to the bit
 at `regrowths = 0`). With an interaction but no external potential and no coupled forces, that
 mode draws at gap 1 alone, for the column t = 0. All draws take the decoupled observer stream
-of the chain and position, so measuring `GreensFunction` never alters the Markov chain.
+of the chain and position, so measuring `GreensFunction` never alters the Markov chain. For a pair potential with an
+unbounded attraction (`PathIntegralMonteCarlo.has_unbounded_attraction`) under a fourth-order
+action, the variance of the end weights is formally infinite, here and in the estimators of the
+equal-time density matrix, so rare samples can exceed the reported error (docs/derivations.md §52.3).
 
 In the grand-canonical ensemble ([`GrandCanonical`](@ref)) the same ratio is the average
 Σₙ P(n) Gₙ(k, t) of the canonical Green's functions over the distribution P(n) of the

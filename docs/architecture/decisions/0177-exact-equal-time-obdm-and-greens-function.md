@@ -49,3 +49,4 @@ The four G-sector estimators (`OneBodyDensityMatrix`, `RegionDensityMatrix`, `Co
 - `RegionDensityMatrix` on a complete grid has a trace of at most 1, which tends to 1 as the cells shrink, and `λ_0 ≤ 1` at every finite `M`.
 - `CondensateFraction` accepts an optional `regrowths = 4` keyword and equals `G(0, 0) / ⟨N⟩` in potentials and interacting systems as well as free boxes.
 - All Markov chains, move detailed balance, `log_weight`, `P(G)/P(Z)`, and golden files are unchanged bit-for-bit.
+- For a pair potential with an unbounded attraction under `TakahashiImada` or `Chin`, the variance of the half-over-full end weights is formally infinite, which is documented rather than refused because replicas show no effect on the error (`docs/derivations.md` §52.3).
