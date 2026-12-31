@@ -116,10 +116,10 @@ end
     @test all(isfinite, d_obdm.mean) && any(>(0.0), d_obdm.mean)
 end
 
-@testset "GrandCanonical: HostLoop matches KernelAbstractions.CPU" begin
+@testset "GrandCanonical: HostLoop matches KernelAbstractions.CPU, $(nameof(typeof(tail)))" for tail in (AnalyticTail(), AdaptiveTail(1; nbins = 16))
     β, M, L, d, μ, cap = 1.0, 8, 12.0, 1, 0.8, 5
     s = System(HarmonicTrap(1.0); N = 2, M, β, cell = Box(Periodic(L); dim = d), ensemble = GrandCanonical(μ; capacity = cap), seed = 35)
-    moves = worm_moves(s)
+    moves = worm_moves(s; tail)
     host_ex = KernelEx(HostLoop(); layout = ChainFirst())
     ka_ex = KernelEx(KernelAbstractions.CPU(); layout = ChainFirst())
     r_host = Replicas(s, moves; count = 4, executor = host_ex)

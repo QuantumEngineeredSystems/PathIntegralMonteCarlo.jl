@@ -20,6 +20,7 @@ using PathIntegralMonteCarlo: box_length, is_periodic, is_all_periodic, is_cubic
 using PathIntegralMonteCarlo: is_energy_estimator, energy_sample, optimal_control_variate_weights
 using PathIntegralMonteCarlo: AbstractTimeBoundary, AbstractTrialWavefunction, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy
 using PathIntegralMonteCarlo: CellPath, cells_ready, cell_window, near_worldlines, slab_candidates
+using PathIntegralMonteCarlo: AbstractTailDensity, tail_density
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
@@ -808,7 +809,23 @@ if in_shard(15)
         )
         exercise(s_da, m_da_z, (ThermodynamicEnergy(s_da),); steps = 200)
     end
-    OpenClose(4), OpenClose(4; sector_weight = 0.3, weight = 2), AdvanceRecede(3; weight = 2), Swap(4; weight = 2)
+    OpenClose(4), OpenClose(4; sector_weight = 0.3, weight = 2), OpenClose(4; tail = AnalyticTail()), OpenClose(4; tail = AdaptiveTail(2; nbins = 8)), AdvanceRecede(3; weight = 2), Swap(4; weight = 2)
+    # Adaptive tail density across SerialEx, KernelEx(HostLoop()), CheckerboardEx(HostLoop()), and state I/O.
+    let
+        s = System(StandingWaves([4.0 => [π]]); N = 2, M = 6, β = 1.0, cell = Box(Periodic(2.0); dim = 1), λ = 1 / π^2, seed = 31, ensemble = GrandCanonical(1.5; capacity = 6))
+        moves = worm_moves(s; tail = AdaptiveTail(s; nbins = 16, floor = 0.05, smoothing = 0.25))
+        obs = (ParticleNumber(s), ThermodynamicEnergy(s))
+        exercise(s, moves, obs; steps = 600)
+        tail_density(moves[3], s, [0.5])
+        exercise_state_io(s, moves, obs, () -> (ParticleNumber(s), ThermodynamicEnergy(s)))
+        for ex in (SerialEx(), KernelEx(HostLoop()), CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1))
+            r = Replicas(s, moves; count = 2, executor = ex)
+            st = ex isa CheckerboardEx ? 20 : 200
+            thermalise!(r; steps = st, executor = ex)
+            ro = (ParticleNumber(s),)
+            measure!(r, ro; steps = st, every = 5, executor = ex)
+        end
+    end
     ContactInteraction(1.0; rmax = 1.0), ContactInteraction(1.0; rmax = 1.0, rtol = 1.0e-6)
     OpticalLattice(4.0, [2π, 0.0, -2π], [0.0, 2π, 0.0])
 

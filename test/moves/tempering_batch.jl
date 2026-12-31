@@ -304,7 +304,10 @@ end
     β, M, L, dim, cap = 2.0, 6, 4.0, 2, 6
     μs = [-1.5, -0.7, -0.15]
     build_mu(μ, seed) = System(NoPotential(); N = 2, M, β, cell = Box(Periodic(L); dim), ensemble = GrandCanonical(μ; capacity = cap), seed)
-    moves = worm_moves(build_mu(-0.7, Int128(1)))
+    # Without smoothing the grid that each chain learns keeps the noise of its few counts, a pattern of its own: a rung
+    # that read the grid of another would sample the wrong N.
+    tail = AdaptiveTail(dim; nbins = 32, floor = 0.3, smoothing = 0.0)
+    moves = worm_moves(build_mu(-0.7, Int128(1)); tail)
     ex = KernelEx(HostLoop())
 
     tb = TemperingBatch(build_mu, moves, μs; ladders = 4, seed = 81)
@@ -315,7 +318,7 @@ end
     ]
     measure!(tb, obs_b; steps = 10_000, every = 5, swap_every = 2, executor = ex)
 
-    moves_h = [worm_moves(build_mu(μ, Int128(1))) for μ in μs]
+    moves_h = [worm_moves(build_mu(μ, Int128(1)); tail) for μ in μs]
     t = Tempering(build_mu, moves_h, μs; seed = 82)
     thermalise!(t; steps = 5_000, swap_every = 2, executor = SerialEx())
     obs_h = [

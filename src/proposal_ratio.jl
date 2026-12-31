@@ -84,7 +84,7 @@ function log_proposal_ratio(::Swap, s::System, plan::Plan{SwapData})
     return log_partners + stored_log_kinetic(s, d, j, m) - staged_log_kinetic(s, s.work.bridge_a, m)
 end
 
-function log_proposal_ratio(::OpenClose, s::System, plan::Plan{OpenCloseData})
+function log_proposal_ratio(move::OpenClose, s::System, plan::Plan{OpenCloseData})
     (; update, p, j, g, mbar) = plan.data
     w = s.work
     if update == OpenCloseUpdate.Open
@@ -98,11 +98,11 @@ function log_proposal_ratio(::OpenClose, s::System, plan::Plan{OpenCloseData})
         return -log(nparticles(s) * s.M * mbar) - staged_log_kinetic(s, w.bridge_a, g) + ends
     elseif update == OpenCloseUpdate.Insert
         links = s.M - g
-        q = tail_density(s.potential, s)
+        q = resolve_tail(move, s)
         return log(s.M * mbar) - log_tail_density(q, view(w.bridge_a, :, 1), s.cell) - staged_log_kinetic(s, w.bridge_a, links)
     else
         jt = mod1(j + g, s.M)
-        q = tail_density(s.potential, s)
+        q = resolve_tail(move, s)
         return -log(s.M * mbar) + log_tail_density(q, view(s.r, :, jt, p), s.cell) + stored_log_kinetic(s, p, jt, s.M - g)
     end
 end

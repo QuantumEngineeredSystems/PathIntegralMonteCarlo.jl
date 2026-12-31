@@ -38,7 +38,7 @@ export Primitive, TakahashiImada, Chin
 export PeriodicTime, OpenTime
 export ConstantTrial, GaussianTrial, JastrowTrial
 export Canonical, GrandCanonical
-export Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, ShortRangeScreen, CoarseSliceScreen, CoarseInteractionScreen, OpenClose, AdvanceRecede, Swap
+export Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, ShortRangeScreen, CoarseSliceScreen, CoarseInteractionScreen, OpenClose, AnalyticTail, AdaptiveTail, AdvanceRecede, Swap
 export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts, stage1_acceptance_rate, stage2_acceptance_rate, stage2_attempts
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
 export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, MixedEnergy, PotentialEnergy, projection_convergence, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, SuperfluidTensor, RotationalSuperfluidFraction
@@ -60,7 +60,8 @@ export extrapolate_tau, TauExtrapolation, converge, ConvergenceResult
 # Extension interface for user potentials, interactions and observables, and building blocks.
 public AbstractBoundary, box_length, is_periodic, is_all_periodic, is_cubic, volume
 public AbstractTimeBoundary, AbstractTrialWavefunction, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy
-public AbstractPotential, AbstractInteraction, AbstractAction, AbstractEnsemble, AbstractMove, AbstractScreen, AbstractMomenta, BinningAccumulator, RatioAccumulator
+public AbstractPotential, AbstractInteraction, AbstractAction, AbstractEnsemble, AbstractMove, AbstractScreen, AbstractTailDensity, AbstractMomenta, BinningAccumulator, RatioAccumulator
+public tail_density
 public HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, jackknife
 public sum_pair_squared_distances!
 public AbstractExecutor, replica_seed, replica_moves, pool!

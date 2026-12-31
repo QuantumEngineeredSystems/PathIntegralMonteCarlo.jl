@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(10)
+const STATE_VERSION = UInt32(11)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -29,6 +29,9 @@ const MOVE_DELAYED_ACCEPTANCE = UInt8(11)
 const SCREEN_SHORT_RANGE = UInt8(1)
 const SCREEN_COARSE_SLICE = UInt8(2)
 const SCREEN_COARSE_INTERACTION = UInt8(3)
+
+const TAIL_ANALYTIC = UInt8(1)
+const TAIL_ADAPTIVE = UInt8(2)
 
 const ACC_BINNING = UInt8(1)
 const ACC_RATIO = UInt8(2)
@@ -507,6 +510,63 @@ function read_sector_tally(io::IO)
     return SectorTally(g, z, attempts, cycles, g_cycles, z_cycles, gg, gz, zz)
 end
 
+write_tail(io::IO, ::AnalyticTail) = write_scalar(io, TAIL_ANALYTIC)
+
+function write_tail(io::IO, t::AdaptiveTail)
+    write_scalar(io, TAIL_ADAPTIVE)
+    write_scalar(io, Int64(t.dim))
+    write_scalar(io, Int64(t.nbins))
+    write_scalar(io, t.floor)
+    write_scalar(io, t.smoothing)
+    write_array(io, t.counts)
+    write_array(io, t.cdf)
+    write_array(io, t.logp)
+    return nothing
+end
+
+function read_tail!(io::IO, ::AnalyticTail)
+    tag = read_scalar(io, UInt8)
+    tag == TAIL_ANALYTIC || throw(ArgumentError("expected AnalyticTail (tag $TAIL_ANALYTIC), got tag $tag"))
+    return nothing
+end
+
+function read_tail!(io::IO, t::AdaptiveTail)
+    tag = read_scalar(io, UInt8)
+    tag == TAIL_ADAPTIVE || throw(ArgumentError("expected AdaptiveTail (tag $TAIL_ADAPTIVE), got tag $tag"))
+    dim = Int(read_scalar(io, Int64))
+    nbins = Int(read_scalar(io, Int64))
+    fl = read_scalar(io, Float64)
+    sm = read_scalar(io, Float64)
+    dim == t.dim || throw(ArgumentError("state AdaptiveTail dim = $dim does not match move dim = $(t.dim)"))
+    nbins == t.nbins || throw(ArgumentError("state AdaptiveTail nbins = $nbins does not match move nbins = $(t.nbins)"))
+    fl === t.floor || throw(ArgumentError("state AdaptiveTail floor = $fl does not match move floor = $(t.floor)"))
+    sm === t.smoothing || throw(ArgumentError("state AdaptiveTail smoothing = $sm does not match move smoothing = $(t.smoothing)"))
+    K = length(t.counts)
+    counts = Vector{Float64}(undef, K)
+    cdf = Vector{Float64}(undef, K)
+    logp = Vector{Float64}(undef, K)
+    read_array!(io, counts)
+    read_array!(io, cdf)
+    read_array!(io, logp)
+    prev_cdf = 0.0
+    for k in 1:K
+        c = counts[k]
+        f = cdf[k]
+        lp = logp[k]
+        (isfinite(c) && c >= 0.0) || throw(ArgumentError("invalid AdaptiveTail count $c at bin $k"))
+        (isfinite(f) && prev_cdf <= f <= 1.0) || throw(ArgumentError("invalid AdaptiveTail cdf $f at bin $k"))
+        # relative: the smallest cell probability, MIN_CELL_PROBABILITY, is known to about 1e-6 from the cdf
+        isfinite(lp) && abs(exp(lp) - (f - prev_cdf)) <= 1.0e-5 * exp(lp) ||
+            throw(ArgumentError("AdaptiveTail logp $lp at bin $k does not match the step $(f - prev_cdf) of its cdf"))
+        prev_cdf = f
+    end
+    cdf[K] == 1.0 || throw(ArgumentError("invalid AdaptiveTail final cdf $(cdf[K]), expected 1.0"))
+    copyto!(t.counts, counts)
+    copyto!(t.cdf, cdf)
+    copyto!(t.logp, logp)
+    return nothing
+end
+
 function write_move(io::IO, m::OpenClose)
     write_scalar(io, MOVE_OPENCLOSE)
     write_stats(io, m.stats)
@@ -523,6 +583,7 @@ function write_move(io::IO, m::OpenClose)
     write_scalar(io, Int64(l.state[LEDGER_EPOCH_END]))
     write_scalar(io, l.state[LEDGER_WAS_OPEN] != 0 ? UInt8(1) : UInt8(0))
     write_scalar(io, l.state[LEDGER_BEGUN] != 0 ? UInt8(1) : UInt8(0))
+    write_tail(io, m.tail)
     return nothing
 end
 
@@ -549,6 +610,7 @@ function read_move!(io::IO, m::OpenClose)
     windows >= 0 && epoch_end >= 0 && g_now >= 0 && z_now >= 0 || throw(ArgumentError("invalid OpenClose ledger values"))
     (was_open_byte == UInt8(0) || was_open_byte == UInt8(1)) || throw(ArgumentError("invalid OpenClose was_open flag $was_open_byte"))
     (begun_byte == UInt8(0) || begun_byte == UInt8(1)) || throw(ArgumentError("invalid OpenClose begun flag $begun_byte"))
+    read_tail!(io, m.tail)
     m.weights[OC_WEIGHT] = w
     m.weights[OC_ESTIMATE] = est
     m.tuned[] = tuned_byte == UInt8(1)

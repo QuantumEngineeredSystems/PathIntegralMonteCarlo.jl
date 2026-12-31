@@ -579,3 +579,33 @@ SHARD == 1 && @testset "inference: TimeSeries, reweight, and MBAR" begin
     @test_opt target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, o_all, u_mid)
     @test_call target_modules = (PathIntegralMonteCarlo,) mbar_expectation(res, o_all, o_all, u_mid)
 end
+
+SHARD == 1 && @testset "inference: AdaptiveTail" begin
+    s = System(StandingWaves([4.0 => [π]]); N = 2, M = 6, β = 1.0, cell = Box(Periodic(2.0); dim = 1), λ = 1 / π^2, seed = 1, ensemble = GrandCanonical(1.5; capacity = 6))
+    moves = worm_moves(s; tail = AdaptiveTail(s; nbins = 16))
+    obs = (ParticleNumber(s), ThermodynamicEnergy(s))
+    x = [0.25]
+    @test_opt target_modules = (PathIntegralMonteCarlo,) AdaptiveTail(s; nbins = 16)
+    @test_call target_modules = (PathIntegralMonteCarlo,) AdaptiveTail(s; nbins = 16)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) OpenClose(4; tail = AdaptiveTail(1; nbins = 16))
+    @test_call target_modules = (PathIntegralMonteCarlo,) OpenClose(4; tail = AdaptiveTail(1; nbins = 16))
+    @test_opt target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.tail_density(moves[3], s, x)
+    @test_call target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.tail_density(moves[3], s, x)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(s, moves; steps = 10)
+    @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(s, moves; steps = 10)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(s, moves, obs; steps = 10)
+    @test_call target_modules = (PathIntegralMonteCarlo,) measure!(s, moves, obs; steps = 10)
+    for ex in (SerialEx(), ThreadedEx(), KernelEx(HostLoop()), CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1))
+        r = Replicas(s, moves; count = 2, executor = ex)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(r; steps = 10, executor = ex)
+        @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(r; steps = 10, executor = ex)
+        @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(r, obs; steps = 10, every = 2, executor = ex)
+        @test_call target_modules = (PathIntegralMonteCarlo,) measure!(r, obs; steps = 10, every = 2, executor = ex)
+    end
+    buf = IOBuffer()
+    @test_opt target_modules = (PathIntegralMonteCarlo,) write_state(buf, s, moves, obs)
+    @test_call target_modules = (PathIntegralMonteCarlo,) write_state(buf, s, moves, obs)
+    seekstart(buf)
+    @test_opt target_modules = (PathIntegralMonteCarlo,) read_state!(buf, s, moves, obs)
+    @test_call target_modules = (PathIntegralMonteCarlo,) read_state!(buf, s, moves, obs)
+end
