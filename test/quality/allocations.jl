@@ -64,6 +64,22 @@ SHARD == 1 && @testset "fourth-order EventChainDisplace" begin
     end
 end
 
+SHARD == 1 && @testset "AdaptiveTail OpenClose" begin
+    for (s, x) in (
+            (System(StandingWaves([4.0 => [π]]); N = 2, M = 6, β = 1.0, cell = Box(Periodic(2.0); dim = 1), λ = 1 / π^2, seed = 201, ensemble = GrandCanonical(1.5; capacity = 6)), [0.25]),
+            (System(OpticalLattice(4.0, lattice_angles(1); scale = 0.5); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 202, ensemble = GrandCanonical(0.5; capacity = 6)), [0.25, -0.5]),
+            (System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(4.0); dim = 3), seed = 203, ensemble = GrandCanonical(-0.5; capacity = 6)), [0.25, -0.5, 0.1]),
+        )
+        moves = worm_moves(s; tail = AdaptiveTail(s; nbins = 8))
+        thermalise!(s, moves; steps = 2_000)
+        oc = moves[3]
+        @test (@test_noalloc thermalise_sweeps!(s, moves, 100); true)
+        @test (@test_noalloc measure_sweeps!(s, (oc,), (), 100, 10); true)
+        @test (@test_noalloc measure_sweeps!(s, moves, (ParticleNumber(s),), 100, 10); true)
+        @test (@test_noalloc PathIntegralMonteCarlo.tail_density(oc, s, x); true)
+    end
+end
+
 selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if in_shard(i)]
 @testset "workload $name" for (name, build) in selected
     s, moves, measurements = thermalised(build; steps = 8_000)

@@ -268,6 +268,14 @@ function copy_move!(dst::DelayedAcceptance, src::DelayedAcceptance)
     copyto!(dst.stage2_stats.counts, src.stage2_stats.counts)
     return dst
 end
+
+copy_tail!(::AnalyticTail, ::AnalyticTail) = nothing
+function copy_tail!(dst::AdaptiveTail, src::AdaptiveTail)
+    copyto!(dst.counts, src.counts)
+    copyto!(dst.cdf, src.cdf)
+    copyto!(dst.logp, src.logp)
+    return nothing
+end
 function copy_move!(dst::OpenClose, src::OpenClose)
     copyto!(dst.weights, src.weights)
     copyto!(dst.ledger.tallies, src.ledger.tallies)
@@ -275,6 +283,7 @@ function copy_move!(dst::OpenClose, src::OpenClose)
     copyto!(dst.ledger.state, src.ledger.state)
     dst.tuned[] = src.tuned[]
     copyto!(dst.stats.counts, src.stats.counts)
+    copy_tail!(dst.tail, src.tail)
     return dst
 end
 copy_move!(dst::AdvanceRecede, src::AdvanceRecede) = (copyto!(dst.stats.counts, src.stats.counts); dst)
@@ -797,15 +806,34 @@ end
     return SectorLedger(v(l.tallies), v(l.cycle), v(l.state))
 end
 
+batched(t::AnalyticTail, ::ChainLayout, ::Int) = t
+@inline chain_view(t::AnalyticTail, ::ChainLayout, ::Int) = t
+
+function batched(t::AdaptiveTail, layout::ChainLayout, R::Int)
+    return AdaptiveTail(
+        t.dim, t.nbins, t.floor, t.smoothing,
+        batched(layout, copy(t.counts), R),
+        batched(layout, copy(t.cdf), R),
+        batched(layout, copy(t.logp), R),
+    )
+end
+@inline function chain_view(t::AdaptiveTail, layout::ChainLayout, c::Int)
+    v = a -> chain_view(layout, a, c)
+    return AdaptiveTail(t.dim, t.nbins, t.floor, t.smoothing, v(t.counts), v(t.cdf), v(t.logp))
+end
+
 function batched(m::OpenClose, layout::ChainLayout, R::Int)
     return OpenClose(
         m.slices, batched(layout, copy(m.weights), R), batched(m.ledger, layout, R),
-        fill(m.tuned[], R), m.weight, batched(m.stats, layout, R),
+        fill(m.tuned[], R), m.weight, batched(m.stats, layout, R), batched(m.tail, layout, R),
     )
 end
 @inline function chain_move(m::OpenClose, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return OpenClose(m.slices, v(m.weights), chain_view(m.ledger, layout, c), v(m.tuned), m.weight, chain_view(m.stats, layout, c))
+    return OpenClose(
+        m.slices, v(m.weights), chain_view(m.ledger, layout, c), v(m.tuned), m.weight,
+        chain_view(m.stats, layout, c), chain_view(m.tail, layout, c),
+    )
 end
 
 batched(m::AdvanceRecede, layout::ChainLayout, R::Int) = AdvanceRecede(m.slices, m.weight, batched(m.stats, layout, R))

@@ -727,7 +727,7 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                     g_worm = g_w
                     tail = view(s.r, :, j, p)
                     tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, m_links, PathIntegralMonteCarlo.nparticles(s) - 1)
-                    lr = -PathIntegralMonteCarlo.log_insert_weight(s, move, mbar, PathIntegralMonteCarlo.chemical_potential(s.ensemble), PathIntegralMonteCarlo.nparticles(s), PathIntegralMonteCarlo.tail_density(s.potential, s), tail) +
+                    lr = -PathIntegralMonteCarlo.log_insert_weight(s, move, mbar, PathIntegralMonteCarlo.chemical_potential(s.ensemble), PathIntegralMonteCarlo.nparticles(s), PathIntegralMonteCarlo.resolve_tail(move, s), tail) +
                         s.τ * PathIntegralMonteCarlo.cached_potential(s, p, j, 1:(m_links + 1)) +
                         tail_delta +
                         PathIntegralMonteCarlo.force_change_removed(s, p, j, 1:s.M)
@@ -756,7 +756,7 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                     g_worm = PathIntegralMonteCarlo.rand_range(rng, 1, mbar)
                     m_links = s.M - g_worm
                     walk = view(w.bridge_a, :, 1:(m_links + 1))
-                    q = PathIntegralMonteCarlo.tail_density(s.potential, s)
+                    q = PathIntegralMonteCarlo.resolve_tail(move, s)
                     tail = PathIntegralMonteCarlo.draw_tail!(rng, view(walk, :, 1), q, s.cell)
                     PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
                     tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, -m_links, PathIntegralMonteCarlo.nparticles(s))

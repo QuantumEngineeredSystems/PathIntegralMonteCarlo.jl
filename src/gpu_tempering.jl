@@ -623,7 +623,12 @@ same_screen(a::CoarseSliceScreen, b::CoarseSliceScreen) = a.stride == b.stride
 same_screen(a::CoarseInteractionScreen, b::CoarseInteractionScreen) =
     a.stride == b.stride && same_model(a.interaction, b.interaction)
 same_screen(::AbstractScreen, ::AbstractScreen) = false
-same_static_move(a::OpenClose, b::OpenClose) = a.slices == b.slices && a.weight == b.weight
+same_static_tail(::AnalyticTail, ::AnalyticTail) = true
+same_static_tail(a::AdaptiveTail, b::AdaptiveTail) =
+    a.dim == b.dim && a.nbins == b.nbins && a.floor == b.floor && a.smoothing == b.smoothing
+same_static_tail(::AbstractTailDensity, ::AbstractTailDensity) = false
+
+same_static_move(a::OpenClose, b::OpenClose) = a.slices == b.slices && a.weight == b.weight && same_static_tail(a.tail, b.tail)
 same_static_move(a::AdvanceRecede, b::AdvanceRecede) = a.slices == b.slices && a.weight == b.weight
 same_static_move(a::Swap, b::Swap) = a.slices == b.slices && a.weight == b.weight && a.cutoff == b.cutoff
 same_static_move(::Any, ::Any) = false

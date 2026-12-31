@@ -164,7 +164,11 @@ function check_move(::Wind, f::SystemFacts)
     has_periodic_axis(f.cell) || throw(ArgumentError("Wind requires at least one periodic axis, got $(f.cell)"))
     return nothing
 end
-check_move(::OpenClose, f::SystemFacts) = refuse_open_time_move("OpenClose", f)
+function check_move(move::OpenClose, f::SystemFacts)
+    refuse_open_time_move("OpenClose", f)
+    check_tail(move.tail, f.dim, f.cell)
+    return nothing
+end
 check_move(::AdvanceRecede, f::SystemFacts) = refuse_open_time_move("AdvanceRecede", f)
 check_move(::Swap, f::SystemFacts) = refuse_open_time_move("Swap", f)
 
@@ -517,6 +521,7 @@ function to_sector!(s::System, moves::Tuple, target::Sector.T; max_steps::Intege
         throw(ArgumentError("OpenTime systems stay in Sector.Z and cannot enter $target"))
     sector(s) == target && return nothing
     cumulative = cumulative_weights(moves)
+    check_moves_all(moves, SystemFacts(s))
     any(m -> m isa OpenClose, moves) || throw(ArgumentError("only OpenClose changes the sector, and the moves hold none"))
     check_tuned_all(moves)
     fit_cells!(s)

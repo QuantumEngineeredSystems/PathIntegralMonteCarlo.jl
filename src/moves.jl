@@ -2390,12 +2390,94 @@ function next_window!(l::SectorLedger)
         l.tallies[TALLY_PREVIOUS] = l.tallies[TALLY_CURRENT]
         l.tallies[TALLY_CURRENT] = SectorTally()
         l.state[LEDGER_EPOCH_END] *= 2
+        return true
     end
-    return nothing
+    return false
 end
 
 """
-    OpenClose(slices; sector_weight = 1.0, weight = 1)
+    AbstractTailDensity
+
+Tail proposal density policy for grand-canonical worldline insertion in [`OpenClose`](@ref):
+[`AnalyticTail`](@ref) (the default) or [`AdaptiveTail`](@ref).
+"""
+abstract type AbstractTailDensity end
+
+"""
+    AnalyticTail()
+
+Default tail proposal density for [`OpenClose`](@ref): the wrapped one-particle thermal Gaussian
+in a [`HarmonicTrap`](@ref); for every other external potential uniform on the periodic axes and
+Gaussian with the width of the one-particle cloud on the open axes (docs/derivations.md §12.8).
+"""
+struct AnalyticTail <: AbstractTailDensity end
+
+const MAX_TAIL_BINS = 65_536
+
+# Every cell probability is at least floor / nbins^dim. Below this bound it would drown in the rounding of the
+# cumulative sum, which is of order eps(), and the cell would be drawn with another probability than it is charged with.
+const MIN_CELL_PROBABILITY = 1.0e-9
+
+default_tail_bins(dim::Int) = dim == 1 ? 32 : dim == 2 ? 16 : 8
+
+"""
+    AdaptiveTail(s::System; nbins = default_tail_bins(ndims(cell(s))), floor = 0.05, smoothing = 0.25)
+    AdaptiveTail(dim::Integer; nbins = default_tail_bins(Int(dim)), floor = 0.05, smoothing = 0.25)
+
+Adaptive grid proposal density for grand-canonical worldline insertion in [`OpenClose`](@ref)
+(docs/derivations.md §43).
+
+Partitions the simulation [`Box`](@ref), all of whose axes must be periodic, into a regular grid of `nbins` cells per axis
+(`nbins^dim` cells in total). During [`thermalise!`](@ref), bead positions in closed
+configurations are binned onto this grid; at each tuning window (every 100 `OpenClose`
+attempts), the histogram is smoothed with periodic nearest-neighbour weight `smoothing` in
+`[0, 1]` and mixed with the uniform distribution at weight `floor` in `(0, 1]` to form the
+piecewise-constant density `q(x) = p[k(x)] / V_cell >= floor / volume(cell) > 0`. During
+[`measure!`](@ref), the grid is frozen so that `Insert` and `Remove` satisfy exact detailed
+balance identically for any external potential.
+
+Before any tuning window completes, `q(x)` is uniform (`1 / volume(cell)`). Every system owns its
+grid: replicas and the rungs of a tempering ladder start from a copy and learn their own, and a swap
+of configurations leaves the grids in place. Throws an `ArgumentError` for `dim` outside `1:3`, `nbins < 1`, `nbins^dim > 65_536`, `floor` outside
+`(0, 1]` or below `1.0e-9 * nbins^dim`, or `smoothing` outside `[0, 1]`. In the [`Canonical`](@ref)
+ensemble no worldline is inserted, and the grid stays uniform.
+"""
+struct AdaptiveTail{A <: AbstractArray{Float64}} <: AbstractTailDensity
+    dim::Int
+    nbins::Int
+    floor::Float64
+    smoothing::Float64
+    counts::A    # length K = nbins^dim: accumulated bead weights during thermalisation
+    cdf::A       # length K: cumulative cell probabilities F[k] = Σ_{j=1}^k p[j], F[K] = 1.0
+    logp::A      # length K: log cell probabilities ln(p[k])
+end
+
+function AdaptiveTail(dim::Integer; nbins::Integer = default_tail_bins(Int(dim)), floor::Real = 0.05, smoothing::Real = 0.25)
+    1 <= dim <= 3 || throw(ArgumentError("AdaptiveTail dimension must be in 1:3, got $dim"))
+    d = Int(dim)
+    nbins >= 1 || throw(ArgumentError("AdaptiveTail requires nbins >= 1, got $nbins"))
+    n = Int(nbins)
+    max_n = d == 1 ? MAX_TAIL_BINS : d == 2 ? isqrt(MAX_TAIL_BINS) : Base.floor(Int, cbrt(Float64(MAX_TAIL_BINS)))
+    n <= max_n || throw(ArgumentError("AdaptiveTail grid exceeds $MAX_TAIL_BINS cells (got nbins = $n in $d dimensions)"))
+    fl = Float64(floor)
+    (isfinite(fl) && 0.0 < fl <= 1.0) || throw(ArgumentError("AdaptiveTail floor must lie in (0, 1], got $floor"))
+    sm = Float64(smoothing)
+    (isfinite(sm) && 0.0 <= sm <= 1.0) || throw(ArgumentError("AdaptiveTail smoothing must lie in [0, 1], got $smoothing"))
+    K = pow_dim(n, d)
+    fl >= MIN_CELL_PROBABILITY * K || throw(ArgumentError("AdaptiveTail floor must be at least $MIN_CELL_PROBABILITY per cell, $(MIN_CELL_PROBABILITY * K) for $K cells, got $floor"))
+    inv_K = 1.0 / Float64(K)
+    counts = zeros(Float64, K)
+    cdf = Float64[Float64(k) * inv_K for k in 1:K]
+    cdf[K] = 1.0
+    logp = fill(log(inv_K), K)
+    return AdaptiveTail(d, n, fl, sm, counts, cdf, logp)
+end
+
+AdaptiveTail(s::System; kwargs...) = AdaptiveTail(s.dim; kwargs...)
+AdaptiveTail(f::SystemFacts; kwargs...) = AdaptiveTail(f.dim; kwargs...)
+
+"""
+    OpenClose(slices; sector_weight = 1.0, weight = 1, tail = AnalyticTail())
 
 Moves between the Z and the G sector. In the Z sector it opens a worm: head at a uniformly
 chosen bead (one of N·M), gap g uniform in 1..m̄ with m̄ = slices (at most M-1), removing the
@@ -2432,10 +2514,12 @@ in the Z sector it opens or inserts, in the G sector it closes or removes, each 
 probability 1/2. Insert adds a particle whose worldline is a worm of its own, with gap g
 uniform in 1..m̄, its tail x on a uniform slice and its M - g present links a free random walk;
 remove takes such a worm, an open worldline that is a particle of its own, out of the system.
-The tail is drawn from a density q(x) that the potential type chooses: in a
-[`HarmonicTrap`](@ref) the Gaussian of the thermal cloud of one particle, wrapped into the box,
-so that a small cloud in a large box does not waste the inserts; for every other potential
-uniform in the box, q = L^{-d}. With N the particle number before an insert,
+The tail is drawn from a density q(x) chosen by `tail`: [`AnalyticTail`](@ref) (the default)
+uses the wrapped thermal Gaussian of one particle in a [`HarmonicTrap`](@ref), and for every other
+potential the uniform density on periodic and the Gaussian of the cloud on open axes;
+[`AdaptiveTail`](@ref) learns a strictly positive piecewise-constant grid density from bead
+positions during thermalisation and freezes it during measurement, so that detailed balance holds
+for any external potential (docs/derivations.md §12.8, §43). With N the particle number before an insert,
 
     insert: min(1, w e^{βμ} (4πλm̄τ)^(-d/2) / ((N + 1) q(x)) · exp(-τ ΣV + Σ ln ρ_pair))
     remove: the inverse ratio, with q, ΣV and Σ ln ρ_pair at the tail, beads and links removed,
@@ -2447,22 +2531,30 @@ In a confining potential keep m̄ at or below about three quarters of M. A worm 
 of nearly a whole worldline is held by the potential of its few remaining beads only, so it
 spreads far beyond the thermal cloud, where it cannot close.
 """
-struct OpenClose{F <: AbstractArray{Float64}, L <: SectorLedger, B, S <: MoveStats} <: AbstractMove
+struct OpenClose{F <: AbstractArray{Float64}, L <: SectorLedger, B, S <: MoveStats, T <: AbstractTailDensity} <: AbstractMove
     slices::Int
     weights::F       # 2 entries: OC_WEIGHT (sector_weight), OC_ESTIMATE (weight of last tuning window)
     ledger::L
     tuned::B         # a cell holding whether the weight had settled when thermalisation last ended
     weight::Float64
     stats::S
+    tail::T
 end
 
 const OC_WEIGHT, OC_ESTIMATE = 1, 2
 
-function OpenClose(slices::Integer; sector_weight::Real = 1.0, weight::Real = 1.0)
+function OpenClose(slices::Integer; sector_weight::Real = 1.0, weight::Real = 1.0, tail::AbstractTailDensity = AnalyticTail())
     slices >= 1 || throw(ArgumentError("a worm gap needs at least one link, got $slices"))
     0 < sector_weight < Inf || throw(ArgumentError("sector_weight must be positive and finite, got $sector_weight"))
     w = Float64(sector_weight)
-    return OpenClose(Int(slices), [w, w], SectorLedger(), Ref(true), selection_weight(weight), MoveStats())
+    return OpenClose(Int(slices), [w, w], SectorLedger(), Ref(true), selection_weight(weight), MoveStats(), duplicate(tail))
+end
+
+check_tail(::AnalyticTail, ::Int, ::Box) = nothing
+function check_tail(t::AdaptiveTail, dim::Int, cell::Box)
+    t.dim == dim || throw(ArgumentError("AdaptiveTail was built for dimension $(t.dim), got system dimension $dim"))
+    is_all_periodic(cell) || throw(ArgumentError("AdaptiveTail lays a finite grid over the cell and requires every axis to be periodic, got $cell; use AnalyticTail() on open axes"))
+    return nothing
 end
 
 move_size(m::OpenClose) = m.slices
@@ -2513,16 +2605,19 @@ function log_ratio_error(t::SectorTally)
     return sqrt(max(t.gg - 2r * t.gz + r^2 * t.zz, 0.0)) / t.g_cycles
 end
 
-# After every window, the weight of the estimate from the last two epochs.
+# After every window, the weight of the estimate from the last two epochs and (for AdaptiveTail)
+# the smoothed, floor-mixed grid proposal density from the accumulated bead histogram.
 function tune!(move::OpenClose, s::System)
     l = move.ledger
     tally!(l, worm_open(s), move.weights[OC_WEIGHT])
+    record_tail_density!(move.tail, s, s.ensemble, attempts(move))
     window_full(move.stats) || return nothing
     window_rate!(move.stats)
-    next_window!(l)
+    rolled = next_window!(l)
     est = target_weight(sector_tally(l), move.weights[OC_WEIGHT])
     move.weights[OC_ESTIMATE] = est
     move.weights[OC_WEIGHT] = est
+    rebuild_tail_density!(move.tail, rolled)
     return nothing
 end
 
@@ -2713,18 +2808,11 @@ end
 end
 
 """
-Density q on the box from which Insert draws the tail of a new worldline. Remove evaluates
-the same q at the tail of the worldline it deletes, so q must be exact to sample and to
-evaluate (docs/derivations.md §12.8). `tail_density` chooses it from the potential type.
-"""
-abstract type TailDensity end
-
-"""
 Per-axis tail density on a cell: uniform on each periodic axis (`1 / L_d`) and Gaussian of
 standard deviation `σ` on each open axis (`(2πσ²)^{-1/2} exp(-x_d² / (2σ²))`). On an
 all-periodic cell this is the uniform box density `volume(cell)^{-1}` and `σ` is unused.
 """
-struct CellTail <: TailDensity
+struct CellTail <: AbstractTailDensity
     σ::Float64
 end
 
@@ -2732,21 +2820,113 @@ end
 Gaussian about the origin of standard deviation σ_a = min(σ, L_a) in coordinate a, wrapped into the box:
 q(x) = Π_a (2πσ_a²)^{-1/2} Σ_n e^{-(x_a + nL_a)²/2σ_a²}, sampled exactly by wrapping a normal draw.
 """
-struct GaussianTail <: TailDensity
+struct GaussianTail <: AbstractTailDensity
     σ::Float64
 end
 
-"""
-Tail density of Insert in a system with the potential `V`. Uniform on periodic axes and Gaussian
-of width `cloud_size(V, λ, β)` on open axes, unless the potential type provides a tighter
-proposal. In the harmonic trap it is the Gaussian of the one-particle cloud (`cloud_size`), at
-most as wide as the side of each periodic axis: for k ≤ 0 on a periodic box the cloud is infinite and the
-wrapped Gaussian of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum
-still exact.
-"""
-tail_density(V::AbstractPotential, s::System) = CellTail(cloud_size(V, s.λ, s.β))
-tail_density(V::HarmonicTrap, s::System) = GaussianTail(cloud_size(V, s.λ, s.β))
+# The density that the policy of the move stands for in `s`. The analytic one is uniform on the
+# periodic axes and Gaussian of width `cloud_size(V, λ, β)` on the open axes, unless the potential type
+# provides a tighter proposal: in the harmonic trap it is the Gaussian of the one-particle cloud, at most
+# as wide as the side of each periodic axis. For k ≤ 0 on a periodic box the cloud is infinite and the
+# wrapped Gaussian of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum still exact.
+@inline resolve_tail(move::OpenClose, s::System) = resolve_tail(move.tail, s.potential, s)
+@inline resolve_tail(::AnalyticTail, V::AbstractPotential, s::System) = CellTail(cloud_size(V, s.λ, s.β))
+@inline resolve_tail(::AnalyticTail, V::HarmonicTrap, s::System) = GaussianTail(cloud_size(V, s.λ, s.β))
+@inline resolve_tail(q::AdaptiveTail, ::AbstractPotential, ::System) = q
 
+# Linear index, in column-major order, of the grid cell of `q` that holds the position `x`.
+@inline function tail_bin(q::AdaptiveTail, x::AbstractVector{Float64}, cell::Box)
+    checkbounds(x, 1:q.dim)
+    index, stride = 1, 1
+    @inbounds for d in 1:q.dim # bounds: x is checked above, and cell.length has three entries, q.dim <= 3 by its constructor
+        side = cell.length[d]
+        i = clamped_floor((x[d] + 0.5 * side) * (q.nbins / side), 0, q.nbins - 1)
+        index += i * stride
+        stride *= q.nbins
+    end
+    return index
+end
+
+# Count the beads of one slice of a closed configuration, with the weight of the slice in a position observable.
+# Only the insertion of a worldline draws from the grid, so the canonical ensemble counts nothing.
+@inline record_tail_density!(::AbstractTailDensity, ::System, ::AbstractEnsemble, ::Int) = nothing
+function record_tail_density!(q::AdaptiveTail, s::System, ::GrandCanonical, attempt_count::Int)
+    worm_open(s) && return nothing
+    j = mod1(attempt_count, s.M)
+    weight = slice_position_weight(s, j)
+    for p in 1:nparticles(s)
+        # bounds: tail_bin clamps every axis to the grid, so the index is in 1:nbins^dim == eachindex(q.counts)
+        @inbounds q.counts[tail_bin(q, view(s.r, :, j, p), s.cell)] += weight
+    end
+    return nothing
+end
+
+# Rebuild cdf and logp from the counts, smoothed over the periodic nearest neighbours and mixed with the
+# uniform floor: p_k = (1 - ε) p̂_k + ε / K >= ε / K > 0 (docs/derivations.md §43). With `decay`, at the end of
+# an epoch of the sector ledger, the counts are halved afterwards, so that the early burn-in loses weight.
+@inline rebuild_tail_density!(::AnalyticTail, ::Bool) = nothing
+function rebuild_tail_density!(q::AdaptiveTail, decay::Bool)
+    (; dim, nbins, counts, cdf, logp) = q
+    K = length(counts)
+    total = 0.0
+    @inbounds for k in 1:K # bounds: K == length(counts)
+        total += counts[k]
+    end
+    total > 0.0 || return nothing   # no bead was counted yet: the density is still the uniform one
+    neighbour_weight = q.smoothing / (2 * dim)
+    running = 0.0
+    @inbounds for k in 1:K # bounds: counts, cdf and logp have length K = nbins^dim, and a neighbour wraps within its axis
+        neighbours = 0.0
+        stride = 1
+        for _ in 1:dim
+            i = (k - 1) ÷ stride % nbins
+            neighbours += counts[i == 0 ? k + (nbins - 1) * stride : k - stride]
+            neighbours += counts[i == nbins - 1 ? k - (nbins - 1) * stride : k + stride]
+            stride *= nbins
+        end
+        smoothed = (1.0 - q.smoothing) * counts[k] + neighbour_weight * neighbours
+        p = (1.0 - q.floor) * smoothed / total + q.floor / K
+        logp[k] = log(p)
+        running += p
+        cdf[k] = running
+    end
+    # rounding leaves the sum of the p_k next to one: normalise both arrays by it
+    log_running = log(running)
+    @inbounds for k in 1:K # bounds: as above
+        cdf[k] /= running
+        logp[k] -= log_running
+        decay && (counts[k] *= 0.5)
+    end
+    @inbounds cdf[K] = 1.0 # bounds: K >= 1
+    return nothing
+end
+
+# Draw the grid cell by bisection of the cumulative probabilities, then a uniform position in it.
+function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::AdaptiveTail, cell::Box)
+    u = uniform(rng)
+    low, high = 1, length(q.cdf)
+    while low < high
+        middle = (low + high) >>> 1
+        if u < @inbounds q.cdf[middle] # bounds: 1 <= low <= middle < high <= length(q.cdf)
+            high = middle
+        else
+            low = middle + 1
+        end
+    end
+    rest = low - 1
+    for d in eachindex(x)
+        i = rest % q.nbins
+        rest ÷= q.nbins
+        x[d] = wrap(cell.length[d] * ((i + uniform(rng)) / q.nbins - 0.5), cell, d)
+    end
+    return x
+end
+
+# ln q(x) = ln(p_k / V_cell) with the volume V_cell = V / K of a grid cell.
+@inline function log_tail_density(q::AdaptiveTail, x::AbstractVector{Float64}, cell::Box)
+    # bounds: tail_bin clamps every axis to the grid, so the index is in 1:nbins^dim == eachindex(q.logp)
+    return @inbounds(q.logp[tail_bin(q, x, cell)]) + log(length(q.logp) / volume(cell))
+end
 """Draw a tail position `x` from the density `q` on the cell `cell`."""
 function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::CellTail, cell::Box)
     for d in eachindex(x)
@@ -2793,11 +2973,24 @@ function log_tail_density(q::GaussianTail, x::AbstractVector{Float64}, cell::Box
 end
 
 """
+    tail_density(move::OpenClose, s::System, x::AbstractVector{Float64}) -> Float64
+
+Proposal probability density `q(x)` from which [`OpenClose`](@ref) draws the tail position `x`
+when inserting a worldline into `s` (and which Remove evaluates at the deleted tail). Throws an
+`ArgumentError` if `length(x) != ndims(cell(s))` or if `move`'s tail density does not match `s`.
+"""
+function tail_density(move::OpenClose, s::System, x::AbstractVector{Float64})
+    length(x) == s.dim || throw(ArgumentError("expected position of length $(s.dim), got $(length(x))"))
+    check_tail(move.tail, s.dim, s.cell)
+    return exp(log_tail_density(resolve_tail(move, s), x, s.cell))
+end
+
+"""
 ln[e^{βμ} C(n) M m̄ / q(x)] for a G sector of n stored worldlines whose tail `x` was drawn
 from the density `q`: the insert acceptance factor before the potential and pair terms of
-the new worldline, and minus the remove one (docs/derivations.md §12.8).
+the new worldline, and minus the remove one (docs/derivations.md §12.8, §43).
 """
-log_insert_weight(s::System, move::OpenClose, mbar::Int, μ::Float64, n::Int, q::TailDensity, x::AbstractVector{Float64}) =
+log_insert_weight(s::System, move::OpenClose, mbar::Int, μ::Float64, n::Int, q::AbstractTailDensity, x::AbstractVector{Float64}) =
     s.β * μ + log_sector_constant(move, s, mbar, n) + log(s.M * mbar) - log_tail_density(q, x, s.cell)
 
 """
@@ -2817,10 +3010,10 @@ function new_worldline_pair_action(s::System, window::AbstractMatrix{Float64}, j
 end
 
 # Insert (Z, N → G, N + 1): a worldline of its own with gap g uniform in 1..m̄, its tail x on
-# a uniform slice drawn from the tail density q of the potential, and its M - g links a free
+# a uniform slice drawn from the tail density q of the move, and its M - g links a free
 # walk from there. With the walk density cancelling the kinetic weight of the new links,
 #     A = min(1, e^{βμ} C(N + 1) M m̄ / q(x) · e^{-τ ΣV_new + Σu_new}),
-# which for the uniform q = L^{-d} carries L^d.
+# which for the uniform q = V^{-1} carries V, and for AdaptiveTail carries V_cell / p[k(x)].
 @inline function propose_insert!(move::OpenClose, s::System, ensemble::GrandCanonical)
     nparticles(s) < capacity(s) || return refused(s, OpenCloseData(OpenCloseUpdate.Insert, 0, 0, 0, 0))   # the sampled ensemble ends at the capacity
     mbar = largest_gap(move, s)
@@ -2829,7 +3022,7 @@ end
     g = rand_range(rng, 1, mbar)
     links = s.M - g
     walk = view(w.bridge_a, :, 1:(links + 1))
-    q = tail_density(s.potential, s)
+    q = resolve_tail(move, s)
     tail = draw_tail!(rng, view(walk, :, 1), q, s.cell)
     free_walk!(rng, walk, s.cell, s.τ, s.λ)
     tail_delta = tail_action_delta(s, -links, nparticles(s))
@@ -2858,7 +3051,7 @@ end
     jt = mod1(j + g, s.M)
     tail = view(s.r, :, jt, p)
     tail_delta = tail_action_delta(s, links, nparticles(s) - 1)
-    logratio = -log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s), tail_density(s.potential, s), tail) +
+    logratio = -log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s), resolve_tail(move, s), tail) +
         s.τ * cached_potential(s, p, jt, 1:(links + 1)) -
         cached_window_action(s, p, jt, links) + tail_delta + force_change_removed(s, p, jt, 1:s.M)
     return Plan(s, OpenCloseData(OpenCloseUpdate.Remove, p, j, g, mbar), logratio)
@@ -3305,18 +3498,20 @@ function canonical_moves(s::System)
 end
 
 """
-    worm_moves(s::System) -> (Displace, Reshape, OpenClose, AdvanceRecede, Swap)
+    worm_moves(s::System; tail = AnalyticTail()) -> (Displace, Reshape, OpenClose, AdvanceRecede, Swap)
 
 A fresh set for the worm algorithm with sizes and weights taken from `s` as in
 [`canonical_moves`](@ref): permutations are sampled by [`Swap`](@ref) in the G sector, which
 [`OpenClose`](@ref) enters and leaves. The largest gap of the worm is half the worldline in a
 [`is_confining`](@ref PathIntegralMonteCarlo.is_confining) potential and M - 1 links otherwise.
+`tail` sets the insertion tail proposal density of [`OpenClose`](@ref) ([`AnalyticTail`](@ref)
+by default, or [`AdaptiveTail`](@ref)).
 """
-function worm_moves(s::System)
+function worm_moves(s::System; tail::AbstractTailDensity = AnalyticTail())
     is_open_time(s) && throw(ArgumentError("worm_moves is not supported for OpenTime systems; use canonical_moves(s) instead"))
     m, weight = default_window(s), local_weight(s)
     return (
-        Displace(default_step(s)), Reshape(m; weight), OpenClose(default_gap(s); weight),
+        Displace(default_step(s)), Reshape(m; weight), OpenClose(default_gap(s); weight, tail),
         AdvanceRecede(m; weight), Swap(m; weight),
     )
 end

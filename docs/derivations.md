@@ -1762,7 +1762,8 @@ since the wrapped walk has the image-summed link density of §1.
 evaluate gives a valid pair of moves, because q enters T_insert and nothing else; it changes
 only how often an insert lands where it is accepted. q depends on x alone, not on the
 configuration, so Remove evaluates it at the tail of the worldline it deletes without
-reconstructing anything. The potential type chooses it at compile time (`tail_density`):
+reconstructing anything. By default (`AnalyticTail`) the potential type chooses it at compile time;
+`AdaptiveTail` learns it on a grid (§43). The analytic choices are:
 
 - q(x) = L^{-d}, uniform, for every potential that does not say where the particles are.
   Drawn as x_a = wrap(L(u_a - 1/2)) with u_a uniform in [0, 1).
@@ -5905,6 +5906,51 @@ $$\hat{O}_a = \sum_{n=1}^{N_{\mathrm{tot}}} w_a(x_n) O(x_n), \qquad \widehat{\le
 **Simultaneous chronological block jackknife.** In `Tempering`, all $K$ rungs evolve synchronously and exchange configurations across swaps, inducing both within-rung temporal autocorrelation and equal-time cross-rung correlations. Partitioning each state $k$'s samples chronologically into $B = \min(n_{\mathrm{blocks}}, \min_k N_k)$ contiguous blocks and deleting block $b \in \{1, \dots, B\}$ across all $K$ states simultaneously yields delete-one-block free energies $f^{(b)}$ (with $f_1^{(b)} = 0$, warm-started from $f$) and delete-one-block target estimates $\theta_{(b)}$ and $f_a^{(b)}$. For target expectations (`mbar_expectation(...).mean`), the jackknife bias-corrected estimator and standard error are
 $$\hat{\theta}_{\mathrm{jack}} = B \hat{\theta} - (B - 1) \bar{\theta}_{(\cdot)}, \qquad \sigma(\theta) = \sqrt{\frac{B - 1}{B} \sum_{b=1}^B (\theta_{(b)} - \bar{\theta}_{(\cdot)})^2}.$$
 For pairwise free-energy differences $\Delta f_{kj} = f_k - f_j$ and target free energies $f_a$, the full-sample MLE values are returned together with the same jackknife standard error formula applied to $\Delta f_{kj}^{(b)} = f_k^{(b)} - f_j^{(b)}$ and $f_a^{(b)}$. Deleting synchronised time slices across all rungs simultaneously accounts for both autocorrelation and cross-rung swap correlations without assuming independent samples.
+
+## 43. Adaptive grid tail density for grand-canonical insertion (`AdaptiveTail`)
+
+In §12.8, `OpenClose` inserts a new worldline in the grand-canonical ensemble by drawing its tail position $x$ on the periodic simulation box $B = \prod_{\alpha=1}^d [-L_\alpha/2, L_\alpha/2)$ from a proposal density $q(x)$ and growing the $M - g$ present links as a free random walk from $x$. With `AnalyticTail()`, $q(x)$ is the wrapped one-particle thermal Gaussian for `HarmonicTrap` and uniform $q(x) = V^{-1}$ ($V = \prod_{\alpha=1}^d L_\alpha$) for every other external potential on an all-periodic cell. `AdaptiveTail` needs a finite grid and refuses a cell with an open axis. In a structured potential such as `OpticalLattice`, `StandingWaves`, or a user-defined multi-well potential, a uniform proposal lands predominantly in high-potential barriers where $e^{-\tau \sum V}$ is exponentially small, suppressing both `Insert` and `Remove` acceptances.
+
+`AdaptiveTail` replaces $q(x)$ with a piecewise-constant histogram density learned from the closed-sector bead distribution during thermalisation and frozen throughout measurement.
+
+### 43.1 Piecewise-constant grid density, smoothing, and strict positivity
+
+Partition each periodic axis $\alpha \in \{1, \dots, d\}$ into $n \ge 1$ equal bins of width $h_\alpha = L_\alpha / n$, forming $K = n^d$ congruent cells of volume $V_{\mathrm{cell}} = \prod_{\alpha=1}^d h_\alpha = V / n^d$. Each position $x \in B$ maps to a unique multi-index $i(x) = (i_1, \dots, i_d) \in \{1, \dots, n\}^d$ via
+$$i_\alpha(x) = \operatorname{clamp}\!\left(\left\lfloor \frac{x_\alpha + L_\alpha / 2}{h_\alpha} \right\rfloor + 1,\; 1,\; n\right),$$
+encoded in column-major linear order $k(x) \in \{1, \dots, K\}$.
+
+During thermalisation (`tune = true`), after each `OpenClose` attempt $t$ that leaves the system in `Sector.Z` with $N > 0$ particles, the beads of slice $j = \operatorname{mod1}(t, M)$ are binned into non-negative histogram weights $c_k \ge 0$ with slice weight $w_j$ ($w_j = 1$ for `Primitive` and `TakahashiImada`, and the fourth-order position weight of slice $j$ for `Chin`). At each tuning window boundary (every `TUNE_EVERY = 100` `OpenClose` attempts), let $C_{\mathrm{tot}} = \sum_{k=1}^K c_k$.
+
+- If $C_{\mathrm{tot}} = 0$, the cell probabilities remain uniform: $p_k = 1/K$.
+- If $C_{\mathrm{tot}} > 0$, apply single-pass periodic nearest-neighbour smoothing with weight $s \in [0, 1]$ (`smoothing`):
+  $$\hat{p}_k = \frac{1}{C_{\mathrm{tot}}} \left[ (1 - s)\, c_k + \frac{s}{2d} \sum_{\alpha=1}^d \big(c_{k - e_\alpha} + c_{k + e_\alpha}\big) \right],$$
+  where $k \pm e_\alpha$ wraps periodically modulo $n$ along axis $\alpha$. By periodicity every cell appears once as a left neighbour and once as a right neighbour along each axis, so $\sum_{k=1}^K \hat{p}_k = (1 - s) + s = 1$ identically, with $\hat{p}_k \ge 0$.
+- Mix $\hat{p}_k$ with the uniform distribution at weight $\epsilon \in (0, 1]$ (`floor`):
+  $$p_k = (1 - \epsilon)\,\hat{p}_k + \frac{\epsilon}{K}.$$
+  Then $p_k \ge \epsilon / K > 0$ for every $k \in \{1, \dots, K\}$ and $\sum_{k=1}^K p_k = 1$. To eliminate rounding drift, the cumulative distribution $F_k = \sum_{j=1}^k p_j$ and stored log probabilities $\ln p_k$ are jointly normalised by $S = \sum_{j=1}^K p_j$ ($F_k \leftarrow F_k / S$, $\ln p_k \leftarrow \ln p_k - \ln S$, $F_K = 1$). At each `SectorLedger` epoch rollover (after $16, 32, 64, \dots$ windows), $c_k \leftarrow \tfrac{1}{2} c_k$ after rebuilding $(F, \ln p)$ so that early burn-in transients decay geometrically while preserving split-thermalisation determinism.
+
+The resulting proposal probability density on $B$ is
+$$q(x) = \frac{p_{k(x)}}{V_{\mathrm{cell}}} = \frac{n^d}{V}\, p_{k(x)}, \qquad \ln q(x) = \ln p_{k(x)} + d \ln n - \ln V.$$
+It satisfies:
+1. **Exact normalisation:** $\int_B q(x)\,\mathrm{d}x = \sum_{k=1}^K p_k = 1$.
+2. **Strict positivity (ergodicity):** $q(x) \ge \epsilon / V > 0$ everywhere on $B$, guaranteeing that every region of the simulation cell has strictly positive insertion probability even if unvisited during thermalisation, and bounding the `Remove` log-density penalty from below by $\ln(\epsilon / V)$.
+
+### 43.2 Exact sampling and detailed balance during measurement
+
+To draw $x \sim q$:
+1. Draw $u \sim \mathrm{Unif}[0, 1)$ and locate the unique $k \in \{1, \dots, K\}$ such that $F_{k-1} \le u < F_k$ (with $F_0 = 0$) by binary search in $O(\log K)$ comparisons; $P(k) = F_k - F_{k-1} = p_k$.
+2. Decode $k$ into $(i_1, \dots, i_d)$ and draw $u_\alpha \sim \mathrm{Unif}[0, 1)$ independently per axis, setting $x_\alpha = \operatorname{wrap}(-L_\alpha/2 + (i_\alpha - 1 + u_\alpha) h_\alpha, L_\alpha)$.
+
+The joint density of $x$ is $p_k \prod_{\alpha=1}^d h_\alpha^{-1} = p_{k(x)} / V_{\mathrm{cell}} = q(x)$ identically on every cell interior.
+
+During measurement (`tune = false`), `tune!` is not called, so $(p_k, F_k, \ln p_k)$ are strictly immutable and independent of the system configuration $X$. Substituting $q(x) = p_{k(x)} / V_{\mathrm{cell}}$ into the grand-canonical `Insert` and `Remove` proposal densities of §12.8:
+$$T_{\mathrm{insert}}(X \to Y) = \frac{1}{2 M \bar{m}}\, q(x)\, \prod_{\text{new links}} \rho_T(\tau), \qquad T_{\mathrm{remove}}(Y \to X) = \frac{1}{2}.$$
+Because the free random walk cancels the kinetic propagator of the $M - g$ links, the Metropolis-Hastings acceptance ratios are
+$$A_{\mathrm{insert}} = \min\!\left(1,\; \frac{e^{\beta\mu} C(N + 1) M \bar{m}}{q(x)}\, e^{-\tau \sum V_{\mathrm{new}} + \sum u_{\mathrm{new}}}\right),$$
+$$A_{\mathrm{remove}} = \min\!\left(1,\; \frac{q(x)}{e^{\beta\mu} C(N + 1) M \bar{m}}\, e^{\tau \sum V_{\mathrm{removed}} - \sum u_{\mathrm{removed}}}\right),$$
+with $\ln q(x) = \ln p_{k(x)} + d \ln n - \ln V$ evaluated at the inserted or removed tail $x$. Because $q(x) > 0$ everywhere on $B$ and is frozen during measurement, the lumped-chain detailed balance identity $\pi(X, N)\,T_{\mathrm{insert}}(X \to Y)\,A_{\mathrm{insert}} = \pi(Y, N + 1)\,T_{\mathrm{remove}}(Y \to X)\,A_{\mathrm{remove}}$ holds identically for every external potential, pair interaction, and action (`Primitive`, `TakahashiImada`, `Chin`). Every system owns its grid, so a tempering swap, which exchanges configurations and leaves the moves with their rung, does not change the kernel of either rung.
+
+**Validated by** `test/moves/adaptive_tail_density.jl` (exact finite-$M$ transfer-matrix $\langle N \rangle$, $\kappa_T$, and $\langle E \rangle$ for ideal bosons in a deep 1D standing-wave optical lattice and in a rectangular 2D lattice without $x$-$y$ symmetry, with `OpenClose` dominating, acceptance-rate gain over uniform insertion in 1D and 2D lattices, exact `log_ratios`/`log_weight` checks across built-in and custom potentials, freezing invariance, state I/O round-trip, and multi-executor agreement).
 
 ## 44. Minimum-variance control-variate energy estimator (`ControlVariateEnergy`)
 
