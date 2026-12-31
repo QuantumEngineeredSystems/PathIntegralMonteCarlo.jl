@@ -2472,6 +2472,17 @@ end
     return beyond_range(s, gap)
 end
 
+"""
+Whether worldlines p and q cannot interact, neither where p is nor with p shifted rigidly so that its
+centre bead lies at `moved_centre`, for a shift whose rounding is at most `ε` (`shift_rounding`).
+"""
+@inline function apart_displaced(s::System, p::Int, moved_centre::AbstractVector{Float64}, q::Int, ε::Float64)
+    apart(s, p, q, 0.0) || return false
+    # bounds: p, q ∈ 1:nparticles(s) <= capacity(s)
+    bounds = @inbounds s.radius[p] + s.radius[q]
+    return beyond_range(s, torus_distance(s, moved_centre, view(s.r, :, centre_slice(s), q)) - bounds - ε)
+end
+
 @inline function cell_coord(x::Float64, halfL::Float64, inv_cell::Float64, ncells::Int)
     return clamped_floor((x + halfL) * inv_cell, 0, ncells - 1)
 end

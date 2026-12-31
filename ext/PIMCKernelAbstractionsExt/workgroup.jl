@@ -288,16 +288,18 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
         cells_on = PathIntegralMonteCarlo.cells_active(s)
         ph = PathIntegralMonteCarlo.worm_head_predecessor(s)
         jc = PathIntegralMonteCarlo.centre_slice(s)
+        ε = PathIntegralMonteCarlo.shift_rounding(s, move.step[], ncycle)
         local_sum = 0.0
         for c in 1:ncycle
             # bounds: c ∈ 1:ncycle ≤ N
             @inbounds p = w.cycle[c]
             use_cells = cells_on && p != ph
             c′ = c == ncycle ? 1 : c + 1
+            moved_centre = view(w.moved_cycle, :, jc, c)
             if cached
                 if lane == 1
                     if use_cells
-                        PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                        PathIntegralMonteCarlo.mark_displaced!(s, p, moved_centre, δ, ε)
                         n_raw = w.nnear[]
                     else
                         n_raw = N
@@ -307,7 +309,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
                         w.npartners[c] = 0
                         for k in 1:n_raw
                             q = use_cells ? w.near[k] : k
-                            (w.incycle[q] || PathIntegralMonteCarlo.apart(s, p, q, δ)) && continue
+                            (w.incycle[q] || PathIntegralMonteCarlo.apart_displaced(s, p, moved_centre, q, ε)) && continue
                             w.npartners[c] += 1
                             w.partners[w.npartners[c], c] = q
                         end
@@ -318,7 +320,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
             elseif use_cells
                 c > 1 && @synchronize()
                 if lane == 1
-                    PathIntegralMonteCarlo.mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                    PathIntegralMonteCarlo.mark_displaced!(s, p, moved_centre, δ, ε)
                 end
                 @synchronize()
                 n_cand = w.nnear[]
@@ -332,7 +334,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
                     k = (idx - 1) ÷ M + 1
                     j = idx - (k - 1) * M
                     q = cached ? w.partners[k, c] : (use_cells ? w.near[k] : k)
-                    !cached && (w.incycle[q] || PathIntegralMonteCarlo.apart(s, p, q, δ)) && continue
+                    !cached && (w.incycle[q] || PathIntegralMonteCarlo.apart_displaced(s, p, moved_centre, q, ε)) && continue
                     if !(PathIntegralMonteCarlo.link_present(s, p, j) && PathIntegralMonteCarlo.link_present(s, q, j))
                         cached && (w.pair_trial[q, j, c] = 0.0)
                         continue
@@ -360,7 +362,6 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
 
         if ncycle > 1
             cached && @synchronize()
-            ε = PathIntegralMonteCarlo.shift_rounding(s, move.step[], ncycle)
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]

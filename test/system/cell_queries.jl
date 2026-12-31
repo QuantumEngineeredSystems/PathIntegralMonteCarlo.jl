@@ -5,9 +5,11 @@
 # worldlines, and with one worldline much more extended than the rest. Each system pins
 # `CellPath.Cells` or `CellPath.Scan`, and the counters of `query_paths` say which path answered.
 # A clustered start fills cells beyond their slots, and the host gives them room at the entry of the
-# next `thermalise!`; grand-canonical inserts and removes keep the cells equal to the scan.
+# next `thermalise!`; grand-canonical inserts and removes keep the cells equal to the scan. On cubic,
+# rectangular, thin and open cells the queries are held against bead distances and the chains against
+# the same chain on every pair.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: CellPath, prepare_interaction, query_paths, reset_query_paths!, spilled_worldlines, cells_ready, near_worldlines, partner_candidates, slab_candidates, cell_window, default_slots
+using PathIntegralMonteCarlo: CellPath, prepare_interaction, query_paths, reset_query_paths!, spilled_worldlines, cells_ready, near_worldlines, partner_candidates, slab_candidates, cell_window, default_slots, copy_configuration!, interaction_range
 using Random: Xoshiro
 
 struct SoftPair <: PathIntegralMonteCarlo.AbstractPairPotential
@@ -287,4 +289,120 @@ end
         @test default_slots(n, cells) == slots
         @test overfull(n, cells, slots) <= 1.0e-3 < overfull(n, cells, slots - 1)
     end
+end
+
+# `SoftPair` propagator with the default infinite range: no pair is skipped, no cell list is built.
+struct EveryPair{I <: PathIntegralMonteCarlo.AbstractInteraction} <: PathIntegralMonteCarlo.AbstractInteraction
+    U::I
+end
+PathIntegralMonteCarlo.pair_action(w::EveryPair, rr, rr′, dd, τ, λ) = PathIntegralMonteCarlo.pair_action(w.U, rr, rr′, dd, τ, λ)
+PathIntegralMonteCarlo.is_exact_propagator(w::EveryPair) = PathIntegralMonteCarlo.is_exact_propagator(w.U)
+
+image(x, L) = isfinite(L) ? x - L * round(x / L) : x
+separation(x, y, Ls) = sqrt(sum(d -> image(x[d] - y[d], Ls[d])^2, eachindex(Ls)))
+
+# Compact worldlines over the cell, one stretched over several cells, and on an open axis a few far beyond
+# the grid at both ends, with some worldlines linked into cycles.
+function scattered_configuration(rng, Ls, spread, M, N)
+    r = zeros(length(Ls), M, N)
+    fold(x, L) = isfinite(L) ? clamp(x - L * floor((x + L / 2) / L), -L / 2, prevfloat(L / 2)) : x
+    for p in 1:N
+        centre = [(rand(rng) - 0.5) * (isfinite(L) ? L : spread) for L in Ls]
+        p % 25 == 2 && (centre = [isfinite(L) ? c : 4 * rand(rng, (-1, 1)) * spread for (c, L) in zip(centre, Ls)])
+        width = p == 1 ? 3.0 : 0.3
+        for j in 1:M, d in eachindex(Ls)
+            r[d, j, p] = fold(centre[d] + width * (2 * rand(rng) - 1), Ls[d])
+        end
+    end
+    perm = collect(1:N)
+    perm[1:7] = [2, 3, 1, 5, 4, 7, 6]
+    return r, perm
+end
+
+@testset "Queries and chains against every pair on a $label cell" for (label, V, Ls, M, β, rmax) in (
+        ("cubic", NoPotential(), (15.0, 15.0, 15.0), 8, 0.5, 1.5),
+        ("rectangular", NoPotential(), (18.0, 13.0, 8.0), 8, 0.5, 1.5),
+        ("one cell thin", NoPotential(), (18.0, 14.0, 1.9), 32, 1.0, 0.9),
+        ("two cells thin", NoPotential(), (18.0, 14.0, 3.2), 8, 0.5, 1.5),
+        ("open 3D", HarmonicTrap(0.2), (Inf, Inf, Inf), 8, 0.5, 1.5),
+        ("open strip", HarmonicTrap(0.2), (12.0, Inf), 8, 0.5, 1.0),
+        ("open line", HarmonicTrap(0.2), (Inf,), 8, 0.5, 0.5),
+    )
+    dim, N = length(Ls), 150
+    cell = Box(map(L -> isfinite(L) ? Periodic(L) : Open(), Ls)...)
+    U = prepare_interaction(PairPotentialInteraction(SoftPair(1.5, 0.4); rmax, ngrid = 24, nangle = 8, nsquare = 6), dim, β / M, 0.5)
+    build(U, path) = System(V, U; N, M, β, cell, seed = 41, cache_pairs = false, cell_path = path, cell_slots = N)
+    @test interaction_range(U) ≈ rmax
+    rng = Xoshiro(99)
+    jc = (M + 1) ÷ 2
+    for _ in 1:3
+        cells, scan, every_pair = build(U, CellPath.Cells), build(U, CellPath.Scan), build(EveryPair(U), CellPath.Auto)
+        r, perm = scattered_configuration(rng, Ls, 12.0, M, N)
+        foreach(s -> copy_configuration!(s, r, perm), (cells, scan, every_pair))
+        @test cells_ready(cells)
+        bound = [maximum(j -> separation(view(r, :, j, q), view(r, :, jc, q), Ls), 1:M) for q in 1:N]
+        for p in 1:6:N, radius in (0.0, 0.7, 2.0)
+            x = r[:, 1, p]
+            near = near_worldlines(cells, x; radius)
+            @test near == near_worldlines(scan, x; radius)
+            reached = [q for q in 1:N if any(j -> separation(view(r, :, j, q), x, Ls) <= radius + rmax, 1:M)]
+            @test issubset(reached, near)
+            a = partner_candidates(cells, x; slice = 3, time = 0.1, radius = radius + 0.5)
+            @test sort(a.labels) == [q for q in 1:N if separation(view(r, :, 3, q), x, Ls) <= radius + 0.5]
+        end
+        # every image along the axis of a worldline that is not transversely apart
+        for p in 1:10:N, axis in 1:dim, direction in (-1, 1), horizon in (0.4, isfinite(Ls[axis]) ? Ls[axis] / 2 : 60.0)
+            cycle = p <= 3 ? (1, 2, 3) : p <= 5 ? (4, 5) : p <= 7 ? (6, 7) : (p,)
+            met = Int[]
+            for q in setdiff(1:N, cycle)
+                slack = bound[p] + bound[q] + rmax
+                δ = [r[d, jc, q] - r[d, jc, p] for d in 1:dim]
+                sqrt(sum(d -> d == axis ? 0.0 : image(δ[d], Ls[d])^2, 1:dim)) > slack && continue
+                images = isfinite(Ls[axis]) ? (δ[axis] .+ Ls[axis] .* (-4:4)) : (δ[axis],)
+                any(x -> -slack <= direction * x <= horizon + slack, images) && push!(met, q)
+            end
+            @test issubset(met, slab_candidates(cells, p; axis, direction, horizon))
+        end
+        reset_query_paths!(cells)
+        # shifts short and long against the reach of a worldline: one ball and two
+        moves() = (
+            Displace(0.3; weight = 2), Displace(isfinite(Ls[1]) ? Ls[1] / 2 : 8.0; weight = 4), MultiTryDisplace(2.0; trials = 3),
+            DelayedAcceptance(Displace(3.0; weight = 2), CoarseSliceScreen(2)), Reshape(4), Permute(4),
+        )
+        for s in (cells, scan, every_pair)
+            measure!(s, moves(), (); steps = 300)
+            @test PathIntegralMonteCarlo.check_invariants(s)
+        end
+        @test positions(cells) == positions(scan) == positions(every_pair)
+        @test positions(cells) != r
+        @test permutation(cells) == permutation(scan) == permutation(every_pair)
+        @test query_paths(cells).near.cells > 0 && query_paths(cells).near.scan == 0
+        # the event chain on the cells and on the scan
+        for s in (cells, scan)
+            measure!(s, (EventChainDisplace(1.0), Reshape(4)), (); steps = 40)
+        end
+        @test positions(cells) == positions(scan)
+        @test query_paths(cells).slab.cells > 0
+    end
+end
+
+@testset "Worm moves against every pair on a mixed cell" begin
+    M, β = 8, 0.5
+    cell = Box(Periodic(12.0), Periodic(9.0), Open())
+    U = prepare_interaction(PairPotentialInteraction(SoftPair(1.5, 0.4); rmax = 1.2, ngrid = 24, nangle = 8, nsquare = 6), 3, β / M, 0.5)
+    runs = map((U, EveryPair(U))) do interaction
+        s = System(
+            HarmonicTrap(0.2), interaction; N = 60, M, β, cell, seed = 43, cache_pairs = false, cell_path = CellPath.Cells,
+            ensemble = GrandCanonical(4.0; capacity = 150),
+        )
+        moves = (Displace(4.0; weight = 2), Displace(0.4), Reshape(3), OpenClose(6; sector_weight = 0.4), AdvanceRecede(3), Swap(3))
+        measure!(s, moves, (); steps = 6_000)
+        @test PathIntegralMonteCarlo.check_invariants(s)
+        @test all(>(0), map(acceptance_rate, moves))
+        s
+    end
+    pruned, every_pair = runs
+    @test query_paths(pruned).near.cells > 0
+    @test nparticles(pruned) == nparticles(every_pair) != 60
+    @test positions(pruned) == positions(every_pair)
 end

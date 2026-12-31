@@ -1222,6 +1222,7 @@ function displace_full_pairs!(s::System, ncycle::Int, δ::Float64, step::Float64
     jc = centre_slice(s)
     open = worm_open(s)
     ph = worm_head_predecessor(s)
+    ε = shift_rounding(s, step, ncycle)
     # bounds: `checkbounds(w.cycle, 1:ncycle)` above; `w.cycle[1:ncycle]` holds distinct
     # particles of `1:N`, and each column `c` of `partners` (`capacity × capacity`) receives
     # distinct particles other than its member `p` (each `q ∉ cycle` at most once here, each
@@ -1234,8 +1235,9 @@ function displace_full_pairs!(s::System, ncycle::Int, δ::Float64, step::Float64
         c′ = c == ncycle ? 1 : c + 1
         cached && (w.npartners[c] = 0)
         use_cells = cells_on && p != ph
+        moved_centre = view(w.moved_cycle, :, jc, c)
         if use_cells
-            mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+            mark_displaced!(s, p, moved_centre, δ, ε)
             n_cand = w.nnear[]
         else
             n_cand = nparticles(s)
@@ -1245,7 +1247,7 @@ function displace_full_pairs!(s::System, ncycle::Int, δ::Float64, step::Float64
             # a member of the cycle is shifted too and is evaluated in the loop below; a
             # particle out of range before and after has exact-zero pair actions, and
             # commit_worldline_pairs! leaves its entry as it is
-            (w.incycle[q] || apart(s, p, q, δ)) && continue
+            (w.incycle[q] || apart_displaced(s, p, moved_centre, q, ε)) && continue
             q′ = s.next[q]
             if cached
                 w.npartners[c] += 1
@@ -1266,7 +1268,6 @@ function displace_full_pairs!(s::System, ncycle::Int, δ::Float64, step::Float64
     # cache and in the action, and is skipped. Each evaluated term goes to both members'
     # trial layers and both members list each other as partners, so that
     # commit_worldline_pairs! stores exactly what the acceptance used.
-    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: `checkbounds(w.cycle, 1:ncycle)` above; each pair `(c, e)` is visited once, so
     # partner counts stay ≤ N - 1 within `partners` (`capacity × capacity`)
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle

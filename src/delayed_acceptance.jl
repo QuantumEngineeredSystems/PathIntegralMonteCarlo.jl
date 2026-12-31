@@ -567,6 +567,7 @@ function displace_coarse_slice_stage1!(s::System, ncycle::Int, δ::Float64, step
     jc = centre_slice(s)
     open = worm_open(s)
     ph = worm_head_predecessor(s)
+    ε = shift_rounding(s, step, ncycle)
     cache_beads = has_bead_terms(s.interaction) && !open && ncycle <= 2
     Δ1 = 0.0
     Δraw = 0.0
@@ -577,15 +578,16 @@ function displace_coarse_slice_stage1!(s::System, ncycle::Int, δ::Float64, step
         c′ = c == ncycle ? 1 : c + 1
         cached && (w.npartners[c] = 0)
         use_cells = cells_on && p != ph
+        moved_centre = view(w.moved_cycle, :, jc, c)
         if use_cells
-            mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+            mark_displaced!(s, p, moved_centre, δ, ε)
             n_cand = w.nnear[]
         else
             n_cand = nparticles(s)
         end
         for k in 1:n_cand
             q = use_cells ? w.near[k] : k
-            (w.incycle[q] || apart(s, p, q, δ)) && continue
+            (w.incycle[q] || apart_displaced(s, p, moved_centre, q, ε)) && continue
             q′ = s.next[q]
             if cached
                 w.npartners[c] += 1
@@ -597,7 +599,6 @@ function displace_coarse_slice_stage1!(s::System, ncycle::Int, δ::Float64, step
             Δ1 == -Inf && return (-Inf, -Inf)
         end
     end
-    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: c < e ∈ 1:ncycle ≤ N
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
         p, q = w.cycle[c], w.cycle[e]
@@ -701,6 +702,7 @@ function displace_coarse_slice_stage2!(s::System, ncycle::Int, δ::Float64, step
     jc = centre_slice(s)
     open = worm_open(s)
     ph = worm_head_predecessor(s)
+    ε = shift_rounding(s, step, ncycle)
     reuse_beads = has_bead_terms(s.interaction) && !open && ncycle <= 2
     Δrest = 0.0
     # bounds: `checkbounds(w.cycle, 1:ncycle)` above; `w.partners` holds the partners recorded in stage 1 when cached
@@ -720,15 +722,16 @@ function displace_coarse_slice_stage2!(s::System, ncycle::Int, δ::Float64, step
             end
         else
             use_cells = cells_on && p != ph
+            moved_centre = view(w.moved_cycle, :, jc, c)
             if use_cells
-                mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                mark_displaced!(s, p, moved_centre, δ, ε)
                 n_cand = w.nnear[]
             else
                 n_cand = nparticles(s)
             end
             for k in 1:n_cand
                 q = use_cells ? w.near[k] : k
-                (w.incycle[q] || apart(s, p, q, δ)) && continue
+                (w.incycle[q] || apart_displaced(s, p, moved_centre, q, ε)) && continue
                 q′ = s.next[q]
                 Δrest = displace_coarse_slice_pair_stage2!(
                     s, s.r, c, c′, q, q′, p, q, 0, open, false, reuse_beads, stride, Δrest,
@@ -737,7 +740,6 @@ function displace_coarse_slice_stage2!(s::System, ncycle::Int, δ::Float64, step
             end
         end
     end
-    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: c < e ∈ 1:ncycle ≤ N
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
         p, q = w.cycle[c], w.cycle[e]
@@ -806,6 +808,7 @@ function displace_short_range_stage1(s::System, ncycle::Int, δ::Float64, step::
     jc = centre_slice(s)
     open = worm_open(s)
     ph = worm_head_predecessor(s)
+    ε = shift_rounding(s, step, ncycle)
     Δ1 = 0.0
     # bounds: `checkbounds(w.cycle, 1:ncycle)` above; `w.near[1:n_cand]` and `1:N` lie in `1:capacity` under `System` shape invariant
     @inbounds for c in 1:ncycle
@@ -813,15 +816,16 @@ function displace_short_range_stage1(s::System, ncycle::Int, δ::Float64, step::
         c′ = c == ncycle ? 1 : c + 1
         p′ = s.next[p]
         use_cells = cells_on && p != ph
+        moved_centre = view(w.moved_cycle, :, jc, c)
         if use_cells
-            mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+            mark_displaced!(s, p, moved_centre, δ, ε)
             n_cand = w.nnear[]
         else
             n_cand = nparticles(s)
         end
         for k in 1:n_cand
             q = use_cells ? w.near[k] : k
-            (w.incycle[q] || apart(s, p, q, δ)) && continue
+            (w.incycle[q] || apart_displaced(s, p, moved_centre, q, ε)) && continue
             q′ = s.next[q]
             Δ1 = displace_short_range_pair_stage1(
                 s, s.r, c, c′, q, q′, p, p′, q, q′, open, rcut2, Δ1,
@@ -829,7 +833,6 @@ function displace_short_range_stage1(s::System, ncycle::Int, δ::Float64, step::
             Δ1 == -Inf && return -Inf
         end
     end
-    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: c < e ∈ 1:ncycle ≤ n under System shape invariant
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
         p, q = w.cycle[c], w.cycle[e]
