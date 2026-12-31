@@ -1,9 +1,10 @@
 # Shared by the bounds-checked kernel tests of test/gpu: one kernel compiled per call, a few steps
 # of the workgroup kernel (or of a checkerboard executor) compared with HostLoop.
 using PathIntegralMonteCarlo, Test, KernelAbstractions
-using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants
+using PathIntegralMonteCarlo: ChainLast, HostLoop, check_invariants, sector
 
-# The lanes make the chain of the host loop: the energies agree to 1e-10 over a short horizon (the lane sums round
+# The lanes make the chain of the host loop: sectors, beads and energies agree to 1e-10 over a short horizon (an open
+# worldline gives no sample of the energy, and the chains may stay open for all of it; the lane sums round
 # differently from the host loop, and the kernel evaluates `exp` and `log` with the library of the device, so a
 # chain parts from the host chain over tens of steps).
 function agrees_with_host(make_system, moves; lanes_per_chain, thermalisation = 6, steps = 6)
@@ -17,7 +18,13 @@ function agrees_with_host(make_system, moves; lanes_per_chain, thermalisation = 
     o_h, o_k = ThermodynamicEnergy(s_h), ThermodynamicEnergy(s_k)
     measure!(r_h, (o_h,); steps, every = 2, executor = host_ex)
     measure!(r_k, (o_k,); steps, every = 2, executor = ka_ex)
-    return check_invariants(r_k) && isapprox(estimate(o_h).mean, estimate(o_k).mean; rtol = 1.0e-10)
+    same_state = all(1:length(r_h)) do c
+        h, k = r_h[c], r_k[c]
+        sector(h) == sector(k) && nparticles(h) == nparticles(k) && isapprox(positions(h), positions(k); rtol = 1.0e-10)
+    end
+    same_energy = sample_count(o_h) == sample_count(o_k) &&
+        (sample_count(o_h) < 2 || isapprox(estimate(o_h).mean, estimate(o_k).mean; rtol = 1.0e-10))
+    return check_invariants(r_k) && same_state && same_energy
 end
 
 canonical(; kwargs...) = () -> System(HarmonicTrap(1.0), HarmonicInteraction(1.5); N = 3, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 11, initial_extent = 1.0, kwargs...)

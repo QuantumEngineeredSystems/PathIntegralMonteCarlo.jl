@@ -5,7 +5,7 @@
 # pocl-kernels
 using PathIntegralMonteCarlo, Test, Random, KernelAbstractions
 using PathIntegralMonteCarlo: pool!, copy_configuration!, ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, metropolis, query_paths, check_invariants
-using PathIntegralMonteCarlo: draw_uniform, draw_normal, draw_image, draw_metropolis, generator, replica_moves, BinningAccumulator
+using PathIntegralMonteCarlo: draw_uniform, draw_uniform2, draw_normal, draw_normal2, draw_image, draw_metropolis, generator, replica_moves, BinningAccumulator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 
 # A log-ratio that is zero in exact arithmetic comes out as rounding noise of either sign, and
@@ -120,6 +120,64 @@ end
     a, b = Xoshiro(3), Xoshiro(3)
     @test [uniform(a) for _ in 1:10] == [rand(b) for _ in 1:10]
     @test [normal(a) for _ in 1:10] == [randn(b) for _ in 1:10]
+    a2, b2 = Xoshiro(4), Xoshiro(4)
+    for _ in 1:10
+        u1, u2, _ = draw_uniform2(a2)
+        @test (u1, u2) == (rand(b2), rand(b2))
+        z1, z2, _ = draw_normal2(a2)
+        @test (z1, z2) == (randn(b2), randn(b2))
+    end
+end
+
+@testset "full-block paired draws on PhiloxStream and CellStream" begin
+    # Exact bit-for-bit agreement between PhiloxStream and CellStream, including wedge/tail fallbacks.
+    p, ctr, c = twin_streams()
+    n_u = 10_000
+    su1 = su2 = scov_u = 0.0
+    for _ in 1:n_u
+        before = ctr[]
+        u1p, u2p, p = draw_uniform2(p)
+        @test ctr[] == before + 1
+        u1c, u2c, c = draw_uniform2(c)
+        @test u1c == u1p && u2c == u2p
+        @test 0.0 <= u1p < 1.0 && 0.0 <= u2p < 1.0
+        su1 += u1p
+        su2 += u2p
+        scov_u += (u1p - 0.5) * (u2p - 0.5)
+    end
+    @test abs(su1 / n_u - 0.5) < 5 * sqrt(1 / 12 / n_u)
+    @test abs(su2 / n_u - 0.5) < 5 * sqrt(1 / 12 / n_u)
+    @test abs(scov_u / n_u) < 5 / (12 * sqrt(n_u))
+
+    n_z = 100_000
+    sz1 = sz2 = sz1_2 = sz2_2 = sz1_4 = sz2_4 = scov_z = 0.0
+    n_fast = n_extra = n_tail = 0
+    for _ in 1:n_z
+        before = ctr[]
+        z1p, z2p, p = draw_normal2(p)
+        used = Int(ctr[] - before)
+        n_fast += used == 1
+        n_extra += used - 1
+        z1c, z2c, c = draw_normal2(c)
+        @test z1c == z1p && z2c == z2p
+        sz1 += z1p; sz2 += z2p
+        sz1_2 += z1p * z1p; sz2_2 += z2p * z2p
+        sz1_4 += z1p^4; sz2_4 += z2p^4
+        scov_z += z1p * z2p
+        n_tail += (abs(z1p) > 3.6541528853610092) + (abs(z2p) > 3.6541528853610092)
+    end
+    @test n_fast > 0.97 * n_z
+    @test n_extra > 1000
+    @test 20 <= n_tail <= 100
+    @test abs(sz1 / n_z) < 5 / sqrt(n_z)
+    @test abs(sz2 / n_z) < 5 / sqrt(n_z)
+    @test abs(sz1_2 / n_z - 1.0) < 5 * sqrt(2 / n_z)
+    @test abs(sz2_2 / n_z - 1.0) < 5 * sqrt(2 / n_z)
+    @test abs(sz1_4 / n_z - 3.0) < 5 * sqrt(96 / n_z)
+    @test abs(sz2_4 / n_z - 3.0) < 5 * sqrt(96 / n_z)
+    @test abs(scov_z / n_z) < 5 / sqrt(n_z)
+    # Streams remain synchronised after paired draws.
+    @test first(draw_uniform(c)) == uniform(p)
 end
 
 pair_system(seed) = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)

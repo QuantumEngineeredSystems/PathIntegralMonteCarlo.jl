@@ -123,6 +123,7 @@ interacting(S::InteractionSum) = term_any(interacting, S.terms)
 has_bead_terms(S::InteractionSum) = term_all(has_bead_terms, S.terms)
 is_anisotropic(S::InteractionSum) = term_any(is_anisotropic, S.terms)
 is_exact_propagator(S::InteractionSum) = term_any(is_exact_propagator, S.terms)
+@inline link_zero_beyond_range(S::InteractionSum) = term_all(link_zero_beyond_range, S.terms)
 # Short-distance behaviour of a sum (issue #422): a hard core excludes r → 0 completely; otherwise
 # an attractive singularity of order p_attr is bounded when another term has an isotropic repulsive
 # divergence of strictly higher order p_rep > p_attr. A user type that overrides
@@ -147,6 +148,7 @@ interaction_self_energy(S::InteractionSum) = term_sum(interaction_self_energy, S
 interaction_tail_energy(S::InteractionSum) = term_sum(interaction_tail_energy, S.terms)
 interaction_tail_virial(S::InteractionSum) = term_sum(interaction_tail_virial, S.terms)
 needs_fixed_particle_number(S::InteractionSum) = term_any(needs_fixed_particle_number, S.terms)
+cutoff_action_scale(S::InteractionSum, τ::Float64) = term_sum(t -> cutoff_action_scale(t, τ), S.terms)
 has_tail_correction(S::InteractionSum) = term_any(has_tail_correction, S.terms)
 @generated function has_tau_table(::Type{InteractionSum{T}}) where {T <: Tuple}
     return any(has_tau_table, T.parameters)

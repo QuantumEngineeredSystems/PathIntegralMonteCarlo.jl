@@ -433,7 +433,7 @@ end
     m_irf = (Displace(0.6), Reshape(2), OpenClose(1; sector_weight = 0.5, weight = 0.25), AdvanceRecede(1; weight = 1.0), Swap(1; weight = 0.5))
     r_icb = Replicas(s_icb, m_icb; count = 8, executor = ex_gc)
     r_irf = Replicas(s_irf, m_irf; count = 8, executor = ref_ex)
-    thermalise!(r_icb; steps = 300, executor = ex_gc)
+    thermalise!(r_icb; steps = 600, executor = ex_gc)
     thermalise!(r_irf; steps = 6_000, executor = ref_ex)
     o_icb = (ThermodynamicEnergy(s_icb), ParticleNumber(s_icb), GreensFunction(s_icb, m_icb; nmax = 1))
     o_irf = (ThermodynamicEnergy(s_irf), ParticleNumber(s_irf), GreensFunction(s_irf, m_irf; nmax = 1))

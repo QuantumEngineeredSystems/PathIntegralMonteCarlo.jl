@@ -504,6 +504,10 @@ Default `false`.
 """
 has_vector_gradient_parameter_derivative(U::AbstractInteraction) =
     has_strength_parameter(U) && has_vector_gradient(U)
+# The largest pair action over a time step τ that the shift of a cutoff subtracts, V(rmax) + (r - rmax) V′(rmax):
+# near rmax the action is a small remainder of these terms and carries their rounding.
+cutoff_action_scale(::AbstractInteraction, ::Float64) = 0.0
+
 """
     repulsion_order(U) -> Float64
 
@@ -862,6 +866,13 @@ prepared interaction ([`prepare_interaction`](@ref PathIntegralMonteCarlo.prepar
 specification that prepares into an exact propagator does not declare it. Default `false`.
 """
 is_exact_propagator(::AbstractInteraction) = false
+
+# Opt-in fast path: whether a link whose endpoints satisfy `rr > R^2 || rr′ > R^2` (with
+# `R = interaction_range(U)`) is guaranteed to have exact zero pair action and derivatives
+# (no hard core to check on the nearer end and no primitive bead term that remains non-zero).
+# Defaults to `false` so custom `AbstractInteraction` subtypes with cores encoded via
+# `pair_action == -Inf` are never skipped.
+@inline link_zero_beyond_range(::AbstractInteraction) = false
 
 """
     has_gradient(U::AbstractInteraction) -> Bool
@@ -1322,10 +1333,11 @@ struct PairTableGrid
     σ::Float64
     a::Float64       # core radius; the radial grid starts here
     Δr::Float64      # radial step
+    inv_Δr::Float64  # reciprocal radial step
     a2::Float64      # a²
     rmax2::Float64   # rlast²
     function PairTableGrid(τ::Float64, λ::Float64, a::Float64, Δr::Float64, rlast::Float64)
-        return new(τ, λ, 2λ * τ, a, Δr, a^2, rlast^2)
+        return new(τ, λ, 2λ * τ, a, Δr, inv(Δr), a^2, rlast^2)
     end
 end
 
@@ -1572,6 +1584,7 @@ has_parameter_derivative(::ContactPropagator) = true
 has_pair_action_mixed_derivative(::ContactPropagator) = true
 interaction_range(U::ContactPropagator) = sqrt(U.grid.rmax2)
 core_radius(U::ContactPropagator) = U.grid.a
+@inline link_zero_beyond_range(U::ContactPropagator) = U.grid.a == 0.0
 
 virial_boundary_jump(U::ContactPropagator) = U.virial_jump
 moving_core_ratio(U::ContactPropagator) = U.grid.a / sqrt(U.grid.σ)
@@ -1612,9 +1625,13 @@ Base.@propagate_inbounds @inline function interpolate_table(table::AbstractMatri
         (1 - fx) * fy * table[i, j + 1] + fx * fy * table[i + 1, j + 1]
 end
 
-function pair_action(U::ContactPropagator, rr, rr′, dd, τ, λ)
+@inline function pair_action(U::ContactPropagator, rr, rr′, dd, τ, λ)
     inside_core(U.grid, rr, rr′) && return -Inf
     beyond_table(U.grid, rr, rr′) && return 0.0
+    return contact_pair_action_table(U, rr, rr′, dd)
+end
+
+function contact_pair_action_table(U::ContactPropagator, rr, rr′, dd)
     r, r′ = sqrt(rr), sqrt(rr′)
     σ = U.grid.σ
     # T/ρ₀ = R exp(-((r + r′)² - dd)/(4σ)); the exponent is ≤ 0 because dd ≤ (r + r′)²
@@ -1686,7 +1703,7 @@ end
     F > 0.0 || return 0.0, 0.0, 0.0, 0.0
     invF = inv(F)
     du_dτ = 2 * g.λ * (dR + R * gap / (4σ^2)) * E * invF
-    invΔr = inv(g.Δr)
+    invΔr = g.inv_Δr
     dRdr = ((1 - fy) * (R10 - R00) + fy * (R11 - R01)) * invΔr
     dRdr′ = ((1 - fx) * (R01 - R00) + fx * (R11 - R10)) * invΔr
     c = (r + r′) / (2σ)
@@ -2304,7 +2321,10 @@ attraction_order(S::ScaledInteraction) = S.scale > 0.0 ? attraction_order(S.inte
 interaction_self_energy(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * interaction_self_energy(S.interaction)
 interaction_tail_energy(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * interaction_tail_energy(S.interaction)
 interaction_tail_virial(S::ScaledInteraction) = S.scale == 0.0 ? 0.0 : S.scale * interaction_tail_virial(S.interaction)
+cutoff_action_scale(S::ScaledInteraction, τ::Float64) = S.scale * cutoff_action_scale(S.interaction, τ)
 is_exact_propagator(S::ScaledInteraction) = is_exact_propagator(S.interaction)
+@inline link_zero_beyond_range(S::ScaledInteraction) =
+    (S.scale == 0.0 && isfinite(interaction_range(S))) || link_zero_beyond_range(S.interaction)
 has_pair_action_second_derivative(S::ScaledInteraction) = has_pair_action_second_derivative(S.interaction)
 has_cell_scaling(S::ScaledInteraction) = has_cell_scaling(S.interaction)
 cell_scaling_degree(S::ScaledInteraction) = cell_scaling_degree(S.interaction)

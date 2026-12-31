@@ -4073,18 +4073,23 @@ things differ from a system of its own: where the random numbers come from, and 
 chains share the draws that do not depend on the configuration. Neither changes what a
 chain samples.
 
-**Streams.** Every draw of chain c takes one block of Philox4x32-10 (Salmon et al., SC11),
-the bijection n ↦ philox((n, c), k) of a 128-bit counter under a 64-bit key k derived from
-the seed: the 64-bit block number n is the chain's draw count, the 64-bit stream label is c,
-and the shared stream of the choices has the label 0. A uniform is the top 52 bits of the
-first 64 output bits as the mantissa of a number in [1, 2), minus one, which is exact; a
-normal deviate is the Box–Muller transform of the two halves of one block,
-√(-2 ln u) cos(2πv) with u ∈ (0, 1] and v ∈ [0, 1). The counter of a
-chain only increases and is stored with the chain, so no (key, counter, label) is used
-twice and a chain stopped at counter n continues exactly as if it had not stopped. Integers
-and uniforms are the same bits on every device; normal deviates pass through ln, √ and
-cos(π·), which a GPU evaluates with its own library, so two devices can differ in their last
-bits (see the validation below).
+**Streams.** Every draw of chain c, or pair of draws, takes one block of Philox4x32-10 (Salmon
+et al., SC11), the bijection n ↦ philox((n, c), k) of a 128-bit counter under a 64-bit key k
+derived from the seed: the 64-bit block number n is the chain's draw count, the 64-bit stream
+label is c, and the shared stream of the choices has the label 0. A block holds two 64-bit
+words. A single draw reads the first; a pair reads both, one deviate from each. A uniform is the
+top 52 bits of its word as the mantissa of a number in [1, 2), minus one, which is exact. A
+normal deviate is drawn by the 256-layer Marsaglia-Tsang ziggurat, an exact rejection sampler of
+the normal density: its word gives the layer (8 bits), the sign (1 bit) and the magnitude
+(55 bits). A magnitude inside the core of its layer, about 98.9 % of draws, is accepted with one
+table lookup and one product. Otherwise the wedge test compares a further uniform with the
+density, and the lowest layer samples the tail. That uniform is the second word of the block for
+a single draw; a pair, whose second word is the other deviate, takes it from a new block. The
+counter of a chain only increases and is stored with the chain, so no word is used for two
+deviates, and a chain stopped at counter n continues exactly as if it had not stopped. Integers,
+uniforms and normal deviates from the core of a layer are the same bits on every device; the
+wedge and the tail evaluate exp and ln, which a GPU does with its own library, so there two
+devices can differ in their last bits (see the validation below).
 
 **Shared choices.** At every step all chains read the same values from the shared stream S
 for the choices that do not depend on the configuration: the move i (probability wᵢ/Σw,

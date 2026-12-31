@@ -116,6 +116,9 @@ from its counter. Every draw takes one block:
   transcendental function; the wedge and tail fallbacks evaluate `exp` or `log` and draw
   additional blocks on rejection.
 
+[`draw_uniform2`](@ref) and [`draw_normal2`](@ref) take one block for two deviates, one from
+each half.
+
 The integers, uniforms and fast-path normal deviates are bit-identical on every device. A
 wedge or tail normal deviate passes through `exp` or `log`, which a GPU evaluates with its
 own library: those rare deviates can differ in the last bits across devices.
@@ -193,7 +196,29 @@ other generator.
     return unit_interval(join64(b[1], b[2])), s
 end
 
+"""
+    draw_uniform2(stream) -> (u1, u2, stream′)
+
+Two independent uniform deviates in [0, 1) and the stream after them, consuming one full
+128-bit Philox4x32-10 block for [`PhiloxStream`](@ref) and [`CellStream`](@ref) (words 1:2
+for `u1` and words 3:4 for `u2`), and `(uniform(rng), uniform(rng), rng)` for any other
+generator.
+"""
+@inline draw_uniform2(rng::AbstractRNG) = (uniform(rng), uniform(rng), rng)
+@inline draw_uniform2(r::PhiloxStream) = block_uniform2(r)
+@inline draw_uniform2(s::CellStream) = block_uniform2(s)
+
+@inline function block_uniform2(s)
+    b, s = draw_block(s)
+    return unit_interval(join64(b[1], b[2])), unit_interval(join64(b[3], b[4])), s
+end
+
 @inline uniform(r::PhiloxStream) = first(draw_uniform(r))
+
+@inline function uniform2(rng::AbstractRNG)
+    u1, u2, _ = draw_uniform2(rng)
+    return u1, u2
+end
 
 # SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): draw n ≥ 1 of the stream of seed x is mix64(x + γ n), so any
 # draw is reached directly from the seed and its index. A mix costs two 64-bit multiplications against the twenty
@@ -280,7 +305,7 @@ a function of its key alone.
     mag = w >> 8
     # bounds: idx ∈ 1:256 on 256-element tuples ZIGE_K, ZIGE_W
     @inbounds if mag < ZIGE_K[idx]
-        return Float64(mag) * ZIGE_W[idx]
+        return Float64(mag % Int64) * ZIGE_W[idx]
     end
     return exponential_slow(SplitMixStream(w, UInt64(0)), idx, mag)
 end
@@ -295,7 +320,7 @@ end
         else
             # bounds: idx ∈ 2:256 on 256-element tuples ZIGE_W, ZIGE_F
             @inbounds begin
-                x = Float64(mag) * ZIGE_W[idx]
+                x = Float64(mag % Int64) * ZIGE_W[idx]
                 u, s = draw_uniform(s)
                 flo, fhi = ZIGE_F[idx - 1], ZIGE_F[idx]
                 flo + u * (fhi - flo) < exp(-x) && return offset + x
@@ -306,7 +331,7 @@ end
         mag = w >> 8
         # bounds: idx ∈ 1:256 on 256-element tuples ZIGE_K, ZIGE_W
         @inbounds if mag < ZIGE_K[idx]
-            return offset + Float64(mag) * ZIGE_W[idx]
+            return offset + Float64(mag % Int64) * ZIGE_W[idx]
         end
     end
     return 0.0
@@ -322,11 +347,13 @@ end
     return 0.0, s
 end
 
-# The words of a block as the ziggurat reads them: layer, sign and 55-bit magnitude.
-@inline function zig_decode(b::NTuple{4, UInt32})
-    u = join64(b[1], b[2])
+# One 64-bit word as the ziggurat reads it: layer, sign and 55-bit magnitude.
+@inline function zig_decode_word(u::UInt64)
     return Int(u & 0xff) + 1, ifelse((u & 0x0100) == 0, 1.0, -1.0), u >> 9
 end
+
+# The words of a block as the ziggurat reads them: layer, sign and 55-bit magnitude.
+@inline zig_decode(b::NTuple{4, UInt32}) = zig_decode_word(join64(b[1], b[2]))
 
 # The wedge and tail of the ziggurat, entered with the block that the fast path refused and
 # drawing further blocks until one is accepted. Kept apart from the fast path, which a loop
@@ -336,7 +363,7 @@ end
         idx == 1 && return normal_tail(s, sign)
         # bounds: idx ∈ 2:256 on 256-element tuples ZIG_W, ZIG_F
         @inbounds begin
-            x = Float64(mag) * ZIG_W[idx]
+            x = Float64(mag % Int64) * ZIG_W[idx]
             u2 = unit_interval(join64(b[3], b[4]))
             flo, fhi = ZIG_F[idx - 1], ZIG_F[idx]
             flo + u2 * (fhi - flo) < exp(-0.5 * x * x) && return sign * x, s
@@ -345,10 +372,52 @@ end
         idx, sign, mag = zig_decode(b)
         # bounds: idx ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W
         @inbounds if mag < ZIG_K[idx]
-            return sign * (Float64(mag) * ZIG_W[idx]), s
+            return sign * (Float64(mag % Int64) * ZIG_W[idx]), s
         end
     end
     return 0.0, s
+end
+
+# The wedge and tail of a single 64-bit ziggurat candidate whose paired block half is already
+# in use: draws a fresh block for the wedge uniform (using its second 64-bit half as the next
+# candidate on rejection) or delegates to `normal_tail` for layer 1.
+@inline function normal_slow_word(s, idx::Int, sign::Float64, mag::UInt64)
+    while true
+        idx == 1 && return normal_tail(s, sign)
+        b, s = draw_block(s)
+        # bounds: idx ∈ 2:256 on 256-element tuples ZIG_W, ZIG_F
+        @inbounds begin
+            x = Float64(mag % Int64) * ZIG_W[idx]
+            u2 = unit_interval(join64(b[1], b[2]))
+            flo, fhi = ZIG_F[idx - 1], ZIG_F[idx]
+            flo + u2 * (fhi - flo) < exp(-0.5 * x * x) && return sign * x, s
+        end
+        idx, sign, mag = zig_decode_word(join64(b[3], b[4]))
+        # bounds: idx ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W
+        @inbounds if mag < ZIG_K[idx]
+            return sign * (Float64(mag % Int64) * ZIG_W[idx]), s
+        end
+    end
+    return 0.0, s
+end
+
+# Slow fallback for `block_normal2` (~2.2% of pairs): kept `@noinline` with only two arguments
+# `(s, b)` so callers keep the fast path compact with zero register spills.
+@noinline function normal2_slow(s, b::NTuple{4, UInt32})
+    idx1, sign1, mag1 = zig_decode_word(join64(b[1], b[2]))
+    idx2, sign2, mag2 = zig_decode_word(join64(b[3], b[4]))
+    # bounds: idx1, idx2 ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W
+    z1, s = @inbounds if mag1 < ZIG_K[idx1]
+        sign1 * (Float64(mag1 % Int64) * ZIG_W[idx1]), s
+    else
+        normal_slow_word(s, idx1, sign1, mag1)
+    end
+    z2, s = @inbounds if mag2 < ZIG_K[idx2]
+        sign2 * (Float64(mag2 % Int64) * ZIG_W[idx2]), s
+    else
+        normal_slow_word(s, idx2, sign2, mag2)
+    end
+    return z1, z2, s
 end
 
 """
@@ -365,13 +434,76 @@ after it.
     idx, sign, mag = zig_decode(b)
     # bounds: idx ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W
     @inbounds if mag < ZIG_K[idx]
-        return sign * (Float64(mag) * ZIG_W[idx]), s
+        return sign * (Float64(mag % Int64) * ZIG_W[idx]), s
     end
     return normal_slow(s, b, idx, sign, mag)
 end
 
+"""
+    draw_normal2(stream) -> (z1, z2, stream′)
+
+Two independent standard normal deviates by the 256-layer Marsaglia-Tsang ziggurat and the
+stream after them. For [`PhiloxStream`](@ref) and [`CellStream`](@ref), both 64-bit halves of
+a single 128-bit Philox4x32-10 block are decoded (~97.8 % of pairs complete in one block with
+no transcendental functions); any lane that falls into a wedge or tail draws additional blocks
+independently. For any other `AbstractRNG`, returns `(normal(rng), normal(rng), rng)`.
+"""
+@inline draw_normal2(rng::AbstractRNG) = (normal(rng), normal(rng), rng)
+@inline draw_normal2(r::PhiloxStream) = block_normal2(r)
+@inline draw_normal2(s::CellStream) = block_normal2(s)
+
+@inline function block_normal2(s)
+    b, s = draw_block(s)
+    idx1, sign1, mag1 = zig_decode_word(join64(b[1], b[2]))
+    idx2, sign2, mag2 = zig_decode_word(join64(b[3], b[4]))
+    # bounds: idx1, idx2 ∈ 1:256 on 256-element tuples ZIG_K, ZIG_W
+    @inbounds if mag1 < ZIG_K[idx1] && mag2 < ZIG_K[idx2]
+        return sign1 * (Float64(mag1 % Int64) * ZIG_W[idx1]), sign2 * (Float64(mag2 % Int64) * ZIG_W[idx2]), s
+    end
+    return normal2_slow(s, b)
+end
+
 @inline normal(r::PhiloxStream) = first(draw_normal(r))
 
+@inline function normal2(rng::AbstractRNG)
+    z1, z2, _ = draw_normal2(rng)
+    return z1, z2
+end
+
+# Fill `x` with independent deviates in the order of its elements: one draw per element, and on a
+# `PhiloxStream` one block per pair, with the last of an odd number on its own.
+@inline fill_uniform!(rng::AbstractRNG, x::AbstractArray{Float64}) = fill_singly!(uniform, rng, x)
+@inline fill_normal!(rng::AbstractRNG, x::AbstractArray{Float64}) = fill_singly!(normal, rng, x)
+@inline fill_uniform!(rng::PhiloxStream, x::AbstractArray{Float64}) = fill_pairs!(uniform2, uniform, rng, x)
+@inline fill_normal!(rng::PhiloxStream, x::AbstractArray{Float64}) = fill_pairs!(normal2, normal, rng, x)
+
+@inline function fill_singly!(draw::D, rng::AbstractRNG, x::AbstractArray{Float64}) where {D}
+    for k in eachindex(x)
+        x[k] = draw(rng)
+    end
+    return x
+end
+
+@inline function fill_pairs!(draw_pair::P, draw_one::O, rng::PhiloxStream, x::AbstractArray{Float64}) where {P, O}
+    Base.require_one_based_indexing(x)
+    n = length(x)
+    @inbounds for k in 1:2:(n - 1) # bounds: 1 <= k < k + 1 <= n on a one-based array
+        x[k], x[k + 1] = draw_pair(rng)
+    end
+    isodd(n) && @inbounds x[n] = draw_one(rng) # bounds: n = length(x) >= 1
+    return x
+end
+
+# The normal deviates of the columns `points` of a path: a `PhiloxStream` writes them into the
+# columns ahead of the walk, in pairs, and `step_normal` reads them back; any other generator draws
+# each one at its step.
+@inline draw_ahead!(::AbstractRNG, path::AbstractMatrix{Float64}, points::UnitRange{Int}) = path
+@inline function draw_ahead!(rng::PhiloxStream, path::AbstractMatrix{Float64}, points::UnitRange{Int})
+    fill_normal!(rng, view(path, :, points))
+    return path
+end
+Base.@propagate_inbounds @inline step_normal(rng::AbstractRNG, ::AbstractMatrix{Float64}, ::Int, ::Int) = normal(rng)
+Base.@propagate_inbounds @inline step_normal(::PhiloxStream, path::AbstractMatrix{Float64}, d::Int, i::Int) = path[d, i]
 
 Base.rand(r::PhiloxStream, ::Random.SamplerType{UInt64}) = (b = next_block!(r); join64(b[1], b[2]))
 Base.rand(r::PhiloxStream, ::Random.SamplerType{Bool}) = (b = next_block!(r); isodd(b[1]))

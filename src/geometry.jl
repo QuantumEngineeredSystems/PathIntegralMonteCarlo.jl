@@ -1149,12 +1149,15 @@ The walk is built in unwrapped coordinates and then wrapped into `cell`.
 function free_walk!(rng::AbstractRNG, walk::AbstractMatrix{Float64}, cell::Box, τ::Float64, λ::Float64)
     Base.require_one_based_indexing(walk)
     size(walk, 1) == cell.dim || throw(DimensionMismatch("walk rows do not match box dimension"))
+    npoints = size(walk, 2)
     σ = sqrt(2λ * τ)
-    for i in 2:size(walk, 2), d in 1:(cell.dim)
-        walk[d, i] = walk[d, i - 1] + σ * normal(rng)
+    draw_ahead!(rng, walk, 2:npoints)
+    # bounds: one-based cell.dim × npoints matrix; 1 <= i - 1 < i <= npoints and 1 <= d <= cell.dim <= 3
+    @inbounds for i in 2:npoints, d in 1:(cell.dim)
+        walk[d, i] = walk[d, i - 1] + σ * step_normal(rng, walk, d, i)
     end
-    for i in 2:size(walk, 2), d in 1:(cell.dim)
-        walk[d, i] = @inbounds wrap_axis(walk[d, i], cell.length[d], cell.fold[d]) # bounds: 1 <= d <= cell.dim <= 3
+    @inbounds for i in 2:npoints, d in 1:(cell.dim)
+        walk[d, i] = wrap_axis(walk[d, i], cell.length[d], cell.fold[d])
     end
     return walk
 end
@@ -1186,16 +1189,18 @@ without consuming a random number.
     return 0, rng   # u beyond the rounded total
 end
 
+# Draw the interior columns 2:(npoints - 1) of a bridge between its first and last columns.
 function sample_bridge_interior!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, τ::Float64, λ::Float64)
     Base.require_one_based_indexing(bridge)
     dim, npoints = size(bridge)
+    draw_ahead!(rng, bridge, 2:(npoints - 1))
     @inbounds for i in 2:(npoints - 1) # bounds: one-based dim × npoints matrix; 1 <= i - 1 < i < npoints and 1 <= d <= dim
         # K links remain from point i-1 to the end: mean ((K-1) xᵢ₋₁ + x_end)/K, variance 2λτ (K-1)/K
         K = npoints - i + 1
         α = (K - 1) / K
         σ = sqrt(2λ * τ * α)
         for d in 1:dim
-            bridge[d, i] = α * bridge[d, i - 1] + (1 - α) * bridge[d, npoints] + σ * normal(rng)
+            bridge[d, i] = α * bridge[d, i - 1] + (1 - α) * bridge[d, npoints] + σ * step_normal(rng, bridge, d, i)
         end
     end
     return bridge

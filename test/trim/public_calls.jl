@@ -14,7 +14,7 @@ using PathIntegralMonteCarlo: potential, virial, potential_and_gradient!, hessia
     check_dimension, periods, is_inversion_symmetric
 using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, has_hessian, is_exact_propagator,
     pair_potential, pair_potential_derivative, pair_potential_second_derivative, core_radius
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, philox4x32, uniform, normal
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, PhiloxStream, CellStream, philox4x32, uniform, normal, draw_uniform2, draw_normal2
 using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accumulator
 using PathIntegralMonteCarlo: box_length, is_periodic, is_all_periodic, is_cubic, volume, parameter_hash, sum_pair_squared_distances!
 using PathIntegralMonteCarlo: is_energy_estimator, energy_sample, optimal_control_variate_weights
@@ -516,7 +516,10 @@ if in_shard(13)
         exercise(s, moves, (ThermodynamicEnergy(s),); steps = 200)
     end
     let stream = PhiloxStream(1, 2, Ref(UInt64(0)))
-        uniform(stream), normal(stream), rand(stream, UInt64), rand(stream, Bool), rand(stream, 1:5)
+        uniform(stream), normal(stream), draw_uniform2(stream), draw_normal2(stream), rand(stream, UInt64), rand(stream, Bool), rand(stream, 1:5)
+        cstream = CellStream((0x00000001, 0x00000002), 0x00000003, 0x00000004, 0x00000005, 0x00000000)
+        _, _, cstream = draw_uniform2(cstream)
+        draw_normal2(cstream)
         philox4x32((0x00000001, 0x00000002, 0x00000003, 0x00000004), (0x00000005, 0x00000006))
     end
     # A combination validated from its axes without a system: its facts, the checks of the run and observables on them.
