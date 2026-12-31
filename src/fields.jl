@@ -26,12 +26,7 @@ methods of `empty_like`, `check_pool`, `add_pool!`, `store_chains!`, `write_samp
 """
 abstract type SampleStore end
 
-# `f` of every part of type `L` in `x`, or in `x` and `y` side by side: the stores of an observable (`SampleStore`), or
-# the arrays of a move (`AbstractArray`), which are its statistics and tuned values. Plain data is not entered: it holds
-# no part, and recursion into a tuple of it is not always resolved at compile time.
-@generated each_part(f::F, ::Type{L}, x::T) where {F, L, T} = part_walk(L, (:x,), (T,))
-@generated each_part(f::F, ::Type{L}, x::T, y::S) where {F, L, T, S} = part_walk(L, (:x, :y), (T, S))
-
+# The body of `each_part`. Defined before it: a generated function sees only what was defined before it.
 function part_walk(L::Type, args::Tuple, types::Tuple)
     T = first(types)
     T <: L && return :(f($(args...)); nothing)
@@ -46,6 +41,12 @@ function part_walk(L::Type, args::Tuple, types::Tuple)
     end
     return Expr(:block, calls..., :(return nothing))
 end
+
+# `f` of every part of type `L` in `x`, or in `x` and `y` side by side: the stores of an observable (`SampleStore`), or
+# the arrays of a move (`AbstractArray`), which are its statistics and tuned values. Plain data is not entered: it holds
+# no part, and recursion into a tuple of it is not always resolved at compile time.
+@generated each_part(f::F, ::Type{L}, x::T) where {F, L, T} = part_walk(L, (:x,), (T,))
+@generated each_part(f::F, ::Type{L}, x::T, y::S) where {F, L, T, S} = part_walk(L, (:x, :y), (T, S))
 
 # `f` of every entry of a tuple.
 each_entry(::F, ::Tuple{}) where {F} = nothing
