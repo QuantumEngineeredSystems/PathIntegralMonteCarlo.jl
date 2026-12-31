@@ -16,7 +16,7 @@ function bridge_moments(y0, ym, m, τ, λ, L, n; seed)
     for _ in 1:n
         bridge[:, 1] .= y0
         bridge[:, m + 1] .= ym
-        levy_bridge!(rng, bridge, L, τ, λ)
+        levy_bridge!(rng, bridge, Box(Periodic(L); dim = 2), τ, λ)
         for d in 1:2, k in 1:(m - 1)
             sums[d, k] += bridge[d, k + 1]
             for l in 1:(m - 1)

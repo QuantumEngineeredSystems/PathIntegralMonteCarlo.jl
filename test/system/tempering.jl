@@ -406,7 +406,7 @@ end
 
 @testset "Grand-canonical ScaledInteraction(EwaldCoulomb) self-energy stationarity" begin
     β, M, dim, L, λ, g, μ = 1.0, 4, 3, 6.0, 0.5, 4.0, -1.5
-    base = prepare_interaction(EwaldCoulombInteraction(g), dim, β / M, λ, L)
+    base = prepare_interaction(EwaldCoulombInteraction(g), dim, β / M, λ, Box(Periodic(L); dim))
     scales = [0.0, 0.5, 1.0]
     systems = [
         System(

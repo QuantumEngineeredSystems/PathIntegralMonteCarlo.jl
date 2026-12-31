@@ -22,7 +22,7 @@ end
 # ---- (i) Horizon independence ---------------------------------------------------------------
 
 function check_pair_horizon(U, dim, L, λ; N = 2, M = 4, β = 1.0, smax = 0.45 * L, nkeys = 24, seed = 1)
-    Up = prepare_interaction(U, dim, β / M, λ, L)
+    Up = prepare_interaction(U, dim, β / M, λ, Box(Periodic(L); dim))
     s = System(NoPotential(), Up; N, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = 1.0)
     rng = Xoshiro(seed + 7)
     found = same = 0
@@ -90,7 +90,7 @@ survives(z; minimum_count = 12) = length(z) >= minimum_count && sqrt(sum(abs2, z
 
 function pair_survival_scores(spec, energy_of; dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2.0, crit = 0.5 * L, nsnap = 3, ndraw = 500, seed = 31)
     τ = β / M
-    U = prepare_interaction(spec, dim, τ, λ, L)
+    U = prepare_interaction(spec, dim, τ, λ, Box(Periodic(L); dim))
     s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = min(1.5, 0.4 * L))
     moves = (Displace(0.8; weight = 8), Reshape(2))
     thermalise!(s, moves; steps = 150)
@@ -167,7 +167,7 @@ end
     for dim in (2, 3)
         M, β, L, λ, g = 4, 2.0, 8.0, 0.5, 2.0
         τ = β / M
-        U = prepare_interaction(InverseSquareInteraction(g), dim, τ, λ, L)
+        U = prepare_interaction(InverseSquareInteraction(g), dim, τ, λ, Box(Periodic(L); dim))
         s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim), λ, seed = 43 + dim, cache_pairs = false)
         X = zeros(dim, M, 2)
         for j in 1:M
@@ -203,7 +203,7 @@ end
     # (b) extreme spread ≈ 35.5 point verifying zero fake d == 0 events and finite completion.
     let dim = 3, M = 3, β = 0.15, L = 8.0, λ = 0.5, g = 1.5
         τ = β / M
-        U = prepare_interaction(InverseSquareInteraction(g), dim, τ, λ, L)
+        U = prepare_interaction(InverseSquareInteraction(g), dim, τ, λ, Box(Periodic(L); dim))
         s = System(NoPotential(), U; N = 2, M, β, cell = Box(Periodic(L); dim), λ, seed = 55, cache_pairs = false)
         X = zeros(dim, M, 2)
         X[1, 1, 1] = -0.5
@@ -275,7 +275,7 @@ end
 @testset "EventChainDisplace: exact finite-M stationarity (short-range and propagators)" begin
     # 1. LiebLinigerInteraction in 1D HarmonicTrap vs exact pair_reference
     let β = 1.0, M = 4, U = LiebLinigerInteraction(2.5)
-        ref = pair_reference(τ -> prepare_interaction(U, 1, τ, 0.5, 16.0), Primitive(), β, M; dim = 1, k = 1.0, λ = 0.5, n = 81, X = 8.0)
+        ref = pair_reference(τ -> prepare_interaction(U, 1, τ, 0.5, Box(Periodic(16.0); dim = 1)), Primitive(), β, M; dim = 1, k = 1.0, λ = 0.5, n = 81, X = 8.0)
         s = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(16.0); dim = 1), seed = 801, initial_extent = 1.0)
         moves = (EventChainDisplace(2.0; weight = 8), Reshape(2; weight = 1), Permute(2; weight = 1))
         thermalise!(s, moves; steps = 1_000)
@@ -293,7 +293,7 @@ end
         )
         U = InverseSquareInteraction(1.2)
         β, M = 1.0, 4
-        ref = pair_reference(τ -> prepare_interaction(U, dim, τ, 0.5, 16.0), Primitive(), β, M; dim, k = 1.0, λ = 0.5, ref_kw...)
+        ref = pair_reference(τ -> prepare_interaction(U, dim, τ, 0.5, Box(Periodic(16.0); dim)), Primitive(), β, M; dim, k = 1.0, λ = 0.5, ref_kw...)
         s = System(HarmonicTrap(1.0), U; N = 2, M, β, cell = Box(Periodic(16.0); dim), seed, initial_extent = 1.0)
         moves = (EventChainDisplace(1.5; weight = 9), Reshape(2))
         thermalise!(s, moves; steps = 800)
@@ -316,7 +316,7 @@ end
     # 4. InteractionSum: contact + tabulated in trap
     U_sum1 = prepare_interaction(
         InteractionSum(ContactInteraction(1.0; rmax = 2.0, ngrid = 24), PrimitivePairInteraction(tab; rmax = 2.5, cutoff = CutoffMode.ShiftedForce)),
-        2, 0.25, 0.5, 16.0,
+        2, 0.25, 0.5, Box(Periodic(16.0); dim = 2),
     )
     compare_with_displace(
         seed -> System(HarmonicTrap(1.0), U_sum1; N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = seed + 860, initial_extent = 1.5),

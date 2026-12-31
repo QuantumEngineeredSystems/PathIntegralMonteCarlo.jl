@@ -467,7 +467,7 @@ end
         seed -> System(V_lat, NoInteraction(); N = 2, M = 4, β = 1.6, cell = Box(Periodic(4.0); dim = 2), action = Chin(; α = 0.4), seed),
         1.5; steps = 8_000, therm = 1_500,
     )
-    U_con = prepare_interaction(ContactInteraction(1.0; rmax = 1.8, ngrid = 24), 2, 0.4, 0.5, 6.0)
+    U_con = prepare_interaction(ContactInteraction(1.0; rmax = 1.8, ngrid = 24), 2, 0.4, 0.5, Box(Periodic(6.0); dim = 2))
     V_sw = StandingWaves([1.5 => [π, 0.0], 1.5 => [0.0, π]])
     compare_fourth_order_with_displace(
         seed -> System(V_sw, U_con; N = 2, M = 4, β = 1.6, cell = Box(Periodic(6.0); dim = 2), action = TakahashiImada(), seed),
@@ -487,12 +487,12 @@ end
         seed -> System(NoPotential(), U_az; N = 3, M = 4, β = 0.5, cell = Box(Periodic(7.0); dim = 3), λ = 6.0596, action = TakahashiImada(), seed = seed + 920),
         2.5; steps = 6_000, therm = 1_500,
     )
-    U_coulomb = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.4, 0.5, 6.0)
+    U_coulomb = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-3), 3, 0.4, 0.5, Box(Periodic(6.0); dim = 3))
     compare_fourth_order_with_displace(
         seed -> System(NoPotential(), U_coulomb; N = 3, M = 4, β = 1.6, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.4), seed = seed + 930),
         2.0; steps = 5_000, therm = 1_200,
     )
-    U_dip0 = prepare_interaction(EwaldDipolarInteraction(0.3; axis = (1.0, 2.0, 2.0), tol = 1.0e-3), 3, 0.4, 0.5, 8.0)
+    U_dip0 = prepare_interaction(EwaldDipolarInteraction(0.3; axis = (1.0, 2.0, 2.0), tol = 1.0e-3), 3, 0.4, 0.5, Box(Periodic(8.0); dim = 3))
     compare_fourth_order_with_displace(
         seed -> System(HarmonicTrap(1.0), U_dip0; N = 3, M = 4, β = 1.6, cell = Box(Periodic(8.0); dim = 3), action = TakahashiImada(), seed = seed + 940, initial_extent = 1.5),
         2.0; steps = 5_000, therm = 1_200,
@@ -501,7 +501,7 @@ end
         seed -> System(HarmonicTrap(1.0), U_dip0; N = 3, M = 4, β = 1.6, cell = Box(Periodic(8.0); dim = 3), action = Chin(; α = 0.4), seed = seed + 950, initial_extent = 1.5),
         2.0; steps = 5_000, therm = 1_200,
     )
-    U_sum = prepare_interaction(InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-3), HarmonicInteraction(0.4)), 3, 0.4, 0.5, 8.0)
+    U_sum = prepare_interaction(InteractionSum(EwaldCoulombInteraction(1.0; tol = 1.0e-3), HarmonicInteraction(0.4)), 3, 0.4, 0.5, Box(Periodic(8.0); dim = 3))
     compare_fourth_order_with_displace(
         seed -> System(HarmonicTrap(1.0), U_sum; N = 3, M = 4, β = 1.6, cell = Box(Periodic(8.0); dim = 3), action = TakahashiImada(), seed = seed + 960, initial_extent = 1.2),
         2.0; steps = 5_000, therm = 1_200,
@@ -511,7 +511,7 @@ end
     #    bit-for-bit, and SerialEx vs KernelEx(HostLoop()) statistical agreement + invariants.
     for (label, act, U_ex) in (
             ("TI coupled", TakahashiImada(), HarmonicInteraction(0.8)),
-            ("Chin uncoupled", Chin(; α = 0.4), prepare_interaction(ContactInteraction(1.0; rmax = 1.8, ngrid = 16), 2, 0.4, 0.5, 12.0)),
+            ("Chin uncoupled", Chin(; α = 0.4), prepare_interaction(ContactInteraction(1.0; rmax = 1.8, ngrid = 16), 2, 0.4, 0.5, Box(Periodic(12.0); dim = 2))),
         )
         @testset "Executor parity: $label" begin
             make_s() = System(HarmonicTrap(1.0), U_ex; N = 3, M = 4, β = 1.6, cell = Box(Periodic(12.0); dim = 2), action = act, seed = 970, cache_pairs = false, initial_extent = 1.5)

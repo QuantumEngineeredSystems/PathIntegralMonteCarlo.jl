@@ -36,7 +36,7 @@ end
 
 @testset "Pair actions with independent references in one dimension" begin
     β, M, λ = 1.0, 10, 0.5
-    reference(U) = pair_reference(τ -> prepare_interaction(U, 1, τ, λ, 16.0), Primitive(), β, M; dim = 1, n = 201, X = 10.0)
+    reference(U) = pair_reference(τ -> prepare_interaction(U, 1, τ, λ, Box(Periodic(16.0); dim = 1)), Primitive(), β, M; dim = 1, n = 201, X = 10.0)
     ll = reference(LiebLinigerInteraction(2.0))
     @test ll.energy_distinguishable ≈ trapped_pair(2.0, β, M; n = 201, X = 10.0, bosons = false).energy atol = 1.0e-7
     @test ll.E[3] ≈ trapped_pair(2.0, β, M; n = 201, X = 10.0, bosons = true).energy atol = 1.0e-7
@@ -63,7 +63,7 @@ end
 @testset "Contact in two dimensions approaches the continuum spectrum" begin
     β, M, λ = 1.0, 20, 0.5
     U = ContactInteraction(1.0; rmax = 2.5, ngrid = 160)
-    ref = pair_reference(τ -> prepare_interaction(U, 2, τ, λ, 16.0), Primitive(), β, M; dim = 2, n = 60, ny = 40, lmax = 8)
+    ref = pair_reference(τ -> prepare_interaction(U, 2, τ, λ, Box(Periodic(16.0); dim = 2)), Primitive(), β, M; dim = 2, n = 60, ny = 40, lmax = 8)
     # M = 20 differs from the continuum by the O(τ²) error of the trap action, about 10⁻³
     @test ref.energy_distinguishable ≈ exact_contact_energy(β, 1.0; bosons = false) atol = 3.0e-3
     @test ref.E[3] ≈ exact_contact_energy(β, 1.0; bosons = true) atol = 3.0e-3
@@ -77,7 +77,7 @@ end
     # without an external potential the pair propagator is exact, so the Bethe ansatz holds at
     # every M up to the images of the links beyond the minimum image, e^{-L²/8σ} = 4·10⁻⁶
     L, β, M, λ = 5.0, 1.0, 4, 0.5
-    ref = pair_ring_reference(τ -> prepare_interaction(U, 1, τ, λ, L), Primitive(), β, M; L, n = 24)
+    ref = pair_ring_reference(τ -> prepare_interaction(U, 1, τ, λ, Box(Periodic(L); dim = 1)), Primitive(), β, M; L, n = 24)
     free = free_cycle(1, β, L, λ)
     @test ref.Z[2] ≈ free.z rtol = 1.0e-7
     @test ref.E[2] ≈ free.energy atol = 1.0e-7

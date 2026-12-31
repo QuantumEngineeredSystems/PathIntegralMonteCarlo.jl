@@ -175,7 +175,7 @@ end
 
 @testset "B11: ScaledInteraction centroid virial & InteractionSum exact-only gradient/hessian" begin
     # Sum of two exact propagators has no potential terms, so has_gradient and has_hessian must be false.
-    S_exact = prepare_interaction(InteractionSum(HardRodInteraction(0.1), LiebLinigerInteraction(1.0)), 1, 0.1, 0.5, 12.0)
+    S_exact = prepare_interaction(InteractionSum(HardRodInteraction(0.1), LiebLinigerInteraction(1.0)), 1, 0.1, 0.5, Box(Periodic(12.0); dim = 1))
     @test !has_gradient(S_exact)
     @test !has_hessian(S_exact)
 
@@ -188,7 +188,7 @@ end
 
 @testset "B12: 1D InverseSquarePropagator derivative accuracy at large z" begin
     τ, λ, g = 0.1, 0.5, 2.0
-    U = prepare_interaction(InverseSquareInteraction(g), 1, τ, λ, 1.0e6)
+    U = prepare_interaction(InverseSquareInteraction(g), 1, τ, λ, Box(Periodic(1.0e6); dim = 1))
     σ = 2 * λ * τ
     γ = g / (2λ)
     ν = sqrt(0.25 + γ)
@@ -340,7 +340,7 @@ end
     # NB-2: PairPotentialPropagator head-on soft-core ray (rperp == 0, small r) has rigorous finite bound >= rate
     r_grid = collect(range(0.0, 3.0; length = 40))
     V_soft = TabulatedPairPotential(r_grid, 5.0 .* exp.(-2.0 .* r_grid .^ 2))
-    U_soft = prepare_interaction(PairPotentialInteraction(V_soft; rmax = 2.5, ngrid = 24), 2, 0.1, 0.5, 12.0)
+    U_soft = prepare_interaction(PairPotentialInteraction(V_soft; rmax = 2.5, ngrid = 24), 2, 0.1, 0.5, Box(Periodic(12.0); dim = 2))
     for x in (-0.5, -1.0e-5, -1.0e-9, 0.0, 1.0e-7, 0.3)
         x′ = x + 0.15
         dd = 0.15^2 + 0.2^2
@@ -354,7 +354,7 @@ end
     end
 
     # NB-2: hard-core wall bound for xw_min > 35.0 stays >= thinning_rate
-    U_hc = prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 2.5, ngrid = 24), 2, 0.05, 0.5, 12.0)
+    U_hc = prepare_interaction(PairPotentialInteraction(HardCorePotential(0.2); rmax = 2.5, ngrid = 24), 2, 0.05, 0.5, Box(Periodic(12.0); dim = 2))
     Δs_hc, bound_hc = thinning_step(U_hc, 0.0, 0.0, -1.7, -1.7, 0.0, 0.2, 1.0)
     @test isfinite(bound_hc) && Δs_hc > 0.0
     for frac in (0.0, 0.5, 1.0)
@@ -380,9 +380,9 @@ end
     @test_throws ArgumentError ContactInteraction(0.01; rmax = 1.0, ngrid = 16)
 
     # NB-16: pair_value_and_gradient_vec(::InteractionSum) includes non-beaded HarmonicInteraction value
-    U_ed = prepare_interaction(EwaldDipolarInteraction(0.5; tol = 1.0e-6), 3, 0.1, 0.5, 6.0)
+    U_ed = prepare_interaction(EwaldDipolarInteraction(0.5; tol = 1.0e-6), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
     U_hi = HarmonicInteraction(0.8)
-    S_vec = prepare_interaction(InteractionSum(U_ed, U_hi), 3, 0.1, 0.5, 6.0)
+    S_vec = prepare_interaction(InteractionSum(U_ed, U_hi), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
     dx, dy, dz = 0.6, -0.4, 0.5
     rr = dx^2 + dy^2 + dz^2
     v_ed, gx_ed, gy_ed, gz_ed = pair_value_and_gradient_vec(U_ed, dx, dy, dz)
@@ -393,11 +393,11 @@ end
     @test isapprox(gz_s, gz_ed + 0.8 * dz; rtol = 1.0e-12)
 
     # NH-3: EwaldDipolar with rcore > 0 has has_vector_gradient_parameter_derivative == false
-    U_ed_core = prepare_interaction(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-6), 3, 0.1, 0.5, 6.0)
+    U_ed_core = prepare_interaction(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-6), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
     @test !has_vector_gradient_parameter_derivative(U_ed_core)
 
     # NH-3: repulsion_order(InteractionSum) is 0.0 when an attractive singularity dominates
-    U_ec = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-6), 3, 0.1, 0.5, 6.0)
-    S_cd = prepare_interaction(InteractionSum(U_ec, U_ed), 3, 0.1, 0.5, 6.0)
+    U_ec = prepare_interaction(EwaldCoulombInteraction(1.0; tol = 1.0e-6), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
+    S_cd = prepare_interaction(InteractionSum(U_ec, U_ed), 3, 0.1, 0.5, Box(Periodic(6.0); dim = 3))
     @test repulsion_order(S_cd) == 0.0
 end

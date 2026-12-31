@@ -607,36 +607,6 @@ PathIntegralMonteCarlo.has_gradient(::RectInversePower6) = true
 end
 
 @testset "Boundary refusals on rectangular boxes" begin
-    rect3 = Box(Periodic(6.0), Periodic(8.0), Periodic(10.0))
-    # Ewald interactions (and InteractionSum containing them) refused identically by System & system_facts
-    ewald_interactions = (
-        EwaldCoulombInteraction(1.0),
-        EwaldDipolarInteraction(1.0),
-        InteractionSum(EwaldCoulombInteraction(1.0), HarmonicInteraction(0.1)),
-    )
-    for U in ewald_interactions
-        err_sys = try
-            System(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = rect3, seed = 1)
-            nothing
-        catch e
-            e
-        end
-        err_facts = try
-            system_facts(NoPotential(), U; N = 2, M = 4, β = 1.0, cell = rect3, seed = 1)
-            nothing
-        catch e
-            e
-        end
-        @test err_sys isa ArgumentError
-        @test err_facts isa ArgumentError
-        @test sprint(showerror, err_sys) == sprint(showerror, err_facts)
-    end
-
-    # CheckerboardEx refused on rectangular cells
-    s_cb = System(NoPotential(), PrimitivePairInteraction(RectSoftPair(1.0, 0.5); rmax = 1.2); N = 4, M = 4, β = 1.0, cell = Box(Periodic(6.0), Periodic(9.0)), seed = 1)
-    r_cb = Replicas(s_cb, canonical_moves(s_cb); count = 1)
-    @test_throws ArgumentError thermalise!(r_cb; steps = 10, executor = CheckerboardEx(HostLoop()))
-
     # PairCorrelation and OneBodyDensityMatrix enforce rmax <= min_periodic_half(cell)
     s_r = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0), Periodic(9.0)), seed = 1)
     m_w = worm_moves(s_r)

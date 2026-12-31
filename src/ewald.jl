@@ -1,5 +1,5 @@
-# Long-range 3D Ewald interactions for Coulomb and aligned dipolar bosons in a periodic cubic
-# box (ADR 0115; docs/derivations.md §30).
+# Long-range 3D Ewald interactions for Coulomb and aligned dipolar bosons in an orthorhombic
+# periodic cell (ADR 0115, ADR 0175; docs/derivations.md §30, §50).
 
 const INV_SQRT_PI = 1.0 / sqrt(π)
 const EWALD_DEFAULT_ALPHA_L = 2.5
@@ -29,22 +29,25 @@ end
     EwaldCoulombInteraction(g; α = 0.0, tol = 1e-12)
 
 Three-dimensional Coulomb pair interaction `v(r) = g / r` (`g > 0`) with a uniform neutralizing
-background in a periodic cubic box of side `L`, evaluated by Ewald summation
-(`docs/derivations.md` §30):
+background in a 3D orthorhombic periodic cell of side lengths `(Lx, Ly, Lz)` and volume
+`V = Lx * Ly * Lz`, evaluated by Ewald summation (`docs/derivations.md` §30, §50):
 
-    V(r) = g [ Σₙ erfc(α |r + nL|) / |r + nL|
-             + (4π / L³) Σ_{k≠0} (e^{-k²/(4α²)} / k²) cos(k·r)
-             - π / (α² L³) ],
+    V(r) = g [ Σₙ erfc(α |r + Rₙ|) / |r + Rₙ|
+             + (4π / V) Σ_{k≠0} (e^{-k²/(4α²)} / k²) cos(k·r)
+             - π / (α² V) ],
 
+with `Rₙ = (n_x Lx, n_y Ly, n_z Lz)` and `k = (2π m_x / Lx, 2π m_y / Ly, 2π m_z / Lz)`,
 together with the constant per-particle Madelung self-energy
-`v_self = (g / 2) ξ_SC / L` (`ξ_SC ≈ -2.83729747948062`), which enters every bead potential
+`v_self = (g / 2) lim_{r→0} [V(r) / g - 1 / r]` (which equals `(g / 2) ξ_SC / L` with
+`ξ_SC ≈ -2.83729747948062` on a cubic cell of side `L`), entering every bead potential
 so that the total N-particle potential energy is `Σ_{p<q} V(r_p - r_q) + N v_self` in both
 the [`Canonical`](@ref) and [`GrandCanonical`](@ref) ensembles.
 
 `prepare_interaction` builds the prepared [`EwaldCoulomb`](@ref PathIntegralMonteCarlo.EwaldCoulomb) table for
-a system's box side `L` (and requires `dim = 3`). Setting `α = 0` (the default) chooses the
-balanced splitting `α = 2.5 / L`; a positive finite `α` fixes the splitting explicitly. `tol`
-sets the truncation target for both real- and reciprocal-space sums (default `1e-12`).
+a system's 3D all-periodic [`Box`](@ref). Setting
+`α = 0` (the default) chooses the balanced splitting `α = 2.5 / V^(1/3)`; a positive finite
+`α` fixes the splitting explicitly. `tol` sets the truncation target for both real- and
+reciprocal-space sums (default `1e-12`).
 """
 struct EwaldCoulombInteraction <: AbstractInteraction
     g::Float64
@@ -61,69 +64,76 @@ end
 """
     EwaldCoulomb
 
-Prepared three-dimensional Coulomb Ewald interaction for one cubic box of side `L`, built by
-[`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction) from [`EwaldCoulombInteraction`](@ref).
-Independent of the time step `τ` and kinetic scale `λ`, so one prepared table can be shared
-across temperatures in [`Tempering`](@ref) and [`Replicas`](@ref).
+Prepared three-dimensional Coulomb Ewald interaction for one 3D orthorhombic periodic cell,
+built by [`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction) from
+[`EwaldCoulombInteraction`](@ref). Independent of the time step `τ` and kinetic scale `λ`, so
+one prepared table can be shared across temperatures in [`Tempering`](@ref) and
+[`Replicas`](@ref).
 """
 struct EwaldCoulomb{V <: AbstractVector{Float64}} <: AbstractInteraction
     g::Float64
-    L::Float64
+    L::NTuple{3, Float64}
     α::Float64
     rcut2::Float64
-    nmax::Int
+    nmax::NTuple{3, Int}
     bg::Float64
     v_self::Float64
     kx::V
     ky::V
     kz::V
     wk::V
-    source::UInt64   # `parameter_hash` of the interaction and box side the sums were computed from
+    source::UInt64   # `parameter_hash` of the interaction and cell the sums were computed from
+end
+
+# The splitting α of the Ewald sums of `cell` (chosen when `α` is 0), the cutoff s = α r_cut = k_cut / 2α of both sums
+# at the truncation target `tol`, and the volume.
+function ewald_splitting(cell::Box, α::Float64, tol::Float64)
+    Lx, Ly, Lz = cell.length
+    V = Lx * Ly * Lz
+    α > 0.0 || (α = EWALD_DEFAULT_ALPHA_L / (is_cubic(cell) ? Lx : cbrt(V)))
+    return α, sqrt(-log(tol)) + 0.5, V
+end
+
+# A prepared Ewald sum serves only the cell of side lengths `L` it was built for.
+function check_ewald_cell(L::NTuple{3, Float64}, cell::Box)
+    cell.dim == 3 && all(isapprox.(cell.length, L; rtol = 1.0e-12)) ||
+        throw(ArgumentError("the Ewald sums were prepared for cell lengths $L; the system has the cell $cell"))
+    return nothing
 end
 
 function prepare_interaction(::EwaldCoulombInteraction, ::Int, ::Float64, ::Float64)
-    throw(ArgumentError("EwaldCoulombInteraction requires the box side L: call prepare_interaction(U, dim, τ, λ, L)"))
-end
-
-# The side of the cubic periodic `cell` that the Ewald sum of `name` is written for.
-function cubic_side(name::String, cell::Box)
-    is_cubic(cell) || throw(ArgumentError("$name requires a cubic periodic cell, got $cell"))
-    return box_side(cell)
+    throw(ArgumentError("EwaldCoulombInteraction requires a 3D periodic cell: call prepare_interaction(U, dim, τ, λ, cell)"))
 end
 
 function prepare_interaction(U::EwaldCoulombInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
-    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldCoulombInteraction", cell))
-end
-
-function prepare_interaction(U::EwaldCoulombInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
     dim == 3 || throw(ArgumentError("EwaldCoulombInteraction needs dim = 3, got $dim"))
+    cell.dim == 3 && is_all_periodic(cell) ||
+        throw(ArgumentError("EwaldCoulombInteraction requires a 3D all-periodic cell, got $cell"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
-    0 < L < Inf || throw(ArgumentError("the box side L must be positive and finite, got $L"))
-    α = U.α > 0.0 ? U.α : EWALD_DEFAULT_ALPHA_L / L
-    s = sqrt(-log(U.tol)) + 0.5
-    rcut = s / α
-    rcut2 = rcut * rcut
-    nmax = ceil(Int, rcut / L + 0.5)
+    Lx, Ly, Lz = cell.length
+    α, s, V = ewald_splitting(cell, U.α, U.tol)
+    rcut2 = (s / α) * (s / α)
+    nmax_x, nmax_y, nmax_z = ceil.(Int, (s / α) ./ cell.length .+ 0.5)
     kcut = 2.0 * α * s
     kcut2 = kcut * kcut
-    k0 = 2π / L
-    mmax = ceil(Int, kcut / k0)
+    k0x, k0y, k0z = 2π / Lx, 2π / Ly, 2π / Lz
+    mmax_x, mmax_y, mmax_z = ceil.(Int, kcut ./ (k0x, k0y, k0z))
     inv_4α2 = 1.0 / (4.0 * α * α)
-    pref = 2.0 * U.g * (4π / (L * L * L))
+    pref = 2.0 * U.g * (4π / V)
 
     kx = Float64[]
     ky = Float64[]
     kz = Float64[]
     wk = Float64[]
     recip_sum_0 = 0.0
-    for mx in 0:mmax
-        my_lo = mx == 0 ? 0 : -mmax
-        for my in my_lo:mmax
-            mz_lo = (mx == 0 && my == 0) ? 1 : -mmax
-            for mz in mz_lo:mmax
-                kxv = k0 * mx
-                kyv = k0 * my
-                kzv = k0 * mz
+    for mx in 0:mmax_x
+        my_lo = mx == 0 ? 0 : -mmax_y
+        for my in my_lo:mmax_y
+            mz_lo = (mx == 0 && my == 0) ? 1 : -mmax_z
+            for mz in mz_lo:mmax_z
+                kxv = k0x * mx
+                kyv = k0y * my
+                kzv = k0z * mz
                 k2 = kxv * kxv + kyv * kyv + kzv * kzv
                 k2 <= kcut2 || continue
                 w = pref * exp(-k2 * inv_4α2) / k2
@@ -136,22 +146,25 @@ function prepare_interaction(U::EwaldCoulombInteraction, dim::Int, τ::Float64, 
         end
     end
 
-    # Self-energy per particle: (g/2) * lim_{r→0} [V_Ewald(r)/g - 1/r] = (g/2) ξ_SC / L.
+    # Self-energy per particle: (g/2) * lim_{r→0} [V_Ewald(r)/g - 1/r] (Madelung self-energy).
     real_sum_0 = 0.0
-    for nx in (-nmax):nmax, ny in (-nmax):nmax, nz in (-nmax):nmax
+    for nx in (-nmax_x):nmax_x, ny in (-nmax_y):nmax_y, nz in (-nmax_z):nmax_z
         (nx == 0 && ny == 0 && nz == 0) && continue
-        rx = nx * L
-        ry = ny * L
-        rz = nz * L
+        rx = nx * Lx
+        ry = ny * Ly
+        rz = nz * Lz
         R2 = rx * rx + ry * ry + rz * rz
         R2 <= rcut2 || continue
         R = sqrt(R2)
         e, q = ewald_exp_erfcx(α * R)
         real_sum_0 += INV_SQRT_PI * e * q / R
     end
-    bg = -U.g * π / (α * α * L * L * L)
+    bg = -U.g * π / (α * α * V)
     v_self = 0.5 * (U.g * real_sum_0 + recip_sum_0 - 2.0 * U.g * α * INV_SQRT_PI + bg)
-    return EwaldCoulomb(U.g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, parameter_hash((U, L), UInt64(0)))
+    return EwaldCoulomb(
+        U.g, (Lx, Ly, Lz), α, rcut2, (nmax_x, nmax_y, nmax_z), bg, v_self,
+        kx, ky, kz, wk, parameter_hash((U, cell), UInt64(0)),
+    )
 end
 
 function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64)
@@ -161,15 +174,9 @@ function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64
 end
 
 function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64, cell::Box)
-    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldCoulomb", cell))
-end
-
-function prepare_interaction(U::EwaldCoulomb, dim::Int, τ::Float64, λ::Float64, L::Float64)
     dim == 3 || throw(ArgumentError("EwaldCoulomb needs dim = 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
-    isapprox(L, U.L; rtol = 1.0e-12) || throw(
-        ArgumentError("EwaldCoulomb was prepared for L = $(U.L); the system has L = $L"),
-    )
+    check_ewald_cell(U.L, cell)
     return U
 end
 
@@ -203,18 +210,20 @@ end
 function bead_term_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64)
     (dx == 0.0 && dy == 0.0 && dz == 0.0) && return Inf
     dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
-    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    α, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     real_sum = 0.0
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = rx * rx
         rx2 > rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = rx2 + ry * ry
             rxy2 > rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
                 R = sqrt(R2)
@@ -235,20 +244,22 @@ end
 function pair_value_and_gradient_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64)
     (dx == 0.0 && dy == 0.0 && dz == 0.0) && return (Inf, 0.0, 0.0, 0.0)
     dx, dy, dz, sgn = canonical_halfspace(dx, dy, dz)
-    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    α, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     real_sum = 0.0
     gx_r, gy_r, gz_r = 0.0, 0.0, 0.0
     two_α = 2.0 * α
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = rx * rx
         rx2 > rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = rx2 + ry * ry
             rxy2 > rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
                 R = sqrt(R2)
@@ -287,20 +298,22 @@ end
 function pair_hessian_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64)
     (dx == 0.0 && dy == 0.0 && dz == 0.0) && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
-    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    α, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     two_α = 2.0 * α
     four_α3 = 4.0 * α * α * α
     hxx, hyy, hzz, hxy, hxz, hyz = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = rx * rx
         rx2 > rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = rx2 + ry * ry
             rxy2 > rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
                 R = sqrt(R2)
@@ -337,11 +350,11 @@ function pair_hessian_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64
 end
 
 bead_term(::EwaldCoulomb, rr) =
-    throw(ArgumentError("EwaldCoulomb is anisotropic in a periodic cubic box; use bead_term_vec(U, dx, dy, dz)"))
+    throw(ArgumentError("EwaldCoulomb is anisotropic in a periodic cell; use bead_term_vec(U, dx, dy, dz)"))
 pair_action(::EwaldCoulomb, rr, rr′, dd, τ, λ) =
-    throw(ArgumentError("EwaldCoulomb is anisotropic in a periodic cubic box; use bead_term_vec(U, dx, dy, dz)"))
+    throw(ArgumentError("EwaldCoulomb is anisotropic in a periodic cell; use bead_term_vec(U, dx, dy, dz)"))
 pair_action_derivative(::EwaldCoulomb, rr, rr′, dd, τ, λ) =
-    throw(ArgumentError("EwaldCoulomb is anisotropic in a periodic cubic box; use bead_term_vec(U, dx, dy, dz)"))
+    throw(ArgumentError("EwaldCoulomb is anisotropic in a periodic cell; use bead_term_vec(U, dx, dy, dz)"))
 
 # ---------------------------------------------------------------------------------------------
 # 3D Dipolar Ewald interaction (aligned dipoles, spherical-shell / vacuum boundary conditions)
@@ -353,25 +366,28 @@ Three-dimensional aligned dipolar pair interaction
 
     v_dd(r) = D [1 - 3 (r̂ · n̂)²] / r³
 
-(`D > 0`, polarization unit vector `n̂ = axis / |axis|`) in a periodic cubic box of side `L`,
-evaluated by Ewald summation with spherical-shell (vacuum) boundary conditions
-(`docs/derivations.md` §30):
+(`D > 0`, polarization unit vector `n̂ = axis / |axis|`) in a 3D orthorhombic periodic cell
+of side lengths `(Lx, Ly, Lz)` and volume `V = Lx * Ly * Lz`, evaluated by Ewald summation
+with spherical-shell (vacuum) boundary conditions (`docs/derivations.md` §30, §50):
 
     V(r) = D [ Σₙ (B(α, Rₙ) - (n̂ · Rₙ)² C(α, Rₙ))
-             + (4π / L³) Σ_{k≠0} ((k · n̂)² / k²) e^{-k²/(4α²)} cos(k · r)
-             + 4π / (3 L³) ],
+             + (4π / V) Σ_{k≠0} ((k · n̂)² / k²) e^{-k²/(4α²)} cos(k · r)
+             + 4π / (3 V) ],
 
-where `Rₙ = r + nL`, `B(α, R) = erfc(αR)/R³ + (2α/√π) e^{-α²R²}/R²`, and
+where `Rₙ = r + (n_x Lx, n_y Ly, n_z Lz)`, `B(α, R) = erfc(αR)/R³ + (2α/√π) e^{-α²R²}/R²`, and
 `C(α, R) = 3 erfc(αR)/R⁵ + (2α/√π)(2α² + 3/R²) e^{-α²R²}/R²`. With spherical-shell boundary
 conditions the dipole tensor is exactly traceless (`V(r; x̂) + V(r; ŷ) + V(r; ẑ) = 0`), its
-spatial average over the box vanishes, and the simple-cubic self-energy vanishes identically.
+spatial average over the cell vanishes, and the per-particle self-energy
+`v_self = (D / 2) lim_{r→0} [V(r) / D - (1 - 3 (r̂ · n̂)²) / r³]` satisfies
+`v_self(x̂) + v_self(ŷ) + v_self(ẑ) = 0` (vanishing identically on a cubic cell and nonzero on
+an anisotropic orthorhombic cell).
 
 Because bare 3D dipoles are head-to-tail attractive (`-2D/r³ → -∞`), PIMC simulations require
-a non-zero short-range hard-core radius `rcore > 0` (`V = +∞` for `|r| < rcore`) to prevent
-collapse; `rcore = 0.0` (the default) evaluates the exact unregularized dipolar Ewald sum.
-[`CentroidVirialEnergy`](@ref) requires `rcore == 0.0` because a hard core carries a boundary
-impulse. `α = 0` selects the balanced splitting `α = 2.5 / L`; `tol` sets the truncation
-target (default `1e-12`).
+a non-zero short-range hard-core radius `rcore > 0` (`V = +∞` for `|r| < rcore`, with
+`2 * rcore < min(Lx, Ly, Lz)`) to prevent collapse; `rcore = 0.0` (the default) evaluates the
+exact unregularized dipolar Ewald sum. [`CentroidVirialEnergy`](@ref) requires `rcore == 0.0`
+because a hard core carries a boundary impulse. `α = 0` selects the balanced splitting
+`α = 2.5 / V^(1/3)`; `tol` sets the truncation target (default `1e-12`).
 """
 struct EwaldDipolarInteraction <: AbstractInteraction
     D::Float64
@@ -400,8 +416,8 @@ end
 """
     EwaldDipolar
 
-Prepared three-dimensional aligned dipolar Ewald interaction for one cubic box of side `L`,
-built by [`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction) from
+Prepared three-dimensional aligned dipolar Ewald interaction for one 3D orthorhombic periodic
+cell, built by [`prepare_interaction`](@ref PathIntegralMonteCarlo.prepare_interaction) from
 [`EwaldDipolarInteraction`](@ref). Independent of `τ` and `λ`.
 """
 struct EwaldDipolar{V <: AbstractVector{Float64}} <: AbstractInteraction
@@ -411,43 +427,41 @@ struct EwaldDipolar{V <: AbstractVector{Float64}} <: AbstractInteraction
     nz::Float64
     rcore::Float64
     rcore2::Float64
-    L::Float64
+    L::NTuple{3, Float64}
     α::Float64
     rcut2::Float64
-    nmax::Int
+    nmax::NTuple{3, Int}
     surface::Float64
     v_self::Float64
     kx::V
     ky::V
     kz::V
     wk::V
-    source::UInt64   # `parameter_hash` of the interaction and box side the sums were computed from
+    source::UInt64   # `parameter_hash` of the interaction and cell the sums were computed from
 end
 
 function prepare_interaction(::EwaldDipolarInteraction, ::Int, ::Float64, ::Float64)
-    throw(ArgumentError("EwaldDipolarInteraction requires the box side L: call prepare_interaction(U, dim, τ, λ, L)"))
+    throw(ArgumentError("EwaldDipolarInteraction requires a 3D periodic cell: call prepare_interaction(U, dim, τ, λ, cell)"))
 end
 
 function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, λ::Float64, cell::Box)
-    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldDipolarInteraction", cell))
-end
-
-function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64)
     dim == 3 || throw(ArgumentError("EwaldDipolarInteraction needs dim = 3, got $dim"))
+    cell.dim == 3 && is_all_periodic(cell) ||
+        throw(ArgumentError("EwaldDipolarInteraction requires a 3D all-periodic cell, got $cell"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
-    0 < L < Inf || throw(ArgumentError("the box side L must be positive and finite, got $L"))
-    2.0 * U.rcore < L || throw(ArgumentError("rcore = $(U.rcore) must be below half the box side L/2 = $(L / 2)"))
-    α = U.α > 0.0 ? U.α : EWALD_DEFAULT_ALPHA_L / L
-    s = sqrt(-log(U.tol)) + 0.5
-    rcut = s / α
-    rcut2 = rcut * rcut
-    nmax = ceil(Int, rcut / L + 0.5)
+    Lx, Ly, Lz = cell.length
+    Lmin = min_periodic_length(cell)
+    2.0 * U.rcore < Lmin ||
+        throw(ArgumentError("rcore = $(U.rcore) must be below half the shortest periodic axis L/2 = $(Lmin / 2)"))
+    α, s, V = ewald_splitting(cell, U.α, U.tol)
+    rcut2 = (s / α) * (s / α)
+    nmax_x, nmax_y, nmax_z = ceil.(Int, (s / α) ./ cell.length .+ 0.5)
     kcut = 2.0 * α * s
     kcut2 = kcut * kcut
-    k0 = 2π / L
-    mmax = ceil(Int, kcut / k0)
+    k0x, k0y, k0z = 2π / Lx, 2π / Ly, 2π / Lz
+    mmax_x, mmax_y, mmax_z = ceil.(Int, kcut ./ (k0x, k0y, k0z))
     inv_4α2 = 1.0 / (4.0 * α * α)
-    pref = 2.0 * U.D * (4π / (L * L * L))
+    pref = 2.0 * U.D * (4π / V)
     dnx, dny, dnz = U.nx, U.ny, U.nz
 
     kx = Float64[]
@@ -455,14 +469,14 @@ function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, 
     kz = Float64[]
     wk = Float64[]
     recip_sum_0 = 0.0
-    for mx in 0:mmax
-        my_lo = mx == 0 ? 0 : -mmax
-        for my in my_lo:mmax
-            mz_lo = (mx == 0 && my == 0) ? 1 : -mmax
-            for mz in mz_lo:mmax
-                kxv = k0 * mx
-                kyv = k0 * my
-                kzv = k0 * mz
+    for mx in 0:mmax_x
+        my_lo = mx == 0 ? 0 : -mmax_y
+        for my in my_lo:mmax_y
+            mz_lo = (mx == 0 && my == 0) ? 1 : -mmax_z
+            for mz in mz_lo:mmax_z
+                kxv = k0x * mx
+                kyv = k0y * my
+                kzv = k0z * mz
                 k2 = kxv * kxv + kyv * kyv + kzv * kzv
                 k2 <= kcut2 || continue
                 kn = kxv * dnx + kyv * dny + kzv * dnz
@@ -478,15 +492,15 @@ function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, 
     end
 
     # Self-energy per particle: (D/2) * lim_{r→0} [V_Ewald(r)/D - (1 - 3(r̂·n̂)²)/r³].
-    # In a cubic box with spherical-shell boundary conditions this vanishes identically.
+    # Vanishes identically on a cubic box and is nonzero with zero trace on an anisotropic cell.
     real_sum_0 = 0.0
     two_α = 2.0 * α
     four_α3 = 4.0 * α * α * α
-    for nx in (-nmax):nmax, ny in (-nmax):nmax, nz in (-nmax):nmax
+    for nx in (-nmax_x):nmax_x, ny in (-nmax_y):nmax_y, nz in (-nmax_z):nmax_z
         (nx == 0 && ny == 0 && nz == 0) && continue
-        rx = nx * L
-        ry = ny * L
-        rz = nz * L
+        rx = nx * Lx
+        ry = ny * Ly
+        rz = nz * Lz
         R2 = rx * rx + ry * ry + rz * rz
         R2 <= rcut2 || continue
         R = sqrt(R2)
@@ -499,9 +513,13 @@ function prepare_interaction(U::EwaldDipolarInteraction, dim::Int, τ::Float64, 
         rn = rx * dnx + ry * dny + rz * dnz
         real_sum_0 += B - rn * rn * C
     end
-    surface = U.D * (4π / (3.0 * L * L * L))
+    surface = U.D * (4π / (3.0 * V))
     v_self = 0.5 * (U.D * real_sum_0 + recip_sum_0 - U.D * (4.0 * α * α * α / 3.0) * INV_SQRT_PI + surface)
-    return EwaldDipolar(U.D, dnx, dny, dnz, U.rcore, U.rcore * U.rcore, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, parameter_hash((U, L), UInt64(0)))
+    return EwaldDipolar(
+        U.D, dnx, dny, dnz, U.rcore, U.rcore * U.rcore, (Lx, Ly, Lz), α, rcut2,
+        (nmax_x, nmax_y, nmax_z), surface, v_self, kx, ky, kz, wk,
+        parameter_hash((U, cell), UInt64(0)),
+    )
 end
 
 function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64)
@@ -511,15 +529,9 @@ function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64
 end
 
 function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64, cell::Box)
-    return prepare_interaction(U, dim, τ, λ, cubic_side("EwaldDipolar", cell))
-end
-
-function prepare_interaction(U::EwaldDipolar, dim::Int, τ::Float64, λ::Float64, L::Float64)
     dim == 3 || throw(ArgumentError("EwaldDipolar needs dim = 3, got $dim"))
     0 < τ < Inf && 0 < λ < Inf || throw(ArgumentError("τ and λ must be positive and finite"))
-    isapprox(L, U.L; rtol = 1.0e-12) || throw(
-        ArgumentError("EwaldDipolar was prepared for L = $(U.L); the system has L = $L"),
-    )
+    check_ewald_cell(U.L, cell)
     return U
 end
 
@@ -557,21 +569,23 @@ function bead_term_vec(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64)
     r2 = dx * dx + dy * dy + dz * dz
     (r2 == 0.0 || r2 < U.rcore2) && return Inf
     dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
-    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    α, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     dnx, dny, dnz = U.nx, U.ny, U.nz
     two_α = 2.0 * α
     four_α3 = 4.0 * α * α * α
     real_sum = 0.0
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = rx * rx
         rx2 > rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = rx2 + ry * ry
             rxy2 > rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
                 R = sqrt(R2)
@@ -599,7 +613,9 @@ function pair_value_and_gradient_vec(U::EwaldDipolar, dx::Float64, dy::Float64, 
     r2 = dx * dx + dy * dy + dz * dz
     (r2 == 0.0 || r2 < U.rcore2) && return (Inf, 0.0, 0.0, 0.0)
     dx, dy, dz, sgn = canonical_halfspace(dx, dy, dz)
-    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    α, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     dnx, dny, dnz = U.nx, U.ny, U.nz
     α2 = α * α
     two_α = 2.0 * α
@@ -608,16 +624,16 @@ function pair_value_and_gradient_vec(U::EwaldDipolar, dx::Float64, dy::Float64, 
     twenty_α3 = 20.0 * α * α2
     real_sum = 0.0
     gx_r, gy_r, gz_r = 0.0, 0.0, 0.0
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = rx * rx
         rx2 > rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = rx2 + ry * ry
             rxy2 > rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
                 R = sqrt(R2)
@@ -667,7 +683,9 @@ function pair_hessian_vec(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64
     r2 = dx * dx + dy * dy + dz * dz
     (r2 == 0.0 || r2 < U.rcore2) && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
-    L, α, rcut2, nmax = U.L, U.α, U.rcut2, U.nmax
+    Lx, Ly, Lz = U.L
+    α, rcut2 = U.α, U.rcut2
+    nmax_x, nmax_y, nmax_z = U.nmax
     nx_, ny_, nz_ = U.nx, U.ny, U.nz
     α2 = α * α
     two_α = 2.0 * α
@@ -675,16 +693,16 @@ function pair_hessian_vec(U::EwaldDipolar, dx::Float64, dy::Float64, dz::Float64
     eight_α5 = 8.0 * α * α2 * α2
     sixteen_α7 = 16.0 * α * α2 * α2 * α2
     hxx, hyy, hzz, hxy, hxz, hyz = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    for nx in (-nmax):nmax
-        rx = dx + nx * L
+    for nx in (-nmax_x):nmax_x
+        rx = dx + nx * Lx
         rx2 = rx * rx
         rx2 > rcut2 && continue
-        for ny in (-nmax):nmax
-            ry = dy + ny * L
+        for ny in (-nmax_y):nmax_y
+            ry = dy + ny * Ly
             rxy2 = rx2 + ry * ry
             rxy2 > rcut2 && continue
-            for nz in (-nmax):nmax
-                rz = dz + nz * L
+            for nz in (-nmax_z):nmax_z
+                rz = dz + nz * Lz
                 R2 = rxy2 + rz * rz
                 R2 <= rcut2 || continue
                 R = sqrt(R2)

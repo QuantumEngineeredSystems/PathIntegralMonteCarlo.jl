@@ -56,7 +56,7 @@ end
             "tilted dipolar" => (EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-8), EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), rcore = 1.0e-3, tol = 1.0e-8)),
         )
     L, M, β, k = 8.0, 6, 3.0, 1.0
-    U = prepare_interaction(spec, 3, β / M, 0.5, L)
+    U = prepare_interaction(spec, 3, β / M, 0.5, Box(Periodic(L); dim = 3))
     build(a, V = spec) = System(HarmonicTrap(k), V; N = 3, M, β, cell = Box(Periodic(L); dim = 3), action = a, seed = 5, initial_extent = 1.5)
     s, p = build(action), build(Primitive(), control)
     @test positions(s) == positions(p)
@@ -97,7 +97,7 @@ const COULOMB_REFERENCE = (
 # The primitive control does not depend on the action, so it is computed once.
 const COULOMB_β, COULOMB_M, COULOMB_L = 4.0, 4, 10.0
 const COULOMB_SPEC = EwaldCoulombInteraction(2.0; tol = 1.0e-6)
-const COULOMB_U = prepare_interaction(COULOMB_SPEC, 3, COULOMB_β / COULOMB_M, 0.5, COULOMB_L)
+const COULOMB_U = prepare_interaction(COULOMB_SPEC, 3, COULOMB_β / COULOMB_M, 0.5, Box(Periodic(COULOMB_L); dim = 3))
 const COULOMB_PRIMITIVE = pair_potential_reference(primitive_weights, COULOMB_U, COULOMB_β, COULOMB_M, COULOMB_L; n = 12, X = 4.0, bosons = true).energy
 
 @testset "$name, two bosons with the Coulomb interaction against the exact finite-M energy" for (a, (name, (action, weights))) in enumerate(ACTIONS)

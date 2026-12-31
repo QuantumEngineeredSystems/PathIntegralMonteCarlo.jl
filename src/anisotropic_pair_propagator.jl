@@ -572,8 +572,6 @@ function prepare_interaction(U::AnisotropicPairPropagator, dim::Int, τ::Float64
     end
     return Up
 end
-prepare_interaction(U::AnisotropicPairPropagator, dim::Int, τ::Float64, λ::Float64, L::Float64) =
-    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 # ---------------------------------------------------------------------------------------
 # Smooth radial C² quintic taper W(r) and its derivative W′(r)
@@ -2376,7 +2374,7 @@ end
 
 function prepare_interaction(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64)
     if U.cutoff == CutoffMode.TailCorrected
-        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, L)"))
+        throw(ArgumentError("CutoffMode.TailCorrected requires a periodic cell of finite volume: call prepare_interaction(U, dim, τ, λ, cell)"))
     end
     return prepare_anisotropic_propagator(U, dim, τ, λ, 0.0)
 end
@@ -2386,8 +2384,6 @@ function prepare_interaction(U::AnisotropicPairInteraction, dim::Int, τ::Float6
     check_tail_box(U.rmax, cell)
     return prepare_anisotropic_propagator(U, dim, τ, λ, volume(cell))
 end
-prepare_interaction(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64, L::Float64) =
-    prepare_interaction(U, dim, τ, λ, Box(Periodic(L); dim))
 
 function prepare_anisotropic_propagator(U::AnisotropicPairInteraction, dim::Int, τ::Float64, λ::Float64, tail_volume::Float64)
     (dim == 2 || dim == 3) || throw(ArgumentError("AnisotropicPairInteraction supports dim = 2 or 3, got $dim"))

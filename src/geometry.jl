@@ -188,9 +188,6 @@ is [`Open`](@ref).
     return b.length[1] * b.length[2] * b.length[3]
 end
 
-# Side length of a cubic periodic cell (axis 1).
-@inline box_side(b::Box) = b.length[1]
-
 # Shortest periodic axis length of `b`, or `Inf` when all axes are open.
 @inline function min_periodic_length(b::Box)
     L = b.length[1]
@@ -534,10 +531,9 @@ end
 
 """
     sum_pair_squared_distances!(buf, x, n, cell::Box)
-    sum_pair_squared_distances!(buf, x, n, L, dim)
 
 Sum of the squared minimum-image distances over the pairs p < q of the columns 1..n of the
-`dim × n` matrix `x` in `cell` (or a periodic cubic box of side `L`), in O(dim n log n) and
+`dim × n` matrix `x` in `cell`, in O(dim n log n) and
 exact up to rounding (ADR 0123). The squared minimum-image distance is a sum over axes, and
 on a periodic axis f(d) = (d - L round(d/L))² is L-periodic, so the sum is unchanged by a
 common shift of the coordinates; on an open axis the sum reduces to `n * Σ_p (x_p - μ)²` about
@@ -567,18 +563,6 @@ function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMa
             continue
         end
         invL = @inbounds cell.inverse[d] # bounds: 1 <= d <= dim <= 3
-        total = sum_pair_squared_distances_periodic!(total, y, x, n, d, L, invL)
-    end
-    return total
-end
-
-function sum_pair_squared_distances!(buf::AbstractVector{Float64}, x::AbstractMatrix{Float64}, n::Int, L::Float64, dim::Int)
-    checkbounds(buf, 1:n)
-    checkbounds(x, 1:dim, 1:n)
-    y = view(buf, 1:n)
-    invL = inv(L)
-    total = 0.0
-    for d in 1:dim
         total = sum_pair_squared_distances_periodic!(total, y, x, n, d, L, invL)
     end
     return total
@@ -929,9 +913,8 @@ end
 
 """
     torus_log_propagator(x, y, cell::Box, λ, t) -> Float64
-    torus_log_propagator(x, y, L, λ, t) -> Float64
 
-ln of the free propagator in `cell` (or on a periodic cubic torus of side `L`) from `x` to `y`
+ln of the free propagator in `cell` from `x` to `y`
 over an imaginary time `t`, up to the normalisation (4πλt)^(-d/2):
 `ln Πₐ Σₙ exp(-(Δₐ + n Lₐ)² / 4λt)` over periodic axes (with `Δₐ` the minimum-image difference
 and `n` running over periodic images) and `-Δₐ² / 4λt` on open axes. It is the weight that
@@ -951,18 +934,6 @@ paths spans more than β, so its image sums are complete.
         Δ = min_image_axis(x[d] - y[d], cell.fold[d], cell.inverse[d])
         rr += Δ^2
         isfinite(len) && (images *= 1 + image_weight(Δ, len, c))
-    end
-    return images == 1 ? -c * rr : -c * rr + log(images)
-end
-
-@inline function torus_log_propagator(x::AbstractVector{Float64}, y::AbstractVector{Float64}, L::Float64, λ::Float64, t::Float64)
-    axes(x) == axes(y) || throw(DimensionMismatch("the two vectors must share their axes"))
-    c = 1 / (4 * λ * t)
-    rr, images = 0.0, 1.0
-    @inbounds for d in eachindex(x) # bounds: axes(x) == axes(y) checked above
-        Δ = min_image(x[d] - y[d], L)
-        rr += Δ^2
-        images *= 1 + image_weight(Δ, L, c)
     end
     return images == 1 ? -c * rr : -c * rr + log(images)
 end
@@ -1232,11 +1203,10 @@ end
 
 """
     levy_bridge!(rng, bridge, cell::Box, τ, λ)
-    levy_bridge!(rng, bridge, L, τ, λ)
 
 Sample the interior columns of `bridge` (`dim × (m+1)`) as a free-particle Brownian bridge
 between its first and last columns, exactly from the product of free propagators
-ρ₀(x, x′; τ) ∝ exp(-|x - x′|²/4λτ) in `cell` (or on a periodic cubic torus of side `L`). On
+ρ₀(x, x′; τ) ∝ exp(-|x - x′|²/4λτ) in `cell`. On
 each periodic axis the last column is first moved to an image of itself, drawn per coordinate
 with the weight exp(-(Δ + nL)²/4λmτ) of the m-link free propagator to that image, so that
 bridges winding around the box are proposed with their exact probability; no random number is
@@ -1262,23 +1232,6 @@ function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, cell::B
     sample_bridge_interior!(rng, bridge, τ, λ)
     @inbounds for i in 1:npoints, d in 1:dim # bounds: see above
         bridge[d, i] = wrap_axis(bridge[d, i], cell.length[d], cell.fold[d])
-    end
-    return bridge
-end
-
-function levy_bridge!(rng::AbstractRNG, bridge::AbstractMatrix{Float64}, L::Float64, τ::Float64, λ::Float64)
-    Base.require_one_based_indexing(bridge)
-    dim, npoints = size(bridge)
-    npoints >= 2 || throw(ArgumentError("a bridge needs its two end points"))
-    c = 1 / (4 * λ * τ * (npoints - 1))
-    @inbounds for d in 1:dim # bounds: d ∈ 1:dim, i ∈ 1:npoints on a one-based dim × npoints matrix
-        Δ = min_image(bridge[d, npoints] - bridge[d, 1], L)
-        n_img = first(draw_image(rng, Δ, L, c))
-        bridge[d, npoints] = bridge[d, 1] + Δ + L * n_img
-    end
-    sample_bridge_interior!(rng, bridge, τ, λ)
-    @inbounds for i in 1:npoints, d in 1:dim # bounds: see above
-        bridge[d, i] = wrap(bridge[d, i], L)
     end
     return bridge
 end

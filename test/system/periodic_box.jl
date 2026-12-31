@@ -3,7 +3,10 @@
 # the wrapped image of each coordinate of its first column.
 using PathIntegralMonteCarlo, Random, Test
 
-wrapped(x::Vector{Float64}, L::Float64) = PathIntegralMonteCarlo.levy_bridge!(Xoshiro(1), hcat(x, zeros(length(x))), L, 0.1, 0.5)[:, 1]
+function wrapped(x::Vector{Float64}, L::Float64)
+    cell = Box(Periodic(L); dim = 1)
+    return [PathIntegralMonteCarlo.levy_bridge!(Xoshiro(1), [y 0.0], cell, 0.1, 0.5)[1, 1] for y in x]
+end
 
 # Every float within `n` units in the last place of x.
 function neighbours(x::Float64, n::Int)

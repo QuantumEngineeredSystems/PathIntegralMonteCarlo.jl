@@ -120,7 +120,7 @@ const MATRIX_INTERACTIONS = (
     (
         name = "PairPotentialInteraction (Aziz, tail)", U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 12, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected), dim = 3, L = 12.0, β = 0.5, λ = 6.0596,
         make = θ -> ScaledInteraction(PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 12, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected), θ), θ0 = 1.0, offset = 2.8, reach = 3.0, contact = Inf, mu_trap = 9.0,
-        tail_at = (x, L) -> PathIntegralMonteCarlo.interaction_tail_energy(prepare_interaction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0 * x, cutoff = CutoffMode.TailCorrected), 3, 0.5 / 6, 6.0596, L)),
+        tail_at = (x, L) -> PathIntegralMonteCarlo.interaction_tail_energy(prepare_interaction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0 * x, cutoff = CutoffMode.TailCorrected), 3, 0.5 / 6, 6.0596, Box(Periodic(L); dim = 3))),
     ),
     (name = "PairPotentialInteraction (HardCore)", U = PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.Hard), dim = 3, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(PairPotentialInteraction(HardCorePotential(0.5); rmax = 2.6, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.Hard), θ), θ0 = 1.0, offset = 0.65, reach = 2.6, contact = 0.68, core = 0.5),
     (name = "AnisotropicPairInteraction (2D)", U = AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic2D(); rmax = 2.5, ngrid = 9, cutoff = CutoffMode.ShiftedForce), dim = 2, L = 10.0, β = 1.0, λ = 0.5, make = θ -> ScaledInteraction(AnisotropicPairInteraction(CompositionMatrix.MatrixAnisotropic2D(); rmax = 2.5, ngrid = 9, cutoff = CutoffMode.ShiftedForce), θ), θ0 = 1.0, offset = 0.8, reach = 2.5, contact = Inf),
@@ -225,7 +225,7 @@ end
 # external potential `Vobj`.
 function build(spec, pot, action, ensemble, L; β = spec.β, Ufun = spec.U, Vobj = pot.V, key = (spec.name, nothing), seed = 17, N = N_CELL)
     τ = β / M_CELL
-    U = get!(() -> prepare_interaction(Ufun, spec.dim, τ, spec.λ, L), PREPARED, (key, τ, L))
+    U = get!(() -> prepare_interaction(Ufun, spec.dim, τ, spec.λ, Box(Periodic(L); dim = spec.dim)), PREPARED, (key, τ, L))
     return System(Vobj, U; N, M = M_CELL, β, cell = Box(Periodic(L); dim = spec.dim), λ = spec.λ, action, ensemble, seed)
 end
 
@@ -822,7 +822,7 @@ end
         @test lay.winding >= 1 - 1.0e-12
         link = lay.longest * lay.L
         bare = -link^2 / (4 * IMAGE_SPEC.λ * IMAGE_SPEC.β / M_CELL)
-        @test torus_log_propagator([link, 0.0], [0.0, 0.0], lay.L, IMAGE_SPEC.λ, IMAGE_SPEC.β / M_CELL) - bare > 1.0e-3 * abs(bare) + 1.0e-2
+        @test torus_log_propagator([link, 0.0], [0.0, 0.0], Box(Periodic(lay.L); dim = 2), IMAGE_SPEC.λ, IMAGE_SPEC.β / M_CELL) - bare > 1.0e-3 * abs(bare) + 1.0e-2
     end
     physical(reason) = startswith(reason, "physical")
     @info "derivative matrix" cells = length(unique(k[1:4] for k in keys(OUTCOMES))) passes = count(==("pass"), values(OUTCOMES)) refused_physical = sum(n for ((_, r), n) in refusals if physical(r); init = 0) refused_debt = sum(n for ((_, r), n) in refusals if !physical(r); init = 0) failed = count(p -> startswith(p.second, "fail"), OUTCOMES)

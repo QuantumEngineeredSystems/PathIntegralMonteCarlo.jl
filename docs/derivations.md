@@ -6130,6 +6130,135 @@ When $\nu = n - m > 0$ and the model is unbiased with Gaussian errors $\sigma_i$
 $$p_{\mathrm{val}} = Q\!\left(\frac{\nu}{2},\, \frac{\chi^2}{2}\right) = \frac{1}{\Gamma(\nu / 2)} \int_{\chi^2 / 2}^{\infty} t^{\nu / 2 - 1} e^{-t}\,dt.$$
 A fit is flagged consistent (`good_fit == true`) when $\nu > 0$ and $p_{\mathrm{val}} \ge \alpha$ (default $\alpha = 0.05$). When $\nu = 0$ (exact interpolation, including two-point Richardson extrapolation), $\chi^2 = 0$, $\chi^2_{\mathrm{red}}$ and $p_{\mathrm{val}}$ are `NaN`, and `good_fit` is `false` because no degrees of freedom remain to test the scaling assumption.
 
+
+---
+
+## 50. Orthorhombic 3D Ewald sums and rectangular/open checkerboard decomposition
+
+ADR 0175 generalises the 3D Ewald sums of §30 to arbitrary orthorhombic
+periodic cells $\mathbf{L} = (L_x, L_y, L_z)$ of volume $V = L_x L_y L_z$, and extends the
+checkerboard decomposition of §28, §38, and §41 to rectangular periodic and clamped open/mixed
+cells.
+
+### 50.1 Orthorhombic Coulomb Ewald potential and Madelung self-energy
+
+On an orthorhombic 3D torus $\Lambda = \mathbb{Z} L_x \times \mathbb{Z} L_y \times \mathbb{Z} L_z$
+with reciprocal lattice $\Lambda^* = \{ \mathbf{k} = (2\pi m_x / L_x, 2\pi m_y / L_y, 2\pi m_z / L_z) : \mathbf{m} \in \mathbb{Z}^3 \}$,
+the periodic Coulomb potential with uniform neutralising background is
+
+$$v_{\mathrm{Coulomb}}(\mathbf{r}) = g \left[ \sum_{\mathbf{n} \in \mathbb{Z}^3} \frac{\operatorname{erfc}(\alpha |\mathbf{r} + \mathbf{n}_L|)}{|\mathbf{r} + \mathbf{n}_L|} + \frac{4\pi}{V} \sum_{\mathbf{k} \in \Lambda^* \setminus \{\mathbf{0}\}} \frac{e^{-k^2 / (4\alpha^2)}}{k^2} \cos(\mathbf{k} \cdot \mathbf{r}) - \frac{\pi}{\alpha^2 V} \right],$$
+
+where $\mathbf{n}_L = (n_x L_x, n_y L_y, n_z L_z)$ and $\alpha > 0$ is the Ewald splitting
+parameter. The single-particle Madelung self-energy is the regularised $\mathbf{r} \to \mathbf{0}$
+limit of half the pair potential after subtracting the bare $g / r$ singularity:
+
+$$v_{\mathrm{self}}^{\mathrm{Coulomb}}(\mathbf{L}) = \frac{1}{2} \lim_{\mathbf{r} \to \mathbf{0}} \left( v_{\mathrm{Coulomb}}(\mathbf{r}) - \frac{g}{r} \right) = \frac{g}{2} \left[ \sum_{\mathbf{n} \in \mathbb{Z}^3 \setminus \{\mathbf{0}\}} \frac{\operatorname{erfc}(\alpha |\mathbf{n}_L|)}{|\mathbf{n}_L|} + \frac{4\pi}{V} \sum_{\mathbf{k} \in \Lambda^* \setminus \{\mathbf{0}\}} \frac{e^{-k^2 / (4\alpha^2)}}{k^2} - \frac{2\alpha}{\sqrt{\pi}} - \frac{\pi}{\alpha^2 V} \right].$$
+
+**Exact $\alpha$-invariance.** Differentiating $v_{\mathrm{self}}^{\mathrm{Coulomb}}$ with respect to
+$\alpha$ gives
+
+$$\frac{\partial v_{\mathrm{self}}^{\mathrm{Coulomb}}}{\partial \alpha} = \frac{g}{2} \left[ -\frac{2}{\sqrt{\pi}} \sum_{\mathbf{n} \ne \mathbf{0}} e^{-\alpha^2 |\mathbf{n}_L|^2} + \frac{4\pi}{V} \sum_{\mathbf{k} \ne \mathbf{0}} \frac{e^{-k^2 / (4\alpha^2)}}{2\alpha^3} - \frac{2}{\sqrt{\pi}} + \frac{2\pi}{\alpha^3 V} \right] = \frac{g}{\sqrt{\pi}} \left[ -\sum_{\mathbf{n} \in \mathbb{Z}^3} e^{-\alpha^2 |\mathbf{n}_L|^2} + \frac{\pi^{3/2}}{\alpha^3 V} \sum_{\mathbf{k} \in \Lambda^*} e^{-k^2 / (4\alpha^2)} \right] = 0$$
+
+identically for every orthorhombic cell $\mathbf{L}$ by the 3D orthorhombic Poisson summation
+formula, since the Fourier transform of $f(\mathbf{x}) = e^{-\alpha^2 |\mathbf{x}|^2}$ is
+$\hat{f}(\mathbf{k}) = (\sqrt{\pi}/\alpha)^3 e^{-k^2 / (4\alpha^2)}$. The same Poisson identity
+applied to $f(\mathbf{x}) = e^{-\alpha^2 |\mathbf{r} + \mathbf{x}|^2}$ yields
+$\partial_\alpha v_{\mathrm{Coulomb}}(\mathbf{r}) = 0$ term-by-term for every $\mathbf{r} \notin \Lambda$.
+For a cubic cell $L_x = L_y = L_z = L$, $v_{\mathrm{self}}^{\mathrm{Coulomb}} = \frac{g}{2} \xi_{\mathrm{SC}} / L$
+with $\xi_{\mathrm{SC}} = -2.8372974794806194\ldots$; on an anisotropic cell it depends nontrivially
+on the aspect ratios $L_x : L_y : L_z$ and must be evaluated from the orthorhombic sum above.
+
+### 50.2 Orthorhombic aligned dipolar Ewald potential and self-energy
+
+For aligned dipoles along unit vector $\hat{\mathbf{u}}$ with coupling $D$, the orthorhombic Ewald
+pair potential with spherical-shell (tinfoil + surface) boundary conditions is
+
+$$v_{\mathrm{Dip}}(\mathbf{r}; \hat{\mathbf{u}}) = D \left[ \sum_{\mathbf{n} \in \mathbb{Z}^3} \left( B(|\mathbf{R}|) - C(|\mathbf{R}|) (\mathbf{R} \cdot \hat{\mathbf{u}})^2 \right) + \frac{4\pi}{V} \sum_{\mathbf{k} \in \Lambda^* \setminus \{\mathbf{0}\}} \frac{(\mathbf{k} \cdot \hat{\mathbf{u}})^2}{k^2} e^{-k^2 / (4\alpha^2)} \cos(\mathbf{k} \cdot \mathbf{r}) + \frac{4\pi}{3 V} \right],$$
+
+where $\mathbf{R} = \mathbf{r} + \mathbf{n}_L$,
+$B(R) = \operatorname{erfc}(\alpha R)/R^3 + (2\alpha/\sqrt{\pi}) e^{-\alpha^2 R^2}/R^2$, and
+$C(R) = 3\operatorname{erfc}(\alpha R)/R^5 + (2\alpha/\sqrt{\pi})(2\alpha^2 + 3/R^2) e^{-\alpha^2 R^2}/R^2$.
+Subtracting the bare singularity $D(1 - 3(\hat{\mathbf{r}}\cdot\hat{\mathbf{u}})^2)/r^3$ and
+taking $\mathbf{r} \to \mathbf{0}$ yields the exact orthorhombic dipolar self-energy:
+
+$$v_{\mathrm{self}}^{\mathrm{Dip}}(\mathbf{L}; \hat{\mathbf{u}}) = \frac{D}{2} \left[ \sum_{\mathbf{n} \in \mathbb{Z}^3 \setminus \{\mathbf{0}\}} \left( B(|\mathbf{n}_L|) - C(|\mathbf{n}_L|) (\mathbf{n}_L \cdot \hat{\mathbf{u}})^2 \right) + \frac{4\pi}{V} \sum_{\mathbf{k} \in \Lambda^* \setminus \{\mathbf{0}\}} \frac{(\mathbf{k} \cdot \hat{\mathbf{u}})^2}{k^2} e^{-k^2 / (4\alpha^2)} - \frac{4\alpha^3}{3\sqrt{\pi}} + \frac{4\pi}{3 V} \right].$$
+
+**Exact $\alpha$-invariance and tracelessness.** Differentiating $B(R) - C(R)(\mathbf{R}\cdot\hat{\mathbf{u}})^2$
+with respect to $\alpha$ gives
+$-\frac{4\alpha^2}{\sqrt{\pi}} (1 - 2\alpha^2 (\mathbf{R}\cdot\hat{\mathbf{u}})^2) e^{-\alpha^2 R^2}$,
+which equals $-\frac{4\alpha^2}{\sqrt{\pi}} \partial^2_{\hat{\mathbf{u}}} (-e^{-\alpha^2 R^2} / (2\alpha^2)) = \frac{2}{\sqrt{\pi}} (-2\alpha^2 + 4\alpha^4 (\mathbf{R}\cdot\hat{\mathbf{u}})^2) e^{-\alpha^2 R^2}$.
+Applying the $\hat{\mathbf{u}}$-directional second derivative $-\partial^2_{\hat{\mathbf{u}}}$ to
+the 3D orthorhombic Poisson summation identity
+$\sum_{\mathbf{n}} e^{-\alpha^2 |\mathbf{n}_L|^2} = \frac{\pi^{3/2}}{\alpha^3 V} \sum_{\mathbf{k}} e^{-k^2 / (4\alpha^2)}$
+yields
+
+$$\frac{4\alpha^2}{\sqrt{\pi}} \sum_{\mathbf{n} \in \mathbb{Z}^3} \left(1 - 2\alpha^2 (\mathbf{n}_L \cdot \hat{\mathbf{u}})^2\right) e^{-\alpha^2 |\mathbf{n}_L|^2} = \frac{2\pi}{\alpha^3 V} \sum_{\mathbf{k} \in \Lambda^*} (\mathbf{k} \cdot \hat{\mathbf{u}})^2 e^{-k^2 / (4\alpha^2)},$$
+
+whose $\mathbf{n} = \mathbf{0}$ term is $\frac{4\alpha^2}{\sqrt{\pi}} = \frac{\partial}{\partial \alpha}\left(\frac{4\alpha^3}{3\sqrt{\pi}}\right)$
+and whose $\mathbf{k} = \mathbf{0}$ term vanishes. Therefore
+$\partial_\alpha v_{\mathrm{self}}^{\mathrm{Dip}}(\mathbf{L}; \hat{\mathbf{u}}) = 0$ identically
+on every orthorhombic cell. Moreover, summing over the three Cartesian axes
+$\hat{\mathbf{u}} \in \{\hat{\mathbf{x}}, \hat{\mathbf{y}}, \hat{\mathbf{z}}\}$ gives
+$3 B(R) - R^2 C(R) = -(4\alpha^3/\sqrt{\pi}) e^{-\alpha^2 R^2}$ and
+$\sum_a (\mathbf{k} \cdot \hat{\mathbf{e}}_a)^2 / k^2 = 1$, so by Poisson summation again,
+
+$$v_{\mathrm{self}}^{\mathrm{Dip}}(\mathbf{L}; \hat{\mathbf{x}}) + v_{\mathrm{self}}^{\mathrm{Dip}}(\mathbf{L}; \hat{\mathbf{y}}) + v_{\mathrm{self}}^{\mathrm{Dip}}(\mathbf{L}; \hat{\mathbf{z}}) = 0, \qquad v_{\mathrm{Dip}}(\mathbf{r}; \hat{\mathbf{x}}) + v_{\mathrm{Dip}}(\mathbf{r}; \hat{\mathbf{y}}) + v_{\mathrm{Dip}}(\mathbf{r}; \hat{\mathbf{z}}) = 0$$
+
+identically on every orthorhombic cell. On a cubic cell, permutational symmetry forces
+$v_{\mathrm{self}}^{\mathrm{Dip}}(\hat{\mathbf{x}}) = v_{\mathrm{self}}^{\mathrm{Dip}}(\hat{\mathbf{y}}) = v_{\mathrm{self}}^{\mathrm{Dip}}(\hat{\mathbf{z}}) = 0$,
+whereas on an anisotropic cell $v_{\mathrm{self}}^{\mathrm{Dip}}(\mathbf{L}; \hat{\mathbf{u}})$ is
+generally non-zero and shifts the grand-canonical single-particle energy by $\beta v_{\mathrm{self}}^{\mathrm{Dip}}$.
+
+### 50.3 Isotropic cell scaling and pressure
+
+Under isotropic scaling $\mathbf{L}(s) = s \mathbf{L}$, $\mathbf{r}(s) = s \mathbf{r}$, the volume
+scales as $V(s) = s^3 V$ and reciprocal vectors as $\mathbf{k}(s) = \mathbf{k} / s$. Replacing the
+arbitrary splitting parameter by $\alpha(s) = \alpha / s$ leaves every Ewald value invariant
+($\partial_\alpha v = 0$) and scales every term of $v_{\mathrm{Coulomb}}$ and
+$v_{\mathrm{self}}^{\mathrm{Coulomb}}$ by $s^{-1}$ (Euler degree $-1$) and every term of
+$v_{\mathrm{Dip}}$ and $v_{\mathrm{self}}^{\mathrm{Dip}}$ by $s^{-3}$ (Euler degree $-3$).
+Consequently, the isotropic scaling derivative $\partial_s \ln W|_{s=1}$ (and hence `Pressure`,
+§35) satisfies the exact Euler virial relation
+$s \partial_s v_{\mathrm{Coulomb}} = -v_{\mathrm{Coulomb}}$ and
+$s \partial_s v_{\mathrm{Dip}} = -3 v_{\mathrm{Dip}}$ (including self-energies and coupled
+fourth-order force terms) on every orthorhombic cell.
+
+### 50.4 Rectangular and clamped open-axis checkerboard decomposition
+
+Generalising §28, §38, and §41 to per-axis cell counts $(n_{c,1}, \dots, n_{c,D})$ (all even and
+$\ge 4$) and per-axis spans $2 h_d$ (with $h_d = L_d / 2$ on periodic axes and
+$h_d = \max(6 \sigma_{\max}, 2.5 r_{\mathrm{eff}})$ on open axes):
+
+1. **Colour independence on clamped open axes.** For an open axis with cell width
+   $w_d = 2 h_d / n_{c,d} > r_{\mathrm{eff}}$ and centered shift $\xi_d = (u_d - \tfrac{1}{2}) w_d$
+   ($u_d \in [0, 1)$), the clamped bins are
+   $C_0 = (-\infty, -h_d + w_d + \xi_d)$,
+   $C_c = [-h_d + c w_d + \xi_d, -h_d + (c+1) w_d + \xi_d)$ for $1 \le c \le n_{c,d} - 2$, and
+   $C_{n_{c,d}-1} = [-h_d + (n_{c,d}-1) w_d + \xi_d, +\infty)$.
+   Any two distinct cells $c_1 < c_2$ of the same parity colour satisfy $c_2 - c_1 \ge 2$, and
+   because open axes do not wrap across $0$ and $n_{c,d} - 1$, every $x \in C_{c_1}$ and
+   $y \in C_{c_2}$ satisfy
+   $$y - x > (c_2 - c_1 - 1) w_d \ge w_d > r_{\mathrm{eff}},$$
+   unconditionally even for outliers outside $[-h_d, h_d]$. Therefore active cells of one colour
+   never interact directly (for `Primitive`) or share a common force partner (for coupled
+   fourth-order actions where $r_{\mathrm{eff}} = 2 r_{\mathrm{cut}}$).
+2. **Global balance for open-axis edge-cell `EventChainDisplace`.** In the worldline checkerboard
+   of §41 on an open axis, an interior cell $1 \le c_\alpha \le n_{c,\alpha} - 2$ reflects at both
+   cell walls $x_{\mathrm{lo}} = -h_\alpha + c_\alpha w_\alpha + \xi_\alpha$ and
+   $x_{\mathrm{hi}} = x_{\mathrm{lo}} + w_\alpha$. The left edge cell $c_\alpha = 0$ reflects only
+   at $x_{\mathrm{hi}}$ ($s_{\mathrm{wall}} = +\infty$ for $\sigma = -1$), and the right edge cell
+   $c_\alpha = n_{c,\alpha} - 1$ reflects only at $x_{\mathrm{lo}}$ ($s_{\mathrm{wall}} = +\infty$
+   for $\sigma = +1$). Because every open axis has a confining external potential
+   (`is_confining(V, d) == true`), the stationary density vanishes exponentially as
+   $|x_\alpha| \to \infty$, so boundary flux at $\pm \infty$ is zero and global balance holds
+   identically in every cell.
+
+**Validated by** `test/system/box_checkerboard_and_ewald.jl` (orthorhombic Coulomb and Dipolar
+$\alpha$-invariance, tracelessness, gradient/Hessian finite differences, `log_weight` derivative
+oracles across `Primitive`/`TakahashiImada`/`Chin`/`InteractionSum`, grand-canonical single-particle
+self-energy, `EventChainDisplace`, and `CheckerboardEx` `HostLoop` vs `KernelAbstractions.CPU()`
+parity and finite-$M$ stationarity on rectangular periodic, open, and mixed cells).
+
 ## 53. Covariance-aware analytic continuation (`MaxEnt`, `analytic_continue`)
 
 ### 53.1 Bosonic kernels and detailed balance
