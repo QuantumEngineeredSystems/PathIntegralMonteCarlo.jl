@@ -125,6 +125,7 @@ const SYSTEMS = Tuple((I.name, V) for I in INTERACTIONS for V in potentials_of(I
 # particles, a worm gap of at most M/2).
 const MOVES = (
     (name = "Displace", make = () -> Displace(0.5)),
+    (name = "ForceBiasedDisplace", make = () -> ForceBiasedDisplace(0.5)),
     (name = "MultiTryDisplace", make = () -> MultiTryDisplace(0.5; trials = 3)),
     (name = "EventChainDisplace", make = () -> EventChainDisplace(0.5)),
     (name = "Reshape", make = () -> Reshape(3)),
@@ -222,7 +223,7 @@ function system_arguments(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true,
     # a trap takes a box of 14 cloud sizes at least, so that the virial and area estimators apply
     L = pot.L > 0 ? pot.L : is_confining(V0) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
     βf = Float64(β)
-    U = get!(() -> prepare_interaction(I.make(), dim, βf / M_CELL, I.λ, L), PREPARED, (I.name, dim, L, I.λ, βf))
+    U = get!(() -> prepare_interaction(I.make(), dim, βf / M_CELL, I.λ, Box(Periodic(L); dim)), PREPARED, (I.name, dim, L, I.λ, βf))
     return V0, U, (; N, M = M_CELL, β = βf, cell = Box(Periodic(L); dim), λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
 end
 
@@ -265,6 +266,10 @@ const DECLARED_MOVES = (
     (
         cell = ("EwaldDipolarInteraction", "*", ("TakahashiImada", "Chin"), "*", "*"), message = "jumps at the hard core",
         why = debt(324, "item 1: the fourth-order force terms of an anisotropic interaction with a core"),
+    ),
+    (
+        cell = ("EwaldDipolarInteraction", "*", "Primitive", "*", "ForceBiasedDisplace"), message = "needs an interaction with pair gradients",
+        why = physical("with rcore > 0 the weight jumps at the core, so EwaldDipolar has no vector gradient"),
     ),
     (
         cell = ("EwaldDipolarInteraction (rcore 0)", "*", ("Primitive", "Chin"), "*", "*"), message = "does not bound the attractive channel",

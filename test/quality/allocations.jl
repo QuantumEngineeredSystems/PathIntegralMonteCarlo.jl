@@ -15,9 +15,9 @@ include(joinpath(@__DIR__, "..", "helpers", "shard.jl"))
 
 SHARD == 1 && @testset "bridge sampler" begin
     rng, bridge = Xoshiro(1), zeros(2, 11)
-    @test (@test_noalloc levy_bridge!(rng, bridge, 8.0, 0.1, 0.5); true)
+    @test (@test_noalloc levy_bridge!(rng, bridge, Box(Periodic(8.0); dim = 2), 0.1, 0.5); true)
     # a box that the segment crosses, where the other images are summed
-    @test (@test_noalloc torus_log_propagator(view(bridge, :, 1), view(bridge, :, 11), 1.0, 0.5, 1.0); true)
+    @test (@test_noalloc torus_log_propagator(view(bridge, :, 1), view(bridge, :, 11), Box(Periodic(1.0); dim = 2), 0.5, 1.0); true)
 end
 
 SHARD == 1 && @testset "action terms" begin
@@ -30,7 +30,7 @@ SHARD == 1 && @testset "action terms" begin
         @test (@test_noalloc hessian!(H, V, x); true)
     end
     for (specified, dim) in INTERACTIONS
-        U = prepare_interaction(specified, dim, 0.1, 0.5, 8.0)
+        U = prepare_interaction(specified, dim, 0.1, 0.5, Box(Periodic(8.0); dim))
         if PathIntegralMonteCarlo.is_anisotropic(U)
             @test (@test_noalloc PathIntegralMonteCarlo.bead_term_vec(U, 0.5, -0.4, 0.6); true)
             PathIntegralMonteCarlo.has_vector_gradient(U) && @test (@test_noalloc PathIntegralMonteCarlo.pair_value_and_gradient_vec(U, 0.5, -0.4, 0.6); true)

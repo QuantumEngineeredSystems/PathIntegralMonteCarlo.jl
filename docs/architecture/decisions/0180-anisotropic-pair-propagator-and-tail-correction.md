@@ -139,7 +139,7 @@ Both `PairPotentialInteraction` and `AnisotropicPairInteraction` accept a keywor
   the single two-body spectral eigendecomposition.
 - The `public` query interface `propagator_taus(U)`, `tau_level(U, τ)`,
   `pair_action_at_tau(U, ...)`, and `pair_action_derivative_at_tau(U, ...)` serves any
-  tabulated level directly with zero allocations. Calling `prepare_interaction(U, dim, τ_k, λ, L)`
+  tabulated level directly with zero allocations. Calling `prepare_interaction(U, dim, τ_k, λ, cell)`
   at another tabulated level switches the active level without re-squaring or
   re-diagonalisation: `AnisotropicPairPropagator` shares all B-spline arrays by updating its
   scalar `default_level` index, while `PairPotentialPropagator` slices the active 3D table

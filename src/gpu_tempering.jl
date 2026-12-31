@@ -53,7 +53,7 @@ swap streams (optional, drawn from the operating system by default). `build` is 
 rung; additional ladders share the immutable setup products of rung `k` with distinct seeds and
 mutable buffers.
 
-`moves` is a single tuple of batchable moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
+`moves` is a single tuple of batchable moves ([`Displace`](@ref), [`ForceBiasedDisplace`](@ref), [`MultiTryDisplace`](@ref),
 [`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`Wind`](@ref),
 [`DelayedAcceptance`](@ref), [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref)),
 duplicated once per chain so each chain tunes its own move sizes and sector weight independently.
@@ -83,7 +83,7 @@ end
 function check_tempering_moves(moves::Tuple)
     cumulative_weights(moves)
     all(is_batchable_move, moves) ||
-        throw(ArgumentError("a tempering batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a tempering batch applies Displace, ForceBiasedDisplace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -608,6 +608,7 @@ end
 # `tempering_loop!` / `tempering_checkerboard_loop!`.
 
 same_static_move(a::Displace, b::Displace) = a.weight == b.weight
+same_static_move(a::ForceBiasedDisplace, b::ForceBiasedDisplace) = a.bias == b.bias && a.weight == b.weight
 same_static_move(a::MultiTryDisplace, b::MultiTryDisplace) = a.trials == b.trials && a.weight == b.weight
 same_static_move(a::EventChainDisplace, b::EventChainDisplace) = a.chain_length == b.chain_length && a.weight == b.weight
 same_static_move(a::Reshape, b::Reshape) =

@@ -109,7 +109,7 @@ const BOX = 16.0     # of the trap systems
 # The systems of a cell, as `System` builds them. The interaction is prepared once per time step.
 const PREPARED = Dict{Tuple{String, Int, Float64, Float64}, Any}()
 function prepared(spec, dim, τ, λ, L)
-    return get!(() -> prepare_interaction(spec.U, dim, τ, λ, L), PREPARED, (spec.name, dim, τ, L))
+    return get!(() -> prepare_interaction(spec.U, dim, τ, λ, Box(Periodic(L); dim)), PREPARED, (spec.name, dim, τ, L))
 end
 
 function build(spec, topology, action, ensemble; seed, μ = 0.0)

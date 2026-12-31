@@ -147,7 +147,7 @@ end
     n = 200
     for (L, centre, spread) in ((1.0, 0.25, 1.0e-3), (1.0e6, 1.0e3, 1.0), (1.0, 0.5, 1.0e-3), (1.0, -3.2, 0.3))
         x = centre .+ spread .* randn(rng, 2, n)
-        got = PathIntegralMonteCarlo.sum_pair_squared_distances!(zeros(n), x, n, L, 2)
+        got = PathIntegralMonteCarlo.sum_pair_squared_distances!(zeros(n), x, n, Box(Periodic(L); dim = 2))
         @test got ≈ reference(x, L) rtol = 1.0e-12
     end
 end

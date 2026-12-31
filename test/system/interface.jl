@@ -16,7 +16,7 @@ potentials = [
 # Interactions as specified (`INTERACTIONS` of the shared workloads), and as a system with
 # τ = 0.1, λ = 0.5 evaluates them in each of their dimensions.
 specified = first.(INTERACTIONS)
-interactions = [(prepare_interaction(U, dim, 0.1, 0.5, 8.0), dim) for (U, dim) in INTERACTIONS]
+interactions = [(prepare_interaction(U, dim, 0.1, 0.5, Box(Periodic(8.0); dim)), dim) for (U, dim) in INTERACTIONS]
 
 # Every non-abstract public type below T, parametric ones included, by type name.
 function package_types(T)

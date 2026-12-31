@@ -77,11 +77,11 @@ Derivatives(s::System, set::Setting, V, U, key, prepared; tail_at = nothing) =
 # the interaction prepared at τ and L once, so that the tables of one τ are shared by every cell
 function weight(D::Derivatives; τ = timestep(D.s), scale = 1.0, scale_cell = false, about = Centre.Origin, μ = D.set.grand ? chemical_potential(D.s) : 0.0, sector_weight = NaN, largest_gap = nothing)
     L0 = Float64(D.set.L)
-    U0 = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L0), D.prepared, (D.key, Float64(τ), L0))
+    U0 = get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, Box(Periodic(L0); dim = D.set.dim)), D.prepared, (D.key, Float64(τ), L0))
     L = scale_cell ? scale * L0 : L0
     has_tail = interaction_tail_energy(U0) != 0.0 || interaction_tail_virial(U0) != 0.0
     U = if scale_cell && (needs_box(D.U) || has_tail)
-        get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, L), D.prepared, (D.key, Float64(τ), Float64(L)))
+        get!(() -> prepare_interaction(D.U, D.set.dim, Float64(τ), D.set.λ, Box(Periodic(L); dim = D.set.dim)), D.prepared, (D.key, Float64(τ), Float64(L)))
     else
         U0
     end
@@ -94,7 +94,7 @@ end
 # second difference of log_weight (which hits partial-wave cancellation in Aziz tables).
 function energy_at(D::Derivatives, τ::Float64)
     L0 = Float64(D.set.L)
-    U = get!(() -> prepare_interaction(D.U, D.set.dim, τ, D.set.λ, L0), D.prepared, (D.key, τ, L0))
+    U = get!(() -> prepare_interaction(D.U, D.set.dim, τ, D.set.λ, Box(Periodic(L0); dim = D.set.dim)), D.prepared, (D.key, τ, L0))
     M = nslices(D.s)
     s_t = System(D.V, U; N = nparticles(D.s), M, β = M * τ, cell = Box(Periodic(D.set.L); dim = D.set.dim), λ = D.set.λ, action = D.set.action, seed = 1)
     copy_configuration!(s_t, D.s)
@@ -201,7 +201,7 @@ function centroid_reference(D, s)
     end
     # the normalisation (4πλτ)^(-d/2) of every link, which `torus_log_propagator` leaves out
     kinetic_log(t, τ′) = -n * M * (d / 2) * log(4π * λ * τ′) + sum(
-        torus_log_propagator(view(positions(t), :, j, p), view(positions(t), :, j < M ? j + 1 : 1, j < M ? p : permutation(t)[p]), L, λ, τ′)
+        torus_log_propagator(view(positions(t), :, j, p), view(positions(t), :, j < M ? j + 1 : 1, j < M ? p : permutation(t)[p]), Box(Periodic(L); dim = d), λ, τ′)
             for p in 1:nparticles(t), j in 1:M
     )
     interaction(t, τ′) = weight(Derivatives(t, D.set, D.V, D.U, D.key, D.prepared); τ = τ′, μ = 0.0) - kinetic_log(t, τ′)

@@ -526,6 +526,15 @@ if in_shard(13)
 end
 if in_shard(14)
     let
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 14, initial_extent = 2.0)
+        moves = (ForceBiasedDisplace(0.8), Reshape(4), Permute(4))
+        exercise(s, moves, (ThermodynamicEnergy(s),); steps = 200)
+        ex = KernelEx(HostLoop())
+        r = Replicas(s, moves; count = 2, executor = ex)
+        thermalise!(r; steps = 50, executor = ex)
+        measure!(r, (ThermodynamicEnergy(s),); steps = 50, every = 5, executor = ex)
+    end
+    let
         s = System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 15)
         moves = (EventChainDisplace(1.0), Reshape(4), Permute(4))
         exercise(s, moves, (ThermodynamicEnergy(s), StructureFactor(s; nmax = 2)); steps = 200)
@@ -574,7 +583,7 @@ let
     )
     for (k, (V, U_spec, dim, L, seed, ext)) in enumerate(ec_cases)
         in_shard(k) || continue
-        U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, L)
+        U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, Box(Periodic(L); dim))
         sc = ext > 0 ?
             System(V, U_prep; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L); dim), seed, initial_extent = ext) :
             System(V, U_prep; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L); dim), seed)
@@ -593,7 +602,7 @@ let
     )
     for (k, (V, U_spec, dim, L, action, seed, ext)) in enumerate(ec_fourth_cases)
         in_shard(k) || continue
-        U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, L)
+        U_prep = prepare_interaction(U_spec, dim, 0.25, 0.5, Box(Periodic(L); dim))
         sc = ext > 0 ?
             System(V, U_prep; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L); dim), action, seed, initial_extent = ext) :
             System(V, U_prep; N = 2, M = 4, β = 1.0, cell = Box(Periodic(L); dim), action, seed)
@@ -736,7 +745,7 @@ specified_cases = []
 prepared_cases = []
 for (specified, dim) in INTERACTIONS
     any(c -> typeof(c[1]) === typeof(specified), specified_cases) && continue
-    U = prepare_interaction(specified, dim, COVER_STEP, COVER_λ, 8.0)
+    U = prepare_interaction(specified, dim, COVER_STEP, COVER_λ, Box(Periodic(8.0); dim))
     push!(specified_cases, (specified, dim, U))
     any(c -> typeof(c[3]) === typeof(U), prepared_cases) || push!(prepared_cases, (specified, dim, U))
 end
@@ -785,7 +794,7 @@ if in_shard(15)
     System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1))
     System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = Canonical())
     System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1; capacity = 3))
-    Displace(1.0; weight = 2), Displace(1.0; weight = 2.0), MultiTryDisplace(1.0; trials = 4, weight = 2), EventChainDisplace(1.0; weight = 2), Reshape(4; weight = 2), Reshape(4; target = (0.3, 0.5), scale = 1.25), Permute(4; weight = 2), Permute(4; weight = 2.0), Wind(), Wind(; weight = 2), Wind(; weight = 2.0)
+    Displace(1.0; weight = 2), Displace(1.0; weight = 2.0), ForceBiasedDisplace(1.0), ForceBiasedDisplace(1.0; bias = 0.5, weight = 2), MultiTryDisplace(1.0; trials = 4, weight = 2), EventChainDisplace(1.0; weight = 2), Reshape(4; weight = 2), Reshape(4; target = (0.3, 0.5), scale = 1.25), Permute(4; weight = 2), Permute(4; weight = 2.0), Wind(), Wind(; weight = 2), Wind(; weight = 2.0)
     ShortRangeScreen(), ShortRangeScreen(2.0), CoarseSliceScreen(2), CoarseInteractionScreen(HarmonicInteraction(0.5); stride = 2)
     DelayedAcceptance(Displace(1.0), ShortRangeScreen()), DelayedAcceptance(Reshape(4), CoarseSliceScreen(2); weight = 2), DelayedAcceptance(Permute(4), CoarseInteractionScreen(HarmonicInteraction(0.5); stride = 2))
     let
@@ -842,7 +851,7 @@ end
 for (k, (specified, dim, U)) in enumerate(specified_cases)
     in_shard(k) || continue
     interaction_range(specified), is_exact_propagator(specified), has_virial(specified)
-    prepare_interaction(U, dim, COVER_STEP, COVER_λ, 8.0)
+    prepare_interaction(U, dim, COVER_STEP, COVER_λ, Box(Periodic(8.0); dim))
     if PathIntegralMonteCarlo.is_anisotropic(U)
         PathIntegralMonteCarlo.bead_term_vec(U, 0.5, -0.4, 0.6)
         PathIntegralMonteCarlo.has_vector_gradient(U) && PathIntegralMonteCarlo.pair_value_and_gradient_vec(U, 0.5, -0.4, 0.6)
@@ -923,7 +932,7 @@ if in_shard(16)
         AnisotropicPairPropagator(u_2d, du_2d; dim = 2, rmax = 2.0, τ = 0.25, λ = 0.5)
         U_mt_a = AnisotropicPairPropagator(zeros(6, 6, 2), zeros(6, 6, 2); dim = 2, rmax = 2.0, taus = [0.25, 0.5], λ = 0.5)
         AnisotropicPairPropagator(zeros(6, 4), zeros(6, 4); dim = 3, rmax = 2.0, τ = 0.25, λ = 0.5)
-        prepare_interaction(U_mt_a, 2, 0.5, 0.5, 8.0)
+        prepare_interaction(U_mt_a, 2, 0.5, 0.5, Box(Periodic(8.0); dim = 2))
         pair_action(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.25, 0.5)
         pair_action_derivative(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.25, 0.5)
         pair_action_virial(U_mt_a, (0.5, -0.4, 0.0), (0.4, -0.3, 0.0), 0.25, 0.5)
@@ -934,15 +943,15 @@ if in_shard(16)
         # Multi-τ PairPotentialInteraction (dyadic squaring chain, TailCorrected, switch_tau_level)
         U_mt_iso = prepare_interaction(
             PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected, tau_factors = (1.0, 2.0)),
-            3, 0.25, 0.5, 8.0,
+            3, 0.25, 0.5, Box(Periodic(8.0); dim = 3),
         )
-        prepare_interaction(U_mt_iso, 3, 0.5, 0.5, 8.0)
+        prepare_interaction(U_mt_iso, 3, 0.5, 0.5, Box(Periodic(8.0); dim = 3))
         PathIntegralMonteCarlo.pair_action_at_tau(U_mt_iso, 1.5^2, 1.6^2, 0.02, 0.5, 0.5)
         PathIntegralMonteCarlo.pair_action_derivative_at_tau(U_mt_iso, 1.5^2, 1.6^2, 0.02, 0.5, 0.5)
 
         # Hard-core & tail-corrected AnisotropicPairInteraction (2D harmonic infill + 3D continuum path)
-        prepare_interaction(AnisotropicPairInteraction(TrimAnisoHardCore(); rmax = 1.8, ngrid = 8, cutoff = CutoffMode.TailCorrected), 2, 0.25, 0.5, 8.0)
-        prepare_interaction(AnisotropicPairInteraction(TrimAnisoHardCore(); rmax = 1.8, ngrid = 8, nangle = 4, cutoff = CutoffMode.TailCorrected), 3, 0.25, 0.5, 8.0)
+        prepare_interaction(AnisotropicPairInteraction(TrimAnisoHardCore(); rmax = 1.8, ngrid = 8, cutoff = CutoffMode.TailCorrected), 2, 0.25, 0.5, Box(Periodic(8.0); dim = 2))
+        prepare_interaction(AnisotropicPairInteraction(TrimAnisoHardCore(); rmax = 1.8, ngrid = 8, nangle = 4, cutoff = CutoffMode.TailCorrected), 3, 0.25, 0.5, Box(Periodic(8.0); dim = 3))
 
         # TemperingBatch with multi-τ AnisotropicPairPropagator (reconstruct_anisotropic_pair_propagator)
         s_tb = System(NoPotential(), U_mt_a; N = 2, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 9)
@@ -1013,8 +1022,8 @@ if in_shard(16)
             end
         end
         bridge = zeros(2, 9)
-        levy_bridge!(Xoshiro(1), bridge, 8.0, 0.1, 0.5)
-        torus_log_propagator(view(bridge, :, 1), view(bridge, :, 9), 8.0, 0.5, 0.8)
+        levy_bridge!(Xoshiro(1), bridge, Box(Periodic(8.0); dim = 2), 0.1, 0.5)
+        torus_log_propagator(view(bridge, :, 1), view(bridge, :, 9), Box(Periodic(8.0); dim = 2), 0.5, 0.8)
     end
 
     let
@@ -1236,4 +1245,35 @@ let
         WindingNumber(s_mixed; axis = 1),
     )
     exercise(s_mixed, m_mixed, obs_mixed; steps = 300)
+end
+
+# Rectangular and open/mixed CheckerboardEx and orthorhombic 3D Ewald sums
+let
+    rs_cb = collect(range(0.0, 1.4; length = 16))
+    U_cut = PrimitivePairInteraction(TabulatedPairPotential(rs_cb, [1.5 * exp(-r^2 / 0.5) for r in rs_cb]); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
+    ex_cb = CheckerboardEx(HostLoop(); worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
+    for cell_cb in (Box(Periodic(8.0), Periodic(12.0)), Box(Open(); dim = 2), Box(Periodic(10.0), Open()))
+        V_cb = is_all_periodic(cell_cb) ? NoPotential() : HarmonicTrap(1.0)
+        s_cb = System(V_cb, U_cut; N = 4, M = 6, β = 1.0, cell = cell_cb, seed = 14)
+        r_cb = Replicas(s_cb, (Displace(0.5), Reshape(3), Permute(3)); count = 2, executor = ex_cb)
+        thermalise!(r_cb; steps = 20, executor = ex_cb)
+        o_cb = (ThermodynamicEnergy(s_cb), CentroidVirialEnergy(s_cb))
+        measure!(r_cb, o_cb; steps = 20, every = 5, executor = ex_cb)
+        estimate(o_cb[1]), estimate(o_cb[2])
+    end
+
+    rect3 = Box(Periodic(4.0), Periodic(6.0), Periodic(9.0))
+    for (spec, action) in (
+            (EwaldCoulombInteraction(1.0; tol = 1.0e-6), Primitive()),
+            (EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 3.0), tol = 1.0e-6), TakahashiImada()),
+        )
+        U_ew = prepare_interaction(spec, 3, 0.25, 0.5, rect3)
+        PathIntegralMonteCarlo.interaction_self_energy(U_ew)
+        PathIntegralMonteCarlo.bead_term_vec(U_ew, 0.5, -0.7, 1.1)
+        PathIntegralMonteCarlo.pair_value_and_gradient_vec(U_ew, 0.5, -0.7, 1.1)
+        s_ew = System(NoPotential(), U_ew; N = 3, M = 4, β = 1.0, cell = rect3, action, seed = 15)
+        m_ew = (canonical_moves(s_ew)..., EventChainDisplace(0.5))
+        obs_ew = (ThermodynamicEnergy(s_ew), Pressure(s_ew))
+        exercise(s_ew, m_ew, obs_ew; steps = 200)
+    end
 end

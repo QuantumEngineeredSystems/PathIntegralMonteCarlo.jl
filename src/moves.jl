@@ -3,11 +3,11 @@
 
 A Metropolis–Hastings update of a [`System`](@ref). Moves are passed to [`thermalise!`](@ref)
 and [`measure!`](@ref) as a tuple, so selection is statically dispatched; a move is chosen
-with probability proportional to its `weight`. Each move counts its attempts and acceptances. `Displace` and `Reshape` tune their size ([`move_size`](@ref))
+with probability proportional to its `weight`. Each move counts its attempts and acceptances. `Displace`, `ForceBiasedDisplace`, `MultiTryDisplace` and `Reshape` tune their size ([`move_size`](@ref))
 towards a target acceptance window, and `OpenClose` its sector weight towards half of the
 time in the G sector, during thermalisation; during measurement they are frozen.
 
-The set of moves is closed: `Displace`, `MultiTryDisplace`, `EventChainDisplace`, `Reshape`,
+The set of moves is closed: `Displace`, `ForceBiasedDisplace`, `MultiTryDisplace`, `EventChainDisplace`, `Reshape`,
 `EndReshape`, `Permute`, `Wind`, `DelayedAcceptance` and the worm moves `OpenClose`, `AdvanceRecede` and
 `Swap` share the system's scratch buffers and their detailed balance is tested against exact
 results, so `AbstractMove` is
@@ -22,10 +22,12 @@ abstract type AbstractMove end
 """
     move_size(m::AbstractMove)
 
-Current size of move `m`: the maximal displacement of [`Displace`](@ref), the maximal
-window of [`Reshape`](@ref) and [`EndReshape`](@ref), the window of [`Permute`](@ref) and [`Swap`](@ref), the
-winding quantum `1` of [`Wind`](@ref), the largest gap of [`OpenClose`](@ref) and the
-largest step of [`AdvanceRecede`](@ref), in links.
+Current size of move `m`: the maximal displacement of [`Displace`](@ref) and
+[`MultiTryDisplace`](@ref), the Gaussian step width of [`ForceBiasedDisplace`](@ref), the
+chain length of [`EventChainDisplace`](@ref), the maximal window of [`Reshape`](@ref) and
+[`EndReshape`](@ref), the window of [`Permute`](@ref) and [`Swap`](@ref), the winding quantum `1` of
+[`Wind`](@ref), the largest gap of [`OpenClose`](@ref) and the largest step of
+[`AdvanceRecede`](@ref), in links.
 A window is used clamped to at most M - 1 links of the system it is applied to, and a step of
 `AdvanceRecede` to one link less than the largest gap of the open worm.
 """
@@ -47,7 +49,7 @@ Whether `move` acts on configurations of `sector`. A move that does not is skipp
 driver there, which is the identity kernel: [`Permute`](@ref), [`Wind`](@ref),
 [`EndReshape`](@ref) and [`EventChainDisplace`](@ref) act on closed configurations
 (`Sector.Z`) only, [`AdvanceRecede`](@ref) and [`Swap`](@ref) on an open worm (`Sector.G`)
-only, [`Displace`](@ref), [`MultiTryDisplace`](@ref), [`Reshape`](@ref) and
+only, [`Displace`](@ref), [`ForceBiasedDisplace`](@ref), [`MultiTryDisplace`](@ref), [`Reshape`](@ref) and
 [`OpenClose`](@ref) in both sectors, and [`DelayedAcceptance`](@ref) delegates to its wrapped
 move. It is a query on the closed set of moves
 ([`AbstractMove`](@ref PathIntegralMonteCarlo.AbstractMove)), not an extension point.
@@ -121,19 +123,19 @@ function window_rate!(c::MoveStats)
 end
 
 """
-    tuned_step(step, rate, step_min, step_max) -> Float64
+    tuned_step(step, rate, step_min, step_max; low = 0.2, high = 0.3) -> Float64
 
 The step of a displacement after a tuning window of acceptance `rate`: shrunk by 10 % below
-20 % acceptance, grown by 10 % above 30 %, and kept within [`step_min`, `step_max`]. The single
-rule by which `Displace`, `MultiTryDisplace` and the cells of a checkerboard tune their step,
-during thermalisation only. The mobility of a worldline, its mean-square displacement per
+`low`, grown by 10 % above `high`, and kept within [`step_min`, `step_max`]. The single
+rule by which `Displace`, `ForceBiasedDisplace`, `MultiTryDisplace` and the cells of a checkerboard tune
+their step, during thermalisation only. The mobility of a worldline, its mean-square displacement per
 step, is flat from 15 % to 30 % acceptance and falls beyond, and where the acceptance hardly
 depends on the step it is largest at the largest step, which a window below that acceptance
 reaches (ADR 0129).
 """
-@inline function tuned_step(step::Float64, rate::Float64, step_min::Float64, step_max::Float64)
-    rate < 0.2 && (step *= 0.9)
-    rate > 0.3 && (step *= 1.1)
+@inline function tuned_step(step::Float64, rate::Float64, step_min::Float64, step_max::Float64; low::Float64 = 0.2, high::Float64 = 0.3)
+    rate < low && (step *= 0.9)
+    rate > high && (step *= 1.1)
     return clamp(step, step_min, step_max)
 end
 
@@ -1272,6 +1274,13 @@ end
     for d in 1:s.dim
         w.shift[d] = step * (2 * uniform(rng) - 1)
     end
+    return (ncycle, shift_cycle!(s, ncycle))
+end
+
+# Shift the collected cycle `w.cycle[1:ncycle]` rigidly by `w.shift` into `w.moved_cycle` and
+# `w.pot_cycle`, and return the change of the bead potentials in the log-weight.
+@inline function shift_cycle!(s::System, ncycle::Int)
+    w = s.work
     Δ_ext = 0.0
     # bounds: collect_cycle! wrote ncycle ≤ N particles of 1:N to w.cycle; j ∈ 1:M, d ∈ 1:dim
     # under the System shape invariant
@@ -1287,36 +1296,45 @@ end
         # an absent bead keeps its stale potential up to date but has no weight
         bead_present(s, pc, j) && (Δ_ext -= s.τ * (v - s.pot[j, pc]))
     end
-    return (ncycle, Δ_ext)
+    return Δ_ext
+end
+
+# The log-weight change of the cycle staged by `shift_cycle!`, which returned `Δ_ext`: adds the trial
+# wavefunction, the coupled forces and the pair actions. `δ` bounds the torus displacement of a bead
+# and `step` its shift per coordinate.
+@inline function shifted_cycle_log_ratio!(s::System, ncycle::Int, δ::Float64, step::Float64, Δ_ext::Float64)
+    logratio = Δ_ext
+    if is_open_time(s)
+        Δt = displace_log_trial_diff(s, s.work.cycle[1])
+        Δt == -Inf && return -Inf
+        logratio += Δt
+    end
+    logratio += force_change_shifted(s, ncycle)
+    interacting(s.interaction) || return logratio
+    return displace_full_pairs!(s, ncycle, δ, step, logratio)
 end
 
 @inline function propose!(move::Displace, s::System, ::Solo)
     nparticles(s) >= 1 || return refused(s, CycleData(0))   # an empty grand-canonical system has nothing to move
     step = move.step[]
-    ncycle, logratio = propose_displace_shift!(s, step)
-    if is_open_time(s)
-        Δt = displace_log_trial_diff(s, s.work.cycle[1])
-        Δt == -Inf && return Plan(s, CycleData(ncycle), -Inf)
-        logratio += Δt
-    end
-    logratio += force_change_shifted(s, ncycle)
-    if interacting(s.interaction)
-        logratio = displace_full_pairs!(s, ncycle, sqrt(sum_abs2(s.work.shift)), step, logratio)
-    end
+    ncycle, Δ_ext = propose_displace_shift!(s, step)
+    logratio = shifted_cycle_log_ratio!(s, ncycle, sqrt(sum_abs2(s.work.shift)), step, Δ_ext)
     return Plan(s, CycleData(ncycle), logratio)
 end
 
-function commit!(::Displace, s::System, plan::Plan{CycleData})
+function commit_cycle_shift!(s::System, ncycle::Int)
     w = s.work
     # bounds: the cycle was collected by propose! (ncycle ≤ N particles of 1:N in w.cycle), and
     # commit_worldline_pairs! reads the partner columns that it filled
-    @inbounds for c in 1:plan.data.ncycle
+    @inbounds for c in 1:ncycle
         p = w.cycle[c]
         move_worldline!(s, p, view(w.moved_cycle, :, :, c), view(w.pot_cycle, :, c))
         commit_worldline_pairs!(s, p, c)
     end
     return nothing
 end
+
+commit!(::Displace, s::System, plan::Plan{CycleData}) = commit_cycle_shift!(s, plan.data.ncycle)
 
 release!(::Displace, s::System, plan::Plan{CycleData}) = clear_cycle!(s.work, plan.data.ncycle)
 
@@ -1338,6 +1356,272 @@ function tune_with_stats!(move::Displace, stats::MoveStats, s::System)
 end
 
 tune!(move::Displace, s::System) = tune_with_stats!(move, move.stats, s)
+
+# ---------------------------------------------------------------------------------------------
+# Force-biased worldline displacement (docs/derivations.md §49, ADR 0174).
+
+# Cap on the drift norm in units of σ √dim: typical equilibrium drifts (~0.5 σ √dim) stay below it,
+# and the diverging force at a repulsive core cannot carry the proposal so far that the reverse
+# move is never drawn.
+const FORCE_BIAS_DRIFT_CAP = 2.5
+
+"""
+    ForceBiasedDisplace(step; bias = 1.0, weight = 1.0)
+
+Force-biased rigid displacement of one permutation cycle: Smart Monte Carlo, or the
+Metropolis-adjusted Langevin algorithm (Rossky, Doll and Friedman 1978; Roberts and Tweedie
+1996). A particle is chosen uniformly and its whole cycle `C` shifts by
+
+    δ = b(R) + σ ξ,    ξ ~ N(0, I_d),
+
+with `σ = step` the standard deviation of the proposal and `b(R)` the drift along the force
+`F(R)` on the cycle, the gradient of the log-weight with respect to a rigid shift of `C`:
+
+    b₀ = (1/2) bias σ² F(R),    b = b₀ min(1, b_max / |b₀|),    b_max = min(2.5 σ √d, h),
+
+where `h` is half the shortest period of the cell and `Inf` in a cell without a periodic axis.
+
+On the torus the map `(R, δ) ↦ (wrap(R + δ), -δ)` is a measure-preserving involution for every
+`δ`, so the shift is neither truncated nor summed over its images, and the log acceptance ratio is
+
+    Δ ln π + Σ_a (b_a + b′_a)(b_a - b′_a - 2 δ_a) / (2 σ²),    b′ = b(R′),
+
+with `Δ ln π` the change of the full log-weight (docs/derivations.md §49). Any function of the
+configuration may take the place of `F`, if the reverse move uses the same one. The drift takes
+the external potential and the pair actions, and leaves out the squared forces of
+[`TakahashiImada`](@ref) and [`Chin`](@ref) and the trial wavefunction of [`OpenTime`](@ref),
+which enter through `Δ ln π` alone.
+
+The potential needs [`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient), and every term of
+the interaction a gradient of its pair potential or pair action
+([`has_gradient`](@ref PathIntegralMonteCarlo.has_gradient),
+[`has_vector_gradient`](@ref PathIntegralMonteCarlo.has_vector_gradient) or
+[`has_pair_action_gradients`](@ref PathIntegralMonteCarlo.has_pair_action_gradients)); otherwise
+[`thermalise!`](@ref) and [`measure!`](@ref) throw an `ArgumentError`. The move acts in both
+sectors, both ensembles and both time boundaries. During [`thermalise!`](@ref) `step` is tuned
+towards 50–65 % acceptance (Roberts and Rosenthal 1998), or 20–30 % when `bias == 0`, within the
+bounds of [`Displace`](@ref); during [`measure!`](@ref) it is frozen.
+"""
+struct ForceBiasedDisplace{F, S <: MoveStats} <: AbstractMove
+    step::F         # a cell holding the current standard deviation σ of the proposal
+    bias::Float64   # strength of the drift, 1 for the Langevin proposal
+    weight::Float64
+    stats::S
+end
+
+function ForceBiasedDisplace(step::Real; bias::Real = 1.0, weight::Real = 1.0)
+    0 < step < Inf || throw(ArgumentError("step must be positive and finite, got $step"))
+    0 <= bias < Inf || throw(ArgumentError("bias must be non-negative and finite, got $bias"))
+    return ForceBiasedDisplace(Ref(Float64(step)), Float64(bias), selection_weight(weight), MoveStats())
+end
+
+move_size(m::ForceBiasedDisplace) = m.step[]
+is_applicable(::ForceBiasedDisplace, ::Sector.T) = true
+
+function check_move(::ForceBiasedDisplace, f::SystemFacts)
+    f.potential_gradient || throw(
+        ArgumentError("ForceBiasedDisplace needs the gradient of the potential: implement PathIntegralMonteCarlo.potential_and_gradient! and declare PathIntegralMonteCarlo.has_gradient(V) = true"),
+    )
+    !f.interacting || f.centroid_virial_gradient || throw(
+        ArgumentError("ForceBiasedDisplace needs an interaction with pair gradients (has_gradient, has_vector_gradient, or has_pair_action_gradients), got $(f.interaction_type)"),
+    )
+    return nothing
+end
+
+struct ForceBiasedData
+    ncycle::Int
+    step::Float64
+end
+
+@inline add_vectors(a::NTuple{3, Float64}, b::NTuple{3, Float64}) = (a[1] + b[1], a[2] + b[2], a[3] + b[3])
+@inline scale_vector(k::Float64, a::NTuple{3, Float64}) = (k * a[1], k * a[2], k * a[3])
+
+# The smallest label of the cycle of `p`, from which the cycle is collected so that its force is
+# summed in the same order whichever member was drawn.
+@inline function first_of_cycle(s::System, p::Int)
+    first_label = p
+    # bounds: s.next is a permutation of 1:N and p ∈ 1:N
+    q = @inbounds s.next[p]
+    while q != p
+        first_label = min(first_label, q)
+        q = @inbounds s.next[q]
+    end
+    return first_label
+end
+
+# ∇_r u + ∇_r′ u of an exact pair propagator on the link a → a′ of one particle against b → b′ of the
+# other, read as `link_geometry` reads it: the gradient with respect to a common shift of a and a′.
+Base.@propagate_inbounds @inline function link_shift_gradient(
+        U::AbstractInteraction, a::AbstractVector{Float64}, a′::AbstractVector{Float64},
+        b::AbstractVector{Float64}, b′::AbstractVector{Float64}, cell::Box, τ::Float64, λ::Float64,
+    )
+    Δ, Δ′ = Separation(a, b, cell), Separation(a′, b′, cell)
+    v, v′ = (Δ.x, Δ.y, Δ.z), (Δ′.x, Δ′.y, Δ′.z)
+    rr, rr′ = squared_norm(Δ), squared_norm(Δ′)
+    dd = ((v′[1] - v[1])^2 + (v′[2] - v[2])^2) + (v′[3] - v[3])^2
+    R = interaction_range(U)
+    (rr > R^2 || rr′ > R^2) && return (0.0, 0.0, 0.0)
+    link = joint_link(a, a′, b, b′, NoShift(), cell, R, rr, rr′, dd)
+    if link[1] != rr || link[2] != rr′
+        v, v′ = joint_end_vectors(a, a′, b, b′, cell, rr, rr′, v, v′)
+    end
+    if is_anisotropic(U)
+        gx, gy, gz, gx′, gy′, gz′ = pair_action_gradients_vec(U, v..., v′..., τ, λ)
+        return (gx + gx′, gy + gy′, gz + gz′)
+    end
+    A, B, C = pair_action_gradients(U, link..., τ, λ)
+    return add_vectors(scale_vector(A + C, v), scale_vector(B + C, v′))
+end
+
+# ∇U of a pair potential at the separation of beads a and b.
+Base.@propagate_inbounds @inline function bead_pair_gradient(U::AbstractInteraction, a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box)
+    Δ = Separation(a, b, cell)
+    if is_anisotropic(U)
+        _, gx, gy, gz = pair_value_and_gradient_vec(U, Δ.x, Δ.y, Δ.z)
+        return (gx, gy, gz)
+    end
+    return scale_vector(pair_gradient(U, squared_norm(Δ)), (Δ.x, Δ.y, Δ.z))
+end
+
+# The weight of slice j in the terms of the action that belong to one bead.
+@inline bead_weight(s::System, j::Int) = scale_endpoint(s.time, j, s.M, slice_position_weight(s, j))
+
+# The force on member `c` of the cycle, particle `p` with its successor in layer `c′`, from particle `q`
+# outside of it. The cycle is read from `s.r`, or from `w.moved_cycle` when `moved`.
+function pair_shift_force(s::System, c::Int, c′::Int, p::Int, q::Int, moved::Bool)
+    x = s.work.moved_cycle
+    M, cell, τ, λ = s.M, s.cell, s.τ, s.λ
+    force = (0.0, 0.0, 0.0)
+    # bounds: c, c′ ∈ 1:ncycle ≤ N layers of moved_cycle, p, q and their successors in 1:N, j ∈ 1:M
+    @inbounds for j in 1:M
+        bead_present(s, p, j) && bead_present(s, q, j) || continue
+        link = link_present(s, p, j) && link_present(s, q, j)
+        p′, j′ = successor(s, p, j)
+        q′, _ = successor(s, q, j)
+        layer′ = j < M ? c : c′
+        a = moved ? view(x, :, j, c) : view(s.r, :, j, p)
+        a′ = moved ? view(x, :, j′, layer′) : view(s.r, :, j′, p′)
+        b, b′ = view(s.r, :, j, q), view(s.r, :, j′, q′)
+        w = -τ * bead_weight(s, j)
+        force = add_vectors(
+            force, term_sum3(interaction_terms(s.interaction)) do t
+                interacting(t) || return (0.0, 0.0, 0.0)
+                if has_pair_action_gradients(t)
+                    return link ? link_shift_gradient(t, a, a′, b, b′, cell, τ, λ) : (0.0, 0.0, 0.0)
+                end
+                return scale_vector(w, bead_pair_gradient(t, a, b, cell))
+            end
+        )
+    end
+    return force
+end
+
+# The force on the cycle `w.cycle[1:ncycle]`, read from `s.r` or, when `moved`, from `w.moved_cycle`,
+# whose rounding `ε` bounds. A particle out of range exerts no force, so the particles near the cycle
+# (`search`) and all of them give the same sum.
+function cycle_force(s::System, ncycle::Int, moved::Bool, ε::Float64, search::Bool)
+    w = s.work
+    checkbounds(w.cycle, 1:ncycle)
+    force = (0.0, 0.0, 0.0)
+    if !(s.potential isa NoPotential)
+        g = w.gradient
+        # bounds: ncycle checked above, w.cycle holds particles of 1:N, j ∈ 1:M, g has length dim
+        @inbounds for c in 1:ncycle, j in 1:s.M
+            p = w.cycle[c]
+            bead_present(s, p, j) || continue
+            potential_and_gradient!(g, s.potential, moved ? view(w.moved_cycle, :, j, c) : view(s.r, :, j, p))
+            ∇V = (g[1], s.dim >= 2 ? g[2] : 0.0, s.dim >= 3 ? g[3] : 0.0)
+            force = add_vectors(force, scale_vector(-s.τ * bead_weight(s, j), ∇V))
+        end
+    end
+    interacting(s.interaction) || return force
+    jc = centre_slice(s)
+    ph = worm_head_predecessor(s)
+    # bounds: as above; w.near[1:nnear] holds particles of 1:N
+    @inbounds for c in 1:ncycle
+        p = w.cycle[c]
+        c′ = c == ncycle ? 1 : c + 1
+        centre = moved ? view(w.moved_cycle, :, jc, c) : view(s.r, :, jc, p)
+        near = search && pruned(s) && p != ph
+        near && mark_within!(s, centre, nextfloat(s.radius[p] + ε))
+        for k in 1:(near ? w.nnear[] : nparticles(s))
+            q = near ? w.near[k] : k
+            w.incycle[q] && continue
+            force = add_vectors(force, pair_shift_force(s, c, c′, p, q, moved))
+        end
+    end
+    return force
+end
+
+# The drift b of the proposal for the force on the cycle. The norm is taken of the force scaled by its
+# largest component, which does not overflow; a force that is not finite gives no drift.
+@inline function capped_drift(force::NTuple{3, Float64}, s::System, step::Float64, bias::Float64)
+    largest = max(abs(force[1]), abs(force[2]), abs(force[3]))
+    0.0 < largest < Inf || return (0.0, 0.0, 0.0)
+    unit = (force[1] / largest, force[2] / largest, force[3] / largest)
+    norm = sqrt((unit[1]^2 + unit[2]^2) + unit[3]^2)
+    longest = min(FORCE_BIAS_DRIFT_CAP * step * sqrt(Float64(s.dim)), min_periodic_half(s.cell))
+    return scale_vector(min(0.5 * bias * step^2 * largest, longest / norm), unit)
+end
+
+@inline function cycle_drift(s::System, ncycle::Int, step::Float64, bias::Float64, moved::Bool, ε::Float64, search::Bool)
+    bias == 0.0 && return (0.0, 0.0, 0.0)
+    return capped_drift(cycle_force(s, ncycle, moved, ε, search), s, step, bias)
+end
+
+# ln(g(-δ | R′) / g(δ | R)) = (|δ - b|² - |δ + b′|²) / (2 σ²) for the shift δ = w.shift, the drift b at R and
+# b′ at R′, factorised so that b ≈ b′ does not cancel.
+@inline function log_shift_ratio(s::System, b::NTuple{3, Float64}, b′::NTuple{3, Float64}, step::Float64)
+    total = 0.0
+    # bounds: w.shift has length dim ≤ 3
+    @inbounds for d in 1:s.dim
+        total += (b[d] + b′[d]) * (b[d] - b′[d] - 2 * s.work.shift[d])
+    end
+    return total / (2 * step^2)
+end
+
+# The largest component of the shift, which bounds the rounding of the moved beads (`shift_rounding`).
+@inline function largest_shift(s::System)
+    largest = 0.0
+    # bounds: w.shift has length dim
+    @inbounds for d in 1:s.dim
+        largest = max(largest, abs(s.work.shift[d]))
+    end
+    return largest
+end
+
+function propose!(move::ForceBiasedDisplace, s::System, ::Solo)
+    nparticles(s) >= 1 || return refused(s, ForceBiasedData(0, 0.0))
+    w, step = s.work, move.step[]
+    ncycle = collect_cycle!(w, s, first_of_cycle(s, rand_range(choice_stream(s), 1, nparticles(s))), true)
+    b = cycle_drift(s, ncycle, step, move.bias, false, 0.0, true)
+    # the displacement of a bead on the torus is the minimum image of the shift
+    δδ = 0.0
+    # bounds: w.shift has length dim ≤ 3
+    @inbounds for d in 1:s.dim
+        w.shift[d] = b[d] + step * normal(s.rng)
+        δδ += min_image(w.shift[d], s.cell, d)^2
+    end
+    largest = largest_shift(s)
+    ε = shift_rounding(s, largest, ncycle)
+    logratio = shifted_cycle_log_ratio!(s, ncycle, sqrt(δδ) + ε, largest, shift_cycle!(s, ncycle))
+    logratio == -Inf && return Plan(s, ForceBiasedData(ncycle, step), -Inf)
+    b′ = cycle_drift(s, ncycle, step, move.bias, true, ε, true)
+    return Plan(s, ForceBiasedData(ncycle, step), logratio + log_shift_ratio(s, b, b′, step))
+end
+
+commit!(::ForceBiasedDisplace, s::System, plan::Plan{ForceBiasedData}) = commit_cycle_shift!(s, plan.data.ncycle)
+
+release!(::ForceBiasedDisplace, s::System, plan::Plan{ForceBiasedData}) = clear_cycle!(s.work, plan.data.ncycle)
+
+function tune!(move::ForceBiasedDisplace, s::System)
+    window_full(move.stats) || return nothing
+    rate = window_rate!(move.stats)
+    lo, hi = displace_step_bounds(s)
+    # the optimal acceptance of a Langevin proposal is 57.4 %, against 23.4 % for a random walk
+    move.step[] = move.bias > 0.0 ? tuned_step(move.step[], rate, lo, hi; low = 0.5, high = 0.65) : tuned_step(move.step[], rate, lo, hi)
+    return nothing
+end
 
 # Exact log(exp(a) + exp(b)) without overflow, underflow, or @fastmath, handling -Inf cleanly.
 @inline function logaddexp_exact(a::Float64, b::Float64)

@@ -42,7 +42,7 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
         ("two potentials with virials", 2, (HarmonicInteraction(0.7), ScaledInteraction(HarmonicInteraction(0.3), 2.0))),
     )
     @testset "$name" for (name, dim, specified) in cases
-        S = prepare_interaction(InteractionSum(specified...), dim, τ, λ, 20.0)
+        S = prepare_interaction(InteractionSum(specified...), dim, τ, λ, Box(Periodic(20.0); dim))
         terms = interaction_terms(S)
         @test length(terms) == length(specified)
         @test is_exact_propagator(S) == any(is_exact_propagator, terms)
@@ -73,7 +73,7 @@ tabulated(A; rmax = 1.5) = PrimitivePairInteraction(TabulatedPairPotential(R_TAB
     @testset "two anisotropic terms" begin
         # the Coulomb term carries the self-energy, the dipolar one has none
         specified = (EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-6), EwaldCoulombInteraction(1.0; tol = 1.0e-6))
-        S = prepare_interaction(InteractionSum(specified...), 3, τ, λ, 6.0)
+        S = prepare_interaction(InteractionSum(specified...), 3, τ, λ, Box(Periodic(6.0); dim = 3))
         terms = interaction_terms(S)
         @test is_anisotropic(S) && has_bead_terms(S)
         @test interaction_self_energy(S) ≈ sum(interaction_self_energy, terms) && interaction_self_energy(S) != 0
@@ -88,7 +88,7 @@ end
 # so |F|² has the cross term of the two potentials, and the slice weights apply to the potentials, not to the propagator.
 const β, M = 2.0, 4
 const S1D = InteractionSum(LiebLinigerInteraction(2.0), tabulated(20.0; rmax = 2.0), tabulated(10.0; rmax = 2.0))
-const REFERENCE = pair_reference(t -> prepare_interaction(S1D, 1, t, λ, 20.0), Chin(), β, M; dim = 1, n = 101, X = 9.0)
+const REFERENCE = pair_reference(t -> prepare_interaction(S1D, 1, t, λ, Box(Periodic(20.0); dim = 1)), Chin(), β, M; dim = 1, n = 101, X = 9.0)
 trap_system(; seed = 63) = System(HarmonicTrap(1.0), S1D; N = 2, M, β, cell = Box(Periodic(20.0); dim = 1), λ, action = Chin(), seed, initial_extent = 2.0)
 
 @testset "Lieb-Liniger + two pair potentials in a trap, Chin, against exact finite-M" begin
@@ -131,7 +131,7 @@ const S_RING = InteractionSum(LiebLinigerInteraction(2.0), HarmonicInteraction(0
 ring_system(U; N = 2, seed = 5, kw...) = System(NoPotential(), U; N, RING.M, RING.β, cell = Box(Periodic(RING.L); dim = 1), λ, seed, initial_extent = 1.0, kw...)
 
 @testset "Lieb-Liniger + harmonic on a ring, each term in its own image convention, against exact finite-M" begin
-    ref = pair_ring_reference(t -> prepare_interaction(S_RING, 1, t, λ, RING.L), Primitive(), RING.β, RING.M; RING.L, λ, n = 24)
+    ref = pair_ring_reference(t -> prepare_interaction(S_RING, 1, t, λ, Box(Periodic(RING.L); dim = 1)), Primitive(), RING.β, RING.M; RING.L, λ, n = 24)
     s = ring_system(S_RING)
     (E,) = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s),); steps = 400_000)
     @info "Lieb-Liniger + harmonic on a ring" exact = ref.E[3] E = estimate(E)
@@ -342,7 +342,7 @@ end
 
     # Tempering: rungs that differ in the scale of one term take the generic swap, rungs of a ladder in the scale of one
     # prepared sum the cached pair sums; both against the oracle.
-    S = prepare_interaction(S_RING, 1, RING.β / RING.M, λ, RING.L)
+    S = prepare_interaction(S_RING, 1, RING.β / RING.M, λ, Box(Periodic(RING.L); dim = 1))
     rungs = (
         (InteractionSum(LL, ScaledInteraction(H, 0.4)), InteractionSum(LL, ScaledInteraction(H, 1.0))),
         (ScaledInteraction(S, 0.4), ScaledInteraction(S, 1.0)),

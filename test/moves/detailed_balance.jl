@@ -16,7 +16,7 @@ function bridge_moments(y0, ym, m, τ, λ, L, n; seed)
     for _ in 1:n
         bridge[:, 1] .= y0
         bridge[:, m + 1] .= ym
-        levy_bridge!(rng, bridge, L, τ, λ)
+        levy_bridge!(rng, bridge, Box(Periodic(L); dim = 2), τ, λ)
         for d in 1:2, k in 1:(m - 1)
             sums[d, k] += bridge[d, k + 1]
             for l in 1:(m - 1)
@@ -54,6 +54,6 @@ end
     @test exported ⊆ keys(cases)
 end
 
-@testset "$(nameof(T)) leaves the exact distribution invariant" for T in (Reshape, EndReshape, Displace, MultiTryDisplace, EventChainDisplace, Wind, DelayedAcceptance)
+@testset "$(nameof(T)) leaves the exact distribution invariant" for T in (Reshape, EndReshape, Displace, ForceBiasedDisplace, MultiTryDisplace, EventChainDisplace, Wind, DelayedAcceptance)
     cases[T]()
 end

@@ -12,11 +12,11 @@ const MADELUNG_NACL = 1.7475645946331822
     L = 4.0
     g = 2.3
     τ, λ = 0.1, 0.5
-    U = prepare_interaction(EwaldCoulombInteraction(g), 3, τ, λ, L)
+    U = prepare_interaction(EwaldCoulombInteraction(g), 3, τ, λ, Box(Periodic(L); dim = 3))
     @test is_anisotropic(U)
     @test has_vector_gradient(U)
-    @test prepare_interaction(U, 3, τ, λ, L) === U
-    @test prepare_interaction(U, 3, 2τ, λ, L) === U
+    @test prepare_interaction(U, 3, τ, λ, Box(Periodic(L); dim = 3)) === U
+    @test prepare_interaction(U, 3, 2τ, λ, Box(Periodic(L); dim = 3)) === U
 
     # Exact simple-cubic Wigner crystal self-energy: v_self = (g/2) ξ_SC / L.
     @test interaction_self_energy(U) ≈ 0.5 * g * XI_SC / L atol = 1.0e-12 rtol = 1.0e-12
@@ -49,7 +49,7 @@ const MADELUNG_NACL = 1.7475645946331822
     v_ref, gx_ref, gy_ref, gz_ref = pair_value_and_gradient_vec(U, r_test...)
     vs_ref = interaction_self_energy(U)
     for αL in (1.5, 2.0, 2.5, 3.5, 4.5)
-        Uα = prepare_interaction(EwaldCoulombInteraction(g; α = αL / L), 3, τ, λ, L)
+        Uα = prepare_interaction(EwaldCoulombInteraction(g; α = αL / L), 3, τ, λ, Box(Periodic(L); dim = 3))
         v, gx, gy, gz = pair_value_and_gradient_vec(Uα, r_test...)
         @test v ≈ v_ref atol = 1.0e-11 rtol = 1.0e-11
         @test gx ≈ gx_ref atol = 1.0e-11 rtol = 1.0e-11
@@ -71,10 +71,10 @@ end
     L = 3.5
     D = 1.7
     τ, λ = 0.1, 0.5
-    Uz = prepare_interaction(EwaldDipolarInteraction(D; axis = (0.0, 0.0, 1.0)), 3, τ, λ, L)
-    Ux = prepare_interaction(EwaldDipolarInteraction(D; axis = (1.0, 0.0, 0.0)), 3, τ, λ, L)
-    Uy = prepare_interaction(EwaldDipolarInteraction(D; axis = (0.0, 1.0, 0.0)), 3, τ, λ, L)
-    Ut = prepare_interaction(EwaldDipolarInteraction(D; axis = (1.0, 2.0, 3.0)), 3, τ, λ, L)
+    Uz = prepare_interaction(EwaldDipolarInteraction(D; axis = (0.0, 0.0, 1.0)), 3, τ, λ, Box(Periodic(L); dim = 3))
+    Ux = prepare_interaction(EwaldDipolarInteraction(D; axis = (1.0, 0.0, 0.0)), 3, τ, λ, Box(Periodic(L); dim = 3))
+    Uy = prepare_interaction(EwaldDipolarInteraction(D; axis = (0.0, 1.0, 0.0)), 3, τ, λ, Box(Periodic(L); dim = 3))
+    Ut = prepare_interaction(EwaldDipolarInteraction(D; axis = (1.0, 2.0, 3.0)), 3, τ, λ, Box(Periodic(L); dim = 3))
 
     # Simple-cubic self-energy vanishes identically under spherical-shell boundary conditions.
     @test abs(interaction_self_energy(Uz)) < 1.0e-12
@@ -90,7 +90,7 @@ end
     for (axis, Uref) in (((0.0, 0.0, 1.0), Uz), ((1.0, 2.0, 3.0), Ut))
         v_ref, gx_ref, gy_ref, gz_ref = pair_value_and_gradient_vec(Uref, r_test...)
         for αL in (1.5, 2.0, 2.5, 3.5, 4.5)
-            Uα = prepare_interaction(EwaldDipolarInteraction(D; axis, α = αL / L), 3, τ, λ, L)
+            Uα = prepare_interaction(EwaldDipolarInteraction(D; axis, α = αL / L), 3, τ, λ, Box(Periodic(L); dim = 3))
             v, gx, gy, gz = pair_value_and_gradient_vec(Uα, r_test...)
             @test v ≈ v_ref atol = 1.0e-11 rtol = 1.0e-11
             @test gx ≈ gx_ref atol = 1.0e-10 rtol = 1.0e-10
@@ -140,7 +140,7 @@ end
     separations = ((0.61, -0.83, 1.17), (1.74, 0.2, -0.3), (-1.73, 1.72, 0.9), (0.05, -1.2, 1.749), (1.1, 0.3, 0.2), (0.4, -0.9, -0.5))
     h = 1.0e-4
     for I in interactions
-        U = prepare_interaction(I, 3, τ, λ, L)
+        U = prepare_interaction(I, 3, τ, λ, Box(Periodic(L); dim = 3))
         @test has_vector_hessian(U)
         for r in separations
             xx, yy, zz, xy, xz, yz = pair_hessian_vec(U, r...)
@@ -156,8 +156,8 @@ end
         end
     end
     # the force of a hard core jumps at its radius
-    @test !has_vector_hessian(prepare_interaction(EwaldDipolarInteraction(1.7; rcore = 0.3), 3, τ, λ, L))
-    @test !has_vector_hessian(prepare_interaction(InteractionSum(EwaldDipolarInteraction(1.7; rcore = 0.3), aziz), 3, τ, λ, L))
+    @test !has_vector_hessian(prepare_interaction(EwaldDipolarInteraction(1.7; rcore = 0.3), 3, τ, λ, Box(Periodic(L); dim = 3)))
+    @test !has_vector_hessian(prepare_interaction(InteractionSum(EwaldDipolarInteraction(1.7; rcore = 0.3), aziz), 3, τ, λ, Box(Periodic(L); dim = 3)))
 end
 
 @testset "Finite-M PIMC: Coulomb ThermodynamicEnergy vs CentroidVirialEnergy and invariants" begin
@@ -213,7 +213,7 @@ end
     # For capacity = 1, there are no pairs; the grand-canonical weight of N = 1 is
     # z = exp(β (μ - v_self)) * Z_1_free(β, L, λ), and <N> = z / (1 + z).
     g, L, β, M, λ = 2.0, 4.0, 1.0, 6, 0.5
-    U = prepare_interaction(EwaldCoulombInteraction(g; tol = 1.0e-8), 3, β / M, λ, L)
+    U = prepare_interaction(EwaldCoulombInteraction(g; tol = 1.0e-8), 3, β / M, λ, Box(Periodic(L); dim = 3))
     v_self = interaction_self_energy(U)
     # 1D free-particle partition function on a ring of length L.
     z1_1d = sum(exp(-β * λ * (2π * n / L)^2) for n in -20:20)
@@ -245,20 +245,20 @@ end
     @test_throws ArgumentError EwaldCoulombInteraction(1.0; tol = 0.0)
     @test_throws ArgumentError EwaldCoulombInteraction(1.0; tol = 1.0)
     @test_throws ArgumentError prepare_interaction(EwaldCoulombInteraction(1.0), 3, 0.1, 0.5)
-    @test_throws ArgumentError prepare_interaction(EwaldCoulombInteraction(1.0), 2, 0.1, 0.5, 4.0)
-    Uc = prepare_interaction(EwaldCoulombInteraction(1.0), 3, 0.1, 0.5, 4.0)
-    @test_throws ArgumentError prepare_interaction(Uc, 3, 0.1, 0.5, 5.0)
+    @test_throws ArgumentError prepare_interaction(EwaldCoulombInteraction(1.0), 2, 0.1, 0.5, Box(Periodic(4.0); dim = 2))
+    Uc = prepare_interaction(EwaldCoulombInteraction(1.0), 3, 0.1, 0.5, Box(Periodic(4.0); dim = 3))
+    @test_throws ArgumentError prepare_interaction(Uc, 3, 0.1, 0.5, Box(Periodic(5.0); dim = 3))
 
     @test_throws ArgumentError EwaldDipolarInteraction(0.0)
     @test_throws ArgumentError EwaldDipolarInteraction(1.0; axis = (0.0, 0.0, 0.0))
     @test_throws ArgumentError EwaldDipolarInteraction(1.0; axis = (1.0, 0.0))
     @test_throws ArgumentError EwaldDipolarInteraction(1.0; rcore = -0.1)
     @test_throws ArgumentError prepare_interaction(EwaldDipolarInteraction(1.0), 3, 0.1, 0.5)
-    @test_throws ArgumentError prepare_interaction(EwaldDipolarInteraction(1.0), 2, 0.1, 0.5, 4.0)
-    @test_throws ArgumentError prepare_interaction(EwaldDipolarInteraction(1.0; rcore = 2.0), 3, 0.1, 0.5, 4.0)
+    @test_throws ArgumentError prepare_interaction(EwaldDipolarInteraction(1.0), 2, 0.1, 0.5, Box(Periodic(4.0); dim = 2))
+    @test_throws ArgumentError prepare_interaction(EwaldDipolarInteraction(1.0; rcore = 2.0), 3, 0.1, 0.5, Box(Periodic(4.0); dim = 3))
 
     # Scalar radial fallbacks are rejected on anisotropic Ewald interactions.
-    Ud = prepare_interaction(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 3, 0.1, 0.5, 4.0)
+    Ud = prepare_interaction(EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 3, 0.1, 0.5, Box(Periodic(4.0); dim = 3))
     for Ua in (Uc, Ud)
         @test_throws ArgumentError PathIntegralMonteCarlo.bead_term(Ua, 0.25)
         @test_throws ArgumentError PathIntegralMonteCarlo.pair_action(Ua, 0.25, 0.36, 0.01, 0.1, 0.5)

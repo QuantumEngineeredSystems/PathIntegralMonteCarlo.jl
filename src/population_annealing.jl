@@ -448,7 +448,9 @@ function check_anneal(
             !is_anisotropic(Uk) || throw(ArgumentError("CheckerboardEx requires an isotropic interaction, got $(typeof(Uk))"))
             r_cut = pair_cutoff(Uk)
             isfinite(r_cut) || throw(ArgumentError("CheckerboardEx requires a finite-range interaction, got $(typeof(Uk))"))
-            checkerboard_ncells(Lmin, s.dim, capacity(s), cb_effective_cutoff(s.action, Uk), executor.ncells)
+            eff_cut = cb_effective_cutoff(s.action, Uk)
+            σ = is_all_periodic(cell) ? 0.0 : cloud_size(s.potential, s.λ, β)
+            checkerboard_axes(cell, capacity(s), eff_cut, σ, executor.ncells)
         end
     end
     check_thermalise(s, first(r.moves))

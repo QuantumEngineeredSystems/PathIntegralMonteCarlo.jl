@@ -113,7 +113,7 @@ const ENUM_USES = (
     @test concrete_subtypes(P.AbstractExecutor) == union(executors, not_run)
 
     # every interaction of the product prepares to one of the prepared types, and every prepared type is the product of one
-    prepared = Set(typename(typeof(get!(() -> prepare_interaction(I.make(), I.dim, I.β / M_CELL, I.λ, I.L), PREPARED, (I.name, I.dim, I.L, I.λ, Float64(I.β))))) for I in INTERACTIONS)
+    prepared = Set(typename(typeof(get!(() -> prepare_interaction(I.make(), I.dim, I.β / M_CELL, I.λ, Box(Periodic(I.L); dim = I.dim)), PREPARED, (I.name, I.dim, I.L, I.λ, Float64(I.β))))) for I in INTERACTIONS)
     @test issubset(prepared, union(interactions, products))
     @test issubset(products, prepared)
 
