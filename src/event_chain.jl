@@ -4617,54 +4617,93 @@ end
 # ---------------------------------------------------------------------------------------------
 # Cell list slab traversal along ray (α, dir) with early termination
 
-# Write all non-incycle, transversely-compatible particles of slab `d_α` along axis α to `w.near[1:n]`
-# and return `n`.
+# The least distance from the centre bead of the moved worldline to a point of cell `c` of the ray axis,
+# ahead of it and behind it along `step_sign`: both ways round a periodic axis, and one of them infinite
+# on an open axis. `c0`, `below` and `above` are as in `point_axis_gap`.
+@inline function ray_gaps(c::Int, c0::Int, nc::Int, w::Float64, below::Float64, above::Float64, step_sign::Int, per::Bool)
+    c == c0 && return 0.0, 0.0
+    near, far = step_sign > 0 ? (above, below) : (below, above)
+    cells = step_sign * (c - c0)
+    if per
+        cells = mod(cells, nc)
+        return (cells - 1) * w + near, (nc - cells - 1) * w + far
+    end
+    return cells > 0 ? ((cells - 1) * w + near, Inf) : (Inf, (-cells - 1) * w + far)
+end
+
+# Write to `w.near[1:n]` the particles outside the cycle in slab `m` ahead of `p` along `step_sign` on axis α
+# that are not transversely apart from `p`, and return `n`. A cell is left out when its largest worldline
+# bound cannot reach the ray: when it is transversely too far, or when no image of it lies between `reach`
+# behind and `horizon + reach` ahead of `p`.
 # Separating cell traversal from `pair_event_distance` keeps GPU/SPIR-V loop nesting shallow
 # and avoids register spilling of cell indices across the event solver.
 function ec_collect_slab!(
-        s::System, p::Int, α::Int, d_α::Int, cx0::Int, cy0::Int, cz0::Int,
-        ks::NTuple{3, Int},
+        s::System, p::Int, α::Int, m::Int, step_sign::Int, cx0::Int, cy0::Int, cz0::Int,
+        ks::NTuple{3, Int}, reach::Float64, horizon::Float64,
     )
     cl = s.cells
+    dim = s.dim
     nx, ny, nz = cl.ncells
-    px, py, pz = isfinite.(s.cell.length)
+    perx, pery, perz = isfinite.(s.cell.length)
+    wx_w, wy_w, wz_w = cell_widths(cl)
+    hx, hy, hz = cl.half
     k1, k2, k3 = ks
     jc = centre_slice(s)
-    n_slab = 0
-    cx0 = mod(cx0, nx)
-    cy0 = s.dim >= 2 ? mod(cy0, ny) : 0
-    cz0 = s.dim == 3 ? mod(cz0, nz) : 0
-    slots, occ, lab = cell_slots(cl), cl.occupancy, cl.label   # in locals, so that the stores to near do not force reloads
+    # in locals, so that the stores to near do not force reloads
+    slots, occ, lab, cen, rad, cmax = cell_slots(cl), cl.occupancy, cl.label, cl.centre, cl.radius, cl.cell_radius
     w = s.work
     near = w.near
+    # bounds: p ∈ 1:nparticles(s) and jc ∈ 1:M under the System shape invariant, and dim ∈ 1:3 with a cell list
+    x, rp = @inbounds view(s.r, :, jc, p), s.radius[p]
+    bx, ax = @inbounds cell_offset(x[1], hx, cx0, wx_w)
+    by, ay = dim >= 2 ? cell_offset(@inbounds(x[2]), hy, cy0, wy_w) : (0.0, 0.0)
+    bz, az = dim == 3 ? cell_offset(@inbounds(x[3]), hz, cz0, wz_w) : (0.0, 0.0)
+    threshold, pad = range_threshold(s), cell_pad(cl)
     # the slab is one cell wide along α (a window wider than the grid reaches round a periodic axis more than
     # once, so its coordinate is reduced with `mod`, which leaves the offsets of an open axis as they are) and
     # the transverse window wide on the other axes, clipped to the grid: a window wider than an axis is the
     # whole axis, each cell once
-    xlo, xhi = α == 1 ? (mod(cx0 + d_α, nx), mod(cx0 + d_α, nx)) : axis_span(cx0, k1, nx, px)
-    ylo, yhi = s.dim < 2 ? (0, 0) : (α == 2 ? (mod(cy0 + d_α, ny), mod(cy0 + d_α, ny)) : axis_span(cy0, k2, ny, py))
-    zlo, zhi = s.dim < 3 ? (0, 0) : (α == 3 ? (mod(cz0 + d_α, nz), mod(cz0 + d_α, nz)) : axis_span(cz0, k3, nz, pz))
+    c0, nc = (cx0, cy0, cz0)[α], cl.ncells[α]
+    cα = mod(c0 + step_sign * m, nc)
+    ahead, behind = ray_gaps(
+        cα, c0, nc, cell_widths(cl)[α], (bx, by, bz)[α], (ax, ay, az)[α], step_sign, isfinite(s.cell.length[α]),
+    )
+    xlo, xhi = α == 1 ? (cα, cα) : axis_span(cx0, k1, nx, perx)
+    ylo, yhi = dim < 2 ? (0, 0) : (α == 2 ? (cα, cα) : axis_span(cy0, k2, ny, pery))
+    zlo, zhi = dim < 3 ? (0, 0) : (α == 3 ? (cα, cα) : axis_span(cz0, k3, nz, perz))
+    n_slab = 0
     for uz in zlo:zhi, uy in ylo:yhi, ux in xlo:xhi
-        wx = wrap_cell(ux, nx)
-        idx = if s.dim == 1
-            wx + 1
-        elseif s.dim == 2
-            wx + nx * wrap_cell(uy, ny) + 1
-        else
-            wx + nx * (wrap_cell(uy, ny) + ny * wrap_cell(uz, nz)) + 1
-        end
-        base = (idx - 1) * slots
+        wx, wy, wz = wrap_cell(ux, nx), wrap_cell(uy, ny), wrap_cell(uz, nz)
+        gx = α == 1 ? 0.0 : point_axis_gap(wx, cx0, nx, wx_w, bx, ax, perx)
+        gy = α == 2 ? 0.0 : point_axis_gap(wy, cy0, ny, wy_w, by, ay, pery)
+        gz = α == 3 ? 0.0 : point_axis_gap(wz, cz0, nz, wz_w, bz, az, perz)
+        idx = wx + nx * (wy + ny * wz) + 1
         # every read below is a checked one (the build decides whether bounds checks are on): a cell outside
         # the grid, a slot outside the labels and a full `near` fail instead of reading beyond the arrays
+        cell_reach = reach + cmax[idx] + pad
+        (gx * gx + gy * gy) + gz * gz > cell_reach * cell_reach && continue
+        ahead > horizon + cell_reach && behind > cell_reach && continue
+        base = (idx - 1) * slots
         for g in (base + 1):(base + occ[idx])
             q = lab[g]
-            if !w.incycle[q] && !transverse_apart(s, p, q, α, jc)
-                n_slab += 1
-                near[n_slab] = q
-            end
+            w.incycle[q] && continue
+            sqrt(slot_transverse_squared(cen, g, x, α, s.cell)) - rp - rad[g] > threshold && continue
+            n_slab += 1
+            near[n_slab] = q
         end
     end
     return n_slab
+end
+
+# The squared transverse distance (all axes except α) between `x` and the centre bead of slot `g`.
+@inline function slot_transverse_squared(cen, g::Int, x::AbstractVector{Float64}, α::Int, cell::Box)
+    rperp2 = 0.0
+    for d in 1:cell.dim
+        d == α && continue
+        dx = min_image(x[d] - cen[cell.dim * (g - 1) + d], cell, d)
+        rperp2 += dx * dx
+    end
+    return rperp2
 end
 
 # The slabs of the walk along the ray, in the order of visit: on a periodic axis, from `k_α` behind
@@ -4713,7 +4752,8 @@ function ec_find_partner(
 
     # the decision of this search, at the moment of the query (the moves of a chain can spill a
     # worldline from its cell): the slab window along the move, or the scan
-    ks = query_window(s, view(s.r, :, jc, p), s.radius[p] + interaction_range(U) * (1 + 1.0e-9), QueryKind.Slab)
+    reach = s.radius[p] + interaction_range(U) * (1 + 1.0e-9)
+    ks = query_window(s, view(s.r, :, jc, p), reach, QueryKind.Slab)
     slabs = ks[1] > 0
     k_α = ks[α]
     ms = 0:0
@@ -4723,7 +4763,7 @@ function ec_find_partner(
     cx0, cy0, cz0 = 0, 0, 0
 
     if slabs
-        cx0, cy0, cz0, c0, w_cell, D_perp = slab_origin(s, p, jc, α, s.radius[p] + interaction_range(U) * (1 + 1.0e-9))
+        cx0, cy0, cz0, c0, w_cell, D_perp = slab_origin(s, p, jc, α, reach)
         ms = slab_range(k_α, cl.ncells[α], c0, step_sign, isfinite(s.cell.length[α]))
     end
 
@@ -4738,7 +4778,7 @@ function ec_find_partner(
         n_cand = N
         if slabs
             slab_beyond(m, k_α, w_cell, D_perp, s_best) && break
-            n_cand = ec_collect_slab!(s, p, α, step_sign * m, cx0, cy0, cz0, ks)
+            n_cand = ec_collect_slab!(s, p, α, m, step_sign, cx0, cy0, cz0, ks, reach, s_best)
         end
         @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
             q = slabs ? near[k] : k
@@ -4790,7 +4830,7 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
         cx0, cy0, cz0, c0, w_cell, D_perp = slab_origin(s, Int(p), jc, α, reach)
         for m in slab_range(k_α, s.cells.ncells[α], c0, sgn, isfinite(Lα))
             slab_beyond(m, k_α, w_cell, D_perp, h) && break
-            n = ec_collect_slab!(s, Int(p), α, sgn * m, cx0, cy0, cz0, ks)
+            n = ec_collect_slab!(s, Int(p), α, m, sgn, cx0, cy0, cz0, ks, reach, h)
             append!(out, view(w.near, 1:n))
         end
         sort!(out)
