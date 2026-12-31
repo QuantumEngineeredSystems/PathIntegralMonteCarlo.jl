@@ -173,6 +173,7 @@ struct CentroidVirialEnergy{A <: BinningAccumulator, B <: AbstractArray{Bool}, F
     links::F1
     window::Int
 end
+derived_fields(::Type{<:CentroidVirialEnergy}) = (:visited, :delta, :pos, :mean_u, :links)
 
 CentroidVirialEnergy(s::System; window::Integer = 0) = CentroidVirialEnergy(SystemFacts(s); window)
 @noinline function CentroidVirialEnergy(f::SystemFacts; window::Integer = 0)
@@ -1400,6 +1401,7 @@ struct OscillatorBasis{Q <: AbstractVector{NTuple{3, Int}}, V <: AbstractVector{
     quantum_numbers::Q
     normalization::V
 end
+derived_fields(::Type{<:OscillatorBasis}) = (:normalization,)
 
 function OscillatorBasis(; length::Real, nmax::Integer)
     a = Float64(length)
@@ -1805,6 +1807,7 @@ struct PermutationCycles{H <: HistogramAccumulator, A, B <: AbstractArray{Bool}}
     acc::A
     visited::B
 end
+derived_fields(::Type{<:PermutationCycles}) = (:visited,)
 
 PermutationCycles(s::System) = PermutationCycles(SystemFacts(s), per_particle_accumulator(s.ensemble))
 @noinline function PermutationCycles(f::SystemFacts, acc)
@@ -2003,6 +2006,7 @@ struct WindingNumber{H <: HistogramAccumulator, V <: AbstractArray{Float64}, A <
     scratch::V  # as work
     acc::A
 end
+derived_fields(::Type{<:WindingNumber}) = (:total, :work, :scratch)
 
 """
 Length of the buffers that hold the distribution of W - W⁰ given the beads: each of the N M
@@ -2168,6 +2172,7 @@ struct WindingSuperfluidFraction{P, V <: AbstractArray{Float64}, A}
     profile::P                    # `GlobalWinding`, or the `LocalWinding` histograms
     acc::A                        # of the samples (Σ L_a² E[W_a² | X], 2 n_axes λ β N), see `push_ratio!`
 end
+derived_fields(::Type{<:WindingSuperfluidFraction}) = (:total,)
 
 """
 What `WindingSuperfluidFraction(s)` accumulates besides the global estimate: nothing. As the
@@ -2190,6 +2195,7 @@ struct LocalWinding{H <: HistogramAccumulator, F1 <: AbstractArray{Float64}, F2 
     spread::F1       # capacity M: Σ_a Var(X_la) of each link of the current sample
     bin::Z              # capacity M: the bin of the first bead of each link
 end
+derived_fields(::Type{<:LocalWinding}) = (:mean, :first, :spread, :bin)
 
 @noinline function LocalWinding(f::SystemFacts, cells::Cells)
     refuse_open_axes("WindingSuperfluidFraction with Cells", f)
@@ -2379,6 +2385,7 @@ struct SuperfluidTensor{H <: HistogramAccumulator, V <: AbstractArray{Float64}}
     mean::V     # dim: conditional mean winding E[W_d | X] of the current sample
     acc::H      # (dim, dim) points with 1 shared denominator = 2 λ β N
 end
+derived_fields(::Type{<:SuperfluidTensor}) = (:total, :mean)
 
 SuperfluidTensor(s::System) = SuperfluidTensor(SystemFacts(s))
 @noinline function SuperfluidTensor(f::SystemFacts)
@@ -2442,7 +2449,6 @@ function estimate(t::SuperfluidTensor)
     )
 end
 
-sample_count(t::SuperfluidTensor) = length(t.acc)
 covariance(t::SuperfluidTensor; points) = covariance(t.acc; points)
 
 """
@@ -2946,13 +2952,6 @@ observable_sample(o::WindingNumber, s::System) = observable_sample(stateless_sam
 observable_sample(o::WindingSuperfluidFraction, s::System) = observable_sample(stateless_sample_token(o), s)
 observable_sample(o::RotationalSuperfluidFraction, s::System) = observable_sample(stateless_sample_token(o), s)
 
-same_observable_kind(a, b) = same_wrapped_kind(stateless_sample_token(a), stateless_sample_token(b))
-same_wrapped_kind(a::StatelessSampleToken, b::StatelessSampleToken) = a === b
-same_wrapped_kind(::StatelessSampleToken, ::Any) = false
-same_wrapped_kind(::Any, ::StatelessSampleToken) = false
-same_wrapped_kind(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
-same_wrapped_kind(::T1, ::T2) where {T1, T2} = T1.name === T2.name
-
 """
     CanonicalFreeEnergy(s)
 
@@ -3154,6 +3153,7 @@ struct CanonicalProjection{H <: HistogramAccumulator, O}
     profile::H
     observable::O
 end
+setup_fields(::Type{<:CanonicalProjection}) = (:observable,)
 
 function check_projection_target(observable, f::SystemFacts)
     f.canonical && throw(ArgumentError("CanonicalProjection needs the grand-canonical ensemble, where N fluctuates"))
@@ -3434,6 +3434,7 @@ struct GreensFunction{
     terms::FT                       # rows buffer: Σ over the row of the regrown cos(k·Δ)
     profile::H                      # rows × (m̄ + 1) points, row fastest: columns g = 0..m̄
 end
+derived_fields(::Type{<:GreensFunction}) = (:worm, :volume, :row, :multiplicity, :k, :ends, :head_waves, :tail_waves, :terms)
 
 """
 Largest momentum cut-off `nmax` of [`GreensFunction`](@ref) in `d` dimensions: the cube of
@@ -3683,6 +3684,7 @@ struct DensityITCF{
     terms::FT                       # rows buffer: row sums of Re[ρ_j(q) ρ*_{j+k}(q)]
     profile::H                      # rows × lags points (row fastest), shared denominator M * N
 end
+derived_fields(::Type{<:DensityITCF}) = (:row, :multiplicity, :q, :waves, :rho, :terms)
 
 DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) = DensityITCF(SystemFacts(s), momenta; kwargs...)
 @noinline function DensityITCF(f::SystemFacts, momenta::AbstractMomenta; nmax::Integer = 1)
@@ -3902,6 +3904,7 @@ struct OneBodyDensityMatrix{W <: OpenClose, E <: EndCandidates, H <: HistogramAc
     ends::E             # candidates of the head and the tail and their weights
     profile::H          # nbins points: Σ over the candidate pairs (i, j) in the bin of aᵢbⱼ/(C M shell) of the equal-time closed gap-1 samples, over N of the Z samples
 end
+derived_fields(::Type{<:OneBodyDensityMatrix}) = (:worm, :ends)
 
 OneBodyDensityMatrix(s::System, moves::Tuple; kwargs...) = OneBodyDensityMatrix(SystemFacts(s), moves; kwargs...)
 @noinline function OneBodyDensityMatrix(f::SystemFacts, moves::Tuple; nbins::Integer = 50, rmax::Real = default_rmax(f), regrowths::Integer = 4)
@@ -4262,6 +4265,7 @@ struct RegionDensityMatrix{R, W <: OpenClose, FS <: AbstractArray{Float64}, E <:
     ends::E                        # candidates of the head and tail for end regrowth
     matrix::H                      # K(K + 1)/2 points, the packed upper triangle, over N of the Z samples
 end
+derived_fields(::Type{<:RegionDensityMatrix}) = (:worm, :scale, :ends)
 
 """Default cells per axis of `RegionDensityMatrix`: the most for which K(K + 1)/2 ≤ 10⁴, K = nbins^dim."""
 function default_cell_count(dim::Int)
@@ -4306,6 +4310,7 @@ struct PreparedOscillator{B <: OscillatorBasis, O <: AbstractArray{Float64}, A <
     head::V                       # K: Σᵢ aᵢ φ(headᵢ) over the head candidates
     tail::V                       # K: Σⱼ bⱼ φ(tailⱼ) over the tail candidates
 end
+derived_fields(::Type{<:PreparedOscillator}) = (:overlap, :axis, :values, :head, :tail)
 
 @noinline function PreparedOscillator(basis::OscillatorBasis, f::SystemFacts)
     f.dim == 3 || throw(ArgumentError("OscillatorBasis requires a three-dimensional system"))
@@ -4605,6 +4610,7 @@ struct CondensateFraction{W <: OpenClose, E <: EndCandidates, A <: RatioAccumula
     ends::E             # candidates of the head and the tail and their weights
     acc::A
 end
+derived_fields(::Type{<:CondensateFraction}) = (:worm, :ends)
 
 CondensateFraction(s::System, moves::Tuple; kwargs...) = CondensateFraction(SystemFacts(s), moves; kwargs...)
 @noinline function CondensateFraction(facts::SystemFacts, moves::Tuple; regrowths::Integer = 4)
@@ -4681,6 +4687,7 @@ struct StructureFactor{
     waves::CW                       # (2nmax + 1) × d × capacity buffer: e^{2πi m x_a/L} of the slice, m = -nmax..nmax
     profile::H                      # 3 vectors + 1 points, each over its own denominator: |ρ_q|²/M over N, Re ρ_q/M and Im ρ_q/M over 1, then N over 1
 end
+derived_fields(::Type{<:StructureFactor}) = (:row, :multiplicity, :q, :partner, :modes, :waves)
 
 StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) = StructureFactor(SystemFacts(s), momenta; kwargs...)
 @noinline function StructureFactor(f::SystemFacts, momenta::AbstractMomenta; nmax::Integer = 4)
@@ -4805,20 +4812,11 @@ Number of samples accumulated by observable `o`, not the effective number of ind
 samples. A sample counts when `observe!` records it; a scheduled sample skipped by
 `measure!` because an observable does not observe the current sector does not count. A
 G-sector estimator counts samples from both sectors, including samples that add zero to its
-numerator or denominator.
+numerator or denominator. By default the length of the accumulator `o.acc`.
 """
-function sample_count end
+sample_count(o) = length(o.acc)
 
-sample_count(e::ThermodynamicEnergy) = length(e.acc)
-sample_count(e::VirialEnergy) = length(e.acc)
-sample_count(e::CentroidVirialEnergy) = length(e.acc)
-sample_count(h::Density) = length(h.acc)
-sample_count(g::PairDistance) = length(g.acc)
 sample_count(g::PairCorrelation) = length(g.profile)
-sample_count(c::PermutationCycles) = length(c.acc)
-sample_count(w::WindingNumber) = length(w.acc)
-sample_count(f::WindingSuperfluidFraction) = length(f.acc)
-sample_count(f::RotationalSuperfluidFraction) = length(f.acc)
 sample_count(n::ParticleNumber) = length(n.profile)
 sample_count(k::Compressibility) = length(k.moments)
 sample_count(o::CanonicalFreeEnergy) = length(o.profile)
@@ -4827,7 +4825,6 @@ sample_count(o::GreensFunction) = length(o.profile)
 sample_count(o::DensityITCF) = length(o.profile)
 sample_count(o::OneBodyDensityMatrix) = length(o.profile)
 sample_count(o::RegionDensityMatrix) = length(o.matrix)
-sample_count(f::CondensateFraction) = length(f.acc)
 sample_count(o::StructureFactor) = length(o.profile)
 
 # the error of the scalar that `estimate` returns, from the spread of the pooled replicas
@@ -4926,7 +4923,6 @@ Pressure(s::System) = Pressure(SystemFacts(s))
 end
 
 estimate(p::Pressure) = estimate(p.acc)
-sample_count(p::Pressure) = length(p.acc)
 replica_error(p::Pressure) = replica_error(p.acc)
 
 # Refusals of interactions whose scaling with the cell has no estimator, or leaves a surface term
@@ -5298,7 +5294,6 @@ end
 
 observe!(e::MixedEnergy, s::System) = (push!(e.acc, 0.5 * (local_energy_slice(s, 1) + local_energy_slice(s, s.M))); nothing)
 estimate(e::MixedEnergy) = estimate(e.acc)
-sample_count(e::MixedEnergy) = length(e.acc)
 replica_error(e::MixedEnergy) = replica_error(e.acc)
 
 """
@@ -5343,7 +5338,6 @@ function observe!(e::PotentialEnergy, s::System)
 end
 
 estimate(e::PotentialEnergy) = estimate(e.acc)
-sample_count(e::PotentialEnergy) = length(e.acc)
 replica_error(e::PotentialEnergy) = replica_error(e.acc)
 
 """
@@ -5470,6 +5464,7 @@ struct LocalEnergyProfile{H <: HistogramAccumulator, A <: BinningAccumulator, Z 
     profile::H  # nbins^dim points, 1 shared denominator (samples): local energy density e(r)
     acc::A      # global total energy E = Σ_k e_k ΔV
 end
+derived_fields(::Type{<:LocalEnergyProfile}) = (:cell_vol, :bin)
 
 LocalEnergyProfile(s::System, cells::Cells) = LocalEnergyProfile(SystemFacts(s), cells)
 @noinline function LocalEnergyProfile(f::SystemFacts, cells::Cells)
@@ -5579,7 +5574,6 @@ function observe!(e::LocalEnergyProfile, s::System)
 end
 
 estimate(e::LocalEnergyProfile) = estimate(e.acc)
-sample_count(e::LocalEnergyProfile) = length(e.acc)
 replica_error(e::LocalEnergyProfile) = replica_error(e.acc)
 covariance(e::LocalEnergyProfile; points) = covariance(e.profile; points)
 
@@ -5648,6 +5642,7 @@ struct LocalPressureProfile{H <: HistogramAccumulator, A <: BinningAccumulator, 
     profile::H  # nbins^dim points, 1 shared denominator (samples): local pressure P(r)
     acc::A      # grid-averaged pressure P = (1/grid_vol) Σ_k P_k ΔV
 end
+derived_fields(::Type{<:LocalPressureProfile}) = (:cell_vol, :grid_vol, :bin)
 
 LocalPressureProfile(s::System, cells::Cells) = LocalPressureProfile(SystemFacts(s), cells)
 @noinline function LocalPressureProfile(f::SystemFacts, cells::Cells)
@@ -5782,7 +5777,6 @@ function observe!(pr::LocalPressureProfile, s::System)
 end
 
 estimate(p::LocalPressureProfile) = estimate(p.acc)
-sample_count(p::LocalPressureProfile) = length(p.acc)
 replica_error(p::LocalPressureProfile) = replica_error(p.acc)
 covariance(p::LocalPressureProfile; points) = covariance(p.profile; points)
 
@@ -5880,6 +5874,7 @@ struct BondOrientationalOrder{A <: BinningAccumulator, H <: HistogramAccumulator
     im::F1              # capacity: Im(ψ_m(p)) of the current slice
     deg::Z1             # capacity: coordination number n_p of the current slice
 end
+derived_fields(::Type{<:BondOrientationalOrder}) = (:re, :im, :deg)
 
 BondOrientationalOrder(s::System; kwargs...) = BondOrientationalOrder(SystemFacts(s); kwargs...)
 @noinline function BondOrientationalOrder(
@@ -6050,7 +6045,6 @@ function distribution(o::BondOrientationalOrder)
     return (; axes = [radial_bin_centres(o.rmax_corr, npoints(o.profile))], mean, error, slow_excess, chains, plateau)
 end
 
-sample_count(o::BondOrientationalOrder) = length(o.acc)
 replica_error(o::BondOrientationalOrder) = replica_error(o.acc)
 function covariance(o::BondOrientationalOrder; points)
     C = covariance(o.profile; points)
@@ -6124,6 +6118,7 @@ struct SteinhardtOrder{A <: BinningAccumulator, F2 <: AbstractArray{Float64}, Z1
     qlm_im::F2          # (l + 1) × capacity: Im(q_{lm}(p)) for m = 0..l
     deg::Z1             # capacity: coordination number n_p of the current slice
 end
+derived_fields(::Type{<:SteinhardtOrder}) = (:qlm_re, :qlm_im, :deg)
 
 SteinhardtOrder(s::System; kwargs...) = SteinhardtOrder(SystemFacts(s); kwargs...)
 @noinline function SteinhardtOrder(f::SystemFacts; rmax::Real, l::Integer = 6)
@@ -6273,5 +6268,4 @@ function estimate(o::SteinhardtOrder)
     return (; g..., local_mean = loc.mean, local_error = loc.error)
 end
 
-sample_count(o::SteinhardtOrder) = length(o.acc)
 replica_error(o::SteinhardtOrder) = replica_error(o.acc)

@@ -392,6 +392,8 @@ struct OperatorITCF{OA, OB, V <: AbstractArray{Float64}, H <: HistogramAccumulat
     buf_b::V
     profile::H
 end
+derived_fields(::Type{<:OperatorITCF}) = (:buf_a, :buf_b)
+setup_fields(::Type{<:OperatorITCF}) = (:op_a, :op_b)
 
 OperatorITCF(s::System, op) = OperatorITCF(SystemFacts(s), op, SameOperator())
 OperatorITCF(s::System, op_a, op_b) = OperatorITCF(SystemFacts(s), op_a, op_b)
@@ -843,6 +845,7 @@ struct FidelitySusceptibility{V <: AbstractArray{Float64}, H <: HistogramAccumul
     d_link::V
     moments::H
 end
+derived_fields(::Type{<:FidelitySusceptibility}) = (:d_slice, :d_link)
 
 FidelitySusceptibility(s::System; kwargs...) = FidelitySusceptibility(SystemFacts(s); kwargs...)
 @noinline function FidelitySusceptibility(f::SystemFacts; parameter::Parameter.T = Parameter.Interaction)

@@ -39,7 +39,7 @@ holds no other chain. The default 0
 is a stream like any other, not an absence: two accumulators built without `stream` and filled with `push!` hold
 chains of the same stream, which [`pool!`](@ref PathIntegralMonteCarlo.pool!) refuses to pool.
 """
-struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}}
+struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}} <: SampleStore
     deviations::V
     squares::V
     counts::W
@@ -366,7 +366,7 @@ accumulators that both hold a chain of the same stream were filled by copies of 
 counted twice, or by one generator at different times, a chain cut in two whose halves are not independent either.
 `pool!` therefore throws an `ArgumentError` when `dest` and `src` hold a chain of the same stream, and for `pool!(a, a)`.
 Accumulators filled with `push!` by hand are pooled when they were given different streams. Every refusal, these and a
-mismatch of types or shapes, is found by one pass over every field of `src` and `dest` that only reads, before
+mismatch of types, shapes or settings (the bins, cutoff, order or temperature an observable was built with), is found by one pass over every field of `src` and `dest` that only reads, before
 anything is pooled: a call that throws leaves `dest` as it was.
 
 [`measure!`](@ref) of [`Replicas`](@ref) does not pool: it measures each replica as the chain of its stream, and a
@@ -380,6 +380,7 @@ end
 
 # The refusals of `pool!`, found without changing anything, and the pooling itself once none applies. Both walk an
 # observable field by field (`src/replicas.jl`).
+empty_like(::BinningAccumulator) = BinningAccumulator()
 function check_pool(dest::BinningAccumulator, src::BinningAccumulator)
     dest === src && throw(ArgumentError("cannot pool an accumulator into itself"))
     for j in 1:nchains(src)
@@ -788,38 +789,6 @@ end
 
 Base.length(acc::RatioAccumulator) = length(acc.numerator)
 
-function check_pool(dest::RatioAccumulator, src::RatioAccumulator)
-    check_pool(dest.numerator, src.numerator)
-    check_pool(dest.denominator, src.denominator)
-    check_pool(dest.sum, src.sum)
-    return nothing
-end
-function add_pool!(dest::RatioAccumulator, src::RatioAccumulator)
-    add_pool!(dest.numerator, src.numerator)
-    add_pool!(dest.denominator, src.denominator)
-    add_pool!(dest.sum, src.sum)
-    return dest
-end
-
-function load_chains!(dest::RatioAccumulator, src::RatioAccumulator, streams)
-    load_chains!(dest.numerator, src.numerator, streams)
-    load_chains!(dest.denominator, src.denominator, streams)
-    load_chains!(dest.sum, src.sum, streams)
-    return nothing
-end
-function store_chains!(dest::RatioAccumulator, src::RatioAccumulator)
-    store_chains!(dest.numerator, src.numerator)
-    store_chains!(dest.denominator, src.denominator)
-    store_chains!(dest.sum, src.sum)
-    return nothing
-end
-function select_stream!(acc::RatioAccumulator, key::Int128)
-    select_stream!(acc.numerator, key)
-    select_stream!(acc.denominator, key)
-    select_stream!(acc.sum, key)
-    return nothing
-end
-
 """
     estimate(acc::RatioAccumulator) -> (; mean, error, effective_samples, slow_excess, chains, plateau)
 
@@ -976,7 +945,7 @@ certify it: measure at least four chains, whose scatter `estimate` tests point b
 point. Reading a sample costs a pass over the points per `S` samples, and a scan of them when no
 numerator was added to it.
 """
-struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}, V <: AbstractArray{Float64}, P}
+struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}, V <: AbstractArray{Float64}, P} <: SampleStore
     # npoints × (NBLOCKS + 1): numerator sums of each block, and in column SPARE_COLUMN the sample being read
     numerators::M
     denominators::M  # 1 or npoints × (NBLOCKS + 1), as `numerators`

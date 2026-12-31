@@ -37,12 +37,12 @@ end
 
 # ---------------------------------------------------------------------------------------------
 # Gathering of observable accumulators: the parts travel as the observables of a state file do
-# (`write_obs_field`, `read_obs_field!`), the one definition of what an observable holds.
+# (`write_samples`, `read_samples!`), the one definition of what an observable holds.
 
 function gather_observable_parts!(parts, local_range::UnitRange{Int}, comm::MPI.Comm)
     io = IOBuffer()
     for i in local_range
-        PathIntegralMonteCarlo.write_obs_field(io, parts[i])
+        PathIntegralMonteCarlo.write_samples(io, parts[i])
     end
     local_bytes = take!(io)
     counts = MPI.Allgather(Cint(length(local_bytes)), comm)
@@ -50,7 +50,7 @@ function gather_observable_parts!(parts, local_range::UnitRange{Int}, comm::MPI.
     MPI.Allgatherv!(local_bytes, MPI.VBuffer(recvbuf, counts), comm)
     rio = IOBuffer(recvbuf)
     for i in eachindex(parts)
-        PathIntegralMonteCarlo.read_obs_field!(rio, parts[i])
+        PathIntegralMonteCarlo.read_samples!(rio, parts[i])
     end
     return nothing
 end

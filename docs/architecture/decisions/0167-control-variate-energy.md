@@ -87,7 +87,7 @@ Two physics and engineering constraints govern the design:
      `variance_reduction(e)` (returns `(; best, worst, components)` with
      $\mathrm{SE}(E_k)^2 / \mathrm{SE}(E_{\mathrm{cv}})^2$ from the autocorrelation-corrected
      errors).
-   - `pool!`, `load_chains!`, `store_chains!`, and `pool_state!` check both estimator
+   - `pool!` and `pool_state!` check both estimator
      compatibility (including `CentroidVirialEnergy.window`) and exact equality of `weights`,
      refusing to pool series built with different weight vectors.
    - `src/state_io.jl` serializes `e.weights` alongside `e.acc` and `e.components` with

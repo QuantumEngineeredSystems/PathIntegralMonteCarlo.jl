@@ -61,14 +61,10 @@ workloads. For coupled-force `TakahashiImada` (where incremental `move_bead!` up
 accumulate rounding of order machine epsilon in `force_cache`), recomputing `force_cache`
 from `r` removes that drift while preserving positions and estimates to machine precision.
 
-**Moves and observables via static traversal.** Each move writes a `UInt8` type tag, its
-`MoveStats`, and its parameters and tuning state (`Displace.step`, `Reshape.slices`, and
-`OpenClose`'s `sector_weight`, `level`, `window_open`, `tuned`, and `visits` histogram),
-traversed by static tuple recursion. Observables use the same `@generated` fieldwise
-traversal as `pool!`: only `BinningAccumulator` (including `parts`, `part_deviations`, and
-`part_squares` for `replica_error`), `RatioAccumulator`, and `HistogramAccumulator` are
-serialized; scratch arrays, `OpenClose` references, and immutable setup parameters are
-skipped. `pool_state!` reads each accumulator into a temporary accumulator and calls
+**Moves and observables via static traversal (version 12).** Each move and each observable writes the
+hash of its type and settings, which reading compares, and then its state: the arrays of a move (tuned
+values and statistics) and the accumulators of an observable, found by the walk of ADR 0186 that
+`pool!` uses. `pool_state!` reads each accumulator into a temporary accumulator and calls
 `pool!`, producing results bit-identical to in-memory `pool!`.
 
 **Atomic file writes.** `save_state` writes to a temporary file created in
@@ -102,8 +98,7 @@ observables what the uninterrupted one draws, on `SerialEx`, a `TemperingBatch` 
 **Histogram projections and chains (version 8).** Each `HistogramAccumulator` payload writes its
 full state vector (block length, complete count, filling, sample count, stride, next read sample,
 axis extents), numerator and denominator blocks, per-chain totals and chain labels (`streams`), and
-all thirteen projection `BinningAccumulator` records (ADR 0147). Reading validates the whole record
-before mutating the target accumulator. Version 8 combines version 7's ladder sections and observer
+all thirteen projection `BinningAccumulator` records (ADR 0147). Version 8 combines version 7's ladder sections and observer
 counter with this histogram layout in one format.
 
 **The Hamiltonian of a system payload (version 6).** The system payload ends with a 64-bit hash of

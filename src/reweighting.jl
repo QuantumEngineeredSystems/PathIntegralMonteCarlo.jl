@@ -201,7 +201,7 @@ boundary on [`Replicas`](@ref), [`MPIEx`](@ref), [`KernelEx`](@ref), [`Checkerbo
 and [`run_checkpointed!`](@ref).
 Throws an `ArgumentError` if both `channels` and `targets` are empty.
 """
-mutable struct TimeSeries{IOType <: IO, C <: Tuple, T}
+mutable struct TimeSeries{IOType <: IO, C <: Tuple, T} <: SampleStore
     const io::IOType
     const channels::C
     const targets::T
@@ -241,21 +241,17 @@ function check_observable(ts::TimeSeries, f::SystemFacts)
 end
 
 sample_count(ts::TimeSeries) = ts.count
-select_stream!(::TimeSeries, ::Int128) = nothing
 
 # A TimeSeries owns one caller-supplied IO stream and cannot be duplicated across Replicas,
 # pooled, or written into an accumulator state checkpoint.
 const TIMESERIES_REPLICAS_MSG =
     "TimeSeries streams samples to a single caller-supplied IO and cannot be shared across Replicas; give each system or Tempering rung its own TimeSeries(io, ...)"
-fresh(::TimeSeries, ::Tuple) = throw(ArgumentError(TIMESERIES_REPLICAS_MSG))
+empty_like(::TimeSeries) = throw(ArgumentError(TIMESERIES_REPLICAS_MSG))
 check_pool(::TimeSeries, ::TimeSeries) = throw(ArgumentError("TimeSeries cannot be pooled; read each stream with read_series and pass the chains to reweight or mbar"))
-add_pool!(::TimeSeries, ::TimeSeries) = throw(ArgumentError("TimeSeries cannot be pooled; read each stream with read_series and pass the chains to reweight or mbar"))
 load_chains!(::TimeSeries, ::TimeSeries, _) = throw(ArgumentError(TIMESERIES_REPLICAS_MSG))
 store_chains!(::TimeSeries, ::TimeSeries) = throw(ArgumentError(TIMESERIES_REPLICAS_MSG))
-write_obs_field(::IO, ::TimeSeries) = throw(ArgumentError("TimeSeries streams directly to its own IO and is not saved in a state checkpoint"))
-read_obs_field!(::IO, ::TimeSeries) = throw(ArgumentError("TimeSeries streams directly to its own IO and is not read from a state checkpoint"))
-pool_obs_field!(::IO, ::TimeSeries) = throw(ArgumentError("TimeSeries streams directly to its own IO and cannot be pooled from a state checkpoint"))
-check_obs_field(::IO, ::TimeSeries) = throw(ArgumentError("TimeSeries streams directly to its own IO and cannot be pooled from a state checkpoint"))
+write_samples(::IO, ::TimeSeries) = throw(ArgumentError("TimeSeries streams directly to its own IO and is not saved in a state checkpoint"))
+read_samples!(::IO, ::TimeSeries) = throw(ArgumentError("TimeSeries streams directly to its own IO and is not read or pooled from a state checkpoint"))
 check_checkpointable(::TimeSeries) = throw(ArgumentError("TimeSeries streams directly to its own IO and is not saved in a state checkpoint"))
 
 check_mpi_observable(::Any) = nothing

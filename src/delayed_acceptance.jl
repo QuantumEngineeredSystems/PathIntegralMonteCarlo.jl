@@ -177,6 +177,8 @@ struct DelayedAcceptance{M <: AbstractMove, C <: AbstractScreen, S <: MoveStats}
     stage1_stats::S
     stage2_stats::S
 end
+derived_fields(::Type{<:DelayedAcceptance}) = (:stats, :stage1_stats, :stage2_stats)
+setup_fields(::Type{<:DelayedAcceptance}) = (:screen,)
 
 function DelayedAcceptance(move::AbstractMove, screen::AbstractScreen; weight::Real = move.weight)
     supports_delayed_acceptance(move) || throw(

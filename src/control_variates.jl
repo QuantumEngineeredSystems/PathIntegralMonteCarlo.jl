@@ -68,18 +68,6 @@ function check_estimators(estimators::Tuple, f::SystemFacts)
     return check_estimators(Base.tail(estimators), f)
 end
 
-same_energy_estimator(::ThermodynamicEnergy, ::ThermodynamicEnergy) = true
-same_energy_estimator(::VirialEnergy, ::VirialEnergy) = true
-same_energy_estimator(a::CentroidVirialEnergy, b::CentroidVirialEnergy) = a.window == b.window
-same_energy_estimator(a::T, b::T) where {T} = isbitstype(T) ? (a == b) : true
-same_energy_estimator(::Any, ::Any) = false
-
-same_estimator_tuple(::Tuple{}, ::Tuple{}) = true
-same_estimator_tuple(::Tuple{}, ::Tuple) = false
-same_estimator_tuple(::Tuple, ::Tuple{}) = false
-same_estimator_tuple(a::Tuple, b::Tuple) =
-    same_energy_estimator(first(a), first(b)) && same_estimator_tuple(Base.tail(a), Base.tail(b))
-
 function check_control_variate_weights(w::Vector{Float64})
     all(isfinite, w) || throw(ArgumentError("ControlVariateEnergy weights must be finite"))
     s = sum(w)
@@ -123,6 +111,22 @@ function fill_weights!(w::Vector{Float64}, weights::Tuple, k::Int)
     return fill_weights!(w, Base.tail(weights), k + 1)
 end
 
+# The weights of a `ControlVariateEnergy`: state, since `calibrate!` learns them and a file restores them, that no sample
+# changes, so that only samples taken with the same weights are pooled.
+struct ControlVariateWeights <: SampleStore
+    values::Vector{Float64}
+end
+empty_like(w::ControlVariateWeights) = ControlVariateWeights(copy(w.values))
+check_pool(dest::ControlVariateWeights, src::ControlVariateWeights) = dest.values == src.values ||
+    throw(ArgumentError("cannot pool ControlVariateEnergy observables with different weights"))
+add_pool!(dest::ControlVariateWeights, ::ControlVariateWeights) = dest
+store_chains!(::ControlVariateWeights, ::ControlVariateWeights) = nothing
+write_samples(io::IO, w::ControlVariateWeights) = write_array(io, w.values)
+function read_samples!(io::IO, w::ControlVariateWeights)
+    check_control_variate_weights(read_array!(io, w.values))
+    return w
+end
+
 """
     ControlVariateEnergy(s; weights = ())
     ControlVariateEnergy(s, estimators::Tuple; weights = ())
@@ -157,16 +161,17 @@ estimator is not a compatible energy estimator for `s`, or `weights` are invalid
 """
 struct ControlVariateEnergy{E <: Tuple, A <: BinningAccumulator, C <: Tuple}
     estimators::E
-    weights::Vector{Float64}
+    weights::ControlVariateWeights
     acc::A
     components::C
 end
+setup_fields(::Type{<:ControlVariateEnergy}) = (:estimators,)
 
 ControlVariateEnergy(s::System; weights = ()) = ControlVariateEnergy(SystemFacts(s); weights)
 @noinline function ControlVariateEnergy(f::SystemFacts; weights = ())
     owned = (ThermodynamicEnergy(f), CentroidVirialEnergy(f))
     w = initial_weights(weights, 2)
-    return ControlVariateEnergy(owned, w, BinningAccumulator(), (BinningAccumulator(), BinningAccumulator()))
+    return ControlVariateEnergy(owned, ControlVariateWeights(w), BinningAccumulator(), (BinningAccumulator(), BinningAccumulator()))
 end
 ControlVariateEnergy(s::System, estimators::Tuple; weights = ()) =
     ControlVariateEnergy(SystemFacts(s), estimators; weights)
@@ -179,7 +184,7 @@ ControlVariateEnergy(s::System, estimators::Tuple; weights = ()) =
     w = initial_weights(weights, K)
     owned = own_estimators(estimators, f)
     components = map(_ -> BinningAccumulator(), owned)
-    return ControlVariateEnergy(owned, w, BinningAccumulator(), components)
+    return ControlVariateEnergy(owned, ControlVariateWeights(w), BinningAccumulator(), components)
 end
 
 function check_observable(e::ControlVariateEnergy, f::SystemFacts)
@@ -203,13 +208,12 @@ end
 function observe!(e::ControlVariateEnergy, s::System)
     e1 = energy_sample(first(e.estimators), s)
     push!(first(e.components), e1)
-    combined = observe_differences!(Base.tail(e.estimators), Base.tail(e.components), e.weights, s, 2, e1, e1)
+    combined = observe_differences!(Base.tail(e.estimators), Base.tail(e.components), e.weights.values, s, 2, e1, e1)
     push!(e.acc, combined)
     return nothing
 end
 
 estimate(e::ControlVariateEnergy) = estimate(e.acc)
-sample_count(e::ControlVariateEnergy) = length(e.acc)
 replica_error(e::ControlVariateEnergy) = replica_error(e.acc)
 
 """
@@ -218,7 +222,7 @@ replica_error(e::ControlVariateEnergy) = replica_error(e.acc)
 Return the current frozen affine weights `(w_1, ..., w_K)` (summing to 1) of `e`.
 """
 control_variate_weights(e::ControlVariateEnergy{E}) where {E <: Tuple} =
-    ntuple(k -> e.weights[k], Val(fieldcount(E)))
+    ntuple(k -> e.weights.values[k], Val(fieldcount(E)))
 
 """
     component_estimates(e::ControlVariateEnergy) -> NTuple{K, NamedTuple}
@@ -349,6 +353,7 @@ struct ControlVariateCalibration{E <: Tuple, H <: HistogramAccumulator}
     estimators::E
     samples::H
 end
+setup_fields(::Type{<:ControlVariateCalibration}) = (:estimators,)
 
 check_observable(c::ControlVariateCalibration, f::SystemFacts) = check_estimators(c.estimators, f)
 
@@ -370,16 +375,16 @@ sample_count(c::ControlVariateCalibration) = length(c.samples)
 function new_calibration(e::ControlVariateEnergy)
     sample_count(e) == 0 ||
         throw(ArgumentError("cannot calibrate ControlVariateEnergy after measurement samples have been recorded; calibrate during thermalisation before measure!"))
-    return ControlVariateCalibration(e.estimators, HistogramAccumulator(length(e.weights)))
+    return ControlVariateCalibration(e.estimators, HistogramAccumulator(length(e.weights.values)))
 end
 
 function finish_calibration!(e::ControlVariateEnergy, cal::ControlVariateCalibration)
-    K = length(e.weights)
+    K = length(e.weights.values)
     observations = columns_in_use(cal.samples)
     observations > K ||
         throw(ArgumentError("calibrate! needs at least $(K + 1) block observations for $K energy estimators, have $observations"))
     Σ = covariance(cal.samples; points = 1:K)
-    copyto!(e.weights, optimal_control_variate_weights(Σ))
+    copyto!(e.weights.values, optimal_control_variate_weights(Σ))
     return control_variate_weights(e)
 end
 
@@ -419,53 +424,3 @@ function calibrate!(
     measure!(r, (cal,); steps, every, executor)
     return finish_calibration!(e, cal)
 end
-
-# ---------------------------------------------------------------------------------------------
-# Replicas, pooling, and chain management
-
-function same_control_variate(dest::ControlVariateEnergy, src::ControlVariateEnergy)
-    same_estimator_tuple(dest.estimators, src.estimators) ||
-        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
-    dest.weights == src.weights ||
-        throw(ArgumentError("cannot pool ControlVariateEnergy observables with different weights"))
-    return nothing
-end
-
-function check_pool(dest::ControlVariateEnergy, src::ControlVariateEnergy)
-    same_control_variate(dest, src)
-    check_pool(dest.acc, src.acc)
-    check_pool(dest.components, src.components)
-    return nothing
-end
-
-function add_pool!(dest::ControlVariateEnergy, src::ControlVariateEnergy)
-    add_pool!(dest.acc, src.acc)
-    add_pool!(dest.components, src.components)
-    return dest
-end
-
-function load_chains!(dest::ControlVariateEnergy, src::ControlVariateEnergy, streams)
-    same_control_variate(dest, src)
-    load_chains!(dest.acc, src.acc, streams)
-    load_chains!(dest.components, src.components, streams)
-    return nothing
-end
-
-function store_chains!(dest::ControlVariateEnergy, src::ControlVariateEnergy)
-    same_control_variate(dest, src)
-    store_chains!(dest.acc, src.acc)
-    store_chains!(dest.components, src.components)
-    return nothing
-end
-
-function select_stream!(e::ControlVariateEnergy, key::Int128)
-    select_stream!(e.acc, key)
-    select_stream!(e.components, key)
-    return nothing
-end
-
-load_chains!(dest::ControlVariateCalibration, src::ControlVariateCalibration, streams) =
-    load_chains!(dest.samples, src.samples, streams)
-store_chains!(dest::ControlVariateCalibration, src::ControlVariateCalibration) =
-    store_chains!(dest.samples, src.samples)
-select_stream!(c::ControlVariateCalibration, key::Int128) = select_stream!(c.samples, key)

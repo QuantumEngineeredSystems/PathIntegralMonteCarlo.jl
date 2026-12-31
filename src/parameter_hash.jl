@@ -51,13 +51,14 @@ function name_hash(name::AbstractString, h::UInt64)
     return mix_hash(h, f)
 end
 
-# Structs and tuples: the type name and every field in order, unrolled at compile time.
+# Structs and tuples: the type name and every field in order but the `derived_fields`, unrolled at compile time.
 @generated function parameter_hash(x::T, h::UInt64) where {T}
     isprimitivetype(T) &&
         return :(throw(ArgumentError(string("implement PathIntegralMonteCarlo.parameter_hash for ", $(string(T))))))
     body = Expr[:(h = name_hash($(string(nameof(T))), h))]
     for i in 1:fieldcount(T)
-        push!(body, :(h = parameter_hash(getfield(x, $i), h)))
+        mix = :(h = parameter_hash(getfield(x, $i), h))
+        push!(body, T <: Tuple ? mix : :($(QuoteNode(fieldname(T, i))) in derived_fields(T) || ($mix)))
     end
     return Expr(:block, body..., :(return h))
 end
@@ -89,6 +90,21 @@ parameter_hash(b::Box, h::UInt64) = parameter_hash((b.dim, b.length), name_hash(
 
 # The derived cutoff shift and slope of `JastrowTrial` are left out.
 parameter_hash(ψ::JastrowTrial, h::UInt64) = parameter_hash((ψ.b, ψ.power, ψ.rcut), name_hash("JastrowTrial", h))
+
+# Samples are not settings; the shape of a histogram is one.
+parameter_hash(::SampleStore, h::UInt64) = h
+parameter_hash(acc::HistogramAccumulator, h::UInt64) = parameter_hash((histogram_shape(acc), size(acc.denominators, 1)), h)
+
+# An observable evaluated for its scalar sample enters by what that sample depends on (`stateless_sample_token`).
+parameter_hash(::StatelessSample{K}, h::UInt64) where {K} = parameter_hash(K, h)
+parameter_hash(w::WindingSample{K}, h::UInt64) where {K} = parameter_hash((K, w.axis), h)
+parameter_hash(d::ParameterDerivative, h::UInt64) =
+    parameter_hash((d.parameter, stateless_sample_token(d.observable)), name_hash("ParameterDerivative", h))
+parameter_hash(o::CanonicalProjection, h::UInt64) =
+    parameter_hash((o.profile, stateless_sample_token(o.observable)), name_hash("CanonicalProjection", h))
+
+"""The hash of the type and the settings of an observable or a move, all that two of them must share to be pooled or read."""
+settings_hash(x) = parameter_hash(x, UInt64(0))
 
 """The hash of the Hamiltonian of `s`: every parameter that enters the weight of a configuration."""
 hamiltonian_hash(s::System) =
