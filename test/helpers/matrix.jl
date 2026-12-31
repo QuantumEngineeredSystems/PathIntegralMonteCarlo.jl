@@ -163,6 +163,9 @@ const OBSERVABLES = (
     (name = "PermutationCycles", make = (s, m, c) -> per_particle(PermutationCycles, s, c)),
     (name = "WindingNumber", make = (s, m, c) -> WindingNumber(s; wmax = 2)),
     (name = "WindingSuperfluidFraction", make = (s, m, c) -> per_particle(WindingSuperfluidFraction, s, c)),
+    (name = "SuperfluidTensor", make = (s, m, c) -> SuperfluidTensor(s)),
+    (name = "LocalEnergyProfile", make = (s, m, c) -> LocalEnergyProfile(s, Cells(4))),
+    (name = "LocalPressureProfile", make = (s, m, c) -> LocalPressureProfile(s, Cells(4))),
     (name = "RotationalSuperfluidFraction", make = (s, m, c) -> RotationalSuperfluidFraction(s; rmax = 2.0)),
     (name = "ParticleNumber", make = (s, m, c) -> ParticleNumber(s)),
     (name = "Compressibility", make = (s, m, c) -> Compressibility(s)),
@@ -299,6 +302,7 @@ const DECLARED_OBSERVABLES = (
     (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)", "OperatorITCF (potential)", "OperatorITCF (cross)", "FidelitySusceptibility (potential)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
     (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
+    (cell = ("SuperfluidTensor", "*", "HarmonicTrap", "*", "*"), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
     (cell = ("RegionDensityMatrix (oscillator)", ("AnisotropicPairInteraction (2D)", "ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis is three-dimensional")),
     (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
@@ -306,7 +310,8 @@ const DECLARED_OBSERVABLES = (
     (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
     (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "Canonical"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ((VIRIALS..., CENTROIDS..., "Pressure"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
+    (cell = ("LocalPressureProfile", "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = ((VIRIALS..., CENTROIDS..., "Pressure", "LocalPressureProfile"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
     (cell = ((VIRIALS..., CENTROIDS...), "PairPotentialInteraction (Aziz, tail)", "*", "*", "*"), message = "has a discontinuity", why = physical("the unshifted Aziz table at rmax = 3.0 jumps at its cutoff, which adds a virial surface term that virial estimators refuse while Pressure includes the analytical tail")),
     (cell = ("CanonicalProjection (centroid virial)", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("canonical projection conditions a grand-canonical sample on N")),
     (cell = ("PotentialEnergy", (EXACT_PROPAGATORS..., SUMS...), "*", "*", "*"), message = "requires a pointwise pair potential", why = physical("exact pair propagators integrate out the bare pair potential over τ and do not expose a pointwise V_pair(r)")),
@@ -849,7 +854,7 @@ function observe_cell!(s, o, moves)
     end
     @test sample_count(o) > 0
     if hasmethod(estimate, Tuple{typeof(o)}) && !gsector
-        @test isfinite(estimate(o).mean)
+        @test all(isfinite, estimate(o).mean)
     end
     return nothing
 end

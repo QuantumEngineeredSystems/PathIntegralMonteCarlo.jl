@@ -41,7 +41,8 @@ export Canonical, GrandCanonical
 export Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, ShortRangeScreen, CoarseSliceScreen, CoarseInteractionScreen, OpenClose, AdvanceRecede, Swap
 export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts, stage1_acceptance_rate, stage2_acceptance_rate, stage2_attempts
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
-export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, MixedEnergy, PotentialEnergy, projection_convergence, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction
+export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, MixedEnergy, PotentialEnergy, projection_convergence, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, SuperfluidTensor, RotationalSuperfluidFraction
+export LocalEnergyProfile, LocalPressureProfile
 export calibrate!, control_variate_weights, component_estimates, variance_reduction
 export ParticleNumber, Compressibility, CanonicalFreeEnergy, CanonicalProjection, free_energy, Pressure, SpecificHeat, luttinger_parameter
 export Parameter, FreeEnergyDerivative, ParameterDerivative, ParameterOperator, OperatorITCF, FidelitySusceptibility, frequency_moments

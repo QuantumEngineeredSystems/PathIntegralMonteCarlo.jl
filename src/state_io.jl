@@ -807,7 +807,7 @@ write_obs_field(::IO, ::OpenClose) = nothing
 @generated function write_obs_field(io::IO, x::T) where {T}
     isbitstype(T) && return :nothing
     return quote
-        $((:(write_obs_field(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
+        $((:(write_obs_field(io, getfield(x, $i))) for i in walked_fields(T))...)
         return nothing
     end
 end
@@ -844,7 +844,7 @@ read_obs_field!(::IO, ::OpenClose) = nothing
 @generated function read_obs_field!(io::IO, x::T) where {T}
     isbitstype(T) && return :nothing
     return quote
-        $((:(read_obs_field!(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
+        $((:(read_obs_field!(io, getfield(x, $i))) for i in walked_fields(T))...)
         return nothing
     end
 end
@@ -888,7 +888,7 @@ pool_obs_field!(::IO, ::OpenClose) = nothing
 @generated function pool_obs_field!(io::IO, x::T) where {T}
     isbitstype(T) && return :nothing
     return quote
-        $((:(pool_obs_field!(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
+        $((:(pool_obs_field!(io, getfield(x, $i))) for i in walked_fields(T))...)
         return nothing
     end
 end
@@ -935,7 +935,7 @@ check_obs_field(::IO, ::OpenClose) = nothing
 @generated function check_obs_field(io::IO, x::T) where {T}
     isbitstype(T) && return :nothing
     return quote
-        $((:(check_obs_field(io, getfield(x, $i))) for i in 1:fieldcount(T))...)
+        $((:(check_obs_field(io, getfield(x, $i))) for i in walked_fields(T))...)
         return nothing
     end
 end

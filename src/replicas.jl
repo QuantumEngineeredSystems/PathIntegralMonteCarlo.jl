@@ -69,6 +69,11 @@ end
 # ---------------------------------------------------------------------------------------------
 # Pooling observables
 
+# The fields that a field-by-field walk of an observable visits. Plain data of one type holds no samples, and
+# recursion into a tuple of it is not always resolved at compile time.
+walked_fields(T1::Type, T2::Type = T1) =
+    [i for i in 1:fieldcount(T1) if !(isbitstype(fieldtype(T1, i)) && fieldtype(T1, i) === fieldtype(T2, i))]
+
 # `pool!` checks every field of the observables first (`check_pool`, which only reads) and pools them afterwards
 # (`add_pool!`), so that a refusal leaves `dest` as it was.
 check_pool(::AbstractArray, ::AbstractArray) = nothing
@@ -109,12 +114,32 @@ function check_winding_pool(name::String, dest, src)
     check_pool(dest.acc, src.acc)
     return nothing
 end
+function check_pool(dest::SuperfluidTensor, src::SuperfluidTensor)
+    dest.dim == src.dim && dest.cell == src.cell && dest.canonical == src.canonical ||
+        throw(ArgumentError("cannot pool SuperfluidTensor built for different boxes, dimensions or ensembles"))
+    check_pool(dest.acc, src.acc)
+    return nothing
+end
+function check_pool(dest::LocalEnergyProfile, src::LocalEnergyProfile)
+    dest.nbins == src.nbins && dest.dim == src.dim && dest.cell == src.cell && dest.M == src.M && dest.span == src.span ||
+        throw(ArgumentError("cannot pool LocalEnergyProfile built for different grids, boxes or bead counts"))
+    check_pool(dest.profile, src.profile)
+    check_pool(dest.acc, src.acc)
+    return nothing
+end
+function check_pool(dest::LocalPressureProfile, src::LocalPressureProfile)
+    dest.nbins == src.nbins && dest.dim == src.dim && dest.cell == src.cell && dest.M == src.M && dest.span == src.span ||
+        throw(ArgumentError("cannot pool LocalPressureProfile built for different grids, boxes or bead counts"))
+    check_pool(dest.profile, src.profile)
+    check_pool(dest.acc, src.acc)
+    return nothing
+end
 @generated function check_pool(dest::T1, src::T2) where {T1, T2}
     T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
         return :(throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))")))
     isbitstype(T1) && return :nothing
     return quote
-        $((:(check_pool(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
+        $((:(check_pool(getfield(dest, $i), getfield(src, $i))) for i in walked_fields(T1, T2))...)
         return nothing
     end
 end
@@ -136,7 +161,7 @@ end
 @generated function add_pool!(dest::T1, src::T2) where {T1, T2}
     isbitstype(T1) && return :dest
     return quote
-        $((:(add_pool!(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
+        $((:(add_pool!(getfield(dest, $i), getfield(src, $i))) for i in walked_fields(T1, T2))...)
         return dest
     end
 end
@@ -184,7 +209,7 @@ load_chains!(dest::OperatorITCF, src::OperatorITCF, streams) = load_chains!(dest
         return :(throw(ArgumentError("cannot load $(typeof(dest)) from $(typeof(src))")))
     isbitstype(T1) && return :nothing
     return quote
-        $((:(load_chains!(getfield(dest, $i), getfield(src, $i), streams)) for i in 1:fieldcount(T1))...)
+        $((:(load_chains!(getfield(dest, $i), getfield(src, $i), streams)) for i in walked_fields(T1, T2))...)
         return nothing
     end
 end
@@ -216,7 +241,7 @@ end
         return :(throw(ArgumentError("cannot store $(typeof(src)) in $(typeof(dest))")))
     isbitstype(T1) && return :nothing
     return quote
-        $((:(store_chains!(getfield(dest, $i), getfield(src, $i))) for i in 1:fieldcount(T1))...)
+        $((:(store_chains!(getfield(dest, $i), getfield(src, $i))) for i in walked_fields(T1, T2))...)
         return nothing
     end
 end
@@ -230,7 +255,7 @@ select_stream!(o::OperatorITCF, key::Int128) = select_stream!(o.profile, key)
     isbitstype(T) && return :nothing
     return quote
         $(Expr(:meta, :inline))
-        $((:(select_stream!(getfield(x, $i), key)) for i in 1:fieldcount(T))...)
+        $((:(select_stream!(getfield(x, $i), key)) for i in walked_fields(T))...)
         return nothing
     end
 end

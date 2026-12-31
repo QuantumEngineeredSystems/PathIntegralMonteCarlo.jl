@@ -8,10 +8,10 @@ using Adapt: Adapt, adapt
 using KernelAbstractions: Backend, @index, @kernel, @localmem, @synchronize, synchronize
 using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccumulator, Box, CanonicalFreeEnergy, CanonicalProjection, CentroidVirialEnergy, ChainLayout, Chains, CheckerboardEx,
     Compressibility, CondensateFraction, ContactPropagator, CoarseInteractionScreen, DelayedAcceptance, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
-    HistogramAccumulator, KernelEx, LocalWinding, MixedEnergy, MultiTryDisplace, OneBodyDensityMatrix, OpenClose, OpenTime,
+    HistogramAccumulator, KernelEx, LocalEnergyProfile, LocalPressureProfile, LocalWinding, MixedEnergy, MultiTryDisplace, OneBodyDensityMatrix, OpenClose, OpenTime,
     OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, AnisotropicPairPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute, PotentialEnergy,
     PrimitivePairInteraction, RatioAccumulator, RegionDensityMatrix, Reshape, RotationalSuperfluidFraction,
-    ScaledInteraction, SingleDevice, StandingWaves, StructureFactor, Swap, TabulatedPairPotential, ThermodynamicEnergy, VirialEnergy, Wind, WindingNumber,
+    ScaledInteraction, SingleDevice, StandingWaves, StructureFactor, SuperfluidTensor, Swap, TabulatedPairPotential, ThermodynamicEnergy, VirialEnergy, Wind, WindingNumber,
     WindingSuperfluidFraction
 
 Adapt.@adapt_structure Chains
@@ -69,6 +69,9 @@ Adapt.@adapt_structure PairDistance
 Adapt.@adapt_structure PermutationCycles
 Adapt.@adapt_structure WindingNumber
 Adapt.@adapt_structure WindingSuperfluidFraction
+Adapt.@adapt_structure SuperfluidTensor
+Adapt.@adapt_structure LocalEnergyProfile
+Adapt.@adapt_structure LocalPressureProfile
 Adapt.@adapt_structure LocalWinding
 Adapt.@adapt_structure RotationalSuperfluidFraction
 Adapt.@adapt_structure ParticleNumber

@@ -1343,12 +1343,14 @@ Linear index, in column-major order, of the bin of the regular grid of `nbins` p
 coordinate over the cell `cell` that holds column `p` of the positions `x`. A position on
 the upper face counts in the last bin.
 """
-@inline function box_bin(x::AbstractMatrix{Float64}, p::Int, cell::Box, nbins::Int)
+@inline box_bin(x::AbstractMatrix{Float64}, p::Int, cell::Box, nbins::Int) = span_bin(x, p, cell.length, cell.dim, nbins)
+
+# `box_bin` over the ranges `[-span[d]/2, span[d]/2]`; a position outside them counts in the edge bin.
+@inline function span_bin(x::AbstractMatrix{Float64}, p::Int, span::NTuple{3, Float64}, dim::Int, nbins::Int)
     index, stride = 1, 1
-    for d in 1:cell.dim
-        Ld = cell.length[d]
-        Δ = Ld / nbins
-        i = clamp(floor(Int, (x[d, p] + Ld / 2) / Δ), 0, nbins - 1)
+    for d in 1:dim
+        Δ = span[d] / nbins
+        i = clamped_floor((x[d, p] + span[d] / 2) / Δ, 0, nbins - 1)
         index += i * stride
         stride *= nbins
     end
@@ -2337,6 +2339,107 @@ function distribution(f::WindingSuperfluidFraction{<:LocalWinding})
     axes = [box_bin_centres(h.cell.length[d], h.nbins) for d in 1:h.cell.dim]
     return (; axis = axes[1], mean, error, slow_excess, chains, plateau, axes)
 end
+
+"""
+    SuperfluidTensor(s)
+
+Full `dim × dim` winding superfluid tensor of a system on a [`Box`](@ref) (docs/derivations.md §51):
+
+    ρ_s^{αβ} / ρ = L_α L_β ⟨W_α W_β⟩ / (2 λ β N),
+
+for periodic axes `α, β ∈ 1:dim`, and identically `0.0` whenever `α` or `β` is an [`Open`](@ref)
+axis. Given a stored configuration, link images along distinct coordinates are conditionally
+independent under the free torus propagator, so each sample records
+`L_α² E[W_α² | X]` on the diagonal and `L_α L_β E[W_α | X] E[W_β | X]` off the diagonal, with
+denominator `2 λ β N`.
+
+On any periodic axis, the diagonal entry agrees with `WindingSuperfluidFraction(s; axis = α)`,
+and on an all-periodic cell the trace divided by `dim` agrees with `WindingSuperfluidFraction(s)`.
+All [`Box`](@ref) geometries (cubic, rectangular, slab, tube, and fully open) are supported; on
+an all-open box every entry is `0.0`. Throws an `ArgumentError` if the potential confines along
+any periodic axis (`is_confining(V, d)` is true on a periodic axis `d`), or on an [`OpenTime`](@ref)
+system, whose paths do not close.
+
+`estimate(t)` returns `(; mean, error, slow_excess, chains, plateau)` with `mean` and `error`
+as `dim × dim` matrices. In the [`Canonical`](@ref) ensemble (`N` fixed) it reads the batch-means
+ratio over all samples; in the [`GrandCanonical`](@ref) ensemble it evaluates the delete-one-block
+jackknife of the ratio `⟨L_α L_β W_α W_β⟩ / ⟨2 λ β N⟩`, capturing numerator-denominator covariance
+and removing `O(1/k)` ratio bias. `covariance(t; points)` returns the batch-means covariance
+matrix between selected linear indices of the `dim × dim` tensor.
+"""
+struct SuperfluidTensor{H <: HistogramAccumulator, V <: AbstractArray{Float64}}
+    dim::Int
+    cell::Box
+    canonical::Bool
+    total::V    # dim: link displacement sums of the current sample
+    mean::V     # dim: conditional mean winding E[W_d | X] of the current sample
+    acc::H      # (dim, dim) points with 1 shared denominator = 2 λ β N
+end
+
+SuperfluidTensor(s::System) = SuperfluidTensor(SystemFacts(s))
+@noinline function SuperfluidTensor(f::SystemFacts)
+    t = SuperfluidTensor(
+        f.dim, f.cell, f.canonical,
+        zeros(f.dim), zeros(f.dim),
+        HistogramAccumulator((f.dim, f.dim); denominators = 1),
+    )
+    check_observable(t, f)
+    return t
+end
+
+function check_observable(t::SuperfluidTensor, f::SystemFacts)
+    refuse_open_time_observable("SuperfluidTensor", f)
+    for d in 1:(f.dim)
+        is_periodic(f.cell, d) && f.confining_axes[d] &&
+            throw(ArgumentError("the winding superfluid tensor needs paths free along periodic axis $d (is_confining is true on axis $d)"))
+    end
+    t.dim == f.dim && t.cell == f.cell && t.canonical == f.canonical &&
+        length(t.total) == f.dim && length(t.mean) == f.dim &&
+        npoints(t.acc) == f.dim * f.dim ||
+        throw(ArgumentError("SuperfluidTensor was built for a different dimension, box or ensemble"))
+    return nothing
+end
+
+record_mean!(t::SuperfluidTensor, d::Int, mean::Float64) = (t.mean[d] = mean; nothing)
+record_link!(::SuperfluidTensor, ::Int, ::Int, ::Float64, ::Float64) = nothing
+
+function observe!(t::SuperfluidTensor, s::System)
+    dim, cell = t.dim, s.cell
+    checkbounds(t.total, 1:dim)
+    checkbounds(t.mean, 1:dim)
+    if has_periodic_axis(cell)
+        reach = winding_sum!(t.total, s)
+        for α in winding_axes(0, cell)
+            square = axis_mean_square_winding(t, t.total, s, reach, α) # records t.mean[α]
+            add_numerator!(t.acc, α + (α - 1) * dim, cell.length[α]^2 * square)
+        end
+        for β in winding_axes(0, cell), α in winding_axes(0, cell)
+            α == β && continue
+            product = @inbounds t.mean[α] * t.mean[β] # bounds: checked above, periodic axes lie in 1:dim
+            add_numerator!(t.acc, α + (β - 1) * dim, cell.length[α] * cell.length[β] * product)
+        end
+    end
+    add_denominator!(t.acc, 1, 2 * s.λ * s.β * nparticles(s))
+    end_sample!(t.acc)
+    return nothing
+end
+
+function estimate(t::SuperfluidTensor)
+    if !t.canonical
+        return jackknife(R -> reshape(copy(R), t.dim, t.dim), t.acc)
+    end
+    r = estimate(t.acc)
+    return (;
+        mean = reshape(r.mean, t.dim, t.dim),
+        error = reshape(r.error, t.dim, t.dim),
+        r.slow_excess,
+        r.chains,
+        r.plateau,
+    )
+end
+
+sample_count(t::SuperfluidTensor) = length(t.acc)
+covariance(t::SuperfluidTensor; points) = covariance(t.acc; points)
 
 """
     RotationalSuperfluidFraction(s; nbins = 50, rmax = L / 2)
@@ -4661,28 +4764,35 @@ estimate(p::Pressure) = estimate(p.acc)
 sample_count(p::Pressure) = length(p.acc)
 replica_error(p::Pressure) = replica_error(p.acc)
 
+# Refusals of interactions whose scaling with the cell has no estimator, or leaves a surface term
+# that no configuration carries. The analytical tail accounts for the cutoff of tail-corrected terms.
+function check_pressure_interaction(name::String, f::SystemFacts)
+    check_virial_boundary(f, f.pressure_virial_boundary_jump)
+    f.box_moving_core_bounded || throw(
+        ArgumentError(
+            "$name of $(f.interaction_type) moves its hard core under box scaling, on which the weight jumps, " *
+                "and leaves out the surface term of that motion, which no configuration carries: at a/√(2λτ) above $MOVING_CORE_LIMIT " *
+                "the term exceeds 10⁻⁶ of the estimator (docs/derivations.md §33, §35); use a smaller scattering length or a larger time step",
+        ),
+    )
+    f.cell_scaling ||
+        throw(ArgumentError("$name is not supported for anisotropic interaction $(f.interaction_type): with a hard core the weight jumps at the core, leaving a surface term that no configuration carries, and an anisotropic potential without known box scaling has no cell derivative"))
+    f.pair_action_scaling ||
+        throw(ArgumentError("$name needs pair_action_gradients or pair_action_virial for exact pair propagator $(f.interaction_type)"))
+    f.pressure_potential_gradient ||
+        throw(ArgumentError("$name needs a primitive pair potential with pair_gradient (has_gradient is false)"))
+    f.coupled_forces && !f.pressure_force_hessian &&
+        throw(ArgumentError("$name under $(nameof(f.action_type)) with a pair potential needs pair_hessian (has_hessian is false)"))
+    return nothing
+end
+
 function check_observable(::Pressure, f::SystemFacts)
     refuse_open_time_observable("Pressure", f)
     f.canonical || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
     f.no_potential ||
         throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
     f.interacting || return nothing
-    check_virial_boundary(f, f.pressure_virial_boundary_jump)
-    f.box_moving_core_bounded || throw(
-        ArgumentError(
-            "the pressure estimator of $(f.interaction_type) moves its hard core under box scaling, on which the weight jumps, " *
-                "and leaves out the surface term of that motion, which no configuration carries: at a/√(2λτ) above $MOVING_CORE_LIMIT " *
-                "the term exceeds 10⁻⁶ of the estimator (docs/derivations.md §33, §35); use a smaller scattering length or a larger time step",
-        ),
-    )
-    f.cell_scaling ||
-        throw(ArgumentError("the pressure estimator is not supported for anisotropic interaction $(f.interaction_type): with a hard core the weight jumps at the core, leaving a surface term that no configuration carries, and an anisotropic potential without known box scaling has no cell derivative"))
-    f.pair_action_scaling ||
-        throw(ArgumentError("the pressure estimator needs pair_action_gradients or pair_action_virial for exact pair propagator $(f.interaction_type)"))
-    f.pressure_potential_gradient ||
-        throw(ArgumentError("the pressure estimator needs a primitive pair potential with pair_gradient (has_gradient is false)"))
-    f.coupled_forces && !f.pressure_force_hessian &&
-        throw(ArgumentError("the pressure estimator under $(nameof(f.action_type)) with a pair potential needs pair_hessian (has_hessian is false)"))
+    check_pressure_interaction("the pressure estimator", f)
     return nothing
 end
 
@@ -5123,4 +5233,404 @@ function projection_convergence(betas::AbstractVector{<:Real}, observables; sigm
     pull = errors_valid ? difference / err : (difference == 0.0 ? 0.0 : copysign(Inf, difference))
     converged = last_plateau && errors_valid && abs(difference) <= z * err
     return (; converged, betas = bs, means, errors, difference, error = err, pull, plateau)
+end
+
+# ---------------------------------------------------------------------------------------
+# Local spatial energy and pressure profiles through `Cells` (docs/derivations.md §51).
+# ---------------------------------------------------------------------------------------
+
+# Range per axis of the grid of a local profile: the cell on a periodic axis, twice
+# `OPEN_GRID_SIGMAS` cloud sizes on an open one, and 1 beyond `dim`, so that `prod` is its volume.
+function profile_span(f::SystemFacts)
+    span = (profile_length(f, 1), profile_length(f, 2), profile_length(f, 3))
+    0.0 < min(span...) <= max(span...) < Inf ||
+        throw(ArgumentError("a local profile on an open axis requires a finite positive cloud_size, got $(f.cloud_size)"))
+    return span
+end
+
+@inline function profile_length(f::SystemFacts, d::Int)
+    d > f.dim && return 1.0
+    return is_periodic(f.cell, d) ? f.cell.length[d] : 2 * OPEN_GRID_SIGMAS * f.cloud_size
+end
+
+# Add `w` in equal shares to the cells `bins`.
+@inline function deposit!(h::HistogramAccumulator, bins::NTuple{K, Int}, w::Float64) where {K}
+    w == 0.0 && return nothing
+    for b in bins
+        add_numerator!(h, b, w / K)
+    end
+    return nothing
+end
+
+"""
+    LocalEnergyProfile(s, cells::Cells)
+
+Local energy density profile `e(r)` on a regular [`Cells`](@ref) grid of `nbins` cells per
+axis (`nbins^dim` cells in column-major order), decomposing [`ThermodynamicEnergy`](@ref)
+spatially across beads and links (docs/derivations.md §51):
+
+- kinetic link energy `(d/(2τ) - ⟨|X|²⟩/(4λτ²))/M`, split equally between the two endpoint
+  beads of each link;
+- external potential, self-energy, and fourth-order gradient/force terms
+  (`c_j (V + v_self)/M + 3 d_j τ²λ |F_{p,j}|²/M`) at each bead `(p, j)`;
+- pair interaction energy `-∂_τ u_pair/M`, split symmetrically between the two beads on slice `j`
+  for bead-separable primitive pair potentials and in quarters across the four endpoint beads of
+  each pair link for exact pair propagators and mixed sums;
+- the homogeneous tail energy of `CutoffMode.TailCorrected`, `(N - 1)/2` pair tails per
+  particle, spread evenly over its beads.
+
+Beads are binned at their observed slice positions (`observed_slice`, matching [`Density`](@ref)),
+using the box span `[-L_d/2, L_d/2)` on [`Periodic`](@ref) axes and the clamped cloud span
+`±6 cloud_size` on [`Open`](@ref) axes. On every single configuration, the volume-weighted sum
+over all cells equals `ThermodynamicEnergy` identically to machine precision:
+
+    Σ_k e_k ΔV = E_th,
+
+for every action ([`Primitive`](@ref), [`TakahashiImada`](@ref), [`Chin`](@ref)), potential,
+interaction, ensemble, and [`Box`](@ref). [`OpenTime`](@ref) systems are refused.
+
+`estimate(e)` returns the global energy `E_th` with its autocorrelation-corrected error;
+`distribution(e)` returns `(; axes, mean, error, slow_excess, chains, plateau)` with
+`mean` the local energy density `e(r)` in column-major order; `covariance(e; points)` returns
+the batch-means covariance between selected cells.
+"""
+struct LocalEnergyProfile{H <: HistogramAccumulator, A <: BinningAccumulator, Z <: AbstractArray{Int}}
+    nbins::Int
+    dim::Int
+    cell::Box
+    M::Int
+    span::NTuple{3, Float64}
+    cell_vol::Float64
+    bin::Z      # M × capacity: cell index of bead (j, p) for the current sample
+    profile::H  # nbins^dim points, 1 shared denominator (samples): local energy density e(r)
+    acc::A      # global total energy E = Σ_k e_k ΔV
+end
+
+LocalEnergyProfile(s::System, cells::Cells) = LocalEnergyProfile(SystemFacts(s), cells)
+@noinline function LocalEnergyProfile(f::SystemFacts, cells::Cells)
+    span = profile_span(f)
+    cell_vol = prod(span) / pow_dim(cells.nbins, f.dim)
+    e = LocalEnergyProfile(
+        cells.nbins, f.dim, f.cell, f.M, span, cell_vol,
+        zeros(Int, f.M, f.capacity),
+        HistogramAccumulator(grid_shape(cells.nbins, f.dim)),
+        BinningAccumulator(),
+    )
+    check_observable(e, f)
+    return e
+end
+
+function check_observable(e::LocalEnergyProfile, f::SystemFacts)
+    refuse_open_time_observable("LocalEnergyProfile", f)
+    e.dim == f.dim && e.M == f.M && e.cell == f.cell && e.span == profile_span(f) &&
+        size(e.bin, 1) == f.M && size(e.bin, 2) >= f.capacity &&
+        npoints(e.profile) == pow_dim(e.nbins, f.dim) ||
+        throw(ArgumentError("LocalEnergyProfile was built for a different box, dimension, bead count, capacity or cloud size"))
+    return nothing
+end
+
+# Accumulate local pair energy of pair `(p, q)` into `e.profile` and return `total` plus the pair's energy.
+function add_local_pair_energy!(e::LocalEnergyProfile, s::System, p::Int, q::Int, inv_vol::Float64, total::Float64)
+    U, M, cell = s.interaction, s.M, s.cell
+    inv_M = inv(Float64(M))
+    if has_bead_terms(U)
+        chin_coupled = s.action isa Chin && coupled_forces(s)
+        # bounds: p, q ∈ 1:N, j ∈ 1:M under System shape invariant; e.bin checked in observe!
+        @inbounds for j in 1:M
+            g = if is_anisotropic(U)
+                bead_term_at(U, view(s.r, :, j, p), view(s.r, :, j, q), cell)
+            else
+                bead_term(U, squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), cell))
+            end
+            c = chin_coupled ? first(slice_weights(s.action, j)) : 1.0
+            ep = -c * bead_pair_action_derivative(U, g, g, s.τ) * inv_M
+            deposit!(e.profile, (e.bin[j, p], e.bin[j, q]), ep * inv_vol)
+            total += ep
+        end
+        return total
+    end
+    # bounds: p, q ∈ 1:N, j ∈ 1:M under System shape invariant; e.bin checked in observe!
+    @inbounds for j in 1:M
+        p′, j′ = successor(s, p, j)
+        q′, _ = successor(s, q, j)
+        link = link_geometry(
+            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), cell,
+        )
+        ep = -slice_pair_action_derivative(s, link, j) * inv_M
+        deposit!(e.profile, (e.bin[j, p], e.bin[j, q], e.bin[j′, p′], e.bin[j′, q′]), ep * inv_vol)
+        total += ep
+    end
+    return total
+end
+
+function observe!(e::LocalEnergyProfile, s::System)
+    N = nparticles(s)
+    M, dim, cell, τ, λ = s.M, s.dim, s.cell, s.τ, s.λ
+    checkbounds(e.bin, 1:M, 1:N)
+    inv_vol = inv(e.cell_vol)
+    inv_M = inv(Float64(M))
+    tail = 0.5 * (N - 1) * interaction_tail_energy(s.interaction) # of one particle, uniform over its beads
+    total = 0.0
+    # Pass 1: bin observed beads and add external potential, self-energy, tail and fourth-order force terms.
+    for j in 1:M
+        x = observed_slice(s, j)
+        force_coeff = coupled_forces(s) ? (3 * last(action_slice_weights(s.action, j)) * τ^2 * λ * inv_M) : 0.0
+        for p in 1:N
+            b = span_bin(x, p, e.span, dim, e.nbins)
+            @inbounds e.bin[j, p] = b # bounds: checked above
+            ep = ((@inbounds energy_potential(s.action, s, j, p)) + tail) * inv_M # bounds: j ∈ 1:M, p ∈ 1:N under System shape invariant
+            if force_coeff != 0.0
+                F = s.work.forces
+                f2 = 0.0
+                @inbounds for d in 1:dim # bounds: work.forces is dim × capacity by System shape invariant
+                    f2 += F[d, p]^2
+                end
+                ep += force_coeff * f2
+            end
+            deposit!(e.profile, (b,), ep * inv_vol)
+            total += ep
+        end
+    end
+    # Pass 2: link kinetic energy, split equally between the two endpoints of each link.
+    c_img = 1 / (4 * λ * τ)
+    kin_const = dim / (2 * τ)
+    kin_scale = inv(4 * λ * τ^2)
+    @inbounds for p in 1:N, j in 1:M # bounds: p ∈ 1:N, j ∈ 1:M under System shape invariant; e.bin checked above
+        p′, j′ = successor(s, p, j)
+        rr, far = squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), cell)
+        images_vanish(far, cell, c_img) || (rr = link_image_moments(view(s.r, :, j′, p′), view(s.r, :, j, p), cell, λ, τ)[1])
+        ek = (kin_const - rr * kin_scale) * inv_M
+        deposit!(e.profile, (e.bin[j, p], e.bin[j′, p′]), ek * inv_vol)
+        total += ek
+    end
+    # Pass 3: pair interaction energy.
+    total = fold_interacting_pairs(s, total) do acc, p, q
+        add_local_pair_energy!(e, s, p, q, inv_vol, acc)
+    end
+    add_denominator!(e.profile, 1, 1.0)
+    end_sample!(e.profile)
+    push!(e.acc, total)
+    return nothing
+end
+
+estimate(e::LocalEnergyProfile) = estimate(e.acc)
+sample_count(e::LocalEnergyProfile) = length(e.acc)
+replica_error(e::LocalEnergyProfile) = replica_error(e.acc)
+covariance(e::LocalEnergyProfile; points) = covariance(e.profile; points)
+
+"""
+    distribution(e::LocalEnergyProfile) -> (; axes, mean, error, slow_excess, chains, plateau)
+
+Bin centres per axis (`axes`, one range per dimension), and the local energy density `e(r)` on the `nbins^dim` grid in column-major order,
+with its error. The volume-weighted sum `sum(mean) * prod(step.(axes))` equals `estimate(e).mean`.
+"""
+function distribution(e::LocalEnergyProfile)
+    (; mean, error, slow_excess, chains, plateau) = estimate(e.profile)
+    axes = [box_bin_centres(e.span[d], e.nbins) for d in 1:e.dim]
+    return (; axes, mean, error, slow_excess, chains, plateau)
+end
+
+"""
+    LocalPressureProfile(s, cells::Cells)
+
+Local internal pressure profile `P(r)` on a regular [`Cells`](@ref) grid of `nbins` cells per
+axis (`nbins^dim` cells in column-major order), decomposing the finite-M virial pressure
+estimator spatially across beads and links (docs/derivations.md §51):
+
+- ideal kinetic pressure `(d - ⟨|X|²⟩/(2λτ)) / (d β)` per link, split equally between the two
+  endpoint beads;
+- pair virial and exact-propagator scaling terms `-S_pair,scale / (d β)`, split symmetrically
+  between the interacting beads (in halves for primitive pair potentials and homogeneous Ewald
+  terms, in quarters across the four link endpoints for exact pair propagators);
+- homogeneous self-energy scaling `-k v_self / (d M)` and the tail virial of
+  `CutoffMode.TailCorrected` per bead;
+- coupled fourth-order pair-force scaling `-2 d_j τ²λ Q_{j,pair} / (d M)` under
+  [`TakahashiImada`](@ref) and [`Chin`](@ref), split equally between the interacting pair `(p, q)`.
+
+Beads are binned at their observed slice positions (`observed_slice`, matching [`Density`](@ref)),
+using `[-L_d/2, L_d/2)` on [`Periodic`](@ref) axes and the clamped cloud span `±6 cloud_size`
+on [`Open`](@ref) axes. On every single configuration:
+
+- on any all-periodic cell with [`NoPotential`](@ref), the volume-weighted average
+  `sum(mean) * ΔV / volume(cell)` equals global [`Pressure`](@ref) identically to machine
+  precision;
+- in a trap that confines along every axis, with an interaction that does not depend on the
+  cell (no Ewald sum and no tail correction), the spatial integral
+  `Σ_k P_k ΔV` satisfies the exact finite-M hydrostatic virial identity
+  `⟨Σ_k P_k ΔV⟩ = (1/(d M)) ⟨Σ_{j,p} (c_j x_{p,j}·∇V + 2 d_j τ²λ x_{p,j}·H_V F_{p,j})⟩`.
+
+Works for every action ([`Primitive`](@ref), [`TakahashiImada`](@ref), [`Chin`](@ref)), external
+potential, ensemble ([`Canonical`](@ref) and [`GrandCanonical`](@ref)), and [`Box`](@ref). Refuses
+[`OpenTime`](@ref) systems and
+interactions whose scaling derivative has an uncaptured core or cutoff jump, under the same
+interaction rules as [`Pressure`](@ref).
+
+`estimate(p)` returns the grid-averaged pressure `(1/V_grid) Σ_k P_k ΔV` with its
+autocorrelation-corrected error; `distribution(p)` returns
+`(; axes, mean, error, slow_excess, chains, plateau)` with `mean` the local pressure
+`P(r)` in column-major order; `covariance(p; points)` returns the batch-means covariance
+between selected cells.
+"""
+struct LocalPressureProfile{H <: HistogramAccumulator, A <: BinningAccumulator, Z <: AbstractArray{Int}}
+    nbins::Int
+    dim::Int
+    cell::Box
+    M::Int
+    span::NTuple{3, Float64}
+    cell_vol::Float64
+    grid_vol::Float64
+    bin::Z      # M × capacity: cell index of bead (j, p) for the current sample
+    profile::H  # nbins^dim points, 1 shared denominator (samples): local pressure P(r)
+    acc::A      # grid-averaged pressure P = (1/grid_vol) Σ_k P_k ΔV
+end
+
+LocalPressureProfile(s::System, cells::Cells) = LocalPressureProfile(SystemFacts(s), cells)
+@noinline function LocalPressureProfile(f::SystemFacts, cells::Cells)
+    span = profile_span(f)
+    cell_vol = prod(span) / pow_dim(cells.nbins, f.dim)
+    grid_vol = prod(span)
+    p = LocalPressureProfile(
+        cells.nbins, f.dim, f.cell, f.M, span, cell_vol, grid_vol,
+        zeros(Int, f.M, f.capacity),
+        HistogramAccumulator(grid_shape(cells.nbins, f.dim)),
+        BinningAccumulator(),
+    )
+    check_observable(p, f)
+    return p
+end
+
+function check_observable(p::LocalPressureProfile, f::SystemFacts)
+    refuse_open_time_observable("LocalPressureProfile", f)
+    p.dim == f.dim && p.M == f.M && p.cell == f.cell && p.span == profile_span(f) &&
+        size(p.bin, 1) == f.M && size(p.bin, 2) >= f.capacity &&
+        npoints(p.profile) == pow_dim(p.nbins, f.dim) ||
+        throw(ArgumentError("LocalPressureProfile was built for a different box, dimension, bead count, capacity or cloud size"))
+    f.interacting && check_pressure_interaction("the local pressure estimator", f)
+    return nothing
+end
+
+# Accumulate local pair pressure-volume `-S_pair,scale / (d β)` of one interaction term `t` for pair `(p, q)`.
+function add_local_term_pressure!(
+        pr::LocalPressureProfile, s::System, t::AbstractInteraction, p::Int, q::Int,
+        inv_dβ::Float64, inv_vol::Float64, total::Float64,
+    )
+    interacting(t) || return total
+    M, cell, τ, λ = s.M, s.cell, s.τ, s.λ
+    if is_exact_propagator(t)
+        # bounds: p, q ∈ 1:N, j ∈ 1:M under System shape invariant; pr.bin checked in observe!
+        @inbounds for j in 1:M
+            p′, j′ = successor(s, p, j)
+            q′, _ = successor(s, q, j)
+            lnk = link_geometry(
+                t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), cell,
+            )
+            w = term_link_scaling(t, lnk, τ, λ) * inv_dβ
+            deposit!(pr.profile, (pr.bin[j, p], pr.bin[j, q], pr.bin[j′, p′], pr.bin[j′, q′]), w * inv_vol)
+            total += w
+        end
+        return total
+    elseif is_anisotropic(t)
+        deg = cell_scaling_degree(t)
+        # bounds: p, q ∈ 1:N, j ∈ 1:M under System shape invariant; dim == 3 for anisotropic terms; pr.bin checked in observe!
+        @inbounds for j in 1:M
+            rx = min_image(s.r[1, j, p] - s.r[1, j, q], cell, 1)
+            ry = min_image(s.r[2, j, p] - s.r[2, j, q], cell, 2)
+            rz = min_image(s.r[3, j, p] - s.r[3, j, q], cell, 3)
+            w = -(τ * slice_position_weight(s, j) * deg * bead_term_vec(t, rx, ry, rz)) * inv_dβ
+            deposit!(pr.profile, (pr.bin[j, p], pr.bin[j, q]), w * inv_vol)
+            total += w
+        end
+        return total
+    end
+    # bounds: p, q ∈ 1:N, j ∈ 1:M under System shape invariant; pr.bin checked in observe!
+    @inbounds for j in 1:M
+        rr = squared_distance(view(s.r, :, j, p), view(s.r, :, j, q), cell)
+        w = -(τ * slice_position_weight(s, j) * rr * pair_gradient(t, rr)) * inv_dβ
+        deposit!(pr.profile, (pr.bin[j, p], pr.bin[j, q]), w * inv_vol)
+        total += w
+    end
+    return total
+end
+
+@inline function add_local_pair_pressure!(
+        pr::LocalPressureProfile, s::System, p::Int, q::Int, inv_dβ::Float64, inv_vol::Float64, total::Float64,
+    )
+    return fold_terms((acc, t) -> add_local_term_pressure!(pr, s, t, p, q, inv_dβ, inv_vol, acc), total, s.interaction)
+end
+
+function observe!(pr::LocalPressureProfile, s::System)
+    N = nparticles(s)
+    M, dim, cell, τ, λ, β = s.M, s.dim, s.cell, s.τ, s.λ, s.β
+    checkbounds(pr.bin, 1:M, 1:N)
+    inv_dβ = inv(dim * β)
+    inv_vol = inv(pr.cell_vol)
+    inv_dM = inv(Float64(dim * M))
+    self_per_bead = -sum_terms(self_energy_scaling, s.interaction) * inv_dM
+    tail_per_bead = -0.5 * (N - 1) * interaction_tail_virial(s.interaction) * inv_dM
+    total_pv = 0.0
+    # Pass 1: bin observed beads, add homogeneous self-energy scaling, the tail virial and coupled fourth-order pair-force scaling.
+    for j in 1:M
+        x = observed_slice(s, j)
+        per_bead = slice_position_weight(s, j) * self_per_bead + tail_per_bead
+        for p in 1:N
+            b = span_bin(x, p, pr.span, dim, pr.nbins)
+            @inbounds pr.bin[j, p] = b # bounds: checked above
+            deposit!(pr.profile, (b,), per_bead * inv_vol)
+            total_pv += per_bead
+        end
+        if coupled_forces(s)
+            d_j = last(action_slice_weights(s.action, j))
+            if d_j != 0.0
+                coeff = -2 * d_j * τ^2 * λ * inv_dM
+                xs, F, present = s.work.trial, s.work.forces, s.work.present
+                total_pv = fold_interacting_pairs(s, total_pv) do acc, p, q
+                    # bounds: p, q ∈ 1:N ≤ capacity on present and pr.bin checked above
+                    @inbounds (present[p] && present[q]) || return acc
+                    q_pq = sum_terms(t -> term_cell_force_scaling(t, xs, F, p, q, cell, dim), s.interaction)
+                    w = coeff * q_pq
+                    bins = @inbounds (pr.bin[j, p], pr.bin[j, q]) # bounds: checked above
+                    deposit!(pr.profile, bins, w * inv_vol)
+                    return acc + w
+                end
+            end
+        end
+    end
+    # Pass 2: ideal kinetic pressure-volume, split equally between link endpoints.
+    c_img = 1 / (4 * λ * τ)
+    kin_scale = inv(2 * λ * τ)
+    @inbounds for p in 1:N, j in 1:M # bounds: p ∈ 1:N, j ∈ 1:M under System shape invariant; pr.bin checked above
+        p′, j′ = successor(s, p, j)
+        rr, far = squared_distance_and_reach(view(s.r, :, j′, p′), view(s.r, :, j, p), cell)
+        images_vanish(far, cell, c_img) || (rr = link_image_moments(view(s.r, :, j′, p′), view(s.r, :, j, p), cell, λ, τ)[1])
+        pv_kin = (dim - rr * kin_scale) * inv_dβ
+        deposit!(pr.profile, (pr.bin[j, p], pr.bin[j′, p′]), pv_kin * inv_vol)
+        total_pv += pv_kin
+    end
+    # Pass 3: pair virial / scaling pressure-volume.
+    total_pv = fold_interacting_pairs(s, total_pv) do acc, p, q
+        add_local_pair_pressure!(pr, s, p, q, inv_dβ, inv_vol, acc)
+    end
+    add_denominator!(pr.profile, 1, 1.0)
+    end_sample!(pr.profile)
+    push!(pr.acc, total_pv / pr.grid_vol)
+    return nothing
+end
+
+estimate(p::LocalPressureProfile) = estimate(p.acc)
+sample_count(p::LocalPressureProfile) = length(p.acc)
+replica_error(p::LocalPressureProfile) = replica_error(p.acc)
+covariance(p::LocalPressureProfile; points) = covariance(p.profile; points)
+
+"""
+    distribution(p::LocalPressureProfile) -> (; axes, mean, error, slow_excess, chains, plateau)
+
+Bin centres per axis (`axes`, one range per dimension), and the local internal pressure `P(r)` on the `nbins^dim` grid in column-major
+order, with its error. On an all-periodic cell with [`NoPotential`](@ref), the volume-weighted
+average `sum(mean) * prod(step.(axes)) / volume(cell(s))` equals `estimate(p).mean` and global
+[`Pressure`](@ref).
+"""
+function distribution(p::LocalPressureProfile)
+    (; mean, error, slow_excess, chains, plateau) = estimate(p.profile)
+    axes = [box_bin_centres(p.span[d], p.nbins) for d in 1:p.dim]
+    return (; axes, mean, error, slow_excess, chains, plateau)
 end
