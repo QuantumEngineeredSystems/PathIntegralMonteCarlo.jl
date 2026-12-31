@@ -343,25 +343,25 @@ end
         b::AbstractVector{Float64}, b′::AbstractVector{Float64}, j::Int, δ = NoShift(),
     )
     if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
-        L = box_side(s.cell)
+        cell = s.cell
         # bounds: anisotropic interactions require dim == 3 (checked by check_bead_terms)
         @inbounds begin
             g = bead_term_vec(
                 s.interaction,
-                min_image(a[1] + δ[1] - b[1], L),
-                min_image(a[2] + δ[2] - b[2], L),
-                min_image(a[3] + δ[3] - b[3], L),
+                min_image(a[1] + δ[1] - b[1], cell, 1),
+                min_image(a[2] + δ[2] - b[2], cell, 2),
+                min_image(a[3] + δ[3] - b[3], cell, 3),
             )
             g′ = bead_term_vec(
                 s.interaction,
-                min_image(a′[1] + δ[1] - b′[1], L),
-                min_image(a′[2] + δ[2] - b′[2], L),
-                min_image(a′[3] + δ[3] - b′[3], L),
+                min_image(a′[1] + δ[1] - b′[1], cell, 1),
+                min_image(a′[2] + δ[2] - b′[2], cell, 2),
+                min_image(a′[3] + δ[3] - b′[3], cell, 3),
             )
         end
         return slice_bead_pair_action(s, g, g′, j)
     end
-    return slice_pair_action(s, link_geometry(s.interaction, a, a′, b, b′, δ, box_side(s.cell)), j)
+    return slice_pair_action(s, link_geometry(s.interaction, a, a′, b, b′, δ, s.cell), j)
 end
 
 """
@@ -382,14 +382,14 @@ without them.
     checkbounds(window, 1:s.dim, col)
     j = mod1(j0 + col - 1, s.M)
     if is_anisotropic(s.interaction)
-        L = box_side(s.cell)
+        cell = s.cell
         # bounds: checkbounds above on terms and window; anisotropic interactions require dim == 3
         @inbounds begin
             ax, ay, az = window[1, col], window[2, col], window[3, col]
             for q in 1:n
-                dx = min_image(ax - s.r[1, j, q], L)
-                dy = min_image(ay - s.r[2, j, q], L)
-                dz = min_image(az - s.r[3, j, q], L)
+                dx = min_image(ax - s.r[1, j, q], cell, 1)
+                dy = min_image(ay - s.r[2, j, q], cell, 2)
+                dz = min_image(az - s.r[3, j, q], cell, 3)
                 terms[q, col, slot] = bead_term_vec(s.interaction, dx, dy, dz)
             end
         end
@@ -473,7 +473,7 @@ function pair_sum_trial!(
                 link = link_reading(U, (rr, rr′, dd), rr, rr′)
                 if exact && rr <= R2 && rr′ <= R2
                     link = link_reading(
-                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
+                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.cell, R, rr, rr′, dd), rr, rr′,
                     )
                 end
                 u = slice_pair_action(s, link, j)
@@ -543,7 +543,7 @@ function cached_pair_sum(s::System, p::Int, j::Int, skip::Int)
                 link = link_reading(U, (rr, rr′, dd), rr, rr′)
                 if exact && rr <= R2 && rr′ <= R2
                     link = link_reading(
-                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
+                        U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.cell, R, rr, rr′, dd), rr, rr′,
                     )
                 end
                 total += slice_pair_action(s, link, j)
@@ -618,7 +618,7 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
                     link = link_reading(U, (rr, rr′, dd), rr, rr′)
                     if exact && rr <= R2 && rr′ <= R2
                         link = link_reading(
-                            U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), box_side(s.cell), R, rr, rr′, dd), rr, rr′,
+                            U, joint_link(a, a′, view(s.r, :, j, q), view(s.r, :, j′, q), NoShift(), s.cell, R, rr, rr′, dd), rr, rr′,
                         )
                     end
                     total += slice_pair_action(s, link, j)
@@ -921,10 +921,10 @@ is_applicable(::Displace, ::Sector.T) = true
     w = s.work
     rr_buf = w.pair_rr
     sx, sy, sz = w.pair_sep
-    M, L = s.M, box_side(s.cell)
+    M, cell = s.M, s.cell
     U = s.interaction
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N, c, e ∈ 1:ncycle
-        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, L, Val(D))
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, cell, Val(D))
         u = slice_pair_action(s, link, j)
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         w.pair_trial[q, j, c] = present ? u : 0.0
@@ -954,13 +954,13 @@ end
     rr_buf = w.pair_rr
     sx, sy, sz = w.pair_sep
     u_new = w.pair_mutual
-    M, L = s.M, box_side(s.cell)
+    M, cell = s.M, s.cell
     U = s.interaction
     worldline_separations!(sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, s.cell, M)
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N, c ∈ 1:ncycle
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
-        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, L, Val(D))
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, cell, Val(D))
         u = slice_pair_action(s, link, j)
         u == -Inf && return -Inf
         u_new[j] = u
@@ -969,7 +969,7 @@ end
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
-        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, s.r, p, s.r, q, j, L, Val(D))
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, s.r, p, s.r, q, j, cell, Val(D))
         u_old = slice_pair_action(s, link, j)
         logratio += u_new[j] - u_old
     end
@@ -1323,7 +1323,7 @@ release!(::Displace, s::System, plan::Plan{CycleData}) = clear_cycle!(s.work, pl
 function tune_with_stats!(move::Displace, stats::MoveStats, s::System)
     window_full(stats) || return nothing
     rate = window_rate!(stats)
-    h = box_side(s.cell) / 2
+    h = min_periodic_half(s.cell)
     move.step[] = tuned_step(move.step[], rate, 1.0e-3 * h, h)
     return nothing
 end
@@ -1633,7 +1633,7 @@ end
 function tune!(move::MultiTryDisplace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    h = box_side(s.cell) / 2
+    h = min_periodic_half(s.cell)
     move.step[] = tuned_step(move.step[], rate, 1.0e-3 * h, h)
     return nothing
 end
@@ -2138,7 +2138,7 @@ function propose!(::Wind, s::System, ::Solo)
     shifts = w.slice
     sort_by_coord!(order, s.r, α, n)
 
-    L, dim, M = box_side(s.cell), s.dim, s.M
+    cell, dim, M = s.cell, s.dim, s.M
     # Compute next'[p] = π_σ(next[p]) and shift Δ[:, p] = x_{next'[p]}(1) - x_{next[p]}(1)
     # without touching w.near (which holds 1:N when !pruned(s)).
     # bounds: order[1:n] ⊆ 1:n ≤ capacity, s.prev[q] ∈ 1:n, shifts is dim × capacity, s.r is dim × M × capacity
@@ -2150,23 +2150,24 @@ function propose!(::Wind, s::System, ::Solo)
         next_new[p] = q_next
         for d in 1:dim
             if d == α
+                Ld = cell.length[d]
                 if n == 1
-                    shifts[d, p] = σ * L
+                    shifts[d, p] = σ * Ld
                 else
                     Δ = s.r[d, 1, q_next] - s.r[d, 1, q]
                     if σ == 1 && k == n
-                        Δ += L
+                        Δ += Ld
                     elseif σ == -1 && k == 1
-                        Δ -= L
+                        Δ -= Ld
                     end
                     shifts[d, p] = Δ
                 end
             else
                 a = s.r[d, 1, q]
                 b = s.r[d, 1, q_next]
-                dfwd = min_image(b - a, L)
-                drev = min_image(a - b, L)
-                # Refuse the exact antipode |b - a| == L/2 symmetrically so forward and reverse match.
+                dfwd = min_image(b - a, cell, d)
+                drev = min_image(a - b, cell, d)
+                # Refuse the exact antipode |b - a| == L_d/2 symmetrically so forward and reverse match.
                 dfwd == -drev || return refused(s, WindData(0, 0))
                 shifts[d, p] = dfwd
             end
@@ -2186,7 +2187,7 @@ function propose!(::Wind, s::System, ::Solo)
         for j in 2:M
             frac = (j - 1) * invM
             for d in 1:dim
-                moved[d, j, p] = wrap(s.r[d, j, p] + frac * shifts[d, p], L)
+                moved[d, j, p] = wrap(s.r[d, j, p] + frac * shifts[d, p], cell, d)
             end
             vp = bead_potential(s, view(moved, :, j, p), j)
             pot_new[j, p] = vp
@@ -2725,34 +2726,35 @@ knows its thermal cloud. In the harmonic trap it is the Gaussian of the one-part
 of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum still exact.
 """
 tail_density(::AbstractPotential, ::System) = UniformTail()
-tail_density(V::HarmonicTrap, s::System) = GaussianTail(min(cloud_size(V, s.λ, s.β), box_side(s.cell)))
+tail_density(V::HarmonicTrap, s::System) = GaussianTail(min(cloud_size(V, s.λ, s.β), min_periodic_length(s.cell)))
 
-"""Draw a tail position `x` from the density `q` on the box of side `L`."""
-function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, ::UniformTail, L::Float64)
+"""Draw a tail position `x` from the density `q` on the cell `cell`."""
+function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, ::UniformTail, cell::Box)
     for d in eachindex(x)
-        x[d] = wrap(L * (uniform(rng) - 0.5), L)
+        x[d] = wrap(cell.length[d] * (uniform(rng) - 0.5), cell, d)
     end
     return x
 end
 
-function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::GaussianTail, L::Float64)
+function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::GaussianTail, cell::Box)
     for d in eachindex(x)
-        x[d] = wrap(q.σ * normal(rng), L)
+        x[d] = wrap(q.σ * normal(rng), cell, d)
     end
     return x
 end
 
-"""ln q(x) at a position `x` of the box of side `L`."""
-log_tail_density(::UniformTail, x::AbstractVector{Float64}, L::Float64) = -length(x) * log(L)
+"""ln q(x) at a position `x` of the cell `cell`."""
+log_tail_density(::UniformTail, x::AbstractVector{Float64}, cell::Box) =
+    is_cubic(cell) ? -length(x) * log(cell.length[1]) : -log(volume(cell))
 
 # The images of each coordinate of the box point x carry the weight of the Gaussian on the
-# whole line that wrapping folds onto x; σ ≤ L keeps them within the summed range.
-function log_tail_density(q::GaussianTail, x::AbstractVector{Float64}, L::Float64)
+# whole line that wrapping folds onto x; σ ≤ L_d keeps them within the summed range.
+function log_tail_density(q::GaussianTail, x::AbstractVector{Float64}, cell::Box)
     c = 1 / (2 * q.σ^2)
     rr, images = 0.0, 1.0
     for d in eachindex(x)
         rr += x[d]^2
-        images *= 1 + image_weight(x[d], L, c)
+        images *= 1 + image_weight(x[d], cell.length[d], c)
     end
     return -0.5 * length(x) * log(2π * q.σ^2) - c * rr + log(images)
 end
@@ -2763,7 +2765,7 @@ from the density `q`: the insert acceptance factor before the potential and pair
 the new worldline, and minus the remove one (docs/derivations.md §12.8).
 """
 log_insert_weight(s::System, move::OpenClose, mbar::Int, μ::Float64, n::Int, q::TailDensity, x::AbstractVector{Float64}) =
-    s.β * μ + log_sector_constant(move, s, mbar, n) + log(s.M * mbar) - log_tail_density(q, x, box_side(s.cell))
+    s.β * μ + log_sector_constant(move, s, mbar, n) + log(s.M * mbar) - log_tail_density(q, x, s.cell)
 
 """
 Pair action of the `m` links of a new worldline, columns 1..m+1 of `window` from slice `j0`
@@ -2795,7 +2797,7 @@ end
     links = s.M - g
     walk = view(w.bridge_a, :, 1:(links + 1))
     q = tail_density(s.potential, s)
-    tail = draw_tail!(rng, view(walk, :, 1), q, box_side(s.cell))
+    tail = draw_tail!(rng, view(walk, :, 1), q, s.cell)
     free_walk!(rng, walk, s.cell, s.τ, s.λ)
     tail_delta = tail_action_delta(s, -links, nparticles(s))
     logratio = log_insert_weight(s, move, mbar, chemical_potential(ensemble), nparticles(s) + 1, q, tail) + new_potential!(w.pot_a, s, w.bridge_a, jt, 1:(links + 1)) +
@@ -3210,7 +3212,10 @@ end
 # Default move sets. Thermalisation tunes the sizes, so the starting values only need the
 # right order of magnitude: a thermal wavelength and a quarter of the worldline.
 
-default_step(s::System) = clamp(sqrt(2 * s.λ * s.β), 1.0e-3 * (box_side(s.cell) / 2), box_side(s.cell) / 2)
+function default_step(s::System)
+    h = min_periodic_half(s.cell)
+    return clamp(sqrt(2 * s.λ * s.β), 1.0e-3 * h, h)
+end
 default_window(s::System) = default_window(s.M)
 
 # Largest worm gap: half the worldline in a confining potential, where a worm short of most of

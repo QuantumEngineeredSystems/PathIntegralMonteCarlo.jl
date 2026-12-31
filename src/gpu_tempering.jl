@@ -94,15 +94,16 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
     L >= 1 || throw(ArgumentError("ladders must be positive, got $L"))
     check_tempering_moves(moves)
     check_thermalise(s, moves)
-    L_box = box_side(s.cell)
+    cell = s.cell
+    L_min = min_periodic_length(cell)
     M_links = link_count(s)
     for β in beta_vec
         0 < β < Inf || throw(ArgumentError("all inverse temperatures must be positive and finite, got $β"))
-        (MAX_IMAGES * L_box)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
-            throw(ArgumentError("the box side L = $L_box is too small for β = $β"))
+        (MAX_IMAGES * L_min)^2 >= 4 * IMAGES_VANISH * s.λ * β ||
+            throw(ArgumentError("the shortest box side L = $L_min is too small for β = $β"))
         τ = β / M_links
-        U_rung = prepare_interaction(s.interaction, s.dim, τ, s.λ, L_box)
-        check_pair_box(U_rung, s.dim, L_box, τ, s.λ)
+        U_rung = prepare_interaction(s.interaction, s.dim, τ, s.λ, cell)
+        check_pair_box(U_rung, cell, τ, s.λ)
         rung_facts = SystemFacts(
             s.potential, U_rung, s.action, s.time, s.dim, s.M, β, τ, s.cell, s.λ,
             capacity(s), fixed_particle_number(s),

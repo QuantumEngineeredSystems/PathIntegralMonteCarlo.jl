@@ -1174,3 +1174,21 @@ if in_shard(18)
         read_series(seekstart(buf_gc))
     end
 end
+# Rectangular periodic cell and per-axis winding observables
+let
+    s_rect = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(3.0), Periodic(4.0)), seed = 9)
+    m_rect = (canonical_moves(s_rect)..., Wind())
+    obs_rect = (
+        ThermodynamicEnergy(s_rect),
+        Pressure(s_rect),
+        Density(s_rect; nbins = 4),
+        WindingNumber(s_rect),
+        WindingNumber(s_rect; axis = 1),
+        WindingSuperfluidFraction(s_rect),
+        WindingSuperfluidFraction(s_rect; axis = 1),
+        WindingSuperfluidFraction(s_rect, Cells(4); axis = 2),
+        StructureFactor(s_rect; nmax = 1),
+        DensityITCF(s_rect; nmax = 1),
+    )
+    exercise(s_rect, m_rect, obs_rect; steps = 500)
+end

@@ -293,6 +293,8 @@ pair_value_and_gradient_vec_parameter_derivative(S::InteractionSum, dx::Float64,
 # ---- preparation ---------------------------------------------------------------------------------------
 
 prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64) = prepared_sum(S, map(t -> prepare_interaction(t, dim, τ, λ), S.terms))
+prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64, cell::Box) =
+    prepared_sum(S, map(t -> prepare_interaction(t, dim, τ, λ, cell), S.terms))
 prepare_interaction(S::InteractionSum, dim::Int, τ::Float64, λ::Float64, L::Float64) =
     prepared_sum(S, map(t -> prepare_interaction(t, dim, τ, λ, L), S.terms))
 

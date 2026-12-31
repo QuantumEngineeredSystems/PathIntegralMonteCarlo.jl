@@ -99,11 +99,11 @@ function log_proposal_ratio(::OpenClose, s::System, plan::Plan{OpenCloseData})
     elseif update == OpenCloseUpdate.Insert
         links = s.M - g
         q = tail_density(s.potential, s)
-        return log(s.M * mbar) - log_tail_density(q, view(w.bridge_a, :, 1), box_side(s.cell)) - staged_log_kinetic(s, w.bridge_a, links)
+        return log(s.M * mbar) - log_tail_density(q, view(w.bridge_a, :, 1), s.cell) - staged_log_kinetic(s, w.bridge_a, links)
     else
         jt = mod1(j + g, s.M)
         q = tail_density(s.potential, s)
-        return -log(s.M * mbar) + log_tail_density(q, view(s.r, :, jt, p), box_side(s.cell)) + stored_log_kinetic(s, p, jt, s.M - g)
+        return -log(s.M * mbar) + log_tail_density(q, view(s.r, :, jt, p), s.cell) + stored_log_kinetic(s, p, jt, s.M - g)
     end
 end
 

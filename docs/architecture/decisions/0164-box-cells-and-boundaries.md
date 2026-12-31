@@ -72,10 +72,9 @@ hashing, and state serialization.
    `system_facts(...)` and require `cell::Box`. Do not keep compatibility shims or dual
    fields.
 
-   In this initial plumbing step, `check_box_and_beads` enforces
-   `is_all_periodic(cell) && is_cubic(cell)` and throws `ArgumentError` for non-cubic or
-   open cells until subsequent steps implement orthorhombic and open-boundary physics and
-   observables. There are no silent fallbacks.
+   `check_box_and_beads` accepts every all-periodic cell, cubic or rectangular, and throws
+   `ArgumentError` for a cell with an open axis. The Ewald sums and `CheckerboardEx` are
+   written for one side length and refuse a rectangular cell. There are no silent fallbacks.
 
 4. **State file format (`STATE_VERSION = 9`) and parameter hashing.**
    Bump `STATE_VERSION` in `src/state_io.jl` from `UInt32(8)` to `UInt32(9)`. Write and read

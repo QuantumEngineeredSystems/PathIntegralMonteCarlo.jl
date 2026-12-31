@@ -757,7 +757,7 @@ function attempt_wg!(move::OpenClose, s, tune::Bool, wg::WorkgroupScratch{W}) wh
                     m_links = s.M - g_worm
                     walk = view(w.bridge_a, :, 1:(m_links + 1))
                     q = PathIntegralMonteCarlo.tail_density(s.potential, s)
-                    tail = PathIntegralMonteCarlo.draw_tail!(rng, view(walk, :, 1), q, PathIntegralMonteCarlo.box_side(s.cell))
+                    tail = PathIntegralMonteCarlo.draw_tail!(rng, view(walk, :, 1), q, s.cell)
                     PathIntegralMonteCarlo.free_walk!(rng, walk, s.cell, s.τ, s.λ)
                     tail_delta = PathIntegralMonteCarlo.tail_action_delta(s, -m_links, PathIntegralMonteCarlo.nparticles(s))
                     lr = PathIntegralMonteCarlo.log_insert_weight(s, move, mbar, PathIntegralMonteCarlo.chemical_potential(s.ensemble), PathIntegralMonteCarlo.nparticles(s) + 1, q, tail) +
@@ -1076,21 +1076,21 @@ end
         r, j::Int, p::Int, from_chosen::Bool,
         c1::Float64, c2::Float64, c3::Float64,
         s1::Float64, s2::Float64, s3::Float64,
-        L::Float64, dim::Int,
+        cell::PathIntegralMonteCarlo.Box, dim::Int,
     )
     # bounds: d ∈ 1:dim ≤ 3, j ∈ 1:M, p ∈ 1:N on System arrays
     @inbounds begin
-        b1 = from_chosen ? PathIntegralMonteCarlo.wrap(r[1, j, p] + c1, L) : r[1, j, p]
-        x1 = PathIntegralMonteCarlo.wrap(b1 + s1, L)
+        b1 = from_chosen ? PathIntegralMonteCarlo.wrap(r[1, j, p] + c1, cell, 1) : r[1, j, p]
+        x1 = PathIntegralMonteCarlo.wrap(b1 + s1, cell, 1)
         x2 = if dim >= 2
-            b2 = from_chosen ? PathIntegralMonteCarlo.wrap(r[2, j, p] + c2, L) : r[2, j, p]
-            PathIntegralMonteCarlo.wrap(b2 + s2, L)
+            b2 = from_chosen ? PathIntegralMonteCarlo.wrap(r[2, j, p] + c2, cell, 2) : r[2, j, p]
+            PathIntegralMonteCarlo.wrap(b2 + s2, cell, 2)
         else
             0.0
         end
         x3 = if dim >= 3
-            b3 = from_chosen ? PathIntegralMonteCarlo.wrap(r[3, j, p] + c3, L) : r[3, j, p]
-            PathIntegralMonteCarlo.wrap(b3 + s3, L)
+            b3 = from_chosen ? PathIntegralMonteCarlo.wrap(r[3, j, p] + c3, cell, 3) : r[3, j, p]
+            PathIntegralMonteCarlo.wrap(b3 + s3, cell, 3)
         else
             0.0
         end
@@ -1107,7 +1107,7 @@ function wg_eval_multitry_batch!(
     trial_lw = wg.trial_lw
     smem = wg.smem
     w = s.work
-    M, L, τ, dim = s.M, PathIntegralMonteCarlo.box_side(s.cell), s.τ, s.dim
+    M, cell, τ, dim = s.M, s.cell, s.τ, s.dim
     g = W ÷ B
     active = lane <= B * g
     t = active ? (lane - 1) ÷ g + 1 : 1
@@ -1131,7 +1131,7 @@ function wg_eval_multitry_batch!(
             j = idx - (c - 1) * M
             p = w.cycle[c]
             PathIntegralMonteCarlo.bead_present(s, p, j) || continue
-            x = wg_shifted_pos(s.r, j, p, from_chosen, c1, c2, c3, s1, s2, s3, L, dim)
+            x = wg_shifted_pos(s.r, j, p, from_chosen, c1, c2, c3, s1, s2, s3, cell, dim)
             v = PathIntegralMonteCarlo.bead_potential(s, x, j)
             local_sum -= τ * (v - s.pot[j, p])
         end
@@ -1170,8 +1170,8 @@ function wg_eval_multitry_batch!(
                     present || continue
                     p′, j′ = PathIntegralMonteCarlo.successor(s, p, j)
                     q′, _ = PathIntegralMonteCarlo.successor(s, q, j)
-                    a_new = wg_shifted_pos(s.r, j, p, from_chosen, c1, c2, c3, s1, s2, s3, L, dim)
-                    a′_new = wg_shifted_pos(s.r, j′, p′, from_chosen, c1, c2, c3, s1, s2, s3, L, dim)
+                    a_new = wg_shifted_pos(s.r, j, p, from_chosen, c1, c2, c3, s1, s2, s3, cell, dim)
+                    a′_new = wg_shifted_pos(s.r, j′, p′, from_chosen, c1, c2, c3, s1, s2, s3, cell, dim)
                     b, b′ = view(s.r, :, j, q), view(s.r, :, j′, q′)
                     u = PathIntegralMonteCarlo.pair_link(s, a_new, a′_new, b, b′, j)
                     if u == -Inf
@@ -1196,10 +1196,10 @@ function wg_eval_multitry_batch!(
                         present || continue
                         p′, j′ = PathIntegralMonteCarlo.successor(s, p, j)
                         q′, _ = PathIntegralMonteCarlo.successor(s, q, j)
-                        a_new = wg_shifted_pos(s.r, j, p, from_chosen, c1, c2, c3, s1, s2, s3, L, dim)
-                        a′_new = wg_shifted_pos(s.r, j′, p′, from_chosen, c1, c2, c3, s1, s2, s3, L, dim)
-                        b_new = wg_shifted_pos(s.r, j, q, from_chosen, c1, c2, c3, s1, s2, s3, L, dim)
-                        b′_new = wg_shifted_pos(s.r, j′, q′, from_chosen, c1, c2, c3, s1, s2, s3, L, dim)
+                        a_new = wg_shifted_pos(s.r, j, p, from_chosen, c1, c2, c3, s1, s2, s3, cell, dim)
+                        a′_new = wg_shifted_pos(s.r, j′, p′, from_chosen, c1, c2, c3, s1, s2, s3, cell, dim)
+                        b_new = wg_shifted_pos(s.r, j, q, from_chosen, c1, c2, c3, s1, s2, s3, cell, dim)
+                        b′_new = wg_shifted_pos(s.r, j′, q′, from_chosen, c1, c2, c3, s1, s2, s3, cell, dim)
                         u = PathIntegralMonteCarlo.pair_link(s, a_new, a′_new, b_new, b′_new, j)
                         if u == -Inf
                             local_sum = -Inf
@@ -1437,9 +1437,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
     is_pruned = PathIntegralMonteCarlo.pruned(s)
     cached = PathIntegralMonteCarlo.pair_cached(s)
     jc = PathIntegralMonteCarlo.centre_slice(s)
-    L = PathIntegralMonteCarlo.box_side(s.cell)
-    halfL = 0.5 * L
-    invL = inv(L)
+    halfL = 0.5 * s.cell.length[α]
     M = s.M
     ℓ_rem = move.chain_length
     ℓ_tol = 1.0e-14 * move.chain_length
@@ -1474,7 +1472,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
                 p = w.cycle[c]
                 for q in lane:W:N
                     w.incycle[q] && continue
-                    is_pruned && PathIntegralMonteCarlo.transverse_apart(s, p, q, α, jc, invL) && continue
+                    is_pruned && PathIntegralMonteCarlo.transverse_apart(s, p, q, α, jc) && continue
                     s_ev = PathIntegralMonteCarlo.pair_event_distance(U, s, p, q, α, dir, local_s_best, key, 1.0, ctx)
                     if s_ev < local_s_best
                         local_s_best = s_ev
@@ -1532,7 +1530,7 @@ function attempt_wg!(move::EventChainDisplace, s, ::Bool, wg::WorkgroupScratch{W
                 @inbounds for c in 1:ncycle
                     p = w.cycle[c]
                     for j in lane:W:M
-                        s.r[α, j, p] = PathIntegralMonteCarlo.wrap(s.r[α, j, p] + delta, L)
+                        s.r[α, j, p] = PathIntegralMonteCarlo.wrap(s.r[α, j, p] + delta, s.cell, α)
                         has_ext && !pot_serial && (s.pot[j, p] = PathIntegralMonteCarlo.bead_potential(s, view(s.r, :, j, p), j))
                     end
                 end
@@ -1768,8 +1766,7 @@ end
 
     local_pair = 0.0
     if N >= 2 && PathIntegralMonteCarlo.interacting(s.interaction)
-        L = PathIntegralMonteCarlo.box_side(s.cell)
-        invL = inv(L)
+        cell = s.cell
         if PathIntegralMonteCarlo.cells_active(s)
             jc = PathIntegralMonteCarlo.centre_slice(s)
             near = s.work.near
@@ -1788,7 +1785,7 @@ end
                     j = idx - (k - 1) * M
                     q = near[k]
                     q > p || continue
-                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ, PathIntegralMonteCarlo.slice_position_weight(s, j))
+                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial(s.interaction, s.r, s.next, delta, p, q, j, M, dim, cell, s.τ, s.λ, PathIntegralMonteCarlo.slice_position_weight(s, j))
                 end
             end
         else
@@ -1801,7 +1798,7 @@ end
                     j = idx - k * M
                     q = p + 1 + k
                     PathIntegralMonteCarlo.apart(s, p, q, 0.0) && continue
-                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial(s.interaction, s.r, s.next, delta, p, q, j, M, dim, L, invL, s.τ, s.λ, PathIntegralMonteCarlo.slice_position_weight(s, j))
+                    local_pair += PathIntegralMonteCarlo.centroid_pair_virial(s.interaction, s.r, s.next, delta, p, q, j, M, dim, cell, s.τ, s.λ, PathIntegralMonteCarlo.slice_position_weight(s, j))
                 end
             end
         end
@@ -1867,7 +1864,7 @@ end
 
 @inline function wg_bin_observed_slices!(
         hist_smem, s, N::Int, slices, lane::Int, ::Val{W},
-        bin_lo::Int, bin_hi::Int, Δ::Float64, rmax2::Float64, L::Float64, invL::Float64, dim::Int,
+        bin_lo::Int, bin_hi::Int, Δ::Float64, rmax2::Float64, cell::PathIntegralMonteCarlo.Box, dim::Int,
     ) where {W}
     first_slice = true
     for j in slices
@@ -1881,7 +1878,7 @@ end
         # bounds: p, q ∈ 1:N on x
         @inbounds for p in 1:(N - 1)
             for q in (p + lane):W:N
-                rr = PathIntegralMonteCarlo.matrix_pair_squared_distance(x, p, q, L, invL, dim)
+                rr = PathIntegralMonteCarlo.matrix_pair_squared_distance(x, p, q, cell, dim)
                 wg_hist_add!(hist_smem, lane, rr, rmax2, Δ, bin_lo, bin_hi)
             end
         end
@@ -1909,9 +1906,8 @@ end
     rmax2 = nextfloat(o.rmax * o.rmax)
     dim = s.dim
     M = s.M
-    L = PathIntegralMonteCarlo.box_side(s.cell)
-    invL = inv(L)
-    twoV = 2.0 * PathIntegralMonteCarlo.volume(s.cell)
+    cell = s.cell
+    twoV = 2.0 * PathIntegralMonteCarlo.volume(cell)
     use_cells = active && PathIntegralMonteCarlo.pair_histogram_uses_cells(o.rmax, s)
 
     bin_lo = 1
@@ -1922,7 +1918,7 @@ end
             if N >= 2
                 for parity in 1:2
                     wg_zero_hist_tile!(hist_smem, lane, tile_len)
-                    wg_bin_observed_slices!(hist_smem, s, N, parity:2:M, lane, Val(W), bin_lo, bin_hi, Δ, rmax2, L, invL, dim)
+                    wg_bin_observed_slices!(hist_smem, s, N, parity:2:M, lane, Val(W), bin_lo, bin_hi, Δ, rmax2, cell, dim)
                     @synchronize()
                     wp = PathIntegralMonteCarlo.slice_position_weight(s, parity)
                     wg_flush_hist_tile!(o.profile, hist_smem, lane, Val(W), bin_lo, tile_len, dim, Δ, wp, twoV)
@@ -1937,13 +1933,12 @@ end
                     near = s.work.near
                     rmax_pad = o.rmax * (1 + 1.0e-9)
                     max_rad = cl.max_radius[]
-                    inv_c_pad = cl.inv_cell * (1 + 1.0e-9)
                     for p in 1:(N - 1)
                         p > 1 && @synchronize()
                         if lane == 1
                             # bounds: p ∈ 1:N on s.radius, iscratch has 1 entry
                             @inbounds begin
-                                kp = PathIntegralMonteCarlo.clamped_floor((rmax_pad + s.radius[p] + max_rad) * inv_c_pad, 0, cl.ncells) + 1
+                                kp = PathIntegralMonteCarlo.cell_halfwidths(cl, rmax_pad + s.radius[p] + max_rad, dim)
                                 iscratch[1] = PathIntegralMonteCarlo.collect_pairs_within_cells!(s, p, o.rmax, kp)
                             end
                         end
@@ -1955,7 +1950,7 @@ end
                             k = (idx - 1) ÷ M + 1
                             j = idx - (k - 1) * M
                             q = near[k]
-                            rr = PathIntegralMonteCarlo.bead_squared_distance(s.r, p, q, j, L, invL, dim)
+                            rr = PathIntegralMonteCarlo.bead_squared_distance(s.r, p, q, j, cell, dim)
                             wg_hist_add!(hist_smem, lane, rr, rmax2, Δ, bin_lo, bin_hi)
                         end
                     end
@@ -1968,12 +1963,12 @@ end
                             k = (idx - 1) ÷ M
                             j = idx - k * M
                             q = p + 1 + k
-                            rr = PathIntegralMonteCarlo.bead_squared_distance(s.r, p, q, j, L, invL, dim)
+                            rr = PathIntegralMonteCarlo.bead_squared_distance(s.r, p, q, j, cell, dim)
                             wg_hist_add!(hist_smem, lane, rr, rmax2, Δ, bin_lo, bin_hi)
                         end
                     end
                 else
-                    wg_bin_observed_slices!(hist_smem, s, N, 1:M, lane, Val(W), bin_lo, bin_hi, Δ, rmax2, L, invL, dim)
+                    wg_bin_observed_slices!(hist_smem, s, N, 1:M, lane, Val(W), bin_lo, bin_hi, Δ, rmax2, cell, dim)
                 end
             end
 

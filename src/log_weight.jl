@@ -122,7 +122,7 @@ function log_weight(
     scale_cell && about != Centre.Origin && throw(ArgumentError("a scaled cell goes with Centre.Origin"))
     fixed_particle_number(s) && μ != 0 && throw(ArgumentError("a canonical system has no chemical potential"))
     cell = scale_cell ? scale_box(s.cell, Float64(scale)) : s.cell
-    Up = prepare_interaction(U, s.dim, Float64(τ), s.λ, box_side(cell))
+    Up = prepare_interaction(U, s.dim, Float64(τ), s.λ, cell)
     x = scaled_positions(s, Float64(scale), about)
     worm_open(s) && !isfinite(sector_weight) &&
         throw(ArgumentError("a worm is open: give the sector weight w of the OpenClose that holds it (sector_weight(move)), which the system does not store"))
@@ -155,7 +155,6 @@ function configuration_log_weight(
         τ::Float64, cell::Box, μ::Float64, sector_weight::Float64, mbar::Int,
     )
     n, M, dim, λ = nparticles(s), s.M, s.dim, s.λ
-    L = box_side(cell)
     link, bead = present_beads_and_links(s)
     succ(p, j) = j < M ? (p, j + 1) : (s.next[p], 1)
     coupled = coupled_forces(s.action, U)
@@ -196,7 +195,7 @@ function configuration_log_weight(
             end
             for p in 1:(n - 1), q in (p + 1):n
                 (bead[j, p] && bead[j, q]) || continue
-                Δ = [min_image(x[a, j, p] - x[a, j, q], L) for a in 1:dim]
+                Δ = [min_image(x[a, j, p] - x[a, j, q], cell, a) for a in 1:dim]
                 h = pair_gradient_vec(U, Δ, sum(abs2, Δ))
                 for a in 1:dim
                     F[a, p] += gradient_component(h, Δ, a)
@@ -233,19 +232,19 @@ function configuration_log_weight(
                     if is_anisotropic(t)
                         if is_exact_propagator(t)
                             lnk = link_geometry(
-                                t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
+                                t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), cell,
                             )
                             pair_action_vec(t, lnk[6], lnk[7], lnk[8], lnk[9], lnk[10], lnk[11], τ, λ)
                         else
                             a, b = view(x, :, j, p), view(x, :, j, q)
                             a′, b′ = view(x, :, j′, p′), view(x, :, j′, q′)
-                            g1 = bead_term_vec(t, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L))
-                            g2 = bead_term_vec(t, min_image(a′[1] - b′[1], L), min_image(a′[2] - b′[2], L), min_image(a′[3] - b′[3], L))
+                            g1 = bead_term_vec(t, min_image(a[1] - b[1], cell, 1), min_image(a[2] - b[2], cell, 2), min_image(a[3] - b[3], cell, 3))
+                            g2 = bead_term_vec(t, min_image(a′[1] - b′[1], cell, 1), min_image(a′[2] - b′[2], cell, 2), min_image(a′[3] - b′[3], cell, 3))
                             chin ? 0.5 * (c1 * bead_pair_action(t, g1, g1, τ) + c2 * bead_pair_action(t, g2, g2, τ)) : bead_pair_action(t, g1, g2, τ)
                         end
                     else
                         rr, rr′, dd = link_geometry(
-                            t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), L,
+                            t, view(x, :, j, p), view(x, :, j′, p′), view(x, :, j, q), view(x, :, j′, q′), NoShift(), cell,
                         )
                         chin ? 0.5 * (c1 * pair_action(t, rr, rr, 0.0, τ, λ) + c2 * pair_action(t, rr′, rr′, 0.0, τ, λ)) : pair_action(t, rr, rr′, dd, τ, λ)
                     end

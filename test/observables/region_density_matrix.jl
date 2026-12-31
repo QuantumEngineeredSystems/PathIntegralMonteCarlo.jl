@@ -176,13 +176,13 @@ end
     measure!(s, moves, (ρ, regions); steps = 20_000, every = 1)
     # the default grid holds at most 10⁴ points: 11 cells per axis in two dimensions
     d = distribution(ρ)
-    @test keys(d) == (:axis, :mean, :error, :slow_excess, :chains, :plateau, :overlap)
+    @test keys(d) == (:axis, :mean, :error, :slow_excess, :chains, :plateau, :overlap, :axes)
     axis, mean, error = d
     @test axis == d.axis && mean == d.mean && error == d.error
     @test size(d.mean) == size(d.error) == (121, 121) && d.mean == d.mean' && length(d.axis) == 11
     @test d.axis ≈ range(-1.5 + 1.5 / 11; step = 3 / 11, length = 11)
     r = distribution(regions)
-    @test keys(r) == (:axis, :mean, :error, :slow_excess, :chains, :plateau, :overlap)
+    @test keys(r) == (:axis, :mean, :error, :slow_excess, :chains, :plateau, :overlap, :axes)
     @test r.axis == apart && size(r.mean) == (3, 3)
     # the axis is a copy: changing it changes neither the estimator nor a later reading
     empty!(r.axis)
@@ -275,7 +275,7 @@ end
     observable = RegionDensityMatrix(s, mv, basis)
     measure!(s, mv, (observable,); steps = 20_000, every = 1)
     result = distribution(observable)
-    @test keys(result) == (:axis, :mean, :error, :slow_excess, :chains, :plateau, :overlap)
+    @test keys(result) == (:axis, :mean, :error, :slow_excess, :chains, :plateau, :overlap, :axes)
     (; axis, mean, error, overlap) = result
     @test axis == result.axis && mean == result.mean && error == result.error && overlap == result.overlap
     orbital = natural_orbital(observable)

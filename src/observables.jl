@@ -279,7 +279,7 @@ end
 # Its weight is that of a pair at L/2, which only a box of PAIR_PROPAGATOR_BOX link widths makes negligible.
 function check_force_continuity(f::SystemFacts)
     f.coupled_forces && f.interacting || return nothing
-    L = box_side(f.cell)
+    L = min_periodic_length(f.cell)
     f.pair_cutoff < L / 2 && return nothing
     Lmin = PAIR_PROPAGATOR_BOX * sqrt(2 * f.λ * f.τ)
     L >= Lmin && return nothing
@@ -448,7 +448,7 @@ end
 # Q of the slice that `load_forces!` has loaded.
 function slice_force_scaling(s::System)
     x, F, present, H = s.work.trial, s.work.forces, s.work.present, s.work.hessian
-    n, L, dim = nparticles(s), box_side(s.cell), s.dim
+    n, cell, dim = nparticles(s), s.cell, s.dim
     Q = 0.0
     # bounds: p, q ∈ 1:N ⊆ 1:capacity, a, b, d ∈ 1:dim, and the buffers are dim × capacity,
     # capacity and dim × dim by the System shape invariant
@@ -466,13 +466,13 @@ function slice_force_scaling(s::System)
             (present[p] && present[q]) || return acc
             if has_primitive_anisotropic(s.interaction)
                 # r·∇∇U(r)·(F_p - F_q) with the Hessian tensor
-                rx, ry, rz = min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L)
+                rx, ry, rz = min_image(x[1, p] - x[1, q], cell, 1), min_image(x[2, p] - x[2, q], cell, 2), min_image(x[3, p] - x[3, q], cell, 3)
                 H_pq = pair_hessian_vec(s.interaction, rx, ry, rz)
                 return acc + hessian_form(H_pq, rx, ry, rz, F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q])
             end
             rr, rF = 0.0, 0.0
             for d in 1:dim
-                Δ = min_image(x[d, p] - x[d, q], L)
+                Δ = min_image(x[d, p] - x[d, q], cell, d)
                 rr += Δ^2
                 rF += Δ * (F[d, p] - F[d, q])
             end
@@ -492,7 +492,7 @@ next particles of the permutation and is evaluated with it.
         s::System, sx::AbstractVector{Float64}, sy::AbstractVector{Float64}, sz::AbstractVector{Float64},
         rr_buf::AbstractVector{Float64}, p::Int, q::Int, total::Float64, ::Val{D},
     ) where {D}
-    U, r, L, M = s.interaction, s.r, box_side(s.cell), s.M
+    U, r, cell, M = s.interaction, s.r, s.cell, s.M
     checkbounds(rr_buf, 1:M)
     checkbounds(sx, 1:M)
     D >= 2 && checkbounds(sy, 1:M)
@@ -501,7 +501,7 @@ next particles of the permutation and is evaluated with it.
     checkbounds(r, 1:D, 1:M, q)
     # bounds: buffers and r indices checked above for j, j + 1 ∈ 1:M and p, q
     @inbounds for j in 1:(M - 1)
-        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, L, Val(D))
+        link = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, cell, Val(D))
         total += slice_pair_action_derivative(s, link, j)
     end
     return total
@@ -552,7 +552,7 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
         is_open_time(s) && return total
         p′, q′ = @inbounds s.next[p], s.next[q]
         link = @inbounds link_geometry(
-            U, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), NoShift(), box_side(s.cell),
+            U, view(s.r, :, M, p), view(s.r, :, 1, p′), view(s.r, :, M, q), view(s.r, :, 1, q′), NoShift(), s.cell,
         )
         return total + slice_pair_action_derivative(s, link, M)
     end
@@ -561,7 +561,7 @@ function add_pair_derivatives(s::System, p::Int, q::Int, total::Float64)
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         link = link_geometry(
-            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+            U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
         )
         total += slice_pair_action_derivative(s, link, j)
     end
@@ -610,7 +610,7 @@ end
 # pair-action derivatives, with longest link coordinate `reach`.
 @inline function assemble_thermodynamic_energy(s::System, kinetic::Float64, pot::Float64, pair::Float64, reach::Float64)
     # the links are longer than their minimum image when another image has weight
-    images_vanish(reach, box_side(s.cell), 1 / (4 * s.λ * s.τ)) || (kinetic = link_image_sums(s)[1])
+    images_vanish(reach, s.cell, 1 / (4 * s.λ * s.τ)) || (kinetic = link_image_sums(s)[1])
     M_links = link_count(s)
     n = nparticles(s)
     tail = 0.5 * n * (n - 1) * interaction_tail_energy(s.interaction)
@@ -655,7 +655,7 @@ function add_term_virials(s::System, U::AbstractInteraction, p::Int, q::Int, tot
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
             lnk = link_geometry(
-                U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+                U, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
             )
             total += term_link_virial(U, lnk, s.τ, s.λ)
         end
@@ -691,7 +691,7 @@ function virial_energy(s::System)
     end
     total += force_virial(s)
     # the virial of a link that another image can take falls short of its squared length
-    excess = images_vanish(reach, box_side(s.cell), 1 / (4 * s.λ * s.τ)) ? 0.0 : link_image_sums(s)[2]
+    excess = images_vanish(reach, s.cell, 1 / (4 * s.λ * s.τ)) ? 0.0 : link_image_sums(s)[2]
     n = nparticles(s)
     tail = 0.5 * n * (n - 1) * interaction_tail_energy(s.interaction)
     return total / s.M - excess / (4 * s.λ * s.τ^2 * s.M) + tail
@@ -740,7 +740,7 @@ end
 # Q of slice j that `load_forces!` has loaded, using centroid displacements `delta[:, j, :]`.
 function centroid_slice_force_scaling(s::System, delta::AbstractArray{Float64, 3}, j::Int)
     x, F, present, H = s.work.trial, s.work.forces, s.work.present, s.work.hessian
-    n, L, dim = nparticles(s), box_side(s.cell), s.dim
+    n, cell, dim = nparticles(s), s.cell, s.dim
     checkbounds(delta, 1:dim, j, 1:n)
     Q = 0.0
     # bounds: delta checked above; s buffers follow the System shape invariant with p, q ∈ 1:n ≤ capacity, a, b, d ∈ 1:dim
@@ -758,7 +758,12 @@ function centroid_slice_force_scaling(s::System, delta::AbstractArray{Float64, 3
             (present[p] && present[q]) || return acc
             if has_primitive_anisotropic(s.interaction)
                 # δR_pq·∇∇U(r)·(F_p - F_q) with the Hessian tensor
-                H_pq = pair_hessian_vec(s.interaction, min_image(x[1, p] - x[1, q], L), min_image(x[2, p] - x[2, q], L), min_image(x[3, p] - x[3, q], L))
+                H_pq = pair_hessian_vec(
+                    s.interaction,
+                    min_image(x[1, p] - x[1, q], cell, 1),
+                    min_image(x[2, p] - x[2, q], cell, 2),
+                    min_image(x[3, p] - x[3, q], cell, 3),
+                )
                 return acc + hessian_form(
                     H_pq, delta[1, j, p] - delta[1, j, q], delta[2, j, p] - delta[2, j, q], delta[3, j, p] - delta[3, j, q],
                     F[1, p] - F[1, q], F[2, p] - F[2, q], F[3, p] - F[3, q],
@@ -766,7 +771,7 @@ function centroid_slice_force_scaling(s::System, delta::AbstractArray{Float64, 3
             end
             rr, dRdF, dRr, dFr = 0.0, 0.0, 0.0, 0.0
             for d in 1:dim
-                r_d = min_image(x[d, p] - x[d, q], L)
+                r_d = min_image(x[d, p] - x[d, q], cell, d)
                 dR_d = delta[d, j, p] - delta[d, j, q]
                 dF_d = F[d, p] - F[d, q]
                 rr += r_d^2
@@ -784,12 +789,12 @@ end
 
 Base.@propagate_inbounds @inline function centroid_pair_virial_bead(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, delta::AbstractArray{Float64, 3},
-        p::Int, q::Int, j::Int, dim::Int, L::Float64, invL::Float64, τ::Float64, λ::Float64,
+        p::Int, q::Int, j::Int, dim::Int, cell::Box, τ::Float64, λ::Float64,
     )
     if is_anisotropic(U)
-        rx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
-        ry = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
-        rz = min_image_inv(r[3, j, p] - r[3, j, q], L, invL)
+        rx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
+        ry = min_image(r[2, j, p] - r[2, j, q], cell, 2)
+        rz = min_image(r[3, j, p] - r[3, j, q], cell, 3)
         u, gx, gy, gz = pair_value_and_gradient_vec(U, rx, ry, rz)
         return u + 0.5 * (
             gx * (delta[1, j, p] - delta[1, j, q]) +
@@ -798,27 +803,27 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead(
         )
     end
     if dim == 3
-        rx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
-        ry = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
-        rz = min_image_inv(r[3, j, p] - r[3, j, q], L, invL)
+        rx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
+        ry = min_image(r[2, j, p] - r[2, j, q], cell, 2)
+        rz = min_image(r[3, j, p] - r[3, j, q], cell, 3)
         rr = (rx * rx + ry * ry) + rz * rz
         dRr = (delta[1, j, p] - delta[1, j, q]) * rx +
             (delta[2, j, p] - delta[2, j, q]) * ry +
             (delta[3, j, p] - delta[3, j, q]) * rz
     elseif dim == 2
-        rx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
-        ry = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
+        rx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
+        ry = min_image(r[2, j, p] - r[2, j, q], cell, 2)
         rr = rx * rx + ry * ry
         dRr = (delta[1, j, p] - delta[1, j, q]) * rx +
             (delta[2, j, p] - delta[2, j, q]) * ry
     elseif dim == 1
-        rx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
+        rx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
         rr = rx * rx
         dRr = (delta[1, j, p] - delta[1, j, q]) * rx
     else
         rr, dRr = 0.0, 0.0
         for d in 1:dim
-            r_d = min_image_inv(r[d, j, p] - r[d, j, q], L, invL)
+            r_d = min_image(r[d, j, p] - r[d, j, q], cell, d)
             rr += r_d^2
             dRr += (delta[d, j, p] - delta[d, j, q]) * r_d
         end
@@ -827,25 +832,32 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_bead(
     return u + 0.5 * g * dRr
 end
 
+# The minimum-image separation of particles p and q at slice j, with zeros beyond `dim`.
+Base.@propagate_inbounds @inline pair_separation(r::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, dim::Int, cell::Box) = (
+    min_image(r[1, j, p] - r[1, j, q], cell, 1),
+    dim >= 2 ? min_image(r[2, j, p] - r[2, j, q], cell, 2) : 0.0,
+    dim >= 3 ? min_image(r[3, j, p] - r[3, j, q], cell, 3) : 0.0,
+)
+
 # `coefficients` gives (∂_τu, A, B, C) of the link; the parameter derivative of the term passes their derivatives
 # (`pair_action_derivative_and_gradients_parameter_derivative`).
 Base.@propagate_inbounds @inline function centroid_pair_virial_link(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-        L::Float64, invL::Float64, τ::Float64, λ::Float64, coefficients::F = pair_action_derivative_and_gradients,
+        cell::Box, τ::Float64, λ::Float64, coefficients::F = pair_action_derivative_and_gradients,
     ) where {F}
     if j < M
         j′, p′, q′ = j + 1, p, q
     else
         j′, p′, q′ = 1, next[p], next[q]
     end
+    v = pair_separation(r, p, q, j, dim, cell)
+    v′ = pair_separation(r, p′, q′, j′, dim, cell)
     rr, rr′, dd = 0.0, 0.0, 0.0
     for d in 1:dim
-        r_d = min_image_inv(r[d, j, p] - r[d, j, q], L, invL)
-        rp_d = min_image_inv(r[d, j′, p′] - r[d, j′, q′], L, invL)
-        Δ = rp_d - r_d
-        rr += r_d * r_d
-        rr′ += rp_d * rp_d
+        Δ = v′[d] - v[d]
+        rr += v[d] * v[d]
+        rr′ += v′[d] * v′[d]
         dd += Δ * Δ
     end
     R = interaction_range(U)
@@ -853,20 +865,18 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
     # Check if the relative link crosses the antipode (matching `joint_link` in `link_geometry`).
     possible = !isfinite(R)
     if !possible
-        thresh = L - 2 * R
         for d in 1:dim
-            possible |= abs(r[d, j′, p′] - r[d, j, p]) + abs(r[d, j′, q′] - r[d, j, q]) >= thresh
+            possible |= abs(r[d, j′, p′] - r[d, j, p]) + abs(r[d, j′, q′] - r[d, j, q]) >= cell.length[d] - 2 * R
         end
     end
     joint = false
     far′, far, DD = 0.0, 0.0, 0.0
     if possible
-        halfL = 0.5 * L
         for d in 1:dim
-            r_d = min_image_inv(r[d, j, p] - r[d, j, q], L, invL)
-            rp_d = min_image_inv(r[d, j′, p′] - r[d, j′, q′], L, invL)
-            D = relative_displacement(r[d, j′, p′] - r[d, j, p], r[d, j′, q′] - r[d, j, q], L)
-            joint |= abs(D - (rp_d - r_d)) > halfL
+            r_d = v[d]
+            rp_d = v′[d]
+            D = relative_displacement(r[d, j′, p′] - r[d, j, p], r[d, j′, q′] - r[d, j, q], cell, d)
+            joint |= abs(D - (rp_d - r_d)) > 0.5 * cell.length[d]
             far′ += (r_d + D)^2
             far += (rp_d - D)^2
             DD += D * D
@@ -877,9 +887,9 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
         use_r = rr <= rr′
         rr_eff, rrp_eff, dd_eff = use_r ? (rr, far′, DD) : (far, rr′, DD)
         for d in 1:dim
-            r_d = min_image_inv(r[d, j, p] - r[d, j, q], L, invL)
-            rp_d = min_image_inv(r[d, j′, p′] - r[d, j′, q′], L, invL)
-            D = relative_displacement(r[d, j′, p′] - r[d, j, p], r[d, j′, q′] - r[d, j, q], L)
+            r_d = v[d]
+            rp_d = v′[d]
+            D = relative_displacement(r[d, j′, p′] - r[d, j, p], r[d, j′, q′] - r[d, j, q], cell, d)
             if use_r
                 rp_d = r_d + D
             else
@@ -895,8 +905,8 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_link(
     else
         rr_eff, rrp_eff, dd_eff = rr, rr′, dd
         for d in 1:dim
-            r_d = min_image_inv(r[d, j, p] - r[d, j, q], L, invL)
-            rp_d = min_image_inv(r[d, j′, p′] - r[d, j′, q′], L, invL)
+            r_d = v[d]
+            rp_d = v′[d]
             dr_d = delta[d, j, p] - delta[d, j, q]
             drp_d = delta[d, j′, p′] - delta[d, j′, q′]
             r_dot_dr += r_d * dr_d
@@ -915,19 +925,19 @@ end
 Base.@propagate_inbounds @inline function centroid_pair_virial_vec_link(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-        L::Float64, invL::Float64, τ::Float64, λ::Float64,
+        cell::Box, τ::Float64, λ::Float64,
     )
     if j < M
         j′, p′, q′ = j + 1, p, q
     else
         j′, p′, q′ = 1, next[p], next[q]
     end
-    rx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
-    ry = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
-    rz = dim >= 3 ? min_image_inv(r[3, j, p] - r[3, j, q], L, invL) : 0.0
-    rx′ = min_image_inv(r[1, j′, p′] - r[1, j′, q′], L, invL)
-    ry′ = min_image_inv(r[2, j′, p′] - r[2, j′, q′], L, invL)
-    rz′ = dim >= 3 ? min_image_inv(r[3, j′, p′] - r[3, j′, q′], L, invL) : 0.0
+    rx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
+    ry = min_image(r[2, j, p] - r[2, j, q], cell, 2)
+    rz = dim >= 3 ? min_image(r[3, j, p] - r[3, j, q], cell, 3) : 0.0
+    rx′ = min_image(r[1, j′, p′] - r[1, j′, q′], cell, 1)
+    ry′ = min_image(r[2, j′, p′] - r[2, j′, q′], cell, 2)
+    rz′ = dim >= 3 ? min_image(r[3, j′, p′] - r[3, j′, q′], cell, 3) : 0.0
     rr = (rx * rx + ry * ry) + rz * rz
     rr′ = (rx′ * rx′ + ry′ * ry′) + rz′ * rz′
     R = interaction_range(U)
@@ -935,17 +945,15 @@ Base.@propagate_inbounds @inline function centroid_pair_virial_vec_link(
     # Handle antipode-crossing relative links identically to `joint_link`.
     possible = !isfinite(R)
     if !possible
-        thresh = L - 2 * R
         for d in 1:dim
-            possible |= abs(r[d, j′, p′] - r[d, j, p]) + abs(r[d, j′, q′] - r[d, j, q]) >= thresh
+            possible |= abs(r[d, j′, p′] - r[d, j, p]) + abs(r[d, j′, q′] - r[d, j, q]) >= cell.length[d] - 2 * R
         end
     end
     if possible
-        halfL = 0.5 * L
-        Dx = relative_displacement(r[1, j′, p′] - r[1, j, p], r[1, j′, q′] - r[1, j, q], L)
-        Dy = relative_displacement(r[2, j′, p′] - r[2, j, p], r[2, j′, q′] - r[2, j, q], L)
-        Dz = dim >= 3 ? relative_displacement(r[3, j′, p′] - r[3, j, p], r[3, j′, q′] - r[3, j, q], L) : 0.0
-        joint = abs(Dx - (rx′ - rx)) > halfL || abs(Dy - (ry′ - ry)) > halfL || (dim >= 3 && abs(Dz - (rz′ - rz)) > halfL)
+        Dx = relative_displacement(r[1, j′, p′] - r[1, j, p], r[1, j′, q′] - r[1, j, q], cell, 1)
+        Dy = relative_displacement(r[2, j′, p′] - r[2, j, p], r[2, j′, q′] - r[2, j, q], cell, 2)
+        Dz = dim >= 3 ? relative_displacement(r[3, j′, p′] - r[3, j, p], r[3, j′, q′] - r[3, j, q], cell, 3) : 0.0
+        joint = abs(Dx - (rx′ - rx)) > cell.length[1] / 2 || abs(Dy - (ry′ - ry)) > cell.length[2] / 2 || (dim >= 3 && abs(Dz - (rz′ - rz)) > cell.length[3] / 2)
         if joint
             if rr <= rr′
                 rx′, ry′, rz′ = rx + Dx, ry + Dy, rz + Dz
@@ -968,15 +976,15 @@ end
 Base.@propagate_inbounds @inline function centroid_pair_virial_term(
         U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
         delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-        L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
+        cell::Box, τ::Float64, λ::Float64, wj::Float64,
     )
     if has_pair_action_gradients(U)
         if is_anisotropic(U)
-            return centroid_pair_virial_vec_link(U, r, next, delta, p, q, j, M, dim, L, invL, τ, λ)
+            return centroid_pair_virial_vec_link(U, r, next, delta, p, q, j, M, dim, cell, τ, λ)
         end
-        return centroid_pair_virial_link(U, r, next, delta, p, q, j, M, dim, L, invL, τ, λ)
+        return centroid_pair_virial_link(U, r, next, delta, p, q, j, M, dim, cell, τ, λ)
     end
-    return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, L, invL, τ, λ)
+    return wj * centroid_pair_virial_bead(U, r, delta, p, q, j, dim, cell, τ, λ)
 end
 
 # The centroid virial of the pair (p, q) on slice j under `U`, the terms of a sum each in its own form
@@ -988,20 +996,25 @@ end
 Base.@propagate_inbounds @inline centroid_pair_virial(
     U::AbstractInteraction, r::AbstractArray{Float64, 3}, next::AbstractVector{Int},
     delta::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, M::Int, dim::Int,
-    L::Float64, invL::Float64, τ::Float64, λ::Float64, wj::Float64,
-) = sum_terms(t -> centroid_pair_virial_term(t, r, next, delta, p, q, j, M, dim, L, invL, τ, λ, wj), U)
+    cell::Box, τ::Float64, λ::Float64, wj::Float64,
+) = sum_terms(t -> centroid_pair_virial_term(t, r, next, delta, p, q, j, M, dim, cell, τ, λ, wj), U)
 
 # `total` plus the centroid virial of the pair (p, q) under the interaction `U` (that of `s` by default)
 add_centroid_pair_virials(s::System, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64) =
     add_centroid_pair_virials(s, s.interaction, delta, p, q, total)
 function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64)
-    M, dim, L, τ, λ = s.M, s.dim, box_side(s.cell), s.τ, s.λ
-    invL = inv(L)
+    # the axis loops of a pair unroll when the dimension is a constant
+    s.dim == 3 && return add_centroid_pair_virials(s, U, delta, p, q, total, Val(3))
+    s.dim == 2 && return add_centroid_pair_virials(s, U, delta, p, q, total, Val(2))
+    return add_centroid_pair_virials(s, U, delta, p, q, total, Val(1))
+end
+function add_centroid_pair_virials(s::System, U::AbstractInteraction, delta::AbstractArray{Float64, 3}, p::Int, q::Int, total::Float64, ::Val{D}) where {D}
+    M, dim, cell, τ, λ = s.M, D, s.cell, s.τ, s.λ
     checkbounds(delta, 1:dim, 1:M, 1:nparticles(s))
     # bounds: delta checked above; s.r and s.next follow the System shape invariant with p, q ∈ 1:N, j ∈ 1:M
     @inbounds for j in 1:M
         wj = slice_position_weight(s, j)
-        total += centroid_pair_virial(U, s.r, s.next, delta, p, q, j, M, dim, L, invL, τ, λ, wj)
+        total += centroid_pair_virial(U, s.r, s.next, delta, p, q, j, M, dim, cell, τ, λ, wj)
     end
     return total
 end
@@ -1036,18 +1049,21 @@ end
 # for a fixed window 1 ≤ W ≤ M along permutation cycles. Every link is taken at its minimum image when no link is
 # long enough for another image to weigh, and at its mean over the images otherwise (`link_mean_variance`).
 function centroid_window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int)
-    g = LinkImages(box_side(s.cell), 1 / (4 * s.λ * s.τ))
-    if typical_links_vanish(g)
-        kinetic, reach = window_kinetic!(e, s, W, Val(false), g)
-        reach < g.radius && return kinetic
+    c = 1 / (4 * s.λ * s.τ)
+    cell = s.cell
+    g_min = LinkImages(min_periodic_length(cell), c)
+    gs = (LinkImages(cell.length[1], c), LinkImages(cell.length[2], c), LinkImages(cell.length[3], c))
+    if typical_links_vanish(g_min)
+        kinetic, reach = window_kinetic!(e, s, W, Val(false), gs)
+        reach < g_min.radius && return kinetic
     end
-    return first(window_kinetic!(e, s, W, Val(true), g))
+    return first(window_kinetic!(e, s, W, Val(true), gs))
 end
 
-function window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int, mode, g::LinkImages)
+function window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int, mode, gs::NTuple{3, LinkImages})
     n = nparticles(s)
     n == 0 && return 0.0, 0.0
-    dim, M, L, λ, τ = s.dim, s.M, box_side(s.cell), s.λ, s.τ
+    dim, M, λ, τ = s.dim, s.M, s.λ, s.τ
     visited, delta = e.visited, e.delta
     checkbounds(delta, 1:dim, 1:M, 1:n)
     checkbounds(visited, 1:n)
@@ -1069,6 +1085,7 @@ function window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int, mode, g::Li
             p == p0 && break
         end
         for d in 1:dim
+            gd = gs[d]
             u_tail = 0.0
             u_head = 0.0
             win_sum = 0.0
@@ -1079,7 +1096,7 @@ function window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int, mode, g::Li
             for k in 1:W
                 win_sum += u_head
                 ph′, jh′ = successor(s, ph, jh)
-                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, g)
+                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, gd)
                 reach = note_reach(mode, reach, m)
                 ring[k] = m
                 hold_variance!(mode, ring, M + k, v)
@@ -1098,7 +1115,7 @@ function window_kinetic!(e::CentroidVirialEnergy, s::System, W::Int, mode, g::Li
                 win_sum += u_head - u_tail
                 u_tail += v1
                 ph′, jh′ = successor(s, ph, jh)
-                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, g)
+                m, v = link_mean_variance(mode, s.r, d, ph′, jh′, ph, jh, gd)
                 reach = note_reach(mode, reach, m)
                 ring[slot] = m
                 hold_variance!(mode, ring, M + slot, v)
@@ -1117,18 +1134,21 @@ end
 # δR_{p,j} = u_{p,j} - ū_C (or δR_{p,j}^{(W)} when e.window > 0), and return the kinetic term.
 function centroid_cycle_kinetic!(e::CentroidVirialEnergy, s::System)
     e.window > 0 && return centroid_window_kinetic!(e, s, e.window)
-    g = LinkImages(box_side(s.cell), 1 / (4 * s.λ * s.τ))
-    if typical_links_vanish(g)
-        kinetic, reach = cycle_kinetic!(e, s, Val(false), g)
-        reach < g.radius && return kinetic
+    c = 1 / (4 * s.λ * s.τ)
+    cell = s.cell
+    g_min = LinkImages(min_periodic_length(cell), c)
+    gs = (LinkImages(cell.length[1], c), LinkImages(cell.length[2], c), LinkImages(cell.length[3], c))
+    if typical_links_vanish(g_min)
+        kinetic, reach = cycle_kinetic!(e, s, Val(false), gs)
+        reach < g_min.radius && return kinetic
     end
-    return first(cycle_kinetic!(e, s, Val(true), g))
+    return first(cycle_kinetic!(e, s, Val(true), gs))
 end
 
-function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, g::LinkImages)
+function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, gs::NTuple{3, LinkImages})
     n = nparticles(s)
     n == 0 && return 0.0, 0.0
-    dim, M, L, β, λ = s.dim, s.M, box_side(s.cell), s.β, s.λ
+    dim, M, cell, β, λ = s.dim, s.M, s.cell, s.β, s.λ
     visited, delta, pos, mean_u = e.visited, e.delta, e.pos, e.mean_u
     checkbounds(delta, 1:dim, 1:M, 1:n)
     checkbounds(visited, 1:n)
@@ -1157,7 +1177,7 @@ function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, g::LinkImages)
                 end
                 p′, j′ = successor(s, p, j)
                 for d in 1:dim
-                    m, v = link_mean_variance(mode, s.r, d, p′, j′, p, j, g)
+                    m, v = link_mean_variance(mode, s.r, d, p′, j′, p, j, gs[d])
                     pos[d] += m
                     spread = add_variance(mode, spread, v)
                     reach = note_reach(mode, reach, m)
@@ -1166,13 +1186,14 @@ function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, g::LinkImages)
             p = s.next[p]
             p == p0 && break
         end
-        # The total unwrapped displacement W_C L. Without images it is an integer multiple of L, snapped to
-        # remove the drift of the sum. With images the links are means over them and the squared winding has
-        # the variance of the images added: ⟨|W_C L|²⟩ = |Σ mean links|² + Σ variances.
+        # The total unwrapped displacement W_{C,d} L_d. Without images it is an integer multiple of L_d,
+        # snapped to remove the drift of the sum. With images the links are means over them and the squared
+        # winding has the variance of the images added: ⟨|W_C · L|²⟩ = |Σ mean links|² + Σ variances.
         w2 = spread
         for d in 1:dim
             if spread == 0.0
-                pos[d] = L * round(pos[d] / L)
+                Ld = cell.length[d]
+                pos[d] = Ld * round(pos[d] / Ld)
             end
             w2 += pos[d]^2
             mean_u[d] = 0.0
@@ -1275,29 +1296,31 @@ function check_observable(h::Density, f::SystemFacts)
     return nothing
 end
 
-# The histogram index stays bounds-checked: `observe!` is public and may be called with a
-# system other than the one the histogram was sized for.
+# The dimension is checked and the histogram index stays bounds-checked: `observe!` is public and
+# may be called with a system other than the one the histogram was sized for.
 function observe!(h::Density, s::System)
     # read once: N lives in a Ref, which the compiler reloads after every store to the
     # histogram unless it is a local
     N = nparticles(s)
-    L = box_side(h.cell)
+    cell = h.cell
+    s.dim == cell.dim || throw(BoundsError(cell.length, s.dim))
+    cell_vol = bin_volume(cell, h.nbins)
     if is_open_time(s)
         x = middle_observed_slice(s)
-        weight = 1 / (L / h.nbins)^h.cell.dim
+        weight = 1 / cell_vol
         for p in 1:N
-            add_numerator!(h.acc, box_bin(x, p, L, h.nbins), weight)
+            add_numerator!(h.acc, box_bin(x, p, cell, h.nbins), weight)
         end
         add_denominator!(h.acc, 1, 1.0)
         end_sample!(h.acc)
         return nothing
     end
-    base = 1 / (h.M * (L / h.nbins)^h.cell.dim)
+    base = 1 / (h.M * cell_vol)
     for j in 1:s.M
         x = observed_slice(s, j)
         weight = s.action isa Chin ? slice_position_weight(s, j) * base : base
         for p in 1:N
-            add_numerator!(h.acc, box_bin(x, p, L, h.nbins), weight)
+            add_numerator!(h.acc, box_bin(x, p, cell, h.nbins), weight)
         end
     end
     add_denominator!(h.acc, 1, 1.0)
@@ -1305,16 +1328,21 @@ function observe!(h::Density, s::System)
     return nothing
 end
 
+# Volume of one bin of the regular grid of `nbins` per coordinate over `cell`.
+bin_volume(cell::Box, nbins::Int) =
+    is_cubic(cell) ? (cell.length[1] / nbins)^cell.dim : volume(cell) / pow_dim(nbins, cell.dim)
+
 """
 Linear index, in column-major order, of the bin of the regular grid of `nbins` per
-coordinate over the box of side `L` that holds column `p` of the positions `x`. A position on
+coordinate over the cell `cell` that holds column `p` of the positions `x`. A position on
 the upper face counts in the last bin.
 """
-@inline function box_bin(x::AbstractMatrix{Float64}, p::Int, L::Float64, nbins::Int)
-    Δ = L / nbins
+@inline function box_bin(x::AbstractMatrix{Float64}, p::Int, cell::Box, nbins::Int)
     index, stride = 1, 1
-    for d in axes(x, 1)
-        i = clamp(floor(Int, (x[d, p] + L / 2) / Δ), 0, nbins - 1)
+    for d in 1:cell.dim
+        Ld = cell.length[d]
+        Δ = Ld / nbins
+        i = clamp(floor(Int, (x[d, p] + Ld / 2) / Δ), 0, nbins - 1)
         index += i * stride
         stride *= nbins
     end
@@ -1405,16 +1433,17 @@ quadratically with their number.
 function covariance end
 
 """
-    distribution(d::Density) -> (; axis, mean, error, slow_excess, chains, plateau)
+    distribution(d::Density) -> (; axis, mean, error, slow_excess, chains, plateau, axes)
 
-Bin centres along each coordinate (the same for every dimension) and the number density on
-the `nbins^dim` grid as a vector in column-major order, with its error, so that
-`reshape(mean, ntuple(_ -> length(axis), dim))` is `n[i₁, …, i_dim]`. It is normalised so
-that its integral over the box is the particle number.
+Bin centres along the first coordinate (`axis`), per-axis bin centres (`axes`, one range per
+dimension), and the number density on the `nbins^dim` grid as a vector in column-major order,
+with its error, so that `reshape(mean, ntuple(_ -> length(axis), dim))` is `n[i₁, …, i_dim]`.
+It is normalised so that its integral over the box is the particle number.
 """
 function distribution(h::Density)
     (; mean, error, slow_excess, chains, plateau) = estimate(h.acc)
-    return (; axis = box_bin_centres(box_side(h.cell), h.nbins), mean, error, slow_excess, chains, plateau)
+    axes = [box_bin_centres(h.cell.length[d], h.nbins) for d in 1:h.cell.dim]
+    return (; axis = axes[1], mean, error, slow_excess, chains, plateau, axes)
 end
 
 """
@@ -1582,7 +1611,7 @@ function pair_histogram_uses_cells(rmax::Float64, s::System)
     for p in 1:stride:(n - 1)
         # bounds: p ∈ 1:n ⊆ 1:capacity
         reach = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p])
-        ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs) > 0
+        ncells += window_choice(s, view(s.r, :, jc, p), reach, QueryKind.Pairs)[1] > 0
         nsampled += 1
     end
     uses = 2 * ncells >= nsampled
@@ -1625,7 +1654,7 @@ function fold_cell_pairs(f::F, s::System, rmax::Float64, rr_max::Float64, init) 
     # bounds: p, q ∈ 1:n, j ∈ 1:M, and near[1:n_cand] ⊆ 1:n
     @inbounds for p in 1:(n - 1)
         kp = query_window(s, view(s.r, :, jc, p), rmax_pad + s.radius[p], QueryKind.Pairs)
-        n_cand = if kp > 0
+        n_cand = if kp[1] > 0
             collect_pairs_within_cells!(s, p, rmax, kp)
         else
             for q in (p + 1):n
@@ -1647,25 +1676,25 @@ function fold_cell_pairs(f::F, s::System, rmax::Float64, rr_max::Float64, init) 
 end
 
 @inline function bead_squared_distance(
-        r::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, L::Float64, invL::Float64, dim::Int,
+        r::AbstractArray{Float64, 3}, p::Int, q::Int, j::Int, cell::Box, dim::Int,
     )
     # bounds: p, q ∈ 1:N, j ∈ 1:M, d ∈ 1:dim under the System shape invariant
     @inbounds if dim == 3
-        dx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
-        dy = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
-        dz = min_image_inv(r[3, j, p] - r[3, j, q], L, invL)
+        dx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
+        dy = min_image(r[2, j, p] - r[2, j, q], cell, 2)
+        dz = min_image(r[3, j, p] - r[3, j, q], cell, 3)
         return (dx * dx + dy * dy) + dz * dz
     elseif dim == 2
-        dx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
-        dy = min_image_inv(r[2, j, p] - r[2, j, q], L, invL)
+        dx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
+        dy = min_image(r[2, j, p] - r[2, j, q], cell, 2)
         return dx * dx + dy * dy
     elseif dim == 1
-        dx = min_image_inv(r[1, j, p] - r[1, j, q], L, invL)
+        dx = min_image(r[1, j, p] - r[1, j, q], cell, 1)
         return dx * dx
     else
         rr = 0.0
         for d in 1:dim
-            dx = min_image_inv(r[d, j, p] - r[d, j, q], L, invL)
+            dx = min_image(r[d, j, p] - r[d, j, q], cell, d)
             rr += dx * dx
         end
         return rr
@@ -1673,25 +1702,25 @@ end
 end
 
 @inline function matrix_pair_squared_distance(
-        x::AbstractMatrix{Float64}, p::Int, q::Int, L::Float64, invL::Float64, dim::Int,
+        x::AbstractMatrix{Float64}, p::Int, q::Int, cell::Box, dim::Int,
     )
     # bounds: p, q ∈ 1:N, d ∈ 1:dim under the System shape invariant
     @inbounds if dim == 3
-        dx = min_image_inv(x[1, p] - x[1, q], L, invL)
-        dy = min_image_inv(x[2, p] - x[2, q], L, invL)
-        dz = min_image_inv(x[3, p] - x[3, q], L, invL)
+        dx = min_image(x[1, p] - x[1, q], cell, 1)
+        dy = min_image(x[2, p] - x[2, q], cell, 2)
+        dz = min_image(x[3, p] - x[3, q], cell, 3)
         return (dx * dx + dy * dy) + dz * dz
     elseif dim == 2
-        dx = min_image_inv(x[1, p] - x[1, q], L, invL)
-        dy = min_image_inv(x[2, p] - x[2, q], L, invL)
+        dx = min_image(x[1, p] - x[1, q], cell, 1)
+        dy = min_image(x[2, p] - x[2, q], cell, 2)
         return dx * dx + dy * dy
     elseif dim == 1
-        dx = min_image_inv(x[1, p] - x[1, q], L, invL)
+        dx = min_image(x[1, p] - x[1, q], cell, 1)
         return dx * dx
     else
         rr = 0.0
         for d in 1:dim
-            dx = min_image_inv(x[d, p] - x[d, q], L, invL)
+            dx = min_image(x[d, p] - x[d, q], cell, d)
             rr += dx * dx
         end
         return rr
@@ -1853,7 +1882,7 @@ link go to `sink` (`record_mean!`, `record_link!`).
 function coordinate_mean_square_winding(sink, s::System, d::Int, nearest::Int)
     checkbounds(s.r, d, :, :)
     c = 1 / (4 * s.λ * s.τ)
-    L = box_side(s.cell)
+    L = s.cell.length[d]
     shift, variance = 0.0, 0.0
     @inbounds for p in 1:nparticles(s), j in 1:s.M # bounds: d checked above; p ∈ 1:N and j ∈ 1:M under the System shape invariant
         p′, j′ = successor(s, p, j)
@@ -1869,27 +1898,51 @@ function coordinate_mean_square_winding(sink, s::System, d::Int, nearest::Int)
 end
 
 """
-⟨Σ_a W_a²⟩ given the configuration, with the images of every link summed over, from the
-link displacement sums `total` and the longest link coordinate `reach` that `winding_sum!`
-returns. It is the squared nearest-image winding when no link has weight in another image.
-The conditional mean winding along each coordinate, and the moments of each link where they
+⟨Σ_a W_a²⟩ given the configuration (or ⟨W_axis²⟩ when `axis > 0`), with the images of every link
+summed over, from the link displacement sums `total` and the longest link coordinate `reach` that
+`winding_sum!` returns. It is the squared nearest-image winding when no link has weight in another
+image. The conditional mean winding along each coordinate, and the moments of each link where they
 are computed, go to `sink`: `GlobalWinding()` keeps nothing.
 """
-function mean_square_winding(sink, total::AbstractVector{Float64}, s::System, reach::Float64)
+function mean_square_winding(sink, total::AbstractVector{Float64}, s::System, reach::Float64, axis::Int = 0)
     checkbounds(total, 1:s.dim)
-    L = box_side(s.cell)
-    exact = images_vanish(reach, L, 1 / (4 * s.λ * s.τ))
     squared = 0.0
-    for d in 1:s.dim
-        nearest = round(Int, total[d] / L)
-        if exact
-            record_mean!(sink, d, Float64(nearest))
-            squared += Float64(nearest^2)
-        else
-            squared += coordinate_mean_square_winding(sink, s, d, nearest)
-        end
+    for d in winding_axes(axis, s.dim)
+        squared += axis_mean_square_winding(sink, total, s, reach, d)
     end
     return squared
+end
+
+# The coordinates a winding estimator with the given `axis` sums over: all of them for `axis == 0`.
+@inline winding_axes(axis::Int, dim::Int) = axis == 0 ? (1:dim) : (axis:axis)
+
+# ⟨W_d²⟩ given the configuration, the term of coordinate `d` in `mean_square_winding`.
+function axis_mean_square_winding(sink, total::AbstractVector{Float64}, s::System, reach::Float64, d::Int)
+    Ld = s.cell.length[d]
+    nearest = round(Int, total[d] / Ld)
+    images_vanish(reach, Ld, 1 / (4 * s.λ * s.τ)) || return coordinate_mean_square_winding(sink, s, d, nearest)
+    record_mean!(sink, d, Float64(nearest))
+    return Float64(nearest^2)
+end
+
+"""
+⟨Σ_a L_a² W_a²⟩ given the configuration (or L_axis² ⟨W_axis²⟩ when `axis > 0`), with the images of
+every link summed over. On a cubic cell the common L² multiplies the sum of `mean_square_winding`.
+"""
+function mean_square_weighted_winding(sink, total::AbstractVector{Float64}, s::System, reach::Float64, axis::Int = 0)
+    is_cubic(s.cell) && return s.cell.length[1]^2 * mean_square_winding(sink, total, s, reach, axis)
+    checkbounds(total, 1:s.dim)
+    weighted = 0.0
+    for d in winding_axes(axis, s.dim)
+        weighted += s.cell.length[d]^2 * axis_mean_square_winding(sink, total, s, reach, d)
+    end
+    return weighted
+end
+
+function check_winding_axis(f::SystemFacts, axis::Int)
+    0 <= axis <= f.dim || throw(ArgumentError("axis must lie in 0:$(f.dim), got $axis"))
+    axis == 0 || is_periodic(f.cell, axis) || throw(ArgumentError("axis $axis is not periodic in $(f.cell)"))
+    return nothing
 end
 
 """
@@ -1900,13 +1953,14 @@ over the links.
 @inline link_index(s::System, p::Int, j::Int) = (p - 1) * s.M + j
 
 """
-    WindingNumber(s; wmax = 8)
+    WindingNumber(s; wmax = 8, axis = 0)
 
 Winding number W of the paths around the periodic box: the number of times the worldlines,
-followed through the permutation, go round it in each coordinate. `estimate(w)` returns the
-mean square winding ⟨W²⟩ = ⟨Σ_a W_a²⟩ summed over the coordinates, with its error;
-`distribution(w)` returns the windings -wmax..wmax and the probability of each along one
-coordinate, averaged over the coordinates, which is meaningful for an isotropic system.
+followed through the permutation, go round it in each coordinate. With `axis = 0` (the default),
+`estimate(w)` returns the mean square winding ⟨W²⟩ = ⟨Σ_a W_a²⟩ summed over all periodic
+coordinates, and `distribution(w)` returns the windings -wmax..wmax averaged over those
+coordinates. With `axis ∈ 1:dim` (a periodic axis of `cell(s)`), `estimate(w)` returns
+⟨W_axis²⟩ and `distribution(w)` returns the winding distribution along that single axis.
 
 The configuration stores wrapped positions, and a link may have gone to any periodic image
 of its end point. Each sample is therefore the average over those images given the beads.
@@ -1917,7 +1971,8 @@ and the distribution within -wmax..wmax is exact for every wmax.
 """
 struct WindingNumber{H <: HistogramAccumulator, V <: AbstractArray{Float64}, A <: BinningAccumulator}
     wmax::Int
-    profile::H  # 2 wmax + 1 points, windings -wmax..wmax over all coordinates; one shared denominator
+    axis::Int   # 0 for all periodic axes, or 1..dim for one axis
+    profile::H  # 2 wmax + 1 points, windings -wmax..wmax; one shared denominator
     total::V    # dim: link displacement sums of the current sample
     work::V     # 2 N M reach + 1: distribution of W - W⁰ along one coordinate
     scratch::V  # as work
@@ -1929,20 +1984,26 @@ Length of the buffers that hold the distribution of W - W⁰ given the beads: ea
 links of one coordinate moves it by at most the image reach of the box, so it lies within
 ± N M reach.
 """
-winding_span(f::SystemFacts) = 2 * f.capacity * f.M * image_reach(box_side(f.cell), 1 / (4 * f.λ * f.τ)) + 1
+function winding_span(f::SystemFacts, axis::Int = 0)
+    L = axis == 0 ? min_periodic_length(f.cell) : f.cell.length[axis]
+    return 2 * f.capacity * f.M * image_reach(L, 1 / (4 * f.λ * f.τ)) + 1
+end
 
 WindingNumber(s::System; kwargs...) = WindingNumber(SystemFacts(s); kwargs...)
-@noinline function WindingNumber(f::SystemFacts; wmax::Integer = 8)
+@noinline function WindingNumber(f::SystemFacts; wmax::Integer = 8, axis::Integer = 0)
     wmax >= 0 || throw(ArgumentError("wmax must be non-negative"))
-    span = winding_span(f)
-    w = WindingNumber(Int(wmax), HistogramAccumulator(2 * Int(wmax) + 1), zeros(f.dim), zeros(span), zeros(span), BinningAccumulator())
+    ax = Int(axis)
+    check_winding_axis(f, ax)
+    span = winding_span(f, ax)
+    w = WindingNumber(Int(wmax), ax, HistogramAccumulator(2 * Int(wmax) + 1), zeros(f.dim), zeros(span), zeros(span), BinningAccumulator())
     check_observable(w, f)
     return w
 end
 
 function check_observable(w::WindingNumber, f::SystemFacts)
     refuse_open_time_observable("WindingNumber", f)
-    length(w.total) == f.dim && length(w.work) >= winding_span(f) ||
+    check_winding_axis(f, w.axis)
+    length(w.total) == f.dim && length(w.work) >= winding_span(f, w.axis) ||
         throw(ArgumentError("WindingNumber was built for a different dimension, particle number, bead count or box"))
     return nothing
 end
@@ -1951,13 +2012,13 @@ observe!(w::WindingNumber, s::System) = record_winding!(w, s, winding_sum!(w.tot
 
 # Record the sample whose link displacement sums are in `w.total`, with longest link `reach`.
 function record_winding!(w::WindingNumber, s::System, reach::Float64)
-    push!(w.acc, mean_square_winding(GlobalWinding(), w.total, s, reach))
-    L = box_side(s.cell)
-    exact = images_vanish(reach, L, 1 / (4 * s.λ * s.τ))
+    push!(w.acc, mean_square_winding(GlobalWinding(), w.total, s, reach, w.axis))
+    c = 1 / (4 * s.λ * s.τ)
     counted = 0.0
-    for d in eachindex(w.total)
-        nearest = round(Int, w.total[d] / L)
-        if !exact
+    for d in winding_axes(w.axis, s.dim)
+        Ld = s.cell.length[d]
+        nearest = round(Int, w.total[d] / Ld)
+        if !images_vanish(reach, Ld, c)
             counted += count_windings!(w, s, d, nearest)
         elseif abs(nearest) <= w.wmax
             add_numerator!(w.profile, nearest + w.wmax + 1, 1.0)
@@ -1982,7 +2043,7 @@ the weight added, that of the windings within -wmax..wmax.
 function count_windings!(w::WindingNumber, s::System, d::Int, nearest::Int)
     checkbounds(s.r, d, :, :)
     c = 1 / (4 * s.λ * s.τ)
-    L = box_side(s.cell)
+    L = s.cell.length[d]
     reach = image_reach(L, c)
     centre = nparticles(s) * s.M * reach + 1   # index of W - W⁰ = 0
     from, to = w.work, w.scratch
@@ -2011,11 +2072,10 @@ estimate(w::WindingNumber) = estimate(w.acc)
 """
     distribution(w::WindingNumber) -> (; axis, mean, error, slow_excess, chains, plateau)
 
-The windings -wmax..wmax and the probability of each along one coordinate, averaged over the
-coordinates and conditioned on |W| ≤ wmax, with its error: larger windings are not counted.
-The average over the coordinates is the distribution along each of them only when the system
-is isotropic; otherwise it mixes coordinates whose windings differ. Throws an
-`ArgumentError` when no winding within -wmax..wmax was ever sampled.
+The windings -wmax..wmax and the probability of each along the selected coordinate (when
+`axis > 0`) or averaged over all coordinates (when `axis = 0`), conditioned on |W| ≤ wmax,
+with its error: larger windings are not counted. Throws an `ArgumentError` when no winding
+within -wmax..wmax was ever sampled.
 """
 function distribution(w::WindingNumber)
     (; mean, error, slow_excess, chains, plateau) = estimate(w.profile)
@@ -2023,33 +2083,39 @@ function distribution(w::WindingNumber)
 end
 
 """
-    WindingSuperfluidFraction(s)
-    WindingSuperfluidFraction(s, cells::Cells)
+    WindingSuperfluidFraction(s; axis = 0)
+    WindingSuperfluidFraction(s, cells::Cells; axis = 0)
 
 Superfluid fraction of a system in a periodic box from the winding-number estimator of
-Pollock and Ceperley, ρ_s/ρ = L²⟨W²⟩/(2dλβN) with W the winding number of the paths
-([`WindingNumber`](@ref)), each sample averaged over the periodic images of the links. It is
-the response to a slow motion of the box walls, the fraction of the mass that does not
-follow them, and applies to systems that are uniform or periodic in the box: free or
-interacting bosons, and bosons in an [`OpticalLattice`](@ref). A confined system takes
-[`RotationalSuperfluidFraction`](@ref); here an `ArgumentError` is thrown for a confining
-potential ([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)), whose paths never wind.
+Pollock and Ceperley, with each axis `a` weighted by its own period `L_a`:
+
+    ρ_{s,a}/ρ = L_a² ⟨W_a²⟩ / (2 λ β N),
+
+with W_a the winding number along axis `a` ([`WindingNumber`](@ref)), each sample averaged over
+the periodic images of the links. With `axis = 0` (the default), `estimate(f)` returns the
+average over all `d` periodic axes, `(1/d) Σ_a L_a² ⟨W_a²⟩ / (2 λ β N)`. With `axis ∈ 1:dim`,
+it returns the single-axis component `ρ_{s,axis}/ρ`. It is the response to a slow motion of the
+box walls, the fraction of the mass that does not follow them, and applies to systems that are
+uniform or periodic in the box: free or interacting bosons, and bosons in an
+[`OpticalLattice`](@ref). A confined system takes [`RotationalSuperfluidFraction`](@ref); here an
+`ArgumentError` is thrown for a confining potential ([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)),
+whose paths never wind.
 
 In an optical lattice the walls carry the lattice with them, so the estimator measures the
 superfluid stiffness of the bosons in the lattice in units of the free mass, ρ_s/ρ = m/m*
 for ideal bosons in the lowest band: it is below one even at zero temperature, as the
-lattice suppresses the flow between its wells. It is the trace over the d box axes divided
-by d of the superfluid tensor, so for a lattice that is not symmetric under exchange of the
-axes it is their average. The lattice must have a whole number of periods in the box, or
-the potential has a seam at the box edge that the paths must cross to wind.
+lattice suppresses the flow between its wells. With `axis = 0` it is the trace over the d box
+axes divided by d of the superfluid tensor; pass `axis` to read a single diagonal component.
+The lattice must have a whole number of periods in the box, or the potential has a seam at the
+box edge that the paths must cross to wind.
 
 `estimate(f)` returns the fraction with its error. In a finite box it is positive at every
 temperature, also for ideal bosons. In the [`GrandCanonical`](@ref) ensemble it is the ratio
-of ensemble averages L²⟨W²⟩/(2dλβ⟨N⟩), the superfluid density over the mean density.
+of ensemble averages over ⟨N⟩, the superfluid density over the mean density.
 
-`WindingSuperfluidFraction(s)` accumulates the global fraction only, and `distribution` has
-no method for it (a `MethodError`). `WindingSuperfluidFraction(s, Cells(nbins))` also
-accumulates the local superfluid fraction ρ_s(r)/ρ(r) on the regular grid of
+`WindingSuperfluidFraction(s; axis = 0)` accumulates the global fraction only, and `distribution`
+has no method for it (a `MethodError`). `WindingSuperfluidFraction(s, Cells(nbins); axis = 0)`
+also accumulates the local superfluid fraction ρ_s(r)/ρ(r) on the regular grid of
 [`Cells`](@ref), `nbins` per coordinate over the box, the grid of `Density(s; nbins)`, which
 `distribution(f)` returns. Its error analysis
 keeps 64 block histograms of the local weight and 64 of the density, 1024 bytes per point of
@@ -2059,22 +2125,23 @@ superfluid density is the winding analogue of the local area estimator of Draege
 Ceperley for droplets (docs/derivations.md §14), the correlation of the total winding with
 the displacements of the links that leave the beads at r,
 
-    ρ_s(r) = (L/(2dλβ)) ⟨W · Σ_links X_l δ(r - r_l)⟩,
+    ρ_s(r) = (1/(2 n_axes λ β)) ⟨Σ_a L_a W_a Σ_links X_{l,a} δ(r - r_l)⟩,
 
-with X_l the displacement of link l and r_l its first bead, each sample taking W·X_l
+with X_l the displacement of link l and r_l its first bead, each sample taking L_a W_a X_{l,a}
 averaged over the periodic images of the links given the beads, and ρ(r) is the density of
-the same beads. Each sample splits its L²⟨W²⟩/(2dλβ) over the links exactly, so the profile
-weighted by the density averages to the global fraction, configuration by configuration. A
-link is binned at its first bead, as [`Density`](@ref) reads it; locally the fraction can be
-negative, and only that weighted average is the response to moving walls. Under the
-[`TakahashiImada`](@ref) action the beads are binned at the shifted positions that `Density`
+the same beads. Each sample splits its Σ_a L_a² ⟨W_a²⟩/(2 n_axes λ β) over the links exactly, so
+the profile weighted by the density averages to the global fraction, configuration by
+configuration. A link is binned at its first bead, as [`Density`](@ref) reads it; locally the
+fraction can be negative, and only that weighted average is the response to moving walls. Under
+the [`TakahashiImada`](@ref) action the beads are binned at the shifted positions that `Density`
 reads. A one-particle cosine-lattice reference shows fourth-order convergence of the global
 fraction but only second-order convergence of the local profile.
 """
 struct WindingSuperfluidFraction{P, V <: AbstractArray{Float64}, A}
-    total::V        # dim: link displacement sums of the current sample
+    axis::Int                     # 0 for average over all periodic axes, or 1..dim for one axis
+    total::V                      # dim: link displacement sums of the current sample
     profile::P                    # `GlobalWinding`, or the `LocalWinding` histograms
-    acc::A                        # of the samples (L²E[W² | X], 2dλβN), see `push_ratio!`
+    acc::A                        # of the samples (Σ L_a² E[W_a² | X], 2 n_axes λ β N), see `push_ratio!`
 end
 
 """
@@ -2106,13 +2173,17 @@ end
     )
 end
 
-WindingSuperfluidFraction(s::System) = WindingSuperfluidFraction(SystemFacts(s), per_particle_accumulator(s.ensemble))
-WindingSuperfluidFraction(s::System, cells::Cells) = WindingSuperfluidFraction(SystemFacts(s), cells, per_particle_accumulator(s.ensemble))
-WindingSuperfluidFraction(f::SystemFacts, acc) = winding_superfluid_fraction(f, GlobalWinding(), acc)
-WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc) = winding_superfluid_fraction(f, LocalWinding(f, cells), acc)
+WindingSuperfluidFraction(s::System; axis::Integer = 0) =
+    WindingSuperfluidFraction(SystemFacts(s), per_particle_accumulator(s.ensemble); axis)
+WindingSuperfluidFraction(s::System, cells::Cells; axis::Integer = 0) =
+    WindingSuperfluidFraction(SystemFacts(s), cells, per_particle_accumulator(s.ensemble); axis)
+WindingSuperfluidFraction(f::SystemFacts, acc; axis::Integer = 0) =
+    winding_superfluid_fraction(f, GlobalWinding(), acc, Int(axis))
+WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc; axis::Integer = 0) =
+    winding_superfluid_fraction(f, LocalWinding(f, cells), acc, Int(axis))
 
-@noinline function winding_superfluid_fraction(facts::SystemFacts, profile, acc)
-    f = WindingSuperfluidFraction(zeros(facts.dim), profile, acc)
+@noinline function winding_superfluid_fraction(facts::SystemFacts, profile, acc, axis::Int = 0)
+    f = WindingSuperfluidFraction(axis, zeros(facts.dim), profile, acc)
     check_observable(f, facts)
     return f
 end
@@ -2120,6 +2191,7 @@ end
 function check_observable(f::WindingSuperfluidFraction, facts::SystemFacts)
     refuse_open_time_observable("WindingSuperfluidFraction", facts)
     facts.confining && throw(ArgumentError("the winding estimator needs paths free to go round the box (confining is true)"))
+    check_winding_axis(facts, f.axis)
     length(f.total) == facts.dim && fits(f.profile, facts) && fits_ensemble(f.acc, facts) ||
         throw(ArgumentError("WindingSuperfluidFraction was built for a different dimension, particle number, bead count, box or ensemble"))
     return nothing
@@ -2131,16 +2203,18 @@ fits(h::LocalWinding, f::SystemFacts) =
 observe!(f::WindingSuperfluidFraction{GlobalWinding}, s::System) = record_winding!(f, s, winding_sum!(f.total, s))
 
 function record_winding!(f::WindingSuperfluidFraction{GlobalWinding}, s::System, reach::Float64)
-    square = mean_square_winding(GlobalWinding(), f.total, s, reach)
-    push_ratio!(f.acc, box_side(s.cell)^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s))
+    weighted = mean_square_weighted_winding(GlobalWinding(), f.total, s, reach, f.axis)
+    naxes = length(winding_axes(f.axis, s.dim))
+    push_ratio!(f.acc, weighted, 2 * naxes * s.λ * s.β * nparticles(s))
     return nothing
 end
 
 # The global sample is that of `WindingSuperfluidFraction(s)`, bit for bit: the same function,
-# `mean_square_winding`, which also leaves μ = E[W | X] and, where links have image weight,
+# `mean_square_weighted_winding`, which also leaves μ = E[W | X] and, where links have image weight,
 # the moments of every link in the profile. The local weight of link l is
-# Σ_a (L μ_a ⟨X_la⟩ + Var(X_la)) = L E[W·X_l | X], whose sum over the links is L² E[W² | X].
-# When no link has image weight it is L W⁰·Δ_l, zero for every link unless the path winds.
+# Σ_a (L_a μ_a ⟨X_la⟩ + Var(X_la)) = Σ_a L_a E[W_a X_la | X], whose sum over the links is
+# Σ_a L_a² E[W_a² | X]. When no link has image weight it is Σ_a L_a W_a⁰ Δ_la, zero for every link
+# unless the path winds.
 function observe!(f::WindingSuperfluidFraction{<:LocalWinding}, s::System)
     h, N = f.profile, nparticles(s)
     links = N * s.M
@@ -2151,27 +2225,37 @@ function observe!(f::WindingSuperfluidFraction{<:LocalWinding}, s::System)
     reach = winding_sum!(f.total, s)
     bin_links!(h, s)
     fill!(h.spread, 0.0)
-    L = box_side(s.cell)
-    push_ratio!(f.acc, L^2 * mean_square_winding(h, f.total, s, reach), 2 * s.dim * s.λ * s.β * N)
-    if images_vanish(reach, L, 1 / (4 * s.λ * s.τ))
-        any(!iszero, h.mean) || (end_sample!(h.profile); return nothing)  # every local weight is zero
-        # bounds: d ∈ 1:dim and link_index(s, p, j) ∈ 1:N M, checked above; p ∈ 1:N and
-        # j ∈ 1:M under the System shape invariant
-        @inbounds for p in 1:N, j in 1:s.M
-            p′, j′ = successor(s, p, j)
-            for d in 1:s.dim
-                h.first[d, link_index(s, p, j)] = min_image(s.r[d, j′, p′] - s.r[d, j, p], L)
+    cell = s.cell
+    c = 1 / (4 * s.λ * s.τ)
+    ds = winding_axes(f.axis, s.dim)
+    naxes = length(ds)
+    push_ratio!(f.acc, mean_square_weighted_winding(h, f.total, s, reach, f.axis), 2 * naxes * s.λ * s.β * N)
+    any_weight = false
+    for d in ds
+        if images_vanish(reach, cell.length[d], c)
+            if h.mean[d] != 0.0
+                any_weight = true
+                # bounds: d ∈ 1:dim and link_index(s, p, j) ∈ 1:N M, checked above; p ∈ 1:N and
+                # j ∈ 1:M under the System shape invariant
+                @inbounds for p in 1:N, j in 1:s.M
+                    p′, j′ = successor(s, p, j)
+                    h.first[d, link_index(s, p, j)] = min_image(s.r[d, j′, p′] - s.r[d, j, p], cell, d)
+                end
             end
+        else
+            any_weight = true
         end
     end
-    scale = 1 / (2 * s.dim * s.λ * s.β)
+    any_weight || (end_sample!(h.profile); return nothing)
+    scale = 1 / (2 * naxes * s.λ * s.β)
     # The links of the present particles only: the buffers hold the capacity, and the entries
     # beyond N M are stale. The histogram stays bounds-checked: it is only sized for the
     # system by the keyword constructor. bounds: l ∈ 1:N M and d ∈ 1:dim, checked above
     for l in 1:links
         weight = @inbounds h.spread[l]
-        for d in 1:s.dim
-            weight += L * (@inbounds h.mean[d] * h.first[d, l])
+        for d in ds
+            md = @inbounds h.mean[d]
+            md == 0.0 || (weight += cell.length[d] * (md * (@inbounds h.first[d, l])))
         end
         add_numerator!(h.profile, (@inbounds h.bin[l]), weight * scale)
     end
@@ -2202,7 +2286,7 @@ function bin_links!(h::LocalWinding, s::System)
         x = observed_slice(s, j)
         weight = slice_position_weight(s, j) / s.M
         for p in 1:N
-            i = box_bin(x, p, box_side(h.cell), h.nbins)
+            i = box_bin(x, p, h.cell, h.nbins)
             @inbounds h.bin[link_index(s, p, j)] = i   # bounds: p ∈ 1:N, j ∈ 1:M, checked above
             add_denominator!(h.profile, i, weight)     # bounds-checked: sized by the constructor
         end
@@ -2213,20 +2297,22 @@ end
 estimate(f::WindingSuperfluidFraction) = estimate(f.acc)
 
 """
-    distribution(f::WindingSuperfluidFraction) -> (; axis, mean, error, slow_excess, chains, plateau)
+    distribution(f::WindingSuperfluidFraction) -> (; axis, mean, error, slow_excess, chains, plateau, axes)
 
-For `WindingSuperfluidFraction(s, Cells(nbins))`: bin centres along each coordinate (the same for
-every dimension) and the local superfluid fraction ρ_s(r)/ρ(r) on the `nbins^dim` grid as a
-vector in column-major order, as for [`Density`](@ref), with the error of each bin, that of
-the ratio of its superfluid weight to its density; zero in a bin no bead has reached.
-Multiplied by the density of `Density(s; nbins)` on the same grid and integrated over the
-box it gives N times `estimate(f)`, ⟨N⟩ times it in the [`GrandCanonical`](@ref) ensemble. `WindingSuperfluidFraction(s)` accumulates no profile,
-and this function has no method for it.
+For `WindingSuperfluidFraction(s, Cells(nbins))`: bin centres along the first coordinate (`axis`),
+per-axis bin centres (`axes`, one range per dimension), and the local superfluid fraction
+ρ_s(r)/ρ(r) on the `nbins^dim` grid as a vector in column-major order, as for [`Density`](@ref),
+with the error of each bin, that of the ratio of its superfluid weight to its density; zero in a
+bin no bead has reached. Multiplied by the density of `Density(s; nbins)` on the same grid and
+integrated over the box it gives N times `estimate(f)`, ⟨N⟩ times it in the [`GrandCanonical`](@ref)
+ensemble. `WindingSuperfluidFraction(s)` accumulates no profile, and this function has no method
+for it.
 """
 function distribution(f::WindingSuperfluidFraction{<:LocalWinding})
     h = f.profile
     (; mean, error, slow_excess, chains, plateau) = estimate(h.profile)
-    return (; axis = box_bin_centres(box_side(h.cell), h.nbins), mean, error, slow_excess, chains, plateau)
+    axes = [box_bin_centres(h.cell.length[d], h.nbins) for d in 1:h.cell.dim]
+    return (; axis = axes[1], mean, error, slow_excess, chains, plateau, axes)
 end
 
 """
@@ -2659,14 +2745,19 @@ abstract type StatelessSampleToken end
 
 struct StatelessSample{K} <: StatelessSampleToken end
 
+# The winding observables also read the axis they were built for.
+struct WindingSample{K} <: StatelessSampleToken
+    axis::Int
+end
+
 stateless_sample_token(o) = o
 stateless_sample_token(::ThermodynamicEnergy) = StatelessSample{StatelessSampleKind.ThermodynamicEnergy}()
 stateless_sample_token(::VirialEnergy) = StatelessSample{StatelessSampleKind.VirialEnergy}()
 stateless_sample_token(::ParticleNumber) = StatelessSample{StatelessSampleKind.ParticleNumber}()
 stateless_sample_token(::PairDistance) = StatelessSample{StatelessSampleKind.PairDistance}()
 stateless_sample_token(::PermutationCycles) = StatelessSample{StatelessSampleKind.PermutationCycles}()
-stateless_sample_token(::WindingNumber) = StatelessSample{StatelessSampleKind.WindingNumber}()
-stateless_sample_token(::WindingSuperfluidFraction) = StatelessSample{StatelessSampleKind.WindingSuperfluidFraction}()
+stateless_sample_token(w::WindingNumber) = WindingSample{StatelessSampleKind.WindingNumber}(w.axis)
+stateless_sample_token(f::WindingSuperfluidFraction) = WindingSample{StatelessSampleKind.WindingSuperfluidFraction}(f.axis)
 stateless_sample_token(::RotationalSuperfluidFraction) = StatelessSample{StatelessSampleKind.RotationalSuperfluidFraction}()
 
 observable_sample(::StatelessSample{StatelessSampleKind.ThermodynamicEnergy}, s::System) = (thermodynamic_energy(s), 1.0)
@@ -2696,17 +2787,18 @@ function observable_sample(::StatelessSample{StatelessSampleKind.PermutationCycl
     return (Float64(exchanged), Float64(n))
 end
 
-function observable_sample(::StatelessSample{StatelessSampleKind.WindingNumber}, s::System)
+function observable_sample(o::WindingSample{StatelessSampleKind.WindingNumber}, s::System)
     total = s.work.gradient
     reach = winding_sum!(total, s)
-    return (mean_square_winding(GlobalWinding(), total, s, reach), 1.0)
+    return (mean_square_winding(GlobalWinding(), total, s, reach, o.axis), 1.0)
 end
 
-function observable_sample(::StatelessSample{StatelessSampleKind.WindingSuperfluidFraction}, s::System)
+function observable_sample(o::WindingSample{StatelessSampleKind.WindingSuperfluidFraction}, s::System)
     total = s.work.gradient
     reach = winding_sum!(total, s)
-    square = mean_square_winding(GlobalWinding(), total, s, reach)
-    return (box_side(s.cell)^2 * square, 2 * s.dim * s.λ * s.β * nparticles(s))
+    weighted = mean_square_weighted_winding(GlobalWinding(), total, s, reach, o.axis)
+    naxes = length(winding_axes(o.axis, s.dim))
+    return (weighted, 2 * naxes * s.λ * s.β * nparticles(s))
 end
 
 function observable_sample(::StatelessSample{StatelessSampleKind.RotationalSuperfluidFraction}, s::System)
@@ -3099,9 +3191,9 @@ abstract type AbstractMomenta end
     MomentumShells()
 
 The momenta of a [`GreensFunction`](@ref) or [`DensityITCF`](@ref) averaged over each shell
-of equal |n| of the ball |n| ≤ nmax, one value per shell, with the axis |k| = 2π|n|/L. The
-default, and the right choice for an isotropic system, where the vectors of a shell are
-equivalent and their mean has the smaller error.
+of equal |k| of the ball |k| ≤ 2π nmax/L, L the longest side of the cell, one value per shell,
+with the axis |k|, k_a = 2πn_a/L_a. The default, and the right choice for an isotropic system,
+where the vectors of a shell are equivalent and their mean has the smaller error.
 """
 struct MomentumShells <: AbstractMomenta end
 
@@ -3109,8 +3201,8 @@ struct MomentumShells <: AbstractMomenta end
     MomentumGrid()
 
 Every momentum vector of the cube |n_a| ≤ nmax of a [`GreensFunction`](@ref) or
-[`DensityITCF`](@ref), one value per vector, with the axis 2πm/L, m = -nmax..nmax, of one
-component. It is the choice for a lattice or any potential that breaks the rotations of the
+[`DensityITCF`](@ref), one value per vector, with the axes 2πm/L_a, m = -nmax..nmax, of the
+components a. It is the choice for a lattice or any potential that breaks the rotations of the
 box, where vectors of one shell, such as (1, 0) and (0, 1) of a rectangular cell or (5, 0)
 and (4, 3) of a square one, are inequivalent.
 """
@@ -3123,7 +3215,7 @@ Matsubara Green's function of the plane waves of the box, G(k, t) = ⟨a_k†(t)
 a_k = L^(-d/2) ∫e^{-ik·x} ψ(x) dx, for the momenta k = 2πn/L of the torus with integer
 vectors n, at the imaginary times t = gτ for every gap g = 1..m̄ of the worm, m̄ the largest
 gap of the [`OpenClose`](@ref) among `moves`. With `momenta` = [`MomentumShells`](@ref)(), the
-default, it is averaged over each shell of equal |n| of the ball |n| ≤ `nmax`; with
+default, it is averaged over each shell of equal |k| of the ball |k| ≤ 2π `nmax`/L, L the longest side; with
 [`MomentumGrid`](@ref)() it is resolved at every vector of the cube |n_a| ≤ `nmax`. The default `nmax = 0` is the
 uniform mode k = 0 alone in either. A particle is removed at time 0 and
 restored at t, and the other N - 1 particles propagate in between; it is -G(k, -t) in the
@@ -3226,7 +3318,7 @@ GreensFunction(s::System, moves::Tuple, momenta::AbstractMomenta = MomentumShell
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
     n = Int(nmax)
     worm = worm_move(moves)
-    vectors, row, multiplicity, k = momentum_rows(f.dim, n, box_side(f.cell), momenta)
+    vectors, row, multiplicity, k = momentum_rows(f.cell, n, momenta)
     rows, mbar = length(multiplicity), largest_gap(worm, f)
     rows * mbar <= MAX_POINTS || throw(
         ArgumentError(
@@ -3246,29 +3338,45 @@ GreensFunction(s::System, moves::Tuple, momenta::AbstractMomenta = MomentumShell
 end
 
 """
-The integer vectors n of `d` components that `momenta` samples as the columns of a matrix,
-the row of each, the number of vectors per row, and the momentum axis on the box of side `L`.
+The integer vectors n of `cell.dim` components that `momenta` samples as the columns of a matrix,
+the row of each, the number of vectors per row, and the momentum axis on `cell`.
 The cube |n_a| ≤ `nmax` is enumerated with the first component fastest. Shells keep the ball
-|n| ≤ `nmax` and give each shell a row, in order of increasing |n|, with the axis |k|; the
-grid keeps the cube and gives each vector its own row, with the axis k_a = 2πm/L,
-m = -nmax..nmax, of every component.
+|k| ≤ 2π `nmax`/L of the longest side L, which the cube holds whole, and give each shell of equal
+|k| = √(Σ (2π n_a / L_a)²) a row, in order of increasing |k|, with the axis |k|; the grid keeps the cube and gives each vector its own row,
+with the axis k_1 = 2πm/L_1, m = -nmax..nmax.
 """
-function momentum_rows(d::Int, nmax::Int, L::Float64, ::MomentumShells)
+function momentum_rows(cell::Box, nmax::Int, ::MomentumShells)
+    d = cell.dim
     side = 2nmax + 1
-    norm2(index::Int) = sum(cube_component(index, a, nmax)^2 for a in 1:d)
-    inside = [index for index in 0:(side^d - 1) if norm2(index) <= nmax^2]
+    # |k|² in units of (2π/L)² of the longest side L: an integer on a cubic cell
+    L = max_periodic_length(cell)
+    norm2(index::Int) = sum(abs2(cube_component(index, a, nmax) * (L / cell.length[a])) for a in 1:d)
+    # norms that agree to rounding belong to one shell
+    inside = [index for index in 0:(side^d - 1) if norm2(index) <= nmax^2 * (1 + 1.0e-12)]
     vectors = [cube_component(index, a, nmax) for a in 1:d, index in inside]
-    norms = sort!(unique!(Int[norm2(index) for index in inside]))
-    row = Int[searchsortedfirst(norms, norm2(index)) for index in inside]
-    multiplicity = Int[count(==(i), row) for i in eachindex(norms)]
-    return vectors, row, multiplicity, 2π .* sqrt.(norms) ./ L
+    norms = norm2.(inside)
+    shells = Float64[]
+    row = Vector{Int}(undef, length(inside))
+    for v in sortperm(norms)
+        (isempty(shells) || norms[v] > shells[end] * (1 + 1.0e-12)) && push!(shells, norms[v])
+        row[v] = length(shells)
+    end
+    multiplicity = Int[count(==(i), row) for i in eachindex(shells)]
+    return vectors, row, multiplicity, 2π .* sqrt.(shells) ./ L
 end
 
-function momentum_rows(d::Int, nmax::Int, L::Float64, ::MomentumGrid)
+function momentum_rows(cell::Box, nmax::Int, ::MomentumGrid)
+    d = cell.dim
     vectors = [cube_component(index, a, nmax) for a in 1:d, index in 0:((2nmax + 1)^d - 1)]
-    k = [2π * m / L for m in (-nmax):nmax]
-    return vectors, collect(axes(vectors, 2)), ones(Int, size(vectors, 2)), k
+    return vectors, collect(axes(vectors, 2)), ones(Int, size(vectors, 2)), grid_momenta(cell, nmax, 1)
 end
+
+# The momenta 2πm/L_a, m = -nmax..nmax, of component `a` on `cell`.
+grid_momenta(cell::Box, nmax::Int, a::Int) = [2π * m / cell.length[a] for m in (-nmax):nmax]
+
+# The `axes` of the momenta in `distribution`: the |k| of the shells, or the momenta of each component.
+momentum_axes(::MomentumShells, ::Box, k::AbstractVector{Float64}) = [collect(k)]
+momentum_axes(::MomentumGrid, cell::Box, k::AbstractVector{Float64}) = [grid_momenta(cell, length(k) ÷ 2, a) for a in 1:cell.dim]
 
 """Component `a` of the vector of the cube |n_a| ≤ `nmax` at the 0-based `index`, the first component fastest."""
 cube_component(index::Int, a::Int, nmax::Int) = mod(div(index, (2nmax + 1)^(a - 1)), 2nmax + 1) - nmax
@@ -3308,9 +3416,8 @@ function row_terms!(o::GreensFunction, s::System)
     # nmax = 0: the one vector k = 0 has cos = 1 whatever the ends, which are not read
     length(o.terms) == 1 && (o.terms[1] = 1.0; return o.terms)
     n = regrow_ends!(o.ends, s)
-    L = box_side(o.cell)
-    plane_waves!(o.head_waves, o.ends.heads, n, L)
-    plane_waves!(o.tail_waves, o.ends.tails, n, L)
+    plane_waves!(o.head_waves, o.ends.heads, n, o.cell)
+    plane_waves!(o.tail_waves, o.ends.tails, n, o.cell)
     nmax = (size(o.head_waves, 1) - 1) ÷ 2
     fill!(o.terms, 0.0)
     for v in axes(o.vectors, 2)
@@ -3331,13 +3438,13 @@ function row_terms!(o::GreensFunction, s::System)
 end
 
 """
-Fill `waves[m + nmax + 1, a, i]` with e^{2πi m x_a/L} for m = -nmax..nmax, the components a of
+Fill `waves[m + nmax + 1, a, i]` with e^{2πi m x_a/L_a} for m = -nmax..nmax, the components a of
 the first `n` columns x of `x`, by powers of one complex exponential per component.
 """
-function plane_waves!(waves::AbstractArray{ComplexF64, 3}, x::AbstractMatrix{Float64}, n::Int, L::Float64)
+function plane_waves!(waves::AbstractArray{ComplexF64, 3}, x::AbstractMatrix{Float64}, n::Int, cell::Box)
     nmax = (size(waves, 1) - 1) ÷ 2
     for i in 1:n, a in axes(x, 1)
-        z = cispi(2 * x[a, i] / L)
+        z = cispi(2 * x[a, i] / cell.length[a])
         w = one(ComplexF64)
         waves[nmax + 1, a, i] = w
         for m in 1:nmax
@@ -3350,16 +3457,16 @@ function plane_waves!(waves::AbstractArray{ComplexF64, 3}, x::AbstractMatrix{Flo
 end
 
 """
-    distribution(G::GreensFunction) -> (; axis = (k, t), mean, error, slow_excess, chains, plateau)
+    distribution(G::GreensFunction) -> (; axis = (k, t), mean, error, slow_excess, chains, plateau, axes)
 
 The momentum axis k and the imaginary times t = gτ for g = 1..m̄ as the axes, and the
 Green's function with the error of each value as matrices, one row per momentum and one
 column per time, of the same type for both sets of momenta. With [`MomentumShells`](@ref) the
-rows are the shells and k their |k| = 2π|n|/L, so `mean[i, g]` is G(|k_i|, gτ). With
-[`MomentumGrid`](@ref) k holds the 2nmax + 1 values 2πm/L of one
-component (the same along every axis) and the rows are the (2nmax + 1)^d vectors in
+rows are the shells and k their |k|, so `mean[i, g]` is G(|k_i|, gτ). With
+[`MomentumGrid`](@ref) k holds the 2nmax + 1 values 2πm/L_1 of the first
+component, `axes[a]` those of component a, 2πm/L_a, and the rows are the (2nmax + 1)^d vectors in
 column-major order, so that `reshape(mean, ntuple(_ -> length(k), d)..., :)[i₁, …, i_d, g]`
-is G((k[i₁], …, k[i_d]), gτ). Each value is a ratio of the G-sector sum to the count of
+is G((axes[1][i₁], …, axes[d][i_d]), gτ). Each value is a ratio of the G-sector sum to the count of
 closed samples. Throws an `ArgumentError` before the first sample of a closed configuration,
 which the normalisation needs.
 """
@@ -3368,7 +3475,7 @@ function distribution(o::GreensFunction)
     rows = length(o.multiplicity)
     times = npoints(o.profile) ÷ rows
     t = range(o.τ; step = o.τ, length = times)
-    return (; axis = (copy(o.k), t), mean = reshape(mean, rows, times), error = reshape(error, rows, times), slow_excess, chains, plateau)
+    return (; axis = (copy(o.k), t), mean = reshape(mean, rows, times), error = reshape(error, rows, times), slow_excess, chains, plateau, axes = momentum_axes(o.momenta, o.cell, o.k))
 end
 
 """
@@ -3381,7 +3488,7 @@ t = kτ for k = 0, 1, …, ⌊M/2⌋ (using time-translation and time-reversal s
 F(q, t) = F(q, β - t); docs/derivations.md §31).
 
 With `momenta` = [`MomentumShells`](@ref)(), the default, F(q, t) is averaged over each shell
-of equal |n| of the ball |n| ≤ `nmax`; with [`MomentumGrid`](@ref)() it is resolved at every
+of equal |q| of the ball |q| ≤ 2π `nmax`/L, L the longest side; with [`MomentumGrid`](@ref)() it is resolved at every
 vector of the cube |n_a| ≤ `nmax`. At t = 0, F(q, 0) = S(q) is the static structure factor,
 and at q = 0, F(0, t) = ⟨N²⟩/⟨N⟩ (equal to N in [`Canonical`](@ref)). Under the
 [`TakahashiImada`](@ref) action every bead is read at x + (τ²λ/6)F(x). Under the
@@ -3424,7 +3531,7 @@ DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) =
     0 <= nmax <= largest_nmax(f.dim) ||
         throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     n = Int(nmax)
-    vectors, row, multiplicity, q = momentum_rows(f.dim, n, box_side(f.cell), momenta)
+    vectors, row, multiplicity, q = momentum_rows(f.cell, n, momenta)
     rows = length(multiplicity)
     lags = f.M ÷ 2 + 1
     rows * lags <= MAX_POINTS || throw(
@@ -3452,14 +3559,13 @@ function check_observable(o::DensityITCF, f::SystemFacts)
     return nothing
 end
 
-# Fill `waves[m + nmax + 1, a]` with e^{-2πi m x_a / L} for m = -nmax..nmax and a = 1..d.
-@inline function bead_plane_waves!(waves::AbstractMatrix{ComplexF64}, x::AbstractMatrix{Float64}, p::Int, L::Float64, d::Int, nmax::Int)
-    invL = 1.0 / L
+# Fill `waves[m + nmax + 1, a]` with e^{-2πi m x_a / L_a} for m = -nmax..nmax and a = 1..d.
+@inline function bead_plane_waves!(waves::AbstractMatrix{ComplexF64}, x::AbstractMatrix{Float64}, p::Int, cell::Box, d::Int, nmax::Int)
     checkbounds(waves, 1:(2 * nmax + 1), 1:d)
     checkbounds(x, 1:d, p)
     # bounds: waves and x indices checked at function entry above
     @inbounds for a in 1:d
-        z = cispi(-2.0 * x[a, p] * invL)
+        z = cispi(-2.0 * x[a, p] * cell.inverse[a])
         w = one(ComplexF64)
         waves[nmax + 1, a] = w
         for m in 1:nmax
@@ -3474,7 +3580,7 @@ end
 # Accumulate Fourier density modes ρ_j(q) for one time slice `j` from bead coordinates `x`.
 @inline function accumulate_itcf_slice!(
         rho::AbstractMatrix{ComplexF64}, waves::AbstractMatrix{ComplexF64}, vectors::AbstractMatrix{Int},
-        x::AbstractMatrix{Float64}, n::Int, j::Int, L::Float64, d::Int, V::Int, nmax::Int,
+        x::AbstractMatrix{Float64}, n::Int, j::Int, cell::Box, d::Int, V::Int, nmax::Int,
     )
     checkbounds(rho, 1:V, j)
     checkbounds(vectors, 1:d, 1:V)
@@ -3486,7 +3592,7 @@ end
             rho[v, j] = zero(ComplexF64)
         end
         for p in 1:n
-            bead_plane_waves!(waves, x, p, L, d, nmax)
+            bead_plane_waves!(waves, x, p, cell, d, nmax)
             for v in 1:V
                 z = waves[vectors[1, v] + nmax + 1, 1]
                 for a in 2:d
@@ -3515,7 +3621,7 @@ function observe!(o::DensityITCF, s::System)
         vectors = o.vectors
         row = o.row
         terms = o.terms
-        L = box_side(o.cell)
+        cell = o.cell
         if s.action isa Chin
             # Operator similarity shift (docs/derivations.md §31, ADR 0155): odd slices sit
             # between full fourth-order Chin steps (unshifted), even slices at the midpoint
@@ -3523,14 +3629,14 @@ function observe!(o::DensityITCF, s::System)
             shift = s.τ^2 * s.λ / 3
             for j in 1:M
                 if isodd(j)
-                    accumulate_itcf_slice!(rho, waves, vectors, view(s.r, :, j, :), n, j, L, d, V, nmax)
+                    accumulate_itcf_slice!(rho, waves, vectors, view(s.r, :, j, :), n, j, cell, d, V, nmax)
                 else
-                    accumulate_itcf_slice!(rho, waves, vectors, shifted_slice(s, j, shift), n, j, L, d, V, nmax)
+                    accumulate_itcf_slice!(rho, waves, vectors, shifted_slice(s, j, shift), n, j, cell, d, V, nmax)
                 end
             end
         else
             for j in 1:M
-                accumulate_itcf_slice!(rho, waves, vectors, observed_slice(s, j), n, j, L, d, V, nmax)
+                accumulate_itcf_slice!(rho, waves, vectors, observed_slice(s, j), n, j, cell, d, V, nmax)
             end
         end
         # bounds: k ∈ 0:(lags - 1), j, j2 ∈ 1:M, v ∈ 1:V, row[v] ∈ 1:rows, i ∈ 1:rows by construction
@@ -3566,16 +3672,16 @@ function observe!(o::DensityITCF, s::System)
 end
 
 """
-    distribution(F::DensityITCF) -> (; axis = (q, t), mean, error, slow_excess, chains, plateau)
+    distribution(F::DensityITCF) -> (; axis = (q, t), mean, error, slow_excess, chains, plateau, axes)
 
 The momentum axis q and the imaginary-time lags t = kτ for k = 0..⌊M/2⌋ as the axes, and
 the density imaginary-time correlation function F(q, kτ) with the error of each value as
 matrices, one row per momentum and one column per lag. With [`MomentumShells`](@ref) the
-rows are the shells and q their |q| = 2π|n|/L, so `mean[i, k + 1]` is F(|q_i|, kτ). With
-[`MomentumGrid`](@ref) q holds the 2nmax + 1 values 2πm/L of one component (the same along
-every axis) and the rows are the (2nmax + 1)^d vectors in column-major order, so that
+rows are the shells and q their |q|, so `mean[i, k + 1]` is F(|q_i|, kτ). With
+[`MomentumGrid`](@ref) q holds the 2nmax + 1 values 2πm/L_1 of the first component, `axes[a]`
+those of component a, 2πm/L_a, and the rows are the (2nmax + 1)^d vectors in column-major order, so that
 `reshape(mean, ntuple(_ -> length(q), d)..., :)[i₁, …, i_d, k + 1]` is
-F((q[i₁], …, q[i_d]), kτ). Throws an `ArgumentError` when the total denominator M N is zero
+F((axes[1][i₁], …, axes[d][i_d]), kτ). Throws an `ArgumentError` when the total denominator M N is zero
 (for example, before two samples or in a grand-canonical run that only visited N = 0).
 """
 function distribution(o::DensityITCF)
@@ -3583,7 +3689,7 @@ function distribution(o::DensityITCF)
     rows = length(o.multiplicity)
     lags = o.M ÷ 2 + 1
     t = range(0.0; step = o.τ, length = lags)
-    return (; axis = (copy(o.q), t), mean = reshape(mean, rows, lags), error = reshape(error, rows, lags), slow_excess, chains, plateau)
+    return (; axis = (copy(o.q), t), mean = reshape(mean, rows, lags), error = reshape(error, rows, lags), slow_excess, chains, plateau, axes = momentum_axes(o.momenta, o.cell, o.q))
 end
 
 """Volume of the unit ball in `d` dimensions."""
@@ -3922,10 +4028,12 @@ end
     column = zeros(n + 1)
     # The functions are normalised on the line, so the entries are at most 1 and an absolute tolerance ends the
     # refinement of the entries that vanish by parity, which a relative one alone never reaches.
-    L = box_side(f.cell)
-    S1 = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -L / 2, L / 2; rtol = 1.0e-12, atol = 1.0e-14)[1] for i in 1:(n + 1), j in 1:(n + 1)]
+    gram1d(L::Float64) = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -L / 2, L / 2; rtol = 1.0e-12, atol = 1.0e-14)[1] for i in 1:(n + 1), j in 1:(n + 1)]
+    S1 = gram1d(f.cell.length[1])
+    S2 = f.cell.length[2] == f.cell.length[1] ? S1 : gram1d(f.cell.length[2])
+    S3 = f.cell.length[3] == f.cell.length[1] ? S1 : (f.cell.length[3] == f.cell.length[2] ? S2 : gram1d(f.cell.length[3]))
     q = basis.quantum_numbers
-    S = [S1[q[i][1] + 1, q[j][1] + 1] * S1[q[i][2] + 1, q[j][2] + 1] * S1[q[i][3] + 1, q[j][3] + 1] for i in 1:K, j in 1:K]
+    S = [S1[q[i][1] + 1, q[j][1] + 1] * S2[q[i][2] + 1, q[j][2] + 1] * S3[q[i][3] + 1, q[j][3] + 1] for i in 1:K, j in 1:K]
     λmin, λmax = extrema(eigvals(Symmetric(S)))
     λmin > 1.0e-12 * λmax || throw(ArgumentError("oscillator basis is numerically singular in this box"))
     return PreparedOscillator(basis, S, zeros(n + 1, 3), zeros(K), zeros(K), zeros(K))
@@ -3957,15 +4065,15 @@ function oscillator_values!(p::PreparedOscillator, x::AbstractVector{Float64})
     return p.values
 end
 
-region_scale(regions, K::Int, f::SystemFacts) = [1 / sqrt(region_volume(regions, k, f.dim, box_side(f.cell))) for k in 1:K]
+region_scale(regions, K::Int, f::SystemFacts) = [1 / sqrt(region_volume(regions, k, f.dim, f.cell)) for k in 1:K]
 region_scale(::PreparedOscillator, K::Int, ::SystemFacts) = ones(K)
 
 region_count(c::Cells, dim::Int) = grid_points(c.nbins, dim)
 region_count(shells::AbstractVector{<:Shell}, ::Int) = length(shells)
 region_count(p::PreparedOscillator, ::Int) = length(p.basis.quantum_numbers)
 
-region_volume(c::Cells, ::Int, dim::Int, L::Float64) = (L / c.nbins)^dim
-region_volume(shells::AbstractVector{<:Shell}, k::Int, dim::Int, ::Float64) = unit_ball_volume(dim) * (shells[k].rmax^dim - shells[k].rmin^dim)
+region_volume(c::Cells, ::Int, ::Int, cell::Box) = bin_volume(cell, c.nbins)
+region_volume(shells::AbstractVector{<:Shell}, k::Int, dim::Int, ::Box) = unit_ball_volume(dim) * (shells[k].rmax^dim - shells[k].rmin^dim)
 
 check_regions(::Cells, ::SystemFacts) = nothing
 check_regions(::PreparedOscillator, ::SystemFacts) = nothing
@@ -3996,7 +4104,7 @@ end
 Region of the bead in column `p` of the positions `x` of one slice: its cell, or the shell
 that holds it, and 0 when no shell does.
 """
-region_of(c::Cells, x::AbstractMatrix{Float64}, p::Int, cell::Box) = box_bin(x, p, box_side(cell), c.nbins)
+region_of(c::Cells, x::AbstractMatrix{Float64}, p::Int, cell::Box) = box_bin(x, p, cell, c.nbins)
 function region_of(shells::AbstractVector{<:Shell}, x::AbstractMatrix{Float64}, p::Int, cell::Box)
     bead = view(x, :, p)
     for k in eachindex(shells)
@@ -4078,24 +4186,26 @@ function unpacked(v::AbstractVector{Float64}, K::Int)
     return A
 end
 
-region_axis(c::Cells, cell::Box) = box_bin_centres(box_side(cell), c.nbins)
+region_axis(c::Cells, cell::Box) = box_bin_centres(cell.length[1], c.nbins)
 region_axis(shells::AbstractVector{<:Shell}, ::Box) = [Shell(a.centre; a.rmin, a.rmax) for a in shells]
 region_axis(p::PreparedOscillator, ::Box) = copy(p.basis.quantum_numbers)
+region_axes(c::Cells, cell::Box) = [box_bin_centres(cell.length[d], c.nbins) for d in 1:cell.dim]
+region_axes(regions, cell::Box) = [region_axis(regions, cell)]
 
 """
-    distribution(ρ::RegionDensityMatrix) -> (; axis, mean, error, slow_excess, chains, plateau, overlap)
+    distribution(ρ::RegionDensityMatrix) -> (; axis, mean, error, slow_excess, chains, plateau, overlap, axes)
 
 The one-body density matrix per particle ρ_kl/⟨N⟩ in a symmetric K × K matrix, with the error
 of each element, a ratio of the G-sector sum to the particle number summed over the closed
-samples. `axis` holds cell centres, a copy of the vector of [`Shell`](@ref)s, or the oscillator
-quantum numbers; `overlap` is the Gram matrix of the basis (identity for cells and shells).
-Throws an
-`ArgumentError` before the first sample of a closed configuration with particles.
+samples. `axis` holds the cell centres along the first coordinate, a copy of the vector of
+[`Shell`](@ref)s, or the oscillator quantum numbers; `axes` holds the cell centres along every
+coordinate, or `axis` alone for the other bases; `overlap` is the Gram matrix of the basis
+(identity for cells and shells). Throws an `ArgumentError` before the first sample of a closed configuration with particles.
 """
 function distribution(o::RegionDensityMatrix)
     (; mean, error, slow_excess, chains, plateau) = estimate(o.matrix)
     K = length(o.scale)
-    return (; axis = region_axis(o.regions, o.cell), mean = unpacked(mean, K), error = unpacked(error, K), slow_excess, chains, plateau, overlap = basis_overlap(o.regions, K))
+    return (; axis = region_axis(o.regions, o.cell), mean = unpacked(mean, K), error = unpacked(error, K), slow_excess, chains, plateau, overlap = basis_overlap(o.regions, K), axes = region_axes(o.regions, o.cell))
 end
 
 # Indicator functions are orthonormal; the oscillator functions restricted to the box have the
@@ -4243,7 +4353,7 @@ slice, averaged over the M slices, and its connected part S_c(q) = (⟨|ρ_q|²�
 translations of the box, such as a lattice or a trap; for a uniform system ⟨ρ_q⟩ = 0 at q ≠ 0
 and the two agree. At q = 0, S = ⟨N²⟩/⟨N⟩ and S_c = (⟨N²⟩ - ⟨N⟩²)/⟨N⟩, which vanishes in the
 [`Canonical`](@ref) ensemble. With `momenta` = [`MomentumShells`](@ref)(), the default, it is
-averaged over each shell of equal |n| of the ball |n| ≤ `nmax`; with [`MomentumGrid`](@ref)()
+averaged over each shell of equal |q| of the ball |q| ≤ 2π `nmax`/L, L the longest side; with [`MomentumGrid`](@ref)()
 it is resolved at every vector of the cube |n_a| ≤ `nmax`. The cost of a sample is
 O(N M) per wavevector. Under [`TakahashiImada`](@ref) every bead is read at x + (τ²λ/6)∇V(x),
 as for [`Density`](@ref). Both averages are ratios of means over the samples, so in the
@@ -4277,7 +4387,7 @@ StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs..
     0 <= nmax <= largest_nmax(f.dim) ||
         throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     n = Int(nmax)
-    vectors, row, multiplicity, q = momentum_rows(f.dim, n, box_side(f.cell), momenta)
+    vectors, row, multiplicity, q = momentum_rows(f.cell, n, momenta)
     points = 3 * size(vectors, 2) + 1
     index = Dict(vectors[:, v] => v for v in axes(vectors, 2))
     partner = [index[-vectors[:, v]] for v in axes(vectors, 2)]
@@ -4321,7 +4431,7 @@ function observe!(o::StructureFactor, s::System)
     V = size(o.vectors, 2)
     nmax = (size(o.waves, 1) - 1) ÷ 2
     for j in 1:s.M
-        plane_waves!(o.waves, observed_slice(s, j), N, box_side(o.cell))
+        plane_waves!(o.waves, observed_slice(s, j), N, o.cell)
         w = slice_position_weight(s, j)
         for v in 1:V
             # ρ_{-q} = conj(ρ_q), so the vector of the larger index takes it from its partner
@@ -4365,14 +4475,14 @@ function structure_factors(o::StructureFactor, R::Vector{Float64})
 end
 
 """
-    distribution(S::StructureFactor) -> (; axis, mean, error, slow_excess, chains, plateau, connected, connected_error)
+    distribution(S::StructureFactor) -> (; axis, mean, error, slow_excess, chains, plateau, connected, connected_error, axes)
 
 The wavevector axis q and the structure factor S(q) and its connected part S_c(q) with their
 errors, one value per row. With [`MomentumShells`](@ref) the rows are the shells and q their
-|q| = 2π|n|/L. With [`MomentumGrid`](@ref) q holds the 2nmax + 1 values 2πm/L of one
-component (the same along every axis) and the rows are the (2nmax + 1)^d vectors in
+|q|. With [`MomentumGrid`](@ref) q holds the 2nmax + 1 values 2πm/L_1 of the first
+component, `axes[a]` those of component a, 2πm/L_a, and the rows are the (2nmax + 1)^d vectors in
 column-major order, so that `reshape(mean, ntuple(_ -> length(q), d)...)[i₁, …, i_d]` is
-S((q[i₁], …, q[i_d])). S_c is a nonlinear function of the means, so the values are the
+S((axes[1][i₁], …, axes[d][i_d])). S_c is a nonlinear function of the means, so the values are the
 delete-one-block jackknife of the histogram of the observable, bias-corrected to order 1/n
 (`PathIntegralMonteCarlo.jackknife`), with its errors. Throws an `ArgumentError` before two complete
 blocks of samples.
@@ -4383,6 +4493,7 @@ function distribution(o::StructureFactor)
     return (;
         axis = copy(o.q), mean = r.mean[1:rows], error = r.error[1:rows],
         r.slow_excess, r.chains, r.plateau, connected = r.mean[(rows + 1):end], connected_error = r.error[(rows + 1):end],
+        axes = momentum_axes(o.momenta, o.cell, o.q),
     )
 end
 
@@ -4548,7 +4659,7 @@ observe!(p::Pressure, s::System) = (push!(p.acc, pressure(s)); nothing)
 # images, as in `thermodynamic_energy`; the variance is zero when no other image has weight.
 function image_averaged_links(s::System)
     kinetic, reach, _ = link_sums(no_bead, s)
-    images_vanish(reach, box_side(s.cell), 1 / (4 * s.λ * s.τ)) && return kinetic, 0.0
+    images_vanish(reach, s.cell, 1 / (4 * s.λ * s.τ)) && return kinetic, 0.0
     square, _, spread = link_image_sums(s)
     return square, spread
 end
@@ -4573,7 +4684,7 @@ function add_term_scaling(s::System, t::AbstractInteraction, p::Int, q::Int, tot
             p′, j′ = successor(s, p, j)
             q′, _ = successor(s, q, j)
             lnk = link_geometry(
-                t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+                t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
             )
             total -= term_link_scaling(t, lnk, s.τ, s.λ)
         end
@@ -4603,15 +4714,15 @@ end
 # Ewald term of degree k, and U″(r) r ⋅ (F_p - F_q) for an isotropic pair potential.
 @inline function term_cell_force_scaling(
         t::AbstractInteraction, x::AbstractMatrix{Float64}, F::AbstractMatrix{Float64},
-        p::Int, q::Int, L::Float64, dim::Int,
+        p::Int, q::Int, cell::Box, dim::Int,
     )
     is_exact_propagator(t) && return 0.0
     if is_anisotropic(t)
         # bounds: p, q ∈ 1:N ≤ capacity and dim == 3 for anisotropic terms
         @inbounds begin
-            rx = min_image(x[1, p] - x[1, q], L)
-            ry = min_image(x[2, p] - x[2, q], L)
-            rz = min_image(x[3, p] - x[3, q], L)
+            rx = min_image(x[1, p] - x[1, q], cell, 1)
+            ry = min_image(x[2, p] - x[2, q], cell, 2)
+            rz = min_image(x[3, p] - x[3, q], cell, 3)
             _, gx, gy, gz = pair_value_and_gradient_vec(t, rx, ry, rz)
             return (cell_scaling_degree(t) - 1.0) * (gx * (F[1, p] - F[1, q]) + gy * (F[2, p] - F[2, q]) + gz * (F[3, p] - F[3, q]))
         end
@@ -4619,7 +4730,7 @@ end
     rr, rF = 0.0, 0.0
     # bounds: p, q ∈ 1:N ≤ capacity, d ∈ 1:dim by System shape invariant
     @inbounds for d in 1:dim
-        Δ = min_image(x[d, p] - x[d, q], L)
+        Δ = min_image(x[d, p] - x[d, q], cell, d)
         rr += Δ^2
         rF += Δ * (F[d, p] - F[d, q])
     end
@@ -4639,11 +4750,11 @@ function slice_cell_force_scaling(s::System, j::Int)
     end
     load_forces!(s, j)
     x, F, present = s.work.trial, s.work.forces, s.work.present
-    L, dim = box_side(s.cell), s.dim
+    cell, dim = s.cell, s.dim
     return fold_interacting_pairs(s, 0.0) do acc, p, q
         # bounds: p, q ∈ 1:N ≤ capacity on present by System shape invariant
         @inbounds (present[p] && present[q]) || return acc
-        acc + sum_terms(t -> term_cell_force_scaling(t, x, F, p, q, L, dim), U)
+        acc + sum_terms(t -> term_cell_force_scaling(t, x, F, p, q, cell, dim), U)
     end
 end
 
@@ -4789,7 +4900,7 @@ function add_term_second_derivatives(s::System, t::AbstractInteraction, p::Int, 
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         lnk = link_geometry(
-            t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), box_side(s.cell),
+            t, view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
         )
         total += term_link_second_derivative(t, lnk, s.τ, s.λ)
     end

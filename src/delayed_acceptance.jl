@@ -115,7 +115,7 @@ a shorter-range pair potential, or an exact pair propagator prepared at coarse t
 `stride * τ` for `stride = 2^k`).
 
 When constructed with a [`System`](@ref) `s`, `U_coarse` is prepared automatically at
-`(s.dim, stride * timestep(s), s.λ, box_side(cell(s)))`. With `stride == 1`, `U_coarse` is
+`(s.dim, stride * timestep(s), s.λ, cell(s))`. With `stride == 1`, `U_coarse` is
 evaluated on fine links; with `stride >= 2` (requiring `M % stride == 0`), `U_coarse` is
 evaluated on the global coarse grid of links `j → j + stride` (`j ∈ 1:stride:M`) at time step
 `stride * τ`. Each coarse pair-link action is floored at `-30` so that the screening density
@@ -140,7 +140,7 @@ function CoarseInteractionScreen(s::System, interaction::AbstractInteraction; st
     (st == 1 || s.M % st == 0) || throw(
         ArgumentError("CoarseInteractionScreen stride = $st must divide the bead count M = $(s.M)"),
     )
-    U_prep = prepare_interaction(interaction, s.dim, st * s.τ, s.λ, box_side(s.cell))
+    U_prep = prepare_interaction(interaction, s.dim, st * s.τ, s.λ, s.cell)
     check_bead_terms(U_prep, s.dim)
     return CoarseInteractionScreen(U_prep; stride = st)
 end
@@ -245,7 +245,7 @@ function check_screen(sc::CoarseInteractionScreen, f::SystemFacts)
         )
     end
     # Validate dimension, bead-term invariants, and box compatibility of the coarse interaction.
-    prepare_interaction(sc.interaction, f.dim, sc.stride * f.τ, f.λ, box_side(f.cell))
+    prepare_interaction(sc.interaction, f.dim, sc.stride * f.τ, f.λ, f.cell)
     check_bead_terms(sc.interaction, f.dim)
     return nothing
 end
@@ -267,7 +267,7 @@ end
         g′ = bead_term_at(U, a′, b′, s.cell)
         return slice_bead_pair_action_at(s, U, g, g′, τ, j)
     end
-    return slice_pair_action_at(s, U, link_geometry(U, a, a′, b, b′, NoShift(), box_side(s.cell)), τ, j)
+    return slice_pair_action_at(s, U, link_geometry(U, a, a′, b, b′, NoShift(), s.cell), τ, j)
 end
 
 # Minimum-image (n = 0) real-space screened Ewald Coulomb potential (1 erfcx call vs full Ewald).
@@ -303,15 +303,15 @@ end
 @inline is_short_range_ewald(S::ScaledInteraction) = is_short_range_ewald(S.interaction)
 
 @inline function short_range_ewald_bead_at(
-        U::AbstractInteraction, a::AbstractVector{Float64}, b::AbstractVector{Float64}, L::Float64, rcut2::Float64,
+        U::AbstractInteraction, a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box, rcut2::Float64,
     )
     return short_range_bead_term_vec(
-        U, min_image(a[1] - b[1], L), min_image(a[2] - b[2], L), min_image(a[3] - b[3], L), rcut2,
+        U, min_image(a[1] - b[1], cell, 1), min_image(a[2] - b[2], cell, 2), min_image(a[3] - b[3], cell, 3), rcut2,
     )
 end
 @inline short_range_ewald_bead_at(
-    S::ScaledInteraction, a::AbstractVector{Float64}, b::AbstractVector{Float64}, L::Float64, rcut2::Float64,
-) = short_range_ewald_bead_at(S.interaction, a, b, L, rcut2)
+    S::ScaledInteraction, a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box, rcut2::Float64,
+) = short_range_ewald_bead_at(S.interaction, a, b, cell, rcut2)
 
 @inline short_range_ewald_bead_action(s::System, U::AbstractInteraction, g::Float64, g′::Float64, j::Int) =
     slice_bead_pair_action_at(s, U, g, g′, s.τ, j)
@@ -327,9 +327,9 @@ end
         b::AbstractVector{Float64}, b′::AbstractVector{Float64},
         j::Int, rcut2::Float64,
     )
-    L = box_side(s.cell)
-    g = short_range_ewald_bead_at(U, a, b, L, rcut2)
-    g′ = short_range_ewald_bead_at(U, a′, b′, L, rcut2)
+    cell = s.cell
+    g = short_range_ewald_bead_at(U, a, b, cell, rcut2)
+    g′ = short_range_ewald_bead_at(U, a′, b′, cell, rcut2)
     return slice_bead_pair_action_at(s, U, g, g′, s.τ, j)
 end
 
@@ -759,13 +759,13 @@ end
     )
     w, M, U = s.work, s.M, s.interaction
     if is_short_range_ewald(U)
-        L = box_side(s.cell)
-        g_new = short_range_ewald_bead_at(U, view(w.moved_cycle, :, 1, c), view(b, :, 1, cb), L, rcut2)
-        g_old = short_range_ewald_bead_at(U, view(s.r, :, 1, p), view(s.r, :, 1, q), L, rcut2)
+        cell = s.cell
+        g_new = short_range_ewald_bead_at(U, view(w.moved_cycle, :, 1, c), view(b, :, 1, cb), cell, rcut2)
+        g_old = short_range_ewald_bead_at(U, view(s.r, :, 1, p), view(s.r, :, 1, q), cell, rcut2)
         for j in 1:M
             j′, cj′, cbj′, pj′, qj′ = j < M ? (j + 1, c, cb, p, q) : (1, c′, cb′, p′, q′)
-            g_new′ = short_range_ewald_bead_at(U, view(w.moved_cycle, :, j′, cj′), view(b, :, j′, cbj′), L, rcut2)
-            g_old′ = short_range_ewald_bead_at(U, view(s.r, :, j′, pj′), view(s.r, :, j′, qj′), L, rcut2)
+            g_new′ = short_range_ewald_bead_at(U, view(w.moved_cycle, :, j′, cj′), view(b, :, j′, cbj′), cell, rcut2)
+            g_old′ = short_range_ewald_bead_at(U, view(s.r, :, j′, pj′), view(s.r, :, j′, qj′), cell, rcut2)
             present = !open || (link_present(s, p, j) && link_present(s, q, j))
             if present
                 u_new = short_range_ewald_bead_action(s, U, g_new, g_new′, j)

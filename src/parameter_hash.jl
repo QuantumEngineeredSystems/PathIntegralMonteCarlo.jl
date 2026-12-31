@@ -74,10 +74,10 @@ parameter_hash(x::AnisotropicPairPropagator, h::UInt64) = parameter_hash(x.τ, m
 parameter_hash(x::EwaldCoulomb, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::EwaldDipolar, h::UInt64) = mix_hash(h, x.source)
 
-# The derived V(rmax), V′(rmax) and tail integrals of a cutoff are left out (tail_L and tail_dim
+# The derived V(rmax), V′(rmax) and tail integrals of a cutoff are left out (tail_volume and tail_dim
 # identify the prepared cell when CutoffMode.TailCorrected is active).
 parameter_hash(U::PrimitivePairInteraction, h::UInt64) =
-    parameter_hash((U.potential, U.rmax, U.cutoff, U.tail_L, U.tail_dim), name_hash("PrimitivePairInteraction", h))
+    parameter_hash((U.potential, U.rmax, U.cutoff, U.tail_volume, U.tail_dim), name_hash("PrimitivePairInteraction", h))
 parameter_hash(U::PairPotentialInteraction, h::UInt64) =
     parameter_hash((U.potential, U.rmax, U.ngrid, U.nangle, U.nsquare, U.cutoff, U.tau_factors), name_hash("PairPotentialInteraction", h))
 parameter_hash(U::AnisotropicPairInteraction, h::UInt64) =

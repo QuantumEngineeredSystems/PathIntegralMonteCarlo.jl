@@ -1121,12 +1121,11 @@ end
 itcf_momentum_magnitude(itcf::DensityITCF{MomentumShells}, row::Int) = itcf.q[row]
 
 function itcf_momentum_magnitude(itcf::DensityITCF{MomentumGrid}, row::Int)
-    L = box_side(itcf.cell)
-    n2 = 0
+    q2 = 0.0
     for a in axes(itcf.vectors, 1)
-        n2 += itcf.vectors[a, row]^2
+        q2 += (2π * itcf.vectors[a, row] / box_length(itcf.cell, a))^2
     end
-    return (2π / L) * sqrt(Float64(n2))
+    return sqrt(q2)
 end
 
 function extract_itcf_slice(itcf::DensityITCF, momentum::Integer)

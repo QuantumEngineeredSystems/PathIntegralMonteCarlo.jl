@@ -172,7 +172,7 @@ end
     @test_throws DimensionMismatch torus_log_propagator(zeros(4), zeros(5), 10.0, 0.5, 0.5)
 end
 
-@testset "System cell accessor and cubic periodic gate" begin
+@testset "System cell accessor and all-periodic gate" begin
     for d in 1:3
         b = Box(Periodic(10.0); dim = d)
         s = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = d)
@@ -181,10 +181,8 @@ end
         @test size(positions(s), 1) == d
     end
 
-    # Non-cubic and open cells are refused identically by System and system_facts in A1
+    # Open and mixed cells are still refused identically by System and system_facts
     unsupported = (
-        Box(Periodic(10.0), Periodic(8.0)),
-        Box(Periodic(10.0), Periodic(10.0), Periodic(8.0)),
         Box(Open()),
         Box(Open(); dim = 2),
         Box(Open(); dim = 3),
@@ -210,8 +208,14 @@ end
         @test sprint(showerror, err_sys) == sprint(showerror, err_facts)
     end
 
-    # Accepted cubic cells match between System and system_facts
-    for b in (Box(Periodic(8.0); dim = 1), Box(Periodic(12.0); dim = 2), Box(Periodic(10.0); dim = 3))
+    # Accepted cubic and rectangular periodic cells match between System and system_facts
+    for b in (
+            Box(Periodic(8.0); dim = 1),
+            Box(Periodic(12.0); dim = 2),
+            Box(Periodic(10.0); dim = 3),
+            Box(Periodic(10.0), Periodic(8.0)),
+            Box(Periodic(10.0), Periodic(12.0), Periodic(8.0)),
+        )
         s = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = 7)
         f = system_facts(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = 7)
         @test cell(s) === b
