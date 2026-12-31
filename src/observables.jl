@@ -3386,8 +3386,9 @@ candidates (docs/derivations.md §12.7, §52). At gap M - 1, where the links of 
 share a slice and couple through a pair interaction or a one-particle cycle, the stored ends
 alone are reweighted. For a free system (`NoPotential` and `NoInteraction`), the uniform
 mode `nmax = 0` takes no draws and equals row 1 of `nmax > 0` to 10⁻¹² relative (to the bit
-at `regrowths = 0`). All draws take the decoupled observer stream of the chain and position,
-so measuring `GreensFunction` never alters the Markov chain.
+at `regrowths = 0`). With an interaction but no external potential and no coupled forces, that
+mode draws at gap 1 alone, for the column t = 0. All draws take the decoupled observer stream
+of the chain and position, so measuring `GreensFunction` never alters the Markov chain.
 
 In the grand-canonical ensemble ([`GrandCanonical`](@ref)) the same ratio is the average
 Σₙ P(n) Gₙ(k, t) of the canonical Green's functions over the distribution P(n) of the
@@ -3447,7 +3448,7 @@ GreensFunction(s::System, moves::Tuple, momenta::AbstractMomenta = MomentumShell
     rows, times = length(multiplicity), largest_gap(worm, f) + 1
     rows * times <= MAX_POINTS || throw(
         ArgumentError(
-            "GreensFunction at nmax = $n has $rows rows of momenta at each of $times times (gaps 0..$(times - 1)), more than the $MAX_POINTS points " *
+            "GreensFunction at nmax = $n has $rows rows of momenta at each of $times times, more than the $MAX_POINTS points " *
                 "of its histogram; lower nmax or the largest gap of the OpenClose"
         ),
     )
@@ -3520,7 +3521,11 @@ function observe!(o::GreensFunction, s::System)
     if worm_open(s)
         weight = worm_sample_weight(o.worm, s) / o.volume
         g = worm_gap(s)
-        row_terms!(regrow_ends_symmetric!, o, s)
+        if length(o.terms) == 1 && has_constant_end_weights(s)
+            row_terms!(weigh_stored_ends!, o, s)
+        else
+            row_terms!(regrow_ends_symmetric!, o, s)
+        end
         offset = g * length(o.terms)
         for i in eachindex(o.terms)
             add_numerator!(o.profile, offset + i, weight * (o.terms[i] / o.multiplicity[i]))
@@ -3939,10 +3944,27 @@ from the adjacent free links ρ₀(τ). They are independent unless their presen
 same slice, at the gap M - 1, and either couple through the pair action or are one link.
 """
 function regrow_ends_symmetric!(c::EndCandidates, s::System)
+    before, t = bead_before(s, worm_head(s)), worm_tail(s)
+    independent = before.slice != t.slice || (!interacting(s.interaction) && before.particle != t.particle)
+    return weigh_ends_symmetric!(c, s, independent ? size(c.heads, 2) : 1)
+end
+
+"""
+`regrow_ends_symmetric!` with the stored ends alone, which draws nothing and sums no pairs. It
+gives the uniform mode the same value where `has_constant_end_weights`.
+"""
+weigh_stored_ends!(c::EndCandidates, s::System) = weigh_ends_symmetric!(c, s, 1)
+
+"""
+Whether the weight of a bead does not depend on its position, so that the sum of the symmetric
+weights of an end is one constant for any candidates: no external potential and no coupled forces.
+"""
+@inline has_constant_end_weights(s::System) = s.potential isa NoPotential && !coupled_forces(s)
+
+"""The first `n` candidates of each end and their symmetric weights, for `regrow_ends_symmetric!`."""
+function weigh_ends_symmetric!(c::EndCandidates, s::System, n::Int)
     h, t = worm_head(s), worm_tail(s)
     before, after = bead_before(s, h), bead_after(s, t)
-    independent = before.slice != t.slice || (!interacting(s.interaction) && before.particle != t.particle)
-    n = independent ? size(c.heads, 2) : 1
     draw_ends!(c, s, h, t, before, after, n)
     weigh_heads!(c, s, h, before, n, 0.5, 0.5 * end_force_weight_absent(s, h.particle, h.slice))
     weigh_tails!(c, s, t, after, n, 0.5, 0.5 * end_force_weight_absent(s, t.particle, t.slice))

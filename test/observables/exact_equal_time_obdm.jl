@@ -5,10 +5,10 @@
 # removes the O(τ) hole-time and full-endpoint-weight bias across Primitive, TakahashiImada,
 # and Chin actions, in Canonical and GrandCanonical ensembles, and for both non-interacting
 # and interacting two-boson systems (HarmonicInteraction with coupled total forces and
-# LiebLinigerInteraction exact pair propagator). Every testset includes a negative control
-# confirming that the unclosed gap-1 full-endpoint-weight bias is rejected by more than 10σ.
+# LiebLinigerInteraction exact pair propagator). Every testset but the last, on the tail
+# correction, includes a negative control: the full-endpoint-weight bias is rejected by more than 10σ.
 using PathIntegralMonteCarlo, Test
-using LinearAlgebra: Symmetric, dot, eigvals, tr
+using LinearAlgebra: I, Symmetric, dot, eigvals, tr
 using PathIntegralMonteCarlo: AbstractPairPotential, link_geometry, pair_action, pair_gradient, slice_weights, torus_log_propagator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "worm_references.jl"))
@@ -122,9 +122,8 @@ end
 # ---------------------------------------------------------------------------------------------
 # Exact finite-M 2-boson 1D transfer matrix (HarmonicInteraction or LiebLinigerInteraction)
 
-function two_boson_exact_cells_1d(action, U, V_fn, grad_V_fn, β, M, L, λ, nbins; n = 36)
-    @assert mod(n, nbins) == 0
-    τ = β / M
+# The one- and two-particle link kernels K1 and K2 on the grid x, and the diagonal weights of a slice.
+function two_boson_operators(U, V_fn, grad_V_fn, τ, L, λ; n)
     dx = L / n
     cell = Box(Periodic(L); dim = 1)
     x = [-L / 2 + (a - 0.5) * dx for a in 1:n]
@@ -160,8 +159,8 @@ function two_boson_exact_cells_1d(action, U, V_fn, grad_V_fn, β, M, L, λ, nbin
         end
     end
 
-    # Diagonal two-particle slice weights D_j(x1, x2).
-    function slice_diag(c_j, d_j)
+    # Diagonal two-particle slice weights D_j(x1, x2), with or without the pair potential.
+    function slice_diag(c_j, d_j; pair_potential = true)
         D = Vector{Float64}(undef, N2)
         for b in 1:n, a in 1:n
             r12 = min_img(x[a] - x[b])
@@ -171,7 +170,7 @@ function two_boson_exact_cells_1d(action, U, V_fn, grad_V_fn, β, M, L, λ, nbin
                 g_pair = pair_gradient(U, r12^2) * r12
                 f1 = grad_V_fn(x[a]) + g_pair
                 f2 = grad_V_fn(x[b]) - g_pair
-                D[idx(a, b)] = exp(-τ * c_j * (v_ext + v_pair) - d_j * τ^3 * λ * (f1^2 + f2^2))
+                D[idx(a, b)] = exp(-τ * c_j * (v_ext + pair_potential * v_pair) - d_j * τ^3 * λ * (f1^2 + f2^2))
             else
                 f1 = grad_V_fn(x[a])
                 f2 = grad_V_fn(x[b])
@@ -180,6 +179,15 @@ function two_boson_exact_cells_1d(action, U, V_fn, grad_V_fn, β, M, L, λ, nbin
         end
         return D
     end
+    # The same for one particle, which feels the external potential alone.
+    single_diag(c_j, d_j) = [exp(-τ * c_j * V_fn(y) - d_j * τ^3 * λ * grad_V_fn(y)^2) for y in x]
+    return (; x, dx, K1, K2, idx, min_img, slice_diag, single_diag)
+end
+
+function two_boson_exact_cells_1d(action, U, V_fn, grad_V_fn, β, M, L, λ, nbins; n = 36)
+    @assert mod(n, nbins) == 0
+    τ, N2 = β / M, n * n
+    (; x, K1, K2, idx, min_img, slice_diag) = two_boson_operators(U, V_fn, grad_V_fn, τ, L, λ; n)
 
     if action isa Primitive
         D = slice_diag(1.0, 0.0)
@@ -262,6 +270,46 @@ function two_boson_exact_cells_1d(action, U, V_fn, grad_V_fn, β, M, L, λ, nbin
     end
 
     return rho_cells, rho_old_cells
+end
+
+# Exact G(k, gτ) of two bosons for k = 2πm/L, m = 0..nmax, and g = 0..M - 1: one particle over the g
+# links of the gap and two over the other M - g, averaged over the slice of the head. At g = 0 the
+# cut lies on an odd slice. The second matrix has the full weight D₂ at the two ends for g ≥ 1, in
+# place of D₂^{1/2} D₁^{1/2}, for the >10σ negative control.
+function two_boson_greens_1d(action, U, V_fn, grad_V_fn, β, M, L, λ, nmax; n = 36)
+    τ = β / M
+    (; x, K1, K2, idx, slice_diag, single_diag) = two_boson_operators(U, V_fn, grad_V_fn, τ, L, λ; n)
+    weights = action isa Chin ? [slice_weights(action, j) for j in 1:2] : [(1.0, 1 / 12)]
+    kinds = length(weights)
+    kind(j) = mod1(j, kinds)
+    D1, D2 = [single_diag(w...) for w in weights], [slice_diag(w...) for w in weights]
+    # the step of one link from a slice of each kind, for one and for two particles
+    step(D, K) = [(sqrt.(D[j]) .* K) .* sqrt.(D[kind(j + 1)])' for j in 1:kinds]
+    T1, T2 = step(D1, K1), step(D2, K2)
+    chain(T, j, links) = foldl(*, (T[kind(j + l)] for l in 0:(links - 1)); init = Matrix(1.0I, size(T[1])...))
+    # D₂^{1/2} / D₁^{1/2} of a slice, without the pair potential, which belongs to the links
+    excess = [vec(sqrt.(reshape(slice_diag(w...; pair_potential = false), n, n) ./ single_diag(w...)')) for w in weights]
+    ring = chain(T2, 1, M)
+    Z = sum(ring[idx(a, b), idx(a, b)] + ring[idx(a, b), idx(b, a)] for a in 1:n, b in 1:n)
+    G, G_full = zeros(nmax + 1, M), zeros(nmax + 1, M)
+    for g in 0:(M - 1), h in 1:(g == 0 ? 1 : kinds)
+        hole, rest = chain(T1, h, g), chain(T2, h + g, M - g)
+        head, tail = excess[h], excess[kind(h + g)]
+        for a in 1:n, a2 in 1:n
+            s = s_full = 0.0
+            for b in 1:n, b2 in 1:n
+                w = hole[b, b2] * (rest[idx(a2, b2), idx(a, b)] + rest[idx(a2, b2), idx(b, a)])
+                s += w
+                s_full += w * (g == 0 ? 1.0 : tail[idx(a2, b2)] * head[idx(a, b)])
+            end
+            for m in 0:nmax
+                phase = 2 * cospi(2m * (x[a] - x[a2]) / L) / (Z * n * (g == 0 ? 1 : kinds))
+                G[m + 1, g + 1] += phase * s
+                G_full[m + 1, g + 1] += phase * s_full
+            end
+        end
+    end
+    return G, G_full
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -423,7 +471,35 @@ end
 end
 
 # ---------------------------------------------------------------------------------------------
-# 5. A tail correction in a rectangular box: the pair potential vanishes inside its range, so the
+# 5. G(k, gτ) of two bosons with coupled total forces at every lag. The time step is large, so that
+# the force of the trap on the particle that stays, in D₁^{1/2}, is of the order of the rest.
+
+@testset "Interacting 2-boson 1D exact G(k, gτ): $label, M = $M" for (label, action, M, base) in (
+        ("TakahashiImada", TakahashiImada(), 4, 98_800),
+        ("TakahashiImada", TakahashiImada(), 5, 98_900),
+        ("Chin(α=0.3)", Chin(; α = 0.3), 4, 99_000),
+    )
+    τ, k, L, λ, N, nmax = 0.8, 2.0, 4.0, 0.5, 2, 2
+    β, U = M * τ, HarmonicInteraction(1.5)
+    exact, full = two_boson_greens_1d(action, U, y -> k * y^2 / 2, y -> k * y, β, M, L, λ, nmax; n = 48)
+    rows = replicas(base .+ (1:16)) do seed
+        s = System(HarmonicTrap(k), U; N, M, β, cell = Box(Periodic(L); dim = 1), λ, action, seed)
+        moves = (OpenClose(M - 1; sector_weight = 0.25), AdvanceRecede(2), Swap(2), Reshape(2), Displace(0.6))
+        thermalise!(s, moves; steps = 25_000)
+        G = GreensFunction(s, moves; nmax)
+        measure!(s, moves, (G,); steps = 250_000, every = 2)
+        vec(distribution(G).mean)
+    end
+    μ, σ = replica_estimates(rows)
+    lags = (nmax + 2):length(μ)     # g ≥ 1
+    full_pull = maximum(abs.(μ .- vec(full))[lags] ./ σ[lags])
+    @info "2-boson G(k, gτ) ($label, M=$M)" max_pull = round(maximum(abs, (μ .- vec(exact)) ./ σ); digits = 2) full_pull = round(full_pull; digits = 1)
+    @test vanishes(rows, vec(exact))
+    @test full_pull > 10.0
+end
+
+# ---------------------------------------------------------------------------------------------
+# 6. A tail correction in a rectangular box: the pair potential vanishes inside its range, so the
 # bosons are free and the tail is a constant energy u per pair. The equal-time values are those of
 # free bosons, and G(k, gτ) gains e^{gτ(N - 1)u} from the pairs that the removed particle leaves.
 

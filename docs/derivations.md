@@ -1671,7 +1671,9 @@ on them.
   waves and draw nothing. With n_max > 0 the uniform mode is computed with the other shells from
   the candidates and equals the n_max = 0 value to 10⁻¹² relative. With a potential or an
   interaction the sums are those of the half weights and of the closing link, and the regrowth
-  averages them over the candidates.
+  averages them over the candidates. Without a potential and without coupled forces the bead
+  weight D of an end is constant, the pair action cancels from Σ_i a_i = D^{-1/2}, and G(0, gτ)
+  reads the stored ends alone; only the closing link at t = 0 is regrown.
 
 **Gain.** ADR 0047 (n(r)) and ADR 0049 (G(k, gτ)) record the measurements behind K = 4,
 the default of both. On short chains the efficiency at fixed error grows about eightfold for
@@ -6412,7 +6414,7 @@ where $F_N(x_e, j_e) = -d_{j_e}\tau^3\lambda \sum_{q=1}^N |F_q^{(N)}(x_e, x_{j_e
 
 Averaged over the head slices, $G_M^{\mathrm{sym}}(\cdot; g\tau)$ at $g \ge 1$ converges at order $\tau^2$ under every action: `Chin` cuts it on even slices too. At $t = 0$ the order is $2$ under `Primitive` and `TakahashiImada`, whose operator is not of fourth order off the trace, and $4$ under `Chin`.
 
-**Validated by** `test/observables/exact_equal_time_obdm.jl`: harmonic traps in one and two dimensions under `Primitive`, `TakahashiImada` and `Chin` against the transfer matrices $T^M$ and $G_{\mathrm{Chin}}^{M/2}$, free bosons on the ring and torus in both ensembles, two bosons with a harmonic and a contact interaction, and a tail correction in a rectangular box, each at $M = 4$ (the trap in one dimension also at $M = 8$). The open chain with full end weights fails the first three sets by more than $10\sigma$. `greens_function.jl`, `one_body_density_matrix.jl`, `region_density_matrix.jl`, `worm_estimators_grand_canonical.jl`, `worm_estimators_total_force.jl` and `test/scenarios/chin_complete.jl` cover the lags $g \ge 1$ and the regions.
+**Validated by** `test/observables/exact_equal_time_obdm.jl`: harmonic traps in one and two dimensions under `Primitive`, `TakahashiImada` and `Chin` against the transfer matrices $T^M$ and $G_{\mathrm{Chin}}^{M/2}$, free bosons on the ring and torus in both ensembles, two bosons with a harmonic and a contact interaction, $G(k, g\tau)$ of two bosons with coupled total forces at every lag, and a tail correction in a rectangular box, each at $M = 4$ (the trap in one dimension also at $M = 8$, the coupled forces also at $M = 5$). Full end weights fail every set but the tail correction by more than $10\sigma$. `greens_function.jl`, `one_body_density_matrix.jl`, `region_density_matrix.jl`, `worm_estimators_grand_canonical.jl`, `worm_estimators_total_force.jl` and `test/scenarios/chin_complete.jl` cover the lags $g \ge 1$ and the regions.
 
 ## 53. Covariance-aware analytic continuation (`MaxEnt`, `analytic_continue`)
 
