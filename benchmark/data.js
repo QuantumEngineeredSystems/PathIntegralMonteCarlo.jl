@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798667324333,
+  "lastUpdate": 1798714717063,
   "repoUrl": "https://github.com/QuantumEngineeredSystems/PathIntegralMonteCarlo.jl",
   "entries": {
     "PIMC.jl benchmarks": [
@@ -133586,6 +133586,802 @@ window.BENCHMARK_DATA = {
           {
             "name": "Sweeps/Moves and observables/takahashi_trap_N2_M8",
             "value": 580127,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Orjan Ameye",
+            "username": "oameye",
+            "email": "orjan.ameye@hotmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "3f104a87d1b9f7f083d671811edfc6d327662a81",
+          "message": "Support rectangular periodic Box cells and per-axis observables (#318 A2+A3) (#441)",
+          "timestamp": "2026-12-31T10:25:20Z",
+          "url": "https://github.com/QuantumEngineeredSystems/PathIntegralMonteCarlo.jl/commit/3f104a87d1b9f7f083d671811edfc6d327662a81"
+        },
+        "date": 1798714714088,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Efficiency/Steps to target/ring_lattice_N20_M40, worm moves",
+            "value": 18671801,
+            "unit": "steps",
+            "extra": "seeds=2603664,1783600,2485332,1197040,2556288,2802450,2243808,2999619\nerror=1.6600444e6\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time per step/ring_lattice_N20_M40, worm moves",
+            "value": 2612.1863,
+            "unit": "ns",
+            "extra": "cpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time to target/ring_lattice_N20_M40, worm moves",
+            "value": 48.7742227685263,
+            "unit": "s",
+            "extra": "seeds=2603664,1783600,2485332,1197040,2556288,2802450,2243808,2999619\nerror=1.6600444e6\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Steps to target/contact_N8_M20, worm moves",
+            "value": 8667868,
+            "unit": "steps",
+            "extra": "seeds=892542,1115898,1418472,1174831,794976,1320900,1089900,860349\nerror=630196.7\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time per step/contact_N8_M20, worm moves",
+            "value": 2619.7198599999997,
+            "unit": "ns",
+            "extra": "cpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time to target/contact_N8_M20, worm moves",
+            "value": 22.707385943458476,
+            "unit": "s",
+            "extra": "seeds=892542,1115898,1418472,1174831,794976,1320900,1089900,860349\nerror=630196.7\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Steps to target/helium_N4_M20, worm moves",
+            "value": 58035925,
+            "unit": "steps",
+            "extra": "seeds=6319000,8257190,6739452,7567000,7171890,7521152,6787737,7672504\nerror=1.7611687e6\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time per step/helium_N4_M20, worm moves",
+            "value": 1326.4447200000002,
+            "unit": "ns",
+            "extra": "cpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time to target/helium_N4_M20, worm moves",
+            "value": 76.98144628656601,
+            "unit": "s",
+            "extra": "seeds=6319000,8257190,6739452,7567000,7171890,7521152,6787737,7672504\nerror=1.7611687e6\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Steps to target/grand_canonical_contact_N4_M10, worm moves",
+            "value": 2704004,
+            "unit": "steps",
+            "extra": "seeds=237015,407349,368508,439848,480996,260464,272640,237184\nerror=277141.5\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time per step/grand_canonical_contact_N4_M10, worm moves",
+            "value": 2389.3228,
+            "unit": "ns",
+            "extra": "cpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time to target/grand_canonical_contact_N4_M10, worm moves",
+            "value": 6.460738408491199,
+            "unit": "s",
+            "extra": "seeds=237015,407349,368508,439848,480996,260464,272640,237184\nerror=277141.5\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Steps to target/lattice_N16_M100, canonical moves",
+            "value": 8763071,
+            "unit": "steps",
+            "extra": "seeds=1041936,1179680,1305495,1094406,1113588,1043250,1036476,948240\nerror=306651.9\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time per step/lattice_N16_M100, canonical moves",
+            "value": 4538.6203000000005,
+            "unit": "ns",
+            "extra": "cpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time to target/lattice_N16_M100, canonical moves",
+            "value": 39.7722519309413,
+            "unit": "s",
+            "extra": "seeds=1041936,1179680,1305495,1094406,1113588,1043250,1036476,948240\nerror=306651.9\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Steps to target/defaults_N3_M12, canonical moves",
+            "value": 2338397,
+            "unit": "steps",
+            "extra": "seeds=274050,294120,269136,367356,349140,228375,271320,284900\nerror=127921.7\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time per step/defaults_N3_M12, canonical moves",
+            "value": 723.76858,
+            "unit": "ns",
+            "extra": "cpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time to target/defaults_N3_M12, canonical moves",
+            "value": 1.69245827616626,
+            "unit": "s",
+            "extra": "seeds=274050,294120,269136,367356,349140,228375,271320,284900\nerror=127921.7\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Steps to target/lieb_liniger_N4_M16, canonical moves",
+            "value": 19231487,
+            "unit": "steps",
+            "extra": "seeds=2768280,2453000,2522000,2496353,1983212,2549862,2074140,2384640\nerror=729050.0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time per step/lieb_liniger_N4_M16, canonical moves",
+            "value": 2963.8341,
+            "unit": "ns",
+            "extra": "cpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Efficiency/Time to target/lieb_liniger_N4_M16, canonical moves",
+            "value": 56.9989369643067,
+            "unit": "s",
+            "extra": "seeds=2768280,2453000,2522000,2496353,1983212,2549862,2074140,2384640\nerror=729050.0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/levy_bridge!/points=32",
+            "value": 472.282,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action/ContactPropagator",
+            "value": 28.703,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action/HarmonicInteraction",
+            "value": 3.396,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action/InverseSquarePropagator, d=3, z=100",
+            "value": 10235.608,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action/PairPotentialPropagator",
+            "value": 89.778,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action/PairPotentialPropagator, hard core",
+            "value": 108.482,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action_derivative/ContactPropagator",
+            "value": 26.69,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action_derivative/HarmonicInteraction",
+            "value": 3.085,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/pair_action_derivative/PairPotentialPropagator",
+            "value": 87.653,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/potential/OpticalLattice, ring lattice n=25",
+            "value": 52.959,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/potential/OpticalLattice, three beams (full sum)",
+            "value": 42.87,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/potential/StandingWaves, eightfold",
+            "value": 39.174,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/potential_and_gradient!/OpticalLattice, ring lattice n=25",
+            "value": 67.256,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/potential_and_gradient!/OpticalLattice, three beams (full sum)",
+            "value": 53.349,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/potential_and_gradient!/StandingWaves, eightfold",
+            "value": 62.076,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/torus_log_propagator/cL²=0.1, 100 pairs",
+            "value": 11933.295,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Kernels/torus_log_propagator/cL²=80.0, 100 pairs",
+            "value": 3881.031,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/AdvanceRecede/grand_canonical_N2_M10",
+            "value": 158666,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/AdvanceRecede/helium_N4_M20",
+            "value": 259083,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/AdvanceRecede/worm_N4_M16",
+            "value": 142706,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/AdvanceRecede/worm_contact_N4_M12",
+            "value": 209201,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/contact_N8_M20",
+            "value": 12578920,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/hardcore_N16_M20",
+            "value": 26844519,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=21624\nallocs=6\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/helium_N4_M20",
+            "value": 4762215,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/helium_primitive_N64_M50",
+            "value": 50871520,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/inverse_square_N3_M8",
+            "value": 146947568,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/takahashi_lattice_N16_M25",
+            "value": 16958970,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/takahashi_pair_N3_M8",
+            "value": 1529527,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Displace/worm_N4_M16",
+            "value": 1108811,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/OpenClose/grand_canonical_N2_M10",
+            "value": 306843,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/OpenClose/helium_N4_M20",
+            "value": 954584,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/OpenClose/helium_primitive_N64_M50",
+            "value": 2638931,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/OpenClose/takahashi_grand_canonical_pair_N2_M8",
+            "value": 484986,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/OpenClose/worm_N4_M16",
+            "value": 361896,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/OpenClose/worm_contact_N4_M12",
+            "value": 517407,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Permute/contact_N8_M20",
+            "value": 3187543,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Permute/helium_N4_M20",
+            "value": 1197556,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Permute/pair_N2_M10",
+            "value": 652879,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Reshape/contact_N8_M20",
+            "value": 4574594,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Reshape/helium_N4_M20",
+            "value": 1345613,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Reshape/helium_primitive_N64_M50",
+            "value": 7838871,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Reshape/takahashi_lattice_N16_M25",
+            "value": 827035,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Reshape/takahashi_pair_N3_M8",
+            "value": 975482,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Reshape/worm_N4_M16",
+            "value": 714755,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Swap/grand_canonical_N2_M10",
+            "value": 711147,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Swap/helium_N4_M20",
+            "value": 1854952,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Swap/worm_N4_M16",
+            "value": 1084524,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Swap/worm_contact_N4_M12",
+            "value": 1403780,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Moves/Wind/lieb_liniger_wind_N4_M16",
+            "value": 9853182,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/CentroidVirialEnergy/lattice_N16_M100",
+            "value": 113898.6,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/CentroidVirialEnergy/pair_N2_M10",
+            "value": 767.54,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/CentroidVirialEnergy/takahashi_lattice_N16_M25",
+            "value": 48059.68,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/CentroidVirialEnergy/takahashi_pair_N3_M8",
+            "value": 3072.23,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/CentroidVirialEnergy, images/images_N3_M4",
+            "value": 1413.14,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/Compressibility/grand_canonical_N2_M10",
+            "value": 19.94,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/CondensateFraction/worm_free_N4_M8",
+            "value": 71.43,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/Density/lattice_N16_M100",
+            "value": 20367.85,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/Density/takahashi_lattice_N16_M25",
+            "value": 26171.68,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/Density/takahashi_pair_N3_M8",
+            "value": 740.39,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/GreensFunction/worm_N4_M16",
+            "value": 64.82,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/GreensFunction, momentum grid/worm_free_N4_M8",
+            "value": 2083.59,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/OneBodyDensityMatrix/worm_N4_M16",
+            "value": 1095.35,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/PairDistance/contact_N8_M20",
+            "value": 14803.55,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/ParticleNumber/grand_canonical_N2_M10",
+            "value": 13.22,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/PermutationCycles/lattice_N16_M100",
+            "value": 59.41,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/Pressure/takahashi_box_N4_M10",
+            "value": 9942.97,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/RegionDensityMatrix/worm_N4_M16",
+            "value": 821.93,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/RegionDensityMatrix, cells/worm_free_N4_M8",
+            "value": 722.05,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/RegionDensityMatrix, oscillator basis/oscillator_N1_M8",
+            "value": 1104.86,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/RotationalSuperfluidFraction/pair_N2_M10",
+            "value": 420.39,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/SpecificHeat/takahashi_box_N4_M10",
+            "value": 12245.78,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/StructureFactor/free_N4_M16",
+            "value": 17443.79,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/ThermodynamicEnergy/contact_N8_M20",
+            "value": 21457.87,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/ThermodynamicEnergy/helium_N4_M20",
+            "value": 3726.77,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/ThermodynamicEnergy/inverse_square_N3_M8",
+            "value": 205753.45,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/ThermodynamicEnergy/takahashi_lattice_N16_M25",
+            "value": 24380.64,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/ThermodynamicEnergy/takahashi_pair_N3_M8",
+            "value": 296.45,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/VirialEnergy/inverse_square_N3_M8",
+            "value": 170.42,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/VirialEnergy/pair_N2_M10",
+            "value": 141.26,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/VirialEnergy/takahashi_pair_N3_M8",
+            "value": 2037.11,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/VirialEnergy/takahashi_trap_N2_M8",
+            "value": 633.19,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/WindingNumber/free bosons, N=256",
+            "value": 5177257.66,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/WindingSuperfluidFraction/lattice_N16_M100",
+            "value": 6152.59,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Observables/WindingSuperfluidFraction, local profile/takahashi_lattice_N16_M25",
+            "value": 32438.1,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Replicas/Threads/pair_N2_M10",
+            "value": 2502894,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=2006248\nallocs=8270\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Beads, sweep/M=16",
+            "value": 1157382,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Beads, sweep/M=256",
+            "value": 5793780,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Particles at fixed density, contact box/N=16",
+            "value": 1450008,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Particles at fixed density, contact box/N=256",
+            "value": 96748026,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Particles at fixed density, contact box/N=64",
+            "value": 8301844,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Particles, HarmonicInteraction/N=32",
+            "value": 22242957,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Particles, HarmonicInteraction/N=8",
+            "value": 2530587,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Particles, HarmonicInteraction, TakahashiImada/N=32",
+            "value": 59457007,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Scaling/Particles, HarmonicInteraction, TakahashiImada/N=8",
+            "value": 6535286,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Setup/Contact propagator table/ngrid=32",
+            "value": 105396426,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=2301504\nallocs=4693\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Setup/Pair potential table/dim=3",
+            "value": 421084483,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=155955056\nallocs=5315\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Setup/Pair potential table/dim=3, defaults, rmax=6",
+            "value": 2313732515,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=721387632\nallocs=10523\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Setup/Pair potential table/hard core, dim=3",
+            "value": 80098923,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=31137152\nallocs=2745\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Setup/System/defaults_N3_M12",
+            "value": 6803,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=50784\nallocs=393\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/calogero_N4_M16",
+            "value": 2871734,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/hard_rods_N4_M16",
+            "value": 1679968,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/hard_spheres_N8_M12",
+            "value": 2506421,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/hardcore_N16_M20",
+            "value": 9730142,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=21624\nallocs=6\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/helium_primitive_N64_M50",
+            "value": 12986197,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/images_N3_M4",
+            "value": 1200621,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/inverse_square_N3_M8",
+            "value": 198760884,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/pair_N2_M10",
+            "value": 748848,
+            "unit": "ns",
+            "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
+          },
+          {
+            "name": "Sweeps/Moves and observables/takahashi_trap_N2_M8",
+            "value": 598217,
             "unit": "ns",
             "extra": "gctime=0.0\nmemory=0\nallocs=0\ncpu=AMD EPYC 7763 64-Core Processor"
           }
