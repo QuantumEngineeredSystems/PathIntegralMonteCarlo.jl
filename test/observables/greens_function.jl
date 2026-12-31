@@ -58,7 +58,7 @@ end
     build(seed) = System(CosineLattice(depth, L); N, M, β, cell = Box(Periodic(L); dim = 1), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nmax = 2, condensate = true, steps = 100_000)
-    closed, open, moments = coordinate_chains(y -> -depth * cospi(y / L)^2, β / M, L, λ, N * M)
+    closed, open, moments = symmetric_coordinate_chains(y -> -depth * cospi(y / L)^2, β / M, L, λ, N * M)
     G = vec(greens_function_reference(k -> closed[k * M], ℓ -> open[ℓ], N; mbar = M - 1, M, volume = L, nmax = 2, cosine = (ℓ, q) -> moments[ℓ, q]))
     compare("periodic well, N = $N", x[:, 1:(length(G) + 1)], vcat(G, G[1] / N))
     compare_errors("periodic well, N = $N", x, G)
@@ -86,7 +86,7 @@ PathIntegralMonteCarlo.check_dimension(::CosineSlab, dim::Int) = dim == 2 ? noth
     build(seed) = System(CosineSlab(depth, L); N, M, β, cell = Box(Periodic(L); dim = 2), λ, seed)
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nmax = 2, momenta = MomentumGrid(), steps = 100_000)
-    closed, open, moments = coordinate_chains(y -> -depth * cospi(y / L)^2, τ, L, λ, N * M)
+    closed, open, moments = symmetric_coordinate_chains(y -> -depth * cospi(y / L)^2, τ, L, λ, N * M)
     G = greens_function_reference(
         k -> closed[k * M] * free_cycle(k, β, L, λ).z, ℓ -> open[ℓ] * L, N; mbar = M - 1, M, volume = L^2, d = 2, nmax = 2,
         cosines = ((ℓ, q) -> moments[ℓ, q], (ℓ, q) -> free_cosine(ℓ, q, τ, L, λ)), rows = momentum_grid_reference(2, 2),

@@ -91,6 +91,37 @@ function coordinate_chains(V, τ, L, λ, links; n = 240, images = 6, harmonics =
     return closed, open, cosine
 end
 
+"""
+Symmetric-Trotter chains of one coordinate on the ring [-L/2, L/2) with potential `V`, using
+the Hermitian single-step transfer matrix T = e^{-τV/2} ρ_T(τ) e^{-τV/2} on `n` midpoints for
+ℓ = 1..`links`:
+
+- `closed[ℓ]` = Tr T^ℓ;
+- `open[ℓ]` = ∫∫ ⟨x | T^ℓ | y⟩ dx dy;
+- `cosine[ℓ, q]` = ⟨cos(2πq(x - y)/L)⟩ under ⟨x | T^ℓ | y⟩, for q = 1..`harmonics`.
+"""
+function symmetric_coordinate_chains(V, τ, L, λ, links; n = 240, images = 6, harmonics = 2)
+    dx = L / n
+    x = [-L / 2 + (i - 0.5) * dx for i in 1:n]
+    s = exp.(-0.5 * τ .* V.(x))
+    ρ(u) = sum(exp(-(u + m * L)^2 / (4 * λ * τ)) for m in (-images):images) / sqrt(4π * λ * τ)
+    T = [s[i] * ρ(x[i] - x[j]) * s[j] * dx for i in 1:n, j in 1:n]
+    moments = [dx * cos(2π * q / L * (x[i] - x[j])) for i in 1:n, j in 1:n, q in 1:harmonics]
+    closed, open, cosine, P = zeros(links), zeros(links), zeros(links, harmonics), copy(T)
+    for ℓ in 1:links
+        ℓ > 1 && (P = P * T)
+        closed[ℓ] = tr(P)
+        open[ℓ] = dx * sum(P)
+        for q in 1:harmonics
+            cosine[ℓ, q] = dot(view(moments, :, :, q), P) / open[ℓ]
+        end
+    end
+    return closed, open, cosine
+end
+
+ring_trap_symmetric_chains(τ, L, links; stiffness = 1.0, kwargs...) =
+    symmetric_coordinate_chains(x -> stiffness * x^2 / 2, τ, L, 0.5, links; kwargs...)
+
 # Trap of stiffness a, by default the unit trap, with λ = 1/2 in a periodic box of side L: the
 # potential acts on the wrapped coordinate, V = a x²/2 on [-L/2, L/2).
 ring_trap_chains(τ, L, links; stiffness = 1.0, kwargs...) = coordinate_chains(x -> stiffness * x^2 / 2, τ, L, 0.5, links; kwargs...)
@@ -185,36 +216,32 @@ function momentum_grid_reference(d, nmax)
 end
 
 """
-Green's function `G[i, g]` of the plane waves k = 2πn/L of the torus, averaged over the
-vectors of each row i of `rows` (by default the shells of `momentum_shells_reference(d, nmax)`;
-`momentum_grid_reference(d, nmax)` for the grid), at the times gτ, g = 1..`mbar`, of `N` ideal
-bosons, in the layout of `distribution(GreensFunction(s, moves, momenta; nmax)).mean`. For a
-potential that is a sum over the coordinates and even in each, the head-tail displacement of
-an open chain of ℓ links is a product over the axes of one-coordinate chains whose sine
-moments vanish, so ⟨cos(k·(h - t))⟩ = Π_a c_{a,|n_a|}^{(ℓ)}, with `cosines[a](ℓ, q)` the moment
-⟨cos(2πq(h_a - t_a)/L)⟩ of coordinate a (c₀ = 1), the same `cosine` along every axis unless
-given, and
-
-    G(k, gτ) = Σ_k′ W_k′(g) Z_{N-k′} Π_a c_{a,|n_a|}^{(k′M-g)} / (Z_N L^d).
-
-At the default `nmax = 0` it is the uniform mode alone, and `cosine` is never called.
+Symmetric-Trotter Green's function `G[i, g + 1]` of the plane waves k = 2πn/L of the torus,
+averaged over the vectors of each row i of `rows` (by default the shells of
+`momentum_shells_reference(d, nmax)`; `momentum_grid_reference(d, nmax)` for the grid), at
+the times gτ for g = 0..`mbar`, of `N` ideal bosons, in the layout of
+`distribution(GreensFunction(s, moves, momenta; nmax)).mean`. Column 1 (g = 0) is the exact
+finite-M equal-time momentum distribution G_M(k, 0) = n_k.
 """
 function greens_function_reference(
         z, open, N; mbar, M, volume, d = 1, nmax = 0, cosine = (ℓ, q) -> 1.0, cosines = ntuple(_ -> cosine, d),
         rows = momentum_shells_reference(d, nmax),
     )
-    W = g_configuration_weights(z, open, N; mbar, M)
+    Z = canonical_partition_functions(z, N)
     moment(n, ℓ) = prod(n[a] == 0 ? 1.0 : cosines[a](ℓ, abs(n[a])) for a in eachindex(n))
-    return [sum(W[g, k] * sum(moment(n, k * M - g) for n in row) / length(row) for k in 1:N) / volume for row in rows, g in 1:mbar]
+    return [
+        sum(open(k * M - g) * Z[N - k + 1] / Z[N + 1] * sum(moment(n, k * M - g) for n in row) / length(row) for k in 1:N) / volume
+            for row in rows, g in 0:mbar
+    ]
 end
 
-"""Green's function of the trap `stiffness` x²/2 on the torus at the shells of |n| ≤ `nmax` and the gaps 1..`mbar`, as `greens_function_reference`."""
+"""Symmetric-Trotter Green's function of the trap `stiffness` x²/2 on the torus at shells |n| ≤ `nmax` and times 0..`mbar` τ."""
 function ring_trap_greens_function(β, M, L, d, N; mbar, nmax = 0, n = 240, stiffness = 1.0)
-    closed, open, moments = ring_trap_chains(β / M, L, N * M; n, harmonics = max(nmax, 1), stiffness)
+    closed, open, moments = ring_trap_symmetric_chains(β / M, L, N * M; n, harmonics = max(nmax, 1), stiffness)
     return greens_function_reference(k -> closed[k * M]^d, ℓ -> open[ℓ]^d, N; mbar, M, volume = L^d, d, nmax, cosine = (ℓ, q) -> moments[ℓ, q])
 end
 
-"""Green's function of free bosons on the torus, as `ring_trap_greens_function`."""
+"""Exact Green's function of free bosons on the torus at times 0..`mbar` τ."""
 function free_greens_function(β, M, L, λ, d, N; mbar, nmax = 0)
     τ = β / M
     z(k) = free_cycle(k, β, L, λ).z^d
@@ -222,20 +249,17 @@ function free_greens_function(β, M, L, λ, d, N; mbar, nmax = 0)
 end
 
 """
-One-body density matrix n(r) = (1/N) ∫ G(x + r, x; τ) dx of `N` free bosons on the ring of
-side `L` (one dimension), averaged over the `nbins` bins of |r| up to `rmax`. On a head cycle
-of k particles the head-tail displacement of a gap of one link is distributed as ρ_T(r; (kM - 1)τ),
-so n(r) = (L/N) Σ_k ρ_T(r; (kM - 1)τ) Z_{N-k}/Z_N, and the integral of ρ_T over the two halves
-of a bin is a sum of error functions over the images.
+Exact equal-time one-body density matrix n(r) = (1/N) ∫ ρ₁(x + r, x) dx of `N` free bosons
+on the ring of side `L` (one dimension), averaged over the `nbins` bins of |r| up to `rmax`:
+n(r) = (L/N) Σ_k ρ_T(r; kβ) Z_{N-k}/Z_N (exact at every finite M ≥ 3).
 """
 function free_ring_density_matrix(β, M, L, λ, N; nbins, rmax, images = 6)
-    τ = β / M
     Z = canonical_partition_functions(k -> free_cycle(k, β, L, λ).z, N)
     Δ = rmax / nbins
     return map(1:nbins) do i
         a, b = (i - 1) * Δ, i * Δ
         sum(1:N) do k
-            σ = sqrt(4λ * (k * M - 1) * τ)
+            σ = sqrt(4λ * k * β)
             shell = sum(erf((b + m * L) / σ) - erf((a + m * L) / σ) for m in (-images):images) # both halves
             L / N * Z[N - k + 1] / Z[N + 1] * shell / (2Δ)
         end
@@ -243,28 +267,18 @@ function free_ring_density_matrix(β, M, L, λ, N; nbins, rmax, images = 6)
 end
 
 """
-One-body density matrix n(r) of `N` ideal bosons on the ring of side `L` with the potential
-`V` of the cell, averaged over the `nbins` bins of |r| up to `rmax` = L/2, by the transfer
-matrix of `coordinate_chains` on `n` midpoints. On a head cycle of k particles the head and the
-tail of a gap of one link are the ends of an open chain of ℓ = kM - 1 links, whose weight with
-the ends a distance r apart is the sum of e^{-τV(x_i)} (T^ℓ)_{ij} dx over the grid pairs at
-that minimum-image distance, so
-
-    n(r) = (1/N) Σ_k Z_{N-k}/Z_N · (mass of the chain of ℓ links in the bin) / (2Δ) .
-
-The grid distances are multiples of dx = L/n; `n` is a multiple of 2·`nbins`, so the bin edges
-lie on the grid, and a distance on an edge counts half in each bin it bounds (the trapezoid
-rule, of second order like the midpoint grid). Distance 0 and the antipode L/2 count in full:
-each is reached by half as many ordered pairs of grid points as any other distance, since its
-two signs are one displacement on the ring.
+Exact finite-M equal-time one-body density matrix n(r) of `N` ideal bosons on the ring of
+side `L` with potential `V`, averaged over `nbins` bins of |r| up to L/2, from the symmetric
+transfer matrix T = e^{-τV/2} ρ_T(τ) e^{-τV/2} on `n` midpoints:
+ρ₁^(M)(x, y) = Σ_k (Z_{N-k}/Z_N) ⟨x | T^{kM} | y⟩.
 """
 function chain_density_matrix(V, β, M, L, λ, N; nbins, n = 240, images = 6)
     τ = β / M
     dx = L / n
     x = [-L / 2 + (i - 0.5) * dx for i in 1:n]
-    e = exp.(-τ .* V.(x))
+    s = exp.(-0.5 * τ .* V.(x))
     ρ(u) = sum(exp(-(u + m * L)^2 / (4 * λ * τ)) for m in (-images):images) / sqrt(4π * λ * τ)
-    T = [ρ(x[i] - x[j]) * e[j] * dx for i in 1:n, j in 1:n]
+    T = [s[i] * ρ(x[i] - x[j]) * s[j] * dx for i in 1:n, j in 1:n]
     bins = distance_bins(n, nbins)
     P = Matrix{Float64}(I, n, n)
     mass = zeros(N * M, nbins)
@@ -272,13 +286,15 @@ function chain_density_matrix(V, β, M, L, λ, N; nbins, n = 240, images = 6)
     for ℓ in 1:(N * M)
         P = P * T
         closed[ℓ] = tr(P)
-        for c in CartesianIndices(P), (b, w) in bins[c]
-            mass[ℓ, b] += w * dx * e[c[1]] * P[c]
+        if rem(ℓ, M) == 0
+            for c in CartesianIndices(P), (b, w) in bins[c]
+                mass[ℓ, b] += w * dx * P[c]
+            end
         end
     end
     Z = canonical_partition_functions(k -> closed[k * M], N)
     Δ = L / 2 / nbins
-    return [sum(Z[N - k + 1] / Z[N + 1] * mass[k * M - 1, b] for k in 1:N) / (N * 2Δ) for b in 1:nbins]
+    return [sum(Z[N - k + 1] / Z[N + 1] * mass[k * M, b] for k in 1:N) / (N * 2Δ) for b in 1:nbins]
 end
 
 """
@@ -297,37 +313,11 @@ function distance_bins(n, nbins)
 end
 
 """
-W(h, t) of `pair_density_matrix` from Q[a, b, a′, b′] = T^{M-1}((a, b), (a′, b′)), the link
-`k` of one coordinate and the half weights `v` = e^{-τV/2} of the grid points.
-"""
-function end_weights(Q::Array{Float64, 4}, k::Matrix{Float64}, v::Vector{Float64})
-    n = length(v)
-    W = zeros(n, n)
-    for t in 1:n, h in 1:n, y′ in 1:n, y in 1:n
-        W[h, t] += v[h] * v[y] * k[y, y′] * v[t] * v[y′] * (Q[t, y′, h, y] + Q[t, y′, y, h])
-    end
-    return W
-end
-
-"""
-One-body density matrix n(r) of two bosons on the ring of side `L` with the potential `V(x)`
-and the pair potential `U(r)` of their minimum-image separation in the primitive action
-(-τ/2 [U(r) + U(r′)] per pair of links), averaged over the `nbins` bins of |r| up to L/2, on
-`n` midpoints per coordinate with the bins of `chain_density_matrix`. The pair is one point
-X = (x₁, x₂) with the closed transfer matrix T = D (ρ_T ⊗ ρ_T) D, D = e^{-τ[V(x₁) + V(x₂) +
-U(x₁ - x₂)]/2}. Particle 1 carries the worm; the gap of one link from the head h on slice j to
-the tail t on slice j + 1 leaves particle 2's link alone on that slice, without the pair
-action, which is the step
-
-    A((h, y), (t, y′)) = e^{-τ[V(h) + V(y)]/2} ρ_T(y, y′) e^{-τ[V(t) + V(y′)]/2} .
-
-The open chain closes onto particle 1 (head cycle of one) or, across the exchange S of the
-two coordinates, onto particle 2 (head cycle of two), so the weight of the ends is
-
-    W(h, t) = Σ_{y, y′} A((h, y), (t, y′)) [T^{M-1} (1 + S)]((t, y′), (h, y)) ,
-
-and n(r) = (mass of W in the bin)/(2Δ · Tr[T^M (1 + S)]), since N Z₂ = Tr[T^M (1 + S)].
-Without interactions this is the N = 2 value of `chain_density_matrix`.
+Exact finite-M equal-time one-body density matrix n(r) of two bosons on the ring of side `L`
+with potential `V(x)` and pair potential `U(r)` in the primitive action
+(-τ/2 [U(r) + U(r′)] per pair of links), averaged over `nbins` bins of |r| up to L/2, from
+the exact partial trace W(h, t) = Σ_y [T^M (1 + S)]((t, y), (h, y)) of the symmetric transfer
+matrix T = D (ρ_T ⊗ ρ_T) D with D = e^{-τ[V(x₁) + V(x₂) + U(x₁ - x₂)]/2}.
 """
 function pair_density_matrix(V, U, β, M, L, λ; nbins, n = 40, images = 6)
     τ = β / M
@@ -340,10 +330,12 @@ function pair_density_matrix(V, U, β, M, L, λ; nbins, n = 40, images = 6)
     # X = (a, b) at index a + (b - 1) n, the first coordinate running fastest
     D = vec([v[a] * v[b] * exp(-τ / 2 * U(separation(x[a] - x[b]))) for a in 1:n, b in 1:n])
     T = D .* kron(k, k) .* D'
-    P = T^(M - 1)
-    W = end_weights(reshape(P, n, n, n, n), k, v)
-    swap = vec([a′ + (b′ - 1) * n for b′ in 1:n, a′ in 1:n]) # X = (a, b) → SX = (b, a)
-    Z = tr(P * T) + dot(view(P, swap, :), T)
+    P = reshape(T^M, n, n, n, n)
+    W = zeros(n, n)
+    for t in 1:n, h in 1:n, y in 1:n
+        W[h, t] += P[t, y, h, y] + P[t, y, y, h]
+    end
+    Z = sum(W[h, h] for h in 1:n)
     mass = zeros(nbins)
     bins = distance_bins(n, nbins)
     for c in CartesianIndices(W), (b, w) in bins[c]
@@ -353,15 +345,11 @@ function pair_density_matrix(V, U, β, M, L, λ; nbins, n = 40, images = 6)
 end
 
 """
-One-body density matrix n(r) of `N` free bosons on the square torus of side `L` (two
-dimensions), averaged over the `nbins` annuli of |r| up to `rmax` ≤ L/2, as
-`free_ring_density_matrix`: n(r) = (L²/N) Σ_k ρ_T(r; (kM - 1)τ) Z_{N-k}/Z_N, with ρ_T the
-product of the image sums of the two coordinates. Each annulus integral is a midpoint sum in
-polar coordinates over `nr` radii and `nθ` angles, divided by the area of the annulus; the
-integrand is smooth, so the sum converges as the square of the steps.
+Exact equal-time one-body density matrix n(r) of `N` free bosons on the square torus of side
+`L` (two dimensions), averaged over `nbins` annuli of |r| up to `rmax` ≤ L/2:
+n(r) = (L²/N) Σ_k ρ_T(r; kβ) Z_{N-k}/Z_N (exact at every finite M ≥ 3).
 """
 function free_torus_density_matrix(β, M, L, λ, N; nbins, rmax, nr = 200, nθ = 720, images = 6)
-    τ = β / M
     Z = canonical_partition_functions(k -> free_cycle(k, β, L, λ).z^2, N)
     ρ1(u, t) = sum(exp(-(u + m * L)^2 / (4λ * t)) for m in (-images):images) / sqrt(4π * λ * t)
     Δ = rmax / nbins
@@ -369,7 +357,7 @@ function free_torus_density_matrix(β, M, L, λ, N; nbins, rmax, nr = 200, nθ =
         a = (i - 1) * Δ
         dr, dθ = Δ / nr, 2π / nθ
         sum(1:N) do k
-            t = (k * M - 1) * τ
+            t = k * β
             integral = sum(1:nr) do ir
                 r = a + (ir - 0.5) * dr
                 r * dr * dθ * sum(ρ1(r * cos((iθ - 0.5) * dθ), t) * ρ1(r * sin((iθ - 0.5) * dθ), t) for iθ in 1:nθ)
@@ -439,19 +427,19 @@ xi lies in cell a when a = ⌊(xi + L/2)/(L/nbins)⌋ + 1.
 cell_member(L, nbins) = (xi, a) -> floor(Int, (xi + L / 2) / (L / nbins)) + 1 == a
 
 """
-One-body density matrix per particle ρ_kl/N of `N` ideal bosons (λ given) in `d` dimensions
-between the regions of `projector(x, dx)` along each coordinate, on the ring [-L/2, L/2) with
-the potential `V` of one coordinate, at the time step τ = β/M: Σ_k Z_{N-k}/Z_N times the d-th
-Kronecker power of Uᵀ ρ_{kM-1} U, over N. The chains come from the transfer matrix of
-`coordinate_chains` on `n` midpoints, whose boundaries should hold those of the regions.
+Exact finite-M equal-time one-body density matrix per particle ρ_kl/N of `N` ideal bosons
+(λ given) in `d` dimensions between the regions of `projector(x, dx)` along each coordinate,
+on the ring [-L/2, L/2) with potential `V`, using the symmetric transfer matrix
+T = e^{-τV/2} ρ_T(τ) e^{-τV/2}: Σ_k (Z_{N-k}/Z_N) times the d-th Kronecker power of
+Uᵀ (dx T^{kM}) U, over N.
 """
 function region_matrix_reference(V, β, M, L, λ, N, d, projector; n = 240, images = 6)
     τ = β / M
     dx = L / n
     x = [-L / 2 + (i - 0.5) * dx for i in 1:n]
-    e = exp.(-τ .* V.(x))
+    s = exp.(-0.5 * τ .* V.(x))
     ρ(u) = sum(exp(-(u + m * L)^2 / (4 * λ * τ)) for m in (-images):images) / sqrt(4π * λ * τ)
-    T = [ρ(x[i] - x[j]) * e[j] * dx for i in 1:n, j in 1:n]
+    T = [s[i] * ρ(x[i] - x[j]) * s[j] * dx for i in 1:n, j in 1:n]
     U = projector(x, dx)
     powers = [T]
     for ℓ in 2:(N * M)
@@ -459,7 +447,7 @@ function region_matrix_reference(V, β, M, L, λ, N, d, projector; n = 240, imag
     end
     Z = canonical_partition_functions(k -> tr(powers[k * M])^d, N)
     return sum(1:N) do k
-        B = U' * ((dx .* e) .* powers[k * M - 1]) * U
+        B = U' * (dx .* powers[k * M]) * U
         Z[N - k + 1] / Z[N + 1] .* reduce(kron, fill(B, d)) ./ N
     end
 end
@@ -525,29 +513,74 @@ function chin_ring_trap_head_tail(β, M, L, d, N, α; mbar, n = 240, harmonics =
     return head_tail_reference(k -> closed[k * M]^d, open_d, cos_d, N; mbar, M, harmonics)
 end
 
-"""Exact finite-M Green's function G(k, gτ) on the ring trap under Chin(; α) for shells |n| ≤ nmax."""
+"""
+Symmetric-Trotter Chin chains on the ring [-L/2, L/2) with potential `V`, derivative `dV`,
+and parameter `α`: `T_o2e = D₂^{1/2} K D₁^{1/2}` and `T_e2o = D₁^{1/2} K D₂^{1/2}`, so
+`P_odd[2m] = G_Chin^m` is the exact fourth-order odd-to-odd Chin propagator.
+"""
+function chin_symmetric_coordinate_chains(V, dV, τ, L, λ, links, α; n = 240, images = 6, harmonics = 2)
+    dx = L / n
+    x = [-L / 2 + (i - 0.5) * dx for i in 1:n]
+    (c₁, d₁), (c₂, d₂) = PathIntegralMonteCarlo.slice_weights(Chin(; α), 1), PathIntegralMonteCarlo.slice_weights(Chin(; α), 2)
+    s1 = [exp(-0.5 * τ * (c₁ * V(xi) + d₁ * τ^2 * λ * dV(xi)^2)) for xi in x]
+    s2 = [exp(-0.5 * τ * (c₂ * V(xi) + d₂ * τ^2 * λ * dV(xi)^2)) for xi in x]
+    ρ(u) = sum(exp(-(u + m * L)^2 / (4 * λ * τ)) for m in (-images):images) / sqrt(4π * λ * τ)
+    K = [ρ(x[i] - x[j]) * dx for i in 1:n, j in 1:n]
+    T_o2e = s2 .* K .* s1'
+    T_e2o = s1 .* K .* s2'
+    moments = [dx * cos(2π * q / L * (x[i] - x[j])) for i in 1:n, j in 1:n, q in 1:harmonics]
+    closed = zeros(links)
+    open_odd, open_even = zeros(links), zeros(links)
+    cos_odd, cos_even = zeros(links, harmonics), zeros(links, harmonics)
+    P_odd, P_even = copy(T_o2e), copy(T_e2o)
+    for ℓ in 1:links
+        if ℓ > 1
+            P_odd = (iseven(ℓ) ? T_e2o : T_o2e) * P_odd
+            P_even = (iseven(ℓ) ? T_o2e : T_e2o) * P_even
+        end
+        iseven(ℓ) && (closed[ℓ] = tr(P_odd))
+        open_odd[ℓ] = dx * sum(P_odd)
+        open_even[ℓ] = dx * sum(P_even)
+        for q in 1:harmonics
+            cos_odd[ℓ, q] = dot(view(moments, :, :, q), P_odd) / open_odd[ℓ]
+            cos_even[ℓ, q] = dot(view(moments, :, :, q), P_even) / open_even[ℓ]
+        end
+    end
+    return closed, open_odd, open_even, cos_odd, cos_even
+end
+
+"""
+Exact finite-M symmetric-Trotter Green's function G(k, gτ) on the ring trap under Chin(; α)
+for shells |n| ≤ nmax and times g = 0..mbar. Column 1 (g = 0) uses the exact fourth-order
+odd-slice operator G_Chin^(kM/2).
+"""
 function chin_ring_trap_greens_function(β, M, L, d, N, α; mbar, nmax = 2, n = 240)
     τ = β / M
     harmonics = max(1, nmax)
-    closed, open_odd, open_even, cos_odd, cos_even = chin_coordinate_chains(x -> x^2 / 2, x -> x, τ, L, 0.5, N * M, α; n, harmonics)
+    closed, open_odd, open_even, cos_odd, cos_even = chin_symmetric_coordinate_chains(x -> x^2 / 2, x -> x, τ, L, 0.5, N * M, α; n, harmonics)
     Z = canonical_partition_functions(k -> closed[k * M]^d, N)
     side = 2nmax + 1
-    vecs = [ [mod(div(idx, side^(a - 1)), side) - nmax for a in 1:d] for idx in 0:(side^d - 1) ]
+    vecs = [[mod(div(idx, side^(a - 1)), side) - nmax for a in 1:d] for idx in 0:(side^d - 1)]
     vecs = [v for v in vecs if sum(abs2, v) <= nmax^2]
     norms = sort!(unique!([sum(abs2, v) for v in vecs]))
-    G = zeros(length(norms), mbar)
+    G = zeros(length(norms), mbar + 1)
     cval(tbl, ℓ, m) = m == 0 ? 1.0 : tbl[ℓ, abs(m)]
     for (r, norm2) in enumerate(norms)
         shell = [v for v in vecs if sum(abs2, v) == norm2]
-        for g in 1:mbar
+        for g in 0:mbar
             acc = 0.0
             for v in shell, k in 1:N
                 ℓ = k * M - g
                 odd_term = open_odd[ℓ]^d * prod(cval(cos_odd, ℓ, m) for m in v)
-                even_term = open_even[ℓ]^d * prod(cval(cos_even, ℓ, m) for m in v)
-                acc += 0.5 * (odd_term + even_term) * Z[N - k + 1] / Z[N + 1]
+                term = if g == 0
+                    odd_term
+                else
+                    even_term = open_even[ℓ]^d * prod(cval(cos_even, ℓ, m) for m in v)
+                    0.5 * (odd_term + even_term)
+                end
+                acc += term * Z[N - k + 1] / Z[N + 1]
             end
-            G[r, g] = acc / (length(shell) * L^d)
+            G[r, g + 1] = acc / (length(shell) * L^d)
         end
     end
     return G

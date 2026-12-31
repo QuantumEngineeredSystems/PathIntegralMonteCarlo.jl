@@ -401,7 +401,8 @@ same_batched_observable(a::CanonicalFreeEnergy, b::CanonicalFreeEnergy) =
     npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::CanonicalProjection, b::CanonicalProjection) =
     same_batched_observable(a.observable, b.observable) && npoints(a.profile) == npoints(b.profile)
-same_batched_observable(::CondensateFraction, ::CondensateFraction) = true
+same_batched_observable(a::CondensateFraction, b::CondensateFraction) =
+    size(a.ends.heads) == size(b.ends.heads)
 same_batched_observable(a::OneBodyDensityMatrix, b::OneBodyDensityMatrix) =
     a.cell == b.cell && a.rmax == b.rmax &&
     npoints(a.profile) == npoints(b.profile) && size(a.ends.heads) == size(b.ends.heads)
@@ -1034,17 +1035,18 @@ function batched(c::EndCandidates, layout::ChainLayout, R::Int)
     return EndCandidates(
         batched(layout, zero(c.heads), R), batched(layout, zero(c.tails), R),
         batched(layout, zero(c.a), R), batched(layout, zero(c.b), R),
+        batched(layout, zero(c.scratch), R), batched(layout, zero(c.step), R),
     )
 end
 @inline function chain_view(e::EndCandidates, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return EndCandidates(v(e.heads), v(e.tails), v(e.a), v(e.b))
+    return EndCandidates(v(e.heads), v(e.tails), v(e.a), v(e.b), v(e.scratch), v(e.step))
 end
 
 batched(o::CondensateFraction, layout::ChainLayout, R::Int, moves::Tuple) =
-    CondensateFraction(worm_move(moves), batched(o.acc, layout, R))
+    CondensateFraction(worm_move(moves), batched(o.ends, layout, R), batched(o.acc, layout, R))
 @inline chain_observable(o::CondensateFraction, layout::ChainLayout, c::Int) =
-    CondensateFraction(chain_move(o.worm, layout, c), chain_view(o.acc, layout, c))
+    CondensateFraction(chain_move(o.worm, layout, c), chain_view(o.ends, layout, c), chain_view(o.acc, layout, c))
 
 batched(o::OneBodyDensityMatrix, layout::ChainLayout, R::Int, moves::Tuple) =
     OneBodyDensityMatrix(worm_move(moves), o.cell, o.rmax, batched(o.ends, layout, R), batched(o.profile, layout, R))

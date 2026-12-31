@@ -183,6 +183,8 @@ end
     @info "Chin free torus G-sector" exact_n0 condensate = estimate(C) natural_orbital = (; mean = no.fraction, error = no.error)
     @test agrees(estimate(C), exact_n0)
     @test agrees((; mean = no.fraction, error = no.error), exact_n0)
-    _, nr_mean, _ = distribution(O)
+    _, nr_mean, nr_err = distribution(O)
+    exact_nr = free_torus_density_matrix(β, M, L, 0.5, N; nbins = 12, rmax = L / 2)
     @test all(isfinite, nr_mean) && any(>(0), nr_mean)
+    @test all(i -> abs(nr_mean[i] - exact_nr[i]) < 4 * nr_err[i], eachindex(exact_nr))
 end

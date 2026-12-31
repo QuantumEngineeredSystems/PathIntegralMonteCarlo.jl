@@ -716,8 +716,9 @@ or a `NamedTuple` of scalar observables, each supporting [`estimate`](@ref). Bec
 `build_observables(s)` receives only `s`, G-sector estimators that also require the rung's
 move tuple (such as [`CondensateFraction`](@ref)) are not built through `converge`; measure
 those rungs explicitly and pass their estimates to [`extrapolate_tau`](@ref) with
-`order = 1` (G-sector density-matrix and Green's-function estimators carry a leading `O(τ)`
-bias at every action order, including [`TakahashiImada`](@ref) and [`Chin`](@ref)).
+`order = 4` for the equal-time estimators under [`Chin`](@ref) and `order = 2` otherwise: under
+[`Primitive`](@ref) and [`TakahashiImada`](@ref), whose density operator is of fourth order in
+the trace only, and for [`GreensFunction`](@ref) at `t > 0` under every action.
 
 Each rung thermalises for `thermalise_steps` steps and measures for `measure_steps` steps
 sampled every `every` steps. When `every = 0`, host executors ([`SerialEx`](@ref),
