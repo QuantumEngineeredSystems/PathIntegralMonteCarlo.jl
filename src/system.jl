@@ -3200,6 +3200,8 @@ end
 @inline same_model(a::T, b::T) where {T <: OpticalLattice} =
     a.source != UInt64(0) && a.depth == b.depth && a.nbeams == b.nbeams && a.paired == b.paired && a.source == b.source
 @inline same_model(a::T, b::T) where {T <: StandingWaves} = a.source != UInt64(0) && a.source == b.source
+@inline same_model(a::T, b::T) where {T <: BreakupShortRangePotential} =
+    a.source != UInt64(0) && a.g == b.g && a.rcut == b.rcut && a.source == b.source
 @inline same_model(a::T, b::T) where {T <: EwaldCoulomb} =
     a.source != UInt64(0) && a.g == b.g && a.L == b.L && a.source == b.source
 @inline same_model(a::T, b::T) where {T <: EwaldDipolar} =
@@ -3277,13 +3279,10 @@ function potential_scale(a::StandingWaves, b::StandingWaves)
     return found ? (true, α) : (true, 1.0)
 end
 
-@inline function same_ewald_grid(a::EwaldCoulomb, b::EwaldCoulomb)
-    return a.L == b.L && a.α == b.α && a.rcut2 == b.rcut2 && a.nmax == b.nmax && length(a.kx) == length(b.kx)
-end
-@inline function same_ewald_grid(a::EwaldDipolar, b::EwaldDipolar)
-    return a.L == b.L && a.α == b.α && a.rcut2 == b.rcut2 && a.nmax == b.nmax &&
-        a.nx == b.nx && a.ny == b.ny && a.nz == b.nz && a.rcore == b.rcore && length(a.kx) == length(b.kx)
-end
+# Whether two Ewald sums differ in their coupling alone: `grid_source` hashes the cell, the splitting, both cutoffs,
+# the breakup and, for dipoles, the axis and the core.
+@inline same_ewald_grid(a::EwaldCoulomb, b::EwaldCoulomb) = a.grid_source == b.grid_source
+@inline same_ewald_grid(a::EwaldDipolar, b::EwaldDipolar) = a.grid_source == b.grid_source
 
 # Whether `u_o(link; τ_o) == α * u_s(link; τ_s)` for every finite-weight link of `u_s` with no
 # new `-Inf` overlaps where `u_s` was finite. Returned as `(ok::Bool, α::Float64)`.

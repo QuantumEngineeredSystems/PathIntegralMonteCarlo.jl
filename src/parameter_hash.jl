@@ -71,6 +71,7 @@ parameter_hash(x::TabulatedPairPotential, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::ContactPropagator, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::PairPotentialPropagator, h::UInt64) = parameter_hash(x.grid.τ, mix_hash(h, x.source))
 parameter_hash(x::AnisotropicPairPropagator, h::UInt64) = parameter_hash(x.τ, mix_hash(h, x.source))
+parameter_hash(x::BreakupShortRangePotential, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::EwaldCoulomb, h::UInt64) = mix_hash(h, x.source)
 parameter_hash(x::EwaldDipolar, h::UInt64) = mix_hash(h, x.source)
 

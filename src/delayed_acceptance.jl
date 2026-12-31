@@ -270,7 +270,7 @@ end
     return slice_pair_action_at(s, U, link_geometry(U, a, a′, b, b′, NoShift(), s.cell), τ, j)
 end
 
-# Minimum-image (n = 0) real-space screened Ewald Coulomb potential (1 erfcx call vs full Ewald).
+# Minimum-image (n = 0) real-space part of the Ewald Coulomb potential (one erfcx call for the Gaussian splitting).
 @inline function short_range_bead_term_vec(U::EwaldCoulomb, dx::Float64, dy::Float64, dz::Float64, rcut2::Float64)
     r2 = (dx * dx + dy * dy) + dz * dz
     r2 == 0.0 && return Inf
@@ -293,6 +293,29 @@ end
     c = INV_SQRT_PI * e * invR2
     B = c * (q * invR + 2.0 * U.α)
     C = c * (3.0 * q * invR * invR2 + 6.0 * U.α * invR2 + 4.0 * U.α * U.α * U.α)
+    rn = dx * U.nx + dy * U.ny + dz * U.nz
+    return U.D * (B - rn * rn * C)
+end
+
+# The short-range part of an optimised breakup is its polynomial form; the reciprocal-only sum of `optimised_breakup`
+# (rcut = 0) has none.
+@inline function short_range_bead_term_vec(U::EwaldCoulomb{<:AbstractVector{Float64}, OptimisedBreakup}, dx::Float64, dy::Float64, dz::Float64, rcut2::Float64)
+    r2 = (dx * dx + dy * dy) + dz * dz
+    r2 < U.rcut2 && r2 <= rcut2 || return 0.0
+    r2 == 0.0 && return Inf
+    inv_rc = inv(U.rcut)
+    return U.g * (inv(sqrt(r2)) - horner_val(U.poly, 1.0 - r2 * inv_rc * inv_rc) * inv_rc)
+end
+
+@inline function short_range_bead_term_vec(U::EwaldDipolar{<:AbstractVector{Float64}, OptimisedBreakup}, dx::Float64, dy::Float64, dz::Float64, rcut2::Float64)
+    r2 = (dx * dx + dy * dy) + dz * dz
+    (r2 == 0.0 || r2 < U.rcore2) && return Inf
+    r2 < U.rcut2 && r2 <= rcut2 || return 0.0
+    dx, dy, dz, _ = canonical_halfspace(dx, dy, dz)
+    inv_rc = inv(U.rcut)
+    inv_rc2 = inv_rc * inv_rc
+    inv_rc3 = inv_rc2 * inv_rc
+    B, C = optimised_dipolar_bc(U.poly, r2, inv_rc2, 2.0 * inv_rc3, 4.0 * inv_rc3 * inv_rc2)
     rn = dx * U.nx + dy * U.ny + dz * U.nz
     return U.D * (B - rn * rn * C)
 end

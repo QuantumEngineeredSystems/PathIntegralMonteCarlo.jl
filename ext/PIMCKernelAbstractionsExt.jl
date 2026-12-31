@@ -36,6 +36,7 @@ Adapt.@adapt_structure ScaledInteraction
 Adapt.adapt_structure(to, S::PathIntegralMonteCarlo.InteractionSum) = PathIntegralMonteCarlo.InteractionSum(map(t -> Adapt.adapt(to, t), S.terms)...)
 Adapt.@adapt_structure TabulatedPairPotential
 Adapt.@adapt_structure PrimitivePairInteraction
+Adapt.@adapt_structure PathIntegralMonteCarlo.BreakupShortRangePotential
 Adapt.@adapt_structure PathIntegralMonteCarlo.EwaldCoulomb
 Adapt.@adapt_structure PathIntegralMonteCarlo.EwaldDipolar
 Adapt.@adapt_structure PathIntegralMonteCarlo.MoveStats

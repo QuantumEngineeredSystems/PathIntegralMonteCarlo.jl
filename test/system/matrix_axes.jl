@@ -37,6 +37,9 @@ names_of(types) = Set(String(t.name) for t in types)
 # The interactions that `prepare_interaction` returns, covered through the interaction that prepares them.
 const PREPARED_TYPES = ("ContactPropagator", "InverseSquarePropagator", "PairPotentialPropagator", "AnisotropicPairPropagator", "EwaldCoulomb", "EwaldDipolar")
 
+# The pair potentials constructed by breakup helpers, covered through the helper that builds them.
+const PREPARED_PAIR_TYPES = ("BreakupShortRangePotential",)
+
 # The exported types that are no axis, with the reason.
 const NOT_AXIS = (
     ("Box", "the simulation cell of a System"),
@@ -47,6 +50,8 @@ const NOT_AXIS = (
     ("ConstantTrial", "constant trial wavefunction for OpenTime PIGS"),
     ("GaussianTrial", "Gaussian trial wavefunction for OpenTime PIGS"),
     ("JastrowTrial", "McMillan pair-Jastrow trial wavefunction for OpenTime PIGS"),
+    ("GaussianBreakup", "Gaussian Ewald splitting policy of EwaldCoulombInteraction and EwaldDipolarInteraction"),
+    ("OptimisedBreakup", "Natoli-Ceperley L2-optimised breakup policy of EwaldCoulombInteraction and EwaldDipolarInteraction"),
     ("System", "the object that every cell builds"),
     ("SystemFacts", "the validated description of a System, which the boundary product reads"),
     ("Plan", "the move protocol of the moves"),
@@ -126,7 +131,8 @@ const ENUM_USES = (
         U = I.make()
         U isa Union{PairPotentialInteraction, PrimitivePairInteraction} && push!(used_pair, typename(typeof(U).parameters[1]))
     end
-    @test concrete_subtypes(P.AbstractPairPotential) == used_pair
+    prepared_pair = Set(typename(getfield(P, Symbol(n))) for n in PREPARED_PAIR_TYPES)
+    @test concrete_subtypes(P.AbstractPairPotential) == union(used_pair, prepared_pair)
 
     # the observables: the exported types with a method of `observe!` are those that OBSERVABLES builds
     observed = Set{String}()
@@ -164,11 +170,11 @@ const ENUM_USES = (
     @test observed == built
 
     # an exported type is a member of an axis, a product, an observable, the run level, an abstract root, or in NOT_AXIS
-    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractScreen", "AbstractTailDensity", "AbstractExecutor", "AbstractPairPotential", "AbstractAnisotropicPairPotential", "AbstractMomenta"])
+    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractScreen", "AbstractTailDensity", "AbstractExecutor", "AbstractPairPotential", "AbstractAnisotropicPairPotential", "AbstractMomenta", "AbstractEwaldBreakup"])
     run_level = Set(["Replicas", "Tempering", "TemperingBatch"])
     covered = reduce(
         union,
-        (names_of.([potentials, interactions, actions, ensembles, moves, executors, not_run, used_pair, products])..., observed, roots, run_level, Set(first.(NOT_AXIS)));
+        (names_of.([potentials, interactions, actions, ensembles, moves, executors, not_run, used_pair, prepared_pair, products])..., observed, roots, run_level, Set(first.(NOT_AXIS)));
         init = Set{String}(),
     )
     uncovered = sort!(collect(setdiff(exported_names, covered)))

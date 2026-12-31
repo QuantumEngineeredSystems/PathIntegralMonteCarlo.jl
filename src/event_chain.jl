@@ -152,8 +152,8 @@ event_chain_supported(::PrimitivePairInteraction{<:TabulatedPairPotential}) = tr
 event_chain_supported(::PairPotentialPropagator) = true
 event_chain_supported(::AnisotropicPairPropagator) = true
 event_chain_supported(::ContactPropagator) = true
-event_chain_supported(::EwaldCoulomb) = true
-event_chain_supported(::EwaldDipolar) = true
+event_chain_supported(U::EwaldCoulomb) = U.breakup isa GaussianBreakup && U.open_axis == 0
+event_chain_supported(U::EwaldDipolar) = U.breakup isa GaussianBreakup && U.open_axis == 0
 event_chain_supported(U::ScaledInteraction) = event_chain_supported(U.interaction)
 event_chain_supported(S::InteractionSum) = term_all(event_chain_supported, S.terms)
 
