@@ -884,7 +884,7 @@ end
 function remove_orthogonal!(
         kx::Vector{Float64}, ky::Vector{Float64}, kz::Vector{Float64}, k2::Vector{Float64}, nx::Float64, ny::Float64, nz::Float64,
     )
-    orthogonal = [kx[i] * nx + ky[i] * ny + kz[i] * nz == 0.0 for i in eachindex(kx, ky, kz)]
+    orthogonal = [kx[i] * nx + ky[i] * ny + kz[i] * nz == 0.0 for i in eachindex(kx)]
     deleteat!(kx, orthogonal)
     deleteat!(ky, orthogonal)
     deleteat!(kz, orthogonal)
@@ -1088,7 +1088,7 @@ function prepare_interaction(U::EwaldCoulombInteraction{GaussianBreakup}, dim::I
     ku, kv, kmag, k2 = halfspace_vectors((g.k0u, g.k0v, 0.0), (g.mmax_u, g.mmax_v, 0), g.kcut2)
     wk = similar(k2)
     recip_sum_0 = 0.0
-    for i in eachindex(kmag, wk, k2)
+    for i in eachindex(k2)
         kmag[i] = sqrt(k2[i])
         wk[i] = pref / kmag[i]
         e, q = ewald_exp_erfcx(kmag[i] * inv_2α)
@@ -1750,7 +1750,7 @@ function prepare_interaction(U::EwaldDipolarInteraction{GaussianBreakup}, dim::I
         remove_orthogonal!(kx, ky, kz, k2, dnx, dny, dnz)
         wk = similar(k2)
         recip_sum_0 = 0.0
-        for i in eachindex(kx, ky, kz, wk, k2)
+        for i in eachindex(kx)
             kn = kx[i] * dnx + ky[i] * dny + kz[i] * dnz
             wk[i] = pref * (kn * kn / k2[i]) * exp(-k2[i] * inv_4α2)
             recip_sum_0 += wk[i]
@@ -1794,7 +1794,7 @@ function prepare_interaction(U::EwaldDipolarInteraction{GaussianBreakup}, dim::I
     nw_d == 0.0 && remove_orthogonal!(ku, kv, kmag, k2, nu_d, nv_d, 0.0)
     wk = similar(k2)
     recip_sum_0 = 0.0
-    for i in eachindex(ku, kv, kmag, wk, k2)
+    for i in eachindex(k2)
         kn = ku[i] * nu_d + kv[i] * nv_d
         k = sqrt(k2[i])
         kmag[i] = k
@@ -1847,7 +1847,7 @@ function prepare_interaction(U::EwaldDipolarInteraction{OptimisedBreakup}, dim::
     remove_orthogonal!(kx, ky, kz, k2, dnx, dny, dnz)
     wk = breakup_long_range_transform(g, k2)
     recip_sum_0 = 0.0
-    for i in eachindex(kx, ky, kz, wk)
+    for i in eachindex(kx)
         kn = kx[i] * dnx + ky[i] * dny + kz[i] * dnz
         wk[i] = pref * (kn * kn) * wk[i]
         recip_sum_0 += wk[i]
