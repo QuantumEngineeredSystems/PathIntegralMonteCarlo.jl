@@ -9,7 +9,7 @@
 # where the test suite takes minutes. A new public feature enters through a workload
 # (workloads/workloads.jl), `INTERACTIONS` or a call below.
 using PathIntegralMonteCarlo
-using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, Solo
+using PathIntegralMonteCarlo: BinningAccumulator, RatioAccumulator, HistogramAccumulator, add_numerator!, add_denominator!, end_sample!, pool!, replica_seed, observe!, check_invariants, levy_bridge!, torus_log_propagator, prepare_interaction, is_applicable, propose!, accept!, reject!, log_ratios, is_possible, log_acceptance, Solo, lane_sum, once, share
 using PathIntegralMonteCarlo: potential, virial, potential_and_gradient!, hessian!, has_gradient, has_hessian, is_confining, is_rotation_invariant, cloud_size,
     check_dimension, periods, is_inversion_symmetric
 using PathIntegralMonteCarlo: pair_action, pair_action_derivative, pair_virial, pair_action_virial, has_pair_action_virial, pair_action_gradients, has_pair_action_gradients, pair_gradient, pair_hessian, link_geometry, interaction_range, has_virial, has_hessian, is_exact_propagator,
@@ -60,13 +60,13 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tun
     for move in moves
         move isa EventChainDisplace && continue
         is_applicable(move, sector(s)) || continue
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
         if is_possible(plan)
             log_acceptance(plan)
             log_ratios(move, s, plan)
             reject!(move, s, plan)
         end
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
         # a forced accept stands in for the acceptance test, so it takes only a proposal of
         # nonzero weight; a proposal of weight zero is released
         if is_possible(plan)
@@ -1033,6 +1033,12 @@ if in_shard(16)
         bridge = zeros(2, 9)
         levy_bridge!(Xoshiro(1), bridge, Box(Periodic(8.0); dim = 2), 0.1, 0.5)
         torus_log_propagator(view(bridge, :, 1), view(bridge, :, 9), Box(Periodic(8.0); dim = 2), 0.5, 0.8)
+        let ctx = Solo(held)
+            once(() -> 1, ctx, 0)
+            once(() -> nothing, ctx)
+            share(ctx, ((1,), (0.5,)))
+            lane_sum(i -> Float64(i), ctx, 4)
+        end
     end
 
     let

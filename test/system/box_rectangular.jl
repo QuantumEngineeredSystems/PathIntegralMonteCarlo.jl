@@ -335,7 +335,7 @@ end
     for move in can_moves
         checked = 0
         for _ in 1:40
-            plan = propose!(move, s_can, Solo())
+            plan = propose!(move, s_can, Solo(s_can))
             is_possible(plan) || continue
             r = log_ratios(move, s_can, plan)
             acc = log_acceptance(plan)
@@ -361,7 +361,7 @@ end
         end
         checked = 0
         for _ in 1:60
-            plan = propose!(move, s_gc, Solo())
+            plan = propose!(move, s_gc, Solo(s_gc))
             is_possible(plan) || continue
             r = log_ratios(move, s_gc, plan)
             acc = log_acceptance(plan)
@@ -582,7 +582,7 @@ PathIntegralMonteCarlo.has_gradient(::RectInversePower6) = true
         )
         checked = 0
         for _ in 1:80
-            plan = propose!(move, s_da, Solo())
+            plan = propose!(move, s_da, Solo(s_da))
             is_possible(plan) || continue
             before = log_weight(s_da)
             r = log_ratios(move, s_da, plan)

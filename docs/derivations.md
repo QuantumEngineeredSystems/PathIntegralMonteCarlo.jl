@@ -5657,7 +5657,7 @@ The cell-parallel whole-worldline checkerboard pass (§28) requires a grid of $n
 - an open worm (`worm_open(s) == true`), or
 - every particle belongs to a multi-particle exchange cycle (`!has_one_cycle`),
 
-chain $c$ selects `wl_mode[c] = 0` (when $N > 0$, and `-1` when $N = 0$) and runs `worldline_sweeps * N` whole-cycle `Displace` proposals via the canonical `attempt!(d_move, s, Solo())` (parallel across chains $1:R$ on both `HostLoop` and device backends), counting directly into `Displace` and feeding the adaptive step tuner with bounds $[10^{-3} s_{\max}, s_{\max}]$ where $s_{\max} = L / (2 n_c)$ for `wl_mode == 1` and $s_{\max} = L / 2$ for `wl_mode == 0`.
+chain $c$ selects `wl_mode[c] = 0` (when $N > 0$, and `-1` when $N = 0$) and runs `worldline_sweeps * N` whole-cycle `Displace` proposals via the canonical `attempt!(d_move, s, Solo(s))` (parallel across chains $1:R$ on both `HostLoop` and device backends), counting directly into `Displace` and feeding the adaptive step tuner with bounds $[10^{-3} s_{\max}, s_{\max}]$ where $s_{\max} = L / (2 n_c)$ for `wl_mode == 1` and $s_{\max} = L / 2$ for `wl_mode == 0`.
 
 **Detailed balance of mode selection.** A rigid worldline or cycle translation `Displace` preserves the particle number $N$, the permutation `next`, the worm state, `coupled_forces`, and every individual worldline radius $r_p$ (hence $r_{\max}$). Therefore `wl_mode[c]` is an exact invariant of the worldline pass: forward and reverse transitions always choose the identical branch (`wl_mode == 1` cell-parallel or `wl_mode == 0` whole-cycle), preserving exact detailed balance while guaranteeing `attempts(Displace) > 0` whenever `worldline_sweeps > 0` and $N > 0$.
 
@@ -5831,7 +5831,7 @@ Summing the streaming drift $-\sigma \partial_{x_p} \tilde\pi$ with the three in
 
 ### 41.3 Mode-switched fallback invariance
 
-When `wl_mode == 0` (wide worldlines with $L / (r_{\mathrm{cut}} + 2 R_{\max}) < 4$, coupled fourth-order forces, fourth-order `TakahashiImada` or `Chin` actions under `EventChainDisplace` (§40), open worm for `MultiTryDisplace`, or no 1-cycles), each chain synchronises its caches (`cb_sync_system_caches!`) and runs `worldline_sweeps * N` canonical whole-cycle attempts `attempt!(wl_move, s, Solo())` (parallel across chains $1:R$). For `EventChainDisplace` in `Sector.G`, `wl_mode == -1` skips the worldline pass (identity kernel, matching `is_applicable`). Because every rigid worldline move preserves $N$, $\mathrm{next}$, $R_{\max}$, `sector`, `action`, and `coupled_forces`, `wl_mode` is strictly invariant across the pass and the mode-switched kernel preserves exact stationarity (§38.3).
+When `wl_mode == 0` (wide worldlines with $L / (r_{\mathrm{cut}} + 2 R_{\max}) < 4$, coupled fourth-order forces, fourth-order `TakahashiImada` or `Chin` actions under `EventChainDisplace` (§40), open worm for `MultiTryDisplace`, or no 1-cycles), each chain synchronises its caches (`cb_sync_system_caches!`) and runs `worldline_sweeps * N` canonical whole-cycle attempts `attempt!(wl_move, s, Solo(s))` (parallel across chains $1:R$). For `EventChainDisplace` in `Sector.G`, `wl_mode == -1` skips the worldline pass (identity kernel, matching `is_applicable`). Because every rigid worldline move preserves $N$, $\mathrm{next}$, $R_{\max}$, `sector`, `action`, and `coupled_forces`, `wl_mode` is strictly invariant across the pass and the mode-switched kernel preserves exact stationarity (§38.3).
 
 ---
 

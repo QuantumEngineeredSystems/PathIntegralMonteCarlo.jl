@@ -74,7 +74,7 @@ end
     @test_throws ArgumentError tail_density(m_wrong_dim[1], s1, [0.0])
     # propose! does not check the move against the system: a grid of more axes throws, it does not read past the position
     @test_throws BoundsError for _ in 1:100
-        propose!(OpenClose(3; tail = AdaptiveTail(3; nbins = 8)), s1, Solo())
+        propose!(OpenClose(3; tail = AdaptiveTail(3; nbins = 8)), s1, Solo(s1))
     end
     @test_throws ArgumentError tail_density(OpenClose(3; tail = AdaptiveTail(s1)), s1, [0.0, 0.0])
 
@@ -155,7 +155,7 @@ end
                 measure!(s, mix, (); steps = 5)
                 to_sector!(s, mix, target)
                 s_copy = deepcopy(s)
-                plan = propose!(oc, s_copy, Solo())
+                plan = propose!(oc, s_copy, Solo(s_copy))
                 is_possible(plan) || continue
                 ratios = log_ratios(oc, s_copy, plan)
                 @test ratios.target + ratios.proposal ≈ log_acceptance(plan) atol = 1.0e-10
@@ -184,7 +184,7 @@ function mean_insert_acceptance(oc, s, mix; nsamples = 3_000)
         to_sector!(s, mix, Sector.Z)
         n0 = nparticles(s)
         s_copy = deepcopy(s)
-        plan = propose!(oc, s_copy, Solo())
+        plan = propose!(oc, s_copy, Solo(s_copy))
         is_possible(plan) || continue
         la = log_acceptance(plan)
         accept!(oc, s_copy, plan)

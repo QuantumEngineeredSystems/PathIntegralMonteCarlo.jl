@@ -1,9 +1,10 @@
 # Workgroup/warp-per-chain execution (`KernelEx(...; lanes_per_chain = W)`):
 # verifies argument validation, exact numerical agreement against `HostLoop` and
 # 1-thread-per-chain `KernelEx` across cached/uncached pairs and dense/pruned+CellList
-# interactions (hard core, TakahashiImada and the exact energy are in warp_per_chain_hard_core.jl).
+# interactions (hard core, TakahashiImada and the exact energy are in warp_per_chain_hard_core.jl;
+# the bit identity of the chains is in lane_parity.jl).
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants, in_workgroup, lane_sum, once, share
 
 @testset "lanes_per_chain argument validation" begin
     for bad in (0, -1, 3, 5, 12, 128)
@@ -60,4 +61,73 @@ end
     @test isapprox(estimate(o_h[1]).mean, estimate(o_w[1]).mean; rtol = 1.0e-12)
     @test isapprox(estimate(o_h[2]).mean, estimate(o_w[2]).mean; rtol = 1.0e-12)
     @test check_invariants(r_w)
+end
+
+# The sum of `lane_sum` in a workgroup has the bits of the order that it is defined by, for every
+# number of lanes: term t of T goes to the partial sum mod1(t, V), V the power of two that holds T
+# terms, at most 64, added in increasing t, and the partial sums are halved. A sum that a lane
+# adds in blocks of its own, or in reverse, changes the last bits of terms of mixed size.
+function ordered_sum(terms::Vector{Float64})
+    T = length(terms)
+    T == 0 && return 0.0
+    V = min(64, nextpow(2, T))
+    q = zeros(V)
+    for t in 1:T
+        q[mod1(t, V)] += terms[t]
+    end
+    k = V ÷ 2
+    while k >= 1
+        for v in 1:k
+            q[v] += q[v + k]
+        end
+        k ÷= 2
+    end
+    return q[1]
+end
+
+# terms of mixed size and sign from correctly rounded operations that no device fuses (a product
+# added to a term is contracted to an fma on a GPU), so that the device and the host evaluate them
+# to the same bits
+lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((Float64(t) + 0.1) / (t % 7 + 1.5), 9 * (t % 5) - 20)
+
+@testset "lane_sum in a workgroup: the order is that of the host for every number of lanes" begin
+    ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast())
+    for lanes in (2, 4, 8, 16), n in (0, 1, 2, 3, 5, 8, 9, 17, 64, 65, 100, 257)
+        @test in_workgroup(ctx -> lane_sum(lane_term, ctx, n), ex; lanes) === ordered_sum([lane_term(t) for t in 1:n])
+    end
+    # signed zero matches Solo bit-for-bit both below and above MAX_PARTIALS
+    for lanes in (2, 4), n in (5, 70)
+        @test in_workgroup(ctx -> lane_sum(_ -> -0.0, ctx, n), ex; lanes) === -0.0
+    end
+    for lanes in (2, 4), hit in (1, 6, 9)
+        @test in_workgroup(ctx -> lane_sum(t -> t == hit ? -Inf : lane_term(t), ctx, 9), ex; lanes) == -Inf
+    end
+    # a weight of zero wins over an infinite one, in the same partial sum (n = 70) and in another
+    for n in (9, 70), hit in (1, 6, n)
+        @test in_workgroup(ctx -> lane_sum(t -> t == hit ? -Inf : Inf, ctx, n), ex; lanes = 4) == -Inf
+    end
+    # the default is a workgroup of at least two lanes, also for an executor of one lane per chain
+    @test in_workgroup(ctx -> lane_sum(lane_term, ctx, 9), ex) === ordered_sum([lane_term(t) for t in 1:9])
+    # consecutive `share` calls (`share -> share` and `share -> once -> share`) are fenced against
+    # write-after-read races on the workgroup scratch, and `lane_sum(..., 0)` fences prior `once`
+    # writes without corrupting subsequent sums
+    for lanes in (2, 8)
+        value = in_workgroup(ex; lanes) do ctx
+            first_staged = once(ctx, ((0,), (0.0,))) do
+                ((7,), (0.25,))
+            end
+            (k1,), (x1,) = share(ctx, first_staged)
+            (k2,), (x2,) = share(ctx, ((k1 + 3,), (x1 + 0.5,)))
+            third_staged = once(ctx, ((0,), (0.0,))) do
+                ((k2 * 2,), (x2 + 1.0,))
+            end
+            (k3,), (x3,) = share(ctx, third_staged)
+            empty_sum = lane_sum(t -> lane_term(t), ctx, 0)
+            head = lane_sum(t -> t * x1 + k1, ctx, 6)
+            tail = lane_sum(t -> lane_term(t) + x3, ctx, 40)
+            return empty_sum + head + 0.5 * tail + Float64(k3)
+        end
+        expected = ordered_sum([t * 0.25 + 7 for t in 1:6]) + 0.5 * ordered_sum([lane_term(t) + 1.75 for t in 1:40]) + 20.0
+        @test value === expected
+    end
 end

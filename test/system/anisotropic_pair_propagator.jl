@@ -357,7 +357,7 @@ end
         for mv in m_w
             PathIntegralMonteCarlo.is_applicable(mv, sector(s_w)) || continue
             lw_before = log_weight(s_w; sector_weight = sw_w, largest_gap = 3)
-            plan = propose!(mv, s_w, Solo())
+            plan = propose!(mv, s_w, Solo(s_w))
             is_possible(plan) || continue
             lacc = log_acceptance(plan)
             lr = log_ratios(mv, s_w, plan)
@@ -604,7 +604,7 @@ end
         for mv in m_gc
             PathIntegralMonteCarlo.is_applicable(mv, sector(s_gc)) || continue
             lw0 = log_weight(s_gc; sector_weight = sw_gc, largest_gap = 3)
-            plan = propose!(mv, s_gc, Solo())
+            plan = propose!(mv, s_gc, Solo(s_gc))
             is_possible(plan) || continue
             lacc = log_acceptance(plan)
             lr = log_ratios(mv, s_gc, plan)
@@ -1082,7 +1082,7 @@ PathIntegralMonteCarlo.pair_potential(::WeakDivergentTailPotential, r::Float64) 
     m_ew = Displace(0.8)
     for _ in 1:40
         lw_before = log_weight(s_ew)
-        p_plan = propose!(m_ew, s_ew, Solo())
+        p_plan = propose!(m_ew, s_ew, Solo(s_ew))
         if is_possible(p_plan)
             dlogw_move = log_acceptance(p_plan)
             accept!(m_ew, s_ew, p_plan)

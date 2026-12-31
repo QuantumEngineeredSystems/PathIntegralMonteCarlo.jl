@@ -50,6 +50,7 @@ const NOT_AXIS = (
     ("System", "the object that every cell builds"),
     ("SystemFacts", "the validated description of a System, which the boundary product reads"),
     ("Plan", "the move protocol of the moves"),
+    ("Lanes", "the execution context of a move (lane primitives)"),
     ("Solo", "the context of a move on one system (move protocol)"),
     ("Until", "the stopping rule of `measure!`, an argument of the run"),
     ("AnnealingResult", "the result of `anneal!`"),

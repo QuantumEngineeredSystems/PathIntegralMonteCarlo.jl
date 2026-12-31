@@ -69,7 +69,7 @@ end
     moves = (Displace(0.3), Reshape(3))
     thermalise!(s, moves; steps = 20)
     for move in moves, _ in 1:3
-        plan = propose!(move, s, Solo())
+        plan = propose!(move, s, Solo(s))
         is_possible(plan) || continue
         target = log_ratios(move, s, plan).target
         lw0 = log_weight(s)

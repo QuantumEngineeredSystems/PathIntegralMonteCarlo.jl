@@ -164,6 +164,8 @@ missing_extension(::KernelEx) =
 
 # A backend moves the batch to its device and back; the host loop keeps it where it is.
 to_device(::SingleDeviceKernelEx{HostLoop}, b::Chains) = b
+in_workgroup(::F, ::KernelEx{HostLoop}; lanes::Integer = 2) where {F} =
+    throw(ArgumentError("HostLoop has no workgroups; in_workgroup needs a KernelAbstractions backend"))
 to_host(::SingleDeviceKernelEx{HostLoop}, b::Chains) = b
 to_device(::SingleDeviceKernelEx{HostLoop}, U::AbstractInteraction) = U
 to_device(ex::MultiDeviceKernelEx, ::Any) =
