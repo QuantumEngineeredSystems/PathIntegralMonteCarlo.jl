@@ -35,7 +35,7 @@ A worldline q stored in the cell has its centre bead there, and its bound is at 
 
 A pair (p, q) has a nonzero action before the shift only if q is within reach of the old worldline, and after it only if q is within reach of the shifted one. The shift is rigid, so the shifted worldline has the bound r_p up to the rounding ε of the shift (`shift_rounding`). `apart_displaced` tests both, and a pair apart in both has exact zeros in both configurations: the same candidates serve the old and the new weight, and the reverse move has the same set.
 
-`mark_displaced!` lists the candidates for `Displace` and for the stages of `DelayedAcceptance` around it, on the host and in a workgroup kernel. Below a shift of 0.4 (r_p + range) it lists one ball of radius r_p + δ + ε, and beyond it the union of the two balls, whose cost does not depend on δ. The second pass leaves out what the first one listed, by the same test, so the list needs no further memory.
+`mark_displaced!` lists the candidates for `Displace`, for the trials of `MultiTryDisplace` on the host and for the stages of `DelayedAcceptance` around it, on the host and in a workgroup kernel. Below a shift of 0.4 (r_p + range) it lists one ball of radius r_p + δ + ε, and beyond it the union of the two balls, whose cost does not depend on δ. The second pass leaves out what the first one listed, by the same test, so the list needs no further memory.
 
 ## Measured
 
@@ -66,4 +66,4 @@ The large gains are those of long shifts, whose query no longer covers the box. 
 ## Consequences
 
 - A query returns the same set on the cells and on the scan, and a chain is the same on both, and the same as without pruning.
-- `MultiTryDisplace` lists one ball that holds all its trials, so its cost still grows with the step.
+- `MultiTryDisplace` queries each trial and each reference on its own, as `Displace` does, with twice the rounding for a reference, which is shifted twice. A workgroup kernel lists one ball that holds all its trials, since its lanes share one list, so there the cost still grows with the step.

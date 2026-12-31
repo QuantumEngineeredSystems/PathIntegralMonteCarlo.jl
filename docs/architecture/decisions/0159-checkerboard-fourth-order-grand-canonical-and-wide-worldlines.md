@@ -6,7 +6,7 @@ Status: accepted
 
 `CheckerboardEx` (ADR 0109, ADR 0110) accelerated large-`N` bosonic simulations by parallelising bead, whole-worldline, and 2-particle permutation updates across `2^d` spatial colours on `HostLoop` and `KernelAbstractions` backends. Three limitations left four debt rows in the composition matrix (`test/helpers/matrix.jl`, issue #322 steps 9 to 11) and one user-visible sampling defect (issue #408):
 
-1. **Wide-worldline `Displace` drop (#408):** When `L / (r_cut + 2 * max_radius) < 4` (for example 3D bulk He-4 Aziz with `L = 20`, `r_cut = 4.5`), `cb_wl_ncells` returned `0` and the worldline pass silently performed zero attempts (`attempts(Displace) == 0`). The same happened if every particle lay in a multi-particle exchange cycle.
+1. **Wide-worldline `Displace` drop (#408):** When `L / (r_cut + 2 * max_radius) < 4` (for example 3D bulk He-4 Aziz with `L = 20`, `r_cut = 4.5`), the worldline grid had no cells and the worldline pass silently performed zero attempts (`attempts(Displace) == 0`). The same happened if every particle lay in a multi-particle exchange cycle.
 2. **Fourth-order actions (`TakahashiImada` and `Chin`, #322):** `check_checkerboard` refused any action other than `Primitive`, because coupled pair forces in `|F_j|^2` extend spatial coupling beyond `r_cut`, `bead_potential` wrote to the shared `s.work.gradient` buffer (which would data-race across concurrent cells), and `Chin` introduces alternating slice weights `(c_j, d_j)`.
 3. **`GrandCanonical` ensemble and worm moves (#322):** `check_checkerboard` refused `GrandCanonical` and any move outside `(Displace, Reshape, Permute)`, and `CheckerboardState` sized per-particle buffers to `nparticles(s)` rather than `capacity(s)` without gating open-worm beads or sector-specific observables.
 
@@ -20,7 +20,7 @@ Under `TakahashiImada` and `Chin`, `cb_effective_cutoff(s)` returns `2 * r_cut` 
 
 **3. Invariant mode-switched `Displace` fallback for wide worldlines (#408).**
 Before the worldline pass, each chain computes `wl_mode[c] = cb_chain_wl_mode(s, cb, max_rad, has_one_cycle)`:
-- `1`: cell-parallel 1-cycle rigid shifts (when `N > 0`, `!coupled_forces(s)`, `!worm_open(s)`, `has_one_cycle`, and `cb_wl_ncells >= 4`), preserving bit-identical trajectories and warm runtime on all existing canonical `Primitive` benchmarks and golden records.
+- `1`: cell-parallel 1-cycle rigid shifts (when `N > 0`, `!coupled_forces(s)`, `!worm_open(s)`, `has_one_cycle`, and the worldline grid holds at least four cells per axis), preserving bit-identical trajectories and warm runtime on all existing canonical `Primitive` benchmarks and golden records.
 - `0`: per-chain whole-cycle `Displace` pass running `worldline_sweeps * N` calls to the canonical `attempt!(d_move, s, Solo(s))` (parallel across chains `1:R`), counting into `Displace` and tuning the step against `cb_wl_step_bounds(0, L, nc) = (5e-4 * L, 0.5 * L)`.
 - `-1`: empty chain (`N == 0`).
 

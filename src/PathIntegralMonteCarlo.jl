@@ -90,6 +90,7 @@ public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains, ker
 
 include("random.jl")
 include("geometry.jl")
+include("grid.jl")
 include("accumulator.jl")
 include("potentials.jl")
 include("interactions.jl")

@@ -1776,7 +1776,7 @@ end
                         if lane == 1
                             # bounds: p ∈ 1:N on s.radius, iscratch has 1 entry
                             @inbounds begin
-                                kp = PathIntegralMonteCarlo.cell_halfwidths(cl, rmax_pad + s.radius[p] + max_rad, dim)
+                                kp = PathIntegralMonteCarlo.cell_halfwidths(cl.grid, rmax_pad + s.radius[p] + max_rad, dim)
                                 iscratch[1] = PathIntegralMonteCarlo.collect_pairs_within_cells!(s, p, o.rmax, kp)
                             end
                         end

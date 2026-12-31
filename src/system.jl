@@ -7,9 +7,6 @@ const FloatRef = typeof(Ref(0.0))
 # Above this threshold `System` defaults to `cache_pairs = false` so memory stays O(N M).
 const PAIR_CACHE_MAX_BYTES = 2_097_152
 
-# Upper bound on the number of cells of a `CellList` (512 KiB of Ints).
-const MAX_CELLS = 65_536
-
 """
     CellPath
 
@@ -50,9 +47,7 @@ parameters so that a chain of a batch holds views into the batch's storage; a vi
 and a batch is built with the slots of its fullest replica.
 """
 struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
-    ncells::NTuple{3, Int}       # cells per axis: (0, 0, 0) when inactive; 1 beyond dim
-    inv_cell::NTuple{3, Float64} # ncells[d] / span[d] (0.0 when inactive or beyond dim)
-    half::NTuple{3, Float64}     # half-span of the grid on each axis (L_d / 2 periodic, R_grid open)
+    grid::GridAxes         # ncells (0, 0, 0) when inactive
     occupancy::Z           # prod(ncells): worldlines stored in each cell
     label::Z               # prod(ncells) * slots: the worldline in each slot
     centre::F              # dim * prod(ncells) * slots: centre bead of the worldline in each slot
@@ -97,13 +92,9 @@ end
 # The slots after a rebuild that found `need` worldlines in one cell: half again.
 grown_slots(need::Int) = need + need ÷ 2 + 1
 
-# Half-width of the clamped open-axis cell grid in units of the single-particle cloud size.
-# Particles beyond ±OPEN_GRID_SIGMAS * σ_cloud clamp safely into edge bins 0 and ncells[d] - 1.
-const OPEN_GRID_SIGMAS = 6.0
-
 function empty_cells()
     return CellList(
-        (0, 0, 0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
+        GridAxes(),
         Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[],
         Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto,
     )
@@ -116,59 +107,21 @@ function CellList(
     dim = cell.dim
     (!is_pruned || !(1 <= dim <= 3) || n < 1) && return empty_cells()
     (!is_all_periodic(cell) && !(0 < σ_cloud < Inf)) && return empty_cells()
-    cell_width = max(rcut, sqrt(2 * λ * β))
-    budget = min(MAX_CELLS, 4 * n)
-    open_span = 2.0 * OPEN_GRID_SIGMAS * σ_cloud
-    s1 = isfinite(cell.length[1]) ? cell.length[1] : open_span
-    s2 = dim >= 2 ? (isfinite(cell.length[2]) ? cell.length[2] : open_span) : 0.0
-    s3 = dim == 3 ? (isfinite(cell.length[3]) ? cell.length[3] : open_span) : 0.0
-    if is_cubic(cell)
-        L = cell.length[1]
-        max_by_count = floor(Int, budget^(1 / dim))
-        nc = min(floor(Int, L / cell_width), max_by_count)
-        nc < 4 && return empty_cells()
-        ncells = (nc, dim >= 2 ? nc : 1, dim == 3 ? nc : 1)
-    else
-        r1 = max(1, floor(Int, s1 / cell_width))
-        r2 = dim >= 2 ? max(1, floor(Int, s2 / cell_width)) : 1
-        r3 = dim == 3 ? max(1, floor(Int, s3 / cell_width)) : 1
-        if Float64(r1) * Float64(r2) * Float64(r3) > budget
-            scale = (budget / (Float64(r1) * Float64(r2) * Float64(r3)))^(1 / dim)
-            r1 = max(1, floor(Int, r1 * scale))
-            r2 = dim >= 2 ? max(1, floor(Int, r2 * scale)) : 1
-            r3 = dim == 3 ? max(1, floor(Int, r3 * scale)) : 1
-            while Float64(r1) * Float64(r2) * Float64(r3) > budget
-                if r1 >= r2 && r1 >= r3 && r1 > 1
-                    r1 -= 1
-                elseif r2 >= r3 && r2 > 1
-                    r2 -= 1
-                elseif r3 > 1
-                    r3 -= 1
-                else
-                    break
-                end
-            end
-        end
-        max(r1, r2, r3) < 4 && return empty_cells()
-        ncells = (r1, r2, r3)
-    end
-    cells = ncells[1] * ncells[2] * ncells[3]
-    inv_cell = (
-        ncells[1] / s1,
-        dim >= 2 ? ncells[2] / s2 : 0.0,
-        dim == 3 ? ncells[3] / s3 : 0.0,
-    )
-    half = (0.5 * s1, 0.5 * s2, 0.5 * s3)
+    half = grid_half(cell, OPEN_GRID_SIGMAS * σ_cloud)
+    ncells = grid_counts(half, dim, max(rcut, sqrt(2 * λ * β)), min(MAX_CELLS, 4 * n))
+    max(ncells...) < 4 && return empty_cells()
+    grid = GridAxes(ncells, half, grid_periodic(cell))
+    cells = total_cells(grid)
     nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
-        ncells, inv_cell, half,
+        grid,
         zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
         zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
     )
 end
 
 # Whether `a` and `b` divide space into the same cells with the same slots, so that the arrays of one serve the other.
-same_grid(a::CellList, b::CellList) = a.ncells == b.ncells && a.half == b.half && length(a.label) == length(b.label)
+same_grid(a::CellList, b::CellList) = a.grid == b.grid && length(a.label) == length(b.label)
 
 """Slots per cell of `cl`."""
 @inline function cell_slots(cl::CellList)
@@ -1876,7 +1829,7 @@ end
 pair_cached(s::System) = !isempty(s.pairs)
 
 """Whether the cell list over worldline centre beads is active."""
-cells_active(s::System) = s.cells.ncells[1] > 0
+cells_active(s::System) = s.cells.grid.ncells[1] > 0
 
 """
 Whether the queries may read the cell list: it is active and holds every worldline, which
@@ -2487,31 +2440,10 @@ centre bead lies at `moved_centre`, for a shift whose rounding is at most `ε` (
     return beyond_range(s, torus_distance(s, moved_centre, view(s.r, :, centre_slice(s), q)) - bounds - ε)
 end
 
-@inline function cell_coord(x::Float64, halfL::Float64, inv_cell::Float64, ncells::Int)
-    return clamped_floor((x + halfL) * inv_cell, 0, ncells - 1)
-end
-
-@inline function wrap_cell(c::Int, ncells::Int)
-    c < 0 && return c + ncells
-    c >= ncells && return c - ncells
-    return c
-end
-
 Base.@propagate_inbounds @inline function cell_index(s::System, x::AbstractVector{Float64})
-    cl = s.cells
-    nx, ny, nz = cl.ncells
-    invx, invy, invz = cl.inv_cell
-    hx, hy, hz = cl.half
     @boundscheck checkbounds(x, 1:s.dim)
     # bounds: x has s.dim entries by the check above (or System shape invariant), and s.dim ∈ 1:3 whenever cells_active(s)
-    @inbounds begin
-        cx = cell_coord(x[1], hx, invx, nx)
-        s.dim == 1 && return cx + 1
-        cy = cell_coord(x[2], hy, invy, ny)
-        s.dim == 2 && return cx + nx * cy + 1
-        cz = cell_coord(x[3], hz, invz, nz)
-        return cx + nx * (cy + ny * cz) + 1
-    end
+    return @inbounds linear_cell(s.cells.grid, cell_coords(s.cells.grid, x, s.dim))
 end
 
 # Append worldline p, with the centre bead and bound it has now, to cell idx, or count it as

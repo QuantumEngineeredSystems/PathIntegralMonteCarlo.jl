@@ -289,13 +289,9 @@ function finite_coordinate(c::Real)
     return Float64(c)
 end
 
-# Per-axis cell half-widths `(k1, k2, k3)` covering distance `D` on grid `cl` (0 beyond `dim`).
-@inline function cell_halfwidths(cl::CellList, D::Float64, dim::Int)
-    k1 = clamped_floor(D * cl.inv_cell[1] * (1 + 1.0e-9), 0, cl.ncells[1]) + 1
-    k2 = dim >= 2 ? clamped_floor(D * cl.inv_cell[2] * (1 + 1.0e-9), 0, cl.ncells[2]) + 1 : 0
-    k3 = dim == 3 ? clamped_floor(D * cl.inv_cell[3] * (1 + 1.0e-9), 0, cl.ncells[3]) + 1 : 0
-    return (k1, k2, k3)
-end
+# Per-axis cell half-widths `(k1, k2, k3)` covering distance `D` on `grid` (0 beyond `dim`).
+@inline cell_halfwidths(grid::GridAxes, D::Float64, dim::Int) =
+    ntuple(d -> d <= dim ? clamped_floor(D * grid.inv_cell[d] * (1 + 1.0e-9), 0, grid.ncells[d]) + 1 : 0, Val(3))
 
 @inline function window_cell_count(ks::NTuple{3, Int}, nc::NTuple{3, Int}, dim::Int)
     c = min(2 * ks[1] + 1, nc[1])
@@ -303,13 +299,6 @@ end
     dim == 3 && (c *= min(2 * ks[3] + 1, nc[3]))
     return c
 end
-
-# The cell width along each axis, 0 beyond `dim`.
-@inline cell_widths(cl::CellList) =
-    (2 * cl.half[1] / cl.ncells[1], 2 * cl.half[2] / cl.ncells[2], 2 * cl.half[3] / cl.ncells[3])
-
-# The rounding margin of a distance to a cell: 10⁻⁹ of the widest cell side.
-@inline cell_pad(cl::CellList) = 1.0e-9 * max(cell_widths(cl)...)
 
 # The decision of one query of the solvers, counted: `point` is a bead of the system or an image of
 # one in the box, `reach` is Float64 (the public `cell_window` checks and wraps).
@@ -323,19 +312,19 @@ end
 @inline function window_choice(s::System, point::AbstractVector{Float64}, reach::Float64, kind::QueryKind.T)
     cl = s.cells
     cells_ready(s) && reach >= 0 && cl.path != CellPath.Scan || return (0, 0, 0)
-    nc, N, dim = cl.ncells, nparticles(s), s.dim
+    nc, N, dim = cl.grid.ncells, nparticles(s), s.dim
     # the smallest window covers min(3, nc[d]) cells per axis: with no more worldlines than
     # CELL_COST times that count, the scan is at least as cheap
     min_cells = window_cell_count((1, 1, 1), nc, dim)
     cl.path != CellPath.Cells && N <= CELL_COST * min_cells && return (0, 0, 0)
     D = reach + cl.max_radius[]
-    ks = cell_halfwidths(cl, D, dim)
+    ks = cell_halfwidths(cl.grid, D, dim)
     cl.path == CellPath.Cells && return ks
     # a slab walk stops at the first slab beyond its shrinking horizon, which a count at the start cannot know
     kind == QueryKind.Slab && return ks
     slot_cost = kind == QueryKind.Partner ? PARTNER_SLOT_COST : SLOT_COST
     mean_occ = N / length(cl.occupancy)
-    ks0 = cell_halfwidths(cl, reach, dim)
+    ks0 = cell_halfwidths(cl.grid, reach, dim)
     cost_cells = CELL_COST * window_cell_count(ks, nc, dim)
     # the mean occupancy first: it rules out the scans that no density contrast can save, and accepts
     # the windows that stay cheaper than the scan at four times the mean, without touching the grid
@@ -414,136 +403,30 @@ Base.@propagate_inbounds @inline function sort_labels!(a::AbstractVector{Int}, n
     return nothing
 end
 
-# The arrays a cell visit reads and the near list it appends to, taken from the system once per
-# query: read through `s` in every visit, the compiler reloads them after each store to `near`.
-@inline cell_arrays(s::System) = (s.work.near, s.cells.occupancy, s.cells.label, s.cells.centre, s.cells.radius, s.cells.cell_radius)
-
-@inline function visit_cell!(
-        (near, occ, lab, cen, rad, cmax), idx::Int, dmin2::Float64, centre::AbstractVector{Float64}, R::Float64, threshold::Float64,
-        pad::Float64, slots::Int, cell::Box, n::Int, ::Val{D},
-    ) where {D}
-    # bounds: idx ∈ 1:prod(ncells) (from wrap_cell), the slots (idx - 1) * slots + 1:occ[idx] are in
-    # the slot arrays, centre has D entries, and each present particle is in at most one slot so
-    # n ≤ N and the append at n + 1 ≤ N + 1 = length(near)
-    fx, fy, fz = cell.fold
-    invx, invy, invz = cell.inverse
+# Append to `near`, after its first `n` entries, the labels of the slots `g` of cell `idx` that `keep(g, label)`
+# accepts, and return the new count. A cell whose nearest point, `dmin2` away squared, is beyond `reach` plus the
+# largest bound of the cell is not read.
+@inline function list_cell!(keep::K, (near, occ, lab, cmax), idx::Int, dmin2::Float64, reach::Float64, slots::Int, n::Int) where {K}
+    # bounds: idx ∈ 1:prod(ncells) (from wrap_cell), the slots (idx - 1) * slots + 1:occ[idx] are in the slot
+    # arrays, and each present particle is listed at most once so n ≤ N and the append at n + 1 ≤ N + 1 = length(near)
     @inbounds begin
-        # no worldline of the cell can pass: its centre is at least `dmin` from `centre`, and its
-        # bound at most the largest one of the cell (`pad` covers the rounding of cell borders)
-        reach = R + threshold + cmax[idx] + pad
-        dmin2 > reach * reach && return n
-        base = (idx - 1) * slots
-        if D == 3
-            cx, cy, cz = centre[1], centre[2], centre[3]
-            for g in (base + 1):(base + occ[idx])
-                dx = min_image_axis(cx - cen[3g - 2], fx, invx)
-                dy = min_image_axis(cy - cen[3g - 1], fy, invy)
-                dz = min_image_axis(cz - cen[3g], fz, invz)
-                gap = sqrt((dx * dx + dy * dy) + dz * dz) - R - rad[g]
-                near[n + 1] = lab[g]
-                n += !(gap > threshold)
-            end
-        elseif D == 2
-            cx, cy = centre[1], centre[2]
-            for g in (base + 1):(base + occ[idx])
-                dx = min_image_axis(cx - cen[2g - 1], fx, invx)
-                dy = min_image_axis(cy - cen[2g], fy, invy)
-                gap = sqrt(dx * dx + dy * dy) - R - rad[g]
-                near[n + 1] = lab[g]
-                n += !(gap > threshold)
-            end
-        else
-            cx = centre[1]
-            for g in (base + 1):(base + occ[idx])
-                dx = min_image_axis(cx - cen[g], fx, invx)
-                gap = abs(dx) - R - rad[g]
-                near[n + 1] = lab[g]
-                n += !(gap > threshold)
-            end
-        end
-    end
-    return n
-end
-
-# The squared minimum-image distance between `x` and the centre bead of slot `g`.
-@inline function slot_squared_distance(cen, g::Int, x::AbstractVector{Float64}, cell::Box, ::Val{D}) where {D}
-    fx, fy, fz = cell.fold
-    invx, invy, invz = cell.inverse
-    @inbounds begin # bounds: g is a slot of the list, D entries of `cen` each, and x has D entries
-        dx = min_image_axis(x[1] - cen[D * (g - 1) + 1], fx, invx)
-        D == 1 && return dx * dx
-        dy = min_image_axis(x[2] - cen[D * (g - 1) + 2], fy, invy)
-        D == 2 && return dx * dx + dy * dy
-        dz = min_image_axis(x[3] - cen[D * (g - 1) + 3], fz, invz)
-        return (dx * dx + dy * dy) + dz * dz
-    end
-end
-
-# `visit_cell!` for the ball `(c2, R2)`, leaving out the worldlines that the ball `(c1, R1)` listed.
-@inline function visit_cell_excluding!(
-        (near, occ, lab, cen, rad, cmax), idx::Int, dmin2::Float64,
-        c1::AbstractVector{Float64}, R1::Float64, c2::AbstractVector{Float64}, R2::Float64,
-        threshold::Float64, pad::Float64, slots::Int, cell::Box, n::Int, ::Val{D},
-    ) where {D}
-    # bounds: as in visit_cell!, and the two balls list no worldline twice, so n ≤ N
-    @inbounds begin
-        reach = R2 + threshold + cmax[idx] + pad
-        dmin2 > reach * reach && return n
+        cell_reach = reach + cmax[idx]
+        dmin2 > cell_reach * cell_reach && return n
         base = (idx - 1) * slots
         for g in (base + 1):(base + occ[idx])
-            r = rad[g]
-            sqrt(slot_squared_distance(cen, g, c2, cell, Val(D))) - R2 - r > threshold && continue
-            near[n + 1] = lab[g]
-            n += sqrt(slot_squared_distance(cen, g, c1, cell, Val(D))) - R1 - r > threshold
+            q = lab[g]
+            near[n + 1] = q
+            n += @inline keep(g, q)
         end
     end
     return n
 end
 
-# The cell coordinates cx0 - k to cx0 + k on an axis of nc cells, as two runs of consecutive
-# coordinates (a, b) and (c, d), the second empty when the first does not wrap. On a periodic axis
-# a window that covers the ring (2k + 1 >= nc) is all of it, each cell once; on an open axis the
-# range is clamped to 0:(nc - 1) without wrapping across the ends.
-@inline function x_runs(cx0::Int, k::Int, nc::Int, per::Bool)
-    if !per
-        return (max(0, cx0 - k), min(nc - 1, cx0 + k), 1, 0)
-    end
-    2k + 1 >= nc && return (0, nc - 1, 1, 0)
-    lo, hi = cx0 - k, cx0 + k
-    lo < 0 && return (0, hi, lo + nc, nc - 1)
-    hi >= nc && return (lo, nc - 1, 0, hi - nc)
-    return (lo, hi, 1, 0)
-end
-
-# The same on the other axes: raw coordinates lo:hi (wrapped by `wrap_cell` on periodic axes,
-# already clamped to 0:(nc - 1) on open axes).
-@inline function axis_span(c0::Int, k::Int, nc::Int, per::Bool)
-    if !per
-        return (max(0, c0 - k), min(nc - 1, c0 + k))
-    end
-    return 2k + 1 >= nc ? (0, nc - 1) : (c0 - k, c0 + k)
-end
-
-# Distances `(below, above)` from coordinate `x` of cell `c0`, on a grid of half-span `half` and cells of
-# width `w`, to the two borders of that cell. The clamp absorbs the rounding of `x` at a border; on an open
-# axis an edge cell reaches to infinity, and the clamp makes a point beyond the grid count as one at its
-# end, which is closer to every other cell than the point is.
-@inline function cell_offset(x::Float64, half::Float64, c0::Int, w::Float64)
-    below = clamp((x + half) - c0 * w, 0.0, w)
-    return below, w - below
-end
-
-# The smallest distance along one axis between a point of cell `c0`, `below` and `above` from its two
-# borders, and any point of cell `c`, for `nc` cells of width `w`: the shorter way round a periodic axis
-# (`per`), and the direct one on an open axis, where the border of an edge cell that faces the point is
-# the closest part of it.
-@inline function point_axis_gap(c::Int, c0::Int, nc::Int, w::Float64, below::Float64, above::Float64, per::Bool)
-    c == c0 && return 0.0
-    if per
-        up = c > c0 ? c - c0 : c - c0 + nc
-        return min((up - 1) * w + above, (nc - up - 1) * w + below)
-    end
-    return c > c0 ? (c - c0 - 1) * w + above : (c0 - c - 1) * w + below
+# The distance between `x` and the centre bead of slot `g`.
+@inline function slot_distance(cen, g::Int, x::RegVec3, cell::Box, ::Val{D}) where {D}
+    # bounds: g is a slot of the list, with D entries of `cen`
+    centre = @inbounds RegVec3(cen[D * (g - 1) + 1], D >= 2 ? cen[D * (g - 1) + 2] : 0.0, D == 3 ? cen[D * g] : 0.0, D)
+    return sqrt(@inbounds squared_distance(x, centre, cell, Val(D)))
 end
 
 # Fold `f(acc, idx, dmin2, Val(dim))` over the cells within `ks[d]` cells of the cell of `centre` in
@@ -553,72 +436,40 @@ end
 Base.@propagate_inbounds @inline function fold_neighbor_cells(
         f::F, s::System, centre::AbstractVector{Float64}, ks::NTuple{3, Int}, init, max_d2::Float64 = Inf,
     ) where {F}
-    cl = s.cells
-    nx, ny, nz = cl.ncells
-    invx, invy, invz = cl.inv_cell
-    hx, hy, hz = cl.half
-    wx_w, wy_w, wz_w = cell_widths(cl)
-    px, py, pz = isfinite.(s.cell.length)
-    acc = init
     @boundscheck checkbounds(centre, 1:s.dim)
-    # bounds: centre has s.dim entries by checkbounds above, s.dim ∈ 1:3 when cells_active(s),
-    # and the cell coordinates stay in 0:(nc[d] - 1): the runs of x_runs and the spans of axis_span
-    # are inside 0:(nc[d] - 1) or wrapped into it once (|offset| < nc[d])
+    x = @inbounds RegVec3(centre, s.dim) # bounds: checked above (or caller invariant)
+    s.dim == 1 && return fold_window(f, s.cells.grid, x, ks, init, max_d2, Val(1))
+    s.dim == 2 && return fold_window(f, s.cells.grid, x, ks, init, max_d2, Val(2))
+    return fold_window(f, s.cells.grid, x, ks, init, max_d2, Val(3))
+end
+
+@inline function fold_window(
+        f::F, grid::GridAxes, x::RegVec3, ks::NTuple{3, Int}, acc, max_d2::Float64, ::Val{D},
+    ) where {F, D}
+    nx, ny, nz = grid.ncells
+    # bounds: the axes are 1:D ≤ 3, and the coordinates stay in 0:(nc[d] - 1): the runs are inside it and the spans
+    # are wrapped into it once (|offset| < nc[d])
     @inbounds begin
-        cx0 = cell_coord(centre[1], hx, invx, nx)
-        ox = cell_offset(centre[1], hx, cx0, wx_w)
-        a, b, c, d = x_runs(cx0, ks[1], nx, px)
-        if s.dim == 1
-            for wx in a:b
-                gx = point_axis_gap(wx, cx0, nx, wx_w, ox..., px)
-                acc = f(acc, wx + 1, gx * gx, Val(1))
-            end
-            for wx in c:d
-                gx = point_axis_gap(wx, cx0, nx, wx_w, ox..., px)
-                acc = f(acc, wx + 1, gx * gx, Val(1))
-            end
-            return acc
-        end
-        cy0 = cell_coord(centre[2], hy, invy, ny)
-        oy = cell_offset(centre[2], hy, cy0, wy_w)
-        ylo, yhi = axis_span(cy0, ks[2], ny, py)
-        if s.dim == 2
-            for uy in ylo:yhi
-                wy = wrap_cell(uy, ny)
-                gy = point_axis_gap(wy, cy0, ny, wy_w, oy..., py)
-                gy * gy > max_d2 && continue
-                base = nx * wy + 1
-                for wx in a:b
-                    gx = point_axis_gap(wx, cx0, nx, wx_w, ox..., px)
-                    acc = f(acc, wx + base, gx * gx + gy * gy, Val(2))
-                end
-                for wx in c:d
-                    gx = point_axis_gap(wx, cx0, nx, wx_w, ox..., px)
-                    acc = f(acc, wx + base, gx * gx + gy * gy, Val(2))
-                end
-            end
-            return acc
-        end
-        cz0 = cell_coord(centre[3], hz, invz, nz)
-        oz = cell_offset(centre[3], hz, cz0, wz_w)
-        zlo, zhi = axis_span(cz0, ks[3], nz, pz)
-        for uz in zlo:zhi
-            wz = wrap_cell(uz, nz)
-            gz = point_axis_gap(wz, cz0, nz, wz_w, oz..., pz)
+        cx0, cy0, cz0 = cell_coords(grid, x, D)
+        ox = cell_offset(grid, x.x1, cx0, 1)
+        oy = D >= 2 ? cell_offset(grid, x.x2, cy0, 2) : (0.0, 0.0)
+        oz = D == 3 ? cell_offset(grid, x.x3, cz0, 3) : (0.0, 0.0)
+        runs = axis_runs(grid, cx0, ks[1], 1)
+        ys = D >= 2 ? axis_span(grid, cy0, ks[2], 2) : (0:0)
+        zs = D == 3 ? axis_span(grid, cz0, ks[3], 3) : (0:0)
+        for uz in zs
+            wz = D == 3 ? wrap_cell(uz, nz) : 0
+            gz = D == 3 ? point_axis_gap(grid, wz, cz0, oz, 3) : 0.0
             gz * gz > max_d2 && continue
-            for uy in ylo:yhi
-                wy = wrap_cell(uy, ny)
-                gy = point_axis_gap(wy, cy0, ny, wy_w, oy..., py)
+            for uy in ys
+                wy = D >= 2 ? wrap_cell(uy, ny) : 0
+                gy = D >= 2 ? point_axis_gap(grid, wy, cy0, oy, 2) : 0.0
                 gyz = gy * gy + gz * gz
                 gyz > max_d2 && continue
-                base = nx * (wy + ny * wz) + 1
-                for wx in a:b
-                    gx = point_axis_gap(wx, cx0, nx, wx_w, ox..., px)
-                    acc = f(acc, wx + base, gx * gx + gyz, Val(3))
-                end
-                for wx in c:d
-                    gx = point_axis_gap(wx, cx0, nx, wx_w, ox..., px)
-                    acc = f(acc, wx + base, gx * gx + gyz, Val(3))
+                row = linear_cell(grid, (0, wy, wz))
+                for run in runs, wx in run
+                    gx = point_axis_gap(grid, wx, cx0, ox, 1)
+                    acc = @inline f(acc, row + wx, gx * gx + gyz, Val(D))
                 end
             end
         end
@@ -626,19 +477,33 @@ Base.@propagate_inbounds @inline function fold_neighbor_cells(
     return acc
 end
 
-function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, ks::NTuple{3, Int})
+# Append to the near list the worldlines within the ball `(x, R)`, those whose bound-padded range reaches it, that
+# `fresh(g, Val(dim))` accepts.
+@inline function list_ball!(fresh::K, s::System, centre::AbstractVector{Float64}, R::Float64, ks::NTuple{3, Int}, n0::Int) where {K}
     checkbounds(centre, 1:s.dim)
-    slots, threshold, arrays = cell_slots(s.cells), range_threshold(s), cell_arrays(s)
-    pad = cell_pad(s.cells)
-    max_reach = R + threshold + s.cells.max_radius[] + pad
-    # bounds: centre checked above; s.work.near has capacity(s) + 1 >= n + 1 entries by System shape invariant
-    n = @inbounds fold_neighbor_cells(s, centre, ks, 0, max_reach * max_reach) do acc, idx, dmin2, valD
-        visit_cell!(arrays, idx, dmin2, centre, R, threshold, pad, slots, s.cell, acc, valD)
+    x = @inbounds RegVec3(centre, s.dim) # bounds: checked above
+    # taken from the system once: read through `s` in every visit, the compiler reloads them after each store to `near`
+    cl, cell, threshold = s.cells, s.cell, range_threshold(s)
+    lists, cen, rad, slots = (s.work.near, cl.occupancy, cl.label, cl.cell_radius), cl.centre, cl.radius, cell_slots(cl)
+    reach = R + threshold + cell_pad(cl.grid)
+    max_reach = reach + cl.max_radius[]
+    # bounds: centre checked above, g is a slot of the list
+    return @inbounds fold_neighbor_cells(s, centre, ks, n0, max_reach * max_reach) do acc, idx, dmin2, valD
+        list_cell!(lists, idx, dmin2, reach, slots, acc) do g, _
+            !(slot_distance(cen, g, x, cell, valD) - R - @inbounds(rad[g]) > threshold) && @inline fresh(g, valD)
+        end
     end
+end
+
+# Store the count of the near list and order it.
+function finish_near!(s::System, n::Int)
     n > 1 && @inbounds sort_labels!(s.work.near, n) # bounds: n <= N < length(s.work.near)
     s.work.nnear[] = n
     return nothing
 end
+
+mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, ks::NTuple{3, Int}) =
+    finish_near!(s, list_ball!((g, valD) -> true, s, centre, R, ks, 0))
 
 # The union of the balls `(c1, R1)` and `(c2, R2)`: the second pass leaves out what the first one listed, by
 # the same test, so no label is listed twice and n ≤ N.
@@ -646,65 +511,13 @@ function mark_within_two_cells!(
         s::System, c1::AbstractVector{Float64}, R1::Float64, ks1::NTuple{3, Int},
         c2::AbstractVector{Float64}, R2::Float64, ks2::NTuple{3, Int},
     )
-    checkbounds(c1, 1:s.dim)
-    checkbounds(c2, 1:s.dim)
-    slots, threshold, arrays = cell_slots(s.cells), range_threshold(s), cell_arrays(s)
-    pad = cell_pad(s.cells)
-    reach1 = R1 + threshold + s.cells.max_radius[] + pad
-    reach2 = R2 + threshold + s.cells.max_radius[] + pad
-    # bounds: c1 and c2 checked above; s.work.near has capacity(s) + 1 >= n + 1 entries by System shape invariant
-    n1 = @inbounds fold_neighbor_cells(s, c1, ks1, 0, reach1 * reach1) do acc, idx, dmin2, valD
-        visit_cell!(arrays, idx, dmin2, c1, R1, threshold, pad, slots, s.cell, acc, valD)
+    n1 = list_ball!((g, valD) -> true, s, c1, R1, ks1, 0)
+    x1 = @inbounds RegVec3(c1, s.dim) # bounds: checked by list_ball!
+    cell, cen, rad, threshold = s.cell, s.cells.centre, s.cells.radius, range_threshold(s)
+    n = list_ball!(s, c2, R2, ks2, n1) do g, valD
+        slot_distance(cen, g, x1, cell, valD) - R1 - @inbounds(rad[g]) > threshold # bounds: g is a slot of the list
     end
-    n = @inbounds fold_neighbor_cells(s, c2, ks2, n1, reach2 * reach2) do acc, idx, dmin2, valD
-        visit_cell_excluding!(arrays, idx, dmin2, c1, R1, c2, R2, threshold, pad, slots, s.cell, acc, valD)
-    end
-    n > 1 && @inbounds sort_labels!(s.work.near, n) # bounds: n <= N < length(s.work.near)
-    s.work.nnear[] = n
-    return nothing
-end
-
-@inline function visit_pair_cell!(
-        (near, occ, lab, cen, rad, cmax), idx::Int, dmin2::Float64, p::Int, centre::AbstractVector{Float64}, R_pad::Float64,
-        pad::Float64, slots::Int, cell::Box, n::Int, ::Val{D},
-    ) where {D}
-    # bounds: as in visit_cell!
-    fx, fy, fz = cell.fold
-    invx, invy, invz = cell.inverse
-    @inbounds begin
-        reach = R_pad + cmax[idx] + pad
-        dmin2 > reach * reach && return n
-        base = (idx - 1) * slots
-        if D == 3
-            cx, cy, cz = centre[1], centre[2], centre[3]
-            for g in (base + 1):(base + occ[idx])
-                q = lab[g]
-                dx = min_image_axis(cx - cen[3g - 2], fx, invx)
-                dy = min_image_axis(cy - cen[3g - 1], fy, invy)
-                dz = min_image_axis(cz - cen[3g], fz, invz)
-                near[n + 1] = q
-                n += (q > p) & (sqrt((dx * dx + dy * dy) + dz * dz) <= R_pad + rad[g])
-            end
-        elseif D == 2
-            cx, cy = centre[1], centre[2]
-            for g in (base + 1):(base + occ[idx])
-                q = lab[g]
-                dx = min_image_axis(cx - cen[2g - 1], fx, invx)
-                dy = min_image_axis(cy - cen[2g], fy, invy)
-                near[n + 1] = q
-                n += (q > p) & (sqrt(dx * dx + dy * dy) <= R_pad + rad[g])
-            end
-        else
-            cx = centre[1]
-            for g in (base + 1):(base + occ[idx])
-                q = lab[g]
-                dx = min_image_axis(cx - cen[g], fx, invx)
-                near[n + 1] = q
-                n += (q > p) & (abs(dx) <= R_pad + rad[g])
-            end
-        end
-    end
-    return n
+    return finish_near!(s, n)
 end
 
 """
@@ -712,13 +525,17 @@ Collect into `s.work.near[1:n]` every particle `q > p` whose worldline can have 
 torus distance `rmax` of a bead of particle `p` on any slice, returning `n`.
 """
 function collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, ks::NTuple{3, Int})
-    slots, arrays = cell_slots(s.cells), cell_arrays(s)
-    pad = cell_pad(s.cells)
     centre = view(s.r, :, centre_slice(s), p)
+    x = @inbounds RegVec3(centre, s.dim) # bounds: centre has s.dim entries under the System shape invariant
+    cl, cell = s.cells, s.cell
+    lists, cen, rad, slots = (s.work.near, cl.occupancy, cl.label, cl.cell_radius), cl.centre, cl.radius, cell_slots(cl)
     R_pad = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p]) # bounds: p ∈ 1:N
-    max_reach = R_pad + s.cells.max_radius[] + pad
+    reach = R_pad + cell_pad(cl.grid)
+    max_reach = reach + cl.max_radius[]
     return fold_neighbor_cells(s, centre, ks, 0, max_reach * max_reach) do acc, idx, dmin2, valD
-        visit_pair_cell!(arrays, idx, dmin2, p, centre, R_pad, pad, slots, s.cell, acc, valD)
+        list_cell!(lists, idx, dmin2, reach, slots, acc) do g, q
+            (q > p) & (slot_distance(cen, g, x, cell, valD) <= R_pad + @inbounds(rad[g])) # bounds: g is a slot of the list
+        end
     end
 end
 
@@ -735,65 +552,6 @@ const DEFAULT_PARTNER_CUTOFF = 6.0
 const PARTNER_SLOT_COST = 6.0
 
 @inline partner_cutoff(s::System, t::Float64, cutoff::Float64) = cutoff * sqrt(2 * s.λ * t)
-
-# First stage of the partner query over one cell: append to `near` the particles whose bead on
-# slice `α` is within the slack radius `R_slack` of `origin` by a minimum-image distance; the second
-# stage decides them by `squared_distance`. The bead on α is within the bound of its worldline of
-# the centre bead, so the worldlines whose centre is farther than `R_dist` plus their bound are
-# left out without reading their beads, and a cell whose nearest point is farther than `R_dist`
-# plus the largest bound of the cell is not read at all (`pad` covers the rounding of cell borders).
-@inline function visit_partner_cell!(
-        (near, occ, lab, r, cen, rad, cmax), idx::Int, dmin2::Float64, origin::AbstractVector{Float64}, α::Int,
-        R_slack::Float64, R_dist::Float64, pad::Float64, slots::Int, cell::Box, n::Int, ::Val{D},
-    ) where {D}
-    # bounds: idx ∈ 1:prod(ncells) (from wrap_cell), the slots (idx - 1) * slots + 1:occ[idx] hold
-    # particles in 1:N ⊆ 1:capacity, α ∈ 1:M, origin has D entries, and each present particle is
-    # in at most one slot so n ≤ N and the append at n + 1 ≤ N + 1 = length(near)
-    fx, fy, fz = cell.fold
-    invx, invy, invz = cell.inverse
-    @inbounds begin
-        reach = (R_dist + cmax[idx]) * (1 + 1.0e-9) + pad
-        dmin2 > reach * reach && return n
-        base = (idx - 1) * slots
-        if D == 3
-            ox, oy, oz = origin[1], origin[2], origin[3]
-            for g in (base + 1):(base + occ[idx])
-                cx = min_image_axis(ox - cen[3g - 2], fx, invx)
-                cy = min_image_axis(oy - cen[3g - 1], fy, invy)
-                cz = min_image_axis(oz - cen[3g], fz, invz)
-                sqrt((cx * cx + cy * cy) + cz * cz) <= (R_dist + rad[g]) * (1 + 1.0e-9) + pad || continue
-                q = lab[g]
-                dx = min_image_axis(ox - r[1, α, q], fx, invx)
-                dy = min_image_axis(oy - r[2, α, q], fy, invy)
-                dz = min_image_axis(oz - r[3, α, q], fz, invz)
-                near[n + 1] = q
-                n += (dx * dx + dy * dy) + dz * dz <= R_slack
-            end
-        elseif D == 2
-            ox, oy = origin[1], origin[2]
-            for g in (base + 1):(base + occ[idx])
-                cx = min_image_axis(ox - cen[2g - 1], fx, invx)
-                cy = min_image_axis(oy - cen[2g], fy, invy)
-                sqrt(cx * cx + cy * cy) <= (R_dist + rad[g]) * (1 + 1.0e-9) + pad || continue
-                q = lab[g]
-                dx = min_image_axis(ox - r[1, α, q], fx, invx)
-                dy = min_image_axis(oy - r[2, α, q], fy, invy)
-                near[n + 1] = q
-                n += dx * dx + dy * dy <= R_slack
-            end
-        else
-            ox = origin[1]
-            for g in (base + 1):(base + occ[idx])
-                abs(min_image_axis(ox - cen[g], fx, invx)) <= (R_dist + rad[g]) * (1 + 1.0e-9) + pad || continue
-                q = lab[g]
-                dx = min_image_axis(ox - r[1, α, q], fx, invx)
-                near[n + 1] = q
-                n += dx * dx <= R_slack
-            end
-        end
-    end
-    return n
-end
 
 # Second stage: decide the candidates `s.work.near[1:ncand]` by `squared_distance` and append the
 # partners and their weights after the first `n0` entries of `s.work.cycle` and `s.work.logweights`.
@@ -847,12 +605,19 @@ function collect_partner_candidates!(
         # partners, so nothing reads it in between
         cl = s.cells
         slots = cell_slots(cl)
-        slack, pad = R_sq * (1 + 1.0e-9), cell_pad(cl)
-        R_dist = sqrt(slack)
-        max_reach = (R_dist + cl.max_radius[]) * (1 + 1.0e-9) + pad
-        arrays = (s.work.near, cl.occupancy, cl.label, s.r, cl.centre, cl.radius, cl.cell_radius)
+        slack = R_sq * (1 + 1.0e-9)
+        # the bead on slice_α is within the bound of its worldline of the centre bead, so a worldline whose centre is
+        # farther than `reach` plus its bound is left out without reading that bead, which is a cache line of its own
+        reach = (sqrt(slack) + cl.max_radius[] * 1.0e-9) * (1 + 1.0e-9) + cell_pad(cl.grid)
+        max_reach = reach + cl.max_radius[]
+        x, cell, r = RegVec3(origin, s.dim), s.cell, s.r
+        lists, cen, rad = (s.work.near, cl.occupancy, cl.label, cl.cell_radius), cl.centre, cl.radius
         ncand = fold_neighbor_cells(s, origin, ks, 0, max_reach * max_reach) do acc, idx, dmin2, valD
-            visit_partner_cell!(arrays, idx, dmin2, origin, slice_α, slack, R_dist, pad, slots, s.cell, acc, valD)
+            list_cell!(lists, idx, dmin2, reach, slots, acc) do g, q
+                # bounds: g is a slot of the list, which holds particles in 1:N, and slice_α is checked above
+                slot_distance(cen, g, x, cell, valD) <= reach + @inbounds(rad[g]) &&
+                    @inbounds(squared_distance(x, load_bead(r, slice_α, q, valD), cell, valD)) <= slack
+            end
         end
         # the candidates in ascending label order, as the scan lists them: the partners, and the chain
         # that draws one, do not depend on which path the cost decision took

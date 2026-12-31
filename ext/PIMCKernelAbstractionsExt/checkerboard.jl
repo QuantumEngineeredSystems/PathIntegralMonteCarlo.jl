@@ -29,14 +29,10 @@ end
     s = PathIntegralMonteCarlo.chain(b, c)
     p <= PathIntegralMonteCarlo.nparticles(s) || return
     PathIntegralMonteCarlo.cb_worm_open(s, b) && !PathIntegralMonteCarlo.bead_present(s, p, j) && return
-    axes = cb.axes
-    nc = axes.ncells
     # bounds: p ∈ 1:N ≤ cap, j ∈ 1:M, c ∈ 1:R on CheckerboardState and System.r
     @inbounds begin
-        cx = PathIntegralMonteCarlo.cb_cell_coord(s.r[1, j, p], cb.shifts[1, c], axes, 1)
-        cy = D >= 2 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[2, j, p], cb.shifts[2, c], axes, 2) : 0
-        cz = D == 3 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[3, j, p], cb.shifts[3, c], axes, 3) : 0
-        cb.cell_of[p, j, c] = PathIntegralMonteCarlo.cb_linear_cell(cx, cy, cz, nc, Val(D)) % Int32
+        x, ξ = PathIntegralMonteCarlo.load_bead(s.r, j, p, Val(D)), PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
+        cb.cell_of[p, j, c] = PathIntegralMonteCarlo.linear_cell(cb.axes, PathIntegralMonteCarlo.cell_coords(cb.axes, x, ξ, D)) % Int32
     end
 end
 
@@ -65,7 +61,7 @@ end
     j = tmp % M + 1
     c = tmp ÷ M + 1
     grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(cb)
-    cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, grid.ncells, Val(D))
+    cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, grid.axes)
     PathIntegralMonteCarlo.cb_build_slice_forces_cell!(
         PathIntegralMonteCarlo.chain(b, c), cb.head, cb.next, cb.grad_buf, j, c, cell, grid,
     )
@@ -84,7 +80,7 @@ end
     s = PathIntegralMonteCarlo.chain(b, c)
     j = PathIntegralMonteCarlo.cb_slice_in_group(s.M, g, k_slice)
     grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(cb)
-    cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, grid.ncells, Val(D))
+    cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, grid.axes)
     # bounds: shifts has size (3, R), c ∈ 1:R
     ξ = @inbounds PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
     att, acc = PathIntegralMonteCarlo.cb_update_bead_cell!(
@@ -141,15 +137,12 @@ end
     end
     s = PathIntegralMonteCarlo.chain(b, c)
     p <= PathIntegralMonteCarlo.nparticles(s) || return
-    nc_wl = wl_axes.ncells
-    if nc_wl[1] >= 4
+    if wl_axes.ncells[1] >= 4
         jc = PathIntegralMonteCarlo.centre_slice(s)
         # bounds: p ∈ 1:N ≤ cap, c ∈ 1:R, jc ∈ 1:M
         @inbounds begin
-            cx = PathIntegralMonteCarlo.cb_cell_coord(s.r[1, jc, p], cb.shifts[1, c], wl_axes, 1)
-            cy = D >= 2 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[2, jc, p], cb.shifts[2, c], wl_axes, 2) : 0
-            cz = D == 3 ? PathIntegralMonteCarlo.cb_cell_coord(s.r[3, jc, p], cb.shifts[3, c], wl_axes, 3) : 0
-            cb.wl_cell_of[p, c] = PathIntegralMonteCarlo.cb_linear_cell(cx, cy, cz, nc_wl, Val(D)) % Int32
+            x, ξ = PathIntegralMonteCarlo.load_bead(s.r, jc, p, Val(D)), PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
+            cb.wl_cell_of[p, c] = PathIntegralMonteCarlo.linear_cell(wl_axes, PathIntegralMonteCarlo.cell_coords(wl_axes, x, ξ, D)) % Int32
         end
     end
 end
@@ -161,9 +154,8 @@ end
         cb.wl_mode[c] == 1 || return
         wl_axes = cb.wl_axes[c]
     end
-    nc_wl = wl_axes.ncells
-    if nc_wl[1] >= 4
-        ntotal = nc_wl[1] * nc_wl[2] * nc_wl[3]
+    if wl_axes.ncells[1] >= 4
+        ntotal = PathIntegralMonteCarlo.total_cells(wl_axes)
         N = PathIntegralMonteCarlo.nparticles(PathIntegralMonteCarlo.chain(b, c))
         # bounds: ntotal <= prod(cb.axes.ncells) == size(wl_head, 1), p ∈ 1:N ≤ cap, c ∈ 1:R
         @inbounds begin
@@ -194,12 +186,11 @@ end
         wl_axes = cb.wl_axes[c]
     end
     s = PathIntegralMonteCarlo.chain(b, c)
-    nc_wl = wl_axes.ncells
-    if nc_wl[1] >= 4
-        ncells_wl_col = (nc_wl[1] * nc_wl[2] * nc_wl[3]) ÷ cb.ncolors
+    if wl_axes.ncells[1] >= 4
+        ncells_wl_col = PathIntegralMonteCarlo.total_cells(wl_axes) ÷ cb.ncolors
         if cell_in_col <= ncells_wl_col
             wl_grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(wl_axes, cb)
-            cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, nc_wl, Val(D))
+            cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, wl_axes)
             # bounds: shifts has size (3, R), step has length R, c ∈ 1:R
             @inbounds begin
                 ξ = PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
@@ -271,7 +262,7 @@ end
     j = tmp % M + 1
     c = tmp ÷ M + 1
     grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(cb)
-    cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, grid.ncells, Val(D))
+    cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, grid.axes)
     PathIntegralMonteCarlo.cb_energy_cell!(
         cb.e_kin, cb.e_pot, cb.e_pair, cb.e_reach,
         PathIntegralMonteCarlo.chain(b, c), cb.head, cb.next, cb.grad_buf, j, c, cell, grid,
@@ -321,7 +312,7 @@ end
     c = tmp ÷ ncells_color + 1
     s = PathIntegralMonteCarlo.chain(b, c)
     grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(cb)
-    cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, grid.ncells, Val(D))
+    cell = PathIntegralMonteCarlo.cb_color_cell(cell_in_col, col, grid.axes)
     # bounds: shifts has size (3, R), c ∈ 1:R
     @inbounds ξ = PathIntegralMonteCarlo.cb_load_shift(cb.shifts, c)
     att, acc = PathIntegralMonteCarlo.cb_update_permute_cell!(
@@ -398,7 +389,7 @@ end
     j = tmp % M + 1
     c = tmp ÷ M + 1
     grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(cb)
-    cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, grid.ncells, Val(D))
+    cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, grid.axes)
     s = PathIntegralMonteCarlo.chain(b, c)
     o = PathIntegralMonteCarlo.chain_observable(observable, b.layout, c)
     PathIntegralMonteCarlo.cb_cv_cell!(
@@ -432,6 +423,31 @@ end
     end
 end
 
+# Count in `hist[lane, :]` the pairs of slice `j` with a first particle in `cells` whose bin lies in `bin_lo:bin_hi`.
+@inline function cb_gr_tile!(
+        hist, lane::Int, s, cb, j::Int, c::Int, cells, reach::NTuple{3, Int}, rmax2::Float64, Δ::Float64,
+        nbins::Int, bin_lo::Int, bin_hi::Int, ::Val{D},
+    ) where {D}
+    grid = PathIntegralMonteCarlo.CheckerboardGrid{D}(cb)
+    r, box = s.r, s.cell
+    # bounds: p, q ∈ 1:N, j ∈ 1:M, and i - bin_lo + 1 is a bin of the tile
+    for cell_linear in cells
+        cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, grid.axes)
+        PathIntegralMonteCarlo.fold_cell(nothing, cb.head, cb.next, (j, c), cell_linear) do _, p, _
+            pj = @inbounds PathIntegralMonteCarlo.load_bead(r, j, p, Val(D))
+            PathIntegralMonteCarlo.fold_neighbors(nothing, cb.head, cb.next, (j, c), cell, grid, reach) do _, q, _
+                q > p || return nothing
+                rr = @inbounds PathIntegralMonteCarlo.squared_distance(pj, PathIntegralMonteCarlo.load_bead(r, j, q, Val(D)), box, Val(D))
+                rr <= rmax2 || return nothing
+                i = PathIntegralMonteCarlo.clamped_floor(sqrt(rr) / Δ, 0, nbins) + 1
+                bin_lo <= i <= bin_hi && @inbounds(hist[lane, i - bin_lo + 1] += Int32(1))
+                return nothing
+            end
+        end
+    end
+    return nothing
+end
+
 @kernel function cb_gr_tile_kernel!(
         b, cb, observable, ntotal::Int, M::Int, gr_tiles::Int,
         reach::NTuple{3, Int}, ::Val{D}, ::Val{W}, ::Val{B},
@@ -452,9 +468,6 @@ end
     nbins = PathIntegralMonteCarlo.npoints(o.profile)
     Δ = o.rmax / nbins
     rmax2 = nextfloat(o.rmax * o.rmax)
-    box = s.cell
-    nc = cb.axes.ncells
-    per = cb.axes.periodic
     stride = gr_tiles * W
     start_cell = (tile - 1) * W + lane
 
@@ -467,43 +480,7 @@ end
             hist_smem[lane, b_idx] = Int32(0)
         end
         if active
-            # bounds: cell_linear ∈ 1:ntotal, j ∈ 1:M, c ∈ 1:R, p, q ∈ 1:N, i - bin_lo + 1 ∈ 1:tile_len
-            @inbounds for cell_linear in start_cell:stride:ntotal
-                p = Int(cb.head[cell_linear, j, c])
-                p == 0 && continue
-                cell = PathIntegralMonteCarlo.cb_cell_from_linear(cell_linear, nc, Val(D))
-                xlo, xhi = PathIntegralMonteCarlo.axis_span(cell.cx, reach[1], nc[1], per[1])
-                ylo, yhi = D >= 2 ? PathIntegralMonteCarlo.axis_span(cell.cy, reach[2], nc[2], per[2]) : (0, 0)
-                zlo, zhi = D == 3 ? PathIntegralMonteCarlo.axis_span(cell.cz, reach[3], nc[3], per[3]) : (0, 0)
-                while p != 0
-                    pj = PathIntegralMonteCarlo.cb_load_vec(s.r, j, p, Val(D))
-                    for uz in zlo:zhi
-                        nz = PathIntegralMonteCarlo.wrap_cell(uz, nc[3])
-                        for uy in ylo:yhi
-                            ny = PathIntegralMonteCarlo.wrap_cell(uy, nc[2])
-                            for ux in xlo:xhi
-                                nx = PathIntegralMonteCarlo.wrap_cell(ux, nc[1])
-                                nidx = PathIntegralMonteCarlo.cb_linear_cell(nx, ny, nz, nc, Val(D))
-                                q = Int(cb.head[nidx, j, c])
-                                while q != 0
-                                    if q > p
-                                        qj = PathIntegralMonteCarlo.cb_load_vec(s.r, j, q, Val(D))
-                                        rr = PathIntegralMonteCarlo.cb_reg_sqdist(pj, qj, box, Val(D))
-                                        if rr <= rmax2
-                                            i = PathIntegralMonteCarlo.clamped_floor(sqrt(rr) / Δ, 0, nbins) + 1
-                                            if bin_lo <= i <= bin_hi
-                                                hist_smem[lane, i - bin_lo + 1] += Int32(1)
-                                            end
-                                        end
-                                    end
-                                    q = Int(cb.next[q, j, c])
-                                end
-                            end
-                        end
-                    end
-                    p = Int(cb.next[p, j, c])
-                end
-            end
+            cb_gr_tile!(hist_smem, lane, s, cb, j, c, start_cell:stride:ntotal, reach, rmax2, Δ, nbins, bin_lo, bin_hi, Val(D))
         end
         @synchronize()
         # bounds: l ∈ 1:W, b_idx ∈ 1:tile_len ≤ B, bin_lo + b_idx - 1 ∈ 1:nbins

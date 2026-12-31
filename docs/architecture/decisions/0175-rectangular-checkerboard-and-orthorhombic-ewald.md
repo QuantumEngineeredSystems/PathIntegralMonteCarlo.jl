@@ -38,17 +38,25 @@ once per sweep and chain to the worldline grid:
 - `width::NTuple{3, Float64}` and `inv_cell::NTuple{3, Float64}`: `width[d] = 2 * half[d] / ncells[d]`.
 - `periodic::NTuple{3, Bool}`.
 
-Neighbours and coordinate wrapping are `axis_span` and `wrap_cell` of the `CellList`.
+`GridAxes` (`src/grid.jl`) is also the grid of the `CellList`. It owns the cell of a coordinate, with and without a
+shift, the neighbour range (`axis_span`, `axis_runs`), wrapping and the distances to cell borders. The two uses
+differ in the arguments of the builder alone: the checkerboard asks for an even count of at least four cells per
+axis, the cell list for any count.
 
-All cubic periodic cells follow an identical calculation (`is_cubic(cell)` fast path in
-`checkerboard_ncells`), preserving bit-identity with existing golden records.
+**Per-axis cell-count selection (`ncells == 0`).** `grid_counts` takes a target number of cells, `max(4^D, N)` for the
+checkerboard, and fills it with cells that are as close to cubic as the axes allow: `target^(1/D)` cells on an axis
+times its span over the geometric mean of the spans, rounded down to the parity, at least the minimum, and capped so
+that `width[d] > eff_cut`. A tube or a slab can
+exceed the target, since its short axes keep their minimum: the long axes give cells up only above the limit, `MAX_CELLS`
+for the checkerboard and the target itself for the cell list, whose cells cost a visit each. On a
+cubic cell the ratio of spans is exactly 1. An explicit positive `ncells` sets `nc[d] = ncells` on every active axis
+and validates `width[d] > eff_cut`; the span of an open axis is widened to hold them.
 
-**Per-axis cell-count selection (`ncells == 0`).** On non-cubic cells, `checkerboard_ncells` picks
-an even `nc[d] >= 4` on each active axis proportional to its span `2 * half[d]` around a common
-target cell width `(V_grid / target_cells)^(1/D)`, capped by `2 * floor(span_d / (2 * r_pad))` so
-`width[d] > eff_cut` on every axis and `prod(nc) <= CB_MAX_CELLS`. An explicit positive `ncells`
-sets `nc[d] = ncells` on every active axis and validates `span_d / ncells > eff_cut` per periodic
-axis; the span of an open axis is widened to hold them.
+**One neighbour loop.** `fold_neighbors` folds a function over the particles of the cells around a cell, for every pass
+and observable on the host and in the kernels, and ends at a hard overlap (`-Inf`). It is the counterpart of
+`fold_neighbor_cells`, which also needs the distance from a point to each cell. The forces of a moved bead and of an
+exchanged pair of beads are one fold over the change of every force in range (`fold_force_changes`), from which the
+acceptance reads the change of the squares and the commit the new forces.
 
 **Clamped open-axis semantics and exact balance.** On an open axis (`periodic[d] == false`):
 - Cell indexing clamps coordinates to `0:(nc[d] - 1)`: cell `0` covers `(-Inf, -half[d] + w + ξ]`,
@@ -68,7 +76,7 @@ axis; the span of an open axis is widened to hold them.
   `dir < 0`) and edge cell `nc[d] - 1` has no right wall (`s_wall = Inf` when `dir > 0`), matching
   their semi-infinite domain. Global balance holds because the confining external potential ensures
   zero probability current at `±Inf`.
-- Worldline checkerboard `wl_ncells` is computed per axis (`cb_wl_ncells_axis`) against
+- Worldline checkerboard `wl_ncells` is computed per axis (`most_cells`) against
   `r_cut + 2 * R_max`; if any active axis cannot hold at least 4 cells, the chain switches cleanly
   to the mode-invariant whole-cycle fallback (`wl_mode == 0`).
 - Parallel observable kernels (`ThermodynamicEnergy`, `WindingNumber`, `WindingSuperfluidFraction`,
