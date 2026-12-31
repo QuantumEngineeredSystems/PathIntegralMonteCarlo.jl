@@ -26,11 +26,11 @@ using PathIntegralMonteCarlo, Test
     G1 = GreensFunction(ring, ring_moves; nmax = 3)
     measure!(ring, ring_moves, (G1,); steps = 1_000, every = 1)
     k, t = distribution(G1).axis
-    @test k ≈ 2π / 3 .* (0:3) && t ≈ timestep(ring) .* (1:4)
-    # a cut-off of any integer type is one number: 201 shells on the ring
+    @test k ≈ 2π / 3 .* (0:3) && t ≈ timestep(ring) .* (0:4)
+    # a cut-off of any integer type is one number: 201 shells on the ring, 5 times (0..4)
     G200 = GreensFunction(ring, ring_moves; nmax = UInt8(200))
     measure!(ring, ring_moves, (G200,); steps = 1_000, every = 1)
-    @test size(distribution(G200).mean) == (201, 4) && distribution(G200).axis[1] ≈ 2π / 3 .* (0:200)
+    @test size(distribution(G200).mean) == (201, 5) && distribution(G200).axis[1] ≈ 2π / 3 .* (0:200)
     # the estimator reads the head-tail displacement along every axis it was built for
     @test_throws ArgumentError measure!(ring, moves, (G,); steps = 10)
     @test_throws ArgumentError measure!(s, other, (G,); steps = 10)
@@ -39,6 +39,7 @@ using PathIntegralMonteCarlo, Test
     @test_throws ArgumentError OneBodyDensityMatrix(s, moves; rmax = 2.0)
     @test_throws ArgumentError OneBodyDensityMatrix(s, moves; nbins = 0)
     @test_throws ArgumentError OneBodyDensityMatrix(s, moves; regrowths = -1)
+    @test_throws ArgumentError CondensateFraction(s, moves; regrowths = -1)
     trapped = System(HarmonicTrap(1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1)
     @test_throws ArgumentError CondensateFraction(trapped, moves)
     @test_throws ArgumentError measure!(trapped, moves, (G,); steps = 10)
@@ -50,28 +51,40 @@ using PathIntegralMonteCarlo, Test
     Gg = GreensFunction(s, moves, MomentumGrid(); nmax = 2, regrowths = 0)
     measure!(s, moves, (G, Gk, Gs, Gg, n, f); steps = 1_000, every = 1)
     (k, t), values = distribution(G)
-    @test k == [0.0] && t ≈ timestep(s) .* (1:4) && size(values) == (1, 4)
+    @test k == [0.0] && t ≈ timestep(s) .* (0:4) && size(values) == (1, 5)
     e = distribution(Gk)
     @test e.axis[1] ≈ 2π / 3 .* [0, 1, √2, 2] && e.axis[2] == t
-    @test size(e.mean) == size(e.error) == (4, 4)
-    # the uniform mode, the first row, does not depend on the ends: without regrowths it has
-    # the arithmetic of nmax = 0 to the bit, with them up to the rounding of the normalised
-    # weights, whose sum is one to 10⁻¹⁶ per sample
+    @test size(e.mean) == size(e.error) == (4, 5)
+    # the uniform mode, the first row, does not depend on the ends on a free system: without
+    # regrowths it has the arithmetic of nmax = 0 to the bit, with them up to the rounding of the
+    # normalised weights, whose sum is one to 10⁻¹⁶ per sample
     es = distribution(Gs)
     @test es.mean[1, :] == vec(values) && es.error[1, :] == vec(distribution(G).error)
     @test e.mean[1, :] ≈ vec(values) rtol = 1.0e-12
     @test e.error[1, :] ≈ vec(distribution(G).error) rtol = 1.0e-9
     # the grid resolves every vector of the cube |n_a| ≤ 2, the first component fastest: of the
-    # stored ends, as Gs, its centre is the uniform mode to the bit, it is even in n, and its
-    # mean over a shell is the value of that shell in Gs
+    # stored ends, as Gs, its centre is the uniform mode to the bit, it is even in n, and for
+    # gaps g ≥ 1 (columns 2..5) its mean over a shell is the value of that shell in Gs; at t = 0
+    # (column 1) each observable draws its closing link from its own observer stream, so matching
+    # streams on two identical chains agree across all five columns including t = 0
     grid = distribution(Gg)
     @test grid.axis[1] ≈ 2π / 3 .* (-2:2) && grid.axis[2] == e.axis[2]
-    @test size(grid.mean) == size(grid.error) == (25, 4)
+    @test size(grid.mean) == size(grid.error) == (25, 5)
     image = reshape(grid.mean, 5, 5, :)
     @test image[3, 3, :] == vec(values) && reshape(grid.error, 5, 5, :)[3, 3, :] == vec(distribution(G).error)
     @test image ≈ image[end:-1:1, end:-1:1, :]
-    @test (image[4, 3, :] .+ image[2, 3, :] .+ image[3, 4, :] .+ image[3, 2, :]) ./ 4 ≈ es.mean[2, :]
-    @test (image[5, 3, :] .+ image[1, 3, :] .+ image[3, 5, :] .+ image[3, 1, :]) ./ 4 ≈ es.mean[4, :]
+    @test (image[4, 3, 2:end] .+ image[2, 3, 2:end] .+ image[3, 4, 2:end] .+ image[3, 2, 2:end]) ./ 4 ≈ es.mean[2, 2:end]
+    @test (image[5, 3, 2:end] .+ image[1, 3, 2:end] .+ image[3, 5, 2:end] .+ image[3, 1, 2:end]) ./ 4 ≈ es.mean[4, 2:end]
+    s_a = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 2)
+    s_b = System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(3.0); dim = 2), seed = 2)
+    Gs_eq = GreensFunction(s_a, moves; nmax = 2, regrowths = 0)
+    Gg_eq = GreensFunction(s_b, moves, MomentumGrid(); nmax = 2, regrowths = 0)
+    measure!(s_a, moves, (Gs_eq,); steps = 1_000, every = 1)
+    measure!(s_b, moves, (Gg_eq,); steps = 1_000, every = 1)
+    img_eq = reshape(distribution(Gg_eq).mean, 5, 5, :)
+    es_eq = distribution(Gs_eq).mean
+    @test (img_eq[4, 3, :] .+ img_eq[2, 3, :] .+ img_eq[3, 4, :] .+ img_eq[3, 2, :]) ./ 4 ≈ es_eq[2, :]
+    @test (img_eq[5, 3, :] .+ img_eq[1, 3, :] .+ img_eq[3, 5, :] .+ img_eq[3, 1, :]) ./ 4 ≈ es_eq[4, :]
     # the shells are the default set of momenta, and the set is a parameter of the type
     @test Gk isa GreensFunction{MomentumShells} && Gg isa GreensFunction{MomentumGrid}
     @test typeof(distribution(Gk)) == typeof(grid)

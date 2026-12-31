@@ -17,7 +17,7 @@ include(joinpath(@__DIR__, "..", "helpers", "cosine_lattice.jl"))
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nbins, steps)
     exact = free_ring_density_matrix(β, M, L, λ, N; nbins, rmax = L / 2)
-    compare("free ring, N = $N", x[:, M:(M + nbins - 1)], exact)
+    compare("free ring, N = $N", x[:, (M + 1):(M + nbins)], exact)
 end
 
 # In two dimensions the bins are annuli, whose areas the estimator divides by, and the corners
@@ -28,7 +28,7 @@ end
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nbins, steps)
     exact = free_torus_density_matrix(β, M, L, λ, N; nbins, rmax = L / 2)
-    compare("free torus, d = 2, N = $N", x[:, M:(M + nbins - 1)], exact)
+    compare("free torus, d = 2, N = $N", x[:, (M + 1):(M + nbins)], exact)
 end
 
 # The end regrowth weighs its candidates with the potential: n(r) in the periodic well against
@@ -39,7 +39,7 @@ end
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(base); nbins, steps)
     exact = chain_density_matrix(y -> -depth * cospi(y / L)^2, β, M, L, λ, N; nbins)
-    compare("periodic well, n(r), N = $N", x[:, M:(M + nbins - 1)], exact)
+    compare("periodic well, n(r), N = $N", x[:, (M + 1):(M + nbins)], exact)
 end
 
 # The end regrowth weighs its candidates with the pair action: n(r) of two bosons on the ring
@@ -54,5 +54,5 @@ end
     moves(s) = (OpenClose(M - 1; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(1.0))
     x = estimator_replicas(build, moves, seeds(46_000); nbins, steps = 200_000)
     coarse, fine = (pair_density_matrix(y -> 0.0, r -> κ * r^2 / 2, β, M, L, λ; nbins, n) for n in (20, 40))
-    compare("harmonic pair on a ring, n(r)", x[:, M:(M + nbins - 1)], richardson(fine, coarse))
+    compare("harmonic pair on a ring, n(r)", x[:, (M + 1):(M + nbins)], richardson(fine, coarse))
 end

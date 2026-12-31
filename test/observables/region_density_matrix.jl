@@ -24,19 +24,17 @@ include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "worm_references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "region_matrix.jl"))
 
-# Steps per replica. The Penrose-Onsager fraction of every system below lies 0.026 to 0.080 from
-# the nearest wrong value, its quotient by the trace of the matrix (0.026 to 0.049) or G(τ)/N
-# (0.046 to 0.080): at this length the replica error of the fraction is 0.0034 to 0.0043 in
-# the trap and 0.0019 to 0.0043 elsewhere, which puts the wrong values 9 to 20 errors away.
+# Steps per replica. In the trap, the Penrose-Onsager fraction lies more than 0.02 above the
+# uniform mode G(0)/N, well outside the replica error of 0.002 to 0.005.
 const steps = 500_000
 
 cells(L, nbins) = (x, dx) -> region_projector(cell_member(L, nbins), x, dx, nbins)
 worm_set(mbar) = s -> (OpenClose(mbar; sector_weight = 0.2), AdvanceRecede(2), Swap(3), Reshape(3), Displace(0.5))
 
 # In the trap the condensate is not the uniform mode: on this torus the Penrose-Onsager
-# fraction lies 0.03 to 0.08 above G(τ)/N, many errors. Three bosons hold cycles of two and
+# fraction lies 0.02 to 0.07 above G(0)/N, many errors. Three bosons hold cycles of two and
 # of three, so the matrix carries the exchange; the G-sector normalisation of one particle
-# alone is tested in test/moves/worm_ring_trap.jl and test/moves/worm_ring_trap.jl.
+# alone is tested in test/moves/worm_ring_trap.jl.
 @testset "Cells: $N bosons in a trap on a torus in $d dimensions" for (N, d, nbins, base) in
     ((3, 1, 6, 52_000), (3, 2, 4, 53_000))
     β, M, L, λ = 3.0, 6, 3.0, 0.5
@@ -45,7 +43,7 @@ worm_set(mbar) = s -> (OpenClose(mbar; sector_weight = 0.2), AdvanceRecede(2), S
     # the reference projected on the uniform mode is the Green's function of that mode
     w = fill(sqrt((L / nbins)^d / L^d), nbins^d)
     @test dot(w, exact * w) ≈ ring_trap_greens_function(β, M, L, d, N; mbar = 1)[1] / N
-    @test largest_eigenvalue(exact) - dot(w, exact * w) > 0.03
+    @test largest_eigenvalue(exact) - dot(w, exact * w) > 0.02
     x = region_replicas(build, worm_set(5), (s, mv) -> (RegionDensityMatrix(s, mv, Cells(nbins)),), seeds(base); steps)
     compare_matrix("trap on a torus, d = $d, N = $N", x, exact)
 end
@@ -88,27 +86,26 @@ end
     compare_matrix("free ring, grand-canonical, μ = $μ", x, exact)
 end
 
-# The fraction is the largest eigenvalue of the one-step matrix G_M/N, not a bound of the
-# Penrose-Onsager fraction at finite τ: in the trap it lies above the τ → 0 value and above
-# one at τ = 0.5, and it grows as the cells shrink, towards the eigenvalue of G_M/N itself.
-# Dividing it by the trace of the matrix bounds it by one and is closer in the trap, but on a
-# free torus, where the eigenvalue is the occupation of the zero-momentum mode at every τ,
-# the trace is above one at order τ and the quotient is biased instead (ADR 0044).
+# With exact equal-time single-link closure, the finite-M one-body density matrix ρ₁^(M)/N is
+# positive semidefinite with unit trace (docs/derivations.md §52, ADR 0177). Its projection
+# onto any finite set of orthonormal cell indicators therefore has trace and largest eigenvalue
+# strictly bounded by one at every τ, both growing monotonically toward their exact finite-M
+# continuum-basis limits as the cells refine. On a free torus, the uniform mode lies exactly in
+# the cell span, so the largest eigenvalue equals n₀/N at every τ.
 @testset "The fraction at finite τ, exact" begin
     β, L, λ = 3.0, 3.0, 0.5
     trap(M, nbins) = region_matrix_reference(y -> y^2 / 2, β, M, L, λ, 1, 1, cells(L, nbins))
     λ₀ = [largest_eigenvalue(trap(M, 6)) for M in (6, 12, 24, 48)]
-    @test λ₀ ≈ [1.0267, 1.0083, 1.0014, 0.9985] atol = 1.0e-4
-    @test issorted(λ₀; rev = true) && λ₀[1] > 1
-    @test largest_eigenvalue(trap(6, 6)) < largest_eigenvalue(trap(6, 12)) < largest_eigenvalue(trap(6, 24))
-    traced = [largest_eigenvalue(A) / sum(A[k, k] for k in axes(A, 1)) for A in trap.((6, 12, 24, 48), 6)]
-    @test traced ≈ [0.9937, 0.9963, 0.9972, 0.9975] atol = 1.0e-4
-    free(M) = region_matrix_reference(y -> 0.0, 1.0, M, 2.5, λ, 3, 1, cells(2.5, 5))
+    @test all(x -> 0 < x < 1, λ₀)
+    @test largest_eigenvalue(trap(6, 6)) < largest_eigenvalue(trap(6, 12)) < largest_eigenvalue(trap(6, 24)) < 1
+    @test tr(trap(6, 6)) < tr(trap(6, 12)) < tr(trap(6, 24)) < 1
+    free(M, nbins) = region_matrix_reference(y -> 0.0, 1.0, M, 2.5, λ, 3, 1, cells(2.5, nbins))
     for M in (4, 8, 16)
-        A = free(M)
+        A = free(M, 5)
         n₀ = free_greens_function(1.0, M, 2.5, λ, 1, 3; mbar = 1)[1] / 3
+        @test 0 < tr(A) < 1
+        @test tr(free(M, 5)) < tr(free(M, 10)) < tr(free(M, 20)) < 1
         @test largest_eigenvalue(A) ≈ n₀ rtol = 1.0e-10
-        @test largest_eigenvalue(A) / sum(A[k, k] for k in axes(A, 1)) < n₀ - 1.0e-3
     end
 end
 

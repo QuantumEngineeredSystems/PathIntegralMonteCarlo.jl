@@ -1499,23 +1499,20 @@ depends on m̄.
 Two conventions of G_M follow from the extended weight. First, the head and the tail carry
 the full bead weight e^{-τV}, so the open chain is e^{-τV(x)} ⟨x| (e^{-τK} e^{-τV})^ℓ |y⟩,
 which is e^{-τ[V(x) + V(y)]/2} times the symmetric Trotter form ⟨x| (e^{-τV/2} e^{-τK} e^{-τV/2})^ℓ |y⟩
-of the textbook estimator. The two are the same for a uniform system and differ at order τ
-under a potential. Under `TakahashiImada` V is the effective potential W of §17 and the ends
-are read unshifted, so the estimators are not of fourth order there. Second, t ≥ τ: the
-smallest gap is one link, and the equal-time density matrix is the limit t → 0. Read at
-t = τ, n(r) and the condensate fraction differ from their equal-time values at order τ,
-whatever the order of the action. For free bosons the k = 1 term of n(0) is
-ρ_T(0; β - τ)/ρ_T(0; β), which is (β/(β - τ))^{d/2} ≈ 1 + d/(2M) in a box much wider than the
-thermal wavelength; on the torus of the tests (d = 2, L = 2.5, β = 1) the images reduce the
-excess to 0.20 at M = 4 and 0.008 at M = 64. The references of the tests are exact at finite
-M and at the hole time τ, so the tests are exact, and both biases are relative to the
-continuum equal-time quantities.
+of the textbook estimator. Second, t ≥ τ: the smallest gap is one link. Read as they are, both
+bias the density matrix at order τ, whatever the order of the action. The estimators therefore
+correct the ends (§52): at every gap they take the ends from the full to the symmetric half
+weight, which gives the symmetric Green's function G_M^sym(x, y; gτ), and at g = 1 they also
+close the missing link, which gives the equal-time density matrix ρ₁^(M)(x, y) = G_M^sym(x, y; 0).
 
 **Estimator.** A sample is taken at every scheduled step in either sector. A closed
 configuration contributes b = 1, an open one a = f(h, t, g)/(C M) and b = 0, where f is the
 quantity estimated. The ratio of the means is
 
     ⟨a⟩ / ⟨b⟩ = Σ_g ∫∫ f(x, y, g) G_M(x, y; gτ) dx dy ,
+
+and with the corrected ends of §52 in place of h and t it is the same integral of G_M^sym, or
+of ρ₁^(M) for the closed link,
 
 an unbiased ratio of two averages over one chain, whose error the `RatioAccumulator` gives
 by the delta method with blocking (§16). C is that of the sector weight of the current
@@ -1524,12 +1521,13 @@ each sample estimates P(Z) G_M in its numerator and P(Z) in its denominator. The
 however, fixes which gaps exist, so `measure!` refuses a worm opened with another m̄ and an
 estimator built with another `OpenClose` than the one it runs with.
 
-- **`GreensFunction`**: f = [g = g′] cos(k·(h - t))/L^d for each g′ = 1..m̄ and each momentum
+- **`GreensFunction`**: f = [g = g′] cos(k·(h - t))/L^d for each g′ = 1..m̄, and for t = 0 the
+  same with the link of g = 1 closed, at each momentum
   k = 2πn/L of the torus with an integer vector n, |n| ≤ n_max. This is
-  G(k, g′τ) = L^{-d} ∫∫ e^{-ik·(x - y)} G_M(x, y; g′τ) dx dy = ⟨a_k†(g′τ) a_k(0)⟩ for the
+  G(k, g′τ) = L^{-d} ∫∫ e^{-ik·(x - y)} G_M^sym(x, y; g′τ) dx dy = ⟨a_k†(g′τ) a_k(0)⟩ for the
   plane wave a_k = L^{-d/2} ∫ e^{-ik·x} ψ(x) dx of the box. The imaginary part,
-  L^{-d} ∫∫ sin(k·(x - y)) G_M, vanishes: for a real Hamiltonian the cyclic trace gives
-  G_M(x, y; t) = G_M(y, x; t), so the integrand is odd under x ↔ y. The cosine has the period L
+  L^{-d} ∫∫ sin(k·(x - y)) G_M^sym, vanishes: for a real Hamiltonian the cyclic trace gives
+  G_M^sym(x, y; t) = G_M^sym(y, x; t), so the integrand is odd under x ↔ y. The cosine has the period L
   along every axis, so the displacement needs no choice of image. The estimator averages f
   over the shell of the vectors n of equal |n|, which contains -n with n, and reports one value
   per shell; k = 0 is the uniform mode a₀ = L^{-d/2} ∫ ψ. At k ≠ 0 f is averaged over regrown
@@ -1550,36 +1548,29 @@ estimator built with another `OpenClose` than the one it runs with.
       G(k, gτ) = Σ_{k′} e^{-λk²(k′β - gτ)} Z_{N-k′}/Z_N = e^{λk²gτ} n_k ,
 
   with n_k the canonical occupation of the mode k. At k = 0 it is n₀ = Σ_{k′} Z_{N-k′}/Z_N at
-  every g, as below. G(k, t → 0) is the momentum
-  distribution n_k; read at t = τ it carries the factor e^{λk²τ} of the free propagation over
-  one time step, a bias of order τ like that of the condensate fraction below.
-- **`CondensateFraction`**: f = [g = 1]/L^d with b = N instead of 1 for a closed
-  configuration, which is G(τ)/N. On a torus the occupation
+  every g, as below. G(k, 0) is the momentum distribution n_k.
+- **`CondensateFraction`**: f = 1/L^d on the closed link of g = 1, with b = N instead of 1 for a
+  closed configuration, which is G(0, 0)/N. On a torus the occupation
   of the zero-momentum mode per particle is the condensate fraction of the finite box. It is
   also (1/N) ∫ n(r) dr over the box with n of the next item, and in the thermodynamic limit,
-  where n(r) tends to a constant at long range, that constant. For ideal bosons it is exact at
-  every τ; with interactions G(τ) differs from G(0) = n₀ at order τ (e.g., by e^{τμ} for a
-  condensate with chemical potential μ). A confining potential has no zero-momentum mode, so
-  the estimator is refused there.
-- **`OneBodyDensityMatrix`**: f = [g = 1] [|h - t| ∈ bin] / v_bin with b = N, averaged over
-  regrown ends as below, with the minimum-image
+  where n(r) tends to a constant at long range, that constant. A confining potential has no
+  zero-momentum mode, so the estimator is refused there.
+- **`OneBodyDensityMatrix`**: f = [|h - t| ∈ bin] / v_bin on the closed link of g = 1, with b = N,
+  averaged over regrown ends as below, with the minimum-image
   distance and v_bin the volume of the spherical shell of the bin, which gives the shell
-  average of n(r) = (1/N) ∫ G_M(x + r, x; τ) dx. Every shell lies in the minimum-image cell
-  when r_max ≤ L/2, which the constructor requires. In units of the density n(0) → 1 as
-  τ → 0. For free bosons on the ring n(r) = (L/N) Σ_k ρ_T(r; (kM - 1)τ) Z_{N-k}/Z_N, whose
+  average of n(r) = (1/N) ∫ ρ₁^(M)(x + r, x) dx. Every shell lies in the minimum-image cell
+  when r_max ≤ L/2, which the constructor requires. In units of the density n(0) = 1 at every M.
+  For free bosons on the ring n(r) = (L/N) Σ_k ρ_T(r; kβ) Z_{N-k}/Z_N, whose
   shell integrals are sums of error functions over the images.
 - **`RegionDensityMatrix`**: the density matrix projected on K disjoint regions A_k (the cells
   of a grid, or shells such as the sites and rings of a lattice), in the orthonormal basis of
   their normalised indicator functions φ_k = 1_{A_k}/√|A_k|. For k ≤ l,
-  f = [g = 1] [φ_k(h) φ_l(t) + φ_l(h) φ_k(t)]/2 with b = N, which gives
+  f = [φ_k(h) φ_l(t) + φ_l(h) φ_k(t)]/2 on the closed link of g = 1, with b = N, which gives
 
-      ρ_kl/⟨N⟩ = ∫∫ φ_k(x) G_M(x, y; τ) φ_l(y) dx dy / ⟨N⟩.
+      ρ_kl/⟨N⟩ = ∫∫ φ_k(x) ρ₁^(M)(x, y) φ_l(y) dx dy / ⟨N⟩.
 
-  The symmetrisation is exact and lowers the variance of the off-diagonal elements: G_M is
-  symmetric in x and y, because the extended weight is invariant under the reversal of
-  imaginary time, which swaps head and tail (the links ρ_T and the pair action of a link are
-  symmetric in its ends, and both ends carry e^{-τV}); for ideal particles
-  e^{-τV} (e^{-τK} e^{-τV})^ℓ is a symmetric operator. A worm whose ends lie in regions k ≠ l
+  The symmetrisation is exact and lowers the variance of the off-diagonal elements: ρ₁^(M) is
+  symmetric in x and y (§52). A worm whose ends lie in regions k ≠ l
   therefore adds half its weight to element (k, l) of the packed upper triangle, and one with
   both ends in region k its full weight to (k, k); an end outside every region adds nothing.
   At gap one, `RegionDensityMatrix` averages this same symmetrised product over the
@@ -1591,27 +1582,20 @@ estimator built with another `OpenClose` than the one it runs with.
   measures their phase coherence, |ρ_kl| ≤ √(ρ_kk ρ_ll) by Cauchy-Schwarz.
 
   For the restricted oscillator functions, which are not orthonormal in the finite box, let
-  S_kl = ∫ φ_k(x) φ_l(x) dx and A_kl = ∫∫ φ_k(x) G_M(x, y; τ) φ_l(y) dx dy/⟨N⟩. The
+  S_kl = ∫ φ_k(x) φ_l(x) dx and A_kl = ∫∫ φ_k(x) ρ₁^(M)(x, y) φ_l(y) dx dy/⟨N⟩. The
   occupations are the generalized eigenvalues of A v = λ S v, equivalently the eigenvalues
   of S^{-1/2} A S^{-1/2}; this makes them independent of the chosen coordinates in the same
   function span (ADR 0077).
 
-  Its largest eigenvalue λ₀ is that of the one-step matrix G_M/⟨N⟩ within the span of the
+  Its largest eigenvalue λ₀ is that of ρ₁^(M)/⟨N⟩ within the span of the
   regions. By the Rayleigh-Ritz principle it is at most the largest eigenvalue of the full
-  G_M/⟨N⟩ and converges to it from below as the cells shrink; as τ → 0 it becomes the
-  Penrose-Onsager condensate fraction within the span. At finite τ it is not a bound of that
-  fraction: the end weights and the propagation over one step bias G_M at order τ. On a torus
-  without a potential G_M depends on x - y only, so the matrix of a grid of cells commutes with
-  the translations of the grid, the uniform vector is an eigenvector with eigenvalue G(τ)/N,
+  ρ₁^(M)/⟨N⟩, the Penrose-Onsager fraction at finite M, and converges to it from below as the
+  cells shrink. The trace of ρ₁^(M)/⟨N⟩ is one, so no fraction exceeds one. On a torus
+  without a potential ρ₁^(M) depends on x - y only, so the matrix of a grid of cells commutes with
+  the translations of the grid, the uniform vector is an eigenvector with eigenvalue G(0, 0)/N,
   the condensate fraction of `CondensateFraction`, and no other exceeds it, since the
-  zero-momentum mode is the most occupied; for ideal bosons it is ⟨n₀⟩/⟨N⟩ at every τ. In a
-  trap the bias is positive, and λ₀ of one particle exceeds one at a coarse step (ADR 0044).
-  The trace of the matrix over a complete grid tends to (1/N) ∫ G_M(x, x; τ) dx as the cells
-  shrink, which also exceeds one at order τ, by the same mechanism as n(0) above. Dividing λ₀
-  by it bounds the quotient by one and cuts the bias in that trap, but on the free torus,
-  where λ₀ has no bias, the trace still exceeds one and the quotient falls below the exact
-  occupation (ADR 0044). `natural_orbital` therefore reports λ₀ per particle; the tests compare
-  it with the exact finite-M matrix and its eigenvalue.
+  zero-momentum mode is the most occupied. `natural_orbital` reports λ₀ per particle; the tests
+  compare it with the exact finite-M matrix and its eigenvalue.
 
   `occupations` applies the same jackknife separately to every eigenvalue in descending
   order. `coherence(ρ, k, l)` applies it to ρ_kl/√(ρ_kk ρ_ll); this reader is undefined when
@@ -1659,8 +1643,9 @@ the same holds for the tail with weights b_j. The two ends are independent given
     f̃ = Σ_{i,j} a_i b_j f(x_i, y_j)
 
 has the expectation of f(h, t) in the G sector for every K, and replaces f in the estimator
-without a change of normalisation. The weights lie in [0, 1], so f̃ is bounded by the
-largest value of f, whatever the potential or a hard core; an importance weight
+without a change of normalisation. The estimators then multiply a_i and b_j by the ratio of the
+weight that they need to the one that is sampled (§52), and at t = 0 draw one closing link from
+each candidate. The weights a_i and b_j lie in [0, 1]; an importance weight
 w(x_i)/w(h) relative to the stored end alone would be unbounded where w(h) is small. K = 0 is
 the stored ends. Where the condition fails the estimator keeps the stored ends: whether it
 holds depends on g, the slices, the permutation and the interaction, all of which the
@@ -1671,7 +1656,7 @@ steps in d dimensions and 2(K + 1) evaluations of V and of N - 1 pair actions.
 the variance by the part that the ends alone carry, and not at all where f does not depend
 on them.
 
-- **n(r)** at g = 1: f̃ bins all (K + 1)² head-tail distances with the weights a_i b_j.
+- **n(r)**: f̃ bins all (K + 1)² head-tail distances of the closed link with the weights a_i b_j.
 - **G(k, gτ)** at k ≠ 0 and every gap: f = cos(k·(h - t)), and
 
       f̃ = Σ_{i,j} a_i b_j cos(k·(x_i - y_j)) = Re[(Σ_i a_i e^{ik·x_i}) (Σ_j b_j e^{ik·y_j})^*] ,
@@ -1680,16 +1665,15 @@ on them.
   candidate, n_max products for the other harmonics, and one product over the axes per
   candidate and vector. One set of candidates serves every row of the sample, a shell or a
   vector of the grid.
-- **G(0, gτ) and `CondensateFraction`**: f = [g = g′]/L^d depends on the configuration only
-  through the sector and the gap, so f̃ = f (Σ_i a_i)(Σ_j b_j) = f: the regrowth is the
-  identity. The free propagator ρ₀(h, t; gτ) over the gap does not enter f, because the gap
-  links are absent from the extended weight; it enters only the acceptance of Close. A
-  regrown end therefore changes no factor of the uniform-mode estimator, and with n_max = 0
-  `GreensFunction` reads neither the ends nor the plane waves, nor does `CondensateFraction`.
-  With n_max > 0 the uniform mode is computed with the other shells from the candidates, and
-  (Σ_i a_i)(Σ_j b_j) is one up to rounding: it equals the n_max = 0 value to 10⁻¹² relative,
-  and to the bit at K = 0. Measured, the variance ratio of G(0, gτ) with and without
-  regrowth is one within the scatter of the replicas.
+- **G(0, gτ) and `CondensateFraction`**: f = 1/L^d does not depend on the ends, so the
+  estimate is (Σ_i a_i)(Σ_j b_j)/L^d. For a free system the weights of §52 sum to one, so
+  `CondensateFraction` and `GreensFunction` with n_max = 0 read neither the ends nor the plane
+  waves and draw nothing. With n_max > 0 the uniform mode is computed with the other shells from
+  the candidates and equals the n_max = 0 value to 10⁻¹² relative. With a potential or an
+  interaction the sums are those of the half weights and of the closing link, and the regrowth
+  averages them over the candidates. Without a potential and without coupled forces the bead
+  weight D of an end is constant, the pair action cancels from Σ_i a_i = D^{-1/2}, and G(0, gτ)
+  reads the stored ends alone; only the closing link at t = 0 is regrown.
 
 **Gain.** ADR 0047 (n(r)) and ADR 0049 (G(k, gτ)) record the measurements behind K = 4,
 the default of both. On short chains the efficiency at fixed error grows about eightfold for
@@ -1714,8 +1698,7 @@ bounded, for the same reason as for the G fraction.
 and n(r), with the end regrowth at K = 4, of one to three bosons in the trap on the torus of
 §12.5, free on rings and tori, in a periodic well (which separates the gaps and the two axes
 of the grid), with pair interactions and under `TakahashiImada`, against
-`test/helpers/worm_references.jl` over 24 replicas. Dropping the pair weights shifts n(r) by
-up to 26 errors and G(k, τ) by 44; uniform candidate weights fail G(k, gτ) by up to 42.
+`test/helpers/worm_references.jl` over 24 replicas.
 `test/observables/region_density_matrix.jl` compares `RegionDensityMatrix` and its largest
 eigenvalue with the exact finite-M matrix of ideal bosons (`region_matrix_reference`) on cells
 and shells, canonical and grand canonical; on the free ring and torus the eigenvalue equals
@@ -1832,7 +1815,7 @@ an average of per-particle samples: dividing each open sample by its own n would
 `OneBodyDensityMatrix` therefore take b = N for a closed configuration, so the denominator
 is ⟨N⟩ and
 
-    n₀/N = Σ_n P(n) G_n(τ) / Σ_n P(n) n ,   n(r) = Σ_n P(n) ∫ G_{M,n}(x + r, x; τ) dx / Σ_n P(n) n .
+    n₀/N = Σ_n P(n) G_n(0) / Σ_n P(n) n ,   n(r) = Σ_n P(n) ∫ ρ₁,ₙ^(M)(x + r, x) dx / Σ_n P(n) n .
 
 In the canonical ensemble b = N is a constant and both reduce to §12.7. The pair
 distribution, the cycle distribution and the winding superfluid fraction divide by a
@@ -6146,7 +6129,7 @@ $$\langle O \rangle(\tau) = c_0 + \sum_{j=1}^{k} c_j\,\tau^{p + 2(j - 1)} + \mat
 where $c_0 = \lim_{\tau \to 0} \langle O \rangle(\tau)$ is the continuum expectation value and $p$ is the leading convergence order (`trotter_order`):
 - **`Primitive` ($p = 2$):** symmetric primitive splitting $e^{-\tau V/2} e^{-\tau T} e^{-\tau V/2} = e^{-\tau H + \mathcal{O}(\tau^3)}$ yields global trace error $\mathcal{O}(M \tau^3) = \mathcal{O}(\beta \tau^2)$, so all partition-function and position observables converge with $p = 2$.
 - **`TakahashiImada` ($p = 4$):** adding the effective potential correction $(\tau^2 \lambda / 12)\sum_p |F_p|^2$ cancels the $\mathcal{O}(\tau^2)$ commutator in the trace, giving $\ln Z_M(\beta) = \ln Z(\beta) + \mathcal{O}(\tau^4)$. Consequently thermodynamic derivatives (`ThermodynamicEnergy`, `VirialEnergy`, `SpecificHeat`, `Pressure`, `PermutationCycles`) and shifted-bead position estimators (`Density`, `PairDistance`) converge at $p = 4$.
-- **`Chin` ($p = 4$):** the alternating-slice GSF factorisation equals $e^{-2\tau H}$ to $\mathcal{O}(\tau^5)$ per pair of slices as an operator (§23), so trace observables, the many-body propagator $e^{-2\tau H}$, and shifted Z-sector imaginary-time correlations (`DensityITCF`, §31) converge at $p = 4$. By contrast, G-sector one-body density-matrix and Green's-function estimators (`OneBodyDensityMatrix`, `RegionDensityMatrix`, `CondensateFraction`, `GreensFunction`) evaluate the one-step Matsubara Green's function at lag $\tau$ with unsymmetrised full end bead weights $e^{-\tau U_j}$, and therefore retain a leading $\mathcal{O}(\tau)$ ($p = 1$) bias against the equal-time continuum density matrix at every action order including `TakahashiImada` and `Chin`.
+- **`Chin` ($p = 4$):** the alternating-slice GSF factorisation equals $e^{-2\tau H}$ to $\mathcal{O}(\tau^5)$ per pair of slices as an operator (§23), so trace observables, the many-body propagator $e^{-2\tau H}$, and shifted Z-sector imaginary-time correlations (`DensityITCF`, §31) converge at $p = 4$. The equal-time G-sector estimators (`OneBodyDensityMatrix`, `RegionDensityMatrix`, `CondensateFraction`, and `GreensFunction` at $t = 0$) read this operator off the diagonal (§52) and converge at $p = 4$ under `Chin`, but at $p = 2$ under `TakahashiImada`, whose operator is of fourth order in the trace only; `GreensFunction` at $t > 0$ converges at $p = 2$ under every action.
 - **Caveats for pair-product and discontinuous interactions:** with exact two-body pair propagators (`ContactInteraction`, `PairPotentialInteraction`, etc.) for $N \ge 3$ particles, three-body commutator errors in the pair-product approximation can introduce lower-order corrections independent of the external-potential action; similarly, primitive hard-core or step-discontinuous interactions (`EwaldDipolarInteraction` with `rcore > 0` giving $\mathcal{O}(\sqrt{\tau})$, or `PrimitivePairInteraction` with `CutoffMode.Hard`) do not follow the smooth $\mathcal{O}(\tau^2)$ expansion. Callers can specify `order` explicitly whenever the effective leading power differs from `trotter_order(action)`.
 
 ### 47.1 Column-scaled weighted least squares (WLS) and exact covariance
@@ -6416,6 +6399,70 @@ internal pressure $P_k(X) = \Pi_k(X) / \Delta V$ in cell $k$:
   identically at every finite $M$, so $\langle \sum_k P_k \Delta V \rangle = E_M / d$.
 
 **Validated by** `test/observables/superfluid_tensor_and_profiles.jl`.
+
+## 52. Exact equal-time one-body density matrix and symmetric-Trotter Green's function
+
+The open-worm ensemble of §12 differs from the discrete-time equal-time density matrix $\rho_1^{(M)}(x, y) = \mathrm{Tr}[\psi^\dagger(y)\psi(x) e^{-\beta H_M}] / Z_M$ in two ways, each of order $\tau$: (i) at the smallest gap the open chain has $kM - 1$ links instead of $kM$ (a hole time of $t = \tau$ instead of $t = 0$), and (ii) both worm ends carry full bead weights $e^{-\tau U_j}$ rather than the symmetric half-weights $e^{-\frac{\tau}{2} U_j}$ of the Hermitian transfer operator. Under `Chin`, the alternating slice weights $(c_1, d_1) = (2/3, 2\alpha/9)$ on odd slices and $(c_2, d_2) = (4/3, 2(1 - \alpha)/9)$ on even slices add a third requirement: only the odd-to-odd two-slice step is fourth order as an operator. The estimators of §12.7 correct both ends of the open worm so that they measure $\rho_1^{(M)}$ itself.
+
+### 52.1 Exact discrete-time density operator $e^{-\beta H_M}$
+
+Write the Z-sector configuration weight of §1, §17, and §23 in terms of the diagonal slice operator $D_j(R_j)$ and the link operator $K_j(R_j, R_{j+1})$:
+$$D_j(R_j) = \exp\!\left(-\tau c_j \sum_{p=1}^N \big[V(x_{j,p}) + v_{\mathrm{self}}\big] - d_j \tau^3 \lambda \sum_{p=1}^N |F_{j,p}(R_j)|^2\right),$$
+$$K_j(R_j, R_{j+1}) = \left[\prod_{p=1}^N \rho_T(x_{j,p}, x_{j+1,p}; \tau)\right] \left[\prod_{p<q} \exp\!\big(u_j(x_{j,p}, x_{j+1,p}; x_{j,q}, x_{j+1,q})\big)\right],$$
+where $F_{j,p} = \nabla V(x_{j,p})$ when forces are uncoupled and $F_{j,p} = \nabla V(x_{j,p}) + \sum_{q \neq p} \nabla U(x_{j,p} - x_{j,q})$ when forces are coupled, and for primitive pair potentials $u_j = -\frac{\tau}{2}[c_j U(r_{j,pq}) + c_{j+1} U(r_{j+1,pq})]$ already splits the pair potential symmetrically between the two end slices of the link. Defining the symmetric single-slice transfer operator $T_j = D_j^{1/2} K_j D_{j+1}^{1/2}$:
+
+- **`Primitive`** ($c_j = 1, d_j = 0$): $T_j = T = D^{1/2} K D^{1/2}$ and $e^{-\beta H_M} = T^M = e^{-\beta H} + O(\tau^2)$.
+- **`TakahashiImada`** ($c_j = 1, d_j = 1/12$): $T_j = T_{\mathrm{TI}} = D_{\mathrm{TI}}^{1/2} K D_{\mathrm{TI}}^{1/2}$ and $e^{-\beta H_M} = T_{\mathrm{TI}}^M = e^{-\beta H} + O(\tau^2)$ (symmetric Hermitian kernel; its trace is $O(\tau^4)$).
+- **`Chin`** (even $M$): one full Chin step of size $\varepsilon = 2\tau$ between odd slices is
+  $$G_{\mathrm{Chin}} = T_{\mathrm{odd}} T_{\mathrm{even}} = D_1^{1/2} K_{\mathrm{odd}} D_2 K_{\mathrm{even}} D_1^{1/2} = e^{-2\tau H} + O(\tau^5),$$
+  so the discrete-time density operator is $e^{-\beta H_M} = G_{\mathrm{Chin}}^{M/2} = e^{-\beta H} + O(\tau^4)$ for every $\alpha \in [0, 1]$, fourth order even off-diagonal. Cutting on an even slice instead gives $D_2^{1/2} K_{\mathrm{even}} D_1 K_{\mathrm{odd}} D_2^{1/2}$, whose $[K, [K, V]]$ commutator has coefficient $b/24 - a/6 = 1/72 - 4/72 = -1/24 \neq 0$ and is only $O(\tau^2)$.
+
+The exact finite-$M$ equal-time one-body density matrix is
+$$\rho_1^{(M)}(x, y) = \frac{1}{Z_N}\,\mathrm{Tr}\!\left[\psi^\dagger(y)\psi(x)\,e^{-\beta H_M}\right], \qquad Z_N = \mathrm{Tr}_{\mathrm{sym}}\!\left(e^{-\beta H_M}\right).$$
+It is symmetric ($\rho_1^{(M)}(x, y) = \rho_1^{(M)}(y, x)$), positive semidefinite for positive semidefinite $T_j$, and satisfies the exact finite-$M$ trace identity
+$$\int \rho_1^{(M)}(x, x)\,dx = N$$
+for every $M$, every action, and every interaction. For ideal bosons,
+$$\rho_1^{(M)}(x, y) = \frac{1}{Z_N}\sum_{k=1}^N \langle x | (e^{-\beta H_M})^k | y \rangle\,Z_{N-k},$$
+and on a free torus ($V = 0, U = 0$) this reduces to the exact continuum equal-time density matrix $\rho_1^{(M)}(x, y) = \sum_{k=1}^N \rho_T(x - y; k\beta) Z_{N-k} / Z_N$ with $n(0) = 1$ and $G_M(k, 0) = n_k$ identically at every $M \ge 3$.
+
+### 52.2 Exact single-link closure from `gap == 1`
+
+Keep the extended G-sector target $\pi_G$ of §12 unchanged (every present bead carries $D_j$, every present link carries $K_j$, sector constant $C(n) = w (4\pi\lambda \bar m \tau)^{-d/2}/(n M \bar m)$). Consider a `gap == 1` configuration $Y$ with head $h = (p_h, j_h)$ at $x_h$, tail $t = (p_t, j_t)$ at $x_t$ with $j_t = \mathrm{mod1}(j_h + 1, M)$, and single absent link $(p_h, j_h)$. All $N M$ beads are present, and all other $N - 1$ links on slice $j_h$ are present. Write the diagonal log-weight of particle $p$ at position $x$ on slice $j$ as
+$$\ell_{\mathrm{diag}}(x; p, j) = -\tau U_j(x) - d_j \tau^3 \lambda \sum_{q=1}^N |F_q(x, x_{j, \neq p})|^2,$$
+where the force term is present only when forces are coupled (`coupled_forces(s)`).
+
+**Forward closure (`iseven(j_h)`, split slice $j_s = j_t$).** Complete the missing link $(p_h, j_h)$ forwards from $x_h$ to a newly drawn endpoint $x \sim \rho_T(x_h, \cdot; \tau)$ on slice $j_t$, placing the split equal-time pair $(x, x_t)$ on slice $j_t$. Compare the exact equal-time configuration weight $W_0(x, x_t; x_h, R_{\mathrm{rest}})$ with $\pi_G(Y)\,\rho_T(x_h, x; \tau)$:
+1. All links other than $(p_h, j_h)$ cancel identically; the free-link density $\rho_T(x_h, x; \tau)$ cancels the kinetic factor of link $x_h \to x$.
+2. On slice $j_h$, bead $x_h$ is already present with full weight $D_{j_h}(x_h, x_{j_h, \neq})$ in both $W_G$ and $W_0$ (including coupled forces), so slice $j_h$'s diagonal weight cancels identically. The missing pair action on slice $j_h$ contributes $\prod_{q \neq p_h} \exp(u_{j_h}(x_h \to x, \text{link } q))$, which for primitive pair potentials completes the full $-\tau c_{j_h} U$ on slice $j_h$ and places $-\frac{\tau}{2} c_{j_t} U$ on $x$ at slice $j_t$ matching the $-\frac{\tau}{2} c_{j_t} U$ already carried by $x_t$ through link $(p_t, j_t)$. An interaction with a tail correction (§55) carries $-\tau u_{\mathrm{tail}}$ per pair of present links of a slice, so the completed link adds the constant $-\tau (N - 1) u_{\mathrm{tail}}$; the $g$ links absent at $t = g\tau$ keep their pairs out of the weight, as $H_{N-1}$ does.
+3. On slice $j_t$, $W_G$ carries full $D_{j_t}(x_t, x_{j_t, \neq})$ while $W_0$ carries $D_{j_t}^{1/2}(x, x_{j_t, \neq}) D_{j_t}^{1/2}(x_t, x_{j_t, \neq})$. The ratio on slice $j_t$ is therefore
+   $$\exp\!\left(\tfrac{1}{2}\ell_{\mathrm{diag}}(x; p_t, j_t) - \tfrac{1}{2}\ell_{\mathrm{diag}}(x_t; p_t, j_t)\right).$$
+
+Because $M \ge 3$, the incoming link of $h$ (slice $j_h - 1$), the missing link (slice $j_h$), and the outgoing link of $t$ (slice $j_t$) lie on three distinct slices, so $h$ and $t$ are conditionally independent given $R_{\setminus \{h, t\}}$. Drawing $n - 1$ extra candidates ($n = \mathrm{regrowths} + 1$) for $h$ from $\rho_T(x_{h^-}, \cdot; \tau)$ and $n - 1$ for $t$ from $\rho_T(\cdot, x_{t^+}; \tau)$ (with column 1 the stored end), the exact conditional expectation of $e^{-\frac{1}{2}\ell_{\mathrm{diag}}(x_t; p_t, j_t)} f(x, x_t)$ over the unordered candidate set is
+$$a_i = \frac{\exp(\ell_{\mathrm{full}, h}(x_{h,i}))}{\sum_{l=1}^n \exp(\ell_{\mathrm{full}, h}(x_{h,l}))}, \qquad \tilde b_j = \frac{\exp(\ell_{\mathrm{half}, t}(y_j))}{\sum_{l=1}^n \exp(\ell_{\mathrm{full}, t}(y_l))},$$
+where $\ell_{\mathrm{full}, t}(y) = \ell_{\mathrm{diag}}(y; p_t, j_t) + u_{\mathrm{out}}(y)$ and $\ell_{\mathrm{half}, t}(y) = \frac{1}{2}\ell_{\mathrm{diag}}(y; p_t, j_t) + u_{\mathrm{out}}(y)$. Drawing one closing endpoint $\tilde x_i \sim \rho_T(x_{h,i}, \cdot; \tau)$ from each head candidate and setting
+$$\tilde a_i = a_i \exp\!\left(\tfrac{1}{2}\ell_{\mathrm{diag}}(\tilde x_i; p_t, j_t) + \sum_{q \neq p_h} u_{j_h}(x_{h,i} \to \tilde x_i, \text{link } q) - \tau (N - 1) u_{\mathrm{tail}}\right),$$
+every factor depends on one end only (even for coupled forces, because `move_bead!` at $p_t$ on slice $j_t$ interacts only with $q \neq p_t$), so $\sum_{i,j=1}^n \tilde a_i \tilde b_j f(\tilde x_i, y_j)$ is an exact unbiased estimator of $\int dx\,dy\,f(x, y) \langle x | (\text{split at } j_t) | y \rangle$ up to $C$.
+
+**Backward closure (`isodd(j_h)`, split slice $j_s = j_h$).** By exact time-reversal symmetry, when `isodd(j_h)` the estimator takes normalized full weights $b_j$ on the tail candidates $y_j$ (slice $j_t$), Rao-Blackwellized half-over-full weights $\tilde a_i$ on the head candidates $x_{h,i}$ (slice $j_h$), draws backward closing endpoints $\tilde y_j \sim \rho_T(\cdot, y_j; \tau)$ on slice $j_h$, and sets
+$$\tilde b_j = b_j \exp\!\left(\tfrac{1}{2}\ell_{\mathrm{diag}}(\tilde y_j; p_h, j_h) + \sum_{q \neq p_h} u_{j_h}(\tilde y_j \to y_j, \text{link } q) - \tau (N - 1) u_{\mathrm{tail}}\right).$$
+
+**Parity alignment and normalisation.** Under `Chin` (even $M$), `isodd(j_h)` places the split slice at odd $j_h$ and `iseven(j_h)` places it at odd $j_t = \mathrm{mod1}(j_h + 1, M)$. Every one of the $M$ head slices therefore samples the identical odd-slice operator $G_{\mathrm{Chin}}^{kM/2}$ with zero discarded samples. Under `Primitive` and `TakahashiImada`, all $M$ slices are identical (for both even and odd $M \ge 3$), so every slice samples $T^{kM}$. Summing over all $M$ slices and dividing by $C(n) M$ yields
+$$\frac{\langle a \rangle}{\langle b = 1 \rangle} = \iint f(x, y)\,\rho_1^{(M)}(x, y)\,dx\,dy$$
+in the canonical ensemble, and in `GrandCanonical` the sector-by-sector identity of §12.8 gives $\sum_n P(n) \iint f\,\rho_{1,n}^{(M)}$ for `b = 1` (`GreensFunction` at $t = 0$) and $\sum_n P(n) \iint f\,\rho_{1,n}^{(M)} / \langle N \rangle$ for `b = N` (`OneBodyDensityMatrix`, `RegionDensityMatrix`, `CondensateFraction`).
+
+### 52.3 Symmetric-Trotter Matsubara Green's function at lags $g = 1, \dots, \bar m$
+
+For any gap $g \in 1..\bar m$, the symmetric-Trotter Green's function
+$$G_M^{\mathrm{sym}}(x, y; g\tau) = \frac{1}{M}\sum_{j_h=1}^M \frac{1}{Z_N}\mathrm{Tr}\!\left[\left(\prod_{j \notin \mathrm{gap}} T_{N,j}\right)\psi^\dagger(y)\left(\prod_{j \in \mathrm{gap}} T_{N-1,j}\right)\psi(x)\right]$$
+carries diagonal weight $D_N^{1/2}(x_e, x_{j_e, \neq}) D_{N-1}^{1/2}(x_{j_e, \neq})$ on each endpoint slice $j_e \in \{j_h, j_t\}$, removing the $O(\tau)$ full-endpoint-weight bias $e^{-\frac{\tau}{2}[U_{j_h}(x) + U_{j_t}(y)]}$ and joining smoothly onto $G_M^{\mathrm{sym}}(x, y; 0) = \rho_1^{(M)}(x, y)$. Converting the existing G-sector endpoint weight $D_N(x_e, x_{j_e, \neq})$ to $D_N^{1/2}(x_e, x_{j_e, \neq}) D_{N-1}^{1/2}(x_{j_e, \neq})$ uses the exact same Rao-Blackwellized ratio with
+$$\ell_{\mathrm{half}}(x_e; p_e, j_e) = -\tfrac{\tau}{2} U_{j_e}(x_e) + \tfrac{1}{2}\big(F_N(x_e, j_e) + F_{N-1}(j_e)\big) + u_{\mathrm{link}}(x_e),$$
+where $F_N(x_e, j_e) = -d_{j_e}\tau^3\lambda \sum_{q=1}^N |F_q^{(N)}(x_e, x_{j_e,\neq})|^2$ and $F_{N-1}(j_e) = -d_{j_e}\tau^3\lambda \sum_{q \neq p_e} |F_q^{(N-1)}(x_{j_e,\neq})|^2$ (both zero unless forces are coupled). When $g = M - 1$ and the head and tail links share a slice with interactions or a one-particle cycle, $n = 1$ keeps the stored ends and the same formula evaluates the exact single-sample ratio $\exp(\ell_{\mathrm{half}} - \ell_{\mathrm{full}})$.
+
+**Variance at an attractive core.** Let the pair potential fall to $-\infty$ as $-C/r^3$, as for aligned dipoles without a core under `TakahashiImada` or `Chin` with $0 < \alpha < 1$. The end is sampled with $\exp(\ell_{\mathrm{full}}) = e^{u - w}$ up to factors finite at $r \to 0$, with $u \propto \tau C/r^3$ from its present link and $w \propto \tau^3\lambda C^2/r^8$ from the squared forces, and is reweighted by $e^{w/2}$. The mean $\int e^{u - w/2}$ is finite, since $w$ outgrows $u$. The second moment with the stored end alone is $\int e^{u - w}\,e^{w} = \int e^{u}$, which diverges. Candidates reduce it, because the sum of the full weights in the denominator is small only when all of them lie next to the core, but they do not remove the divergence. The weight $R = e^{w/2}$ exceeds $y$ with probability $y^{-2}$ up to factors slower than any power, the border of a finite variance. For four aligned dipoles at $M = 4$ and $\tau = 0.5$ and $1$, 64 replicas give the same relative spread of $G(0, g\tau)$ with these weights as with all weights set to one, within the 9% error of a spread, so slow sampling of the worm sector dominates the error and the divergence is not visible.
+
+Averaged over the head slices, $G_M^{\mathrm{sym}}(\cdot; g\tau)$ at $g \ge 1$ converges at order $\tau^2$ under every action: `Chin` cuts it on even slices too. At $t = 0$ the order is $2$ under `Primitive` and `TakahashiImada`, whose operator is not of fourth order off the trace, and $4$ under `Chin`.
+
+**Validated by** `test/observables/exact_equal_time_obdm.jl`: harmonic traps in one and two dimensions under `Primitive`, `TakahashiImada` and `Chin` against the transfer matrices $T^M$ and $G_{\mathrm{Chin}}^{M/2}$, free bosons on the ring and torus in both ensembles, two bosons with a harmonic and a contact interaction, $G(k, g\tau)$ of two bosons with coupled total forces at every lag, and a tail correction in a rectangular box, each at $M = 4$ (the trap in one dimension also at $M = 8$, the coupled forces also at $M = 5$). Full end weights fail every set but the tail correction by more than $10\sigma$. `greens_function.jl`, `one_body_density_matrix.jl`, `region_density_matrix.jl`, `worm_estimators_grand_canonical.jl`, `worm_estimators_total_force.jl` and `test/scenarios/chin_complete.jl` cover the lags $g \ge 1$ and the regions.
 
 ## 53. Covariance-aware analytic continuation (`MaxEnt`, `analytic_continue`)
 

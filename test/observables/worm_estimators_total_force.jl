@@ -45,3 +45,21 @@ PathIntegralMonteCarlo.pair_gradient(U::CosinePair, rr) = rr > 1.0e-16 ? U.u * U
     @info "stored minus regrown n(r), in standard errors" pulls = repr(round.(first(replica_estimates(x)) ./ last(replica_estimates(x)); digits = 2))
     @test vanishes(x)
 end
+
+# Aligned dipoles without a core: a candidate end next to another particle on the dipole axis has a
+# vanishing weight, and the link that closes the worm from it a diverging one. Their product
+# vanishes, so the regrown density matrix agrees with that of the stored ends.
+@testset "End regrowth of the one-body density matrix, attractive core" begin
+    rows = replicas(61_000 .+ (1:16)) do seed
+        s = System(
+            NoPotential(), EwaldDipolarInteraction(1.0; tol = 1.0e-3);
+            N = 4, M = 4, β = 0.4, cell = Box(Periodic(2.5); dim = 3), λ = 0.5, action = TakahashiImada(), seed,
+        )
+        moves = (OpenClose(3; sector_weight = 0.3), AdvanceRecede(2), Swap(2), Reshape(2), Displace(0.4))
+        stored, regrown = OneBodyDensityMatrix(s, moves; nbins = 4, regrowths = 0), OneBodyDensityMatrix(s, moves; nbins = 4, regrowths = 8)
+        thermalise!(s, moves; steps = 5_000)
+        measure!(s, moves, (stored, regrown); steps = 60_000, every = 2)
+        distribution(regrown).mean .- distribution(stored).mean
+    end
+    @test vanishes(rows)
+end

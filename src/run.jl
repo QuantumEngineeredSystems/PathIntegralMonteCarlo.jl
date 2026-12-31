@@ -390,7 +390,7 @@ in the current sector, the run would change nothing, and this throws. It also th
 because a measurement with that weight could stay in one sector throughout; the message says
 how to continue. Returns `nothing`; the results are in `observables`.
 
-An observable that draws random numbers (the regrowth of the worm ends of [`GreensFunction`](@ref),
+An observable that draws random numbers (the worm ends of [`GreensFunction`](@ref), [`CondensateFraction`](@ref),
 [`OneBodyDensityMatrix`](@ref) and [`RegionDensityMatrix`](@ref), or one of your own) draws them from the
 generator `observe!` is handed: the observer stream of the position of the observable in the tuple, keyed by the
 seed of the system, from a counter that `s` keeps and its state file stores. The moves never see these numbers, so
