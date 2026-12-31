@@ -3967,7 +3967,9 @@ function weigh_ends_symmetric!(c::EndCandidates, s::System, n::Int)
     before, after = bead_before(s, h), bead_after(s, t)
     draw_ends!(c, s, h, t, before, after, n)
     weigh_heads!(c, s, h, before, n, 0.5, 0.5 * end_force_weight_absent(s, h.particle, h.slice))
+    reweight_log_weights!(c.a, c.scratch, n)
     weigh_tails!(c, s, t, after, n, 0.5, 0.5 * end_force_weight_absent(s, t.particle, t.slice))
+    reweight_log_weights!(c.b, c.scratch, n)
     return n
 end
 
@@ -3991,12 +3993,11 @@ function close_equal_time_ends!(c::EndCandidates, s::System)
     # the end on the split slice takes its half weight, the other keeps its full one
     forward = iseven(h.slice)
     weigh_heads!(c, s, h, before, n, forward ? 1.0 : 0.5, 0.0)
+    forward && close_link!(c.heads, c.scratch, c.step, s, h, t, forward)
+    reweight_log_weights!(c.a, c.scratch, n)
     weigh_tails!(c, s, t, after, n, forward ? 0.5 : 1.0, 0.0)
-    if forward
-        close_link!(c.heads, c.a, c.step, s, h, t, forward)
-    else
-        close_link!(c.tails, c.b, c.step, s, h, h, forward)
-    end
+    forward || close_link!(c.tails, c.scratch, c.step, s, h, h, forward)
+    reweight_log_weights!(c.b, c.scratch, n)
     return n
 end
 
@@ -4027,9 +4028,10 @@ function draw_ends!(c::EndCandidates, s::System, h, t, before, after, n::Int)
 end
 
 """
-Weights of the first `n` head candidates, exp(`share` D + `offset` + u)/Σ exp(D + u), with D the
-log weight of the bead (`end_bead_weight`), of which `share` stays, and u the pair action of its
-present link (docs/derivations.md §52). The pair action of a single candidate cancels.
+The log weights D + u of the first `n` head candidates in `c.a` and `share` D + `offset` + u in
+`c.scratch`, for `reweight_log_weights!`, with D the log weight of the bead (`end_bead_weight`), of
+which `share` stays, and u the pair action of its present link (docs/derivations.md §52). The pair
+action of a single candidate cancels.
 """
 function weigh_heads!(c::EndCandidates, s::System, h, before, n::Int, share::Float64, offset::Float64)
     from = view(s.r, :, before.slice, before.particle)
@@ -4040,11 +4042,10 @@ function weigh_heads!(c::EndCandidates, s::System, h, before, n::Int, share::Flo
         c.a[i] = bead + pair
         c.scratch[i] = share * bead + offset + pair
     end
-    reweight_log_weights!(c.a, c.scratch, n)
     return nothing
 end
 
-"""The weights of the first `n` tail candidates, as `weigh_heads!`."""
+"""The log weights of the first `n` tail candidates in `c.b` and `c.scratch`, as `weigh_heads!`."""
 function weigh_tails!(c::EndCandidates, s::System, t, after, n::Int, share::Float64, offset::Float64)
     to = view(s.r, :, after.slice, after.particle)
     for i in 1:n
@@ -4054,17 +4055,17 @@ function weigh_tails!(c::EndCandidates, s::System, t, after, n::Int, share::Floa
         c.b[i] = bead + pair
         c.scratch[i] = share * bead + offset + pair
     end
-    reweight_log_weights!(c.b, c.scratch, n)
     return nothing
 end
 
 """
 Draw across the missing link, which leaves the head `h`, from every candidate in the columns of
 `x` to an end on the slice of the bead `split`, `forward` from a head candidate or backwards from
-a tail one. The new end replaces the candidate, and its weight in `w` takes the half weight of
-the new end, the pair action of the link, and the tail correction of its pairs of links.
+a tail one. The new end replaces the candidate, and its log weight in `log_w` takes the half weight
+of the new end, the pair action of the link, and the tail correction of its pairs of links. The sum
+is of logs because a candidate in an attractive core has a vanishing weight and a diverging link.
 """
-function close_link!(x::AbstractMatrix{Float64}, w::AbstractVector{Float64}, step::AbstractVector{Float64}, s::System, h, split, forward::Bool)
+function close_link!(x::AbstractMatrix{Float64}, log_w::AbstractVector{Float64}, step::AbstractVector{Float64}, s::System, h, split, forward::Bool)
     σ = sqrt(2 * s.λ * s.τ)
     tail_delta = tail_action_delta(s, -1, nparticles(s) - 1)
     for i in axes(x, 2)
@@ -4073,7 +4074,7 @@ function close_link!(x::AbstractMatrix{Float64}, w::AbstractVector{Float64}, ste
             step[d] = wrap(from[d] + σ * normal(s.rng), s.cell, d)
         end
         pair = forward ? end_pair_action(s, from, step, h.particle, h.slice) : end_pair_action(s, step, from, h.particle, h.slice)
-        w[i] *= exp(0.5 * end_bead_weight(s, step, split.particle, split.slice) + pair + tail_delta)
+        log_w[i] += 0.5 * end_bead_weight(s, step, split.particle, split.slice) + pair + tail_delta
         for d in 1:s.dim
             x[d, i] = step[d]
         end
@@ -4132,13 +4133,20 @@ end
 
 """
 Replace the first `n` log weights `w` by exp(`log_num[i]`)/Σₗ exp(`w[l]`), each exponential taken
-relative to the largest of its kind, which is finite.
+relative to the largest of its kind. That of `w` is finite; where every `log_num` is -Inf, as for
+closing links that all end in a hard core, the weights are zero.
 """
 function reweight_log_weights!(w::AbstractVector{Float64}, log_num::AbstractVector{Float64}, n::Int)
     top, top_num = -Inf, -Inf
     for i in 1:n
         top = max(top, w[i])
         top_num = max(top_num, log_num[i])
+    end
+    if top_num == -Inf
+        for i in 1:n
+            w[i] = 0.0
+        end
+        return nothing
     end
     total = 0.0
     for i in 1:n
