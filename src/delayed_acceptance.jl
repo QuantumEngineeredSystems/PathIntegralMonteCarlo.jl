@@ -1344,7 +1344,8 @@ function permute_coarse_slice_stage1!(
         pa, j = chain_bead(s, n1, j0 + i - 1)
         is_coarse_slice(j, stride) || continue
         pb, _ = chain_bead(s, n2, j0 + i - 1)
-        du = permute_link_pair_delta!(s, newA, newB, pa, pb, j, i)
+        mutual = mutual_link_delta!(s, newA, newB, pa, pb, j, i)
+        du = mutual == -Inf ? -Inf : mutual + permute_link_delta!(s, newA, newB, pa, pb, j, i)
         du == -Inf && return (-Inf, -Inf)
         Δ_pair1 += coarse_slice_weight(j, s.M, stride) * du
         Δ_pair_raw += du
@@ -1364,7 +1365,8 @@ function permute_coarse_slice_stage2!(
         pa, j = chain_bead(s, n1, j0 + i - 1)
         is_coarse_slice(j, stride) && continue
         pb, _ = chain_bead(s, n2, j0 + i - 1)
-        du = permute_link_pair_delta!(s, newA, newB, pa, pb, j, i)
+        mutual = mutual_link_delta!(s, newA, newB, pa, pb, j, i)
+        du = mutual == -Inf ? -Inf : mutual + permute_link_delta!(s, newA, newB, pa, pb, j, i)
         du == -Inf && return -Inf
         Δ_pair_rest += du
     end
@@ -1395,25 +1397,19 @@ end
 end
 
 @inline permute_stage2!(
-    s::System, n1::Int, n2::Int, j0::Int, m::Int,
-    ::AbstractMatrix{Float64}, newA::AbstractMatrix{Float64},
-    ::AbstractMatrix{Float64}, newB::AbstractMatrix{Float64}, screen::CoarseSliceScreen,
-) = permute_coarse_slice_stage2!(s, n1, n2, j0, m, newA, newB, screen.stride)
+    s::System, n1::Int, n2::Int, j0::Int, m::Int, screen::CoarseSliceScreen,
+) = permute_coarse_slice_stage2!(s, n1, n2, j0, m, s.work.bridge_a, s.work.bridge_b, screen.stride)
 
 @inline permute_stage2!(
-    s::System, n1::Int, n2::Int, j0::Int, m::Int,
-    oldA::AbstractMatrix{Float64}, newA::AbstractMatrix{Float64},
-    oldB::AbstractMatrix{Float64}, newB::AbstractMatrix{Float64}, screen::ShortRangeScreen,
-) = permute_full_pairs!(s, n1, n2, j0, m, oldA, newA, oldB, newB, 0.0, !fine_screen_active(s, screen))
+    s::System, n1::Int, n2::Int, j0::Int, m::Int, screen::ShortRangeScreen,
+) = permute_full_pairs!(s, n1, n2, j0, m, !fine_screen_active(s, screen))
 
 @inline permute_stage2!(
-    s::System, n1::Int, n2::Int, j0::Int, m::Int,
-    oldA::AbstractMatrix{Float64}, newA::AbstractMatrix{Float64},
-    oldB::AbstractMatrix{Float64}, newB::AbstractMatrix{Float64}, ::CoarseInteractionScreen,
-) = permute_full_pairs!(s, n1, n2, j0, m, oldA, newA, oldB, newB)
+    s::System, n1::Int, n2::Int, j0::Int, m::Int, ::CoarseInteractionScreen,
+) = permute_full_pairs!(s, n1, n2, j0, m)
 
 function propose!(da::DelayedAcceptance{P, C}, s::System, ctx::Solo) where {P <: Permute, C <: AbstractScreen}
-    ok, data, Δ_base = propose_permute_setup!(da.move, s)
+    ok, data, Δ_base = propose_permute_setup!(da.move, s, ctx)
     ok || return refused(ctx, s, DelayedData(data, 0.0))
     (; n1, n2, j0, m) = data
     w, screen = s.work, da.screen
@@ -1421,7 +1417,7 @@ function propose!(da::DelayedAcceptance{P, C}, s::System, ctx::Solo) where {P <:
     Δ1 = Δ_base + Δ_pair1
     metropolis(s.rng, Δ1) || return refused(ctx, s, DelayedData(data, Δ1))
     Δ_force = force_change_placed(s, w.bridge_a, n1, w.bridge_b, n2, j0, 2:m)
-    Δ_pair2 = permute_stage2!(s, n1, n2, j0, m, w.old_a, w.bridge_a, w.old_b, w.bridge_b, screen)
+    Δ_pair2 = permute_stage2!(s, n1, n2, j0, m, screen)
     Δ_full = (Δ_pair_raw == -Inf || Δ_pair2 == -Inf) ? -Inf : (Δ_base + Δ_force + Δ_pair_raw + Δ_pair2)
     return Plan(ctx, s, DelayedData(data, Δ1), Δ_full - Δ1)
 end
@@ -1578,7 +1574,7 @@ end
 end
 
 function propose!(da::DelayedAcceptance{SW, C}, s::System, ctx::Solo) where {SW <: Swap, C <: AbstractScreen}
-    ok, data, Δ_base = propose_swap_setup!(da.move, s)
+    ok, data, Δ_base = propose_swap_setup!(da.move, s, ctx)
     ok || return refused(ctx, s, DelayedData(data, 0.0))
     (; p, d, j, m) = data
     w, screen = s.work, da.screen
