@@ -1,7 +1,7 @@
 # Batched non-reversible parallel tempering (DEO, ADR 0092) on HostLoop: exact finite-M
 # energies at every temperature of a 4-temperature ladder, positive swap rates and round trips,
 # configuration invariants across Primitive, TakahashiImada, and CellList systems, and boundary
-# ArgumentError checks. (KernelAbstractions.CPU() backend parity is in test/gpu/smoke.jl and test/gpu/tempering.jl.)
+# ArgumentError checks. (KernelAbstractions.CPU() backend parity is in test/gpu/tempering.jl.)
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: AbstractMove, ChainFirst, HostLoop, adapt_ladder!, chain, nchains, check_invariants, BinningAccumulator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))

@@ -1,6 +1,6 @@
 # Checkerboard spatial domain decomposition (CheckerboardEx) on HostLoop:
 # argument and boundary validation, and exact finite-M harmonic-trap stationarity.
-# (KernelAbstractions.CPU() parity is in test/gpu/smoke.jl and test/gpu/checkerboard.jl.)
+# (KernelAbstractions.CPU() parity is in test/gpu/checkerboard*.jl.)
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: HostLoop, check_invariants, pool!, replica_moves
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
