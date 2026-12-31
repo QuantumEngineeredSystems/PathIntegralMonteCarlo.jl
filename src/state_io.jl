@@ -25,6 +25,7 @@ const MOVE_EVENT_CHAIN_DISPLACE = UInt8(8)
 const MOVE_WIND = UInt8(9)
 const MOVE_END_RESHAPE = UInt8(10)
 const MOVE_DELAYED_ACCEPTANCE = UInt8(11)
+const MOVE_FORCE_BIASED_DISPLACE = UInt8(12)
 
 const SCREEN_SHORT_RANGE = UInt8(1)
 const SCREEN_COARSE_SLICE = UInt8(2)
@@ -305,6 +306,26 @@ function read_move!(io::IO, m::Displace)
     read_stats!(io, m.stats)
     step = read_scalar(io, Float64)
     0 < step < Inf || throw(ArgumentError("invalid Displace step $step"))
+    m.step[] = step
+    return nothing
+end
+
+function write_move(io::IO, m::ForceBiasedDisplace)
+    write_scalar(io, MOVE_FORCE_BIASED_DISPLACE)
+    write_stats(io, m.stats)
+    write_scalar(io, m.step[])
+    write_scalar(io, m.bias)
+    return nothing
+end
+
+function read_move!(io::IO, m::ForceBiasedDisplace)
+    tag = read_scalar(io, UInt8)
+    tag == MOVE_FORCE_BIASED_DISPLACE || throw(ArgumentError("expected ForceBiasedDisplace move (tag $MOVE_FORCE_BIASED_DISPLACE), got tag $tag"))
+    read_stats!(io, m.stats)
+    step = read_scalar(io, Float64)
+    0 < step < Inf || throw(ArgumentError("invalid ForceBiasedDisplace step $step"))
+    bias = read_scalar(io, Float64)
+    bias == m.bias || throw(ArgumentError("state ForceBiasedDisplace bias = $bias does not match move bias = $(m.bias)"))
     m.step[] = step
     return nothing
 end

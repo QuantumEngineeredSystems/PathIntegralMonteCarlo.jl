@@ -125,6 +125,7 @@ const SYSTEMS = Tuple((I.name, V) for I in INTERACTIONS for V in potentials_of(I
 # particles, a worm gap of at most M/2).
 const MOVES = (
     (name = "Displace", make = () -> Displace(0.5)),
+    (name = "ForceBiasedDisplace", make = () -> ForceBiasedDisplace(0.5)),
     (name = "MultiTryDisplace", make = () -> MultiTryDisplace(0.5; trials = 3)),
     (name = "EventChainDisplace", make = () -> EventChainDisplace(0.5)),
     (name = "Reshape", make = () -> Reshape(3)),
@@ -265,6 +266,10 @@ const DECLARED_MOVES = (
     (
         cell = ("EwaldDipolarInteraction", "*", ("TakahashiImada", "Chin"), "*", "*"), message = "jumps at the hard core",
         why = debt(324, "item 1: the fourth-order force terms of an anisotropic interaction with a core"),
+    ),
+    (
+        cell = ("EwaldDipolarInteraction", "*", "Primitive", "*", "ForceBiasedDisplace"), message = "needs an interaction with pair gradients",
+        why = physical("with rcore > 0 the weight jumps at the core, so EwaldDipolar has no vector gradient"),
     ),
     (
         cell = ("EwaldDipolarInteraction (rcore 0)", "*", ("Primitive", "Chin"), "*", "*"), message = "does not bound the attractive channel",

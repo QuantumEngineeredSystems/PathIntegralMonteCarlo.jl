@@ -119,8 +119,10 @@ than `1` launch one workgroup of `lanes_per_chain` lanes per chain, splitting th
 particle and pair-action loops across lanes and reducing in workgroup local memory.
 
 The replicas may hold a [`Canonical`](@ref) or [`GrandCanonical`](@ref) system and the canonical
-and worm moves ([`Displace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`OpenClose`](@ref),
-[`AdvanceRecede`](@ref) and [`Swap`](@ref)); any other move throws an `ArgumentError`. Every
+and worm moves ([`Displace`](@ref), [`ForceBiasedDisplace`](@ref), [`MultiTryDisplace`](@ref),
+[`EventChainDisplace`](@ref), [`Reshape`](@ref), [`Permute`](@ref), [`Wind`](@ref),
+[`OpenClose`](@ref), [`AdvanceRecede`](@ref) and [`Swap`](@ref)); any other move throws an
+`ArgumentError`. Every
 observable runs: one that declares [`kernel_observable`](@ref PathIntegralMonteCarlo.kernel_observable)
 in the kernels, any other (an observable of your own with a method of `observe!`, [`Pressure`](@ref),
 [`SpecificHeat`](@ref), a [`RegionDensityMatrix`](@ref) with [`Shell`](@ref) or [`OscillatorBasis`](@ref)
@@ -243,6 +245,11 @@ function copy_move!(dst::Displace, src::Displace)
     copyto!(dst.stats.counts, src.stats.counts)
     return dst
 end
+function copy_move!(dst::ForceBiasedDisplace, src::ForceBiasedDisplace)
+    dst.step[] = src.step[]
+    copyto!(dst.stats.counts, src.stats.counts)
+    return dst
+end
 function copy_move!(dst::MultiTryDisplace, src::MultiTryDisplace)
     dst.step[] = src.step[]
     copyto!(dst.stats.counts, src.stats.counts)
@@ -281,7 +288,7 @@ copy_move!(dst::AdvanceRecede, src::AdvanceRecede) = (copyto!(dst.stats.counts, 
 copy_move!(dst::Swap, src::Swap) = (copyto!(dst.stats.counts, src.stats.counts); dst)
 
 is_batchable_move(m) =
-    m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa EndReshape ||
+    m isa Displace || m isa ForceBiasedDisplace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa EndReshape ||
     m isa Permute || m isa Wind || m isa DelayedAcceptance || m isa OpenClose || m isa AdvanceRecede || m isa Swap
 
 """
@@ -502,7 +509,7 @@ has_chain_copies(observables::Tuple) = any(o -> o isa ChainCopies, observables)
 # (`kernel_observable`).
 function check_batchable(r::Replicas)
     all(is_batchable_move, first(r.moves)) ||
-        throw(ArgumentError("a batch applies Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, OpenClose, AdvanceRecede and Swap only"))
+        throw(ArgumentError("a batch applies Displace, ForceBiasedDisplace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, OpenClose, AdvanceRecede and Swap only"))
     return nothing
 end
 
@@ -740,6 +747,11 @@ batched(c::MoveStats, layout::ChainLayout, R::Int) = MoveStats(batched(layout, z
 batched(m::Displace, layout::ChainLayout, R::Int) = Displace(fill(m.step[], R), m.weight, batched(m.stats, layout, R))
 @inline chain_move(m::Displace, layout::ChainLayout, c::Int) =
     Displace(chain_view(layout, m.step, c), m.weight, chain_view(m.stats, layout, c))
+
+batched(m::ForceBiasedDisplace, layout::ChainLayout, R::Int) =
+    ForceBiasedDisplace(fill(m.step[], R), m.bias, m.weight, batched(m.stats, layout, R))
+@inline chain_move(m::ForceBiasedDisplace, layout::ChainLayout, c::Int) =
+    ForceBiasedDisplace(chain_view(layout, m.step, c), m.bias, m.weight, chain_view(m.stats, layout, c))
 
 batched(m::MultiTryDisplace, layout::ChainLayout, R::Int) =
     MultiTryDisplace(fill(m.step[], R), m.trials, m.weight, batched(m.stats, layout, R))

@@ -43,6 +43,17 @@ function log_proposal_ratio end
 # a rigid displacement is symmetric in its draw
 log_proposal_ratio(::Displace, ::System, ::Plan{CycleData}) = 0.0
 
+# Force-biased rigid displacement (docs/derivations.md §49): both drifts again, over all particles instead of
+# those near the cycle.
+function log_proposal_ratio(move::ForceBiasedDisplace, s::System, plan::Plan{ForceBiasedData})
+    plan.logratio == -Inf && return 0.0
+    (; ncycle, step) = plan.data
+    ε = shift_rounding(s, largest_shift(s), ncycle)
+    b = cycle_drift(s, ncycle, step, move.bias, false, 0.0, false)
+    b′ = cycle_drift(s, ncycle, step, move.bias, true, ε, false)
+    return log_shift_ratio(s, b, b′, step)
+end
+
 # Multiple-try Metropolis with symmetric box proposals. The chosen trial y has the weight w(y) of
 # the target. It is selected among the K forward trials y_k with probability w(y)/Σ_k w(y_k), and
 # the reverse move selects x among the K - 1 reference points x_m* and x itself, whose weight is 1

@@ -149,6 +149,22 @@ cases = Dict{Type, Function}(
         @test agrees(estimate(G3o), r2)
         return @test agrees(estimate(C3o), exchanged)
     end,
+    ForceBiasedDisplace => function ()
+        κ = 2.0
+        s = trap(2; interaction = HarmonicInteraction(κ), seed = 57)
+        E, Ev, G = dominated_run(s, (ForceBiasedDisplace(1.0; weight = 9), Reshape(5)), (ThermodynamicEnergy(s), VirialEnergy(s), PairDistance(s)))
+        @test agrees(estimate(E), exact_energy_2(β, M, 2; κ, bosons = false))
+        @test agrees(estimate(Ev), exact_energy_2(β, M, 2; κ, bosons = false))
+        @test agrees(estimate(G), exact_pair_r2(β, M, 2; κ, bosons = false))
+        worm_case(mbar -> (OpenClose(mbar; sector_weight = 0.3), AdvanceRecede(3), Reshape(5), ForceBiasedDisplace(1.0; weight = 8)), 58; mbar = M - 1, ring_mbar = 5)
+        κ3, β3, M3 = 1.0, 2.0, 3
+        s3 = System(HarmonicTrap(1.0), HarmonicInteraction(κ3); N = 3, M = M3, β = β3, cell = Box(Periodic(200.0); dim = 2), λ = 0.5, seed = 59, initial_extent = 2.0)
+        E3o, G3o, C3o = dominated_run(s3, (ForceBiasedDisplace(1.0; weight = 9), Permute(2), Reshape(2)), (ThermodynamicEnergy(s3), PairDistance(s3), PermutationCycles(s3)))
+        E3, r2, exchanged = pair_bosons(β3, M3, 2, 3; κ = κ3)
+        @test agrees(estimate(E3o), E3)
+        @test agrees(estimate(G3o), r2)
+        return @test agrees(estimate(C3o), exchanged)
+    end,
     EventChainDisplace => function ()
         # Two bosons with NoPotential and HarmonicInteraction(κ) in a large box separate into a
         # free centre of mass (exact energy d / (2β)) and a relative harmonic mode of mass 1/2

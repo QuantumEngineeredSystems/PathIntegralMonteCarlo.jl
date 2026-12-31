@@ -526,6 +526,15 @@ if in_shard(13)
 end
 if in_shard(14)
     let
+        s = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 14, initial_extent = 2.0)
+        moves = (ForceBiasedDisplace(0.8), Reshape(4), Permute(4))
+        exercise(s, moves, (ThermodynamicEnergy(s),); steps = 200)
+        ex = KernelEx(HostLoop())
+        r = Replicas(s, moves; count = 2, executor = ex)
+        thermalise!(r; steps = 50, executor = ex)
+        measure!(r, (ThermodynamicEnergy(s),); steps = 50, every = 5, executor = ex)
+    end
+    let
         s = System(NoPotential(), HarmonicInteraction(0.5); N = 3, M = 8, β = 1.0, cell = Box(Periodic(8.0); dim = 2), seed = 15)
         moves = (EventChainDisplace(1.0), Reshape(4), Permute(4))
         exercise(s, moves, (ThermodynamicEnergy(s), StructureFactor(s; nmax = 2)); steps = 200)
@@ -785,7 +794,7 @@ if in_shard(15)
     System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1))
     System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = Canonical())
     System(NoPotential(); N = 0, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 1), ensemble = GrandCanonical(-1; capacity = 3))
-    Displace(1.0; weight = 2), Displace(1.0; weight = 2.0), MultiTryDisplace(1.0; trials = 4, weight = 2), EventChainDisplace(1.0; weight = 2), Reshape(4; weight = 2), Reshape(4; target = (0.3, 0.5), scale = 1.25), Permute(4; weight = 2), Permute(4; weight = 2.0), Wind(), Wind(; weight = 2), Wind(; weight = 2.0)
+    Displace(1.0; weight = 2), Displace(1.0; weight = 2.0), ForceBiasedDisplace(1.0), ForceBiasedDisplace(1.0; bias = 0.5, weight = 2), MultiTryDisplace(1.0; trials = 4, weight = 2), EventChainDisplace(1.0; weight = 2), Reshape(4; weight = 2), Reshape(4; target = (0.3, 0.5), scale = 1.25), Permute(4; weight = 2), Permute(4; weight = 2.0), Wind(), Wind(; weight = 2), Wind(; weight = 2.0)
     ShortRangeScreen(), ShortRangeScreen(2.0), CoarseSliceScreen(2), CoarseInteractionScreen(HarmonicInteraction(0.5); stride = 2)
     DelayedAcceptance(Displace(1.0), ShortRangeScreen()), DelayedAcceptance(Reshape(4), CoarseSliceScreen(2); weight = 2), DelayedAcceptance(Permute(4), CoarseInteractionScreen(HarmonicInteraction(0.5); stride = 2))
     let

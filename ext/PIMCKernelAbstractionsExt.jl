@@ -7,7 +7,7 @@ module PIMCKernelAbstractionsExt
 using Adapt: Adapt, adapt
 using KernelAbstractions: Backend, @index, @kernel, @localmem, @synchronize, synchronize
 using PathIntegralMonteCarlo: PathIntegralMonteCarlo, AdvanceRecede, BinningAccumulator, Box, CanonicalFreeEnergy, CanonicalProjection, CentroidVirialEnergy, ChainLayout, Chains, CheckerboardEx,
-    Compressibility, CondensateFraction, ContactPropagator, CoarseInteractionScreen, DelayedAcceptance, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
+    Compressibility, CondensateFraction, ContactPropagator, CoarseInteractionScreen, DelayedAcceptance, Density, DensityITCF, Displace, EndReshape, EventChainDisplace, ForceBiasedDisplace, FreeEnergyDerivative, GrandCanonical, GreensFunction,
     HistogramAccumulator, KernelEx, LocalWinding, MixedEnergy, MultiTryDisplace, OneBodyDensityMatrix, OpenClose, OpenTime,
     OpticalLattice, PairCorrelation, PairDistance, PairPotentialPropagator, AnisotropicPairPropagator, ParameterDerivative, ParticleNumber, PermutationCycles, Permute, PotentialEnergy,
     PrimitivePairInteraction, RatioAccumulator, RegionDensityMatrix, Reshape, RotationalSuperfluidFraction,
@@ -41,6 +41,7 @@ Adapt.@adapt_structure PathIntegralMonteCarlo.EwaldDipolar
 Adapt.@adapt_structure PathIntegralMonteCarlo.MoveStats
 Adapt.@adapt_structure PathIntegralMonteCarlo.SectorLedger
 Adapt.@adapt_structure Displace
+Adapt.@adapt_structure ForceBiasedDisplace
 Adapt.@adapt_structure MultiTryDisplace
 Adapt.@adapt_structure EventChainDisplace
 Adapt.@adapt_structure Reshape

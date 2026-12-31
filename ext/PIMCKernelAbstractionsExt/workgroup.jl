@@ -1579,7 +1579,11 @@ function attempt_wg!(move::Wind, s, ::Bool, wg::WorkgroupScratch{W}) where {W}
     return nothing
 end
 
-function attempt_wg!(move::DelayedAcceptance, s, tune::Bool, wg::WorkgroupScratch{W}) where {W}
+attempt_wg!(move::DelayedAcceptance, s, tune::Bool, wg::WorkgroupScratch) = attempt_on_first_lane!(move, s, tune, wg)
+attempt_wg!(move::ForceBiasedDisplace, s, tune::Bool, wg::WorkgroupScratch) = attempt_on_first_lane!(move, s, tune, wg)
+
+# The attempt of the host, by lane 1 alone.
+function attempt_on_first_lane!(move, s, tune::Bool, wg::WorkgroupScratch)
     if wg.lane == 1
         accepted = PathIntegralMonteCarlo.attempt!(move, s, PathIntegralMonteCarlo.Solo())
         PathIntegralMonteCarlo.record!(move.stats, accepted)

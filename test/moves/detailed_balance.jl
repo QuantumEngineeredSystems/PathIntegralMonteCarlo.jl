@@ -54,6 +54,6 @@ end
     @test exported ⊆ keys(cases)
 end
 
-@testset "$(nameof(T)) leaves the exact distribution invariant" for T in (Reshape, EndReshape, Displace, MultiTryDisplace, EventChainDisplace, Wind, DelayedAcceptance)
+@testset "$(nameof(T)) leaves the exact distribution invariant" for T in (Reshape, EndReshape, Displace, ForceBiasedDisplace, MultiTryDisplace, EventChainDisplace, Wind, DelayedAcceptance)
     cases[T]()
 end

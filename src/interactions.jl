@@ -1036,22 +1036,25 @@ end
         a, a′, b, b′, cell::Box, rr::Float64, rr′::Float64,
         v::NTuple{3, Float64}, v′::NTuple{3, Float64},
     )
-    d = max(length(a), 2)
-    checkbounds(a, 1:d)
-    checkbounds(a′, 1:d)
-    checkbounds(b, 1:d)
-    checkbounds(b′, 1:d)
+    d = length(shared_axis(a, a′, b, b′))
     rx, ry, rz = v
     rx′, ry′, rz′ = v′
     use_r = rr <= rr′
-    # bounds: d >= 2 and a, a′, b, b′ cover 1:d (checked above)
+    # bounds: shared_axis checks that the four points share their axes 1:d
     @inbounds begin
         Dx = relative_displacement(a′[1] - a[1], b′[1] - b[1], cell, 1)
-        Dy = relative_displacement(a′[2] - a[2], b′[2] - b[2], cell, 2)
         if use_r
-            rx′, ry′ = rx + Dx, ry + Dy
+            rx′ = rx + Dx
         else
-            rx, ry = rx′ - Dx, ry′ - Dy
+            rx = rx′ - Dx
+        end
+        if d >= 2
+            Dy = relative_displacement(a′[2] - a[2], b′[2] - b[2], cell, 2)
+            if use_r
+                ry′ = ry + Dy
+            else
+                ry = ry′ - Dy
+            end
         end
         if d >= 3
             Dz = relative_displacement(a′[3] - a[3], b′[3] - b[3], cell, 3)

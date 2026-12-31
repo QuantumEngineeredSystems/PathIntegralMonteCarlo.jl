@@ -7,7 +7,7 @@ an external [`AbstractPotential`](@ref), a pair [`AbstractInteraction`](@ref), a
 ([`Canonical`](@ref) or [`GrandCanonical`](@ref)), and an imaginary-time boundary
 ([`PeriodicTime`](@ref) for finite-temperature PIMC, or [`OpenTime`](@ref) with a trial
 wavefunction such as [`ConstantTrial`](@ref), [`GaussianTrial`](@ref) or [`JastrowTrial`](@ref)
-for zero-temperature PIGS). Moves ([`Displace`](@ref), [`MultiTryDisplace`](@ref),
+for zero-temperature PIGS). Moves ([`Displace`](@ref), [`ForceBiasedDisplace`](@ref), [`MultiTryDisplace`](@ref),
 [`EventChainDisplace`](@ref), [`Reshape`](@ref), [`EndReshape`](@ref), [`Permute`](@ref),
 [`Wind`](@ref), [`DelayedAcceptance`](@ref), and the worm moves [`OpenClose`](@ref), [`AdvanceRecede`](@ref), [`Swap`](@ref))
 are applied by [`thermalise!`](@ref) and [`measure!`](@ref), for a number of steps or until a
@@ -38,7 +38,7 @@ export Primitive, TakahashiImada, Chin
 export PeriodicTime, OpenTime
 export ConstantTrial, GaussianTrial, JastrowTrial
 export Canonical, GrandCanonical
-export Displace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, ShortRangeScreen, CoarseSliceScreen, CoarseInteractionScreen, OpenClose, AdvanceRecede, Swap
+export Displace, ForceBiasedDisplace, MultiTryDisplace, EventChainDisplace, Reshape, EndReshape, Permute, Wind, DelayedAcceptance, ShortRangeScreen, CoarseSliceScreen, CoarseInteractionScreen, OpenClose, AdvanceRecede, Swap
 export canonical_moves, worm_moves, move_size, sector_weight, acceptance_rate, attempts, stage1_acceptance_rate, stage2_acceptance_rate, stage2_attempts
 export thermalise!, measure!, Until, to_sector!, sampling_interval, tune_chemical_potential!, chemical_potential
 export ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, MixedEnergy, PotentialEnergy, projection_convergence, Density, PairDistance, PairCorrelation, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction

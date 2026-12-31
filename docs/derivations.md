@@ -6133,6 +6133,61 @@ A fit is flagged consistent (`good_fit == true`) when $\nu > 0$ and $p_{\mathrm{
 
 ---
 
+## 49. Force-biased worldline displacement (`ForceBiasedDisplace`)
+
+`ForceBiasedDisplace(step; bias = 1.0, weight = 1.0)` is a rigid displacement of a whole permutation cycle $C$ by a Gaussian shift about a drift along the force (Smart Monte Carlo, Rossky, Doll & Friedman, *J. Chem. Phys.* **69**, 4628 (1978); the Metropolis-adjusted Langevin algorithm, Roberts & Tweedie, *Bernoulli* **2**, 341 (1996)). It takes the place of the uniform box proposal of `Displace` (§5) and keeps the finite-$M$ detailed balance exact on the torus without truncating the shift or summing over its images.
+
+### 49.1 Cycle force and drift
+
+Let $R = \{r_{p,j}\}$ be the bead configuration, $P$ the permutation, and $C \subseteq \{1, \dots, N\}$ the permutation cycle of a uniformly selected particle $p$. Shifting every bead of $C$ rigidly by $\delta \in \mathbb{R}^d$,
+$$r'_{p,j,a} = \mathrm{wrap}_a(r_{p,j,a} + \delta_a) \quad (p \in C,\; j \in \{1,\dots,M\},\; a \in \{1,\dots,d\}),$$
+with $\mathrm{wrap}_a$ the fold into the period $L_a$ of a periodic axis and the identity on an open one, leaves the kinetic action and all intra-cycle pair separations invariant (intra-cycle pairs are still re-evaluated in $\Delta \ln \pi$ to account for rounding at discontinuities, as in §5). The force on the cycle is
+$$F(R) = F_{\mathrm{ext}}(R) + \sum_{p \in C} \sum_{q \notin C} F_{pq}(R).$$
+Let $c_j$ be the weight of slice $j$ in the action: $1$ for `Primitive` and `TakahashiImada`, $2/3$ for odd $j$ and $4/3$ for even $j$ under `Chin`, and half of that on the two end slices of an open path (§54). Then:
+
+1. **External potential**, over the present beads:
+   $$F_{\mathrm{ext}}(R) = -\tau \sum_{p \in C} \sum_{j} c_j\, \nabla V(r_{p,j}).$$
+2. **Pairs**, for each term $t$ of `interaction_terms(U)`:
+   - **Exact pair propagator:** for each link $j$ present on $p$ and $q$, with relative ends $(r, r')$ read as in `link_geometry` (§1), both ends shift by $\delta$, so
+     $$F_{pq,j}^{(t)} = \nabla_r u + \nabla_{r'} u,$$
+     which is $(A + C)\, r + (B + C)\, r'$ for an isotropic one, whose `pair_action_gradients` are $\nabla_r u = A r + C r'$ and $\nabla_{r'} u = B r' + C r$.
+   - **Pair potential:** for each slice $j$ with both beads present, at the minimum-image separation $\Delta_{pq,j}$,
+     $$F_{pq,j}^{(t)} = -\tau c_j\, \nabla U_t(\Delta_{pq,j}).$$
+
+For `Primitive` on a closed configuration without a trial wavefunction $F$ is the gradient of $\ln \pi$ with respect to $\delta$. Elsewhere it is an approximation to it: it leaves out the squared forces of `TakahashiImada` and `Chin` and the trial wavefunction of an open path, and gives a pair of beads at the end of a worm its full weight, where one of its two links is absent. §49.2 needs no more than that $F$ is a function of $R$ and $C$. The constant tail of a pair action cut with `CutoffMode.TailCorrected` and the self energy of an Ewald sum do not depend on $\delta$. To make $F$ independent of which member of $C$ was drawn, also in rounding, $C$ is traversed from its smallest label.
+
+Near a steep repulsive core $\|F\|$ diverges, and an uncapped drift would carry the proposal to where the reverse one has a vanishing density (Roberts & Tweedie 1996). With the proposal width $\sigma = \mathrm{step}$ and $\alpha = \mathrm{bias} \ge 0$, the drift is
+$$b_0(R) = \tfrac{1}{2} \alpha \sigma^2 F(R), \qquad b(R) = b_0(R)\, \min\!\left(1,\; \frac{b_{\max}}{\|b_0(R)\|}\right), \qquad b_{\max} = \min\!\left(2.5\,\sigma \sqrt{d},\; h\right),$$
+with $h$ half the shortest period of the cell, and no such bound in a cell without a periodic axis. The norm is that of $F / \max_a |F_a|$, which does not overflow, and a force that is not finite gives $b = 0$. At equilibrium $\|b_0\| \approx 0.5\,\sigma\sqrt{d}$, below the cap.
+
+### 49.2 Detailed balance on the torus
+
+Conditioned on the selected cycle $C$, chosen with probability $|C|/N$, which the move does not change because it preserves $P$, the move draws $\delta \in \mathbb{R}^d$ from
+$$g(\delta \mid R) = (2\pi \sigma^2)^{-d/2} \exp\!\left(-\frac{\|\delta - b(R)\|^2}{2 \sigma^2}\right)$$
+and applies the map $\Phi(R, \delta) = (R', -\delta)$ with $R' = \mathrm{shift}_C(R, \delta)$.
+
+**Proposition.** For every function $b(R)$ and every $\sigma > 0$, the acceptance probability
+$$A(R, \delta) = \min\!\left(1,\; \frac{\pi(R')\, g(-\delta \mid R')}{\pi(R)\, g(\delta \mid R)}\right)$$
+satisfies detailed balance with respect to the finite-$M$ distribution $\pi$, with no restriction on $\|\delta\|$ and no sum over images.
+
+*Proof.* On each axis $\mathrm{wrap}(\mathrm{wrap}(r + \delta) - \delta) = r$ for every $\delta$, so $\Phi$ is an involution, and its Jacobian is block triangular with diagonal blocks $I$ and $-I$, so it preserves the measure $\mathrm{d}R\, \mathrm{d}\delta$. With $\min(a, b)$ symmetric,
+$$\pi(R)\, g(\delta \mid R)\, A(R, \delta) = \min\big(\pi(R)\, g(\delta \mid R),\; \pi(R')\, g(-\delta \mid R')\big) = \pi(R')\, g(-\delta \mid R')\, A(R', -\delta).$$
+The probability flux from a set $X$ to a set $Y$ is the integral of the left side over $R \in X$, $R' \in Y$. The change of variables $\Phi$ turns the integral of the right side over the same region into that of the left side over $R \in Y$, $R' \in X$, the flux from $Y$ to $X$. Where $\pi(R') = 0$ both vanish, and $b(R')$ is not evaluated. $\square$
+
+### 49.3 Proposal ratio and step tuning
+
+With $b = b(R)$ and $b' = b(R')$ the logarithm of the proposal ratio is
+$$\ln \frac{g(-\delta \mid R')}{g(\delta \mid R)} = \frac{\|\delta - b\|^2 - \|\delta + b'\|^2}{2 \sigma^2} = \frac{1}{2 \sigma^2} \sum_{a=1}^d (b_a + b'_a)(b_a - b'_a - 2 \delta_a),$$
+whose factorised form does not cancel when $b \approx b'$ and is antisymmetric under $(R, \delta) \leftrightarrow (R', -\delta)$.
+
+For a smooth target with $\ln \pi(R') - \ln \pi(R) = F \cdot \delta + \frac{1}{2} \delta^\top H \delta + O(\sigma^3)$ and $F(R') = F + H \delta + O(\sigma^2)$, the uncapped drift gives
+$$\ln \frac{\pi(R')\, g(-\delta \mid R')}{\pi(R)\, g(\delta \mid R)} = (1 - \alpha)\!\left(F \cdot \delta + \tfrac{1}{2} \delta^\top H \delta\right) + O(\sigma^3),$$
+so at $\alpha = 1$ the terms of order $\sigma$ and $\sigma^2$ cancel where $F$ is the gradient of $\ln \pi$. Where it is not (§49.1), the cancellation is that of the part which $F$ holds.
+
+During `thermalise!` alone, $\sigma$ is tuned per window of 100 attempts towards an acceptance in $[0.50, 0.65]$, about the 57.4% that is optimal for a Langevin proposal (Roberts & Rosenthal, *J. R. Stat. Soc. B* **60**, 255 (1998)), or in $[0.20, 0.30]$ when $\alpha = 0$, within the bounds of the step of `Displace`. During `measure!` it is frozen.
+
+---
+
 ## 50. Orthorhombic 3D Ewald sums and rectangular/open checkerboard decomposition
 
 ADR 0175 generalises the 3D Ewald sums of §30 to arbitrary orthorhombic
