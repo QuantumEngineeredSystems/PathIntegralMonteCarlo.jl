@@ -40,7 +40,7 @@ cell list (ADR 0096, ADR 0100) and auto-vectorised partner geometry kernels (ADR
   `cache_pairs = false`, storing moved-worldline link actions in `Workspace.pair_mutual` with
   immediate `-Inf` early exit on hard-core overlaps before evaluating the old worldline. Also
   vectorise `has_bead_terms` uncached `Displace` with `worldline_squared_distances!`.
-- Specialise `visit_cell!` in `src/pruning.jl` on `Val(1)/Val(2)/Val(3)` with precomputed
+- Specialise the visit of a cell (`list_cell!`, `slot_distance`) in `src/pruning.jl` on `Val(1)/Val(2)/Val(3)` with precomputed
   `inv(s.L)`, and vectorise `mark_within!`'s fallback scan with `slice_squared_distances!`.
 - Every reduction keeps its original sequential order; all seeded chains remain bit-identical.
 

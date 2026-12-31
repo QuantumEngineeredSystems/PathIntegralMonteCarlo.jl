@@ -114,7 +114,7 @@ Bin indexing clamps every coordinate to `0:(ncells[d] - 1)`:
 - Cell `nc - 1` covers `[-half[d] + (nc - 1) * w, +Inf)`.
 
 On open axes:
-- `x_runs`, `axis_span`, and `slab_range` clamp to `0:(nc - 1)` without wrapping across `0` and
+- `axis_runs`, `axis_span`, and `slab_range` clamp to `0:(nc - 1)` without wrapping across `0` and
   `nc - 1`.
 - `axis_gap` computes `max(|c - c0| - 1, 0) * w` without periodic wrap.
 
