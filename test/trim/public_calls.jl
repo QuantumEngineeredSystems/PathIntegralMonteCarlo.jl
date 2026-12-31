@@ -778,6 +778,21 @@ for (k, ensemble) in enumerate((Canonical(), GrandCanonical(0.5; capacity = 4)))
     for builders in (plain_builders(moves), keyword_builders(moves))
         exercise(s, moves, accepted(builders, s); steps = 500)
     end
+    order_obs = (
+        BondOrientationalOrder(s; rmax = 2.0),
+        BondOrientationalOrder(s; rmax = 2.0, order = 4),
+        BondOrientationalOrder(s; rmax = 2.0, nbins = 16, rmax_corr = 2.5),
+        BondOrientationalOrder(s; rmax = 2.0, order = 6, nbins = 16, rmax_corr = 2.5),
+    )
+    exercise(s, moves, order_obs; steps = 200)
+end
+# Keyword shapes and state I/O of 3D SteinhardtOrder in canonical and grand-canonical ensembles.
+for ensemble in (Canonical(), GrandCanonical(0.5; capacity = 4))
+    s3 = cover_system(NoPotential(), NoInteraction(), 3, Primitive(), ensemble)
+    moves3 = worm_moves(s3)
+    obs3 = (SteinhardtOrder(s3; rmax = 2.5), SteinhardtOrder(s3; rmax = 2.5, l = 4), SteinhardtOrder(s3; rmax = 2.5, l = 6))
+    exercise(s3, moves3, obs3; steps = 200)
+    exercise_state_io(s3, moves3, obs3, () -> (SteinhardtOrder(s3; rmax = 2.5), SteinhardtOrder(s3; rmax = 2.5, l = 4), SteinhardtOrder(s3; rmax = 2.5, l = 6)))
 end
 
 # The remaining shapes of the constructors: the time step in place of the bead count, the

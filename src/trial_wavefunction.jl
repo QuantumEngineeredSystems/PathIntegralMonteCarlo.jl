@@ -61,8 +61,8 @@ The two path ends `j = 1` and `j = M` carry `ψ_T(R_1) ψ_T(R_M)` and half the s
 and force weights of the factorisation (`τ/2` for [`Primitive`](@ref), `(τ/2, τ³/24)` for
 [`TakahashiImada`](@ref), `(τ/3, α τ³/9)` for [`Chin`](@ref) with odd `M`). Bosonic exchange
 moves and worm moves are not needed and are refused; diagonal observables ([`Density`](@ref),
-[`PairDistance`](@ref), [`PairCorrelation`](@ref), [`PotentialEnergy`](@ref)) sample the
-middle slice `cld(M, 2)`, and [`MixedEnergy`](@ref) evaluates the local energy at both ends.
+[`PairDistance`](@ref), [`PairCorrelation`](@ref), [`BondOrientationalOrder`](@ref),
+[`SteinhardtOrder`](@ref), [`PotentialEnergy`](@ref)) sample the middle slice `cld(M, 2)`, and [`MixedEnergy`](@ref) evaluates the local energy at both ends.
 """
 struct OpenTime{W <: AbstractTrialWavefunction} <: AbstractTimeBoundary
     trial::W
