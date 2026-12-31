@@ -139,12 +139,12 @@ end
 struct Bowl <: PathIntegralMonteCarlo.AbstractPotential end
 PathIntegralMonteCarlo.potential(::Bowl, x::AbstractVector{Float64}) = sum(abs2, x) / 2
 PathIntegralMonteCarlo.virial(::Bowl, x::AbstractVector{Float64}) = sum(abs2, x)
-PathIntegralMonteCarlo.is_confining(::Bowl) = true
+PathIntegralMonteCarlo.is_confining(::Bowl, ::Integer) = true
 PathIntegralMonteCarlo.cloud_size(::Bowl, λ::Float64, β::Float64) = PathIntegralMonteCarlo.cloud_size(HarmonicTrap(1.0), λ, β)
 struct GradientBowl <: PathIntegralMonteCarlo.AbstractPotential end
 PathIntegralMonteCarlo.potential(::GradientBowl, x::AbstractVector{Float64}) = sum(abs2, x) / 2
 PathIntegralMonteCarlo.virial(::GradientBowl, x::AbstractVector{Float64}) = sum(abs2, x)
-PathIntegralMonteCarlo.is_confining(::GradientBowl) = true
+PathIntegralMonteCarlo.is_confining(::GradientBowl, ::Integer) = true
 PathIntegralMonteCarlo.cloud_size(::GradientBowl, λ::Float64, β::Float64) = PathIntegralMonteCarlo.cloud_size(HarmonicTrap(1.0), λ, β)
 PathIntegralMonteCarlo.has_gradient(::GradientBowl) = true
 PathIntegralMonteCarlo.potential_and_gradient!(g::AbstractVector{Float64}, ::GradientBowl, x::AbstractVector{Float64}) = (g .= x; sum(abs2, x) / 2)

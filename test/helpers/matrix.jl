@@ -225,7 +225,7 @@ function system_arguments(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true,
     dim = pot.dim > 0 ? pot.dim : I.dim
     V0 = pot.make()
     # a trap takes a box of 14 cloud sizes at least, so that the virial and area estimators apply
-    L = pot.L > 0 ? pot.L : is_confining(V0) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
+    L = pot.L > 0 ? pot.L : is_confining(V0, 1) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
     βf = Float64(β)
     U = get!(() -> prepare_interaction(I.make(), dim, βf / M_CELL, I.λ, Box(Periodic(L); dim)), PREPARED, (I.name, dim, L, I.λ, βf))
     return V0, U, (; N, M = M_CELL, β = βf, cell = Box(Periodic(L); dim), λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)

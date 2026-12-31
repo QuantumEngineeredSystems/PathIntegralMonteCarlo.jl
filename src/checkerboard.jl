@@ -620,19 +620,17 @@ end
 
 # ---------------------------------------------------------------------------------------------
 # Race-free potential and gradient evaluation for checkerboard passes (register-only for all
-# built-in potentials; per-(cell, slice, chain) scratch for custom user potentials).
+# single built-in potentials; per-(cell, slice, chain) scratch for a `PotentialSum` and user potentials).
 
 @inline function cb_potential_and_gradient(::NoPotential, ::RegVec3, ::Val{D}, ::Any, ::Int, ::Int, ::Int) where {D}
     return 0.0, RegVec3(0.0, 0.0, 0.0, D)
 end
 
 @inline function cb_potential_and_gradient(V::HarmonicTrap, x::RegVec3, ::Val{D}, ::Any, ::Int, ::Int, ::Int) where {D}
-    k = V.k
-    g1 = k * x.x1
-    g2 = D >= 2 ? k * x.x2 : 0.0
-    g3 = D == 3 ? k * x.x3 : 0.0
-    s2 = x.x1 * x.x1 + (D >= 2 ? x.x2 * x.x2 : 0.0) + (D == 3 ? x.x3 * x.x3 : 0.0)
-    return 0.5 * k * s2, RegVec3(g1, g2, g3, D)
+    g1 = trap_strength(V, 1) * x.x1
+    g2 = D >= 2 ? trap_strength(V, 2) * x.x2 : 0.0
+    g3 = D == 3 ? trap_strength(V, 3) * x.x3 : 0.0
+    return potential(V, x), RegVec3(g1, g2, g3, D)
 end
 
 @inline function cb_potential_and_gradient(V::OpticalLattice, x::RegVec3, ::Val{D}, ::Any, ::Int, ::Int, ::Int) where {D}

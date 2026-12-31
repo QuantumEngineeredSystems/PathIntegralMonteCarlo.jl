@@ -33,6 +33,7 @@ Adapt.@adapt_structure PairPotentialPropagator
 Adapt.@adapt_structure AnisotropicPairPropagator
 Adapt.@adapt_structure ScaledInteraction
 # the checked constructor of the sum, on the adapted terms
+Adapt.adapt_structure(to, S::PathIntegralMonteCarlo.PotentialSum) = PathIntegralMonteCarlo.PotentialSum(map(t -> Adapt.adapt(to, t), S.terms)...)
 Adapt.adapt_structure(to, S::PathIntegralMonteCarlo.InteractionSum) = PathIntegralMonteCarlo.InteractionSum(map(t -> Adapt.adapt(to, t), S.terms)...)
 Adapt.@adapt_structure TabulatedPairPotential
 Adapt.@adapt_structure PrimitivePairInteraction

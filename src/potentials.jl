@@ -11,9 +11,8 @@ External one-body potential. A subtype implements
 - optionally `hessian!(H, V, x::AbstractVector{Float64}) -> H`, which writes the Hessian of V
   at x to `H`, together with `has_hessian(V) = true`, which enables
   [`VirialEnergy`](@ref) under the [`TakahashiImada`](@ref) action;
-- optionally `is_confining(V) = true` for a potential that confines the particles along all
-  axes (enabling [`VirialEnergy`](@ref) and halving the largest worm gap of [`worm_moves`](@ref)),
-  or `is_confining(V, d::Integer)` for per-axis confinement along open axes of a mixed [`Box`](@ref);
+- optionally `is_confining(V, d::Integer)`, whether V confines the particles along axis `d`, which
+  an open axis of a [`Box`](@ref) requires and, on every axis, [`VirialEnergy`](@ref);
 - optionally `cloud_size(V, λ, β)`, the width of the thermal cloud of one particle, from which
   a [`System`](@ref) chooses where its worldlines start;
 - optionally `check_dimension(V, dim)`, throwing an `ArgumentError` for unsupported `dim`;
@@ -126,19 +125,15 @@ function hessian_parameter_derivative!(dH::AbstractMatrix{Float64}, ::AbstractPo
 end
 
 """
-    is_confining(V::AbstractPotential) -> Bool
     is_confining(V::AbstractPotential, d::Integer) -> Bool
 
-Whether `V` confines the particles. The one-argument form asks whether `V` confines along every
-axis, so that the virial theorem behind [`VirialEnergy`](@ref) holds and [`worm_moves`](@ref)
-halves the largest worm gap. The two-argument form asks whether `V` confines along axis `d`,
-which [`System`](@ref) checks for every [`Open`](@ref) axis of a [`Box`](@ref) (for example,
-confinement along `z` only in a 3D slab `Box(Periodic(Lx), Periodic(Ly), Open())`, where the
-periodic axes stay free for [`WindingSuperfluidFraction`](@ref)). The two-argument form defaults
-to `is_confining(V)`, and the one-argument form defaults to `false`.
+Whether `V` confines the particles along axis `d`. Default `false`. [`System`](@ref) requires it for
+every [`Open`](@ref) axis of a [`Box`](@ref), for example along `z` only in a slab
+`Box(Periodic(Lx), Periodic(Ly), Open())`, whose periodic axes stay free for
+[`WindingSuperfluidFraction`](@ref). The virial theorem behind [`VirialEnergy`](@ref) needs it along
+every axis of the system, and [`worm_moves`](@ref) halves the largest worm gap when it holds along any.
 """
-is_confining(::AbstractPotential) = false
-is_confining(V::AbstractPotential, ::Integer) = is_confining(V)
+is_confining(::AbstractPotential, ::Integer) = false
 
 """
     is_rotation_invariant(V::AbstractPotential) -> Bool
@@ -152,10 +147,28 @@ is_rotation_invariant(::AbstractPotential) = false
     cloud_size(V::AbstractPotential, λ, β) -> Float64
 
 Standard deviation of one coordinate of a single particle in `V` at inverse temperature `β`
-and kinetic scale `λ`, or `Inf` (the default) when `V` does not confine. A [`System`](@ref)
-starts its worldlines within three cloud sizes of the origin.
+and kinetic scale `λ`, the largest over the axes that `V` confines, or `Inf` (the default) when
+`V` confines none. A [`System`](@ref) starts its worldlines within three cloud sizes of the origin.
 """
 cloud_size(::AbstractPotential, ::Float64, ::Float64) = Inf
+
+# The cloud size along axis `d` alone, `Inf` where `V` does not confine, and that of all three axes: the width of the
+# tail proposal of Insert (`resolve_tail`).
+axis_cloud_size(V::AbstractPotential, λ::Float64, β::Float64, d::Int) = is_confining(V, d) ? cloud_size(V, λ, β) : Inf
+axis_cloud_sizes(V::AbstractPotential, λ::Float64, β::Float64) =
+    (axis_cloud_size(V, λ, β, 1), axis_cloud_size(V, λ, β, 2), axis_cloud_size(V, λ, β, 3))
+
+# The largest finite one of the cloud sizes of the axes, `Inf` when there is none.
+function widest_cloud_size(V::AbstractPotential, λ::Float64, β::Float64)
+    widest = 0.0
+    for σ in axis_cloud_sizes(V, λ, β)
+        isfinite(σ) && (widest = max(widest, σ))
+    end
+    return widest > 0.0 ? widest : Inf
+end
+
+# The spring constant along axis `d` of the harmonic part of `V`, 0 for a potential without one.
+trap_strength(::AbstractPotential, ::Int) = 0.0
 
 """
     check_dimension(V::AbstractPotential, dim)
@@ -190,37 +203,54 @@ has_hessian(::NoPotential) = true
 
 """
     HarmonicTrap(k)
+    HarmonicTrap(k₁, k₂)
+    HarmonicTrap(k₁, k₂, k₃)
 
-Isotropic trap V(x) = k|x|²/2. With λ = ħ²/2m = 1/2 the trap frequency is √k.
+Harmonic trap. `HarmonicTrap(k)` is isotropic, V(x) = k|x|²/2, in any dimension. With one strength
+per axis V(x) = Σ_d k_d x_d²/2 in two or three dimensions, and a strength of zero leaves its axis
+free: `HarmonicTrap(0, 0, k)` confines a slab `Box(Periodic(Lx), Periodic(Ly), Open())` and
+`HarmonicTrap(k, k, 0)` a tube. With λ = ħ²/2m = 1/2 the trap frequency along an axis is √k_d.
 """
-struct HarmonicTrap <: AbstractPotential
-    k::Float64
-    HarmonicTrap(k::Real) = isfinite(k) ? new(Float64(k)) : throw(ArgumentError("k must be finite"))
-end
-
-is_confining(V::HarmonicTrap) = V.k > 0
-is_rotation_invariant(::HarmonicTrap) = true
-# ⟨x²⟩ = (ħ/2mω) coth(βħω/2) with ħω = √(2λk) and ħ/mω = √(2λ/k)
-cloud_size(V::HarmonicTrap, λ::Float64, β::Float64) =
-    V.k > 0 && λ > 0 && β > 0 ? sqrt(sqrt(2λ / V.k) / (2 * tanh(β * sqrt(2λ * V.k) / 2))) : Inf
-potential(V::HarmonicTrap, x::AbstractVector{Float64}) = 0.5 * V.k * sum_abs2(x)
-virial(V::HarmonicTrap, x::AbstractVector{Float64}) = V.k * sum_abs2(x)
-
-has_gradient(::HarmonicTrap) = true
-has_hessian(::HarmonicTrap) = true
-has_parameter_derivative(::HarmonicTrap) = true
-potential_parameter_derivative(::HarmonicTrap, x::AbstractVector{Float64}) = 0.5 * sum_abs2(x)
-
-function potential_and_gradient_parameter_derivative!(dg::AbstractVector{Float64}, ::HarmonicTrap, x::AbstractVector{Float64})
-    for d in eachindex(dg, x)
-        dg[d] = x[d]
+struct HarmonicTrap{K} <: AbstractPotential
+    k::K   # Float64 for the isotropic trap, or a tuple with the strength of each axis
+    HarmonicTrap(k::Real) = isfinite(k) ? new{Float64}(Float64(k)) : throw(ArgumentError("k must be finite"))
+    function HarmonicTrap(k₁::Real, k₂::Real, k₃::Real...)
+        k = map(Float64, (k₁, k₂, k₃...))
+        length(k) <= 3 && all(isfinite, k) || throw(ArgumentError("a trap needs one, two or three finite strengths, got $k"))
+        return new{typeof(k)}(k)
     end
-    return 0.5 * sum_abs2(x)
 end
+
+trap_strength(V::HarmonicTrap{Float64}, ::Int) = V.k
+trap_strength(V::HarmonicTrap{NTuple{D, Float64}}, d::Int) where {D} = d <= D ? V.k[d] : 0.0
+
+check_dimension(::HarmonicTrap{NTuple{D, Float64}}, dim::Int) where {D} =
+    dim == D ? nothing : throw(ArgumentError("a HarmonicTrap with $D strengths is $D-dimensional, got dim = $dim"))
+is_confining(V::HarmonicTrap, d::Integer) = trap_strength(V, Int(d)) > 0
+is_rotation_invariant(V::HarmonicTrap) = trap_strength(V, 1) == trap_strength(V, 2)
+# ⟨x²⟩ = (ħ/2mω) coth(βħω/2) with ħω = √(2λk) and ħ/mω = √(2λ/k)
+harmonic_cloud_size(k::Float64, λ::Float64, β::Float64) =
+    k > 0 && λ > 0 && β > 0 ? sqrt(sqrt(2λ / k) / (2 * tanh(β * sqrt(2λ * k) / 2))) : Inf
+axis_cloud_size(V::HarmonicTrap, λ::Float64, β::Float64, d::Int) = harmonic_cloud_size(trap_strength(V, d), λ, β)
+axis_cloud_sizes(V::HarmonicTrap{Float64}, λ::Float64, β::Float64) = (σ = cloud_size(V, λ, β); (σ, σ, σ))
+cloud_size(V::HarmonicTrap{Float64}, λ::Float64, β::Float64) = harmonic_cloud_size(V.k, λ, β)
+cloud_size(V::HarmonicTrap, λ::Float64, β::Float64) = widest_cloud_size(V, λ, β)
+
+# Σ_d k_d x_d²
+stiff_square(k::Float64, x::AbstractVector{Float64}) = k * sum_abs2(x)
+function stiff_square(k::NTuple{D, Float64}, x::AbstractVector{Float64}) where {D}
+    s = 0.0
+    for d in 1:D
+        s += k[d] * abs2(x[d])
+    end
+    return s
+end
+potential(V::HarmonicTrap, x::AbstractVector{Float64}) = stiff_square(0.5 .* V.k, x)
+virial(V::HarmonicTrap, x::AbstractVector{Float64}) = stiff_square(V.k, x)
 
 function potential_and_gradient!(g::AbstractVector{Float64}, V::HarmonicTrap, x::AbstractVector{Float64})
     for d in eachindex(g, x)
-        g[d] = V.k * x[d]
+        g[d] = trap_strength(V, d) * x[d]
     end
     return potential(V, x)
 end
@@ -228,18 +258,23 @@ end
 function hessian!(H::AbstractMatrix{Float64}, V::HarmonicTrap, x::AbstractVector{Float64})
     axes(H) == (eachindex(x), eachindex(x)) || throw(DimensionMismatch("H must be square with the axes of x"))
     for b in eachindex(x), a in eachindex(x)
-        H[a, b] = a == b ? V.k : 0.0
+        H[a, b] = a == b ? trap_strength(V, a) : 0.0
     end
     return H
 end
 
-function hessian_parameter_derivative!(dH::AbstractMatrix{Float64}, ::HarmonicTrap, x::AbstractVector{Float64})
-    axes(dH) == (eachindex(x), eachindex(x)) || throw(DimensionMismatch("dH must be square with the axes of x"))
-    for b in eachindex(x), a in eachindex(x)
-        dH[a, b] = a == b ? 1.0 : 0.0
-    end
-    return dH
-end
+has_gradient(::HarmonicTrap) = true
+has_hessian(::HarmonicTrap) = true
+has_parameter_derivative(::HarmonicTrap) = true
+# V is linear in its parameter θ, and ∂V/∂θ is a trap itself: θ = k for the isotropic trap, and the common scale of the
+# strengths at 1 for one strength per axis.
+derivative_trap(::HarmonicTrap{Float64}) = HarmonicTrap(1.0)
+derivative_trap(V::HarmonicTrap) = V
+potential_parameter_derivative(V::HarmonicTrap, x::AbstractVector{Float64}) = potential(derivative_trap(V), x)
+potential_and_gradient_parameter_derivative!(dg::AbstractVector{Float64}, V::HarmonicTrap, x::AbstractVector{Float64}) =
+    potential_and_gradient!(dg, derivative_trap(V), x)
+hessian_parameter_derivative!(dH::AbstractMatrix{Float64}, V::HarmonicTrap, x::AbstractVector{Float64}) =
+    hessian!(dH, derivative_trap(V), x)
 
 """
     lattice_angles(n) -> Vector{Float64}

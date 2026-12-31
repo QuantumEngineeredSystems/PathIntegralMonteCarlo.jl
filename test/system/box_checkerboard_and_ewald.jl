@@ -8,7 +8,7 @@ using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo:
     HostLoop, Solo,
     accept!, bead_term_vec, check_invariants, interaction_self_energy, is_all_periodic,
-    is_confining, is_possible, log_acceptance, log_ratios, log_weight, observe!,
+    is_possible, log_acceptance, log_ratios, log_weight, observe!,
     pair_hessian_vec, pair_value_and_gradient_vec, prepare_interaction, propose!, reject!,
     system_facts, volume
 
@@ -88,9 +88,9 @@ end
     e1, e2 = estimate(Eo_serial), estimate(Eo_cb)
     @test abs(e1.mean - e2.mean) < 4.0 * hypot(e1.error, e2.error)
 
-    # 4. Mixed 2D strip Box(Periodic(8.0), Open()) with AxisTrap vs SerialEx
+    # 4. Mixed 2D strip Box(Periodic(8.0), Open()) with a trap along y vs SerialEx
     strip2 = Box(Periodic(8.0), Open())
-    V_strip = AxisTrap(1.0, (false, true))
+    V_strip = HarmonicTrap(0.0, 1.0)
     sm_serial = System(V_strip, U_s; N = 3, M = 6, β = 1.5, cell = strip2, seed = 207)
     mm_serial = (Displace(0.5), Reshape(3), Permute(3))
     thermalise!(sm_serial, mm_serial; steps = 5_000)
@@ -112,10 +112,9 @@ end
     (name, V, cell) in (
             ("a rectangular cell", NoPotential(), Box(Periodic(12.0), Periodic(16.0))),
             ("an open trap", HarmonicTrap(1.0), Box(Open(); dim = 2)),
-            ("a trapped strip", AxisTrap{2}(1.0, (false, true)), Box(Periodic(12.0), Open())),
+            ("a trapped strip", HarmonicTrap(0.0, 1.0), Box(Periodic(12.0), Open())),
         ),
-        # the event chain has no event rate for a user-defined potential
-        move in (V isa AxisTrap ? (Displace(0.8), MultiTryDisplace(0.8; trials = 3)) : (Displace(0.8), MultiTryDisplace(0.8; trials = 3), EventChainDisplace(1.0)))
+        move in (Displace(0.8), MultiTryDisplace(0.8; trials = 3), EventChainDisplace(1.0))
 
     U = make_tab_soft_pair(; rmax = 1.2)
     build(seed) = System(V, U; N = 6, M = 4, β = 0.4, cell, seed, cache_pairs = false)

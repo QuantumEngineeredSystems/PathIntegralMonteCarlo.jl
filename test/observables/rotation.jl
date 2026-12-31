@@ -3,16 +3,10 @@
 # rotating trap in test/scenarios/harmonic_trap_rotation.jl.
 using PathIntegralMonteCarlo, Test
 
-struct AnisotropicTrap <: PathIntegralMonteCarlo.AbstractPotential end
-PathIntegralMonteCarlo.potential(::AnisotropicTrap, x::AbstractVector{Float64}) = x[1]^2 + 0.5x[2]^2
-PathIntegralMonteCarlo.virial(::AnisotropicTrap, x::AbstractVector{Float64}) = 2x[1]^2 + x[2]^2
-PathIntegralMonteCarlo.is_confining(::AnisotropicTrap) = true
-PathIntegralMonteCarlo.cloud_size(::AnisotropicTrap, λ::Float64, β::Float64) = PathIntegralMonteCarlo.cloud_size(HarmonicTrap(1.0), λ, β)
-
 struct OffCenterTrap <: PathIntegralMonteCarlo.AbstractPotential end
 PathIntegralMonteCarlo.potential(::OffCenterTrap, x::AbstractVector{Float64}) = 0.5 * ((x[1] - 0.2)^2 + x[2]^2)
 PathIntegralMonteCarlo.virial(::OffCenterTrap, x::AbstractVector{Float64}) = x[1] * (x[1] - 0.2) + x[2]^2
-PathIntegralMonteCarlo.is_confining(::OffCenterTrap) = true
+PathIntegralMonteCarlo.is_confining(::OffCenterTrap, ::Integer) = true
 PathIntegralMonteCarlo.cloud_size(::OffCenterTrap, λ::Float64, β::Float64) = PathIntegralMonteCarlo.cloud_size(HarmonicTrap(1.0), λ, β)
 
 trap(; N = 3, dim = 2, seed = 6) = System(HarmonicTrap(1.0); N, M = 12, β = 2.0, cell = Box(Periodic(40.0); dim), seed)
@@ -20,7 +14,7 @@ trap(; N = 3, dim = 2, seed = 6) = System(HarmonicTrap(1.0); N, M = 12, β = 2.0
 @testset "RotationalSuperfluidFraction needs a confined system in two or more dimensions" begin
     @test_throws ArgumentError RotationalSuperfluidFraction(System(NoPotential(); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed = 1))
     @test_throws ArgumentError RotationalSuperfluidFraction(trap(dim = 1))
-    for V in (AnisotropicTrap(), OffCenterTrap())
+    for V in (HarmonicTrap(2.0, 1.0), OffCenterTrap())
         s = System(V; N = 1, M = 8, β = 1.0, cell = Box(Periodic(40.0); dim = 2), seed = 1)
         @test_throws ArgumentError RotationalSuperfluidFraction(s)
     end

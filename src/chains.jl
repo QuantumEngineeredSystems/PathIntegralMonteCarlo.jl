@@ -597,6 +597,7 @@ end
 reconstruct_grand_canonical(μ, capacity) = GrandCanonical(μ, capacity)
 reconstruct_optical_lattice(depth, kx, ky, nbeams, paired, source) = OpticalLattice(depth, kx, ky, nbeams, paired, source)
 reconstruct_standing_waves(amplitudes, wavevectors, source) = StandingWaves(amplitudes, wavevectors, source)
+reconstruct_potential_sum(terms) = PotentialSum(Unchecked(), terms)
 reconstruct_contact_propagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source) =
     ContactPropagator(grid, R, dRdσ, d2Rdσ2, dRdlna, d2Rdσdlna, virial_jump, source)
 reconstruct_pair_potential_propagator(
@@ -641,6 +642,7 @@ pack_rungs(xs::Vector{T}) where {T <: Tuple} = pack_rung_tuple(xs)
 pack_rungs(xs::Vector{T}) where {T <: GrandCanonical} = pack_fields_or_values(reconstruct_grand_canonical, xs)
 pack_rungs(xs::Vector{T}) where {T <: OpticalLattice} = pack_fields_or_values(reconstruct_optical_lattice, xs)
 pack_rungs(xs::Vector{T}) where {T <: StandingWaves} = pack_fields_or_values(reconstruct_standing_waves, xs)
+pack_rungs(xs::Vector{T}) where {T <: PotentialSum} = pack_fields_or_values(reconstruct_potential_sum, xs)
 pack_rungs(xs::Vector{T}) where {T <: ContactPropagator} = pack_fields_or_values(reconstruct_contact_propagator, xs)
 pack_rungs(xs::Vector{T}) where {T <: PairPotentialPropagator} = pack_fields_or_values(reconstruct_pair_potential_propagator, xs)
 pack_rungs(xs::Vector{T}) where {T <: AnisotropicPairPropagator} = pack_fields_or_values(reconstruct_anisotropic_pair_propagator, xs)
