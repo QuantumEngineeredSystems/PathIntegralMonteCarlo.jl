@@ -1,7 +1,7 @@
 # Checkerboard spatial domain decomposition (`CheckerboardEx`): boundary validation, and exact numerical agreement
 # between `HostLoop` and `KernelAbstractions.CPU()` with invariants, in 2D and 3D across ContactInteraction,
-# HardCorePotential and bulk He-4 AzizPotential, on cubes and on a rectangular box. The other worldline moves, actions,
-# ensembles and open cells are in checkerboard_moves.jl, the exact finite-M statistics in checkerboard_exact.jl.
+# HardCorePotential and bulk He-4 AzizPotential, on cubes and on a rectangular box. The other worldline moves, actions
+# and ensembles are in checkerboard_moves.jl, open cells in checkerboard_cells.jl, the exact finite-M statistics in checkerboard_exact.jl.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: HostLoop, check_invariants, replica_moves
 

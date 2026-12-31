@@ -1,6 +1,6 @@
 # Checkerboard and Ewald sums on non-cubic cells (ADR 0175, docs/derivations.md §50):
 # Rectangular and clamped open/mixed `CheckerboardEx` on HostLoop (KernelAbstractions.CPU() takes the same decisions,
-# gpu/checkerboard.jl and gpu/checkerboard_moves.jl)
+# gpu/checkerboard_cells.jl)
 # and orthorhombic 3D Ewald sums (`EwaldCoulombInteraction`, `EwaldDipolarInteraction`).
 # Self-contained, public-API-only verification.
 using PathIntegralMonteCarlo, Test
