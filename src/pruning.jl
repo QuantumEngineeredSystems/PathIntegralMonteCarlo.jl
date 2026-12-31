@@ -9,8 +9,24 @@ coordinate by at most 1.5 units in the last place of L + step: half a unit for x
 the period L k it subtracts (|L k| ≤ L + step, and the difference is then exact), half for
 the period it may add back. The separation of two shifted beads changes by at most 3√dim of
 them. The bound holds for every step `Displace` accepts, also before `tune!` clamps it to L/2.
+On an open axis x + δ rounds once, and the largest coordinate of the `ncycle` members of the cycle
+in `s.work.cycle` takes the place of L.
 """
-shift_rounding(s::System, step::Float64) = 4 * sqrt(s.dim) * eps(max_periodic_length(s.cell) + step)
+function shift_rounding(s::System, step::Float64, ncycle::Int)
+    cell = s.cell
+    scale = max_periodic_length(cell)
+    if !is_all_periodic(cell)
+        jc = centre_slice(s)
+        # bounds: w.cycle[1:ncycle] holds present particles, jc ∈ 1:M, d ∈ 1:dim
+        @inbounds for c in 1:ncycle
+            p = s.work.cycle[c]
+            for d in 1:(s.dim)
+                isfinite(cell.length[d]) || (scale = max(scale, abs(s.r[d, jc, p]) + s.radius[p]))
+            end
+        end
+    end
+    return 4 * sqrt(s.dim) * eps(scale + step)
+end
 
 """Largest torus distance from `centre` to the first `m + 1` columns of `window`."""
 window_radius(s::System, centre::AbstractVector{Float64}, m::Int, window::AbstractMatrix{Float64}) =
@@ -227,13 +243,12 @@ end
     return c
 end
 
+# The cell width along each axis, 0 beyond `dim`.
+@inline cell_widths(cl::CellList) =
+    (2 * cl.half[1] / cl.ncells[1], 2 * cl.half[2] / cl.ncells[2], 2 * cl.half[3] / cl.ncells[3])
+
 # The rounding margin of a distance to a cell: 10⁻⁹ of the widest cell side.
-@inline function cell_pad(cell::Box, cl::CellList)
-    w = 1.0e-9 * cell.length[1] / cl.ncells[1]
-    cell.dim >= 2 && (w = max(w, 1.0e-9 * cell.length[2] / cl.ncells[2]))
-    cell.dim == 3 && (w = max(w, 1.0e-9 * cell.length[3] / cl.ncells[3]))
-    return w
-end
+@inline cell_pad(cl::CellList) = 1.0e-9 * max(cell_widths(cl)...)
 
 # The decision of one query of the solvers, counted: `point` is a bead of the system or an image of
 # one in the box, `reach` is Float64 (the public `cell_window` checks and wraps).
@@ -389,10 +404,14 @@ end
     return n
 end
 
-# The cell coordinates cx0 - k to cx0 + k on a ring of nc cells, as two runs of consecutive
-# coordinates (a, b) and (c, d), the second empty when the first does not wrap. A window that
-# covers the ring (2k + 1 >= nc) is all of it, each cell once.
-@inline function x_runs(cx0::Int, k::Int, nc::Int)
+# The cell coordinates cx0 - k to cx0 + k on an axis of nc cells, as two runs of consecutive
+# coordinates (a, b) and (c, d), the second empty when the first does not wrap. On a periodic axis
+# a window that covers the ring (2k + 1 >= nc) is all of it, each cell once; on an open axis the
+# range is clamped to 0:(nc - 1) without wrapping across the ends.
+@inline function x_runs(cx0::Int, k::Int, nc::Int, per::Bool)
+    if !per
+        return (max(0, cx0 - k), min(nc - 1, cx0 + k), 1, 0)
+    end
     2k + 1 >= nc && return (0, nc - 1, 1, 0)
     lo, hi = cx0 - k, cx0 + k
     lo < 0 && return (0, hi, lo + nc, nc - 1)
@@ -400,14 +419,24 @@ end
     return (lo, hi, 1, 0)
 end
 
-# The same on the other axes: the raw coordinates lo:hi, wrapped by `wrap_cell`.
-@inline axis_span(c0::Int, k::Int, nc::Int) = 2k + 1 >= nc ? (0, nc - 1) : (c0 - k, c0 + k)
+# The same on the other axes: raw coordinates lo:hi (wrapped by `wrap_cell` on periodic axes,
+# already clamped to 0:(nc - 1) on open axes).
+@inline function axis_span(c0::Int, k::Int, nc::Int, per::Bool)
+    if !per
+        return (max(0, c0 - k), min(nc - 1, c0 + k))
+    end
+    return 2k + 1 >= nc ? (0, nc - 1) : (c0 - k, c0 + k)
+end
 
-# The smallest distance along one axis between a point of the cell with coordinate `c` and a point
-# of the cell `c0`, on a ring of nc cells of width w: nothing for the same or an adjacent cell.
-@inline function axis_gap(c::Int, c0::Int, nc::Int, w::Float64)
+# The smallest distance along one axis between a point of cell `c` and a point of cell `c0`,
+# for `nc` cells of width `w`: nothing for the same or an adjacent cell, and wrapping across
+# 0 and nc - 1 only when `per` is true. On an open axis edge bins 0 and nc - 1 extend to -Inf
+# and +Inf away from the interior, so any pair with |c - c0| >= 2 is still separated by at least
+# (|c - c0| - 1) * w even for far outliers beyond the grid.
+@inline function axis_gap(c::Int, c0::Int, nc::Int, w::Float64, per::Bool)
     d = abs(c - c0)
-    return max(min(d, nc - d) - 1, 0) * w
+    sep = per ? min(d, nc - d) : d
+    return max(sep - 1, 0) * w
 end
 
 # Fold `f(acc, idx, dmin2, Val(dim))` over the cells within `ks[d]` cells of the cell of `centre` in
@@ -420,65 +449,64 @@ Base.@propagate_inbounds @inline function fold_neighbor_cells(
     cl = s.cells
     nx, ny, nz = cl.ncells
     invx, invy, invz = cl.inv_cell
-    Lx, Ly, Lz = s.cell.length
-    wx_w = Lx / nx
+    hx, hy, hz = cl.half
+    wx_w, wy_w, wz_w = cell_widths(cl)
+    px, py, pz = isfinite.(s.cell.length)
     acc = init
     @boundscheck checkbounds(centre, 1:s.dim)
     # bounds: centre has s.dim entries by checkbounds above, s.dim ∈ 1:3 when cells_active(s),
     # and the cell coordinates stay in 0:(nc[d] - 1): the runs of x_runs and the spans of axis_span
     # are inside 0:(nc[d] - 1) or wrapped into it once (|offset| < nc[d])
     @inbounds if s.dim == 1
-        cx0 = cell_coord(centre[1], Lx / 2, invx, nx)
-        a, b, c, d = x_runs(cx0, ks[1], nx)
+        cx0 = cell_coord(centre[1], hx, invx, nx)
+        a, b, c, d = x_runs(cx0, ks[1], nx, px)
         for wx in a:b
-            gx = axis_gap(wx, cx0, nx, wx_w)
+            gx = axis_gap(wx, cx0, nx, wx_w, px)
             acc = f(acc, wx + 1, gx * gx, Val(1))
         end
         for wx in c:d
-            gx = axis_gap(wx, cx0, nx, wx_w)
+            gx = axis_gap(wx, cx0, nx, wx_w, px)
             acc = f(acc, wx + 1, gx * gx, Val(1))
         end
     elseif s.dim == 2
-        wy_w = Ly / ny
-        cx0 = cell_coord(centre[1], Lx / 2, invx, nx)
-        cy0 = cell_coord(centre[2], Ly / 2, invy, ny)
-        a, b, c, d = x_runs(cx0, ks[1], nx)
-        ylo, yhi = axis_span(cy0, ks[2], ny)
+        cx0 = cell_coord(centre[1], hx, invx, nx)
+        cy0 = cell_coord(centre[2], hy, invy, ny)
+        a, b, c, d = x_runs(cx0, ks[1], nx, px)
+        ylo, yhi = axis_span(cy0, ks[2], ny, py)
         for uy in ylo:yhi
             wy = wrap_cell(uy, ny)
             base = nx * wy + 1
-            gy = axis_gap(wy, cy0, ny, wy_w)
+            gy = axis_gap(wy, cy0, ny, wy_w, py)
             for wx in a:b
-                gx = axis_gap(wx, cx0, nx, wx_w)
+                gx = axis_gap(wx, cx0, nx, wx_w, px)
                 acc = f(acc, wx + base, gx * gx + gy * gy, Val(2))
             end
             for wx in c:d
-                gx = axis_gap(wx, cx0, nx, wx_w)
+                gx = axis_gap(wx, cx0, nx, wx_w, px)
                 acc = f(acc, wx + base, gx * gx + gy * gy, Val(2))
             end
         end
     else
-        wy_w, wz_w = Ly / ny, Lz / nz
-        cx0 = cell_coord(centre[1], Lx / 2, invx, nx)
-        cy0 = cell_coord(centre[2], Ly / 2, invy, ny)
-        cz0 = cell_coord(centre[3], Lz / 2, invz, nz)
-        a, b, c, d = x_runs(cx0, ks[1], nx)
-        ylo, yhi = axis_span(cy0, ks[2], ny)
-        zlo, zhi = axis_span(cz0, ks[3], nz)
+        cx0 = cell_coord(centre[1], hx, invx, nx)
+        cy0 = cell_coord(centre[2], hy, invy, ny)
+        cz0 = cell_coord(centre[3], hz, invz, nz)
+        a, b, c, d = x_runs(cx0, ks[1], nx, px)
+        ylo, yhi = axis_span(cy0, ks[2], ny, py)
+        zlo, zhi = axis_span(cz0, ks[3], nz, pz)
         for uz in zlo:zhi
             wz = wrap_cell(uz, nz)
-            gz = axis_gap(wz, cz0, nz, wz_w)
+            gz = axis_gap(wz, cz0, nz, wz_w, pz)
             for uy in ylo:yhi
                 wy = wrap_cell(uy, ny)
                 base = nx * (wy + ny * wz) + 1
-                gy = axis_gap(wy, cy0, ny, wy_w)
+                gy = axis_gap(wy, cy0, ny, wy_w, py)
                 gyz = gy * gy + gz * gz
                 for wx in a:b
-                    gx = axis_gap(wx, cx0, nx, wx_w)
+                    gx = axis_gap(wx, cx0, nx, wx_w, px)
                     acc = f(acc, wx + base, gx * gx + gyz, Val(3))
                 end
                 for wx in c:d
-                    gx = axis_gap(wx, cx0, nx, wx_w)
+                    gx = axis_gap(wx, cx0, nx, wx_w, px)
                     acc = f(acc, wx + base, gx * gx + gyz, Val(3))
                 end
             end
@@ -490,7 +518,7 @@ end
 function mark_within_cells!(s::System, centre::AbstractVector{Float64}, R::Float64, ks::NTuple{3, Int})
     checkbounds(centre, 1:s.dim)
     slots, threshold, arrays = cell_slots(s.cells), range_threshold(s), cell_arrays(s)
-    pad = cell_pad(s.cell, s.cells)
+    pad = cell_pad(s.cells)
     # bounds: centre checked above; s.work.near has capacity(s) + 1 >= n + 1 entries by System shape invariant
     n = @inbounds fold_neighbor_cells(s, centre, ks, 0) do acc, idx, dmin2, valD
         visit_cell!(arrays, idx, dmin2, centre, R, threshold, pad, slots, s.cell, acc, valD)
@@ -549,7 +577,7 @@ torus distance `rmax` of a bead of particle `p` on any slice, returning `n`.
 """
 function collect_pairs_within_cells!(s::System, p::Int, rmax::Float64, ks::NTuple{3, Int})
     slots, arrays = cell_slots(s.cells), cell_arrays(s)
-    pad = cell_pad(s.cell, s.cells)
+    pad = cell_pad(s.cells)
     centre = view(s.r, :, centre_slice(s), p)
     R_pad = rmax * (1 + 1.0e-9) + @inbounds(s.radius[p]) # bounds: p ∈ 1:N
     return fold_neighbor_cells(s, centre, ks, 0) do acc, idx, dmin2, valD
@@ -682,7 +710,7 @@ function collect_partner_candidates!(
         # partners, so nothing reads it in between
         cl = s.cells
         slots = cell_slots(cl)
-        slack, pad = R_sq * (1 + 1.0e-9), cell_pad(s.cell, cl)
+        slack, pad = R_sq * (1 + 1.0e-9), cell_pad(cl)
         arrays = (s.work.near, cl.occupancy, cl.label, s.r, cl.centre, cl.radius, cl.cell_radius)
         ncand = fold_neighbor_cells(s, origin, ks, 0) do acc, idx, dmin2, valD
             visit_partner_cell!(arrays, idx, dmin2, origin, slice_α, slack, sqrt(slack), pad, slots, s.cell, acc, valD)

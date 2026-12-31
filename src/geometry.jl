@@ -218,6 +218,30 @@ end
 # Scale every periodic axis of `b` by `s > 0`, leaving open axes open.
 @inline scale_box(b::Box, s::Float64) = Box(ScaledBox(), b, s)
 
+# Number of periodic active axes of `b` (0..b.dim).
+@inline function n_periodic_axes(b::Box)
+    n = Int(isfinite(b.length[1]))
+    b.dim >= 2 && (n += Int(isfinite(b.length[2])))
+    b.dim == 3 && (n += Int(isfinite(b.length[3])))
+    return n
+end
+
+@inline has_periodic_axis(b::Box) = n_periodic_axes(b) > 0
+
+# Index `d ∈ 1:b.dim` of the `k`-th periodic axis of `b` (`1 <= k <= n_periodic_axes(b)`).
+@inline function nth_periodic_axis(b::Box, k::Int)
+    seen = 0
+    if isfinite(b.length[1])
+        seen += 1
+        seen == k && return 1
+    end
+    if b.dim >= 2 && isfinite(b.length[2])
+        seen += 1
+        seen == k && return 2
+    end
+    return 3
+end
+
 # The common axis of four vectors, which the loops over them index: their axes are compared pairwise.
 # `eachindex` of four arrays builds its mismatch message from a splatted tuple, which a trimmed binary
 # cannot always resolve.
@@ -951,10 +975,17 @@ needs of them: `radius`, the largest minimum-image coordinate difference for whi
 """
 struct LinkImages
     L::Float64
+    fold::Float64
+    inverse::Float64
     c::Float64
     radius::Float64
 end
-LinkImages(L::Float64, c::Float64) = LinkImages(L, c, (L - IMAGES_VANISH / (c * L)) / 2)
+function LinkImages(L::Float64, c::Float64)
+    if isfinite(L)
+        return LinkImages(L, L, inv(L), c, (L - IMAGES_VANISH / (c * L)) / 2)
+    end
+    return LinkImages(Inf, 0.0, 0.0, c, Inf)
+end
 
 # Whether the links of a configuration are typically shorter than `radius`: a coordinate of a thermal link has the
 # standard deviation 1/√(2c), and one beyond five of them (6·10⁻⁷) is rare enough that a pass which takes every link at
@@ -969,10 +1000,12 @@ const NEAREST_IMAGES = 20.0
 Mean and variance of the unwrapped link `Δ + nL` over the images n of a minimum-image coordinate
 difference Δ, weighted by exp(-c (Δ + nL)²). Where `c L² ≥ 20` only n = -1, 0, 1 weigh and the
 moments are closed forms of the weights of n = ±1, each evaluated directly: a quotient of the two
-would be 0/0 where both underflow.
+would be 0/0 where both underflow. On an open axis (`L = Inf`) no images exist and the mean is `Δ`
+with zero variance.
 """
 @inline function image_link(g::LinkImages, Δ::Float64)
     (; L, c) = g
+    isfinite(L) || return Δ, 0.0
     if c * L^2 >= NEAREST_IMAGES
         w₊ = exp(-c * (L^2 + 2L * Δ))
         w₋ = exp(-c * (L^2 - 2L * Δ))

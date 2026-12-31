@@ -1242,7 +1242,7 @@ function displace_full_pairs!(s::System, ncycle::Int, δ::Float64, step::Float64
     # cache and in the action, and is skipped. Each evaluated term goes to both members'
     # trial layers and both members list each other as partners, so that
     # commit_worldline_pairs! stores exactly what the acceptance used.
-    ε = shift_rounding(s, step)
+    ε = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0
     # bounds: `checkbounds(w.cycle, 1:ncycle)` above; each pair `(c, e)` is visited once, so
     # partner counts stay ≤ N - 1 within `partners` (`capacity × capacity`)
     @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
@@ -1320,11 +1320,20 @@ end
 
 release!(::Displace, s::System, plan::Plan{CycleData}) = clear_cycle!(s.work, plan.data.ncycle)
 
+# Finite lower and upper step bounds for `Displace` and `MultiTryDisplace`: `[1e-3 h, h]` on
+# periodic and mixed cells (`h = min_periodic_half`), and a finite cloud-based window on all-open cells.
+@inline function displace_step_bounds(s::System)
+    h = min_periodic_half(s.cell)
+    isfinite(h) && return 1.0e-3 * h, h
+    scale = max(cloud_size(s.potential, s.λ, s.β), sqrt(2 * s.λ * s.β))
+    return 1.0e-3 * scale, 100.0 * scale
+end
+
 function tune_with_stats!(move::Displace, stats::MoveStats, s::System)
     window_full(stats) || return nothing
     rate = window_rate!(stats)
-    h = min_periodic_half(s.cell)
-    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * h, h)
+    lo, hi = displace_step_bounds(s)
+    move.step[] = tuned_step(move.step[], rate, lo, hi)
     return nothing
 end
 
@@ -1380,10 +1389,10 @@ is_applicable(::MultiTryDisplace, ::Sector.T) = true
 
 # Evaluate Δ ln π(z) = ln π(z) - ln π(x) for the cycle `w.cycle[1:ncycle]` displaced by `shift`
 # from x (when `from_chosen == false`) or from y_j = wrap(x + chosen, L) (when `from_chosen == true`).
-# Leaves `s` and `s.forces` unmodified; returns -Inf on any hard-core overlap.
+# `rounding` is the `shift_rounding` of one shift of the cycle. Leaves `s` and `s.forces` unmodified; returns -Inf on any hard-core overlap.
 function eval_multitry_displace_trial(
         s::System, ncycle::Int, shift::AbstractVector{Float64},
-        from_chosen::Bool, chosen::AbstractVector{Float64}, δ_chosen::Float64, step::Float64,
+        from_chosen::Bool, chosen::AbstractVector{Float64}, δ_chosen::Float64, rounding::Float64,
     )
     w = s.work
     M, cell, τ, dim = s.M, s.cell, s.τ, s.dim
@@ -1451,7 +1460,7 @@ function eval_multitry_displace_trial(
             end
         end
         if ncycle > 1
-            ε = from_chosen ? 2 * shift_rounding(s, step) : shift_rounding(s, step)
+            ε = from_chosen ? 2 * rounding : rounding
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
@@ -1547,7 +1556,7 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
             end
         end
         if ncycle > 1
-            ε = shift_rounding(s, step)
+            ε = shift_rounding(s, step, ncycle)
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
@@ -1591,6 +1600,7 @@ function propose!(move::MultiTryDisplace, s::System, ::Solo)
     step = move.step[]
     K = move.trials
     chosen = view(w.old_a, :, 1)
+    rounding = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0   # that of every trial, which leave `s` as it is
     log_sum_y = -Inf
     # Step 1: draw K forward trials y_k = wrap(x + δ_k, L) and select y_j with probability w(y_j) / Σ w(y_k)
     # via exact online weighted reservoir sampling.
@@ -1599,7 +1609,7 @@ function propose!(move::MultiTryDisplace, s::System, ::Solo)
             w.shift[d] = step * (2 * uniform(rng) - 1)
         end
         u_sel = uniform(rng)
-        lw = eval_multitry_displace_trial(s, ncycle, w.shift, false, chosen, 0.0, step)
+        lw = eval_multitry_displace_trial(s, ncycle, w.shift, false, chosen, 0.0, rounding)
         if lw != -Inf
             first_finite = log_sum_y == -Inf
             log_sum_y = logaddexp_exact(log_sum_y, lw)
@@ -1622,7 +1632,7 @@ function propose!(move::MultiTryDisplace, s::System, ::Solo)
         @inbounds for d in 1:s.dim # bounds: d ∈ 1:s.dim on w.shift
             w.shift[d] = step * (2 * uniform(rng) - 1)
         end
-        lw_ref = eval_multitry_displace_trial(s, ncycle, w.shift, true, chosen, δ_chosen, step)
+        lw_ref = eval_multitry_displace_trial(s, ncycle, w.shift, true, chosen, δ_chosen, rounding)
         log_sum_x = logaddexp_exact(log_sum_x, lw_ref)
     end
 
@@ -1633,8 +1643,8 @@ end
 function tune!(move::MultiTryDisplace, s::System)
     window_full(move.stats) || return nothing
     rate = window_rate!(move.stats)
-    h = min_periodic_half(s.cell)
-    move.step[] = tuned_step(move.step[], rate, 1.0e-3 * h, h)
+    lo, hi = displace_step_bounds(s)
+    move.step[] = tuned_step(move.step[], rate, lo, hi)
     return nothing
 end
 
@@ -2127,10 +2137,11 @@ end
 
 function propose!(::Wind, s::System, ::Solo)
     n = nparticles(s)
-    n >= 1 || return refused(s, WindData(0, 0))
+    nper = n_periodic_axes(s.cell)
+    (n >= 1 && nper >= 1) || return refused(s, WindData(0, 0))
     w = s.work
     choice_rng = choice_stream(s)
-    α = s.dim == 1 ? 1 : rand_range(choice_rng, 1, s.dim)
+    α = nper == 1 ? nth_periodic_axis(s.cell, 1) : nth_periodic_axis(s.cell, rand_range(choice_rng, 1, nper))
     σ = rand(choice_rng, Bool) ? 1 : -1
 
     order = w.cycle
@@ -2708,55 +2719,77 @@ evaluate (docs/derivations.md §12.8). `tail_density` chooses it from the potent
 """
 abstract type TailDensity end
 
-"""Uniform in the box, q(x) = L^{-d}: for a potential that says nothing about where the particles are."""
-struct UniformTail <: TailDensity end
+"""
+Per-axis tail density on a cell: uniform on each periodic axis (`1 / L_d`) and Gaussian of
+standard deviation `σ` on each open axis (`(2πσ²)^{-1/2} exp(-x_d² / (2σ²))`). On an
+all-periodic cell this is the uniform box density `volume(cell)^{-1}` and `σ` is unused.
+"""
+struct CellTail <: TailDensity
+    σ::Float64
+end
 
 """
-Gaussian of standard deviation σ in every coordinate about the origin, wrapped into the box:
-q(x) = Π_a (2πσ²)^{-1/2} Σ_n e^{-(x_a + nL)²/2σ²}, sampled exactly by wrapping a normal draw.
+Gaussian about the origin of standard deviation σ_a = min(σ, L_a) in coordinate a, wrapped into the box:
+q(x) = Π_a (2πσ_a²)^{-1/2} Σ_n e^{-(x_a + nL_a)²/2σ_a²}, sampled exactly by wrapping a normal draw.
 """
 struct GaussianTail <: TailDensity
     σ::Float64
 end
 
 """
-Tail density of Insert in a system with the potential `V`. Uniform unless the potential type
-knows its thermal cloud. In the harmonic trap it is the Gaussian of the one-particle cloud
-(`cloud_size`), at most a box wide: for k ≤ 0 the cloud is infinite and the wrapped Gaussian
-of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum still exact.
+Tail density of Insert in a system with the potential `V`. Uniform on periodic axes and Gaussian
+of width `cloud_size(V, λ, β)` on open axes, unless the potential type provides a tighter
+proposal. In the harmonic trap it is the Gaussian of the one-particle cloud (`cloud_size`), at
+most as wide as the side of each periodic axis: for k ≤ 0 on a periodic box the cloud is infinite and the
+wrapped Gaussian of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum
+still exact.
 """
-tail_density(::AbstractPotential, ::System) = UniformTail()
-tail_density(V::HarmonicTrap, s::System) = GaussianTail(min(cloud_size(V, s.λ, s.β), min_periodic_length(s.cell)))
+tail_density(V::AbstractPotential, s::System) = CellTail(cloud_size(V, s.λ, s.β))
+tail_density(V::HarmonicTrap, s::System) = GaussianTail(cloud_size(V, s.λ, s.β))
 
 """Draw a tail position `x` from the density `q` on the cell `cell`."""
-function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, ::UniformTail, cell::Box)
+function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::CellTail, cell::Box)
     for d in eachindex(x)
-        x[d] = wrap(cell.length[d] * (uniform(rng) - 0.5), cell, d)
+        Ld = cell.length[d]
+        x[d] = isfinite(Ld) ? wrap(Ld * (uniform(rng) - 0.5), cell, d) : q.σ * normal(rng)
     end
     return x
 end
 
 function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::GaussianTail, cell::Box)
     for d in eachindex(x)
-        x[d] = wrap(q.σ * normal(rng), cell, d)
+        x[d] = wrap(min(q.σ, cell.length[d]) * normal(rng), cell, d)
     end
     return x
 end
 
 """ln q(x) at a position `x` of the cell `cell`."""
-log_tail_density(::UniformTail, x::AbstractVector{Float64}, cell::Box) =
-    is_cubic(cell) ? -length(x) * log(cell.length[1]) : -log(volume(cell))
+function log_tail_density(q::CellTail, x::AbstractVector{Float64}, cell::Box)
+    if is_all_periodic(cell)
+        return is_cubic(cell) ? -length(x) * log(cell.length[1]) : -log(volume(cell))
+    end
+    c = 1 / (2 * q.σ^2)
+    log_norm_open = -0.5 * log(2π * q.σ^2)
+    total = 0.0
+    for d in eachindex(x)
+        Ld = cell.length[d]
+        total += isfinite(Ld) ? -log(Ld) : log_norm_open - c * x[d]^2
+    end
+    return total
+end
 
 # The images of each coordinate of the box point x carry the weight of the Gaussian on the
-# whole line that wrapping folds onto x; σ ≤ L_d keeps them within the summed range.
+# whole line that wrapping folds onto x; σ_d ≤ L_d keeps them within the summed range.
 function log_tail_density(q::GaussianTail, x::AbstractVector{Float64}, cell::Box)
-    c = 1 / (2 * q.σ^2)
-    rr, images = 0.0, 1.0
+    log_norm, exponent, images = 0.0, 0.0, 1.0
     for d in eachindex(x)
-        rr += x[d]^2
+        σ = min(q.σ, cell.length[d])
+        c = 1 / (2 * σ^2)
+        log_norm -= 0.5 * log(2π * σ^2)
+        exponent += c * x[d]^2
         images *= 1 + image_weight(x[d], cell.length[d], c)
     end
-    return -0.5 * length(x) * log(2π * q.σ^2) - c * rr + log(images)
+    return log_norm - exponent + log(images)
 end
 
 """
@@ -3213,15 +3246,16 @@ end
 # right order of magnitude: a thermal wavelength and a quarter of the worldline.
 
 function default_step(s::System)
-    h = min_periodic_half(s.cell)
-    return clamp(sqrt(2 * s.λ * s.β), 1.0e-3 * h, h)
+    lo, hi = displace_step_bounds(s)
+    return clamp(sqrt(2 * s.λ * s.β), lo, hi)
 end
 default_window(s::System) = default_window(s.M)
 
-# Largest worm gap: half the worldline in a confining potential, where a worm short of most of
-# its worldline spreads beyond the thermal cloud and cannot close, and the whole worldline but
-# one link otherwise, which closes faster on the measured lattices (docs/derivations.md §12.4).
-default_gap(s::System) = is_confining(s.potential) ? s.M ÷ 2 : s.M - 1
+# Largest worm gap: half the worldline in a confining potential or on a cell with an open axis,
+# where a worm short of most of its worldline spreads beyond the thermal cloud and cannot close,
+# and the whole worldline but one link otherwise, which closes faster on the measured lattices
+# (docs/derivations.md §12.4).
+default_gap(s::System) = (is_confining(s.potential) || !is_all_periodic(s.cell)) ? s.M ÷ 2 : s.M - 1
 
 # Selection weight of a move on a window of beads relative to Displace, which moves all M
 # beads of a cycle in one attempt. Against max(1, M/4), max(1, M/2) gains a factor of 1.04 to

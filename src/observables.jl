@@ -249,6 +249,11 @@ function refuse_open_time_observable(name::String, f::SystemFacts)
     return nothing
 end
 
+function refuse_open_axes(name::String, f::SystemFacts)
+    is_all_periodic(f.cell) || throw(ArgumentError("$name requires an all-periodic cell, got $(f.cell)"))
+    return nothing
+end
+
 function check_observable(::VirialEnergy, f::SystemFacts)
     refuse_open_time_observable("VirialEnergy", f)
     check_cloud_in_box(f, "virial estimator")
@@ -1027,9 +1032,9 @@ end
 # has no image that weighs: its mean is the minimum-image link and its variance zero. With `Val(false)` every link is
 # taken at its minimum image, which is exact when the longest of them is shorter than `g.radius`.
 Base.@propagate_inbounds link_mean_variance(::Val{false}, r, d::Int, p′::Int, j′::Int, p::Int, j::Int, g::LinkImages) =
-    (min_image(r[d, j′, p′] - r[d, j, p], g.L), 0.0)
+    (min_image_axis(r[d, j′, p′] - r[d, j, p], g.fold, g.inverse), 0.0)
 Base.@propagate_inbounds function link_mean_variance(::Val{true}, r, d::Int, p′::Int, j′::Int, p::Int, j::Int, g::LinkImages)
-    Δ = min_image(r[d, j′, p′] - r[d, j, p], g.L)
+    Δ = min_image_axis(r[d, j′, p′] - r[d, j, p], g.fold, g.inverse)
     abs(Δ) < g.radius && return Δ, 0.0
     return image_link(g, Δ)
 end
@@ -1193,7 +1198,7 @@ function cycle_kinetic!(e::CentroidVirialEnergy, s::System, mode, gs::NTuple{3, 
         for d in 1:dim
             if spread == 0.0
                 Ld = cell.length[d]
-                pos[d] = Ld * round(pos[d] / Ld)
+                pos[d] = isfinite(Ld) ? Ld * round(pos[d] / Ld) : 0.0
             end
             w2 += pos[d]^2
             mean_u[d] = 0.0
@@ -1285,6 +1290,7 @@ default_density_bins(dim::Int) = min(100, floor(Int, 1.0e4^(1 / dim)))
 
 Density(s::System; kwargs...) = Density(SystemFacts(s); kwargs...)
 @noinline function Density(f::SystemFacts; nbins::Integer = default_density_bins(f.dim))
+    refuse_open_axes("Density", f)
     h = Density(Int(nbins), f.cell, f.M, HistogramAccumulator(grid_shape(nbins, f.dim)))
     check_observable(h, f)
     return h
@@ -1468,11 +1474,17 @@ struct PairDistance{H <: HistogramAccumulator, A}
     acc::A
 end
 
+# Default radial histogram cutoff: L/2 on periodic and mixed cells, or CLOUD_MARGIN cloud sizes on all-open cells.
+@inline function default_rmax(f::SystemFacts)
+    halfL = min_periodic_half(f.cell)
+    return isfinite(halfL) ? halfL : CLOUD_MARGIN * f.cloud_size
+end
+
 # The accumulator type depends on the ensemble, so the method of the System passes the accumulator.
 PairDistance(s::System; kwargs...) = PairDistance(SystemFacts(s), per_particle_accumulator(s.ensemble); kwargs...)
-@noinline function PairDistance(f::SystemFacts, acc; nbins::Integer = 100, rmax::Real = min_periodic_half(f.cell))
+@noinline function PairDistance(f::SystemFacts, acc; nbins::Integer = 100, rmax::Real = default_rmax(f))
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
-    rmax > 0 || throw(ArgumentError("rmax must be positive"))
+    0 < rmax < Inf || throw(ArgumentError("rmax must be positive and finite, got $rmax"))
     g = PairDistance(Float64(rmax), HistogramAccumulator(Int(nbins)), acc)
     check_observable(g, f)
     return g
@@ -1578,6 +1590,7 @@ end
 
 PairCorrelation(s::System; kwargs...) = PairCorrelation(SystemFacts(s); kwargs...)
 @noinline function PairCorrelation(f::SystemFacts; nbins::Integer = 100, rmax::Real = min_periodic_half(f.cell))
+    refuse_open_axes("PairCorrelation", f)
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
     0 < rmax <= min_periodic_half(f.cell) || throw(ArgumentError("rmax must satisfy 0 < rmax <= L / 2, got $rmax"))
     g = PairCorrelation(Float64(rmax), f.cell, HistogramAccumulator(Int(nbins)))
@@ -1852,6 +1865,7 @@ function winding_sum!(total::AbstractVector{Float64}, s::System)
     @inbounds for p in 1:nparticles(s), j in 1:s.M
         p′, j′ = successor(s, p, j)
         for d in 1:s.dim
+            isfinite(s.cell.length[d]) || continue
             Δ = min_image(s.r[d, j′, p′] - s.r[d, j, p], s.cell, d)
             total[d] += Δ
             reach = ifelse(abs(Δ) > reach, abs(Δ), reach)
@@ -1907,14 +1921,18 @@ are computed, go to `sink`: `GlobalWinding()` keeps nothing.
 function mean_square_winding(sink, total::AbstractVector{Float64}, s::System, reach::Float64, axis::Int = 0)
     checkbounds(total, 1:s.dim)
     squared = 0.0
-    for d in winding_axes(axis, s.dim)
+    for d in winding_axes(axis, s.cell)
         squared += axis_mean_square_winding(sink, total, s, reach, d)
     end
     return squared
 end
 
-# The coordinates a winding estimator with the given `axis` sums over: all of them for `axis == 0`.
-@inline winding_axes(axis::Int, dim::Int) = axis == 0 ? (1:dim) : (axis:axis)
+# The periodic coordinates that a winding estimator with the given `axis` sums over: all of them for `axis == 0`.
+@inline function winding_axes(axis::Int, cell::Box)
+    axis == 0 || return Iterators.take((axis, 0, 0), 1)
+    n = n_periodic_axes(cell)
+    return Iterators.take((nth_periodic_axis(cell, 1), nth_periodic_axis(cell, 2), nth_periodic_axis(cell, 3)), n)
+end
 
 # ⟨W_d²⟩ given the configuration, the term of coordinate `d` in `mean_square_winding`.
 function axis_mean_square_winding(sink, total::AbstractVector{Float64}, s::System, reach::Float64, d::Int)
@@ -1933,7 +1951,7 @@ function mean_square_weighted_winding(sink, total::AbstractVector{Float64}, s::S
     is_cubic(s.cell) && return s.cell.length[1]^2 * mean_square_winding(sink, total, s, reach, axis)
     checkbounds(total, 1:s.dim)
     weighted = 0.0
-    for d in winding_axes(axis, s.dim)
+    for d in winding_axes(axis, s.cell)
         weighted += s.cell.length[d]^2 * axis_mean_square_winding(sink, total, s, reach, d)
     end
     return weighted
@@ -1941,6 +1959,7 @@ end
 
 function check_winding_axis(f::SystemFacts, axis::Int)
     0 <= axis <= f.dim || throw(ArgumentError("axis must lie in 0:$(f.dim), got $axis"))
+    has_periodic_axis(f.cell) || throw(ArgumentError("winding observables require at least one periodic axis, got $(f.cell)"))
     axis == 0 || is_periodic(f.cell, axis) || throw(ArgumentError("axis $axis is not periodic in $(f.cell)"))
     return nothing
 end
@@ -2015,7 +2034,7 @@ function record_winding!(w::WindingNumber, s::System, reach::Float64)
     push!(w.acc, mean_square_winding(GlobalWinding(), w.total, s, reach, w.axis))
     c = 1 / (4 * s.λ * s.τ)
     counted = 0.0
-    for d in winding_axes(w.axis, s.dim)
+    for d in winding_axes(w.axis, s.cell)
         Ld = s.cell.length[d]
         nearest = round(Int, w.total[d] / Ld)
         if !images_vanish(reach, Ld, c)
@@ -2167,6 +2186,7 @@ struct LocalWinding{H <: HistogramAccumulator, F1 <: AbstractArray{Float64}, F2 
 end
 
 @noinline function LocalWinding(f::SystemFacts, cells::Cells)
+    refuse_open_axes("WindingSuperfluidFraction with Cells", f)
     bins, links = grid_points(cells.nbins, f.dim), f.capacity * f.M
     return LocalWinding(
         cells.nbins, f.cell, HistogramAccumulator(grid_shape(cells.nbins, f.dim); denominators = bins), zeros(f.dim), zeros(f.dim, links), zeros(links), zeros(Int, links),
@@ -2192,6 +2212,9 @@ function check_observable(f::WindingSuperfluidFraction, facts::SystemFacts)
     refuse_open_time_observable("WindingSuperfluidFraction", facts)
     facts.confining && throw(ArgumentError("the winding estimator needs paths free to go round the box (confining is true)"))
     check_winding_axis(facts, f.axis)
+    for d in winding_axes(f.axis, facts.cell)
+        facts.confining_axes[d] && throw(ArgumentError("the winding estimator needs paths free along periodic axis $d (is_confining is true on axis $d)"))
+    end
     length(f.total) == facts.dim && fits(f.profile, facts) && fits_ensemble(f.acc, facts) ||
         throw(ArgumentError("WindingSuperfluidFraction was built for a different dimension, particle number, bead count, box or ensemble"))
     return nothing
@@ -2204,7 +2227,7 @@ observe!(f::WindingSuperfluidFraction{GlobalWinding}, s::System) = record_windin
 
 function record_winding!(f::WindingSuperfluidFraction{GlobalWinding}, s::System, reach::Float64)
     weighted = mean_square_weighted_winding(GlobalWinding(), f.total, s, reach, f.axis)
-    naxes = length(winding_axes(f.axis, s.dim))
+    naxes = length(winding_axes(f.axis, s.cell))
     push_ratio!(f.acc, weighted, 2 * naxes * s.λ * s.β * nparticles(s))
     return nothing
 end
@@ -2227,7 +2250,7 @@ function observe!(f::WindingSuperfluidFraction{<:LocalWinding}, s::System)
     fill!(h.spread, 0.0)
     cell = s.cell
     c = 1 / (4 * s.λ * s.τ)
-    ds = winding_axes(f.axis, s.dim)
+    ds = winding_axes(f.axis, cell)
     naxes = length(ds)
     push_ratio!(f.acc, mean_square_weighted_winding(h, f.total, s, reach, f.axis), 2 * naxes * s.λ * s.β * N)
     any_weight = false
@@ -2357,9 +2380,9 @@ struct RotationalSuperfluidFraction{H <: HistogramAccumulator, A <: RatioAccumul
 end
 
 RotationalSuperfluidFraction(s::System; kwargs...) = RotationalSuperfluidFraction(SystemFacts(s); kwargs...)
-@noinline function RotationalSuperfluidFraction(facts::SystemFacts; nbins::Integer = 50, rmax::Real = min_periodic_half(facts.cell))
+@noinline function RotationalSuperfluidFraction(facts::SystemFacts; nbins::Integer = 50, rmax::Real = default_rmax(facts))
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
-    rmax > 0 || throw(ArgumentError("rmax must be positive"))
+    0 < rmax < Inf || throw(ArgumentError("rmax must be positive and finite, got $rmax"))
     f = RotationalSuperfluidFraction(Float64(rmax), HistogramAccumulator(Int(nbins); denominators = Int(nbins)), RatioAccumulator())
     check_observable(f, facts)
     return f
@@ -2670,6 +2693,7 @@ end
 function check_observable(k::Compressibility, f::SystemFacts)
     refuse_open_time_observable("Compressibility", f)
     f.canonical && throw(ArgumentError("the compressibility needs the grand-canonical ensemble, where N fluctuates"))
+    refuse_open_axes("Compressibility", f)
     k.βV == f.β * volume(f.cell) || throw(ArgumentError("Compressibility was built for a different box or temperature"))
     return nothing
 end
@@ -2797,7 +2821,7 @@ function observable_sample(o::WindingSample{StatelessSampleKind.WindingSuperflui
     total = s.work.gradient
     reach = winding_sum!(total, s)
     weighted = mean_square_weighted_winding(GlobalWinding(), total, s, reach, o.axis)
-    naxes = length(winding_axes(o.axis, s.dim))
+    naxes = length(winding_axes(o.axis, s.cell))
     return (weighted, 2 * naxes * s.λ * s.β * nparticles(s))
 end
 
@@ -3313,6 +3337,7 @@ largest_nmax(d::Int) = (floor(Int, 1.0e4^(1 / d)) - 1) ÷ 2
 GreensFunction(s::System, moves::Tuple, momenta::AbstractMomenta = MomentumShells(); kwargs...) =
     GreensFunction(SystemFacts(s), moves, momenta; kwargs...)
 @noinline function GreensFunction(f::SystemFacts, moves::Tuple, momenta::AbstractMomenta; nmax::Integer = 0, regrowths::Integer = 4)
+    refuse_open_axes("GreensFunction", f)
     0 <= nmax <= largest_nmax(f.dim) ||
         throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
@@ -3528,6 +3553,7 @@ end
 
 DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) = DensityITCF(SystemFacts(s), momenta; kwargs...)
 @noinline function DensityITCF(f::SystemFacts, momenta::AbstractMomenta; nmax::Integer = 1)
+    refuse_open_axes("DensityITCF", f)
     0 <= nmax <= largest_nmax(f.dim) ||
         throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     n = Int(nmax)
@@ -3756,9 +3782,9 @@ struct OneBodyDensityMatrix{W <: OpenClose, E <: EndCandidates, H <: HistogramAc
 end
 
 OneBodyDensityMatrix(s::System, moves::Tuple; kwargs...) = OneBodyDensityMatrix(SystemFacts(s), moves; kwargs...)
-@noinline function OneBodyDensityMatrix(f::SystemFacts, moves::Tuple; nbins::Integer = 50, rmax::Real = min_periodic_half(f.cell), regrowths::Integer = 4)
+@noinline function OneBodyDensityMatrix(f::SystemFacts, moves::Tuple; nbins::Integer = 50, rmax::Real = default_rmax(f), regrowths::Integer = 4)
     nbins >= 1 || throw(ArgumentError("nbins must be positive"))
-    0 < rmax <= min_periodic_half(f.cell) || throw(ArgumentError("rmax must lie in (0, L/2], the radius the minimum-image cell holds, got $rmax"))
+    0 < rmax < Inf && rmax <= min_periodic_half(f.cell) || throw(ArgumentError("rmax must be finite and lie in (0, L/2], the radius the minimum-image cell holds, got $rmax"))
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
     o = OneBodyDensityMatrix(worm_move(moves), f.cell, Float64(rmax), EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(Int(nbins)))
     check_observable(o, f)
@@ -3912,7 +3938,7 @@ end
 function Shell(centre::AbstractVector{<:Real}; rmax::Real, rmin::Real = 0.0)
     isempty(centre) && throw(ArgumentError("the centre of a shell needs at least one coordinate"))
     all(isfinite, centre) || throw(ArgumentError("every coordinate of the centre of a shell must be finite"))
-    0 <= rmin < rmax || throw(ArgumentError("a shell needs 0 ≤ rmin < rmax, got rmin = $rmin, rmax = $rmax"))
+    0 <= rmin < rmax && isfinite(rmax) || throw(ArgumentError("a shell needs 0 ≤ rmin < rmax < Inf, got rmin = $rmin, rmax = $rmax"))
     return Shell(collect(Float64, centre), Float64(rmin), Float64(rmax))
 end
 
@@ -4026,9 +4052,13 @@ end
     f.dim == 3 || throw(ArgumentError("OscillatorBasis requires a three-dimensional system"))
     K, n = length(basis.quantum_numbers), basis.nmax
     column = zeros(n + 1)
-    # The functions are normalised on the line, so the entries are at most 1 and an absolute tolerance ends the
+    # The functions are normalised on the line, so on an open axis the 1D overlap is the identity
+    # matrix; on a periodic axis, entries are at most 1 and an absolute tolerance ends the
     # refinement of the entries that vanish by parity, which a relative one alone never reaches.
-    gram1d(L::Float64) = [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -L / 2, L / 2; rtol = 1.0e-12, atol = 1.0e-14)[1] for i in 1:(n + 1), j in 1:(n + 1)]
+    function gram1d(L::Float64)
+        isfinite(L) || return Matrix{Float64}(I, n + 1, n + 1)
+        return [quadgk(x -> (axis_values!(column, basis, x); column[i] * column[j]), -L / 2, L / 2; rtol = 1.0e-12, atol = 1.0e-14)[1] for i in 1:(n + 1), j in 1:(n + 1)]
+    end
     S1 = gram1d(f.cell.length[1])
     S2 = f.cell.length[2] == f.cell.length[1] ? S1 : gram1d(f.cell.length[2])
     S3 = f.cell.length[3] == f.cell.length[1] ? S1 : (f.cell.length[3] == f.cell.length[2] ? S2 : gram1d(f.cell.length[3]))
@@ -4075,7 +4105,8 @@ region_count(p::PreparedOscillator, ::Int) = length(p.basis.quantum_numbers)
 region_volume(c::Cells, ::Int, ::Int, cell::Box) = bin_volume(cell, c.nbins)
 region_volume(shells::AbstractVector{<:Shell}, k::Int, dim::Int, ::Box) = unit_ball_volume(dim) * (shells[k].rmax^dim - shells[k].rmin^dim)
 
-check_regions(::Cells, ::SystemFacts) = nothing
+check_regions(::Cells, f::SystemFacts) =
+    refuse_open_axes("RegionDensityMatrix with Cells", f)
 check_regions(::PreparedOscillator, ::SystemFacts) = nothing
 
 """
@@ -4328,6 +4359,7 @@ end
 function check_observable(::CondensateFraction, f::SystemFacts)
     refuse_open_time_observable("CondensateFraction", f)
     f.confining && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a periodic box (confining is true)"))
+    refuse_open_axes("CondensateFraction", f)
     return nothing
 end
 
@@ -4384,6 +4416,7 @@ end
 
 StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) = StructureFactor(SystemFacts(s), momenta; kwargs...)
 @noinline function StructureFactor(f::SystemFacts, momenta::AbstractMomenta; nmax::Integer = 4)
+    refuse_open_axes("StructureFactor", f)
     0 <= nmax <= largest_nmax(f.dim) ||
         throw(ArgumentError("nmax must lie in 0..$(largest_nmax(f.dim)) in $(f.dim) dimensions, got $nmax"))
     n = Int(nmax)

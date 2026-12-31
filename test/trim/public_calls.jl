@@ -19,6 +19,7 @@ using PathIntegralMonteCarlo: system_facts, check_thermalise, per_particle_accum
 using PathIntegralMonteCarlo: box_length, is_periodic, is_all_periodic, is_cubic, volume, parameter_hash, sum_pair_squared_distances!
 using PathIntegralMonteCarlo: is_energy_estimator, energy_sample, optimal_control_variate_weights
 using PathIntegralMonteCarlo: AbstractTimeBoundary, AbstractTrialWavefunction, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy
+using PathIntegralMonteCarlo: CellPath, cells_ready, cell_window, near_worldlines, slab_candidates
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
@@ -1191,4 +1192,48 @@ let
         DensityITCF(s_rect; nmax = 1),
     )
     exercise(s_rect, m_rect, obs_rect; steps = 500)
+end
+
+# Open and mixed periodic/open cells, clamped open-axis CellList, and open-cell observables
+let
+    V_trap = HarmonicTrap(1.0)
+    is_confining(V_trap, 1), is_confining(V_trap, 2)
+    U_cut = ContactInteraction(0.5; rmax = 3.0, ngrid = 24)
+    s_open = System(V_trap, U_cut; N = 4, M = 6, β = 1.0, cell = Box(Open(); dim = 2), cell_path = CellPath.Cells, seed = 11)
+    m_open = (canonical_moves(s_open)..., EventChainDisplace(1.0))
+    obs_open = (
+        ThermodynamicEnergy(s_open),
+        VirialEnergy(s_open),
+        CentroidVirialEnergy(s_open),
+        PairDistance(s_open; nbins = 8),
+        RotationalSuperfluidFraction(s_open; nbins = 8),
+    )
+    exercise(s_open, m_open, obs_open; steps = 300)
+    cells_ready(s_open), cell_window(s_open, [0.0, 0.0], 1.0), near_worldlines(s_open, [0.0, 0.0]; radius = 1.0)
+    slab_candidates(s_open, 1; axis = 1, direction = 1.0, horizon = 1.5)
+
+    s_open_gc = System(
+        V_trap; N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 3),
+        ensemble = GrandCanonical(1.0; capacity = 8), seed = 12,
+    )
+    m_open_gc = worm_moves(s_open_gc)
+    obs_open_gc = (
+        ThermodynamicEnergy(s_open_gc),
+        OneBodyDensityMatrix(s_open_gc, m_open_gc; nbins = 8),
+        RegionDensityMatrix(
+            s_open_gc, m_open_gc,
+            [Shell([0.0, 0.0, 0.0]; rmax = 1.0), Shell([0.0, 0.0, 0.0]; rmin = 1.0, rmax = 2.0)],
+        ),
+        RegionDensityMatrix(s_open_gc, m_open_gc, OscillatorBasis(; length = 1.0, nmax = 1)),
+    )
+    exercise(s_open_gc, m_open_gc, obs_open_gc; steps = 300)
+
+    s_mixed = System(V_trap, U_cut; N = 4, M = 6, β = 1.0, cell = Box(Periodic(14.0), Open()), cell_path = CellPath.Cells, seed = 13)
+    m_mixed = (canonical_moves(s_mixed)..., Wind())
+    obs_mixed = (
+        ThermodynamicEnergy(s_mixed),
+        WindingNumber(s_mixed),
+        WindingNumber(s_mixed; axis = 1),
+    )
+    exercise(s_mixed, m_mixed, obs_mixed; steps = 300)
 end

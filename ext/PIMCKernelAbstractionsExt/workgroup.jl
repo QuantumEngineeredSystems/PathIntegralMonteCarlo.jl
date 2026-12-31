@@ -303,7 +303,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
 
         if ncycle > 1
             cached && @synchronize()
-            ε = PathIntegralMonteCarlo.shift_rounding(s, move.step[])
+            ε = PathIntegralMonteCarlo.shift_rounding(s, move.step[], ncycle)
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
@@ -1184,7 +1184,7 @@ function wg_eval_multitry_batch!(
             end
         end
         if ncycle > 1 && active && local_sum != -Inf
-            ε = from_chosen ? 2 * PathIntegralMonteCarlo.shift_rounding(s, step) : PathIntegralMonteCarlo.shift_rounding(s, step)
+            ε = from_chosen ? 2 * PathIntegralMonteCarlo.shift_rounding(s, step, ncycle) : PathIntegralMonteCarlo.shift_rounding(s, step, ncycle)
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1)
                 p = w.cycle[c]

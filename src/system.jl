@@ -51,7 +51,8 @@ and a batch is built with the slots of its fullest replica.
 """
 struct CellList{Z <: AbstractArray{Int}, F <: AbstractArray{Float64}, R, O}
     ncells::NTuple{3, Int}       # cells per axis: (0, 0, 0) when inactive; 1 beyond dim
-    inv_cell::NTuple{3, Float64} # ncells[d] / cell.length[d] (0.0 when inactive or beyond dim)
+    inv_cell::NTuple{3, Float64} # ncells[d] / span[d] (0.0 when inactive or beyond dim)
+    half::NTuple{3, Float64}     # half-span of the grid on each axis (L_d / 2 periodic, R_grid open)
     occupancy::Z           # prod(ncells): worldlines stored in each cell
     label::Z               # prod(ncells) * slots: the worldline in each slot
     centre::F              # dim * prod(ncells) * slots: centre bead of the worldline in each slot
@@ -96,15 +97,31 @@ end
 # The slots after a rebuild that found `need` worldlines in one cell: half again.
 grown_slots(need::Int) = need + need ÷ 2 + 1
 
+# Half-width of the clamped open-axis cell grid in units of the single-particle cloud size.
+# Particles beyond ±OPEN_GRID_SIGMAS * σ_cloud clamp safely into edge bins 0 and ncells[d] - 1.
+const OPEN_GRID_SIGMAS = 6.0
+
 function empty_cells()
-    return CellList((0, 0, 0), (0.0, 0.0, 0.0), Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[], Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto)
+    return CellList(
+        (0, 0, 0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
+        Int[], Int[], Float64[], Float64[], Float64[], Int[], Int[],
+        Ref(0.0), Ref(0), Ref(0), false, zeros(Int, 2 * length(instances(QueryKind.T))), CellPath.Auto,
+    )
 end
 
-function CellList(cell::Box, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64, slots::Int, path::CellPath.T)
+function CellList(
+        cell::Box, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64, β::Float64,
+        σ_cloud::Float64, slots::Int, path::CellPath.T,
+    )
     dim = cell.dim
-    (!is_pruned || !(1 <= dim <= 3) || n < 1 || !is_all_periodic(cell)) && return empty_cells()
+    (!is_pruned || !(1 <= dim <= 3) || n < 1) && return empty_cells()
+    (!is_all_periodic(cell) && !(0 < σ_cloud < Inf)) && return empty_cells()
     cell_width = max(rcut, sqrt(2 * λ * β))
     budget = min(MAX_CELLS, 4 * n)
+    open_span = 2.0 * OPEN_GRID_SIGMAS * σ_cloud
+    s1 = isfinite(cell.length[1]) ? cell.length[1] : open_span
+    s2 = dim >= 2 ? (isfinite(cell.length[2]) ? cell.length[2] : open_span) : 0.0
+    s3 = dim == 3 ? (isfinite(cell.length[3]) ? cell.length[3] : open_span) : 0.0
     if is_cubic(cell)
         L = cell.length[1]
         max_by_count = floor(Int, budget^(1 / dim))
@@ -112,9 +129,9 @@ function CellList(cell::Box, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64
         nc < 4 && return empty_cells()
         ncells = (nc, dim >= 2 ? nc : 1, dim == 3 ? nc : 1)
     else
-        r1 = max(1, floor(Int, cell.length[1] / cell_width))
-        r2 = dim >= 2 ? max(1, floor(Int, cell.length[2] / cell_width)) : 1
-        r3 = dim == 3 ? max(1, floor(Int, cell.length[3] / cell_width)) : 1
+        r1 = max(1, floor(Int, s1 / cell_width))
+        r2 = dim >= 2 ? max(1, floor(Int, s2 / cell_width)) : 1
+        r3 = dim == 3 ? max(1, floor(Int, s3 / cell_width)) : 1
         if Float64(r1) * Float64(r2) * Float64(r3) > budget
             scale = (budget / (Float64(r1) * Float64(r2) * Float64(r3)))^(1 / dim)
             r1 = max(1, floor(Int, r1 * scale))
@@ -137,16 +154,21 @@ function CellList(cell::Box, n::Int, is_pruned::Bool, rcut::Float64, λ::Float64
     end
     cells = ncells[1] * ncells[2] * ncells[3]
     inv_cell = (
-        ncells[1] / cell.length[1],
-        dim >= 2 ? ncells[2] / cell.length[2] : 0.0,
-        dim == 3 ? ncells[3] / cell.length[3] : 0.0,
+        ncells[1] / s1,
+        dim >= 2 ? ncells[2] / s2 : 0.0,
+        dim == 3 ? ncells[3] / s3 : 0.0,
     )
+    half = (0.5 * s1, 0.5 * s2, 0.5 * s3)
     nslots = cells * (slots > 0 ? slots : default_slots(n, cells))
     return CellList(
-        ncells, inv_cell, zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
+        ncells, inv_cell, half,
+        zeros(Int, cells), zeros(Int, nslots), zeros(dim * nslots), zeros(nslots), zeros(cells),
         zeros(Int, n), zeros(Int, n), Ref(0.0), Ref(0), Ref(0), slots > 0, zeros(Int, 2 * length(instances(QueryKind.T))), path,
     )
 end
+
+# Whether `a` and `b` divide space into the same cells with the same slots, so that the arrays of one serve the other.
+same_grid(a::CellList, b::CellList) = a.ncells == b.ncells && a.half == b.half && length(a.label) == length(b.label)
 
 """Slots per cell of `cl`."""
 @inline function cell_slots(cl::CellList)
@@ -639,7 +661,8 @@ function System(
     coupled = coupled_forces(action, U)
     b = system_buffers(
         dim, beads, n, Int(N), β, cell, λ, Int128(seed), interacting(U) && cache_pairs, has_bead_terms(U), coupled,
-        interacting(U) && isfinite(interaction_range(U)), interaction_range(U), Int(cell_slots), cell_path,
+        interacting(U) && isfinite(interaction_range(U)), interaction_range(U), cloud_size(potential, λ, β),
+        Int(cell_slots), cell_path,
     )
     s = System(
         dim, beads, β, step, cell, λ, potential, U, action, own(ensemble), time, b.r, b.pot, b.radius, b.pairs, b.next, b.prev,
@@ -648,6 +671,33 @@ function System(
     initialise_paths!(s, Float64(initial_extent))
     return s
 end
+
+# Every open axis of `cell` requires confinement so particles cannot escape to infinity, and a
+# finite `cloud_size` for initialisation, open-axis cell grids, and tail proposals.
+function check_open_axes(V::AbstractPotential, cell::Box, λ::Float64, β::Float64)
+    is_all_periodic(cell) && return nothing
+    for d in 1:(cell.dim)
+        is_periodic(cell, d) && continue
+        is_confining(V, d) ||
+            throw(ArgumentError("axis $d is Open() in $cell, which requires a confining potential along that axis (is_confining(V, $d) is false)"))
+    end
+    σ = cloud_size(V, λ, β)
+    0 < σ < Inf ||
+        throw(ArgumentError("an open axis in $cell requires a positive finite cloud_size(V, λ, β), got $σ"))
+    return nothing
+end
+
+# The pairs of `n` particles with the harmonic coupling κ give their relative motion the spring constant k + nκ in
+# a trap k. On an open axis an attractive κ < 0 must leave it positive, or the partition function diverges.
+function check_harmonic_coupling(V::AbstractPotential, U::AbstractInteraction, cell::Box, n::Int)
+    κ = sum_terms(harmonic_coupling, U)
+    (is_all_periodic(cell) || n < 2 || κ >= 0) && return nothing
+    trap_strength(V) + n * κ > 0 ||
+        throw(ArgumentError("an attractive HarmonicInteraction (κ = $κ) on an open axis needs a HarmonicTrap(k) with k + Nκ > 0 up to N = $n, got $cell"))
+    return nothing
+end
+trap_strength(::AbstractPotential) = 0.0
+trap_strength(V::HarmonicTrap) = V.k
 
 # The checks of the `System` constructor, which `system_facts` makes too: the plain values, the
 # potential in the box, the interaction prepared at the time step and checked against the box, the
@@ -663,11 +713,15 @@ function check_system(
         throw(ArgumentError("OpenTime requires the Canonical ensemble (fixed particle number); got $(typeof(ensemble).name.name)"))
     check_particle_number(ensemble, N)
     dim, β, λ = cell.dim, Float64(β), Float64(λ)
-    beads, step = check_box_and_beads(cell, β, λ, Int(M), Float64(τ), Float64(initial_extent), seed, time)
+    beads, step = check_box_and_beads(cell, β, λ, Int(M), Float64(τ), seed, time)
     check_dimension(potential, dim)
+    check_open_axes(potential, cell, λ, β)
+    ext = Float64(initial_extent)
+    0 < ext < Inf && ext <= min_periodic_half(cell) || throw(ArgumentError("initial_extent must be finite and lie in (0, L/2]"))
     check_box(potential, cell)
     U = prepare_interaction(interaction, dim, step, λ, cell)
     check_pair_box(U, cell, step, λ)
+    check_harmonic_coupling(potential, U, cell, stored_particles(ensemble, Int(N)))
     # A finite range describes a pair through its minimum image, which is unique only below L_d/2 on every periodic axis.
     reach = potential_range(U)
     Lmin = min_periodic_length(cell)
@@ -709,37 +763,32 @@ end
 # step they give. Not inlined, as `system_buffers`: the constructor is compiled for every
 # potential, interaction, action and ensemble, and these parts of it once.
 @noinline function check_box_and_beads(
-        cell::Box, β::Float64, λ::Float64, M::Int, τ::Float64, initial_extent::Float64, seed::Integer,
-        time::AbstractTimeBoundary,
+        cell::Box, β::Float64, λ::Float64, M::Int, τ::Float64, seed::Integer, time::AbstractTimeBoundary,
     )
-    is_all_periodic(cell) ||
-        throw(ArgumentError("only periodic cells are supported for now, got $cell"))
-    Lmin = min_periodic_length(cell)
-    0 < β < Inf && 0 < Lmin < Inf && 0 < λ < Inf || throw(ArgumentError("β, cell length and λ must be positive and finite"))
+    0 < β < Inf && 0 < λ < Inf || throw(ArgumentError("β and λ must be positive and finite"))
     beads = bead_count(β, M, τ, time)
     beads >= 3 || throw(ArgumentError("need at least three beads per worldline, got M = $beads"))
-    0 < initial_extent <= min_periodic_half(cell) || throw(ArgumentError("initial_extent must lie in (0, L/2]"))
     typemin(Int128) <= seed <= typemax(Int128) || throw(ArgumentError("seed must fit in an Int128"))
     # The image sums stop at MAX_IMAGES box lengths, where the Gaussian exp(-x²/4λt) of a
     # segment must have vanished: its relative weight there is exp(-IMAGES_VANISH) at the
     # bound. The longest segment any image sum spans is the closed loop of M links, t = β,
     # that starts every worldline; the windows and gaps of the moves span at most M - 1.
+    Lmin = min_periodic_length(cell)
     (MAX_IMAGES * Lmin)^2 >= 4 * IMAGES_VANISH * λ * β ||
         throw(ArgumentError("the box length L = $Lmin is too small for β = $β: L must be at least $(sqrt(4 * IMAGES_VANISH * λ * β) / MAX_IMAGES), so that a free path over β reaches no further than $MAX_IMAGES box lengths"))
-    links = link_count(time, beads)
-    return beads, β / links
+    return beads, β / link_count(time, beads)
 end
 
 # The arrays, generator and caches of a new `System` of `n` stored worldlines of which `N` are present.
 @noinline function system_buffers(
         dim::Int, beads::Int, n::Int, N::Int, β::Float64, cell::Box, λ::Float64, seed::Int128, cached::Bool, beaded::Bool,
-        coupled::Bool, is_pruned::Bool, range::Float64, cell_slots::Int, cell_path::CellPath.T,
+        coupled::Bool, is_pruned::Bool, range::Float64, σ_cloud::Float64, cell_slots::Int, cell_path::CellPath.T,
     )
     return (
         r = zeros(dim, beads, n), pot = zeros(beads, n), radius = zeros(n), pairs = cached ? zeros(n, n, beads) : zeros(0, 0, 0),
         next = collect(1:n), prev = collect(1:n), state = IntegerState(N, sweep_steps(N, beads)), seed = seed_words(seed),
         rng = Xoshiro(seed), probe = BinningAccumulator(), work = Workspace(dim, beads, n, cached, beaded, coupled),
-        force_cache = ForceCache(dim, beads, n, coupled), cells = CellList(cell, n, is_pruned, range, λ, β, cell_slots, cell_path),
+        force_cache = ForceCache(dim, beads, n, coupled), cells = CellList(cell, n, is_pruned, range, λ, β, σ_cloud, cell_slots, cell_path),
     )
 end
 
@@ -798,7 +847,7 @@ function reseeded(s::System, β::Float64, seed::Int128)
         s.dim, s.M, β, τ, s.cell, s.λ, s.potential, U, s.action, own(s.ensemble), s.time,
         duplicate(s.r), zero(s.pot), duplicate(s.radius), zero(s.pairs), duplicate(s.next), duplicate(s.prev), state,
         seed_words(seed), rng, rng, BinningAccumulator(), duplicate(s.work), ForceCache(s.dim, s.M, capacity(s), coupled_forces(s)),
-        CellList(s.cell, capacity(s), pruned(s), interaction_range(U), s.λ, β, cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
+        CellList(s.cell, capacity(s), pruned(s), interaction_range(U), s.λ, β, cloud_size(s.potential, s.λ, β), cells_active(s) && s.cells.pinned ? cell_slots(s.cells) : 0, s.cells.path),
     )
     refresh_caches!(copy_s)
     return copy_s
@@ -877,6 +926,7 @@ struct SystemFacts
     potential_type::DataType
     no_potential::Bool              # NoPotential: a translation-invariant box
     confining::Bool
+    confining_axes::NTuple{3, Bool} # per-axis confinement is_confining(V, d) for d = 1..dim (false beyond dim)
     cloud_size::Float64
     potential_gradient::Bool
     potential_hessian::Bool
@@ -945,7 +995,9 @@ function SystemFacts(
     cs = cloud_size(V, λ, β)
     return SystemFacts(
         dim, M, β, τ, cell, λ, capacity, canonical, μ, sector, worm_limit,
-        typeof(V), V isa NoPotential, confining, cs, has_gradient(V), has_hessian(V),
+        typeof(V), V isa NoPotential, confining,
+        (is_confining(V, 1), dim >= 2 && is_confining(V, 2), dim == 3 && is_confining(V, 3)),
+        cs, has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
@@ -2432,14 +2484,15 @@ Base.@propagate_inbounds @inline function cell_index(s::System, x::AbstractVecto
     cl = s.cells
     nx, ny, nz = cl.ncells
     invx, invy, invz = cl.inv_cell
+    hx, hy, hz = cl.half
     @boundscheck checkbounds(x, 1:s.dim)
     # bounds: x has s.dim entries by the check above (or System shape invariant), and s.dim ∈ 1:3 whenever cells_active(s)
     @inbounds begin
-        cx = cell_coord(x[1], s.cell.length[1] / 2, invx, nx)
+        cx = cell_coord(x[1], hx, invx, nx)
         s.dim == 1 && return cx + 1
-        cy = cell_coord(x[2], s.cell.length[2] / 2, invy, ny)
+        cy = cell_coord(x[2], hy, invy, ny)
         s.dim == 2 && return cx + nx * cy + 1
-        cz = cell_coord(x[3], s.cell.length[3] / 2, invz, nz)
+        cz = cell_coord(x[3], hz, invz, nz)
         return cx + nx * (cy + ny * cz) + 1
     end
 end
@@ -2863,7 +2916,7 @@ function copy_system!(dst::System, src::System)
     copy_state!(dst.state, src.state)
     set_observer_key!(dst.state, observer_key(src))
     if cells_active(dst)
-        if cells_active(src) && dst.cells.ncells == src.cells.ncells && length(dst.cells.label) == length(src.cells.label)
+        if cells_active(src) && same_grid(dst.cells, src.cells)
             copyto!(dst.cells.occupancy, src.cells.occupancy)
             copyto!(dst.cells.label, src.cells.label)
             copyto!(dst.cells.centre, src.cells.centre)
@@ -2939,7 +2992,7 @@ end
 function moved_caches(s_a::System, s_b::System, same_pot::Bool, same_int::Bool)
     bounds = pruned(s_a) && pruned(s_b)
     cells = bounds && cells_active(s_a) && cells_active(s_b) &&
-        s_a.cells.ncells == s_b.cells.ncells && length(s_a.cells.label) == length(s_b.cells.label)
+        same_grid(s_a.cells, s_b.cells)
     pairs = pair_cached(s_a) && pair_cached(s_b) && same_int
     forces = coupled_forces(s_a) && same_pot && same_int
     return MovedCaches(same_pot, bounds, cells, pairs, forces)

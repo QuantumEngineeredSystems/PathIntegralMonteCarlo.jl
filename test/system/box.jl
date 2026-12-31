@@ -172,7 +172,7 @@ end
     @test_throws DimensionMismatch torus_log_propagator(zeros(4), zeros(5), 10.0, 0.5, 0.5)
 end
 
-@testset "System cell accessor and all-periodic gate" begin
+@testset "System cell accessor, open-axis confinement, and system_facts parity" begin
     for d in 1:3
         b = Box(Periodic(10.0); dim = d)
         s = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = d)
@@ -181,8 +181,9 @@ end
         @test size(positions(s), 1) == d
     end
 
-    # Open and mixed cells are still refused identically by System and system_facts
-    unsupported = (
+    # Open and mixed cells without confinement along an open axis are refused identically
+    # by System and system_facts.
+    open_cells = (
         Box(Open()),
         Box(Open(); dim = 2),
         Box(Open(); dim = 3),
@@ -190,31 +191,35 @@ end
         Box(Periodic(10.0), Periodic(10.0), Open()),
         Box(Open(), Open(), Periodic(10.0)),
     )
-    for b in unsupported
-        err_sys = try
-            System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = 1)
-            nothing
-        catch e
-            e
+    for b in open_cells
+        for V in (NoPotential(), HarmonicTrap(0.0))
+            err_sys = try
+                System(V; N = 2, M = 6, β = 1.0, cell = b, seed = 1)
+                nothing
+            catch e
+                e
+            end
+            err_facts = try
+                system_facts(V; N = 2, M = 6, β = 1.0, cell = b, seed = 1)
+                nothing
+            catch e
+                e
+            end
+            @test err_sys isa ArgumentError
+            @test err_facts isa ArgumentError
+            @test sprint(showerror, err_sys) == sprint(showerror, err_facts)
         end
-        err_facts = try
-            system_facts(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = 1)
-            nothing
-        catch e
-            e
-        end
-        @test err_sys isa ArgumentError
-        @test err_facts isa ArgumentError
-        @test sprint(showerror, err_sys) == sprint(showerror, err_facts)
     end
 
-    # Accepted cubic and rectangular periodic cells match between System and system_facts
+    # Accepted periodic, open, and mixed cells with a confining potential match between
+    # System and system_facts.
     for b in (
             Box(Periodic(8.0); dim = 1),
             Box(Periodic(12.0); dim = 2),
             Box(Periodic(10.0); dim = 3),
             Box(Periodic(10.0), Periodic(8.0)),
             Box(Periodic(10.0), Periodic(12.0), Periodic(8.0)),
+            open_cells...,
         )
         s = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = 7)
         f = system_facts(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = b, seed = 7)
