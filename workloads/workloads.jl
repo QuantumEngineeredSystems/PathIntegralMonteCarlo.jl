@@ -48,7 +48,7 @@ function pair_N2_M10(; seed::Integer = 1234)
     s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     return s, moves, (
-            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), SpecificHeat(s), ControlVariateEnergy(s),
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), RotationalSuperfluidFraction(s; rmax = 4.0), SpecificHeat(s), ControlVariateEnergy(s), LocalEnergyProfile(s, Cells(4)), LocalPressureProfile(s, Cells(4)),
             OperatorITCF(s, ParameterOperator(Parameter.Interaction), ParameterOperator(Parameter.Potential)),
             FidelitySusceptibility(s; parameter = Parameter.Interaction), FidelitySusceptibility(s; parameter = Parameter.Potential),
         )
@@ -84,8 +84,9 @@ end
 function free_N4_M16(; seed::Integer = 1234)
     s = System(NoPotential(); N = 4, M = 16, β = 1.0, cell = Box(Periodic(4.0); dim = 2), seed)
     return s, (Displace(0.5), Reshape(5), Permute(5)), (
-            ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 16), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), Density(s; nbins = 16), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s), SuperfluidTensor(s),
             DensityITCF(s; nmax = 2), DensityITCF(s, MomentumGrid(); nmax = 2), StructureFactor(s), Pressure(s), SpecificHeat(s),
+            LocalEnergyProfile(s, Cells(4)), LocalPressureProfile(s, Cells(4)),
             SquaredCoordinates(), ParticleCount(), OperatorITCF(s, DipoleSlice()),
         )
 end
@@ -95,7 +96,7 @@ end
 # branches at run time.
 function images_N3_M4(; seed::Integer = 1234)
     s = System(NoPotential(); N = 3, M = 4, β = 0.5, cell = Box(Periodic(2.0); dim = 2), seed)
-    return s, (Displace(0.5), Reshape(3), Permute(2)), (ThermodynamicEnergy(s), CentroidVirialEnergy(s), CentroidVirialEnergy(s; window = 2), PermutationCycles(s), WindingNumber(s; wmax = 3), WindingSuperfluidFraction(s), Pressure(s), SpecificHeat(s))
+    return s, (Displace(0.5), Reshape(3), Permute(2)), (ThermodynamicEnergy(s), CentroidVirialEnergy(s), CentroidVirialEnergy(s; window = 2), PermutationCycles(s), WindingNumber(s; wmax = 3), WindingSuperfluidFraction(s), SuperfluidTensor(s), Pressure(s), SpecificHeat(s), LocalEnergyProfile(s, Cells(4)), LocalPressureProfile(s, Cells(4)))
 end
 
 function worm_N4_M16(; seed::Integer = 1234)
@@ -314,8 +315,8 @@ function grand_canonical_lattice_N2_M8(; seed::Integer = 1234)
     s = System(V; N = 2, M = 8, β = 2.0, cell = Box(Periodic(4.0); dim = 2), seed, ensemble = GrandCanonical(0.75; capacity = 8))
     moves = (Displace(0.5), Reshape(4), OpenClose(7; sector_weight = 0.3), AdvanceRecede(3), Swap(4))
     return s, moves, (
-            ThermodynamicEnergy(s), ParticleNumber(s), CanonicalProjection(s, PermutationCycles(s)), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s),
-            WindingSuperfluidFraction(s, Cells(16)),
+            ThermodynamicEnergy(s), ParticleNumber(s), CanonicalProjection(s, PermutationCycles(s)), PermutationCycles(s), WindingNumber(s), WindingSuperfluidFraction(s), SuperfluidTensor(s),
+            WindingSuperfluidFraction(s, Cells(16)), LocalEnergyProfile(s, Cells(4)), LocalPressureProfile(s, Cells(4)),
         )
 end
 
@@ -566,14 +567,14 @@ end
 function takahashi_box_N4_M10(; seed::Integer = 1234)
     U = PrimitivePairInteraction(AzizPotential(); rmax = 3.5, cutoff = CutoffMode.ShiftedForce)
     s = System(NoPotential(), U; N = 4, M = 10, β = 0.5, cell = Box(Periodic(7.2); dim = 3), λ = 6.0596, action = TakahashiImada(), seed)
-    return s, (Displace(0.5), Reshape(5), Permute(5)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
+    return s, (Displace(0.5), Reshape(5), Permute(5)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s), LocalEnergyProfile(s, Cells(3)), LocalPressureProfile(s, Cells(3)))
 end
 
 # Chin with a pair potential in a periodic box: the slice weights of the pair term and of the
 # force term alternate in the pressure and the specific heat.
 function chin_box_N3_M8(; seed::Integer = 1234)
     s = System(NoPotential(), HarmonicInteraction(1.0); N = 3, M = 8, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.3), seed)
-    return s, (Displace(1.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
+    return s, (Displace(1.0), Reshape(4), Permute(4)), (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s), LocalEnergyProfile(s, Cells(4)), LocalPressureProfile(s, Cells(4)))
 end
 
 # EventChainDisplace under a coupled fourth-order Chin action: slice-weighted leading external

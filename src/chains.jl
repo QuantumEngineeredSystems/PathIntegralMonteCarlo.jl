@@ -331,6 +331,9 @@ kernel_observable(::PairCorrelation) = true
 kernel_observable(::PermutationCycles) = true
 kernel_observable(::WindingNumber) = true
 kernel_observable(::WindingSuperfluidFraction) = true
+kernel_observable(::SuperfluidTensor) = true
+kernel_observable(::LocalEnergyProfile) = true
+kernel_observable(::LocalPressureProfile) = true
 kernel_observable(::RotationalSuperfluidFraction) = true
 kernel_observable(::ParticleNumber) = true
 kernel_observable(::Compressibility) = true
@@ -383,6 +386,12 @@ same_batched_observable(a::WindingNumber, b::WindingNumber) =
     a.wmax == b.wmax && a.axis == b.axis && length(a.total) == length(b.total)
 same_batched_observable(a::WindingSuperfluidFraction, b::WindingSuperfluidFraction) =
     a.axis == b.axis && same_winding_profile(a.profile, b.profile) && length(a.total) == length(b.total)
+same_batched_observable(a::SuperfluidTensor, b::SuperfluidTensor) =
+    a.dim == b.dim && a.cell == b.cell && a.canonical == b.canonical
+same_batched_observable(a::LocalEnergyProfile, b::LocalEnergyProfile) =
+    a.nbins == b.nbins && a.dim == b.dim && a.cell == b.cell && a.M == b.M && a.span == b.span && size(a.bin) == size(b.bin)
+same_batched_observable(a::LocalPressureProfile, b::LocalPressureProfile) =
+    a.nbins == b.nbins && a.dim == b.dim && a.cell == b.cell && a.M == b.M && a.span == b.span && size(a.bin) == size(b.bin)
 same_batched_observable(a::RotationalSuperfluidFraction, b::RotationalSuperfluidFraction) =
     a.rmax == b.rmax && npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::ParticleNumber, b::ParticleNumber) =
@@ -942,6 +951,44 @@ batched(o::WindingSuperfluidFraction, layout::ChainLayout, R::Int) =
     WindingSuperfluidFraction(o.axis, batched(layout, zero(o.total), R), batched(o.profile, layout, R), batched(o.acc, layout, R))
 @inline chain_observable(o::WindingSuperfluidFraction, layout::ChainLayout, c::Int) =
     WindingSuperfluidFraction(o.axis, chain_view(layout, o.total, c), chain_view(o.profile, layout, c), chain_view(o.acc, layout, c))
+
+function batched(o::SuperfluidTensor, layout::ChainLayout, R::Int)
+    return SuperfluidTensor(
+        o.dim, o.cell, o.canonical,
+        batched(layout, zero(o.total), R), batched(layout, zero(o.mean), R),
+        batched(o.acc, layout, R),
+    )
+end
+@inline function chain_observable(o::SuperfluidTensor, layout::ChainLayout, c::Int)
+    v = a -> chain_view(layout, a, c)
+    return SuperfluidTensor(o.dim, o.cell, o.canonical, v(o.total), v(o.mean), chain_view(o.acc, layout, c))
+end
+
+function batched(o::LocalEnergyProfile, layout::ChainLayout, R::Int)
+    return LocalEnergyProfile(
+        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol,
+        batched(layout, zero(o.bin), R), batched(o.profile, layout, R), batched(o.acc, layout, R),
+    )
+end
+@inline function chain_observable(o::LocalEnergyProfile, layout::ChainLayout, c::Int)
+    return LocalEnergyProfile(
+        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol,
+        chain_view(layout, o.bin, c), chain_view(o.profile, layout, c), chain_view(o.acc, layout, c),
+    )
+end
+
+function batched(o::LocalPressureProfile, layout::ChainLayout, R::Int)
+    return LocalPressureProfile(
+        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol, o.grid_vol,
+        batched(layout, zero(o.bin), R), batched(o.profile, layout, R), batched(o.acc, layout, R),
+    )
+end
+@inline function chain_observable(o::LocalPressureProfile, layout::ChainLayout, c::Int)
+    return LocalPressureProfile(
+        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol, o.grid_vol,
+        chain_view(layout, o.bin, c), chain_view(o.profile, layout, c), chain_view(o.acc, layout, c),
+    )
+end
 
 batched(o::RotationalSuperfluidFraction, layout::ChainLayout, R::Int) =
     RotationalSuperfluidFraction(o.rmax, batched(o.profile, layout, R), batched(o.acc, layout, R))

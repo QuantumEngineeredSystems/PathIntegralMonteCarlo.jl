@@ -699,7 +699,7 @@ cover_builders(moves) = (
     ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, PairCorrelation, s -> GreensFunction(s, moves),
 )
 plain_builders(moves) = (
-    ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, PotentialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, RotationalSuperfluidFraction,
+    ThermodynamicEnergy, VirialEnergy, CentroidVirialEnergy, ControlVariateEnergy, PotentialEnergy, PermutationCycles, WindingNumber, WindingSuperfluidFraction, SuperfluidTensor, RotationalSuperfluidFraction,
     Density, PairDistance, PairCorrelation, StructureFactor, DensityITCF, ParticleNumber, Compressibility, CanonicalFreeEnergy,
     s -> CanonicalProjection(s, ThermodynamicEnergy(s)), s -> CanonicalProjection(s, PermutationCycles(s)), s -> CanonicalProjection(s, CentroidVirialEnergy(s)),
     Pressure, SpecificHeat, FidelitySusceptibility, s -> OperatorITCF(s, ParameterOperator(Parameter.Potential)),
@@ -714,6 +714,7 @@ keyword_builders(moves) = (
     s -> PairCorrelation(s; nbins = 20), s -> PairCorrelation(s; rmax = 2.0), s -> PairCorrelation(s; nbins = 20, rmax = 2.0),
     s -> StructureFactor(s; nmax = 2), s -> StructureFactor(s, MomentumGrid(); nmax = 2),
     s -> WindingSuperfluidFraction(s, Cells(8)),
+    s -> LocalEnergyProfile(s, Cells(4)), s -> LocalPressureProfile(s, Cells(4)),
     s -> RotationalSuperfluidFraction(s; nbins = 10), s -> RotationalSuperfluidFraction(s; rmax = 2.0),
     s -> RotationalSuperfluidFraction(s; nbins = 10, rmax = 2.0),
     s -> GreensFunction(s, moves; nmax = 2), s -> GreensFunction(s, moves; nmax = 2, regrowths = 0),
@@ -1188,6 +1189,9 @@ let
         WindingSuperfluidFraction(s_rect),
         WindingSuperfluidFraction(s_rect; axis = 1),
         WindingSuperfluidFraction(s_rect, Cells(4); axis = 2),
+        SuperfluidTensor(s_rect),
+        LocalEnergyProfile(s_rect, Cells(4)),
+        LocalPressureProfile(s_rect, Cells(4)),
         StructureFactor(s_rect; nmax = 1),
         DensityITCF(s_rect; nmax = 1),
     )
@@ -1207,6 +1211,9 @@ let
         CentroidVirialEnergy(s_open),
         PairDistance(s_open; nbins = 8),
         RotationalSuperfluidFraction(s_open; nbins = 8),
+        SuperfluidTensor(s_open),
+        LocalEnergyProfile(s_open, Cells(4)),
+        LocalPressureProfile(s_open, Cells(4)),
     )
     exercise(s_open, m_open, obs_open; steps = 300)
     cells_ready(s_open), cell_window(s_open, [0.0, 0.0], 1.0), near_worldlines(s_open, [0.0, 0.0]; radius = 1.0)
@@ -1264,7 +1271,7 @@ let
         PathIntegralMonteCarlo.pair_value_and_gradient_vec(U_ew, 0.5, -0.7, 1.1)
         s_ew = System(NoPotential(), U_ew; N = 3, M = 4, β = 1.0, cell = rect3, action, seed = 15)
         m_ew = (canonical_moves(s_ew)..., EventChainDisplace(0.5))
-        obs_ew = (ThermodynamicEnergy(s_ew), Pressure(s_ew))
+        obs_ew = (ThermodynamicEnergy(s_ew), Pressure(s_ew), LocalEnergyProfile(s_ew, Cells(3)), LocalPressureProfile(s_ew, Cells(3)))
         exercise(s_ew, m_ew, obs_ew; steps = 200)
     end
 end

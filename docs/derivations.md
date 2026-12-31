@@ -6259,6 +6259,118 @@ oracles across `Primitive`/`TakahashiImada`/`Chin`/`InteractionSum`, grand-canon
 self-energy, `EventChainDisplace`, and `CheckerboardEx` `HostLoop` vs `KernelAbstractions.CPU()`
 parity and finite-$M$ stationarity on rectangular periodic, open, and mixed cells).
 
+## 51. Winding superfluid tensor and local energy/pressure spatial profiles
+
+### 51.1 Full $d \times d$ winding superfluid tensor (`SuperfluidTensor`)
+
+Applying an infinitesimal boundary-twist vector $\boldsymbol{\phi} = (\phi_1, \dots, \phi_d)$ along
+the periodic axes of a cell $\mathbf{L} = (L_1, \dots, L_d)$ multiplies every closed path with
+integer winding vector $\mathbf{W} = (W_1, \dots, W_d)$ by
+$\exp(i \sum_{\alpha \text{ periodic}} \phi_\alpha W_\alpha)$. The superfluid stiffness tensor
+(in units of the bare mass density $\rho = N / V$) is the Hessian of the free energy with respect
+to the imposed phase gradient $\nabla \theta_\alpha = \phi_\alpha / L_\alpha$:
+$$\frac{\rho_s^{\alpha\beta}}{\rho} = -\frac{L_\alpha L_\beta}{2 \lambda \beta N} \left.\frac{\partial^2 \ln Z_M(\boldsymbol{\phi})}{\partial \phi_\alpha \, \partial \phi_\beta}\right|_{\boldsymbol{\phi}=\mathbf{0}} = \frac{L_\alpha L_\beta}{2 \lambda \beta N} \langle W_\alpha W_\beta \rangle$$
+for periodic axes $\alpha, \beta \in \{1, \dots, d\}$ (using $\langle W_\alpha \rangle = 0$ by
+time-reversal symmetry in the absence of an imposed current). Along any `Open` axis ($L_\alpha = \infty$),
+no periodic boundary twist exists and $\rho_s^{\alpha\beta} = 0$ identically whenever $\alpha$ or
+$\beta$ is `Open`.
+
+**Conditional image average.** Given the stored wrapped bead configuration $X$, each link
+$l = (p, j) \to (p', j')$ has displacement $X_{l,\alpha} = \Delta_{l,\alpha} + n_{l,\alpha} L_\alpha$
+along every periodic axis $\alpha$, where the free torus propagator factorises strictly across both
+links and Cartesian coordinates:
+$$P(\{n_{l,\alpha}\} \mid X) = \prod_{\alpha \text{ periodic}} \prod_{l=1}^{N M} \frac{\exp\!\left(-(\Delta_{l,\alpha} + n_{l,\alpha} L_\alpha)^2 / (4 \lambda \tau)\right)}{\sum_{m \in \mathbb{Z}} \exp\!\left(-(\Delta_{l,\alpha} + m L_\alpha)^2 / (4 \lambda \tau)\right)}.$$
+Because $\{n_{l,\alpha}\}$ and $\{n_{l,\beta}\}$ are conditionally independent for $\alpha \ne \beta$,
+the conditional expectation of $W_\alpha W_\beta$ given $X$ is exact for every link width:
+$$\mathbb{E}[W_\alpha W_\beta \mid X] = \begin{cases} \mu_\alpha^2 + \sigma_\alpha^2 & (\alpha = \beta,\text{ periodic}), \\ \mu_\alpha \mu_\beta & (\alpha \ne \beta,\text{ both periodic}), \\ 0 & (\alpha \text{ or } \beta \text{ open}), \end{cases}$$
+where $\mu_\alpha = \mathbb{E}[W_\alpha \mid X] = W_\alpha^0 + \frac{1}{L_\alpha}\sum_l (\langle X_{l,\alpha}\rangle - \Delta_{l,\alpha})$
+and $\sigma_\alpha^2 = \mathrm{Var}(W_\alpha \mid X) = \frac{1}{L_\alpha^2}\sum_l \mathrm{Var}(X_{l,\alpha})$.
+On the diagonal, $L_\alpha^2 \mathbb{E}[W_\alpha^2 \mid X] / (2\lambda\beta N)$ reproduces the
+per-axis `WindingSuperfluidFraction(s; axis = α)` sample identically, and on any all-periodic cell
+$\frac{1}{d}\mathrm{tr}(\boldsymbol{\rho}_s / \rho)$ reproduces the isotropic
+`WindingSuperfluidFraction(s)` sample identically.
+
+In the grand-canonical ensemble, the superfluid tensor per mean particle is the ratio
+$\rho_s^{\alpha\beta} / \rho = \langle L_\alpha L_\beta W_\alpha W_\beta \rangle / \langle 2 \lambda \beta N \rangle$,
+evaluated by delete-one-block jackknife over the blocks of the shared-denominator histogram so that
+numerator-denominator covariance is included and the $O(1/k)$ ratio bias is removed.
+
+### 51.2 Spatial energy density profile (`LocalEnergyProfile`)
+
+On a regular `Cells(nbins)` grid of $n_{\mathrm{bins}}^d$ cells of volume
+$\Delta V = \prod_{d=1}^{\mathrm{dim}} (\mathrm{span}_d / n_{\mathrm{bins}})$ (with
+$\mathrm{span}_d = L_d$ on periodic axes and $\mathrm{span}_d = 12\,\sigma_{\mathrm{cloud}}$ with
+edge-bin clamping on open axes, ADR 0170), every bead $(p, j)$ is assigned to cell
+$b(p, j) \in \{1, \dots, n_{\mathrm{bins}}^d\}$ at its observed slice position
+$\tilde{\mathbf{x}}_{p,j}$ (`observed_slice`). Each term of the finite-$M$ thermodynamic energy
+estimator $E_{\mathrm{th}}(X)$ (§1, §17, §23, §30) is decomposed into local cell weights $E_k(X)$
+with local energy density $e_k(X) = E_k(X) / \Delta V$:
+
+1. **Kinetic links.** Each link $(p, j) \to (p', j')$ carries
+   $e_{\mathrm{kin}}(p, j) = \frac{1}{M}\!\left(\frac{d}{2\tau} - \frac{\langle |X_{p,j}|^2\rangle_{\mathrm{images}}}{4\lambda\tau^2}\right)$,
+   split equally ($\tfrac{1}{2}$ each) between $b(p, j)$ and $b(p', j')$, preserving imaginary-time
+   reversal symmetry.
+2. **External potential, self-energy, and fourth-order force terms.** Each bead $(p, j)$ adds
+   $\frac{1}{M} e_{\mathrm{pot}}(p, j) + \frac{3 d_j \tau^2 \lambda}{M} |F_{p,j}|^2$ to $b(p, j)$
+   (where $e_{\mathrm{pot}}$ is `energy_potential` and the $|F_{p,j}|^2$ term enters when forces
+   are coupled under `TakahashiImada` or `Chin`).
+3. **Pair interactions.** For bead-separable primitive pair potentials (`has_bead_terms`), each
+   slice-$j$ pair $(p, q)$ contributes $-\frac{c_j}{M} \partial_\tau u_{\mathrm{bead}}(g_{p,q,j}, g_{p,q,j}) = \frac{c_j}{M} U(r_{p,q,j})$,
+   split equally ($\tfrac{1}{2}$ each) between $b(p, j)$ and $b(q, j)$. Because $(p, q) \mapsto (\pi(p), \pi(q))$
+   is a bijection on unordered pairs in every closed permutation sector, summing over all pairs and
+   slices reproduces $-\frac{1}{M}\sum_{p<q, j} \partial_\tau u_{\mathrm{link}}$ identically. For
+   exact pair propagators and mixed `InteractionSum`s, each pair link $(p, q, j)$ contributes
+   $-\frac{1}{M}\partial_\tau u_{\mathrm{pair}}(p, q, j)$, split in quarters ($\tfrac{1}{4}$ each)
+   across the four endpoint cells $b(p, j)$, $b(q, j)$, $b(p', j')$, and $b(q', j')$.
+
+4. **Homogeneous tail.** Under `CutoffMode.TailCorrected` every pair carries the constant tail energy
+   $e_{\mathrm{tail}}$ (§55). Each particle takes $\frac{N-1}{2} e_{\mathrm{tail}}$, spread evenly over its $M$ beads.
+
+Summing over all cells $k$ cancels every fractional split identically on any single configuration $X$:
+$$\sum_{k=1}^{n_{\mathrm{bins}}^d} e_k(X)\,\Delta V = E_{\mathrm{th}}(X).$$
+
+### 51.3 Spatial pressure profile (`LocalPressureProfile`) and trapped hydrostatic virial
+
+Decomposing the internal (kinetic + pair virial + self-energy scaling + coupled pair-force scaling)
+part of the finite-$M$ pressure estimator (§35) onto the same `Cells(nbins)` grid defines the local
+internal pressure $P_k(X) = \Pi_k(X) / \Delta V$ in cell $k$:
+
+1. **Ideal kinetic pressure.** Each link $(p, j) \to (p', j')$ carries
+   $\pi_{\mathrm{kin}}(p, j) = \frac{1}{d \beta}\!\left(d - \frac{\langle |X_{p,j}|^2\rangle_{\mathrm{images}}}{2\lambda\tau}\right) = \frac{2}{d} e_{\mathrm{kin}}(p, j)$,
+   split equally ($\tfrac{1}{2}$ each) between $b(p, j)$ and $b(p', j')$.
+2. **Pair virial and exact-propagator scaling.** Each term $t$ of `s.interaction` contributes
+   - $-\frac{\tau c_j}{d \beta} r_{pq} \cdot \nabla U_t(r_{pq})$ split ($\tfrac{1}{2}$, $\tfrac{1}{2}$)
+     between $b(p, j)$ and $b(q, j)$ for an isotropic primitive pair potential;
+   - $-\frac{\tau c_j k_t}{d \beta} U_t(\mathbf{r}_{pq}; \mathbf{L})$ split ($\tfrac{1}{2}$, $\tfrac{1}{2}$)
+     between $b(p, j)$ and $b(q, j)$ plus $-\frac{c_j k_t v_{\mathrm{self}, t}}{d M}$ at each bead
+     $b(p, j)$ for a homogeneous Ewald term of degree $k_t$;
+   - $+\frac{1}{d \beta} (r\cdot\nabla_r u_t + r'\cdot\nabla_{r'} u_t)$ (`pair_action_scaling`)
+     split ($\tfrac{1}{4}$ each) across $b(p, j)$, $b(q, j)$, $b(p', j')$, and $b(q', j')$ for an
+     exact pair propagator.
+3. **Coupled fourth-order pair-force scaling.** Under `TakahashiImada` and `Chin` with coupled
+   forces, each interacting pair $(p, q)$ on slice $j$ adds
+   $-\frac{2 d_j \tau^2 \lambda}{d M} q_{t}(p, q; j)$ split equally between $b(p, j)$ and $b(q, j)$,
+   where $q_t = U_t''(r_{pq})\,r_{pq}\cdot(F_p - F_q)$ for isotropic terms and
+   $q_t = (k_t - 1)\,\nabla U_t(r_{pq})\cdot(F_p - F_q)$ for homogeneous Ewald terms.
+
+4. **Homogeneous tail.** Each bead adds $-\frac{N-1}{2 d M} w_{\mathrm{tail}}$ with the pair tail virial
+   $w_{\mathrm{tail}}$ (§55).
+
+**Exact spatial sum rules.**
+- **All-periodic cell with `NoPotential`.** On every single configuration $X$,
+  $$\frac{1}{V} \sum_{k=1}^{n_{\mathrm{bins}}^d} P_k(X)\,\Delta V = \frac{1}{n_{\mathrm{bins}}^d} \sum_{k=1}^{n_{\mathrm{bins}}^d} P_k(X) = P(X),$$
+  matching global `Pressure` (§35) identically to machine precision.
+- **Trap that confines along every axis, interaction independent of the cell** (no Ewald sum, no
+  tail correction). Scaling all bead coordinates $\mathbf{x}_{p,j} \to s \mathbf{x}_{p,j}$
+  at fixed $V(\mathbf{x})$ and $U(\mathbf{r})$ yields $\partial_s \ln Z_M|_{s=1} = 0$, which separates
+  into the internal pressure integral and the external confining virial:
+  $$\left\langle \sum_{k=1}^{n_{\mathrm{bins}}^d} P_k\,\Delta V \right\rangle = \frac{1}{d M} \left\langle \sum_{j=1}^M \sum_{p=1}^N \left( c_j \mathbf{x}_{p,j}\cdot\nabla V(\mathbf{x}_{p,j}) + 2 d_j \tau^2 \lambda\,\mathbf{x}_{p,j}\cdot H_V(\mathbf{x}_{p,j})\,\mathbf{F}_{p,j} \right) \right\rangle,$$
+  the exact finite-$M$ hydrostatic equilibrium relation $\int P(\mathbf{r})\,d^d r = \frac{1}{d}\int n(\mathbf{r})\,\mathbf{r}\cdot\nabla V(\mathbf{r})\,d^d r$.
+  For ideal bosons in an isotropic `HarmonicTrap` under `Primitive`, $E_{\mathrm{kin}} = \langle V \rangle = E_M / 2$
+  identically at every finite $M$, so $\langle \sum_k P_k \Delta V \rangle = E_M / d$.
+
+**Validated by** `test/observables/superfluid_tensor_and_profiles.jl`.
+
 ## 53. Covariance-aware analytic continuation (`MaxEnt`, `analytic_continue`)
 
 ### 53.1 Bosonic kernels and detailed balance
@@ -6589,3 +6701,5 @@ Every screening policy in `DelayedAcceptance` includes the cheap external potent
 Because $\alpha_1(a)\alpha_2(b - a) = \min(1, e^a)\min(1, e^{b - a}) \le \min(1, e^b)$ for all real $a, b$ (with equality if and only if $a$ and $b - a$ have the same sign or either vanishes), delayed acceptance never increases the acceptance probability of a single attempt. Let $c_1$ and $c_2$ be the costs of stage 1 and stage 2 relative to the single-stage cost $c_0$, let $\bar\alpha_1$ be the stage-1 pass rate, and let $\tau_{\mathrm{int}}^{\mathrm{DA}} / \tau_{\mathrm{int}}^0 \ge 1$ be the autocorrelation penalty from reduced acceptance. Delayed acceptance increases sampling efficiency $1 / (t_{\mathrm{step}} \tau_{\mathrm{int}})$ if and only if
 $$\frac{c_1 + \bar\alpha_1 c_2}{c_0} \cdot \frac{\tau_{\mathrm{int}}^{\mathrm{DA}}}{\tau_{\mathrm{int}}^0} < 1.$$
 This favours workloads with high per-link evaluation cost and strong stage-1/stage-2 correlation (such as 3D Ewald sums and fourth-order coupled forces), and disfavours cheap interactions or coarse approximations with large mismatch (as in ADR 0033).
+
+---
