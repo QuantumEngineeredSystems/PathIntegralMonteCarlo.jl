@@ -609,3 +609,39 @@ SHARD == 1 && @testset "inference: AdaptiveTail" begin
     @test_opt target_modules = (PathIntegralMonteCarlo,) read_state!(buf, s, moves, obs)
     @test_call target_modules = (PathIntegralMonteCarlo,) read_state!(buf, s, moves, obs)
 end
+
+SHARD == 1 && @testset "inference: Renyi entanglement entropy" begin
+    cell1 = Box(Periodic(16.0); dim = 1)
+    hs = HalfSpace()
+    so1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell1, time = OpenTime(GaussianTrial(0.5)), seed = 61, initial_extent = 1.0)
+    so2 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell1, time = OpenTime(GaussianTrial(0.5)), seed = 62, initial_extent = 1.0)
+    mo1, mo2 = canonical_moves(so1), canonical_moves(so2)
+    sp1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = cell1, seed = 63, initial_extent = 1.0)
+    sp2 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = cell1, seed = 64, initial_extent = 1.0)
+    mp1 = (Displace(0.5), Reshape(2), Permute(2), Wind())
+    mp2 = (Displace(0.5), Reshape(2), Permute(2), Wind())
+
+    for (s1, s2, m1, m2) in ((so1, so2, mo1, mo2), (sp1, sp2, mp1, mp2))
+        for part in (ParticlePartition(1), SpatialPartition(hs))
+            @test_opt target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.swap_log_weight(s1, s2, part)
+            @test_call target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.swap_log_weight(s1, s2, part)
+            est = SwapEstimator(s1, part)
+            @test_opt target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.record_swap!(est, s1, s2)
+            @test_call target_modules = (PathIntegralMonteCarlo,) PathIntegralMonteCarlo.record_swap!(est, s1, s2)
+            @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(s1, m1, s2, m2, est; steps = 10, every = 2)
+            @test_call target_modules = (PathIntegralMonteCarlo,) measure!(s1, m1, s2, m2, est; steps = 10, every = 2)
+            @test_opt target_modules = (PathIntegralMonteCarlo,) estimate(est)
+            @test_call target_modules = (PathIntegralMonteCarlo,) estimate(est)
+            rs = RenyiSwap(s1, m1, part; seed = 65)
+            @test_opt target_modules = (PathIntegralMonteCarlo,) thermalise!(rs; steps = 10, swap_every = 1)
+            @test_call target_modules = (PathIntegralMonteCarlo,) thermalise!(rs; steps = 10, swap_every = 1)
+            @test_opt target_modules = (PathIntegralMonteCarlo,) measure!(rs; steps = 10, every = 1, swap_every = 1)
+            @test_call target_modules = (PathIntegralMonteCarlo,) measure!(rs; steps = 10, every = 1, swap_every = 1)
+            @test_opt target_modules = (PathIntegralMonteCarlo,) estimate(rs)
+            @test_call target_modules = (PathIntegralMonteCarlo,) estimate(rs)
+        end
+    end
+    rs = RenyiSwap(sp1, canonical_moves(sp1), ParticlePartition(2); log_weights = zeros(3, 5))
+    @test_opt target_modules = (PathIntegralMonteCarlo,) estimate(rs, ParticlePartition(1))
+    @test_call target_modules = (PathIntegralMonteCarlo,) estimate(rs, ParticlePartition(1))
+end

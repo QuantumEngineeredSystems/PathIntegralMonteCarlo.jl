@@ -9,7 +9,8 @@ const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
 const SECTION_OBSERVABLES = UInt32(4)
 const SECTION_LADDER = UInt32(8)
-const SECTION_MASK = SECTION_SYSTEM | SECTION_MOVES | SECTION_OBSERVABLES | SECTION_LADDER
+const SECTION_REPLICA_PAIR = UInt32(16)
+const SECTION_MASK = SECTION_SYSTEM | SECTION_MOVES | SECTION_OBSERVABLES | SECTION_LADDER | SECTION_REPLICA_PAIR
 
 const LADDER_TEMPERING = UInt8(1)
 const LADDER_BATCH = UInt8(2)
@@ -382,6 +383,8 @@ function read_samples!(io::IO, acc::HistogramAccumulator)
 end
 
 # An observable is the hash of its type and settings, and then its samples.
+settings_hash(::RenyiSwap) =
+    throw(ArgumentError("a RenyiSwap is a sampler and not an observable: write_state(io, rs) and read_state!(io, rs) store it whole"))
 write_observable(io::IO, o) = (check_named(o); write_scalar(io, settings_hash(o)); write_samples(io, o))
 function check_settings(io::IO, o)
     check_named(o)
@@ -429,9 +432,13 @@ end
 # before its rungs are read, so that every rung has the Hamiltonian its configuration was drawn
 # with); the swap statistics are shared.
 
-check_not_ladder(flags::UInt32) =
+function check_not_ladder(flags::UInt32)
     (flags & SECTION_LADDER) == 0 ||
-    throw(ArgumentError("the stream holds the state of a tempering ladder: read it with `read_state!(io, ladder, observables)`"))
+        throw(ArgumentError("the stream holds the state of a tempering ladder: read it with `read_state!(io, ladder, observables)`"))
+    (flags & SECTION_REPLICA_PAIR) == 0 ||
+        throw(ArgumentError("the stream holds the state of a RenyiSwap: read it with `read_state!(io, rs)` or `pool_state!(rs, io)`"))
+    return nothing
+end
 
 function write_swap_statistics(io::IO, st::SwapStatistics)
     write_array(io, st.attempts)
@@ -472,11 +479,24 @@ function write_rung_observables(io::IO, observables::AbstractVector)
     return nothing
 end
 
+# The system and moves sections of several chains, one payload each.
+function write_replicas(io::IO, systems, moves)
+    write_section(io, SECTION_SYSTEM, buf -> foreach(s -> write_system(buf, s), systems))
+    write_section(io, SECTION_MOVES, buf -> foreach(m -> write_moves(buf, m), moves))
+    return nothing
+end
+function read_replicas!(io::IO, systems, moves)
+    read_section_header(io, SECTION_SYSTEM)
+    foreach(s -> read_system!(io, s), systems)
+    read_section_header(io, SECTION_MOVES)
+    foreach(m -> read_moves!(io, m), moves)
+    return nothing
+end
+
 function write_ladder_state(io::IO, o::AbstractLadder, observables::AbstractVector, flags::UInt32)
     write_header(io, flags)
     write_section(io, SECTION_LADDER, buf -> (write_ladder(buf, o); write_swap_statistics(buf, o.stats)))
-    write_section(io, SECTION_SYSTEM, buf -> foreach(s -> write_system(buf, s), o.systems))
-    write_section(io, SECTION_MOVES, buf -> foreach(m -> write_moves(buf, m), o.moves))
+    write_replicas(io, o.systems, o.moves)
     if (flags & SECTION_OBSERVABLES) != 0
         write_section(io, SECTION_OBSERVABLES, buf -> write_rung_observables(buf, observables))
     end
@@ -515,14 +535,7 @@ function read_ladder_state_unchecked!(io::IO, o::AbstractLadder, observables::Ab
     read_section_header(io, SECTION_LADDER)
     read_ladder!(io, o)
     stats = read_swap_statistics(io, o.stats)
-    read_section_header(io, SECTION_SYSTEM)
-    for s in o.systems
-        read_system!(io, s)
-    end
-    read_section_header(io, SECTION_MOVES)
-    for m in o.moves
-        read_moves!(io, m)
-    end
+    read_replicas!(io, o.systems, o.moves)
     if with_observables
         read_section_header(io, SECTION_OBSERVABLES)
         n = Int(read_scalar(io, Int64))
@@ -531,6 +544,44 @@ function read_ladder_state_unchecked!(io::IO, o::AbstractLadder, observables::Ab
         foreach(obs -> read_observables_payload!(io, values(obs)), observables)
     end
     copyto!(o.stats, stats)
+    return nothing
+end
+
+# ---------------------------------------------------------------------------------------------
+# Replica pair section: what a `RenyiSwap` holds beyond its two systems and their moves, which follow as in a
+# ladder. It begins with the samples and what they mean, all that pooling reads.
+
+const RENYI_FLAGS = SECTION_REPLICA_PAIR | SECTION_SYSTEM | SECTION_MOVES
+
+# The weights come before the samples, whose settings they are.
+function write_replica_pair(io::IO, rs::RenyiSwap)
+    write_array(io, rs.log_weights)
+    write_observable(io, samples(rs))
+    write_array(io, rs.reached)
+    write_scalar(io, Int64(rs.pairing.count))
+    write_array(io, rs.pairing.members)
+    foreach(partner -> write_array(io, partner), rs.pairing.partners)
+    return nothing
+end
+
+function read_pair_weights!(io::IO, log_weights::Matrix{Float64})
+    read_header(io) == RENYI_FLAGS || throw(ArgumentError("the stream does not hold the state of a RenyiSwap"))
+    read_section_header(io, SECTION_REPLICA_PAIR)
+    all(isfinite, read_array!(io, log_weights)) || throw(ArgumentError("the state holds invalid weights"))
+    return nothing
+end
+
+function read_renyi_state!(io::IO, rs::RenyiSwap)
+    read_pair_weights!(io, rs.log_weights)
+    read_observable!(io, samples(rs))
+    read_array!(io, rs.reached)
+    rs.pairing.count = Int(read_scalar(io, Int64))
+    read_array!(io, rs.pairing.members)
+    foreach(partner -> read_array!(io, partner), rs.pairing.partners)
+    read_replicas!(io, rs.systems, rs.moves)
+    valid_pairing(rs) || throw(ArgumentError("the state holds an invalid swap"))
+    rs.log_swap = current_log_swap!(rs.scratch, rs.pairing, rs.systems...)
+    isfinite(rs.log_swap) || throw(ArgumentError("the state holds a configuration of zero swap weight"))
     return nothing
 end
 
@@ -544,6 +595,7 @@ end
     write_state(io::IO, observables)
     write_state(io::IO, ladder)
     write_state(io::IO, ladder, observables::AbstractVector)
+    write_state(io::IO, rs::RenyiSwap)
 
 Write a versioned binary checkpoint to `io` containing the configuration and RNG state of
 `s`, the tuned sizes and statistics of `moves`, and/or the accumulated samples of
@@ -556,6 +608,10 @@ round count and swap stream counters, the swap statistics, and with `observables
 observable tuples (or named tuples) that `measure!` of the ladder takes. Under [`MPIEx`](@ref) every
 rank holds the whole ladder after a call, so the checkpoint of any rank is the one of `SerialEx`;
 [`run_checkpointed!`](@ref) writes it from rank 0.
+
+A [`RenyiSwap`](@ref) is a sampler and is written whole: both replicas with their moves, the
+swapped pairs, the generators, the weights, the partition and the samples. It is refused
+among `observables`.
 """
 function write_state(io::IO, s::System)
     write_header(io, SECTION_SYSTEM)
@@ -593,6 +649,13 @@ write_state(io::IO, o::AbstractLadder) = write_ladder_state(io, o, Tuple{}[], SE
 write_state(io::IO, o::AbstractLadder, observables::AbstractVector) =
     write_ladder_state(io, o, observables, SECTION_LADDER | SECTION_SYSTEM | SECTION_MOVES | SECTION_OBSERVABLES)
 
+function write_state(io::IO, rs::RenyiSwap)
+    write_header(io, RENYI_FLAGS)
+    write_section(io, SECTION_REPLICA_PAIR, buf -> write_replica_pair(buf, rs))
+    write_replicas(io, rs.systems, rs.moves)
+    return nothing
+end
+
 """
     read_state!(io::IO, s::System)
     read_state!(io::IO, s::System, moves::Tuple)
@@ -600,6 +663,7 @@ write_state(io::IO, o::AbstractLadder, observables::AbstractVector) =
     read_state!(io::IO, observables)
     read_state!(io::IO, ladder)
     read_state!(io::IO, ladder, observables::AbstractVector)
+    read_state!(io::IO, rs::RenyiSwap)
 
 Restore a versioned binary checkpoint from `io` into `s`, `moves` and/or `observables` (a
 `Tuple` or `NamedTuple`). Validates the format header, system dimensions, ensemble,
@@ -618,7 +682,10 @@ and of its rungs, the same end points. A ladder whose interior points were adapt
 stored points first, and the stored frozen flag holds, so that `thermalise!(...; adapt)` after a
 restart of a measured ladder throws as it would have before. A state of a ladder is not read into a
 single system, nor its observables by [`read_observables!`](@ref) or [`pool_state!`](@ref).
+
+A [`RenyiSwap`](@ref) is read from the state of one with the same seeds, Hamiltonian and partition.
 """
+read_state!(io::IO, rs::RenyiSwap) = read_or_restore!(read_renyi_state!, io, (rs,))
 read_state!(io::IO, s::System) = read_or_restore!(read_system_state!, io, (s,))
 read_state!(io::IO, s::System, moves::Tuple) = read_or_restore!(read_system_state!, io, (s, moves))
 read_state!(io::IO, s::System, moves::Tuple, observables::Tuple) = read_or_restore!(read_system_state!, io, (s, moves, observables))
@@ -694,6 +761,8 @@ read_observables!(io::IO, observables::NamedTuple) = read_observables!(io, value
 """
     pool_state!(observables, io::IO)
     pool_state!(observables, path::AbstractString)
+    pool_state!(rs::RenyiSwap, io::IO)
+    pool_state!(rs::RenyiSwap, path::AbstractString)
 
 Read the observables section from a saved state stream or file and pool its accumulators into
 `observables` (a `Tuple` or `NamedTuple`) via [`PathIntegralMonteCarlo.pool!`](@ref), preserving blocked errors
@@ -701,7 +770,8 @@ and between-replica moments for [`replica_error`](@ref). As `pool!`, throws an `
 chain of a stream that `observables` hold already, such as the same file pooled twice, and every refusal is found
 before anything is pooled, so that `observables` are left as they were; `io` must therefore be seekable. Skips any system or moves sections
 in the file, so independent cluster tasks can be merged offline without constructing a
-[`System`](@ref) or moves for each file. Returns `observables`.
+[`System`](@ref) or moves for each file. Returns `observables`. The state of a [`RenyiSwap`](@ref) is pooled into
+one of the same partition and weights, which it returns.
 """
 function pool_state!(observables::Tuple, io::IO)
     flags = read_header(io)
@@ -713,6 +783,16 @@ function pool_state!(observables::Tuple, io::IO)
     pool_observables_payload!(io, observables)
     return observables
 end
+
+function pool_state!(rs::RenyiSwap, io::IO)
+    read_pair_weights!(io, similar(rs.log_weights))
+    start = position(io)
+    each_stored(check_pool, io, samples(rs))
+    seek(io, start)
+    each_stored(add_pool!, io, samples(rs))
+    return rs
+end
+pool_state!(rs::RenyiSwap, path::AbstractString) = open(io -> pool_state!(rs, io), path, "r")
 
 function pool_state!(observables::NamedTuple, io::IO)
     pool_state!(values(observables), io)
@@ -755,6 +835,7 @@ end
     save_state(path::AbstractString, s::System, moves::Tuple, observables)
     save_state(path::AbstractString, observables)
     save_state(path::AbstractString, ladder[, observables])
+    save_state(path::AbstractString, rs::RenyiSwap)
 
 Atomically write a versioned binary checkpoint to `path` by writing to a temporary file in
 the same directory and renaming it into place. See [`write_state`](@ref). Returns `nothing`.
@@ -767,6 +848,7 @@ save_state(path::AbstractString, s::System, moves::Tuple, observables::NamedTupl
     save_atomic(io -> write_state(io, s, moves, observables), path)
 save_state(path::AbstractString, observables::Tuple) = save_atomic(io -> write_state(io, observables), path)
 save_state(path::AbstractString, observables::NamedTuple) = save_atomic(io -> write_state(io, observables), path)
+save_state(path::AbstractString, rs::RenyiSwap) = save_atomic(io -> write_state(io, rs), path)
 save_state(path::AbstractString, o::AbstractLadder) = save_atomic(io -> write_state(io, o), path)
 save_state(path::AbstractString, o::AbstractLadder, observables::AbstractVector) =
     save_atomic(io -> write_state(io, o, observables), path)
@@ -777,6 +859,7 @@ save_state(path::AbstractString, o::AbstractLadder, observables::AbstractVector)
     load_state!(path::AbstractString, s::System, moves::Tuple, observables)
     load_state!(path::AbstractString, observables)
     load_state!(path::AbstractString, ladder[, observables]; executor = SerialEx())
+    load_state!(path::AbstractString, rs::RenyiSwap)
 
 Restore a versioned binary checkpoint from `path`. See [`read_state!`](@ref). Returns
 `nothing`. A ladder resumed under [`MPIEx`](@ref) passes it as `executor`: rank 0 reads the file
@@ -791,6 +874,7 @@ load_state!(path::AbstractString, s::System, moves::Tuple, observables::NamedTup
     open(io -> read_state!(io, s, moves, observables), path, "r")
 load_state!(path::AbstractString, observables::Tuple) = open(io -> read_state!(io, observables), path, "r")
 load_state!(path::AbstractString, observables::NamedTuple) = open(io -> read_state!(io, observables), path, "r")
+load_state!(path::AbstractString, rs::RenyiSwap) = open(io -> read_state!(io, rs), path, "r")
 load_state!(path::AbstractString, o::AbstractLadder; executor::AbstractExecutor = SerialEx()) =
     read_state!(IOBuffer(read_checkpoint(executor, path)), o)
 load_state!(path::AbstractString, o::AbstractLadder, observables::AbstractVector; executor::AbstractExecutor = SerialEx()) =

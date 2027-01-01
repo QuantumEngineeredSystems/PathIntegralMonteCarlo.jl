@@ -4192,7 +4192,7 @@ Throws an `ArgumentError` unless 0 ≤ `rmin` < `rmax` and `centre` is not empty
 the `RegionDensityMatrix` checks that the shell fits the box. Two shells are equal when their
 centres and radii are.
 """
-struct Shell{V <: AbstractVector{Float64}}
+struct Shell{V <: AbstractVector{Float64}} <: AbstractSpatialRegion
     centre::V
     rmin::Float64
     rmax::Float64

@@ -86,6 +86,12 @@ const NOT_AXIS = (
     ("CoarseInteractionScreen", "stage-1 coarse-interaction screening policy for `DelayedAcceptance`"),
     ("AnalyticTail", "analytic tail proposal density policy for OpenClose"),
     ("AdaptiveTail", "adaptive grid tail proposal density policy for OpenClose"),
+    ("ParticlePartition", "particle-index subsystem partition for Renyi entanglement entropy"),
+    ("SpatialPartition", "spatial subsystem partition for Renyi entanglement entropy"),
+    ("HalfSpace", "half-space spatial region of `SpatialPartition`"),
+    ("BoxRegion", "rectangular box spatial region of `SpatialPartition`"),
+    ("SwapEstimator", "direct two-replica swap estimator for second Renyi entropy"),
+    ("RenyiSwap", "coupled two-replica extended-ensemble sampler for second Renyi entropy"),
 )
 
 # The enumerations: the instances that the axes use. A new instance fails the test until an axis uses it.
@@ -170,7 +176,7 @@ const ENUM_USES = (
     @test observed == built
 
     # an exported type is a member of an axis, a product, an observable, the run level, an abstract root, or in NOT_AXIS
-    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractScreen", "AbstractTailDensity", "AbstractExecutor", "AbstractPairPotential", "AbstractAnisotropicPairPotential", "AbstractMomenta", "AbstractEwaldBreakup"])
+    roots = Set(["AbstractBoundary", "AbstractTimeBoundary", "AbstractTrialWavefunction", "AbstractPotential", "AbstractInteraction", "AbstractAction", "AbstractEnsemble", "AbstractMove", "AbstractScreen", "AbstractTailDensity", "AbstractExecutor", "AbstractPairPotential", "AbstractAnisotropicPairPotential", "AbstractMomenta", "AbstractEwaldBreakup", "AbstractPartition", "AbstractSpatialRegion"])
     run_level = Set(["Replicas", "Tempering", "TemperingBatch"])
     covered = reduce(
         union,

@@ -48,6 +48,7 @@ export ParticleNumber, Compressibility, CanonicalFreeEnergy, CanonicalProjection
 export Parameter, FreeEnergyDerivative, ParameterDerivative, ParameterOperator, OperatorITCF, FidelitySusceptibility, frequency_moments
 export StructureFactor, GreensFunction, DensityITCF, MomentumShells, MomentumGrid, OneBodyDensityMatrix, CondensateFraction, RegionDensityMatrix, Cells, Shell, OscillatorBasis, natural_orbital, occupations, coherence
 export BondOrientationalOrder, SteinhardtOrder
+export ParticlePartition, SpatialPartition, HalfSpace, BoxRegion, SwapEstimator, RenyiSwap, swap_log_weights
 export estimate, distribution, sample_count, covariance
 export Replicas, SerialEx, ThreadedEx, DistributedEx, MPIEx, KernelEx, CheckerboardEx, replica_error, carlo_mc
 export Tempering, TemperingBatch, swap_rates, round_trips, rejection_rates, communication_barrier, replica_round_trips, round_trip_rate, ladder_points
@@ -85,6 +86,7 @@ public tuned_step, CellStream, draw_block, draw_uniform, draw_uniform2, draw_nor
 public LinkImages, image_link
 public log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!
 public series_value
+public AbstractPartition, AbstractSpatialRegion, in_region, swap_log_weight, record_swap!
 public adapted_ladder, adapt_ladder!, predicted_round_trip_rate, swap_rounds, swap_attempts, swap_uniform, parameter_hash, derived_fields, setup_fields
 public Chains, ChainLayout, ChainFirst, ChainLast, HostLoop, chain, nchains, kernel_observable, batched, chain_observable, chain_view
 
@@ -119,6 +121,7 @@ include("replicas.jl")
 include("control_variates.jl")
 include("ladder_adaptation.jl")
 include("tempering.jl")
+include("renyi.jl")
 include("parameter_hash.jl")
 include("state_io.jl")
 include("reweighting.jl")
