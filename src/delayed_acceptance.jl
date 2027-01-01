@@ -1161,7 +1161,8 @@ end
 ) = single_window_full_pairs!(s, p0, j0, m)
 
 function propose!(da::DelayedAcceptance{R, C}, s::System, ctx::Solo) where {R <: Reshape, C <: AbstractScreen}
-    ok, data, Δ_ext = propose_reshape_setup!(da.move, s)
+    data = draw_site(da.move, s)
+    ok, Δ_ext = stage_window_bridge!(s, data)
     ok || return refused(ctx, s, DelayedData(data, 0.0))
     (; p0, j0, m) = data
     w, screen = s.work, da.screen
@@ -1411,7 +1412,7 @@ end
 ) = permute_full_pairs!(s, n1, n2, j0, m)
 
 function propose!(da::DelayedAcceptance{P, C}, s::System, ctx::Solo) where {P <: Permute, C <: AbstractScreen}
-    ok, data, Δ_base = propose_permute_setup!(da.move, s, ctx)
+    ok, data, Δ_base = propose_permute_setup!(da.move, s, ctx, draw_site(da.move, s))
     ok || return refused(ctx, s, DelayedData(data, 0.0))
     (; n1, n2, j0, m) = data
     w, screen = s.work, da.screen

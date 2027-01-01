@@ -258,6 +258,10 @@ of the plan may be called.
 """
 function propose! end
 
+# `propose_at!(move, s, ctx, site)` is the part of `propose!` after the choice of the site, which `draw_site(move, s)`
+# draws from the choice stream of `s`. Only the leading lane of `ctx` knows the `site`.
+function propose_at! end
+
 # the plan must be possible and the last one that `propose!` returned for `s`, not finished
 function check_plan(s::System, plan::Plan)
     plan.possible || throw(ArgumentError("the plan is refused: there is no proposal to finish"))
@@ -1960,29 +1964,34 @@ function single_window_full_pairs!(s::System, p0::Int, j0::Int, m::Int, mark::Bo
     return window_pair_delta(Solo(s), s, s.work.bridge_a, p0, j0, m)
 end
 
-# Draw a `Reshape` window, grow the trial bridge in `w.bridge_a`, and return
-# `(possible, WindowData, Δ_ext)` (shared by `Reshape` and `DelayedAcceptance{Reshape}`).
-@inline function propose_reshape_setup!(move::Reshape, s::System)
-    nparticles(s) >= 1 || return (false, WindowData(0, 0, 0), 0.0)   # an empty grand-canonical system has nothing to reshape
-    w = s.work
+# The window that a `Reshape` chooses, without links when an empty grand-canonical system has nothing to reshape.
+@inline function draw_site(move::Reshape, s::System)
+    nparticles(s) >= 1 || return WindowData(0, 0, 0)
     choice_rng = choice_stream(s)
     m = rand_range(choice_rng, 2, clamp(move.slices[], 2, s.M - 1))
     p0 = rand_range(choice_rng, 1, nparticles(s))
     j0 = is_open_time(s) ? rand_range(choice_rng, 1, s.M - m) : rand_range(choice_rng, 1, s.M)
-    window_present(s, p0, j0, m) || return (false, WindowData(p0, j0, m), 0.0)
+    return WindowData(p0, j0, m)
+end
+
+# Grow the trial bridge of `window` in `w.bridge_a`, and return `(possible, Δ_ext)` (shared by `Reshape` and
+# `DelayedAcceptance{Reshape}`).
+@inline function stage_window_bridge!(s::System, window::WindowData)
+    (; p0, j0, m) = window
+    (m > 0 && window_present(s, p0, j0, m)) || return (false, 0.0)
+    w = s.work
     old, new = w.old_a, w.bridge_a
     gather_chain!(old, s, p0, j0, m)
     propose_bridge!(s, new, view(old, :, 1), view(old, :, m + 1), m)
-    Δ_ext = interior_potential_change!(w.pot_a, s, new, p0, j0, m)
-    return (true, WindowData(p0, j0, m), Δ_ext)
+    return (true, interior_potential_change!(w.pot_a, s, new, p0, j0, m))
 end
 
-# What the leading lane draws and stages for `Reshape`: the window, its bridge, its potential and forces, the
+# What the leading lane draws and stages for a `Reshape` of `window`: its bridge, its potential and forces, the
 # particles that the pair sum visits and the bead terms, returned in the form that `share` takes. A function
-# of its own, so that the closure of `once` shares no variable with `propose!`.
-@inline function stage_reshape!(move::Reshape, s::System)
-    possible, data, logratio = propose_reshape_setup!(move, s)
-    (; p0, j0, m) = data
+# of its own, so that the closure of `once` shares no variable with `propose_at!`.
+@inline function stage_reshape!(s::System, window::WindowData)
+    possible, logratio = stage_window_bridge!(s, window)
+    (; p0, j0, m) = window
     if possible
         logratio += force_change_placed(s, s.work.bridge_a, p0, j0, 2:m)
         stage_window_pairs!(s, j0, m)
@@ -1990,8 +1999,11 @@ end
     return (Int(possible), p0, j0, m), (logratio,)
 end
 
-function propose!(move::Reshape, s::System, ctx::Lanes)
-    staged = once(() -> stage_reshape!(move, s), ctx, ((0, 0, 0, 0), (0.0,)))
+propose!(move::Reshape, s::System, ctx::Lanes) =
+    propose_at!(move, s, ctx, once(() -> draw_site(move, s), ctx, WindowData(0, 0, 0)))
+
+function propose_at!(::Reshape, s::System, ctx::Lanes, window::WindowData)
+    staged = once(() -> stage_reshape!(s, window), ctx, ((0, 0, 0, 0), (0.0,)))
     (possible, p0, j0, m), (logratio,) = share(ctx, staged)
     possible == 1 || return refused(ctx, s, WindowData(p0, j0, m))
     pairs = interacting(s.interaction) ? window_pair_delta(ctx, s, s.work.bridge_a, p0, j0, m) : 0.0
@@ -2239,13 +2251,18 @@ function permute_full_pairs!(s::System, n1::Int, n2::Int, j0::Int, m::Int, mark:
     return mutual == -Inf ? -Inf : mutual + permute_pair_delta(Solo(s), s, n1, n2, j0, m)
 end
 
-# The window of a `Permute` and the number of partners of its first particle, whose weights go to `s.work.logweights`:
-# the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or the reverse move could not
-# choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1).
-@inline function draw_permute_window!(s::System, m::Int, R_partner::Float64)
+# The first particle and the first slice `(n1, j0)` that a `Permute` chooses, zeros when there is nothing to exchange.
+@inline function draw_site(::Permute, s::System)
+    nparticles(s) >= 2 || return (0, 0)
     choice_rng = choice_stream(s)
     n1 = rand_range(choice_rng, 1, nparticles(s))
-    j0 = rand_range(choice_rng, 1, s.M)
+    return (n1, rand_range(choice_rng, 1, s.M))
+end
+
+# The site of a `Permute` and the number of partners of its first particle, whose weights go to `s.work.logweights`:
+# the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or the reverse move could not
+# choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1).
+@inline function stage_permute_partners!(s::System, (n1, j0)::NTuple{2, Int}, m::Int, R_partner::Float64)
     jm = j0 + m
     x1, E1 = view(s.r, :, j0, n1), chain_end(s, n1, jm)
     squared_distance(x1, E1, s.cell) <= R_partner * R_partner || return (n1, j0, 0)
@@ -2273,15 +2290,15 @@ end
     return interior_potential_change!(w.pot_a, s, newA, n1, j0, m) + interior_potential_change!(w.pot_b, s, newB, n2, j0, m)
 end
 
-# Draw a `Permute` partner pair, compute forward/reverse partner weights, grow both exchanged bridges, and return
-# `(possible, ExchangeData, Δ_base)` (shared by `Permute` and `DelayedAcceptance{Permute}`). Δ_base and
+# Draw the partner of a `Permute` at `site`, compute forward/reverse partner weights, grow both exchanged bridges, and
+# return `(possible, ExchangeData, Δ_base)` (shared by `Permute` and `DelayedAcceptance{Permute}`). `site`, Δ_base and
 # `log_partners` are those of the leading lane.
-@inline function propose_permute_setup!(move::Permute, s::System, ctx::Lanes)
+@inline function propose_permute_setup!(move::Permute, s::System, ctx::Lanes, site::NTuple{2, Int})
     nparticles(s) >= 2 || return (false, ExchangeData(0, 0, 0, 0, 0.0), 0.0)
     w = s.work
     m = clamp(move.slices, 2, s.M - 1)
     R_partner = partner_cutoff(s, m * s.τ, move.cutoff)
-    window = once(() -> draw_permute_window!(s, m, R_partner), ctx, (0, 0, 0))
+    window = once(() -> stage_permute_partners!(s, site, m, R_partner), ctx, (0, 0, 0))
     (n1, j0, ncand), _ = share(ctx, (window, ()))
     ncand == 0 && return (false, ExchangeData(n1, 0, j0, m, 0.0), 0.0)
     maxw, total = lane_logsumexp!(ctx, w.logweights, ncand)
@@ -2294,8 +2311,10 @@ end
     return (true, ExchangeData(n1, n2, j0, m, log_partners), Δ_base)
 end
 
-function propose!(move::Permute, s::System, ctx::Lanes)
-    possible, data, Δ_base = propose_permute_setup!(move, s, ctx)
+propose!(move::Permute, s::System, ctx::Lanes) = propose_at!(move, s, ctx, once(() -> draw_site(move, s), ctx, (0, 0)))
+
+function propose_at!(move::Permute, s::System, ctx::Lanes, site::NTuple{2, Int})
+    possible, data, Δ_base = propose_permute_setup!(move, s, ctx, site)
     possible || return refused(ctx, s, data)
     (; n1, n2, j0, m) = data
     w = s.work
