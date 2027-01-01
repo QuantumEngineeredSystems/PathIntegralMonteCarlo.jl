@@ -7,7 +7,8 @@ using PathIntegralMonteCarlo: ChainFirst, HostLoop, chain, nchains, check_invari
 # The chain of ladder l at temperature k goes on with chain l of the observables of that temperature.
 @testset "calls of measure! on a tempering batch go on with the same chains" begin
     betas, L = [0.6, 1.0, 1.6], 8
-    s = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 43, initial_extent = 2.0)
+    at(β) = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β, cell = Box(Periodic(16.0); dim = 2), seed = 43, initial_extent = 2.0)
+    s = at(1.0)
     moves = (Displace(1.0), Reshape(5), Permute(5))
     ex = KernelEx(HostLoop(); layout = ChainFirst())
     tb = TemperingBatch(s, moves, betas; ladders = L)
@@ -21,7 +22,7 @@ using PathIntegralMonteCarlo: ChainFirst, HostLoop, chain, nchains, check_invari
     for l in 1:L, k in eachindex(betas)
         pre = (ThermodynamicEnergy(s),)
         offset = (l - 1) * length(betas) + k - 1
-        measure!(Replicas(s, moves; count = 1, offset, executor = SerialEx()), pre; steps = 100l, every = 10, executor = SerialEx())
+        measure!(Replicas(at(betas[k]), moves; count = 1, offset, executor = SerialEx()), pre; steps = 100l, every = 10, executor = SerialEx())
         pool!(pre_obs[k], pre)
     end
     measure!(tb, pre_obs; steps = 2_000, every = 10, swap_every = 20, executor = ex)
