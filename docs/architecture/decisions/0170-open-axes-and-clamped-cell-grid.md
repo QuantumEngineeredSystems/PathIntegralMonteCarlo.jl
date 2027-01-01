@@ -19,7 +19,7 @@ Four concrete design decisions arise when moving from all-periodic boxes to open
    particle escapes to infinity and the partition function diverges. However, on a mixed slab or
    tube, the potential confines along the open axis (for example `V(x, y, z) = 0.5 * k * z^2`)
    while leaving the periodic axes translationally invariant so paths can wind around them.
-   Global `is_confining(V)` is `false` for such a slab potential (so `VirialEnergy`, which
+   `is_confining(V, d)` is `false` along the periodic axes of such a slab potential (so `VirialEnergy`, which
    requires confinement on every axis, continues to refuse it), yet `System` must accept the
    potential on the open axis and `WindingSuperfluidFraction` must accept winding on the
    unconfined periodic axes.

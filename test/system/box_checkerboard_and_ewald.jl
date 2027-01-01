@@ -12,8 +12,6 @@ using PathIntegralMonteCarlo:
     pair_hessian_vec, pair_value_and_gradient_vec, prepare_interaction, propose!, reject!,
     system_facts, volume
 
-include(joinpath(@__DIR__, "..", "helpers", "axis_trap.jl"))
-
 function make_tab_soft_pair(; rmax = 1.2)
     rs = collect(range(0.0, rmax + 0.2; length = 32))
     vs = [1.5 * exp(-r^2 / 0.5) for r in rs]
