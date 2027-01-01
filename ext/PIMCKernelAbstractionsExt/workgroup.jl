@@ -298,10 +298,7 @@ function attempt_wg!(move::Displace, s, tune::Bool, wg::WorkgroupScratch{W}) whe
     if lane == 1
         p = PathIntegralMonteCarlo.rand_range(PathIntegralMonteCarlo.choice_stream(s), 1, N)
         ncycle = PathIntegralMonteCarlo.collect_cycle!(w, s, p, true)
-        for d in 1:s.dim
-            # bounds: d ∈ 1:s.dim on w.shift
-            @inbounds w.shift[d] = move.step[] * (2 * PathIntegralMonteCarlo.uniform(s.rng) - 1)
-        end
+        PathIntegralMonteCarlo.draw_shift!(s.rng, w.shift, s.dim, move.step[])
         # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, d ∈ 1:s.dim on System arrays
         @inbounds for c in 1:ncycle, j in 1:M
             pc = w.cycle[c]
@@ -1062,13 +1059,17 @@ end
         trial_u = wg.trial_u
         # bounds: t ∈ 1:B ≤ W, d ∈ 1:dim ≤ 3
         @inbounds for t in 1:B
+            col = view(trial_shifts, 1:dim, t)
+            if draw_u
+                trial_u[t] = PathIntegralMonteCarlo.draw_shift_and_uniform!(rng, col, dim, step)
+            else
+                PathIntegralMonteCarlo.draw_shift!(rng, col, dim, step)
+            end
             r2 = 0.0
             for d in 1:dim
-                sd = step * (2 * PathIntegralMonteCarlo.uniform(rng) - 1)
-                trial_shifts[d, t] = sd
+                sd = trial_shifts[d, t]
                 r2 += sd * sd
             end
-            draw_u && (trial_u[t] = PathIntegralMonteCarlo.uniform(rng))
             r = sqrt(r2)
             δ_max = ifelse(r > δ_max, r, δ_max)
         end

@@ -504,8 +504,12 @@ next particles of the permutation and is evaluated with it.
     D >= 3 && checkbounds(sz, 1:M)
     checkbounds(r, 1:D, 1:M, p)
     checkbounds(r, 1:D, 1:M, q)
+    R = interaction_range(U)
+    R2 = R * R
+    no_core = link_zero_beyond_range(U)
     # bounds: buffers and r indices checked above for j, j + 1 ∈ 1:M and p, q
     @inbounds for j in 1:(M - 1)
+        no_core && (rr_buf[j] > R2 || rr_buf[j + 1] > R2) && continue
         link = worldline_link_geometry(U, sx, sy, sz, rr_buf, r, p, r, q, j, cell, Val(D))
         total += slice_pair_action_derivative(s, link, j)
     end

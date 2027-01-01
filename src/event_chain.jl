@@ -686,26 +686,6 @@ end
 #    Exact hard-core bound + exact boundary jumps + exact Lewis-Shedler thinning with rigorous
 #    local derivative bounds on the cubic Lagrange table and wall_log_weight.
 
-# Four-point cubic Lagrange stencil weights AND their exact derivatives w.r.t. grid coordinate y.
-@inline function cubic_stencil_and_deriv(x::Float64, n::Int)
-    xc = clamp(x, 0.0, Float64(n - 1))
-    s = clamped_floor(xc, 1, n - 3) - 1
-    y = xc - s
-    w = (
-        -(y - 1) * (y - 2) * (y - 3) / 6,
-        y * (y - 2) * (y - 3) / 2,
-        -y * (y - 1) * (y - 3) / 2,
-        y * (y - 1) * (y - 2) / 6,
-    )
-    dw = (
-        -(3 * y * y - 12 * y + 11) / 6,
-        (3 * y * y - 10 * y + 6) / 2,
-        -(3 * y * y - 8 * y + 3) / 2,
-        (3 * y * y - 6 * y + 2) / 6,
-    )
-    return s + 1, w, dw
-end
-
 # Exact value and ray derivative dE/ds = -du/ds for PairPotentialPropagator at (x0 + s, x1 + s).
 @inline function propagator_energy_and_deriv(
         U::PairPotentialPropagator, rperp0_2::Float64, rperp1_2::Float64,
@@ -743,20 +723,27 @@ end
     # Cubic Lagrange interpolation and partial derivatives of v(η, r, r′)
     table = U.action
     nr = size(table, 2)
-    inv_dr = inv(g.Δr)
-    i, wi, dwi = cubic_stencil_and_deriv((r - g.a) * inv_dr, nr)
-    j, wj, dwj = cubic_stencil_and_deriv((r′ - g.a) * inv_dr, nr)
+    inv_dr = g.inv_Δr
+    i, wi, dwi = cubic_stencil_and_derivative((r - g.a) * inv_dr, nr)
+    j, wj, dwj = cubic_stencil_and_derivative((r′ - g.a) * inv_dr, nr)
+    wi1, wi2, wi3, wi4 = wi
+    dwi1, dwi2, dwi3, dwi4 = dwi
 
     if U.dim == 1
         k = rr + rr′ >= dd ? 1 : 2
         v = 0.0
         dv_dr = 0.0
         dv_dr′ = 0.0
-        @inbounds for b in 1:4, c in 1:4 # bounds: cubic_stencil_and_deriv keeps i,j in 1:(nr-3)
-            val = table[k, i + c - 1, j + b - 1]
-            v += wi[c] * wj[b] * val
-            dv_dr += dwi[c] * wj[b] * val
-            dv_dr′ += wi[c] * dwj[b] * val
+        i1, i2, i3 = i + 1, i + 2, i + 3
+        @inbounds for b in 0:3 # bounds: cubic_stencil_and_derivative keeps i,j in 1:(nr-3)
+            jb = j + b
+            a0, a1, a2, a3 = table[k, i, jb], table[k, i1, jb], table[k, i2, jb], table[k, i3, jb]
+            ra = (wi1 * a0 + wi2 * a1) + (wi3 * a2 + wi4 * a3)
+            rda = (dwi1 * a0 + dwi2 * a1) + (dwi3 * a2 + dwi4 * a3)
+            wjb = wj[b + 1]
+            v += wjb * ra
+            dv_dr += wjb * rda
+            dv_dr′ += dwj[b + 1] * ra
         end
         dv_ds = (dv_dr * rs + dv_dr′ * r′s) * inv_dr
     else
@@ -764,27 +751,15 @@ end
         η2 = clamp(η2_raw, 0.0, 1.0)
         η = sqrt(η2)
         nη = size(table, 1)
-        k, wk, dwk = cubic_stencil_and_deriv(η * (nη - 1), nη)
-        v = 0.0
-        dv_dr = 0.0
-        dv_dr′ = 0.0
-        dv_dη = 0.0
-        @inbounds for b in 1:4, c in 1:4 # bounds: stencil indices valid by cubic_stencil_and_deriv
-            wbc = wi[c] * wj[b]
-            dw_r = dwi[c] * wj[b]
-            dw_r′ = wi[c] * dwj[b]
-            ic = i + c - 1
-            jb = j + b - 1
-            v0 = table[k, ic, jb]
-            v1 = table[k + 1, ic, jb]
-            v2 = table[k + 2, ic, jb]
-            v3 = table[k + 3, ic, jb]
-            vk = wk[1] * v0 + wk[2] * v1 + wk[3] * v2 + wk[4] * v3
-            dvk = dwk[1] * v0 + dwk[2] * v1 + dwk[3] * v2 + dwk[4] * v3
-            v += wbc * vk
-            dv_dr += dw_r * vk
-            dv_dr′ += dw_r′ * vk
-            dv_dη += wbc * dvk
+        k, wk, dwk = cubic_stencil_and_derivative(η * (nη - 1), nη)
+        @inbounds begin # bounds: stencil indices valid by cubic_stencil_and_derivative
+            e_vec, r_vec, rp_vec = contract4_tricubic_and_derivs(table, IndexStyle(table), k, i, j, wi, dwi, wj, dwj)
+            wk1, wk2, wk3, wk4 = wk
+            dwk1, dwk2, dwk3, dwk4 = dwk
+            v = muladd(wk1, e_vec[1], muladd(wk2, e_vec[2], muladd(wk3, e_vec[3], wk4 * e_vec[4])))
+            dv_dη = muladd(dwk1, e_vec[1], muladd(dwk2, e_vec[2], muladd(dwk3, e_vec[3], dwk4 * e_vec[4])))
+            dv_dr = muladd(wk1, r_vec[1], muladd(wk2, r_vec[2], muladd(wk3, r_vec[3], wk4 * r_vec[4])))
+            dv_dr′ = muladd(wk1, rp_vec[1], muladd(wk2, rp_vec[2], muladd(wk3, rp_vec[3], wk4 * rp_vec[4])))
         end
         if η2_raw > 1.0e-14 && η2_raw < 1.0 - 1.0e-14
             dη2_ds = -(r - r′) * (rs - r′s) / (2 * r * r′) - η2 * (rs / r + r′s / r′)
@@ -827,7 +802,7 @@ end
     table = U.action
     g = U.grid
     nr = size(table, 2)
-    inv_dr = inv(g.Δr)
+    inv_dr = g.inv_Δr
     i_lo = clamped_floor((r_lo - g.a) * inv_dr, 1, nr - 3)
     i_hi = clamped_floor((r_hi - g.a) * inv_dr, 1, nr - 3) + 3
     j_lo = clamped_floor((r′_lo - g.a) * inv_dr, 1, nr - 3)
@@ -1632,7 +1607,7 @@ end
         r11 = Rtab[i + 1, j + 1]
     end
     Rval = (1 - fx) * (1 - fy) * r00 + fx * (1 - fy) * r10 + (1 - fx) * fy * r01 + fx * fy * r11
-    inv_dr = inv(g.Δr)
+    inv_dr = g.inv_Δr
     dR_dr = ((1 - fy) * (r10 - r00) + fy * (r11 - r01)) * inv_dr
     dR_dr′ = ((1 - fx) * (r01 - r00) + fx * (r11 - r10)) * inv_dr
 
@@ -1651,7 +1626,7 @@ end
     g = U.grid
     Rtab = U.R
     ngrid = size(Rtab, 1)
-    inv_dr = inv(g.Δr)
+    inv_dr = g.inv_Δr
     i_lo = clamped_floor((r_lo - g.a) * inv_dr, 0, ngrid - 2) + 1
     i_hi = clamped_floor((r_hi - g.a) * inv_dr, 0, ngrid - 2) + 1
     j_lo = clamped_floor((r′_lo - g.a) * inv_dr, 0, ngrid - 2) + 1
@@ -2424,11 +2399,11 @@ Base.@propagate_inbounds @inline function tab_knot_interval_event(
     )
     V = U.potential
     @boundscheck checkbounds(V.r, idx:(idx + 1))
-    # bounds: V.r checked above; V.b, V.c, V.d have length(V.r) - 1 fixed by TabulatedPairPotential constructor
+    # bounds: V.r checked above; V.coeffs has size (4, length(V.r) - 1) fixed by TabulatedPairPotential constructor
     @inbounds begin
         rk = V.r[idx]
         rk1 = V.r[idx + 1]
-        bi, ci, di = V.b[idx], V.c[idx], V.d[idx]
+        bi, ci, di = V.coeffs[2, idx], V.coeffs[3, idx], V.coeffs[4, idx]
     end
     t1, t2 = spline_stationary_points(bi, ci, di, dv_cut, rk1 - rk)
     # Build up to 3 sorted breakpoints in [rk, rk1]
@@ -2519,7 +2494,7 @@ end
         end
         # Linear inner extrapolation region [0, V.rmin] traversed downward
         if cur > r_end && r_end < V.rmin
-            slope = @inbounds V.b[1] - dv_cut # bounds: TabulatedPairPotential has length(b) >= 3
+            slope = @inbounds V.coeffs[2, 1] - dv_cut # bounds: TabulatedPairPotential has size(coeffs, 2) >= 3
             if slope < 0.0
                 rate_r = -τ_scale * slope
                 dE_seg = rate_r * (cur - r_end)
@@ -2544,7 +2519,7 @@ end
         # Linear inner extrapolation region [0, V.rmin] traversed upward
         if cur < V.rmin && r_end > cur
             lin_end = min(r_end, V.rmin)
-            slope = @inbounds V.b[1] - dv_cut # bounds: TabulatedPairPotential has length(b) >= 3
+            slope = @inbounds V.coeffs[2, 1] - dv_cut # bounds: TabulatedPairPotential has size(coeffs, 2) >= 3
             if slope > 0.0
                 rate_r = τ_scale * slope
                 dE_seg = rate_r * (lin_end - cur)
@@ -3690,8 +3665,8 @@ function pair_hess_and_third_bound(
     max_d2 = 0.0
     max_d3 = 0.0
     if r_lo_c < V.rmin
-        # bounds: TabulatedPairPotential constructor guarantees length(V.b) >= 3
-        max_d1 = max(max_d1, abs(@inbounds(V.b[1]) - dv_cut))
+        # bounds: TabulatedPairPotential constructor guarantees size(V.coeffs, 2) >= 3
+        max_d1 = max(max_d1, abs(@inbounds(V.coeffs[2, 1]) - dv_cut))
     end
     if r_hi_c >= V.rmin
         r_spl_lo = max(r_lo_c, V.rmin)
@@ -3704,9 +3679,9 @@ function pair_hess_and_third_bound(
             xa = max(0.0, r_spl_lo - rk)
             xb = min(rk1 - rk, r_hi_c - rk)
             xb < xa && continue
-            bi = V.b[i] - dv_cut
-            ci = V.c[i]
-            di = V.d[i]
+            bi = V.coeffs[2, i] - dv_cut
+            ci = V.coeffs[3, i]
+            di = V.coeffs[4, i]
             max_d3 = max(max_d3, 6.0 * abs(di))
             max_d2 = max(max_d2, abs(2.0 * ci + 6.0 * di * xa), abs(2.0 * ci + 6.0 * di * xb))
             max_d1 = max(max_d1, abs(bi + xa * (2.0 * ci + 3.0 * di * xa)), abs(bi + xb * (2.0 * ci + 3.0 * di * xb)))

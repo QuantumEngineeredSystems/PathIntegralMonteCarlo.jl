@@ -465,6 +465,7 @@ function pair_sum_trial!(
             @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
             R = interaction_range(U)
             R2 = R * R
+            no_core = link_zero_beyond_range(U)
             j′ = j + 1
             # bounds: indexed_slice_pair_link_geometry! checked 1:n and near holds particles of 1:N
             @inbounds for k in 1:n
@@ -475,6 +476,11 @@ function pair_sum_trial!(
                     continue
                 end
                 rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
+                if no_core && (rr > R2 || rr′ > R2)
+                    cached && (trial[q, i, slot] = 0.0)
+                    sink(k, q, 0.0, true)
+                    continue
+                end
                 link = link_reading(U, (rr, rr′, dd), rr, rr′)
                 if exact && rr <= R2 && rr′ <= R2
                     link = link_reading(
@@ -551,6 +557,7 @@ function uncached_pair_sum(s::System, p::Int, j::Int, skip::Int, sink::F = no_si
         @inbounds indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
         R = interaction_range(U)
         R2 = R * R
+        no_core = link_zero_beyond_range(U)
         @inbounds for k in 1:n # bounds: indexed_slice_pair_link_geometry! checked 1:n; near ⊆ 1:N
             q = near[k]
             if q == p || q == skip || (open && !link_present(s, q, j))
@@ -558,6 +565,10 @@ function uncached_pair_sum(s::System, p::Int, j::Int, skip::Int, sink::F = no_si
                 continue
             end
             rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
+            if no_core && (rr > R2 || rr′ > R2)
+                sink(k, q, 0.0, true)
+                continue
+            end
             link = link_reading(U, (rr, rr′, dd), rr, rr′)
             if exact && rr <= R2 && rr′ <= R2
                 link = link_reading(
@@ -635,10 +646,12 @@ function cached_window_action(s::System, p0::Int, j0::Int, m::Int)
                 indexed_slice_pair_link_geometry!(rr_buf, rr′_buf, dd_buf, near, a, a′, s.r, j, s.cell, n, exact)
                 R = interaction_range(U)
                 R2 = R * R
+                no_core = link_zero_beyond_range(U)
                 for k in 1:n
                     q = near[k]
                     (q == p || (open && !link_present(s, q, j))) && continue
                     rr, rr′, dd = rr_buf[k], rr′_buf[k], dd_buf[k]
+                    no_core && (rr > R2 || rr′ > R2) && continue
                     link = link_reading(U, (rr, rr′, dd), rr, rr′)
                     if exact && rr <= R2 && rr′ <= R2
                         link = link_reading(
@@ -961,10 +974,17 @@ end
     u_new = w.pair_mutual
     M, cell = s.M, s.cell
     U = s.interaction
+    R = interaction_range(U)
+    R2 = R * R
+    no_core = link_zero_beyond_range(U)
     worldline_separations!(sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, s.cell, M)
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N, c ∈ 1:ncycle
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
+        if no_core && (rr_buf[j] > R2 || rr_buf[j + 1] > R2)
+            u_new[j] = 0.0
+            continue
+        end
         link = worldline_link_geometry(U, sx, sy, sz, rr_buf, w.moved_cycle, c, b, cb, j, cell, Val(D))
         u = slice_pair_action(s, link, j)
         u == -Inf && return -Inf
@@ -974,6 +994,10 @@ end
     @inbounds for j in 1:(M - 1) # bounds: buffers filled over 1:M, p, q ∈ 1:N
         present = !open || (link_present(s, p, j) && link_present(s, q, j))
         present || continue
+        if no_core && (rr_buf[j] > R2 || rr_buf[j + 1] > R2)
+            logratio += u_new[j]
+            continue
+        end
         link = worldline_link_geometry(U, sx, sy, sz, rr_buf, s.r, p, s.r, q, j, cell, Val(D))
         u_old = slice_pair_action(s, link, j)
         logratio += u_new[j] - u_old
@@ -1180,6 +1204,36 @@ struct CycleData
     ncycle::Int
 end
 
+# The components of a uniform shift in [-step, step]^dim that fill whole pairs of deviates;
+# returns the next component.
+@inline function draw_shift_pairs!(rng::AbstractRNG, shift::AbstractVector{Float64}, dim::Int, step::Float64)
+    d = 1
+    while d < dim
+        u1, u2 = uniform2(rng)
+        shift[d] = step * (2 * u1 - 1)
+        shift[d + 1] = step * (2 * u2 - 1)
+        d += 2
+    end
+    return d
+end
+
+# Draw a uniform shift in [-step, step]^dim into `shift[1:dim]`, for the host moves and the
+# workgroup kernels alike, which read the same stream.
+@inline function draw_shift!(rng::AbstractRNG, shift::AbstractVector{Float64}, dim::Int, step::Float64)
+    d = draw_shift_pairs!(rng, shift, dim, step)
+    d == dim && (shift[d] = step * (2 * uniform(rng) - 1))
+    return nothing
+end
+
+# `draw_shift!` followed by one uniform deviate in [0, 1), which is returned.
+@inline function draw_shift_and_uniform!(rng::AbstractRNG, shift::AbstractVector{Float64}, dim::Int, step::Float64)
+    d = draw_shift_pairs!(rng, shift, dim, step)
+    d == dim || return uniform(rng)
+    u, u_sel = uniform2(rng)
+    shift[d] = step * (2 * u - 1)
+    return u_sel
+end
+
 # Two-endpoint trial wavefunction log-ratio for a single-particle OpenTime displacement whose
 # proposed beads sit in layer 1 of `s.work.moved_cycle`.
 @inline function displace_log_trial_diff(s::System, p::Int)
@@ -1275,9 +1329,7 @@ end
     rng, w = s.rng, s.work
     p0 = rand_range(choice_stream(s), 1, nparticles(s))
     ncycle = collect_cycle!(w, s, p0, true)
-    for d in 1:s.dim
-        w.shift[d] = step * (2 * uniform(rng) - 1)
-    end
+    draw_shift!(rng, w.shift, s.dim, step)
     Δ_ext = 0.0
     # bounds: collect_cycle! wrote ncycle ≤ N particles of 1:N to w.cycle; j ∈ 1:M, d ∈ 1:dim
     # under the System shape invariant
@@ -1611,10 +1663,7 @@ function propose!(move::MultiTryDisplace, s::System, ctx::Solo)
     # Step 1: draw K forward trials y_k = wrap(x + δ_k, L) and select y_j with probability w(y_j) / Σ w(y_k)
     # via exact online weighted reservoir sampling.
     for _ in 1:K
-        @inbounds for d in 1:s.dim # bounds: d ∈ 1:s.dim on w.shift
-            w.shift[d] = step * (2 * uniform(rng) - 1)
-        end
-        u_sel = uniform(rng)
+        u_sel = draw_shift_and_uniform!(rng, w.shift, s.dim, step)
         lw = eval_multitry_displace_trial(s, ncycle, w.shift, false, chosen, 0.0, rounding)
         if lw != -Inf
             first_finite = log_sum_y == -Inf
@@ -1635,9 +1684,7 @@ function propose!(move::MultiTryDisplace, s::System, ctx::Solo)
     δ_chosen = sqrt(sum_abs2(chosen))
     log_sum_x = 0.0
     for _ in 1:(K - 1)
-        @inbounds for d in 1:s.dim # bounds: d ∈ 1:s.dim on w.shift
-            w.shift[d] = step * (2 * uniform(rng) - 1)
-        end
+        draw_shift!(rng, w.shift, s.dim, step)
         lw_ref = eval_multitry_displace_trial(s, ncycle, w.shift, true, chosen, δ_chosen, rounding)
         log_sum_x = logaddexp_exact(log_sum_x, lw_ref)
     end
@@ -3082,6 +3129,13 @@ end
 end
 """Draw a tail position `x` from the density `q` on the cell `cell`."""
 function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::CellTail, cell::Box)
+    if is_all_periodic(cell)
+        fill_uniform!(rng, x)
+        for d in eachindex(x)
+            x[d] = wrap(cell.length[d] * (x[d] - 0.5), cell, d)
+        end
+        return x
+    end
     for d in eachindex(x)
         Ld = cell.length[d]
         x[d] = isfinite(Ld) ? wrap(Ld * (uniform(rng) - 0.5), cell, d) : q.σ * normal(rng)
@@ -3090,8 +3144,9 @@ function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::CellTail, c
 end
 
 function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::GaussianTail, cell::Box)
+    fill_normal!(rng, x)
     for d in eachindex(x)
-        x[d] = wrap(min(q.σ, cell.length[d]) * normal(rng), cell, d)
+        x[d] = wrap(min(q.σ, cell.length[d]) * x[d], cell, d)
     end
     return x
 end

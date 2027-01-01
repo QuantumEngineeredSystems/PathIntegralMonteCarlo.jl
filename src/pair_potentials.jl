@@ -211,12 +211,9 @@ and [`TakahashiImada`](@ref). Below `r[1]`, the potential continues by C¹ linea
 `V(r[1]) + V′(r[1]) * (r - r[1])` so a repulsive inner wall stays repulsive; above `r[end]`,
 the potential and its derivatives return `0.0`.
 """
-struct TabulatedPairPotential{V <: AbstractVector{Float64}} <: AbstractPairPotential
+struct TabulatedPairPotential{V <: AbstractVector{Float64}, M <: AbstractMatrix{Float64}} <: AbstractPairPotential
     r::V
-    a::V
-    b::V
-    c::V
-    d::V
+    coeffs::M        # 4 × (n - 1) packed (a, b, c, d) spline coefficients per interval (one 32-byte half-cache-line)
     rmin::Float64
     rmax::Float64
     inv_dr::Float64
@@ -275,18 +272,15 @@ function not_a_knot_spline(r::Vector{Float64}, u::Vector{Float64})
     M[1] = ((h[1] + h[2]) * M[2] - h[1] * M[3]) / h[2]
     M[n] = ((h[n - 2] + h[n - 1]) * M[n - 1] - h[n - 1] * M[n - 2]) / h[n - 2]
 
-    a = Vector{Float64}(undef, nm1)
-    b = Vector{Float64}(undef, nm1)
-    c = Vector{Float64}(undef, nm1)
-    d = Vector{Float64}(undef, nm1)
+    coeffs = Matrix{Float64}(undef, 4, nm1)
     for i in 1:nm1
         hi = h[i]
-        a[i] = u[i]
-        b[i] = δ[i] - (hi / 6.0) * (2.0 * M[i] + M[i + 1])
-        c[i] = 0.5 * M[i]
-        d[i] = (M[i + 1] - M[i]) / (6.0 * hi)
+        coeffs[1, i] = u[i]
+        coeffs[2, i] = δ[i] - (hi / 6.0) * (2.0 * M[i] + M[i + 1])
+        coeffs[3, i] = 0.5 * M[i]
+        coeffs[4, i] = (M[i + 1] - M[i]) / (6.0 * hi)
     end
-    return a, b, c, d
+    return coeffs
 end
 
 function TabulatedPairPotential(r::AbstractVector{<:Real}, u::AbstractVector{<:Real}; core::Real = 0.0)
@@ -312,7 +306,7 @@ function TabulatedPairPotential(r::AbstractVector{<:Real}, u::AbstractVector{<:R
     core_f = Float64(core)
     0.0 <= core_f < rf[n] || throw(ArgumentError("core radius must satisfy 0 <= core < r[end] ($(rf[n])), got $core"))
 
-    a, b, c, d = not_a_knot_spline(rf, uf)
+    coeffs = not_a_knot_spline(rf, uf)
     rmin = rf[1]
     rmax = rf[n]
     dr = (rmax - rmin) / (n - 1)
@@ -326,7 +320,7 @@ function TabulatedPairPotential(r::AbstractVector{<:Real}, u::AbstractVector{<:R
     end
     inv_dr = uniform ? inv(dr) : 0.0
     source = parameter_hash((rf, uf, core_f), name_hash("TabulatedPairPotential", UInt64(0)))
-    return TabulatedPairPotential(rf, a, b, c, d, rmin, rmax, inv_dr, core_f, source)
+    return TabulatedPairPotential(rf, coeffs, rmin, rmax, inv_dr, core_f, source)
 end
 
 @inline function spline_interval(V::TabulatedPairPotential, r::Float64)
@@ -355,57 +349,57 @@ end
 @inline function pair_potential(V::TabulatedPairPotential, r::Float64)
     r > V.rmax && return 0.0
     if r < V.rmin
-        # bounds: constructor guarantees length(V.a) == length(V.b) >= 3
-        @inbounds return V.a[1] + V.b[1] * (r - V.rmin)
+        # bounds: constructor guarantees size(V.coeffs) == (4, length(V.r) - 1) with length(V.r) >= 4
+        @inbounds return V.coeffs[1, 1] + V.coeffs[2, 1] * (r - V.rmin)
     end
     i = spline_interval(V, r)
-    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == length(V.a) == length(V.b) == length(V.c) == length(V.d)
+    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == size(V.coeffs, 2)
     @inbounds begin
         x = r - V.r[i]
-        return V.a[i] + x * (V.b[i] + x * (V.c[i] + x * V.d[i]))
+        return muladd(x, muladd(x, muladd(x, V.coeffs[4, i], V.coeffs[3, i]), V.coeffs[2, i]), V.coeffs[1, i])
     end
 end
 
 @inline function pair_potential_derivative(V::TabulatedPairPotential, r::Float64)
     r > V.rmax && return 0.0
     if r < V.rmin
-        # bounds: constructor guarantees length(V.b) >= 3
-        @inbounds return V.b[1]
+        # bounds: constructor guarantees size(V.coeffs) == (4, length(V.r) - 1) with length(V.r) >= 4
+        @inbounds return V.coeffs[2, 1]
     end
     i = spline_interval(V, r)
-    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == length(V.b) == length(V.c) == length(V.d)
+    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == size(V.coeffs, 2)
     @inbounds begin
         x = r - V.r[i]
-        return V.b[i] + x * (2.0 * V.c[i] + 3.0 * x * V.d[i])
+        return muladd(x, muladd(3.0 * x, V.coeffs[4, i], 2.0 * V.coeffs[3, i]), V.coeffs[2, i])
     end
 end
 
 @inline function pair_potential_second_derivative(V::TabulatedPairPotential, r::Float64)
     (r > V.rmax || r < V.rmin) && return 0.0
     i = spline_interval(V, r)
-    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == length(V.c) == length(V.d)
+    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == size(V.coeffs, 2)
     @inbounds begin
         x = r - V.r[i]
-        return 2.0 * V.c[i] + 6.0 * x * V.d[i]
+        return muladd(6.0 * x, V.coeffs[4, i], 2.0 * V.coeffs[3, i])
     end
 end
 
 @inline function pair_potential_and_derivative(V::TabulatedPairPotential, r::Float64)
     r > V.rmax && return (0.0, 0.0)
     if r < V.rmin
-        # bounds: constructor guarantees length(V.a) == length(V.b) >= 3
-        @inbounds return (V.a[1] + V.b[1] * (r - V.rmin), V.b[1])
+        # bounds: constructor guarantees size(V.coeffs) == (4, length(V.r) - 1) with length(V.r) >= 4
+        @inbounds return (V.coeffs[1, 1] + V.coeffs[2, 1] * (r - V.rmin), V.coeffs[2, 1])
     end
     i = spline_interval(V, r)
-    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == length(V.a) == length(V.b) == length(V.c) == length(V.d)
+    # bounds: spline_interval returns 1 <= i <= length(V.r) - 1 == size(V.coeffs, 2)
     @inbounds begin
         x = r - V.r[i]
-        ai = V.a[i]
-        bi = V.b[i]
-        ci = V.c[i]
-        di = V.d[i]
-        v = ai + x * (bi + x * (ci + x * di))
-        dv = bi + x * (2.0 * ci + 3.0 * x * di)
+        ai = V.coeffs[1, i]
+        bi = V.coeffs[2, i]
+        ci = V.coeffs[3, i]
+        di = V.coeffs[4, i]
+        v = muladd(x, muladd(x, muladd(x, di, ci), bi), ai)
+        dv = muladd(x, muladd(3.0 * x, di, 2.0 * ci), bi)
         return (v, dv)
     end
 end
@@ -814,6 +808,7 @@ has_strength_parameter(::PrimitivePairInteraction) = true
 pair_cutoff(U::PrimitivePairInteraction) = U.rmax
 has_tail_correction(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.TailCorrected
 has_tail_gradient(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.TailCorrected && has_gradient(U.potential)
+cutoff_action_scale(U::PrimitivePairInteraction, τ::Float64) = τ * (abs(U.v_rmax) + U.rmax * abs(U.dv_rmax))
 interaction_tail_energy(U::PrimitivePairInteraction) = U.tail_energy
 interaction_tail_virial(U::PrimitivePairInteraction) = U.tail_virial
 has_virial(U::PrimitivePairInteraction) = U.cutoff == CutoffMode.ShiftedForce && has_gradient(U.potential)
@@ -955,6 +950,7 @@ interaction_tail_virial(U::PairPotentialPropagator) = U.tail_virial
 interaction_range(U::PairPotentialPropagator) = U.dim == 1 && U.grid.a > 0 ? Inf : U.rmax
 potential_range(U::PairPotentialPropagator) = U.rmax
 core_radius(U::PairPotentialPropagator) = U.grid.a
+@inline link_zero_beyond_range(U::PairPotentialPropagator) = U.grid.a == 0.0
 
 virial_boundary_jump(U::PairPotentialPropagator) = U.virial_jump
 
@@ -1573,72 +1569,291 @@ end
 # ---------------------------------------------------------------------------------------
 # Evaluation
 
+const INV_SIX = 1.0 / 6.0
+
 # The four-point stencil of cubic Lagrange interpolation at x (in grid steps from the first
 # of n ≥ 4 nodes, clamped to the grid): first node index and the four weights.
 @inline function cubic_stencil(x::Float64, n::Int)
     x = clamp(x, 0.0, Float64(n - 1))
     s = clamped_floor(x, 1, n - 3) - 1
     y = x - s
-    return s + 1, (-(y - 1) * (y - 2) * (y - 3) / 6, y * (y - 2) * (y - 3) / 2, -y * (y - 1) * (y - 3) / 2, y * (y - 1) * (y - 2) / 6)
+    y1 = y - 1.0
+    y2 = y - 2.0
+    y3 = y - 3.0
+    y23 = y2 * y3
+    y01 = y * y1
+    return s + 1, (-INV_SIX * y1 * y23, 0.5 * y * y23, -0.5 * y01 * y3, INV_SIX * y01 * y2)
 end
 
-# The angular node(s) of a link: in one dimension the same side (1) or the crossing (2) node
-# exactly; above, the cubic stencil in η = sin(θ/2).
-@inline function angle_stencil(U::PairPotentialPropagator, nη::Int, r::Float64, r′::Float64, rr, rr′, dd)
-    if U.dim == 1
-        return (rr + rr′ >= dd ? 1 : 2), (1.0, 0.0, 0.0, 0.0), 1
+# Four-lane linear-indexed tricubic contraction of `table[k:(k+3), i:(i+3), j:(j+3)]` against
+# `(wi, wj)` along the unit-stride angular axis: LLVM SLP-vectorises the four consecutive loads
+# `table[p + 0..3]` and `muladd` chain across `b in 0:3` into 256-bit AVX2 `vfmadd` instructions
+# with exact IEEE-754 arithmetic (no `@fastmath`).
+Base.@propagate_inbounds @inline function contract4_tricubic(
+        table::AbstractArray{Float64, 3}, ::IndexLinear,
+        k::Int, i::Int, j::Int,
+        wi::NTuple{4, Float64}, wj::NTuple{4, Float64},
+    )
+    s1 = size(table, 1)
+    s2 = s1 * size(table, 2)
+    base0 = k + (i - 1) * s1 + (j - 1) * s2
+    wi1, wi2, wi3, wi4 = wi
+    a0 = 0.0
+    a1 = 0.0
+    a2 = 0.0
+    a3 = 0.0
+    for b in 0:3
+        wjb = wj[b + 1]
+        jb = base0 + b * s2
+        w0 = wjb * wi1
+        w1 = wjb * wi2
+        w2 = wjb * wi3
+        w3 = wjb * wi4
+        p0 = jb
+        p1 = jb + s1
+        p2 = p1 + s1
+        p3 = p2 + s1
+        a0 = muladd(w0, table[p0], a0)
+        a1 = muladd(w0, table[p0 + 1], a1)
+        a2 = muladd(w0, table[p0 + 2], a2)
+        a3 = muladd(w0, table[p0 + 3], a3)
+        a0 = muladd(w1, table[p1], a0)
+        a1 = muladd(w1, table[p1 + 1], a1)
+        a2 = muladd(w1, table[p1 + 2], a2)
+        a3 = muladd(w1, table[p1 + 3], a3)
+        a0 = muladd(w2, table[p2], a0)
+        a1 = muladd(w2, table[p2 + 1], a1)
+        a2 = muladd(w2, table[p2 + 2], a2)
+        a3 = muladd(w2, table[p2 + 3], a3)
+        a0 = muladd(w3, table[p3], a0)
+        a1 = muladd(w3, table[p3 + 1], a1)
+        a2 = muladd(w3, table[p3 + 2], a2)
+        a3 = muladd(w3, table[p3 + 3], a3)
     end
-    η2 = r * r′ > 0 ? clamp((dd - (r - r′)^2) / (4r * r′), 0.0, 1.0) : 0.0
-    k, w = cubic_stencil(sqrt(η2) * (nη - 1), nη)
-    return k, w, 4
+    return a0, a1, a2, a3
 end
 
-# Interpolation of `table` (v or ∂v/∂τ) at one link inside the table.
+Base.@propagate_inbounds @inline function contract4_tricubic(
+        table::AbstractArray{Float64, 3}, ::IndexCartesian,
+        k::Int, i::Int, j::Int,
+        wi::NTuple{4, Float64}, wj::NTuple{4, Float64},
+    )
+    wi1, wi2, wi3, wi4 = wi
+    i1, i2, i3 = i + 1, i + 2, i + 3
+    a0 = 0.0
+    a1 = 0.0
+    a2 = 0.0
+    a3 = 0.0
+    for b in 0:3
+        wjb = wj[b + 1]
+        jb = j + b
+        w0 = wjb * wi1
+        w1 = wjb * wi2
+        w2 = wjb * wi3
+        w3 = wjb * wi4
+        a0 = muladd(w0, table[k, i, jb], muladd(w1, table[k, i1, jb], muladd(w2, table[k, i2, jb], muladd(w3, table[k, i3, jb], a0))))
+        a1 = muladd(w0, table[k + 1, i, jb], muladd(w1, table[k + 1, i1, jb], muladd(w2, table[k + 1, i2, jb], muladd(w3, table[k + 1, i3, jb], a1))))
+        a2 = muladd(w0, table[k + 2, i, jb], muladd(w1, table[k + 2, i1, jb], muladd(w2, table[k + 2, i2, jb], muladd(w3, table[k + 2, i3, jb], a2))))
+        a3 = muladd(w0, table[k + 3, i, jb], muladd(w1, table[k + 3, i1, jb], muladd(w2, table[k + 3, i2, jb], muladd(w3, table[k + 3, i3, jb], a3))))
+    end
+    return a0, a1, a2, a3
+end
+
+# Interpolation of `table` (v, ∂v/∂τ or ∂²v/∂τ²) at one link inside the table, factored as a
+# separable 4×4×4 tensor contraction along the unit-stride angular axis (2D/3D) or 4×4 (1D).
 Base.@propagate_inbounds @inline function interpolate_link(table::AbstractArray{Float64, 3}, U::PairPotentialPropagator, r::Float64, r′::Float64, rr, rr′, dd)
+    g = U.grid
     n = size(table, 2)
-    i, wi = cubic_stencil((r - U.grid.a) / U.grid.Δr, n)
-    j, wj = cubic_stencil((r′ - U.grid.a) / U.grid.Δr, n)
-    k, wk, nk = angle_stencil(U, size(table, 1), r, r′, rr, rr′, dd)
-    @boundscheck checkbounds(table, k, i, j)
-    @boundscheck checkbounds(table, k + nk - 1, i + 3, j + 3)
-    total = 0.0
-    # bounds: the two corners checked above span the stencil
-    @inbounds for b in 1:4, c in 1:4
-        wbc = wi[c] * wj[b]
-        for e in 1:nk
-            total += wbc * wk[e] * table[k + e - 1, i + c - 1, j + b - 1]
+    i, wi = cubic_stencil((r - g.a) * g.inv_Δr, n)
+    j, wj = cubic_stencil((r′ - g.a) * g.inv_Δr, n)
+    if U.dim == 1
+        k = rr + rr′ >= dd ? 1 : 2
+        @boundscheck checkbounds(table, k, i, j)
+        @boundscheck checkbounds(table, k, i + 3, j + 3)
+        wi1, wi2, wi3, wi4 = wi
+        # bounds: the two corners checked above span the 4×4 radial stencil at angle node k
+        @inbounds begin
+            i1, i2, i3 = i + 1, i + 2, i + 3
+            total = 0.0
+            for b in 0:3
+                jb = j + b
+                rb = muladd(wi1, table[k, i, jb], muladd(wi2, table[k, i1, jb], muladd(wi3, table[k, i2, jb], wi4 * table[k, i3, jb])))
+                total = muladd(wj[b + 1], rb, total)
+            end
+            return total
         end
     end
-    return total
+    rr_prod = r * r′
+    η2 = rr_prod > 0.0 ? clamp((dd - (r - r′)^2) / (4.0 * rr_prod), 0.0, 1.0) : 0.0
+    nη = size(table, 1)
+    k, wk = cubic_stencil(sqrt(η2) * (nη - 1), nη)
+    @boundscheck checkbounds(table, k, i, j)
+    @boundscheck checkbounds(table, k + 3, i + 3, j + 3)
+    # bounds: the two corners checked above span the 4×4×4 stencil
+    @inbounds a0, a1, a2, a3 = contract4_tricubic(table, IndexStyle(table), k, i, j, wi, wj)
+    wk1, wk2, wk3, wk4 = wk
+    return muladd(wk1, a0, muladd(wk2, a1, muladd(wk3, a2, wk4 * a3)))
 end
 
-# Shared evaluation of `u` on `table` at `σ`, reused by single-τ `pair_action` and multi-τ `pair_action_at_level`.
+# `u` on `table` at `σ` = 2λτ, for the primary table and for each tabulated level of τ.
 @inline function eval_pair_action(U::PairPotentialPropagator, table::AbstractArray{Float64, 3}, σ::Float64, rr, rr′, dd)
     g = U.grid
     inside_core(g, rr, rr′) && return -Inf
     # In one dimension a link that crosses a hard core has zero weight, however long.
-    U.dim == 1 && g.a > 0 && rr + rr′ < dd && return -Inf
+    U.dim == 1 && g.a > 0.0 && rr + rr′ < dd && return -Inf
     beyond_table(g, rr, rr′) && return 0.0
+    return pair_action_table(U, table, σ, rr, rr′, dd)
+end
+
+function pair_action_table(U::PairPotentialPropagator, table::AbstractArray{Float64, 3}, σ::Float64, rr, rr′, dd)
+    g = U.grid
     r, r′ = sqrt(rr), sqrt(rr′)
-    # bounds: cubic_stencil and angle_stencil clamp indices inside table (dimensions ≥ (2 or 4, 4, 4))
+    # bounds: cubic_stencil clamps the indices to a table of at least 4 radii and, above one dimension, 4 angles
     v = @inbounds interpolate_link(table, U, r, r′, rr, rr′, dd)
-    g.a > 0 || return v
+    g.a > 0.0 || return v
     return v + wall_log_weight((r - g.a) * (r′ - g.a) / σ)
 end
 
 # The value enters every move's acceptance as the pair factor exp(Σ_links Δu) of the ratio of
 # new to old weights (docs/derivations.md §20): the tabulated u is a fixed function of the
 # link, so each move keeps the detailed balance it has for any pair action, and -Inf rejects.
-pair_action(U::PairPotentialPropagator, rr, rr′, dd, τ, λ) = eval_pair_action(U, U.action, U.grid.σ, rr, rr′, dd)
+@inline pair_action(U::PairPotentialPropagator, rr, rr′, dd, τ, λ) = eval_pair_action(U, U.action, U.grid.σ, rr, rr′, dd)
 
 # The four-point stencil of cubic Lagrange interpolation and its derivative with respect to x.
 @inline function cubic_stencil_and_derivative(x::Float64, n::Int)
     x = clamp(x, 0.0, Float64(n - 1))
     s = clamped_floor(x, 1, n - 3) - 1
     y = x - s
-    w = (-(y - 1) * (y - 2) * (y - 3) / 6, y * (y - 2) * (y - 3) / 2, -y * (y - 1) * (y - 3) / 2, y * (y - 1) * (y - 2) / 6)
-    dw = (-(3y^2 - 12y + 11) / 6, (3y^2 - 10y + 6) / 2, -(3y^2 - 8y + 3) / 2, (3y^2 - 6y + 2) / 6)
+    y1 = y - 1.0
+    y2 = y - 2.0
+    y3 = y - 3.0
+    y23 = y2 * y3
+    y01 = y * y1
+    w = (-INV_SIX * y1 * y23, 0.5 * y * y23, -0.5 * y01 * y3, INV_SIX * y01 * y2)
+    y2_3 = 3.0 * y * y
+    dw = (-INV_SIX * (y2_3 - 12.0 * y + 11.0), 0.5 * (y2_3 - 10.0 * y + 6.0), -0.5 * (y2_3 - 8.0 * y + 3.0), INV_SIX * (y2_3 - 6.0 * y + 2.0))
     return s + 1, w, dw
+end
+
+# Fused 4-lane linear-indexed tricubic contraction of `table[k:(k+3), i:(i+3), j:(j+3)]` for
+# `(v, ∂v/∂r, ∂v/∂r′)` in angular coordinates: loads each 4-element contiguous angular strip
+# once across `b in 0:3`, letting LLVM emit 256-bit AVX2 `vfmadd` instructions.
+Base.@propagate_inbounds @inline function contract4_tricubic_and_derivs(
+        table::AbstractArray{Float64, 3}, ::IndexLinear,
+        k::Int, i::Int, j::Int,
+        wi::NTuple{4, Float64}, dwi::NTuple{4, Float64},
+        wj::NTuple{4, Float64}, dwj::NTuple{4, Float64},
+    )
+    s1 = size(table, 1)
+    s2 = s1 * size(table, 2)
+    base0 = k + (i - 1) * s1 + (j - 1) * s2
+    wi1, wi2, wi3, wi4 = wi
+    dwi1, dwi2, dwi3, dwi4 = dwi
+    e0, e1, e2, e3 = 0.0, 0.0, 0.0, 0.0
+    r0, r1, r2, r3 = 0.0, 0.0, 0.0, 0.0
+    p0_acc, p1_acc, p2_acc, p3_acc = 0.0, 0.0, 0.0, 0.0
+    for b in 0:3
+        wjb = wj[b + 1]
+        dwjb = dwj[b + 1]
+        jb = base0 + b * s2
+        q0 = jb
+        q1 = jb + s1
+        q2 = q1 + s1
+        q3 = q2 + s1
+        t00, t10, t20, t30 = table[q0], table[q0 + 1], table[q0 + 2], table[q0 + 3]
+        t01, t11, t21, t31 = table[q1], table[q1 + 1], table[q1 + 2], table[q1 + 3]
+        t02, t12, t22, t32 = table[q2], table[q2 + 1], table[q2 + 2], table[q2 + 3]
+        t03, t13, t23, t33 = table[q3], table[q3 + 1], table[q3 + 2], table[q3 + 3]
+        v0 = wi1 * t00
+        v1 = wi1 * t10
+        v2 = wi1 * t20
+        v3 = wi1 * t30
+        v0 = muladd(wi2, t01, v0)
+        v1 = muladd(wi2, t11, v1)
+        v2 = muladd(wi2, t21, v2)
+        v3 = muladd(wi2, t31, v3)
+        v0 = muladd(wi3, t02, v0)
+        v1 = muladd(wi3, t12, v1)
+        v2 = muladd(wi3, t22, v2)
+        v3 = muladd(wi3, t32, v3)
+        v0 = muladd(wi4, t03, v0)
+        v1 = muladd(wi4, t13, v1)
+        v2 = muladd(wi4, t23, v2)
+        v3 = muladd(wi4, t33, v3)
+        dv0 = dwi1 * t00
+        dv1 = dwi1 * t10
+        dv2 = dwi1 * t20
+        dv3 = dwi1 * t30
+        dv0 = muladd(dwi2, t01, dv0)
+        dv1 = muladd(dwi2, t11, dv1)
+        dv2 = muladd(dwi2, t21, dv2)
+        dv3 = muladd(dwi2, t31, dv3)
+        dv0 = muladd(dwi3, t02, dv0)
+        dv1 = muladd(dwi3, t12, dv1)
+        dv2 = muladd(dwi3, t22, dv2)
+        dv3 = muladd(dwi3, t32, dv3)
+        dv0 = muladd(dwi4, t03, dv0)
+        dv1 = muladd(dwi4, t13, dv1)
+        dv2 = muladd(dwi4, t23, dv2)
+        dv3 = muladd(dwi4, t33, dv3)
+        e0 = muladd(wjb, v0, e0)
+        e1 = muladd(wjb, v1, e1)
+        e2 = muladd(wjb, v2, e2)
+        e3 = muladd(wjb, v3, e3)
+        r0 = muladd(wjb, dv0, r0)
+        r1 = muladd(wjb, dv1, r1)
+        r2 = muladd(wjb, dv2, r2)
+        r3 = muladd(wjb, dv3, r3)
+        p0_acc = muladd(dwjb, v0, p0_acc)
+        p1_acc = muladd(dwjb, v1, p1_acc)
+        p2_acc = muladd(dwjb, v2, p2_acc)
+        p3_acc = muladd(dwjb, v3, p3_acc)
+    end
+    return (e0, e1, e2, e3), (r0, r1, r2, r3), (p0_acc, p1_acc, p2_acc, p3_acc)
+end
+
+Base.@propagate_inbounds @inline function contract4_tricubic_and_derivs(
+        table::AbstractArray{Float64, 3}, ::IndexCartesian,
+        k::Int, i::Int, j::Int,
+        wi::NTuple{4, Float64}, dwi::NTuple{4, Float64},
+        wj::NTuple{4, Float64}, dwj::NTuple{4, Float64},
+    )
+    wi1, wi2, wi3, wi4 = wi
+    dwi1, dwi2, dwi3, dwi4 = dwi
+    i1, i2, i3 = i + 1, i + 2, i + 3
+    e0, e1, e2, e3 = 0.0, 0.0, 0.0, 0.0
+    r0, r1, r2, r3 = 0.0, 0.0, 0.0, 0.0
+    p0_acc, p1_acc, p2_acc, p3_acc = 0.0, 0.0, 0.0, 0.0
+    for b in 0:3
+        wjb = wj[b + 1]
+        dwjb = dwj[b + 1]
+        jb = j + b
+        t00, t01, t02, t03 = table[k, i, jb], table[k, i1, jb], table[k, i2, jb], table[k, i3, jb]
+        t10, t11, t12, t13 = table[k + 1, i, jb], table[k + 1, i1, jb], table[k + 1, i2, jb], table[k + 1, i3, jb]
+        t20, t21, t22, t23 = table[k + 2, i, jb], table[k + 2, i1, jb], table[k + 2, i2, jb], table[k + 2, i3, jb]
+        t30, t31, t32, t33 = table[k + 3, i, jb], table[k + 3, i1, jb], table[k + 3, i2, jb], table[k + 3, i3, jb]
+        v0 = muladd(wi1, t00, muladd(wi2, t01, muladd(wi3, t02, wi4 * t03)))
+        v1 = muladd(wi1, t10, muladd(wi2, t11, muladd(wi3, t12, wi4 * t13)))
+        v2 = muladd(wi1, t20, muladd(wi2, t21, muladd(wi3, t22, wi4 * t23)))
+        v3 = muladd(wi1, t30, muladd(wi2, t31, muladd(wi3, t32, wi4 * t33)))
+        dv0 = muladd(dwi1, t00, muladd(dwi2, t01, muladd(dwi3, t02, dwi4 * t03)))
+        dv1 = muladd(dwi1, t10, muladd(dwi2, t11, muladd(dwi3, t12, dwi4 * t13)))
+        dv2 = muladd(dwi1, t20, muladd(dwi2, t21, muladd(dwi3, t22, dwi4 * t23)))
+        dv3 = muladd(dwi1, t30, muladd(dwi2, t31, muladd(dwi3, t32, dwi4 * t33)))
+        e0 = muladd(wjb, v0, e0)
+        e1 = muladd(wjb, v1, e1)
+        e2 = muladd(wjb, v2, e2)
+        e3 = muladd(wjb, v3, e3)
+        r0 = muladd(wjb, dv0, r0)
+        r1 = muladd(wjb, dv1, r1)
+        r2 = muladd(wjb, dv2, r2)
+        r3 = muladd(wjb, dv3, r3)
+        p0_acc = muladd(dwjb, v0, p0_acc)
+        p1_acc = muladd(dwjb, v1, p1_acc)
+        p2_acc = muladd(dwjb, v2, p2_acc)
+        p3_acc = muladd(dwjb, v3, p3_acc)
+    end
+    return (e0, e1, e2, e3), (r0, r1, r2, r3), (p0_acc, p1_acc, p2_acc, p3_acc)
 end
 
 # Fused evaluation of ∂u/∂τ, ∂u/∂r, ∂u/∂r′, ∂u/∂η (and r, r′, η) from the exact analytical
@@ -1647,41 +1862,58 @@ end
     g = U.grid
     r, r′ = sqrt(rr), sqrt(rr′)
     n = size(U.action, 2)
-    invΔr = inv(g.Δr)
+    invΔr = g.inv_Δr
     i, wi, dwi = cubic_stencil_and_derivative((r - g.a) * invΔr, n)
     j, wj, dwj = cubic_stencil_and_derivative((r′ - g.a) * invΔr, n)
     if U.dim == 1
         k = rr + rr′ >= dd ? 1 : 2
-        wk = (1.0, 0.0, 0.0, 0.0)
-        dwk = (0.0, 0.0, 0.0, 0.0)
-        nk = 1
         η = 0.0
         nη = 1
+        checkbounds(U.action, k, i, j)
+        checkbounds(U.action, k, i + 3, j + 3)
+        checkbounds(U.derivative, k, i, j)
+        checkbounds(U.derivative, k, i + 3, j + 3)
+        wi1, wi2, wi3, wi4 = wi
+        dwi1, dwi2, dwi3, dwi4 = dwi
+        # bounds: the two corners checked above span the 4×4 stencil on both U.action and U.derivative
+        @inbounds begin
+            i1, i2, i3 = i + 1, i + 2, i + 3
+            du_dτ, dudr, dudr′ = 0.0, 0.0, 0.0
+            for b in 0:3
+                jb = j + b
+                wjb = wj[b + 1]
+                dwjb = dwj[b + 1]
+                a0, a1, a2, a3 = U.action[k, i, jb], U.action[k, i1, jb], U.action[k, i2, jb], U.action[k, i3, jb]
+                d0, d1, d2, d3 = U.derivative[k, i, jb], U.derivative[k, i1, jb], U.derivative[k, i2, jb], U.derivative[k, i3, jb]
+                ra = muladd(wi1, a0, muladd(wi2, a1, muladd(wi3, a2, wi4 * a3)))
+                rda = muladd(dwi1, a0, muladd(dwi2, a1, muladd(dwi3, a2, dwi4 * a3)))
+                rd = muladd(wi1, d0, muladd(wi2, d1, muladd(wi3, d2, wi4 * d3)))
+                du_dτ = muladd(wjb, rd, du_dτ)
+                dudr = muladd(wjb, rda, dudr)
+                dudr′ = muladd(dwjb, ra, dudr′)
+            end
+            dudη = 0.0
+        end
     else
-        η2 = r * r′ > 0.0 ? clamp((dd - (r - r′)^2) / (4 * r * r′), 0.0, 1.0) : 0.0
+        rr_prod = r * r′
+        η2 = rr_prod > 0.0 ? clamp((dd - (r - r′)^2) / (4.0 * rr_prod), 0.0, 1.0) : 0.0
         η = sqrt(η2)
         nη = size(U.action, 1)
         k, wk, dwk = cubic_stencil_and_derivative(η * (nη - 1), nη)
-        nk = 4
-    end
-    checkbounds(U.action, k, i, j)
-    checkbounds(U.action, k + nk - 1, i + 3, j + 3)
-    checkbounds(U.derivative, k, i, j)
-    checkbounds(U.derivative, k + nk - 1, i + 3, j + 3)
-    du_dτ, dudr, dudr′, dudη = 0.0, 0.0, 0.0, 0.0
-    # bounds: the two corners checked above span the stencil on both U.action and U.derivative
-    @inbounds for b in 1:4, c in 1:4
-        wbc = wi[c] * wj[b]
-        dwic_wjb = dwi[c] * wj[b]
-        wic_dwjb = wi[c] * dwj[b]
-        for e in 1:nk
-            val = U.action[k + e - 1, i + c - 1, j + b - 1]
-            dval = U.derivative[k + e - 1, i + c - 1, j + b - 1]
-            wke = wk[e]
-            du_dτ += wbc * wke * dval
-            dudr += dwic_wjb * wke * val
-            dudr′ += wic_dwjb * wke * val
-            dudη += wbc * dwk[e] * val
+        checkbounds(U.action, k, i, j)
+        checkbounds(U.action, k + 3, i + 3, j + 3)
+        checkbounds(U.derivative, k, i, j)
+        checkbounds(U.derivative, k + 3, i + 3, j + 3)
+        # bounds: the two corners checked above span the 4×4×4 stencil on both U.action and U.derivative
+        @inbounds begin
+            e_vec, r_vec, rp_vec = contract4_tricubic_and_derivs(U.action, IndexStyle(U.action), k, i, j, wi, dwi, wj, dwj)
+            t0, t1, t2, t3 = contract4_tricubic(U.derivative, IndexStyle(U.derivative), k, i, j, wi, wj)
+            wk1, wk2, wk3, wk4 = wk
+            dwk1, dwk2, dwk3, dwk4 = dwk
+            du_dτ = muladd(wk1, t0, muladd(wk2, t1, muladd(wk3, t2, wk4 * t3)))
+            dudr = muladd(wk1, r_vec[1], muladd(wk2, r_vec[2], muladd(wk3, r_vec[3], wk4 * r_vec[4])))
+            dudr′ = muladd(wk1, rp_vec[1], muladd(wk2, rp_vec[2], muladd(wk3, rp_vec[3], wk4 * rp_vec[4])))
+            dudη = muladd(dwk1, e_vec[1], muladd(dwk2, e_vec[2], muladd(dwk3, e_vec[3], dwk4 * e_vec[4])))
         end
     end
     dudr *= invΔr
@@ -1748,27 +1980,38 @@ end
 @inline function eval_pair_action_derivative(U::PairPotentialPropagator, table::AbstractArray{Float64, 3}, σ::Float64, rr, rr′, dd)
     g = U.grid
     inside_core(g, rr, rr′) && return 0.0
-    U.dim == 1 && g.a > 0 && rr + rr′ < dd && return 0.0
+    U.dim == 1 && g.a > 0.0 && rr + rr′ < dd && return 0.0
     beyond_table(g, rr, rr′) && return 0.0
+    return pair_action_derivative_table(U, table, σ, rr, rr′, dd)
+end
+
+function pair_action_derivative_table(U::PairPotentialPropagator, table::AbstractArray{Float64, 3}, σ::Float64, rr, rr′, dd)
+    g = U.grid
     r, r′ = sqrt(rr), sqrt(rr′)
-    # bounds: cubic_stencil and angle_stencil clamp indices inside table (dimensions ≥ (2 or 4, 4, 4))
+    # bounds: cubic_stencil clamps the indices to a table of at least 4 radii and, above one dimension, 4 angles
     dv = @inbounds interpolate_link(table, U, r, r′, rr, rr′, dd)
-    g.a > 0 || return dv
+    g.a > 0.0 || return dv
     x = (r - g.a) * (r′ - g.a) / σ
     return dv + 2 * g.λ / σ * wall_log_derivative(x)   # ∂τ ln W, with ∂σ/∂τ = 2λ
 end
 
-pair_action_derivative(U::PairPotentialPropagator, rr, rr′, dd, τ, λ) =
+@inline pair_action_derivative(U::PairPotentialPropagator, rr, rr′, dd, τ, λ) =
     eval_pair_action_derivative(U, U.derivative, U.grid.σ, rr, rr′, dd)
 
-function pair_action_second_derivative(U::PairPotentialPropagator, rr, rr′, dd, τ, λ)
+@inline function pair_action_second_derivative(U::PairPotentialPropagator, rr, rr′, dd, τ, λ)
     g = U.grid
     inside_core(g, rr, rr′) && return 0.0
-    U.dim == 1 && g.a > 0 && rr + rr′ < dd && return 0.0
+    U.dim == 1 && g.a > 0.0 && rr + rr′ < dd && return 0.0
     beyond_table(g, rr, rr′) && return 0.0
+    return pair_action_second_derivative_table(U, rr, rr′, dd)
+end
+
+function pair_action_second_derivative_table(U::PairPotentialPropagator, rr, rr′, dd)
+    g = U.grid
     r, r′ = sqrt(rr), sqrt(rr′)
-    d2v = interpolate_link(U.second_derivative, U, r, r′, rr, rr′, dd)
-    g.a > 0 || return d2v
+    # bounds: as in `pair_action_table`; the constructor makes the tables equal in size
+    d2v = @inbounds interpolate_link(U.second_derivative, U, r, r′, rr, rr′, dd)
+    g.a > 0.0 || return d2v
     x = (r - g.a) * (r′ - g.a) / g.σ
     invτ = 2g.λ / g.σ
     return d2v + (invτ * invτ) * (wall_log_second_operator(x) - wall_log_derivative(x))

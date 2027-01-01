@@ -81,7 +81,7 @@ public has_parameter_derivative, has_strength_parameter, potential_parameter_der
 public is_energy_estimator, energy_sample, optimal_control_variate_weights
 public uniform, normal, metropolis, PhiloxStream, philox4x32, generator
 public SystemFacts, system_facts, per_particle_accumulator
-public tuned_step, CellStream, draw_block, draw_uniform, draw_normal, draw_image, draw_metropolis, keyed_exponential
+public tuned_step, CellStream, draw_block, draw_uniform, draw_uniform2, draw_normal, draw_normal2, draw_image, draw_metropolis, keyed_exponential
 public LinkImages, image_link
 public log_weight, log_weight_ratio, log_weight_difference, Centre, copy_configuration!
 public series_value

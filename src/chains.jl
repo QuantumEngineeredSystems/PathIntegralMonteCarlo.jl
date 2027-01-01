@@ -673,8 +673,8 @@ reconstruct_anisotropic_pair_propagator(
     tail_energy, tail_virial, tail_volume, virial_jump,
     bound_u0, bound_u2a, bound_u2b, source,
 )
-reconstruct_tabulated_pair_potential(r, a, b, c, d, rmin, rmax, inv_dr, core, source) =
-    TabulatedPairPotential(r, a, b, c, d, rmin, rmax, inv_dr, core, source)
+reconstruct_tabulated_pair_potential(r, coeffs, rmin, rmax, inv_dr, core, source) =
+    TabulatedPairPotential(r, coeffs, rmin, rmax, inv_dr, core, source)
 reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_volume, tail_dim) =
     PrimitivePairInteraction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_volume, tail_dim)
 reconstruct_breakup_short_range_potential(g, rcut, poly, source) =

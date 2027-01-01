@@ -137,3 +137,44 @@ PathIntegralMonteCarlo.pair_action_derivative(::UserCore, rr, rr′, dd, τ, λ)
     @test PathIntegralMonteCarlo.check_invariants(s)
     @test all(diff(sort(positions(s)[1, 1, :])) .> U.a)
 end
+
+# A custom exact propagator with finite `interaction_range` whose hard core is encoded solely
+# through `pair_action == -Inf` (default `core_radius == 0.0`): links with one end inside the
+# core and the other beyond `interaction_range` must still reject (`-Inf`) in cached and
+# uncached moves.
+struct UserExactFiniteCore <: PathIntegralMonteCarlo.AbstractInteraction
+    a::Float64
+    rmax::Float64
+end
+PathIntegralMonteCarlo.is_exact_propagator(::UserExactFiniteCore) = true
+PathIntegralMonteCarlo.interaction_range(U::UserExactFiniteCore) = U.rmax
+function PathIntegralMonteCarlo.pair_action(U::UserExactFiniteCore, rr, rr′, dd, τ, λ)
+    (rr < U.a^2 || rr′ < U.a^2) && return -Inf
+    (rr > U.rmax^2 || rr′ > U.rmax^2) && return 0.0
+    return -0.1
+end
+PathIntegralMonteCarlo.pair_action_derivative(::UserExactFiniteCore, rr, rr′, dd, τ, λ) = 0.0
+
+@testset "Custom finite-range exact core without core_radius override never overlaps" begin
+    U = UserExactFiniteCore(0.5, 0.9)
+    @test PathIntegralMonteCarlo.core_radius(U) == 0.0
+    @test pair_action(U, 0.1^2, 1.2^2, 1.1^2, 0.25, 0.5) == -Inf
+    @test pair_action(U, 1.2^2, 0.1^2, 1.1^2, 0.25, 0.5) == -Inf
+    L = 5.0
+    for cache_pairs in (true, false)
+        s = System(NoPotential(), U; N = 6, M = 4, β = 1.0, cell = Box(Periodic(L); dim = 2), λ = 0.5, seed = 7, cache_pairs)
+        moves = (Displace(0.8), Reshape(2), Permute(2))
+        thermalise!(s, moves; steps = 2_000)
+        closest = Inf
+        for _ in 1:100
+            measure!(s, moves, (); steps = 20)
+            r = positions(s)
+            for j in axes(r, 2), p in axes(r, 3), q in (p + 1):size(r, 3)
+                Δ = r[:, j, p] .- r[:, j, q]
+                closest = min(closest, sqrt(sum((Δ .- L .* round.(Δ ./ L)) .^ 2)))
+            end
+        end
+        @test closest >= U.a
+        @test PathIntegralMonteCarlo.check_invariants(s)
+    end
+end

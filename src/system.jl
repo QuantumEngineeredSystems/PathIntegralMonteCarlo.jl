@@ -2427,13 +2427,15 @@ function force_term_scale(s::System)
     return scale
 end
 
-# Rounding allowed in a cached bead potential, relative to the largest one of the configuration.
-const POTENTIAL_CACHE_RTOL = 1.0e-12
+# Rounding allowed in a cached bead potential or pair action, relative to the largest one of the configuration
+# and, for a pair action, to the terms that a shifted cutoff cancels (`cutoff_action_scale`).
+const SCALAR_CACHE_RTOL = 1.0e-12
 
 # Cached scalar entries may originate on a device backend (OpenCL/CUDA/ROCm) whose libm
-# transcendental functions differ by a few ULPs from host libm. An entry that is a small remainder
-# of larger terms, such as a lattice potential near a node, carries the rounding of those terms,
-# which `atol` allows for. Non-finite entries, and zero without `atol`, must match bit-for-bit.
+# transcendental functions differ by a few ULPs from host libm, and which may fuse a `muladd` that
+# the host does not. An entry that is a small remainder of larger terms, such as a lattice potential
+# near a node or a pair potential with a shifted force near its cutoff, carries the rounding of those
+# terms, which `atol` allows for. Non-finite entries, and zero without `atol`, must match bit-for-bit.
 @inline function cache_matches(cached::Float64, expected::Float64, atol::Float64 = 0.0)
     cached === expected && return true
     (isfinite(cached) && isfinite(expected)) || return false
@@ -3940,7 +3942,7 @@ function check_invariants(s::System)
     end
     largest = maximum(v -> isfinite(v) ? abs(v) : 0.0, view(s.pot, :, 1:nparticles(s)); init = 0.0)
     for p in 1:nparticles(s), j in 1:s.M
-        cache_matches(s.pot[j, p], bead_potential(s, view(s.r, :, j, p), j), POTENTIAL_CACHE_RTOL * largest) ||
+        cache_matches(s.pot[j, p], bead_potential(s, view(s.r, :, j, p), j), SCALAR_CACHE_RTOL * largest) ||
             error("cached potential of bead $j of particle $p is stale")
     end
     if coupled_forces(s)
@@ -3971,9 +3973,12 @@ function check_invariants(s::System)
         end
     end
     if pair_cached(s)
+        live = view(s.pairs, 1:nparticles(s), 1:nparticles(s), :)
+        largest_action = maximum(u -> isfinite(u) ? abs(u) : 0.0, live; init = 0.0)
+        tolerance = SCALAR_CACHE_RTOL * max(largest_action, cutoff_action_scale(s.interaction, s.τ))
         for j in 1:s.M, p in 1:(nparticles(s) - 1), q in (p + 1):nparticles(s)
             expected = link_present(s, p, j) && link_present(s, q, j) ? link_action(s, p, q, j) : 0.0
-            (s.pairs[q, p, j] === s.pairs[p, q, j] && cache_matches(s.pairs[q, p, j], expected)) ||
+            (s.pairs[q, p, j] === s.pairs[p, q, j] && cache_matches(s.pairs[q, p, j], expected, tolerance)) ||
                 error("cached pair action of particles $p and $q on slice $j is stale")
         end
     end

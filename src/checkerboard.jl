@@ -659,6 +659,44 @@ end
     return true
 end
 
+# The deviates of a D-dimensional proposal in whole blocks of the stream: one standard normal per
+# axis, a uniform shift in [-step, step]^D, and that shift with a further uniform deviate. The
+# components beyond D are zero.
+@inline function cb_draw_normals(cs::CellStream, ::Val{D}) where {D}
+    if D == 1
+        z1, cs = draw_normal(cs)
+        return z1, 0.0, 0.0, cs
+    end
+    z1, z2, cs = draw_normal2(cs)
+    D == 2 && return z1, z2, 0.0, cs
+    z3, cs = draw_normal(cs)
+    return z1, z2, z3, cs
+end
+
+@inline symmetric_shift(u::Float64, step::Float64) = step * (2.0 * u - 1.0)
+
+@inline function cb_draw_shift(cs::CellStream, step::Float64, ::Val{D}) where {D}
+    if D == 1
+        u1, cs = draw_uniform(cs)
+        return symmetric_shift(u1, step), 0.0, 0.0, cs
+    end
+    u1, u2, cs = draw_uniform2(cs)
+    D == 2 && return symmetric_shift(u1, step), symmetric_shift(u2, step), 0.0, cs
+    u3, cs = draw_uniform(cs)
+    return symmetric_shift(u1, step), symmetric_shift(u2, step), symmetric_shift(u3, step), cs
+end
+
+@inline function cb_draw_shift_and_uniform(cs::CellStream, step::Float64, ::Val{D}) where {D}
+    u1, u2, cs = draw_uniform2(cs)
+    D == 1 && return symmetric_shift(u1, step), 0.0, 0.0, u2, cs
+    if D == 2
+        u, cs = draw_uniform(cs)
+        return symmetric_shift(u1, step), symmetric_shift(u2, step), 0.0, u, cs
+    end
+    u3, u, cs = draw_uniform2(cs)
+    return symmetric_shift(u1, step), symmetric_shift(u2, step), symmetric_shift(u3, step), u, cs
+end
+
 # The minimum-image displacement of a link along axis `d` and the periodic image drawn for it. An open axis has one
 # image and draws nothing.
 @inline function cb_link_image(cs::CellStream, dx::Float64, box::Box, d::Int, c_img::Float64)
@@ -1165,20 +1203,17 @@ end
         a = cb_load_vec(r, j_prev, p_prev, Val(D))
         b = cb_load_vec(r, j_next, p_next, Val(D))
         Δ1, w1, cs = cb_link_image(cs, b.x1 - a.x1, box, 1, c_img)
-        z1, cs = draw_normal(cs)
-        nx1 = wrap_axis(a.x1 + 0.5 * (Δ1 + w1) + σ * z1, box.length[1], box.fold[1])
-        nx2 = 0.0
-        nx3 = 0.0
+        Δ2, w2, Δ3, w3 = 0.0, 0.0, 0.0, 0.0
         if D >= 2
             Δ2, w2, cs = cb_link_image(cs, b.x2 - a.x2, box, 2, c_img)
-            z2, cs = draw_normal(cs)
-            nx2 = wrap_axis(a.x2 + 0.5 * (Δ2 + w2) + σ * z2, box.length[2], box.fold[2])
         end
         if D == 3
             Δ3, w3, cs = cb_link_image(cs, b.x3 - a.x3, box, 3, c_img)
-            z3, cs = draw_normal(cs)
-            nx3 = wrap_axis(a.x3 + 0.5 * (Δ3 + w3) + σ * z3, box.length[3], box.fold[3])
         end
+        z1, z2, z3, cs = cb_draw_normals(cs, Val(D))
+        nx1 = wrap_axis(a.x1 + 0.5 * (Δ1 + w1) + σ * z1, box.length[1], box.fold[1])
+        nx2 = D >= 2 ? wrap_axis(a.x2 + 0.5 * (Δ2 + w2) + σ * z2, box.length[2], box.fold[2]) : 0.0
+        nx3 = D == 3 ? wrap_axis(a.x3 + 0.5 * (Δ3 + w3) + σ * z3, box.length[3], box.fold[3]) : 0.0
         # Symmetric boundary-rejection rule: reject immediately if proposal leaves cell.
         if cb_in_cell(nx1, nx2, nx3, ξ, grid, cell)
             x_new = RegVec3(nx1, nx2, nx3, D)
@@ -1357,18 +1392,7 @@ end
     @inbounds while p != 0
         if s.next[p] == p
             attempted += 1
-            u1, cs = draw_uniform(cs)
-            δ1 = step * (2.0 * u1 - 1.0)
-            δ2 = 0.0
-            δ3 = 0.0
-            if D >= 2
-                u2, cs = draw_uniform(cs)
-                δ2 = step * (2.0 * u2 - 1.0)
-            end
-            if D == 3
-                u3, cs = draw_uniform(cs)
-                δ3 = step * (2.0 * u3 - 1.0)
-            end
+            δ1, δ2, δ3, cs = cb_draw_shift(cs, step, Val(D))
             xc_old = cb_load_vec(r, jc, p, Val(D))
             nx1 = wrap_axis(xc_old.x1 + δ1, box.length[1], box.fold[1])
             nx2 = D >= 2 ? wrap_axis(xc_old.x2 + δ2, box.length[2], box.fold[2]) : 0.0
@@ -1479,19 +1503,7 @@ end
             chosen = RegVec3(0.0, 0.0, 0.0, D)
             xc_chosen = xc_old
             for _ in 1:K
-                u1, cs = draw_uniform(cs)
-                δ1 = step * (2.0 * u1 - 1.0)
-                δ2 = 0.0
-                δ3 = 0.0
-                if D >= 2
-                    u2, cs = draw_uniform(cs)
-                    δ2 = step * (2.0 * u2 - 1.0)
-                end
-                if D == 3
-                    u3, cs = draw_uniform(cs)
-                    δ3 = step * (2.0 * u3 - 1.0)
-                end
-                u_sel, cs = draw_uniform(cs)
+                δ1, δ2, δ3, u_sel, cs = cb_draw_shift_and_uniform(cs, step, Val(D))
                 yc1 = wrap_axis(xc_old.x1 + δ1, box.length[1], box.fold[1])
                 yc2 = D >= 2 ? wrap_axis(xc_old.x2 + δ2, box.length[2], box.fold[2]) : 0.0
                 yc3 = D == 3 ? wrap_axis(xc_old.x3 + δ3, box.length[3], box.fold[3]) : 0.0
@@ -1512,18 +1524,7 @@ end
             if log_sum_y != -Inf
                 log_sum_x = 0.0
                 for _ in 1:(K - 1)
-                    u1, cs = draw_uniform(cs)
-                    δ1 = step * (2.0 * u1 - 1.0)
-                    δ2 = 0.0
-                    δ3 = 0.0
-                    if D >= 2
-                        u2, cs = draw_uniform(cs)
-                        δ2 = step * (2.0 * u2 - 1.0)
-                    end
-                    if D == 3
-                        u3, cs = draw_uniform(cs)
-                        δ3 = step * (2.0 * u3 - 1.0)
-                    end
+                    δ1, δ2, δ3, cs = cb_draw_shift(cs, step, Val(D))
                     rx1 = wrap_axis(xc_chosen.x1 + δ1, box.length[1], box.fold[1])
                     rx2 = D >= 2 ? wrap_axis(xc_chosen.x2 + δ2, box.length[2], box.fold[2]) : 0.0
                     rx3 = D == 3 ? wrap_axis(xc_chosen.x3 + δ3, box.length[3], box.fold[3]) : 0.0
@@ -1630,7 +1631,7 @@ end
     cs = CellStream(stream, (cell_linear % UInt32) | ((pass_idx % UInt32) << 17), (c % UInt32) | (UInt32(1) << 28))
     # bounds: cell coordinates, wl_head/wl_next ∈ 0:N ≤ capacity, α ∈ 1:D, jc ∈ 1:M
     @inbounds for _ in 1:k1
-        u_p, cs = draw_uniform(cs)
+        u_p, u_α, cs = draw_uniform2(cs)
         idx_p = clamped_floor(u_p * k1, 0, k1 - 1) + 1
         active_p = 0
         seen = 0
@@ -1645,7 +1646,6 @@ end
             end
             cur = Int(wl_next[cur, c])
         end
-        u_α, cs = draw_uniform(cs)
         α = clamped_floor(u_α * D, 0, D - 1) + 1
         u_dir, cs = draw_uniform(cs)
         dir = u_dir < 0.5 ? 1.0 : -1.0
@@ -1901,20 +1901,18 @@ end
         K = m - i + 1
         α = (K - 1) / K
         σ = sqrt(2.0 * λ * τ * α)
-        z1, cs = draw_normal(cs)
+        z1, z2, z3, cs = cb_draw_normals(cs, Val(D))
         cur1 = α * cur1 + (1.0 - α) * end1 + σ * z1
         w1 = wrap_axis(cur1, box.length[1], box.fold[1])
         cb_cell_coord(w1, ξ[1], grid, 1) == cell.cx || return false, cs
         w2 = 0.0
         if D >= 2
-            z2, cs = draw_normal(cs)
             cur2 = α * cur2 + (1.0 - α) * end2 + σ * z2
             w2 = wrap_axis(cur2, box.length[2], box.fold[2])
             cb_cell_coord(w2, ξ[2], grid, 2) == cell.cy || return false, cs
         end
         w3 = 0.0
         if D == 3
-            z3, cs = draw_normal(cs)
             cur3 = α * cur3 + (1.0 - α) * end3 + σ * z3
             w3 = wrap_axis(cur3, box.length[3], box.fold[3])
             cb_cell_coord(w3, ξ[3], grid, 3) == cell.cz || return false, cs
@@ -2315,9 +2313,8 @@ end
     accepted = 0
     # bounds: p, q, p_next, q_next ∈ 1:N, j ∈ j0:M ⊆ 1:M, perm_buf/perm_pot sized for m1
     @inbounds for _ in 1:k
-        u1, cs = draw_uniform(cs)
+        u1, u2, cs = draw_uniform2(cs)
         i1 = clamped_floor(u1 * k, 0, k - 1) + 1
-        u2, cs = draw_uniform(cs)
         i2 = clamped_floor(u2 * (k - 1), 0, k - 2) + 1
         i2 >= i1 && (i2 += 1)
         p = 0
@@ -2768,8 +2765,7 @@ end
 
 @inline function cb_shift_vec(stream::SweepStream, pass_tag::UInt32, c::Int, cell::Box)
     cs = CellStream(stream, pass_tag, (c % UInt32) | (UInt32(2) << 28))
-    u1, cs = draw_uniform(cs)
-    u2, cs = draw_uniform(cs)
+    u1, u2, cs = draw_uniform2(cs)
     u3, _ = draw_uniform(cs)
     s1 = isfinite(cell.length[1]) ? u1 * cell.length[1] : u1
     s2 = isfinite(cell.length[2]) ? u2 * cell.length[2] : u2
