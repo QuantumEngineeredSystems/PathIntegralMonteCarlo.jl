@@ -27,17 +27,19 @@ concurrency:
 jobs:
   # The files of test/gpu in shards (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md):
   # `PIMC_SHARD = "k/n"` keeps every n-th file by name. Almost all of the time is PoCL compiling
-  # the kernels; its kernel cache, kept with the depot, holds those whose SPIR-V did not change.
+  # the kernels; its kernel cache holds those whose SPIR-V did not change.
   kernels:
     name: Kernels on the CPU backend ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       POCL_MAX_PTHREAD_COUNT: 1
-      # PoCL's cache of the kernels it compiled, kept in the depot cache: a kernel whose SPIR-V is
-      # unchanged since the cached run is loaded instead of compiled again
-      # (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
-      POCL_CACHE_DIR: /home/runner/.julia/scratchspaces/pocl-kernels
+      # PoCL's cache of the kernels it compiled: a kernel whose SPIR-V is unchanged since the
+      # cached run is loaded instead of compiled again. The last job joins the kernels of all
+      # shards in one cache (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
+      POCL_CACHE_DIR: /home/runner/pocl-kernels
+      # one native kernel for every work-group size, where PoCL else compiles one per size
+      POCL_WORK_GROUP_SPECIALIZATION: 0
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
       PIMC_SHARD: ${{ matrix.shard }}
       PIMC_TEST_PULLS: ${{ github.workspace }}/pulls
@@ -63,15 +65,17 @@ jobs:
           restore-keys: |
             depot-Kernels-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
             depot-Kernels-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/pocl-kernels
+          key: pocl-kernels-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: pocl-kernels-${{ runner.os }}-${{ runner.arch }}-
       - run: mkdir -p pulls
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         with:
           coverage: false
           test_args: gpu
-      # The kernel cache keeps the kernels of every cached run; above 2 GB it starts again empty.
-      - run: d=~/.julia/scratchspaces/pocl-kernels; [ ! -d "$d" ] || [ "$(du -sm "$d" | cut -f1)" -lt 2000 ] || rm -rf "$d"
-        if: ${{ !cancelled() }}
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
         with:
@@ -83,12 +87,18 @@ jobs:
           key: ${{ steps.depot.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         with:
+          name: pocl-kernels-${{ strategy.job-index }}
+          path: ~/pocl-kernels
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
           name: pulls-${{ strategy.job-index }}
           path: pulls
           # a shard records pulls only when one of its files compares with an exact value
           if-no-files-found: warn
   # The combined test of the pulls of all shards (docs/architecture/decisions/0036-combined-pull-test.md),
-  # once every shard has passed.
+  # once every shard has passed, and the kernels of all shards in one cache: a cache is written once
+  # per run, so a shard that saved its own would leave out those of the others.
   pulls:
     name: Kernel pulls of all shards
     needs: kernels
@@ -104,3 +114,24 @@ jobs:
           pattern: pulls-*
           path: pulls
       - run: julia --project -e 'using Pkg; Pkg.instantiate(); include("test/helpers/calibration.jl"); test_recorded_pulls("pulls")'
+      # Pull requests save only when there is no cache yet, as with the depot.
+      - uses: actions/cache/restore@v6
+        id: kernels
+        with:
+          path: ~/pocl-kernels
+          key: pocl-kernels-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: pocl-kernels-${{ runner.os }}-${{ runner.arch }}-
+          lookup-only: true
+      - uses: actions/download-artifact@v8
+        if: ${{ github.event_name != 'pull_request' || steps.kernels.outputs.cache-matched-key == '' }}
+        with:
+          pattern: pocl-kernels-*
+          path: ~/pocl-kernels
+          merge-multiple: true
+      # The cache keeps the kernels of every cached run; above 1 GB it starts again empty.
+      - run: '[ ! -d ~/pocl-kernels ] || [ "$(du -sm ~/pocl-kernels | cut -f1)" -lt 1000 ] || rm -rf ~/pocl-kernels/*'
+      - uses: actions/cache/save@v6
+        if: ${{ github.event_name != 'pull_request' || steps.kernels.outputs.cache-matched-key == '' }}
+        with:
+          path: ~/pocl-kernels
+          key: ${{ steps.kernels.outputs.cache-primary-key }}
