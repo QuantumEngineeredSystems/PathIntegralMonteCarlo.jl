@@ -505,7 +505,7 @@ end
                 end
             end
         end
-        @test checked > 0
+        @test checked >= (mv isa Permute ? 2 : 20)   # an exchange partner is rarely in reach
         @test check_invariants(s_mix_gc)
     end
     # OpenClose (Z -> G and G -> Z, including Insert and Remove), AdvanceRecede, Swap
@@ -533,7 +533,7 @@ end
                 end
             end
         end
-        @test checked > 0
+        @test checked >= 20
         @test check_invariants(s_mix_gc)
     end
     @test inserted > 0
