@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(11)
+const STATE_VERSION = UInt32(12)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -13,29 +13,6 @@ const SECTION_MASK = SECTION_SYSTEM | SECTION_MOVES | SECTION_OBSERVABLES | SECT
 
 const LADDER_TEMPERING = UInt8(1)
 const LADDER_BATCH = UInt8(2)
-
-const MOVE_DISPLACE = UInt8(1)
-const MOVE_RESHAPE = UInt8(2)
-const MOVE_PERMUTE = UInt8(3)
-const MOVE_OPENCLOSE = UInt8(4)
-const MOVE_ADVANCERECEDE = UInt8(5)
-const MOVE_SWAP = UInt8(6)
-const MOVE_MULTITRY_DISPLACE = UInt8(7)
-const MOVE_EVENT_CHAIN_DISPLACE = UInt8(8)
-const MOVE_WIND = UInt8(9)
-const MOVE_END_RESHAPE = UInt8(10)
-const MOVE_DELAYED_ACCEPTANCE = UInt8(11)
-
-const SCREEN_SHORT_RANGE = UInt8(1)
-const SCREEN_COARSE_SLICE = UInt8(2)
-const SCREEN_COARSE_INTERACTION = UInt8(3)
-
-const TAIL_ANALYTIC = UInt8(1)
-const TAIL_ADAPTIVE = UInt8(2)
-
-const ACC_BINNING = UInt8(1)
-const ACC_RATIO = UInt8(2)
-const ACC_HISTOGRAM = UInt8(3)
 
 # ---------------------------------------------------------------------------------------------
 # Low-level little-endian IO helpers
@@ -78,6 +55,15 @@ function read_array!(io::IO, A::AbstractArray{T}) where {T}
         for i in eachindex(A)
             A[i] = ltoh(A[i])
         end
+    end
+    return A
+end
+
+function read_array!(io::IO, A::AbstractArray{Bool})
+    for i in eachindex(A)
+        byte = read_scalar(io, UInt8)
+        byte <= 1 || throw(ArgumentError("invalid flag $byte in the state"))
+        A[i] = byte == 1
     end
     return A
 end
@@ -263,767 +249,162 @@ end
 # ---------------------------------------------------------------------------------------------
 # Moves section
 
-function write_stats(io::IO, c::MoveStats)
-    write_scalar(io, Int64(c.counts[ATTEMPTED]))
-    write_scalar(io, Int64(c.counts[ACCEPTED]))
-    write_scalar(io, Int64(c.counts[WINDOW_ATTEMPTED]))
-    write_scalar(io, Int64(c.counts[WINDOW_ACCEPTED]))
-    return nothing
+# A move is the hash of its type and of each of its fields, 0 for those that are not fixed, and then its arrays: the
+# tuned values and the statistics.
+function write_move(io::IO, m::AbstractMove)
+    check_named(m)
+    write_scalar(io, type_hash(m))
+    foreach(h -> write_scalar(io, h), setting_hashes(m))
+    return each_part(a -> write_array(io, a), AbstractArray, m)
 end
 
-function read_stats_counts(io::IO)
-    attempted = Int(read_scalar(io, Int64))
-    accepted = Int(read_scalar(io, Int64))
-    window_attempted = Int(read_scalar(io, Int64))
-    window_accepted = Int(read_scalar(io, Int64))
-    attempted >= 0 && accepted >= 0 && accepted <= attempted &&
-        window_attempted >= 0 && window_accepted >= 0 && window_accepted <= window_attempted ||
-        throw(ArgumentError("invalid move statistics counts"))
-    return (attempted, accepted, window_attempted, window_accepted)
-end
-
-function set_stats_counts!(c::MoveStats, counts::NTuple{4, Int})
-    c.counts[ATTEMPTED] = counts[1]
-    c.counts[ACCEPTED] = counts[2]
-    c.counts[WINDOW_ATTEMPTED] = counts[3]
-    c.counts[WINDOW_ACCEPTED] = counts[4]
-    return nothing
-end
-
-function read_stats!(io::IO, c::MoveStats)
-    set_stats_counts!(c, read_stats_counts(io))
-    return nothing
-end
-
-function write_move(io::IO, m::Displace)
-    write_scalar(io, MOVE_DISPLACE)
-    write_stats(io, m.stats)
-    write_scalar(io, m.step[])
-    return nothing
-end
-
-function read_move!(io::IO, m::Displace)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_DISPLACE || throw(ArgumentError("expected Displace move (tag $MOVE_DISPLACE), got tag $tag"))
-    read_stats!(io, m.stats)
-    step = read_scalar(io, Float64)
-    0 < step < Inf || throw(ArgumentError("invalid Displace step $step"))
-    m.step[] = step
-    return nothing
-end
-
-function write_move(io::IO, m::MultiTryDisplace)
-    write_scalar(io, MOVE_MULTITRY_DISPLACE)
-    write_stats(io, m.stats)
-    write_scalar(io, m.step[])
-    write_scalar(io, Int64(m.trials))
-    return nothing
-end
-
-function read_move!(io::IO, m::MultiTryDisplace)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_MULTITRY_DISPLACE || throw(ArgumentError("expected MultiTryDisplace move (tag $MOVE_MULTITRY_DISPLACE), got tag $tag"))
-    read_stats!(io, m.stats)
-    step = read_scalar(io, Float64)
-    0 < step < Inf || throw(ArgumentError("invalid MultiTryDisplace step $step"))
-    trials = Int(read_scalar(io, Int64))
-    trials == m.trials || throw(ArgumentError("state MultiTryDisplace trials = $trials does not match move trials = $(m.trials)"))
-    m.step[] = step
-    return nothing
-end
-
-function write_move(io::IO, m::EventChainDisplace)
-    write_scalar(io, MOVE_EVENT_CHAIN_DISPLACE)
-    write_stats(io, m.stats)
-    write_scalar(io, m.chain_length)
-    return nothing
-end
-
-function read_move!(io::IO, m::EventChainDisplace)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_EVENT_CHAIN_DISPLACE || throw(ArgumentError("expected EventChainDisplace move (tag $MOVE_EVENT_CHAIN_DISPLACE), got tag $tag"))
-    read_stats!(io, m.stats)
-    chain_length = read_scalar(io, Float64)
-    chain_length == m.chain_length || throw(ArgumentError("state EventChainDisplace chain_length = $chain_length does not match move chain_length = $(m.chain_length)"))
-    return nothing
-end
-
-function write_move(io::IO, m::Reshape)
-    write_scalar(io, MOVE_RESHAPE)
-    write_stats(io, m.stats)
-    write_scalar(io, Int64(m.slices[]))
-    return nothing
-end
-
-function read_move!(io::IO, m::Reshape)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_RESHAPE || throw(ArgumentError("expected Reshape move (tag $MOVE_RESHAPE), got tag $tag"))
-    read_stats!(io, m.stats)
-    slices = Int(read_scalar(io, Int64))
-    slices >= 2 || throw(ArgumentError("invalid Reshape slices $slices"))
-    m.slices[] = slices
-    return nothing
-end
-
-function write_move(io::IO, m::EndReshape)
-    write_scalar(io, MOVE_END_RESHAPE)
-    write_stats(io, m.stats)
-    write_scalar(io, Int64(m.slices[]))
-    return nothing
-end
-
-function read_move!(io::IO, m::EndReshape)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_END_RESHAPE || throw(ArgumentError("expected EndReshape move (tag $MOVE_END_RESHAPE), got tag $tag"))
-    read_stats!(io, m.stats)
-    slices = Int(read_scalar(io, Int64))
-    slices >= 1 || throw(ArgumentError("invalid EndReshape slices $slices"))
-    m.slices[] = slices
-    return nothing
-end
-
-function write_move(io::IO, m::Permute)
-    write_scalar(io, MOVE_PERMUTE)
-    write_stats(io, m.stats)
-    write_scalar(io, Int64(m.slices))
-    return nothing
-end
-
-function read_move!(io::IO, m::Permute)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_PERMUTE || throw(ArgumentError("expected Permute move (tag $MOVE_PERMUTE), got tag $tag"))
-    read_stats!(io, m.stats)
-    slices = Int(read_scalar(io, Int64))
-    slices == m.slices || throw(ArgumentError("state Permute slices = $slices does not match move slices = $(m.slices)"))
-    return nothing
-end
-
-function write_move(io::IO, m::Wind)
-    write_scalar(io, MOVE_WIND)
-    write_stats(io, m.stats)
-    return nothing
-end
-
-function read_move!(io::IO, m::Wind)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_WIND || throw(ArgumentError("expected Wind move (tag $MOVE_WIND), got tag $tag"))
-    read_stats!(io, m.stats)
-    return nothing
-end
-
-function write_screen(io::IO, sc::ShortRangeScreen)
-    write_scalar(io, SCREEN_SHORT_RANGE)
-    write_scalar(io, sc.rcut)
-    return nothing
-end
-
-function read_screen!(io::IO, sc::ShortRangeScreen)
-    tag = read_scalar(io, UInt8)
-    tag == SCREEN_SHORT_RANGE || throw(ArgumentError("expected ShortRangeScreen (tag $SCREEN_SHORT_RANGE), got tag $tag"))
-    rcut = read_scalar(io, Float64)
-    rcut == sc.rcut || throw(ArgumentError("state ShortRangeScreen rcut = $rcut does not match move rcut = $(sc.rcut)"))
-    return nothing
-end
-
-function write_screen(io::IO, sc::CoarseSliceScreen)
-    write_scalar(io, SCREEN_COARSE_SLICE)
-    write_scalar(io, Int64(sc.stride))
-    return nothing
-end
-
-function read_screen!(io::IO, sc::CoarseSliceScreen)
-    tag = read_scalar(io, UInt8)
-    tag == SCREEN_COARSE_SLICE || throw(ArgumentError("expected CoarseSliceScreen (tag $SCREEN_COARSE_SLICE), got tag $tag"))
-    stride = Int(read_scalar(io, Int64))
-    stride == sc.stride || throw(ArgumentError("state CoarseSliceScreen stride = $stride does not match move stride = $(sc.stride)"))
-    return nothing
-end
-
-function write_screen(io::IO, sc::CoarseInteractionScreen)
-    write_scalar(io, SCREEN_COARSE_INTERACTION)
-    write_scalar(io, Int64(sc.stride))
-    write_scalar(io, parameter_hash(sc.interaction, UInt64(0)))
-    return nothing
-end
-
-function read_screen!(io::IO, sc::CoarseInteractionScreen)
-    tag = read_scalar(io, UInt8)
-    tag == SCREEN_COARSE_INTERACTION || throw(ArgumentError("expected CoarseInteractionScreen (tag $SCREEN_COARSE_INTERACTION), got tag $tag"))
-    stride = Int(read_scalar(io, Int64))
-    stride == sc.stride || throw(ArgumentError("state CoarseInteractionScreen stride = $stride does not match move stride = $(sc.stride)"))
-    h = read_scalar(io, UInt64)
-    expected = parameter_hash(sc.interaction, UInt64(0))
-    h == expected || throw(ArgumentError("state CoarseInteractionScreen interaction does not match move interaction"))
-    return nothing
-end
-
-function write_move(io::IO, m::DelayedAcceptance)
-    write_scalar(io, MOVE_DELAYED_ACCEPTANCE)
-    write_stats(io, m.stats)
-    write_stats(io, m.stage1_stats)
-    write_stats(io, m.stage2_stats)
-    write_screen(io, m.screen)
-    write_move(io, m.move)
-    return nothing
-end
-
-function read_move!(io::IO, m::DelayedAcceptance)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_DELAYED_ACCEPTANCE || throw(ArgumentError("expected DelayedAcceptance move (tag $MOVE_DELAYED_ACCEPTANCE), got tag $tag"))
-    s_tot = read_stats_counts(io)
-    s_1 = read_stats_counts(io)
-    s_2 = read_stats_counts(io)
-    s_1[1] == s_tot[1] && s_2[1] == s_1[2] && s_2[2] == s_tot[2] ||
-        throw(ArgumentError("inconsistent DelayedAcceptance stage statistics counts"))
-    read_screen!(io, m.screen)
-    read_move!(io, m.move)
-    set_stats_counts!(m.stats, s_tot)
-    set_stats_counts!(m.stage1_stats, s_1)
-    set_stats_counts!(m.stage2_stats, s_2)
-    return nothing
-end
-
-function write_sector_tally(io::IO, t::SectorTally)
-    write_scalar(io, t.g)
-    write_scalar(io, t.z)
-    write_scalar(io, t.attempts)
-    write_scalar(io, Int64(t.cycles))
-    write_scalar(io, t.g_cycles)
-    write_scalar(io, t.z_cycles)
-    write_scalar(io, t.gg)
-    write_scalar(io, t.gz)
-    write_scalar(io, t.zz)
-    return nothing
-end
-
-function read_sector_tally(io::IO)
-    g = read_scalar(io, Float64)
-    z = read_scalar(io, Float64)
-    attempts = read_scalar(io, Float64)
-    cycles = Int(read_scalar(io, Int64))
-    g_cycles = read_scalar(io, Float64)
-    z_cycles = read_scalar(io, Float64)
-    gg = read_scalar(io, Float64)
-    gz = read_scalar(io, Float64)
-    zz = read_scalar(io, Float64)
-    cycles >= 0 && g >= 0 && z >= 0 && attempts >= 0 || throw(ArgumentError("invalid SectorTally values"))
-    return SectorTally(g, z, attempts, cycles, g_cycles, z_cycles, gg, gz, zz)
-end
-
-write_tail(io::IO, ::AnalyticTail) = write_scalar(io, TAIL_ANALYTIC)
-
-function write_tail(io::IO, t::AdaptiveTail)
-    write_scalar(io, TAIL_ADAPTIVE)
-    write_scalar(io, Int64(t.dim))
-    write_scalar(io, Int64(t.nbins))
-    write_scalar(io, t.floor)
-    write_scalar(io, t.smoothing)
-    write_array(io, t.counts)
-    write_array(io, t.cdf)
-    write_array(io, t.logp)
-    return nothing
-end
-
-function read_tail!(io::IO, ::AnalyticTail)
-    tag = read_scalar(io, UInt8)
-    tag == TAIL_ANALYTIC || throw(ArgumentError("expected AnalyticTail (tag $TAIL_ANALYTIC), got tag $tag"))
-    return nothing
-end
-
-function read_tail!(io::IO, t::AdaptiveTail)
-    tag = read_scalar(io, UInt8)
-    tag == TAIL_ADAPTIVE || throw(ArgumentError("expected AdaptiveTail (tag $TAIL_ADAPTIVE), got tag $tag"))
-    dim = Int(read_scalar(io, Int64))
-    nbins = Int(read_scalar(io, Int64))
-    fl = read_scalar(io, Float64)
-    sm = read_scalar(io, Float64)
-    dim == t.dim || throw(ArgumentError("state AdaptiveTail dim = $dim does not match move dim = $(t.dim)"))
-    nbins == t.nbins || throw(ArgumentError("state AdaptiveTail nbins = $nbins does not match move nbins = $(t.nbins)"))
-    fl === t.floor || throw(ArgumentError("state AdaptiveTail floor = $fl does not match move floor = $(t.floor)"))
-    sm === t.smoothing || throw(ArgumentError("state AdaptiveTail smoothing = $sm does not match move smoothing = $(t.smoothing)"))
-    K = length(t.counts)
-    counts = Vector{Float64}(undef, K)
-    cdf = Vector{Float64}(undef, K)
-    logp = Vector{Float64}(undef, K)
-    read_array!(io, counts)
-    read_array!(io, cdf)
-    read_array!(io, logp)
-    prev_cdf = 0.0
-    for k in 1:K
-        c = counts[k]
-        f = cdf[k]
-        lp = logp[k]
-        (isfinite(c) && c >= 0.0) || throw(ArgumentError("invalid AdaptiveTail count $c at bin $k"))
-        (isfinite(f) && prev_cdf <= f <= 1.0) || throw(ArgumentError("invalid AdaptiveTail cdf $f at bin $k"))
-        # relative: the smallest cell probability, MIN_CELL_PROBABILITY, is known to about 1e-6 from the cdf
-        isfinite(lp) && abs(exp(lp) - (f - prev_cdf)) <= 1.0e-5 * exp(lp) ||
-            throw(ArgumentError("AdaptiveTail logp $lp at bin $k does not match the step $(f - prev_cdf) of its cdf"))
-        prev_cdf = f
+function read_move!(io::IO, m::AbstractMove)
+    check_named(m)
+    read_scalar(io, UInt64) == type_hash(m) || throw(ArgumentError("the state holds another move than this $(nameof(typeof(m)))"))
+    names, hashes = setting_names(m), setting_hashes(m)
+    for i in eachindex(names)
+        read_scalar(io, UInt64) == hashes[i] || throw(ArgumentError("the state holds a $(nameof(typeof(m))) of another `$(names[i])`"))
     end
-    cdf[K] == 1.0 || throw(ArgumentError("invalid AdaptiveTail final cdf $(cdf[K]), expected 1.0"))
-    copyto!(t.counts, counts)
-    copyto!(t.cdf, cdf)
-    copyto!(t.logp, logp)
+    each_part(a -> read_array!(io, a), AbstractArray, m)
+    is_consistent(m) || throw(ArgumentError("invalid $(nameof(typeof(m))) statistics or tuned values in the state"))
     return nothing
 end
 
-function write_move(io::IO, m::OpenClose)
-    write_scalar(io, MOVE_OPENCLOSE)
-    write_stats(io, m.stats)
-    write_scalar(io, Int64(m.slices))
-    write_scalar(io, m.weights[OC_WEIGHT])
-    write_scalar(io, m.weights[OC_ESTIMATE])
-    write_scalar(io, m.tuned[] ? UInt8(1) : UInt8(0))
-    l = m.ledger
-    write_sector_tally(io, l.tallies[TALLY_CURRENT])
-    write_sector_tally(io, l.tallies[TALLY_PREVIOUS])
-    write_scalar(io, l.cycle[CYCLE_G])
-    write_scalar(io, l.cycle[CYCLE_Z])
-    write_scalar(io, Int64(l.state[LEDGER_WINDOWS]))
-    write_scalar(io, Int64(l.state[LEDGER_EPOCH_END]))
-    write_scalar(io, l.state[LEDGER_WAS_OPEN] != 0 ? UInt8(1) : UInt8(0))
-    write_scalar(io, l.state[LEDGER_BEGUN] != 0 ? UInt8(1) : UInt8(0))
-    write_tail(io, m.tail)
-    return nothing
+is_consistent(c::MoveStats) = all(>=(0), c.counts) && c.counts[ACCEPTED] <= c.counts[ATTEMPTED] && c.counts[WINDOW_ACCEPTED] <= c.counts[WINDOW_ATTEMPTED]
+is_consistent(m::AbstractMove) = is_consistent(m.stats) && 0 < move_size(m) < Inf
+is_consistent(m::Reshape) = is_consistent(m.stats) && m.slices[] >= 2
+function is_consistent(m::DelayedAcceptance)
+    total, stage1, stage2 = m.stats.counts, m.stage1_stats.counts, m.stage2_stats.counts
+    return is_consistent(m.move) && all(is_consistent, (m.stats, m.stage1_stats, m.stage2_stats)) && stage1[ATTEMPTED] == total[ATTEMPTED] &&
+        stage2[ATTEMPTED] == stage1[ACCEPTED] && stage2[ACCEPTED] == total[ACCEPTED]
 end
-
-function read_move!(io::IO, m::OpenClose)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_OPENCLOSE || throw(ArgumentError("expected OpenClose move (tag $MOVE_OPENCLOSE), got tag $tag"))
-    read_stats!(io, m.stats)
-    slices = Int(read_scalar(io, Int64))
-    slices == m.slices || throw(ArgumentError("state OpenClose slices = $slices does not match move slices = $(m.slices)"))
-    w = read_scalar(io, Float64)
-    0 < w < Inf || throw(ArgumentError("invalid OpenClose sector_weight $w"))
-    est = read_scalar(io, Float64)
-    0 < est < Inf || throw(ArgumentError("invalid OpenClose estimate $est"))
-    tuned_byte = read_scalar(io, UInt8)
-    tuned_byte == UInt8(0) || tuned_byte == UInt8(1) || throw(ArgumentError("invalid OpenClose tuned flag $tuned_byte"))
-    current = read_sector_tally(io)
-    previous = read_sector_tally(io)
-    g_now = read_scalar(io, Float64)
-    z_now = read_scalar(io, Float64)
-    windows = Int(read_scalar(io, Int64))
-    epoch_end = Int(read_scalar(io, Int64))
-    was_open_byte = read_scalar(io, UInt8)
-    begun_byte = read_scalar(io, UInt8)
-    windows >= 0 && epoch_end >= 0 && g_now >= 0 && z_now >= 0 || throw(ArgumentError("invalid OpenClose ledger values"))
-    (was_open_byte == UInt8(0) || was_open_byte == UInt8(1)) || throw(ArgumentError("invalid OpenClose was_open flag $was_open_byte"))
-    (begun_byte == UInt8(0) || begun_byte == UInt8(1)) || throw(ArgumentError("invalid OpenClose begun flag $begun_byte"))
-    read_tail!(io, m.tail)
-    m.weights[OC_WEIGHT] = w
-    m.weights[OC_ESTIMATE] = est
-    m.tuned[] = tuned_byte == UInt8(1)
-    l = m.ledger
-    l.tallies[TALLY_CURRENT] = current
-    l.tallies[TALLY_PREVIOUS] = previous
-    l.cycle[CYCLE_G] = g_now
-    l.cycle[CYCLE_Z] = z_now
-    l.state[LEDGER_WINDOWS] = windows
-    l.state[LEDGER_EPOCH_END] = epoch_end
-    l.state[LEDGER_WAS_OPEN] = was_open_byte == UInt8(1) ? 1 : 0
-    l.state[LEDGER_BEGUN] = begun_byte == UInt8(1) ? 1 : 0
-    return nothing
-end
-
-function write_move(io::IO, m::AdvanceRecede)
-    write_scalar(io, MOVE_ADVANCERECEDE)
-    write_stats(io, m.stats)
-    write_scalar(io, Int64(m.slices))
-    return nothing
-end
-
-function read_move!(io::IO, m::AdvanceRecede)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_ADVANCERECEDE || throw(ArgumentError("expected AdvanceRecede move (tag $MOVE_ADVANCERECEDE), got tag $tag"))
-    read_stats!(io, m.stats)
-    slices = Int(read_scalar(io, Int64))
-    slices == m.slices || throw(ArgumentError("state AdvanceRecede slices = $slices does not match move slices = $(m.slices)"))
-    return nothing
-end
-
-function write_move(io::IO, m::Swap)
-    write_scalar(io, MOVE_SWAP)
-    write_stats(io, m.stats)
-    write_scalar(io, Int64(m.slices))
-    return nothing
-end
-
-function read_move!(io::IO, m::Swap)
-    tag = read_scalar(io, UInt8)
-    tag == MOVE_SWAP || throw(ArgumentError("expected Swap move (tag $MOVE_SWAP), got tag $tag"))
-    read_stats!(io, m.stats)
-    slices = Int(read_scalar(io, Int64))
-    slices == m.slices || throw(ArgumentError("state Swap slices = $slices does not match move slices = $(m.slices)"))
-    return nothing
-end
-
-write_moves_tuple(::IO, ::Tuple{}) = nothing
-function write_moves_tuple(io::IO, moves::Tuple)
-    write_move(io, first(moves))
-    return write_moves_tuple(io, Base.tail(moves))
-end
-
-read_moves_tuple!(::IO, ::Tuple{}) = nothing
-function read_moves_tuple!(io::IO, moves::Tuple)
-    read_move!(io, first(moves))
-    return read_moves_tuple!(io, Base.tail(moves))
+is_consistent(m::OpenClose) = is_consistent(m.stats) && all(w -> 0 < w < Inf, m.weights) && is_consistent(m.ledger) && is_consistent(m.tail)
+is_consistent(l::SectorLedger) = all(t -> t.g >= 0 && t.z >= 0 && t.attempts >= 0 && t.cycles >= 0, l.tallies) &&
+    all(>=(0), l.cycle) && all(>=(0), l.state) && l.state[LEDGER_WAS_OPEN] <= 1 && l.state[LEDGER_BEGUN] <= 1
+is_consistent(::AnalyticTail) = true
+function is_consistent(t::AdaptiveTail)
+    below = 0.0
+    for k in eachindex(t.cdf, t.logp)
+        p = exp(t.logp[k])
+        # relative: the smallest cell probability, MIN_CELL_PROBABILITY, is known to about 1e-6 from the cdf
+        isfinite(t.counts[k]) && t.counts[k] >= 0 && below <= t.cdf[k] <= 1 && abs(p - (t.cdf[k] - below)) <= 1.0e-5 * p || return false
+        below = t.cdf[k]
+    end
+    return below == 1
 end
 
 function write_moves(io::IO, moves::Tuple)
     write_scalar(io, Int64(length(moves)))
-    write_moves_tuple(io, moves)
-    return nothing
+    return each_entry(m -> write_move(io, m), moves)
 end
 
 function read_moves!(io::IO, moves::Tuple)
     nmoves = Int(read_scalar(io, Int64))
     nmoves == length(moves) || throw(ArgumentError("state holds $nmoves moves, expected $(length(moves))"))
-    read_moves_tuple!(io, moves)
+    each_entry(m -> read_move!(io, m), moves)
     return moves
 end
 
 # ---------------------------------------------------------------------------------------------
 # Observables and accumulators section
 
-function write_binning(io::IO, acc::BinningAccumulator)
-    write_scalar(io, ACC_BINNING)
-    write_scalar(io, Int64(NLEVELS))
+# The chains 2, 3, ... of an accumulator and the stream of every chain.
+function write_chains(io::IO, acc::SampleStore)
+    write_scalar(io, Int64(nchains(acc)))
+    write_array(io, acc.chains)
+    for w in 1:(STREAM_WORDS * nchains(acc))
+        write_scalar(io, Int64(acc.streams[w]))
+    end
+    return nothing
+end
+
+function read_chains!(io::IO, acc::SampleStore, stride::Int)
+    n = Int(read_scalar(io, Int64))
+    n >= 1 || throw(ArgumentError("invalid chain count $n in $(nameof(typeof(acc)))"))
+    read_array!(io, resize!(acc.chains, stride * (n - 1)))
+    words = STREAM_WORDS * n
+    length(acc.streams) < words && resize!(acc.streams, words)
+    for w in 1:words
+        acc.streams[w] = Int(read_scalar(io, Int64))
+    end
+    return nothing
+end
+
+# The samples of an observable are those of its stores in order. A read that throws leaves the store half read:
+# `read_or_restore!` restores it, and pooling reads into stores of its own.
+write_samples(io::IO, o) = each_part(a -> write_samples(io, a), SampleStore, o)
+read_samples!(io::IO, o) = each_part(a -> read_samples!(io, a), SampleStore, o)
+
+function write_samples(io::IO, acc::BinningAccumulator)
     write_array(io, acc.deviations)
     write_array(io, acc.squares)
-    for c in acc.counts
-        write_scalar(io, Int64(c))
-    end
+    write_array(io, acc.counts)
     write_array(io, acc.pending)
-    write_scalar(io, acc.sums[TOTAL])
-    write_scalar(io, acc.sums[SHIFT])
+    write_array(io, acc.sums)
     write_array(io, acc.first_blocks)
-    write_scalar(io, Int64(length(acc.chains) ÷ CHAIN_STRIDE))
-    write_array(io, acc.chains)
-    for w in 1:(STREAM_WORDS * nchains(acc))
-        write_scalar(io, Int64(acc.streams[w]))
-    end
-    return nothing
+    return write_chains(io, acc)
 end
 
-function read_binning!(io::IO, acc::BinningAccumulator)
-    tag = read_scalar(io, UInt8)
-    tag == ACC_BINNING || throw(ArgumentError("expected BinningAccumulator (tag $ACC_BINNING), got tag $tag"))
-    nlevels = Int(read_scalar(io, Int64))
-    nlevels == NLEVELS || throw(ArgumentError("state BinningAccumulator has $nlevels levels, expected $NLEVELS"))
-    deviations = Vector{Float64}(undef, NLEVELS)
-    squares = Vector{Float64}(undef, NLEVELS)
-    counts = Vector{Int}(undef, NLEVELS)
-    pending = Vector{Float64}(undef, NLEVELS)
-    read_array!(io, deviations)
-    read_array!(io, squares)
-    for l in 1:NLEVELS
-        c = Int(read_scalar(io, Int64))
-        c >= 0 || throw(ArgumentError("negative block count $c in BinningAccumulator"))
-        counts[l] = c
-    end
-    read_array!(io, pending)
-    total = read_scalar(io, Float64)
-    shift = read_scalar(io, Float64)
-    first_blocks = Vector{Float64}(undef, NLEVELS)
-    read_array!(io, first_blocks)
-    nchains = Int(read_scalar(io, Int64))
-    nchains >= 0 || throw(ArgumentError("negative chain count $nchains in BinningAccumulator"))
-    chains = Vector{Float64}(undef, CHAIN_STRIDE * nchains)
-    read_array!(io, chains)
-    streams = Vector{Int}(undef, STREAM_WORDS * (nchains + 1))
-    for w in eachindex(streams)
-        streams[w] = Int(read_scalar(io, Int64))
-    end
-    copyto!(acc.deviations, deviations)
-    copyto!(acc.squares, squares)
-    copyto!(acc.counts, counts)
-    copyto!(acc.pending, pending)
-    acc.sums[TOTAL] = total
-    acc.sums[SHIFT] = shift
-    copyto!(acc.first_blocks, first_blocks)
-    resize!(acc.chains, CHAIN_STRIDE * nchains)
-    copyto!(acc.chains, chains)
-    length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
-    copyto!(acc.streams, streams)
+function read_samples!(io::IO, acc::BinningAccumulator)
+    read_array!(io, acc.deviations)
+    read_array!(io, acc.squares)
+    all(>=(0), read_array!(io, acc.counts)) || throw(ArgumentError("negative block count in BinningAccumulator"))
+    read_array!(io, acc.pending)
+    read_array!(io, acc.sums)
+    read_array!(io, acc.first_blocks)
+    read_chains!(io, acc, CHAIN_STRIDE)
     return acc
 end
 
-# Everything of `src` into `dest`, chains and streams included.
-function copy_binning!(dest::BinningAccumulator, src::BinningAccumulator)
-    copyto!(dest.deviations, src.deviations)
-    copyto!(dest.squares, src.squares)
-    copyto!(dest.counts, src.counts)
-    copyto!(dest.pending, src.pending)
-    copyto!(dest.sums, src.sums)
-    copyto!(dest.first_blocks, src.first_blocks)
-    resize!(dest.chains, length(src.chains))
-    copyto!(dest.chains, src.chains)
-    length(dest.streams) < length(src.streams) && resize!(dest.streams, length(src.streams))
-    copyto!(dest.streams, src.streams)
-    return dest
-end
-
-function write_ratio(io::IO, acc::RatioAccumulator)
-    write_scalar(io, ACC_RATIO)
-    write_binning(io, acc.numerator)
-    write_binning(io, acc.denominator)
-    write_binning(io, acc.sum)
-    return nothing
-end
-
-function read_ratio!(io::IO, acc::RatioAccumulator)
-    tag = read_scalar(io, UInt8)
-    tag == ACC_RATIO || throw(ArgumentError("expected RatioAccumulator (tag $ACC_RATIO), got tag $tag"))
-    read_binning!(io, acc.numerator)
-    read_binning!(io, acc.denominator)
-    read_binning!(io, acc.sum)
-    return acc
-end
-
-function write_histogram(io::IO, acc::HistogramAccumulator)
-    write_scalar(io, ACC_HISTOGRAM)
-    write_scalar(io, Int64(size(acc.numerators, 1)))
-    write_scalar(io, Int64(size(acc.denominators, 1)))
-    write_scalar(io, Int64(size(acc.numerators, 2)))
-    for e in 1:HIST_STATE_ENTRIES
-        write_scalar(io, Int64(acc.state[e]))
-    end
+function write_samples(io::IO, acc::HistogramAccumulator)
+    write_array(io, acc.state)
     write_array(io, acc.numerators)
     write_array(io, acc.denominators)
-    write_scalar(io, Int64(nchains(acc) - 1))
-    write_array(io, acc.chains)
-    for w in 1:(STREAM_WORDS * nchains(acc))
-        write_scalar(io, Int64(acc.streams[w]))
-    end
-    foreach(p -> write_binning(io, p), acc.projections)
+    write_chains(io, acc)
+    foreach(p -> write_samples(io, p), acc.projections)
     return nothing
 end
 
-# Everything is read and checked before `acc` changes, so that a stream that ends early or holds another shape leaves it as
-# it was.
-function read_histogram!(io::IO, acc::HistogramAccumulator)
-    tag = read_scalar(io, UInt8)
-    tag == ACC_HISTOGRAM || throw(ArgumentError("expected HistogramAccumulator (tag $ACC_HISTOGRAM), got tag $tag"))
-    np = Int(read_scalar(io, Int64))
-    nden = Int(read_scalar(io, Int64))
-    nb = Int(read_scalar(io, Int64))
-    np == size(acc.numerators, 1) || throw(ArgumentError("state HistogramAccumulator has $np points, expected $(size(acc.numerators, 1))"))
-    nden == size(acc.denominators, 1) || throw(ArgumentError("state HistogramAccumulator has $nden denominators, expected $(size(acc.denominators, 1))"))
-    nb == size(acc.numerators, 2) || throw(ArgumentError("state HistogramAccumulator has $nb blocks, expected $(size(acc.numerators, 2))"))
-    state = [Int(read_scalar(io, Int64)) for _ in 1:HIST_STATE_ENTRIES]
+function read_samples!(io::IO, acc::HistogramAccumulator)
+    state = read_array!(io, similar(acc.state))
     block_length, complete, filling, samples = state[HIST_BLOCK_LENGTH], state[HIST_COMPLETE], state[HIST_FILLING], state[HIST_SAMPLES]
-    block_length >= 1 || throw(ArgumentError("invalid HistogramAccumulator block_length $block_length"))
-    0 <= complete < NBLOCKS || throw(ArgumentError("invalid HistogramAccumulator complete count $complete"))
-    0 <= filling < block_length || throw(ArgumentError("invalid HistogramAccumulator filling count $filling"))
-    samples >= 0 || throw(ArgumentError("invalid HistogramAccumulator sample count $samples"))
-    state[HIST_STRIDE] == acc.state[HIST_STRIDE] && state[HIST_N1] == acc.state[HIST_N1] && state[HIST_N2] == acc.state[HIST_N2] ||
-        throw(ArgumentError("state HistogramAccumulator has another shape"))
-    1 <= state[HIST_NEXT_READ] - samples <= state[HIST_STRIDE] ||
-        throw(ArgumentError("invalid HistogramAccumulator next read $(state[HIST_NEXT_READ])"))
-    state[HIST_BEFORE] == (state[HIST_NEXT_READ] == samples + 1 ? NBLOCKS : complete) ||
-        throw(ArgumentError("invalid HistogramAccumulator column $(state[HIST_BEFORE] + 1)"))
-    num_buf = Matrix{Float64}(undef, np, nb)
-    den_buf = Matrix{Float64}(undef, nden, nb)
-    read_array!(io, num_buf)
-    read_array!(io, den_buf)
-    nchains = Int(read_scalar(io, Int64))
-    nchains >= 0 || throw(ArgumentError("negative chain count $nchains in HistogramAccumulator"))
-    chains = Vector{Float64}(undef, chain_stride(acc) * nchains)
-    read_array!(io, chains)
-    streams = Vector{Int}(undef, STREAM_WORDS * (nchains + 1))
-    for w in eachindex(streams)
-        streams[w] = Int(read_scalar(io, Int64))
-    end
-    projections = ntuple(_ -> BinningAccumulator(), Val(NPROJECTIONS))
-    foreach(p -> read_binning!(io, p), projections)
-    copyto!(acc.numerators, num_buf)
-    copyto!(acc.denominators, den_buf)
+    block_length >= 1 && 0 <= complete < NBLOCKS && 0 <= filling < block_length && samples >= 0 &&
+        all(e -> state[e] == acc.state[e], (HIST_STRIDE, HIST_N1, HIST_N2)) &&
+        1 <= state[HIST_NEXT_READ] - samples <= state[HIST_STRIDE] &&
+        state[HIST_BEFORE] == (state[HIST_NEXT_READ] == samples + 1 ? NBLOCKS : complete) ||
+        throw(ArgumentError("invalid HistogramAccumulator block counts or shape"))
     copyto!(acc.state, state)
-    resize!(acc.chains, length(chains))
-    copyto!(acc.chains, chains)
-    length(acc.streams) < length(streams) && resize!(acc.streams, length(streams))
-    copyto!(acc.streams, streams)
-    foreach(copy_binning!, acc.projections, projections)
+    read_array!(io, acc.numerators)
+    read_array!(io, acc.denominators)
+    read_chains!(io, acc, chain_stride(acc))
+    foreach(p -> read_samples!(io, p), acc.projections)
     return acc
 end
 
-# Fieldwise traversal over observables: only the three accumulator types hold sample state;
-# scratch arrays, OpenClose references and immutable setup parameters are skipped.
-write_obs_field(io::IO, acc::BinningAccumulator) = (write_binning(io, acc); nothing)
-write_obs_field(io::IO, acc::RatioAccumulator) = (write_ratio(io, acc); nothing)
-write_obs_field(io::IO, acc::HistogramAccumulator) = (write_histogram(io, acc); nothing)
-write_obs_field(io::IO, d::ParameterDerivative) = (write_histogram(io, d.moments); nothing)
-write_obs_field(io::IO, o::CanonicalProjection) = (write_histogram(io, o.profile); nothing)
-write_obs_field(io::IO, o::OperatorITCF) = (write_histogram(io, o.profile); nothing)
-write_obs_field(io::IO, c::ControlVariateCalibration) = (write_histogram(io, c.samples); nothing)
-function write_obs_field(io::IO, e::ControlVariateEnergy)
-    write_scalar(io, Int64(length(e.weights)))
-    write_array(io, e.weights)
-    write_binning(io, e.acc)
-    write_obs_tuple(io, e.components)
+# An observable is the hash of its type and settings, and then its samples.
+write_observable(io::IO, o) = (check_named(o); write_scalar(io, settings_hash(o)); write_samples(io, o))
+function check_settings(io::IO, o)
+    check_named(o)
+    read_scalar(io, UInt64) == settings_hash(o) ||
+        throw(ArgumentError("the state holds another observable than this $(nameof(typeof(o))), or one of other settings (such as bins, cutoff, order or temperature); a buffer of an observable of your own is named in `derived_fields`"))
     return nothing
 end
-write_obs_field(::IO, ::AbstractArray) = nothing
-write_obs_field(::IO, ::OpenClose) = nothing
-@generated function write_obs_field(io::IO, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(write_obs_field(io, getfield(x, $i))) for i in walked_fields(T))...)
-        return nothing
-    end
-end
+read_observable!(io::IO, o) = (check_settings(io, o); read_samples!(io, o))
 
-read_obs_field!(io::IO, acc::BinningAccumulator) = (read_binning!(io, acc); nothing)
-read_obs_field!(io::IO, acc::RatioAccumulator) = (read_ratio!(io, acc); nothing)
-read_obs_field!(io::IO, acc::HistogramAccumulator) = (read_histogram!(io, acc); nothing)
-read_obs_field!(io::IO, d::ParameterDerivative) = (read_histogram!(io, d.moments); nothing)
-read_obs_field!(io::IO, o::CanonicalProjection) = (read_histogram!(io, o.profile); nothing)
-read_obs_field!(io::IO, o::OperatorITCF) = (read_histogram!(io, o.profile); nothing)
-read_obs_field!(io::IO, c::ControlVariateCalibration) = (read_histogram!(io, c.samples); nothing)
-function read_control_variate_state_weights(io::IO, e::ControlVariateEnergy)
-    K = Int(read_scalar(io, Int64))
-    K == length(e.weights) ||
-        throw(ArgumentError("state ControlVariateEnergy has $K components, expected $(length(e.weights))"))
-    w = Vector{Float64}(undef, K)
-    read_array!(io, w)
-    return w
-end
-function read_obs_field!(io::IO, e::ControlVariateEnergy)
-    w = read_control_variate_state_weights(io, e)
-    check_control_variate_weights(w)
-    tmp_acc = BinningAccumulator()
-    read_binning!(io, tmp_acc)
-    tmp_components = map(_ -> BinningAccumulator(), e.components)
-    read_obs_tuple!(io, tmp_components)
-    copyto!(e.weights, w)
-    copy_binning!(e.acc, tmp_acc)
-    foreach(copy_binning!, e.components, tmp_components)
-    return nothing
-end
-read_obs_field!(::IO, ::AbstractArray) = nothing
-read_obs_field!(::IO, ::OpenClose) = nothing
-@generated function read_obs_field!(io::IO, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(read_obs_field!(io, getfield(x, $i))) for i in walked_fields(T))...)
-        return nothing
-    end
-end
-
-function pool_obs_field!(io::IO, acc::BinningAccumulator)
-    tmp = BinningAccumulator()
-    read_binning!(io, tmp)
-    pool!(acc, tmp)
-    return nothing
-end
-function pool_obs_field!(io::IO, acc::RatioAccumulator)
-    tmp = RatioAccumulator()
-    read_ratio!(io, tmp)
-    pool!(acc, tmp)
-    return nothing
-end
-function pool_obs_field!(io::IO, acc::HistogramAccumulator)
-    tmp = empty_like(acc)
-    read_histogram!(io, tmp)
-    pool!(acc, tmp)
-    return nothing
-end
-function check_control_variate_state_weights(io::IO, e::ControlVariateEnergy)
-    w = read_control_variate_state_weights(io, e)
-    w == e.weights ||
-        throw(ArgumentError("cannot pool ControlVariateEnergy observables with different weights"))
-    return nothing
-end
-
-pool_obs_field!(io::IO, d::ParameterDerivative) = pool_obs_field!(io, d.moments)
-pool_obs_field!(io::IO, o::CanonicalProjection) = pool_obs_field!(io, o.profile)
-pool_obs_field!(io::IO, o::OperatorITCF) = pool_obs_field!(io, o.profile)
-function pool_obs_field!(io::IO, e::ControlVariateEnergy)
-    check_control_variate_state_weights(io, e)
-    pool_obs_field!(io, e.acc)
-    pool_obs_tuple!(io, e.components)
-    return nothing
-end
-pool_obs_field!(::IO, ::AbstractArray) = nothing
-pool_obs_field!(::IO, ::OpenClose) = nothing
-@generated function pool_obs_field!(io::IO, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(pool_obs_field!(io, getfield(x, $i))) for i in walked_fields(T))...)
-        return nothing
-    end
-end
-
-write_obs_tuple(::IO, ::Tuple{}) = nothing
-function write_obs_tuple(io::IO, obs::Tuple)
-    write_obs_field(io, first(obs))
-    return write_obs_tuple(io, Base.tail(obs))
-end
-
-read_obs_tuple!(::IO, ::Tuple{}) = nothing
-function read_obs_tuple!(io::IO, obs::Tuple)
-    read_obs_field!(io, first(obs))
-    return read_obs_tuple!(io, Base.tail(obs))
-end
-
-# The refusals of pooling the observables of a stream into `obs`, read from the stream without changing `obs`.
-function check_obs_field(io::IO, acc::BinningAccumulator)
-    tmp = BinningAccumulator()
-    read_binning!(io, tmp)
-    return check_pool(acc, tmp)
-end
-function check_obs_field(io::IO, acc::RatioAccumulator)
-    tmp = RatioAccumulator()
-    read_ratio!(io, tmp)
-    return check_pool(acc, tmp)
-end
-function check_obs_field(io::IO, acc::HistogramAccumulator)
-    tmp = empty_like(acc)
-    read_histogram!(io, tmp)
-    return check_pool(acc, tmp)
-end
-check_obs_field(io::IO, d::ParameterDerivative) = check_obs_field(io, d.moments)
-check_obs_field(io::IO, o::CanonicalProjection) = check_obs_field(io, o.profile)
-check_obs_field(io::IO, o::OperatorITCF) = check_obs_field(io, o.profile)
-function check_obs_field(io::IO, e::ControlVariateEnergy)
-    check_control_variate_state_weights(io, e)
-    check_obs_field(io, e.acc)
-    check_obs_tuple(io, e.components)
-    return nothing
-end
-check_obs_field(::IO, ::AbstractArray) = nothing
-check_obs_field(::IO, ::OpenClose) = nothing
-@generated function check_obs_field(io::IO, x::T) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $((:(check_obs_field(io, getfield(x, $i))) for i in walked_fields(T))...)
-        return nothing
-    end
-end
-
-check_obs_tuple(::IO, ::Tuple{}) = nothing
-function check_obs_tuple(io::IO, obs::Tuple)
-    check_obs_field(io, first(obs))
-    return check_obs_tuple(io, Base.tail(obs))
-end
-
-pool_obs_tuple!(::IO, ::Tuple{}) = nothing
-function pool_obs_tuple!(io::IO, obs::Tuple)
-    pool_obs_field!(io, first(obs))
-    return pool_obs_tuple!(io, Base.tail(obs))
-end
+# `f(store, stored)` of every store of `o`, with the samples that the stream holds for it.
+each_stored(f::F, io::IO, o) where {F} =
+    (check_settings(io, o); each_part(a -> f(a, read_samples!(io, empty_like(a))), SampleStore, o))
 
 function write_observables_payload(io::IO, obs::Tuple)
     write_scalar(io, Int64(length(obs)))
-    write_obs_tuple(io, obs)
+    each_entry(o -> write_observable(io, o), obs)
     return nothing
 end
 
 function read_observables_payload!(io::IO, obs::Tuple)
     nobs = Int(read_scalar(io, Int64))
     nobs == length(obs) || throw(ArgumentError("state holds $nobs observables, expected $(length(obs))"))
-    read_obs_tuple!(io, obs)
+    each_entry(o -> read_observable!(io, o), obs)
     return obs
 end
 
@@ -1033,10 +414,10 @@ function pool_observables_payload!(io::IO, obs::Tuple)
     start = position(io)
     nobs = Int(read_scalar(io, Int64))
     nobs == length(obs) || throw(ArgumentError("state holds $nobs observables, expected $(length(obs))"))
-    check_obs_tuple(io, obs)
+    each_entry(o -> each_stored(check_pool, io, o), obs)
     seek(io, start)
     read_scalar(io, Int64)
-    pool_obs_tuple!(io, obs)
+    each_entry(o -> each_stored(add_pool!, io, o), obs)
     return obs
 end
 
@@ -1222,7 +603,8 @@ write_state(io::IO, o::AbstractLadder, observables::AbstractVector) =
 
 Restore a versioned binary checkpoint from `io` into `s`, `moves` and/or `observables` (a
 `Tuple` or `NamedTuple`). Validates the format header, system dimensions, ensemble,
-parameters, move types and accumulator shapes, throwing an `ArgumentError` on any mismatch or
+parameters, and the type and settings of every move and observable (its bins, cutoff, order, selection weight and
+so on, by [`PathIntegralMonteCarlo.parameter_hash`](@ref)), throwing an `ArgumentError` on any mismatch or
 truncation, and recomputes all derived caches of `s` so [`PathIntegralMonteCarlo.check_invariants`](@ref)
 passes. A system section is read only into a system of the seed ([`rng_seed`](@ref)) that wrote it, since its
 generator goes on with the stream of that seed, which names the chains its measurements continue; another seed
@@ -1290,8 +672,8 @@ read_state!(io::IO, observables::NamedTuple) = read_observables!(io, observables
 
 Read only the observables section from a state stream `io` into `observables` (a `Tuple` or
 `NamedTuple`), skipping any system or moves sections in the stream. Throws an `ArgumentError`
-if the stream is invalid, lacks an observables section, or does not match the shapes of
-`observables`. Returns `nothing`.
+if the stream is invalid, lacks an observables section, or was written by observables of other types or
+settings. Returns `nothing`.
 """
 read_observables!(io::IO, observables::Tuple) =
     read_or_restore!(read_observables_unchecked!, io, (observables,))

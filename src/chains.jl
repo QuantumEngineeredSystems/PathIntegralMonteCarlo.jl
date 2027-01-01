@@ -233,63 +233,13 @@ function Chains(r::Replicas, observables::Tuple, executor::KernelEx)
     )
 end
 
-# The tuned size and the statistics of the move `src` in `dst`.
+# The tuned values and the statistics of the move `src` in `dst`.
+copy_move!(dst::AbstractMove, src::AbstractMove) = (each_part(copyto!, AbstractArray, dst, src); dst)
 copy_moves!(::Tuple{}, ::Tuple{}) = nothing
 function copy_moves!(dst::Tuple, src::Tuple)
     copy_move!(first(dst), first(src))
     return copy_moves!(Base.tail(dst), Base.tail(src))
 end
-
-function copy_move!(dst::Displace, src::Displace)
-    dst.step[] = src.step[]
-    copyto!(dst.stats.counts, src.stats.counts)
-    return dst
-end
-function copy_move!(dst::MultiTryDisplace, src::MultiTryDisplace)
-    dst.step[] = src.step[]
-    copyto!(dst.stats.counts, src.stats.counts)
-    return dst
-end
-copy_move!(dst::EventChainDisplace, src::EventChainDisplace) = (copyto!(dst.stats.counts, src.stats.counts); dst)
-function copy_move!(dst::Reshape, src::Reshape)
-    dst.slices[] = src.slices[]
-    copyto!(dst.stats.counts, src.stats.counts)
-    return dst
-end
-function copy_move!(dst::EndReshape, src::EndReshape)
-    dst.slices[] = src.slices[]
-    copyto!(dst.stats.counts, src.stats.counts)
-    return dst
-end
-copy_move!(dst::Permute, src::Permute) = (copyto!(dst.stats.counts, src.stats.counts); dst)
-copy_move!(dst::Wind, src::Wind) = (copyto!(dst.stats.counts, src.stats.counts); dst)
-function copy_move!(dst::DelayedAcceptance, src::DelayedAcceptance)
-    copy_move!(dst.move, src.move)
-    copyto!(dst.stats.counts, src.stats.counts)
-    copyto!(dst.stage1_stats.counts, src.stage1_stats.counts)
-    copyto!(dst.stage2_stats.counts, src.stage2_stats.counts)
-    return dst
-end
-
-copy_tail!(::AnalyticTail, ::AnalyticTail) = nothing
-function copy_tail!(dst::AdaptiveTail, src::AdaptiveTail)
-    copyto!(dst.counts, src.counts)
-    copyto!(dst.cdf, src.cdf)
-    copyto!(dst.logp, src.logp)
-    return nothing
-end
-function copy_move!(dst::OpenClose, src::OpenClose)
-    copyto!(dst.weights, src.weights)
-    copyto!(dst.ledger.tallies, src.ledger.tallies)
-    copyto!(dst.ledger.cycle, src.ledger.cycle)
-    copyto!(dst.ledger.state, src.ledger.state)
-    dst.tuned[] = src.tuned[]
-    copyto!(dst.stats.counts, src.stats.counts)
-    copy_tail!(dst.tail, src.tail)
-    return dst
-end
-copy_move!(dst::AdvanceRecede, src::AdvanceRecede) = (copyto!(dst.stats.counts, src.stats.counts); dst)
-copy_move!(dst::Swap, src::Swap) = (copyto!(dst.stats.counts, src.stats.counts); dst)
 
 is_batchable_move(m) =
     m isa Displace || m isa MultiTryDisplace || m isa EventChainDisplace || m isa Reshape || m isa EndReshape ||
@@ -1164,16 +1114,14 @@ end
 
 # Internal Z-sector counter observable used by grand-canonical and worm-move population annealing
 # to measure the equilibrium Z-sector fraction p_Z = Ξ_M / Z_ext across equilibration sweeps on every executor.
-struct SectorCounter{C <: AbstractArray{Int}}
+struct SectorCounter{C <: AbstractArray{Int}} <: SampleStore
     counts::C  # 2 entries: (z_count, total_count)
 end
 SectorCounter() = SectorCounter(zeros(Int, 2))
 can_observe(::SectorCounter) = true
 observes(::SectorCounter, ::Sector.T) = true
 kernel_observable(::SectorCounter) = true
-fresh(::SectorCounter, ::Tuple) = SectorCounter()
-load_chains!(::SectorCounter, ::SectorCounter, streams) = nothing
-select_stream!(::SectorCounter, ::Int128) = nothing
+empty_like(::SectorCounter) = SectorCounter()
 function store_chains!(dst::SectorCounter, src::SectorCounter)
     # bounds: counts has length 2 fixed by SectorCounter()
     @inbounds begin

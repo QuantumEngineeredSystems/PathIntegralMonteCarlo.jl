@@ -81,7 +81,7 @@ ADR 0141 replaces, for 4 or more pooled chains, the `replica_excess` score and i
   at slot k from the chain of its stream in `observables_per_temp[k]`. The batches draw a new Philox key per call, so a call is a new run from the same configurations
   and exact equality of k calls with one does not hold there; the state, the counts and the spread of the chains do (tests per site).
   `replica_error` reads the same chains, `√(T/((R - 1) N))`. A checkpoint carries the chains and their streams (`STATE_VERSION` 4)
-  and so does the MPI gather: the MPI extension writes each observable with the same `write_obs_field` and `read_obs_field!`
+  and so does the MPI gather: the MPI extension writes each observable with the same `write_samples` and `read_samples!`
   as the state files, one serialisation definition. Mechanism not adopted: persistent per-chain accumulators owned by the
   batch with a pooled view rebuilt in `measure!`: it is a second owner of the state the user's observables must hold for `estimate`, and
   `estimate(o)` would not be correct between calls. Memory is R hierarchies, 162 numbers each.

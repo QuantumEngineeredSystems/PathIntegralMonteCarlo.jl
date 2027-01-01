@@ -420,7 +420,6 @@ function observe!(d::FreeEnergyDerivative, s::System)
 end
 
 estimate(d::FreeEnergyDerivative) = estimate(d.acc)
-sample_count(d::FreeEnergyDerivative) = length(d.acc)
 replica_error(d::FreeEnergyDerivative) = replica_error(d.acc)
 
 struct FreeEnergyDerivativeSample <: StatelessSampleToken
@@ -1083,6 +1082,7 @@ struct ParameterDerivative{O, H <: HistogramAccumulator}
     observable::O
     moments::H
 end
+setup_fields(::Type{<:ParameterDerivative}) = (:observable,)
 
 ParameterDerivative(s::System, observable; kwargs...) = ParameterDerivative(SystemFacts(s), observable; kwargs...)
 @noinline function ParameterDerivative(f::SystemFacts, observable; parameter::Parameter.T = Parameter.Interaction)

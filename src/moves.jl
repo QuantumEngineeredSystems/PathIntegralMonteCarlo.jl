@@ -18,6 +18,7 @@ tuned size, so it belongs to one chain; give every system its own moves ([`canon
 [`worm_moves`](@ref)).
 """
 abstract type AbstractMove end
+derived_fields(::Type{<:AbstractMove}) = (:weight, :stats)
 
 """
     move_size(m::AbstractMove)
@@ -920,10 +921,11 @@ struct Displace{F, S <: MoveStats} <: AbstractMove
     weight::Float64
     stats::S
 end
+derived_fields(::Type{<:Displace}) = (:step, :weight, :stats)
 
 function Displace(step::Real; weight::Real = 1.0)
     0 < step < Inf || throw(ArgumentError("step must be positive and finite, got $step"))
-    return Displace(Ref(Float64(step)), selection_weight(weight), MoveStats())
+    return Displace(fill(Float64(step)), selection_weight(weight), MoveStats())
 end
 
 move_size(m::Displace) = m.step[]
@@ -1435,11 +1437,12 @@ struct MultiTryDisplace{F, S <: MoveStats} <: AbstractMove
     weight::Float64
     stats::S
 end
+derived_fields(::Type{<:MultiTryDisplace}) = (:step, :weight, :stats)
 
 function MultiTryDisplace(step::Real; trials::Integer = 8, weight::Real = 1.0)
     0 < step < Inf || throw(ArgumentError("step must be positive and finite, got $step"))
     trials >= 1 || throw(ArgumentError("trials must be at least 1, got $trials"))
-    return MultiTryDisplace(Ref(Float64(step)), Int(trials), selection_weight(weight), MoveStats())
+    return MultiTryDisplace(fill(Float64(step)), Int(trials), selection_weight(weight), MoveStats())
 end
 
 move_size(m::MultiTryDisplace) = m.step[]
@@ -1726,6 +1729,7 @@ struct Reshape{C, S <: MoveStats} <: AbstractMove
     scale::Float64      # multiplicative tuning factor (>= 1.0); 1.0 gives additive ±1
     stats::S
 end
+derived_fields(::Type{<:Reshape}) = (:slices, :weight, :target_low, :target_high, :scale, :stats)
 
 function window_tuning_params(target::Tuple{Real, Real}, scale::Real)
     lo, hi = Float64(target[1]), Float64(target[2])
@@ -1757,7 +1761,7 @@ function Reshape(
     )
     slices >= 2 || throw(ArgumentError("a reshape window needs at least two links, got $slices"))
     lo, hi, sc = window_tuning_params(target, scale)
-    return Reshape(Ref(Int(slices)), selection_weight(weight), lo, hi, sc, MoveStats())
+    return Reshape(fill(Int(slices)), selection_weight(weight), lo, hi, sc, MoveStats())
 end
 
 move_size(m::Reshape) = m.slices[]
@@ -1980,6 +1984,7 @@ struct EndReshape{C, S <: MoveStats} <: AbstractMove
     scale::Float64
     stats::S
 end
+derived_fields(::Type{<:EndReshape}) = (:slices, :weight, :target_low, :target_high, :scale, :stats)
 
 function EndReshape(
         slices::Integer;
@@ -1989,7 +1994,7 @@ function EndReshape(
     )
     slices >= 1 || throw(ArgumentError("an end-reshape window needs at least one link, got $slices"))
     lo, hi, sc = window_tuning_params(target, scale)
-    return EndReshape(Ref(Int(slices)), selection_weight(weight), lo, hi, sc, MoveStats())
+    return EndReshape(fill(Int(slices)), selection_weight(weight), lo, hi, sc, MoveStats())
 end
 
 move_size(m::EndReshape) = m.slices[]
@@ -2653,6 +2658,7 @@ struct AdaptiveTail{A <: AbstractArray{Float64}} <: AbstractTailDensity
     cdf::A       # length K: cumulative cell probabilities F[k] = Σ_{j=1}^k p[j], F[K] = 1.0
     logp::A      # length K: log cell probabilities ln(p[k])
 end
+derived_fields(::Type{<:AdaptiveTail}) = (:counts, :cdf, :logp)
 
 function AdaptiveTail(dim::Integer; nbins::Integer = default_tail_bins(Int(dim)), floor::Real = 0.05, smoothing::Real = 0.25)
     1 <= dim <= 3 || throw(ArgumentError("AdaptiveTail dimension must be in 1:3, got $dim"))
@@ -2742,6 +2748,7 @@ struct OpenClose{F <: AbstractArray{Float64}, L <: SectorLedger, B, S <: MoveSta
     stats::S
     tail::T
 end
+derived_fields(::Type{<:OpenClose}) = (:weights, :ledger, :tuned, :weight, :stats)
 
 const OC_WEIGHT, OC_ESTIMATE = 1, 2
 
@@ -2749,7 +2756,7 @@ function OpenClose(slices::Integer; sector_weight::Real = 1.0, weight::Real = 1.
     slices >= 1 || throw(ArgumentError("a worm gap needs at least one link, got $slices"))
     0 < sector_weight < Inf || throw(ArgumentError("sector_weight must be positive and finite, got $sector_weight"))
     w = Float64(sector_weight)
-    return OpenClose(Int(slices), [w, w], SectorLedger(), Ref(true), selection_weight(weight), MoveStats(), duplicate(tail))
+    return OpenClose(Int(slices), [w, w], SectorLedger(), fill(true), selection_weight(weight), MoveStats(), duplicate(tail))
 end
 
 check_tail(::AnalyticTail, ::Int, ::Box) = nothing

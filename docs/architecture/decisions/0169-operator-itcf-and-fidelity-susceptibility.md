@@ -93,9 +93,8 @@ allocations in `observe!`, `pool!` and replica/executor compatibility, trimmabil
      below `a/√(2λτ) <= 0.02` (documenting the moving-core $|\delta|$ boundary cusp).
 
 5. **Executor, pooling, and state I/O integration.**
-   Both `OperatorITCF` and `FidelitySusceptibility` implement explicit `fresh`, `check_pool`,
-   `add_pool!`, `load_chains!`, `store_chains!`, `select_stream!`, and state-IO hooks
-   skipping user operator structs and scratch arrays. They run on all batch executors
+   Both `OperatorITCF` and `FidelitySusceptibility` declare their buffers and operators (ADR 0186), from which
+   pooling, chain handling and state IO follow. They run on all batch executors
    (`KernelEx`, `CheckerboardEx`, `TemperingBatch`) through the standard host-copy path
    (`kernel_observable == false`), matching `Pressure` and `SpecificHeat`.
 

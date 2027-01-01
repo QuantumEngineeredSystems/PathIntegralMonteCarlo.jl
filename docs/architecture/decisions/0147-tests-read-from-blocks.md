@@ -34,8 +34,8 @@ mean; per chain and point that is 40 levels or 64 blocks, R times the memory of 
   stream alone, and refuses the others with an `ArgumentError` (`select_stream!`, below); the batch sites, `KernelEx`,
   `CheckerboardEx`, the GPU ladders, go through the same two functions with the stream of each batch chain. The
   constructor takes `stream`, as `BinningAccumulator` does. State files and the MPI gather carry the chains through
-  `write_histogram`/`read_histogram!` (`STATE_VERSION` 8: thirteen projections, on the ladder sections and observer counter of version 7, ADRs 0150 and 0152), which reads the whole record before it changes the
-  accumulator, so that a file cut short leaves it as it was.
+  `write_samples`/`read_samples!`, the thirteen projections after the histogram; `read_or_restore!`
+  undoes a read that fails, so that a file cut short leaves the accumulator as it was.
 - **With R ≥ 4 chains** the error of a component is at least √(T/((R - 1) n)), T = Σ n_c m_c² the spread of its chain means:
   m_c = (a_ci - Rᵢ b_cj)/n_c · n/b_j for a point, and (θ - θ₍c₎)(n - n_c)/n_c for f, θ₍c₎ = f of all chains but c, the
   first-order mean of the linearised series of chain c (derivations §16). The scatter is scored against the error of the

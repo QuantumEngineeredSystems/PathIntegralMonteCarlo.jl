@@ -61,8 +61,7 @@ removal, and ensemble/parameter validation requires dedicated grand-canonical ob
    `CentroidVirialEnergy`, `ParticleNumber`, `PairDistance`, `PermutationCycles`,
    `WindingNumber`, `WindingSuperfluidFraction`, `RotationalSuperfluidFraction`, and
    `FreeEnergyDerivative`). Unify the wrapped-observable scratch isolation helpers
-   (`fresh_wrapped_observable`, `batched_wrapped_observable`, `chain_wrapped_observable`,
-   `same_observable_kind`) across `ParameterDerivative` and `CanonicalProjection` so
+   (`fresh_wrapped_observable`, `batched_wrapped_observable`, `chain_wrapped_observable`) across `ParameterDerivative` and `CanonicalProjection` so
    `CentroidVirialEnergy` receives an independent scratch copy and never aliases when measured
    alongside its wrapper.
 

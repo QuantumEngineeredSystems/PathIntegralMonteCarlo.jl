@@ -41,9 +41,7 @@ end
 # A copy of the observable `o` without samples, to be measured with `moves`: the accumulators
 # are empty, the buffers are copies, the `OpenClose` of a G-sector estimator is the one among
 # `moves`, and immutable setup data is shared.
-fresh(::BinningAccumulator, ::Tuple) = BinningAccumulator()
-fresh(::RatioAccumulator, ::Tuple) = RatioAccumulator()
-fresh(h::HistogramAccumulator, ::Tuple) = empty_like(h)
+fresh(x::SampleStore, ::Tuple) = empty_like(x)
 fresh(::OpenClose, moves::Tuple) = worm_move(moves)
 fresh(x::OscillatorBasis, ::Tuple) = x
 fresh(x::Shell, ::Tuple) = x
@@ -69,142 +67,22 @@ end
 # ---------------------------------------------------------------------------------------------
 # Pooling observables
 
-# The fields that a field-by-field walk of an observable visits. Plain data of one type holds no samples, and
-# recursion into a tuple of it is not always resolved at compile time.
-walked_fields(T1::Type, T2::Type = T1) =
-    [i for i in 1:fieldcount(T1) if !(isbitstype(fieldtype(T1, i)) && fieldtype(T1, i) === fieldtype(T2, i))]
-
-# `pool!` checks every field of the observables first (`check_pool`, which only reads) and pools them afterwards
-# (`add_pool!`), so that a refusal leaves `dest` as it was.
-check_pool(::AbstractArray, ::AbstractArray) = nothing
-check_pool(::OpenClose, ::OpenClose) = nothing
-function check_pool(dest::ParameterDerivative, src::ParameterDerivative)
-    same_derivative(dest, src)
-    check_pool(dest.moments, src.moments)
-    return nothing
+# `pool!` checks every observable first (`check_pool`, which only reads) and pools them afterwards (`add_pool!`), so
+# that a refusal leaves `dest` as it was.
+check_pool(::Tuple{}, ::Tuple{}) = nothing
+function check_pool(dest::Tuple{Any, Vararg}, src::Tuple{Any, Vararg})
+    check_pool(first(dest), first(src))
+    return check_pool(Base.tail(dest), Base.tail(src))
 end
-function check_pool(dest::CanonicalFreeEnergy, src::CanonicalFreeEnergy)
-    dest.β == src.β && dest.μ == src.μ ||
-        throw(ArgumentError("cannot pool CanonicalFreeEnergy from different temperatures or chemical potentials"))
-    check_pool(dest.profile, src.profile)
-    return nothing
+check_pool(dest::NamedTuple, src::NamedTuple) = check_pool(values(dest), values(src))
+function check_pool(dest, src)
+    settings_hash(dest) == settings_hash(src) || throw(
+        ArgumentError("cannot pool $(nameof(typeof(dest))) with $(nameof(typeof(src))): another observable, or one of other settings (such as bins, cutoff, order or temperature); a buffer of an observable of your own is named in `derived_fields`"),
+    )
+    return each_part(check_pool, SampleStore, dest, src)
 end
-function check_pool(dest::CanonicalProjection, src::CanonicalProjection)
-    same_projection(dest, src)
-    check_pool(dest.profile, src.profile)
-    return nothing
-end
-function check_pool(dest::OperatorITCF, src::OperatorITCF)
-    same_operator_itcf(dest, src)
-    check_pool(dest.profile, src.profile)
-    return nothing
-end
-function check_pool(dest::FidelitySusceptibility, src::FidelitySusceptibility)
-    same_fidelity(dest, src)
-    check_pool(dest.moments, src.moments)
-    return nothing
-end
-check_pool(dest::WindingNumber, src::WindingNumber) = check_winding_pool("WindingNumber", dest, src)
-check_pool(dest::WindingSuperfluidFraction, src::WindingSuperfluidFraction) =
-    check_winding_pool("WindingSuperfluidFraction", dest, src)
-function check_pool(dest::BondOrientationalOrder, src::BondOrientationalOrder)
-    dest.order == src.order && dest.rmax == src.rmax && dest.rmax_corr == src.rmax_corr && dest.cell == src.cell ||
-        throw(ArgumentError("cannot pool BondOrientationalOrder observables with a different order, rmax, rmax_corr or cell"))
-    check_pool(dest.acc, src.acc)
-    check_pool(dest.acc_squared, src.acc_squared)
-    check_pool(dest.acc_local, src.acc_local)
-    check_pool(dest.profile, src.profile)
-    return nothing
-end
-function check_pool(dest::SteinhardtOrder, src::SteinhardtOrder)
-    dest.l == src.l && dest.rmax == src.rmax && dest.cell == src.cell ||
-        throw(ArgumentError("cannot pool SteinhardtOrder observables with a different l, rmax or cell"))
-    check_pool(dest.acc, src.acc)
-    check_pool(dest.acc_local, src.acc_local)
-    return nothing
-end
-function check_winding_pool(name::String, dest, src)
-    dest.axis == src.axis ||
-        throw(ArgumentError("cannot pool $name for axis $(dest.axis) with axis $(src.axis)"))
-    check_pool(dest.profile, src.profile)
-    check_pool(dest.acc, src.acc)
-    return nothing
-end
-function check_pool(dest::SuperfluidTensor, src::SuperfluidTensor)
-    dest.dim == src.dim && dest.cell == src.cell && dest.canonical == src.canonical ||
-        throw(ArgumentError("cannot pool SuperfluidTensor built for different boxes, dimensions or ensembles"))
-    check_pool(dest.acc, src.acc)
-    return nothing
-end
-function check_pool(dest::LocalEnergyProfile, src::LocalEnergyProfile)
-    dest.nbins == src.nbins && dest.dim == src.dim && dest.cell == src.cell && dest.M == src.M && dest.span == src.span ||
-        throw(ArgumentError("cannot pool LocalEnergyProfile built for different grids, boxes or bead counts"))
-    check_pool(dest.profile, src.profile)
-    check_pool(dest.acc, src.acc)
-    return nothing
-end
-function check_pool(dest::LocalPressureProfile, src::LocalPressureProfile)
-    dest.nbins == src.nbins && dest.dim == src.dim && dest.cell == src.cell && dest.M == src.M && dest.span == src.span ||
-        throw(ArgumentError("cannot pool LocalPressureProfile built for different grids, boxes or bead counts"))
-    check_pool(dest.profile, src.profile)
-    check_pool(dest.acc, src.acc)
-    return nothing
-end
-@generated function check_pool(dest::T1, src::T2) where {T1, T2}
-    T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
-        return :(throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))")))
-    isbitstype(T1) && return :nothing
-    return quote
-        $((:(check_pool(getfield(dest, $i), getfield(src, $i))) for i in walked_fields(T1, T2))...)
-        return nothing
-    end
-end
-
-add_pool!(dest::AbstractArray, ::AbstractArray) = dest
-add_pool!(dest::OpenClose, ::OpenClose) = dest
-function add_pool!(dest::ParameterDerivative, src::ParameterDerivative)
-    add_pool!(dest.moments, src.moments)
-    return dest
-end
-function add_pool!(dest::CanonicalProjection, src::CanonicalProjection)
-    add_pool!(dest.profile, src.profile)
-    return dest
-end
-function add_pool!(dest::OperatorITCF, src::OperatorITCF)
-    add_pool!(dest.profile, src.profile)
-    return dest
-end
-@generated function add_pool!(dest::T1, src::T2) where {T1, T2}
-    isbitstype(T1) && return :dest
-    return quote
-        $((:(add_pool!(getfield(dest, $i), getfield(src, $i))) for i in walked_fields(T1, T2))...)
-        return dest
-    end
-end
-
-function same_derivative(dest::ParameterDerivative, src::ParameterDerivative)
-    dest.parameter == src.parameter && same_observable_kind(dest.observable, src.observable) ||
-        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
-    return nothing
-end
-function same_projection(dest::CanonicalProjection, src::CanonicalProjection)
-    same_observable_kind(dest.observable, src.observable) ||
-        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
-    return nothing
-end
-function same_operator_itcf(dest::OperatorITCF, src::OperatorITCF)
-    dest.M == src.M && dest.τ == src.τ && dest.even_odd == src.even_odd &&
-        dest.chin_weighted == src.chin_weighted && dest.half_step_offset == src.half_step_offset &&
-        dest.op_a == src.op_a && dest.op_b == src.op_b ||
-        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
-    return nothing
-end
-function same_fidelity(dest::FidelitySusceptibility, src::FidelitySusceptibility)
-    dest.parameter == src.parameter && dest.M == src.M && dest.chin == src.chin &&
-        dest.split_boundary == src.split_boundary ||
-        throw(ArgumentError("cannot pool $(typeof(dest)) with $(typeof(src))"))
-    return nothing
-end
+check_pool(dest::SampleStore, src::SampleStore) = throw(ArgumentError("cannot pool $(nameof(typeof(dest))) with $(nameof(typeof(src)))"))
+add_pool!(dest, src) = (each_part(add_pool!, SampleStore, dest, src); dest)
 
 # The chains of a measurement, matched by their stream (see `BinningAccumulator`). `measure!` of `Replicas` measures
 # replica `i` into a copy of the observables without samples, the part, which first takes over the blocking hierarchy
@@ -213,68 +91,12 @@ end
 # on where it stopped whatever the number and the order of the calls, and a stream new to the observables, such as
 # a replica of a further `offset`, is a new chain. `measure!` of a system, which a part is measured with, pushes to
 # the chain of its stream and refuses observables that hold another (`select_stream!`). A histogram part starts empty
-# and adds its blocks, and its chain sums to the chain of its stream (`src/accumulator.jl`). All three walk an
-# observable field by field like `pool!`; buffers, `OpenClose` references and setup are not touched.
-load_chains!(::AbstractArray, ::AbstractArray, streams) = nothing
-load_chains!(::OpenClose, ::OpenClose, streams) = nothing
-load_chains!(dest::ParameterDerivative, src::ParameterDerivative, streams) = load_chains!(dest.moments, src.moments, streams)
-load_chains!(dest::CanonicalProjection, src::CanonicalProjection, streams) = load_chains!(dest.profile, src.profile, streams)
-load_chains!(dest::OperatorITCF, src::OperatorITCF, streams) = load_chains!(dest.profile, src.profile, streams)
-@generated function load_chains!(dest::T1, src::T2, streams) where {T1, T2}
-    T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
-        return :(throw(ArgumentError("cannot load $(typeof(dest)) from $(typeof(src))")))
-    isbitstype(T1) && return :nothing
-    return quote
-        $((:(load_chains!(getfield(dest, $i), getfield(src, $i), streams)) for i in walked_fields(T1, T2))...)
-        return nothing
-    end
-end
-
-store_chains!(::AbstractArray, ::AbstractArray) = nothing
-store_chains!(::OpenClose, ::OpenClose) = nothing
-function store_chains!(dest::ParameterDerivative, src::ParameterDerivative)
-    same_derivative(dest, src)
-    store_chains!(dest.moments, src.moments)
-    return nothing
-end
-function store_chains!(dest::CanonicalProjection, src::CanonicalProjection)
-    same_projection(dest, src)
-    store_chains!(dest.profile, src.profile)
-    return nothing
-end
-function store_chains!(dest::OperatorITCF, src::OperatorITCF)
-    same_operator_itcf(dest, src)
-    store_chains!(dest.profile, src.profile)
-    return nothing
-end
-function store_chains!(dest::FidelitySusceptibility, src::FidelitySusceptibility)
-    same_fidelity(dest, src)
-    store_chains!(dest.moments, src.moments)
-    return nothing
-end
-@generated function store_chains!(dest::T1, src::T2) where {T1, T2}
-    T1.name === T2.name && fieldcount(T1) == fieldcount(T2) ||
-        return :(throw(ArgumentError("cannot store $(typeof(src)) in $(typeof(dest))")))
-    isbitstype(T1) && return :nothing
-    return quote
-        $((:(store_chains!(getfield(dest, $i), getfield(src, $i))) for i in walked_fields(T1, T2))...)
-        return nothing
-    end
-end
-
-select_stream!(::AbstractArray, ::Int128) = nothing
-select_stream!(::OpenClose, ::Int128) = nothing
-select_stream!(d::ParameterDerivative, key::Int128) = select_stream!(d.moments, key)
-select_stream!(o::CanonicalProjection, key::Int128) = select_stream!(o.profile, key)
-select_stream!(o::OperatorITCF, key::Int128) = select_stream!(o.profile, key)
-@generated function select_stream!(x::T, key::Int128) where {T}
-    isbitstype(T) && return :nothing
-    return quote
-        $(Expr(:meta, :inline))
-        $((:(select_stream!(getfield(x, $i), key)) for i in walked_fields(T))...)
-        return nothing
-    end
-end
+# and adds its blocks, and its chain sums to the chain of its stream (`src/accumulator.jl`).
+load_chains!(dest, src, streams) = each_part((d, s) -> load_chains!(d, s, streams), SampleStore, dest, src)
+load_chains!(::SampleStore, ::SampleStore, streams) = nothing
+store_chains!(dest, src) = each_part(store_chains!, SampleStore, dest, src)
+select_stream!(x, key::Int128) = each_part(a -> select_stream!(a, key), SampleStore, x)
+select_stream!(::SampleStore, ::Int128) = nothing
 
 # ---------------------------------------------------------------------------------------------
 # Executors
