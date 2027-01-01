@@ -1195,6 +1195,12 @@ force_weight_at(::TakahashiImada, τ::Float64, λ::Float64, ::Int) = τ^3 * λ /
 force_weight_at(a::Chin, τ::Float64, λ::Float64, j::Int) = last(slice_weights(a, j)) * τ^3 * λ
 @inline force_weight_at(a::AbstractAction, ::PeriodicTime, τ::Float64, λ::Float64, j::Int, ::Int) =
     force_weight_at(a, τ, λ, j)
+# The weights (c, d) of slice `j` in the action of `s`, halved at the ends of an open path.
+@inline function action_slice_weights(s::System, j::Int)
+    c, d = action_slice_weights(s.action, j)
+    η = endpoint_factor(s.time, j, s.M)
+    return η * c, η * d
+end
 @inline force_weight_at(a::AbstractAction, tb::OpenTime, τ::Float64, λ::Float64, j::Int, M::Int) =
     endpoint_factor(tb, j, M) * force_weight_at(a, τ, λ, j)
 @inline force_weight(s::System, j::Int) = force_weight_at(s.action, s.time, s.τ, s.λ, j, s.M)

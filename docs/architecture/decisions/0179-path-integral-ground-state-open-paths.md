@@ -122,6 +122,11 @@ zero-temperature one-body density matrices and Renyi entanglement entropy estima
      the two largest projection times within `sigma` combined standard errors (requiring finite
      means, positive finite errors, and binning plateaus on both of the last two estimates) and
      report the differences, pulls, and binning plateau flags.
+   - `OperatorITCF` reads lag $k$ on the pairs of slices nearest the middle, one rule for every correlator
+     (`lag_starts`, next to `middle_slice`; `docs/derivations.md` §54.5).
+   - `FidelitySusceptibility` cuts the path once, at the middle slice, whose action is shared equally, and is the covariance
+     of the two sides without the factor 1/2 of the ring (§54.6). It needs odd `M`, and `M = 4k + 1` under `Chin`.
+   - `ParameterDerivative` takes `ThermodynamicEnergy` and custom observables.
 
 6. **Explicit boundary refusals.**
    Every incompatible combination throws `ArgumentError` at construction or entry:
@@ -129,11 +134,18 @@ zero-temperature one-body density matrices and Renyi entanglement entropy estima
    - Even `M` with `Chin` on `OpenTime`.
    - `Permute`, `Wind`, `OpenClose`, `AdvanceRecede`, `Swap`, `EventChainDisplace` on `OpenTime`;
      `EndReshape` on `PeriodicTime`.
-   - `VirialEnergy`, `CentroidVirialEnergy`, `PermutationCycles`, `WindingNumber`,
-     `WindingSuperfluidFraction`, `RotationalSuperfluidFraction`, `ParticleNumber`,
-     `Compressibility`, `GreensFunction`, `DensityITCF`, `OneBodyDensityMatrix`,
-     `RegionDensityMatrix`, `CondensateFraction`, `StructureFactor`, `Pressure`, `SpecificHeat`,
-     `FreeEnergyDerivative`, `ParameterDerivative` on `OpenTime`; `MixedEnergy` on `PeriodicTime`.
+   - Observables of closed paths, of finite temperature or of a fluctuating particle number, which an open path does not
+     define: `PermutationCycles`, `WindingNumber`, `WindingSuperfluidFraction`, `SuperfluidTensor`,
+     `RotationalSuperfluidFraction`, `SpecificHeat`, `ParticleNumber`, `Compressibility`, and `frequency_moments`.
+   - Estimators that move the path ends in the trial wavefunction: `VirialEnergy`, `CentroidVirialEnergy`, `Pressure`.
+   - `FreeEnergyDerivative`: $\ln Z_{\mathrm{PIGS}}$ is no free energy, and its derivative reaches $\partial_\theta E_0$ only as
+     $1/\beta$. The mean of `ParameterOperator` at the middle slices reaches it exponentially and covers the same parameters,
+     those of exact propagators included.
+   - Observables that are open for lack of an implementation, not for a physical reason: `OneBodyDensityMatrix`,
+     `RegionDensityMatrix`, `CondensateFraction` and `GreensFunction` need a worldline cut at the middle slice;
+     `StructureFactor`, `DensityITCF` and `ParameterDerivative` of `PairDistance` need the middle slices instead of a ring
+     average; `LocalEnergyProfile` and `LocalPressureProfile` likewise.
+   - `MixedEnergy` on `PeriodicTime`.
    - `CheckerboardEx`, `anneal!`, mixed `OpenTime`/`PeriodicTime` `Tempering` ladders, and
      `KernelEx` with `lanes_per_chain > 1` (deferred to #322) on `OpenTime`.
 
@@ -163,6 +175,8 @@ zero-temperature one-body density matrices and Renyi entanglement entropy estima
 - `OpenTime` works across `SerialEx`, `ThreadedEx`, `KernelEx(HostLoop())`, `Tempering`,
   `TemperingBatch`, state checkpointing (`state_io.jl`, `STATE_VERSION = 10`, `hamiltonian_hash`),
   `log_weight`, and `log_ratios`.
-- Future work (zero-temperature open-path one-body density matrix by cutting at the middle
-  slice, Renyi swap entanglement entropy, `EventChainDisplace` with endpoint trial events, and
-  middle-slice `StructureFactor`) builds directly on `OpenTime` without breaking its API.
+- Open point: the energy for hard cores and exact propagators. `MixedEnergy` needs a pair potential to evaluate, which an
+  exact propagator does not have, so `ThermodynamicEnergy` is the only estimator, and its variance grows with `M`. A virial
+  estimator with the gradients of the trial wavefunction at the path ends would remove that growth.
+- Future work (zero-temperature open-path one-body density matrix by cutting at the middle slice, Renyi swap entanglement
+  entropy, and `EventChainDisplace` with endpoint trial events) builds directly on `OpenTime` without breaking its API.

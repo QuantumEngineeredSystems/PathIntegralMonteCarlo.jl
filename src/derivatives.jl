@@ -117,12 +117,12 @@ end
 # Sum the link derivatives of `D` over all links of pair (p, q), or use the unwrapped bead terms
 # for interactions with a linear parameter derivative (such as `ScaledInteraction` or Ewald).
 function add_pair_link_derivative(s::System, D::AbstractInteraction, p::Int, q::Int, total::Float64, mixed::Bool)
-    U, M = s.interaction, s.M
+    U = s.interaction
     if has_linear_parameter_derivative(D) && has_bead_terms(D)
         U_base, factor = derivative_interaction(D)
         return add_beaded_pair_link_derivative(s, U_base, factor, p, q, total, mixed)
     end
-    @inbounds for j in 1:M # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
+    @inbounds for j in 1:link_count(s) # bounds: p, q ∈ 1:N and j ∈ 1:M under the System shape invariant
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         link = link_geometry(
@@ -145,6 +145,7 @@ function add_beaded_pair_link_derivative(s::System, U0::AbstractInteraction, fac
             acc += scaled_bead_link_term(s, U0, g, g′, j, mixed)
             g = g′
         end
+        is_open_time(s) && return total + factor * acc
         p′, q′ = @inbounds s.next[p], s.next[q]
         g′ = @inbounds bead_term_at(U0, view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell)
         acc += scaled_bead_link_term(s, U0, g, g′, M, mixed)
@@ -157,6 +158,7 @@ function add_beaded_pair_link_derivative(s::System, U0::AbstractInteraction, fac
         acc += scaled_bead_link_term(s, U0, g, g′, j, mixed)
         g = g′
     end
+    is_open_time(s) && return total + factor * acc
     p′, q′ = @inbounds s.next[p], s.next[q]
     g′ = @inbounds bead_term(U0, squared_distance(view(s.r, :, 1, p′), view(s.r, :, 1, q′), s.cell))
     acc += scaled_bead_link_term(s, U0, g, g′, M, mixed)
@@ -235,7 +237,7 @@ end
 Base.@propagate_inbounds @inline function potential_slice_derivative_parts(s::System, j::Int)
     @boundscheck (1 <= j <= s.M || throw(BoundsError(s.r, (:, j, :))))
     n, dim = nparticles(s), s.dim
-    c, d = action_slice_weights(s.action, j)
+    c, d = action_slice_weights(s, j)
     if s.action isa Primitive || d == 0.0
         pot = 0.0
         # bounds: j checked above; p ∈ 1:n ≤ capacity under the System shape invariant
@@ -292,7 +294,7 @@ function interaction_force_derivative_part(s::System, D::AbstractInteraction)
     coupled_forces(s.action, D) || return 0.0
     total = 0.0
     for j in 1:s.M
-        _, d = action_slice_weights(s.action, j)
+        _, d = action_slice_weights(s, j)
         d != 0.0 && (total += d * coupled_interaction_force_dot(s, D, j))
     end
     return total
@@ -302,7 +304,7 @@ end
     action_parameter_derivative(s::System, parameter::Parameter.T) -> Float64
 
 Exact finite-`M` derivative ∂_θ S(X; θ) = -∂_θ ln W(X; θ) of the path-integral action of
-the current closed configuration of `s` with respect to `parameter`. Zero-allocation on the
+the current configuration of `s` with respect to `parameter`. Zero-allocation on the
 hot path. See [`FreeEnergyDerivative`](@ref) and [`ParameterDerivative`](@ref).
 """
 function action_parameter_derivative(s::System, parameter::Parameter.T)
@@ -322,26 +324,25 @@ function action_parameter_derivative(s::System, parameter::Parameter.T)
     end
 end
 
-# Exact finite-M explicit derivative ∂_θ E_th(X; θ) = (1/M) ∂_τ (∂_θ S(X; θ)).
+# Exact finite-M explicit derivative ∂_θ E_th(X; θ) = (1/n) ∂_τ (∂_θ S(X; θ)) for n links per worldline.
 function thermodynamic_energy_parameter_derivative(s::System, parameter::Parameter.T)
     if parameter.kind == Parameter.Kind.ChemicalPotential
         return 0.0
     elseif parameter.kind == Parameter.Kind.Potential
         pot_part, force_part = potential_action_derivative_parts(s)
-        return (pot_part + 3.0 * s.τ^2 * s.λ * force_part) / s.M
+        return (pot_part + 3.0 * s.τ^2 * s.λ * force_part) / link_count(s)
     else # Parameter.Interaction, of the whole or of one term
         return with_differentiated(s.interaction, parameter.term) do D
             pair_d2u = sum_pair_link_derivatives(s, D, true)
             n = nparticles(s)
             self_d = Float64(n) * interaction_self_energy_parameter_derivative(D) + 0.5 * n * (n - 1) * interaction_tail_energy_parameter_derivative(D)
             force_d = interaction_force_derivative_part(s, D)
-            -pair_d2u / s.M + self_d + 3.0 * s.τ^2 * s.λ * force_d / s.M
+            -pair_d2u / link_count(s) + self_d + 3.0 * s.τ^2 * s.λ * force_d / link_count(s)
         end
     end
 end
 
 function check_parameter_support(f::SystemFacts, parameter::Parameter.T)
-    f.open_time && throw(ArgumentError("parameter derivatives are not supported on OpenTime systems"))
     if parameter.kind == Parameter.Kind.ChemicalPotential
         f.canonical && throw(ArgumentError("Parameter.ChemicalPotential requires the GrandCanonical ensemble"))
     elseif parameter.kind == Parameter.Kind.Potential
@@ -398,7 +399,8 @@ Notable physical cases:
 - `GrandCanonical(μ)` with `Parameter.ChemicalPotential`: ∂Ω/∂μ = -⟨N⟩.
 
 `estimate(d)` returns `(; mean, error, effective_samples, slow_excess, chains, plateau)` via [`BinningAccumulator`](@ref).
-Throws an `ArgumentError` at construction if `s` does not support `parameter`.
+Throws an `ArgumentError` at construction if `s` does not support `parameter`, and on [`OpenTime`](@ref), where
+the mean of [`ParameterOperator`](@ref) at the middle of the path is the derivative of the ground-state energy.
 """
 struct FreeEnergyDerivative{A <: BinningAccumulator}
     parameter::Parameter.T
@@ -412,7 +414,14 @@ FreeEnergyDerivative(s::System; kwargs...) = FreeEnergyDerivative(SystemFacts(s)
     return d
 end
 
-check_observable(d::FreeEnergyDerivative, f::SystemFacts) = check_parameter_support(f, d.parameter)
+function check_observable(d::FreeEnergyDerivative, f::SystemFacts)
+    refuse_open_time_observable(
+        "FreeEnergyDerivative", f, "⟨ψ_T|e^{-βH}|ψ_T⟩ is no partition function, and the derivative of its logarithm reaches that of the " *
+            "ground-state energy only as 1/β; average ParameterOperator(parameter)(s, j) over the slices cld(M, 2) and cld(M, 2) + 1 " *
+            "in a function channel of TimeSeries, which converges exponentially",
+    )
+    return check_parameter_support(f, d.parameter)
+end
 
 function observe!(d::FreeEnergyDerivative, s::System)
     push!(d.acc, action_parameter_derivative(s, d.parameter) / s.β)
@@ -485,6 +494,9 @@ function check_observable_derivative_support(::CentroidVirialEnergy, f::SystemFa
         throw(ArgumentError("ParameterDerivative of CentroidVirialEnergy with $parameter is not supported for $(f.interaction_type)"))
     end
     return nothing
+end
+function check_observable_derivative_support(::PairDistance, f::SystemFacts, ::Parameter.T)
+    return refuse_open_time_observable("ParameterDerivative of PairDistance", f, "its sample averages over every slice of a ring")
 end
 function check_observable_derivative_support(obs, ::SystemFacts, ::Parameter.T)
     has_observable_derivative(obs) ||
@@ -1075,6 +1087,8 @@ length and the weight jumps on it: the samples are exact per configuration, the 
 leaves out the surface term of the moving core (below 10⁻⁶ of the estimate where it is offered,
 a/√(2λτ) ≤ 0.02, as for [`FreeEnergyDerivative`](@ref)), and the virial estimators of the table
 are refused.
+On [`OpenTime`](@ref) it is the derivative of the expectation value at the projection time β, and takes
+[`ThermodynamicEnergy`](@ref) among the built-in observables.
 Throws an `ArgumentError` at construction if `s`, `observable`, or `parameter` are incompatible.
 """
 struct ParameterDerivative{O, H <: HistogramAccumulator}

@@ -138,7 +138,7 @@ end
 # The time-series sample of the pair distance averages over every slice, which on an open path mixes the projected
 # ground state of the middle slice with the ends.
 function check_channel(g::PairDistance, f::SystemFacts)
-    refuse_open_time_observable("a PairDistance channel of TimeSeries", f)
+    refuse_open_time_observable("a PairDistance channel of TimeSeries", f, "its sample averages over every slice of a ring")
     f.canonical || refuse_ratio_channel("PairDistance", "denominator fluctuates in GrandCanonical")
     return check_observable(g, f)
 end

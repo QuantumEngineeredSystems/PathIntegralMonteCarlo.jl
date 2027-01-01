@@ -6662,6 +6662,42 @@ where $n_1 = n_M = 1$ and $n_j = 2$ for $2 \le j \le M - 1$. With $\Sigma = A^{-
 $$\langle x_j^2 \rangle = \Sigma_{jj}, \qquad \langle E_{\mathrm{mixed}} \rangle_{M,\tau} = N d \left[2\lambda\alpha + \left(\frac{k}{2} - 4\lambda\alpha^2\right) \Sigma_{1,1}\right], \qquad \langle E_{\mathrm{therm}} \rangle_{M,\tau} = \frac{N d}{2} \left[\frac{1}{\tau} + \frac{\mathrm{Tr}(\Sigma \, \partial_\tau A)}{M - 1}\right].$$
 For two bosons in `HarmonicTrap(k)` with `HarmonicInteraction(κ)`, orthogonal normal coordinates $u = (r_1 + r_2)/\sqrt{2}$ (stiffness $k$) and $v = (r_1 - r_2)/\sqrt{2}$ (stiffness $k + 2\kappa$) decouple into two independent copies of $A$.
 
+### 54.5 Imaginary-time correlators and parameter derivatives of an open path
+
+**The slices that may be read.** Lag $k$ of a diagonal correlator is read on the pairs of slices $(j, j + k)$ nearest the middle of the path. With $m = M + 1 - k$, these are the pairs that start at $\lfloor m/2 \rfloor \le j \le \lceil m/2 \rceil$: one central pair for even $m$, and for odd $m$ two pairs that the reversal $j \to M + 1 - j$ maps onto each other. Each side of a pair then projects for $(\beta - k\tau)/2$ on average, and
+$$\langle B(R_{j+k}) A(R_j) \rangle_W = \frac{\langle \psi_T | \hat G_\tau^{M-j-k} \hat B\, \hat G_\tau^{k} \hat A\, \hat G_\tau^{j-1} | \psi_T \rangle}{\langle \psi_T | \hat G_\tau^{M-1} | \psi_T \rangle}$$
+tends to the ground-state correlator with corrections that fall exponentially in the projection of the shorter side. The largest lag $\lfloor M/2 \rfloor$ leaves about $\beta/4$ on each side. Lag 0 reads the middle slice, and both middle slices for even $M$. For $M \ge 5$ no pair contains an end slice, whose terms have half their weight, or the absent link $M$ of an exact propagator.
+
+`OperatorITCF` subtracts the product of the means at the middle. Under `Chin` a `ParameterOperator` has the weights $2/3$ and $4/3$ on odd and even slices, so each parity has its own mean: that of the middle slice for its parity, and that of its two neighbours for the other. Its auto-correlator at lags $k = 0, 1, 2, 3 \pmod 4$ carries the factors $\frac49, \frac89, \frac{16}9, \frac89$ for odd $(M + 1)/2$ (with the even lags exchanged for even $(M + 1)/2$), whose mean is 1. The susceptibility $\tau \sum_{|k| \le \lfloor M/2 \rfloor} C^{\mathrm{conn}}(k\tau)$, with half weight at the last lags, is the trapezoidal rule for $2\int_0^{\beta/2} C^{\mathrm{conn}}(t)\,dt$.
+
+**Parameter derivatives.** The derivative $\partial_\theta S$ is that of the action of §54.1: slice terms carry the end factor $\eta_j$, and link terms run over the $M - 1$ links. `ParameterDerivative` of `ThermodynamicEnergy` uses the covariance of §33 with $\partial_\theta E_{\mathrm{th}} = \partial_\tau \partial_\theta S / (M - 1)$.
+
+The derivative $-\beta^{-1} \partial_\theta \ln Z_{\mathrm{PIGS}}$ is not offered. With $\ln Z_{\mathrm{PIGS}} = -\beta E_0 + 2 \ln \langle \psi_0 | \psi_T \rangle + O(e^{-\beta \Delta})$ for the gap $\Delta$, it differs from $\partial_\theta E_0$ by $-2 \beta^{-1} \partial_\theta \ln \langle \psi_0 | \psi_T \rangle$, whereas the mean of $\partial_\theta S_j / \tau$ at the middle (`ParameterOperator`) approaches $\partial_\theta E_0$ exponentially in $\beta$. Averaging two adjacent slices gives the Chin weights their mean of 1.
+
+### 54.6 Fidelity susceptibility of an open path
+
+The projected state $|\phi_\theta\rangle = \hat G(\theta)^P |\psi_T\rangle$ with $M = 2P + 1$ is pure, so its fidelity is an overlap,
+$$F_M(\theta, \theta') = \frac{Z(\theta, \theta')}{\sqrt{Z(\theta, \theta) Z(\theta', \theta')}}, \qquad Z(\theta, \theta') = \langle \psi_T | \hat G(\theta)^P \hat G(\theta')^P | \psi_T \rangle.$$
+$Z(\theta, \theta')$ is the path integral with the action $S_L(\theta) + S_R(\theta')$ of the two sides of the middle slice $m = P + 1$.
+
+**The middle slice.** Each step is the symmetric product $\hat G = e^{-\frac{\tau}{2} W} e^{-\tau T} e^{-\frac{\tau}{2} W}$, so the last factor of the left half and the first of the right half both act on $R_m$, one at $\theta$ and one at $\theta'$. The action of slice $m$ is therefore $\frac12 s_m(\theta) + \frac12 s_m(\theta')$, and with $d_j = \partial_\theta s_{\mathrm{slice}, j}$ (end factors included) and $\ell_j = \partial_\theta s_{\mathrm{link}, j}$
+$$S_L' = \sum_{j < m} (d_j + \ell_j) + \tfrac12 d_m, \qquad S_R' = \tfrac12 d_m + \sum_{j > m} d_j + \sum_{j \ge m} \ell_j, \qquad S_L' + S_R' = \partial_\theta S = D.$$
+Under `Chin` the symmetric step spans two links, and a half consists of whole steps for $M = 4k + 1$.
+
+**The estimator.** With $\theta' = \theta + \delta$, $\partial_\delta^2 \ln Z(\theta, \theta') = \mathrm{Var}(S_R') - \langle S_R'' \rangle$ and $\partial_\delta^2 \ln Z(\theta', \theta') = \mathrm{Var}(D) - \langle D' \rangle$. Path reversal gives $\langle S_L'' \rangle = \langle S_R'' \rangle = \frac12 \langle D' \rangle$, $\mathrm{Var}(S_L') = \mathrm{Var}(S_R')$ and $\langle S_L' \rangle = \langle S_R' \rangle = \frac12 \langle D \rangle$, so the second derivatives of the action cancel:
+$$\chi_F^{(M)} = -\partial_\delta^2 \ln F_M \big|_{\delta = 0} = \tfrac12 \mathrm{Var}(D) - \mathrm{Var}(S_R') = \mathrm{Cov}(S_L', S_R') = \langle S_L' S_R' \rangle - \tfrac14 \langle D \rangle^2.$$
+This is exact at finite $M$, and $\chi_F^{(M)} \ge 0$ by the Cauchy-Schwarz inequality.
+
+**The factor 1/2 of the ring.** A ring is cut at two slices, a distance $\beta/2$ apart, and each cut contributes the covariance across it. Its fidelity (§46.3) is the square root of a normalised trace, which tends to $|\langle \psi_0(\theta) | \psi_0(\theta') \rangle|^2$, and so halves the covariance. An open path has one cut and its normalised overlap is the fidelity itself. Both limits are the same: for one cut, $\mathrm{Cov}(S_L', S_R') \to \int_0^\infty t\, C^{\mathrm{conn}}(t)\, dt = \sum_{n \ne 0} |\langle n | \partial_\theta H | 0 \rangle|^2 / (E_n - E_0)^2$.
+
+**What another share of the middle slice costs.** Since $d_m = O(\tau)$:
+- dropping $d_m$ from both sides changes the covariance by $-\frac12 \mathrm{Cov}(d_m, D) + \frac14 \mathrm{Var}(d_m)$, and counting it whole on both by $+\frac12 \mathrm{Cov}(d_m, D) + \frac14 \mathrm{Var}(d_m)$, which is $O(\tau)$;
+- giving it whole to one side changes the covariance by $-\frac14 \mathrm{Var}(d_m)$, which is $O(\tau^2)$, as the terms linear in $d_m$ cancel by path reversal.
+
+**Exact reference.** For the harmonic oscillator of §54.4, $Z(k, k')$ is a Gaussian integral with the matrix $A_{\mathrm{mix}}$ that has the diagonal of $A(k)$ left of $m$, that of $A(k')$ right of $m$ and their mean at $m$, so that per coordinate
+$$\ln F_M(k, k') = -\tfrac12 \ln\det A_{\mathrm{mix}} + \tfrac14 \ln\det A(k) + \tfrac14 \ln\det A(k').$$
+On the other side, $S_L' S_R'$ and $D^2$ are quartic in the path, and three Gauss-Hermite nodes per slice integrate them exactly: the estimator is compared with the second derivative of the determinants without sampling.
+
 ## 55. Anisotropic pair propagator table, analytical tail correction, and multi-τ tables
 
 Reference: ADR 0180.

@@ -245,10 +245,14 @@ function check_virial_boundary(f::SystemFacts, jump::Float64 = f.virial_boundary
     return nothing
 end
 
-function refuse_open_time_observable(name::String, f::SystemFacts)
-    f.open_time && throw(ArgumentError("$name is not supported on OpenTime systems"))
+function refuse_open_time_observable(name::String, f::SystemFacts, reason::String)
+    f.open_time && throw(ArgumentError("$name is not supported on OpenTime systems: $reason"))
     return nothing
 end
+const NO_CLOSED_PATHS = "its estimator needs closed worldlines, and open paths have no permutations or winding"
+const NO_CUT_PATH = "it needs a worldline cut at the middle slice, which no move samples yet"
+const FIXED_NUMBER = "the particle number is fixed"
+const NO_VIRIAL_ENDS = "the scaling of an open path moves its ends in the trial wavefunction; use MixedEnergy, or ThermodynamicEnergy for an exact pair propagator"
 
 function refuse_open_axes(name::String, f::SystemFacts)
     is_all_periodic(f.cell) || throw(ArgumentError("$name requires an all-periodic cell, got $(f.cell)"))
@@ -256,7 +260,7 @@ function refuse_open_axes(name::String, f::SystemFacts)
 end
 
 function check_observable(::VirialEnergy, f::SystemFacts)
-    refuse_open_time_observable("VirialEnergy", f)
+    refuse_open_time_observable("VirialEnergy", f, NO_VIRIAL_ENDS)
     check_cloud_in_box(f, "virial estimator")
     check_virial(f)
     f.virial || throw(ArgumentError("the interaction has no pair virial (has_virial is false)"))
@@ -265,7 +269,7 @@ function check_observable(::VirialEnergy, f::SystemFacts)
 end
 
 function check_observable(e::CentroidVirialEnergy, f::SystemFacts)
-    refuse_open_time_observable("CentroidVirialEnergy", f)
+    refuse_open_time_observable("CentroidVirialEnergy", f, NO_VIRIAL_ENDS)
     (e.window == 0 || 1 <= e.window <= f.M) ||
         throw(ArgumentError("CentroidVirialEnergy window must be 0 (full cycle) or in 1:$(f.M), got $(e.window)"))
     size(e.delta, 1) == f.dim && size(e.delta, 2) == f.M && size(e.delta, 3) >= f.capacity &&
@@ -1817,7 +1821,7 @@ PermutationCycles(s::System) = PermutationCycles(SystemFacts(s), per_particle_ac
 end
 
 function check_observable(c::PermutationCycles, f::SystemFacts)
-    refuse_open_time_observable("PermutationCycles", f)
+    refuse_open_time_observable("PermutationCycles", f, NO_CLOSED_PATHS)
     length(c.visited) == npoints(c.profile) == f.capacity && fits_ensemble(c.acc, f) ||
         throw(ArgumentError("PermutationCycles was built for a different particle number or ensemble"))
     return nothing
@@ -2030,7 +2034,7 @@ WindingNumber(s::System; kwargs...) = WindingNumber(SystemFacts(s); kwargs...)
 end
 
 function check_observable(w::WindingNumber, f::SystemFacts)
-    refuse_open_time_observable("WindingNumber", f)
+    refuse_open_time_observable("WindingNumber", f, NO_CLOSED_PATHS)
     check_winding_axis(f, w.axis)
     length(w.total) == f.dim && length(w.work) >= winding_span(f, w.axis) ||
         throw(ArgumentError("WindingNumber was built for a different dimension, particle number, bead count or box"))
@@ -2221,7 +2225,7 @@ WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc; axis::Integer = 0) 
 end
 
 function check_observable(f::WindingSuperfluidFraction, facts::SystemFacts)
-    refuse_open_time_observable("WindingSuperfluidFraction", facts)
+    refuse_open_time_observable("WindingSuperfluidFraction", facts, NO_CLOSED_PATHS)
     facts.confining && throw(ArgumentError("the winding estimator needs paths free to go round the box (confining is true)"))
     check_winding_axis(facts, f.axis)
     for d in winding_axes(f.axis, facts.cell)
@@ -2399,7 +2403,7 @@ SuperfluidTensor(s::System) = SuperfluidTensor(SystemFacts(s))
 end
 
 function check_observable(t::SuperfluidTensor, f::SystemFacts)
-    refuse_open_time_observable("SuperfluidTensor", f)
+    refuse_open_time_observable("SuperfluidTensor", f, NO_CLOSED_PATHS)
     for d in 1:(f.dim)
         is_periodic(f.cell, d) && f.confining_axes[d] &&
             throw(ArgumentError("the winding superfluid tensor needs paths free along periodic axis $d (is_confining is true on axis $d)"))
@@ -2502,7 +2506,7 @@ RotationalSuperfluidFraction(s::System; kwargs...) = RotationalSuperfluidFractio
 end
 
 function check_observable(::RotationalSuperfluidFraction, f::SystemFacts)
-    refuse_open_time_observable("RotationalSuperfluidFraction", f)
+    refuse_open_time_observable("RotationalSuperfluidFraction", f, NO_CLOSED_PATHS)
     check_cloud_in_box(f, "area estimator")
     f.dim >= 2 || throw(ArgumentError("a rotation needs at least two dimensions"))
     f.rotation_invariant || throw(ArgumentError("the area estimator needs a potential invariant under rotation about the origin"))
@@ -2621,7 +2625,7 @@ ParticleNumber(s::System) = ParticleNumber(SystemFacts(s))
 end
 
 function check_observable(n::ParticleNumber, f::SystemFacts)
-    refuse_open_time_observable("ParticleNumber", f)
+    refuse_open_time_observable("ParticleNumber", f, FIXED_NUMBER)
     npoints(n.profile) == f.capacity + 1 || throw(ArgumentError("ParticleNumber was built for a different capacity"))
     return nothing
 end
@@ -2804,7 +2808,7 @@ Compressibility(s::System) = Compressibility(SystemFacts(s))
 end
 
 function check_observable(k::Compressibility, f::SystemFacts)
-    refuse_open_time_observable("Compressibility", f)
+    refuse_open_time_observable("Compressibility", f, FIXED_NUMBER)
     f.canonical && throw(ArgumentError("the compressibility needs the grand-canonical ensemble, where N fluctuates"))
     refuse_open_axes("Compressibility", f)
     k.βV == f.β * volume(f.cell) || throw(ArgumentError("Compressibility was built for a different box or temperature"))
@@ -3515,7 +3519,7 @@ momentum_axes(::MomentumGrid, cell::Box, k::AbstractVector{Float64}) = [grid_mom
 cube_component(index::Int, a::Int, nmax::Int) = mod(div(index, (2nmax + 1)^(a - 1)), 2nmax + 1) - nmax
 
 function check_observable(o::GreensFunction, f::SystemFacts)
-    refuse_open_time_observable("GreensFunction", f)
+    refuse_open_time_observable("GreensFunction", f, NO_CUT_PATH)
     o.τ == f.τ && o.cell == f.cell && size(o.vectors, 1) == f.dim &&
         npoints(o.profile) == length(o.multiplicity) * (largest_gap(o.worm, f) + 1) ||
         throw(ArgumentError("GreensFunction was built for a different time step, box, dimension or largest gap"))
@@ -3713,7 +3717,7 @@ DensityITCF(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs...) =
 end
 
 function check_observable(o::DensityITCF, f::SystemFacts)
-    refuse_open_time_observable("DensityITCF", f)
+    refuse_open_time_observable("DensityITCF", f, "it averages over the slices of a ring")
     o.M == f.M && o.τ == f.τ && o.cell == f.cell && size(o.vectors, 1) == f.dim &&
         npoints(o.profile) == length(o.multiplicity) * (f.M ÷ 2 + 1) ||
         throw(ArgumentError("DensityITCF was built for a different bead count, time step, box or dimension"))
@@ -3917,7 +3921,7 @@ OneBodyDensityMatrix(s::System, moves::Tuple; kwargs...) = OneBodyDensityMatrix(
 end
 
 function check_observable(o::OneBodyDensityMatrix, f::SystemFacts)
-    refuse_open_time_observable("OneBodyDensityMatrix", f)
+    refuse_open_time_observable("OneBodyDensityMatrix", f, NO_CUT_PATH)
     o.cell == f.cell || throw(ArgumentError("OneBodyDensityMatrix was built for a different box or dimension"))
     return nothing
 end
@@ -4410,7 +4414,7 @@ function region_of(shells::AbstractVector{<:Shell}, x::AbstractMatrix{Float64}, 
 end
 
 function check_observable(o::RegionDensityMatrix, f::SystemFacts)
-    refuse_open_time_observable("RegionDensityMatrix", f)
+    refuse_open_time_observable("RegionDensityMatrix", f, NO_CUT_PATH)
     o.cell == f.cell || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
     return nothing
 end
@@ -4621,7 +4625,7 @@ CondensateFraction(s::System, moves::Tuple; kwargs...) = CondensateFraction(Syst
 end
 
 function check_observable(o::CondensateFraction, f::SystemFacts)
-    refuse_open_time_observable("CondensateFraction", f)
+    refuse_open_time_observable("CondensateFraction", f, NO_CUT_PATH)
     f.confining && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a periodic box (confining is true)"))
     refuse_open_axes("CondensateFraction", f)
     size(o.ends.heads, 1) == f.dim || throw(ArgumentError("CondensateFraction was built for a different dimension"))
@@ -4713,7 +4717,7 @@ StructureFactor(s::System, momenta::AbstractMomenta = MomentumShells(); kwargs..
 end
 
 function check_observable(o::StructureFactor, f::SystemFacts)
-    refuse_open_time_observable("StructureFactor", f)
+    refuse_open_time_observable("StructureFactor", f, "it averages over the slices of a ring")
     o.cell == f.cell && o.M == f.M && size(o.vectors, 1) == f.dim && size(o.waves, 3) == f.capacity ||
         throw(ArgumentError("StructureFactor was built for a different box, bead count, dimension or capacity"))
     return nothing
@@ -4948,7 +4952,7 @@ function check_pressure_interaction(name::String, f::SystemFacts)
 end
 
 function check_observable(::Pressure, f::SystemFacts)
-    refuse_open_time_observable("Pressure", f)
+    refuse_open_time_observable("Pressure", f, "the volume derivative of ⟨ψ_T|e^{-βH}|ψ_T⟩ depends on how the trial wavefunction scales with the box; differentiate MixedEnergy of several volumes")
     f.canonical || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
     f.no_potential ||
         throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
@@ -5138,7 +5142,7 @@ SpecificHeat(s::System) = SpecificHeat(SystemFacts(s))
 end
 
 function check_observable(c::SpecificHeat, f::SystemFacts)
-    refuse_open_time_observable("SpecificHeat", f)
+    refuse_open_time_observable("SpecificHeat", f, "the heat capacity is a quantity of finite temperature")
     f.canonical || throw(ArgumentError("the specific heat needs the canonical ensemble"))
     c.β == f.β || throw(ArgumentError("SpecificHeat was built for a different temperature"))
     f.interacting || return nothing
@@ -5481,7 +5485,7 @@ LocalEnergyProfile(s::System, cells::Cells) = LocalEnergyProfile(SystemFacts(s),
 end
 
 function check_observable(e::LocalEnergyProfile, f::SystemFacts)
-    refuse_open_time_observable("LocalEnergyProfile", f)
+    refuse_open_time_observable("LocalEnergyProfile", f, "its slices average over a ring, and those near the ends are not in the ground state")
     e.dim == f.dim && e.M == f.M && e.cell == f.cell && e.span == profile_span(f) &&
         size(e.bin, 1) == f.M && size(e.bin, 2) >= f.capacity &&
         npoints(e.profile) == pow_dim(e.nbins, f.dim) ||
@@ -5660,7 +5664,7 @@ LocalPressureProfile(s::System, cells::Cells) = LocalPressureProfile(SystemFacts
 end
 
 function check_observable(p::LocalPressureProfile, f::SystemFacts)
-    refuse_open_time_observable("LocalPressureProfile", f)
+    refuse_open_time_observable("LocalPressureProfile", f, "its slices average over a ring, and those near the ends are not in the ground state")
     p.dim == f.dim && p.M == f.M && p.cell == f.cell && p.span == profile_span(f) &&
         size(p.bin, 1) == f.M && size(p.bin, 2) >= f.capacity &&
         npoints(p.profile) == pow_dim(p.nbins, f.dim) ||
