@@ -182,9 +182,8 @@ end
 Run `f()` on the leading lane, for what only one lane may do: draw from a stream, write a
 configuration. The other lanes skip it, and nothing waits: consecutive `once` sections are one
 single-lane region without a barrier. The first form returns the value of `f()` on the leading
-lane and `init` on the others, a value of the type that `f` returns (`Int`, `Float64`, `Bool`, an
-`NTuple` of `Int` or of `Float64`, or a tuple of one of each); the other returns `nothing`. A
-value is known to the leading lane only, and what `f` wrote is seen by the other lanes after the
+lane and `init` on the others, an isbits value of the type that `f` returns; the other returns
+`nothing`. A value is known to the leading lane only, and what `f` wrote is seen by the other lanes after the
 next barrier of the kernel, which every step begins with.
 
 `f` must not call a collective primitive ([`share`](@ref), [`lane_sum`](@ref),

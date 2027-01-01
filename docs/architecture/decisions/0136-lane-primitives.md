@@ -67,7 +67,7 @@ others. Each comes in with its first user.
 | `lane_hist!(fill!, flush!, ctx, nbins)` | integer histogram of the items of all lanes | pair observables |
 | `lane_barrier(ctx)` | a barrier alone, for the writes of a `once` that the next read needs | observables |
 
-`Displace`, `OpenClose` and `AdvanceRecede` need none of them. `MultiTryDisplace` evaluates its
+`Displace` needs none of them. `MultiTryDisplace` evaluates its
 trials one after the other, each with sums over beads and partners that all lanes share; a sum
 within a trial that is itself a term of a sum over trials would be nested.
 
@@ -86,8 +86,20 @@ link at once from the batched geometry and adds each item to its partial sum thr
 the other one, and the leading lane adds the actions between the two. Both first draw a partner: the
 leading lane collects the candidates and their weights, the lanes normalise them
 (`lane_logsumexp!`), the leading lane draws and puts the weights of the reverse move in their place,
-and the lanes add those. `DelayedAcceptance` takes the same steps on one thread. In a workgroup the
-other moves keep bodies of their own.
+and the lanes add those. `DelayedAcceptance` takes the same steps on one thread.
+
+### `OpenClose` and `AdvanceRecede`
+
+Each update of a worm places links where none are, or removes present ones, never both. The leading
+lane draws and stages the update and hands out the sign, the first link and the count of the links,
+with the rest of the log ratio. Placed links take the sum of `Reshape` without its old actions
+(`window_pair_sum`); removed ones are read from the pair cache, or evaluated against the near list of
+each of the at most two worldlines that the window meets. An update commits a change of the sector,
+which every lane reads when the step begins, to see whether the move applies. The barriers of
+`share` lie between that read and the commit, so every proposal passes them, also a refused one and
+one of a system without an interaction.
+
+In a workgroup the other moves keep bodies of their own.
 
 Writes that two lanes could make at once, and their owners:
 
@@ -118,6 +130,20 @@ of barriers is the same, and the closure of the terms adds 560 bytes of stack pe
 measurement was made with cubic periodic cells and with a link as the term of the sums that have no
 cached pairs or more than 64 items.
 
+On the host the fixed order has a price where the pair sum is most of a move: the terms go to the partial
+sums and are halved, where a running sum would do. Time of a step relative to a worm move that adds its terms
+one after the other (seven workloads of 4 to 20 particles, median of seven alternations):
+
+| Steps | Relative time |
+|---|---|
+| `OpenClose` alone | 1.00 to 1.13 |
+| `AdvanceRecede` alone | 1.00 to 1.17 |
+| all moves of the workload | 1.00 to 1.03 |
+
+With a running sum in the same code the loss is gone to within 1 % for the full set of moves, and without an
+interaction there is none. The price is accepted: with it the host and the lanes of a workgroup take the same chain
+to the bit, which is how the one body is tested.
+
 ## Alternatives not adopted
 
 - **Adding the terms on the leading lane only**: 5 to 13 % slower on the device than splitting them.
@@ -135,9 +161,9 @@ cached pairs or more than 64 items.
 - A term function reads what the leading lane staged and writes only what belongs to its term.
 - A closure of terms is passed only to calls that are inlined, and it captures no variable that is
   assigned in a branch: such a variable is boxed, which the device compilers refuse.
-- Host and workgroup chains of `Reshape`, `Swap` and `Permute` agree to the bit on the
-  CPU backend, which `test/gpu/lane_parity.jl` checks for rectangular and mixed periodic and open cells, bead terms,
-  coupled forces, hard cores with spilled worldlines, an open worm, and with and without the pair
-  cache. Anisotropic tables and the grand-canonical ensemble are not in it. A device rounds `exp`,
+- Host and workgroup chains of `Reshape`, `Swap`, `Permute`, `OpenClose` and `AdvanceRecede` agree to
+  the bit on the CPU backend, which `test/gpu/lane_parity.jl` checks for rectangular and mixed
+  periodic and open cells, bead terms, coupled forces, hard cores with spilled worldlines, both
+  ensembles, and with and without the pair cache. Anisotropic tables are not in it. A device rounds `exp`,
   `sin` and fused multiply-adds differently from the host, so there the energies agree and the bits
   need not.

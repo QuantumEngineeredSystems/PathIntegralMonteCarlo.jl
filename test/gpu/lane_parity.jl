@@ -4,7 +4,7 @@
 # energies: for the split into items below and above 64 terms, with and without the pair cache,
 # and for every kind of system whose links or beads the lanes evaluate differently.
 using PathIntegralMonteCarlo, Test, KernelAbstractions
-using PathIntegralMonteCarlo: CellPath, ChainLast, HostLoop, check_invariants, prepare_interaction, spilled_worldlines
+using PathIntegralMonteCarlo: AdaptiveTail, CellPath, ChainLast, HostLoop, check_invariants, prepare_interaction, spilled_worldlines, worm_state
 
 const CONTACT = ContactInteraction(0.5; rmax = 1.2, ngrid = 16)
 const SOFT = let r = collect(range(0.0, 1.4; length = 32))
@@ -35,7 +35,35 @@ const CASES = (
     ),
 )
 
-same_chain(a, b) = positions(a) == positions(b) && permutation(a) == permutation(b)
+# The sector changes of the worm moves, which change the state that every lane reads at the start of a step.
+sectors(; tail...) = (Displace(0.8), OpenClose(6; sector_weight = 0.3, weight = 3.0, tail...), AdvanceRecede(3; weight = 3.0))
+const SECTOR_CASES = (
+    (
+        "grand canonical, cached, adaptive tail",
+        () -> trapped(HarmonicInteraction(0.5); N = 2, M = 8, cache_pairs = true, ensemble = GrandCanonical(1.0; capacity = 8)),
+        sectors(; tail = AdaptiveTail(2; nbins = 16)),
+    ),
+    (
+        "grand canonical, partners from the cells",
+        () -> free(CONTACT; N = 8, M = 8, cell = Box(Periodic(14.0); dim = 2), cache_pairs = false, cell_path = CellPath.Cells, ensemble = GrandCanonical(0.5; capacity = 16)),
+        sectors(),
+    ),
+    (
+        "grand canonical, bead terms",
+        () -> free(SOFT; N = 4, M = 6, cell = Box(Periodic(5.0); dim = 3), cache_pairs = false, ensemble = GrandCanonical(0.5; capacity = 8)),
+        sectors(),
+    ),
+    (
+        "grand canonical, coupled forces",
+        () -> trapped(HarmonicInteraction(1.0); N = 2, M = 8, action = TakahashiImada(), ensemble = GrandCanonical(1.0; capacity = 6)),
+        sectors(),
+    ),
+    ("no interaction", () -> trapped(NoInteraction(); N = 2, M = 8, ensemble = GrandCanonical(0.5; capacity = 6)), sectors()),
+    ("hard rods", () -> free(HardRodInteraction(0.6); N = 4, M = 10, cell = Box(Periodic(4.5); dim = 1), cache_pairs = false), sectors()),
+)
+
+same_chain(a, b) = nparticles(a) == nparticles(b) && worm_state(a) == worm_state(b) &&
+    positions(a) == positions(b) && permutation(a) == permutation(b)
 
 @testset "Host and lanes take the same chain: $name" for (name, widths, build, moves) in CASES
     host = KernelEx(HostLoop(); layout = ChainLast())
@@ -49,6 +77,23 @@ same_chain(a, b) = positions(a) == positions(b) && permutation(a) == permutation
         @test all(c -> same_chain(r_h[c], r_w[c]), 1:3)
         @test check_invariants(r_w)
     end
+end
+
+@testset "Host and lanes take the same chain through the sectors: $name" for (name, build, moves) in SECTOR_CASES
+    host = KernelEx(HostLoop(); layout = ChainLast())
+    ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
+    r_h = Replicas(build(), deepcopy(moves); count = 3, executor = host)
+    r_w = Replicas(build(), deepcopy(moves); count = 3, executor = ex)
+    agree = opened = 0
+    for _ in 1:10
+        thermalise!(r_h; steps = 40, executor = host)
+        thermalise!(r_w; steps = 40, executor = ex)
+        agree += all(c -> same_chain(r_h[c], r_w[c]), 1:3)
+        opened += count(c -> worm_state(r_w[c]).gap > 0, 1:3)
+    end
+    @test agree == 10
+    @test 0 < opened < 30   # the worm opened and closed
+    @test check_invariants(r_w)
 end
 
 # Hard cores refuse windows with a weight of zero, and two pinned slots per cell (mean occupancy
