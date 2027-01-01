@@ -834,10 +834,11 @@ function observable_cells()
         m = members(t...)
         push!(keys, observable_key(t[1], m[mod1(t[1] + t[3] + t[4] + t[5], length(m))], POTENTIALS[t[3]].name, t[4], t[5]))
     end
-    # every interaction is in a cell with its own free-space or trapped system
+    # every interaction is in a cell with its own free-space or trapped system, at the first action that it can take
     for I in INTERACTIONS
         any(k -> k[2] == I.name, keys) && continue
-        push!(keys, (OBSERVABLES[1].name, I.name, I.V, ACTIONS[1].name, ENSEMBLES[1].name))
+        A = first(A.name for A in ACTIONS if (I.name, I.V, A.name, ENSEMBLES[1].name) in built)
+        push!(keys, (OBSERVABLES[1].name, I.name, I.V, A, ENSEMBLES[1].name))
     end
     OBSERVABLE_CELLS[] = sort!(collect(keys))
     return OBSERVABLE_CELLS[]
