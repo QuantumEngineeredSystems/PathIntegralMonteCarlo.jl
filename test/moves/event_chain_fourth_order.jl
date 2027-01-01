@@ -53,6 +53,7 @@ end
     U_dip0 = EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 2.0), tol = 1.0e-3)
     cases = (
         ("TI HarmonicTrap uncoupled", 12.0, System(HarmonicTrap(2.0), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(12.0); dim = 2), action = TakahashiImada(), seed = 1, initial_extent = 1.5)),
+        ("Chin(0.4) PotentialSum uncoupled", 6.0, System(PotentialSum(HarmonicTrap(2.0, 0.0), OpticalLattice(3.0, lattice_angles(1))), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.4), seed = 11, initial_extent = 1.5)),
         ("Chin(0.4) OpticalLattice uncoupled", 6.0, System(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.4), seed = 2)),
         ("Chin(0.0) StandingWaves uncoupled", 6.0, System(StandingWaves(2.5, [0.0, π / 2]; spacing = 1.5), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.0), seed = 3)),
         ("TI HarmonicTrap + HarmonicInteraction", 12.0, System(HarmonicTrap(1.5), HarmonicInteraction(1.5); N = 3, M = 4, β = 2.0, cell = Box(Periodic(12.0); dim = 2), action = TakahashiImada(), seed = 4, initial_extent = 1.5)),
@@ -123,6 +124,8 @@ end
     bound_cases = (
         ("TI OpticalLattice paired", 6.0, System(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = TakahashiImada(), seed = 101)),
         ("Chin(0.4) OpticalLattice unpaired", 6.0, System(OpticalLattice(3.0, [2π, -2π, 0.0], [0.0, 2π, -2π]), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.4), seed = 102)),
+        ("TI PotentialSum", 6.0, System(PotentialSum(HarmonicTrap(1.5, 0.0), OpticalLattice(3.0, lattice_angles(1))), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = TakahashiImada(), seed = 113, initial_extent = 1.5)),
+        ("Chin(0.4) PotentialSum + HarmonicInteraction", 6.0, System(PotentialSum(HarmonicTrap(1.5, 0.0), OpticalLattice(3.0, lattice_angles(1))), HarmonicInteraction(1.0); N = 2, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.4), seed = 114, initial_extent = 1.5)),
         ("TI StandingWaves 3D", 4.0, System(StandingWaves([1.5 => [π, 0.0, 0.0], 1.2 => [0.0, π, π]]), NoInteraction(); N = 2, M = 4, β = 2.0, cell = Box(Periodic(4.0); dim = 3), action = TakahashiImada(), seed = 103)),
         ("Chin(0.0) HarmonicTrap + HarmonicInteraction 1D", 12.0, System(HarmonicTrap(1.5), HarmonicInteraction(1.2); N = 3, M = 4, β = 2.0, cell = Box(Periodic(12.0); dim = 1), action = Chin(; α = 0.0), seed = 104, initial_extent = 1.5)),
         ("Chin(1.0) OpticalLattice + ScaledInteraction 2D", 6.0, System(OpticalLattice(2.0, lattice_angles(1)), ScaledInteraction(HarmonicInteraction(1.0), 0.7); N = 3, M = 4, β = 2.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 1.0), seed = 105)),
@@ -312,6 +315,10 @@ end
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(2.0), NoInteraction(); dim = 2, N = 1, M = 4, β = 3.2, L = 10.0, smax = 3.0, seed = 251))
     @test survives(force_vs_logweight_survival_scores(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 1, M = 4, β = 2.0, L = 4.0, smax = 1.0, seed = 252))
     @test survives(force_vs_logweight_survival_scores(StandingWaves(2.5, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 1, M = 4, β = 3.2, L = 6.0, smax = 2.5, seed = 253))
+    # the diagonal wave has a gradient along the ray at the face of the box, where the trap makes |∇V|² jump
+    V_sum = PotentialSum(HarmonicTrap(0.5, 1.5), StandingWaves([1.5 => [π / 3, π / 3], 0.8 => [2π / 3, 0]]))
+    @test survives(force_vs_logweight_survival_scores(V_sum, NoInteraction(); dim = 2, N = 1, M = 4, β = 3.2, L = 6.0, smax = 2.5, seed = 259))
+    @test survives(force_vs_logweight_survival_scores(V_sum, HarmonicInteraction(0.8); dim = 2, N = 2, M = 4, β = 3.2, L = 6.0, smax = 2.5, seed = 260))
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 3.2, L = 10.0, smax = 2.5, seed = 254))
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(1.0), U_tab; dim = 2, N = 3, M = 4, β = 3.2, L = 8.0, smax = 2.5, seed = 255))
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(0.5), U_az; dim = 3, N = 3, M = 4, β = 0.8, L = 10.0, λ = 6.0596, smax = 1.8, nsnap = 4, seed = 256))

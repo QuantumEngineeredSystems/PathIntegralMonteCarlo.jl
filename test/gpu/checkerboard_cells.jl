@@ -2,7 +2,6 @@
 # open and mixed cells, and with the other worldline moves next to Permute and to worm moves.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: HostLoop, check_invariants
-include(joinpath(@__DIR__, "..", "helpers", "axis_trap.jl"))
 
 # The mean of an estimate, or of the bins of a distribution.
 means(o) = estimate(o).mean
@@ -25,13 +24,13 @@ means(o::DensityITCF) = distribution(o).mean
     windings(s) = (ThermodynamicEnergy(s), WindingNumber(s), WindingNumber(s; axis = 1), WindingSuperfluidFraction(s))
     host_ex = CheckerboardEx(HostLoop(); worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
     ka_ex = CheckerboardEx(KernelAbstractions.CPU(); worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-    for (cell, trapped, observables, seed) in (
-            (Box(Periodic(8.0), Periodic(12.0)), (false, false), all_observables, 171),
-            (Box(Open(); dim = 2), (true, true), energies, 172),
-            (Box(Periodic(8.0), Open()), (false, true), windings, 173),
+    for (cell, V, observables, seed) in (
+            (Box(Periodic(8.0), Periodic(12.0)), HarmonicTrap(0.0, 0.0), all_observables, 171),
+            (Box(Open(); dim = 2), HarmonicTrap(1.0, 1.0), energies, 172),
+            (Box(Periodic(8.0), Open()), HarmonicTrap(0.0, 1.0), windings, 173),
         )
         samples = map((host_ex, ka_ex)) do executor
-            s = System(AxisTrap(1.0, trapped), U_soft; N = 6, M = 6, β = 1.0, cell, seed, cache_pairs = false)
+            s = System(V, U_soft; N = 6, M = 6, β = 1.0, cell, seed, cache_pairs = false)
             r = Replicas(s, (Displace(0.4), Reshape(2), Permute(2)); count = 2, executor)
             thermalise!(r; steps = 15, executor)
             o = observables(s)

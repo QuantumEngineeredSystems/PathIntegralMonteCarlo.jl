@@ -1,10 +1,93 @@
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: potential, virial
+using PathIntegralMonteCarlo:
+    check_dimension, cloud_size, has_hessian, has_parameter_derivative, hessian!, hessian_parameter_derivative!, is_confining,
+    is_rotation_invariant, periods, potential, potential_and_gradient!, potential_and_gradient_parameter_derivative!,
+    potential_parameter_derivative, tail_density, virial
 
 @testset "Harmonic trap" begin
     V = HarmonicTrap(2.0)
     @test potential(V, [1.0, 2.0]) ≈ 5.0
     @test virial(V, [1.0, 2.0]) ≈ 10.0
+    # one strength per axis, zero for a free one
+    slab = HarmonicTrap(0, 0, 3.0)
+    @test potential(slab, [1.0, 2.0, 2.0]) == 6.0
+    @test map(d -> is_confining(slab, d), (1, 2, 3)) == (false, false, true)
+    @test cloud_size(slab, 0.5, 1.0) == cloud_size(HarmonicTrap(3.0), 0.5, 1.0)
+    # the widest of the confined axes
+    @test cloud_size(HarmonicTrap(4.0, 1.0, 0.0), 0.5, 1.0) == cloud_size(HarmonicTrap(1.0), 0.5, 1.0)
+    @test is_rotation_invariant(HarmonicTrap(2, 2)) && !is_rotation_invariant(HarmonicTrap(2, 1))
+    @test_throws ArgumentError check_dimension(slab, 2)
+    @test_throws ArgumentError HarmonicTrap(NaN)
+    @test_throws ArgumentError HarmonicTrap(1.0, Inf)
+    @test_throws ArgumentError HarmonicTrap(1.0, 1.0, 1.0, 1.0)
+end
+
+# Values and derivatives of a potential at `x`, for a comparison to the last bit.
+function potential_values(V, x)
+    g, H, dg, dH = zero(x), zeros(length(x), length(x)), zero(x), zeros(length(x), length(x))
+    v = potential_and_gradient!(g, V, x)
+    dv = potential_and_gradient_parameter_derivative!(dg, V, x)
+    return (; value = potential(V, x), virial = virial(V, x), v, g, H = hessian!(H, V, x), dv, dg, dH = hessian_parameter_derivative!(dH, V, x))
+end
+
+struct ValueOnly <: PathIntegralMonteCarlo.AbstractPotential end
+PathIntegralMonteCarlo.potential(::ValueOnly, x) = x[1]
+
+@testset "A sum of potentials" begin
+    # split over its axes the trap is the same trap, bit for bit
+    x = [0.37, -0.81]
+    axes_sum = PotentialSum(HarmonicTrap(2.0, 0.0), HarmonicTrap(0.0, 2.0))
+    @test potential_values(axes_sum, x) == potential_values(HarmonicTrap(2.0, 2.0), x)
+    # and so is the chain, with the tail density of the inserted worldlines
+    chains = map((HarmonicTrap(1.0), PotentialSum(HarmonicTrap(1.0, 0.0), HarmonicTrap(0.0, 1.0)))) do V
+        s = System(V; N = 2, M = 8, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(), ensemble = GrandCanonical(0.5; capacity = 8), seed = 5)
+        moves = worm_moves(s)
+        thermalise!(s, moves; steps = 5_000)
+        (copy(positions(s)), map(attempts, moves), tail_density(moves[3], s, x))
+    end
+    @test chains[1] == chains[2]
+
+    # the terms add up; nested sums are flattened
+    trap, lattice = HarmonicTrap(1.5, 0.5), OpticalLattice(-2.0, lattice_angles(1); scale = 0.5)
+    waves = StandingWaves(1.5, [0.0, π / 2]; spacing = 3.0)
+    V = PotentialSum(PotentialSum(trap, lattice), waves)
+    @test V == PotentialSum(trap, lattice, waves)
+    values = potential_values(V, x)
+    parts = map(T -> potential_values(T, x), (trap, lattice, waves))
+    @test values.value === values.v
+    for quantity in (:value, :virial, :g, :H)
+        @test values[quantity] ≈ sum(p -> p[quantity], parts) rtol = 1.0e-14
+    end
+    # the parameter is the common scale of the terms
+    @test has_parameter_derivative(V)
+    @test (potential_parameter_derivative(V, x), values.dv, values.dg, values.dH) == (values.value, values.value, values.g, values.H)
+
+    # confinement and cloud: from the sum of the strengths, axis by axis
+    strip = PotentialSum(HarmonicTrap(-1.0, 0.0), HarmonicTrap(1.0, 2.0), lattice)
+    @test !is_confining(strip, 1) && is_confining(strip, 2)
+    @test cloud_size(strip, 0.5, 1.0) == cloud_size(HarmonicTrap(2.0), 0.5, 1.0)
+    @test !is_confining(PotentialSum(lattice, waves), 1) && cloud_size(PotentialSum(lattice, waves), 0.5, 1.0) == Inf
+    @test is_rotation_invariant(axes_sum) && !is_rotation_invariant(V)
+    # the box must fit the common period, here 2 and 3 along both axes, but not along an axis with a trap
+    @test periods(axes_sum) == Float64[]
+    @test periods(PotentialSum(lattice, waves)) ≈ [6, 6]
+    @test periods(V) == [0, 0]
+    eightfold = StandingWaves([1.0 => π .* [cos(θ), sin(θ)] for θ in (0:3) .* (π / 4)])
+    @test periods(PotentialSum(HarmonicTrap(0.0, 2.0), eightfold)) == [Inf, 0]
+    @test_throws ArgumentError System(PotentialSum(HarmonicTrap(0.0, 2.0), eightfold); N = 1, M = 4, β = 1.0, cell = Box(Periodic(20.0); dim = 2))
+    @test nparticles(System(PotentialSum(HarmonicTrap(2.0), eightfold); N = 1, M = 4, β = 1.0, cell = Box(Periodic(20.0); dim = 2))) == 1
+    @test periods(PotentialSum(lattice, StandingWaves([1.0 => [π / 3, 0]]))) ≈ [6, 2]
+    @test_throws ArgumentError System(PotentialSum(lattice, waves); N = 1, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2))
+
+    @test_throws ArgumentError PotentialSum(trap)
+    @test_throws ArgumentError PotentialSum(trap, NoPotential())
+    @test_throws ArgumentError check_dimension(V, 3)
+    # what one term lacks the sum lacks, and an action that needs it is refused
+    partial = PotentialSum(trap, ValueOnly())
+    @test !has_hessian(partial) && !has_parameter_derivative(partial)
+    @test_throws ArgumentError System(partial; N = 1, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = TakahashiImada())
+    s = System(partial; N = 1, M = 4, β = 1.0, cell = Box(Periodic(8.0); dim = 2))
+    @test_throws ArgumentError thermalise!(s, (EventChainDisplace(1.0),); steps = 1)
 end
 
 @testset "Optical lattices" begin
@@ -53,7 +136,6 @@ end
 end
 
 @testset "Lattice periods" begin
-    using PathIntegralMonteCarlo: periods
     @test periods(NoPotential()) == Float64[]
     @test periods(HarmonicTrap(1.0)) == Float64[]
     # √n along both axes for the lattices of the Integer Lattice Method, divided by the scale
@@ -81,7 +163,6 @@ end
 end
 
 @testset "Standing waves" begin
-    using PathIntegralMonteCarlo: periods, check_dimension, potential_and_gradient!, hessian!
     eightfold = StandingWaves(2.5, (0:3) .* (π / 4))
     approximant(p, q) = StandingWaves([2.5 => [π, 0], 2.5 => [0, π], 2.5 => π * p / q .* [1, 1], 2.5 => π * p / q .* [1, -1]])
     # V = V₀ Σ cos²(Gₖ·x) with |Gₖ| = π at 0°, 45°, 90° and 135°, written out
@@ -154,7 +235,6 @@ end
 end
 
 @testset "Cloud size" begin
-    using PathIntegralMonteCarlo: cloud_size
     @test cloud_size(NoPotential(), 0.5, 1.0) == Inf
     @test cloud_size(HarmonicTrap(0.0), 0.5, 1.0) == Inf
     # ⟨x²⟩ = coth(β/2)/2 for ħ = m = ω = 1; the ground-state width at low temperature

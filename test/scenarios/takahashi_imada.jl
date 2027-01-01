@@ -4,7 +4,6 @@
 # lattice the reference is the transfer matrix of one particle on a grid. The time steps
 # are large, so that the two actions differ by many standard errors.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: potential, virial, potential_and_gradient!, hessian!
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "transfer_matrix.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
@@ -61,28 +60,6 @@ end
 # A trap is needed for the virial estimator; inside it the lattice makes the problem
 # non-Gaussian, so the Hessian term of the estimator is tested where it does not reduce to a
 # multiple of the trap's.
-struct TrappedLattice <: PathIntegralMonteCarlo.AbstractPotential
-    trap::HarmonicTrap
-    lattice::OpticalLattice
-end
-PathIntegralMonteCarlo.is_confining(::TrappedLattice) = true
-PathIntegralMonteCarlo.cloud_size(V::TrappedLattice, λ::Float64, β::Float64) = PathIntegralMonteCarlo.cloud_size(V.trap, λ, β)
-PathIntegralMonteCarlo.has_gradient(::TrappedLattice) = true
-PathIntegralMonteCarlo.has_hessian(::TrappedLattice) = true
-PathIntegralMonteCarlo.potential(V::TrappedLattice, x::AbstractVector{Float64}) = potential(V.trap, x) + potential(V.lattice, x)
-PathIntegralMonteCarlo.virial(V::TrappedLattice, x::AbstractVector{Float64}) = virial(V.trap, x) + virial(V.lattice, x)
-function PathIntegralMonteCarlo.potential_and_gradient!(g::AbstractVector{Float64}, V::TrappedLattice, x::AbstractVector{Float64})
-    gl = zeros(2)
-    v = potential_and_gradient!(g, V.trap, x) + potential_and_gradient!(gl, V.lattice, x)
-    g .+= gl
-    return v
-end
-function PathIntegralMonteCarlo.hessian!(H::AbstractMatrix{Float64}, V::TrappedLattice, x::AbstractVector{Float64})
-    Hl = zeros(2, 2)
-    hessian!(H, V.trap, x)
-    H .+= hessian!(Hl, V.lattice, x)
-    return H
-end
 
 # The lattice of the tests below: a period of 2 along the box axes, depth 20.
 lattice() = OpticalLattice(-20.0, lattice_angles(1); scale = 0.5)
@@ -117,11 +94,11 @@ end
     # At n = 56 the energy differs from n = 72 by 5.5e-6, below 1/100 of the run's 4.4e-3 error;
     # n = 64 differs from 72 by 1.2e-6.
     β, M, L, λ = 2.0, 4, 10.0, 0.5
-    V = TrappedLattice(HarmonicTrap(1.0), OpticalLattice(-2.0, lattice_angles(1); scale = 0.5))
+    V = PotentialSum(HarmonicTrap(1.0), OpticalLattice(-2.0, lattice_angles(1); scale = 0.5))
     exact = transfer_matrix(V, L, λ, β / M, M; n = 56, dim = 2, action = TakahashiImada()).energy
     wrong = transfer_matrix(V, L, λ, β / M, M; n = 56, dim = 2, action = Primitive()).energy
     s = System(V; N = 1, M, β, cell = Box(Periodic(L); dim = 2), λ, action = TakahashiImada(), seed = 59)
-    E, Ev = sample!(s, canonical_moves(s), (ThermodynamicEnergy(s), VirialEnergy(s)); steps = 400_000)
+    E, Ev = sample!(s, (canonical_moves(s)..., EventChainDisplace(1.0)), (ThermodynamicEnergy(s), VirialEnergy(s)); steps = 400_000)
     @info "Trapped lattice, Takahashi-Imada" exact primitive = wrong energy = estimate(E) virial = estimate(Ev)
     @test agrees(estimate(E), exact)
     @test agrees(estimate(Ev), exact)

@@ -29,7 +29,7 @@ using SpecialFunctions: besselj0, besselj1, bessely0, bessely1, gamma_inc
 export Box, Periodic, Open, cell
 export System, nparticles, nslices, positions, permutation, timestep, rng_seed, Sector, sector
 export worm_head, worm_tail, worm_gap
-export NoPotential, HarmonicTrap, OpticalLattice, lattice_angles, StandingWaves
+export NoPotential, HarmonicTrap, OpticalLattice, lattice_angles, StandingWaves, PotentialSum
 export NoInteraction, HarmonicInteraction, ContactInteraction, LiebLinigerInteraction, HardRodInteraction, InverseSquareInteraction, ScaledInteraction, InteractionSum
 export AzizPotential, HardCorePotential, TabulatedPairPotential, read_lammps_table, PairPotentialInteraction, PrimitivePairInteraction, CutoffMode
 export AnisotropicPairInteraction, AnisotropicPairPropagator
@@ -102,6 +102,7 @@ include("pair_potentials.jl")
 include("anisotropic_pair_propagator.jl")
 include("ewald.jl")
 include("interaction_sum.jl")
+include("potential_sum.jl")
 include("trial_wavefunction.jl")
 include("actions.jl")
 include("system.jl")

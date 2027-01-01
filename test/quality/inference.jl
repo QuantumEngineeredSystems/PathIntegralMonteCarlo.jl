@@ -354,7 +354,7 @@ SHARD == 1 && @testset "inference: EventChainDisplace" begin
         System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 3, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed = 10, initial_extent = 1.5),
         System(HarmonicTrap(1.0), ContactInteraction(1.0; rmax = 1.5, ngrid = 16); N = 2, M = 4, β = 1.0, cell = Box(Periodic(16.0); dim = 2), action = Chin(; α = 0.4), seed = 11, initial_extent = 1.5),
         System(OpticalLattice(2.0, lattice_angles(1)), NoInteraction(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), action = TakahashiImada(), seed = 12),
-        System(StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.0), seed = 13),
+        System(PotentialSum(HarmonicTrap(1.0, 0.0), StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5)), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 2), action = Chin(; α = 0.0), seed = 13),
         System(NoPotential(), U_tab; N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = TakahashiImada(), seed = 14),
         System(NoPotential(), EwaldCoulombInteraction(1.0; tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = Chin(; α = 0.4), seed = 15),
         System(NoPotential(), EwaldDipolarInteraction(0.4; tol = 1.0e-4); N = 2, M = 4, β = 1.0, cell = Box(Periodic(6.0); dim = 3), action = TakahashiImada(), seed = 16),

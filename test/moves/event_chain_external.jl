@@ -32,6 +32,7 @@ end
         ("HarmonicTrap", HarmonicTrap(1.5), 2, 16.0),
         ("OpticalLattice (paired)", OpticalLattice(3.0, lattice_angles(1)), 2, 6.0),
         ("OpticalLattice (unpaired)", OpticalLattice(3.0, [2π, -2π, 0.0], [0.0, 2π, -2π]), 2, 6.0),
+        ("PotentialSum", PotentialSum(HarmonicTrap(0.5, 1.5), StandingWaves(2.0, [0.0, π / 2]; spacing = 1.5)), 2, 6.0),
         ("StandingWaves", StandingWaves(2.0, [0.0, π / 2]; spacing = 1.5), 2, 6.0),
     )
     for (name, V, dim, L) in ext_cases
@@ -72,7 +73,8 @@ end
 
 survives(z; minimum_count = 12) = length(z) >= minimum_count && sqrt(sum(abs2, z) / length(z)) < 1.35 && maximum(abs, z) < 5.5
 
-function external_survival_scores(V; dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2.0, nsnap = 4, ndraw = 800, seed = 21)
+# `factors` are the potentials with an event rate of their own, whose survivals multiply: the terms of a sum.
+function external_survival_scores(V; factors = (V,), dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2.0, nsnap = 4, ndraw = 800, seed = 21)
     τ = β / M
     s = System(V, NoInteraction(); N = 1, M, β, cell = Box(Periodic(L); dim), λ, seed, cache_pairs = false, initial_extent = min(1.5, 0.4 * L))
     moves = (Displace(0.8; weight = 8), Reshape(2))
@@ -86,13 +88,14 @@ function external_survival_scores(V; dim, L, β = 1.0, M = 4, λ = 0.5, smax = 2
         X = copy(positions(s))
         for α in 1:dim, dir in (-1.0, 1.0)
             pt = zeros(dim)
-            E_fn = (j, t) -> begin
+            E_fn = (U, j, t) -> begin
                 for d in 1:dim
                     pt[d] = d == α ? wrap_x(X[d, j, 1] + dir * t) : X[d, j, 1]
                 end
-                return τ * potential(V, pt)
+                return τ * potential(U, pt)
             end
-            surv, unres = exact_ray_survival(E_fn, M, svals)
+            each = [exact_ray_survival((j, t) -> E_fn(U, j, t), M, svals) for U in factors]
+            surv, unres = reduce((a, b) -> a .* b, first.(each)), reduce((a, b) -> a .| b, last.(each))
             alive = zeros(Int, length(svals))
             for _ in 1:ndraw
                 d = external_event_distance(V, s, 1, α, dir, smax, rand(rng, UInt64))
@@ -110,6 +113,8 @@ end
 
 @testset "EventChainDisplace: external-potential first-event survival" begin
     @test survives(external_survival_scores(HarmonicTrap(1.2); dim = 2, L = 12.0, smax = 3.0))
+    terms = (HarmonicTrap(0.3, 1.2), OpticalLattice(2.0, lattice_angles(1); scale = 0.5))
+    @test survives(external_survival_scores(PotentialSum(terms...); factors = terms, dim = 2, L = 8.0, smax = 2.9))
     @test survives(external_survival_scores(HarmonicTrap(-0.2); dim = 1, L = 6.0, smax = 2.9))
     @test survives(external_survival_scores(OpticalLattice(2.5, lattice_angles(1)); dim = 2, L = 4.0, smax = 1.8))
     @test survives(external_survival_scores(OpticalLattice(2.5, [2π, -2π, 0.0], [0.0, 2π, -2π]); dim = 2, L = 4.0, smax = 1.8))
@@ -182,8 +187,9 @@ end
         @test agrees(estimate(C), exchange_probability(β, M, 2, κ); nσ = 4.5)
     end
 
-    # 4. Single particle in 1D StandingWaves vs exact finite-M transfer matrix
-    let V = StandingWaves([2.5 => [π]]), β = 1.0, M = 4, L = 4.0, λ = 0.5
+    # 4. Single particle in 1D StandingWaves, alone and in a trap, vs exact finite-M transfer matrix
+    for V in (StandingWaves([2.5 => [π]]), PotentialSum(HarmonicTrap(1.5), StandingWaves([2.5 => [π]])))
+        β, M, L, λ = 1.0, 4, 4.0, 0.5
         ref = transfer_matrix(V, L, λ, β / M, M; n = 48, dim = 1)
         s = System(V, NoInteraction(); N = 1, M, β, cell = Box(Periodic(L); dim = 1), λ, seed = 703)
         moves = (EventChainDisplace(1.5; weight = 9), Reshape(2))

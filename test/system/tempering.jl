@@ -639,11 +639,11 @@ end
         check_pair_exact(sa, ma, sb, mb)
     end
 
-    # 3. Potential-depth ladders: OpticalLattice and HarmonicTrap (Primitive, TakahashiImada, Chin).
+    # 3. Potential-depth ladders: PotentialSum and HarmonicTrap (Primitive, TakahashiImada, Chin).
     angles = lattice_angles(1)
     for act in (Primitive(), TakahashiImada(), Chin(; α = 0.3))
-        sa = System(OpticalLattice(2.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = act, seed = 1021)
-        sb = System(OpticalLattice(5.0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = act, seed = 1022)
+        sa = System(PotentialSum(HarmonicTrap(0.5, 1.5), OpticalLattice(2.0, angles; scale = 0.5)), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = act, seed = 1021)
+        sb = System(PotentialSum(HarmonicTrap(1.25, 3.75), OpticalLattice(5.0, angles; scale = 0.5)), HarmonicInteraction(0.5); N = 3, M = 6, β = 1.0, cell = Box(Periodic(8.0); dim = 2), action = act, seed = 1022)
         ma, mb = (Displace(0.5),), (Displace(0.5),)
         thermalise!(sa, ma; steps = 40)
         thermalise!(sb, mb; steps = 40)

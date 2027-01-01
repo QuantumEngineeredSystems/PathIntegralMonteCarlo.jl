@@ -19,7 +19,7 @@ Four concrete design decisions arise when moving from all-periodic boxes to open
    particle escapes to infinity and the partition function diverges. However, on a mixed slab or
    tube, the potential confines along the open axis (for example `V(x, y, z) = 0.5 * k * z^2`)
    while leaving the periodic axes translationally invariant so paths can wind around them.
-   Global `is_confining(V)` is `false` for such a slab potential (so `VirialEnergy`, which
+   `is_confining(V, d)` is `false` along the periodic axes of such a slab potential (so `VirialEnergy`, which
    requires confinement on every axis, continues to refuse it), yet `System` must accept the
    potential on the open axis and `WindingSuperfluidFraction` must accept winding on the
    unconfined periodic axes.
@@ -39,16 +39,10 @@ Four concrete design decisions arise when moving from all-periodic boxes to open
 
 ### 1. Per-axis confinement trait `is_confining(V, d)`
 
-Extend the existing `public` function `is_confining` with a two-argument method:
-
-```julia
-is_confining(V::AbstractPotential, d::Integer) = is_confining(V)
-```
-
-Potentials confining on all axes (`HarmonicTrap(k)` with `k > 0`) inherit `true` on every axis
-without extra code. Slab and tube potentials keep `is_confining(V) = false` and define
-`is_confining(V, d)` to return `true` on their confined open axes and `false` on free periodic
-axes, together with a finite positive `cloud_size(V, λ, β)`.
+The `public` function `is_confining(V, d)` states whether `V` confines along axis `d`, `false` by
+default (ADR 0187 removes the form without an axis). Slab and tube potentials return `true` on their
+confined open axes and `false` on free periodic axes, together with a finite positive
+`cloud_size(V, λ, β)`.
 
 At the boundary (`check_system`, shared identically by `System` and `system_facts`):
 - Every open axis `d` must satisfy `is_confining(V, d) == true`.
@@ -141,7 +135,7 @@ bins.
 
 ## Alternatives Not Adopted
 
-- **Requiring `is_confining(V) == true` on mixed cells:** would force slab/tube potentials to
+- **Requiring confinement along every axis on mixed cells:** would force slab/tube potentials to
   declare global confinement, breaking `WindingSuperfluidFraction` on their free periodic axes
   and falsely admitting `VirialEnergy`.
 - **Dynamic bounding-box resizing of the open-axis `CellList` during steps:** would allocate or
