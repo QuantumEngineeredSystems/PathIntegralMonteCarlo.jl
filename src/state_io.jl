@@ -3,7 +3,7 @@
 # byte order with zero external dependencies so it remains trim-safe under `juliac --trim=safe`.
 
 const STATE_MAGIC = (0x50, 0x49, 0x4d, 0x43, 0x53, 0x54, 0x41, 0x54) # "PIMCSTAT"
-const STATE_VERSION = UInt32(12)
+const STATE_VERSION = UInt32(13)
 
 const SECTION_SYSTEM = UInt32(1)
 const SECTION_MOVES = UInt32(2)
@@ -308,7 +308,7 @@ end
 # ---------------------------------------------------------------------------------------------
 # Observables and accumulators section
 
-# The chains 2, 3, ... of an accumulator and the stream of every chain.
+# The chains 2, 3, ... of an accumulator and the label of every chain.
 function write_chains(io::IO, acc::SampleStore)
     write_scalar(io, Int64(nchains(acc)))
     write_array(io, acc.chains)

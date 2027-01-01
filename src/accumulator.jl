@@ -52,21 +52,29 @@ struct BinningAccumulator{V <: AbstractArray{Float64}, W <: AbstractArray{Int}} 
     # The chains 2, 3, ... of a pool, CHAIN_STRIDE numbers each: the deviations, squares, counts, pending and first block
     # of every level, then TOTAL and SHIFT, as for the first chain above.
     chains::V
-    # The stream of every chain, the first one and then those of `chains`, STREAM_WORDS numbers each: the high and
-    # the low 64 bits of its key. Words beyond the chains are room kept for them, so that emptying allocates nothing.
+    # The label of every chain (`ChainLabel`), the first one and then those of `chains`, STREAM_WORDS numbers each: the
+    # high and the low 64 bits of its stream, and the hash of its system. Words beyond the chains are room kept for them,
+    # so that emptying allocates nothing.
     streams::W
 end
 
 const TOTAL, SHIFT = 1, 2
 const CHAIN_STRIDE = 5 * NLEVELS + 2
-const STREAM_WORDS = 2
+const STREAM_WORDS = 3
 
 BinningAccumulator(; stream::Integer = 0) = BinningAccumulator(
     zeros(NLEVELS), zeros(NLEVELS), zeros(Int, NLEVELS), zeros(NLEVELS), zeros(2), zeros(NLEVELS), zeros(0), stream_words(Int128(stream)),
 )
 
-# The words of the stream `key`, as `streams` holds them.
-stream_words(key::Int128) = [(key >> 64) % Int, key % Int]
+# What a chain is a chain of: its stream, and the hash of the system that it samples (`hamiltonian_hash`), 0 for samples
+# pushed by hand, whose system nobody stated.
+struct ChainLabel
+    stream::Int128
+    system::UInt64
+end
+
+# The words of the label of samples pushed by hand, as `streams` holds them.
+stream_words(key::Int128) = [(key >> 64) % Int, key % Int, 0]
 
 """The type of `BinningAccumulator()`, which holds its levels in arrays of its own."""
 const OwnBinningAccumulator = BinningAccumulator{Vector{Float64}, Vector{Int}}
@@ -130,14 +138,30 @@ end
 set_chain_sum!(acc::BinningAccumulator, i::Int, which::Int, x::Float64) =
     i == 1 ? (acc.sums[which] = x) : (acc.chains[(i - 2) * CHAIN_STRIDE + 5 * NLEVELS + which] = x)
 
-# The stream of chain `i`, and setting it.
-# Both accumulators that hold chains, `BinningAccumulator` and `HistogramAccumulator`, keep the streams in `streams`.
-chain_stream(acc, i::Int) =
-    (Int128(acc.streams[STREAM_WORDS * i - 1]) << 64) | Int128(reinterpret(UInt64, acc.streams[STREAM_WORDS * i]))
-function set_chain_stream!(acc, i::Int, key::Int128)
-    acc.streams[STREAM_WORDS * i - 1] = (key >> 64) % Int
-    acc.streams[STREAM_WORDS * i] = key % Int
+# The label of chain `i`, and setting it.
+# Both accumulators that hold chains, `BinningAccumulator` and `HistogramAccumulator`, keep the labels in `streams`.
+function chain_label(acc, i::Int)
+    w = STREAM_WORDS * (i - 1)
+    stream = (Int128(acc.streams[w + 1]) << 64) | Int128(reinterpret(UInt64, acc.streams[w + 2]))
+    return ChainLabel(stream, reinterpret(UInt64, acc.streams[w + 3]))
+end
+chain_stream(acc, i::Int) = chain_label(acc, i).stream
+function set_chain_label!(acc, i::Int, label::ChainLabel)
+    w = STREAM_WORDS * (i - 1)
+    acc.streams[w + 1] = (label.stream >> 64) % Int
+    acc.streams[w + 2] = label.stream % Int
+    acc.streams[w + 3] = label.system % Int
     return acc
+end
+
+# Refuse to add samples of the system of hash `system` to `acc`, which holds those of another.
+function check_system(acc, system::UInt64)
+    for i in 1:nchains(acc)
+        system == 0 || chain_samples(acc, i) == 0 || chain_label(acc, i).system in (0, system) || throw(
+            ArgumentError("the accumulator holds samples of another system (its temperature, particle number, cell, interaction or potential differs): pool and continue samples of one system only")
+        )
+    end
+    return nothing
 end
 
 # The chain of `acc` of the stream `key` that holds samples, 0 for none. A stream has at most one chain in an accumulator.
@@ -177,7 +201,7 @@ function copy_chain!(dest::BinningAccumulator, i::Int, src::BinningAccumulator, 
     for which in (TOTAL, SHIFT)
         set_chain_sum!(dest, i, which, held ? chain_sum(src, j, which) : 0.0)
     end
-    held && set_chain_stream!(dest, i, chain_stream(src, j))
+    held && set_chain_label!(dest, i, chain_label(src, j))
     return dest
 end
 
@@ -185,12 +209,13 @@ end
 # chain after the others otherwise.
 new_chain(acc::BinningAccumulator) = chain_samples(acc, 1) == 0 ? 1 : nchains(acc) + 1
 
-# Chain `k` of `dest` for every stream `streams[k]`: the chain of that stream in `src`, or an empty chain of it when
+# Chain `k` of `dest` for every label `labels[k]`: the chain of that stream in `src`, or an empty chain of it when
 # `src` has none, so that the samples measured into `dest` continue the chain of their stream.
-function load_chains!(dest::BinningAccumulator, src::BinningAccumulator, streams)
-    for (k, key) in enumerate(streams)
-        copy_chain!(dest, k, src, find_chain(src, key))
-        set_chain_stream!(dest, k, key)
+function load_chains!(dest::BinningAccumulator, src::BinningAccumulator, labels)
+    for (k, label) in enumerate(labels)
+        check_system(src, label.system)
+        copy_chain!(dest, k, src, find_chain(src, label.stream))
+        set_chain_label!(dest, k, label)
     end
     return nothing
 end
@@ -205,16 +230,17 @@ function store_chains!(dest::BinningAccumulator, src::BinningAccumulator)
     return nothing
 end
 
-# The stream of the samples `measure!` of a system pushes: the first chain of `acc` becomes that of `key` when it is the
+# The stream of the samples `measure!` of a system pushes: the first chain of `acc` becomes that of `label` when it is the
 # only chain and holds no samples or those of stream 0, the samples added without a stream (by hand, `observe!`,
-# `measure_sweeps!`), and it already is when it is labelled with `key` and alone. An accumulator that holds the samples
+# `measure_sweeps!`), and it already is when it is labelled with `label` and alone. An accumulator that holds the samples
 # of another stream, or the chains of a pool, is refused: a chain of a pool is continued by `measure!` of `Replicas`,
 # which measures it in a part of its own (`load_chains!`, `store_chains!`). The check is in line and reads the label.
-@inline select_stream!(acc::BinningAccumulator, key::Int128) =
-    chain_stream(acc, 1) == key && nchains(acc) == 1 ? nothing : take_stream!(acc, key)
-@noinline function take_stream!(acc::BinningAccumulator, key::Int128)
-    nchains(acc) == 1 && (chain_samples(acc, 1) == 0 || chain_stream(acc, 1) == 0) || throw(foreign_samples(key))
-    set_chain_stream!(acc, 1, key)
+@inline select_stream!(acc::BinningAccumulator, label::ChainLabel) =
+    chain_label(acc, 1) == label && nchains(acc) == 1 ? nothing : take_stream!(acc, label)
+@noinline function take_stream!(acc::BinningAccumulator, label::ChainLabel)
+    check_system(acc, label.system)
+    nchains(acc) == 1 && (chain_samples(acc, 1) == 0 || chain_stream(acc, 1) == 0) || throw(foreign_samples(label.stream))
+    set_chain_label!(acc, 1, label)
     return nothing
 end
 foreign_samples(key::Int128) = ArgumentError(
@@ -366,8 +392,9 @@ accumulators that both hold a chain of the same stream were filled by copies of 
 counted twice, or by one generator at different times, a chain cut in two whose halves are not independent either.
 `pool!` therefore throws an `ArgumentError` when `dest` and `src` hold a chain of the same stream, and for `pool!(a, a)`.
 Accumulators filled with `push!` by hand are pooled when they were given different streams. Every refusal, these and a
-mismatch of types, shapes or settings (the bins, cutoff, order or temperature an observable was built with), is found by one pass over every field of `src` and `dest` that only reads, before
-anything is pooled: a call that throws leaves `dest` as it was.
+mismatch of types, shapes, settings (the bins, cutoff or order an observable was built with) or systems (the samples of
+[`measure!`](@ref) know the parameters of theirs, those pushed by hand do not), is found by one pass over every field of `src` and `dest`
+that only reads, before anything is pooled: a call that throws leaves `dest` as it was.
 
 [`measure!`](@ref) of [`Replicas`](@ref) does not pool: it measures each replica as the chain of its stream, and a
 second call goes on with the same chains.
@@ -386,6 +413,7 @@ function check_pool(dest::BinningAccumulator, src::BinningAccumulator)
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 || continue
         key = chain_stream(src, j)
+        check_system(dest, chain_label(src, j).system)
         find_chain(dest, key) == 0 ||
             throw(ArgumentError("both accumulators hold a chain of stream $key, which is not an independent chain: pool chains of different streams"))
     end
@@ -959,7 +987,7 @@ struct HistogramAccumulator{M <: AbstractArray{Float64}, Z <: AbstractArray{Int}
     # denominator and the sample count. The first chain is what the blocks hold beyond them, so that a sample adds to
     # the blocks alone.
     chains::V
-    # The stream of every chain, the first one and then those of `chains`, STREAM_WORDS numbers each.
+    # The label of every chain, the first one and then those of `chains`, STREAM_WORDS numbers each.
     streams::Z
     # The accumulators of the projections, `projections[q]` that of projection q: a `ProjectionStore` for a histogram of
     # its own, a tuple of views for a chain of a batch.
@@ -1070,11 +1098,11 @@ end
 # are read before `dest` grows, so that `src` may be `dest`.
 function append_chain!(dest::HistogramAccumulator, src::HistogramAccumulator, j::Int)
     sums = chain_sums(src, j)
-    key = chain_stream(src, j)
+    label = chain_label(src, j)
     append!(dest.chains, sums)
     i = nchains(dest)
     length(dest.streams) < STREAM_WORDS * i && resize!(dest.streams, STREAM_WORDS * i)
-    set_chain_stream!(dest, i, key)
+    set_chain_label!(dest, i, label)
     return dest
 end
 function add_to_chain!(dest::HistogramAccumulator, i::Int, src::HistogramAccumulator, j::Int)
@@ -1090,10 +1118,10 @@ function add_chains!(dest::HistogramAccumulator, src::HistogramAccumulator)
     free = chain_samples(dest, 1) == 0
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 || continue
-        key = chain_stream(src, j)
-        i = find_chain(dest, key)
+        label = chain_label(src, j)
+        i = find_chain(dest, label.stream)
         if i == 0 && free
-            set_chain_stream!(dest, 1, key)
+            set_chain_label!(dest, 1, label)
             free = false
         elseif i == 0
             append_chain!(dest, src, j)
@@ -1344,6 +1372,7 @@ function check_pool(dest::HistogramAccumulator, src::HistogramAccumulator)
     for j in 1:nchains(src)
         chain_samples(src, j) > 0 || continue
         key = chain_stream(src, j)
+        check_system(dest, chain_label(src, j).system)
         find_chain(dest, key) == 0 ||
             throw(ArgumentError("both accumulators hold a chain of stream $key, which is not an independent chain: pool chains of different streams"))
     end
@@ -1391,16 +1420,17 @@ function add_blocks!(dest::HistogramAccumulator, src::HistogramAccumulator)
     return set_phase!(dest, chain_samples(dest, 1))
 end
 
-# The chains of a measurement (`src/replicas.jl`): a part measured for the stream `streams[1]` starts without samples, its
+# The chains of a measurement (`src/replicas.jl`): a part measured for the label `labels[1]` starts without samples, its
 # blocks placed to go on from the samples of the chain of that stream in `src` (`continue_chain!`), and adds its blocks and
 # its chain to `dest`, over the chain of its stream; the system measured adds to the chain of its stream.
-function load_chains!(dest::HistogramAccumulator, src::HistogramAccumulator, streams)
-    key = first(streams)
-    set_chain_stream!(dest, 1, key)
-    i = find_chain(src, key)
+function load_chains!(dest::HistogramAccumulator, src::HistogramAccumulator, labels)
+    label = first(labels)
+    check_system(src, label.system)
+    set_chain_label!(dest, 1, label)
+    i = find_chain(src, label.stream)
     continue_chain!(dest, i == 0 ? 0 : chain_samples(src, i))
     for q in eachindex(dest.projections)
-        load_chains!(dest.projections[q], src.projections[q], streams)
+        load_chains!(dest.projections[q], src.projections[q], labels)
     end
     return nothing
 end
@@ -1417,13 +1447,14 @@ end
 # histogram alone: a histogram of one chain that takes a stream gives it to its projections, whose chains are then of
 # that one chain, and a pool or a part stored labels the empty first chain of a projection with that of the histogram
 # (`label_projections!`), so nothing about a later call depends on the number of projections.
-@inline select_stream!(acc::HistogramAccumulator, key::Int128) =
-    chain_stream(acc, 1) == key && nchains(acc) == 1 ? nothing : take_stream!(acc, key)
-@noinline function take_stream!(acc::HistogramAccumulator, key::Int128)
-    nchains(acc) == 1 && (acc.state[HIST_SAMPLES] == 0 || chain_stream(acc, 1) == 0) || throw(foreign_samples(key))
-    set_chain_stream!(acc, 1, key)
+@inline select_stream!(acc::HistogramAccumulator, label::ChainLabel) =
+    chain_label(acc, 1) == label && nchains(acc) == 1 ? nothing : take_stream!(acc, label)
+@noinline function take_stream!(acc::HistogramAccumulator, label::ChainLabel)
+    check_system(acc, label.system)
+    nchains(acc) == 1 && (acc.state[HIST_SAMPLES] == 0 || chain_stream(acc, 1) == 0) || throw(foreign_samples(label.stream))
+    set_chain_label!(acc, 1, label)
     for p in acc.projections
-        set_chain_stream!(p, 1, key)
+        set_chain_label!(p, 1, label)
     end
     return nothing
 end
@@ -1431,9 +1462,9 @@ end
 # The label of the first chain of `acc` on every projection whose first chain is empty, so that the samples read next
 # are pushed to a chain of the stream they belong to. A histogram calls it whenever its first chain may change.
 function label_projections!(acc::HistogramAccumulator)
-    key = chain_stream(acc, 1)
+    label = chain_label(acc, 1)
     for p in acc.projections
-        nchains(p) == 1 && chain_samples(p, 1) == 0 && set_chain_stream!(p, 1, key)
+        nchains(p) == 1 && chain_samples(p, 1) == 0 && set_chain_label!(p, 1, label)
     end
     return nothing
 end

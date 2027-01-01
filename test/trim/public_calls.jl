@@ -41,7 +41,20 @@ function read_out(f, o)
     end
 end
 
-# Every public call on a system with its moves and observables.
+# Canonical systems have no chemical potential, and one round rarely converges.
+function exercise_tuning(s, moves)
+    try
+        chemical_potential(s)
+        tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
+    catch e
+        e isa Union{ArgumentError, ErrorException} || rethrow()
+    end
+    return nothing
+end
+
+# Every public call on a system with its moves and observables. A system at a tuned μ is another
+# system to its observables, so a caller that goes on with them passes `tune_mu = false` and calls
+# `exercise_tuning` last.
 function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tune_mu::Bool = true)
     thermalise!(s, moves; steps)
     # a sector weight that has not settled is tuned on until measure! accepts it
@@ -118,15 +131,7 @@ function exercise(s, moves, observables; steps = 2_000, until::Bool = false, tun
         to_sector!(s, moves, Sector.G)
         worm_head(s), worm_tail(s), worm_gap(s)
         to_sector!(s, moves, Sector.Z; max_steps = 100_000_000)
-        # canonical systems have no chemical potential, and one round rarely converges
-        if tune_mu
-            try
-                chemical_potential(s)
-                tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
-            catch e
-                e isa Union{ArgumentError, ErrorException} || rethrow()
-            end
-        end
+        tune_mu && exercise_tuning(s, moves)
     end
     if any(o -> o isa FidelitySusceptibility || o isa OperatorITCF, observables)
         ParameterOperator()(s, 1)
@@ -246,12 +251,7 @@ for (i, name) in enumerate(REPLICA_WORKLOADS)
         exercise_state_io(s, moves, NamedTuple{(:E, :C)}((observables[1], observables[4])), () -> (o = blank(); NamedTuple{(:E, :C)}((o[1], o[4]))))
     elseif name === :grand_canonical_N2_M10
         exercise_state_io(s, moves, observables, () -> grand_canonical_N2_M10(; seed = 2)[3])
-        try
-            chemical_potential(s)
-            tune_chemical_potential!(s, moves; target = 1.0, steps = 200, every = 5, max_rounds = 1)
-        catch e
-            e isa Union{ArgumentError, ErrorException} || rethrow()
-        end
+        exercise_tuning(s, moves)
     end
 end
 let idx = 0
@@ -795,8 +795,9 @@ for (k, ensemble) in enumerate((Canonical(), GrandCanonical(0.5; capacity = 4)))
     s3 = cover_system(NoPotential(), NoInteraction(), 3, Primitive(), ensemble)
     moves3 = worm_moves(s3)
     obs3 = (SteinhardtOrder(s3; rmax = 2.5), SteinhardtOrder(s3; rmax = 2.5, l = 4), SteinhardtOrder(s3; rmax = 2.5, l = 6))
-    exercise(s3, moves3, obs3; steps = 200)
+    exercise(s3, moves3, obs3; steps = 200, tune_mu = false)
     exercise_state_io(s3, moves3, obs3, () -> (SteinhardtOrder(s3; rmax = 2.5), SteinhardtOrder(s3; rmax = 2.5, l = 4), SteinhardtOrder(s3; rmax = 2.5, l = 6)))
+    exercise_tuning(s3, moves3)
 end
 
 # The remaining shapes of the constructors: the time step in place of the bead count, the
@@ -834,7 +835,7 @@ if in_shard(15)
         s = System(StandingWaves([4.0 => [π]]); N = 2, M = 6, β = 1.0, cell = Box(Periodic(2.0); dim = 1), λ = 1 / π^2, seed = 31, ensemble = GrandCanonical(1.5; capacity = 6))
         moves = worm_moves(s; tail = AdaptiveTail(s; nbins = 16, floor = 0.05, smoothing = 0.25))
         obs = (ParticleNumber(s), ThermodynamicEnergy(s))
-        exercise(s, moves, obs; steps = 600)
+        exercise(s, moves, obs; steps = 600, tune_mu = false)
         tail_density(moves[3], s, [0.5])
         exercise_state_io(s, moves, obs, () -> (ParticleNumber(s), ThermodynamicEnergy(s)))
         for ex in (SerialEx(), KernelEx(HostLoop()), CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1))
@@ -844,6 +845,7 @@ if in_shard(15)
             ro = (ParticleNumber(s),)
             measure!(r, ro; steps = st, every = 5, executor = ex)
         end
+        exercise_tuning(s, moves)
     end
     ContactInteraction(1.0; rmax = 1.0), ContactInteraction(1.0; rmax = 1.0, rtol = 1.0e-6)
     OpticalLattice(4.0, [2π, 0.0, -2π], [0.0, 2π, 0.0])

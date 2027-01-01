@@ -25,6 +25,7 @@ function parameter_hash end
 mix_hash(h::UInt64, x::UInt64) = splitmix64(h ⊻ x)
 
 parameter_hash(x::Float64, h::UInt64) = mix_hash(h, reinterpret(UInt64, x + 0.0)) # -0.0 + 0.0 is 0.0
+parameter_hash(x::AbstractFloat, h::UInt64) = parameter_hash(Float64(x), h)
 parameter_hash(x::Integer, h::UInt64) = mix_hash(h, Int64(x) % UInt64)
 parameter_hash(x::Bool, h::UInt64) = mix_hash(h, UInt64(x))
 parameter_hash(x::Enum, h::UInt64) = mix_hash(h, Int64(Integer(x)) % UInt64)
@@ -122,6 +123,6 @@ parameter_hash(o::CanonicalProjection, h::UInt64) =
 """The hash of the type and the settings of an observable, all that two of them must share to be pooled or read."""
 settings_hash(x) = parameter_hash(x, UInt64(0))
 
-"""The hash of the Hamiltonian of `s`: every parameter that enters the weight of a configuration."""
+"""The hash of the Hamiltonian of `s` and its particle number or capacity: every parameter that enters the weight of a configuration."""
 hamiltonian_hash(s::System) =
-    parameter_hash((s.dim, s.M, s.β, s.τ, s.cell, s.λ, s.action, s.potential, s.interaction, s.ensemble, s.time), UInt64(0))
+    parameter_hash((capacity(s), s.dim, s.M, s.β, s.τ, s.cell, s.λ, s.action, s.potential, s.interaction, s.ensemble, s.time), UInt64(0))

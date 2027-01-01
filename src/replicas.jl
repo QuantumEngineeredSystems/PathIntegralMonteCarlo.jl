@@ -92,11 +92,11 @@ add_pool!(dest, src) = (each_part(add_pool!, SampleStore, dest, src); dest)
 # a replica of a further `offset`, is a new chain. `measure!` of a system, which a part is measured with, pushes to
 # the chain of its stream and refuses observables that hold another (`select_stream!`). A histogram part starts empty
 # and adds its blocks, and its chain sums to the chain of its stream (`src/accumulator.jl`).
-load_chains!(dest, src, streams) = each_part((d, s) -> load_chains!(d, s, streams), SampleStore, dest, src)
-load_chains!(::SampleStore, ::SampleStore, streams) = nothing
+load_chains!(dest, src, labels) = each_part((d, s) -> load_chains!(d, s, labels), SampleStore, dest, src)
+load_chains!(::SampleStore, ::SampleStore, labels) = nothing
 store_chains!(dest, src) = each_part(store_chains!, SampleStore, dest, src)
-select_stream!(x, key::Int128) = each_part(a -> select_stream!(a, key), SampleStore, x)
-select_stream!(::SampleStore, ::Int128) = nothing
+select_stream!(x, label::ChainLabel) = each_part(a -> select_stream!(a, label), SampleStore, x)
+select_stream!(::SampleStore, ::ChainLabel) = nothing
 
 # ---------------------------------------------------------------------------------------------
 # Executors
@@ -401,6 +401,8 @@ function measure_replicas_entry!(r::Replicas, observables, steps::Integer, every
     steps >= 0 || throw(ArgumentError("steps must be non-negative"))
     every >= 1 || throw(ArgumentError("every must be positive"))
     check_measure_replicas(r, observables, executor)
+    allequal(hamiltonian_hash(s) for s in r.systems) ||
+        throw(ArgumentError("the replicas are not of one system: a parameter (such as the chemical potential) of one was changed"))
     measure_replicas!(r, observables, Int(steps), Int(every), executor)
     return nothing
 end
