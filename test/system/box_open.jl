@@ -485,8 +485,10 @@ end
     sw = first(filter(m -> m isa Swap, wm_mix))
     sw_val = sector_weight(oc)
     for mv in (Displace(0.4), MultiTryDisplace(0.4; trials = 4), Reshape(3), Permute(3), Wind())
-        checked = 0
-        for _ in 1:60
+        # attempts until 30 possible proposals: an exchange partner is rarely in reach
+        checked = attempts = 0
+        while checked < 30 && attempts < 3_000
+            attempts += 1
             # through the G sector to another configuration: in a single one an exchange may have no partner in reach
             to_sector!(s_mix_gc, wm_mix, Sector.G)
             to_sector!(s_mix_gc, wm_mix, Sector.Z)
@@ -505,7 +507,7 @@ end
                 end
             end
         end
-        @test checked >= (mv isa Permute ? 2 : 20)   # an exchange partner is rarely in reach
+        @test checked == 30
         @test check_invariants(s_mix_gc)
     end
     # OpenClose (Z -> G and G -> Z, including Insert and Remove), AdvanceRecede, Swap
