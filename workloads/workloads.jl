@@ -175,10 +175,10 @@ function quasicrystal_N4_M8(; seed::Integer = 1234)
     return s, moves, (ThermodynamicEnergy(s), Density(s; nbins = 14), WindingSuperfluidFraction(s))
 end
 
-# The Takahashi-Imada action in a trap with a pair propagator and the worm moves.
-function takahashi_worm_contact_N4_M8(; seed::Integer = 1234)
+# The Takahashi-Imada action in a trap with a pair propagator and the worm moves, in a cell open along both axes.
+function takahashi_worm_contact_N4_M8(; seed::Integer = 1234, cell = Box(Open(); dim = 2))
     U = ContactInteraction(1.0; rmax = 1.5, ngrid = 32)
-    s = System(HarmonicTrap(1.0), U; N = 4, M = 8, β = 1.5, cell = Box(Periodic(16.0); dim = 2), action = TakahashiImada(), seed, initial_extent = 2.0)
+    s = System(HarmonicTrap(1.0), U; N = 4, M = 8, β = 1.5, cell, action = TakahashiImada(), seed, initial_extent = 2.0)
     moves = (Displace(1.0), Reshape(4), OpenClose(7; sector_weight = 0.03), AdvanceRecede(3), Swap(4))
     return s, moves, (ThermodynamicEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s))
 end
@@ -389,10 +389,10 @@ function helium_N4_M20(; seed::Integer = 1234)
 end
 
 # Helium in a trap: the table propagator and the primitive potential with their virial and the strength derivative of it, which
-# needs a confining potential. The box and the table are those of the derivative matrix.
-function helium_trap_N3_M8(; seed::Integer = 1234)
+# needs a confining potential, in a slab cell of unequal sides. The table is that of the derivative matrix.
+function helium_trap_N3_M8(; seed::Integer = 1234, cell = Box(Periodic(22.0), Periodic(24.0), Open()))
     U = PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 8, nangle = 4, nsquare = 2, cutoff = CutoffMode.ShiftedForce)
-    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 0.5, cell = Box(Periodic(22.0); dim = 3), λ = 6.0596, seed, initial_extent = 1.5)
+    s = System(HarmonicTrap(1.0), U; N = 3, M = 8, β = 0.5, cell, λ = 6.0596, seed, initial_extent = 1.5)
     return s, (Displace(0.5), Reshape(4), Permute(4)), (
             ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), PairDistance(s; rmax = 4.0), PermutationCycles(s), SpecificHeat(s),
             FreeEnergyDerivative(s; parameter = Parameter.Interaction), ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
