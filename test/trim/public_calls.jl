@@ -433,14 +433,14 @@ if in_shard(9)
         thermalise!(r_gc; steps = 20, executor = ex_gc)
         measure!(r_gc, o_gc; steps = 20, every = 2, executor = ex_gc)
 
-        for wl in (MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
-            r4_wl = Replicas(s4, (wl, Reshape(2)); count = 2, executor = ex_gc)
-            thermalise!(r4_wl; steps = 6, executor = ex_gc)
-            measure!(r4_wl, (ThermodynamicEnergy(s4),); steps = 6, every = 2, executor = ex_gc)
-        end
+        r4_mt = Replicas(s4, (MultiTryDisplace(0.5; trials = 3), Reshape(2)); count = 2, executor = ex_gc)
+        thermalise!(r4_mt; steps = 6, executor = ex_gc)
+        measure!(r4_mt, (ThermodynamicEnergy(s4),); steps = 6, every = 2, executor = ex_gc)
     end
 end
-# CheckerboardEx: Chin fourth-order, MultiTryDisplace, EventChainDisplace, and wide worldline fallbacks.
+# CheckerboardEx: Chin fourth-order, MultiTryDisplace and EventChainDisplace. The width of a worldline is data, so the
+# fallback of wide worldlines is compiled with every system. EventChainDisplace meets the fourth-order actions below,
+# without the cells.
 if in_shard(10)
     let
         ex = CheckerboardEx(HostLoop(); ncells = 4, worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
@@ -466,17 +466,9 @@ if in_shard(10)
         thermalise!(r_ec; steps = 10, executor = ex_gc)
         measure!(r_ec, o_ec; steps = 10, every = 2, executor = ex_gc)
 
-        s_wide = System(NoPotential(), U_soft; N = 3, M = 8, β = 4.0, cell = Box(Periodic(5.5); dim = 2), seed = 13)
-        for wl in (Displace(0.5), MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
-            r_wide = Replicas(s_wide, (wl, Reshape(2)); count = 2, executor = ex_gc)
-            thermalise!(r_wide; steps = 6, executor = ex_gc)
-            measure!(r_wide, (ThermodynamicEnergy(s_wide),); steps = 6, every = 2, executor = ex_gc)
-        end
-        for wl in (MultiTryDisplace(0.5; trials = 3), EventChainDisplace(0.8))
-            r4_wl = Replicas(s4, (wl, Reshape(2)); count = 2, executor = ex_gc)
-            thermalise!(r4_wl; steps = 6, executor = ex_gc)
-            measure!(r4_wl, (ThermodynamicEnergy(s4),); steps = 6, every = 2, executor = ex_gc)
-        end
+        r4_mt = Replicas(s4, (MultiTryDisplace(0.5; trials = 3), Reshape(2)); count = 2, executor = ex_gc)
+        thermalise!(r4_mt; steps = 6, executor = ex_gc)
+        measure!(r4_mt, (ThermodynamicEnergy(s4),); steps = 6, every = 2, executor = ex_gc)
     end
 end
 # Observables of the user's own on the batch executors: one measured on the host from a copy per chain, one declaring
