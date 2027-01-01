@@ -533,6 +533,8 @@ end
                 else
                     reject!(mv, s_mix_gc, plan)
                 end
+            else   # to another configuration: in a single one a Swap may have no partner in reach
+                to_sector!(s_mix_gc, wm_mix, target_sector == Sector.Z ? Sector.G : Sector.Z)
             end
         end
         @test checked >= 20
