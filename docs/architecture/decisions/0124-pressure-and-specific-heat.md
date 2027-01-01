@@ -44,8 +44,8 @@ nonlinear estimate from fluctuations, whose error bar must include autocorrelati
 
 4. **Refusals at construction with an `ArgumentError`.** Pressure: external potentials (their
    volume derivative depends on how they scale), exact pair propagators and hard cores,
-   anisotropic Ewald interactions, primitive potentials cut with a jump, the grand-canonical
-   ensemble. Specific heat: exact pair propagators, anisotropic Ewald interactions (accepted by
+   anisotropic Ewald interactions, primitive potentials cut with a jump. In the grand-canonical
+   ensemble it is the derivative of ln Ξ at fixed μ, the same estimator averaged over N. Specific heat: exact pair propagators, anisotropic Ewald interactions (accepted by
    the bead-term test but not validated against anything exact), and the grand-canonical
    ensemble.
 

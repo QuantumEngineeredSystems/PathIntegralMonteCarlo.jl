@@ -15,32 +15,48 @@ once, in `src/PathIntegralMonteCarlo.jl`; each is defined in the file that owns 
 |---|---|
 | `random.jl` | the counter-based generator `PhiloxStream`, and the two draws (`uniform`, `normal`) every move takes ([0087](decisions/0087-chains-side-by-side.md)) |
 | `geometry.jl` | simulation cell (`Box`, `Periodic`, `Open`), periodic and open coordinate arithmetic, minimum-image distances, periodic images of links, free-particle bridges ([0164](decisions/0164-box-cells-and-boundaries.md)) |
+| `grid.jl` | the grid of cells over a box that the cell list and the checkerboard share, and the fold over neighbouring cells ([0175](decisions/0175-rectangular-checkerboard-and-orthorhombic-ewald.md)) |
 | `fields.jl` | which fields of an observable or move are settings, samples or derived, and the walk over its parts ([0186](decisions/0186-observable-setup-and-state.md)) |
 | `accumulator.jl` | online blocking analysis of scalars, ratios and histograms |
 | `potentials.jl` | external one-body potentials (`HarmonicTrap`, `OpticalLattice`, `StandingWaves`; extension point) |
+| `potential_sum.jl` | `PotentialSum`, the sum of external potentials as one potential ([0187](decisions/0187-axis-traps-and-potential-sums.md)) |
 | `interactions.jl` | pair propagators (`HarmonicInteraction`, `ContactInteraction`, `LiebLinigerInteraction`, `HardRodInteraction`, `ScaledInteraction`; extension point) |
 | `inverse_square.jl` | the inverse-square interaction g/r², its exact pair propagator in one, two and three dimensions, and the scaled Bessel function it sums |
 | `pair_potentials.jl` | isotropic pair potentials (`AzizPotential`, `HardCorePotential`, `TabulatedPairPotential`, `read_lammps_table`; extension point), `PrimitivePairInteraction` with `CutoffMode`, and `PairPotentialInteraction` by matrix squaring |
+| `anisotropic_pair_propagator.jl` | anisotropic pair potentials (extension point) and `AnisotropicPairInteraction`, tabulated on the displacement vector; the tail corrections of `CutoffMode.TailCorrected` and the tables at several time steps ([0180](decisions/0180-anisotropic-pair-propagator-and-tail-correction.md)) |
 | `ewald.jl` | three-dimensional periodic Ewald summation for Coulomb (`EwaldCoulombInteraction`) and aligned dipolar (`EwaldDipolarInteraction`) bosons ([0115](decisions/0115-ewald-long-range-interactions.md)) |
+| `interaction_sum.jl` | `InteractionSum`, the sum of interactions as one interaction, and the traits of its terms ([0140](decisions/0140-interaction-sum.md)) |
+| `trial_wavefunction.jl` | the imaginary-time boundary (`PeriodicTime`, `OpenTime`) and the trial wavefunctions at open path ends (`ConstantTrial`, `GaussianTrial`, `JastrowTrial`; extension point) ([0179](decisions/0179-path-integral-ground-state-open-paths.md)) |
 | `actions.jl` | the factorisation of one time step: `Primitive`, `TakahashiImada` and `Chin`, and the check that an action fits a potential and an interaction |
 | `system.jl` | the configuration, its ensemble (`Canonical`, `GrandCanonical`) and sector, `ForceCache`, `CellList`, and every write to them; `positions` and `permutation` are read-only views |
 | `pruning.jl` | pair-pruning queries over worldline bounds and cell lists: which particle pairs can interact |
 | `lanes.jl` | the execution context of a move (`Solo` on the host, the workgroup of the KernelAbstractions extension) and the lane primitives `once`, `share` and `lane_sum` with the fixed order of the sum, and `in_workgroup` ([0136](decisions/0136-lane-primitives.md)) |
 | `moves.jl` | Metropolis-Hastings moves (`Displace`, `MultiTryDisplace`, `Reshape`, `Permute`, `OpenClose`, `AdvanceRecede`, `Swap`) and their bookkeeping (`MoveStats`) |
+| `proposal_ratio.jl` | the log proposal ratio of a move from its definition, against which its log ratio is tested; not on the path of a chain ([0134](decisions/0134-move-protocol.md)) |
+| `delayed_acceptance.jl` | two-stage `DelayedAcceptance` of a move and its screens ([0183](decisions/0183-delayed-acceptance-and-multilevel-screening.md)) |
 | `event_chain.jl` | rejection-free `EventChainDisplace` worldline move ([0108](decisions/0108-event-chain-worldline-move.md), [0153](decisions/0153-event-chain-budgets-keyed-by-candidate.md), [0157](decisions/0157-event-chain-external-potentials-and-general-interactions.md)) |
 | `observables.jl` | estimators (energies, densities, pair correlations, structure factor, density ITCF, Green's function, density matrices, superfluidity, Luttinger parameter), distribution covariance, and observable checks |
+| `analytic_continuation.jl` | spectra from imaginary-time correlations by maximum entropy with the full covariance (`MaxEnt`, `analytic_continue`) ([0178](decisions/0178-analytic-continuation-with-covariance.md)) |
+| `derivatives.jl` | `Parameter`, `FreeEnergyDerivative` and `ParameterDerivative` at finite M ([0118](decisions/0118-parameter-derivatives.md)) |
+| `correlators.jl` | `OperatorITCF`, `frequency_moments` and `FidelitySusceptibility` ([0169](decisions/0169-operator-itcf-and-fidelity-susceptibility.md)) |
+| `renyi.jl` | the second Rényi entropy of a particle or spatial partition: `SwapEstimator` and the two-replica sampler `RenyiSwap` ([0185](decisions/0185-renyi-entanglement-entropy-replica-swap.md)) |
+| `log_weight.jl` | `log_weight`, the brute-force weight of a configuration that moves and estimators are checked against ([0130](decisions/0130-log-weight-oracle.md)) |
 | `run.jl` | the driver: move selection, tuned sampling interval ([0079](decisions/0079-tuned-sampling-interval.md)), `Until` stopping rule, chemical-potential tuning, argument validation |
 | `replicas.jl` | independent `Replicas` of one setup, their derived streams, executors (`SerialEx`, `ThreadedEx`, `DistributedEx`, `MPIEx`) and observable pooling ([0086](decisions/0086-replicas-and-executors.md)) |
 | `control_variates.jl` | minimum-variance control-variate energy estimator (`ControlVariateEnergy`), thermalisation-only `calibrate!`, and `optimal_control_variate_weights` ([0167](decisions/0167-control-variate-energy.md)) |
 | `ladder_adaptation.jl` | the swap statistics, diagnostics, schedule map and adaptation shared by `Tempering` and `TemperingBatch` ([0143](decisions/0143-adaptive-tempering.md)) |
 | `tempering.jl` | non-reversible (DEO) parallel `Tempering` in β, μ, potential or interaction strength ([0089](decisions/0089-non-reversible-tempering.md), [0101](decisions/0101-interaction-strength-replica-exchange.md)) |
+| `parameter_hash.jl` | the hash of the parameters of a Hamiltonian that a state file stores ([0091](decisions/0091-state-files.md)) |
 | `state_io.jl` | versioned binary state files (`save_state`, `load_state!`, `pool_state!`, `run_checkpointed!`) with atomic rename ([0091](decisions/0091-state-files.md)) |
+| `reweighting.jl` | `TimeSeries` streaming to an `IO`, `reweight` and `mbar` ([0166](decisions/0166-timeseries-reweighting-and-mbar.md)) |
 | `adaptive.jl` | `next_allocation` for adaptive replica allocation over parameter scans ([0093](decisions/0093-cluster-runs-and-adaptive-allocation.md)) |
 | `chains.jl` | replicas stored side by side as `Chains` (each a `System` of views), `KernelEx` (1-thread and workgroup-per-chain), and the host loop ([0087](decisions/0087-chains-side-by-side.md), [0103](decisions/0103-gpu-workgroup-per-chain.md)) |
 | `checkerboard.jl` | `CheckerboardEx` spatial domain decomposition for large-N bosons and parallel observables ([0109](decisions/0109-gpu-checkerboard-domain-decomposition.md), [0110](decisions/0110-gpu-checkerboard-bosons-and-observables.md)) |
 | `population_annealing.jl` | GPU/batched sequential Monte Carlo cooling `anneal!` and free-energy estimator ([0090](decisions/0090-population-annealing.md)) |
 | `gpu_tempering.jl` | GPU-resident `TemperingBatch` with device-side DEO swaps ([0092](decisions/0092-gpu-tempering.md)) |
+| `converge.jl` | the τ → 0 extrapolation `extrapolate_tau` and the driver `converge` ([0172](decisions/0172-tau-extrapolation-driver.md)) |
 | `precompile.jl` | the precompile workload: the interaction tables and two canonical systems are built, thermalised, measured and read once while the package is precompiled; the workspace turns it off through its preferences and the Juliac job precompiles it ([0145](decisions/0145-precompile-workload-and-compilation-boundaries.md)) |
+| `ext/PIMCCarloExt.jl` | a PIMC chain as an `AbstractMC` of Carlo.jl, built from its parameter dictionary; exempt from trim ([0007](decisions/0007-carlo-as-extension.md)) |
 | `ext/PIMCDistributedExt.jl` | `DistributedEx` methods on `Distributed` workers; exempt from trim ([0088](decisions/0088-distributed-executor.md)) |
 | `ext/PIMCMPIExt.jl` | `MPIEx` methods for `Replicas` and coupled `Tempering` via `MPI.jl`; exempt from trim ([0094](decisions/0094-mpi-extension.md)) |
 | `ext/PIMCKernelAbstractionsExt.jl` (+ `ext/PIMCKernelAbstractionsExt/*.jl`) | `KernelAbstractions`/`Adapt` device kernels for `Chains`, workgroup moves, `CheckerboardEx`, `TemperingBatch` and `anneal!`; exempt from trim |

@@ -98,8 +98,8 @@ in `observe!`, `kernel_observable = true` with `Adapt.@adapt_structure`).
 ## Alternatives Not Adopted
 
 - **Overloading `ThermodynamicEnergy(s, Cells(nbins))` and `Pressure(s, Cells(nbins))`:**
-  `Pressure` refuses external potentials, grand-canonical ensembles, and open cells, whereas
-  `LocalPressureProfile` supports all three. Parameterising `ThermodynamicEnergy` would also
+  `Pressure` refuses external potentials, and with them open cells, whereas
+  `LocalPressureProfile` supports both. Parameterising `ThermodynamicEnergy` would also
   complicate its 1-field specialised device kernels. Dedicated exported types keep contracts
   explicit and orthogonal.
 - **Including `-x·∇V` inside `LocalPressureProfile`:** By the virial theorem in a trap,

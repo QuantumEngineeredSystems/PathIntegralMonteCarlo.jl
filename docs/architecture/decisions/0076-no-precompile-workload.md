@@ -1,6 +1,6 @@
 # 0076: No package precompile workload
 
-Status: accepted
+Status: superseded by ADR 0145 (a small workload, off in the workspace)
 
 ## Context
 
