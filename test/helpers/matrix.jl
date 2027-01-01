@@ -16,7 +16,7 @@
 # and system/matrix_executors_*.jl check values on covers of their own.
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
 using PathIntegralMonteCarlo: prepare_interaction, check_invariants, observe!, cloud_size, is_confining, check_thermalise
-using PathIntegralMonteCarlo: SystemFacts, system_facts, per_particle_accumulator
+using PathIntegralMonteCarlo: SystemFacts, system_facts, per_particle_accumulator, HostLoop
 using PathIntegralMonteCarlo: Solo, propose!, accept!, reject!, log_ratios, is_possible, is_applicable, log_weight
 # The cost of the files is the compile of the systems of the cells, not the code of the tables.
 Base.Experimental.@optlevel 0
@@ -35,6 +35,23 @@ const ENSEMBLES = (
 )
 
 const N_CELL, M_CELL = 3, 6
+
+# The simulation cells, as the boundary of every axis: `L` is the side in which the member fits, and the sides that
+# differ are whole multiples of it, so that the period of a lattice fits too. On a line only the first and the last differ.
+const CELLS = (
+    (name = "cubic", boundaries = (L, dim) -> ntuple(Returns(Periodic(L)), dim)),
+    (name = "rectangular", boundaries = (L, dim) -> ntuple(d -> Periodic(d == dim ? 2L : L), dim)),
+    (name = "slab", boundaries = (L, dim) -> ntuple(d -> d == dim ? Open() : Periodic(L), dim)),
+    (name = "open", boundaries = (L, dim) -> ntuple(Returns(Open()), dim)),
+)
+cells_of(dim) = dim == 1 ? (CELLS[1], CELLS[end]) : CELLS
+
+# The boundaries in imaginary time. `extra` beads give an open path the links, and so the time step and the pair
+# tables, of the closed one, and the odd bead count that `Chin` needs.
+const TIMES = (
+    (name = "periodic", make = PeriodicTime, extra = 0),
+    (name = "open", make = () -> OpenTime(GaussianTrial(0.5)), extra = 1),
+)
 
 # The external potentials. `dim` is the dimension of the member where it has one, 0 where any
 # dimension serves; `L` the box in which the potential fits periodically.
@@ -217,19 +234,19 @@ end
 by_name(axis, name) = only(filter(m -> m.name == name, collect(axis)))
 
 # The prepared interactions are cached: preparing a pair table is not what the cells test.
-const PREPARED = Dict{Tuple{String, Int, Float64, Float64, Float64}, Any}()
+const PREPARED = Dict{Tuple{String, Box, Float64, Float64}, Any}()
+prepared(I, cell, β) = get!(() -> prepare_interaction(I.make(), ndims(cell), β / M_CELL, I.λ, cell), PREPARED, (I.name, cell, I.λ, β))
 
 # The arguments of the `System` of a cell. `β` other than the member's keeps the box of the
 # member and prepares any τ-dependent pair table at `β / M_CELL` (a ladder or schedule of the run level).
-function system_arguments(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true, β = I.β, kwargs...)
-    pot = by_name(POTENTIALS, V)
-    dim = pot.dim > 0 ? pot.dim : I.dim
+function system_arguments(I, A, E, V; C = CELLS[1], T = TIMES[1], seed = 17, N = N_CELL, cache_pairs = true, β = I.β, kwargs...)
+    pot, dim = by_name(POTENTIALS, V), cell_dim(I, V)
     V0 = pot.make()
     # a trap takes a box of 14 cloud sizes at least, so that the virial and area estimators apply
     L = pot.L > 0 ? pot.L : is_confining(V0, 1) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
-    βf = Float64(β)
-    U = get!(() -> prepare_interaction(I.make(), dim, βf / M_CELL, I.λ, Box(Periodic(L); dim)), PREPARED, (I.name, dim, L, I.λ, βf))
-    return V0, U, (; N, M = M_CELL, β = βf, cell = Box(Periodic(L); dim), λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
+    cell = Box(C.boundaries(L, dim)...)
+    U = prepared(I, cell, Float64(β))
+    return V0, U, (; N, M = M_CELL + T.extra, β = Float64(β), cell, λ = I.λ, action = A.make(), ensemble = E.make(), time = T.make(), seed, cache_pairs, kwargs...)
 end
 
 function system(I, A, E, V; kwargs...)
@@ -244,7 +261,8 @@ function facts(I, A, E, V; kwargs...)
 end
 
 # The context of the observables of a cell (`OBSERVABLES`).
-cell_context(I, E, V) = (; ensemble = E.make(), dim = (p = by_name(POTENTIALS, V); p.dim > 0 ? p.dim : I.dim))
+cell_dim(I, V) = (p = by_name(POTENTIALS, V); p.dim > 0 ? p.dim : I.dim)
+cell_context(I, E, V) = (; ensemble = E.make(), dim = cell_dim(I, V))
 
 # The moves that the estimators of the G sector of a cell take: the same tuple on a system and on its facts.
 cell_worm_moves() = (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8), AdvanceRecede(2), Swap(3))
@@ -257,17 +275,43 @@ cell_worm_moves() = (Displace(0.5), Reshape(3), OpenClose(3; sector_weight = 0.8
 # that owns it, and `:physical` where the quantity or the combination is not defined, with the reason.
 # The rows are in the order of the checks of the package, so that the first row that matches a cell
 # is the refusal the package makes first. A row that matches no cell, or whose cells do not all refuse, fails.
+# The fields after the fifth of a move or an observable are the simulation cell and the time boundary. A row that ends
+# before them holds for all of them, and a key that ends before them is the cubic cell in periodic time.
 matches(pattern, name) = pattern == "*" || (pattern isa Function ? pattern(name) : pattern isa Tuple ? name in pattern : pattern == name)
 
-declared_row(declared, key) = findfirst(row -> all(matches(p, n) for (p, n) in zip(row.cell, key)), declared)
+declared_row(declared, key) =
+    findfirst(row -> all(k -> matches(row.cell[k], get(key, k, k == 6 ? CELLS[1].name : TIMES[1].name)), eachindex(row.cell)), declared)
 
 debt(issue, reason) = (; kind = :debt, issue, reason)
 physical(reason) = (; kind = :physical, issue = 0, reason)
 
-# The cells of a move: (interaction, potential, action, ensemble, move).
+# The cells of a move: (interaction, potential, action, ensemble, move, simulation cell, time).
+const OPEN_CELLS = ("slab", "open")
 const NOT_PRIMITIVE = !=("Primitive")
+const TRAPS = ("HarmonicTrap", "PotentialSum")
+const NOT_TRAP = !in(TRAPS)
 const EWALD = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
 const DECLARED_MOVES = (
+    (
+        cell = (EWALD, "*", "*", "*", "*", "open"), message = "requires a 3D all-periodic or 2D+1D slab cell",
+        why = debt(324, "item 12: the long-range sums with more than one open axis"),
+    ),
+    (
+        cell = ("PairPotentialInteraction (Aziz, tail)", "*", "*", "*", "*", OPEN_CELLS), message = "requires a periodic cell of finite volume",
+        why = physical("the tail correction integrates the potential over a uniform density beyond the cutoff, which a cloud on an open axis does not have"),
+    ),
+    (
+        cell = ("*", "*", "*", "GrandCanonical", "*", "*", "open"), message = "requires the Canonical ensemble",
+        why = physical("the projection of a trial wavefunction is that of a fixed number of particles"),
+    ),
+    (
+        cell = ("*", NOT_TRAP, "*", "*", "*", OPEN_CELLS), message = "requires a confining potential along that axis",
+        why = physical("without confinement on an open axis the partition function diverges"),
+    ),
+    (
+        cell = (("EwaldCoulombInteraction", "InteractionSum (Ewald Coulomb + harmonic)"), "*", "*", "GrandCanonical", "*", "slab"), message = "needs the Canonical ensemble",
+        why = physical("without a sheet of the opposite charge the energy falls faster than linearly in N, so no chemical potential bounds the sum over N"),
+    ),
     (
         cell = ("EwaldDipolarInteraction", "*", ("TakahashiImada", "Chin"), "*", "*"), message = "jumps at the hard core",
         why = debt(324, "item 1: the fourth-order force terms of an anisotropic interaction with a core"),
@@ -277,27 +321,49 @@ const DECLARED_MOVES = (
         why = physical("the attraction -2D/r³ of coreless dipoles is not integrable at r = 0 on a slice without the force term (every slice of Primitive, the odd or even slices of Chin at α = 0 or 1), so the weight is not normalisable (docs/derivations.md §17)"),
     ),
     (
+        cell = ("*", "*", "*", "*", ("Permute", "Wind", "OpenClose", "AdvanceRecede", "Swap"), "*", "open"), message = "not supported on OpenTime systems",
+        why = physical("an open path projects a symmetric trial wavefunction onto the bosonic ground state without exchange, winding or worms (docs/architecture/decisions/0179-path-integral-ground-state-open-paths.md)"),
+    ),
+    (
+        cell = ("*", "*", "*", "*", ("EventChainDisplace", "DelayedAcceptance"), "*", "open"), message = "not supported on OpenTime systems",
+        why = debt(471, "the trial wavefunction as an event source, and the end weights in the screens"),
+    ),
+    (
+        cell = (EWALD, "*", "*", "*", "EventChainDisplace", "slab"), message = "does not support interaction",
+        why = debt(324, "item 12: the event bounds of the slab sums"),
+    ),
+    (
+        cell = ("*", "*", "*", "*", "Wind", "open"), message = "requires at least one periodic axis",
+        why = physical("no path winds around an open axis"),
+    ),
+    (
         cell = ("*", "*", "*", "Canonical", ("AdvanceRecede", "Swap")), message = "no move acts in the current sector",
         why = physical("the worm moves act in the open sector, which a canonical chain never reaches"),
     ),
     (
-        cell = ("*", "*", "*", "*", "EndReshape"), message = "requires an OpenTime system",
+        cell = ("*", "*", "*", "*", "EndReshape", "*", "periodic"), message = "requires an OpenTime system",
         why = physical("EndReshape regrows open path ends, which only exist on OpenTime systems"),
     ),
 )
 
-# The cells of an observable: (observable, interaction, potential, action, ensemble).
+# The cells of an observable: (observable, interaction, potential, action, ensemble, simulation cell, time).
 const VIRIALS = ("VirialEnergy", "ParameterDerivative (virial)")
 const CENTROIDS = ("CentroidVirialEnergy", "ControlVariateEnergy", "ParameterDerivative (centroid virial)", "CanonicalProjection (centroid virial)")
 const EXACT_PROPAGATORS = ("AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)", "ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
 const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
-const TRAPS = ("HarmonicTrap", "PotentialSum")
-const NOT_TRAP = !in(TRAPS)
 const DECLARED_OBSERVABLES = (
-    # the ensemble and the external potential decide first
-    (cell = ("MixedEnergy", "*", "*", "*", "*"), message = "requires an OpenTime system", why = physical("MixedEnergy evaluates the local energy of the trial wavefunction at open path ends")),
-    (cell = (("Pressure", "SpecificHeat"), "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
+    # the cell of the observables built on it, then the time boundary, then the ensemble and the external potential
+    (cell = (("Density", "PairCorrelation", "StructureFactor", "DensityITCF (shells)", "DensityITCF (grid)", "GreensFunction (shells)", "GreensFunction (grid)", "RegionDensityMatrix (cells)"), "*", "*", "*", "*", OPEN_CELLS), message = "requires an all-periodic cell", why = debt(472, "observables on open axes: a finite window, or the wavevectors along the periodic axes")),
+    (cell = ("WindingNumber", "*", "*", "*", "*", "open"), message = "require at least one periodic axis", why = physical("no path winds around an open axis")),
+    (cell = (("PermutationCycles", "WindingNumber", "WindingSuperfluidFraction", "SuperfluidTensor", "RotationalSuperfluidFraction", "CanonicalProjection (cycles)"), "*", "*", "*", "*", "*", "open"), message = "not supported on OpenTime systems", why = physical("cycles, windings and enclosed areas belong to closed paths")),
+    (cell = (("ParticleNumber", "Compressibility"), "*", "*", "*", "*", "*", "open"), message = "not supported on OpenTime systems", why = physical("N is fixed in the ground state of an open path")),
+    (cell = ("SpecificHeat", "*", "*", "*", "*", "*", "open"), message = "not supported on OpenTime systems", why = physical("the heat capacity is a quantity of finite temperature")),
+    (cell = (("StructureFactor", "DensityITCF (shells)", "DensityITCF (grid)", "GreensFunction (shells)", "GreensFunction (grid)", "OneBodyDensityMatrix", "CondensateFraction", "RegionDensityMatrix (cells)", "RegionDensityMatrix (shells)"), "*", "*", "*", "*", "*", "open"), message = "not supported on OpenTime systems", why = debt(471, "the middle slice, or the path cut there")),
+    (cell = ((VIRIALS..., CENTROIDS..., "Pressure", "LocalEnergyProfile", "LocalPressureProfile"), "*", "*", "*", "*", "*", "open"), message = "not supported on OpenTime systems", why = debt(471, "the end terms of the virials, the pressure and the local profiles")),
+    (cell = (o -> startswith(o, r"FreeEnergyDerivative|ParameterDerivative|OperatorITCF|FidelitySusceptibility"), "*", "*", "*", "*", "*", "open"), message = "not supported on OpenTime systems", why = debt(471, "parameter derivatives and imaginary-time correlations of an open path")),
+    (cell = ("MixedEnergy", "*", "*", "*", "*", "*", "periodic"), message = "requires an OpenTime system", why = physical("MixedEnergy evaluates the local energy of the trial wavefunction at open path ends")),
+    (cell = ("SpecificHeat", "*", "*", "*", "GrandCanonical"), message = "needs the canonical ensemble", why = physical("N fluctuates in the grand-canonical ensemble, where the derivative at fixed N is not defined")),
     (cell = (("Compressibility", "CanonicalFreeEnergy", "CanonicalProjection (energy)", "CanonicalProjection (cycles)"), "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("the compressibility, N-resolved free energies and canonical projection require particle-number fluctuations")),
     (cell = (("FreeEnergyDerivative (chemical potential)", "ParameterDerivative (chemical potential)", "FidelitySusceptibility (chemical potential)"), "*", "*", "*", "Canonical"), message = "requires the GrandCanonical ensemble", why = physical("a canonical system has no chemical potential")),
     (cell = (("FreeEnergyDerivative (interaction)", "FreeEnergyDerivative (interaction term)", "ParameterDerivative (interaction)", "ParameterDerivative (centroid virial)", "OperatorITCF (interaction)", "OperatorITCF (cross)", "FidelitySusceptibility (interaction)", "FidelitySusceptibility (interaction term)"), "NoInteraction", "*", "*", "*"), message = "has no parameter to differentiate", why = physical("NoInteraction has no parameter")),
@@ -307,21 +373,25 @@ const DECLARED_OBSERVABLES = (
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
     (cell = ("RotationalSuperfluidFraction", "*", "PotentialSum", "*", "*"), message = "needs a potential invariant under rotation", why = physical("the square lattice of the sum fixes the axes")),
     (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", TRAPS, "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
-    (cell = ("SuperfluidTensor", "*", TRAPS, "*", "*"), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
+    (cell = ("Compressibility", "*", "*", "*", "GrandCanonical", OPEN_CELLS), message = "requires an all-periodic cell", why = debt(472, "the compressibility as ∂N/∂μ, without a volume")),
+    (cell = ("SuperfluidTensor", "*", TRAPS, "*", "*", !=("open")), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
     (cell = ("BondOrientationalOrder", ("HardRodInteraction", "LiebLinigerInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)", "AnisotropicPairInteraction (3D)", ANISOTROPIC...), "*", "*", "*"), message = "requires a two-dimensional system", why = physical("two-dimensional bond-orientational order is defined in two dimensions")),
     (cell = (("RegionDensityMatrix (oscillator)", "SteinhardtOrder"), ("AnisotropicPairInteraction (2D)", "ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis and Steinhardt order are three-dimensional")),
-    (cell = ("Pressure", "*", !=("NoPotential"), "*", "Canonical"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
+    (cell = ("RegionDensityMatrix (oscillator)", "*", "*", "*", "*", "*", "open"), message = "not supported on OpenTime systems", why = debt(471, "the path cut at the middle slice")),
+    (cell = ("Pressure", "*", !=("NoPotential"), "*", "*"), message = "needs a box without an external potential", why = physical("the volume derivative at fixed external potential is not the pressure")),
     # the interaction decides next
-    (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "Canonical"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
-    (cell = ("LocalPressureProfile", "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "not supported for anisotropic interaction", why = physical("with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = (CENTROIDS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "needs a smooth primitive pair potential", why = debt(416, "with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = (VIRIALS, "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "has no pair virial", why = debt(416, "with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = ("Pressure", "EwaldDipolarInteraction", "NoPotential", "Primitive", "*"), message = "not supported for anisotropic interaction", why = debt(416, "with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = ("LocalPressureProfile", "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "not supported for anisotropic interaction", why = debt(416, "with rcore > 0 the weight jumps at the core, a surface term that no configuration carries")),
+    (cell = ("LocalPressureProfile", EWALD, "*", "*", "*", "slab"), message = "not supported for anisotropic interaction", why = debt(324, "item 12: the slab sums under a scaling of the cell")),
     (cell = ((VIRIALS..., CENTROIDS..., "Pressure", "LocalPressureProfile"), "ContactInteraction", "*", "*", "*"), message = "has a discontinuity", why = physical("the table cut at rmax = 1.2 of the matrix jumps at its cutoff, which adds the surface term of docs/derivations.md §18.1 that no configuration carries; a larger rmax removes it")),
     (cell = ((VIRIALS..., CENTROIDS...), "PairPotentialInteraction (Aziz, tail)", "*", "*", "*"), message = "has a discontinuity", why = physical("the unshifted Aziz table at rmax = 3.0 jumps at its cutoff, which adds a virial surface term that virial estimators refuse while Pressure includes the analytical tail")),
     (cell = ("CanonicalProjection (centroid virial)", "*", "*", "*", "Canonical"), message = "needs the grand-canonical ensemble", why = physical("canonical projection conditions a grand-canonical sample on N")),
-    (cell = ("PotentialEnergy", (EXACT_PROPAGATORS..., SUMS...), "*", "*", "*"), message = "requires a pointwise pair potential", why = physical("exact pair propagators integrate out the bare pair potential over τ and do not expose a pointwise V_pair(r)")),
-    (cell = ("PotentialEnergy", "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "without a hard core", why = physical("a hard-core interaction has infinite bare potential inside the core radius")),
+    (cell = (("PotentialEnergy", "MixedEnergy"), (EXACT_PROPAGATORS..., SUMS...), "*", "*", "*"), message = "requires a pointwise pair potential", why = physical("exact pair propagators integrate out the bare pair potential over τ and do not expose a pointwise V_pair(r)")),
+    (cell = (("PotentialEnergy", "MixedEnergy"), "EwaldDipolarInteraction", "*", "Primitive", "*"), message = "without a hard core", why = physical("a hard-core interaction has infinite bare potential inside the core radius")),
+    (cell = ("MixedEnergy", "*", NOT_TRAP, "*", "*"), message = "with GaussianTrial on a periodic box requires", why = physical("the trial wavefunction of `TIMES` does not vanish at the faces of the boxes without a trap, where its Laplacian then has a surface term")),
 )
 
 # An anisotropic interaction of the user's own, which declares its bead terms: the check of the bead terms
@@ -331,9 +401,13 @@ struct UserAnisotropic <: PathIntegralMonteCarlo.AbstractInteraction end
 PathIntegralMonteCarlo.is_anisotropic(::UserAnisotropic) = true
 PathIntegralMonteCarlo.has_bead_terms(::UserAnisotropic) = true
 
-# Refusals of interactions that are not members of `INTERACTIONS`: refusals that a
-# member would add system types for. A row is a small system and a call on it (`nothing` for the construction), and
-# `outside_refusals` reads its refusal on the facts and on the built system.
+# One step on the executor `ex`, which checks the system before it runs.
+run_on(s, moves, ex) = thermalise!(Replicas(s, moves; count = 1); steps = 1, executor = ex)
+
+# Refusals that no cell of the product reaches: an interaction that is not a member of `INTERACTIONS`, which would add
+# system types, or an executor or run-level call on an open path. A row is a small system and a call on it
+# (`nothing` for the construction), and `outside_refusals` reads its refusal on the facts and on the built system, or on
+# the built system alone (`built`) where the call has no method on the facts.
 const DECLARED_OUTSIDE = (
     (
         name = "ContactInteraction (g0 = 2), free-energy derivative",
@@ -395,6 +469,30 @@ const DECLARED_OUTSIDE = (
         dim = 1, V = "NoPotential", L = 6.0, β = 1.0, λ = 0.5, action = "Primitive", call = x -> FreeEnergyDerivative(x; parameter = Parameter.Interaction),
         message = "at scale = 0 is undefined", why = physical("the derivative with respect to the scale of a hard core at zero strength does not exist"),
     ),
+    (
+        name = "CheckerboardEx (open time)",
+        make = () -> HarmonicInteraction(0.5), dim = 2, V = "HarmonicTrap", T = "open", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive",
+        built = (true,), call = s -> run_on(s, (Displace(0.5), Reshape(2)), CheckerboardEx(HostLoop())),
+        message = "does not support OpenTime", why = debt(471, "the decomposition of an open path"),
+    ),
+    (
+        name = "KernelEx (open time, 4 lanes)",
+        make = () -> HarmonicInteraction(0.5), dim = 2, V = "HarmonicTrap", T = "open", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive",
+        built = (true,), call = s -> run_on(s, (Displace(0.5), Reshape(2)), KernelEx(KernelAbstractions.CPU(); lanes_per_chain = 4)),
+        message = "not yet supported on OpenTime", why = debt(471, "the lanes of an open path"),
+    ),
+    (
+        name = "anneal! (open time)",
+        make = () -> HarmonicInteraction(0.5), dim = 2, V = "HarmonicTrap", T = "open", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive",
+        built = (true,), call = s -> anneal!(Replicas(s, (Displace(0.5), Reshape(2)); count = 2), [1.0, 1.5]; steps_per_stage = 1),
+        message = "not supported on OpenTime systems", why = debt(471, "population annealing in the projection time"),
+    ),
+    (
+        name = "TimeSeries of PairDistance (open time)",
+        make = () -> HarmonicInteraction(0.5), dim = 2, V = "HarmonicTrap", T = "open", L = 10.0, β = 1.0, λ = 0.5, action = "Primitive",
+        built = (true,), call = s -> measure!(s, (Displace(0.5),), (TimeSeries(IOBuffer(), (PairDistance(s; rmax = 2.0),)),); steps = 1),
+        message = "PairDistance channel of TimeSeries is not supported", why = debt(471, "the channel at the middle slice"),
+    ),
 )
 
 # The refusal of every row of `DECLARED_OUTSIDE` on the facts and on the built system, and the rows whose outcome differs
@@ -402,10 +500,10 @@ const DECLARED_OUTSIDE = (
 function outside_refusals()
     wrong = String[]
     for row in DECLARED_OUTSIDE
-        A = by_name(ACTIONS, row.action)
-        for built in (false, true)
+        A, T = by_name(ACTIONS, row.action), by_name(TIMES, get(row, :T, "periodic"))
+        for built in get(row, :built, (false, true))
             x = nothing
-            result = outcome(() -> (x = built ? system(row, A, ENSEMBLES[1], row.V) : facts(row, A, ENSEMBLES[1], row.V); row.call === nothing || row.call(x)))
+            result = outcome(() -> (x = built ? system(row, A, ENSEMBLES[1], row.V; T) : facts(row, A, ENSEMBLES[1], row.V; T); row.call === nothing || row.call(x)))
             result !== nothing && occursin(row.message, result) ||
                 push!(wrong, "$(row.name) ($(built ? "system" : "facts")): $(repr(result)), the row says $(row.message)")
         end
@@ -484,82 +582,84 @@ end
 # Every row of a table is the first match of a cell of the product, so that a row cannot outlive its cells.
 dead_rows(declared, used) = [k for k in eachindex(declared) if !(k in used) && !get(declared[k], :skip, false)]
 
-"""
-    boundary_product() -> (; mismatches, dead_moves, dead_observables, cells)
+# The systems of the product: (interaction, potential, action, ensemble, simulation cell, time).
+boundary_systems() = [
+    (i, v, A.name, E.name, C.name, T.name) for (i, v) in SYSTEMS for A in ACTIONS for E in ENSEMBLES
+        for C in cells_of(cell_dim(by_name(INTERACTIONS, i), v)) for T in TIMES
+]
 
-Level (i) on the whole product, read from the facts. For every system of `SYSTEMS` × `ACTIONS` × `ENSEMBLES`,
+"""
+    boundary_product() -> (; mismatches, dead_moves, dead_observables, cells, rows)
+
+Level (i) on the whole product, read from the facts. For every system of `SYSTEMS` × `ACTIONS` × `ENSEMBLES` × `CELLS` × `TIMES`,
 `system_facts` makes the checks of the `System` constructor without building it; every move of `MOVES` passes the
 boundary checks of `thermalise!` (`check_thermalise`) on the facts and every observable of `OBSERVABLES` is
 constructed on them, or the package refuses with the row of `DECLARED_MOVES` or `DECLARED_OBSERVABLES` that matches
 the cell. The boundary code takes the facts, which have one type, so the product compiles almost nothing for each
 system: a refusal that depends on any number of axes is read, not only one that a covering design holds. That the
-facts give the verdict of the built system is `boundary_equivalence`.
+facts give the verdict of the built system is `boundary_equivalence`, which takes `rows`: every system with the rows
+that its move cells and its observable cells match.
 """
 function boundary_product()
     mismatches = String[]
-    used_moves, used_observables = Set{Int}(), Set{Int}()
     cells = 0
-    for (i, v) in SYSTEMS, A in ACTIONS, E in ENSEMBLES
-        out = boundary_cell(by_name(INTERACTIONS, i), A, E, v)
-        for (key, result) in out.moves
-            push!(used_moves, compare_outcome!(mismatches, DECLARED_MOVES, key, result))
-        end
-        for (key, result) in out.observables
-            push!(used_observables, compare_outcome!(mismatches, DECLARED_OBSERVABLES, key, result))
-        end
+    rows = map(boundary_systems()) do system
+        out = boundary_cell(system)
         cells += length(out.moves) + length(out.observables)
+        moves = Set(compare_outcome!(mismatches, DECLARED_MOVES, key, result) for (key, result) in out.moves)
+        observables = Set{Int}(compare_outcome!(mismatches, DECLARED_OBSERVABLES, key, result) for (key, result) in out.observables)
+        (; system, moves, observables)
     end
-    return (; mismatches, dead_moves = dead_rows(DECLARED_MOVES, used_moves), dead_observables = dead_rows(DECLARED_OBSERVABLES, used_observables), cells)
+    dead_moves = dead_rows(DECLARED_MOVES, union((r.moves for r in rows)...))
+    dead_observables = dead_rows(DECLARED_OBSERVABLES, union((r.observables for r in rows)...))
+    return (; mismatches, dead_moves, dead_observables, cells, rows)
 end
 
 # The outcomes of the cells of one system, on the facts (`built = false`) or on the built system and its observables
-# (`built = true`): dictionaries from the key of a move cell (interaction, potential, action, ensemble, move) and of an
-# observable cell (observable, interaction, potential, action, ensemble) to `nothing` or the message of the refusal.
-function boundary_cell(I, A, E, v; built = false)
-    moves = Dict{NTuple{5, String}, Union{Nothing, String}}()
-    observables = Dict{NTuple{5, String}, Union{Nothing, String}}()
+# (`built = true`): dictionaries from the key of a move cell (interaction, potential, action, ensemble, move, simulation cell, time) and
+# of an observable cell (observable, interaction, potential, action, ensemble, simulation cell, time) to `nothing` or the message of the refusal.
+function boundary_cell((i, v, a, e, c, t); built = false)
+    I, A, E, C, T = by_name(INTERACTIONS, i), by_name(ACTIONS, a), by_name(ENSEMBLES, e), by_name(CELLS, c), by_name(TIMES, t)
+    moves = Dict{NTuple{7, String}, Union{Nothing, String}}()
+    observables = Dict{NTuple{7, String}, Union{Nothing, String}}()
     x = nothing
-    refused = outcome(() -> (x = built ? system(I, A, E, v) : facts(I, A, E, v)))
+    refused = outcome(() -> (x = built ? system(I, A, E, v; C, T) : facts(I, A, E, v; C, T)))
     for mv in MOVES
-        moves[(I.name, v, A.name, E.name, mv.name)] = refused !== nothing ? refused : outcome(() -> check_thermalise(x, step_moves(mv, E)))
+        moves[(I.name, v, A.name, E.name, mv.name, C.name, T.name)] = refused !== nothing ? refused : outcome(() -> check_thermalise(x, step_moves(mv, E)))
     end
     if refused === nothing
         c, worm = cell_context(I, E, v), cell_worm_moves()
         for O in OBSERVABLES
-            observables[(O.name, I.name, v, A.name, E.name)] = outcome(() -> O.make(x, worm, c))
+            observables[(O.name, I.name, v, A.name, E.name, C.name, T.name)] = outcome(() -> O.make(x, worm, c))
         end
     end
     return (; moves, observables)
 end
 
 """
-    boundary_equivalence() -> (; differ, systems, cells)
+    boundary_equivalence(rows) -> (; differ, systems, cells)
 
 The facts give the verdict of the built system: on a sample of systems, every move and observable cell has the
 same outcome, the same refusal with the same message or none, on the facts as on the built `System` and the
 observables constructed on it. The sample holds, for every row of `DECLARED_MOVES` and `DECLARED_OBSERVABLES`, a
 system that the row refuses a cell of, with all its neighbouring cells (every move and every observable on that
-system), and systems of every interaction, potential, action and ensemble; a system already in the sample is
+system), and systems of every member of the other axes; a system already in the sample is
 preferred, so that few types are built. Returns the cells whose outcomes differ, and the size of the sample.
 """
-function boundary_equivalence()
-    chosen = NTuple{4, String}[]
-    pick!(keys4) = (isempty(keys4) || any(k -> k in chosen, keys4)) || push!(chosen, first(keys4))
-    all4 = [(i, v, A.name, E.name) for (i, v) in SYSTEMS for A in ACTIONS for E in ENSEMBLES]
-    for (k, row) in enumerate(DECLARED_MOVES)
-        pick!([t for t in all4 if any(m -> declared_row(DECLARED_MOVES, (t..., m.name)) == k, MOVES)])
-    end
-    for (k, row) in enumerate(DECLARED_OBSERVABLES)
-        pick!([t for t in all4 if any(O -> declared_row(DECLARED_OBSERVABLES, (O.name, t...)) == k, OBSERVABLES)])
-    end
-    for axis in 1:4, name in unique(t[axis] for t in all4)
-        pick!([t for t in all4 if t[axis] == name])
+function boundary_equivalence(rows)
+    chosen = NTuple{6, String}[]
+    # the cell is a value: a system that differs from a chosen one in it alone is of a type that is compiled already
+    compiled(t) = any(u -> u[[1, 2, 3, 4, 6]] == t[[1, 2, 3, 4, 6]], chosen)
+    pick!(keys) = (isempty(keys) || any(in(chosen), keys)) || push!(chosen, keys[something(findfirst(compiled, keys), 1)])
+    foreach(k -> pick!([r.system for r in rows if k in r.moves]), eachindex(DECLARED_MOVES))
+    foreach(k -> pick!([r.system for r in rows if k in r.observables]), eachindex(DECLARED_OBSERVABLES))
+    for axis in 1:6, name in unique(r.system[axis] for r in rows)
+        pick!([r.system for r in rows if r.system[axis] == name])
     end
     differ = String[]
     cells = 0
-    for (i, v, a, e) in chosen
-        I, A, E = by_name(INTERACTIONS, i), by_name(ACTIONS, a), by_name(ENSEMBLES, e)
-        f, b = boundary_cell(I, A, E, v), boundary_cell(I, A, E, v; built = true)
+    for key in chosen
+        f, b = boundary_cell(key), boundary_cell(key; built = true)
         for (fd, bd) in ((f.moves, b.moves), (f.observables, b.observables)), key in union(keys(fd), keys(bd))
             cells += 1
             get(fd, key, "absent") == get(bd, key, "absent") ||
@@ -736,7 +836,7 @@ end
 
 # ---- executors ----------------------------------------------------------------------------
 
-using PathIntegralMonteCarlo: HostLoop, replica_moves, copy_configuration!, BinningAccumulator, pool!, generator, uniform
+using PathIntegralMonteCarlo: replica_moves, copy_configuration!, BinningAccumulator, pool!, generator, uniform
 
 # The executors that run in a test process. `DistributedEx` and `MPIEx` need worker processes and a launcher, so
 # they are named in `EXECUTORS_NOT_RUN` with the issue that owns running them in the matrix.

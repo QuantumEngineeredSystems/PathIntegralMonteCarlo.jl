@@ -5381,7 +5381,7 @@ with the $N M$ links $\Delta$ from bead $(p, j)$ to its successor, the slice wei
 
 ### Pressure
 
-The volume of the box is $V = L^d$ and $P = \beta^{-1}\partial_V \ln Z_M = (\beta d L^{d-1})^{-1}\partial_L \ln Z_M$ at fixed $N$ and $M$. The substitution $x = L s$ with $s \in [0, 1)^d$ of every bead gives $Z_M = L^{dNM}\int ds\, e^{-S(Ls; L)}$, whence
+The volume of the box is $V = L^d$ and $P = \beta^{-1}\partial_V \ln Z_M = (\beta d L^{d-1})^{-1}\partial_L \ln Z_M$ at fixed $N$ and $M$. In the grand-canonical ensemble $\Xi_M = \sum_N e^{\beta\mu N} Z_{N,M}$, so $\beta^{-1}\partial_V \ln \Xi_M = \sum_N P(N)\, P_N = \langle P_N \rangle$ at fixed $\mu$: the estimator below averaged over the closed configurations of every $N$, with $N = 0$ contributing zero. The substitution $x = L s$ with $s \in [0, 1)^d$ of every bead gives $Z_M = L^{dNM}\int ds\, e^{-S(Ls; L)}$, whence
 $$L\,\partial_L \ln Z_M = dNM - \langle L\,\partial_L S \rangle .$$
 The explicit factor $(4\pi\lambda\tau)^{d/2}$ per link does not depend on $L$. For the Gaussian of a link, $\partial_L$ of $-\ln\sum_n e^{-c|\Delta + nL|^2}$ at fixed $s$ and $c = 1/4\lambda\tau$ gives
 $$L\,\partial_L S_{\text{link}} = \frac{\langle |X|^2 \rangle_{\text{images}}}{2\lambda\tau}, \qquad \langle |X|^2 \rangle_{\text{images}} = \frac{\sum_n |\Delta + nL|^2 e^{-c|\Delta + nL|^2}}{\sum_n e^{-c|\Delta + nL|^2}},$$

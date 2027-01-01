@@ -127,15 +127,20 @@ zero-temperature one-body density matrices and Renyi entanglement entropy estima
    Every incompatible combination throws `ArgumentError` at construction or entry:
    - `GrandCanonical` ensemble on `OpenTime`.
    - Even `M` with `Chin` on `OpenTime`.
-   - `Permute`, `Wind`, `OpenClose`, `AdvanceRecede`, `Swap`, `EventChainDisplace` on `OpenTime`;
-     `EndReshape` on `PeriodicTime`.
+   - `Permute`, `Wind`, `OpenClose`, `AdvanceRecede`, `Swap`, `EventChainDisplace`,
+     `DelayedAcceptance` on `OpenTime`; `EndReshape` on `PeriodicTime`.
    - `VirialEnergy`, `CentroidVirialEnergy`, `PermutationCycles`, `WindingNumber`,
-     `WindingSuperfluidFraction`, `RotationalSuperfluidFraction`, `ParticleNumber`,
+     `WindingSuperfluidFraction`, `SuperfluidTensor`, `RotationalSuperfluidFraction`, `ParticleNumber`,
      `Compressibility`, `GreensFunction`, `DensityITCF`, `OneBodyDensityMatrix`,
      `RegionDensityMatrix`, `CondensateFraction`, `StructureFactor`, `Pressure`, `SpecificHeat`,
-     `FreeEnergyDerivative`, `ParameterDerivative` on `OpenTime`; `MixedEnergy` on `PeriodicTime`.
+     `LocalEnergyProfile`, `LocalPressureProfile`, `FreeEnergyDerivative`, `ParameterDerivative`,
+     `OperatorITCF`, `FidelitySusceptibility`, and a `PairDistance` channel of `TimeSeries` on
+     `OpenTime`; `MixedEnergy` on `PeriodicTime`.
    - `CheckerboardEx`, `anneal!`, mixed `OpenTime`/`PeriodicTime` `Tempering` ladders, and
-     `KernelEx` with `lanes_per_chain > 1` (deferred to #322) on `OpenTime`.
+     `KernelEx` with `lanes_per_chain > 1` on `OpenTime`.
+
+   The composition matrix (ADR 0142) holds each refusal of a move or an observable with its reason or the
+   issue that owns it.
 
 ## Alternatives not adopted
 

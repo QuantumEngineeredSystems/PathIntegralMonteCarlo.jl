@@ -1,6 +1,6 @@
 # 0145: A small precompile workload, off in the workspace, and compilation boundaries in the driver
 
-Status: accepted
+Status: accepted; supersedes ADR 0076
 
 ## Context
 

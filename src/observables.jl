@@ -4874,8 +4874,9 @@ end
     Pressure(s)
 
 Pressure of a periodic box, P = (1/β) ∂ ln Z_M/∂V at fixed M and N, for the discretised action
-that the chain samples (docs/derivations.md §35). Scaling every coordinate with the box side L
-gives
+that the chain samples (docs/derivations.md §35). In the [`GrandCanonical`](@ref) ensemble it is
+(1/β) ∂ ln Ξ_M/∂V at fixed μ, the average of the same estimator over N, which for a finite box
+differs from ln Ξ_M/(βV). Scaling every coordinate with the box side L gives
 
     P = [dNM - Σ_links ⟨X²⟩/(2λτ) - S_scale] / (d β L^d),
 
@@ -4902,8 +4903,7 @@ interaction (or [`InteractionSum`](@ref)) contributes independently:
 
 The estimator is exact at finite M for every permutation sector, with no assumption of a large box.
 
-Throws an `ArgumentError` unless the ensemble is [`Canonical`](@ref), the external potential
-is [`NoPotential`](@ref) (the volume derivative of a potential that is fixed in space or
+Throws an `ArgumentError` unless the external potential is [`NoPotential`](@ref) (the volume derivative of a potential that is fixed in space or
 periodic in the box depends on how it scales, which is not defined here), and every term of the
 interaction has a continuous volume derivative with no unhandled surface term: a tabulated
 propagator whose action jumps at `rmax` (`virial_boundary_jump > 1e-3`), a [`ContactInteraction`](@ref)
@@ -4952,7 +4952,6 @@ end
 
 function check_observable(::Pressure, f::SystemFacts)
     refuse_open_time_observable("Pressure", f)
-    f.canonical || throw(ArgumentError("the pressure estimator needs the canonical ensemble"))
     f.no_potential ||
         throw(ArgumentError("the pressure estimator needs a box without an external potential (NoPotential): the volume derivative of a fixed or periodic potential depends on how it scales"))
     f.interacting || return nothing

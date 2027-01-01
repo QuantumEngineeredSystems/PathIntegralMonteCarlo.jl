@@ -72,9 +72,10 @@ hashing, and state serialization.
    `system_facts(...)` and require `cell::Box`. Do not keep compatibility shims or dual
    fields.
 
-   `check_box_and_beads` accepts every all-periodic cell, cubic or rectangular, and throws
-   `ArgumentError` for a cell with an open axis. The Ewald sums and `CheckerboardEx` are
-   written for one side length and refuse a rectangular cell. There are no silent fallbacks.
+   `System` accepts every cell, cubic, rectangular, open or mixed; an open axis needs a
+   potential that confines along it (ADR 0170). `CheckerboardEx` takes every cell with four
+   cells of the cutoff along each axis, and the Ewald sums every all-periodic cell and the slab cell (ADR 0181); both throw
+   an `ArgumentError` otherwise (ADR 0175).
 
 4. **State file format (`STATE_VERSION = 9`) and parameter hashing.**
    Bump `STATE_VERSION` in `src/state_io.jl` from `UInt32(8)` to `UInt32(9)`. Write and read

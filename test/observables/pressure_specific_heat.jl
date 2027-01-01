@@ -2,6 +2,7 @@
 # harmonic pair on a ring (Primitive, Takahashi-Imada, Chin) for the pressure, ideal and
 # interacting bosons in a trap and on the torus for the specific heat, and the refusals.
 using PathIntegralMonteCarlo, Test
+using PathIntegralMonteCarlo: interaction_tail_energy, log_weight, observe!, prepare_interaction
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "transfer_matrix.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "hard_rods.jl"))
@@ -68,9 +69,8 @@ pressure_from(lnz, β, L, d; h = 0.01) = (lnz(L + h) - lnz(L - h)) / 2h / (β * 
     # a primitive pair potential with its gradient is covered
     harmonic = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 1)
     @test Pressure(harmonic) isa Pressure
-    # the grand-canonical ensemble is refused
+    # the heat capacity at fixed N needs the canonical ensemble
     gc = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 1, ensemble = GrandCanonical(0.5; capacity = 4))
-    @test_throws ArgumentError Pressure(gc)
     @test_throws ArgumentError SpecificHeat(gc)
     # an observable built for another temperature is refused
     other = SpecificHeat(System(HarmonicTrap(1.0); N = 2, M = 4, β = 2.0, cell = Box(Periodic(12.0); dim = 1), seed = 1))
@@ -118,11 +118,17 @@ end
     @test agrees(est, exact)
 end
 
-@testset "Pressure: free bosons on a torus, M = $M" for (M, L, seed) in ((8, 3.0, 21), (3, 2.5, 22))
+# In the grand-canonical ensemble the derivative is that of ln Ξ at fixed μ, with the empty box among the samples
+@testset "Pressure: free bosons on a torus, M = $M, $(nameof(typeof(ensemble)))" for (M, L, seed, ensemble) in (
+        (8, 3.0, 21, Canonical()), (3, 2.5, 22, Canonical()), (3, 2.5, 23, GrandCanonical(-0.5; capacity = 5)),
+    )
     N, β, λ, d = 3, 1.0, 0.5, 2
-    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed)
-    p, = sample!(s, (Displace(0.7), Reshape(2), Permute(3)), (Pressure(s),); steps = 300_000)
-    lnz(l) = log(canonical_partition_functions(k -> free_cycle(k, β, l, λ).z^d, N)[end])
+    s = System(NoPotential(); N, M, β, cell = Box(Periodic(L); dim = d), λ, seed, ensemble)
+    grand = ensemble isa GrandCanonical
+    moves = grand ? (Displace(0.7), Reshape(2), OpenClose(2; sector_weight = 0.3), AdvanceRecede(2), Swap(2)) : (Displace(0.7), Reshape(2), Permute(3))
+    p, = sample!(s, moves, (Pressure(s),); steps = 300_000)
+    lnz(l) = grand ? log(evalpoly(exp(β * -0.5), canonical_partition_functions(k -> free_cycle(k, β, l, λ).z^d, 5))) :
+        log(canonical_partition_functions(k -> free_cycle(k, β, l, λ).z^d, N)[end])
     exact = pressure_from(lnz, β, L, d)
     est = estimate(p)
     @info "pressure, free bosons on the torus" M exact est pull = (est.mean - exact) / est.error
@@ -130,6 +136,37 @@ end
 end
 
 # The Chin case at β = 4 has slice weights c_j that change the pressure by many standard errors
+# The self energy enters the pressure once per particle and the tail once per pair, at the particle number of the
+# configuration: the worm moves take a system of three particles to two and to four, and the sample of both is the finite
+# difference of `log_weight` under the scaling of the beads and the cell. The tail is that of a cutoff that scales with
+# the cell (docs/derivations.md §55.4), while `log_weight` keeps the cutoff, so its derivative with respect to it is added.
+@testset "Pressure: $name at a particle number other than the first" for (name, U, L, β, λ, μ, tail) in (
+        ("Ewald self energy", EwaldCoulombInteraction(1.0; tol = 1.0e-4), 6.0, 1.0, 0.5, -1.5, x -> 0.0),
+        (
+            "tail correction", PairPotentialInteraction(AzizPotential(); rmax = 3.0, ngrid = 12, nangle = 4, nsquare = 2, cutoff = CutoffMode.TailCorrected), 12.0, 0.5, 6.0596, -1.8,
+            x -> interaction_tail_energy(prepare_interaction(PrimitivePairInteraction(AzizPotential(); rmax = 3.0 * x, cutoff = CutoffMode.TailCorrected), 3, 0.5 / 6, 6.0596, Box(Periodic(12.0); dim = 3))),
+        ),
+    )
+    d, M, h = 3, 6, 2.0e-5
+    s = System(NoPotential(), U; N = 3, M, β, cell = Box(Periodic(L); dim = d), λ, seed = 24, ensemble = GrandCanonical(μ; capacity = 6))
+    moves = worm_moves(s)
+    derivative(f) = (4 * (f(1 + h / 2) - f(1 - h / 2)) / h - (f(1 + h) - f(1 - h)) / 2h) / 3
+    checked = Set{Int}()
+    for _ in 1:2_000
+        checked == Set((2, 4)) && break
+        thermalise!(s, moves; steps = 20)
+        n = nparticles(s)
+        sector(s) == Sector.Z && n in (2, 4) && !(n in checked) || continue
+        p = Pressure(s)
+        observe!(p, s)
+        observe!(p, s)
+        flow = derivative(x -> log_weight(s; U, scale = x, scale_cell = true)) - β * n * (n - 1) / 2 * derivative(tail)
+        @test estimate(p).mean ≈ (d * n * M + flow) / (d * β * L^d) atol = 1.0e-6 * (d * n * M + abs(flow)) / (d * β * L^d)
+        push!(checked, n)
+    end
+    @test checked == Set((2, 4))
+end
+
 @testset "Pressure: harmonic pair on a ring, $name" for (name, action, bosons, seed, β, κ, L) in (
         ("Primitive, distinguishable", Primitive(), false, 31, 2.0, 3.0, 2.0),
         ("Primitive, bosons", Primitive(), true, 32, 2.0, 3.0, 2.0),
