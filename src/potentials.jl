@@ -183,8 +183,9 @@ check_dimension(::AbstractPotential, ::Int) = nothing
 
 The periods of `V` along the box axes, which the periodic box of a [`System`](@ref) must fit.
 Either empty (the default), when `V` puts no condition on the box, or one entry per axis:
-entry `d` is the smallest p > 0 with V(x + p e_d) = V(x) for every x, `0.0` when `V` does not
-vary along axis `d` (every box fits), and `Inf` when `V` has no period along it (no box fits).
+entry `d` is the smallest p > 0 with V(x + p e_d) = V(x) for every x, `0.0` when every box fits
+(`V` does not vary along axis `d`, or a trap confines along it), and `Inf` when `V` has no period
+along it (no box fits).
 A `System` of side `L` requires `L` to be a whole multiple of every entry, since otherwise the
 periodic boundary cuts the potential with a seam.
 """

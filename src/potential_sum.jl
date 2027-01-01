@@ -8,7 +8,8 @@ are a tuple of concrete types, and a term that is a sum adds its terms.
 Every estimator, move and action of the package takes the sum as it takes a single potential. The
 value, gradient and Hessian are the sums of those of the terms, so an action or estimator that needs
 the gradient or the Hessian needs it from every term, and [`EventChainDisplace`](@ref) needs the event
-rates of every term. The box must fit the period common to the terms.
+rates of every term. The box must fit the period common to the terms, except along an axis with a trap: a trap with a
+quasiperiodic lattice takes any box that holds the cloud.
 
 The sum confines along an axis where the strengths of its [`HarmonicTrap`](@ref) terms add up to a
 positive number, or add up to zero and another term confines. The other terms are taken not to undo the
@@ -115,14 +116,19 @@ cloud_size(S::PotentialSum, λ::Float64, β::Float64) = widest_cloud_size(S, λ,
 is_rotation_invariant(S::PotentialSum) =
     trap_strength(S, 1) == trap_strength(S, 2) && term_all(t -> t isa HarmonicTrap || is_rotation_invariant(t), S.terms)
 
-# The smallest common multiple of the periods of the terms along each axis.
+# The smallest common multiple of the periods of the terms along each axis, and 0 along an axis with a trap: the sum
+# has no period there and, like a trap alone, puts no condition on the box.
 function periods(S::PotentialSum)
     common = Float64[]
     for p in map(periods, S.terms)
         isempty(p) && continue
         common = isempty(common) ? p : map(common_period, common, p)
     end
-    return common
+    conditions = zeros(length(common))
+    for d in eachindex(common)
+        trap_strength(S, d) != 0 || is_confining(S, d) || (conditions[d] = common[d])
+    end
+    return conditions
 end
 
 # 2π over the greatest common divisor of the two wave numbers, by the tolerances of `axis_period`; 0 is no variation

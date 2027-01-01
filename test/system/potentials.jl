@@ -68,11 +68,16 @@ PathIntegralMonteCarlo.potential(::ValueOnly, x) = x[1]
     @test cloud_size(strip, 0.5, 1.0) == cloud_size(HarmonicTrap(2.0), 0.5, 1.0)
     @test !is_confining(PotentialSum(lattice, waves), 1) && cloud_size(PotentialSum(lattice, waves), 0.5, 1.0) == Inf
     @test is_rotation_invariant(axes_sum) && !is_rotation_invariant(V)
-    # the box must fit the common period, here 2 and 3 along both axes
+    # the box must fit the common period, here 2 and 3 along both axes, but not along an axis with a trap
     @test periods(axes_sum) == Float64[]
-    @test periods(V) ≈ [6, 6]
+    @test periods(PotentialSum(lattice, waves)) ≈ [6, 6]
+    @test periods(V) == [0, 0]
+    eightfold = StandingWaves([1.0 => π .* [cos(θ), sin(θ)] for θ in (0:3) .* (π / 4)])
+    @test periods(PotentialSum(HarmonicTrap(0.0, 2.0), eightfold)) == [Inf, 0]
+    @test_throws ArgumentError System(PotentialSum(HarmonicTrap(0.0, 2.0), eightfold); N = 1, M = 4, β = 1.0, cell = Box(Periodic(20.0); dim = 2))
+    @test nparticles(System(PotentialSum(HarmonicTrap(2.0), eightfold); N = 1, M = 4, β = 1.0, cell = Box(Periodic(20.0); dim = 2))) == 1
     @test periods(PotentialSum(lattice, StandingWaves([1.0 => [π / 3, 0]]))) ≈ [6, 2]
-    @test_throws ArgumentError System(V; N = 1, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2))
+    @test_throws ArgumentError System(PotentialSum(lattice, waves); N = 1, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 2))
 
     @test_throws ArgumentError PotentialSum(trap)
     @test_throws ArgumentError PotentialSum(trap, NoPotential())
