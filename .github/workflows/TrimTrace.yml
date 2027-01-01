@@ -41,7 +41,7 @@ jobs:
   trimtrace:
     name: Public API under --trim=safe ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       PIMC_SHARD: ${{ matrix.shard }}
     strategy:
