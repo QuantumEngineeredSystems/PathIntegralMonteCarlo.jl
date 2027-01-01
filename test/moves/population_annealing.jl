@@ -4,9 +4,10 @@
 # parity, family-size diagnostics, invariants, and boundary validation.
 # (KernelAbstractions.CPU() parity is in test/gpu/extras.jl and test/gpu/tempering_general_*.jl.)
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: HostLoop, check_invariants, log_weight, replica_moves
+using PathIntegralMonteCarlo: HostLoop, check_invariants, log_weight, log_weight_ratio, replica_moves
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "contact.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "effective_interaction.jl"))
 
 # Exact finite-M log partition function for N = 1 in a d-dimensional harmonic trap (ω = 1).
 exact_lnZ_1(β, M, d) = d * mode_lnz(periodic(M), β / M, 1.0)
@@ -282,6 +283,16 @@ end
     rp = Replicas(sp, (Displace(1.0), Reshape(3)); count = 1, executor = SerialEx())
     res_p = anneal!(rp, [0.8, 1.2]; steps_per_stage = 0, thermalise_initial = 0, executor = SerialEx(), interaction = U_p)
     @test isapprox(res_p.log_Z_ratio, exact_p; rtol = 1.0e-12, atol = 1.0e-12)
+
+    # Bead terms, a self energy and forces that depend on the τ of the preparation: each weight takes those of its own τ
+    for cache_pairs in (true, false), action in (Primitive(), TakahashiImada(), Chin(α = 0.3))
+        sa = System(HarmonicTrap(1.0), EffectiveAnisotropic(1.0, 1.0); N = 3, M = 6, β = 0.8, cell = Box(Periodic(16.0); dim = 3), action, seed = 804, cache_pairs)
+        exact_a = log_weight(sa; τ = τ_new) - log_weight(sa)
+        @test log_weight_ratio(sa, τ_new) ≈ exact_a rtol = 1.0e-12
+        ra = Replicas(sa, (Displace(1.0), Reshape(3)); count = 1, executor = SerialEx())
+        res_a = anneal!(ra, [0.8, 1.2]; steps_per_stage = 0, thermalise_initial = 0, executor = SerialEx())
+        @test res_a.log_Z_ratio ≈ exact_a rtol = 1.0e-12
+    end
 end
 
 @testset "GrandCanonical population annealing: exact finite-M Δ(βΩ), ⟨E⟩, ⟨N⟩" begin

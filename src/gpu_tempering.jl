@@ -103,6 +103,8 @@ function check_tempering_setup(s::System, moves::Tuple, beta_vec::Vector{Float64
             throw(ArgumentError("the shortest box side L = $L_min is too small for β = $β"))
         τ = β / M_links
         U_rung = prepare_interaction(s.interaction, s.dim, τ, s.λ, cell)
+        has_tau_table(U_rung) || U_rung === s.interaction || same_model(U_rung, s.interaction) ||
+            throw(ArgumentError("$(nameof(typeof(U_rung))) prepares another interaction for the time step of β = $β, while the rungs of a ladder in β share one: build each rung, TemperingBatch((β, seed) -> System(...), moves, betas)"))
         check_pair_box(U_rung, cell, τ, s.λ)
         rung_facts = SystemFacts(
             s.potential, U_rung, s.action, s.time, s.dim, s.M, β, τ, s.cell, s.λ,
@@ -245,9 +247,9 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     rng = PhiloxStream(ts.swap_key, stream_id, view(ts.swap_counters, k, l))
     if !has_worm(b.moves) && s1.ensemble isa Canonical &&
             !(b.setup.potential isa RungSlot) && !(b.setup.interaction isa RungSlot) && !(b.setup.action isa RungSlot) &&
-            !(b.setup.time isa RungSlot) && !has_tau_table(s1.interaction)
-        Δ1 = cached_log_weight_ratio(s1, s2.τ, false)
-        Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, false)
+            !(b.setup.time isa RungSlot)
+        Δ1 = cached_log_weight_ratio(s1, s2.τ, s1.interaction, 0)
+        Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, s2.interaction, 0)
         accepted = metropolis(rng, Δ)
         record_swap!(ts.stats, l, k, acceptance_probability(Δ), accepted)
         accepted && swap_configurations!(s1, s2)
@@ -266,6 +268,8 @@ end
 # ---------------------------------------------------------------------------------------------
 # Batching, host loop, and public drivers
 
+# The interaction of the rungs of a ladder in β: one per rung for a table of the time step, and else the one they share
+# (`check_tempering_setup`).
 @inline beta_rung_interaction(::Val{false}, s::System, ::Vector, ::Int) = s.interaction
 @inline beta_rung_interaction(::Val{true}, ::System, systems::Vector, K::Int) =
     pack_rung_slot([systems[k].interaction for k in 1:K])

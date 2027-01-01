@@ -2,7 +2,7 @@
 # configurations with cache refresh on the device.
 @kernel function pa_weights_kernel!(logw, b, τ_new::Float64, U_new)
     c = @index(Global, Linear)
-    logw[c] = PathIntegralMonteCarlo.pa_log_weight_ratio(PathIntegralMonteCarlo.chain(b, c), τ_new, U_new)
+    logw[c] = PathIntegralMonteCarlo.pa_log_weight(PathIntegralMonteCarlo.chain(b, c), τ_new, U_new)
 end
 
 @kernel function pa_resample_kernel!(b, r_buf, next_buf, state_buf, parents)

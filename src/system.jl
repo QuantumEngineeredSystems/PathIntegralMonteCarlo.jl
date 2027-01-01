@@ -849,9 +849,6 @@ function with_stage(s::System, β::Float64, τ::Float64, interaction)
     )
 end
 
-# A `System` view sharing the mutable arrays and RNG of `s` at inverse temperature `β` and time step `τ`.
-with_temperature(s::System, β::Float64, τ::Float64) = with_stage(s, β, τ, s.interaction)
-
 """
 The values of a [`System`](@ref) that the constructors of the observables and the checks of
 `thermalise!` and `measure!` read before their loop: its shape, its sector, and the traits of
@@ -1155,18 +1152,6 @@ function bead_potential(a::Chin, s::System, x::AbstractVector{Float64}, j::Int)
     return c * (v + v_self) + d * s.τ^2 * s.λ * sum_abs2(s.work.gradient)
 end
 
-function bead_potential_at(::TakahashiImada, s::System, x::AbstractVector{Float64}, j::Int, τ::Float64)
-    v = potential_and_gradient!(s.work.gradient, s.potential, x)
-    val = v + interaction_self_energy(s.interaction) + τ^2 * s.λ / 12 * sum_abs2(s.work.gradient)
-    return scale_endpoint(s.time, j, s.M, val)
-end
-function bead_potential_at(a::Chin, s::System, x::AbstractVector{Float64}, j::Int, τ::Float64)
-    c, d = slice_weights(a, j)
-    v = potential_and_gradient!(s.work.gradient, s.potential, x)
-    val = c * (v + interaction_self_energy(s.interaction)) + d * τ^2 * s.λ * sum_abs2(s.work.gradient)
-    return scale_endpoint(s.time, j, s.M, val)
-end
-
 """
 Whether the link from bead `j` of particle `q` to its successor is present. In the G sector
 the links at chain positions slice .. slice + gap - 1 from the head are absent; as gap < M
@@ -1320,10 +1305,8 @@ end
     end
     return bead_pair_action(U, g, g′, τ)
 end
-@inline slice_bead_pair_action_at(s::System, g::Float64, g′::Float64, τ::Float64, j::Int) =
-    slice_bead_pair_action_at(s, s.interaction, g, g′, τ, j)
 @inline slice_bead_pair_action(s::System, g::Float64, g′::Float64, j::Int) =
-    slice_bead_pair_action_at(s, g, g′, s.τ, j)
+    slice_bead_pair_action_at(s, s.interaction, g, g′, s.τ, j)
 
 @inline function slice_bead_pair_action_derivative(s::System, g::Float64, g′::Float64, j::Int)
     if s.action isa Chin && coupled_forces(s)
@@ -1991,20 +1974,21 @@ end
 Pair action of the link leaving bead j of particle p against the link leaving bead j of
 particle q, from the stored positions: the value the pair cache holds for two present links.
 """
-function link_action(s::System, p::Int, q::Int, j::Int)
+link_action(s::System, p::Int, q::Int, j::Int) =
+    link_action_at(s, s.interaction, pair_reading(s, s.interaction, p, q, j), s.τ, j)
+
+# What the action of `U` reads of that pair of links: the bead terms of its ends where these depend on the direction, which
+# hold for `U` alone, else the geometry (`link_geometry`), which holds for every interaction of the same kind and range.
+@inline reads_bead_terms(U::AbstractInteraction) = is_anisotropic(U) && has_bead_terms(U)
+@inline function pair_reading(s::System, U::AbstractInteraction, p::Int, q::Int, j::Int)
     p′, j′ = successor(s, p, j)
     q′, _ = successor(s, q, j)
-    if is_anisotropic(s.interaction) && has_bead_terms(s.interaction)
-        g = bead_term_at(s.interaction, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
-        g′ = bead_term_at(s.interaction, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
-        return slice_bead_pair_action(s, g, g′, j)
-    end
-    link = link_geometry(
-        s.interaction,
-        view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′), NoShift(), s.cell,
-    )
-    return slice_pair_action(s, link, j)
+    a, a′, b, b′ = view(s.r, :, j, p), view(s.r, :, j′, p′), view(s.r, :, j, q), view(s.r, :, j′, q′)
+    reads_bead_terms(U) && return (bead_term_at(U, a, b, s.cell), bead_term_at(U, a′, b′, s.cell))
+    return link_geometry(U, a, a′, b, b′, NoShift(), s.cell)
 end
+@inline link_action_at(s::System, U::AbstractInteraction, reading::Tuple, τ::Float64, j::Int) =
+    reads_bead_terms(U) ? slice_bead_pair_action_at(s, U, reading[1], reading[2], τ, j) : slice_pair_action_at(s, U, reading, τ, j)
 
 @inline function link_action_derivative(s::System, p::Int, q::Int, j::Int)
     p′, j′ = successor(s, p, j)
@@ -3589,13 +3573,22 @@ function cross_weighted_force_sum(s_eval::System, s_cfg::System)
     return total
 end
 
+# Whether two interactions have the same force on every slice: that of their pair potentials, which the table of an exact
+# propagator, another one at another time step, is not part of.
+same_force_terms(::Tuple{}, ::Tuple{}) = true
+same_force_terms(::Tuple, ::Tuple) = false
+@inline same_force_terms(a::Tuple{Any, Vararg}, b::Tuple{Any, Vararg}) =
+    ((is_exact_propagator(first(a)) && is_exact_propagator(first(b))) || same_model(first(a), first(b))) &&
+    same_force_terms(Base.tail(a), Base.tail(b))
+
 # Coupled-force contribution -Σ_j w_o(j) Σ_p |F_o|² + Σ_j w_s(j) Σ_p |F_s|² to `log_weight_ratio`:
 # - O(M) when V and U are unchanged (β or Chin.α ladder), or V == NoPotential and ∇U scales;
 # - O(N M) when U is unchanged and only V changes (potential-depth ladder), adding ∇V_o - ∇V_s
 #   to the cached total forces of `s`;
 # - cell-list / cutoff restricted fallback when U changes.
 function force_action_ratio(s::System, o::System)
-    if same_model(s.potential, o.potential) && same_model(s.interaction, o.interaction)
+    same_U = same_force_terms(interaction_terms(s.interaction), interaction_terms(o.interaction))
+    if same_model(s.potential, o.potential) && same_U
         Δ = 0.0
         for j in 1:s.M
             dw = force_weight(o, j) - force_weight(s, j)
@@ -3617,7 +3610,7 @@ function force_action_ratio(s::System, o::System)
             return Δ
         end
     end
-    if same_model(s.interaction, o.interaction)
+    if same_U
         Δ = 0.0
         n, dim = nparticles(s), s.dim
         gs, go = s.work.gradient, o.work.gradient
@@ -3747,20 +3740,23 @@ function log_weight_ratio(s::System, τ_new::Real)
     τ = Float64(τ_new)
     0 < τ < Inf || throw(ArgumentError("τ_new must be positive and finite, got $τ_new"))
     U_new = τ == s.τ ? s.interaction : prepare_interaction(s.interaction, s.dim, τ, s.λ, s.cell)
-    return cached_log_weight_ratio(s, τ, true, U_new)
+    return cached_log_weight_ratio(s, τ, U_new, present_links(s))
 end
 
-# The ratio of `log_weight_ratio` from the caches, without the checks of its boundary, so that it runs inside device
-# kernels; `anneal!` and `Tempering` make those checks for every τ of their schedule before they call it. With
-# `include_norm = false` it leaves out the normalisation of the links. Linear-in-τ interactions reuse the cached
-# pair sum, and finite-range interactions restrict the sum through the cell list.
-function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool, U_new::AbstractInteraction = s.interaction)
-    τ_old = s.τ
-    τ_new == τ_old && return 0.0
+# ln[W(X; τ_new, U_new) / W(X; τ, U)] of the configuration X of `s`, whose interaction is U, from the caches
+# (docs/derivations.md §25, §37), where `U_new` is U prepared for `τ_new`. `norms` is the number of factors
+# (4πλτ)^(-d/2) of the weight that the ratio keeps: one per present link, one more for the constant of an open worm, or
+# none where they cancel. Without the checks of the boundary, so that it runs inside device kernels; `log_weight_ratio`,
+# `anneal!` and `Tempering` make them. An interaction linear in τ reuses the cached pair sum, and one of finite range
+# prunes the pairs.
+function cached_log_weight_ratio(s::System, τ_new::Float64, U_new::AbstractInteraction, norms::Int)
+    τ_old, U = s.τ, s.interaction
+    same_U = same_model(U, U_new)
+    τ_new == τ_old && same_U && return 0.0
     n = nparticles(s)
-    M = s.M
     M_links = link_count(s)
-    logw = include_norm ? 0.5 * s.dim * present_links(s) * log(τ_old / τ_new) : 0.0
+    o = with_stage(s, M_links * τ_new, τ_new, U_new) # X under the new weight; its caches are those of `s` and are not read
+    logw = 0.5 * s.dim * norms * log(τ_old / τ_new)
     logw += M_links * (τ_new - τ_old) * ensemble_μ(s.ensemble) * n
     for p in 1:n, j in 1:M_links
         link_present(s, p, j) || continue
@@ -3769,20 +3765,12 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool,
         y = view(s.r, :, j′, p′)
         logw += torus_log_propagator(x, y, s.cell, s.λ, τ_new) - torus_log_propagator(x, y, s.cell, s.λ, τ_old)
     end
-    if s.action isa Primitive || coupled_forces(s)
-        logw -= (τ_new - τ_old) * cached_potential_sum(s)
-    else
-        for p in 1:n, j in 1:M
-            bead_present(s, p, j) || continue
-            logw += τ_old * s.pot[j, p] - τ_new * bead_potential_at(s.action, s, view(s.r, :, j, p), j, τ_new)
-        end
-    end
-    if interacting(s.interaction)
-        u_tail_old = interaction_tail_energy(s.interaction)
+    logw += potential_action_ratio(s, o)
+    if interacting(U)
+        u_tail_old = interaction_tail_energy(U)
         u_tail_new = interaction_tail_energy(U_new)
         (u_tail_old != 0.0 || u_tail_new != 0.0) && (logw -= (τ_new * u_tail_new - τ_old * u_tail_old) * present_link_pairs(s))
-        U = s.interaction
-        if pair_action_linear_in_tau(U) && U_new === U
+        if same_U && pair_action_linear_in_tau(U)
             logw += (τ_new / τ_old - 1.0) * cached_pair_action_sum(s)
         else
             cached = pair_cached(s)
@@ -3790,29 +3778,16 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool,
                 s_pq = 0.0
                 for j in 1:M_links
                     (link_present(s, p, j) && link_present(s, q, j)) || continue
-                    p′, j′ = successor(s, p, j)
-                    q′, _ = successor(s, q, j)
-                    u_new, u_old = if is_anisotropic(U) && has_bead_terms(U)
-                        g = bead_term_at(U_new, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
-                        g′ = bead_term_at(U_new, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
-                        (
-                            slice_bead_pair_action_at(s, g, g′, τ_new, j),
-                            cached ? s.pairs[q, p, j] : slice_bead_pair_action_at(s, g, g′, τ_old, j),
-                        )
-                    else
-                        link = link_geometry(
-                            U_new,
-                            view(s.r, :, j, p), view(s.r, :, j′, p′),
-                            view(s.r, :, j, q), view(s.r, :, j′, q′),
-                            NoShift(), s.cell,
-                        )
-                        (
-                            slice_pair_action_at(s, U_new, link, τ_new, j),
-                            cached ? s.pairs[q, p, j] : slice_pair_action_at(s, U, link, τ_old, j),
-                        )
-                    end
+                    reading = pair_reading(s, U_new, p, q, j)
+                    u_new = link_action_at(s, U_new, reading, τ_new, j)
                     u_new == -Inf && return -Inf
-                    s_pq += u_new - u_old
+                    s_pq += u_new - if cached
+                        s.pairs[q, p, j]
+                    elseif reads_bead_terms(U) && !same_U
+                        link_action(s, p, q, j)
+                    else
+                        link_action_at(s, U, reading, τ_old, j)
+                    end
                 end
                 acc + s_pq
             end
@@ -3820,13 +3795,7 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, include_norm::Bool,
             logw += Δ_pair
         end
     end
-    if coupled_forces(s)
-        for j in 1:M
-            dw = force_weight_at(s.action, s.time, τ_new, s.λ, j, M) - force_weight(s, j)
-            dw == 0.0 && continue
-            logw -= dw * force_sum(s, j)
-        end
-    end
+    coupled_forces(s) && (logw += force_action_ratio(s, o))
     return logw
 end
 
