@@ -13,7 +13,8 @@ end
 const HARD = prepare_interaction(PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.5, ngrid = 30, nangle = 10, nsquare = 8), 2, 0.25, 0.5)
 const TORUS = Box(Periodic(16.0); dim = 2)
 
-canonical(slices) = (Displace(0.8), Reshape(slices; weight = 4.0))
+canonical(slices) = (Displace(0.8), Reshape(slices; weight = 4.0), Permute(4; weight = 6.0, cutoff = 6.0))
+worm(m) = (Displace(0.8), Reshape(4; weight = 2.0), OpenClose(6; sector_weight = 0.3), AdvanceRecede(3), Swap(m; weight = 6.0, cutoff = 6.0))
 trapped(U; cell = TORUS, β = 1.0, kw...) = System(HarmonicTrap(1.0), U; β, cell, seed = 81, initial_extent = 2.0, kw...)
 free(U; kw...) = System(NoPotential(), U; β = 1.0, seed = 82, kw...)
 
@@ -26,7 +27,11 @@ const CASES = (
     ("coupled forces", (4,), () -> trapped(HarmonicInteraction(1.0); N = 4, M = 8, action = TakahashiImada()), canonical(5)),
     (
         "worm in a mixed open and periodic cell", (4,), () -> trapped(CONTACT; N = 6, M = 8, cell = Box(Open(), Periodic(5.0)), cache_pairs = true),
-        (Displace(0.8), Reshape(4; weight = 4.0), OpenClose(6; sector_weight = 0.3), AdvanceRecede(3), Swap(4)),
+        worm(4),
+    ),
+    (
+        "worm with partners from the cells", (4,), () -> free(CONTACT; N = 16, M = 8, λ = 2.0, cell = Box(Periodic(9.0); dim = 2), cache_pairs = false, cell_path = CellPath.Cells),
+        worm(3),
     ),
 )
 
@@ -36,6 +41,7 @@ same_chain(a, b) = positions(a) == positions(b) && permutation(a) == permutation
     host = KernelEx(HostLoop(); layout = ChainLast())
     r_h = Replicas(build(), deepcopy(moves); count = 3, executor = host)
     thermalise!(r_h; steps = 300, executor = host)
+    @test any(c -> permutation(r_h[c]) != 1:nparticles(r_h[c]), 1:3)   # some exchange was accepted
     for lanes in widths
         ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = lanes)
         r_w = Replicas(build(), deepcopy(moves); count = 3, executor = ex)
@@ -51,7 +57,7 @@ end
     build() = free(HARD; N = 30, M = 4, cell = Box(Periodic(9.0); dim = 2), cache_pairs = false, cell_slots = 2, cell_path = CellPath.Cells)
     host = KernelEx(HostLoop(); layout = ChainLast())
     ex = KernelEx(KernelAbstractions.CPU(); layout = ChainLast(), lanes_per_chain = 4)
-    moves = (Displace(0.8; weight = 2), Reshape(3; weight = 4))
+    moves = (Displace(0.8; weight = 2), Reshape(3; weight = 4), Permute(3; weight = 4, cutoff = 2.0))
     r_h = Replicas(build(), deepcopy(moves); count = 3, executor = host)
     r_w = Replicas(build(), deepcopy(moves); count = 3, executor = ex)
     spilled = agree = 0

@@ -243,8 +243,8 @@ end
 """
     propose!(move::AbstractMove, s::System, ctx::Lanes) -> Plan
 
-Propose `move` on `s` in the execution context `ctx` without deciding it. [`Reshape`](@ref) takes
-any [`Lanes`](@ref), the host [`Solo`](@ref) or the lanes of a workgroup, where the plan of the
+Propose `move` on `s` in the execution context `ctx` without deciding it. [`Reshape`](@ref),
+[`Permute`](@ref) and [`Swap`](@ref) take any [`Lanes`](@ref), the host [`Solo`](@ref) or the lanes of a workgroup, where the plan of the
 leading lane is the proposal and the plans of the other lanes are placeholders; the other moves
 take `Solo` only, and a workgroup runs them by its own kernels. The move draws from the generator
 of `s`, stages the proposal in its scratch and returns the [`Plan`](@ref) with the log
@@ -690,25 +690,6 @@ function propose_bridge!(
         bridge[d, m + 1] = finish[d]
     end
     return bridge
-end
-
-"""
-Stable normalisation of the first `n` log weights, one per present particle: replaces each
-lw[k], k ∈ 1:n, by its relative weight exp(lw[k] - max) and returns (max, Σₖ exp(lw[k] - max)),
-so that ln Σₖ exp(lw[k]) = max + ln(total). The buffer holds one entry per stored worldline,
-and those of absent particles are stale.
-"""
-function normalise_weights!(lw::AbstractVector{Float64}, n::Int)
-    maxw = -Inf
-    for k in 1:n
-        maxw = max(maxw, lw[k])
-    end
-    total = 0.0
-    for k in 1:n
-        lw[k] = exp(lw[k] - maxw)
-        total += lw[k]
-    end
-    return maxw, total
 end
 
 # Index k ∈ 1:n drawn with probability weights[k] / total. `skip` is an index of zero weight, never
@@ -1759,7 +1740,8 @@ end
 # `q` of the list, in the order `(i - 1) n + k`. With the pair cache a term is the new action of an item less the
 # cached `pairs[q, p, j]` of the bead `(p, j)` that the link replaces. Without it the old action costs as much as
 # the new one and is a term of its own: the new actions come first, then the old ones with a minus sign. A particle
-# that is skipped or whose link is absent is an exact zero.
+# that is skipped or whose link is absent is an exact zero: the particle of the link itself, and that of the chain
+# that starts at particle `other` on slice `j0` (0 for none), whose links `Permute` proposes at the same time.
 window_pair_terms(s::System, m::Int, n::Int) = pair_cached(s) ? m * n : 2 * m * n
 
 # Add term `t` to the partial sum `mod1(t, V)` that owns it (`lane_sum`); the first `V` terms start their sums.
@@ -1769,15 +1751,20 @@ Base.@propagate_inbounds function add_term!(q::AbstractVector{Float64}, V::Int, 
     return nothing
 end
 
+@inline skipped_particle(s::System, other::Int, j::Int) = other == 0 ? 0 : first(chain_bead(s, other, j))
+
 # The host evaluates the actions of a link at once from the batched geometry and adds the items to the partial sums
 # of its context as they come, in the order of `lane_sum`. The sinks hold the arrays and numbers that an item needs
 # and not the system.
-function window_pair_delta(ctx::Solo, s::System, p0::Int, j0::Int, m::Int)
-    new, q, pairs, n = s.work.bridge_a, ctx.partials, s.pairs, s.work.nnear[]
+function window_pair_delta(
+        ctx::Solo, s::System, new::AbstractMatrix{Float64}, p0::Int, j0::Int, m::Int, other::Int = 0, slot::Int = 1,
+    )
+    q, pairs, n = ctx.partials, s.pairs, s.work.nnear[]
     T = window_pair_terms(s, m, n)
     T >= 1 || return 0.0
     V = lane_count(T)
     check_window(s, new, p0, j0, m)
+    other == 0 || check_window(s, new, other, j0, m)
     checkbounds(q, 1:V)
     if pair_cached(s)
         for i in 1:m
@@ -1786,48 +1773,51 @@ function window_pair_delta(ctx::Solo, s::System, p0::Int, j0::Int, m::Int)
             # bounds: checkbounds(q, 1:V) above; pair_cached(s) fixes pairs to capacity × capacity × M, qk ∈ 1:N
             # from mark_near!, and check_window fixes (p, j)
             change(k, qk, u, present) = @inbounds add_term!(q, V, offset + k, present ? u - pairs[qk, p, j] : 0.0)
-            pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, change) == -Inf && return -Inf
+            pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, skipped_particle(s, other, j0 + i - 1), i, slot, change) == -Inf && return -Inf
         end
     else
         for i in 1:m
             p, j = chain_bead(s, p0, j0 + i - 1)
             offset = (i - 1) * n
             added(k, qk, u, present) = @inbounds add_term!(q, V, offset + k, u) # bounds: checkbounds(q, 1:V) above
-            pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, 0, i, 1, added) == -Inf && return -Inf
+            pair_sum_trial!(s, view(new, :, i), view(new, :, i + 1), j, p, skipped_particle(s, other, j0 + i - 1), i, slot, added) == -Inf && return -Inf
         end
         for i in 1:m
             p, j = chain_bead(s, p0, j0 + i - 1)
             offset = (m + i - 1) * n
             # bounds: checkbounds(q, 1:V) above
             removed(k, qk, u, present) = @inbounds add_term!(q, V, offset + k, present ? -u : 0.0)
-            uncached_pair_sum(s, p, j, 0, removed)
+            uncached_pair_sum(s, p, j, skipped_particle(s, other, j0 + i - 1), removed)
         end
     end
     return halve_partials!(q, min(T, V))
 end
 
-# The lanes of a workgroup evaluate the terms one by one, each writing its own entry `pair_trial[q, i, 1]`.
-function window_pair_delta(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
-    new, near, trial, n = s.work.bridge_a, s.work.near, s.work.pair_trial, s.work.nnear[]
+# The lanes of a workgroup evaluate the terms one by one, each writing its own entry `pair_trial[q, i, slot]`.
+function window_pair_delta(
+        ctx::Lanes, s::System, new::AbstractMatrix{Float64}, p0::Int, j0::Int, m::Int, other::Int = 0, slot::Int = 1,
+    )
+    near, trial, n = s.work.near, s.work.pair_trial, s.work.nnear[]
     cached, items = pair_cached(s), m * n
     check_window(s, new, p0, j0, m)
+    other == 0 || check_window(s, new, other, j0, m)
     checkbounds(near, 1:n)
-    cached && checkbounds(trial, :, 1:m, 1)
-    has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), 1)
+    cached && checkbounds(trial, :, 1:m, slot)
+    has_bead_terms(s.interaction) && checkbounds(s.work.bead_terms, :, 1:(m + 1), slot)
     return lane_sum(ctx, window_pair_terms(s, m, n)) do t
         is_old = t > items
         i, k = divrem((is_old ? t - items : t) - 1, n)
         i += 1
         k += 1
         p, j = chain_bead(s, p0, j0 + i - 1)
-        # bounds: check_window (p0 ∈ 1:N, j0 ∈ 1:M, m < M, so chain_bead gives a particle of 1:N and a
+        # bounds: check_window (p0, other ∈ 1:N, j0 ∈ 1:M, m < M, so chain_bead gives a particle of 1:N and a
         # slice of 1:M for i ∈ 1:m), the checks above (k ≤ n, i ≤ m), and the shapes that the
         # constructor fixes: the near list holds particles q of 1:N (mark_near!), `r` is dim × M ×
         # capacity, `pairs` capacity × capacity × M, and p′, q′ ∈ 1:N
         @inbounds begin
             qk = near[k]
-            if qk == p || (worm_open(s) && !link_present(s, qk, j))
-                cached && (trial[qk, i, 1] = 0.0)
+            if qk == p || qk == skipped_particle(s, other, j0 + i - 1) || (worm_open(s) && !link_present(s, qk, j))
+                cached && (trial[qk, i, slot] = 0.0)
                 return 0.0
             end
             q′, j′ = successor(s, qk, j)
@@ -1837,25 +1827,32 @@ function window_pair_delta(ctx::Lanes, s::System, p0::Int, j0::Int, m::Int)
                 return -pair_link(s, view(s.r, :, j, p), view(s.r, :, j′, p′), b, b′, j)
             end
             u = if has_bead_terms(s.interaction)
-                slice_bead_pair_action(s, s.work.bead_terms[qk, i, 1], s.work.bead_terms[q′, i + 1, 1], j)
+                slice_bead_pair_action(s, s.work.bead_terms[qk, i, slot], s.work.bead_terms[q′, i + 1, slot], j)
             else
                 pair_link(s, view(new, :, i), view(new, :, i + 1), b, b′, j)
             end
             cached || return u
-            trial[qk, i, 1] = u
+            trial[qk, i, slot] = u
             return u == -Inf ? -Inf : u - s.pairs[qk, p, j]   # weight zero whatever the cached action is
         end
     end
 end
 
-# The change of the pair action of a proposed window `(p0, j0, m)` (`w.old_a` -> `w.bridge_a`) on one
-# thread, shared by `Swap` and `DelayedAcceptance`; `mark = false` when stage 1 already filled `w.near`.
-function single_window_full_pairs!(s::System, p0::Int, j0::Int, m::Int, mark::Bool = true)
-    interacting(s.interaction) || return 0.0
+# What the pair sum of a proposed window `(p0, j0, m)` (`w.old_a` -> `w.bridge_a`) reads: the near list and the bead
+# terms. `mark = false` when the first stage of `DelayedAcceptance` already filled `w.near`.
+@inline function stage_window_pairs!(s::System, j0::Int, m::Int, mark::Bool = true)
+    interacting(s.interaction) || return nothing
     w = s.work
     mark && mark_near!(s, view(w.old_a, :, 1), m, w.bridge_a, w.old_a)
     bead_terms!(s, w.bridge_a, j0, m, 1)
-    return window_pair_delta(Solo(s), s, p0, j0, m)
+    return nothing
+end
+
+# The change of the pair action of a proposed window on one thread, for `DelayedAcceptance`.
+function single_window_full_pairs!(s::System, p0::Int, j0::Int, m::Int, mark::Bool = true)
+    interacting(s.interaction) || return 0.0
+    stage_window_pairs!(s, j0, m, mark)
+    return window_pair_delta(Solo(s), s, s.work.bridge_a, p0, j0, m)
 end
 
 # Draw a `Reshape` window, grow the trial bridge in `w.bridge_a`, and return
@@ -1882,12 +1879,8 @@ end
     possible, data, logratio = propose_reshape_setup!(move, s)
     (; p0, j0, m) = data
     if possible
-        old, new = s.work.old_a, s.work.bridge_a
-        logratio += force_change_placed(s, new, p0, j0, 2:m)
-        if interacting(s.interaction)
-            mark_near!(s, view(old, :, 1), m, new, old)
-            bead_terms!(s, new, j0, m, 1)
-        end
+        logratio += force_change_placed(s, s.work.bridge_a, p0, j0, 2:m)
+        stage_window_pairs!(s, j0, m)
     end
     return (Int(possible), p0, j0, m), (logratio,)
 end
@@ -1896,7 +1889,7 @@ function propose!(move::Reshape, s::System, ctx::Lanes)
     staged = once(() -> stage_reshape!(move, s), ctx, ((0, 0, 0, 0), (0.0,)))
     (possible, p0, j0, m), (logratio,) = share(ctx, staged)
     possible == 1 || return refused(ctx, s, WindowData(p0, j0, m))
-    pairs = interacting(s.interaction) ? window_pair_delta(ctx, s, p0, j0, m) : 0.0
+    pairs = interacting(s.interaction) ? window_pair_delta(ctx, s, s.work.bridge_a, p0, j0, m) : 0.0
     return Plan(ctx, s, WindowData(p0, j0, m), logratio + pairs)
 end
 
@@ -2083,94 +2076,130 @@ struct ExchangeData
     log_partners::Float64
 end
 
-# Per-link pair-action change for `Permute` on window link `i` (slice `j`, particles `pa`, `pb`),
-# storing the mutual link in `s.work.pair_mutual[i]` and short-circuiting immediately on `-Inf`.
-@inline function permute_link_pair_delta!(
+# The change of the action of link `i` between the two chains of an exchange (slice `j`, particles `pa`, `pb`), whose
+# new action goes to `s.work.pair_mutual[i]`.
+@inline function mutual_link_delta!(
         s::System, newA::AbstractMatrix{Float64}, newB::AbstractMatrix{Float64},
         pa::Int, pb::Int, j::Int, i::Int,
     )
-    a, a′ = view(newA, :, i), view(newA, :, i + 1)
-    b, b′ = view(newB, :, i), view(newB, :, i + 1)
-    um = pair_link(s, a, a′, b, b′, j)
-    s.work.pair_mutual[i] = um
-    um == -Inf && return -Inf
-    ua = pair_sum_trial!(s, a, a′, j, pa, pb, i, 1)
-    ua == -Inf && return -Inf
-    ub = pair_sum_trial!(s, b, b′, j, pa, pb, i, 2)
-    ub == -Inf && return -Inf
-    old_mutual = pair_cached(s) ? s.pairs[pb, pa, j] : link_action(s, pa, pb, j)
-    return ua + ub + um - cached_pair_sum(s, pa, j, pb) - cached_pair_sum(s, pb, j, pa) - old_mutual
+    u = pair_link(s, view(newA, :, i), view(newA, :, i + 1), view(newB, :, i), view(newB, :, i + 1), j)
+    s.work.pair_mutual[i] = u
+    u == -Inf && return -Inf
+    return u - (pair_cached(s) ? s.pairs[pb, pa, j] : link_action(s, pa, pb, j))
 end
 
-# Full pair-action change for `Permute`, shared by `Permute` and `DelayedAcceptance{Permute}`.
-function permute_full_pairs!(
-        s::System, n1::Int, n2::Int, j0::Int, m::Int,
-        oldA::AbstractMatrix{Float64}, newA::AbstractMatrix{Float64},
-        oldB::AbstractMatrix{Float64}, newB::AbstractMatrix{Float64},
-        logratio::Float64 = 0.0, mark::Bool = true,
+# The change of the action of link `i` of the two exchanged chains against the near particles other than `pa` and `pb`.
+@inline function permute_link_delta!(
+        s::System, newA::AbstractMatrix{Float64}, newB::AbstractMatrix{Float64},
+        pa::Int, pb::Int, j::Int, i::Int,
     )
-    interacting(s.interaction) || return logratio
-    mark && mark_near!(s, view(oldA, :, 1), m, newA, oldA, newB, oldB)
+    u_a = pair_sum_trial!(s, view(newA, :, i), view(newA, :, i + 1), j, pa, pb, i, 1)
+    u_a == -Inf && return -Inf
+    u_b = pair_sum_trial!(s, view(newB, :, i), view(newB, :, i + 1), j, pa, pb, i, 2)
+    u_b == -Inf && return -Inf
+    return (u_a - cached_pair_sum(s, pa, j, pb)) + (u_b - cached_pair_sum(s, pb, j, pa))
+end
+
+# What the pair sums of an exchange read, the near list and the bead terms of both bridges, and the change of the
+# pair action between the two chains, whose links go to `s.work.pair_mutual`. `mark = false` when the first stage of
+# `DelayedAcceptance` already filled `s.work.near`.
+function stage_permute_pairs!(s::System, n1::Int, n2::Int, j0::Int, m::Int, mark::Bool = true)
+    interacting(s.interaction) || return 0.0
+    w = s.work
+    newA, newB = w.bridge_a, w.bridge_b
+    mark && mark_near!(s, view(w.old_a, :, 1), m, newA, w.old_a, newB, w.old_b)
     bead_terms!(s, newA, j0, m, 1)
     bead_terms!(s, newB, j0, m, 2)
+    total = 0.0
     for i in 1:m
         pa, j = chain_bead(s, n1, j0 + i - 1)
         pb, _ = chain_bead(s, n2, j0 + i - 1)
-        du = permute_link_pair_delta!(s, newA, newB, pa, pb, j, i)
-        du == -Inf && return -Inf   # weight zero: the remaining links cannot change it
-        logratio += du
+        total += mutual_link_delta!(s, newA, newB, pa, pb, j, i)
+        total == -Inf && return -Inf   # weight zero: the remaining links cannot change it
     end
-    return logratio
+    return total
 end
 
-# Draw a `Permute` partner pair, compute forward/reverse partner weights, grow both exchanged
-# bridges in `w.bridge_a`/`w.bridge_b`, and return `(possible, ExchangeData, Δ_base)`.
-function propose_permute_setup!(move::Permute, s::System)
-    nparticles(s) >= 2 || return (false, ExchangeData(0, 0, 0, 0, 0.0), 0.0)
-    rng, w = s.rng, s.work
-    m = clamp(move.slices, 2, s.M - 1)
+# The change of the pair action of the two exchanged chains against all other particles.
+@inline function permute_pair_delta(ctx::Lanes, s::System, n1::Int, n2::Int, j0::Int, m::Int)
+    w = s.work
+    return window_pair_delta(ctx, s, w.bridge_a, n1, j0, m, n2, 1) + window_pair_delta(ctx, s, w.bridge_b, n2, j0, m, n1, 2)
+end
+
+# The change of the pair action of an exchange on one thread, for `DelayedAcceptance`.
+function permute_full_pairs!(s::System, n1::Int, n2::Int, j0::Int, m::Int, mark::Bool = true)
+    interacting(s.interaction) || return 0.0
+    mutual = stage_permute_pairs!(s, n1, n2, j0, m, mark)
+    return mutual == -Inf ? -Inf : mutual + permute_pair_delta(Solo(s), s, n1, n2, j0, m)
+end
+
+# The window of a `Permute` and the number of partners of its first particle, whose weights go to `s.work.logweights`:
+# the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or the reverse move could not
+# choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1).
+@inline function draw_permute_window!(s::System, m::Int, R_partner::Float64)
     choice_rng = choice_stream(s)
     n1 = rand_range(choice_rng, 1, nparticles(s))
     j0 = rand_range(choice_rng, 1, s.M)
     jm = j0 + m
-    t = m * s.τ
     x1, E1 = view(s.r, :, j0, n1), chain_end(s, n1, jm)
+    squared_distance(x1, E1, s.cell) <= R_partner * R_partner || return (n1, j0, 0)
+    return (n1, j0, collect_permute_candidates!(s, x1, E1, j0, jm, m * s.τ, R_partner))
+end
 
-    # the partners are the particles whose end bead lies within R of x₁; n₁ is one of them or
-    # the reverse move could not choose n₂, whose chain then ends at E₁ (docs/derivations.md §6.1)
-    R_partner = partner_cutoff(s, t, move.cutoff)
-    squared_distance(x1, E1, s.cell) <= R_partner * R_partner ||
-        return (false, ExchangeData(n1, 0, j0, m, 0.0), 0.0)
-    ncand = collect_permute_candidates!(s, x1, E1, j0, jm, t, R_partner)
-    ncand == 0 && return (false, ExchangeData(n1, 0, j0, m, 0.0), 0.0)
-    maxw, total = normalise_weights!(w.logweights, ncand)
-    n2 = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
-    n2 == n1 && return (false, ExchangeData(n1, n2, j0, m, 0.0), 0.0)
-    logΣ = maxw + log(total)
+# The partner n₂ of a `Permute`, drawn from the normalised weights, whose weights of the reverse move replace them.
+@inline function draw_permute_partner!(s::System, n1::Int, j0::Int, m::Int, ncand::Int, total::Float64)
+    w = s.work
+    n2 = @inbounds w.cycle[draw_categorical(s.rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
+    if n2 != n1
+        # Σ′(n₁): the exchange leaves the set of partners unchanged
+        jm = j0 + m
+        permute_reverse_weights!(s, view(s.r, :, j0, n1), chain_end(s, n1, jm), chain_end(s, n2, jm), n1, n2, j0, jm, m * s.τ, ncand)
+    end
+    return n2
+end
 
-    # Σ′(n₁): the exchange leaves the set of partners unchanged
-    E2 = chain_end(s, n2, jm)
-    permute_reverse_weights!(s, x1, E1, E2, n1, n2, j0, jm, t, ncand)
-    maxw′, total′ = normalise_weights!(w.logweights, ncand)
-    logΣ′ = maxw′ + log(total′)
-    log_partners = logΣ - logΣ′
-
+# The two bridges of an exchange in `s.work.bridge_a` and `s.work.bridge_b`, and the change of the external potential.
+@inline function stage_permute_bridges!(s::System, n1::Int, n2::Int, j0::Int, m::Int)
+    w = s.work
     oldA, oldB = gather_chain!(w.old_a, s, n1, j0, m), gather_chain!(w.old_b, s, n2, j0, m)
     newA = propose_bridge!(s, w.bridge_a, view(oldA, :, 1), view(oldB, :, m + 1), m)
     newB = propose_bridge!(s, w.bridge_b, view(oldB, :, 1), view(oldA, :, m + 1), m)
-    Δ_base = log_partners + interior_potential_change!(w.pot_a, s, newA, n1, j0, m) +
-        interior_potential_change!(w.pot_b, s, newB, n2, j0, m)
+    return interior_potential_change!(w.pot_a, s, newA, n1, j0, m) + interior_potential_change!(w.pot_b, s, newB, n2, j0, m)
+end
+
+# Draw a `Permute` partner pair, compute forward/reverse partner weights, grow both exchanged bridges, and return
+# `(possible, ExchangeData, Δ_base)` (shared by `Permute` and `DelayedAcceptance{Permute}`). Δ_base and
+# `log_partners` are those of the leading lane.
+@inline function propose_permute_setup!(move::Permute, s::System, ctx::Lanes)
+    nparticles(s) >= 2 || return (false, ExchangeData(0, 0, 0, 0, 0.0), 0.0)
+    w = s.work
+    m = clamp(move.slices, 2, s.M - 1)
+    R_partner = partner_cutoff(s, m * s.τ, move.cutoff)
+    window = once(() -> draw_permute_window!(s, m, R_partner), ctx, (0, 0, 0))
+    (n1, j0, ncand), _ = share(ctx, (window, ()))
+    ncand == 0 && return (false, ExchangeData(n1, 0, j0, m, 0.0), 0.0)
+    maxw, total = lane_logsumexp!(ctx, w.logweights, ncand)
+    partner = once(() -> draw_permute_partner!(s, n1, j0, m, ncand, total), ctx, 0)
+    (n2,), _ = share(ctx, ((partner,), ()))
+    n2 == n1 && return (false, ExchangeData(n1, n2, j0, m, 0.0), 0.0)
+    logΣ′ = lane_logsumexp(ctx, w.logweights, ncand)
+    log_partners = once(() -> maxw + log(total) - logΣ′, ctx, 0.0)
+    Δ_base = once(() -> log_partners + stage_permute_bridges!(s, n1, n2, j0, m), ctx, 0.0)
     return (true, ExchangeData(n1, n2, j0, m, log_partners), Δ_base)
 end
 
-function propose!(move::Permute, s::System, ctx::Solo)
-    ok, data, Δ_base = propose_permute_setup!(move, s)
-    ok || return refused(ctx, s, data)
+function propose!(move::Permute, s::System, ctx::Lanes)
+    possible, data, Δ_base = propose_permute_setup!(move, s, ctx)
+    possible || return refused(ctx, s, data)
     (; n1, n2, j0, m) = data
     w = s.work
-    logratio = Δ_base + force_change_placed(s, w.bridge_a, n1, w.bridge_b, n2, j0, 2:m)
-    logratio = permute_full_pairs!(s, n1, n2, j0, m, w.old_a, w.bridge_a, w.old_b, w.bridge_b, logratio)
-    return Plan(ctx, s, data, logratio)
+    staged = once(ctx, 0.0) do
+        Δ_base + force_change_placed(s, w.bridge_a, n1, w.bridge_b, n2, j0, 2:m) + stage_permute_pairs!(s, n1, n2, j0, m)
+    end
+    interacting(s.interaction) || return Plan(ctx, s, data, staged)
+    _, (logratio,) = share(ctx, ((), (staged,)))
+    logratio == -Inf && return Plan(ctx, s, data, -Inf)
+    return Plan(ctx, s, data, logratio + permute_pair_delta(ctx, s, n1, n2, j0, m))
 end
 
 commit!(::Permute, s::System, plan::Plan{ExchangeData}) = commit_permute!(s, plan.data.n1, plan.data.n2, plan.data.j0, plan.data.m)
@@ -3497,51 +3526,64 @@ struct SwapData
     log_partners::Float64   # ln Σ - ln Σ′
 end
 
-# Draw a `Swap` partner, compute forward/reverse partner weights, grow the trial bridge in
-# `w.bridge_a`, and return `(possible, SwapData, Δ_base)` (shared by `Swap` and `DelayedAcceptance{Swap}`).
-function propose_swap_setup!(move::Swap, s::System)
-    nparticles(s) >= 2 || return (false, SwapData(0, 0, 0, 0, 0, 0.0), 0.0)
-    rng, w = s.rng, s.work
-    m = clamp(move.slices, 1, s.M - 1)
-    p, j, g = worm_state(s)
+# The new head of a `Swap`, drawn from the normalised weights, and the number of partners of the reverse move, whose
+# weights replace them; no partners when the reverse move could not choose the old head `p`.
+@inline function draw_swap_partner!(s::System, p::Int, j::Int, m::Int, R_partner::Float64, ncand::Int, total::Float64)
+    w = s.work
     jm, t = j + m, m * s.τ
-    xh = view(s.r, :, j, p)
-
-    # every particle other than the head's has a present path from slice j to its α (§12.3);
-    # the candidates are those whose α lies within R of the head
-    R_partner = partner_cutoff(s, t, move.cutoff)
-    ncand = collect_partner_candidates!(s, xh, jm, t, R_partner, p, 0, 0)
-    ncand == 0 && return (false, SwapData(p, 0, j, m, g, 0.0), 0.0)
-    maxw, total = normalise_weights!(w.logweights, ncand)
-    d = @inbounds w.cycle[draw_categorical(rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
-    logΣ = maxw + log(total)
-
+    d = @inbounds w.cycle[draw_categorical(s.rng, w.logweights, ncand, total)] # bounds: the draw ∈ 1:ncand ⊆ 1:capacity
     # the reverse chooses the old head, whose chain ends on α_d in the new configuration
     xδ, Eα = view(s.r, :, j, d), chain_end(s, d, jm)
-    squared_distance(xδ, Eα, s.cell) <= R_partner * R_partner ||
-        return (false, SwapData(p, d, j, m, g, 0.0), 0.0)
-
+    squared_distance(xδ, Eα, s.cell) <= R_partner * R_partner || return (d, 0)
     # Σ′ around the new head δ, with the old head in slot 1
     @inbounds w.logweights[1] = free_log_propagator(s, xδ, Eα, t) # bounds: capacity ≥ N ≥ 2
-    ncand′ = collect_partner_candidates!(s, xδ, jm, t, R_partner, d, p, 1)
-    maxw′, total′ = normalise_weights!(w.logweights, ncand′)
-    logΣ′ = maxw′ + log(total′)
-    log_partners = logΣ - logΣ′
+    return (d, collect_partner_candidates!(s, xδ, jm, t, R_partner, d, p, 1))
+end
 
+# The bridge of a `Swap` from the head `(p, j)` in `s.work.bridge_a`, and the change of the external potential.
+@inline function stage_swap_bridge!(s::System, p::Int, d::Int, j::Int, m::Int)
+    w = s.work
     old = gather_chain!(w.old_a, s, d, j, m)
-    new = propose_bridge!(s, w.bridge_a, xh, view(old, :, m + 1), m)
-    Δ_base = log_partners + interior_potential_change!(w.pot_a, s, new, d, j, m)
+    new = propose_bridge!(s, w.bridge_a, view(s.r, :, j, p), view(old, :, m + 1), m)
+    return interior_potential_change!(w.pot_a, s, new, d, j, m)
+end
+
+# Draw a `Swap` partner, compute forward/reverse partner weights, grow the trial bridge, and return
+# `(possible, SwapData, Δ_base)` (shared by `Swap` and `DelayedAcceptance{Swap}`). Δ_base and `log_partners` are
+# those of the leading lane.
+@inline function propose_swap_setup!(move::Swap, s::System, ctx::Lanes)
+    nparticles(s) >= 2 || return (false, SwapData(0, 0, 0, 0, 0, 0.0), 0.0)
+    w = s.work
+    m = clamp(move.slices, 1, s.M - 1)
+    p, j, g = worm_state(s)
+    # every particle other than the head's has a present path from slice j to its α (§12.3);
+    # the candidates are those whose α lies within R of the head
+    R_partner = partner_cutoff(s, m * s.τ, move.cutoff)
+    collected = once(() -> collect_partner_candidates!(s, view(s.r, :, j, p), j + m, m * s.τ, R_partner, p, 0, 0), ctx, 0)
+    (ncand,), _ = share(ctx, ((collected,), ()))
+    ncand == 0 && return (false, SwapData(p, 0, j, m, g, 0.0), 0.0)
+    maxw, total = lane_logsumexp!(ctx, w.logweights, ncand)
+    partner = once(() -> draw_swap_partner!(s, p, j, m, R_partner, ncand, total), ctx, (0, 0))
+    (d, ncand′), _ = share(ctx, (partner, ()))
+    ncand′ == 0 && return (false, SwapData(p, d, j, m, g, 0.0), 0.0)
+    logΣ′ = lane_logsumexp(ctx, w.logweights, ncand′)
+    log_partners = once(() -> maxw + log(total) - logΣ′, ctx, 0.0)
+    Δ_base = once(() -> log_partners + stage_swap_bridge!(s, p, d, j, m), ctx, 0.0)
     return (true, SwapData(p, d, j, m, g, log_partners), Δ_base)
 end
 
-function propose!(move::Swap, s::System, ctx::Solo)
-    ok, data, Δ_base = propose_swap_setup!(move, s)
-    ok || return refused(ctx, s, data)
+function propose!(move::Swap, s::System, ctx::Lanes)
+    possible, data, Δ_base = propose_swap_setup!(move, s, ctx)
+    possible || return refused(ctx, s, data)
     (; d, j, m) = data
     w = s.work
-    logratio = Δ_base + force_change_placed(s, w.bridge_a, d, j, 2:m)
-    logratio += single_window_full_pairs!(s, d, j, m)
-    return Plan(ctx, s, data, logratio)
+    staged = once(ctx, 0.0) do
+        stage_window_pairs!(s, j, m)
+        Δ_base + force_change_placed(s, w.bridge_a, d, j, 2:m)
+    end
+    interacting(s.interaction) || return Plan(ctx, s, data, staged)
+    _, (logratio,) = share(ctx, ((), (staged,)))
+    return Plan(ctx, s, data, logratio + window_pair_delta(ctx, s, w.bridge_a, d, j, m))
 end
 
 commit!(::Swap, s::System, plan::Plan{SwapData}) = commit_swap!(s, plan.data.p, plan.data.d, plan.data.j, plan.data.m, plan.data.g)

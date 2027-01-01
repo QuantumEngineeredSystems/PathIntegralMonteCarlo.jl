@@ -25,6 +25,7 @@ system) for its sums. The primitives are `public`:
 | `once(f, ctx, init)`, `once(f, ctx)` | `f()` on the leading lane (lane 1), without a barrier; the first form returns its value there and `init`, which fixes the type, on the others |
 | `share(ctx, (ints, floats))` | the value of the leading lane on every lane; two barriers on a workgroup, the identity on the host |
 | `lane_sum(f, ctx, n)` | the sum of `f(i)` over `1:n` in the fixed order below, its terms spread over the lanes, returned on the leading lane; two barriers |
+| `lane_logsumexp!(ctx, lw, n)`, `lane_logsumexp(ctx, lw, n)` | the maximum of `lw[1:n]` and the sum of the weights relative to it, added in the order of `lane_sum`, the first form leaving the weights in `lw`; on the leading lane |
 | `in_workgroup(f, executor; lanes)` | runs `f(ctx)` on every lane of one workgroup and returns the value of the leading lane, which makes the primitives testable |
 
 `once` is the single-lane region: draws, writes of the configuration, the staging of a proposal.
@@ -56,22 +57,21 @@ the sum over all particles in the last bit.
 
 ### The set for the other moves and the observables
 
-A body that is still written per context needs these primitives besides `once`, `share` and `lane_sum`,
-and no others. Each comes in with its first user.
+A body that is still written per context needs these primitives besides those above, and no
+others. Each comes in with its first user.
 
 | Call | Meaning | Used by |
 |---|---|---|
-| `lane_logsumexp!(ctx, lw, n)`, `lane_logsumexp(ctx, lw, n)` | maximum and sum of weights given by their logarithms, added in the order of `lane_sum`; the maximum over the lanes is internal to it | `Permute`, `Swap` |
 | `lane_argmin(f, ctx, n)` | the smallest `(distance, key)`, ties to the smaller key, on every lane | `EventChainDisplace` |
 | `lane_for(f, ctx, n)` | `f(i)` for every `i`, each writing only what belongs to `i` | `EventChainDisplace`, observables |
 | `lane_hist!(fill!, flush!, ctx, nbins)` | integer histogram of the items of all lanes | pair observables |
 | `lane_barrier(ctx)` | a barrier alone, for the writes of a `once` that the next read needs | observables |
 
-`Displace`, `OpenClose` and `AdvanceRecede` need only the first three. `MultiTryDisplace` evaluates its
+`Displace`, `OpenClose` and `AdvanceRecede` need none of them. `MultiTryDisplace` evaluates its
 trials one after the other, each with sums over beads and partners that all lanes share; a sum
 within a trial that is itself a term of a sum over trials would be nested.
 
-### `Reshape`
+### `Reshape`, `Swap` and `Permute`
 
 The leading lane stages the window, its bridge, its external potential and forces, the near list and
 the bead terms in a `once`; `share` hands out the window, and `window_pair_delta` sums the change
@@ -82,15 +82,20 @@ one by one, because the geometry buffers of a system serve one link at a time; t
 link at once from the batched geometry and adds each item to its partial sum through the sink of
 `pair_sum_trial!`.
 
-`Swap` on the host and the second stage of `DelayedAcceptance` for single windows use the same sum.
-In a workgroup the moves other than `Reshape` keep bodies of their own.
+`Swap` uses the same sum. `Permute` takes it once for each of the two exchanged chains, which skips
+the other one, and the leading lane adds the actions between the two. Both first draw a partner: the
+leading lane collects the candidates and their weights, the lanes normalise them
+(`lane_logsumexp!`), the leading lane draws and puts the weights of the reverse move in their place,
+and the lanes add those. `DelayedAcceptance` takes the same steps on one thread. In a workgroup the
+other moves keep bodies of their own.
 
 Writes that two lanes could make at once, and their owners:
 
 | Write | Owner |
 |---|---|
-| `pair_trial[q, i, 1]` | the lane that evaluates the item; distinct terms write distinct entries |
+| `pair_trial[q, i, slot]` | the lane that evaluates the item; distinct terms write distinct entries |
 | `partials[v]` | the lane `mod1(v, W)`; the leading lane reads it after the second barrier, and the first barrier of the next sum follows that read |
+| `logweights[k]` in `lane_logsumexp!` | the lane that adds term `k` |
 | `iscratch`, `fscratch` | the leading lane, before the first barrier of `share`; read before the second |
 | everything written in a `once` | the leading lane; the others read it after the next barrier |
 
@@ -130,8 +135,8 @@ cached pairs or more than 64 items.
 - A term function reads what the leading lane staged and writes only what belongs to its term.
 - A closure of terms is passed only to calls that are inlined, and it captures no variable that is
   assigned in a branch: such a variable is boxed, which the device compilers refuse.
-- Host and workgroup chains of `Reshape` agree to the bit on the CPU backend, which
-  `test/gpu/lane_parity.jl` checks for rectangular and mixed periodic and open cells, bead terms,
+- Host and workgroup chains of `Reshape`, `Swap` and `Permute` agree to the bit on the
+  CPU backend, which `test/gpu/lane_parity.jl` checks for rectangular and mixed periodic and open cells, bead terms,
   coupled forces, hard cores with spilled worldlines, an open worm, and with and without the pair
   cache. Anisotropic tables and the grand-canonical ensemble are not in it. A device rounds `exp`,
   `sin` and fused multiply-adds differently from the host, so there the energies agree and the bits

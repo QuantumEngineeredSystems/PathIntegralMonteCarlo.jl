@@ -4,7 +4,7 @@
 # interactions (hard core, TakahashiImada and the exact energy are in warp_per_chain_hard_core.jl;
 # the bit identity of the chains is in lane_parity.jl).
 using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
-using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants, in_workgroup, lane_sum, once, share
+using PathIntegralMonteCarlo: ChainFirst, ChainLast, HostLoop, check_invariants, in_workgroup, lane_logsumexp, lane_logsumexp!, lane_sum, once, share
 
 @testset "lanes_per_chain argument validation" begin
     for bad in (0, -1, 3, 5, 12, 128)
@@ -129,5 +129,71 @@ lane_term(t) = (isodd(t) ? -1.0 : 1.0) * ldexp((Float64(t) + 0.1) / (t % 7 + 1.5
         end
         expected = ordered_sum([t * 0.25 + 7 for t in 1:6]) + 0.5 * ordered_sum([lane_term(t) + 1.75 for t in 1:40]) + 20.0
         @test value === expected
+    end
+end
+
+@testset "lane_logsumexp in a workgroup: exact parity with host order" begin
+    backend = KernelAbstractions.CPU()
+    ex = KernelEx(backend; layout = ChainLast())
+    lval(t) = -0.25 * ((t * 11) % 19) - ldexp(Float64((t * 7) % 13), -3)
+    for n in (1, 2, 3, 5, 8, 9, 17, 64, 65, 100, 257)
+        vals = [lval(t) for t in 1:n]
+        expected_max = maximum(vals)
+        expected_exp = [exp(v - expected_max) for v in vals]
+        expected_lse = expected_max + log(ordered_sum(expected_exp))
+        # Evaluate at 2 lanes as the device reference, verify exact ordered_sum reduction on the
+        # device's own exp values, then require bit-identical results across 2, 4, 8 and 16 lanes.
+        ref_buf = adapt(backend, copy(vals))
+        ref_lse = in_workgroup(ctx -> lane_logsumexp(ctx, ref_buf, n), ex; lanes = 2)
+        @test Array(ref_buf) == vals
+        @test isapprox(ref_lse, expected_lse; rtol = 1.0e-15)
+        ref_tot = in_workgroup(ctx -> last(lane_logsumexp!(ctx, ref_buf, n)), ex; lanes = 2)
+        ref_exp = Array(ref_buf)
+        @test ref_tot === ordered_sum(ref_exp)
+        @test isapprox(ref_exp, expected_exp; rtol = 1.0e-15)
+        for lanes in (4, 8, 16)
+            buf = adapt(backend, copy(vals))
+            @test in_workgroup(ctx -> lane_logsumexp(ctx, buf, n), ex; lanes) === ref_lse
+            @test Array(buf) == vals
+            tot = in_workgroup(ctx -> last(lane_logsumexp!(ctx, buf, n)), ex; lanes)
+            @test tot === ref_tot
+            @test Array(buf) == ref_exp
+        end
+    end
+    for lanes in (2, 8)
+        neg = adapt(backend, fill(-Inf, 10))
+        @test in_workgroup(ctx -> lane_logsumexp(ctx, neg, 10), ex; lanes) === -Inf
+        @test in_workgroup(ctx -> first(lane_logsumexp!(ctx, neg, 10)), ex; lanes) === -Inf
+        @test all(==(0.0), Array(neg))
+        @test in_workgroup(ctx -> lane_logsumexp(ctx, neg, 0), ex; lanes) === -Inf
+        nan_buf = adapt(backend, [-1.0, NaN, -2.0, -0.5])
+        @test isnan(in_workgroup(ctx -> lane_logsumexp(ctx, nan_buf, 4), ex; lanes))
+    end
+    # Regression test: compile-time constant n in lane_logsumexp! -> once -> share -> lane_logsumexp
+    # (the Swap/Permute sequence) across 2, 4 and 8 lanes.
+    vals_a = [lval(t) for t in 1:8]
+    vals_b = [lval(t + 10) for t in 1:8]
+    max_a, max_b = maximum(vals_a), maximum(vals_b)
+    expected_diff = (max_a + log(ordered_sum([exp(v - max_a) for v in vals_a]))) -
+        (max_b + log(ordered_sum([exp(v - max_b) for v in vals_b])))
+    ref_diff = NaN
+    for lanes in (2, 4, 8)
+        buf_a = adapt(backend, copy(vals_a))
+        buf_b = adapt(backend, copy(vals_b))
+        diff_val = in_workgroup(ex; lanes) do ctx
+            maxw, tot = lane_logsumexp!(ctx, buf_a, 8)
+            staged = once(ctx, ((0,), (0.0,))) do
+                ((8,), (maxw + log(tot),))
+            end
+            (n2,), (log_a,) = share(ctx, staged)
+            log_b = lane_logsumexp(ctx, buf_b, n2)
+            return once(() -> log_a - log_b, ctx, 0.0)
+        end
+        @test isapprox(diff_val, expected_diff; rtol = 1.0e-15)
+        if lanes == 2
+            ref_diff = diff_val
+        else
+            @test diff_val === ref_diff
+        end
     end
 end
