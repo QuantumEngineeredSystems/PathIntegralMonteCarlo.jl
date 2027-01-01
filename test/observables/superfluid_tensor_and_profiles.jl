@@ -1,3 +1,4 @@
+# compile-bound
 # Exact finite-M tests for SuperfluidTensor, LocalEnergyProfile, and LocalPressureProfile:
 # cycle-recursion superfluid tensors on rectangular tori, slabs, open boxes, and grand canonical
 # ensembles; single-configuration exact spatial sum rules across actions, potentials, interactions,

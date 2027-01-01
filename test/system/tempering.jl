@@ -1,3 +1,4 @@
+# compile-bound
 # Non-reversible parallel tempering (DEO schedule): boundary checks, bit-identity of
 # SerialEx and ThreadedEx, invariants across actions and ensembles, swap rates, round trips,
 # and exact finite-M stationarity on grand-canonical μ, canonical β, and coupling κ ladders.

@@ -1,3 +1,4 @@
+# compile-bound
 # Two-stage delayed acceptance (`DelayedAcceptance`, docs/derivations.md §57, ADR 0183):
 # boundary checks, diagnostics, state I/O, KernelEx batching, zero allocations, exact
 # `log_ratios` vs `log_weight` (< 1e-12) and two-stage detailed-balance ratio verification

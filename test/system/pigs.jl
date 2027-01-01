@@ -1,3 +1,4 @@
+# compile-bound
 # pocl-kernels
 using KernelAbstractions: CPU
 using LinearAlgebra: Symmetric, inv, tr
