@@ -26,9 +26,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.sha }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
-  # The suite in three jobs by directory (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md): one job of
-  # four workers takes about 4000 worker seconds, three take about 1500 each. The system group, about
-  # 2700 worker seconds, runs in two shards (`PIMC_SHARD`, every other file by name).
+  # The suite by directory (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
+  # A job of four workers within the budget holds about 2500 worker seconds, so `system`, about 6800,
+  # runs in three shards and the rest outside `moves`, about 3400, in two (`PIMC_SHARD`, every n-th
+  # file by name).
   test:
     name: Julia ${{ matrix.version }} (${{ matrix.group }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
@@ -51,12 +52,13 @@ jobs:
       fail-fast: false
       matrix:
         version: ['1.13']
-        group: [moves, system, other]
-        exclude:
-          - group: system
+        group: [moves]
         include:
-          - {version: '1.13', group: system, shard: 1/2}
-          - {version: '1.13', group: system, shard: 2/2}
+          - {version: '1.13', group: system, shard: 1/3}
+          - {version: '1.13', group: system, shard: 2/3}
+          - {version: '1.13', group: system, shard: 3/3}
+          - {version: '1.13', group: other, shard: 1/2}
+          - {version: '1.13', group: other, shard: 2/2}
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
