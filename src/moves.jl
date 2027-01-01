@@ -1487,21 +1487,23 @@ function eval_multitry_displace_trial(
         ph = worm_head_predecessor(s)
         δ_shift = sqrt(sum_abs2(shift))
         δ_bound = from_chosen ? δ_chosen + δ_shift : δ_shift
+        ε = from_chosen ? 2 * rounding : rounding
         M_links = link_count(s)
         # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, q ∈ 1:N on System arrays
         @inbounds for c in 1:ncycle
             p = w.cycle[c]
             c′ = c == ncycle ? 1 : c + 1
+            moved_centre = view(w.moved_cycle, :, jc, c)
             use_cells = cells_on && p != ph
             if use_cells
-                mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ_bound))
+                mark_displaced!(s, p, moved_centre, δ_bound, ε)
                 n_cand = w.nnear[]
             else
                 n_cand = nparticles(s)
             end
             for k in 1:n_cand
                 q = use_cells ? w.near[k] : k
-                (w.incycle[q] || apart(s, p, q, δ_bound)) && continue
+                (w.incycle[q] || apart_displaced(s, p, moved_centre, q, ε)) && continue
                 for j in 1:M_links
                     present = !open || (link_present(s, p, j) && link_present(s, q, j))
                     present || continue
@@ -1518,7 +1520,6 @@ function eval_multitry_displace_trial(
             end
         end
         if ncycle > 1
-            ε = from_chosen ? 2 * rounding : rounding
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
@@ -1582,6 +1583,7 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
         cells_on = cells_active(s)
         jc = centre_slice(s)
         δ = sqrt(sum_abs2(chosen))
+        ε = shift_rounding(s, step, ncycle)
         open = worm_open(s) || is_open_time(s)
         ph = worm_head_predecessor(s)
         # bounds: c ∈ 1:ncycle ≤ N, j ∈ 1:M, q ∈ 1:N on System arrays
@@ -1589,16 +1591,17 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
             p = w.cycle[c]
             c′ = c == ncycle ? 1 : c + 1
             w.npartners[c] = 0
+            moved_centre = view(w.moved_cycle, :, jc, c)
             use_cells = cells_on && p != ph
             if use_cells
-                mark_within!(s, view(s.r, :, jc, p), nextfloat(s.radius[p] + δ))
+                mark_displaced!(s, p, moved_centre, δ, ε)
                 n_cand = w.nnear[]
             else
                 n_cand = nparticles(s)
             end
             for k in 1:n_cand
                 q = use_cells ? w.near[k] : k
-                (w.incycle[q] || apart(s, p, q, δ)) && continue
+                (w.incycle[q] || apart_displaced(s, p, moved_centre, q, ε)) && continue
                 w.npartners[c] += 1
                 w.partners[w.npartners[c], c] = q
                 for j in 1:M
@@ -1614,7 +1617,6 @@ function commit_multitry_displace!(s::System, ncycle::Int, chosen::AbstractVecto
             end
         end
         if ncycle > 1
-            ε = shift_rounding(s, step, ncycle)
             # bounds: c, e ∈ 1:ncycle ≤ N, j ∈ 1:M on System arrays
             @inbounds for c in 1:(ncycle - 1), e in (c + 1):ncycle
                 p, q = w.cycle[c], w.cycle[e]
@@ -1658,7 +1660,7 @@ function propose!(move::MultiTryDisplace, s::System, ctx::Solo)
     step = move.step[]
     K = move.trials
     chosen = view(w.old_a, :, 1)
-    rounding = ncycle > 1 ? shift_rounding(s, step, ncycle) : 0.0   # that of every trial, which leave `s` as it is
+    rounding = shift_rounding(s, step, ncycle)   # that of every trial, which leave `s` as it is
     log_sum_y = -Inf
     # Step 1: draw K forward trials y_k = wrap(x + δ_k, L) and select y_j with probability w(y_j) / Σ w(y_k)
     # via exact online weighted reservoir sampling.

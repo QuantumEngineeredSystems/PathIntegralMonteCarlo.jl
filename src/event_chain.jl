@@ -4613,16 +4613,13 @@ end
 # Separating cell traversal from `pair_event_distance` keeps GPU/SPIR-V loop nesting shallow
 # and avoids register spilling of cell indices across the event solver.
 function ec_collect_slab!(
-        s::System, p::Int, α::Int, m::Int, step_sign::Int, cx0::Int, cy0::Int, cz0::Int,
+        s::System, p::Int, α::Int, m::Int, step_sign::Int, (cx0, cy0, cz0)::NTuple{3, Int},
         ks::NTuple{3, Int}, reach::Float64, horizon::Float64,
     )
     cl = s.cells
     dim = s.dim
-    nx, ny, nz = cl.ncells
-    perx, pery, perz = isfinite.(s.cell.length)
-    wx_w, wy_w, wz_w = cell_widths(cl)
-    hx, hy, hz = cl.half
-    k1, k2, k3 = ks
+    grid = cl.grid
+    nx, ny, nz = grid.ncells
     jc = centre_slice(s)
     # in locals, so that the stores to near do not force reloads
     slots, occ, lab, cen, rad, cmax = cell_slots(cl), cl.occupancy, cl.label, cl.centre, cl.radius, cl.cell_radius
@@ -4630,29 +4627,27 @@ function ec_collect_slab!(
     near = w.near
     # bounds: p ∈ 1:nparticles(s) and jc ∈ 1:M under the System shape invariant, and dim ∈ 1:3 with a cell list
     x, rp = @inbounds view(s.r, :, jc, p), s.radius[p]
-    bx, ax = @inbounds cell_offset(x[1], hx, cx0, wx_w)
-    by, ay = dim >= 2 ? cell_offset(@inbounds(x[2]), hy, cy0, wy_w) : (0.0, 0.0)
-    bz, az = dim == 3 ? cell_offset(@inbounds(x[3]), hz, cz0, wz_w) : (0.0, 0.0)
-    threshold, pad = range_threshold(s), cell_pad(cl)
+    ox = @inbounds cell_offset(grid, x[1], cx0, 1)
+    oy = dim >= 2 ? @inbounds(cell_offset(grid, x[2], cy0, 2)) : (0.0, 0.0)
+    oz = dim == 3 ? @inbounds(cell_offset(grid, x[3], cz0, 3)) : (0.0, 0.0)
+    threshold, pad = range_threshold(s), cell_pad(grid)
     # the slab is one cell wide along α (a window wider than the grid reaches round a periodic axis more than
     # once, so its coordinate is reduced with `mod`, which leaves the offsets of an open axis as they are) and
     # the transverse window wide on the other axes, clipped to the grid: a window wider than an axis is the
     # whole axis, each cell once
-    c0, nc = (cx0, cy0, cz0)[α], cl.ncells[α]
+    c0, nc = (cx0, cy0, cz0)[α], grid.ncells[α]
     cα = mod(c0 + step_sign * m, nc)
-    ahead, behind = ray_gaps(
-        cα, c0, nc, cell_widths(cl)[α], (bx, by, bz)[α], (ax, ay, az)[α], step_sign, isfinite(s.cell.length[α]),
-    )
-    xlo, xhi = α == 1 ? (cα, cα) : axis_span(cx0, k1, nx, perx)
-    ylo, yhi = dim < 2 ? (0, 0) : (α == 2 ? (cα, cα) : axis_span(cy0, k2, ny, pery))
-    zlo, zhi = dim < 3 ? (0, 0) : (α == 3 ? (cα, cα) : axis_span(cz0, k3, nz, perz))
+    ahead, behind = ray_gaps(cα, c0, nc, grid.width[α], (ox, oy, oz)[α]..., step_sign, grid.periodic[α])
+    xs = α == 1 ? (cα:cα) : axis_span(grid, cx0, ks[1], 1)
+    ys = dim < 2 ? (0:0) : (α == 2 ? (cα:cα) : axis_span(grid, cy0, ks[2], 2))
+    zs = dim < 3 ? (0:0) : (α == 3 ? (cα:cα) : axis_span(grid, cz0, ks[3], 3))
     n_slab = 0
-    for uz in zlo:zhi, uy in ylo:yhi, ux in xlo:xhi
+    for uz in zs, uy in ys, ux in xs
         wx, wy, wz = wrap_cell(ux, nx), wrap_cell(uy, ny), wrap_cell(uz, nz)
-        gx = α == 1 ? 0.0 : point_axis_gap(wx, cx0, nx, wx_w, bx, ax, perx)
-        gy = α == 2 ? 0.0 : point_axis_gap(wy, cy0, ny, wy_w, by, ay, pery)
-        gz = α == 3 ? 0.0 : point_axis_gap(wz, cz0, nz, wz_w, bz, az, perz)
-        idx = wx + nx * (wy + ny * wz) + 1
+        gx = α == 1 ? 0.0 : point_axis_gap(grid, wx, cx0, ox, 1)
+        gy = (dim < 2 || α == 2) ? 0.0 : point_axis_gap(grid, wy, cy0, oy, 2)
+        gz = (dim < 3 || α == 3) ? 0.0 : point_axis_gap(grid, wz, cz0, oz, 3)
+        idx = linear_cell(grid, (wx, wy, wz))
         # every read below is a checked one (the build decides whether bounds checks are on): a cell outside
         # the grid, a slot outside the labels and a full `near` fail instead of reading beyond the arrays
         cell_reach = reach + cmax[idx] + pad
@@ -4697,17 +4692,12 @@ end
 @inline slab_beyond(m::Int, k_α::Int, w_cell::Float64, D_perp::Float64, horizon::Float64) =
     m > k_α + 1 && (m - 1) * w_cell - D_perp >= horizon
 
-# The cell of the centre bead of `p` and the sizes of its slab walk along axis `α`:
-# `cx0, cy0, cz0`, the one of them along α, `w_cell` and `D_perp`.
+# The cell of the centre bead of `p` and the sizes of its slab walk along axis `α`: the cell coordinates, the one of
+# them along α, the cell width along α and the distance within which a worldline can matter.
 @inline function slab_origin(s::System, p::Int, jc::Int, α::Int, reach::Float64)
     cl = s.cells
-    nx, ny, nz = cl.ncells
-    invx, invy, invz = cl.inv_cell
-    hx, hy, hz = cl.half
-    cx0 = cell_coord(s.r[1, jc, p], hx, invx, nx)
-    cy0 = s.dim >= 2 ? cell_coord(s.r[2, jc, p], hy, invy, ny) : 0
-    cz0 = s.dim == 3 ? cell_coord(s.r[3, jc, p], hz, invz, nz) : 0
-    return cx0, cy0, cz0, (cx0, cy0, cz0)[α], cell_widths(cl)[α], reach + cl.max_radius[]
+    c = cell_coords(cl.grid, view(s.r, :, jc, p), s.dim)
+    return c, c[α], cl.grid.width[α], reach + cl.max_radius[]
 end
 
 # Scan partner particles for active cycle member `p`: when `query_window` decides for the cells (at
@@ -4735,11 +4725,11 @@ function ec_find_partner(
     w_cell = 0.0
     D_perp = 0.0
     step_sign = dir > 0.0 ? 1 : -1
-    cx0, cy0, cz0 = 0, 0, 0
+    origin = (0, 0, 0)
 
     if slabs
-        cx0, cy0, cz0, c0, w_cell, D_perp = slab_origin(s, p, jc, α, reach)
-        ms = slab_range(k_α, cl.ncells[α], c0, step_sign, isfinite(s.cell.length[α]))
+        origin, c0, w_cell, D_perp = slab_origin(s, p, jc, α, reach)
+        ms = slab_range(k_α, cl.grid.ncells[α], c0, step_sign, cl.grid.periodic[α])
     end
 
     # The slabs are walked nearest first with the shrinking horizon `s_best`, and the walk stops at the
@@ -4753,7 +4743,7 @@ function ec_find_partner(
         n_cand = N
         if slabs
             slab_beyond(m, k_α, w_cell, D_perp, s_best) && break
-            n_cand = ec_collect_slab!(s, p, α, m, step_sign, cx0, cy0, cz0, ks, reach, s_best)
+            n_cand = ec_collect_slab!(s, p, α, m, step_sign, origin, ks, reach, s_best)
         end
         @inbounds for k in 1:n_cand # bounds: n_cand ≤ N ≤ capacity
             q = slabs ? near[k] : k
@@ -4802,10 +4792,10 @@ function slab_candidates(s::System, p::Integer; axis::Integer, direction::Real, 
     out = Int[]
     if ks[1] > 0
         k_α = ks[α]
-        cx0, cy0, cz0, c0, w_cell, D_perp = slab_origin(s, Int(p), jc, α, reach)
-        for m in slab_range(k_α, s.cells.ncells[α], c0, sgn, isfinite(Lα))
+        origin, c0, w_cell, D_perp = slab_origin(s, Int(p), jc, α, reach)
+        for m in slab_range(k_α, s.cells.grid.ncells[α], c0, sgn, isfinite(Lα))
             slab_beyond(m, k_α, w_cell, D_perp, h) && break
-            n = ec_collect_slab!(s, Int(p), α, m, sgn, cx0, cy0, cz0, ks, reach, h)
+            n = ec_collect_slab!(s, Int(p), α, m, sgn, origin, ks, reach, h)
             append!(out, view(w.near, 1:n))
         end
         sort!(out)

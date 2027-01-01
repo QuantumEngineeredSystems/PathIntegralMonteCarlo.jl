@@ -329,9 +329,11 @@ struct Separation <: AbstractVector{Float64}
     z::Float64
     dim::Int
 end
-Base.@propagate_inbounds function Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(a) == axes(b) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
-    n = cell.dim
+Base.@propagate_inbounds Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box) = separation(a, b, cell, cell.dim)
+# For a caller that knows the dimension of `cell` at compile time.
+Base.@propagate_inbounds Separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box, ::Val{D}) where {D} = separation(a, b, cell, D)
+Base.@propagate_inbounds @inline function separation(a::AbstractVector{Float64}, b::AbstractVector{Float64}, cell::Box, n::Int)
+    @boundscheck (axes(a) == axes(b) == (Base.OneTo(n),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
     @inbounds begin # bounds: axes match 1:n <= 3 checked above (or caller invariant)
         x = min_image_axis(a[1] - b[1], cell.fold[1], cell.inverse[1])
         y = n >= 2 ? min_image_axis(a[2] - b[2], cell.fold[2], cell.inverse[2]) : 0.0
@@ -359,9 +361,10 @@ end
 @inline squared_norm(Δ::Separation) = (Δ.x * Δ.x + Δ.y * Δ.y) + Δ.z * Δ.z
 
 """Squared minimum-image distance |x - y|² between two points in `cell`."""
-Base.@propagate_inbounds @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box)
-    @boundscheck (axes(x) == axes(y) == (Base.OneTo(cell.dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
-    dim = cell.dim
+Base.@propagate_inbounds @inline squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box) = squared_distance(x, y, cell, cell.dim)
+Base.@propagate_inbounds @inline squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, ::Val{D}) where {D} = squared_distance(x, y, cell, D)
+Base.@propagate_inbounds @inline function squared_distance(x::AbstractVector{Float64}, y::AbstractVector{Float64}, cell::Box, dim::Int)
+    @boundscheck (axes(x) == axes(y) == (Base.OneTo(dim),) || throw(DimensionMismatch("the two vectors must share 1-based axes matching the box dimension")))
     @inbounds begin # bounds: axes match 1:dim <= 3 checked above (or caller invariant)
         dx = min_image_axis(x[1] - y[1], cell.fold[1], cell.inverse[1])
         rr = dx * dx
@@ -1267,3 +1270,25 @@ Base.IndexStyle(::Type{RegVec3}) = IndexLinear()
     d == 2 && return v.x2
     return v.x3
 end
+Base.@propagate_inbounds @inline RegVec3(x::AbstractVector{Float64}, dim::Int) =
+    RegVec3(x[1], dim >= 2 ? x[2] : 0.0, dim == 3 ? x[3] : 0.0, dim)
+# The column `(j, p)` of an array of `D` rows, such as the bead of particle `p` on slice `j`.
+Base.@propagate_inbounds @inline load_bead(r, j::Int, p::Int, ::Val{D}) where {D} =
+    RegVec3(r[1, j, p], D >= 2 ? r[2, j, p] : 0.0, D == 3 ? r[3, j, p] : 0.0, D)
+Base.@propagate_inbounds @inline function store_bead!(r, j::Int, p::Int, v::RegVec3, ::Val{D}) where {D}
+    r[1, j, p] = v.x1
+    D >= 2 && (r[2, j, p] = v.x2)
+    D == 3 && (r[3, j, p] = v.x3)
+    return nothing
+end
+@inline squared_norm(v::RegVec3) = (v.x1 * v.x1 + v.x2 * v.x2) + v.x3 * v.x3
+# v + g Δ
+@inline add_scaled(v::RegVec3, g::Float64, Δ::Separation) =
+    RegVec3(v.x1 + g * Δ.x, v.x2 + g * Δ.y, v.x3 + g * Δ.z, v.dim)
+# The point `x` shifted by `δ` and wrapped into `cell` of dimension `D`.
+@inline wrapped_shift(x::RegVec3, δ::RegVec3, cell::Box, ::Val{D}) where {D} = RegVec3(
+    wrap_axis(x.x1 + δ.x1, cell.length[1], cell.fold[1]),
+    D >= 2 ? wrap_axis(x.x2 + δ.x2, cell.length[2], cell.fold[2]) : 0.0,
+    D == 3 ? wrap_axis(x.x3 + δ.x3, cell.length[3], cell.fold[3]) : 0.0,
+    D,
+)

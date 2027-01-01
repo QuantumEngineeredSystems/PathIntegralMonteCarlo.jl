@@ -114,7 +114,7 @@ Bin indexing clamps every coordinate to `0:(ncells[d] - 1)`:
 - Cell `nc - 1` covers `[-half[d] + (nc - 1) * w, +Inf)`.
 
 On open axes:
-- `x_runs`, `axis_span`, and `slab_range` clamp to `0:(nc - 1)` without wrapping across `0` and
+- `axis_runs`, `axis_span`, and `slab_range` clamp to `0:(nc - 1)` without wrapping across `0` and
   `nc - 1`.
 - `axis_gap` computes `max(|c - c0| - 1, 0) * w` without periodic wrap.
 
@@ -126,7 +126,7 @@ slab traversal along an open axis with `m = step_sign * (c - c0) >= 2`,
 `cell_halfwidths`, `axis_gap`, and `slab_beyond` remain strictly exact with zero missed
 candidates, matching `CellPath.Scan` bit for bit.
 
-`copy_system!` and `moved_caches` compare `cells.half` alongside `cells.ncells` and
+`copy_system!` and `moved_caches` compare the grids (`cells.grid`, which holds the half-spans and the counts) and
 `length(cells.label)` so tempering exchanges between rungs at different inverse temperatures
 (and thus different open-axis grid spans) rebuild cell indices instead of copying incompatible
 bins.
