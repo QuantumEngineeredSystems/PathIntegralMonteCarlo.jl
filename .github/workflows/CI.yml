@@ -20,17 +20,24 @@ on:
       - 'workloads/**'
       - 'Project.toml'
   workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 6'
 concurrency:
   # one group per pull request, whose newer push replaces the older run; one group per commit
   # elsewhere, so that no run on main waits behind another and is replaced by a later one
   group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.sha }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
+  tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/Tested.yml
   # The suite by directory (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
   # A job of four workers within the budget holds about 2500 worker seconds, so `system`, about 6800,
   # runs in three shards and the rest outside `moves`, about 3400, in two (`PIMC_SHARD`, every n-th
   # file by name).
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     name: Julia ${{ matrix.version }} (${{ matrix.group }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -128,6 +135,7 @@ jobs:
   pulls:
     name: Pulls of all groups
     needs: test
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -142,9 +150,9 @@ jobs:
       - run: julia --project -e 'using Pkg; Pkg.instantiate(); include("test/helpers/calibration.jl"); test_recorded_pulls("pulls")'
   coverage:
     name: Coverage
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       POCL_MAX_PTHREAD_COUNT: 1
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all

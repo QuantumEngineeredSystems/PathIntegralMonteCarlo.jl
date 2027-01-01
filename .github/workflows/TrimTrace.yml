@@ -27,6 +27,8 @@ on:
       - 'Project.toml'
       - 'Makefile'
   workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 6'
 
 concurrency:
   # one group per pull request, whose newer push replaces the older run; one group per commit
@@ -35,10 +37,15 @@ concurrency:
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
 jobs:
+  tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/Tested.yml
   # Three shards (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md):
   # each walks every third workload and system of the cover and makes the other calls, so that
   # the three record every signature of test/trim/public_calls.jl between them.
   trimtrace:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     name: Public API under --trim=safe ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
