@@ -292,8 +292,10 @@ the bracket of the target when the step would leave the bracket the rounds have 
 when μ moves, so each round is a chain of fixed μ, which satisfies detailed balance. `moves`
 are tuned in every round, as in `thermalise!`, and left tuned; a further `thermalise!` at
 the returned μ is the usual start of a measurement, in which μ is frozen as the move sizes
-are. The run is reproducible: it draws from the generator of `s` alone. The result is
-within a few standard errors of ⟨N⟩ of the target, so a longer `steps` gives a closer μ.
+are. [`measure!`](@ref) refuses to add samples at the new μ to an observable that holds samples
+of another μ, so build the observables anew after the call. The run is reproducible: it draws
+from the generator of `s` alone. The result is within a few standard errors of ⟨N⟩ of the
+target, so a longer `steps` gives a closer μ.
 Throws an `ArgumentError` unless `0 < target < capacity`, `steps` holds at least two
 samples, `tolerance` is positive and `max_rounds` at least one, and an `ErrorException`
 when no round converged; μ then keeps its last value.
