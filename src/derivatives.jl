@@ -414,12 +414,9 @@ FreeEnergyDerivative(s::System; kwargs...) = FreeEnergyDerivative(SystemFacts(s)
     return d
 end
 
+const FREE_ENERGY_OF_OPEN_PATH = "⟨ψ_T|e^{-βH}|ψ_T⟩ is no partition function, and the derivative of its logarithm reaches that of the ground-state energy only as 1/β; average ParameterOperator(parameter)(s, j) over the slices cld(M, 2) and cld(M, 2) + 1 in a function channel of TimeSeries, which converges exponentially"
 function check_observable(d::FreeEnergyDerivative, f::SystemFacts)
-    refuse_open_time_observable(
-        "FreeEnergyDerivative", f, "⟨ψ_T|e^{-βH}|ψ_T⟩ is no partition function, and the derivative of its logarithm reaches that of the " *
-            "ground-state energy only as 1/β; average ParameterOperator(parameter)(s, j) over the slices cld(M, 2) and cld(M, 2) + 1 " *
-            "in a function channel of TimeSeries, which converges exponentially",
-    )
+    refuse_open_time_observable("FreeEnergyDerivative", f, FREE_ENERGY_OF_OPEN_PATH)
     return check_parameter_support(f, d.parameter)
 end
 
