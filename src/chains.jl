@@ -326,7 +326,7 @@ batch_columns(observables::AbstractVector{<:Tuple}, layout::ChainLayout, batched
 column(observables::AbstractVector{<:Tuple}, ::Val{I}) where {I} = [t[I] for t in observables]
 
 same_winding_profile(::GlobalWinding, ::GlobalWinding) = true
-same_winding_profile(a::LocalWinding, b::LocalWinding) = a.nbins == b.nbins && a.cell == b.cell
+same_winding_profile(a::LocalWinding, b::LocalWinding) = a.nbins == b.nbins && a.window == b.window
 same_winding_profile(::Any, ::Any) = false
 
 same_batched_observable(::ThermodynamicEnergy, ::ThermodynamicEnergy) = true
@@ -336,7 +336,7 @@ same_batched_observable(::PotentialEnergy, ::PotentialEnergy) = true
 same_batched_observable(a::CentroidVirialEnergy, b::CentroidVirialEnergy) =
     a.window == b.window && size(a.delta) == size(b.delta)
 same_batched_observable(a::Density, b::Density) =
-    a.nbins == b.nbins && a.cell == b.cell && a.M == b.M
+    a.nbins == b.nbins && a.window == b.window && a.M == b.M
 same_batched_observable(a::PairDistance, b::PairDistance) =
     a.rmax == b.rmax && npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::PairCorrelation, b::PairCorrelation) =
@@ -350,9 +350,9 @@ same_batched_observable(a::WindingSuperfluidFraction, b::WindingSuperfluidFracti
 same_batched_observable(a::SuperfluidTensor, b::SuperfluidTensor) =
     a.dim == b.dim && a.cell == b.cell && a.canonical == b.canonical
 same_batched_observable(a::LocalEnergyProfile, b::LocalEnergyProfile) =
-    a.nbins == b.nbins && a.dim == b.dim && a.cell == b.cell && a.M == b.M && a.span == b.span && size(a.bin) == size(b.bin)
+    a.nbins == b.nbins && a.window == b.window && a.M == b.M && size(a.bin) == size(b.bin)
 same_batched_observable(a::LocalPressureProfile, b::LocalPressureProfile) =
-    a.nbins == b.nbins && a.dim == b.dim && a.cell == b.cell && a.M == b.M && a.span == b.span && size(a.bin) == size(b.bin)
+    a.nbins == b.nbins && a.window == b.window && a.M == b.M && size(a.bin) == size(b.bin)
 same_batched_observable(a::RotationalSuperfluidFraction, b::RotationalSuperfluidFraction) =
     a.rmax == b.rmax && npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::ParticleNumber, b::ParticleNumber) =
@@ -379,7 +379,7 @@ same_batched_observable(a::StructureFactor, b::StructureFactor) =
     a.row == b.row && a.multiplicity == b.multiplicity && a.partner == b.partner &&
     npoints(a.profile) == npoints(b.profile)
 same_batched_observable(a::RegionDensityMatrix{<:Cells}, b::RegionDensityMatrix{<:Cells}) =
-    a.cell == b.cell && a.regions == b.regions && a.scale == b.scale &&
+    a.window == b.window && a.regions == b.regions && a.scale == b.scale &&
     npoints(a.matrix) == npoints(b.matrix) && size(a.ends.heads) == size(b.ends.heads)
 same_batched_observable(a::FreeEnergyDerivative, b::FreeEnergyDerivative) =
     a.parameter == b.parameter
@@ -854,14 +854,14 @@ batched(p::GlobalWinding, ::ChainLayout, ::Int) = p
 
 function batched(p::LocalWinding, layout::ChainLayout, R::Int)
     return LocalWinding(
-        p.nbins, p.cell, batched(p.profile, layout, R),
+        p.nbins, p.window, batched(p.profile, layout, R), batched(p.outside, layout, R),
         batched(layout, zero(p.mean), R), batched(layout, zero(p.first), R),
         batched(layout, zero(p.spread), R), batched(layout, zero(p.bin), R),
     )
 end
 @inline function chain_view(p::LocalWinding, layout::ChainLayout, c::Int)
     v = a -> chain_view(layout, a, c)
-    return LocalWinding(p.nbins, p.cell, chain_view(p.profile, layout, c), v(p.mean), v(p.first), v(p.spread), v(p.bin))
+    return LocalWinding(p.nbins, p.window, chain_view(p.profile, layout, c), chain_view(p.outside, layout, c), v(p.mean), v(p.first), v(p.spread), v(p.bin))
 end
 
 """
@@ -907,8 +907,8 @@ end
     return CentroidVirialEnergy(chain_view(o.acc, layout, c), v(o.visited), v(o.delta), v(o.pos), v(o.mean_u), v(o.links), o.window)
 end
 
-batched(o::Density, layout::ChainLayout, R::Int) = Density(o.nbins, o.cell, o.M, batched(o.acc, layout, R))
-@inline chain_observable(o::Density, layout::ChainLayout, c::Int) = Density(o.nbins, o.cell, o.M, chain_view(o.acc, layout, c))
+batched(o::Density, layout::ChainLayout, R::Int) = Density(o.nbins, o.window, o.M, batched(o.acc, layout, R), batched(o.outside, layout, R))
+@inline chain_observable(o::Density, layout::ChainLayout, c::Int) = Density(o.nbins, o.window, o.M, chain_view(o.acc, layout, c), chain_view(o.outside, layout, c))
 
 batched(o::PairDistance, layout::ChainLayout, R::Int) = PairDistance(o.rmax, batched(o.profile, layout, R), batched(o.acc, layout, R))
 @inline chain_observable(o::PairDistance, layout::ChainLayout, c::Int) = PairDistance(o.rmax, chain_view(o.profile, layout, c), chain_view(o.acc, layout, c))
@@ -952,26 +952,26 @@ end
 
 function batched(o::LocalEnergyProfile, layout::ChainLayout, R::Int)
     return LocalEnergyProfile(
-        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol,
+        o.nbins, o.window, o.M,
         batched(layout, zero(o.bin), R), batched(o.profile, layout, R), batched(o.acc, layout, R),
     )
 end
 @inline function chain_observable(o::LocalEnergyProfile, layout::ChainLayout, c::Int)
     return LocalEnergyProfile(
-        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol,
+        o.nbins, o.window, o.M,
         chain_view(layout, o.bin, c), chain_view(o.profile, layout, c), chain_view(o.acc, layout, c),
     )
 end
 
 function batched(o::LocalPressureProfile, layout::ChainLayout, R::Int)
     return LocalPressureProfile(
-        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol, o.grid_vol,
+        o.nbins, o.window, o.M,
         batched(layout, zero(o.bin), R), batched(o.profile, layout, R), batched(o.acc, layout, R),
     )
 end
 @inline function chain_observable(o::LocalPressureProfile, layout::ChainLayout, c::Int)
     return LocalPressureProfile(
-        o.nbins, o.dim, o.cell, o.M, o.span, o.cell_vol, o.grid_vol,
+        o.nbins, o.window, o.M,
         chain_view(layout, o.bin, c), chain_view(o.profile, layout, c), chain_view(o.acc, layout, c),
     )
 end
@@ -1103,14 +1103,14 @@ batched(r::Cells, ::ChainLayout, ::Int) = r
 
 function batched(o::RegionDensityMatrix, layout::ChainLayout, R::Int, moves::Tuple)
     return RegionDensityMatrix(
-        worm_move(moves), o.cell, batched(o.regions, layout, R), o.scale,
-        batched(o.ends, layout, R), batched(o.matrix, layout, R),
+        worm_move(moves), o.window, batched(o.regions, layout, R), o.scale,
+        batched(o.ends, layout, R), batched(o.matrix, layout, R), batched(o.outside, layout, R),
     )
 end
 @inline function chain_observable(o::RegionDensityMatrix, layout::ChainLayout, c::Int)
     return RegionDensityMatrix(
-        chain_move(o.worm, layout, c), o.cell, chain_view(o.regions, layout, c), o.scale,
-        chain_view(o.ends, layout, c), chain_view(o.matrix, layout, c),
+        chain_move(o.worm, layout, c), o.window, chain_view(o.regions, layout, c), o.scale,
+        chain_view(o.ends, layout, c), chain_view(o.matrix, layout, c), chain_view(o.outside, layout, c),
     )
 end
 

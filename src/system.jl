@@ -882,6 +882,7 @@ struct SystemFacts
     confining::Bool                 # along every axis of the system
     confining_axes::NTuple{3, Bool} # per-axis confinement is_confining(V, d) for d = 1..dim (false beyond dim)
     cloud_size::Float64
+    axis_cloud_sizes::NTuple{3, Float64} # per axis, Inf where the potential does not confine
     potential_gradient::Bool
     potential_hessian::Bool
     rotation_invariant::Bool
@@ -950,7 +951,7 @@ function SystemFacts(
     cs = cloud_size(V, λ, β)
     return SystemFacts(
         dim, M, β, τ, cell, λ, capacity, canonical, μ, sector, worm_limit,
-        typeof(V), V isa NoPotential, confining, confining_axes, cs, has_gradient(V), has_hessian(V),
+        typeof(V), V isa NoPotential, confining, confining_axes, cs, axis_cloud_sizes(V, λ, β), has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),

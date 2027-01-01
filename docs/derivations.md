@@ -1794,7 +1794,10 @@ and Insert leaves it.
 
 **Compressibility.** In the grand-canonical ensemble ∂⟨N⟩/∂μ = β⟨δN²⟩, so
 
-    κ_T = (1/n²) ∂n/∂μ |_{β,V} = β V ⟨δN²⟩ / ⟨N⟩²,   n = ⟨N⟩/V, V = L^d.
+    κ_T = (1/n²) ∂n/∂μ |_{β,V} = β V ⟨δN²⟩ / ⟨N⟩²,   n = ⟨N⟩/V,
+
+with V the product of the periodic sides of the cell: n is the number per area in a slab, per length in a
+tube, and ⟨N⟩ itself in a cell without a periodic side, where V = 1.
 
 `Compressibility` accumulates N² and N jointly (`RatioAccumulator`) and estimates
 κ_T = βV(⟨N²⟩ - ⟨N⟩²)/⟨N⟩² from the two means. Its error is that of the linearised series
@@ -6481,6 +6484,18 @@ internal pressure $P_k(X) = \Pi_k(X) / \Delta V$ in cell $k$:
   identically at every finite $M$, so $\langle \sum_k P_k \Delta V \rangle = E_M / d$.
 
 **Validated by** `test/observables/superfluid_tensor_and_profiles.jl`.
+
+### 51.4 The window on open axes
+
+A grid of $n_{\mathrm{bins}}$ cells per axis covers a box $W$ with the sides of the cell along its periodic axes and a
+window of finite length, centred on the origin, along its open ones. For `Density`, `RegionDensityMatrix` and the local
+superfluid fraction a bead outside $W$ is in no cell. Each value is then an average over its own cell alone, which the
+window does not bias, and what the sum over the cells lacks is known:
+$$\sum_k \rho_k\,\Delta V = \langle N\rangle\,(1 - f), \qquad
+f = \frac{\langle \sum_{p,j} c_j\,[x_{p,j} \notin W]\rangle}{M \langle N\rangle},$$
+with $f$ the `outside_fraction`. For the density matrix the trace over ever smaller cells tends to $1 - f$, with $f$
+over the slices at which $\rho_1^{(M)}$ is exact (§52). The local energy and pressure count such a bead in the edge cell
+instead, because their sums over the cells are the global estimators configuration by configuration.
 
 ## 52. Exact equal-time one-body density matrix and symmetric-Trotter Green's function
 

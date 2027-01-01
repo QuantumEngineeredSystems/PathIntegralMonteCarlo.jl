@@ -124,10 +124,31 @@ function exact_separable_canonical(N::Int, cell::Box, k::Float64, M::Int, β::Fl
     return (; E, w2, w2_total = sum(w2), ρs_axis, ρs)
 end
 
-# Exact finite-M grand-canonical ⟨N⟩ and ⟨E⟩ for ideal bosons in a separable cell.
+# The density matrices of a cycle of `l` particles along one axis, for l = 1..N, as matrices on a grid of `points` midpoints
+# over `side`: the l M-th powers of the matrix of one link, on a ring of that length or in a harmonic well of stiffness `k`.
+function axis_cycles(N::Int, M::Int, τ::Float64, λ::Float64, side::Float64, points::Int; k::Float64 = 0.0)
+    Δ = side / points
+    x = range(-side / 2 + Δ / 2; step = Δ, length = points)
+    images = k > 0 ? (0:0) : (-8:8)
+    link = [sum(exp(-(a - b + w * side)^2 / (4λ * τ)) for w in images) * exp(-τ * k * (a^2 + b^2) / 4) * Δ / sqrt(4π * λ * τ) for a in x, b in x]
+    return (; x, Δ, cycles = accumulate(*, fill(link^M, N)))
+end
+trace(A) = sum(A[i, i] for i in axes(A, 1))
+
+# Z_{N-l}/Z_N for the cycles l = 1..N of N ideal bosons, from the traces `z1[l]` of one cycle
+function cycle_weights(z1::Vector{Float64})
+    N, Z = length(z1), [1.0]
+    for m in 1:N
+        push!(Z, sum(z1[l] * Z[m - l + 1] for l in 1:m) / m)
+    end
+    return [Z[N - l + 1] / Z[N + 1] for l in 1:N]
+end
+
+# Exact finite-M grand-canonical ⟨N⟩, ⟨δN²⟩ and ⟨E⟩ for ideal bosons in a separable cell.
 function exact_separable_grand_canonical(cell::Box, k::Float64, μ::Float64, M::Int, β::Float64, λ::Float64, action = Primitive())
     D = ndims(cell)
     N_mean = 0.0
+    N_variance = 0.0
     E_mean = 0.0
     for l in 1:200
         z1 = zeros(D)
@@ -145,10 +166,11 @@ function exact_separable_grand_canonical(cell::Box, k::Float64, μ::Float64, M::
         termN = fug * zc
         termE = -fug * dzc / l
         N_mean += termN
+        N_variance += l * termN
         E_mean += termE
         abs(termN) < 1.0e-15 * max(1.0, N_mean) && abs(termE) < 1.0e-15 * max(1.0, abs(E_mean)) && break
     end
-    return (; N = N_mean, E = E_mean)
+    return (; N = N_mean, variance = N_variance, E = E_mean)
 end
 
 @testset "Box(Open()) follows the trajectory of a large periodic Box" begin
@@ -228,6 +250,7 @@ end
         OneBodyDensityMatrix(s_gc, m_gc; nbins = 12),
         RegionDensityMatrix(s_gc, m_gc, [Shell([0.0, 0.0, 0.0]; rmax = 1.5), Shell([0.0, 0.0, 0.0]; rmin = 1.5, rmax = 3.0)]),
         RegionDensityMatrix(s_gc, m_gc, OscillatorBasis(; length = 1.0, nmax = 1)),
+        Compressibility(s_gc),
     )
     measure!(s_gc, m_gc, obs_gc; steps = 300_000, every = 20)
     ex_gc = exact_separable_grand_canonical(cell3, 1.0, μ, 6, 1.0, 0.5, Primitive())
@@ -242,6 +265,8 @@ end
     @test all(isfinite, distribution(obs_gc[5]).mean)
     @test all(isfinite, distribution(obs_gc[6]).mean)
     @test all(isfinite, distribution(obs_gc[7]).mean)
+    κ = estimate(obs_gc[8]) # no periodic side: V = 1
+    @test abs(κ.mean - ex_gc.variance / ex_gc.N^2) <= 4.0 * κ.error
     @test check_invariants(s_gc)
 end
 
@@ -260,6 +285,8 @@ end
         WindingNumber(s_strip; axis = 1),
         WindingSuperfluidFraction(s_strip),
         WindingSuperfluidFraction(s_strip; axis = 1),
+        Density(s_strip; nbins = 6, window = 3.0),
+        WindingSuperfluidFraction(s_strip, Cells(6); window = 3.0),
     )
     measure!(s_strip, m_strip, obs_strip; steps = 250_000, every = 20)
     ex_strip = exact_separable_canonical(3, strip, 1.0, 6, 1.5, 0.5, Primitive())
@@ -269,6 +296,27 @@ end
     @test abs(estimate(obs_strip[3]).mean - ex_strip.w2[1]) <= 4.0 * estimate(obs_strip[3]).error
     @test estimate(obs_strip[5]).mean === estimate(obs_strip[6]).mean
     @test abs(estimate(obs_strip[5]).mean - ex_strip.ρs_axis[1]) <= 4.0 * estimate(obs_strip[5]).error
+    # along the open axis, over a window that leaves beads out: the density and the winding of the cycles that pass there
+    well = axis_cycles(3, 6, 0.25, 0.5, 12.0, 480; k = 1.0)
+    ring = [exact_free_ring_1d(l, 3.5, 1.5, 0.5) for l in 1:3]
+    weights = cycle_weights([ring[l][1] * trace(well.cycles[l]) for l in 1:3])
+    in_row(l, i) = sum(well.cycles[l][a, a] for a in eachindex(well.x) if -1.5 + (i - 1) / 2 < well.x[a] < -1.5 + i / 2)
+    exact_n = [sum(weights[l] * ring[l][1] * in_row(l, i) for l in 1:3) for i in 1:6]
+    exact_w = [3.5^2 / (2 * 0.5 * 1.5) * sum(weights[l] / l * ring[l][3] * in_row(l, i) for l in 1:3) for i in 1:6]
+    dn, dw = distribution(obs_strip[7]), distribution(obs_strip[8])
+    @test last.(dn.axes) ≈ [3.5, 3.0] .* (5 / 12)
+    rows = [(6 * (i - 1) + 1):(6i) for i in 1:6]
+    for i in 1:6
+        @test abs(sum(dn.mean[rows[i]]) * (3.5 * 3.0 / 36) - exact_n[i]) <= 4.5 * (3.5 * 3.0 / 36) * sqrt(6) * maximum(dn.error[rows[i]])
+        @test abs(sum(dw.mean[rows[i]]) / 6 - exact_w[i] / exact_n[i]) <= 4.5 * maximum(dw.error[rows[i]])
+    end
+    for o in (obs_strip[7], obs_strip[8])
+        outside = outside_fraction(o)
+        @test abs(outside.mean - (1 - sum(exact_n) / 3)) <= 4.0 * outside.error
+        @test occursin("3.5 × 3.0", repr(o)) && occursin("of the beads outside", repr(o))
+    end
+    @test sum(dn.mean) * (3.5 * 3.0 / 36) ≈ 3 * (1 - outside_fraction(obs_strip[7]).mean) rtol = 1.0e-12
+    @test estimate(obs_strip[8]).mean === estimate(obs_strip[5]).mean
     @test check_invariants(s_strip)
 
     # 3D slab: Periodic(Lx), Periodic(Ly), Open() with harmonic confinement along z
@@ -312,6 +360,7 @@ end
         WindingSuperfluidFraction(s_tube; axis = 3),
         CanonicalProjection(s_tube, WindingSuperfluidFraction(s_tube)),
         CanonicalProjection(s_tube, WindingSuperfluidFraction(s_tube; axis = 3)),
+        Compressibility(s_tube),
     )
     measure!(s_tube, m_tube, obs_tube; steps = 300_000, every = 20)
     ex_tube = exact_separable_grand_canonical(tube, 1.0, μ_tube, 6, 1.0, 0.5, Primitive())
@@ -319,7 +368,37 @@ end
     @test abs(estimate(obs_tube[2]).mean - ex_tube.N) <= 4.0 * estimate(obs_tube[2]).error
     @test estimate(obs_tube[3]).mean === estimate(obs_tube[4]).mean
     @test isequal(distribution(obs_tube[5]).mean, distribution(obs_tube[6]).mean)
+    κ = estimate(obs_tube[7]) # per length of the tube
+    @test abs(κ.mean - 3.5 * ex_tube.variance / ex_tube.N^2) <= 4.0 * κ.error
     @test check_invariants(s_tube)
+end
+
+@testset "Exact finite-M density matrix in cells over a window" begin
+    # two bosons on a strip, in 4 × 4 cells over a window that leaves beads out
+    s = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.5, cell = Box(Periodic(3.0), Open()), seed = 305)
+    m = worm_moves(s)
+    ρ = RegionDensityMatrix(s, m, Cells(4); window = (4.0,))
+    thermalise!(s, m; steps = 60_000)
+    measure!(s, m, (ρ,); steps = 1_500_000, every = 10)
+    ring = axis_cycles(2, 6, 0.25, 0.5, 3.0, 120)
+    well = axis_cycles(2, 6, 0.25, 0.5, 12.0, 480; k = 1.0)
+    weights = cycle_weights([trace(ring.cycles[l]) * trace(well.cycles[l]) for l in 1:2])
+    # ∫∫ over two cells of one axis, over the square root of their sizes
+    element(axis, l, width, a, b) = sum(
+        axis.cycles[l][i, j] * axis.Δ / width for i in eachindex(axis.x), j in eachindex(axis.x)
+            if 0 < axis.x[i] + 2width - (a - 1) * width < width && 0 < axis.x[j] + 2width - (b - 1) * width < width
+    )
+    along_ring = [element(ring, l, 0.75, a, b) for a in 1:4, b in 1:4, l in 1:2]
+    along_well = [element(well, l, 1.0, a, b) for a in 1:4, b in 1:4, l in 1:2]
+    exact = [sum(weights[l] * along_ring[a, b, l] * along_well[c, d, l] for l in 1:2) / 2 for a in 1:4, c in 1:4, b in 1:4, d in 1:4]
+    exact = reshape(exact, 16, 16)
+    measured = distribution(ρ)
+    z = [(measured.mean[k, l] - exact[k, l]) / measured.error[k, l] for l in 1:16 for k in 1:l]
+    @test maximum(abs, z) <= 5.0
+    @test sum(abs2, z) / length(z) <= 2.0
+    outside = outside_fraction(ρ)
+    held = sum(weights[l] * trace(ring.cycles[l]) * sum(well.cycles[l][i, i] for i in eachindex(well.x) if abs(well.x[i]) < 2) for l in 1:2) / 2
+    @test abs(outside.mean - (1 - held)) <= 4.0 * outside.error
 end
 
 @testset "EventChainDisplace on open 1D/2D/3D interactions and coupled forces" begin
@@ -647,15 +726,21 @@ end
     @test_throws ArgumentError WindingNumber(s_open)
     @test_throws ArgumentError WindingNumber(s_open; axis = 1)
     @test_throws ArgumentError WindingSuperfluidFraction(s_open)
-    @test_throws ArgumentError Density(s_open)
     @test_throws ArgumentError PairCorrelation(s_open)
     @test_throws ArgumentError StructureFactor(s_open)
     @test_throws ArgumentError DensityITCF(s_open)
     @test_throws ArgumentError GreensFunction(s_open_gc, m_open_gc)
     @test_throws ArgumentError CondensateFraction(s_open_gc, m_open_gc)
-    @test_throws ArgumentError Compressibility(s_open_gc)
     @test_throws ArgumentError Pressure(s_open)
-    @test_throws ArgumentError RegionDensityMatrix(s_open_gc, m_open_gc, Cells(4))
+    @test_throws "at least one periodic axis" WindingSuperfluidFraction(s_open, Cells(4))
+    # a window is one positive length for all open axes, or one for each; by default 12 cloud sizes of each axis
+    for window in (0.0, Inf, (1.0,), (1.0, 2.0, 3.0), (1.0, -2.0))
+        @test_throws ArgumentError Density(s_open; window)
+    end
+    s_aniso = System(HarmonicTrap(1.0, 4.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), seed = 706)
+    d_aniso = Density(s_aniso; nbins = 10)
+    measure!(s_aniso, canonical_moves(s_aniso), (d_aniso,); steps = 100)
+    @test last.(distribution(d_aniso).axes) ≈ [0.9 * 6 * cloud_size(HarmonicTrap(k), 0.5, 1.0) for k in (1.0, 4.0)]
     @test_throws ArgumentError PairDistance(s_open; rmax = Inf)
     @test_throws ArgumentError RotationalSuperfluidFraction(s_open; rmax = Inf)
     @test_throws ArgumentError OneBodyDensityMatrix(s_open_gc, m_open_gc; rmax = Inf)
@@ -667,17 +752,14 @@ end
     m_strip_gc = worm_moves(s_strip_gc)
     @test_throws ArgumentError WindingNumber(s_strip; axis = 2)
     @test_throws ArgumentError WindingSuperfluidFraction(s_strip; axis = 2)
-    @test_throws ArgumentError WindingSuperfluidFraction(s_strip, Cells(4))
     @test_throws ArgumentError VirialEnergy(s_strip)
-    @test_throws ArgumentError Density(s_strip)
+    @test_throws ArgumentError Density(System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0)), seed = 1); window = 3.0)
     @test_throws ArgumentError PairCorrelation(s_strip)
     @test_throws ArgumentError StructureFactor(s_strip)
     @test_throws ArgumentError DensityITCF(s_strip)
     @test_throws ArgumentError GreensFunction(s_strip_gc, m_strip_gc)
     @test_throws ArgumentError CondensateFraction(s_strip_gc, m_strip_gc)
-    @test_throws ArgumentError Compressibility(s_strip_gc)
     @test_throws ArgumentError Pressure(s_strip)
-    @test_throws ArgumentError RegionDensityMatrix(s_strip_gc, m_strip_gc, Cells(4))
 
     # a trap along one axis of a periodic box leaves no zero-momentum mode
     s_half_gc = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 6), seed = 705)

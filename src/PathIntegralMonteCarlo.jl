@@ -49,7 +49,7 @@ export Parameter, FreeEnergyDerivative, ParameterDerivative, ParameterOperator, 
 export StructureFactor, GreensFunction, DensityITCF, MomentumShells, MomentumGrid, OneBodyDensityMatrix, CondensateFraction, RegionDensityMatrix, Cells, Shell, OscillatorBasis, natural_orbital, occupations, coherence
 export BondOrientationalOrder, SteinhardtOrder
 export ParticlePartition, SpatialPartition, HalfSpace, BoxRegion, SwapEstimator, RenyiSwap, swap_log_weights
-export estimate, distribution, sample_count, covariance
+export estimate, distribution, sample_count, covariance, outside_fraction
 export Replicas, SerialEx, ThreadedEx, DistributedEx, MPIEx, KernelEx, CheckerboardEx, replica_error, carlo_mc
 export Tempering, TemperingBatch, swap_rates, round_trips, rejection_rates, communication_barrier, replica_round_trips, round_trip_rate, ladder_points
 export write_state, read_state!, save_state, load_state!, read_observables!, pool_state!, run_checkpointed!

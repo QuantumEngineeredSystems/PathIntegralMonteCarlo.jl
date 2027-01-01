@@ -1,6 +1,6 @@
-# 0188: One observation region for the observables on open axes
+# 0188: One observation window for the observables on open axes
 
-Status: proposed (#472; builds on ADR 0164 and ADR 0176)
+Status: accepted
 
 ## Context
 
@@ -12,7 +12,7 @@ on open axes, with their own copy of the span and the cell volume.
 
 ## Meaning, estimator and reference
 
-The region R has the side L_d on a periodic axis and 12 cloud sizes, centred on the origin, on
+The window R has the side L_d on a periodic axis and a finite length, centred on the origin, on
 an open one. V is its volume. A slab has one open axis, a tube two, and an open cell none that
 is periodic. The references are ideal bosons at fixed M, periodic ring times harmonic axis,
 summed over the cycles of length l.
@@ -30,7 +30,7 @@ summed over the cycles of length l.
 | `CondensateFraction` | no | no | | |
 
 **Wave vectors on open axes.** ρ_q and a_k integrate over all of space, so they are defined
-for every real q on an open axis, and no bead is dropped. The region only chooses the spacing
+for every real q on an open axis, and no bead is dropped. The window only chooses the spacing
 2π/R_d. With the operator normalised by V, the occupation
 n_k = V⁻¹ ∫∫ e^{ik·(x-x′)} ρ₁(x, x′) dx dx′ is (2π)^d/V times the momentum density, the number of
 particles per momentum cell. Its sum over all k is ⟨N⟩ up to ρ₁ at a separation of one window.
@@ -42,37 +42,37 @@ cell. Local winding on a fully open cell has no periodic axis to wind along.
 
 ## Decision
 
-`observation_region(f::SystemFacts)` returns a `Box` with finite sides: the cell itself when every
-axis is periodic, and otherwise the cell with each open side replaced by the window. Every
-observable that holds a `cell` for its volume, grid or wave vectors holds this `region` instead.
-`volume`, `bin_volume`, `box_bin`, `box_bin_centres`, `momentum_rows`, `momentum_axes`,
-`plane_waves!` and `bead_plane_waves!` then serve open axes unchanged. Distances and wraps
-keep reading the cell of the system, never the region, whose sides are not periods.
+`observation_window(f::SystemFacts, window)` returns a `Box` with finite sides: the cell itself when every
+axis is periodic, and otherwise the cell with each open side replaced by the window. An observable holds this
+`window` where it held the `cell` for its volume, grid or wave vectors. `volume`, `bin_volume`, `box_bin`,
+`box_bin_centres` and `momentum_rows` then serve open axes unchanged. Distances and wraps read the cell of the
+system, never the window, whose sides are not periods. On a periodic cell the window equals the cell, so every
+result there is bit-identical.
 
-- It replaces `profile_span`, `profile_length`, the second bin function and the fields `span`,
-  `cell_vol` and `grid_vol` of the two profiles, and `refuse_open_axes`.
-- `Density`, `RegionDensityMatrix` and the local winding skip a bead outside the window, tested
-  on open axes only. The profiles keep adding it to the edge cell, which their sum rules need
-  (ADR 0176).
-- `WindingSuperfluidFraction` refuses confinement per periodic axis, as `SuperfluidTensor` does,
-  and no longer refuses a confined slab.
-- `Compressibility` takes no window: its factor is the product of the periodic sides.
-
-On a periodic cell the region equals the cell, so every result there is bit-identical.
+- **The user sets it.** Every constructor that takes the window has the keyword `window`: one length for all open axes
+  or a tuple with one each. The default is 12 cloud sizes of each axis.
+- **Beads outside are dropped and counted.** `Density`, `RegionDensityMatrix` with `Cells` and the local superfluid
+  fraction leave a bead outside the window out of every bin, so that each bin stays unbiased. They accumulate the
+  fraction left out, which `outside_fraction` returns with its error and `show` prints. The local energy and
+  pressure keep such a bead in the edge cell, which their sum rules need (ADR 0176).
+- **`Compressibility` takes no window.** Its volume is the product of the periodic sides.
+- `WindingSuperfluidFraction` checks confinement per periodic axis, as `SuperfluidTensor` does.
 
 ## Not adopted
 
-- **A region type of its own.** It would repeat the volume, the sides, the inverse sides and the
-  wave vectors of `Box`, and remove nothing more from the observables.
+- **A window type of its own.** It would repeat the volume, the sides and the wave vectors of `Box`, and remove nothing
+  more from the observables.
 - **Wave vectors along the periodic axes alone.** They are the rows n_d = 0 of the grid, and a
   fully open cell would have none.
 - **The window as the volume of `Compressibility`.** The value would scale with the window.
 - **Edge bins that hold every bead beyond the window in `Density`.** They would report a wrong
   density there.
+- **An error when beads leave the window.** One far bead would end a long run; a fraction lets the user judge.
 
 ## Consequences
 
 The pair correlation on an open axis scales with the window, as it scales with the box for a trap
-inside a periodic cell; g/V is the density of pair distances, which does not. The window follows
-the thermal cloud of one particle. A strongly repulsive cloud can be wider, and the density then
-sums to less than ⟨N⟩.
+inside a periodic cell; g/V is the density of pair distances, which does not. The default window follows
+the thermal cloud of one particle, which a strong repulsion can exceed: `outside_fraction` then is not small.
+The default depends on β, so the rungs of a batched tempering ladder, which share the settings of an
+observable, need an explicit `window`.

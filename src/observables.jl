@@ -1270,14 +1270,18 @@ function centroid_virial_energy(e::CentroidVirialEnergy, s::System)
 end
 
 """
-    Density(s; nbins)
+    Density(s; nbins, window)
 
-Histogram of bead positions on a regular grid of `nbins` per dimension over the box. Under
+Histogram of bead positions on a regular grid of `nbins` per dimension over the box. Along an
+[`Open`](@ref) axis the grid covers a window centred on the origin: `window` is its length, one number
+for every open axis or a tuple with one per open axis, and by default twelve cloud sizes of one
+particle ([`cloud_size`](@ref PathIntegralMonteCarlo.cloud_size)), six on either side. A bead outside
+the window is in no bin, and [`outside_fraction`](@ref) reads the fraction of them. Under
 the [`TakahashiImada`](@ref) action every bead is binned at x + (τ²λ/6)∇V(x). On
 [`OpenTime`](@ref) (PIGS) systems only the middle slice `cld(M, 2)` is sampled (using the
 single-slice fourth-order shift under [`Chin`](@ref), docs/derivations.md §31, §54).
-`distribution(d)` returns the bin-centre axes and the number density, which integrates to N,
-with its error.
+`distribution(d)` returns the bin-centre axes and the number density, which integrates to N
+times one minus the fraction outside the window, with its error.
 
 The histogram holds `nbins^dim` points, and its error analysis keeps 64 block histograms of
 that size (`HistogramAccumulator`), 512 bytes per point. The default `nbins` keeps the grid at
@@ -1286,26 +1290,26 @@ no more than 10⁴ points: 100 per axis in one and two dimensions, 21 in three (
 points, 512 MB: `nbins = 64` in three dimensions takes 134 MB, and a larger grid throws an
 `ArgumentError`.
 """
-struct Density{H <: HistogramAccumulator}
+struct Density{H <: HistogramAccumulator, A <: RatioAccumulator}
     nbins::Int
-    cell::Box
+    window::Box
     M::Int
-    acc::H   # nbins^dim points over one shared denominator, the samples
+    acc::H     # nbins^dim points over one shared denominator, the samples
+    outside::A # the beads outside the window over all beads
 end
 
 """Default bins per axis of `Density`: at most 100, and at most 10⁴ points in `dim` dimensions."""
 default_density_bins(dim::Int) = min(100, floor(Int, 1.0e4^(1 / dim)))
 
 Density(s::System; kwargs...) = Density(SystemFacts(s); kwargs...)
-@noinline function Density(f::SystemFacts; nbins::Integer = default_density_bins(f.dim))
-    refuse_open_axes("Density", f)
-    h = Density(Int(nbins), f.cell, f.M, HistogramAccumulator(grid_shape(nbins, f.dim)))
+@noinline function Density(f::SystemFacts; nbins::Integer = default_density_bins(f.dim), window = ())
+    h = Density(Int(nbins), observation_window(f, window), f.M, HistogramAccumulator(grid_shape(nbins, f.dim)), RatioAccumulator())
     check_observable(h, f)
     return h
 end
 
 function check_observable(h::Density, f::SystemFacts)
-    h.M == f.M && h.cell == f.cell ||
+    h.M == f.M && fits_window(h.window, f) ||
         throw(ArgumentError("Density was built for a different box, dimension or bead count"))
     return nothing
 end
@@ -1316,29 +1320,98 @@ function observe!(h::Density, s::System)
     # read once: N lives in a Ref, which the compiler reloads after every store to the
     # histogram unless it is a local
     N = nparticles(s)
-    cell = h.cell
-    s.dim == cell.dim || throw(BoundsError(cell.length, s.dim))
-    cell_vol = bin_volume(cell, h.nbins)
+    s.dim == h.window.dim || throw(BoundsError(h.window.length, s.dim))
+    cell_vol = bin_volume(h.window, h.nbins)
     if is_open_time(s)
-        x = middle_observed_slice(s)
-        weight = 1 / cell_vol
-        for p in 1:N
-            add_numerator!(h.acc, box_bin(x, p, cell, h.nbins), weight)
-        end
+        outside = bin_slice!(h, middle_observed_slice(s), N, s.cell, 1 / cell_vol)
+        push!(h.outside, outside * cell_vol, Float64(N))
         add_denominator!(h.acc, 1, 1.0)
         end_sample!(h.acc)
         return nothing
     end
     base = 1 / (h.M * cell_vol)
+    outside = 0.0
     for j in 1:s.M
-        x = observed_slice(s, j)
         weight = s.action isa Chin ? slice_position_weight(s, j) * base : base
-        for p in 1:N
-            add_numerator!(h.acc, box_bin(x, p, cell, h.nbins), weight)
-        end
+        outside += bin_slice!(h, observed_slice(s, j), N, s.cell, weight)
     end
+    push!(h.outside, outside * cell_vol, Float64(N))
     add_denominator!(h.acc, 1, 1.0)
     end_sample!(h.acc)
+    return nothing
+end
+
+# Add the `N` beads `x` of one slice with the weight `weight` each, and return the weight of those outside the window.
+@inline function bin_slice!(h::Density, x::AbstractMatrix{Float64}, N::Int, cell::Box, weight::Float64)
+    outside = 0.0
+    for p in 1:N
+        bin = window_bin(x, p, h.window, cell, h.nbins)
+        bin > 0 ? add_numerator!(h.acc, bin, weight) : (outside += weight)
+    end
+    return outside
+end
+
+# The box an observable of a system with the facts `f` takes its volume and its grid from: the cell, with each open
+# axis cut to a window centred on the origin. `window` holds the lengths along the open axes, one number for all of
+# them or a tuple with one each, and is empty for the default of 2 `OPEN_GRID_SIGMAS` cloud sizes. Its sides along
+# the open axes are no periods: distances and wraps take the cell of the system.
+function observation_window(f::SystemFacts, window)
+    check_window(window, f.dim - n_periodic_axes(f.cell))
+    is_all_periodic(f.cell) && return f.cell
+    lengths = f.cell.length
+    sides = ntuple(Val(3)) do d
+        d > f.dim || isfinite(lengths[d]) ? lengths[d] : window_length(window, f, d, count(k -> !isfinite(lengths[k]), 1:d))
+    end
+    f.dim == 1 && return Box(Periodic(sides[1]))
+    f.dim == 2 && return Box(Periodic(sides[1]), Periodic(sides[2]))
+    return Box(Periodic(sides[1]), Periodic(sides[2]), Periodic(sides[3]))
+end
+
+# The length of the window along axis `d`, the `k`-th open one.
+window_length(::Tuple{}, f::SystemFacts, d::Int, ::Int) = 2 * OPEN_GRID_SIGMAS * f.axis_cloud_sizes[d]
+window_length(window::Real, ::SystemFacts, ::Int, ::Int) = Float64(window)
+window_length(window::Tuple{Vararg{Real}}, ::SystemFacts, ::Int, k::Int) = map(Float64, window)[k]
+
+check_window(::Tuple{}, ::Int) = nothing
+function check_window(window::Real, open_axes::Int)
+    open_axes > 0 || throw(ArgumentError("a window is the length along the open axes, and the cell has none"))
+    return check_window_length(window)
+end
+function check_window(window::Tuple{Vararg{Real}}, open_axes::Int)
+    length(window) == open_axes || throw(ArgumentError("a window needs one length per open axis, got $(length(window)) for $open_axes"))
+    return foreach(check_window_length, window)
+end
+check_window_length(side::Real) =
+    0 < side < Inf ? nothing : throw(ArgumentError("the length of a window must be positive and finite, got $side"))
+
+# Whether `window` has the sides of the cell along the periodic axes of the system with the facts `f`.
+fits_window(window::Box, f::SystemFacts) =
+    window.dim == f.dim && all(d -> !isfinite(f.cell.length[d]) || window.length[d] == f.cell.length[d], 1:f.dim)
+
+"""
+    outside_fraction(o) -> (; mean, error, effective_samples, slow_excess, chains, plateau)
+
+Fraction of the beads outside the window of a [`Density`](@ref), a `WindingSuperfluidFraction(s, Cells(nbins))` or a
+`RegionDensityMatrix(s, moves, Cells(nbins))`, which the grid of `o` does not hold, over the closed configurations that
+`o` has sampled, with its error. It is zero in a cell without an [`Open`](@ref) axis. Widen the `window` of `o` when it
+is not small: a cloud that a repulsion spreads can be far wider than the default. Throws an `ArgumentError` with fewer
+than two samples.
+"""
+function outside_fraction end
+outside_fraction(h::Density) = estimate(h.outside)
+
+Base.show(io::IO, h::Density) = show_grid(io, "Density", h.nbins, h.window, h.outside)
+
+# An observable on a grid: its bins per axis, the sides they cover, and the beads it does not hold.
+function show_grid(io::IO, name::String, nbins::Int, window::Box, outside::RatioAccumulator)
+    print(io, name, "(", nbins, " bins per axis over ")
+    for d in 1:window.dim
+        d > 1 && print(io, " × ")
+        print(io, window.length[d])
+    end
+    beads = pooled_levels(outside.denominator).total
+    beads > 0 && print(io, ", ", pooled_levels(outside.numerator).total / beads, " of the beads outside")
+    print(io, ")")
     return nothing
 end
 
@@ -1349,20 +1422,25 @@ bin_volume(cell::Box, nbins::Int) =
 """
 Linear index, in column-major order, of the bin of the regular grid of `nbins` per
 coordinate over the cell `cell` that holds column `p` of the positions `x`. A position on
-the upper face counts in the last bin.
+the upper face counts in the last bin, and one beyond a face in the edge bin.
 """
-@inline box_bin(x::AbstractMatrix{Float64}, p::Int, cell::Box, nbins::Int) = span_bin(x, p, cell.length, cell.dim, nbins)
-
-# `box_bin` over the ranges `[-span[d]/2, span[d]/2]`; a position outside them counts in the edge bin.
-@inline function span_bin(x::AbstractMatrix{Float64}, p::Int, span::NTuple{3, Float64}, dim::Int, nbins::Int)
+@inline function box_bin(x::AbstractMatrix{Float64}, p::Int, cell::Box, nbins::Int)
     index, stride = 1, 1
-    for d in 1:dim
-        Δ = span[d] / nbins
-        i = clamped_floor((x[d, p] + span[d] / 2) / Δ, 0, nbins - 1)
+    for d in 1:cell.dim
+        Δ = cell.length[d] / nbins
+        i = clamped_floor((x[d, p] + cell.length[d] / 2) / Δ, 0, nbins - 1)
         index += i * stride
         stride *= nbins
     end
     return index
+end
+
+# `box_bin` over the `window` of an observable, and 0 for a position beyond it along an open axis of `cell`.
+@inline function window_bin(x::AbstractMatrix{Float64}, p::Int, window::Box, cell::Box, nbins::Int)
+    for d in 1:cell.dim
+        isfinite(cell.length[d]) || abs(x[d, p]) <= window.length[d] / 2 || return 0
+    end
+    return box_bin(x, p, window, nbins)
 end
 
 """Centres of the `nbins` bins of a box coordinate, from -L/2 to L/2."""
@@ -1374,7 +1452,8 @@ end
 """
     Cells(nbins)
 
-The regular grid of `nbins` cells per axis over the box, `nbins^dim` cells in all: the
+The regular grid of `nbins` cells per axis over the box, `nbins^dim` cells in all, which along an
+[`Open`](@ref) axis covers the `window` of the observable that takes it: the
 regions of a [`RegionDensityMatrix`](@ref) that resolve the one-body density matrix ρ(x, x′)
 in position, and the grid of the local profile of a [`WindingSuperfluidFraction`](@ref). Cell
 k is bin k of a [`Density`](@ref) with the same `nbins`, in column-major order. Throws an
@@ -1455,11 +1534,12 @@ function covariance end
 Bin centres along the first coordinate (`axis`), per-axis bin centres (`axes`, one range per
 dimension), and the number density on the `nbins^dim` grid as a vector in column-major order,
 with its error, so that `reshape(mean, ntuple(_ -> length(axis), dim))` is `n[i₁, …, i_dim]`.
-It is normalised so that its integral over the box is the particle number.
+It is normalised so that its integral over the grid is the particle number, less the part
+[`outside_fraction`](@ref) gives.
 """
 function distribution(h::Density)
     (; mean, error, slow_excess, chains, plateau) = estimate(h.acc)
-    axes = [box_bin_centres(h.cell.length[d], h.nbins) for d in 1:h.cell.dim]
+    axes = [box_bin_centres(h.window.length[d], h.nbins) for d in 1:h.window.dim]
     return (; axis = axes[1], mean, error, slow_excess, chains, plateau, axes)
 end
 
@@ -2128,10 +2208,11 @@ the periodic images of the links. With `axis = 0` (the default), `estimate(f)` r
 average over all `d` periodic axes, `(1/d) Σ_a L_a² ⟨W_a²⟩ / (2 λ β N)`. With `axis ∈ 1:dim`,
 it returns the single-axis component `ρ_{s,axis}/ρ`. It is the response to a slow motion of the
 box walls, the fraction of the mass that does not follow them, and applies to systems that are
-uniform or periodic in the box: free or interacting bosons, and bosons in an
-[`OpticalLattice`](@ref). A confined system takes [`RotationalSuperfluidFraction`](@ref); here an
-`ArgumentError` is thrown for a confining potential ([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)),
-whose paths never wind.
+uniform or periodic along the periodic axes: free or interacting bosons, bosons in an
+[`OpticalLattice`](@ref), and a slab or a tube confined along its [`Open`](@ref) axes. A cloud confined
+along every axis takes [`RotationalSuperfluidFraction`](@ref); here an `ArgumentError` is thrown when
+the potential confines along a periodic axis that is read
+([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)) or no axis is periodic, since the paths never wind.
 
 In an optical lattice the walls carry the lattice with them, so the estimator measures the
 superfluid stiffness of the bosons in the lattice in units of the free mass, ρ_s/ρ = m/m*
@@ -2149,7 +2230,9 @@ of ensemble averages over ⟨N⟩, the superfluid density over the mean density.
 has no method for it (a `MethodError`). `WindingSuperfluidFraction(s, Cells(nbins); axis = 0)`
 also accumulates the local superfluid fraction ρ_s(r)/ρ(r) on the regular grid of
 [`Cells`](@ref), `nbins` per coordinate over the box, the grid of `Density(s; nbins)`, which
-`distribution(f)` returns. Its error analysis
+`distribution(f)` returns. Along an [`Open`](@ref) axis the grid covers the `window` of
+[`Density`](@ref), a keyword here as there, and a link outside it counts in the global fraction alone
+([`outside_fraction`](@ref)). Its error analysis
 keeps 64 block histograms of the local weight and 64 of the density, 1024 bytes per point of
 the `nbins^dim` grid: `nbins = 21` in three dimensions takes 9.5 MB, `nbins = 100` 1 GB, and a
 grid of more than 10⁶ points throws an `ArgumentError`. The local
@@ -2189,33 +2272,34 @@ histograms of the local superfluid weight and of the bead density on the grid of
 and the moments and bins of every link of the current sample, so that the image sums of a
 link are evaluated once for the global and the local estimate.
 """
-struct LocalWinding{H <: HistogramAccumulator, F1 <: AbstractArray{Float64}, F2 <: AbstractArray{Float64}, Z <: AbstractArray{Int}}
+struct LocalWinding{H <: HistogramAccumulator, A <: RatioAccumulator, F1 <: AbstractArray{Float64}, F2 <: AbstractArray{Float64}, Z <: AbstractArray{Int}}
     nbins::Int
-    cell::Box
+    window::Box
     profile::H # nbins^dim points: local superfluid weight over beads per slice, per bin
+    outside::A # the beads outside the window over all beads
     mean::F1         # dim: E[W | X] of the current sample
     first::F2        # dim × capacity M: ⟨X_l⟩ of each link of the current sample
     spread::F1       # capacity M: Σ_a Var(X_la) of each link of the current sample
-    bin::Z              # capacity M: the bin of the first bead of each link
+    bin::Z              # capacity M: the bin of the first bead of each link, 0 outside the window
 end
 derived_fields(::Type{<:LocalWinding}) = (:mean, :first, :spread, :bin)
 
-@noinline function LocalWinding(f::SystemFacts, cells::Cells)
-    refuse_open_axes("WindingSuperfluidFraction with Cells", f)
+@noinline function LocalWinding(f::SystemFacts, cells::Cells, window)
     bins, links = grid_points(cells.nbins, f.dim), f.capacity * f.M
     return LocalWinding(
-        cells.nbins, f.cell, HistogramAccumulator(grid_shape(cells.nbins, f.dim); denominators = bins), zeros(f.dim), zeros(f.dim, links), zeros(links), zeros(Int, links),
+        cells.nbins, observation_window(f, window), HistogramAccumulator(grid_shape(cells.nbins, f.dim); denominators = bins), RatioAccumulator(),
+        zeros(f.dim), zeros(f.dim, links), zeros(links), zeros(Int, links),
     )
 end
 
 WindingSuperfluidFraction(s::System; axis::Integer = 0) =
     WindingSuperfluidFraction(SystemFacts(s), per_particle_accumulator(s.ensemble); axis)
-WindingSuperfluidFraction(s::System, cells::Cells; axis::Integer = 0) =
-    WindingSuperfluidFraction(SystemFacts(s), cells, per_particle_accumulator(s.ensemble); axis)
+WindingSuperfluidFraction(s::System, cells::Cells; axis::Integer = 0, window = ()) =
+    WindingSuperfluidFraction(SystemFacts(s), cells, per_particle_accumulator(s.ensemble); axis, window)
 WindingSuperfluidFraction(f::SystemFacts, acc; axis::Integer = 0) =
     winding_superfluid_fraction(f, GlobalWinding(), acc, Int(axis))
-WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc; axis::Integer = 0) =
-    winding_superfluid_fraction(f, LocalWinding(f, cells), acc, Int(axis))
+WindingSuperfluidFraction(f::SystemFacts, cells::Cells, acc; axis::Integer = 0, window = ()) =
+    winding_superfluid_fraction(f, LocalWinding(f, cells, window), acc, Int(axis))
 
 @noinline function winding_superfluid_fraction(facts::SystemFacts, profile, acc, axis::Int = 0)
     f = WindingSuperfluidFraction(axis, zeros(facts.dim), profile, acc)
@@ -2225,7 +2309,6 @@ end
 
 function check_observable(f::WindingSuperfluidFraction, facts::SystemFacts)
     refuse_open_time_observable("WindingSuperfluidFraction", facts)
-    facts.confining && throw(ArgumentError("the winding estimator needs paths free to go round the box (confining is true)"))
     check_winding_axis(facts, f.axis)
     for d in winding_axes(f.axis, facts.cell)
         facts.confining_axes[d] && throw(ArgumentError("the winding estimator needs paths free along periodic axis $d (is_confining is true on axis $d)"))
@@ -2236,7 +2319,7 @@ function check_observable(f::WindingSuperfluidFraction, facts::SystemFacts)
 end
 fits(::GlobalWinding, ::SystemFacts) = true
 fits(h::LocalWinding, f::SystemFacts) =
-    h.cell == f.cell && npoints(h.profile) == h.nbins^f.dim && size(h.first) == (f.dim, f.capacity * f.M)
+    fits_window(h.window, f) && npoints(h.profile) == h.nbins^f.dim && size(h.first) == (f.dim, f.capacity * f.M)
 
 observe!(f::WindingSuperfluidFraction{GlobalWinding}, s::System) = record_winding!(f, s, winding_sum!(f.total, s))
 
@@ -2290,12 +2373,14 @@ function observe!(f::WindingSuperfluidFraction{<:LocalWinding}, s::System)
     # beyond N M are stale. The histogram stays bounds-checked: it is only sized for the
     # system by the keyword constructor. bounds: l ∈ 1:N M and d ∈ 1:dim, checked above
     for l in 1:links
+        bin = @inbounds h.bin[l]
+        bin > 0 || continue
         weight = @inbounds h.spread[l]
         for d in ds
             md = @inbounds h.mean[d]
             md == 0.0 || (weight += cell.length[d] * (md * (@inbounds h.first[d, l])))
         end
-        add_numerator!(h.profile, (@inbounds h.bin[l]), weight * scale)
+        add_numerator!(h.profile, bin, weight * scale)
     end
     end_sample!(h.profile)
     return nothing
@@ -2313,26 +2398,31 @@ function record_link!(h::LocalWinding, d::Int, l::Int, first::Float64, variance:
 end
 
 """
-Write the bin of the first bead of every link and add each bead to the density histogram.
+Write the bin of the first bead of every link, 0 outside the window, and add each bead to the density histogram.
 Under the [`TakahashiImada`](@ref) action the beads are binned where [`Density`](@ref) reads
 them.
 """
 function bin_links!(h::LocalWinding, s::System)
     N = nparticles(s)
     checkbounds(h.bin, 1:(N * s.M))
+    outside = 0.0
     for j in 1:s.M
         x = observed_slice(s, j)
         weight = slice_position_weight(s, j) / s.M
         for p in 1:N
-            i = box_bin(x, p, h.cell, h.nbins)
+            i = window_bin(x, p, h.window, s.cell, h.nbins)
             @inbounds h.bin[link_index(s, p, j)] = i   # bounds: p ∈ 1:N, j ∈ 1:M, checked above
-            add_denominator!(h.profile, i, weight)     # bounds-checked: sized by the constructor
+            i > 0 ? add_denominator!(h.profile, i, weight) : (outside += weight) # bounds-checked: sized by the constructor
         end
     end
+    push!(h.outside, outside, Float64(N))
     return nothing
 end
 
 estimate(f::WindingSuperfluidFraction) = estimate(f.acc)
+outside_fraction(f::WindingSuperfluidFraction{<:LocalWinding}) = estimate(f.profile.outside)
+Base.show(io::IO, f::WindingSuperfluidFraction{<:LocalWinding}) =
+    show_grid(io, "WindingSuperfluidFraction", f.profile.nbins, f.profile.window, f.profile.outside)
 
 """
     distribution(f::WindingSuperfluidFraction) -> (; axis, mean, error, slow_excess, chains, plateau, axes)
@@ -2349,7 +2439,7 @@ for it.
 function distribution(f::WindingSuperfluidFraction{<:LocalWinding})
     h = f.profile
     (; mean, error, slow_excess, chains, plateau) = estimate(h.profile)
-    axes = [box_bin_centres(h.cell.length[d], h.nbins) for d in 1:h.cell.dim]
+    axes = [box_bin_centres(h.window.length[d], h.nbins) for d in 1:h.window.dim]
     return (; axis = axes[1], mean, error, slow_excess, chains, plateau, axes)
 end
 
@@ -2777,8 +2867,9 @@ Isothermal compressibility from the fluctuations of the particle number in the
 
     κ_T = β V ⟨δN²⟩ / ⟨N⟩²,    ⟨δN²⟩ = ⟨N²⟩ - ⟨N⟩²,
 
-with V = L^d the volume of the box; it is (V/⟨N⟩²) ∂⟨N⟩/∂μ at fixed β and V. For a uniform
-system in the periodic box it is the compressibility of the fluid. A trapped system has no
+with V the product of the periodic sides of the box; it is (V/⟨N⟩²) ∂⟨N⟩/∂μ at fixed β and V. For a
+uniform system in the periodic box it is the compressibility of the fluid, in a slab that per area of the
+slab and in a tube that per length, and in a cell without a periodic side V = 1. A trapped system has no
 volume of its own, so there κ_T⟨N⟩²/V = β⟨δN²⟩ = ∂⟨N⟩/∂μ is the quantity to read. Throws an
 `ArgumentError` in the [`Canonical`](@ref) ensemble, where N does not fluctuate.
 
@@ -2795,13 +2886,13 @@ that is too small together with an error that is too small; ideal bosons in a 2D
 replicas show it: compare their spread with the blocked error.
 """
 struct Compressibility{A <: RatioAccumulator}
-    βV::Float64               # β L^d, the factor of the variance in κ_T
+    βV::Float64               # β times the product of the periodic sides, the factor of the variance in κ_T
     moments::A # the joint series N² and N
 end
 
 Compressibility(s::System) = Compressibility(SystemFacts(s))
 @noinline function Compressibility(f::SystemFacts)
-    k = Compressibility(f.β * volume(f.cell), RatioAccumulator())
+    k = Compressibility(f.β * periodic_volume(f.cell), RatioAccumulator())
     check_observable(k, f)
     return k
 end
@@ -2809,8 +2900,7 @@ end
 function check_observable(k::Compressibility, f::SystemFacts)
     refuse_open_time_observable("Compressibility", f)
     f.canonical && throw(ArgumentError("the compressibility needs the grand-canonical ensemble, where N fluctuates"))
-    refuse_open_axes("Compressibility", f)
-    k.βV == f.β * volume(f.cell) || throw(ArgumentError("Compressibility was built for a different box or temperature"))
+    k.βV == f.β * periodic_volume(f.cell) || throw(ArgumentError("Compressibility was built for a different box or temperature"))
     return nothing
 end
 
@@ -4215,6 +4305,7 @@ Base.hash(a::Shell, h::UInt) = hash(a.rmax, hash(a.rmin, hash(a.centre, hash(She
 """
     RegionDensityMatrix(s, moves; regrowths = 4)
     RegionDensityMatrix(s, moves, regions; regrowths = 4)
+    RegionDensityMatrix(s, moves, cells::Cells; regrowths = 4, window)
 
 One-body density matrix per particle at equal time in an orthonormal indicator basis or a
 finite-box harmonic-oscillator basis:
@@ -4227,7 +4318,9 @@ and [`TakahashiImada`](@ref), and the fourth-order odd-slice operator G_Chin^(M/
 [`Chin`](@ref), docs/derivations.md §52). `regions` is either a grid of [`Cells`](@ref)
 over the box, which resolves ρ(x, x′) in position (its average over a pair of cells is
 ρ_kl/√(|A_k| |A_l|)), or a vector of disjoint [`Shell`](@ref)s, such as the sites and the
-rings of a lattice. An [`OscillatorBasis`](@ref) instead projects onto the Cartesian product
+rings of a lattice. Along an [`Open`](@ref) axis the cells cover the `window` of [`Density`](@ref), a
+keyword here as there; an end outside it is in no cell, so the trace lacks the
+[`outside_fraction`](@ref) of the beads. An [`OscillatorBasis`](@ref) instead projects onto the Cartesian product
 of oscillator states in three dimensions; its finite-box overlap matrix enters the
 generalized eigenproblem. The element of two regions measures their phase coherence:
 ρ_kl/√(ρ_kk ρ_ll) lies in [-1, 1] and vanishes for regions without a common phase. The
@@ -4260,13 +4353,14 @@ dimension of `s`, has rmax ≤ L/2, so that it does not overlap its own image, a
 from the others. `regrowths` must be non-negative. `moves` must be the tuple the estimator is
 measured with. `distribution(ρ)` returns the matrix with its errors.
 """
-struct RegionDensityMatrix{R, W <: OpenClose, FS <: AbstractArray{Float64}, E <: EndCandidates, H <: HistogramAccumulator} <: GSectorEstimator
+struct RegionDensityMatrix{R, W <: OpenClose, FS <: AbstractArray{Float64}, E <: EndCandidates, H <: HistogramAccumulator, A <: RatioAccumulator} <: GSectorEstimator
     worm::W
-    cell::Box
+    window::Box
     regions::R                     # Cells, Vector{Shell}, or PreparedOscillator
     scale::FS                      # K: 1/√|A_k|, the normalisation of the indicator functions
     ends::E                        # candidates of the head and tail for end regrowth
     matrix::H                      # K(K + 1)/2 points, the packed upper triangle, over N of the Z samples
+    outside::A                     # Cells: the beads outside the window over all beads, of the Z samples
 end
 derived_fields(::Type{<:RegionDensityMatrix}) = (:worm, :scale, :ends)
 
@@ -4279,26 +4373,31 @@ function default_cell_count(dim::Int)
     return nbins
 end
 
-RegionDensityMatrix(s::System, moves::Tuple; regrowths::Integer = 4) =
-    RegionDensityMatrix(s, moves, Cells(default_cell_count(s.dim)); regrowths)
-RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4) = RegionDensityMatrix(SystemFacts(s), moves, regions; regrowths)
+RegionDensityMatrix(s::System, moves::Tuple; regrowths::Integer = 4, window = ()) =
+    RegionDensityMatrix(s, moves, Cells(default_cell_count(s.dim)); regrowths, window)
+RegionDensityMatrix(s::System, moves::Tuple, regions::Cells; regrowths::Integer = 4, window = ()) =
+    RegionDensityMatrix(SystemFacts(s), moves, regions; regrowths, window)
 RegionDensityMatrix(s::System, moves::Tuple, regions::AbstractVector{<:Shell}; regrowths::Integer = 4) =
     RegionDensityMatrix(SystemFacts(s), moves, regions; regrowths)
 RegionDensityMatrix(s::System, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4) = RegionDensityMatrix(SystemFacts(s), moves, basis; regrowths)
-RegionDensityMatrix(f::SystemFacts, moves::Tuple, regions::Cells; regrowths::Integer = 4) = region_density_matrix(f, moves, regions, regrowths)
+RegionDensityMatrix(f::SystemFacts, moves::Tuple, regions::Cells; regrowths::Integer = 4, window = ()) =
+    region_density_matrix(f, moves, regions, regrowths, window)
 RegionDensityMatrix(f::SystemFacts, moves::Tuple, regions::AbstractVector{<:Shell}; regrowths::Integer = 4) =
-    region_density_matrix(f, moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths)
+    region_density_matrix(f, moves, Shell{Vector{Float64}}[Shell(a.centre; a.rmin, a.rmax) for a in regions], regrowths, ())
 RegionDensityMatrix(f::SystemFacts, moves::Tuple, basis::OscillatorBasis; regrowths::Integer = 4) =
-    region_density_matrix(f, moves, PreparedOscillator(basis, f), regrowths)
+    region_density_matrix(f, moves, PreparedOscillator(basis, f), regrowths, ())
 
-@noinline function region_density_matrix(f::SystemFacts, moves::Tuple, regions, regrowths::Integer)
+@noinline function region_density_matrix(f::SystemFacts, moves::Tuple, regions, regrowths::Integer, window)
     regrowths >= 0 || throw(ArgumentError("regrowths must be non-negative, got $regrowths"))
     check_regions(regions, f)
     K = region_count(regions, f.dim)
     K * (K + 1) ÷ 2 <= MAX_POINTS ||
         throw(ArgumentError("$K regions make a matrix of $(K * (K + 1) ÷ 2) points, beyond the $MAX_POINTS a histogram holds"))
-    scale = region_scale(regions, K, f)
-    o = RegionDensityMatrix(worm_move(moves), f.cell, regions, scale, EndCandidates(f.dim, Int(regrowths)), HistogramAccumulator(K * (K + 1) ÷ 2))
+    box = observation_window(f, window)
+    o = RegionDensityMatrix(
+        worm_move(moves), box, regions, region_scale(regions, K, box), EndCandidates(f.dim, Int(regrowths)),
+        HistogramAccumulator(K * (K + 1) ÷ 2), RatioAccumulator(),
+    )
     check_observable(o, f)
     return o
 end
@@ -4362,18 +4461,18 @@ function oscillator_values!(p::PreparedOscillator, x::AbstractVector{Float64})
     return p.values
 end
 
-region_scale(regions, K::Int, f::SystemFacts) = [1 / sqrt(region_volume(regions, k, f.dim, f.cell)) for k in 1:K]
-region_scale(::PreparedOscillator, K::Int, ::SystemFacts) = ones(K)
+region_scale(regions, K::Int, window::Box) = [1 / sqrt(region_volume(regions, k, window)) for k in 1:K]
+region_scale(::PreparedOscillator, K::Int, ::Box) = ones(K)
 
 region_count(c::Cells, dim::Int) = grid_points(c.nbins, dim)
 region_count(shells::AbstractVector{<:Shell}, ::Int) = length(shells)
 region_count(p::PreparedOscillator, ::Int) = length(p.basis.quantum_numbers)
 
-region_volume(c::Cells, ::Int, ::Int, cell::Box) = bin_volume(cell, c.nbins)
-region_volume(shells::AbstractVector{<:Shell}, k::Int, dim::Int, ::Box) = unit_ball_volume(dim) * (shells[k].rmax^dim - shells[k].rmin^dim)
+region_volume(c::Cells, ::Int, window::Box) = bin_volume(window, c.nbins)
+region_volume(shells::AbstractVector{<:Shell}, k::Int, window::Box) =
+    unit_ball_volume(window.dim) * (shells[k].rmax^window.dim - shells[k].rmin^window.dim)
 
-check_regions(::Cells, f::SystemFacts) =
-    refuse_open_axes("RegionDensityMatrix with Cells", f)
+check_regions(::Cells, ::SystemFacts) = nothing
 check_regions(::PreparedOscillator, ::SystemFacts) = nothing
 
 """
@@ -4399,11 +4498,11 @@ function check_regions(shells::AbstractVector{<:Shell}, f::SystemFacts)
 end
 
 """
-Region of the bead in column `p` of the positions `x` of one slice: its cell, or the shell
-that holds it, and 0 when no shell does.
+Region of the bead in column `p` of the positions `x` of one slice of a system in `cell`: its cell of the
+grid over `window`, or the shell that holds it, and 0 when none does.
 """
-region_of(c::Cells, x::AbstractMatrix{Float64}, p::Int, cell::Box) = box_bin(x, p, cell, c.nbins)
-function region_of(shells::AbstractVector{<:Shell}, x::AbstractMatrix{Float64}, p::Int, cell::Box)
+region_of(c::Cells, x::AbstractMatrix{Float64}, p::Int, window::Box, cell::Box) = window_bin(x, p, window, cell, c.nbins)
+function region_of(shells::AbstractVector{<:Shell}, x::AbstractMatrix{Float64}, p::Int, ::Box, cell::Box)
     bead = view(x, :, p)
     for k in eachindex(shells)
         r² = squared_distance(bead, shells[k].centre, cell)
@@ -4414,7 +4513,7 @@ end
 
 function check_observable(o::RegionDensityMatrix, f::SystemFacts)
     refuse_open_time_observable("RegionDensityMatrix", f)
-    o.cell == f.cell || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
+    fits_window(o.window, f) || throw(ArgumentError("RegionDensityMatrix was built for a different box or dimension"))
     return nothing
 end
 
@@ -4428,23 +4527,39 @@ packed_index(k::Int, l::Int) = k + l * (l - 1) ÷ 2
 function observe!(o::RegionDensityMatrix, s::System)
     if !worm_open(s)
         add_denominator!(o.matrix, 1, Float64(nparticles(s)))
+        count_outside!(o, o.regions, s)
     elseif worm_gap(s) == 1
         n = close_equal_time_ends!(o.ends, s)
-        add_ends!(o, o.regions, n, worm_sample_weight(o.worm, s))
+        add_ends!(o, o.regions, n, worm_sample_weight(o.worm, s), s.cell)
     end
     end_sample!(o.matrix)
     return nothing
 end
 
+# The beads that the grid does not hold, at the slices where the equal-time density matrix is exact: all of them, and
+# the odd ones under `Chin`.
+count_outside!(::RegionDensityMatrix, ::Any, ::System) = nothing
+function count_outside!(o::RegionDensityMatrix, c::Cells, s::System)
+    N, outside = nparticles(s), 0
+    slices = 1:(s.action isa Chin ? 2 : 1):s.M
+    if !is_all_periodic(s.cell)
+        for j in slices, p in 1:N
+            outside += region_of(c, view(s.r, :, j, :), p, o.window, s.cell) == 0
+        end
+    end
+    push!(o.outside, outside / length(slices), Float64(N))
+    return nothing
+end
+
 # The n candidate pairs of the ends, each with its weights aᵢbⱼ, added to the elements of the
 # regions that hold them.
-function add_ends!(o::RegionDensityMatrix, regions, n::Int, weight::Float64)
+function add_ends!(o::RegionDensityMatrix, regions, n::Int, weight::Float64, cell::Box)
     c = o.ends
     for i in 1:n
-        k = region_of(regions, c.heads, i, o.cell)
+        k = region_of(regions, c.heads, i, o.window, cell)
         k > 0 || continue
         for j in 1:n
-            l = region_of(regions, c.tails, j, o.cell)
+            l = region_of(regions, c.tails, j, o.window, cell)
             l > 0 || continue
             pair_weight = weight * c.a[i] * c.b[j] * o.scale[k] * o.scale[l]
             add_numerator!(o.matrix, packed_index(min(k, l), max(k, l)), k == l ? pair_weight : pair_weight / 2)
@@ -4455,7 +4570,7 @@ end
 
 # A smooth basis adds to every element: the sum over the candidate pairs factorises into
 # H_k = Σᵢ aᵢ φ_k(headᵢ) and T_l = Σⱼ bⱼ φ_l(tailⱼ), symmetrised.
-function add_ends!(o::RegionDensityMatrix, p::PreparedOscillator, n::Int, weight::Float64)
+function add_ends!(o::RegionDensityMatrix, p::PreparedOscillator, n::Int, weight::Float64, ::Box)
     c = o.ends
     fill!(p.head, 0.0)
     fill!(p.tail, 0.0)
@@ -4484,11 +4599,11 @@ function unpacked(v::AbstractVector{Float64}, K::Int)
     return A
 end
 
-region_axis(c::Cells, cell::Box) = box_bin_centres(cell.length[1], c.nbins)
+region_axis(c::Cells, window::Box) = box_bin_centres(window.length[1], c.nbins)
 region_axis(shells::AbstractVector{<:Shell}, ::Box) = [Shell(a.centre; a.rmin, a.rmax) for a in shells]
 region_axis(p::PreparedOscillator, ::Box) = copy(p.basis.quantum_numbers)
-region_axes(c::Cells, cell::Box) = [box_bin_centres(cell.length[d], c.nbins) for d in 1:cell.dim]
-region_axes(regions, cell::Box) = [region_axis(regions, cell)]
+region_axes(c::Cells, window::Box) = [box_bin_centres(window.length[d], c.nbins) for d in 1:window.dim]
+region_axes(regions, window::Box) = [region_axis(regions, window)]
 
 """
     distribution(ρ::RegionDensityMatrix) -> (; axis, mean, error, slow_excess, chains, plateau, overlap, axes)
@@ -4503,8 +4618,11 @@ coordinate, or `axis` alone for the other bases; `overlap` is the Gram matrix of
 function distribution(o::RegionDensityMatrix)
     (; mean, error, slow_excess, chains, plateau) = estimate(o.matrix)
     K = length(o.scale)
-    return (; axis = region_axis(o.regions, o.cell), mean = unpacked(mean, K), error = unpacked(error, K), slow_excess, chains, plateau, overlap = basis_overlap(o.regions, K), axes = region_axes(o.regions, o.cell))
+    return (; axis = region_axis(o.regions, o.window), mean = unpacked(mean, K), error = unpacked(error, K), slow_excess, chains, plateau, overlap = basis_overlap(o.regions, K), axes = region_axes(o.regions, o.window))
 end
+
+outside_fraction(o::RegionDensityMatrix{<:Cells}) = estimate(o.outside)
+Base.show(io::IO, o::RegionDensityMatrix{<:Cells}) = show_grid(io, "RegionDensityMatrix", o.regions.nbins, o.window, o.outside)
 
 # Indicator functions are orthonormal; the oscillator functions restricted to the box have the
 # Gram matrix S, and their occupations solve A v = λ S v.
@@ -4601,8 +4719,8 @@ each gap-1 sample closes the missing link onto an equal-time split slice (always
 under [`Chin`](@ref)) with `regrowths` extra end candidates, matching row 1 column 1 of
 [`GreensFunction`](@ref) divided by ⟨N⟩.
 
-A confined system has no zero-momentum mode, and the constructor throws an `ArgumentError`
-for a confining potential ([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)); its condensate fraction
+A confined system has no zero-momentum mode to condense into, and the constructor throws an `ArgumentError`
+for a potential that confines along any axis ([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)); its condensate fraction
 is the Penrose-Onsager fraction of [`natural_orbital`](@ref) of a
 [`RegionDensityMatrix`](@ref). `regrowths` must be non-negative. `moves` must be the tuple
 the estimator is measured with. `estimate(f)` returns the fraction, a ratio of two averages
@@ -4625,8 +4743,7 @@ end
 
 function check_observable(o::CondensateFraction, f::SystemFacts)
     refuse_open_time_observable("CondensateFraction", f)
-    any(f.confining_axes) && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a box periodic and free along every axis (confining is true)"))
-    refuse_open_axes("CondensateFraction", f)
+    any(f.confining_axes) && throw(ArgumentError("a confined system has no zero-momentum mode to condense into; its condensate fraction is the Penrose-Onsager fraction, natural_orbital of a RegionDensityMatrix"))
     size(o.ends.heads, 1) == f.dim || throw(ArgumentError("CondensateFraction was built for a different dimension"))
     return nothing
 end
@@ -5401,20 +5518,6 @@ end
 # Local spatial energy and pressure profiles through `Cells` (docs/derivations.md §51).
 # ---------------------------------------------------------------------------------------
 
-# Range per axis of the grid of a local profile: the cell on a periodic axis, twice
-# `OPEN_GRID_SIGMAS` cloud sizes on an open one, and 1 beyond `dim`, so that `prod` is its volume.
-function profile_span(f::SystemFacts)
-    span = (profile_length(f, 1), profile_length(f, 2), profile_length(f, 3))
-    0.0 < min(span...) <= max(span...) < Inf ||
-        throw(ArgumentError("a local profile on an open axis requires a finite positive cloud_size, got $(f.cloud_size)"))
-    return span
-end
-
-@inline function profile_length(f::SystemFacts, d::Int)
-    d > f.dim && return 1.0
-    return is_periodic(f.cell, d) ? f.cell.length[d] : 2 * OPEN_GRID_SIGMAS * f.cloud_size
-end
-
 # Add `w` in equal shares to the cells `bins`.
 @inline function deposit!(h::HistogramAccumulator, bins::NTuple{K, Int}, w::Float64) where {K}
     w == 0.0 && return nothing
@@ -5425,7 +5528,7 @@ end
 end
 
 """
-    LocalEnergyProfile(s, cells::Cells)
+    LocalEnergyProfile(s, cells::Cells; window)
 
 Local energy density profile `e(r)` on a regular [`Cells`](@ref) grid of `nbins` cells per
 axis (`nbins^dim` cells in column-major order), decomposing [`ThermodynamicEnergy`](@ref)
@@ -5442,8 +5545,8 @@ spatially across beads and links (docs/derivations.md §51):
   particle, spread evenly over its beads.
 
 Beads are binned at their observed slice positions (`observed_slice`, matching [`Density`](@ref)),
-using the box span `[-L_d/2, L_d/2)` on [`Periodic`](@ref) axes and the clamped cloud span
-`±6 cloud_size` on [`Open`](@ref) axes. On every single configuration, the volume-weighted sum
+over the box `[-L_d/2, L_d/2)` on [`Periodic`](@ref) axes and over the `window` of [`Density`](@ref) on
+[`Open`](@ref) axes, where a bead outside it counts in the edge cell. On every single configuration, the volume-weighted sum
 over all cells equals `ThermodynamicEnergy` identically to machine precision:
 
     Σ_k e_k ΔV = E_th,
@@ -5458,23 +5561,18 @@ the batch-means covariance between selected cells.
 """
 struct LocalEnergyProfile{H <: HistogramAccumulator, A <: BinningAccumulator, Z <: AbstractArray{Int}}
     nbins::Int
-    dim::Int
-    cell::Box
+    window::Box
     M::Int
-    span::NTuple{3, Float64}
-    cell_vol::Float64
     bin::Z      # M × capacity: cell index of bead (j, p) for the current sample
     profile::H  # nbins^dim points, 1 shared denominator (samples): local energy density e(r)
     acc::A      # global total energy E = Σ_k e_k ΔV
 end
-derived_fields(::Type{<:LocalEnergyProfile}) = (:cell_vol, :bin)
+derived_fields(::Type{<:LocalEnergyProfile}) = (:bin,)
 
-LocalEnergyProfile(s::System, cells::Cells) = LocalEnergyProfile(SystemFacts(s), cells)
-@noinline function LocalEnergyProfile(f::SystemFacts, cells::Cells)
-    span = profile_span(f)
-    cell_vol = prod(span) / pow_dim(cells.nbins, f.dim)
+LocalEnergyProfile(s::System, cells::Cells; window = ()) = LocalEnergyProfile(SystemFacts(s), cells; window)
+@noinline function LocalEnergyProfile(f::SystemFacts, cells::Cells; window = ())
     e = LocalEnergyProfile(
-        cells.nbins, f.dim, f.cell, f.M, span, cell_vol,
+        cells.nbins, observation_window(f, window), f.M,
         zeros(Int, f.M, f.capacity),
         HistogramAccumulator(grid_shape(cells.nbins, f.dim)),
         BinningAccumulator(),
@@ -5485,10 +5583,10 @@ end
 
 function check_observable(e::LocalEnergyProfile, f::SystemFacts)
     refuse_open_time_observable("LocalEnergyProfile", f)
-    e.dim == f.dim && e.M == f.M && e.cell == f.cell && e.span == profile_span(f) &&
+    e.M == f.M && fits_window(e.window, f) &&
         size(e.bin, 1) == f.M && size(e.bin, 2) >= f.capacity &&
         npoints(e.profile) == pow_dim(e.nbins, f.dim) ||
-        throw(ArgumentError("LocalEnergyProfile was built for a different box, dimension, bead count, capacity or cloud size"))
+        throw(ArgumentError("LocalEnergyProfile was built for a different box, dimension, bead count or capacity"))
     return nothing
 end
 
@@ -5530,7 +5628,7 @@ function observe!(e::LocalEnergyProfile, s::System)
     N = nparticles(s)
     M, dim, cell, τ, λ = s.M, s.dim, s.cell, s.τ, s.λ
     checkbounds(e.bin, 1:M, 1:N)
-    inv_vol = inv(e.cell_vol)
+    inv_vol = inv(volume(e.window) / pow_dim(e.nbins, dim))
     inv_M = inv(Float64(M))
     tail = 0.5 * (N - 1) * interaction_tail_energy(s.interaction) # of one particle, uniform over its beads
     total = 0.0
@@ -5539,7 +5637,7 @@ function observe!(e::LocalEnergyProfile, s::System)
         x = observed_slice(s, j)
         force_coeff = coupled_forces(s) ? (3 * last(action_slice_weights(s.action, j)) * τ^2 * λ * inv_M) : 0.0
         for p in 1:N
-            b = span_bin(x, p, e.span, dim, e.nbins)
+            b = box_bin(x, p, e.window, e.nbins)
             @inbounds e.bin[j, p] = b # bounds: checked above
             ep = ((@inbounds energy_potential(s.action, s, j, p)) + tail) * inv_M # bounds: j ∈ 1:M, p ∈ 1:N under System shape invariant
             if force_coeff != 0.0
@@ -5588,12 +5686,12 @@ with its error. The volume-weighted sum `sum(mean) * prod(step.(axes))` equals `
 """
 function distribution(e::LocalEnergyProfile)
     (; mean, error, slow_excess, chains, plateau) = estimate(e.profile)
-    axes = [box_bin_centres(e.span[d], e.nbins) for d in 1:e.dim]
+    axes = [box_bin_centres(e.window.length[d], e.nbins) for d in 1:e.window.dim]
     return (; axes, mean, error, slow_excess, chains, plateau)
 end
 
 """
-    LocalPressureProfile(s, cells::Cells)
+    LocalPressureProfile(s, cells::Cells; window)
 
 Local internal pressure profile `P(r)` on a regular [`Cells`](@ref) grid of `nbins` cells per
 axis (`nbins^dim` cells in column-major order), decomposing the finite-M virial pressure
@@ -5610,8 +5708,8 @@ estimator spatially across beads and links (docs/derivations.md §51):
   [`TakahashiImada`](@ref) and [`Chin`](@ref), split equally between the interacting pair `(p, q)`.
 
 Beads are binned at their observed slice positions (`observed_slice`, matching [`Density`](@ref)),
-using `[-L_d/2, L_d/2)` on [`Periodic`](@ref) axes and the clamped cloud span `±6 cloud_size`
-on [`Open`](@ref) axes. On every single configuration:
+over the box `[-L_d/2, L_d/2)` on [`Periodic`](@ref) axes and over the `window` of [`Density`](@ref) on
+[`Open`](@ref) axes, where a bead outside it counts in the edge cell. On every single configuration:
 
 - on any all-periodic cell with [`NoPotential`](@ref), the volume-weighted average
   `sum(mean) * ΔV / volume(cell)` equals global [`Pressure`](@ref) identically to machine
@@ -5635,25 +5733,18 @@ between selected cells.
 """
 struct LocalPressureProfile{H <: HistogramAccumulator, A <: BinningAccumulator, Z <: AbstractArray{Int}}
     nbins::Int
-    dim::Int
-    cell::Box
+    window::Box
     M::Int
-    span::NTuple{3, Float64}
-    cell_vol::Float64
-    grid_vol::Float64
     bin::Z      # M × capacity: cell index of bead (j, p) for the current sample
     profile::H  # nbins^dim points, 1 shared denominator (samples): local pressure P(r)
-    acc::A      # grid-averaged pressure P = (1/grid_vol) Σ_k P_k ΔV
+    acc::A      # grid-averaged pressure P = (1/V) Σ_k P_k ΔV over the volume V of the window
 end
-derived_fields(::Type{<:LocalPressureProfile}) = (:cell_vol, :grid_vol, :bin)
+derived_fields(::Type{<:LocalPressureProfile}) = (:bin,)
 
-LocalPressureProfile(s::System, cells::Cells) = LocalPressureProfile(SystemFacts(s), cells)
-@noinline function LocalPressureProfile(f::SystemFacts, cells::Cells)
-    span = profile_span(f)
-    cell_vol = prod(span) / pow_dim(cells.nbins, f.dim)
-    grid_vol = prod(span)
+LocalPressureProfile(s::System, cells::Cells; window = ()) = LocalPressureProfile(SystemFacts(s), cells; window)
+@noinline function LocalPressureProfile(f::SystemFacts, cells::Cells; window = ())
     p = LocalPressureProfile(
-        cells.nbins, f.dim, f.cell, f.M, span, cell_vol, grid_vol,
+        cells.nbins, observation_window(f, window), f.M,
         zeros(Int, f.M, f.capacity),
         HistogramAccumulator(grid_shape(cells.nbins, f.dim)),
         BinningAccumulator(),
@@ -5664,10 +5755,10 @@ end
 
 function check_observable(p::LocalPressureProfile, f::SystemFacts)
     refuse_open_time_observable("LocalPressureProfile", f)
-    p.dim == f.dim && p.M == f.M && p.cell == f.cell && p.span == profile_span(f) &&
+    p.M == f.M && fits_window(p.window, f) &&
         size(p.bin, 1) == f.M && size(p.bin, 2) >= f.capacity &&
         npoints(p.profile) == pow_dim(p.nbins, f.dim) ||
-        throw(ArgumentError("LocalPressureProfile was built for a different box, dimension, bead count, capacity or cloud size"))
+        throw(ArgumentError("LocalPressureProfile was built for a different box, dimension, bead count or capacity"))
     f.interacting && check_pressure_interaction("the local pressure estimator", f)
     return nothing
 end
@@ -5726,7 +5817,7 @@ function observe!(pr::LocalPressureProfile, s::System)
     M, dim, cell, τ, λ, β = s.M, s.dim, s.cell, s.τ, s.λ, s.β
     checkbounds(pr.bin, 1:M, 1:N)
     inv_dβ = inv(dim * β)
-    inv_vol = inv(pr.cell_vol)
+    inv_vol = inv(volume(pr.window) / pow_dim(pr.nbins, dim))
     inv_dM = inv(Float64(dim * M))
     self_per_bead = -sum_terms(self_energy_scaling, s.interaction) * inv_dM
     tail_per_bead = -0.5 * (N - 1) * interaction_tail_virial(s.interaction) * inv_dM
@@ -5736,7 +5827,7 @@ function observe!(pr::LocalPressureProfile, s::System)
         x = observed_slice(s, j)
         per_bead = slice_position_weight(s, j) * self_per_bead + tail_per_bead
         for p in 1:N
-            b = span_bin(x, p, pr.span, dim, pr.nbins)
+            b = box_bin(x, p, pr.window, pr.nbins)
             @inbounds pr.bin[j, p] = b # bounds: checked above
             deposit!(pr.profile, (b,), per_bead * inv_vol)
             total_pv += per_bead
@@ -5775,7 +5866,7 @@ function observe!(pr::LocalPressureProfile, s::System)
     end
     add_denominator!(pr.profile, 1, 1.0)
     end_sample!(pr.profile)
-    push!(pr.acc, total_pv / pr.grid_vol)
+    push!(pr.acc, total_pv / volume(pr.window))
     return nothing
 end
 
@@ -5793,7 +5884,7 @@ average `sum(mean) * prod(step.(axes)) / volume(cell(s))` equals `estimate(p).me
 """
 function distribution(p::LocalPressureProfile)
     (; mean, error, slow_excess, chains, plateau) = estimate(p.profile)
-    axes = [box_bin_centres(p.span[d], p.nbins) for d in 1:p.dim]
+    axes = [box_bin_centres(p.window.length[d], p.nbins) for d in 1:p.window.dim]
     return (; axes, mean, error, slow_excess, chains, plateau)
 end
 
