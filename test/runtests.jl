@@ -52,7 +52,8 @@ filter_tests!(testsuite, args)
 include(joinpath(@__DIR__, "helpers", "shard.jl"))
 sharded = Set(name for (i, name) in enumerate(sort!(collect(keys(testsuite)))) if in_shard(i))
 filter!(((name, _),) -> name in sharded, testsuite)
-worker_flags = ["-O1", "--check-bounds=auto"]
+# -O0: Julia only compiles here, the kernels run as PoCL's native code
+worker_flags = ["-O0", "--check-bounds=auto"]
 worker_env = ["PIMC_TEST_PULLS" => pull_records]
 if any(compiles_pocl_kernels, keys(testsuite))
     # one precompilation of the unchecked flavour, before the workers load the packages

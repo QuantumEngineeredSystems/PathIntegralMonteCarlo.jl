@@ -38,10 +38,10 @@ jobs:
       # ParallelTestRunner spawns one worker per core; keep PoCL single-threaded per worker
       # to avoid thread oversubscription on KernelAbstractions.CPU() tests.
       POCL_MAX_PTHREAD_COUNT: 1
-      # PoCL's cache of the kernels it compiled, kept in the depot cache: a kernel whose SPIR-V is
+      # PoCL's cache of the kernels it compiled, kept in the cache of the shard: a kernel whose SPIR-V is
       # unchanged since the cached run is loaded instead of compiled again
       # (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
-      POCL_CACHE_DIR: /home/runner/.julia/scratchspaces/pocl-kernels
+      POCL_CACHE_DIR: /home/runner/pocl-kernels
       # Portable x86_64 target so pkgimages cached on one ubuntu-latest CPU model (Intel/AMD)
       # are accepted on another without recompiling all dependencies.
       JULIA_CPU_TARGET: generic;haswell,-rdrnd,clone_all
@@ -66,8 +66,7 @@ jobs:
           version: ${{ matrix.version }}
       # The depot without the registry. Pull requests restore the cache of main and save only
       # when nothing was restored; main saves after every run (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md).
-      # One cache per group: each holds the test durations of its own files, by which the runner
-      # orders them.
+      # One cache per group: only `moves` compiles the unchecked flavour.
       - uses: actions/cache/restore@v6
         id: depot
         with:
@@ -80,6 +79,17 @@ jobs:
           restore-keys: |
             depot-CI-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}-
             depot-CI-${{ matrix.group }}-${{ runner.os }}-${{ runner.arch }}-
+      # What a shard leaves for its next run: the durations of its files, by which the runner starts the
+      # longest first, and its PoCL kernels. Each shard has its own, since of the jobs that share a
+      # key only the first to finish saves.
+      - uses: actions/cache/restore@v6
+        id: shard
+        with:
+          path: |
+            ~/.julia/scratchspaces/d3525ed8-44d0-4b2c-a655-542cee43accc/durations
+            ~/pocl-kernels
+          key: shard-CI-${{ matrix.group }}-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: shard-CI-${{ matrix.group }}-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-
       - run: mkdir -p pulls
       - uses: julia-actions/julia-buildpkg@v1
       # No coverage here: instrumentation makes the sampling loops up to five times slower. Bounds
@@ -89,9 +99,16 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         with:
           coverage: false
-      # The kernel cache keeps the kernels of every cached run; above 2 GB it starts again empty.
-      - run: d=~/.julia/scratchspaces/pocl-kernels; [ ! -d "$d" ] || [ "$(du -sm "$d" | cut -f1)" -lt 2000 ] || rm -rf "$d"
+      # The kernels of every cached run stay; above 500 MB the cache starts again empty.
+      - run: d=~/pocl-kernels; [ ! -d "$d" ] || [ "$(du -sm "$d" | cut -f1)" -lt 500 ] || rm -rf "$d"
         if: ${{ !cancelled() }}
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.shard.outputs.cache-matched-key == '') }}
+        with:
+          path: |
+            ~/.julia/scratchspaces/d3525ed8-44d0-4b2c-a655-542cee43accc/durations
+            ~/pocl-kernels
+          key: ${{ steps.shard.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}
         with:
