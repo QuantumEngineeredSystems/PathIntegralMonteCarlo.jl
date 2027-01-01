@@ -59,7 +59,7 @@ Introduce an opt-in, composable two-stage delayed-acceptance move wrapper and a 
 - Integrate `DelayedAcceptance` into the full move protocol (`propose!`, `commit!`,
   `release!`, `log_ratios` with `log_proposal_ratio = log_q_base - Δ_1` so
   `log_ratios.target == Δ ln π`), thermalisation step-size tuning (shared `tune_with_stats!`
-  for `Displace` and `Reshape`), binary `state_io` (`MOVE_DELAYED_ACCEPTANCE`), and batched
+  for `Displace` and `Reshape`), state files, and batched
   `KernelEx` / `Chains` / `TemperingBatch` execution.
 
 ### 2. Concrete screening policies (`public AbstractScreen`)

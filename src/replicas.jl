@@ -77,10 +77,11 @@ end
 check_pool(dest::NamedTuple, src::NamedTuple) = check_pool(values(dest), values(src))
 function check_pool(dest, src)
     settings_hash(dest) == settings_hash(src) || throw(
-        ArgumentError("cannot pool $(nameof(typeof(dest))) with $(nameof(typeof(src))): another observable, or one of other settings (such as bins, cutoff, order or temperature)"),
+        ArgumentError("cannot pool $(nameof(typeof(dest))) with $(nameof(typeof(src))): another observable, or one of other settings (such as bins, cutoff, order or temperature); a buffer of an observable of your own is named in `derived_fields`"),
     )
     return each_part(check_pool, SampleStore, dest, src)
 end
+check_pool(dest::SampleStore, src::SampleStore) = throw(ArgumentError("cannot pool $(nameof(typeof(dest))) with $(nameof(typeof(src)))"))
 add_pool!(dest, src) = (each_part(add_pool!, SampleStore, dest, src); dest)
 
 # The chains of a measurement, matched by their stream (see `BinningAccumulator`). `measure!` of `Replicas` measures

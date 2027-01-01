@@ -18,7 +18,7 @@ tuned size, so it belongs to one chain; give every system its own moves ([`canon
 [`worm_moves`](@ref)).
 """
 abstract type AbstractMove end
-derived_fields(::Type{<:AbstractMove}) = (:stats,)
+derived_fields(::Type{<:AbstractMove}) = (:weight, :stats)
 
 """
     move_size(m::AbstractMove)
@@ -921,7 +921,7 @@ struct Displace{F, S <: MoveStats} <: AbstractMove
     weight::Float64
     stats::S
 end
-derived_fields(::Type{<:Displace}) = (:step, :stats)
+derived_fields(::Type{<:Displace}) = (:step, :weight, :stats)
 
 function Displace(step::Real; weight::Real = 1.0)
     0 < step < Inf || throw(ArgumentError("step must be positive and finite, got $step"))
@@ -1437,7 +1437,7 @@ struct MultiTryDisplace{F, S <: MoveStats} <: AbstractMove
     weight::Float64
     stats::S
 end
-derived_fields(::Type{<:MultiTryDisplace}) = (:step, :stats)
+derived_fields(::Type{<:MultiTryDisplace}) = (:step, :weight, :stats)
 
 function MultiTryDisplace(step::Real; trials::Integer = 8, weight::Real = 1.0)
     0 < step < Inf || throw(ArgumentError("step must be positive and finite, got $step"))
@@ -1729,7 +1729,7 @@ struct Reshape{C, S <: MoveStats} <: AbstractMove
     scale::Float64      # multiplicative tuning factor (>= 1.0); 1.0 gives additive ±1
     stats::S
 end
-derived_fields(::Type{<:Reshape}) = (:slices, :stats)
+derived_fields(::Type{<:Reshape}) = (:slices, :weight, :target_low, :target_high, :scale, :stats)
 
 function window_tuning_params(target::Tuple{Real, Real}, scale::Real)
     lo, hi = Float64(target[1]), Float64(target[2])
@@ -1984,7 +1984,7 @@ struct EndReshape{C, S <: MoveStats} <: AbstractMove
     scale::Float64
     stats::S
 end
-derived_fields(::Type{<:EndReshape}) = (:slices, :stats)
+derived_fields(::Type{<:EndReshape}) = (:slices, :weight, :target_low, :target_high, :scale, :stats)
 
 function EndReshape(
         slices::Integer;
@@ -2748,7 +2748,7 @@ struct OpenClose{F <: AbstractArray{Float64}, L <: SectorLedger, B, S <: MoveSta
     stats::S
     tail::T
 end
-derived_fields(::Type{<:OpenClose}) = (:weights, :ledger, :tuned, :stats)
+derived_fields(::Type{<:OpenClose}) = (:weights, :ledger, :tuned, :weight, :stats)
 
 const OC_WEIGHT, OC_ESTIMATE = 1, 2
 

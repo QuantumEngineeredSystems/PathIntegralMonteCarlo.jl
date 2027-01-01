@@ -140,8 +140,8 @@ PathIntegralMonteCarlo.bead_term_vec(::DummyAnisotropicScreenInteraction, ::Floa
         buf_one = IOBuffer()
         write_state(buf_one, s_ew, (m_ew[1],))
         bytes = take!(buf_one)
-        # Offset: system bytes + section header (4 + 8) + move count (8) + settings hash (8) + step and stats of the inner move (8 + 32) + stats (32)
-        off = n_sys + 12 + 8 + 8 + 40 + 32
+        # Offset: system bytes + section header (4 + 8) + move count (8) + hashes of the type and the 6 fields (56) + step and stats of the inner move (8 + 32) + stats (32)
+        off = n_sys + 12 + 8 + 56 + 40 + 32
         s1_att = reinterpret(Int64, bytes[(off + 1):(off + 8)])[1]
         bytes[(off + 1):(off + 8)] = reinterpret(UInt8, [s1_att + 1])
         m_fresh = DelayedAcceptance(Displace(1.0; weight = 2.0), ShortRangeScreen())

@@ -18,7 +18,7 @@ Adapting ECMC to continuous-space bosonic PIMC introduces three design requireme
 
 1. **Public API (`EventChainDisplace`):**
    - Export `EventChainDisplace(chain_length; weight = 1.0)` as a concrete `AbstractMove` with fields `(chain_length::Float64, weight::Float64, stats::S)` (zero `Union` types, concrete fields, no acceptance-rate tuning since acceptance is identically 1).
-   - Compatible with `System`, `Replicas`, `Chains` (`KernelEx(HostLoop())`), `write_state` / `read_state!` (`MOVE_EVENT_CHAIN_DISPLACE = UInt8(8)`), `cache_pairs = true/false`, and `CellList`.
+   - Compatible with `System`, `Replicas`, `Chains` (`KernelEx(HostLoop())`), `write_state` / `read_state!`, `cache_pairs = true/false`, and `CellList`.
    - Applies in `Sector.Z` (`is_applicable(::EventChainDisplace, sec) = (sec == Sector.Z)`). Boundary validation (`check_move` in `check_thermalise` and `check_measure`) enforces `NoPotential()`, `Primitive()`, and a supported interaction (`NoInteraction`, `HarmonicInteraction`, `HardRodInteraction`, `PrimitivePairInteraction{AzizPotential}`, `PairPotentialPropagator`, `ContactPropagator`, and `ScaledInteraction` wrapping any of these), throwing `ArgumentError` otherwise.
 2. **Uniform cycle lifting and exact global balance (`docs/derivations.md` §27):**
    - Each call enumerates the $N_c$ permutation cycles of `s.next` in $O(N)$ using `s.work.incycle` and `s.work.cycle` (zero allocations) and selects the starting cycle uniformly with probability $1/N_c$, along with a uniformly random axis $\alpha \in \{1,\dots,d\}$ and direction $\sigma \in \{-1, +1\}$.

@@ -3,7 +3,7 @@
 # `pool_state!` and `read_observables!` must refuse it by name. The observables and their keywords are found by
 # reflection, so a new one is covered as it is exported.
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: observe!, pool!
+using PathIntegralMonteCarlo: BinningAccumulator, observe!, parameter_hash, pool!
 
 const CELL = Box(Periodic(4.0); dim = 2)
 pair_system(; β = 1.0, cell = CELL, kwargs...) = System(NoPotential(), HarmonicInteraction(1.0); N = 2, M = 8, β, cell, seed = 1, kwargs...)
@@ -103,19 +103,51 @@ end
     end
 end
 
-@testset "A move of other fixed parameters is refused" begin
+# A setting held in a type parameter, and samples held in an array.
+struct Mode{K} end
+(::Mode{K})(s, j) where {K} = cospi(K * positions(s)[1, j, 1] / 2)
+struct Levels
+    accs::Vector{BinningAccumulator}
+end
+@testset "User types" begin
+    s = free_system()
+    test_refused(OperatorITCF, OperatorITCF(s, Mode{1}()), OperatorITCF(s, Mode{2}()), "type parameter")
+    # a generated name does not identify a function in another session
+    @test_throws "anonymous" state_of(OperatorITCF(s, (s, j) -> 1.0))
+
+    levels(stream) = Levels([push!(BinningAccumulator(; stream), 1.0) for _ in 1:2])
+    a = levels(1)
+    pool!(a, levels(2))
+    @test length.(a.accs) == [2, 2]
+    b = Levels([BinningAccumulator(), BinningAccumulator()])
+    read_observables!(state_of(a), (b,))
+    @test length.(b.accs) == [2, 2]
+    @test_throws ArgumentError pool!(a, Levels([BinningAccumulator()]))
+    @test_throws ArgumentError pool!(BinningAccumulator(), TimeSeries(IOBuffer(), (ThermodynamicEnergy(s),)))
+    @test parameter_hash(-0.0, UInt64(0)) == parameter_hash(0.0, UInt64(0))
+end
+
+@testset "The moves of a state file" begin
     s = pair_system()
-    for (a, b) in (
-            (Displace(0.5), Displace(0.5; weight = 2.0)), (Permute(3), Permute(4)), (MultiTryDisplace(0.5; trials = 2), MultiTryDisplace(0.5; trials = 3)),
+    state(m) = (io = IOBuffer(); write_state(io, s, (m,)); take!(io))
+    read_move(bytes, m) = (read_state!(IOBuffer(bytes), s, (m,)); m)
+    for (a, b, field) in (
+            (Permute(3), Permute(4), "slices"), (Swap(3), Swap(4), "slices"),
+            (MultiTryDisplace(0.5; trials = 2), MultiTryDisplace(0.5; trials = 3), "trials"),
         )
-        io = IOBuffer()
-        write_state(io, s, (a,))
-        @test refuses(() -> read_state!(seekstart(io), s, (b,)), typeof(b))
+        @test_throws field read_move(state(a), b)
     end
-    # a tuned size is state: the file restores it
-    io = IOBuffer()
-    write_state(io, s, (Displace(0.5),))
-    m = Displace(0.7)
-    read_state!(seekstart(io), s, (m,))
-    @test move_size(m) == 0.5
+    # the tuned size is state; the weight and the targets of the tuning change no distribution
+    @test move_size(read_move(state(Displace(0.5)), Displace(0.7; weight = 2.0))) == 0.5
+    @test move_size(read_move(state(Reshape(3)), Reshape(4; target = (0.3, 0.5), scale = 1.25))) == 3
+    # a corrupt value, `offset` bytes after the hashes of the type and the `n` fields
+    hashes(n) = (io = IOBuffer(); write_state(io, s); position(io) + 12 + 8 + 8 * (n + 1))
+    for (m, n, offset, value) in (
+            (Reshape(3), 6, 0, 1), (OpenClose(4), 7, 160, -1.0), (OpenClose(4), 7, 208, 0x02),
+        )
+        bytes = state(m)
+        at = hashes(n) + offset
+        bytes[(at + 1):(at + sizeof(value))] = reinterpret(UInt8, [value])
+        @test_throws ArgumentError read_move(bytes, m)
+    end
 end

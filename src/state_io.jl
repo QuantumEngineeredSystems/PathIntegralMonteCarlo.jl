@@ -59,6 +59,15 @@ function read_array!(io::IO, A::AbstractArray{T}) where {T}
     return A
 end
 
+function read_array!(io::IO, A::AbstractArray{Bool})
+    for i in eachindex(A)
+        byte = read_scalar(io, UInt8)
+        byte <= 1 || throw(ArgumentError("invalid flag $byte in the state"))
+        A[i] = byte == 1
+    end
+    return A
+end
+
 function skip_bytes(io::IO, nbytes::UInt64)
     remaining = nbytes
     buf = Vector{UInt8}(undef, Int(min(remaining, UInt64(4096))))
@@ -240,15 +249,22 @@ end
 # ---------------------------------------------------------------------------------------------
 # Moves section
 
-# A move is the hash of its type and fixed parameters, and then its arrays: the tuned values and the statistics.
+# A move is the hash of its type and of each of its fields, 0 for those that are not fixed, and then its arrays: the
+# tuned values and the statistics.
 function write_move(io::IO, m::AbstractMove)
-    write_scalar(io, settings_hash(m))
+    check_named(m)
+    write_scalar(io, type_hash(m))
+    foreach(h -> write_scalar(io, h), setting_hashes(m))
     return each_part(a -> write_array(io, a), AbstractArray, m)
 end
 
 function read_move!(io::IO, m::AbstractMove)
-    read_scalar(io, UInt64) == settings_hash(m) ||
-        throw(ArgumentError("the state holds another move than this $(nameof(typeof(m))), or one of other fixed parameters (such as its weight or slices)"))
+    check_named(m)
+    read_scalar(io, UInt64) == type_hash(m) || throw(ArgumentError("the state holds another move than this $(nameof(typeof(m)))"))
+    names, hashes = setting_names(m), setting_hashes(m)
+    for i in eachindex(names)
+        read_scalar(io, UInt64) == hashes[i] || throw(ArgumentError("the state holds a $(nameof(typeof(m))) of another `$(names[i])`"))
+    end
     each_part(a -> read_array!(io, a), AbstractArray, m)
     is_consistent(m) || throw(ArgumentError("invalid $(nameof(typeof(m))) statistics or tuned values in the state"))
     return nothing
@@ -256,12 +272,15 @@ end
 
 is_consistent(c::MoveStats) = all(>=(0), c.counts) && c.counts[ACCEPTED] <= c.counts[ATTEMPTED] && c.counts[WINDOW_ACCEPTED] <= c.counts[WINDOW_ATTEMPTED]
 is_consistent(m::AbstractMove) = is_consistent(m.stats) && 0 < move_size(m) < Inf
+is_consistent(m::Reshape) = is_consistent(m.stats) && m.slices[] >= 2
 function is_consistent(m::DelayedAcceptance)
     total, stage1, stage2 = m.stats.counts, m.stage1_stats.counts, m.stage2_stats.counts
     return is_consistent(m.move) && all(is_consistent, (m.stats, m.stage1_stats, m.stage2_stats)) && stage1[ATTEMPTED] == total[ATTEMPTED] &&
         stage2[ATTEMPTED] == stage1[ACCEPTED] && stage2[ACCEPTED] == total[ACCEPTED]
 end
-is_consistent(m::OpenClose) = is_consistent(m.stats) && all(w -> 0 < w < Inf, m.weights) && is_consistent(m.tail)
+is_consistent(m::OpenClose) = is_consistent(m.stats) && all(w -> 0 < w < Inf, m.weights) && is_consistent(m.ledger) && is_consistent(m.tail)
+is_consistent(l::SectorLedger) = all(t -> t.g >= 0 && t.z >= 0 && t.attempts >= 0 && t.cycles >= 0, l.tallies) &&
+    all(>=(0), l.cycle) && all(>=(0), l.state) && l.state[LEDGER_WAS_OPEN] <= 1 && l.state[LEDGER_BEGUN] <= 1
 is_consistent(::AnalyticTail) = true
 function is_consistent(t::AdaptiveTail)
     below = 0.0
@@ -363,9 +382,13 @@ function read_samples!(io::IO, acc::HistogramAccumulator)
 end
 
 # An observable is the hash of its type and settings, and then its samples.
-write_observable(io::IO, o) = (write_scalar(io, settings_hash(o)); write_samples(io, o))
-check_settings(io::IO, o) = read_scalar(io, UInt64) == settings_hash(o) ||
-    throw(ArgumentError("the state holds another observable than this $(nameof(typeof(o))), or one of other settings (such as bins, cutoff, order or temperature)"))
+write_observable(io::IO, o) = (check_named(o); write_scalar(io, settings_hash(o)); write_samples(io, o))
+function check_settings(io::IO, o)
+    check_named(o)
+    read_scalar(io, UInt64) == settings_hash(o) ||
+        throw(ArgumentError("the state holds another observable than this $(nameof(typeof(o))), or one of other settings (such as bins, cutoff, order or temperature); a buffer of an observable of your own is named in `derived_fields`"))
+    return nothing
+end
 read_observable!(io::IO, o) = (check_settings(io, o); read_samples!(io, o))
 
 # `f(store, stored)` of every store of `o`, with the samples that the stream holds for it.

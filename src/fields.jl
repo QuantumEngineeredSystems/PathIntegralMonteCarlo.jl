@@ -5,7 +5,8 @@
     derived_fields(::Type{T}) -> Tuple{Vararg{Symbol}}
 
 The names of the fields of an observable or move `T` that are not settings: buffers that a sample overwrites, values
-that tuning changes, and values computed from the other fields. Empty by default.
+that tuning changes, values computed from the other fields, and choices that leave the sampled distribution unchanged
+(the selection weight of a move). Empty by default.
 
 Every field that is neither named here nor holds samples is a setting: [`pool!`](@ref PathIntegralMonteCarlo.pool!),
 [`pool_state!`](@ref) and [`read_state!`](@ref) refuse an observable or move in which it differs, by its
@@ -15,8 +16,13 @@ Every field that is neither named here nor holds samples is a setting: [`pool!`]
 """
 derived_fields(::Type) = ()
 
-# The fields that are settings although they contain arrays or accumulators, which are not the state of `T`: the
-# observable another one evaluates, the operators of a correlator, the screen of a move.
+"""
+    setup_fields(::Type{T}) -> Tuple{Vararg{Symbol}}
+
+The names of the fields of an observable or move `T` that are settings although they contain accumulators or, in a
+move, arrays, which would otherwise be the samples of the observable or the state of the move: the observable another
+one evaluates, the screen of a move. They are compared and not searched. Empty by default.
+"""
 setup_fields(::Type) = ()
 
 """
@@ -30,7 +36,16 @@ abstract type SampleStore end
 function part_walk(L::Type, args::Tuple, types::Tuple)
     T = first(types)
     T <: L && return :(f($(args...)); nothing)
-    T <: AbstractArray && return :nothing
+    if T <: AbstractArray
+        all(S -> isbitstype(eltype(S)), types) && return :nothing
+        return quote
+            axes(x) == axes($(last(args))) || throw(ArgumentError("arrays of different sizes do not hold the same parts"))
+            for i in eachindex(x)
+                each_part(f, L, $((:($a[i]) for a in args)...))
+            end
+            return nothing
+        end
+    end
     all(S -> S.name === T.name && fieldcount(S) == fieldcount(T), types) ||
         return :(throw(ArgumentError($("$(join(nameof.(types), " and ")) do not hold the same parts"))))
     calls = Expr[]
@@ -43,7 +58,8 @@ function part_walk(L::Type, args::Tuple, types::Tuple)
 end
 
 # `f` of every part of type `L` in `x`, or in `x` and `y` side by side: the stores of an observable (`SampleStore`), or
-# the arrays of a move (`AbstractArray`), which are its statistics and tuned values. Plain data is not entered: it holds
+# the arrays of a move (`AbstractArray`), which are its statistics and tuned values. An array is entered when its elements are no
+# plain data. Plain data is not entered: it holds
 # no part, and recursion into a tuple of it is not always resolved at compile time.
 @generated each_part(f::F, ::Type{L}, x::T) where {F, L, T} = part_walk(L, (:x,), (T,))
 @generated each_part(f::F, ::Type{L}, x::T, y::S) where {F, L, T, S} = part_walk(L, (:x, :y), (T, S))
