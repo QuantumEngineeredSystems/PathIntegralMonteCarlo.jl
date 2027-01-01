@@ -52,104 +52,9 @@ end
 
 with_temperature(b::Chains, β::Float64, τ::Float64) = with_stage(b, β, τ, b.setup.interaction)
 
-# Exact finite-M importance log-weight ratio ln[W_ext(X; τ_new, U_new) / W_ext(X; τ_old, U_old)]
-# for population annealing (docs/derivations.md §25, §37):
-#   ln w = (β_new - β_old) μ N
-#        + (d/2) (L_present + 1_{G}) ln(τ_old / τ_new)
-#        + Σ_{present links} [ln ρ̃₀(·; τ_new) - ln ρ̃₀(·; τ_old)]
-#        - [S_pot(X; τ_new) - S_pot(X; τ_old)]
-#        + Σ_{pairs of present links} [u_pair(U_new; τ_new) - u_pair(U_old; τ_old)]
-#        - Σ_j [w_force(j; τ_new) - w_force(j; τ_old)] Σ_p |F_{p,j}|²
-# where L_present = N M - g is the number of present links and 1_{G} = 1 when a worm is open
-# (carrying the τ^(-d/2) factor of the G-sector constant C(n) = w (4πλm̄τ)^(-d/2) / (n M m̄)).
-# GPU-safe: zero allocations, scalar-only equality (`same_model`), no throw branches.
-function pa_log_weight_ratio(s::System, τ_new::Float64, U_new)
-    τ_old = s.τ
-    same_τ = τ_new == τ_old
-    same_U = same_model(s.interaction, U_new)
-    same_τ && same_U && return 0.0
-    n = nparticles(s)
-    M = s.M
-    logw = (M * (τ_new - τ_old)) * ensemble_μ(s.ensemble) * n
-    if !same_τ
-        links = present_links(s) + (worm_open(s) ? 1 : 0)
-        logw += 0.5 * s.dim * links * log(τ_old / τ_new)
-        for p in 1:n, j in 1:M
-            link_present(s, p, j) || continue
-            p′, j′ = successor(s, p, j)
-            x = view(s.r, :, j, p)
-            y = view(s.r, :, j′, p′)
-            logw += torus_log_propagator(x, y, s.cell, s.λ, τ_new) - torus_log_propagator(x, y, s.cell, s.λ, τ_old)
-        end
-        if s.action isa Primitive || coupled_forces(s)
-            logw -= (τ_new - τ_old) * cached_potential_sum(s)
-        else
-            for p in 1:n, j in 1:M
-                bead_present(s, p, j) || continue
-                logw += τ_old * s.pot[j, p] - τ_new * bead_potential_at(s.action, s, view(s.r, :, j, p), j, τ_new)
-            end
-        end
-    end
-    dv_self = interaction_self_energy(U_new) - interaction_self_energy(s.interaction)
-    if dv_self != 0.0
-        for p in 1:n, j in 1:M
-            bead_present(s, p, j) || continue
-            c_j, _ = action_slice_weights(s.action, j)
-            logw -= τ_new * c_j * dv_self
-        end
-    end
-    du_tail = τ_new * interaction_tail_energy(U_new) - τ_old * interaction_tail_energy(s.interaction)
-    if du_tail != 0.0
-        logw -= Float64(present_link_pairs(s)) * du_tail
-    end
-    if interacting(s.interaction)
-        cached = pair_cached(s)
-        U_old = s.interaction
-        for j in 1:M, p in 1:(n - 1)
-            link_present(s, p, j) || continue
-            p′, j′ = successor(s, p, j)
-            for q in (p + 1):n
-                link_present(s, q, j) || continue
-                q′, _ = successor(s, q, j)
-                u_new, u_old = if is_anisotropic(U_old) && has_bead_terms(U_old)
-                    g_new = bead_term_at(U_new, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
-                    g′_new = bead_term_at(U_new, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
-                    u_n = slice_bead_pair_action_at(s, U_new, g_new, g′_new, τ_new, j)
-                    u_o = if cached
-                        s.pairs[q, p, j]
-                    elseif same_U
-                        slice_bead_pair_action_at(s, U_old, g_new, g′_new, τ_old, j)
-                    else
-                        g_old = bead_term_at(U_old, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
-                        g′_old = bead_term_at(U_old, view(s.r, :, j′, p′), view(s.r, :, j′, q′), s.cell)
-                        slice_bead_pair_action_at(s, U_old, g_old, g′_old, τ_old, j)
-                    end
-                    (u_n, u_o)
-                else
-                    link = link_geometry(
-                        U_new,
-                        view(s.r, :, j, p), view(s.r, :, j′, p′),
-                        view(s.r, :, j, q), view(s.r, :, j′, q′),
-                        NoShift(), s.cell,
-                    )
-                    u_n = slice_pair_action_at(s, U_new, link, τ_new, j)
-                    u_o = cached ? s.pairs[q, p, j] : slice_pair_action_at(s, U_old, link, τ_old, j)
-                    (u_n, u_o)
-                end
-                u_new == -Inf && return -Inf
-                logw += u_new - u_old
-            end
-        end
-    end
-    if !same_τ && coupled_forces(s)
-        for j in 1:M
-            dw = force_weight_at(s.action, τ_new, s.λ, j) - force_weight(s, j)
-            dw == 0.0 && continue
-            logw -= dw * force_sum(s, j)
-        end
-    end
-    return logw
-end
+# The log-weight of a stage (docs/derivations.md §37): the constant C(n) = w (4πλm̄τ)^(-d/2) / (n M m̄) of an open worm
+# depends on τ too, as one more link does.
+pa_log_weight(s::System, τ_new::Float64, U_new) = cached_log_weight_ratio(s, τ_new, U_new, present_links(s) + Int(worm_open(s)))
 
 # Log-sum-exp normalisation, systematic resampling with one uniform draw, and ancestral
 # family-size diagnostics. Overwrites `logw` with shifted weights and writes `parents`.
@@ -263,7 +168,7 @@ end
 
 function pa_log_weights!(::KernelEx{HostLoop, <:ChainLayout, SingleDevice}, logw::Vector{Float64}, b::Chains, τ_new::Float64, U_new)
     Threads.@threads for c in 1:nchains(b)
-        logw[c] = pa_log_weight_ratio(chain(b, c), τ_new, U_new)
+        logw[c] = pa_log_weight(chain(b, c), τ_new, U_new)
     end
     return logw
 end
@@ -654,7 +559,7 @@ function anneal_replicas!(
         β_new = sched[k + 1]
         τ_new = β_new / M
         U_new = tables[k + 1]
-        foreach_replica(c -> (logw[c] = pa_log_weight_ratio(r.systems[c], τ_new, U_new)), executor, R)
+        foreach_replica(c -> (logw[c] = pa_log_weight(r.systems[c], τ_new, U_new)), executor, R)
         if k == 1 && worm && thermalise_initial == 0
             for c in 1:R
                 logw[c] += stage1_worm_shift[c]

@@ -5523,7 +5523,7 @@ $p_Z(\beta, w_0) = \Xi_M(\beta, \mu) / Z_{\mathrm{ext}}(\beta, w_0)$.
 
 Between stage $k - 1$ ($\tau_{k-1} = \beta_{k-1}/M$, interaction $U_{k-1}$) and stage $k$
 ($\tau_k = \beta_k/M$, interaction $U_k$) at fixed $w_0$ and $\mu$, the importance log-weight
-of replica $c$ (`pa_log_weight_ratio`) is
+of replica $c$ (`pa_log_weight`) is
 
 $$
 \ln w_c = \ln W_{\mathrm{ext}}(X_c; \tau_k, U_k) - \ln W_{\mathrm{ext}}(X_c; \tau_{k-1}, U_{k-1})
@@ -5585,7 +5585,7 @@ reduces identically to §25.
 For an interaction whose prepared propagator is tabulated at a single time step $\tau$
 (`ContactInteraction`, `PairPotentialInteraction`, or a `ScaledInteraction` / `InteractionSum`
 containing one), `prepare_interaction` builds a concrete table $U_k$ at every $\tau_k = \beta_k / M$
-of the schedule. In `pa_log_weight_ratio`, the pair-action difference evaluates $u_{\mathrm{pair}}(U_k; \tau_k)$
+of the schedule. In `cached_log_weight_ratio`, the pair-action difference evaluates $u_{\mathrm{pair}}(U_k; \tau_k)$
 on each present link pair against the cached (or $U_{k-1}$) value at $\tau_{k-1}$, matching
 $\ln W(X; \tau_k, U_k) - \ln W(X; \tau_{k-1}, U_{k-1})$ exactly.
 
@@ -5602,7 +5602,7 @@ DEO swap round so `deo_swap_pair!` computes exact pair and fourth-order force ac
 `s.r`. The combined kernel of checkerboard sweeps and DEO swaps therefore leaves $\prod_{k=1}^K \pi_k$
 invariant.
 
-**Validated by** `test/moves/population_annealing.jl` (deterministic `pa_log_weight_ratio` vs
+**Validated by** `test/moves/population_annealing.jl` (the weight of a stage without steps against
 `log_weight` to $10^{-12}$ in `Sector.Z`, `Sector.G`, `ContactInteraction`, and
 `PairPotentialInteraction`; exact finite-$M$ `GrandCanonical` $\Delta(\beta\Omega)$, $\langle E\rangle$,
 and $\langle N\rangle$; 2D `ContactInteraction` $\Delta(\beta F)$ and energy; `CheckerboardEx`

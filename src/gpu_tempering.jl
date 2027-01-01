@@ -246,8 +246,8 @@ function deo_swap_pair!(b::Chains, ts::TemperingState, l::Int, k::Int)
     if !has_worm(b.moves) && s1.ensemble isa Canonical &&
             !(b.setup.potential isa RungSlot) && !(b.setup.interaction isa RungSlot) && !(b.setup.action isa RungSlot) &&
             !(b.setup.time isa RungSlot) && !has_tau_table(s1.interaction)
-        Δ1 = cached_log_weight_ratio(s1, s2.τ, false)
-        Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, false)
+        Δ1 = cached_log_weight_ratio(s1, s2.τ, s1.interaction, 0)
+        Δ = Δ1 == -Inf ? -Inf : Δ1 + cached_log_weight_ratio(s2, s1.τ, s2.interaction, 0)
         accepted = metropolis(rng, Δ)
         record_swap!(ts.stats, l, k, acceptance_probability(Δ), accepted)
         accepted && swap_configurations!(s1, s2)
