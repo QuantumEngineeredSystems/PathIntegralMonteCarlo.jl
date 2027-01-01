@@ -26,8 +26,9 @@ differentiate at fixed bead count `M`, a value of type
   `ScaledInteraction(Sₖ, α)`, whose parameter is its own scale. An interaction that is not a sum is its one
   term, `Parameter.InteractionTerm(1)` is then `Parameter.Interaction`;
 - `Parameter.Potential`: the primary amplitude parameter of the external potential
-  (`k` for [`HarmonicTrap`](@ref), `depth` for [`OpticalLattice`](@ref), and overall
-  amplitude scale `α` at `α = 1` for [`StandingWaves`](@ref));
+  (`k` for the isotropic [`HarmonicTrap`](@ref), `depth` for [`OpticalLattice`](@ref), and overall
+  amplitude scale `α` at `α = 1` for [`StandingWaves`](@ref), a `HarmonicTrap` with one strength per
+  axis and [`PotentialSum`](@ref));
 - `Parameter.ChemicalPotential`: the chemical potential `μ` in the [`GrandCanonical`](@ref)
   ensemble.
 """

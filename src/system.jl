@@ -635,10 +635,10 @@ function check_open_axes(V::AbstractPotential, cell::Box, λ::Float64, β::Float
         is_periodic(cell, d) && continue
         is_confining(V, d) ||
             throw(ArgumentError("axis $d is Open() in $cell, which requires a confining potential along that axis (is_confining(V, $d) is false)"))
+        σ = axis_cloud_size(V, λ, β, d)
+        0 < σ < Inf ||
+            throw(ArgumentError("open axis $d requires a positive finite cloud_size(V, λ, β) of the potential that confines it, got $σ"))
     end
-    σ = cloud_size(V, λ, β)
-    0 < σ < Inf ||
-        throw(ArgumentError("an open axis in $cell requires a positive finite cloud_size(V, λ, β), got $σ"))
     return nothing
 end
 
@@ -647,12 +647,12 @@ end
 function check_harmonic_coupling(V::AbstractPotential, U::AbstractInteraction, cell::Box, n::Int)
     κ = sum_terms(harmonic_coupling, U)
     (is_all_periodic(cell) || n < 2 || κ >= 0) && return nothing
-    trap_strength(V) + n * κ > 0 ||
-        throw(ArgumentError("an attractive HarmonicInteraction (κ = $κ) on an open axis needs a HarmonicTrap(k) with k + Nκ > 0 up to N = $n, got $cell"))
+    for d in 1:(cell.dim)
+        is_periodic(cell, d) || trap_strength(V, d) + n * κ > 0 ||
+            throw(ArgumentError("an attractive HarmonicInteraction (κ = $κ) on an open axis needs a HarmonicTrap with k + Nκ > 0 along axis $d up to N = $n, got $cell"))
+    end
     return nothing
 end
-trap_strength(::AbstractPotential) = 0.0
-trap_strength(V::HarmonicTrap) = V.k
 
 # The checks of the `System` constructor, which `system_facts` makes too: the plain values, the
 # potential in the box, the interaction prepared at the time step and checked against the box, the
@@ -879,9 +879,10 @@ struct SystemFacts
     worm_limit::Int                 # the largest gap of the open worm, 0 in Sector.Z
     potential_type::DataType
     no_potential::Bool              # NoPotential: a translation-invariant box
-    confining::Bool
+    confining::Bool                 # along every axis of the system
     confining_axes::NTuple{3, Bool} # per-axis confinement is_confining(V, d) for d = 1..dim (false beyond dim)
     cloud_size::Float64
+    axis_cloud_sizes::NTuple{3, Float64} # per axis, Inf where the potential does not confine
     potential_gradient::Bool
     potential_hessian::Bool
     rotation_invariant::Bool
@@ -945,13 +946,12 @@ function SystemFacts(
         V::AbstractPotential, U::AbstractInteraction, A::AbstractAction, TB::AbstractTimeBoundary, dim::Int, M::Int, β::Float64, τ::Float64, cell::Box,
         λ::Float64, capacity::Int, canonical::Bool, μ::Float64, sector::Sector.T, worm_limit::Int,
     )
-    confining = is_confining(V)
+    confining_axes = (is_confining(V, 1), dim >= 2 && is_confining(V, 2), dim == 3 && is_confining(V, 3))
+    confining = confining_axes[1] && (dim < 2 || confining_axes[2]) && (dim < 3 || confining_axes[3])
     cs = cloud_size(V, λ, β)
     return SystemFacts(
         dim, M, β, τ, cell, λ, capacity, canonical, μ, sector, worm_limit,
-        typeof(V), V isa NoPotential, confining,
-        (is_confining(V, 1), dim >= 2 && is_confining(V, 2), dim == 3 && is_confining(V, 3)),
-        cs, has_gradient(V), has_hessian(V),
+        typeof(V), V isa NoPotential, confining, confining_axes, cs, axis_cloud_sizes(V, λ, β), has_gradient(V), has_hessian(V),
         is_rotation_invariant(V), has_parameter_derivative(V),
         typeof(U), interacting(U), is_exact_propagator(U), is_anisotropic(U), has_gradient(U), has_hessian(U), has_vector_hessian(U),
         has_bead_terms(U), has_virial(U), has_centroid_virial_gradient(U), pair_cutoff(U), virial_boundary_jump(U),
@@ -3168,11 +3168,12 @@ function potential_scale(a::P, b::P) where {P <: AbstractPotential}
 end
 potential_scale(::AbstractPotential, ::AbstractPotential) = (false, 0.0)
 potential_scale(::NoPotential, ::NoPotential) = (true, 1.0)
-function potential_scale(a::HarmonicTrap, b::HarmonicTrap)
+function potential_scale(a::HarmonicTrap{Float64}, b::HarmonicTrap{Float64})
     a.k == b.k && return (true, 1.0)
     a.k != 0.0 && return (true, b.k / a.k)
     return (false, 0.0)
 end
+potential_scale(a::HarmonicTrap{K}, b::HarmonicTrap{K}) where {K <: Tuple} = common_ratio(a.k, b.k)
 function potential_scale(a::OpticalLattice, b::OpticalLattice)
     same_model(a, b) && return (true, 1.0)
     a.depth != 0.0 && same_optical_beams(a, b) && return (true, b.depth / a.depth)
@@ -3184,10 +3185,22 @@ function potential_scale(a::StandingWaves, b::StandingWaves)
     @inbounds for idx in eachindex(a.wavevectors) # bounds: sizes checked equal above
         a.wavevectors[idx] == b.wavevectors[idx] || return (false, 0.0)
     end
+    return common_ratio(a.amplitudes, b.amplitudes)
+end
+potential_scale(a::PotentialSum{T}, b::PotentialSum{T}) where {T} = common_potential_scale(a.terms, b.terms)
+@inline common_potential_scale(a::Tuple{AbstractPotential}, b::Tuple{AbstractPotential}) = potential_scale(first(a), first(b))
+@inline function common_potential_scale(a::Tuple, b::Tuple)
+    ok, α = potential_scale(first(a), first(b))
+    ok_rest, α_rest = common_potential_scale(Base.tail(a), Base.tail(b))
+    return ok && ok_rest && α == α_rest ? (true, α) : (false, 0.0)
+end
+
+# Whether `b[k] == α * a[k]` for every k, as `(ok, α)`.
+function common_ratio(a, b)
     α = 0.0
     found = false
-    @inbounds for k in eachindex(a.amplitudes) # bounds: amplitudes length matches wavevectors columns
-        ak, bk = a.amplitudes[k], b.amplitudes[k]
+    for k in eachindex(a, b)
+        ak, bk = a[k], b[k]
         if ak == 0.0
             bk == 0.0 || return (false, 0.0)
         elseif !found

@@ -159,7 +159,7 @@ const REFUSALS = (
     ("the system has no interaction, so Parameter.Interaction has no parameter", "physical: NoInteraction has no parameter to differentiate"),
     ("the virial estimator needs a confining potential", "physical: VirialEnergy rests on a density that vanishes at the box faces"),
     ("the area estimator needs a confining potential", "physical: the rotational superfluid fraction is defined about the centre of a trap"),
-    ("the winding estimator needs paths free to go round the box", "physical: no winding in a confining trap"),
+    ("the winding estimator needs paths free along periodic axis", "physical: no winding in a confining trap"),
     ("a rotation needs at least two dimensions", "physical: the rotational superfluid fraction needs two axes"),
     ("no arrangement", "limit of the check: the cell (a trap at the helium λ fills a box of a hundred lengths) holds no two to four particles at any of 200 seeds"),
     ("the box side L", "physical: a pair propagator needs a box of 8√(2λτ), where the images of its pair links weigh below e⁻⁸"),

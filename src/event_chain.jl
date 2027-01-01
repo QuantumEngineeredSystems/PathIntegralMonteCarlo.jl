@@ -101,6 +101,7 @@ end
 # - `OpticalLattice`: global bounds `(Mx, My)` on |∂_x V|, |∂_y V|
 # - every other potential: `(0.0, 0.0)`
 @inline external_ec_context(::AbstractPotential) = (0.0, 0.0)
+@inline external_ec_context(S::PotentialSum) = map(external_ec_context, S.terms)
 @inline function external_ec_context(V::OpticalLattice)
     V.depth == 0.0 && return (0.0, 0.0)
     ad = abs(V.depth)
@@ -139,6 +140,7 @@ event_chain_supported(::NoPotential) = true
 event_chain_supported(::HarmonicTrap) = true
 event_chain_supported(::OpticalLattice) = true
 event_chain_supported(::StandingWaves) = true
+event_chain_supported(S::PotentialSum) = term_all(event_chain_supported, S.terms)
 
 # Interactions with exact event-rate implementations for EventChainDisplace.
 event_chain_supported(::AbstractInteraction) = false
@@ -3013,11 +3015,21 @@ end
 
 external_event_distance(::NoPotential, ::System, ::Int, ::Int, ::Float64, ::Float64, ::EventKey, ::Tuple{Float64, Float64}) = Inf
 
-# 1. HarmonicTrap: E_j(s) = (τ c_j k / 2) (r_{⊥,j}² + x_j(s)²), exact quadratic inversion per bead.
+# PotentialSum: the weight exp(-τ Σₖ Vₖ) is the product of the factors of the terms, each with budgets of its own
+# (`term_key`), and the first event of all of them is the event of the sum.
+external_event_distance(S::PotentialSum, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ctx::Tuple) =
+    first_potential_event(S.terms, ctx, s, p, α, dir, s_max, k, 1)
+@inline first_potential_event(::Tuple{}, ::Tuple{}, ::System, ::Int, ::Int, ::Float64, s_best::Float64, ::EventKey, ::Int) = s_best
+@inline function first_potential_event(terms::Tuple, ctx::Tuple, s::System, p::Int, α::Int, dir::Float64, s_best::Float64, k::EventKey, t::Int)
+    d = external_event_distance(first(terms), s, p, α, dir, s_best, term_key(k, t), first(ctx))
+    return first_potential_event(Base.tail(terms), Base.tail(ctx), s, p, α, dir, min(d, s_best), k, t + 1)
+end
+
+# 1. HarmonicTrap: E_j(s) = (τ c_j k_α / 2) x_j(s)² + const, exact quadratic inversion per bead.
 @noinline function external_event_distance(
         V::HarmonicTrap, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Tuple{Float64, Float64},
     )
-    c_base = 0.5 * s.τ * V.k
+    c_base = 0.5 * s.τ * trap_strength(V, α)
     c_base == 0.0 && return Inf
     halfL = 0.5 * s.cell.length[α]
     s_best = s_max
@@ -3190,9 +3202,16 @@ end
 # M_unc_α bounds |∂_α |∇V|²| for uncoupled thinning, and TV_α bounds ||∂_α² ∇V||_2 globally.
 @inline ext_force_context(::AbstractPotential) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 @inline function ext_force_context(V::HarmonicTrap)
-    ak = abs(V.k)
-    return (ak, ak, ak, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    return (abs(trap_strength(V, 1)), abs(trap_strength(V, 2)), abs(trap_strength(V, 3)), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 end
+# The norms of the Hessian and third-derivative columns of a sum are at most the sums of those of the terms. |∇V|² has
+# cross terms, so the bounds on its derivative do not add: the sum has none (`uncoupled_force_event`).
+@inline function ext_force_context(S::PotentialSum)
+    b = sum_force_bounds(S.terms)
+    return (b[1], b[2], b[3], Inf, Inf, Inf, b[7], b[8], b[9])
+end
+@inline sum_force_bounds(terms::Tuple{AbstractPotential}) = ext_force_context(first(terms))
+@inline sum_force_bounds(terms::Tuple) = map(+, ext_force_context(first(terms)), sum_force_bounds(Base.tail(terms)))
 @inline function ext_force_context(V::OpticalLattice)
     V.depth == 0.0 && return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     ad = abs(V.depth)
@@ -3320,7 +3339,11 @@ end
 # Pure-register external gradient ∇V and Hessian column ∂_α ∇V (zero allocations, race-free).
 @inline ext_grad_reg(::NoPotential, ::Float64, ::Float64, ::Float64, ::Int) = (0.0, 0.0, 0.0)
 @inline ext_grad_reg(V::HarmonicTrap, x1::Float64, x2::Float64, x3::Float64, dim::Int) =
-    (V.k * x1, dim >= 2 ? V.k * x2 : 0.0, dim == 3 ? V.k * x3 : 0.0)
+    (trap_strength(V, 1) * x1, dim >= 2 ? trap_strength(V, 2) * x2 : 0.0, dim == 3 ? trap_strength(V, 3) * x3 : 0.0)
+@inline ext_grad_reg(S::PotentialSum, x1::Float64, x2::Float64, x3::Float64, dim::Int) = sum_ext_grad_reg(S.terms, x1, x2, x3, dim)
+@inline sum_ext_grad_reg(terms::Tuple{AbstractPotential}, x1, x2, x3, dim) = ext_grad_reg(first(terms), x1, x2, x3, dim)
+@inline sum_ext_grad_reg(terms::Tuple, x1, x2, x3, dim) =
+    map(+, ext_grad_reg(first(terms), x1, x2, x3, dim), sum_ext_grad_reg(Base.tail(terms), x1, x2, x3, dim))
 @inline function ext_grad_reg(V::OpticalLattice, x1::Float64, x2::Float64, ::Float64, ::Int)
     s, c, ds1, ds2, dc1, dc2 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     if V.paired
@@ -3372,12 +3395,15 @@ end
 @inline ext_grad_and_hess_col_reg(::NoPotential, ::Float64, ::Float64, ::Float64, ::Int, ::Int) =
     (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 @inline function ext_grad_and_hess_col_reg(V::HarmonicTrap, x1::Float64, x2::Float64, x3::Float64, α::Int, dim::Int)
-    k = V.k
-    return (
-        k * x1, dim >= 2 ? k * x2 : 0.0, dim == 3 ? k * x3 : 0.0,
-        α == 1 ? k : 0.0, α == 2 ? k : 0.0, α == 3 ? k : 0.0,
-    )
+    k = trap_strength(V, α)
+    return (ext_grad_reg(V, x1, x2, x3, dim)..., α == 1 ? k : 0.0, α == 2 ? k : 0.0, α == 3 ? k : 0.0)
 end
+@inline ext_grad_and_hess_col_reg(S::PotentialSum, x1::Float64, x2::Float64, x3::Float64, α::Int, dim::Int) =
+    sum_ext_grad_and_hess_col_reg(S.terms, x1, x2, x3, α, dim)
+@inline sum_ext_grad_and_hess_col_reg(terms::Tuple{AbstractPotential}, x1, x2, x3, α, dim) =
+    ext_grad_and_hess_col_reg(first(terms), x1, x2, x3, α, dim)
+@inline sum_ext_grad_and_hess_col_reg(terms::Tuple, x1, x2, x3, α, dim) =
+    map(+, ext_grad_and_hess_col_reg(first(terms), x1, x2, x3, α, dim), sum_ext_grad_and_hess_col_reg(Base.tail(terms), x1, x2, x3, α, dim))
 @inline function ext_grad_and_hess_col_reg(V::OpticalLattice, x1::Float64, x2::Float64, ::Float64, α::Int, ::Int)
     w = V.paired ? 2.0 : 1.0
     s, c, ds1, ds2, dc1, dc2 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
@@ -4384,7 +4410,7 @@ end
 @noinline function uncoupled_force_event(
         V::HarmonicTrap, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, ::Any,
     )
-    c_base = s.τ * s.τ * s.τ * s.λ * V.k * V.k
+    c_base = s.τ * s.τ * s.τ * s.λ * trap_strength(V, α) * trap_strength(V, α)
     c_base == 0.0 && return Inf
     halfL = 0.5 * s.cell.length[α]
     s_best = s_max
@@ -4466,6 +4492,94 @@ uncoupled_force_event(V::OpticalLattice, s::System, p::Int, α::Int, dir::Float6
 uncoupled_force_event(V::StandingWaves, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, force_ctx) =
     uncoupled_periodic_force_event(V, s, p, α, dir, s_max, k, force_ctx)
 
+# PotentialSum: |∇V|² has cross terms between the terms, so the whole of w|∇V|² is one factor per bead. Its rate
+# g(y) = 2w dir ∇V·∂_α∇V along the ray coordinate y = dir·x_α has |g′| ≤ 2w (H² + (|∇V(y)| + H Δy) T), with H and T the
+# bounds on the norms of ∂_α∇V and ∂_α²∇V, which holds for a trap on an open axis too. A step (Δy, bound) is chosen
+# from the state at y alone, so that the event does not depend on the search horizon.
+@inline function summed_force_step(V::PotentialSum, x::NTuple{3, Float64}, α::Int, dir::Float64, y::Float64, w::Float64, ext_fctx, dim::Int)
+    H, T = ext_hess_bound(ext_fctx, α), ext_third_bound(ext_fctx, α)
+    g1, g2, g3, h1, h2, h3 = ext_grad_and_hess_col_reg(V, ray_point(x, α, dir * y)..., α, dim)
+    rate = 2.0 * w * dir * dot3(g1, g2, g3, h1, h2, h3)
+    slope = 2.0 * w * (H * H + norm3(g1, g2, g3) * T)
+    curve = 2.0 * w * H * T
+    Δ = inv(max(rate, 0.0) + sqrt(slope) + cbrt(curve))
+    return Δ, (1.0 + 1.0e-12) * max(0.0, rate + (slope + curve * Δ) * Δ)
+end
+@inline ray_point(x::NTuple{3, Float64}, α::Int, xα::Float64) = (α == 1 ? xα : x[1], α == 2 ? xα : x[2], α == 3 ? xα : x[3])
+
+@noinline function uncoupled_force_event(
+        V::PotentialSum, s::System, p::Int, α::Int, dir::Float64, s_max::Float64, k::EventKey, force_ctx,
+    )
+    ext_fctx = first(force_ctx)
+    ext_hess_bound(ext_fctx, α) == 0.0 && return Inf
+    dim = s.dim
+    halfL = 0.5 * s.cell.length[α]
+    seed = splitmix_draw(force_seed(k), p)
+    s_best = s_max
+    for j in 1:s.M
+        _, dj = action_slice_weights(s.action, j)
+        dj == 0.0 && continue
+        w = dj * s.τ * s.τ * s.τ * s.λ
+        # bounds: j ∈ 1:s.M, p ∈ 1:N, d ∈ 1:dim
+        x = @inbounds (s.r[1, j, p], dim >= 2 ? s.r[2, j, p] : 0.0, dim == 3 ? s.r[3, j, p] : 0.0)
+        st = SplitMixStream(splitmix_draw(seed, j), UInt64(0))
+        y = clamp(dir * x[α], -halfL, halfL)
+        t = 0.0
+        while t < s_best
+            Δ, bound = summed_force_step(V, x, α, dir, y, w, ext_fctx, dim)
+            to_wrap = halfL - y
+            step = min(Δ, to_wrap)
+            δ = step
+            if bound > 0.0
+                b, st = exp_budget(st)
+                δ = min(step, b / bound)
+            end
+            t += δ
+            y += δ
+            if δ < step
+                t >= s_best && break
+                g1, g2, g3, h1, h2, h3 = ext_grad_and_hess_col_reg(V, ray_point(x, α, dir * y)..., α, dim)
+                u, st = draw_uniform(st)
+                if u * bound < 2.0 * w * dir * dot3(g1, g2, g3, h1, h2, h3)
+                    s_best = t
+                    break
+                end
+            elseif step == to_wrap
+                # the gradient of a trap changes sign at the face of the box, so |∇V|² jumps there
+                a1, a2, a3 = ext_grad_reg(V, ray_point(x, α, dir * halfL)..., dim)
+                b1, b2, b3 = ext_grad_reg(V, ray_point(x, α, -dir * halfL)..., dim)
+                ΔE = w * (dot3(b1, b2, b3, b1, b2, b3) - dot3(a1, a2, a3, a1, a2, a3))
+                y = -halfL
+                if ΔE > 0.0
+                    b, st = exp_budget(st)
+                    if b <= ΔE
+                        s_best = min(s_best, t)
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return s_best
+end
+
+# One thinning step of the uncoupled force factor of bead (p, j), see `force_thinning_step`.
+uncoupled_force_step(::AbstractPotential, ::System, ::Int, ::Int, α::Int, ::Float64, ::Float64, ds_rem::Float64, w_j::Float64, ext_fctx) =
+    (ds_rem, w_j * ext_uncoupled_bound(ext_fctx, α))
+function uncoupled_force_step(V::HarmonicTrap, s::System, p::Int, j::Int, α::Int, ::Float64, s_cur::Float64, ds_rem::Float64, w_j::Float64, _)
+    Lα = s.cell.length[α]
+    xmax = isfinite(Lα) ? 0.5 * Lα : abs(s.r[α, j, p]) + s_cur + ds_rem
+    return ds_rem, 2.0 * w_j * trap_strength(V, α)^2 * xmax
+end
+function uncoupled_force_step(V::PotentialSum, s::System, p::Int, j::Int, α::Int, dir::Float64, s_cur::Float64, ds_rem::Float64, w_j::Float64, ext_fctx)
+    ext_hess_bound(ext_fctx, α) == 0.0 && return ds_rem, 0.0
+    x = (s.r[1, j, p], s.dim >= 2 ? s.r[2, j, p] : 0.0, s.dim == 3 ? s.r[3, j, p] : 0.0)
+    y = dir * wrap(x[α] + dir * s_cur, s.cell, α)
+    Δ, bound = summed_force_step(V, x, α, dir, y, w_j, ext_fctx, s.dim)
+    to_wrap = 0.5 * s.cell.length[α] - y
+    return min(Δ, ds_rem, to_wrap > 0.0 ? to_wrap : ds_rem), bound
+end
+
 """
     force_event_distance(sys, p, α, dir, s_max, key::UInt64) -> Float64
 
@@ -4541,12 +4655,7 @@ function force_thinning_step(sys::System, p::Int, j::Int, α::Int, dir::Float64,
         clear_cycle!(w, ncycle)
         return Δs, bound
     end
-    if sys.potential isa HarmonicTrap
-        xmax = isfinite(sys.cell.length[α]) ? 0.5 * sys.cell.length[α] : abs(sys.r[α, j, p]) + s_end
-        return ds_rem, 2.0 * w_j * sys.potential.k * sys.potential.k * xmax
-    end
-    ext_fctx = first(force_ctx)
-    return ds_rem, w_j * ext_uncoupled_bound(ext_fctx, α)
+    return uncoupled_force_step(sys.potential, sys, p, j, α, dir, s_cur, ds_rem, w_j, first(force_ctx))
 end
 
 """

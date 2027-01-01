@@ -188,6 +188,15 @@ is [`Open`](@ref).
     return b.length[1] * b.length[2] * b.length[3]
 end
 
+# Product of the periodic axis lengths of `b`, 1 when every axis is open.
+@inline function periodic_volume(b::Box)
+    V = 1.0
+    for d in 1:b.dim
+        isfinite(b.length[d]) && (V *= b.length[d])
+    end
+    return V
+end
+
 # Shortest periodic axis length of `b`, or `Inf` when all axes are open.
 @inline function min_periodic_length(b::Box)
     L = b.length[1]

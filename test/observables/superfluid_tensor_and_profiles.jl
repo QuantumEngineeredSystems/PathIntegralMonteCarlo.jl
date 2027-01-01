@@ -6,35 +6,9 @@
 # executor parity.
 using LinearAlgebra: tr
 using PathIntegralMonteCarlo, Test
-using PathIntegralMonteCarlo: AbstractAnisotropicPairPotential, AbstractPairPotential, AbstractPotential, ChainFirst, ChainLast, HostLoop, observe!, pool!, volume
+using PathIntegralMonteCarlo: AbstractAnisotropicPairPotential, AbstractPairPotential, ChainFirst, ChainLast, HostLoop, observe!, pool!, volume
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "run.jl"))
-
-# Harmonic confinement along axis 2 only (slab Box(Periodic(Lx), Open())).
-struct SlabHarmonicPotential <: AbstractPotential
-    k::Float64
-end
-
-PathIntegralMonteCarlo.potential(V::SlabHarmonicPotential, x::AbstractVector{Float64}) = 0.5 * V.k * x[2]^2
-PathIntegralMonteCarlo.virial(V::SlabHarmonicPotential, x::AbstractVector{Float64}) = V.k * x[2]^2
-PathIntegralMonteCarlo.has_gradient(::SlabHarmonicPotential) = true
-PathIntegralMonteCarlo.has_hessian(::SlabHarmonicPotential) = true
-PathIntegralMonteCarlo.is_confining(::SlabHarmonicPotential) = false
-PathIntegralMonteCarlo.is_confining(V::SlabHarmonicPotential, d::Integer) = d == 2 && V.k > 0
-PathIntegralMonteCarlo.cloud_size(V::SlabHarmonicPotential, λ::Float64, β::Float64) =
-    V.k > 0 && λ > 0 && β > 0 ? sqrt(sqrt(2λ / V.k) / (2 * tanh(β * sqrt(2λ * V.k) / 2))) : Inf
-
-function PathIntegralMonteCarlo.potential_and_gradient!(g::AbstractVector{Float64}, V::SlabHarmonicPotential, x::AbstractVector{Float64})
-    g[1] = 0.0
-    g[2] = V.k * x[2]
-    return 0.5 * V.k * x[2]^2
-end
-
-function PathIntegralMonteCarlo.hessian!(H::AbstractMatrix{Float64}, V::SlabHarmonicPotential, ::AbstractVector{Float64})
-    fill!(H, 0.0)
-    H[2, 2] = V.k
-    return H
-end
 
 # Smooth Gaussian pair potential V(r) = g * exp(-r^2 / (2 * sigma^2)) for PrimitivePairInteraction.
 struct GaussianPairPotential <: AbstractPairPotential
@@ -198,7 +172,7 @@ end
 
 @testset "SuperfluidTensor: slab Box(Periodic(3.0), Open()) with harmonic confinement along y" begin
     N, M, β, Lx, λ, k_trap = 3, 4, 2.0, 3.0, 0.5, 1.0
-    V = SlabHarmonicPotential(k_trap)
+    V = HarmonicTrap(0.0, k_trap)
     s = System(V; N, M, β, cell = Box(Periodic(Lx), Open()), λ, seed = 103)
     moves = (Displace(0.5), Reshape(3), Permute(3), Wind())
     t = SuperfluidTensor(s)
@@ -327,7 +301,7 @@ end
         ("Open 2D HarmonicTrap, TakahashiImada, Gaussian pair", HarmonicTrap(1.0), gauss, TakahashiImada(), Box(Open(); dim = 2), 4, 3, 5),
         ("Open 2D HarmonicTrap, Chin, HarmonicInteraction", HarmonicTrap(1.0), HarmonicInteraction(0.5), Chin(; α = 0.25), Box(Open(); dim = 2), 4, 3, 5),
         ("Open 2D HarmonicTrap, Primitive, ContactInteraction", HarmonicTrap(1.0), contact, Primitive(), Box(Open(); dim = 2), 6, 3, 5),
-        ("Slab Box(Periodic(4.0), Open()), TakahashiImada, Gaussian pair", SlabHarmonicPotential(1.0), gauss, TakahashiImada(), Box(Periodic(4.0), Open()), 4, 3, 4),
+        ("Slab Box(Periodic(4.0), Open()), TakahashiImada, Gaussian pair", HarmonicTrap(0.0, 1.0), gauss, TakahashiImada(), Box(Periodic(4.0), Open()), 4, 3, 4),
     )
 
     for (idx, (label, V, U, action, box, M, N, nbins)) in enumerate(confined_cases)

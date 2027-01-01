@@ -1750,18 +1750,20 @@ reconstructing anything. By default (`AnalyticTail`) the potential type chooses 
 
 - q(x) = L^{-d}, uniform, for every potential that does not say where the particles are.
   Drawn as x_a = wrap(L(u_a - 1/2)) with u_a uniform in [0, 1).
-- In a `HarmonicTrap`, the Gaussian of standard deviation σ about the origin wrapped into the
-  box,
+- In a `HarmonicTrap` or a `PotentialSum`, the Gaussian of standard deviation σ_a along axis a
+  about the origin wrapped into the box,
 
-      q(x) = Π_a (2πσ²)^{-1/2} Σ_n e^{-(x_a + nL)²/(2σ²)},
+      q(x) = Π_a (2πσ_a²)^{-1/2} Σ_n e^{-(x_a + nL_a)²/(2σ_a²)},
 
-  with σ = min(s_1, L) and s_1 the one-particle cloud size of the trap (`cloud_size`). A
-  normal draw y_a of standard deviation σ wrapped into the box, x_a = wrap(y_a), has exactly
+  with σ_a = min(s_a, L_a) and s_a the one-particle cloud size of the trap with the strength k_a of
+  the axis. In a sum k_a is the sum of the strengths of its trap terms, and s_a the smallest of the
+  clouds of that trap and of the other confining terms. A
+  normal draw y_a of standard deviation σ_a wrapped into the box, x_a = wrap(y_a), has exactly
   this density: every y_a = x_a - nL lands on x_a, so the density of x_a is the sum over the
   images n. Nothing is truncated or redrawn, so no correction enters. The image sum is that of
-  the torus propagator (§1, `image_weight`) with c = 1/(2σ²); σ ≤ L keeps the images it leaves
-  out below the double-precision resolution of the sum. A trap with k ≤ 0 has an infinite
-  cloud, so σ = L, and q is uniform to a relative 2e^{-2π²}, about 10⁻⁸, per coordinate.
+  the torus propagator (§1, `image_weight`) with c = 1/(2σ_a²); σ_a ≤ L_a keeps the images it leaves
+  out below the double-precision resolution of the sum. A periodic axis with k_a ≤ 0 has an infinite
+  cloud, so σ_a = L_a, and q is uniform to a relative 2e^{-2π²}, about 10⁻⁸, per coordinate.
 
 The thermal cloud is the marginal of one bead of a single particle in the trap in the
 continuum limit, which is what a worldline of its own, the inserted one, follows in an ideal
@@ -1792,7 +1794,10 @@ and Insert leaves it.
 
 **Compressibility.** In the grand-canonical ensemble ∂⟨N⟩/∂μ = β⟨δN²⟩, so
 
-    κ_T = (1/n²) ∂n/∂μ |_{β,V} = β V ⟨δN²⟩ / ⟨N⟩²,   n = ⟨N⟩/V, V = L^d.
+    κ_T = (1/n²) ∂n/∂μ |_{β,V} = β V ⟨δN²⟩ / ⟨N⟩²,   n = ⟨N⟩/V,
+
+with V the product of the periodic sides of the cell: n is the number per area in a slab, per length in a
+tube, and ⟨N⟩ itself in a cell without a periodic side, where V = 1.
 
 `Compressibility` accumulates N² and N jointly (`RatioAccumulator`) and estimates
 κ_T = βV(⟨N²⟩ - ⟨N⟩²)/⟨N⟩² from the two means. Its error is that of the linearised series
@@ -4259,7 +4264,7 @@ round-trip and JET inference checks.
 Monte Carlo (Michel, Kapfer and Krauth, J. Chem. Phys. 140, 054116 (2014); Krauth, Front.
 Phys. 9, 663457 (2021); ADR 0108, ADR 0157) for closed worldline configurations (`Sector.Z`)
 under the `Primitive()` action, both in translation-invariant boxes (`NoPotential()`) and in
-external potentials (`HarmonicTrap`, `OpticalLattice`, `StandingWaves`).
+external potentials (`HarmonicTrap`, `OpticalLattice`, `StandingWaves` and their `PotentialSum`).
 
 ### Lifted state space and kinetic invariance
 
@@ -4545,6 +4550,16 @@ The supported external potentials compute `external_event_distance` without disc
   factors E(s) = a cos(ω s + φ) with |a| = τ |A_m| / 2 and ω = 2 σ k_{m,α}. Each half-period
   where E increases contributes a rise of 2|a|, so any budget ΔE ~ Exp(1) decomposes into an
   integer number of full periods plus a single `acos` inversion on the final rising half-period.
+- **`PotentialSum`:** For V = Σ_k V_k the weight e^{-τ c_j Σ_k V_k} of a bead is the product of the
+  factors of the terms, each with a budget of its own. The active cycle C reflects at the rate
+
+      λ(s) = Σ_{p ∈ C} Σ_j Σ_k τ c_j max(0, σ ∂_α V_k(r_{p,j}(s))),
+
+  with c_j the slice weight of the action (1 under `Primitive`), so its survival is the product of
+  the survivals of the terms and the first event of all terms is the event of the sum. Each factor
+  balances the reversed ray on its own, max(0, x) - max(0, -x) = x, and the sum over k restores
+  σ ∂_α V. The rate is at least that of the total, max(0, σ ∂_α V), since a rise of one term does not cancel
+  against the fall of another; every term keeps its exact inversion in return.
 - **`OpticalLattice`:** For paired (inversion-symmetric) beams V(r) = V_0 |Σ_b c_b e^{i k_b · r}|²
   has derivative ∂_α V = 2 V_0 Re(E* ∂_α E) bounded globally by
   |∂_α V| ≤ 2 |V_0| (Σ_b |c_b|) (Σ_b |c_b k_{b,α}|); for unpaired beams with real intensity
@@ -5775,9 +5790,12 @@ and by the mean value theorem $\max(0, g(u)) \le \min(M_{\mathrm{abs}}, \max(0, 
 
 The Hessian column norm $\|h_{V,\alpha}\|_2$ and $\|h_{U,\alpha}\|_2$ are bounded analytically for every built-in potential and force-coupled interaction on a breakpoint-free step $[t, t + \Delta s]$:
 
-- **`HarmonicTrap(k)`:** $H_V = |k|$. Uncoupled forces invert $E_{\mathrm{force}, p, j}(s) = d_j \tau^3 \lambda k^2 |r_{p,j}(s)|^2$ in exact closed form via the piecewise-quadratic solver of §27.
+- **`HarmonicTrap`:** $H_V = |k_\alpha|$. Uncoupled forces invert $E_{\mathrm{force}, p, j}(s) = d_j \tau^3 \lambda \sum_a k_a^2 r_{p,j,a}(s)^2$ in exact closed form via the piecewise-quadratic solver of §27.
 - **`OpticalLattice`:** $H_{V,\alpha} = \sqrt{H_{1\alpha}^2 + H_{2\alpha}^2}$ with $H_{ab} = 2 |V_0| (K_a K_b + K_{ab})$, where $K_a = (w / N_b) \sum_m |k_{m,a}|$ and $K_{ab} = (w / N_b) \sum_m |k_{m,a} k_{m,b}|$ ($w = 2$ if paired, $1$ otherwise).
 - **`StandingWaves`:** $H_{V,\alpha} = 2 \sum_k |V_k| |G_{k,\alpha}| \|G_k\|_2$. Uncoupled `OpticalLattice` and `StandingWaves` use constant-bound Lewis-Shedler thinning with the global derivative bound $2 w_j \sum_\beta G_\beta H_{\alpha\beta}$.
+- **`PotentialSum`:** the bounds $H_V$ and $T_V$ are the sums of those of the terms, since the derivatives of the potential add. Uncoupled forces do not split over the terms, because $|\nabla V|^2 = |\sum_k \nabla V_k|^2$ has cross terms, so $E(y) = w\,|\nabla V|^2$ of each bead is one factor, thinned along $y = \sigma r_\alpha$ from the rate $g(y) = 2 w \sigma \nabla V \cdot h_{V,\alpha}$. With $|g'| \le 2w\,[H_V^2 + (\|\nabla V(y)\|_2 + H_V \Delta) T_V]$ on a step of length $\Delta$ (§40.2),
+  $$\max(0, g) \le \max\big(0,\, g(y) + b \Delta + c \Delta^2\big), \qquad b = 2w\,(H_V^2 + \|\nabla V(y)\|_2 T_V), \quad c = 2 w H_V T_V.$$
+  The step $\Delta = 1/(\max(0, g(y)) + \sqrt{b} + \sqrt[3]{c})$ keeps the bound times $\Delta$ at most 3 and depends on the state at $y$ alone, so the event does not depend on the search horizon. A step ends at the face $y = L_\alpha/2$, where a trap makes $E$ jump: an increase reflects with an exponential budget of its own. On an open axis there is no face and the bound still holds, since it uses $\|\nabla V(y)\|_2$ at the start of the step. Under `Primitive` and for the leading term of the fourth-order actions, $e^{-\tau \sum_k V_k}$ is the product of the factors of the terms, and the first event of all of them is the event of the sum (§27).
 - **`HarmonicInteraction(κ)`:** $H_{pq} = |\kappa|$.
 - **Isotropic `PrimitivePairInteraction` (`AzizPotential`, `TabulatedPairPotential`):** for a radial potential $U(r)$ with shifted-force derivative $U'_{\mathrm{sf}}(r)$, the Hessian has eigenvalues $U''(r)$ (radial) and $U'_{\mathrm{sf}}(r)/r$ (transverse, for $d \ge 2$), so $\|h_{U,\alpha}\|_2 \le \max(|U''(r)|, |U'_{\mathrm{sf}}(r)| / r)$ for $d \ge 2$ and $|U''(r)|$ for $d = 1$. Over the exact radial range $[r_{\mathrm{lo}}, r_{\mathrm{hi}}]$ of the step, `AzizPotential` bounds the repulsive exponential and damped dispersion derivatives monotonically on $[r_{\mathrm{lo}}, \min(r_{\mathrm{hi}}, r_{\max})]$, while `TabulatedPairPotential` takes the exact analytical extrema of the linear second derivative and quadratic first derivative on every active cubic spline interval.
 - **`EwaldCoulomb`:** the reciprocal sum contributes $K_{2,\alpha} = \sum_m |w_m| |k_{m,\alpha}| \|k_m\|_2$. Each active real-space image (§30.5) has Hessian $g (C R_a R_b - B \delta_{ab})$ with spectral norm $|g|(2 B(R) + 4 \alpha^3 \pi^{-1/2} e^{-\alpha^2 R^2})$, which is strictly decreasing in $R$ and therefore bounded by its value at $R_{\mathrm{lo}}$.
@@ -6466,6 +6484,18 @@ internal pressure $P_k(X) = \Pi_k(X) / \Delta V$ in cell $k$:
   identically at every finite $M$, so $\langle \sum_k P_k \Delta V \rangle = E_M / d$.
 
 **Validated by** `test/observables/superfluid_tensor_and_profiles.jl`.
+
+### 51.4 The window on open axes
+
+A grid of $n_{\mathrm{bins}}$ cells per axis covers a box $W$ with the sides of the cell along its periodic axes and a
+window of finite length, centred on the origin, along its open ones. For `Density`, `RegionDensityMatrix` and the local
+superfluid fraction a bead outside $W$ is in no cell. Each value is then an average over its own cell alone, which the
+window does not bias, and what the sum over the cells lacks is known:
+$$\sum_k \rho_k\,\Delta V = \langle N\rangle\,(1 - f), \qquad
+f = \frac{\langle \sum_{p,j} c_j\,[x_{p,j} \notin W]\rangle}{M \langle N\rangle},$$
+with $f$ the `outside_fraction`. For the density matrix the trace over ever smaller cells tends to $1 - f$, with $f$
+over the slices at which $\rho_1^{(M)}$ is exact (§52). The local energy and pressure count such a bead in the edge cell
+instead, because their sums over the cells are the global estimators configuration by configuration.
 
 ## 52. Exact equal-time one-body density matrix and symmetric-Trotter Green's function
 

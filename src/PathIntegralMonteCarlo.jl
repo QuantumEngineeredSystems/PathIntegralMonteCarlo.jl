@@ -29,7 +29,7 @@ using SpecialFunctions: besselj0, besselj1, bessely0, bessely1, gamma_inc
 export Box, Periodic, Open, cell
 export System, nparticles, nslices, positions, permutation, timestep, rng_seed, Sector, sector
 export worm_head, worm_tail, worm_gap
-export NoPotential, HarmonicTrap, OpticalLattice, lattice_angles, StandingWaves
+export NoPotential, HarmonicTrap, OpticalLattice, lattice_angles, StandingWaves, PotentialSum
 export NoInteraction, HarmonicInteraction, ContactInteraction, LiebLinigerInteraction, HardRodInteraction, InverseSquareInteraction, ScaledInteraction, InteractionSum
 export AzizPotential, HardCorePotential, TabulatedPairPotential, read_lammps_table, PairPotentialInteraction, PrimitivePairInteraction, CutoffMode
 export AnisotropicPairInteraction, AnisotropicPairPropagator
@@ -49,7 +49,7 @@ export Parameter, FreeEnergyDerivative, ParameterDerivative, ParameterOperator, 
 export StructureFactor, GreensFunction, DensityITCF, MomentumShells, MomentumGrid, OneBodyDensityMatrix, CondensateFraction, RegionDensityMatrix, Cells, Shell, OscillatorBasis, natural_orbital, occupations, coherence
 export BondOrientationalOrder, SteinhardtOrder
 export ParticlePartition, SpatialPartition, HalfSpace, BoxRegion, SwapEstimator, RenyiSwap, swap_log_weights
-export estimate, distribution, sample_count, covariance
+export estimate, distribution, sample_count, covariance, outside_fraction
 export Replicas, SerialEx, ThreadedEx, DistributedEx, MPIEx, KernelEx, CheckerboardEx, replica_error, carlo_mc
 export Tempering, TemperingBatch, swap_rates, round_trips, rejection_rates, communication_barrier, replica_round_trips, round_trip_rate, ladder_points
 export write_state, read_state!, save_state, load_state!, read_observables!, pool_state!, run_checkpointed!
@@ -102,6 +102,7 @@ include("pair_potentials.jl")
 include("anisotropic_pair_propagator.jl")
 include("ewald.jl")
 include("interaction_sum.jl")
+include("potential_sum.jl")
 include("trial_wavefunction.jl")
 include("actions.jl")
 include("system.jl")

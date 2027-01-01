@@ -2666,7 +2666,7 @@ abstract type AbstractTailDensity end
     AnalyticTail()
 
 Default tail proposal density for [`OpenClose`](@ref): the wrapped one-particle thermal Gaussian
-in a [`HarmonicTrap`](@ref); for every other external potential uniform on the periodic axes and
+in a [`HarmonicTrap`](@ref) or a [`PotentialSum`](@ref); for every other external potential uniform on the periodic axes and
 Gaussian with the width of the one-particle cloud on the open axes (docs/derivations.md §12.8).
 """
 struct AnalyticTail <: AbstractTailDensity end
@@ -2775,8 +2775,8 @@ probability 1/2. Insert adds a particle whose worldline is a worm of its own, wi
 uniform in 1..m̄, its tail x on a uniform slice and its M - g present links a free random walk;
 remove takes such a worm, an open worldline that is a particle of its own, out of the system.
 The tail is drawn from a density q(x) chosen by `tail`: [`AnalyticTail`](@ref) (the default)
-uses the wrapped thermal Gaussian of one particle in a [`HarmonicTrap`](@ref), and for every other
-potential the uniform density on periodic and the Gaussian of the cloud on open axes;
+uses the wrapped thermal Gaussian of one particle in a [`HarmonicTrap`](@ref) or a
+[`PotentialSum`](@ref), and for every other potential the uniform density on periodic and the Gaussian of the cloud on open axes;
 [`AdaptiveTail`](@ref) learns a strictly positive piecewise-constant grid density from bead
 positions during thermalisation and freezes it during measurement, so that detailed balance holds
 for any external potential (docs/derivations.md §12.8, §43). With N the particle number before an insert,
@@ -3086,21 +3086,22 @@ struct CellTail <: AbstractTailDensity
 end
 
 """
-Gaussian about the origin of standard deviation σ_a = min(σ, L_a) in coordinate a, wrapped into the box:
+Gaussian about the origin of standard deviation min(σ_a, L_a) in coordinate a, wrapped into the box:
 q(x) = Π_a (2πσ_a²)^{-1/2} Σ_n e^{-(x_a + nL_a)²/2σ_a²}, sampled exactly by wrapping a normal draw.
 """
 struct GaussianTail <: AbstractTailDensity
-    σ::Float64
+    σ::NTuple{3, Float64}
 end
 
 # The density that the policy of the move stands for in `s`. The analytic one is uniform on the
 # periodic axes and Gaussian of width `cloud_size(V, λ, β)` on the open axes, unless the potential type
-# provides a tighter proposal: in the harmonic trap it is the Gaussian of the one-particle cloud, at most
-# as wide as the side of each periodic axis. For k ≤ 0 on a periodic box the cloud is infinite and the
-# wrapped Gaussian of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum still exact.
+# provides a tighter proposal: in the harmonic trap and in a sum of potentials it is the Gaussian of the
+# one-particle cloud of each axis, at most as wide as the side of a periodic axis. Where a periodic axis is
+# not confined the cloud is infinite and the wrapped Gaussian of width L is uniform to a relative 2e^{-2π²} per coordinate, its image sum still exact.
 @inline resolve_tail(move::OpenClose, s::System) = resolve_tail(move.tail, s.potential, s)
 @inline resolve_tail(::AnalyticTail, V::AbstractPotential, s::System) = CellTail(cloud_size(V, s.λ, s.β))
-@inline resolve_tail(::AnalyticTail, V::HarmonicTrap, s::System) = GaussianTail(cloud_size(V, s.λ, s.β))
+@inline resolve_tail(::AnalyticTail, V::HarmonicTrap, s::System) = GaussianTail(axis_cloud_sizes(V, s.λ, s.β))
+@inline resolve_tail(::AnalyticTail, V::PotentialSum, s::System) = GaussianTail(axis_cloud_sizes(V, s.λ, s.β))
 @inline resolve_tail(q::AdaptiveTail, ::AbstractPotential, ::System) = q
 
 # Linear index, in column-major order, of the grid cell of `q` that holds the position `x`.
@@ -3215,7 +3216,7 @@ end
 function draw_tail!(rng::AbstractRNG, x::AbstractVector{Float64}, q::GaussianTail, cell::Box)
     fill_normal!(rng, x)
     for d in eachindex(x)
-        x[d] = wrap(min(q.σ, cell.length[d]) * x[d], cell, d)
+        x[d] = wrap(min(q.σ[d], cell.length[d]) * x[d], cell, d)
     end
     return x
 end
@@ -3240,7 +3241,7 @@ end
 function log_tail_density(q::GaussianTail, x::AbstractVector{Float64}, cell::Box)
     log_norm, exponent, images = 0.0, 0.0, 1.0
     for d in eachindex(x)
-        σ = min(q.σ, cell.length[d])
+        σ = min(q.σ[d], cell.length[d])
         c = 1 / (2 * σ^2)
         log_norm -= 0.5 * log(2π * σ^2)
         exponent += c * x[d]^2
@@ -3781,11 +3782,12 @@ function default_step(s::System)
 end
 default_window(s::System) = default_window(s.M)
 
-# Largest worm gap: half the worldline in a confining potential or on a cell with an open axis,
+# Largest worm gap: half the worldline in a potential that confines along some axis or on a cell with an open axis,
 # where a worm short of most of its worldline spreads beyond the thermal cloud and cannot close,
 # and the whole worldline but one link otherwise, which closes faster on the measured lattices
 # (docs/derivations.md §12.4).
-default_gap(s::System) = (is_confining(s.potential) || !is_all_periodic(s.cell)) ? s.M ÷ 2 : s.M - 1
+default_gap(s::System) = (confines_some_axis(s.potential, s.dim) || !is_all_periodic(s.cell)) ? s.M ÷ 2 : s.M - 1
+confines_some_axis(V::AbstractPotential, dim::Int) = is_confining(V, 1) || (dim >= 2 && is_confining(V, 2)) || (dim == 3 && is_confining(V, 3))
 
 # Selection weight of a move on a window of beads relative to Displace, which moves all M
 # beads of a cycle in one attempt. Against max(1, M/4), max(1, M/2) gains a factor of 1.04 to

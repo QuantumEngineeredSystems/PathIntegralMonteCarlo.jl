@@ -382,8 +382,9 @@ end
 # are φ = 4πk/M for the closed ring and (2k + 1) 2π/M for the ring closed onto -x, k < M/2.
 chin_cell_angles(M, closed::Bool) = closed ? (4π * k / M for k in 0:(M ÷ 2 - 1)) : ((2k + 1) * 2π / M for k in 0:(M ÷ 2 - 1))
 
-function chin_cell(τ, ω, α)
-    (c₁, d₁), (c₂, d₂) = PathIntegralMonteCarlo.slice_weights(Chin(; α), 1), PathIntegralMonteCarlo.slice_weights(Chin(; α), 2)
+chin_cell(τ, ω, α::Real) = chin_cell(τ, ω, Chin(; α))
+function chin_cell(τ, ω, action::Chin)
+    (c₁, d₁), (c₂, d₂) = PathIntegralMonteCarlo.slice_weights(action, 1), PathIntegralMonteCarlo.slice_weights(action, 2)
     u(c, d) = τ^2 * ω^2 * (c + d * τ^2 * ω^2)
     du(c, d) = 2τ * ω^2 * c + 4τ^3 * ω^4 * d
     return u(c₁, d₁), u(c₂, d₂), du(c₁, d₁), du(c₂, d₂)

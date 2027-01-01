@@ -15,7 +15,9 @@ const TORUS = Box(Periodic(16.0); dim = 2)
 
 canonical(slices) = (Displace(0.8), Reshape(slices; weight = 4.0), Permute(4; weight = 6.0, cutoff = 6.0))
 worm(m) = (Displace(0.8), Reshape(4; weight = 2.0), OpenClose(6; sector_weight = 0.3), AdvanceRecede(3), Swap(m; weight = 6.0, cutoff = 6.0))
-trapped(U; cell = TORUS, β = 1.0, kw...) = System(HarmonicTrap(1.0), U; β, cell, seed = 81, initial_extent = 2.0, kw...)
+trapped(U; V = HarmonicTrap(1.0), cell = TORUS, β = 1.0, kw...) = System(V, U; β, cell, seed = 81, initial_extent = 2.0, kw...)
+const AXES_SUM = PotentialSum(HarmonicTrap(1.0, 0.5), StandingWaves([0.8 => [π / 2, π / 2]]))
+const STRIP_SUM = PotentialSum(HarmonicTrap(0.0, 1.0), StandingWaves([0.8 => [π / 3, 0.0]]))
 free(U; kw...) = System(NoPotential(), U; β = 1.0, seed = 82, kw...)
 
 # name, lanes, system, moves
@@ -24,9 +26,14 @@ const CASES = (
     ("cached, more than 64 items", (8,), () -> trapped(HarmonicInteraction(0.5); N = 24, M = 12, cache_pairs = true), canonical(10)),
     ("rectangular cell, no cache", (4,), () -> free(CONTACT; N = 12, M = 8, cell = Box(Periodic(6.0), Periodic(9.0)), cache_pairs = false), canonical(5)),
     ("bead terms", (4,), () -> free(SOFT; N = 16, M = 8, cell = Box(Periodic(5.0), Periodic(6.0), Periodic(4.0)), cache_pairs = true), canonical(5)),
-    ("coupled forces", (4,), () -> trapped(HarmonicInteraction(1.0); N = 4, M = 8, action = TakahashiImada()), canonical(5)),
+    ("coupled forces in a sum of potentials", (4,), () -> trapped(HarmonicInteraction(1.0); V = AXES_SUM, N = 4, M = 8, action = TakahashiImada()), canonical(5)),
     (
         "worm in a mixed open and periodic cell", (4,), () -> trapped(CONTACT; N = 6, M = 8, cell = Box(Open(), Periodic(5.0)), cache_pairs = true),
+        worm(4),
+    ),
+    (
+        "grand-canonical worm in a sum of potentials on a strip", (4,),
+        () -> trapped(CONTACT; V = STRIP_SUM, N = 6, M = 8, cell = Box(Periodic(6.0), Open()), ensemble = GrandCanonical(2.0; capacity = 16)),
         worm(4),
     ),
     (

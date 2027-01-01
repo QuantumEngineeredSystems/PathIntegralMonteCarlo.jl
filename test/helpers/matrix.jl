@@ -43,6 +43,7 @@ const POTENTIALS = (
     (name = "HarmonicTrap", make = () -> HarmonicTrap(1.0), dim = 0, L = 0.0),
     (name = "OpticalLattice", make = () -> OpticalLattice(2.0, lattice_angles(1)), dim = 2, L = 0.0),
     (name = "StandingWaves", make = () -> StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5), dim = 2, L = 6.0),
+    (name = "PotentialSum", make = () -> PotentialSum(HarmonicTrap(1.0, 1.5), StandingWaves(1.0, [0.0, π / 2]; spacing = 1.5)), dim = 2, L = 15.0),
 )
 
 const AZIZ_RMAX = 3.0
@@ -225,7 +226,7 @@ function system_arguments(I, A, E, V; seed = 17, N = N_CELL, cache_pairs = true,
     dim = pot.dim > 0 ? pot.dim : I.dim
     V0 = pot.make()
     # a trap takes a box of 14 cloud sizes at least, so that the virial and area estimators apply
-    L = pot.L > 0 ? pot.L : is_confining(V0) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
+    L = pot.L > 0 ? pot.L : is_confining(V0, 1) ? max(I.L, 14 * cloud_size(V0, I.λ, I.β)) : I.L
     βf = Float64(β)
     U = get!(() -> prepare_interaction(I.make(), dim, βf / M_CELL, I.λ, Box(Periodic(L); dim)), PREPARED, (I.name, dim, L, I.λ, βf))
     return V0, U, (; N, M = M_CELL, β = βf, cell = Box(Periodic(L); dim), λ = I.λ, action = A.make(), ensemble = E.make(), seed, cache_pairs, kwargs...)
@@ -291,7 +292,8 @@ const CENTROIDS = ("CentroidVirialEnergy", "ControlVariateEnergy", "ParameterDer
 const EXACT_PROPAGATORS = ("AnisotropicPairInteraction (2D)", "AnisotropicPairInteraction (3D)", "ContactInteraction", "HardRodInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)")
 const SUMS = ("InteractionSum (contact + tabulated)",)
 const ANISOTROPIC = ("EwaldCoulombInteraction", "EwaldDipolarInteraction", "EwaldDipolarInteraction (rcore 0)", "InteractionSum (Ewald Coulomb + harmonic)")
-const NOT_TRAP = !=("HarmonicTrap")
+const TRAPS = ("HarmonicTrap", "PotentialSum")
+const NOT_TRAP = !in(TRAPS)
 const DECLARED_OBSERVABLES = (
     # the ensemble and the external potential decide first
     (cell = ("MixedEnergy", "*", "*", "*", "*"), message = "requires an OpenTime system", why = physical("MixedEnergy evaluates the local energy of the trial wavefunction at open path ends")),
@@ -303,8 +305,9 @@ const DECLARED_OBSERVABLES = (
     (cell = (VIRIALS, "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the virial rests on a density that vanishes at the box faces")),
     (cell = (("FreeEnergyDerivative (potential)", "ParameterDerivative (potential)", "ParameterDerivative (virial)", "OperatorITCF (potential)", "OperatorITCF (cross)", "FidelitySusceptibility (potential)"), "*", "NoPotential", "*", "*"), message = "does not implement has_parameter_derivative", why = physical("NoPotential has no parameter")),
     (cell = ("RotationalSuperfluidFraction", "*", NOT_TRAP, "*", "*"), message = "needs a confining potential", why = physical("the rotational superfluid fraction is defined about the centre of a trap")),
-    (cell = (("WindingSuperfluidFraction", "CondensateFraction"), "*", "HarmonicTrap", "*", "*"), message = "(confining is true)", why = physical("winding and the zero-momentum mode need a periodic box free of a trap")),
-    (cell = ("SuperfluidTensor", "*", "HarmonicTrap", "*", "*"), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
+    (cell = ("RotationalSuperfluidFraction", "*", "PotentialSum", "*", "*"), message = "needs a potential invariant under rotation", why = physical("the square lattice of the sum fixes the axes")),
+    (cell = ("CondensateFraction", "*", TRAPS, "*", "*"), message = "no zero-momentum mode", why = physical("a confined system condenses into its natural orbital, which RegionDensityMatrix gives")),
+    (cell = (("WindingSuperfluidFraction", "SuperfluidTensor"), "*", TRAPS, "*", "*"), message = "is_confining is true", why = physical("winding needs paths free along every periodic axis")),
     (cell = ("RotationalSuperfluidFraction", ("HardRodInteraction", "LiebLinigerInteraction"), "*", "*", "*"), message = "needs at least two dimensions", why = physical("a rotation needs two axes")),
     (cell = ("BondOrientationalOrder", ("HardRodInteraction", "LiebLinigerInteraction", "PrimitivePairInteraction (Aziz)", "PrimitivePairInteraction (Tabulated)", "PairPotentialInteraction (Aziz)", "PairPotentialInteraction (Aziz, tail)", "PairPotentialInteraction (HardCore)", "AnisotropicPairInteraction (3D)", ANISOTROPIC...), "*", "*", "*"), message = "requires a two-dimensional system", why = physical("two-dimensional bond-orientational order is defined in two dimensions")),
     (cell = (("RegionDensityMatrix (oscillator)", "SteinhardtOrder"), ("AnisotropicPairInteraction (2D)", "ContactInteraction", "HardRodInteraction", "HarmonicInteraction", "InverseSquareInteraction", "LiebLinigerInteraction", "NoInteraction", "ScaledInteraction", SUMS...), "*", "*", "*"), message = "requires a three-dimensional system", why = physical("the oscillator basis and Steinhardt order are three-dimensional")),
@@ -831,10 +834,11 @@ function observable_cells()
         m = members(t...)
         push!(keys, observable_key(t[1], m[mod1(t[1] + t[3] + t[4] + t[5], length(m))], POTENTIALS[t[3]].name, t[4], t[5]))
     end
-    # every interaction is in a cell with its own free-space or trapped system
+    # every interaction is in a cell with its own free-space or trapped system, at the first action that it can take
     for I in INTERACTIONS
         any(k -> k[2] == I.name, keys) && continue
-        push!(keys, (OBSERVABLES[1].name, I.name, I.V, ACTIONS[1].name, ENSEMBLES[1].name))
+        A = first(A.name for A in ACTIONS if (I.name, I.V, A.name, ENSEMBLES[1].name) in built)
+        push!(keys, (OBSERVABLES[1].name, I.name, I.V, A, ENSEMBLES[1].name))
     end
     OBSERVABLE_CELLS[] = sort!(collect(keys))
     return OBSERVABLE_CELLS[]

@@ -13,13 +13,14 @@ free_system(; β = 1.0, cell = CELL, kwargs...) = System(NoPotential(); N = 2, M
 const SYSTEMS = (
     trap_system(), pair_system(), free_system(), free_system(; ensemble = GrandCanonical(0.5; capacity = 4)),
     pair_system(; cell = Box(Periodic(4.0); dim = 3)), trap_system(; time = OpenTime(GaussianTrial(0.5))),
+    System(HarmonicTrap(0.0, 1.0); N = 2, M = 8, β = 1.0, cell = Box(Periodic(4.0), Open()), seed = 1),
 )
 const MOVES = (Displace(0.5), Reshape(3), OpenClose(4), AdvanceRecede(2), Swap(3))
 
 # The positional arguments after the system, one set per variant: `()` where there are none.
 const ARGUMENTS = Dict(
     ControlVariateEnergy => (s -> (), s -> ((ThermodynamicEnergy(s), CentroidVirialEnergy(s; window = 2)),)),
-    WindingSuperfluidFraction => (s -> (), s -> (Cells(3),), s -> (Cells(4),)),
+    WindingSuperfluidFraction => (s -> (Cells(3),), s -> (Cells(4),), s -> ()),
     LocalEnergyProfile => (s -> (Cells(3),), s -> (Cells(4),)),
     LocalPressureProfile => (s -> (Cells(3),), s -> (Cells(4),)),
     CanonicalProjection => (s -> (ThermodynamicEnergy(s),), s -> (CentroidVirialEnergy(s),), s -> (CentroidVirialEnergy(s; window = 2),)),
@@ -38,7 +39,7 @@ const REQUIRED = Dict(BondOrientationalOrder => (; rmax = 1.0), SteinhardtOrder 
 const CHANGED = (nbins = 7, rmax = 1.3, nmax = 2, window = 2, wmax = 5, axis = 1, order = 4, l = 4, rmax_corr = 1.2, parameter = Parameter.Potential, weights = (0.25, 0.75))
 const NOT_SETTINGS = (:regrowths,)
 
-observable_types() = [T for T in (getfield(PathIntegralMonteCarlo, n) for n in names(PathIntegralMonteCarlo)) if T isa Type && T !== TimeSeries && hasmethod(observe!, Tuple{T, System})]
+observable_types() = [T for T in (getfield(PathIntegralMonteCarlo, n) for n in names(PathIntegralMonteCarlo)) if T isa Type && T !== TimeSeries && !isempty(methods(observe!, Tuple{T, System}))]
 keywords(T) = [k for k in unique(reduce(vcat, Base.kwarg_decl.(methods(T)))) if !endswith(String(k), "...") && k ∉ NOT_SETTINGS]
 
 builds(f) = try

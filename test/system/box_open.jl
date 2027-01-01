@@ -6,6 +6,7 @@
 # outliers, move balance and derivative oracles, v9 state-file round-trip, and refusals.
 using PathIntegralMonteCarlo, Test
 using Random: Xoshiro
+include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 using PathIntegralMonteCarlo:
     CellPath, Centre, HostLoop, LinkImages, QueryKind, Solo,
     accept!, box_length, cell_window, cells_ready, check_invariants, cloud_size,
@@ -14,61 +15,10 @@ using PathIntegralMonteCarlo:
     near_worldlines, observe!, partner_candidates, propose!, query_paths, reject!,
     reset_query_paths!, slab_candidates, system_facts, volume
 
-# Custom per-axis harmonic confinement on the open axes only (free along periodic axes),
-# for 2D strips (confined along axis 2), 3D slabs (confined along axis 3), and 3D tubes
-# (confined along axes 1 and 2). Global `is_confining` is false so VirialEnergy refuses it
-# while WindingSuperfluidFraction accepts the free periodic axes.
-struct AxisTrap{D} <: PathIntegralMonteCarlo.AbstractPotential
-    k::Float64
-    confined::NTuple{D, Bool}
-end
-AxisTrap(k::Real, confined::NTuple{D, Bool}) where {D} = AxisTrap{D}(Float64(k), confined)
-
-PathIntegralMonteCarlo.check_dimension(::AxisTrap{D}, dim::Int) where {D} =
-    dim == D || throw(ArgumentError("AxisTrap{$D} requires dim = $D, got $dim"))
-PathIntegralMonteCarlo.is_confining(::AxisTrap) = false
-PathIntegralMonteCarlo.is_confining(V::AxisTrap{D}, d::Integer) where {D} =
-    (1 <= d <= D && V.k > 0.0) ? V.confined[d] : false
-function PathIntegralMonteCarlo.cloud_size(V::AxisTrap, λ::Float64, β::Float64)
-    V.k > 0.0 || return Inf
-    ω = sqrt(2 * λ * V.k)
-    return sqrt(λ / (ω * tanh(β * ω / 2)))
-end
-function PathIntegralMonteCarlo.potential(V::AxisTrap{D}, x::AbstractVector{Float64}) where {D}
-    s = 0.0
-    for d in 1:D
-        V.confined[d] && (s += x[d]^2)
-    end
-    return 0.5 * V.k * s
-end
-function PathIntegralMonteCarlo.virial(V::AxisTrap{D}, x::AbstractVector{Float64}) where {D}
-    s = 0.0
-    for d in 1:D
-        V.confined[d] && (s += x[d]^2)
-    end
-    return V.k * s
-end
-PathIntegralMonteCarlo.has_gradient(::AxisTrap) = true
-function PathIntegralMonteCarlo.potential_and_gradient!(g::AbstractVector{Float64}, V::AxisTrap{D}, x::AbstractVector{Float64}) where {D}
-    s = 0.0
-    for d in 1:D
-        if V.confined[d]
-            g[d] = V.k * x[d]
-            s += x[d]^2
-        else
-            g[d] = 0.0
-        end
-    end
-    return 0.5 * V.k * s
-end
-PathIntegralMonteCarlo.has_hessian(::AxisTrap) = true
-function PathIntegralMonteCarlo.hessian!(H::AbstractMatrix{Float64}, V::AxisTrap{D}, ::AbstractVector{Float64}) where {D}
-    fill!(H, 0.0)
-    for d in 1:D
-        V.confined[d] && (H[d, d] = V.k)
-    end
-    return H
-end
+# confines the second axis without telling its cloud size
+struct UnsizedConfinement <: PathIntegralMonteCarlo.AbstractPotential end
+PathIntegralMonteCarlo.potential(::UnsizedConfinement, x::AbstractVector{Float64}) = x[2]^4
+PathIntegralMonteCarlo.is_confining(::UnsizedConfinement, d::Integer) = d == 2
 
 struct OpenSoftPair <: PathIntegralMonteCarlo.AbstractPairPotential
     V0::Float64
@@ -104,6 +54,11 @@ function exact_harmonic_1d_finite_M(l::Int, k::Float64, M::Int, β::Float64, λ:
     τ = β / M
     ω = sqrt(2 * λ * k)
     P = l * M
+    if action isa Chin
+        φs = chin_cell_angles(P, true)
+        z = exp(chin_mode_lnz(φs, τ, ω, action))
+        return z, -z * chin_mode_energy(φs, τ, ω, M, action)
+    end
     a0 = 0.5 * τ * ω
     if action isa Primitive
         α = a0
@@ -113,7 +68,7 @@ function exact_harmonic_1d_finite_M(l::Int, k::Float64, M::Int, β::Float64, λ:
         α = a0 * fac
         dα_da0 = (1.0 + 2.0 * a0^2 / 3.0) / fac
     else
-        error("exact_harmonic_1d_finite_M supports Primitive and TakahashiImada")
+        error("exact_harmonic_1d_finite_M supports Primitive, TakahashiImada and Chin")
     end
     θ = P * asinh(α)
     z = 1.0 / (2.0 * sinh(θ))
@@ -169,10 +124,31 @@ function exact_separable_canonical(N::Int, cell::Box, k::Float64, M::Int, β::Fl
     return (; E, w2, w2_total = sum(w2), ρs_axis, ρs)
 end
 
-# Exact finite-M grand-canonical ⟨N⟩ and ⟨E⟩ for ideal bosons in a separable cell.
+# The density matrices of a cycle of `l` particles along one axis, for l = 1..N, as matrices on a grid of `points` midpoints
+# over `side`: the l M-th powers of the matrix of one link, on a ring of that length or in a harmonic well of stiffness `k`.
+function axis_cycles(N::Int, M::Int, τ::Float64, λ::Float64, side::Float64, points::Int; k::Float64 = 0.0)
+    Δ = side / points
+    x = range(-side / 2 + Δ / 2; step = Δ, length = points)
+    images = k > 0 ? (0:0) : (-8:8)
+    link = [sum(exp(-(a - b + w * side)^2 / (4λ * τ)) for w in images) * exp(-τ * k * (a^2 + b^2) / 4) * Δ / sqrt(4π * λ * τ) for a in x, b in x]
+    return (; x, Δ, cycles = accumulate(*, fill(link^M, N)))
+end
+trace(A) = sum(A[i, i] for i in axes(A, 1))
+
+# Z_{N-l}/Z_N for the cycles l = 1..N of N ideal bosons, from the traces `z1[l]` of one cycle
+function cycle_weights(z1::Vector{Float64})
+    N, Z = length(z1), [1.0]
+    for m in 1:N
+        push!(Z, sum(z1[l] * Z[m - l + 1] for l in 1:m) / m)
+    end
+    return [Z[N - l + 1] / Z[N + 1] for l in 1:N]
+end
+
+# Exact finite-M grand-canonical ⟨N⟩, ⟨δN²⟩ and ⟨E⟩ for ideal bosons in a separable cell.
 function exact_separable_grand_canonical(cell::Box, k::Float64, μ::Float64, M::Int, β::Float64, λ::Float64, action = Primitive())
     D = ndims(cell)
     N_mean = 0.0
+    N_variance = 0.0
     E_mean = 0.0
     for l in 1:200
         z1 = zeros(D)
@@ -190,10 +166,11 @@ function exact_separable_grand_canonical(cell::Box, k::Float64, μ::Float64, M::
         termN = fug * zc
         termE = -fug * dzc / l
         N_mean += termN
+        N_variance += l * termN
         E_mean += termE
         abs(termN) < 1.0e-15 * max(1.0, N_mean) && abs(termE) < 1.0e-15 * max(1.0, abs(E_mean)) && break
     end
-    return (; N = N_mean, E = E_mean)
+    return (; N = N_mean, variance = N_variance, E = E_mean)
 end
 
 @testset "Box(Open()) follows the trajectory of a large periodic Box" begin
@@ -273,6 +250,7 @@ end
         OneBodyDensityMatrix(s_gc, m_gc; nbins = 12),
         RegionDensityMatrix(s_gc, m_gc, [Shell([0.0, 0.0, 0.0]; rmax = 1.5), Shell([0.0, 0.0, 0.0]; rmin = 1.5, rmax = 3.0)]),
         RegionDensityMatrix(s_gc, m_gc, OscillatorBasis(; length = 1.0, nmax = 1)),
+        Compressibility(s_gc),
     )
     measure!(s_gc, m_gc, obs_gc; steps = 300_000, every = 20)
     ex_gc = exact_separable_grand_canonical(cell3, 1.0, μ, 6, 1.0, 0.5, Primitive())
@@ -287,14 +265,15 @@ end
     @test all(isfinite, distribution(obs_gc[5]).mean)
     @test all(isfinite, distribution(obs_gc[6]).mean)
     @test all(isfinite, distribution(obs_gc[7]).mean)
+    κ = estimate(obs_gc[8]) # no periodic side: V = 1
+    @test abs(κ.mean - ex_gc.variance / ex_gc.N^2) <= 4.0 * κ.error
     @test check_invariants(s_gc)
 end
 
 @testset "Exact finite-M mixed cells: 2D strip, 3D slab, and 3D tube" begin
     # 2D strip: Periodic(L) along x, Open() with harmonic confinement along y
     strip = Box(Periodic(3.5), Open())
-    V_strip = AxisTrap(1.0, (false, true))
-    @test !is_confining(V_strip)
+    V_strip = HarmonicTrap(0.0, 1.0)
     @test !is_confining(V_strip, 1) && is_confining(V_strip, 2)
     s_strip = System(V_strip; N = 3, M = 6, β = 1.5, cell = strip, seed = 301)
     m_strip = (canonical_moves(s_strip)..., Wind())
@@ -306,6 +285,8 @@ end
         WindingNumber(s_strip; axis = 1),
         WindingSuperfluidFraction(s_strip),
         WindingSuperfluidFraction(s_strip; axis = 1),
+        Density(s_strip; nbins = 6, window = 3.0),
+        WindingSuperfluidFraction(s_strip, Cells(6); window = 3.0),
     )
     measure!(s_strip, m_strip, obs_strip; steps = 250_000, every = 20)
     ex_strip = exact_separable_canonical(3, strip, 1.0, 6, 1.5, 0.5, Primitive())
@@ -315,33 +296,56 @@ end
     @test abs(estimate(obs_strip[3]).mean - ex_strip.w2[1]) <= 4.0 * estimate(obs_strip[3]).error
     @test estimate(obs_strip[5]).mean === estimate(obs_strip[6]).mean
     @test abs(estimate(obs_strip[5]).mean - ex_strip.ρs_axis[1]) <= 4.0 * estimate(obs_strip[5]).error
+    # along the open axis, over a window that leaves beads out: the density and the winding of the cycles that pass there
+    well = axis_cycles(3, 6, 0.25, 0.5, 12.0, 480; k = 1.0)
+    ring = [exact_free_ring_1d(l, 3.5, 1.5, 0.5) for l in 1:3]
+    weights = cycle_weights([ring[l][1] * trace(well.cycles[l]) for l in 1:3])
+    in_row(l, i) = sum(well.cycles[l][a, a] for a in eachindex(well.x) if -1.5 + (i - 1) / 2 < well.x[a] < -1.5 + i / 2)
+    exact_n = [sum(weights[l] * ring[l][1] * in_row(l, i) for l in 1:3) for i in 1:6]
+    exact_w = [3.5^2 / (2 * 0.5 * 1.5) * sum(weights[l] / l * ring[l][3] * in_row(l, i) for l in 1:3) for i in 1:6]
+    dn, dw = distribution(obs_strip[7]), distribution(obs_strip[8])
+    @test last.(dn.axes) ≈ [3.5, 3.0] .* (5 / 12)
+    rows = [(6 * (i - 1) + 1):(6i) for i in 1:6]
+    for i in 1:6
+        @test abs(sum(dn.mean[rows[i]]) * (3.5 * 3.0 / 36) - exact_n[i]) <= 4.5 * (3.5 * 3.0 / 36) * sqrt(6) * maximum(dn.error[rows[i]])
+        @test abs(sum(dw.mean[rows[i]]) / 6 - exact_w[i] / exact_n[i]) <= 4.5 * maximum(dw.error[rows[i]])
+    end
+    for o in (obs_strip[7], obs_strip[8])
+        outside = outside_fraction(o)
+        @test abs(outside.mean - (1 - sum(exact_n) / 3)) <= 4.0 * outside.error
+        @test occursin("3.5 × 3.0", repr(o)) && occursin("of the beads outside", repr(o))
+    end
+    @test sum(dn.mean) * (3.5 * 3.0 / 36) ≈ 3 * (1 - outside_fraction(obs_strip[7]).mean) rtol = 1.0e-12
+    @test estimate(obs_strip[8]).mean === estimate(obs_strip[5]).mean
     @test check_invariants(s_strip)
 
     # 3D slab: Periodic(Lx), Periodic(Ly), Open() with harmonic confinement along z
     slab = Box(Periodic(3.0), Periodic(4.5), Open())
-    V_slab = AxisTrap(1.0, (false, false, true))
-    s_slab = System(V_slab; N = 2, M = 6, β = 1.5, cell = slab, seed = 302)
-    m_slab = (canonical_moves(s_slab)..., Wind())
-    thermalise!(s_slab, m_slab; steps = 50_000)
-    obs_slab = (
-        ThermodynamicEnergy(s_slab),
-        CentroidVirialEnergy(s_slab),
-        WindingSuperfluidFraction(s_slab),
-        WindingSuperfluidFraction(s_slab; axis = 1),
-        WindingSuperfluidFraction(s_slab; axis = 2),
-    )
-    measure!(s_slab, m_slab, obs_slab; steps = 250_000, every = 20)
-    ex_slab = exact_separable_canonical(2, slab, 1.0, 6, 1.5, 0.5, Primitive())
-    @test abs(estimate(obs_slab[1]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[1]).error
-    @test abs(estimate(obs_slab[2]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[2]).error
-    @test abs(estimate(obs_slab[3]).mean - ex_slab.ρs) <= 4.0 * estimate(obs_slab[3]).error
-    @test abs(estimate(obs_slab[4]).mean - ex_slab.ρs_axis[1]) <= 4.0 * estimate(obs_slab[4]).error
-    @test abs(estimate(obs_slab[5]).mean - ex_slab.ρs_axis[2]) <= 4.0 * estimate(obs_slab[5]).error
-    @test check_invariants(s_slab)
+    V_slab = HarmonicTrap(0.0, 0.0, 1.0)
+    for (act, seed) in ((Primitive(), 302), (Chin(), 304))
+        s_slab = System(V_slab; N = 2, M = 6, β = 1.5, cell = slab, action = act, seed)
+        m_slab = (canonical_moves(s_slab)..., Wind(), EventChainDisplace(1.0))
+        thermalise!(s_slab, m_slab; steps = 50_000)
+        obs_slab = (
+            ThermodynamicEnergy(s_slab),
+            CentroidVirialEnergy(s_slab),
+            WindingSuperfluidFraction(s_slab),
+            WindingSuperfluidFraction(s_slab; axis = 1),
+            WindingSuperfluidFraction(s_slab; axis = 2),
+        )
+        measure!(s_slab, m_slab, obs_slab; steps = 250_000, every = 20)
+        ex_slab = exact_separable_canonical(2, slab, 1.0, 6, 1.5, 0.5, act)
+        @test abs(estimate(obs_slab[1]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[1]).error
+        @test abs(estimate(obs_slab[2]).mean - ex_slab.E) <= 4.0 * estimate(obs_slab[2]).error
+        @test abs(estimate(obs_slab[3]).mean - ex_slab.ρs) <= 4.0 * estimate(obs_slab[3]).error
+        @test abs(estimate(obs_slab[4]).mean - ex_slab.ρs_axis[1]) <= 4.0 * estimate(obs_slab[4]).error
+        @test abs(estimate(obs_slab[5]).mean - ex_slab.ρs_axis[2]) <= 4.0 * estimate(obs_slab[5]).error
+        @test check_invariants(s_slab)
+    end
 
-    # 3D tube in GrandCanonical (exercises CellTail on mixed periodic/open axes)
+    # 3D tube in GrandCanonical (the inserted tail is Gaussian on the open axes and uniform on the periodic one)
     tube = Box(Open(), Open(), Periodic(3.5))
-    V_tube = AxisTrap(1.0, (true, true, false))
+    V_tube = HarmonicTrap(1.0, 1.0, 0.0)
     μ_tube = -0.3
     s_tube = System(
         V_tube; N = 2, M = 6, β = 1.0, cell = tube,
@@ -356,6 +360,7 @@ end
         WindingSuperfluidFraction(s_tube; axis = 3),
         CanonicalProjection(s_tube, WindingSuperfluidFraction(s_tube)),
         CanonicalProjection(s_tube, WindingSuperfluidFraction(s_tube; axis = 3)),
+        Compressibility(s_tube),
     )
     measure!(s_tube, m_tube, obs_tube; steps = 300_000, every = 20)
     ex_tube = exact_separable_grand_canonical(tube, 1.0, μ_tube, 6, 1.0, 0.5, Primitive())
@@ -363,7 +368,37 @@ end
     @test abs(estimate(obs_tube[2]).mean - ex_tube.N) <= 4.0 * estimate(obs_tube[2]).error
     @test estimate(obs_tube[3]).mean === estimate(obs_tube[4]).mean
     @test isequal(distribution(obs_tube[5]).mean, distribution(obs_tube[6]).mean)
+    κ = estimate(obs_tube[7]) # per length of the tube
+    @test abs(κ.mean - 3.5 * ex_tube.variance / ex_tube.N^2) <= 4.0 * κ.error
     @test check_invariants(s_tube)
+end
+
+@testset "Exact finite-M density matrix in cells over a window" begin
+    # two bosons on a strip, in 4 × 4 cells over a window that leaves beads out
+    s = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.5, cell = Box(Periodic(3.0), Open()), seed = 305)
+    m = worm_moves(s)
+    ρ = RegionDensityMatrix(s, m, Cells(4); window = (4.0,))
+    thermalise!(s, m; steps = 60_000)
+    measure!(s, m, (ρ,); steps = 1_500_000, every = 10)
+    ring = axis_cycles(2, 6, 0.25, 0.5, 3.0, 120)
+    well = axis_cycles(2, 6, 0.25, 0.5, 12.0, 480; k = 1.0)
+    weights = cycle_weights([trace(ring.cycles[l]) * trace(well.cycles[l]) for l in 1:2])
+    # ∫∫ over two cells of one axis, over the square root of their sizes
+    element(axis, l, width, a, b) = sum(
+        axis.cycles[l][i, j] * axis.Δ / width for i in eachindex(axis.x), j in eachindex(axis.x)
+            if 0 < axis.x[i] + 2width - (a - 1) * width < width && 0 < axis.x[j] + 2width - (b - 1) * width < width
+    )
+    along_ring = [element(ring, l, 0.75, a, b) for a in 1:4, b in 1:4, l in 1:2]
+    along_well = [element(well, l, 1.0, a, b) for a in 1:4, b in 1:4, l in 1:2]
+    exact = [sum(weights[l] * along_ring[a, b, l] * along_well[c, d, l] for l in 1:2) / 2 for a in 1:4, c in 1:4, b in 1:4, d in 1:4]
+    exact = reshape(exact, 16, 16)
+    measured = distribution(ρ)
+    z = [(measured.mean[k, l] - exact[k, l]) / measured.error[k, l] for l in 1:16 for k in 1:l]
+    @test maximum(abs, z) <= 5.0
+    @test sum(abs2, z) / length(z) <= 2.0
+    outside = outside_fraction(ρ)
+    held = sum(weights[l] * trace(ring.cycles[l]) * sum(well.cycles[l][i, i] for i in eachindex(well.x) if abs(well.x[i]) < 2) for l in 1:2) / 2
+    @test abs(outside.mean - (1 - held)) <= 4.0 * outside.error
 end
 
 @testset "EventChainDisplace on open 1D/2D/3D interactions and coupled forces" begin
@@ -424,22 +459,22 @@ end
 @testset "Clamped open-axis CellList vs Scan parity (including far outliers)" begin
     U_cut = PairPotentialInteraction(OpenSoftPair(1.5, 0.5); rmax = 1.4, ngrid = 20, nangle = 6, nsquare = 6)
     geoms = (
-        ("open 2D trap", HarmonicTrap(0.05), Box(Open(); dim = 2), true),
-        ("mixed 2D strip with HarmonicTrap", HarmonicTrap(0.05), Box(Periodic(14.0), Open()), true),
-        ("2D strip with AxisTrap", AxisTrap(0.05, (false, true)), Box(Periodic(14.0), Open()), false),
-        ("3D slab with AxisTrap", AxisTrap(0.05, (false, false, true)), Box(Periodic(12.0), Periodic(14.0), Open()), false),
-        ("3D tube with AxisTrap", AxisTrap(0.05, (true, true, false)), Box(Open(), Open(), Periodic(14.0)), false),
+        ("open 2D trap", HarmonicTrap(0.05), Box(Open(); dim = 2)),
+        ("mixed 2D strip with HarmonicTrap", HarmonicTrap(0.05), Box(Periodic(14.0), Open())),
+        ("2D strip", HarmonicTrap(0.0, 0.05), Box(Periodic(14.0), Open())),
+        ("3D slab", HarmonicTrap(0.0, 0.0, 0.05), Box(Periodic(12.0), Periodic(14.0), Open())),
+        ("3D tube", HarmonicTrap(0.05, 0.05, 0.0), Box(Open(), Open(), Periodic(14.0))),
     )
-    for (_, V, b, ec_ok) in geoms
+    for (_, V, b) in geoms
         # Build matching systems with CellPath.Cells and CellPath.Scan
         s_cells = System(V, U_cut; N = 20, M = 6, β = 0.8, cell = b, cell_slots = 20, cell_path = CellPath.Cells, seed = 501)
         s_scan = System(V, U_cut; N = 20, M = 6, β = 0.8, cell = b, cell_slots = 20, cell_path = CellPath.Scan, seed = 501)
         @test cells_ready(s_cells)
         @test positions(s_cells) == positions(s_scan)
 
-        # Verify bit-identical trajectories across canonical moves (+ EventChainDisplace where supported)
-        m_cells = ec_ok ? (canonical_moves(s_cells)..., EventChainDisplace(2.0)) : canonical_moves(s_cells)
-        m_scan = ec_ok ? (canonical_moves(s_scan)..., EventChainDisplace(2.0)) : canonical_moves(s_scan)
+        # Verify bit-identical trajectories across canonical moves and EventChainDisplace
+        m_cells = (canonical_moves(s_cells)..., EventChainDisplace(2.0))
+        m_scan = (canonical_moves(s_scan)..., EventChainDisplace(2.0))
         reset_query_paths!(s_cells)
         thermalise!(s_cells, m_cells; steps = 800)
         thermalise!(s_scan, m_scan; steps = 800)
@@ -447,7 +482,7 @@ end
         @test permutation(s_cells) == permutation(s_scan)
         qp = query_paths(s_cells)
         @test qp.near.cells > 0
-        ec_ok && @test qp.slab.cells > 0
+        @test qp.slab.cells > 0
         @test check_invariants(s_cells)
 
         dim = ndims(b)
@@ -515,9 +550,9 @@ end
 end
 
 @testset "Detailed balance (log_ratios), log_weight derivatives, and state I/O on open/mixed cells" begin
-    # 1. log_ratios exact check for all moves on open and mixed cells (including CellTail in GC)
+    # 1. log_ratios exact check for all moves on open and mixed cells (including the inserted tail in GC)
     s_mix_gc = System(
-        AxisTrap(1.0, (false, true)),
+        HarmonicTrap(0.0, 1.0),
         PrimitivePairInteraction(OpenSoftPair(0.8, 0.7); rmax = 2.5, cutoff = CutoffMode.ShiftedForce);
         N = 3, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open()),
         ensemble = GrandCanonical(0.2; capacity = 8), seed = 601,
@@ -528,10 +563,14 @@ end
     ar = first(filter(m -> m isa AdvanceRecede, wm_mix))
     sw = first(filter(m -> m isa Swap, wm_mix))
     sw_val = sector_weight(oc)
-    to_sector!(s_mix_gc, wm_mix, Sector.Z)
     for mv in (Displace(0.4), MultiTryDisplace(0.4; trials = 4), Reshape(3), Permute(3), Wind())
-        checked = 0
-        for _ in 1:60
+        # attempts until 30 possible proposals: an exchange partner is rarely in reach
+        checked = attempts = 0
+        while checked < 30 && attempts < 3_000
+            attempts += 1
+            # through the G sector to another configuration: in a single one an exchange may have no partner in reach
+            to_sector!(s_mix_gc, wm_mix, Sector.G)
+            to_sector!(s_mix_gc, wm_mix, Sector.Z)
             plan = propose!(mv, s_mix_gc, Solo(s_mix_gc))
             if is_possible(plan)
                 r = log_ratios(mv, s_mix_gc, plan)
@@ -547,10 +586,10 @@ end
                 end
             end
         end
-        @test checked > 0
+        @test checked == 30
         @test check_invariants(s_mix_gc)
     end
-    # OpenClose (Z -> G and G -> Z, including CellTail Insert and Remove), AdvanceRecede, Swap
+    # OpenClose (Z -> G and G -> Z, including Insert and Remove), AdvanceRecede, Swap
     inserted = removed = 0
     for (target_sector, mv) in ((Sector.Z, oc), (Sector.G, oc), (Sector.G, ar), (Sector.G, sw))
         checked = 0
@@ -573,9 +612,11 @@ end
                 else
                     reject!(mv, s_mix_gc, plan)
                 end
+            else   # to another configuration: in a single one a Swap may have no partner in reach
+                to_sector!(s_mix_gc, wm_mix, target_sector == Sector.Z ? Sector.G : Sector.Z)
             end
         end
-        @test checked > 0
+        @test checked >= 20
         @test check_invariants(s_mix_gc)
     end
     @test inserted > 0
@@ -661,8 +702,12 @@ end
     end
     @test_throws ArgumentError System(StandingWaves([1.0 => [2π / 4.0]]); N = 2, M = 6, β = 1.0, cell = Box(Open()), seed = 1)
     @test_throws ArgumentError System(OpticalLattice(1.0, [0.0, π / 2]); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), seed = 1)
-    @test_throws ArgumentError System(AxisTrap(1.0, (true, false)); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0), Open()), seed = 1)
+    @test_throws ArgumentError System(HarmonicTrap(1.0, 0.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0), Open()), seed = 1)
     @test_throws ArgumentError System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), initial_extent = Inf, seed = 1)
+    # every open axis needs its own cloud size, also where another axis has one
+    V_unsized = PotentialSum(HarmonicTrap(1.0, 0.0), UnsizedConfinement())
+    @test cloud_size(V_unsized, 0.5, 1.0) == Inf
+    @test_throws "open axis 2 requires a positive finite cloud_size" System(V_unsized; N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), initial_extent = 1.0, seed = 1)
 
     # An attractive harmonic pair needs k + Nκ > 0 on an open axis, up to the capacity
     trapped(κ, N; kwargs...) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M = 6, β = 1.0, seed = 1, kwargs...)
@@ -681,37 +726,44 @@ end
     @test_throws ArgumentError WindingNumber(s_open)
     @test_throws ArgumentError WindingNumber(s_open; axis = 1)
     @test_throws ArgumentError WindingSuperfluidFraction(s_open)
-    @test_throws ArgumentError Density(s_open)
     @test_throws ArgumentError PairCorrelation(s_open)
     @test_throws ArgumentError StructureFactor(s_open)
     @test_throws ArgumentError DensityITCF(s_open)
     @test_throws ArgumentError GreensFunction(s_open_gc, m_open_gc)
     @test_throws ArgumentError CondensateFraction(s_open_gc, m_open_gc)
-    @test_throws ArgumentError Compressibility(s_open_gc)
     @test_throws ArgumentError Pressure(s_open)
-    @test_throws ArgumentError RegionDensityMatrix(s_open_gc, m_open_gc, Cells(4))
+    @test_throws "at least one periodic axis" WindingSuperfluidFraction(s_open, Cells(4))
+    # a window is one positive length for all open axes, or one for each; by default 12 cloud sizes of each axis
+    for window in (0.0, Inf, (1.0,), (1.0, 2.0, 3.0), (1.0, -2.0))
+        @test_throws ArgumentError Density(s_open; window)
+    end
+    s_aniso = System(HarmonicTrap(1.0, 4.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), seed = 706)
+    d_aniso = Density(s_aniso; nbins = 10)
+    measure!(s_aniso, canonical_moves(s_aniso), (d_aniso,); steps = 100)
+    @test last.(distribution(d_aniso).axes) ≈ [0.9 * 6 * cloud_size(HarmonicTrap(k), 0.5, 1.0) for k in (1.0, 4.0)]
     @test_throws ArgumentError PairDistance(s_open; rmax = Inf)
     @test_throws ArgumentError RotationalSuperfluidFraction(s_open; rmax = Inf)
     @test_throws ArgumentError OneBodyDensityMatrix(s_open_gc, m_open_gc; rmax = Inf)
     @test_throws ArgumentError Shell([0.0, 0.0]; rmax = Inf)
 
-    # Mixed cell: open-axis winding refused, periodic-only observables refused, VirialEnergy refused for AxisTrap
-    s_strip = System(AxisTrap(1.0, (false, true)); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open()), seed = 703)
-    s_strip_gc = System(AxisTrap(1.0, (false, true)); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open()), ensemble = GrandCanonical(0.0; capacity = 6), seed = 704)
+    # Mixed cell: open-axis winding refused, periodic-only observables refused, VirialEnergy refused for a strip
+    s_strip = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open()), seed = 703)
+    s_strip_gc = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open()), ensemble = GrandCanonical(0.0; capacity = 6), seed = 704)
     m_strip_gc = worm_moves(s_strip_gc)
     @test_throws ArgumentError WindingNumber(s_strip; axis = 2)
     @test_throws ArgumentError WindingSuperfluidFraction(s_strip; axis = 2)
-    @test_throws ArgumentError WindingSuperfluidFraction(s_strip, Cells(4))
     @test_throws ArgumentError VirialEnergy(s_strip)
-    @test_throws ArgumentError Density(s_strip)
+    @test_throws ArgumentError Density(System(NoPotential(); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0)), seed = 1); window = 3.0)
     @test_throws ArgumentError PairCorrelation(s_strip)
     @test_throws ArgumentError StructureFactor(s_strip)
     @test_throws ArgumentError DensityITCF(s_strip)
     @test_throws ArgumentError GreensFunction(s_strip_gc, m_strip_gc)
     @test_throws ArgumentError CondensateFraction(s_strip_gc, m_strip_gc)
-    @test_throws ArgumentError Compressibility(s_strip_gc)
     @test_throws ArgumentError Pressure(s_strip)
-    @test_throws ArgumentError RegionDensityMatrix(s_strip_gc, m_strip_gc, Cells(4))
+
+    # a trap along one axis of a periodic box leaves no zero-momentum mode
+    s_half_gc = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 6), seed = 705)
+    @test_throws "zero-momentum mode" CondensateFraction(s_half_gc, worm_moves(s_half_gc))
 
     # Ewald interactions require 3D all-periodic or 2D+1D slab cells and refuse all-open and 1D-tube cells
     @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldCoulombInteraction(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 3), seed = 1)

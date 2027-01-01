@@ -290,12 +290,12 @@ end
     @test all(c -> check_invariants(chain(tb, c)), 1:nchains(tb))
 end
 
-@testset "External-potential-depth ladder: OpticalLattice" begin
+@testset "External-potential-depth ladder: OpticalLattice in a trap" begin
     β, M, dim = 1.0, 6, 2
     ex = KernelEx(HostLoop())
     angles = lattice_angles(1)
     depths = [0.0, 2.0, 4.0]
-    build_lat(V0, seed) = System(OpticalLattice(V0, angles; scale = 0.5), HarmonicInteraction(0.5); N = 2, M, β, cell = Box(Periodic(8.0); dim), seed)
+    build_lat(V0, seed) = System(PotentialSum(HarmonicTrap(0.2, 0.0), OpticalLattice(V0, angles; scale = 0.5)), HarmonicInteraction(0.5); N = 2, M, β, cell = Box(Periodic(8.0); dim), seed)
     moves_lat = canonical_moves(build_lat(2.0, Int128(1)))
 
     tb_l = TemperingBatch(build_lat, moves_lat, depths; ladders = 4, seed = 72)
