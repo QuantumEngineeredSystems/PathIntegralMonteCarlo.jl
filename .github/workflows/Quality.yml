@@ -54,8 +54,9 @@ jobs:
         check: ${{ fromJSON(needs.list.outputs.quality) }}
         # the allocation gate compiles every move and observable of every workload, about
         # 15 minutes in one job; three jobs take a third of the workloads each. The inference
-        # gate analyses every workload on two executors, about 9 minutes; two jobs take half each
-        # the four gates of less than a minute share one job, whose setup would cost more than they do
+        # gate analyses every workload on two executors, about 9 minutes; two jobs take half each.
+        # The four gates of less than a minute share one job, since the setup of a job costs more
+        # than they do.
         exclude:
           - check: allocations
           - check: inference
