@@ -385,6 +385,27 @@ end
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_β)
     s_L = System(HarmonicTrap(1.0), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(20.0); dim = 2), seed = 1)
     @test_throws ArgumentError read_state!(IOBuffer(full_bytes), s_L)
+    # One other strength, in a trap per axis or in a term of a sum, is another Hamiltonian
+    for trap in (k -> HarmonicTrap(1.0, k), k -> PotentialSum(HarmonicTrap(1.0, 0.0), HarmonicTrap(0.0, k)))
+        build(k) = System(trap(k), HarmonicInteraction(2.0); N = 2, M = 10, β = 1.0, cell = Box(Periodic(16.0); dim = 2), seed = 1, initial_extent = 2.0)
+        written, equal = build(2.0), build(2.0)
+        energy = (ThermodynamicEnergy(written),)
+        worldline_moves = (Displace(1.0), Reshape(5))
+        measure!(written, worldline_moves, energy; steps = 200)
+        bytes = let buf = IOBuffer()
+            write_state(buf, written, worldline_moves, energy); take!(buf)
+        end
+        read_state!(IOBuffer(bytes), equal, worldline_moves)
+        @test positions(equal) == positions(written)
+        pooled = (ThermodynamicEnergy(equal),)
+        pool_state!(pooled, IOBuffer(bytes))
+        @test estimate(pooled[1]).mean == estimate(energy[1]).mean
+        other = build(2.5)
+        @test_throws "another Hamiltonian" read_state!(IOBuffer(bytes), other, worldline_moves)
+        other_energy = (ThermodynamicEnergy(other),)
+        measure!(other, worldline_moves, other_energy; steps = 200)
+        @test_throws "another system" pool_state!(other_energy, IOBuffer(bytes))
+    end
 
     # Missing sections
     sys_only = let buf = IOBuffer()
