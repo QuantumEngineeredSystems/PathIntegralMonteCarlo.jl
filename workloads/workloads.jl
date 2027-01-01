@@ -586,7 +586,7 @@ end
 
 # Path Integral Ground State (PIGS) open imaginary-time paths with a Gaussian trial wavefunction:
 # exercises EndReshape, MixedEnergy, PotentialEnergy, middle-slice Density/PairDistance/PairCorrelation,
-# and open-path ThermodynamicEnergy.
+# and open-path ThermodynamicEnergy, correlators and parameter derivatives.
 function pigs_trap_N2_M9(; seed::Integer = 1234)
     s = System(
         HarmonicTrap(1.0), HarmonicInteraction(0.5);
@@ -597,6 +597,8 @@ function pigs_trap_N2_M9(; seed::Integer = 1234)
     return s, moves, (
             MixedEnergy(s), PotentialEnergy(s), ThermodynamicEnergy(s),
             Density(s; nbins = 16), PairDistance(s; rmax = 4.0), PairCorrelation(s; nbins = 16, rmax = 4.0),
+            OperatorITCF(s, ParameterOperator(Parameter.Interaction)), FidelitySusceptibility(s),
+            ParameterDerivative(s, ThermodynamicEnergy(s)),
         )
 end
 

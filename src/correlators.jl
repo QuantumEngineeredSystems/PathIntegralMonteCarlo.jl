@@ -51,6 +51,7 @@ Base.@propagate_inbounds @inline function single_term_pair_at_slice(
     interacting(t) || return 0.0
     τ, λ = s.τ, s.λ
     if is_exact_propagator(t)
+        j <= link_count(s) || return 0.0
         p′, j′ = successor(s, p, j)
         q′, _ = successor(s, q, j)
         link = link_geometry(
@@ -58,7 +59,7 @@ Base.@propagate_inbounds @inline function single_term_pair_at_slice(
         )
         return -single_term_link_du_at(t, link, τ, λ, factor, scale)
     end
-    c, _ = action_slice_weights(s.action, j)
+    c, _ = action_slice_weights(s, j)
     if is_anisotropic(t)
         U0, f0 = single_term_bead_target(t, factor, scale)
         g = bead_term_at(U0, view(s.r, :, j, p), view(s.r, :, j, q), s.cell)
@@ -104,7 +105,7 @@ function add_single_term_pair_slices!(
     worldline_squared_distances!(rr_buf, s.r, p, s.r, q, s.cell, M)
     # bounds: d_slice checked above; rr_buf has length max(capacity, M) >= M under the System shape invariant
     @inbounds for j in 1:M
-        c, _ = action_slice_weights(s.action, j)
+        c, _ = action_slice_weights(s, j)
         d_slice[j] -= c * single_term_isotropic_slice_du(t, rr_buf[j], τ, λ, factor, scale)
     end
     return nothing
@@ -183,14 +184,14 @@ function fill_action_derivative_slices!(
         if self_slice != 0.0
             # bounds: d_slice checked above
             @inbounds for j in 1:M
-                c, _ = action_slice_weights(s.action, j)
+                c, _ = action_slice_weights(s, j)
                 d_slice[j] += c * self_slice
             end
         end
         if coupled_forces(s.action, D)
             # bounds: d_slice checked above; j in 1:M
             @inbounds for j in 1:M
-                _, d = action_slice_weights(s.action, j)
+                _, d = action_slice_weights(s, j)
                 d != 0.0 && (d_slice[j] += τ^3 * λ * d * coupled_interaction_force_dot(s, D, j))
             end
         end
@@ -218,7 +219,7 @@ function slice_action_parameter_derivative(s::System, parameter::Parameter.T, j:
                 acc + single_term_pair_at_slice(s, D, p, q, j, 1.0, Val(false))
             end
         end
-        c_int, d_int = action_slice_weights(s.action, j)
+        c_int, d_int = action_slice_weights(s, j)
         total += c_int * τ * homogeneous_energy_derivative(D, n)
         if coupled_forces(s.action, D)
             d_int != 0.0 && (total += τ^3 * λ * d_int * coupled_interaction_force_dot(s, D, j))
@@ -243,6 +244,9 @@ path-integral action `S(X; θ)`. Its time-slice average `(1/M) Σ_j O_j = (1/β)
 sample of [`FreeEnergyDerivative`](@ref)`(s; parameter)` to machine precision for every action
 ([`Primitive`](@ref), [`TakahashiImada`](@ref), [`Chin`](@ref)), potential, interaction
 (including [`InteractionSum`](@ref) and [`ScaledInteraction`](@ref)), and ensemble.
+
+On [`OpenTime`](@ref) the end slices carry half their weight and slice `M` has no link. Away from the ends the mean of
+`(O_j + O_{j+1}) / 2` is the derivative of the ground-state energy.
 
 Direct evaluation `op(s, j)` is a zero-allocation hot-path call that skips
 `check_parameter_support` (matching [`action_parameter_derivative`](@ref
@@ -377,8 +381,13 @@ Read-outs (all via delete-one-block jackknife with autocorrelation-corrected err
   for half-step-offset link-vs-slice correlators), and the discrete Matsubara transform
   `C̃_AB(iω_m) = τ Σ_{k=0}^{M-1} cos(2πmk/M) C_AB^conn(kτ)` at `ω_m = 2πm/β` for `m = 0..⌊M/2⌋`.
   Refused with an `ArgumentError` for Chin-weighted [`ParameterOperator`](@ref) correlators.
+  Refused on [`OpenTime`](@ref).
 - [`covariance`](@ref)`(o; points)` returns the batch-means covariance matrix of the selected
   raw lag points `1:(⌊M/2⌋ + 1)`.
+
+On [`OpenTime`](@ref) (at least 5 beads) lag `k` reads the pair of slices nearest the middle of the path, or the two
+mirrored ones, so that each side projects for `(β - kτ)/2` (at least about `β/4`), and the subtracted means are those of
+the middle slice, and of its neighbours for the other parity under [`Chin`](@ref) (docs/derivations.md §54.5).
 """
 struct OperatorITCF{OA, OB, V <: AbstractArray{Float64}, H <: HistogramAccumulator}
     op_a::OA
@@ -388,6 +397,7 @@ struct OperatorITCF{OA, OB, V <: AbstractArray{Float64}, H <: HistogramAccumulat
     even_odd::Bool
     chin_weighted::Bool
     half_step_offset::Bool
+    open_time::Bool
     buf_a::V
     buf_b::V
     profile::H
@@ -406,7 +416,7 @@ OperatorITCF(f::SystemFacts, op) = OperatorITCF(f, op, SameOperator())
     chin_weighted, half_step_offset = correlator_flags(op_a, op_b, f)
     channels = operator_itcf_channels(lags, auto, even_odd)
     o = OperatorITCF(
-        op_a, op_b, f.M, f.τ, even_odd, chin_weighted, half_step_offset,
+        op_a, op_b, f.M, f.τ, even_odd, chin_weighted, half_step_offset, f.open_time,
         zeros(f.M), zeros(auto ? 0 : f.M), HistogramAccumulator(channels),
     )
     check_observable(o, f)
@@ -414,13 +424,14 @@ OperatorITCF(f::SystemFacts, op) = OperatorITCF(f, op, SameOperator())
 end
 
 function check_observable(o::OperatorITCF, f::SystemFacts)
-    refuse_open_time_observable("OperatorITCF", f)
+    f.open_time && f.M < 5 &&
+        throw(ArgumentError("OperatorITCF on OpenTime reads pairs of slices inside the path and needs at least 5 beads, got M = $(f.M)"))
     auto = is_auto_correlator(o.op_b)
     lags = f.M ÷ 2 + 1
     expected = operator_itcf_channels(lags, auto, f.action_type === Chin)
     chin_weighted, half_step_offset = correlator_flags(o.op_a, o.op_b, f)
     o.M == f.M && o.τ == f.τ && o.even_odd == (f.action_type === Chin) &&
-        o.chin_weighted == chin_weighted && o.half_step_offset == half_step_offset &&
+        o.chin_weighted == chin_weighted && o.half_step_offset == half_step_offset && o.open_time == f.open_time &&
         length(o.buf_a) == f.M && (auto || length(o.buf_b) == f.M) && npoints(o.profile) == expected ||
         throw(ArgumentError("OperatorITCF was built for a different bead count, time step or action"))
     check_slice_operator(o.op_a, f)
@@ -428,112 +439,101 @@ function check_observable(o::OperatorITCF, f::SystemFacts)
     return nothing
 end
 
-@inline function add_slice_means!(
-        profile::HistogramAccumulator, buf::AbstractVector{Float64},
-        offset::Int, M::Int, invM::Float64, even_odd::Bool,
-    )
-    checkbounds(buf, 1:M)
-    if even_odd
-        odd_sum, even_sum = 0.0, 0.0
-        # bounds: buf[1:M] checked above; j in 1:2:(M - 1) keeps j and j + 1 in 1:M
-        @inbounds for j in 1:2:(M - 1)
-            odd_sum += buf[j]
-            even_sum += buf[j + 1]
-        end
-        inv_half = 2.0 * invM
-        add_numerator!(profile, offset, odd_sum * inv_half)
-        add_numerator!(profile, offset + 1, even_sum * inv_half)
+# The slices of a parity whose mean is subtracted from a correlator: all of a ring, and those nearest the middle of an
+# open path.
+@inline function parity_slices(open_time::Bool, M::Int, parity::Int)
+    open_time || return (2 - parity):2:M
+    m = middle_slice(M)
+    reach = m % 2 == parity ? 0 : 1
+    return (m - reach):2:(m + reach)
+end
+
+@inline function slice_mean(buf::AbstractVector{Float64}, slices::AbstractRange{Int})
+    checkbounds(buf, slices)
+    acc = 0.0
+    @inbounds for j in slices # bounds: checked above
+        acc += buf[j]
+    end
+    return acc * inv(Float64(length(slices)))
+end
+
+@inline function add_slice_means!(profile::HistogramAccumulator, buf::AbstractVector{Float64}, offset::Int, o::OperatorITCF)
+    if o.even_odd
+        add_numerator!(profile, offset, slice_mean(buf, parity_slices(o.open_time, o.M, 1)))
+        add_numerator!(profile, offset + 1, slice_mean(buf, parity_slices(o.open_time, o.M, 0)))
     else
-        acc = 0.0
-        # bounds: buf[1:M] checked above
-        @inbounds for j in 1:M
-            acc += buf[j]
-        end
-        add_numerator!(profile, offset, acc * invM)
+        add_numerator!(profile, offset, slice_mean(buf, lag_starts(o.open_time, o.M, 0)))
     end
     return nothing
 end
 
 function observe!(o::OperatorITCF, s::System)
     M = o.M
-    s.M == M && s.τ == o.τ && (s.action isa Chin) == o.even_odd ||
-        throw(ArgumentError("OperatorITCF was built for a different bead count, time step or action"))
+    s.M == M && s.τ == o.τ && (s.action isa Chin) == o.even_odd && is_open_time(s) == o.open_time ||
+        throw(ArgumentError("OperatorITCF was built for a different bead count, time step, action or time boundary"))
     lags = M ÷ 2 + 1
-    invM = inv(Float64(M))
     a = o.buf_a
     fill_slice_operator!(a, o.op_a, s)
     if is_auto_correlator(o.op_b)
-        # bounds: a has length M by construction; k in 0:(lags - 1) gives j, j2 in 1:M
+        # bounds: a has length M by construction; lag_starts(.., k) gives j, j2 in 1:M
         @inbounds for k in 0:(lags - 1)
+            starts = lag_starts(o.open_time, M, k)
             acc = 0.0
-            for j in 1:(M - k)
-                acc += a[j] * a[j + k]
+            for j in starts
+                acc += a[j] * a[j + k <= M ? j + k : j + k - M]
             end
-            for j in (M - k + 1):M
-                acc += a[j] * a[j + k - M]
-            end
-            add_numerator!(o.profile, k + 1, acc * invM)
+            add_numerator!(o.profile, k + 1, acc * inv(Float64(length(starts))))
         end
-        add_slice_means!(o.profile, a, lags + 1, M, invM, o.even_odd)
     else
         b = o.buf_b
         fill_slice_operator!(b, o.op_b, s)
-        inv2M = 0.5 * invM
-        # bounds: a, b have length M by construction; k in 0:(lags - 1) gives j, j2 in 1:M
+        # bounds: a, b have length M by construction; lag_starts(.., k) gives j, j2 in 1:M
         @inbounds for k in 0:(lags - 1)
+            starts = lag_starts(o.open_time, M, k)
             acc = 0.0
-            for j in 1:(M - k)
-                j2 = j + k
+            for j in starts
+                j2 = j + k <= M ? j + k : j + k - M
                 acc += a[j2] * b[j] + a[j] * b[j2]
             end
-            for j in (M - k + 1):M
-                j2 = j + k - M
-                acc += a[j2] * b[j] + a[j] * b[j2]
-            end
-            add_numerator!(o.profile, k + 1, acc * inv2M)
+            add_numerator!(o.profile, k + 1, acc * (0.5 * inv(Float64(length(starts)))))
         end
-        add_slice_means!(o.profile, a, lags + 1, M, invM, o.even_odd)
-        add_slice_means!(o.profile, b, lags + (o.even_odd ? 3 : 2), M, invM, o.even_odd)
+        add_slice_means!(o.profile, b, lags + (o.even_odd ? 3 : 2), o)
     end
+    add_slice_means!(o.profile, a, lags + 1, o)
     add_denominator!(o.profile, 1, 1.0)
     end_sample!(o.profile)
     return nothing
 end
 
-# Disconnected baselines (even-lag, odd-lag) from the jackknife ratio vector `R`.
-@inline function operator_itcf_disconnected(o::OperatorITCF, R::Vector{Float64}, lags::Int)
-    if is_auto_correlator(o.op_b)
-        if o.even_odd
-            ao, ae = R[lags + 1], R[lags + 2]
-            return 0.5 * (ao * ao + ae * ae), ao * ae
-        end
-        a = R[lags + 1]
-        return a * a, a * a
-    end
-    if o.even_odd
-        ao, ae, bo, be = R[lags + 1], R[lags + 2], R[lags + 3], R[lags + 4]
-        return 0.5 * (ao * bo + ae * be), 0.5 * (ao * be + ae * bo)
-    end
-    ab = R[lags + 1] * R[lags + 2]
-    return ab, ab
+# The product of the means that lag `k` subtracts, from the jackknife ratio vector `R`. Under `Chin` a lag of a ring
+# averages over the starting slices of both parities, and that of an open path starts on slices of one parity or reads
+# one of each.
+@inline function operator_itcf_disconnected(o::OperatorITCF, R::Vector{Float64}, k::Int)
+    a = o.M ÷ 2 + 2
+    b = is_auto_correlator(o.op_b) ? a : a + (o.even_odd ? 2 : 1)
+    o.even_odd || return R[a] * R[b]
+    isodd(k) && return 0.5 * (R[a] * R[b + 1] + R[a + 1] * R[b])
+    odd, even = R[a] * R[b], R[a + 1] * R[b + 1]
+    o.open_time || return 0.5 * (odd + even)
+    return isodd(first(lag_starts(true, o.M, k))) ? odd : even
 end
 
-# Folding multiplicity w_k for lag k in 0..⌊M/2⌋: sum_{k=0}^{⌊M/2⌋} w_k = M.
-@inline function lag_multiplicity(k::Int, M::Int)
+# Folding multiplicity w_k for lag k in 0..⌊M/2⌋: sum_{k=0}^{⌊M/2⌋} w_k = M on a ring, and the trapezoidal rule of the
+# lags of both signs on an open path.
+@inline function lag_multiplicity(k::Int, M::Int, open_time::Bool)
     k == 0 && return 1.0
-    (iseven(M) && 2 * k == M) && return 1.0
+    (2 * k == M || (open_time && k == M ÷ 2)) && return 1.0
     return 2.0
 end
 
-# Static susceptibility χ_AB = τ Σ_{k=0}^{M-1} C_AB^conn(kτ).
+# Static susceptibility χ_AB = τ Σ_k w_k C_AB^conn(kτ).
 function operator_itcf_susceptibility(o::OperatorITCF, R::Vector{Float64})
     M = o.M
     lags = M ÷ 2 + 1
-    d_even, d_odd = operator_itcf_disconnected(o, R, lags)
     acc = 0.0
     for k in 0:(lags - 1)
-        c = R[k + 1] - (iseven(k) ? d_even : d_odd)
-        acc += lag_multiplicity(k, M) * c
+        c = R[k + 1] - operator_itcf_disconnected(o, R, k)
+        acc += lag_multiplicity(k, M, o.open_time) * c
     end
     return o.τ * acc
 end
@@ -569,11 +569,10 @@ function distribution(o::OperatorITCF)
     lags = o.M ÷ 2 + 1
     r = jackknife(o.profile) do R
         out = Vector{Float64}(undef, 2 * lags)
-        d_even, d_odd = operator_itcf_disconnected(o, R, lags)
         for k in 0:(lags - 1)
             raw = R[k + 1]
             out[k + 1] = raw
-            out[lags + k + 1] = raw - (iseven(k) ? d_even : d_odd)
+            out[lags + k + 1] = raw - operator_itcf_disconnected(o, R, k)
         end
         return out
     end
@@ -595,7 +594,8 @@ end
 
 Static susceptibility `χ_AB = τ Σ_{k=0}^{M-1} C_AB^conn(kτ) = β Cov(Ā, B̄)` of an
 [`OperatorITCF`](@ref), computed via delete-one-block jackknife. Throws an `ArgumentError`
-before two complete blocks of samples.
+before two complete blocks of samples. On [`OpenTime`](@ref) it is the ground-state value
+`2 ∫₀^{β/2} C_AB^conn(t) dt` by the trapezoidal rule.
 """
 estimate(o::OperatorITCF) = jackknife(R -> operator_itcf_susceptibility(o, R), o.profile)
 
@@ -626,6 +626,12 @@ Chin-weighted [`ParameterOperator`](@ref) correlator (whose alternating Simpson 
 slice operator / [`Primitive`](@ref) or [`TakahashiImada`](@ref) for spectral moments).
 """
 function frequency_moments(o::OperatorITCF)
+    o.open_time && throw(
+        ArgumentError(
+            "frequency_moments is not supported on OpenTime systems: its Matsubara frequencies are those of a ring of length β; " *
+                "use distribution(o) or estimate(o)",
+        ),
+    )
     o.chin_weighted && throw(
         ArgumentError(
             "frequency_moments is not defined for Chin-weighted ParameterOperator correlators: " *
@@ -646,9 +652,8 @@ function frequency_moments(o::OperatorITCF)
     end
     conn = Vector{Float64}(undef, lags)
     r = jackknife(o.profile) do R
-        d_even, d_odd = operator_itcf_disconnected(o, R, lags)
         for k in 0:(lags - 1)
-            conn[k + 1] = R[k + 1] - (iseven(k) ? d_even : d_odd)
+            conn[k + 1] = R[k + 1] - operator_itcf_disconnected(o, R, k)
         end
         out = Vector{Float64}(undef, 3 + lags)
         out[1] = operator_itcf_fidelity_integral(conn, M, τ)
@@ -659,7 +664,7 @@ function frequency_moments(o::OperatorITCF)
             M >= 2 ? -(conn[2] - conn[1]) / τ : 0.0
         end
         for k in 0:(lags - 1)
-            conn[k + 1] *= τ * lag_multiplicity(k, M)
+            conn[k + 1] *= τ * lag_multiplicity(k, M, false)
         end
         for m in 0:(lags - 1)
             acc = 0.0
@@ -792,6 +797,24 @@ function fidelity_half_ring_sample(d::AbstractVector{Float64}, M::Int)
     return acc / Float64(M), D_tot
 end
 
+# `S_L S_R` of the halves of an open path that the middle slice cuts, half of whose terms belong to each, and the total
+# action derivative (docs/derivations.md §54.6).
+function fidelity_cut_sample(d_slice::AbstractVector{Float64}, d_link::AbstractVector{Float64}, M::Int)
+    checkbounds(d_slice, 1:M)
+    checkbounds(d_link, 1:M)
+    m = middle_slice(M)
+    left = right = 0.0
+    # bounds: checked above, with 1 <= j < m and m <= M - j < M for odd M
+    @inbounds for j in 1:(m - 1)
+        left += d_slice[j] + d_link[j]
+        right += d_slice[M + 1 - j] + d_link[M - j]
+    end
+    half = 0.5 * @inbounds d_slice[m]
+    left += half
+    right += half
+    return left * right, left + right
+end
+
 """
     FidelitySusceptibility(s; parameter = Parameter.Interaction)
 
@@ -832,6 +855,12 @@ Physical caveats (docs/derivations.md §46.3):
   boundary spike at `δ = 0`; `FidelitySusceptibility` computes the interior bulk covariance
   `χ_F^bulk` (refused where `a / √(2λτ) > 0.02`, matching [`FreeEnergyDerivative`](@ref)).
 
+On [`OpenTime`](@ref) the fidelity is the overlap of the two projected states,
+`F(θ, θ′) = Z(θ, θ′) / √(Z(θ) Z(θ′))` with `Z(θ, θ′) = ⟨ψ_T|G(θ)^P G(θ′)^P|ψ_T⟩`, so `χ_F = Cov(S_L, S_R)` without the
+factor 1/2 of the ring, for the halves on the two sides of the middle slice, each with half of its slice terms
+(docs/derivations.md §54.6). It needs `M = 2P + 1` beads, and `M = 4k + 1` under [`Chin`](@ref), so that a half is a product of
+whole steps.
+
 `estimate(f)` returns `(; mean, error, slow_excess, chains, plateau)` via delete-one-block
 jackknife with `O(1/k)` bias removal and autocorrelation-corrected errors. Throws an
 `ArgumentError` at construction if `s` does not support `parameter`.
@@ -841,6 +870,7 @@ struct FidelitySusceptibility{V <: AbstractArray{Float64}, H <: HistogramAccumul
     M::Int
     chin::Bool
     split_boundary::Bool
+    open_time::Bool
     d_slice::V
     d_link::V
     moments::H
@@ -850,34 +880,39 @@ derived_fields(::Type{<:FidelitySusceptibility}) = (:d_slice, :d_link)
 FidelitySusceptibility(s::System; kwargs...) = FidelitySusceptibility(SystemFacts(s); kwargs...)
 @noinline function FidelitySusceptibility(f::SystemFacts; parameter::Parameter.T = Parameter.Interaction)
     chin = f.action_type === Chin
-    split_boundary = chin || (iseven(f.M) && parameter_is_mixed_slice_link(f, parameter))
+    split_boundary = splits_boundary(f, parameter)
     o = FidelitySusceptibility(
-        parameter, f.M, chin, split_boundary, zeros(f.M), zeros(split_boundary ? f.M : 0), HistogramAccumulator(2),
+        parameter, f.M, chin, split_boundary, f.open_time, zeros(f.M), zeros(split_boundary ? f.M : 0), HistogramAccumulator(2),
     )
     check_observable(o, f)
     return o
 end
 
+# Whether the terms of the slices that a cut passes through are split between its sides, which takes the links apart.
+splits_boundary(f::SystemFacts, parameter::Parameter.T) =
+    f.open_time || f.action_type === Chin || (iseven(f.M) && parameter_is_mixed_slice_link(f, parameter))
+
 function check_observable(o::FidelitySusceptibility, f::SystemFacts)
-    refuse_open_time_observable("FidelitySusceptibility", f)
+    f.open_time && (iseven(f.M) || (f.action_type === Chin && f.M % 4 != 1)) &&
+        throw(ArgumentError("FidelitySusceptibility on OpenTime cuts the path at its middle slice into halves of whole steps: it needs an odd bead count M, and M = 4k + 1 under Chin, got M = $(f.M)"))
     check_correlator_parameter_support(f, o.parameter)
     chin = f.action_type === Chin
-    split_boundary = chin || (iseven(f.M) && parameter_is_mixed_slice_link(f, o.parameter))
-    o.M == f.M && o.chin == chin && o.split_boundary == split_boundary &&
+    split_boundary = splits_boundary(f, o.parameter)
+    o.M == f.M && o.chin == chin && o.split_boundary == split_boundary && o.open_time == f.open_time &&
         length(o.d_slice) == f.M && (!split_boundary || length(o.d_link) == f.M) ||
         throw(ArgumentError("FidelitySusceptibility was built for a different bead count or action"))
     return nothing
 end
 
 function observe!(o::FidelitySusceptibility, s::System)
-    s.M == o.M && (s.action isa Chin) == o.chin ||
-        throw(ArgumentError("FidelitySusceptibility was built for a different bead count or action"))
+    s.M == o.M && (s.action isa Chin) == o.chin && is_open_time(s) == o.open_time ||
+        throw(ArgumentError("FidelitySusceptibility was built for a different bead count, action or time boundary"))
     mean_s1_s2, d_tot = if o.parameter.kind == Parameter.Kind.ChemicalPotential
         d_tot = -s.β * Float64(nparticles(s))
         (0.25 * d_tot * d_tot, d_tot)
     elseif o.split_boundary
         fill_action_derivative_slices!(o.d_slice, o.d_link, s, o.parameter)
-        fidelity_half_ring_sample(o.d_slice, o.d_link, o.M, o.chin)
+        o.open_time ? fidelity_cut_sample(o.d_slice, o.d_link, o.M) : fidelity_half_ring_sample(o.d_slice, o.d_link, o.M, o.chin)
     else
         fill_action_derivative_slices!(o.d_slice, o.d_slice, s, o.parameter)
         fidelity_half_ring_sample(o.d_slice, o.M)
@@ -890,8 +925,9 @@ function observe!(o::FidelitySusceptibility, s::System)
 end
 
 function estimate(o::FidelitySusceptibility)
+    scale = o.open_time ? 1.0 : 0.5
     return jackknife(o.moments) do R
-        return 0.5 * (R[1] - 0.25 * R[2]^2)
+        return scale * (R[1] - 0.25 * R[2]^2)
     end
 end
 

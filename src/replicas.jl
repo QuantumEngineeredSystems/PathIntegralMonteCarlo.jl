@@ -55,7 +55,7 @@ fresh(d::ParameterDerivative, moves::Tuple) =
 fresh(o::CanonicalProjection, moves::Tuple) =
     CanonicalProjection(fresh(o.profile, moves), fresh_wrapped_observable(o.observable, moves))
 fresh(o::OperatorITCF, moves::Tuple) =
-    OperatorITCF(o.op_a, o.op_b, o.M, o.τ, o.even_odd, o.chin_weighted, o.half_step_offset, copy(o.buf_a), copy(o.buf_b), fresh(o.profile, moves))
+    OperatorITCF(o.op_a, o.op_b, o.M, o.τ, o.even_odd, o.chin_weighted, o.half_step_offset, o.open_time, copy(o.buf_a), copy(o.buf_b), fresh(o.profile, moves))
 fresh(x::AbstractArray, moves::Tuple) = isbitstype(eltype(x)) ? copy(x) : map(e -> fresh(e, moves), x)
 fresh(x::Tuple, moves::Tuple) = map(e -> fresh(e, moves), x)
 fresh(x::NamedTuple, moves::Tuple) = map(e -> fresh(e, moves), x)

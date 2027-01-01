@@ -1,18 +1,22 @@
 # compile-bound
 # pocl-kernels
 using KernelAbstractions: CPU
-using LinearAlgebra: Symmetric, inv, tr
+using LinearAlgebra: Symmetric, cholesky, inv, logdet, tr
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: Solo, propose!, accept!, reject!, is_possible, log_ratios, log_acceptance,
     log_weight, check_invariants, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy,
-    AbstractTrialWavefunction, HostLoop, box_length, slice_weights, observe!, prepare_interaction
+    AbstractTrialWavefunction, HostLoop, box_length, slice_weights, observe!, prepare_interaction, copy_configuration!,
+    action_parameter_derivative, observable_sample_and_derivative
+
+struct SumX end
+(::SumX)(s::System, j::Int) = sum(view(positions(s), 1, j, 1:nparticles(s)))
 
 # Exact finite-M 1D single-coordinate Gaussian precision matrix A(k, α) for HarmonicTrap(k)
 # on OpenTime with GaussianTrial(α) (α = 0 for ConstantTrial), under Primitive, TakahashiImada
 # or Chin (odd M).
-function exact_open_ho_matrices(M::Int, τ::Float64, λ::Float64, k::Float64, α::Float64, action)
-    A = zeros(M, M)
-    dAdτ = zeros(M, M)
+function exact_open_ho_matrices(M::Int, τ::Real, λ::Float64, k::Real, α::Float64, action)
+    A = zeros(typeof(τ), M, M)
+    dAdτ = zeros(typeof(τ), M, M)
     inv_2λτ = 1.0 / (2.0 * λ * τ)
     inv_2λτ2 = 1.0 / (2.0 * λ * τ * τ)
     for j in 1:(M - 1)
@@ -61,6 +65,105 @@ function exact_open_ho(N::Int, dim::Int, M::Int, β::Float64, λ::Float64, k::Fl
     E_therm = 0.5 * N * dim * (1.0 / τ + tr(Σ * dAdτ) / (M - 1))
     V_mid = 0.5 * N * dim * k * x2_mid
     return (; E_mixed, E_therm, V_mid, x2_end, x2_mid)
+end
+
+# -∂²_δ ln F at δ = 0 of the fidelity F = Z(k, k + δ) / √(Z(k) Z(k + δ)) per coordinate, from the determinants of the path
+# whose left half (and half of its middle slice) has the stiffness k and whose right half has k + δ.
+function exact_open_fidelity(M::Int, β::Float64, λ::Float64, k::Float64, α::Float64, action)
+    m = cld(M, 2)
+    function log_overlap(left, right)
+        A, B = (exact_open_ho_matrices(M, big(β) / (M - 1), λ, x, α, action)[1] for x in (left, right))
+        for j in m:M
+            A[j, j] = j == m ? (A[j, j] + B[j, j]) / 2 : B[j, j]
+        end
+        return -logdet(A) / 2
+    end
+    θ, δ = big(k), big"1e-12"
+    log_fidelity(θ′) = log_overlap(θ, θ′) - (log_overlap(θ, θ) + log_overlap(θ′, θ′)) / 2
+    return Float64(-(log_fidelity(θ + δ) + log_fidelity(θ - δ)) / δ^2)
+end
+
+# The correlators of x and of O_j = ∂_k S_j / τ = g_j x_j² / 2 for one coordinate at every lag, over the pairs of slices
+# nearest the middle, and the connected one of O, which subtracts the means of the slices nearest the middle, for each
+# parity under Chin.
+function exact_open_correlators(M::Int, β::Float64, λ::Float64, k::Float64, α::Float64, action)
+    τ = β / (M - 1)
+    Σ = inv(Symmetric(exact_open_ho_matrices(M, τ, λ, k, α, action)[1]))
+    δ = 1.0e-3 # the matrix is a quadratic polynomial in k
+    dA = (exact_open_ho_matrices(M, τ, λ, k + δ, α, action)[1] - exact_open_ho_matrices(M, τ, λ, k - δ, α, action)[1]) / (2δ)
+    g = [dA[j, j] / τ for j in 1:M]
+    O = [g[j] * Σ[j, j] / 2 for j in 1:M]
+    central(k) = [(j, j + k) for j in 1:(M - k) if abs(2j + k - M - 1) <= 1]
+    average(f, k) = sum(f(i, j) for (i, j) in central(k)) / length(central(k))
+    nearest(parity) = (near = filter(j -> j % 2 == parity, 1:M); filter(j -> abs(2j - M - 1) == minimum(abs.(2 .* near .- (M + 1))), near))
+    middle(j) = action isa Chin ? sum(O[nearest(j % 2)]) / length(nearest(j % 2)) : average((i, _) -> O[i], 0)
+    lags = 0:(M ÷ 2)
+    OO = [average((i, j) -> g[i] * g[j] * (Σ[i, i] * Σ[j, j] + 2 * Σ[i, j]^2) / 4, k) for k in lags]
+    return (; x = [average((i, j) -> Σ[i, j], k) for k in lags], O = OO, connected = [OO[k + 1] - average((i, j) -> middle(i) * middle(j), k) for k in lags])
+end
+
+# The average of `f` over the Gaussian paths with covariance Σ by three Gauss-Hermite nodes per slice, exact for
+# polynomials up to the fifth degree.
+function path_average(f, source::System, Σ)
+    L = cholesky(Symmetric(Σ)).L
+    work = deepcopy(source)
+    return sum(Iterators.product(ntuple(_ -> (-sqrt(3.0), 0.0, sqrt(3.0)), nslices(source))...)) do z
+        parent(positions(source))[1, :, 1] .= L * collect(z)
+        copy_configuration!(work, source)
+        prod(iszero(node) ? 2 / 3 : 1 / 6 for node in z) .* f(work)
+    end
+end
+
+# `o` after the two samples that its jackknife needs, both of the configuration of `s`.
+function sampled(o, s)
+    observe!(o, s)
+    observe!(o, s)
+    return o
+end
+
+@testset "Correlators and fidelity susceptibility of an open path without sampling: $(nameof(typeof(act))), M = $M" for (act, M) in (
+        (Primitive(), 5), (Primitive(), 6), (TakahashiImada(), 5), (Chin(; α = 0.3), 5),
+    )
+    λ, k, α, β = 0.5, 1.0, 0.25, 1.6
+    s = System(HarmonicTrap(k); N = 1, M, β, cell = Box(Periodic(16.0); dim = 1), λ, action = act, time = OpenTime(GaussianTrial(α)), seed = 1)
+    Σ = inv(Symmetric(exact_open_ho_matrices(M, timestep(s), λ, k, α, act)[1]))
+    op = ParameterOperator(Parameter.Potential)
+    ref = exact_open_correlators(M, β, λ, k, α, act)
+    raw = path_average(t -> [distribution(sampled(OperatorITCF(t, SumX()), t)).mean; distribution(sampled(OperatorITCF(t, op), t)).mean], s, Σ)
+    @test raw ≈ [ref.x; ref.O] rtol = 1.0e-12
+    if isodd(M)
+        # the estimate at one configuration is S_L S_R - D²/4
+        product, D, D2 = path_average(s, Σ) do t
+            dS = action_parameter_derivative(t, Parameter.Potential)
+            [estimate(sampled(FidelitySusceptibility(t; parameter = Parameter.Potential), t)).mean, dS, dS^2]
+        end
+        @test product + (D2 - D^2) / 4 ≈ exact_open_fidelity(M, β, λ, k, α, act) rtol = 1.0e-10
+    end
+end
+
+@testset "Parameter derivatives of an open path are those of its weight: $label" for (label, interaction, θ, act) in (
+        ("Primitive", HarmonicInteraction, 0.6, Primitive()),
+        ("TakahashiImada", HarmonicInteraction, 0.6, TakahashiImada()),
+        ("Chin", HarmonicInteraction, 0.6, Chin(; α = 0.3)),
+        ("exact propagator", LiebLinigerInteraction, 2.0, Primitive()),
+    )
+    system(k, θ) = System(
+        HarmonicTrap(k), interaction(θ); N = 3, M = 5, β = 1.6, cell = Box(Periodic(16.0); dim = 1),
+        action = act, time = OpenTime(GaussianTrial(0.25)), seed = 12, initial_extent = 1.5,
+    )
+    s = system(1.0, θ)
+    rough = deepcopy(s)
+    parent(positions(rough)) .+= 0.3 .* sin.(LinearIndices(parent(positions(rough))))
+    copy_configuration!(s, rough)
+    δ = 1.0e-4
+    for (parameter, at) in ((Parameter.Potential, δ -> system(1.0 + δ, θ)), (Parameter.Interaction, δ -> system(1.0, θ + δ)))
+        slope(f) = (f(copy_configuration!(at(δ), s)) - f(copy_configuration!(at(-δ), s))) / (2δ)
+        dS = action_parameter_derivative(s, parameter)
+        @test dS ≈ -slope(log_weight) rtol = 1.0e-6
+        @test timestep(s) * sum(ParameterOperator(parameter)(s, j) for j in 1:nslices(s)) ≈ dS rtol = 1.0e-12
+        _, weight, dE, _ = observable_sample_and_derivative(ThermodynamicEnergy(s), s, parameter)
+        @test dE / weight ≈ slope(t -> estimate(sampled(ThermodynamicEnergy(t), t)).mean) rtol = 1.0e-6
+    end
 end
 
 # Exact finite-M 1D transfer matrix for two bosons in HarmonicTrap(k) with a smooth repulsive
@@ -312,13 +415,23 @@ end
                 e_th = ThermodynamicEnergy(s)
                 v_mid = PotentialEnergy(s)
                 dens = Density(s; nbins = 32)
+                x_itcf, v_itcf = OperatorITCF(s, SumX()), OperatorITCF(s, ParameterOperator(Parameter.Potential))
+                dE = ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Potential)
                 thermalise!(s, moves; steps = 15_000)
-                measure!(s, moves, (e_mix, e_th, v_mid, dens); steps = 120_000, every = 4)
+                measure!(s, moves, (e_mix, e_th, v_mid, dens, x_itcf, v_itcf, dE); steps = 120_000, every = 4)
                 ref = exact_open_ho(1, 1, M, β, λ, k, α, act)
                 em, et, vm = estimate(e_mix), estimate(e_th), estimate(v_mid)
                 @test abs(em.mean - ref.E_mixed) <= 4.0 * em.error
                 @test abs(et.mean - ref.E_therm) <= 4.0 * et.error
                 @test abs(vm.mean - ref.V_mid) <= 4.0 * vm.error
+                exact_dE = (exact_open_ho(1, 1, M, β, λ, k + 1.0e-4, α, act).E_therm - exact_open_ho(1, 1, M, β, λ, k - 1.0e-4, α, act).E_therm) / 2.0e-4
+                @test abs(estimate(dE).mean - exact_dE) <= 4.0 * estimate(dE).error
+                itcf = exact_open_correlators(M, β, λ, k, α, act)
+                xx, vv = distribution(x_itcf), distribution(v_itcf)
+                @test all(abs.(xx.connected .- itcf.x) .<= 4.0 .* xx.connected_error)
+                @test all(abs.(vv.connected .- itcf.connected) .<= 4.0 .* vv.connected_error)
+                trapezoid = β / (M - 1) * (2.0 * sum(itcf.connected) - itcf.connected[1] - itcf.connected[end])
+                @test abs(estimate(v_itcf).mean - trapezoid) <= 4.0 * estimate(v_itcf).error
                 # Density integral equals N = 1 and middle-slice ⟨x²⟩ from density matches exact x2_mid.
                 d_dist = distribution(dens)
                 dx = d_dist.axis[2] - d_dist.axis[1]
@@ -377,8 +490,11 @@ end
         e_mix, e_th, v_mid = MixedEnergy(s), ThermodynamicEnergy(s), PotentialEnergy(s)
         pd = PairDistance(s; rmax = 6.0, nbins = 24)
         pc = PairCorrelation(s; rmax = 6.0, nbins = 24)
+        χF = FidelitySusceptibility(s; parameter = Parameter.Interaction)
         thermalise!(s, moves; steps = 15_000)
-        measure!(s, moves, (e_mix, e_th, v_mid, pd, pc); steps = 120_000, every = 4)
+        measure!(s, moves, (e_mix, e_th, v_mid, pd, pc, χF); steps = 120_000, every = 4)
+        # the stiffness k + 2κ of the relative coordinate has the slope 2
+        @test abs(estimate(χF).mean - 4.0 * exact_open_fidelity(M, β, λ, k + 2.0 * κ, α, Primitive())) <= 4.0 * estimate(χF).error
 
         ref_cm = exact_open_ho(1, 1, M, β, λ, k, α, Primitive())
         ref_rel = exact_open_ho(1, 1, M, β, λ, k + 2.0 * κ, α, Primitive())
@@ -407,8 +523,11 @@ end
                 ma = canonical_moves(sa)
                 ema, eta, vma = MixedEnergy(sa), ThermodynamicEnergy(sa), PotentialEnergy(sa)
                 pda = PairDistance(sa; rmax = 6.0, nbins = 24)
+                dEa = ParameterDerivative(sa, ThermodynamicEnergy(sa); parameter = Parameter.Interaction)
                 thermalise!(sa, ma; steps = 15_000)
-                measure!(sa, ma, (ema, eta, vma, pda); steps = 120_000, every = 4)
+                measure!(sa, ma, (ema, eta, vma, pda, dEa); steps = 120_000, every = 4)
+                E_rel(κ) = exact_open_ho(1, 1, M_act, β, λ, k + 2.0 * κ, α, act).E_therm
+                @test abs(estimate(dEa).mean - (E_rel(κ + 1.0e-4) - E_rel(κ - 1.0e-4)) / 2.0e-4) <= 4.0 * estimate(dEa).error
                 rcm = exact_open_ho(1, 1, M_act, β, λ, k, α, act)
                 rrel = exact_open_ho(1, 1, M_act, β, λ, k + 2.0 * κ, α, act)
                 @test abs(estimate(ema).mean - (rcm.E_mixed + rrel.E_mixed)) <= 4.0 * estimate(ema).error
@@ -685,14 +804,17 @@ end
             VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber,
             RotationalSuperfluidFraction, ParticleNumber, Compressibility,
             DensityITCF, StructureFactor, SpecificHeat,
-            s -> FreeEnergyDerivative(s; parameter = Parameter.Potential),
-            s -> OperatorITCF(s, ParameterOperator(Parameter.Potential)),
-            s -> OperatorITCF(s, (s, j) -> positions(s)[1, j, 1]),
-            s -> FidelitySusceptibility(s; parameter = Parameter.Potential),
+            s -> ParameterDerivative(s, PairDistance(s; rmax = 4.0)),
             ControlVariateEnergy,
         )
         @test_throws ArgumentError obs_fn(s_open)
     end
+    @test_throws "average ParameterOperator(parameter)(s, j)" FreeEnergyDerivative(s_open; parameter = Parameter.Potential)
+    @test_throws "Matsubara" frequency_moments(sampled(OperatorITCF(s_open, SumX()), s_open))
+    open_path(M, action) = System(HarmonicTrap(1.0); N = 2, M, β = 1.0, cell = cell2, action, time = OpenTime(ConstantTrial()), initial_extent = 1.5)
+    @test_throws "at least 5 beads" OperatorITCF(open_path(4, Primitive()), SumX())
+    @test_throws "odd bead count" FidelitySusceptibility(open_path(6, Primitive()); parameter = Parameter.Potential)
+    @test_throws "M = 4k + 1 under Chin" FidelitySusceptibility(open_path(7, Chin()); parameter = Parameter.Potential)
 
     # A time series streams the energy of an open path and its weights in open targets, and refuses the pair distance
     # (its sample averages over every slice) and a target of the other time boundary.
@@ -743,7 +865,10 @@ end
         )
         @testset "KernelEx(CPU) OpenTime $label_cpu" begin
             r_cpu = Replicas(s_cpu, canonical_moves(s_cpu); count = 2, executor = ex_cpu)
-            obs_cpu = (MixedEnergy(s_cpu), PotentialEnergy(s_cpu), ThermodynamicEnergy(s_cpu))
+            obs_cpu = (
+                MixedEnergy(s_cpu), PotentialEnergy(s_cpu), ThermodynamicEnergy(s_cpu), OperatorITCF(s_cpu, SumX()),
+                FidelitySusceptibility(s_cpu), ParameterDerivative(s_cpu, ThermodynamicEnergy(s_cpu)),
+            )
             thermalise!(r_cpu; steps = 20, executor = ex_cpu)
             measure!(r_cpu, obs_cpu; steps = 40, every = 5, executor = ex_cpu)
             @test sample_count(obs_cpu[1]) == 16

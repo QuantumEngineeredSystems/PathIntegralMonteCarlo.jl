@@ -133,6 +133,15 @@ const CLOUD_MARGIN = 6.0
 # Middle time slice for diagonal PIGS observables: exact midpoint (M + 1) ÷ 2 for odd M, cld(M, 2) in general.
 @inline middle_slice(M::Int) = cld(M, 2)
 
+# The first slices `j` of the pairs `(j, j + k)` that a correlation at lag `k` reads: every slice of a ring, and on an
+# open path the most central pair, or the two nearest ones that time reversal maps onto each other, so that each side
+# projects for (β - kτ)/2 on average (docs/derivations.md §54.5). Lag 0 reads the middle slice, and both for even `M`.
+@inline function lag_starts(open_time::Bool, M::Int, k::Int)
+    open_time || return 1:M
+    j = (M + 1 - k) ÷ 2
+    return j:(M + 1 - k - j)
+end
+
 same_time(::PeriodicTime, ::PeriodicTime) = true
 same_time(a::OpenTime, b::OpenTime) = same_model(a.trial, b.trial)
 same_time(::AbstractTimeBoundary, ::AbstractTimeBoundary) = false
