@@ -50,8 +50,6 @@ function with_stage(b::Chains, β::Float64, τ::Float64, interaction)
     return Chains(b.layout, setup, b.arrays, b.work, b.forces, b.cells, b.counters, b.key, b.shared, b.moves, b.observables)
 end
 
-with_temperature(b::Chains, β::Float64, τ::Float64) = with_stage(b, β, τ, b.setup.interaction)
-
 # The log-weight of a stage (docs/derivations.md §37): the constant C(n) = w (4πλm̄τ)^(-d/2) / (n M m̄) of an open worm
 # depends on τ too, as one more link does.
 pa_log_weight(s::System, τ_new::Float64, U_new) = cached_log_weight_ratio(s, τ_new, U_new, present_links(s) + Int(worm_open(s)))

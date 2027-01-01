@@ -5,6 +5,7 @@
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: AbstractMove, ChainFirst, HostLoop, adapt_ladder!, chain, nchains, check_invariants, BinningAccumulator
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
+include(joinpath(@__DIR__, "..", "helpers", "effective_interaction.jl"))
 
 @testset "4-temperature harmonic-pair ladder matches exact finite-M energies" begin
     M = 10
@@ -203,6 +204,21 @@ end
     for c in 1:nchains(tb)
         @test check_invariants(chain(tb, c))
     end
+end
+
+# An interaction that depends on the time step it is prepared for: a table of several time steps and a system built for
+# every rung give each rung its own, and a ladder in β of one system refuses what it cannot tell from a shared one.
+@testset "each rung holds the interaction of its time step" begin
+    betas, ex = [0.5, 1.0], KernelEx(HostLoop())
+    moves = (Displace(0.5), Reshape(3))
+    table = PairPotentialInteraction(HardCorePotential(0.3); rmax = 1.6, ngrid = 8, nangle = 4, nsquare = 4, tau_factors = (1.0, 2.0))
+    build(β, seed) = System(HarmonicTrap(1.0), EffectiveAnisotropic(1.0, 1.0); N = 3, M = 6, β, cell = Box(Periodic(16.0); dim = 3), seed)
+    of_tables = System(NoPotential(), table; N = 3, M = 6, β = 0.5, cell = Box(Periodic(8.0); dim = 3), seed = 54)
+    for tb in (TemperingBatch(of_tables, moves, betas), TemperingBatch(build, moves, betas; seed = 55))
+        thermalise!(tb; steps = 60, swap_every = 20, executor = ex)
+        @test all(c -> check_invariants(chain(tb, c)), 1:nchains(tb))
+    end
+    @test_throws "build each rung" TemperingBatch(build(0.5, 56), moves, betas)
 end
 
 # General-coordinate TemperingBatch (ADR 0156, #376): one coordinate family of each kind

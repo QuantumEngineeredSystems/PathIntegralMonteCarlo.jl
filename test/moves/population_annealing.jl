@@ -7,20 +7,7 @@ using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: HostLoop, check_invariants, log_weight, log_weight_ratio, replica_moves
 include(joinpath(@__DIR__, "..", "helpers", "references.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "contact.jl"))
-
-# A user anisotropic interaction whose strength, and with it the bead terms and the self energy, depends on the time step
-# it is prepared for, as an effective potential does.
-struct EffectiveAnisotropic <: PathIntegralMonteCarlo.AbstractInteraction
-    κ::Float64
-    strength::Float64
-end
-PathIntegralMonteCarlo.prepare_interaction(U::EffectiveAnisotropic, ::Int, τ::Float64, ::Float64) = EffectiveAnisotropic(U.κ, U.κ * (1 + τ))
-PathIntegralMonteCarlo.is_anisotropic(::EffectiveAnisotropic) = true
-PathIntegralMonteCarlo.has_bead_terms(::EffectiveAnisotropic) = true
-PathIntegralMonteCarlo.interaction_self_energy(U::EffectiveAnisotropic) = U.strength / 4
-PathIntegralMonteCarlo.bead_term_vec(U::EffectiveAnisotropic, dx::Float64, dy::Float64, dz::Float64) = U.strength * (dx^2 + 2dy^2 + 3dz^2) / 2
-PathIntegralMonteCarlo.bead_pair_action(::EffectiveAnisotropic, g, g′, τ) = -τ / 2 * (g + g′)
-PathIntegralMonteCarlo.bead_pair_action_derivative(::EffectiveAnisotropic, g, g′, τ) = -(g + g′) / 2
+include(joinpath(@__DIR__, "..", "helpers", "effective_interaction.jl"))
 
 # Exact finite-M log partition function for N = 1 in a d-dimensional harmonic trap (ω = 1).
 exact_lnZ_1(β, M, d) = d * mode_lnz(periodic(M), β / M, 1.0)
@@ -297,9 +284,9 @@ end
     res_p = anneal!(rp, [0.8, 1.2]; steps_per_stage = 0, thermalise_initial = 0, executor = SerialEx(), interaction = U_p)
     @test isapprox(res_p.log_Z_ratio, exact_p; rtol = 1.0e-12, atol = 1.0e-12)
 
-    # Bead terms and a self energy that depend on the τ of the preparation: the old action takes those of the old τ
-    for cache_pairs in (true, false)
-        sa = System(HarmonicTrap(1.0), EffectiveAnisotropic(1.0, 1.0); N = 3, M = 6, β = 0.8, cell = Box(Periodic(16.0); dim = 3), seed = 804, cache_pairs)
+    # Bead terms, a self energy and forces that depend on the τ of the preparation: each weight takes those of its own τ
+    for cache_pairs in (true, false), action in (Primitive(), TakahashiImada(), Chin(α = 0.3))
+        sa = System(HarmonicTrap(1.0), EffectiveAnisotropic(1.0, 1.0); N = 3, M = 6, β = 0.8, cell = Box(Periodic(16.0); dim = 3), action, seed = 804, cache_pairs)
         exact_a = log_weight(sa; τ = τ_new) - log_weight(sa)
         @test log_weight_ratio(sa, τ_new) ≈ exact_a rtol = 1.0e-12
         ra = Replicas(sa, (Displace(1.0), Reshape(3)); count = 1, executor = SerialEx())

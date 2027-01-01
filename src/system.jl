@@ -849,9 +849,6 @@ function with_stage(s::System, β::Float64, τ::Float64, interaction)
     )
 end
 
-# A `System` view sharing the mutable arrays and RNG of `s` at inverse temperature `β` and time step `τ`.
-with_temperature(s::System, β::Float64, τ::Float64) = with_stage(s, β, τ, s.interaction)
-
 """
 The values of a [`System`](@ref) that the constructors of the observables and the checks of
 `thermalise!` and `measure!` read before their loop: its shape, its sector, and the traits of
@@ -1153,18 +1150,6 @@ function bead_potential(a::Chin, s::System, x::AbstractVector{Float64}, j::Int)
     coupled_forces(s) && return c * (potential(s.potential, x) + v_self)
     v = potential_and_gradient!(s.work.gradient, s.potential, x)
     return c * (v + v_self) + d * s.τ^2 * s.λ * sum_abs2(s.work.gradient)
-end
-
-function bead_potential_at(::TakahashiImada, s::System, x::AbstractVector{Float64}, j::Int, τ::Float64)
-    v = potential_and_gradient!(s.work.gradient, s.potential, x)
-    val = v + interaction_self_energy(s.interaction) + τ^2 * s.λ / 12 * sum_abs2(s.work.gradient)
-    return scale_endpoint(s.time, j, s.M, val)
-end
-function bead_potential_at(a::Chin, s::System, x::AbstractVector{Float64}, j::Int, τ::Float64)
-    c, d = slice_weights(a, j)
-    v = potential_and_gradient!(s.work.gradient, s.potential, x)
-    val = c * (v + interaction_self_energy(s.interaction)) + d * τ^2 * s.λ * sum_abs2(s.work.gradient)
-    return scale_endpoint(s.time, j, s.M, val)
 end
 
 """
@@ -3588,13 +3573,22 @@ function cross_weighted_force_sum(s_eval::System, s_cfg::System)
     return total
 end
 
+# Whether two interactions have the same force on every slice: that of their pair potentials, which the table of an exact
+# propagator, another one at another time step, is not part of.
+same_force_terms(::Tuple{}, ::Tuple{}) = true
+same_force_terms(::Tuple, ::Tuple) = false
+@inline same_force_terms(a::Tuple{Any, Vararg}, b::Tuple{Any, Vararg}) =
+    ((is_exact_propagator(first(a)) && is_exact_propagator(first(b))) || same_model(first(a), first(b))) &&
+    same_force_terms(Base.tail(a), Base.tail(b))
+
 # Coupled-force contribution -Σ_j w_o(j) Σ_p |F_o|² + Σ_j w_s(j) Σ_p |F_s|² to `log_weight_ratio`:
 # - O(M) when V and U are unchanged (β or Chin.α ladder), or V == NoPotential and ∇U scales;
 # - O(N M) when U is unchanged and only V changes (potential-depth ladder), adding ∇V_o - ∇V_s
 #   to the cached total forces of `s`;
 # - cell-list / cutoff restricted fallback when U changes.
 function force_action_ratio(s::System, o::System)
-    if same_model(s.potential, o.potential) && same_model(s.interaction, o.interaction)
+    same_U = same_force_terms(interaction_terms(s.interaction), interaction_terms(o.interaction))
+    if same_model(s.potential, o.potential) && same_U
         Δ = 0.0
         for j in 1:s.M
             dw = force_weight(o, j) - force_weight(s, j)
@@ -3616,7 +3610,7 @@ function force_action_ratio(s::System, o::System)
             return Δ
         end
     end
-    if same_model(s.interaction, o.interaction)
+    if same_U
         Δ = 0.0
         n, dim = nparticles(s), s.dim
         gs, go = s.work.gradient, o.work.gradient
@@ -3750,18 +3744,18 @@ function log_weight_ratio(s::System, τ_new::Real)
 end
 
 # ln[W(X; τ_new, U_new) / W(X; τ, U)] of the configuration X of `s`, whose interaction is U, from the caches
-# (docs/derivations.md §25, §37). `U_new` is U prepared for `τ_new`: the potential terms of a sum, and with them
-# the coupled forces, are the same in both. `norms` is the number of factors (4πλτ)^(-d/2) of the weight that the
-# ratio keeps: one per present link, one more for the constant of an open worm, or none where they cancel. Without the
-# checks of the boundary, so that it runs inside device kernels; `log_weight_ratio`, `anneal!` and `Tempering` make
-# them. An interaction linear in τ reuses the cached pair sum, and one of finite range prunes the pairs.
+# (docs/derivations.md §25, §37), where `U_new` is U prepared for `τ_new`. `norms` is the number of factors
+# (4πλτ)^(-d/2) of the weight that the ratio keeps: one per present link, one more for the constant of an open worm, or
+# none where they cancel. Without the checks of the boundary, so that it runs inside device kernels; `log_weight_ratio`,
+# `anneal!` and `Tempering` make them. An interaction linear in τ reuses the cached pair sum, and one of finite range
+# prunes the pairs.
 function cached_log_weight_ratio(s::System, τ_new::Float64, U_new::AbstractInteraction, norms::Int)
     τ_old, U = s.τ, s.interaction
     same_U = same_model(U, U_new)
     τ_new == τ_old && same_U && return 0.0
     n = nparticles(s)
-    M = s.M
     M_links = link_count(s)
+    o = with_stage(s, M_links * τ_new, τ_new, U_new) # X under the new weight; its caches are those of `s` and are not read
     logw = 0.5 * s.dim * norms * log(τ_old / τ_new)
     logw += M_links * (τ_new - τ_old) * ensemble_μ(s.ensemble) * n
     for p in 1:n, j in 1:M_links
@@ -3771,17 +3765,8 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, U_new::AbstractInte
         y = view(s.r, :, j′, p′)
         logw += torus_log_propagator(x, y, s.cell, s.λ, τ_new) - torus_log_propagator(x, y, s.cell, s.λ, τ_old)
     end
-    if s.action isa Primitive || coupled_forces(s)
-        logw -= (τ_new - τ_old) * cached_potential_sum(s)
-    else
-        for p in 1:n, j in 1:M
-            bead_present(s, p, j) || continue
-            logw += τ_old * s.pot[j, p] - τ_new * bead_potential_at(s.action, s, view(s.r, :, j, p), j, τ_new)
-        end
-    end
+    logw += potential_action_ratio(s, o)
     if interacting(U)
-        Δ_self = interaction_self_energy(U_new) - interaction_self_energy(U)
-        Δ_self == 0.0 || (logw -= τ_new * Δ_self * present_slice_weight_sum(s))
         u_tail_old = interaction_tail_energy(U)
         u_tail_new = interaction_tail_energy(U_new)
         (u_tail_old != 0.0 || u_tail_new != 0.0) && (logw -= (τ_new * u_tail_new - τ_old * u_tail_old) * present_link_pairs(s))
@@ -3810,13 +3795,7 @@ function cached_log_weight_ratio(s::System, τ_new::Float64, U_new::AbstractInte
             logw += Δ_pair
         end
     end
-    if coupled_forces(s)
-        for j in 1:M
-            dw = force_weight_at(s.action, s.time, τ_new, s.λ, j, M) - force_weight(s, j)
-            dw == 0.0 && continue
-            logw -= dw * force_sum(s, j)
-        end
-    end
+    coupled_forces(s) && (logw += force_action_ratio(s, o))
     return logw
 end
 
