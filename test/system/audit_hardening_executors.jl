@@ -1,3 +1,4 @@
+# compile-bound
 # Focused regression tests for executor, tempering, population annealing, checkerboard,
 # and checkpoint hardening fixes (B2, B5, B6, B7, B8, B14, NB-5, NB-6, NB-7, NB-9, NB-15, NH-3).
 using PathIntegralMonteCarlo, Test

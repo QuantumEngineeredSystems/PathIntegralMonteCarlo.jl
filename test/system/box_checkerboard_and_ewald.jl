@@ -1,3 +1,4 @@
+# compile-bound
 # Checkerboard and Ewald sums on non-cubic cells (ADR 0175, docs/derivations.md §50):
 # Rectangular and clamped open/mixed `CheckerboardEx` on HostLoop (KernelAbstractions.CPU() takes the same decisions,
 # gpu/checkerboard_cells.jl)

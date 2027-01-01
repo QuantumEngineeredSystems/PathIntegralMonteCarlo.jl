@@ -1,3 +1,4 @@
+# compile-bound
 # The observable axis of the composition matrix (docs/architecture/decisions/0142-composition-matrix.md) on the host
 # executors: every observable is refused as `DECLARED_OBSERVABLE_EXECUTORS` says, or its estimate equals the host's on
 # the same fixed configuration. The checkerboard with the permute sweeps stands for both checkerboards. The executors

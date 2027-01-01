@@ -1,3 +1,4 @@
+# compile-bound
 # Versioned binary state files and offline pooling: bit-identical resume across canonical,
 # worm (including open worms), grand-canonical, Takahashi-Imada and pair-propagator workloads,
 # invariant checks after restore, atomic save/load with Tuple and NamedTuple observables,

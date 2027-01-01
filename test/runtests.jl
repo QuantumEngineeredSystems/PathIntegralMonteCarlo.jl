@@ -52,14 +52,21 @@ filter_tests!(testsuite, args)
 include(joinpath(@__DIR__, "helpers", "shard.jl"))
 sharded = Set(name for (i, name) in enumerate(sort!(collect(keys(testsuite)))) if in_shard(i))
 filter!(((name, _),) -> name in sharded, testsuite)
-worker_flags = ["-O1", "--check-bounds=auto"]
+# -O0: Julia only compiles here, the kernels run as PoCL's native code
+worker_flags = ["-O0", "--check-bounds=auto"]
 worker_env = ["PIMC_TEST_PULLS" => pull_records]
 if any(compiles_pocl_kernels, keys(testsuite))
     # one precompilation of the unchecked flavour, before the workers load the packages
     project = Base.active_project()
     run(`$(Base.julia_cmd()) --check-bounds=auto --startup-file=no --project=$project -e "Base.Precompilation.precompilepkgs()"`)
 end
-test_worker(name) = compiles_pocl_kernels(name) ? addworker(; exeflags = worker_flags, env = worker_env) : nothing
+# A file with the line `# compile-bound` spends its time in the compiler, on many types that it runs briefly, and takes
+# a worker with -O0; a file that samples for its time takes longer under -O0, up to three times.
+compile_bound(name) = "# compile-bound" in eachline(joinpath(@__DIR__, name * ".jl"))
+function test_worker(name)
+    compiles_pocl_kernels(name) && return addworker(; exeflags = worker_flags, env = worker_env)
+    return compile_bound(name) ? addworker(; exeflags = ["-O0"], env = worker_env) : nothing
+end
 
 runtests(PathIntegralMonteCarlo, args; testsuite, test_worker, exeflags = ["-O1"], env = worker_env)
 combine_pulls && test_recorded_pulls(pull_records)

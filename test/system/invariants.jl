@@ -1,3 +1,4 @@
+# compile-bound
 using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo: observe!
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))

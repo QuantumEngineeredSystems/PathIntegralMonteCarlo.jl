@@ -1,3 +1,4 @@
+# compile-bound
 # Checkerboard spatial domain decomposition (CheckerboardEx) on HostLoop:
 # argument and boundary validation, and exact finite-M harmonic-trap stationarity.
 # (KernelAbstractions.CPU() parity is in test/gpu/checkerboard*.jl.)

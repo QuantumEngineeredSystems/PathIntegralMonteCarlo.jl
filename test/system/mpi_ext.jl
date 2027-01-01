@@ -1,3 +1,4 @@
+# compile-bound
 # MPIEx weak-dependency extension (PIMCMPIExt): missing-extension and uninitialised-MPI
 # boundary checks, and Replicas and coupled non-reversible parallel tempering bit-identical to
 # SerialEx across 4, 2 and 1 MPI ranks, with every rung on every rank after a call and checkpoints written and
