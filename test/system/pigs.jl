@@ -152,7 +152,9 @@ end
         action = act, time = OpenTime(GaussianTrial(0.25)), seed = 12, initial_extent = 1.5,
     )
     s = system(1.0, θ)
-    thermalise!(s, canonical_moves(s); steps = 100)
+    rough = deepcopy(s)
+    parent(positions(rough)) .+= 0.3 .* sin.(LinearIndices(parent(positions(rough))))
+    copy_configuration!(s, rough)
     δ = 1.0e-4
     for (parameter, at) in ((Parameter.Potential, δ -> system(1.0 + δ, θ)), (Parameter.Interaction, δ -> system(1.0, θ + δ)))
         slope(f) = (f(copy_configuration!(at(δ), s)) - f(copy_configuration!(at(-δ), s))) / (2δ)
