@@ -40,7 +40,7 @@ Four concrete design decisions arise when moving from all-periodic boxes to open
 ### 1. Per-axis confinement trait `is_confining(V, d)`
 
 The `public` function `is_confining(V, d)` states whether `V` confines along axis `d`, `false` by
-default (ADR 0186 removes the form without an axis). Slab and tube potentials return `true` on their
+default (ADR 0187 removes the form without an axis). Slab and tube potentials return `true` on their
 confined open axes and `false` on free periodic axes, together with a finite positive
 `cloud_size(V, λ, β)`.
 

@@ -1,4 +1,4 @@
-# 0186: One strength per axis in HarmonicTrap, and a sum of external potentials
+# 0187: One strength per axis in HarmonicTrap, and a sum of external potentials
 
 Date: 2026-12-31
 Status: Accepted
