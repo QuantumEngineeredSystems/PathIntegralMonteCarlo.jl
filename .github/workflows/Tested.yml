@@ -1,0 +1,37 @@
+name: Tested
+# Whether the calling workflow has already passed on the tree of this push to main
+# (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md): `skip` is
+# true when the tree equals that of the head of the merged pull request and the last run of the
+# workflow on that head succeeded. A change of a Project file or a workflow runs in full, since
+# it gives the caches new keys, which only main saves for the pull requests. A failed query
+# leaves `skip` empty, so everything runs.
+on:
+  workflow_call:
+    outputs:
+      skip:
+        value: ${{ jobs.tested.outputs.skip }}
+jobs:
+  tested:
+    name: Tree already tested
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      skip: ${{ steps.compare.outputs.skip }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: repos/${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          COMMIT: ${{ github.sha }}
+          WORKFLOW: ${{ github.workflow }}
+        run: |
+          head=$(gh api "$API/commits/$COMMIT/pulls" --jq 'map(select(.merge_commit_sha == env.COMMIT))[0].head.sha // error("no merged pull request")')
+          tree=$(gh api "$API/git/commits/$COMMIT" --jq .tree.sha)
+          tested=$(gh api "$API/git/commits/$head" --jq .tree.sha)
+          result=$(gh api "$API/actions/runs?head_sha=$head&event=pull_request&per_page=100" --jq '.workflow_runs | map(select(.name == env.WORKFLOW))[0].conclusion // "none"')
+          # the comparison lists at most 300 files
+          keys=$(gh api "$API/compare/$BEFORE...$COMMIT" --jq '(.files | length) >= 300 or any(.files[].filename; test("Project\\.toml$|^\\.github/workflows/"))')
+          echo "tree $tree, tested $tested, $WORKFLOW on $head: $result, new cache keys: $keys"
+          if [ "$tree" = "$tested" ] && [ "$result" = success ] && [ "$keys" = false ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi

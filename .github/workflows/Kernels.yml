@@ -21,14 +21,21 @@ on:
       - 'ext/**'
       - 'test/gpu/**'
   workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 6'
 concurrency:
   group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.sha }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
+  tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/Tested.yml
   # The files of test/gpu in shards (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md):
   # `PIMC_SHARD = "k/n"` keeps every n-th file by name. Almost all of the time is PoCL compiling
   # the kernels; its kernel cache holds those whose SPIR-V did not change.
   kernels:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     name: Kernels on the CPU backend ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -110,6 +117,7 @@ jobs:
   pulls:
     name: Kernel pulls of all shards
     needs: kernels
+    if: ${{ !cancelled() && needs.kernels.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
