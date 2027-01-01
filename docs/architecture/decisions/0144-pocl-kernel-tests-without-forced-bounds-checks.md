@@ -126,7 +126,8 @@ The shard of 1689 worker seconds set the Kernels wall. Over the measured seconds
 - **One proof per property.** The allocation gate proves the sweep of each workload, whose static proof covers every move and every observable of its tuple; a lone move or a lone `observe!` is not proven again. Host statistics live in `moves/`, and `gpu/` compares the backend with the host loop.
 - **`system` in three shards and `other` in two.** On four workers a job of the budget holds about 2500 worker seconds; `system` has about 6800 and `other` about 3400.
 - **The Kernels job in four shards.** With no file that dominates a shard, four shards end within the budget, and each shard fewer saves its setup and a runner that the other pull requests wait for.
-- **The trim gate in three shards.** Each compiles about 2500 of the signatures; every shard makes the calls that belong to no workload, so a fourth would mostly repeat them.
+- **The trim gate in three shards.** The whole file records 6400 signatures. The shards record 2776, 2790 and 2454, whose union is the 6400, compared one by one; 1620 are repeats, of types that several shards use. Memory sets the number of shards, since a runner has 16 GB: with 3805 signatures the peak was 19.6 GB, with 2776 it is 14.8 GB on two image threads, of which the recording process holds 0.5 GB and the compile the rest. `--heap-size-hint=10G` for the compile leaves 14.5 GB, so a collection frees almost nothing and the hint is not set.
+- **Next for the trim gate: a smaller surface.** 14.8 GB is above the 12 GB that would leave a margin. The checkerboard passes are the largest item of the compiled code, through the calls that cross every worldline move with every action on `CheckerboardEx`. Dropping the pairs that another entry covers comes before a fourth shard.
 
 ## Considered and not adopted (bounds checks)
 

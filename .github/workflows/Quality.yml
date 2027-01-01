@@ -31,7 +31,7 @@ jobs:
   # The gates are the files in test/quality/; the Makefile lists them and holds the commands.
   list:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     outputs:
       quality: ${{ steps.list.outputs.quality }}
     steps:
@@ -42,7 +42,7 @@ jobs:
     name: ${{ matrix.check }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
     needs: list
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       # Portable x86_64 target so pkgimages cached across Intel/AMD ubuntu-latest runners
       # load without recompiling dependencies.
@@ -99,7 +99,7 @@ jobs:
   golden-arm64:
     name: golden (arm64)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3

@@ -31,7 +31,7 @@ jobs:
   kernels:
     name: Kernels on the CPU backend ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       POCL_MAX_PTHREAD_COUNT: 1
       # PoCL's cache of the kernels it compiled, kept in the depot cache: a kernel whose SPIR-V is

@@ -33,7 +33,7 @@ jobs:
   test:
     name: Julia ${{ matrix.version }} (${{ matrix.group }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       # ParallelTestRunner spawns one worker per core; keep PoCL single-threaded per worker
       # to avoid thread oversubscription on KernelAbstractions.CPU() tests.
