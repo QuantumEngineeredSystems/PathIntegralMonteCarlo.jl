@@ -42,13 +42,9 @@ const PREPARED_PAIR_TYPES = ("BreakupShortRangePotential",)
 
 # The exported types that are no axis, with the reason.
 const NOT_AXIS = (
-    ("Box", "the simulation cell of a System"),
-    ("Periodic", "periodic per-axis boundary condition of a Box"),
-    ("Open", "open per-axis boundary condition of a Box"),
-    ("PeriodicTime", "periodic imaginary-time boundary condition of a System (finite-T PIMC)"),
-    ("OpenTime", "open imaginary-time boundary condition of a System (zero-T PIGS)"),
+    ("Box", "the simulation cell that the boundaries of `CELLS` make"),
     ("ConstantTrial", "constant trial wavefunction for OpenTime PIGS"),
-    ("GaussianTrial", "Gaussian trial wavefunction for OpenTime PIGS"),
+    ("GaussianTrial", "the trial wavefunction of the open time of `TIMES`"),
     ("JastrowTrial", "McMillan pair-Jastrow trial wavefunction for OpenTime PIGS"),
     ("GaussianBreakup", "Gaussian Ewald splitting policy of EwaldCoulombInteraction and EwaldDipolarInteraction"),
     ("OptimisedBreakup", "Natoli-Ceperley L2-optimised breakup policy of EwaldCoulombInteraction and EwaldDipolarInteraction"),
@@ -115,6 +111,8 @@ const ENUM_USES = (
     actions = member(ACTIONS, m -> m.make())
     ensembles = member(ENSEMBLES, m -> m.make())
     moves = member(MOVES, m -> m.make())
+    times = member(TIMES, m -> m.make())
+    boundaries = Set(typename(typeof(a)) for C in CELLS for a in C.boundaries(1.0, 3))
     executors = member(EXECUTORS, m -> m.make())
     not_run = Set(typename(getfield(P, Symbol(m.name))) for m in EXECUTORS_NOT_RUN)
     products = Set(typename(getfield(P, Symbol(n))) for n in PREPARED_TYPES)
@@ -124,12 +122,14 @@ const ENUM_USES = (
     @test concrete_subtypes(P.AbstractAction) == actions
     @test concrete_subtypes(P.AbstractEnsemble) == ensembles
     @test concrete_subtypes(P.AbstractMove) == moves
+    @test concrete_subtypes(P.AbstractTimeBoundary) == times
+    @test concrete_subtypes(P.AbstractBoundary) == boundaries
     @test concrete_subtypes(P.AbstractExecutor) == union(executors, not_run)
 
     # every interaction of the product prepares to one of the prepared types, and every prepared type is the product of one
-    prepared = Set(typename(typeof(get!(() -> prepare_interaction(I.make(), I.dim, I.β / M_CELL, I.λ, Box(Periodic(I.L); dim = I.dim)), PREPARED, (I.name, I.dim, I.L, I.λ, Float64(I.β))))) for I in INTERACTIONS)
-    @test issubset(prepared, union(interactions, products))
-    @test issubset(products, prepared)
+    prepared_types = Set(typename(typeof(prepared(I, Box(Periodic(I.L); dim = I.dim), Float64(I.β)))) for I in INTERACTIONS)
+    @test issubset(prepared_types, union(interactions, products))
+    @test issubset(products, prepared_types)
 
     # the pair potentials of the two pair interactions
     used_pair = Set{Core.TypeName}()
@@ -149,18 +149,12 @@ const ENUM_USES = (
         T isa DataType && String(nameof(T)) in exported_names && push!(observed, String(nameof(T)))
     end
     probes = [
-        (facts(by_name(INTERACTIONS, i), ACTIONS[1], by_name(ENSEMBLES, e), v), cell_context(by_name(INTERACTIONS, i), by_name(ENSEMBLES, e), v)) for (i, e, v) in (
-                ("HarmonicInteraction", "Canonical", "HarmonicTrap"), ("HarmonicInteraction", "GrandCanonical", "HarmonicTrap"),
-                ("NoInteraction", "Canonical", "NoPotential"), ("PairPotentialInteraction (HardCore)", "GrandCanonical", "HarmonicTrap"),
+        (facts(by_name(INTERACTIONS, i), ACTIONS[1], by_name(ENSEMBLES, e), v; T), cell_context(by_name(INTERACTIONS, i), by_name(ENSEMBLES, e), v)) for (i, e, v, T) in (
+                ("HarmonicInteraction", "Canonical", "HarmonicTrap", TIMES[1]), ("HarmonicInteraction", "GrandCanonical", "HarmonicTrap", TIMES[1]),
+                ("NoInteraction", "Canonical", "NoPotential", TIMES[1]), ("PairPotentialInteraction (HardCore)", "GrandCanonical", "HarmonicTrap", TIMES[1]),
+                ("HarmonicInteraction", "Canonical", "HarmonicTrap", TIMES[2]),
             )
     ]
-    push!(
-        probes,
-        (
-            system_facts(HarmonicTrap(1.0); N = N_CELL, M = 5, β = 1.0, cell = Box(Periodic(14.0); dim = 2), λ = 0.5, time = OpenTime(GaussianTrial(0.5))),
-            (; ensemble = Canonical(), dim = 2),
-        ),
-    )
     function built_type(O)
         for (s, c) in probes
             o = try
@@ -180,7 +174,7 @@ const ENUM_USES = (
     run_level = Set(["Replicas", "Tempering", "TemperingBatch"])
     covered = reduce(
         union,
-        (names_of.([potentials, interactions, actions, ensembles, moves, executors, not_run, used_pair, prepared_pair, products])..., observed, roots, run_level, Set(first.(NOT_AXIS)));
+        (names_of.([potentials, interactions, actions, ensembles, moves, times, boundaries, executors, not_run, used_pair, prepared_pair, products])..., observed, roots, run_level, Set(first.(NOT_AXIS)));
         init = Set{String}(),
     )
     uncovered = sort!(collect(setdiff(exported_names, covered)))
@@ -200,7 +194,7 @@ end
     @test isempty(r.dead_observables)
     isempty(r.dead_moves) && isempty(r.dead_observables) || @info "rows that are the first match of no cell" r.dead_moves r.dead_observables
     # the facts give the verdict of the built system and its observables, on a sample that holds every row
-    q = boundary_equivalence()
+    q = boundary_equivalence(r.rows)
     @test q.cells >= 40
     @test isempty(q.differ)
     isempty(q.differ) || @info "cells whose facts and system verdicts differ" q.differ
@@ -269,18 +263,17 @@ end
 end
 
 @testset "the declared refusals concern cells of the product" begin
-    axes_moves = (map(I -> I.name, INTERACTIONS), map(p -> p.name, POTENTIALS), map(a -> a.name, ACTIONS), map(e -> e.name, ENSEMBLES), map(m -> m.name, MOVES))
-    axes_obs = (map(o -> o.name, OBSERVABLES), map(I -> I.name, INTERACTIONS), map(p -> p.name, POTENTIALS), map(a -> a.name, ACTIONS), map(e -> e.name, ENSEMBLES))
+    axes_moves = (map(I -> I.name, INTERACTIONS), map(p -> p.name, POTENTIALS), map(a -> a.name, ACTIONS), map(e -> e.name, ENSEMBLES), map(m -> m.name, MOVES), map(C -> C.name, CELLS), map(T -> T.name, TIMES))
+    axes_obs = (map(o -> o.name, OBSERVABLES), map(I -> I.name, INTERACTIONS), map(p -> p.name, POTENTIALS), map(a -> a.name, ACTIONS), map(e -> e.name, ENSEMBLES), map(C -> C.name, CELLS), map(T -> T.name, TIMES))
     for (rows, axes) in ((DECLARED_MOVES, axes_moves), (DECLARED_OBSERVABLES, axes_obs))
         for (k, row) in enumerate(rows)
-            # a name in a row is a member of its axis, and the row matches a cell of the product
+            # a name in a row is a member of its axis; that the row matches a cell of the product is `dead_rows`
             for (pattern, axis) in zip(row.cell, axes)
                 pattern isa Union{String, Tuple} || continue
                 for name in (pattern isa String ? (pattern,) : pattern)
                     @test name == "*" || name in axis
                 end
             end
-            @test any(key -> declared_row(rows, key) == k, Iterators.product(axes...))
             @test row.why.kind in (:debt, :physical)
             @test row.why.kind == :physical || row.why.issue > 0
         end

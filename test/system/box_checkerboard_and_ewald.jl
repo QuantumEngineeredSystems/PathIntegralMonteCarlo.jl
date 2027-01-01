@@ -143,20 +143,20 @@ end
 
 @testset "CheckerboardEx: boundary refusals on rectangular boxes" begin
     U_s = make_tab_soft_pair(; rmax = 1.5)
-    # Axis 1 too short for 4 * r_cut = 6.0 even though axis 2 is large
+    # Axis 1 too short for 4 * r_cut = 6.0 even though axis 2 is large (#472: one cell on a short axis)
     s_short = System(NoPotential(), U_s; N = 4, M = 4, β = 1.0, cell = Box(Periodic(5.5), Periodic(12.0)), seed = 210, cache_pairs = false)
     r_short = Replicas(s_short, (Displace(0.4), Reshape(2)); count = 1, executor = CheckerboardEx(HostLoop()))
-    @test_throws ArgumentError thermalise!(r_short; steps = 2, executor = CheckerboardEx(HostLoop()))
+    @test_throws "too small for checkerboard decomposition" thermalise!(r_short; steps = 2, executor = CheckerboardEx(HostLoop()))
 
     # Explicit ncells = 6 violates shortest axis (8.0 / 6 < 1.5)
     s_fine = System(NoPotential(), U_s; N = 4, M = 4, β = 1.0, cell = Box(Periodic(8.0), Periodic(14.0)), seed = 211, cache_pairs = false)
     r_fine = Replicas(s_fine, (Displace(0.4), Reshape(2)); count = 1, executor = CheckerboardEx(HostLoop(); ncells = 6))
     @test_throws ArgumentError thermalise!(r_fine; steps = 2, executor = CheckerboardEx(HostLoop(); ncells = 6))
 
-    # Orthorhombic Ewald is still infinite-range and refused by CheckerboardEx
+    # The checkerboard evaluates pairs by their distance and refuses an anisotropic interaction (#322)
     s_ew = System(NoPotential(), EwaldCoulombInteraction(1.0); N = 3, M = 4, β = 1.0, cell = Box(Periodic(6.0), Periodic(8.0), Periodic(10.0)), seed = 212)
     r_ew = Replicas(s_ew, (Displace(0.4), Reshape(2)); count = 1, executor = CheckerboardEx(HostLoop()))
-    @test_throws ArgumentError thermalise!(r_ew; steps = 2, executor = CheckerboardEx(HostLoop()))
+    @test_throws "requires an isotropic interaction" thermalise!(r_ew; steps = 2, executor = CheckerboardEx(HostLoop()))
 end
 
 # ---------------------------------------------------------------------------------------------

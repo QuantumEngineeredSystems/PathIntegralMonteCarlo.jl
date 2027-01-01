@@ -650,21 +650,16 @@ end
 
 @testset "Boundary refusals and state IO round-trip on OpenTime" begin
     cell2 = Box(Periodic(16.0); dim = 2)
-    # Ensemble refusal
-    @test_throws ArgumentError System(HarmonicTrap(1.0); N = 2, M = 5, β = 1.0, cell = cell2, ensemble = GrandCanonical(0.0; capacity = 4), time = OpenTime(ConstantTrial()))
+    # The refusals of the ensemble, the moves, the observables and the executors are rows of the composition matrix
+    # (test/helpers/matrix.jl).
     # Chin parity: even M refused on OpenTime, odd M accepted
     @test_throws ArgumentError System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = cell2, action = Chin(), time = OpenTime(ConstantTrial()))
     s_open = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell2, time = OpenTime(GaussianTrial(0.5)), seed = 501, initial_extent = 1.5)
     s_per = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 6, β = 1.0, cell = cell2, time = PeriodicTime(), seed = 502, initial_extent = 1.5)
 
-    # Incompatible moves and to_sector! on OpenTime
+    # No worm set and no open sector on OpenTime
     @test_throws ArgumentError worm_moves(s_open)
     @test_throws ArgumentError to_sector!(s_open, (Displace(0.5), OpenClose(2)), Sector.G)
-    for bad_move in (Permute(2), Wind(), OpenClose(2), AdvanceRecede(2), Swap(2), EventChainDisplace(1.0), DelayedAcceptance(Displace(1.0), CoarseSliceScreen(2)))
-        @test_throws ArgumentError thermalise!(s_open, (Displace(0.5), bad_move); steps = 1)
-    end
-    # EndReshape refused on PeriodicTime
-    @test_throws ArgumentError thermalise!(s_per, (Displace(0.5), EndReshape(2)); steps = 1)
 
     # Periodic boundary refusals for MixedEnergy: GaussianTrial on small periodic NoPotential box,
     # and JastrowTrial with rcut > L/2 or rcut = Inf on periodic box.
@@ -678,34 +673,16 @@ end
     s_jastrow_bigcut = System(NoPotential(); N = 2, M = 5, β = 1.0, cell = Box(Periodic(4.0); dim = 1), time = OpenTime(JastrowTrial(0.5; power = 5.0, rcut = 2.5)), seed = 509)
     @test_throws ArgumentError MixedEnergy(s_jastrow_bigcut)
 
-    # Incompatible observables on OpenTime
-    @test_throws ArgumentError MixedEnergy(s_per)
     @test_throws ArgumentError local_energy(s_per, 1)
-    for obs_fn in (
-            VirialEnergy, CentroidVirialEnergy, PermutationCycles, WindingNumber,
-            RotationalSuperfluidFraction, ParticleNumber, Compressibility,
-            DensityITCF, StructureFactor, SpecificHeat,
-            s -> FreeEnergyDerivative(s; parameter = Parameter.Potential),
-            s -> OperatorITCF(s, ParameterOperator(Parameter.Potential)),
-            s -> OperatorITCF(s, (s, j) -> positions(s)[1, j, 1]),
-            s -> FidelitySusceptibility(s; parameter = Parameter.Potential),
-            ControlVariateEnergy,
-        )
-        @test_throws ArgumentError obs_fn(s_open)
-    end
 
-    # A time series streams the energy of an open path and its weights in open targets, and refuses the pair distance
-    # (its sample averages over every slice) and a target of the other time boundary.
+    # A time series streams the energy of an open path and its weights in open targets, and refuses a target of the
+    # other time boundary.
     measure_series(s, series) = measure!(s, canonical_moves(s), (series,); steps = 10, every = 5)
     buf_series = IOBuffer()
     measure_series(s_open, TimeSeries(buf_series, (ThermodynamicEnergy(s_open),); targets = [s_open]))
     @test all(abs.(read_series(seekstart(buf_series)).log_weights) .< 1.0e-10)
-    @test_throws ArgumentError measure_series(s_open, TimeSeries(IOBuffer(), (PairDistance(s_open; rmax = 4.0),)))
     s_per_same = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell2, seed = 510, initial_extent = 1.5)
     @test_throws "time boundary" measure_series(s_open, TimeSeries(IOBuffer(), (ThermodynamicEnergy(s_open),); targets = [s_per_same]))
-    s_open_free = System(NoPotential(); N = 2, M = 5, β = 1.0, cell = Box(Periodic(6.0); dim = 2), time = OpenTime(ConstantTrial()), seed = 503)
-    @test_throws ArgumentError WindingSuperfluidFraction(s_open_free)
-    @test_throws ArgumentError Pressure(s_open_free)
 
     # Exact pair propagator and impenetrable core refused by MixedEnergy, PotentialEnergy, and local_energy
     U_contact = ContactInteraction(1.0; rmax = 1.5, ngrid = 16)
@@ -720,14 +697,9 @@ end
     # ThermodynamicEnergy still works on exact pair propagator with OpenTime!
     @test ThermodynamicEnergy(s_contact) isa ThermodynamicEnergy
 
-    # CheckerboardEx, population annealing, mixed-time Tempering, and multi-lane KernelEx refuse OpenTime
-    r_open = Replicas(s_open, canonical_moves(s_open); count = 2)
-    @test_throws ArgumentError thermalise!(r_open; steps = 10, executor = CheckerboardEx(HostLoop()))
-    @test_throws ArgumentError anneal!(r_open, [1.0, 1.5]; steps_per_stage = 10, thermalise_initial = 10)
+    # Tempering refuses a ladder of both time boundaries
     s_per_m5 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell2, time = PeriodicTime(), seed = 505, initial_extent = 1.5)
     @test_throws ArgumentError Tempering([s_open, s_per_m5], (Displace(0.5), Reshape(2)))
-    @test_throws ArgumentError thermalise!(r_open; steps = 10, executor = KernelEx(CPU(); lanes_per_chain = 4))
-    @test_throws ArgumentError thermalise!(r_open; steps = 10, executor = KernelEx(HostLoop(); lanes_per_chain = 4))
 
     # KernelEx(CPU(); lanes_per_chain = 1) runs OpenTime with GaussianTrial and JastrowTrial
     ex_cpu = KernelEx(CPU(); lanes_per_chain = 1)

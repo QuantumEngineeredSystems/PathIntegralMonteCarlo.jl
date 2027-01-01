@@ -639,51 +639,29 @@ end
     @test trapped(-0.3, 2; cell = Box(Open())) isa System
     @test trapped(-1.0, 2; cell = Box(Periodic(12.0))) isa System
 
-    # All-open cell: moves and observables that require periodic axes or finite box volume
+    # All-open cell: arguments that need a periodic axis or a finite radius. The refusals of the default constructors on
+    # open cells are rows of the composition matrix (test/helpers/matrix.jl).
     s_open = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), seed = 701)
     s_open_gc = System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), ensemble = GrandCanonical(0.0; capacity = 6), seed = 702)
     m_open_gc = worm_moves(s_open_gc)
-    @test_throws ArgumentError thermalise!(s_open, (canonical_moves(s_open)..., Wind()); steps = 10)
-    @test_throws ArgumentError WindingNumber(s_open)
     @test_throws ArgumentError WindingNumber(s_open; axis = 1)
-    @test_throws ArgumentError WindingSuperfluidFraction(s_open)
-    @test_throws ArgumentError Density(s_open)
-    @test_throws ArgumentError PairCorrelation(s_open)
-    @test_throws ArgumentError StructureFactor(s_open)
-    @test_throws ArgumentError DensityITCF(s_open)
-    @test_throws ArgumentError GreensFunction(s_open_gc, m_open_gc)
-    @test_throws ArgumentError CondensateFraction(s_open_gc, m_open_gc)
-    @test_throws ArgumentError Compressibility(s_open_gc)
-    @test_throws ArgumentError Pressure(s_open)
-    @test_throws ArgumentError RegionDensityMatrix(s_open_gc, m_open_gc, Cells(4))
     @test_throws ArgumentError PairDistance(s_open; rmax = Inf)
     @test_throws ArgumentError RotationalSuperfluidFraction(s_open; rmax = Inf)
     @test_throws ArgumentError OneBodyDensityMatrix(s_open_gc, m_open_gc; rmax = Inf)
     @test_throws ArgumentError Shell([0.0, 0.0]; rmax = Inf)
 
-    # Mixed cell: open-axis winding refused, periodic-only observables refused, VirialEnergy refused for a strip
+    # Mixed cell: open-axis winding refused; the local superfluid fraction, CondensateFraction and VirialEnergy refused on a
+    # strip (#472), whose trap along one axis is no member of the matrix
     s_strip = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open()), seed = 703)
     s_strip_gc = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open()), ensemble = GrandCanonical(0.0; capacity = 6), seed = 704)
     m_strip_gc = worm_moves(s_strip_gc)
     @test_throws ArgumentError WindingNumber(s_strip; axis = 2)
     @test_throws ArgumentError WindingSuperfluidFraction(s_strip; axis = 2)
-    @test_throws ArgumentError WindingSuperfluidFraction(s_strip, Cells(4))
+    @test_throws "all-periodic cell" WindingSuperfluidFraction(s_strip, Cells(4))
     @test_throws ArgumentError VirialEnergy(s_strip)
-    @test_throws ArgumentError Density(s_strip)
-    @test_throws ArgumentError PairCorrelation(s_strip)
-    @test_throws ArgumentError StructureFactor(s_strip)
-    @test_throws ArgumentError DensityITCF(s_strip)
-    @test_throws ArgumentError GreensFunction(s_strip_gc, m_strip_gc)
     @test_throws ArgumentError CondensateFraction(s_strip_gc, m_strip_gc)
-    @test_throws ArgumentError Compressibility(s_strip_gc)
-    @test_throws ArgumentError Pressure(s_strip)
-    @test_throws ArgumentError RegionDensityMatrix(s_strip_gc, m_strip_gc, Cells(4))
 
     # a trap along one axis of a periodic box leaves no zero-momentum mode
     s_half_gc = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 6), seed = 705)
     @test_throws "zero-momentum mode" CondensateFraction(s_half_gc, worm_moves(s_half_gc))
-
-    # Ewald interactions require 3D all-periodic or 2D+1D slab cells and refuse all-open and 1D-tube cells
-    @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldCoulombInteraction(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 3), seed = 1)
-    @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldDipolarInteraction(1.0; rcore = 0.2); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open(), Open()), seed = 1)
 end
