@@ -158,11 +158,11 @@ axis_cloud_size(V::AbstractPotential, λ::Float64, β::Float64, d::Int) = is_con
 axis_cloud_sizes(V::AbstractPotential, λ::Float64, β::Float64) =
     (axis_cloud_size(V, λ, β, 1), axis_cloud_size(V, λ, β, 2), axis_cloud_size(V, λ, β, 3))
 
-# The largest finite one of the cloud sizes of the axes, `Inf` when there is none.
+# The largest cloud size of the axes that `V` confines, `Inf` when there is none or when one of them is unknown.
 function widest_cloud_size(V::AbstractPotential, λ::Float64, β::Float64)
     widest = 0.0
-    for σ in axis_cloud_sizes(V, λ, β)
-        isfinite(σ) && (widest = max(widest, σ))
+    for d in 1:3
+        is_confining(V, d) && (widest = max(widest, axis_cloud_size(V, λ, β, d)))
     end
     return widest > 0.0 ? widest : Inf
 end
@@ -210,13 +210,18 @@ Harmonic trap. `HarmonicTrap(k)` is isotropic, V(x) = k|x|²/2, in any dimension
 per axis V(x) = Σ_d k_d x_d²/2 in two or three dimensions, and a strength of zero leaves its axis
 free: `HarmonicTrap(0, 0, k)` confines a slab `Box(Periodic(Lx), Periodic(Ly), Open())` and
 `HarmonicTrap(k, k, 0)` a tube. With λ = ħ²/2m = 1/2 the trap frequency along an axis is √k_d.
+
+A [`System`](@ref) starts its worldlines in one cube for all axes, of half side three times the widest
+cloud of the confined axes. In a slab or a tube that cube can be far smaller than the free axes of the box
+or far wider than the cloud of a stiff axis, so a dense or strongly interacting system may need an explicit
+`initial_extent`.
 """
 struct HarmonicTrap{K} <: AbstractPotential
     k::K   # Float64 for the isotropic trap, or a tuple with the strength of each axis
     HarmonicTrap(k::Real) = isfinite(k) ? new{Float64}(Float64(k)) : throw(ArgumentError("k must be finite"))
     function HarmonicTrap(k₁::Real, k₂::Real, k₃::Real...)
         k = map(Float64, (k₁, k₂, k₃...))
-        length(k) <= 3 && all(isfinite, k) || throw(ArgumentError("a trap needs one, two or three finite strengths, got $k"))
+        length(k) <= 3 && all(isfinite, k) || throw(ArgumentError("a trap needs one, two or three strengths, all finite ($(length(k)) given)"))
         return new{typeof(k)}(k)
     end
 end

@@ -315,7 +315,8 @@ end
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(2.0), NoInteraction(); dim = 2, N = 1, M = 4, β = 3.2, L = 10.0, smax = 3.0, seed = 251))
     @test survives(force_vs_logweight_survival_scores(OpticalLattice(3.0, lattice_angles(1)), NoInteraction(); dim = 2, N = 1, M = 4, β = 2.0, L = 4.0, smax = 1.0, seed = 252))
     @test survives(force_vs_logweight_survival_scores(StandingWaves(2.5, [0.0, π / 2]; spacing = 1.5), NoInteraction(); dim = 2, N = 1, M = 4, β = 3.2, L = 6.0, smax = 2.5, seed = 253))
-    V_sum = PotentialSum(HarmonicTrap(0.5, 1.5), StandingWaves(1.5, [0.0, π / 2]; spacing = 1.5))
+    # the diagonal wave has a gradient along the ray at the face of the box, where the trap makes |∇V|² jump
+    V_sum = PotentialSum(HarmonicTrap(0.5, 1.5), StandingWaves([1.5 => [π / 3, π / 3], 0.8 => [2π / 3, 0]]))
     @test survives(force_vs_logweight_survival_scores(V_sum, NoInteraction(); dim = 2, N = 1, M = 4, β = 3.2, L = 6.0, smax = 2.5, seed = 259))
     @test survives(force_vs_logweight_survival_scores(V_sum, HarmonicInteraction(0.8); dim = 2, N = 2, M = 4, β = 3.2, L = 6.0, smax = 2.5, seed = 260))
     @test survives(force_vs_logweight_survival_scores(HarmonicTrap(1.5), HarmonicInteraction(1.5); dim = 2, N = 3, M = 4, β = 3.2, L = 10.0, smax = 2.5, seed = 254))

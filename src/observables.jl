@@ -199,15 +199,18 @@ estimate(e::CentroidVirialEnergy) = estimate(e.acc)
 observe!(e::ThermodynamicEnergy, s::System) = (push!(e.acc, thermodynamic_energy(s)); nothing)
 
 """
-Throw an `ArgumentError` unless the potential of the system with facts `f` confines and the
-thermal cloud of one particle stays `CLOUD_MARGIN` sizes away from the faces of the box, which
-`estimator` needs.
+Throw an `ArgumentError` unless the potential of the system with facts `f` confines along the first `dim`
+axes and the thermal cloud of one particle stays `CLOUD_MARGIN` sizes away from the faces of the box on
+them, which `estimator` needs.
 """
-function check_cloud_in_box(f::SystemFacts, estimator::String)
-    f.confining || throw(ArgumentError("the $estimator needs a confining potential (is_confining is false)"))
+function check_cloud_in_box(f::SystemFacts, estimator::String, dim::Int = f.dim)
+    halfL = Inf
+    for d in 1:dim
+        f.confining_axes[d] || throw(ArgumentError("the $estimator needs a confining potential (is_confining is false on axis $d)"))
+        halfL = min(halfL, 0.5 * f.cell.length[d])   # Inf on an open axis
+    end
     size = f.cloud_size
     isfinite(size) || throw(ArgumentError("the $estimator needs cloud_size of the potential, to compare the cloud with the box"))
-    halfL = min_periodic_half(f.cell)
     halfL >= CLOUD_MARGIN * size ||
         throw(ArgumentError("the box is too small for the $estimator: L/2 = $halfL is below $CLOUD_MARGIN cloud sizes of $size, so the cloud reaches the faces of the box"))
     return nothing
@@ -2469,8 +2472,8 @@ held by a confining potential, trapped bosons or a droplet; a trapped system has
 fraction at low temperature even without exchange. It is exact only when the box is far
 larger than the cloud: no bead may come near a box edge, where the trap has a seam and the
 stored coordinates are wrapped, and no link may have weight in another periodic image. The
-constructor throws an `ArgumentError` unless the potential confines
-([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)), `dim ≥ 2`, and the half side L/2 is at least six
+constructor throws an `ArgumentError` unless the potential confines along the first two axes
+([`is_confining`](@ref PathIntegralMonteCarlo.is_confining)), `dim ≥ 2`, and their half side L/2 is at least six
 thermal cloud sizes of one particle ([`cloud_size`](@ref PathIntegralMonteCarlo.cloud_size), which the
 potential must implement), and the potential is invariant under rotation about the origin
 ([`is_rotation_invariant`](@ref PathIntegralMonteCarlo.is_rotation_invariant)). That bound is necessary, not
@@ -2503,7 +2506,7 @@ end
 
 function check_observable(::RotationalSuperfluidFraction, f::SystemFacts)
     refuse_open_time_observable("RotationalSuperfluidFraction", f)
-    check_cloud_in_box(f, "area estimator")
+    check_cloud_in_box(f, "area estimator", min(f.dim, 2))   # the area lies in the plane of the first two axes
     f.dim >= 2 || throw(ArgumentError("a rotation needs at least two dimensions"))
     f.rotation_invariant || throw(ArgumentError("the area estimator needs a potential invariant under rotation about the origin"))
     return nothing
@@ -4622,7 +4625,7 @@ end
 
 function check_observable(o::CondensateFraction, f::SystemFacts)
     refuse_open_time_observable("CondensateFraction", f)
-    f.confining && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a periodic box (confining is true)"))
+    any(f.confining_axes) && throw(ArgumentError("a condensate fraction needs the zero-momentum mode of a box periodic and free along every axis (confining is true)"))
     refuse_open_axes("CondensateFraction", f)
     size(o.ends.heads, 1) == f.dim || throw(ArgumentError("CondensateFraction was built for a different dimension"))
     return nothing

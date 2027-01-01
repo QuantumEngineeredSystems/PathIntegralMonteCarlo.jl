@@ -635,10 +635,10 @@ function check_open_axes(V::AbstractPotential, cell::Box, λ::Float64, β::Float
         is_periodic(cell, d) && continue
         is_confining(V, d) ||
             throw(ArgumentError("axis $d is Open() in $cell, which requires a confining potential along that axis (is_confining(V, $d) is false)"))
+        σ = axis_cloud_size(V, λ, β, d)
+        0 < σ < Inf ||
+            throw(ArgumentError("open axis $d requires a positive finite cloud_size(V, λ, β) of the potential that confines it, got $σ"))
     end
-    σ = cloud_size(V, λ, β)
-    0 < σ < Inf ||
-        throw(ArgumentError("an open axis in $cell requires a positive finite cloud_size(V, λ, β), got $σ"))
     return nothing
 end
 

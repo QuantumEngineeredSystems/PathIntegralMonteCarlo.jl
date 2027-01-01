@@ -353,17 +353,6 @@ end
 @testset "Slab EwaldDipolar: exact finite-M GrandCanonical N ∈ {0, 1} self-energy stationarity" begin
     # 1D harmonic oscillator on open z-axis + 2D periodic box (Lx, Ly):
     # Z_1 / Z_0 = Z_free(Lx) * Z_free(Ly) * Z_HO(k_z; M, τ) * exp(β (μ - v_self)) is exact at finite M!
-    struct ZAxisTrap <: PathIntegralMonteCarlo.AbstractPotential
-        k::Float64
-    end
-    PathIntegralMonteCarlo.potential(V::ZAxisTrap, x) = 0.5 * V.k * x[3]^2
-    PathIntegralMonteCarlo.is_confining(::ZAxisTrap) = false
-    PathIntegralMonteCarlo.is_confining(::ZAxisTrap, d::Integer) = d == 3
-    PathIntegralMonteCarlo.cloud_size(V::ZAxisTrap, λ::Float64, β::Float64) =
-        sqrt(1.0 / (V.k * β) + sqrt(λ / (2.0 * V.k)))
-    PathIntegralMonteCarlo.check_dimension(::ZAxisTrap, dim::Int) =
-        dim == 3 || throw(ArgumentError("ZAxisTrap requires dim = 3"))
-
     Lx, Ly = 3.0, 4.0
     slab = Box(Periodic(Lx), Periodic(Ly), Open())
     β, M, λ = 1.2, 4, 0.5
@@ -390,7 +379,7 @@ end
     ratio = z1_free * exp(β * (μ - vs))
     n_exact = ratio / (1.0 + ratio)
 
-    s = System(ZAxisTrap(kz), U; N = 1, M, β, λ, cell = slab, ensemble = GrandCanonical(μ; capacity = 1), seed = 521)
+    s = System(HarmonicTrap(0.0, 0.0, kz), U; N = 1, M, β, λ, cell = slab, ensemble = GrandCanonical(μ; capacity = 1), seed = 521)
     m = worm_moves(s)
     thermalise!(s, m; steps = 6_000)
     N_obs = ParticleNumber(s)

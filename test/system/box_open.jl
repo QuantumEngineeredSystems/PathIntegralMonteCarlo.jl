@@ -15,6 +15,11 @@ using PathIntegralMonteCarlo:
     near_worldlines, observe!, partner_candidates, propose!, query_paths, reject!,
     reset_query_paths!, slab_candidates, system_facts, volume
 
+# confines the second axis without telling its cloud size
+struct UnsizedConfinement <: PathIntegralMonteCarlo.AbstractPotential end
+PathIntegralMonteCarlo.potential(::UnsizedConfinement, x::AbstractVector{Float64}) = x[2]^4
+PathIntegralMonteCarlo.is_confining(::UnsizedConfinement, d::Integer) = d == 2
+
 struct OpenSoftPair <: PathIntegralMonteCarlo.AbstractPairPotential
     V0::Float64
     σ::Float64
@@ -616,6 +621,10 @@ end
     @test_throws ArgumentError System(OpticalLattice(1.0, [0.0, π / 2]); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), seed = 1)
     @test_throws ArgumentError System(HarmonicTrap(1.0, 0.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(8.0), Open()), seed = 1)
     @test_throws ArgumentError System(HarmonicTrap(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), initial_extent = Inf, seed = 1)
+    # every open axis needs its own cloud size, also where another axis has one
+    V_unsized = PotentialSum(HarmonicTrap(1.0, 0.0), UnsizedConfinement())
+    @test cloud_size(V_unsized, 0.5, 1.0) == Inf
+    @test_throws "open axis 2 requires a positive finite cloud_size" System(V_unsized; N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 2), initial_extent = 1.0, seed = 1)
 
     # An attractive harmonic pair needs k + Nκ > 0 on an open axis, up to the capacity
     trapped(κ, N; kwargs...) = System(HarmonicTrap(1.0), HarmonicInteraction(κ); N, M = 6, β = 1.0, seed = 1, kwargs...)
@@ -665,6 +674,10 @@ end
     @test_throws ArgumentError Compressibility(s_strip_gc)
     @test_throws ArgumentError Pressure(s_strip)
     @test_throws ArgumentError RegionDensityMatrix(s_strip_gc, m_strip_gc, Cells(4))
+
+    # a trap along one axis of a periodic box leaves no zero-momentum mode
+    s_half_gc = System(HarmonicTrap(0.0, 1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0); dim = 2), ensemble = GrandCanonical(0.0; capacity = 6), seed = 705)
+    @test_throws "zero-momentum mode" CondensateFraction(s_half_gc, worm_moves(s_half_gc))
 
     # Ewald interactions require 3D all-periodic or 2D+1D slab cells and refuse all-open and 1D-tube cells
     @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldCoulombInteraction(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 3), seed = 1)
