@@ -657,6 +657,26 @@ function helium_tail_N4_M8(; seed::Integer = 1234)
     return s, moves, (ThermodynamicEnergy(s), Pressure(s), SpecificHeat(s), PermutationCycles(s))
 end
 
+# 2D+1D slab Coulomb Ewald bosons confined by a 3D harmonic trap with open z-axis.
+function slab_ewald_coulomb_N3_M8(; seed::Integer = 1234)
+    U = EwaldCoulombInteraction(1.0; tol = 1.0e-8)
+    s = System(HarmonicTrap(3.0), U; N = 3, M = 8, β = 1.0, cell = Box(Periodic(10.0), Periodic(10.0), Open()), seed, initial_extent = 1.0)
+    return s, (Displace(0.8), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), VirialEnergy(s), CentroidVirialEnergy(s), SpecificHeat(s),
+            ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
+        )
+end
+
+# 3D periodic Coulomb bosons with Natoli-Ceperley optimised breakup.
+function optimised_breakup_coulomb_N3_M8(; seed::Integer = 1234)
+    U = EwaldCoulombInteraction(1.0; tol = 1.0e-8, breakup = OptimisedBreakup())
+    s = System(NoPotential(), U; N = 3, M = 8, β = 1.0, cell = Box(Periodic(6.0); dim = 3), seed)
+    return s, (Displace(0.8), Reshape(4), Permute(4)), (
+            ThermodynamicEnergy(s), CentroidVirialEnergy(s), Pressure(s), SpecificHeat(s),
+            ParameterDerivative(s, ThermodynamicEnergy(s); parameter = Parameter.Interaction),
+        )
+end
+
 const INTERACTIONS = let
     helium = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 12, nangle = 8, nsquare = 4)
     helium_sf = PairPotentialInteraction(AzizPotential(); rmax = 3.5, ngrid = 12, nangle = 8, nsquare = 4, cutoff = CutoffMode.ShiftedForce)
@@ -678,8 +698,10 @@ const INTERACTIONS = let
         (primitive, 2), (primitive, 3), (primitive_sf, 3), (primitive_tail, 3), (tab_prim_sf, 3),
         (aniso_2d, 2), (aniso_3d, 3),
         (EwaldCoulombInteraction(1.0; tol = 1.0e-8), 3),
+        (EwaldCoulombInteraction(1.0; tol = 1.0e-8, breakup = OptimisedBreakup()), 3),
         (EwaldDipolarInteraction(0.5; rcore = 0.3, tol = 1.0e-8), 3),
         (EwaldDipolarInteraction(0.5; tol = 1.0e-8), 3),
+        (EwaldDipolarInteraction(0.5; tol = 1.0e-8, breakup = OptimisedBreakup()), 3),
         (ScaledInteraction(HarmonicInteraction(0.5), 0.5), 2), (ScaledInteraction(LiebLinigerInteraction(2.0), 0.5), 1),
         (InteractionSum(ContactInteraction(1.0; rmax = 1.5, ngrid = 16), PrimitivePairInteraction(tab; rmax = 1.0, cutoff = CutoffMode.ShiftedForce)), 2),
     )
@@ -694,6 +716,7 @@ const WORKLOADS = (;
     scaled_pair_N2_M10, event_chain_N3_M8, chin_event_chain_N3_M8, delayed_ewald_coulomb_N4_M8, ewald_coulomb_N4_M8, ewald_coulomb_trap_N3_M8, ewald_dipolar_N4_M8, takahashi_ewald_dipolar_N3_M8, chin_ewald_coulomb_worm_N2_M8, contact_box_N256_M20, takahashi_box_N4_M10, chin_box_N3_M8,
     sum_contact_tabulated_N4_M10, sum_takahashi_worm_N3_M8, takahashi_sum_ewald_harmonic_trap_N3_M8, pigs_trap_N2_M9,
     anisotropic_2d_N3_M8, anisotropic_3d_N3_M6, helium_tail_N4_M8,
+    slab_ewald_coulomb_N3_M8, optimised_breakup_coulomb_N3_M8,
 )
 
 """A workload after `steps` thermalisation steps."""

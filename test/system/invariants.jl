@@ -108,8 +108,8 @@ end
     # parametric type (or a method signature that fixes some of its parameters) an instance.
     covered(T) = any(U -> U <: T, used)
     @test all(covered, exported(PathIntegralMonteCarlo.AbstractPotential))
-    prepared(T) = only(Base.return_types(PathIntegralMonteCarlo.prepare_interaction, (T, Int, Float64, Float64, Box)))
-    @test all(T -> covered(T) || covered(prepared(T)), exported(PathIntegralMonteCarlo.AbstractInteraction))
+    prepared(T) = Base.return_types(PathIntegralMonteCarlo.prepare_interaction, (T, Int, Float64, Float64, Box))
+    @test all(T -> covered(T) || any(covered, prepared(T)), exported(PathIntegralMonteCarlo.AbstractInteraction))
     @test exported(PathIntegralMonteCarlo.AbstractAction) == Set((Primitive, TakahashiImada, Chin))
     @test all(covered, exported(PathIntegralMonteCarlo.AbstractAction))
     @test all(covered, exported(PathIntegralMonteCarlo.AbstractMove))

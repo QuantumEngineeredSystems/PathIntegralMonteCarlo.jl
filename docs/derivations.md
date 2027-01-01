@@ -6809,6 +6809,157 @@ level in the chain during one pass, avoiding redundant squaring for multilevel s
 eigendecomposition $\{E_n, \psi_n\}$ and evaluate the spectral sums at each $\tau_k$ into
 the third axis of the B-spline coefficient arrays.
 
+## 56. 2D+1D Slab Ewald summation and Natoli-Ceperley optimised breakup
+
+Reference: ADR 0181.
+
+`EwaldCoulombInteraction` and `EwaldDipolarInteraction` also cover
+2D+1D slab cells (two periodic axes of lengths $L_u, L_v$ with area $A = L_u L_v$, and one open
+axis $z \in (-\infty, \infty)$ in any permutation), and `OptimisedBreakup` is the Natoli-Ceperley $L_2$-optimised
+breakup for 3D periodic cells, which `optimised_breakup` splits into two interactions.
+
+### 56.1 Exact 2D+1D slab Ewald sums (Parry / Mazars)
+
+Let $\mathbf{r} = (\mathbf{r}_\parallel, z)$ with in-plane minimum-image displacement
+$\mathbf{r}_\parallel = (u, v)$ and open-axis displacement $z \in (-\infty, \infty)$, 2D lattice
+vectors $\mathbf{R}_{\mathbf{n}} = (n_u L_u, n_v L_v, 0)$ ($\mathbf{n} \in \mathbb{Z}^2$), and 2D
+reciprocal vectors $\mathbf{k} = (2\pi m_u / L_u, 2\pi m_v / L_v) \in \Lambda_{2\mathrm{D}}^*$
+with $k = |\mathbf{k}|$.
+
+**Slab Coulomb potential.** Applying the 2D Poisson summation formula to the Schwinger integral
+$\operatorname{erf}(\alpha r)/r = (2/\sqrt{\pi}) \int_0^\alpha e^{-t^2(r_\parallel^2 + z^2)} dt$
+and subtracting the divergent $z$-independent constant at $\mathbf{k} = \mathbf{0}$ yields
+
+$$v_{\mathrm{Coulomb}}^{\mathrm{slab}}(\mathbf{r}) = g \left[ \sum_{\mathbf{n} \in \mathbb{Z}^2} \frac{\operatorname{erfc}(\alpha |\mathbf{r} + \mathbf{R}_{\mathbf{n}}|)}{|\mathbf{r} + \mathbf{R}_{\mathbf{n}}|} + \frac{\pi}{A} \sum_{\mathbf{k} \in \Lambda_{2\mathrm{D}}^* \setminus \{\mathbf{0}\}} \frac{\cos(\mathbf{k} \cdot \mathbf{r}_\parallel)}{k} F_0(k, z; \alpha) - \frac{2\pi}{A} \left( z \operatorname{erf}(\alpha z) + \frac{e^{-\alpha^2 z^2}}{\alpha \sqrt{\pi}} \right) \right],$$
+
+This is the interaction of the particles alone: its $\mathbf{k} = \mathbf{0}$ term tends to $-2\pi g |z| / A$, the
+potential of a charged sheet, and falls without bound. The potential $+2\pi g N |z - z_0| / A$ of a neutralising sheet at $z_0$ is
+an external potential that the sum does not contain; it vanishes when all particles lie in the plane of the sheet.
+
+**Stability in the particle number.** Without the sheet, $N$ charges that split into two layers at $z = \pm d$ have
+$N^2 / 4$ pairs at distance $2d$, hence the energy $-\pi g N^2 d / A$ to leading order. In a trap $k z^2 / 2$ it is least at
+$d = \pi g N / (k A)$, where the total is $-\pi^2 g^2 N^3 / (2 k A^2)$. No $-\mu N$ balances it, so
+$\sum_N e^{\beta \mu N} Z_N$ diverges for every $\mu$ and slab charges are defined at fixed $N$ only.
+
+Aligned dipoles with a hard core of diameter $r_{\mathrm{core}}$ have no such term, whatever the angle to the open axis:
+the $\mathbf{k} = \mathbf{0}$ part of their sum decays as $e^{-\alpha^2 z^2}$, since a uniform layer of dipoles has no field
+outside itself. Outside the core a point dipole acts as a uniformly polarised ball of diameter $r_{\mathrm{core}}$. The energy of the
+balls and their images is the energy of their field, which is not negative, less the field energy
+$4 D / r_{\mathrm{core}}^3$ of each ball alone. Hence $E \ge -4 D N / r_{\mathrm{core}}^3$, and the sum over $N$ converges in a trap,
+where the cores force the cloud to grow along $z$.
+
+The reciprocal $z$-kernel is
+
+$$F_0(k, z; \alpha) = e^{k z} \operatorname{erfc}\!\left(\frac{k}{2\alpha} + \alpha z\right) + e^{-k z} \operatorname{erfc}\!\left(\frac{k}{2\alpha} - \alpha z\right).$$
+
+**Overflow-free `erfcx` representation.** Writing $z_a = |z| \ge 0$, $u_\pm = k/(2\alpha) \pm \alpha z_a$,
+and $E_{k,z} = k^2 / (4\alpha^2) + \alpha^2 z_a^2$, both exponentials combine identically as
+$\pm k z_a - u_\pm^2 = -E_{k,z}$. Since $u_+ > 0$ always,
+
+$$P_+ = e^{k z_a} \operatorname{erfc}(u_+) = e^{-E_{k,z}} \operatorname{erfcx}(u_+), \qquad P_- = e^{-k z_a} \operatorname{erfc}(u_-) = \begin{cases} e^{-E_{k,z}} \operatorname{erfcx}(u_-), & u_- \ge 0, \\ 2 e^{-k z_a} - e^{-E_{k,z}} \operatorname{erfcx}(-u_-), & u_- < 0. \end{cases}$$
+
+Every exponential argument is non-positive and every $\operatorname{erfcx}$ argument is
+non-negative, eliminating overflow for all $z \in (-\infty, \infty)$ while recovering the exact
+asymptotic harmonic decay $F_0(k, z) \to 2 e^{-k|z|}$ as $|z| \to \infty$. The exact
+$z$-derivatives follow with $G = e^{-E_{k,z}}$ and $s_z = \operatorname{sign}(z)$:
+
+$$F_0' = s_z k (P_+ - P_-), \qquad F_0'' = k^2 F_0 - \frac{4\alpha k}{\sqrt{\pi}} G,$$
+$$F_0''' = k^2 F_0' + \frac{8\alpha^3 k}{\sqrt{\pi}} z G, \qquad F_0'''' = k^2 F_0'' + \frac{8\alpha^3 k}{\sqrt{\pi}} (1 - 2\alpha^2 z^2) G.$$
+
+**Slab Coulomb self-energy and $\alpha$-invariance.** Taking $\mathbf{r} \to \mathbf{0}$ after
+subtracting $g / r$ gives
+
+$$v_{\mathrm{self}}^{\mathrm{Coulomb,slab}} = \frac{g}{2} \left[ \sum_{\mathbf{n} \in \mathbb{Z}^2 \setminus \{\mathbf{0}\}} \frac{\operatorname{erfc}(\alpha R_{\mathbf{n}})}{R_{\mathbf{n}}} + \frac{2\pi}{A} \sum_{\mathbf{k} \in \Lambda_{2\mathrm{D}}^* \setminus \{\mathbf{0}\}} \frac{\operatorname{erfc}(k / (2\alpha))}{k} - \frac{2\alpha}{\sqrt{\pi}} - \frac{2\sqrt{\pi}}{\alpha A} \right].$$
+
+Differentiating with respect to $\alpha$ produces
+$\frac{g}{\sqrt{\pi}} [ -\sum_{\mathbf{n} \in \mathbb{Z}^2} e^{-\alpha^2 R_{\mathbf{n}}^2} + \frac{\pi}{\alpha^2 A} \sum_{\mathbf{k} \in \Lambda_{2\mathrm{D}}^*} e^{-k^2/(4\alpha^2)} ] = 0$
+identically by 2D Poisson summation. For a unit square lattice $L_u = L_v = a$,
+$v_{\mathrm{self}}^{\mathrm{Coulomb,slab}} = \frac{g}{2} M_{\mathrm{sq}} / a$ with the 2D square
+Wigner crystal Madelung constant $M_{\mathrm{sq}} = -3.900264920001956\ldots$.
+
+**Slab aligned dipolar potential and self-energy.** Because $|\mathbf{r} + \mathbf{R}_{\mathbf{n}}|^{-3}$
+is absolutely summable over $\mathbb{Z}^2$, the 2D+1D slab dipolar sum has no shape-dependent
+surface term and equals $-D (\hat{\mathbf{n}} \cdot \nabla)^2 [v_{\mathrm{Coulomb}}^{\mathrm{slab}}(\mathbf{r}) / g]$
+for $\mathbf{r} \notin \Lambda_{2\mathrm{D}}$. Writing $\hat{\mathbf{n}} = (\hat{\mathbf{n}}_\parallel, n_z)$,
+$k_n = \mathbf{k} \cdot \hat{\mathbf{n}}_\parallel$, and summing over half-lattice pairs $\pm \mathbf{k} \in \Lambda_{2\mathrm{D},+}^*$:
+
+$$v_{\mathrm{Dip}}^{\mathrm{slab}}(\mathbf{r}) = D \sum_{\mathbf{n} \in \mathbb{Z}^2} \left[ B(\alpha, R) - (\hat{\mathbf{n}} \cdot \mathbf{R})^2 C(\alpha, R) \right] + \frac{2\pi D}{A} \sum_{\mathbf{k} \in \Lambda_{2\mathrm{D},+}^*} \frac{1}{k} \left[ \left( k_n^2 F_0 - n_z^2 F_0'' \right) \cos(\mathbf{k} \cdot \mathbf{r}_\parallel) + 2 k_n n_z F_0' \sin(\mathbf{k} \cdot \mathbf{r}_\parallel) \right] + \frac{4\alpha \sqrt{\pi} D n_z^2}{A} e^{-\alpha^2 z^2},$$
+
+where $\mathbf{R} = \mathbf{r} + \mathbf{R}_{\mathbf{n}}$ and $R = |\mathbf{R}|$, with self-energy
+
+$$v_{\mathrm{self}}^{\mathrm{Dip,slab}} = \frac{D}{2} \left[ \sum_{\mathbf{n} \ne \mathbf{0}} \left( B(\alpha, R_{\mathbf{n}}) - (\hat{\mathbf{n}}\cdot\mathbf{R}_{\mathbf{n}})^2 C(\alpha, R_{\mathbf{n}}) \right) + \frac{2\pi}{A} \sum_{\mathbf{k} \in \Lambda_{2\mathrm{D},+}^*} \frac{1}{k} \left( k_n^2 F_0(k, 0) - n_z^2 F_0''(k, 0) \right) - \frac{4\alpha^3}{3\sqrt{\pi}} + \frac{4\alpha\sqrt{\pi} n_z^2}{A} \right].$$
+
+Summing over $\hat{\mathbf{n}} \in \{\hat{\mathbf{u}}, \hat{\mathbf{v}}, \hat{\mathbf{z}}\}$
+collapses the real-space part to $-\frac{4\alpha^3 D}{\sqrt{\pi}} \sum_{\mathbf{n}} e^{-\alpha^2 (|\mathbf{r}_\parallel + \mathbf{R}_{\mathbf{n}}|^2 + z^2)}$
+and the reciprocal part (including $\mathbf{k} = \mathbf{0}$) to
+$+\frac{4\alpha\sqrt{\pi} D}{A} \sum_{\mathbf{k} \in \Lambda_{2\mathrm{D}}^*} e^{-\alpha^2 z^2 - k^2/(4\alpha^2)} \cos(\mathbf{k}\cdot\mathbf{r}_\parallel)$,
+which cancel identically by 2D Poisson summation, proving exact tracelessness of both
+$v_{\mathrm{Dip}}^{\mathrm{slab}}$ and $v_{\mathrm{self}}^{\mathrm{Dip,slab}}$.
+
+### 56.2 Natoli-Ceperley $L_2$-optimised breakup inside the pair action
+
+On a 3D periodic cell of volume $V$, decompose $1/r = \phi_s(r) + \phi_\ell(r)$ with exact cutoff
+$r_c$ ($\phi_s(r) \equiv 0$ for $r \ge r_c$) by expanding $\phi_\ell(r)$ on $[0, r_c]$ in powers
+of $u = 1 - (r / r_c)^2 \in [0, 1]$:
+
+$$\phi_\ell(r) = \frac{1}{r_c} \left[ \sum_{j=0}^{p} \beta_j u^j + \sum_{n=1}^{K} t_n u^{p + n} \right] \quad (r \le r_c), \qquad \phi_\ell(r) = \frac{1}{r} \quad (r > r_c),$$
+
+where $\beta_j = (2j - 1)!! / (2j)!!$ are the exact Taylor coefficients of $(1 - u)^{-1/2}$.
+Because $u = 1 - x^2$ is even in $x = r/r_c$ and vanishes to first order at $x = 1$, $\phi_\ell$
+is $C^\infty(\mathbb{R}^3)$ at the origin and $\phi_s^{(m)}(r_c) = 0$ identically for all
+$m = 0, 1, \dots, p$ regardless of $t_1, \dots, t_K$.
+
+**Closed-form 3D Fourier transform.** By Sonine's spherical-Bessel integral,
+
+$$I_m(q) = \int_{|\mathbf{x}| \le 1} e^{-i \mathbf{q} \cdot \mathbf{x}} (1 - |\mathbf{x}|^2)^m \, d^3 x = 4\pi \cdot 2^m m! \, \frac{j_{m+1}(q)}{q^{m+1}}, \qquad q = k r_c.$$
+
+Using the spherical Bessel identity $j_{m-1}(q) + j_{m+1}(q) = \frac{2m+1}{q} j_m(q)$ and
+$\beta_m 2^m m! = (2m - 1)!!$ inductively from $m = 0$ to $p$ cancels all leading $q^{-2}, \dots, q^{-(p+2)}$
+oscillations analytically, yielding the cancellation-free exact transform
+
+$$\tilde{\phi}_\ell(k) = 4\pi r_c^2 \left[ (2p + 1)!! \, \frac{j_p(q)}{q^{p+2}} + \sum_{n=1}^{K} t_n \, 2^{p+n} (p + n)! \, \frac{j_{p+n+1}(q)}{q^{p+n+1}} \right],$$
+
+and exact zero-momentum short-range integral $\tilde{\phi}_s(0) = r_c^2 \left[ \frac{2\pi}{2p + 3} - \sum_{n=1}^{K} t_n I_{p+n}(0) \right]$.
+
+**Variational $L_2$ minimization.** Truncating the reciprocal sum at $|\mathbf{k}| \le k_c$
+($q_c = k_c r_c$) leaves a Parseval mean-square potential error bounded by the continuum tail
+
+$$\chi^2(t) \propto \int_{q_c}^{\infty} q^{2 + 2\gamma} \left| f_0(q) + \sum_{n=1}^{K} t_n \psi_n(q) \right|^2 dq,$$
+
+with $\gamma = 0$ for Coulomb ($p = 2$) and $\gamma = 2$ for aligned Dipolar ($p = 4$, matching
+the $(\mathbf{k}\cdot\hat{\mathbf{n}})^2$ dipolar Fourier weight). Minimizing $\chi^2(t)$ via
+composite Gauss-Legendre quadrature and column-pivoted Householder QR yields optimal polynomial
+coefficients $c_0, \dots, c_{p+K}$ depending solely on $(q_c, p, K, \gamma)$. At fixed $q_c$ the basis of order $K + 1$
+contains that of order $K$, so the minimum does not grow with $K$; the default $q_c$ therefore depends on `tol` and $\gamma$ alone.
+
+**Short-range derivatives and self-energies.** Writing $P(u) = \sum_{m=0}^{p+K} c_m u^m$ and its
+derivatives $P_k = P^{(k)}(u)$, the radial coefficients for $r < r_c$ are
+
+$$B_s(r) = \frac{1}{r^3} - \frac{2}{r_c^3} P_1(u), \quad C_s(r) = \frac{3}{r^5} - \frac{4}{r_c^5} P_2(u), \quad D_s(r) = \frac{15}{r^7} - \frac{8}{r_c^7} P_3(u), \quad E_s(r) = \frac{105}{r^9} - \frac{16}{r_c^9} P_4(u),$$
+
+each vanishing identically at $r = r_c$ ($u = 0$) for $p \ge 2$ (Coulomb through Hessian) and
+$p \ge 4$ (Dipolar through Hessian). The self-energies are
+$v_{\mathrm{self}}^{\mathrm{Coulomb}} = \frac{g}{2} [ \sum_{\mathbf{n}\neq\mathbf{0}} \phi_s(R_{\mathbf{n}}) + \frac{1}{V} \sum_{0<k\le k_c} \tilde{\phi}_\ell(k) - \phi_\ell(0) - \frac{1}{V}\tilde{\phi}_s(0) ]$
+and
+$v_{\mathrm{self}}^{\mathrm{Dip}} = \frac{D}{2} [ \sum_{\mathbf{n}\neq\mathbf{0}} (B_s - (\hat{\mathbf{n}}\cdot\mathbf{R}_{\mathbf{n}})^2 C_s) + \frac{1}{V} \sum_{0<k\le k_c} (\mathbf{k}\cdot\hat{\mathbf{n}})^2 \tilde{\phi}_\ell(k) + \phi_\ell''(0) + \frac{4\pi}{3V} ]$
+with $\phi_\ell(0) = P(1)/r_c$ and $\phi_\ell''(0) = -2 P'(1) / r_c^3$.
+
+When `optimised_breakup` splits $v_{\mathrm{Coulomb}}$ into the finite-range `BreakupShortRangePotential`
+$v_s(r) = g \phi_s(r)$ ($r_c < L_{\min}/2$) and the smooth reciprocal-only `EwaldCoulomb`
+$v_\ell(\mathbf{r})$, passing `PairPotentialInteraction(short; rmax = r_c)` and `long` to
+`InteractionSum` solves the singular short-range $1/r$ pair problem by exact matrix squaring
+with $O(1)$ short-range cutoff skips (while standalone `PairPotentialInteraction(short; rmax = r_c)`
+also activates `CellList` pruning) and retains the compact $k$-space tail.
+
+**Validated by** `test/system/slab_ewald_and_breakup.jl` (2D square Wigner crystal Madelung
+constant $M_{\mathrm{sq}}$, 2D dipolar Epstein zeta sum, tracelessness, $\alpha$-invariance,
+axis permutations, direct 2D lattice sums, large-$|\Delta z|$ overflow checks, `log_weight`
+derivative oracles across `Primitive`/`TakahashiImada`/`Chin`, exact grand-canonical
+$N \in \{0, 1\}$ self-energy stationarity of slab dipoles, `OptimisedBreakup` vs `GaussianBreakup` RMS error
+comparison at identical $(r_c, k_c)$, the estimated against the measured RMS error, finite-$M$ PIMC energy agreement
+across `GaussianBreakup`, `OptimisedBreakup` and the primitive `InteractionSum` split, and the energy of two charges
+with the matrix-squaring split at small $M$ against that of the Gaussian sum at large $M$).
+
 ## 57. Two-stage delayed acceptance and multilevel screening (`DelayedAcceptance`)
 
 Two-stage delayed acceptance (Christen and Fox, *J. Comput. Graph. Stat.* 14, 795 (2005)) separates a Metropolis--Hastings update of an expensive target weight $\pi(x) \propto e^{\ln \pi(x)}$ into a cheap screening stage against a surrogate density $\tilde\pi(x) \propto e^{\ln \tilde\pi(x)}$ and an exact correction stage evaluated only when stage 1 accepts.

@@ -677,10 +677,12 @@ reconstruct_tabulated_pair_potential(r, a, b, c, d, rmin, rmax, inv_dr, core, so
     TabulatedPairPotential(r, a, b, c, d, rmin, rmax, inv_dr, core, source)
 reconstruct_primitive_pair_interaction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_volume, tail_dim) =
     PrimitivePairInteraction(V, rmax, cutoff, v_rmax, dv_rmax, tail_energy, tail_virial, tail_volume, tail_dim)
-reconstruct_ewald_coulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source) =
-    EwaldCoulomb(g, L, α, rcut2, nmax, bg, v_self, kx, ky, kz, wk, source)
-reconstruct_ewald_dipolar(D, nx, ny, nz, rcore, rcore2, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, source) =
-    EwaldDipolar(D, nx, ny, nz, rcore, rcore2, L, α, rcut2, nmax, surface, v_self, kx, ky, kz, wk, source)
+reconstruct_breakup_short_range_potential(g, rcut, poly, source) =
+    BreakupShortRangePotential(g, rcut, poly, source)
+reconstruct_ewald_coulomb(g, L, open_axis, α, rcut, rcut2, nmax, bg, v_self, kx, ky, kz, wk, poly, breakup, grid_source, source) =
+    EwaldCoulomb(g, L, open_axis, α, rcut, rcut2, nmax, bg, v_self, kx, ky, kz, wk, poly, breakup, grid_source, source)
+reconstruct_ewald_dipolar(D, nx, ny, nz, rcore, rcore2, L, open_axis, α, rcut, rcut2, nmax, surface, v_self, kx, ky, kz, wk, poly, breakup, grid_source, source) =
+    EwaldDipolar(D, nx, ny, nz, rcore, rcore2, L, open_axis, α, rcut, rcut2, nmax, surface, v_self, kx, ky, kz, wk, poly, breakup, grid_source, source)
 reconstruct_scaled_interaction(interaction, scale) = ScaledInteraction(Unchecked(), interaction, scale)
 reconstruct_interaction_sum(terms) = InteractionSum(Unchecked(), terms)
 
@@ -694,6 +696,7 @@ pack_rungs(xs::Vector{T}) where {T <: PairPotentialPropagator} = pack_fields_or_
 pack_rungs(xs::Vector{T}) where {T <: AnisotropicPairPropagator} = pack_fields_or_values(reconstruct_anisotropic_pair_propagator, xs)
 pack_rungs(xs::Vector{T}) where {T <: TabulatedPairPotential} = pack_fields_or_values(reconstruct_tabulated_pair_potential, xs)
 pack_rungs(xs::Vector{T}) where {T <: PrimitivePairInteraction} = pack_fields_or_values(reconstruct_primitive_pair_interaction, xs)
+pack_rungs(xs::Vector{T}) where {T <: BreakupShortRangePotential} = pack_fields_or_values(reconstruct_breakup_short_range_potential, xs)
 pack_rungs(xs::Vector{T}) where {T <: EwaldCoulomb} = pack_fields_or_values(reconstruct_ewald_coulomb, xs)
 pack_rungs(xs::Vector{T}) where {T <: EwaldDipolar} = pack_fields_or_values(reconstruct_ewald_dipolar, xs)
 pack_rungs(xs::Vector{T}) where {T <: ScaledInteraction} = pack_fields_or_values(reconstruct_scaled_interaction, xs)

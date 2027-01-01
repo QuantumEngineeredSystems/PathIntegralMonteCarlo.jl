@@ -1313,3 +1313,36 @@ let
         exercise(s_ew, m_ew, obs_ew; steps = 200)
     end
 end
+
+# 2D+1D slab Ewald and Natoli-Ceperley optimised breakup (ADR 0181)
+if in_shard(1)
+    slab3 = Box(Periodic(10.0), Periodic(11.0), Open())
+    for (spec, action) in (
+            (EwaldCoulombInteraction(1.0; tol = 1.0e-6, breakup = GaussianBreakup()), Primitive()),
+            (EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 3.0), tol = 1.0e-6), TakahashiImada()),
+        )
+        U_sl = prepare_interaction(spec, 3, 0.25, 0.5, slab3)
+        PathIntegralMonteCarlo.interaction_self_energy(U_sl)
+        PathIntegralMonteCarlo.bead_term_vec(U_sl, 0.5, -0.7, 1.1)
+        PathIntegralMonteCarlo.pair_value_and_gradient_vec(U_sl, 0.5, -0.7, 1.1)
+        PathIntegralMonteCarlo.pair_hessian_vec(U_sl, 0.5, -0.7, 1.1)
+        s_sl = System(HarmonicTrap(3.0), U_sl; N = 2, M = 4, β = 1.0, cell = slab3, action, seed = 16, initial_extent = 1.0)
+        exercise(s_sl, canonical_moves(s_sl), (ThermodynamicEnergy(s_sl), VirialEnergy(s_sl), CentroidVirialEnergy(s_sl)); steps = 100)
+    end
+end
+
+if in_shard(2)
+    cub3 = Box(Periodic(6.0); dim = 3)
+    bk = optimised_breakup(EwaldCoulombInteraction(1.0; tol = 1.0e-6), cub3; rcut = 2.4, kcut = 8.0, order = 6)
+    pair_potential(bk.short, 1.0), pair_potential_derivative(bk.short, 1.0), pair_potential_second_derivative(bk.short, 1.0), core_radius(bk.short)
+    U_pair = InteractionSum(
+        PairPotentialInteraction(bk.short; rmax = bk.rcut, ngrid = 16, nangle = 8, nsquare = 4, cutoff = CutoffMode.ShiftedForce),
+        bk.long,
+    )
+    s_bk = System(NoPotential(), U_pair; N = 2, M = 4, β = 1.0, cell = cub3, seed = 17)
+    exercise(s_bk, canonical_moves(s_bk), (ThermodynamicEnergy(s_bk), CentroidVirialEnergy(s_bk)); steps = 100)
+
+    U_prim = InteractionSum(PrimitivePairInteraction(bk.short; rmax = bk.rcut, cutoff = CutoffMode.ShiftedForce), bk.long)
+    s_bk_p = System(NoPotential(), U_prim; N = 2, M = 4, β = 1.0, cell = cub3, seed = 18)
+    exercise(s_bk_p, canonical_moves(s_bk_p), (ThermodynamicEnergy(s_bk_p), CentroidVirialEnergy(s_bk_p)); steps = 100)
+end

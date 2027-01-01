@@ -713,7 +713,7 @@ end
     @test_throws ArgumentError Pressure(s_strip)
     @test_throws ArgumentError RegionDensityMatrix(s_strip_gc, m_strip_gc, Cells(4))
 
-    # 3D periodic Ewald interactions require three periodic axes and refuse open/mixed cells
+    # Ewald interactions require 3D all-periodic or 2D+1D slab cells and refuse all-open and 1D-tube cells
     @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldCoulombInteraction(1.0); N = 2, M = 6, β = 1.0, cell = Box(Open(); dim = 3), seed = 1)
-    @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldDipolarInteraction(1.0); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Periodic(6.0), Open()), seed = 1)
+    @test_throws ArgumentError System(HarmonicTrap(1.0), EwaldDipolarInteraction(1.0; rcore = 0.2); N = 2, M = 6, β = 1.0, cell = Box(Periodic(6.0), Open(), Open()), seed = 1)
 end

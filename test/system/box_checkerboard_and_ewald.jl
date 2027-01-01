@@ -664,10 +664,10 @@ end
 
 @testset "Orthorhombic Ewald: boundary refusals" begin
     rect3 = Box(Periodic(4.0), Periodic(6.0), Periodic(9.0))
-    # 1. Open and mixed 3D cells refused identically by System and system_facts
+    # 1. All-open and 1D-periodic-2D-open 3D cells refused identically by System and system_facts
+    #    (2D+1D slab cells with two periodic axes and one open axis are supported by slab Ewald)
     for bad_cell in (
                 Box(Open(); dim = 3),
-                Box(Periodic(6.0), Periodic(8.0), Open()),
                 Box(Periodic(6.0), Open(), Open()),
             ), U in (
                 EwaldCoulombInteraction(1.0),
