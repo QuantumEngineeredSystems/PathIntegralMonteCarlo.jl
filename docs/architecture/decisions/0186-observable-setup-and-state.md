@@ -47,11 +47,18 @@ move and its view in a batch are copied alike.
 `load_chains!` and `store_chains!` do not compare settings: their two sides are an observable and a copy made from it,
 and in a ladder the batch holds the temperature of its first rung.
 
+**The samples know their system.** The label of a chain holds its stream and the `hamiltonian_hash` of the system that
+`measure!` sampled, particle number or capacity included, written where the stream is written. `pool!` and a further
+`measure!` refuse samples of another system, `ThermodynamicEnergy` at two temperatures for one. The label travels with
+the chain, so replicas, ranks, rungs (an observable belongs to a rung, whose parameters are fixed while it measures) and
+restarts need nothing of their own; step sizes and the sector weight are not in it. Samples pushed by hand or by
+`observe!` have the system hash 0, unknown, and pool with any.
+
 ## Not adopted
 
 - **The values of the settings in the file.** The error could name the field, but every setting type would need a
   reader, and user operators have none.
 - **A comparison method per observable.** It is what was forgotten for most of them.
 - **A default that skips unclassified fields.** It turns an omission into a wrong number.
-- **The Hamiltonian in the hash of an observable.** `ThermodynamicEnergy` records nothing of its system, so energies of
-  two temperatures still pool; the observables section would need the hash of the system that measured it.
+- **The Hamiltonian in the settings of every observable.** An observable is built from a system, but what matters is the
+  system its samples came from, which only `measure!` knows; the chemical potential may be tuned in between.

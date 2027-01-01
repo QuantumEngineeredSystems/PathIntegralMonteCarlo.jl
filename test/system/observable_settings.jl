@@ -103,6 +103,32 @@ end
     end
 end
 
+# `ThermodynamicEnergy` has no settings: its samples know the system that `measure!` took them from.
+@testset "Samples of another system are refused" begin
+    gc(μ) = free_system(; ensemble = GrandCanonical(μ; capacity = 4))
+    system(; N = 2, β = 1.0, k = 1.0, seed = 1) = System(NoPotential(), HarmonicInteraction(k); N, M = 8, β, cell = CELL, seed)
+    function energy(s, e = ThermodynamicEnergy(s); moves = (Displace(0.5),), steps = 20)
+        measure!(s, moves, (e,); steps, every = 5)
+        return e
+    end
+    for other in (system(; β = 2.0, seed = 2), system(; k = 2.0, seed = 2), system(; N = 3, seed = 2))
+        a, b = energy(system()), energy(other)
+        @test_throws "another system" pool!(a, b)
+        @test_throws "another system" pool_state!((a,), state_of(b))
+        @test_throws "another system" energy(other, a)
+        @test_throws "another system" measure!(Replicas(other, (Displace(0.5),); count = 2), (a,); steps = 20, every = 5)
+        @test sample_count(a) == 4
+    end
+    @test_throws "another system" pool!((energy(gc(μ); moves = MOVES, steps = 1_000) for μ in (0.5, 0.6))...)
+    # the same system under another seed, and the same chain after a restart
+    a = pool!(energy(system()), energy(system(; seed = 2)))
+    @test sample_count(a) == 8
+    s = system()
+    b, c = energy(s), ThermodynamicEnergy(s)
+    read_observables!(state_of(b), (c,))
+    @test sample_count(energy(s, c)) == 8
+end
+
 # A setting held in a type parameter, and samples held in an array.
 struct Mode{K} end
 (::Mode{K})(s, j) where {K} = cospi(K * positions(s)[1, j, 1] / 2)
