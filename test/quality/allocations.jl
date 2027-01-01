@@ -80,6 +80,25 @@ SHARD == 1 && @testset "AdaptiveTail OpenClose" begin
     end
 end
 
+SHARD == 1 && @testset "Renyi entanglement entropy" begin
+    cell1 = Box(Periodic(16.0); dim = 1)
+    hs = HalfSpace()
+    so1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell1, time = OpenTime(GaussianTrial(0.5)), seed = 201, initial_extent = 1.0)
+    so2 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell1, time = OpenTime(GaussianTrial(0.5)), seed = 202, initial_extent = 1.0)
+    sp1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = cell1, seed = 203, initial_extent = 1.0)
+    sp2 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 4, β = 1.0, cell = cell1, seed = 204, initial_extent = 1.0)
+    for (s1, s2, moves) in ((so1, so2, canonical_moves(so1)), (sp1, sp2, canonical_moves(sp1)))
+        for part in (ParticlePartition(1), SpatialPartition(hs))
+            est = SwapEstimator(s1, part)
+            @test (@test_noalloc PathIntegralMonteCarlo.record_swap!(est, s1, s2); true)
+            rs = RenyiSwap(s1, moves, part; seed = 205)
+            thermalise!(rs; steps = 40, swap_every = 1)
+            measure!(rs; steps = 20, every = 2, swap_every = 1)
+            @test (@allocated measure!(rs; steps = 20, every = 2, swap_every = 1)) == 0
+        end
+    end
+end
+
 selected = [(name, build) for (i, (name, build)) in enumerate(pairs(WORKLOADS)) if in_shard(i)]
 @testset "workload $name" for (name, build) in selected
     s, moves, measurements = thermalised(build; steps = 8_000)

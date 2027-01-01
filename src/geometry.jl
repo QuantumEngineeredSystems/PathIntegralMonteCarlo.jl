@@ -239,6 +239,18 @@ end
     return 3
 end
 
+"""
+    AbstractSpatialRegion
+
+A spatial region of the simulation cell, used by [`SpatialPartition`](@ref) for Rényi
+entanglement entropy estimators ([`SwapEstimator`](@ref), [`RenyiSwap`](@ref)). Built-in
+concrete regions are [`HalfSpace`](@ref), [`BoxRegion`](@ref), and [`Shell`](@ref).
+
+A custom subtype implements
+[`in_region`](@ref PathIntegralMonteCarlo.in_region)`(region, x, cell::Box) -> Bool`.
+"""
+abstract type AbstractSpatialRegion end
+
 # The common axis of four vectors, which the loops over them index: their axes are compared pairwise.
 # `eachindex` of four arrays builds its mismatch message from a splatted tuple, which a trimmed binary
 # cannot always resolve.

@@ -32,6 +32,10 @@ methods of `empty_like`, `check_pool`, `add_pool!`, `store_chains!`, `write_samp
 """
 abstract type SampleStore end
 
+# Whether a value of type `S` is plain data, arrays of it or a tuple of these, which hold no part of type `L`.
+holds_no_part(L::Type, S::Type) = isbitstype(S) ||
+    !(S <: L) && (S <: AbstractArray ? isbitstype(eltype(S)) : S <: Tuple && all(T -> holds_no_part(L, T), fieldtypes(S)))
+
 # The body of `each_part`. Defined before it: a generated function sees only what was defined before it.
 function part_walk(L::Type, args::Tuple, types::Tuple)
     T = first(types)
@@ -50,7 +54,7 @@ function part_walk(L::Type, args::Tuple, types::Tuple)
         return :(throw(ArgumentError($("$(join(nameof.(types), " and ")) do not hold the same parts"))))
     calls = Expr[]
     for i in 1:fieldcount(T)
-        all(S -> isbitstype(fieldtype(S, i)), types) && continue
+        all(S -> holds_no_part(L, fieldtype(S, i)), types) && continue
         call = :(each_part(f, L, $((:(getfield($a, $i)) for a in args)...)))
         push!(calls, T <: Tuple ? call : :($(QuoteNode(fieldname(T, i))) in setup_fields(T) || $call))
     end
@@ -59,8 +63,8 @@ end
 
 # `f` of every part of type `L` in `x`, or in `x` and `y` side by side: the stores of an observable (`SampleStore`), or
 # the arrays of a move (`AbstractArray`), which are its statistics and tuned values. An array is entered when its elements are no
-# plain data. Plain data is not entered: it holds
-# no part, and recursion into a tuple of it is not always resolved at compile time.
+# plain data. Plain data and arrays and tuples of it are not entered (`holds_no_part`): recursion into them is not
+# always resolved at compile time.
 @generated each_part(f::F, ::Type{L}, x::T) where {F, L, T} = part_walk(L, (:x,), (T,))
 @generated each_part(f::F, ::Type{L}, x::T, y::S) where {F, L, T, S} = part_walk(L, (:x, :y), (T, S))
 

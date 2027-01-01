@@ -21,6 +21,7 @@ using PathIntegralMonteCarlo: is_energy_estimator, energy_sample, optimal_contro
 using PathIntegralMonteCarlo: AbstractTimeBoundary, AbstractTrialWavefunction, log_trial, trial_gradient, trial_gradient!, trial_laplacian, local_energy
 using PathIntegralMonteCarlo: CellPath, cells_ready, cell_window, near_worldlines, slab_candidates
 using PathIntegralMonteCarlo: AbstractTailDensity, tail_density
+using PathIntegralMonteCarlo: AbstractPartition, AbstractSpatialRegion, in_region, swap_log_weight, record_swap!
 using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "..", "workloads", "workloads.jl"))
 include(joinpath(@__DIR__, "pairwise_cover.jl"))
@@ -669,6 +670,72 @@ let
         in_shard(idx + 1) || continue
         sp = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell2, action = act, time = OpenTime(ψ), seed = 33, initial_extent = 1.5)
         exercise(sp, canonical_moves(sp), (MixedEnergy(sp), PotentialEnergy(sp), ThermodynamicEnergy(sp)); steps = 100)
+    end
+end
+# Renyi entanglement entropy (S_2) by two-replica swap: partitions, regions, SwapEstimator, RenyiSwap.
+if in_shard(18)
+    cell1 = Box(Periodic(16.0); dim = 1)
+    cell2 = Box(Periodic(16.0); dim = 2)
+    hs = HalfSpace(1; position = 0.0, above = true)
+    br = BoxRegion([-1.0, -1.0], [1.0, 1.0])
+    sh = Shell([0.0, 0.0]; rmax = 1.5)
+    in_region(hs, [0.2], cell1), in_region(br, [0.2, -0.3], cell2), in_region(sh, [0.2, -0.3], cell2)
+    # OpenTime (PIGS): ParticlePartition and SpatialPartition with SwapEstimator and RenyiSwap
+    so1 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell1, time = OpenTime(GaussianTrial(0.5)), seed = 41, initial_extent = 1.0)
+    so2 = System(HarmonicTrap(1.0), HarmonicInteraction(0.5); N = 2, M = 5, β = 1.0, cell = cell1, time = OpenTime(GaussianTrial(0.5)), seed = 42, initial_extent = 1.0)
+    mo1, mo2 = canonical_moves(so1), canonical_moves(so2)
+    thermalise!(so1, mo1; steps = 40)
+    thermalise!(so2, mo2; steps = 40)
+    for part in (ParticlePartition(1), SpatialPartition(hs))
+        swap_log_weight(so1, so2, part)
+        est = SwapEstimator(so1, part)
+        record_swap!(est, so1, so2)
+        measure!(so1, mo1, so2, mo2, est; steps = 40, every = 2)
+        sample_count(est)
+        estimate(est)
+        rs = RenyiSwap(so1, mo1, part; seed = 43)
+        thermalise!(rs; steps = 40, swap_every = 1)
+        measure!(rs; steps = 40, every = 1, swap_every = 1)
+        sample_count(rs), swap_log_weights(rs), acceptance_rate(rs), attempts(rs)
+        estimate(rs)
+    end
+    # PeriodicTime (finite T): ParticlePartition, SpatialPartition, and Wind
+    sp_t = System(HarmonicTrap(1.0); N = 2, M = 4, β = 1.0, cell = cell1, seed = 44, initial_extent = 1.0)
+    mp_t = canonical_moves(sp_t)
+    rs_pp = RenyiSwap(sp_t, mp_t, ParticlePartition(2); seed = 45)
+    thermalise!(rs_pp; steps = 40)
+    measure!(rs_pp; steps = 40)
+    estimate(rs_pp), estimate(rs_pp, ParticlePartition(1))
+    rs_sp = RenyiSwap(sp_t, mp_t, SpatialPartition(hs); seed = 49)
+    thermalise!(rs_sp; steps = 40, swap_every = 1)
+    measure!(rs_sp; steps = 40, every = 1, swap_every = 1)
+    estimate(rs_sp)
+    s_ring = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(4.0); dim = 1), seed = 50)
+    rs_w = RenyiSwap(s_ring, (Displace(0.5), Reshape(2), Permute(2), Wind()), ParticlePartition(1); seed = 51)
+    thermalise!(rs_w; steps = 40, swap_every = 1)
+    measure!(rs_w; steps = 40, every = 1, swap_every = 1)
+    estimate(rs_w)
+    # Pooling independent SwapEstimator and RenyiSwap runs
+    est_a = SwapEstimator(so1, ParticlePartition(1); stream = 101)
+    est_b = SwapEstimator(so1, ParticlePartition(1); stream = 102)
+    for _ in 1:10
+        record_swap!(est_a, so1, so2)
+        record_swap!(est_b, so1, so2)
+    end
+    pool!(est_a, est_b)
+    rs_a = RenyiSwap(so1, mo1, ParticlePartition(1); seed = 47)
+    rs_b = RenyiSwap(so1, mo1, ParticlePartition(1); seed = 48)
+    thermalise!(rs_a; steps = 20, tune_weights = false)
+    thermalise!(rs_b; steps = 20, tune_weights = false)
+    measure!(rs_a; steps = 20, every = 1)
+    measure!(rs_b; steps = 20, every = 1)
+    pool!(rs_a, rs_b)
+    mktempdir() do dir
+        path = joinpath(dir, "renyi.state")
+        save_state(path, rs_a)
+        load_state!(path, rs_a)
+        rs_c = RenyiSwap(so1, mo1, ParticlePartition(1); seed = 52)
+        pool_state!(rs_c, path)
     end
 end
 

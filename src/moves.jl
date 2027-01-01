@@ -3712,6 +3712,66 @@ commit!(::Swap, s::System, plan::Plan{SwapData}) = commit_swap!(s, plan.data.p, 
 end
 
 # ---------------------------------------------------------------------------------------------
+# The proposed beads of a plan before it is decided, for a weight that couples the system to another one.
+
+"""
+    place_proposed!(x, move, s, plan, j) -> Bool
+
+Write the beads that `plan` of `move` proposes on slice `j` into the columns of `x` (dim × particle), under the
+labels they have once `commit!` has run, and leave the other columns. Returns whether the slice changes.
+"""
+function place_proposed! end
+
+# Beads `cols` of a window from (p0, j0), whose beads past slice M belong to `next`.
+function place_window!(
+        x::AbstractMatrix{Float64}, s::System, beads::AbstractMatrix{Float64}, cols::UnitRange{Int}, p0::Int, next::Int, j0::Int, j::Int,
+    )
+    p, i = j >= j0 ? (p0, j - j0 + 1) : (next, j - j0 + 1 + s.M)
+    i in cols || return false
+    for d in 1:s.dim
+        x[d, p] = beads[d, i]
+    end
+    return true
+end
+
+function place_proposed!(x::AbstractMatrix{Float64}, ::Displace, s::System, plan::Plan{CycleData}, j::Int)
+    for c in 1:plan.data.ncycle, d in 1:s.dim
+        x[d, s.work.cycle[c]] = s.work.moved_cycle[d, j, c]
+    end
+    return true
+end
+
+function place_proposed!(x::AbstractMatrix{Float64}, ::Reshape, s::System, plan::Plan{WindowData}, j::Int)
+    (; p0, j0, m) = plan.data
+    return place_window!(x, s, s.work.bridge_a, 2:m, p0, s.next[p0], j0, j)
+end
+
+function place_proposed!(x::AbstractMatrix{Float64}, ::EndReshape, s::System, plan::Plan{EndWindowData}, j::Int)
+    (; p, j0, m, at_right) = plan.data
+    return place_window!(x, s, s.work.bridge_a, at_right ? (2:(m + 1)) : (1:m), p, p, j0, j)
+end
+
+function place_proposed!(x::AbstractMatrix{Float64}, ::Permute, s::System, plan::Plan{ExchangeData}, j::Int)
+    (; n1, n2, j0, m) = plan.data
+    if j >= j0 + m   # the tails change label
+        for d in 1:s.dim
+            x[d, n1], x[d, n2] = x[d, n2], x[d, n1]
+        end
+        return true
+    end
+    place_window!(x, s, s.work.bridge_a, 2:m, n1, s.next[n2], j0, j)
+    return place_window!(x, s, s.work.bridge_b, 2:m, n2, s.next[n1], j0, j)
+end
+
+function place_proposed!(x::AbstractMatrix{Float64}, ::Wind, s::System, ::Plan{WindData}, j::Int)
+    j == 1 && return false   # the shear leaves slice 1
+    for p in 1:nparticles(s), d in 1:s.dim
+        x[d, p] = s.work.moved_cycle[d, j, p]
+    end
+    return true
+end
+
+# ---------------------------------------------------------------------------------------------
 # Default move sets. Thermalisation tunes the sizes, so the starting values only need the
 # right order of magnitude: a thermal wavelength and a quarter of the worldline.
 
