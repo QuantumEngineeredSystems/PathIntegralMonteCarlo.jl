@@ -1,8 +1,9 @@
 # Checkerboard and Ewald sums on non-cubic cells (ADR 0175, docs/derivations.md §50):
-# Rectangular and clamped open/mixed `CheckerboardEx` (HostLoop and KernelAbstractions.CPU())
+# Rectangular and clamped open/mixed `CheckerboardEx` on HostLoop (KernelAbstractions.CPU() takes the same decisions,
+# gpu/checkerboard_cells.jl)
 # and orthorhombic 3D Ewald sums (`EwaldCoulombInteraction`, `EwaldDipolarInteraction`).
 # Self-contained, public-API-only verification.
-using PathIntegralMonteCarlo, Test, Adapt, KernelAbstractions
+using PathIntegralMonteCarlo, Test
 using PathIntegralMonteCarlo:
     HostLoop, Solo,
     accept!, bead_term_vec, check_invariants, interaction_self_energy, is_all_periodic,
@@ -10,50 +11,13 @@ using PathIntegralMonteCarlo:
     pair_hessian_vec, pair_value_and_gradient_vec, prepare_interaction, propose!, reject!,
     system_facts, volume
 
+include(joinpath(@__DIR__, "..", "helpers", "axis_trap.jl"))
+
 function make_tab_soft_pair(; rmax = 1.2)
     rs = collect(range(0.0, rmax + 0.2; length = 32))
     vs = [1.5 * exp(-r^2 / 0.5) for r in rs]
     return PrimitivePairInteraction(TabulatedPairPotential(rs, vs); rmax, cutoff = CutoffMode.ShiftedForce)
 end
-
-struct CbAxisTrap{D} <: PathIntegralMonteCarlo.AbstractPotential
-    k::Float64
-    axes::NTuple{D, Bool}
-end
-function PathIntegralMonteCarlo.potential(V::CbAxisTrap{D}, x) where {D}
-    s = 0.0
-    for d in 1:D
-        V.axes[d] && (s += 0.5 * V.k * x[d]^2)
-    end
-    return s
-end
-function PathIntegralMonteCarlo.potential_and_gradient!(g, V::CbAxisTrap{D}, x) where {D}
-    s = 0.0
-    for d in 1:D
-        if V.axes[d]
-            s += 0.5 * V.k * x[d]^2
-            g[d] = V.k * x[d]
-        else
-            g[d] = 0.0
-        end
-    end
-    return s
-end
-function PathIntegralMonteCarlo.virial(V::CbAxisTrap{D}, x) where {D}
-    s = 0.0
-    for d in 1:D
-        V.axes[d] && (s += V.k * x[d]^2)
-    end
-    return s
-end
-PathIntegralMonteCarlo.has_gradient(::CbAxisTrap) = true
-PathIntegralMonteCarlo.has_virial(::CbAxisTrap) = true
-PathIntegralMonteCarlo.is_confining(V::CbAxisTrap) = all(V.axes)
-PathIntegralMonteCarlo.is_confining(V::CbAxisTrap{D}, d::Integer) where {D} = (1 <= d <= D) ? V.axes[d] : false
-PathIntegralMonteCarlo.cloud_size(V::CbAxisTrap, λ::Float64, β::Float64) =
-    sqrt(1.0 / (V.k * β) + sqrt(λ / (2.0 * V.k)))
-PathIntegralMonteCarlo.check_dimension(::CbAxisTrap{D}, dim::Int) where {D} =
-    dim == D || throw(ArgumentError("CbAxisTrap{$D} requires $D dimensions, got $dim"))
 
 function sample_once(o, s)
     observe!(o, s)
@@ -64,133 +28,6 @@ end
 # ---------------------------------------------------------------------------------------------
 # Part 1: CheckerboardEx on rectangular periodic and open/mixed cells
 # ---------------------------------------------------------------------------------------------
-
-@testset "CheckerboardEx: rectangular 2D & 3D HostLoop vs KernelAbstractions.CPU() parity" begin
-    U_s = make_tab_soft_pair(; rmax = 1.2)
-
-    # 1. Rectangular 2D (8 x 12) and 3D (8 x 10 x 12) with Primitive + Permute + all parallel observables
-    for (cell, seed) in (
-            (Box(Periodic(8.0), Periodic(12.0)), 101),
-            (Box(Periodic(8.0), Periodic(10.0), Periodic(12.0)), 102),
-        )
-        host_ex = CheckerboardEx(HostLoop(); worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-        ka_ex = CheckerboardEx(KernelAbstractions.CPU(); worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-        s_h = System(NoPotential(), U_s; N = 6, M = 6, β = 1.0, cell, seed, cache_pairs = false)
-        s_k = System(NoPotential(), U_s; N = 6, M = 6, β = 1.0, cell, seed, cache_pairs = false)
-        moves = (Displace(0.4), Reshape(2), Permute(2))
-        r_h = Replicas(s_h, moves; count = 2, executor = host_ex)
-        r_k = Replicas(s_k, moves; count = 2, executor = ka_ex)
-        thermalise!(r_h; steps = 15, executor = host_ex)
-        thermalise!(r_k; steps = 15, executor = ka_ex)
-        o_h = (
-            ThermodynamicEnergy(s_h),
-            CentroidVirialEnergy(s_h),
-            WindingNumber(s_h),
-            WindingNumber(s_h; axis = 1),
-            WindingNumber(s_h; axis = 2),
-            WindingSuperfluidFraction(s_h),
-            WindingSuperfluidFraction(s_h; axis = 1),
-            PairCorrelation(s_h; rmax = 3.5, nbins = 16),
-            DensityITCF(s_h; nmax = 1),
-        )
-        o_k = (
-            ThermodynamicEnergy(s_k),
-            CentroidVirialEnergy(s_k),
-            WindingNumber(s_k),
-            WindingNumber(s_k; axis = 1),
-            WindingNumber(s_k; axis = 2),
-            WindingSuperfluidFraction(s_k),
-            WindingSuperfluidFraction(s_k; axis = 1),
-            PairCorrelation(s_k; rmax = 3.5, nbins = 16),
-            DensityITCF(s_k; nmax = 1),
-        )
-        measure!(r_h, o_h; steps = 30, every = 2, executor = host_ex)
-        measure!(r_k, o_k; steps = 30, every = 2, executor = ka_ex)
-        @test check_invariants(r_h) && check_invariants(r_k)
-        for i in 1:7
-            @test estimate(o_h[i]).mean ≈ estimate(o_k[i]).mean atol = 1.0e-11 rtol = 1.0e-11
-        end
-        @test distribution(o_h[8]).mean ≈ distribution(o_k[8]).mean atol = 1.0e-11 rtol = 1.0e-11
-        @test distribution(o_h[9]).mean ≈ distribution(o_k[9]).mean atol = 1.0e-11 rtol = 1.0e-11
-    end
-
-    # 2. Fourth-order actions (TakahashiImada, Chin), GrandCanonical, MultiTryDisplace, EventChainDisplace
-    rect2 = Box(Periodic(10.0), Periodic(14.0))
-    for (label, U_case, action, ensemble, moves_fn, ex_kw, seed) in (
-            ("TakahashiImada", U_s, TakahashiImada(), Canonical(), s -> (Displace(0.4), Reshape(2)), (;), 110),
-            ("Chin", U_s, Chin(; α = 0.3), Canonical(), s -> (Displace(0.4), Reshape(2)), (;), 111),
-            ("GrandCanonical", NoInteraction(), Primitive(), GrandCanonical(0.0; capacity = 12), worm_moves, (;), 112),
-            ("MultiTryDisplace", U_s, Primitive(), Canonical(), s -> (MultiTryDisplace(0.4; trials = 3), Reshape(2)), (;), 113),
-            ("EventChainDisplace", U_s, Primitive(), Canonical(), s -> (EventChainDisplace(0.5), Reshape(2)), (;), 114),
-        )
-        host_ex = CheckerboardEx(HostLoop(); ex_kw...)
-        ka_ex = CheckerboardEx(KernelAbstractions.CPU(); ex_kw...)
-        s_h = System(NoPotential(), U_case; N = 5, M = 6, β = 1.0, cell = rect2, action, ensemble, seed, cache_pairs = false)
-        s_k = System(NoPotential(), U_case; N = 5, M = 6, β = 1.0, cell = rect2, action, ensemble, seed, cache_pairs = false)
-        r_h = Replicas(s_h, moves_fn(s_h); count = 2, executor = host_ex)
-        r_k = Replicas(s_k, moves_fn(s_k); count = 2, executor = ka_ex)
-        thermalise!(r_h; steps = 15, executor = host_ex)
-        thermalise!(r_k; steps = 15, executor = ka_ex)
-        o_h = (ThermodynamicEnergy(s_h), WindingNumber(s_h; axis = 1))
-        o_k = (ThermodynamicEnergy(s_k), WindingNumber(s_k; axis = 1))
-        measure!(r_h, o_h; steps = 25, every = 2, executor = host_ex)
-        measure!(r_k, o_k; steps = 25, every = 2, executor = ka_ex)
-        @test check_invariants(r_h) && check_invariants(r_k)
-        @test estimate(o_h[1]).mean ≈ estimate(o_k[1]).mean atol = 1.0e-10 rtol = 1.0e-10
-        @test estimate(o_h[2]).mean ≈ estimate(o_k[2]).mean atol = 1.0e-10 rtol = 1.0e-10
-    end
-end
-
-@testset "CheckerboardEx: open and mixed cells HostLoop vs KernelAbstractions.CPU() parity" begin
-    U_s = make_tab_soft_pair(; rmax = 1.2)
-
-    # All-open 2D harmonic trap: Displace+Permute and EventChainDisplace+Permute on HostLoop vs CPU(),
-    # plus GrandCanonical worm moves on HostLoop vs CPU()
-    open2 = Box(Open(); dim = 2)
-    for (label, U_case, ensemble, moves_fn, ex_kw, seed) in (
-            ("open Displace+Permute", U_s, Canonical(), s -> (Displace(0.4), Reshape(2), Permute(2)), (; permute_sweeps = 1, permute_slices = 2), 120),
-            ("open EventChainDisplace+Permute", U_s, Canonical(), s -> (EventChainDisplace(0.5), Reshape(2), Permute(2)), (; permute_sweeps = 1, permute_slices = 2), 122),
-            ("open GrandCanonical", NoInteraction(), GrandCanonical(0.5; capacity = 12), worm_moves, (;), 123),
-        )
-        host_ex = CheckerboardEx(HostLoop(); ex_kw...)
-        ka_ex = CheckerboardEx(KernelAbstractions.CPU(); ex_kw...)
-        s_h = System(HarmonicTrap(1.0), U_case; N = 4, M = 6, β = 1.0, cell = open2, ensemble, seed, cache_pairs = false)
-        s_k = System(HarmonicTrap(1.0), U_case; N = 4, M = 6, β = 1.0, cell = open2, ensemble, seed, cache_pairs = false)
-        r_h = Replicas(s_h, moves_fn(s_h); count = 2, executor = host_ex)
-        r_k = Replicas(s_k, moves_fn(s_k); count = 2, executor = ka_ex)
-        thermalise!(r_h; steps = 15, executor = host_ex)
-        thermalise!(r_k; steps = 15, executor = ka_ex)
-        o_h = (ThermodynamicEnergy(s_h), CentroidVirialEnergy(s_h))
-        o_k = (ThermodynamicEnergy(s_k), CentroidVirialEnergy(s_k))
-        measure!(r_h, o_h; steps = 25, every = 2, executor = host_ex)
-        measure!(r_k, o_k; steps = 25, every = 2, executor = ka_ex)
-        @test check_invariants(r_h) && check_invariants(r_k)
-        for i in eachindex(o_h)
-            @test estimate(o_h[i]).mean ≈ estimate(o_k[i]).mean atol = 1.0e-10 rtol = 1.0e-10
-        end
-    end
-
-    # Mixed 2D strip: Periodic(8.0) x Open() with CbAxisTrap + Permute + WindingNumber + WindingSuperfluidFraction
-    strip2 = Box(Periodic(8.0), Open())
-    host_ex = CheckerboardEx(HostLoop(); permute_sweeps = 1, permute_slices = 2)
-    ka_ex = CheckerboardEx(KernelAbstractions.CPU(); permute_sweeps = 1, permute_slices = 2)
-    V_strip = CbAxisTrap(1.0, (false, true))
-    s_h = System(V_strip, U_s; N = 4, M = 6, β = 1.0, cell = strip2, seed = 124, cache_pairs = false)
-    s_k = System(V_strip, U_s; N = 4, M = 6, β = 1.0, cell = strip2, seed = 124, cache_pairs = false)
-    moves = (Displace(0.4), Reshape(2), Permute(2))
-    r_h = Replicas(s_h, moves; count = 2, executor = host_ex)
-    r_k = Replicas(s_k, moves; count = 2, executor = ka_ex)
-    thermalise!(r_h; steps = 15, executor = host_ex)
-    thermalise!(r_k; steps = 15, executor = ka_ex)
-    o_h = (ThermodynamicEnergy(s_h), WindingNumber(s_h), WindingNumber(s_h; axis = 1), WindingSuperfluidFraction(s_h))
-    o_k = (ThermodynamicEnergy(s_k), WindingNumber(s_k), WindingNumber(s_k; axis = 1), WindingSuperfluidFraction(s_k))
-    measure!(r_h, o_h; steps = 25, every = 2, executor = host_ex)
-    measure!(r_k, o_k; steps = 25, every = 2, executor = ka_ex)
-    @test check_invariants(r_h) && check_invariants(r_k)
-    for i in 1:4
-        @test estimate(o_h[i]).mean ≈ estimate(o_k[i]).mean atol = 1.0e-10 rtol = 1.0e-10
-    end
-end
 
 @testset "CheckerboardEx: finite-M stationarity against SerialEx on rectangular and open/mixed cells" begin
     U_s = make_tab_soft_pair(; rmax = 1.2)
@@ -250,9 +87,9 @@ end
     e1, e2 = estimate(Eo_serial), estimate(Eo_cb)
     @test abs(e1.mean - e2.mean) < 4.0 * hypot(e1.error, e2.error)
 
-    # 4. Mixed 2D strip Box(Periodic(8.0), Open()) with CbAxisTrap vs SerialEx
+    # 4. Mixed 2D strip Box(Periodic(8.0), Open()) with AxisTrap vs SerialEx
     strip2 = Box(Periodic(8.0), Open())
-    V_strip = CbAxisTrap(1.0, (false, true))
+    V_strip = AxisTrap(1.0, (false, true))
     sm_serial = System(V_strip, U_s; N = 3, M = 6, β = 1.5, cell = strip2, seed = 207)
     mm_serial = (Displace(0.5), Reshape(3), Permute(3))
     thermalise!(sm_serial, mm_serial; steps = 5_000)
@@ -274,10 +111,10 @@ end
     (name, V, cell) in (
             ("a rectangular cell", NoPotential(), Box(Periodic(12.0), Periodic(16.0))),
             ("an open trap", HarmonicTrap(1.0), Box(Open(); dim = 2)),
-            ("a trapped strip", CbAxisTrap{2}(1.0, (false, true)), Box(Periodic(12.0), Open())),
+            ("a trapped strip", AxisTrap{2}(1.0, (false, true)), Box(Periodic(12.0), Open())),
         ),
         # the event chain has no event rate for a user-defined potential
-        move in (V isa CbAxisTrap ? (Displace(0.8), MultiTryDisplace(0.8; trials = 3)) : (Displace(0.8), MultiTryDisplace(0.8; trials = 3), EventChainDisplace(1.0)))
+        move in (V isa AxisTrap ? (Displace(0.8), MultiTryDisplace(0.8; trials = 3)) : (Displace(0.8), MultiTryDisplace(0.8; trials = 3), EventChainDisplace(1.0)))
 
     U = make_tab_soft_pair(; rmax = 1.2)
     build(seed) = System(V, U; N = 6, M = 4, β = 0.4, cell, seed, cache_pairs = false)

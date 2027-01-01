@@ -1,6 +1,7 @@
 name: Benchmark
 # Runs the benchmark suite on the PR's base and head, one after the other on the same runner,
-# and writes the comparison to the job summary. Both revisions run through the head's
+# and writes the comparison to the job summary, in one job for the Efficiency systems and one
+# for the diagnostics. Both revisions run through the head's
 # benchmark/run.jl and its benchmark/Project.toml with the flags of the tracker
 # (BenchmarkTracking.yml), so the two runs differ in the package and the suite only; each
 # revision keeps its own benchmarks.jl and workloads, so a PR that changes the public API is
@@ -22,9 +23,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   benchmark:
+    name: benchmark (${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [efficiency, diagnostics]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,7 +60,7 @@ jobs:
           cp head/benchmark/Project.toml base/benchmark/Project.toml
           for rev in base head; do
             julia --project=$rev/benchmark -e 'using Pkg; Pkg.instantiate()'
-            julia --project=$rev/benchmark --threads=auto --gcthreads=1 head/benchmark/run.jl "$RUNNER_TEMP/$rev.json"
+            julia --project=$rev/benchmark --threads=auto --gcthreads=1 head/benchmark/run.jl "$RUNNER_TEMP/$rev.json" ${{ matrix.part }}
           done
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.depot.outputs.cache-matched-key == '') }}

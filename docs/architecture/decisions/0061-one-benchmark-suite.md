@@ -35,7 +35,12 @@ early exits by ×1.33 with nothing else showing it.
   (`--threads=auto --gcthreads=1`). A PR runs its base and its head one after the other on
   one runner, both through the head's `run.jl` and benchmark environment, each with its own
   `benchmarks.jl` and workloads, and `benchmark/compare.jl` writes the table to the job
-  summary. Report only. Every diagnostic benchmark fixes its evaluations; nothing is tuned.
+  summary. The Efficiency systems and the diagnostics run in two jobs, since base and head of
+  both in one exceed the 15 minutes of a pull request. Report only. Every diagnostic benchmark fixes its evaluations; nothing is tuned.
+  Each samples for 0.3 s, a constant of `run.jl`, so that a pull request and the tracker cannot
+  differ in it: the minimum is recorded, and every sample repeats one trajectory or one
+  configuration. The starts of the diagnostics are compiled and thermalised on all threads,
+  since nothing of them is timed.
 - **Efficiency is the headline.** Seven systems, each with a default move set and an estimate
   to a fixed relative error (1 %; 2 % for ⟨N⟩ and the ring lattice): the ring lattice of the
   thesis with contact under the Takahashi-Imada action (N = 20), a trapped contact gas under the worm moves, helium on the

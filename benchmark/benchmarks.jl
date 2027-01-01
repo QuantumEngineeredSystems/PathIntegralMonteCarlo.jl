@@ -36,14 +36,17 @@ function benchmark_start(build)
 end
 
 # One start per workload that a diagnostic benchmark names, built once and shared by the
-# groups, each of which times copies of it. The values are of many system types, so the
-# dictionary holds them untyped; each benchmark interpolates its own concrete start.
+# groups, each of which times copies of it. Building them compiles and thermalises every
+# workload, the longest part of a run, and nothing of it is timed, so it uses the threads. The
+# values are of many system types, so the dictionary holds them untyped; each benchmark
+# interpolates its own concrete start.
+const START_WORKLOADS = union(
+    (workload for (_, workload) in MOVE_CASES),
+    (case.workload for case in OBSERVABLE_CASES),
+    SWEEP_WORKLOADS,
+)
 const STARTS = Dict{Symbol, Any}(
-    name => benchmark_start(getfield(WORKLOADS, name)) for name in union(
-            (workload for (_, workload) in MOVE_CASES),
-            (case.workload for case in OBSERVABLE_CASES),
-            SWEEP_WORKLOADS,
-        )
+    zip(START_WORKLOADS, fetch.([Threads.@spawn benchmark_start(getfield(WORKLOADS, name)) for name in START_WORKLOADS]))
 )
 
 const SUITE = BenchmarkGroup()

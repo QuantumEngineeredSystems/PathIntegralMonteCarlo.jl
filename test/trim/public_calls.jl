@@ -787,7 +787,8 @@ for (k, ensemble) in enumerate((Canonical(), GrandCanonical(0.5; capacity = 4)))
     exercise(s, moves, order_obs; steps = 200)
 end
 # Keyword shapes and state I/O of 3D SteinhardtOrder in canonical and grand-canonical ensembles.
-for ensemble in (Canonical(), GrandCanonical(0.5; capacity = 4))
+for (k, ensemble) in enumerate((Canonical(), GrandCanonical(0.5; capacity = 4)))
+    in_shard(k + 1) || continue
     s3 = cover_system(NoPotential(), NoInteraction(), 3, Primitive(), ensemble)
     moves3 = worm_moves(s3)
     obs3 = (SteinhardtOrder(s3; rmax = 2.5), SteinhardtOrder(s3; rmax = 2.5, l = 4), SteinhardtOrder(s3; rmax = 2.5, l = 6))
@@ -1218,7 +1219,7 @@ if in_shard(18)
     end
 end
 # Rectangular periodic cell and per-axis winding observables
-let
+in_shard(19) && let
     s_rect = System(NoPotential(); N = 2, M = 4, β = 1.0, cell = Box(Periodic(3.0), Periodic(4.0)), seed = 9)
     m_rect = (canonical_moves(s_rect)..., Wind())
     obs_rect = (
@@ -1240,7 +1241,7 @@ let
 end
 
 # Open and mixed periodic/open cells, clamped open-axis CellList, and open-cell observables
-let
+in_shard(20) && let
     V_trap = HarmonicTrap(1.0)
     is_confining(V_trap, 1), is_confining(V_trap, 2)
     U_cut = ContactInteraction(0.5; rmax = 3.0, ngrid = 24)
@@ -1291,7 +1292,8 @@ let
     rs_cb = collect(range(0.0, 1.4; length = 16))
     U_cut = PrimitivePairInteraction(TabulatedPairPotential(rs_cb, [1.5 * exp(-r^2 / 0.5) for r in rs_cb]); rmax = 1.2, cutoff = CutoffMode.ShiftedForce)
     ex_cb = CheckerboardEx(HostLoop(); worldline_sweeps = 1, permute_sweeps = 1, permute_slices = 2)
-    for cell_cb in (Box(Periodic(8.0), Periodic(12.0)), Box(Open(); dim = 2), Box(Periodic(10.0), Open()))
+    for (k, cell_cb) in enumerate((Box(Periodic(8.0), Periodic(12.0)), Box(Open(); dim = 2), Box(Periodic(10.0), Open())))
+        in_shard(k) || continue
         V_cb = is_all_periodic(cell_cb) ? NoPotential() : HarmonicTrap(1.0)
         s_cb = System(V_cb, U_cut; N = 4, M = 6, β = 1.0, cell = cell_cb, seed = 14)
         r_cb = Replicas(s_cb, (Displace(0.5), Reshape(3), Permute(3)); count = 2, executor = ex_cb)
@@ -1302,10 +1304,13 @@ let
     end
 
     rect3 = Box(Periodic(4.0), Periodic(6.0), Periodic(9.0))
-    for (spec, action) in (
-            (EwaldCoulombInteraction(1.0; tol = 1.0e-6), Primitive()),
-            (EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 3.0), tol = 1.0e-6), TakahashiImada()),
+    for (k, (spec, action)) in enumerate(
+            (
+                (EwaldCoulombInteraction(1.0; tol = 1.0e-6), Primitive()),
+                (EwaldDipolarInteraction(0.4; axis = (1.0, 2.0, 3.0), tol = 1.0e-6), TakahashiImada()),
+            ),
         )
+        in_shard(k) || continue
         U_ew = prepare_interaction(spec, 3, 0.25, 0.5, rect3)
         PathIntegralMonteCarlo.interaction_self_energy(U_ew)
         PathIntegralMonteCarlo.bead_term_vec(U_ew, 0.5, -0.7, 1.1)

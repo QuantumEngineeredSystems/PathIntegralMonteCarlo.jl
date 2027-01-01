@@ -2,7 +2,7 @@
 # executors: every observable is refused as `DECLARED_OBSERVABLE_EXECUTORS` says, or its estimate equals the host's on
 # the same fixed configuration. The checkerboard with the permute sweeps stands for both checkerboards. The executors
 # share one file because the host `observe!` of every observable, which each comparison calls, then compiles once;
-# KernelEx on the CPU backend runs the axis in `gpu/matrix_observables_ka.jl`.
+# KernelEx on the CPU backend runs the axis in `gpu/matrix_observables_ka_trap.jl` and `gpu/matrix_observables_ka_free.jl`.
 include(joinpath(@__DIR__, "..", "helpers", "matrix.jl"))
 
 @testset "observables on the host executors" begin

@@ -37,15 +37,13 @@ combine_pulls && (pull_records = mktempdir())
 # (docs/architecture/decisions/0144-pocl-kernel-tests-without-forced-bounds-checks.md). `Pkg.test`
 # passes `--check-bounds=yes`, which turns every array access of the one inlined workgroup kernel
 # into an exception site (24.8k instructions grow to 164.8k) and PoCL compiles that superlinearly:
-# about ten minutes of CI per run. A file is selected by what it uses, the KernelAbstractions CPU
-# backend, or by a line `# pocl-kernels` when a helper brings the backend in; a line
-# `# bounds-checked` keeps a file that uses the backend on the checked workers: the files
-# `gpu/bounds_checked_*`, which the Kernels workflow runs for the `@inbounds` regions of the kernels.
-const KERNEL_FILE = r"KernelAbstractions\.CPU\(\)|\bCPU\(\)|POCLBackend|^#\s*pocl-kernels"m
-const CHECKED_FILE = r"^#\s*bounds-checked"m
+# about ten minutes of CI per run. These are the files of `gpu/` and those elsewhere with the line
+# `# pocl-kernels`; every other file keeps the checks, whatever its text mentions. The line
+# `# bounds-checked` keeps a file of `gpu/` on the checked workers: the files `gpu/bounds_checked_*`,
+# which the Kernels workflow runs for the `@inbounds` regions of the kernels.
 function compiles_pocl_kernels(name)
-    text = read(joinpath(@__DIR__, name * ".jl"), String)
-    return occursin(KERNEL_FILE, text) && !occursin(CHECKED_FILE, text)
+    declares(marker) = marker in eachline(joinpath(@__DIR__, name * ".jl"))
+    return startswith(name, "gpu/") ? !declares("# bounds-checked") : declares("# pocl-kernels")
 end
 
 args = parse_args(ARGS)

@@ -1,4 +1,3 @@
-# pocl-kernels
 # GPU KernelEx tests for EventChainDisplace on workgroup-per-chain (lanes_per_chain = 4): stationarity and
 # invariants on 3D liquid He-4 (AzizPotential, ShiftedForce) and on the GrandCanonical worm with
 # EventChainDisplace and a CellList, and the chain of HostLoop followed to rounding over a short horizon

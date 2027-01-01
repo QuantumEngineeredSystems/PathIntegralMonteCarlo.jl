@@ -25,29 +25,29 @@ fixed_density_box(N) = System(NoPotential(), ContactInteraction(1.0; rmax = 1.5,
 sweep_steps(s) = round(Int, nparticles(s) * (1 + 2 * max(1.0, nslices(s) / 2)))
 
 function benchmark_scaling!(SUITE::BenchmarkGroup)
-    for N in (16, 64, 256)
+    for N in (16, 256)
         s = fixed_density_box(N)
         moves = canonical_moves(s)
         k = sweep_steps(s)
         thermalise!(s, moves; steps = 20k)
         start = (s, moves)
         SUITE["Scaling"]["Particles at fixed density, contact box"]["N=$N"] =
-            @benchmarkable measure!(x[1], x[2], (); steps = $k) setup = (x = deepcopy($start)) evals = 1 seconds = 1
+            @benchmarkable measure!(x[1], x[2], (); steps = $k) setup = (x = deepcopy($start)) evals = 1
     end
     for N in (8, 32)
         start = scaling_system(HarmonicInteraction(1.0), N, 20)
         SUITE["Scaling"]["Particles, HarmonicInteraction"]["N=$N"] =
-            @benchmarkable measure!(x[1], x[2], (); steps = 1_000) setup = (x = deepcopy($start)) evals = 1 seconds = 1
+            @benchmarkable measure!(x[1], x[2], (); steps = 1_000) setup = (x = deepcopy($start)) evals = 1
     end
     for N in (8, 32)
         start = scaling_system(HarmonicInteraction(1.0), N, 20; action = TakahashiImada())
         SUITE["Scaling"]["Particles, HarmonicInteraction, TakahashiImada"]["N=$N"] =
-            @benchmarkable measure!(x[1], x[2], (); steps = 1_000) setup = (x = deepcopy($start)) evals = 1 seconds = 1
+            @benchmarkable measure!(x[1], x[2], (); steps = 1_000) setup = (x = deepcopy($start)) evals = 1
     end
     for M in (16, 256)
         start = scaling_system(HarmonicInteraction(1.0), 4, M)
         SUITE["Scaling"]["Beads, sweep"]["M=$M"] =
-            @benchmarkable measure!(x[1], x[2], (); steps = 1_000) setup = (x = deepcopy($start)) evals = 1 seconds = 1
+            @benchmarkable measure!(x[1], x[2], (); steps = 1_000) setup = (x = deepcopy($start)) evals = 1
     end
     return SUITE
 end

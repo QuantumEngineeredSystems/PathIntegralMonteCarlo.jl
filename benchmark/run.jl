@@ -5,18 +5,32 @@
 # the extra field of each, so that a step in the history can be told from a change of runner.
 #
 # Pull requests, the tracker and `make benchmark` run this file with the same flags:
-#     julia --project=benchmark --threads=auto --gcthreads=1 benchmark/run.jl [output.json]
+#     julia --project=benchmark --threads=auto --gcthreads=1 benchmark/run.jl [output.json [part]]
 # The Efficiency step counts use the threads; everything timed runs on one.
 # The suite is that of the directory of the active project, so that a pull request runs the
 # suite of its base through the runner of its head. Without an argument the entries go to
 # benchmark/results/ under the time and commit of the run, and the table compares them with the
-# previous saved run; with an output path only that file is written.
+# previous saved run; with an output path only that file is written. A part, `efficiency` or
+# `diagnostics`, limits the run to that half of the suite: pull requests run the two in
+# separate jobs, each of which compares base and head on its own machine.
 using BenchmarkTools: BenchmarkTools, allocs, gctime, leaves, memory
 using Dates: format, now
 using JSON: JSON
 
+# The time each diagnostic benchmark samples for. Every sample repeats one trajectory or one
+# configuration and the minimum is recorded, so more samples do not change what is measured.
+const DIAGNOSTIC_SECONDS = 0.3
+
 const SUITE_DIRECTORY = dirname(Base.active_project())
-include(joinpath(SUITE_DIRECTORY, "benchmarks.jl"))
+const PARTS = length(ARGS) == 2 ? (ARGS[2],) : ("efficiency", "diagnostics")
+issubset(PARTS, ("efficiency", "diagnostics")) || throw(ArgumentError("the part is $(ARGS[2]), not efficiency or diagnostics"))
+if "diagnostics" in PARTS
+    include(joinpath(SUITE_DIRECTORY, "benchmarks.jl"))
+else
+    # benchmarks.jl also prepares the starts of the diagnostics, the longest part of its load
+    include(joinpath(SUITE_DIRECTORY, "..", "workloads", "workloads.jl"))
+    include(joinpath(SUITE_DIRECTORY, "efficiency.jl"))
+end
 include(joinpath(@__DIR__, "compare.jl"))
 
 function diagnostic_entries(estimates)
@@ -34,11 +48,10 @@ function with_cpu(entries)
     return entries
 end
 
-# The suite of a revision older than this runner has no `efficiency_entries`; it runs its SUITE
-# only.
-efficiency = isdefined(@__MODULE__, :efficiency_entries) ? efficiency_entries() : Dict{String, Any}[]
-estimates = minimum(BenchmarkTools.run(SUITE; verbose = false))
-entries = with_cpu(vcat(efficiency, diagnostic_entries(estimates)))
+efficiency = "efficiency" in PARTS ? efficiency_entries() : Dict{String, Any}[]
+diagnostics = "diagnostics" in PARTS ?
+    diagnostic_entries(minimum(BenchmarkTools.run(SUITE; seconds = DIAGNOSTIC_SECONDS, verbose = false))) : Dict{String, Any}[]
+entries = with_cpu(vcat(efficiency, diagnostics))
 
 const RESULTS = joinpath(@__DIR__, "results")
 
